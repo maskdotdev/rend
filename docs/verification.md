@@ -6,7 +6,24 @@
 
 ## Run the checks today
 
-Use `./rend test` while editing, `./rend explore --seed 42 --trials 10000` to vary the play, and `./rend play` for an agent that chooses its next input based on the response. `./tools/check --full` adds uncached Blood tests, generated schedules in the VM, guarded release tests, and an external command-line player. The [playtesting guide](playtesting.md) gives exact commands and verdicts. The [milestone report](milestone-1.md) separates the current sample from the production design below.
+Use `./rend test` while editing, `./rend explore --seed 42 --trials 10000` to vary the play, and `./rend play` for an agent that chooses its next input based on the response. `./tools/check --full` adds uncached Blood tests, generated schedules in the VM, guarded release tests, and an external command-line player. The [playtesting guide](playtesting.md) gives exact commands and verdicts. See the [headless results](milestone-1.md) and [live preview results](milestone-2.md) for the scope of each check.
+
+## Check a live game
+
+Run these focused checks from the repository root. Disabling the Blood verdict cache makes the compiler execute each selected test again.
+
+```sh
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test engine/src/verification_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/reload_model_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
+node --test tests/preview-model.mjs
+```
+
+`./tools/check --full` runs generated Blood tapes on 256 seeds per property. [Wispwake's properties](../examples/wispwake/src/frame_tests.blood) compare play with an independently maintained player model and compare the headless path with the drawn one, including damaged requests. [The paused reload model](../examples/wispwake/src/reload_model_tests.blood) exhausts 22 states and 482 transitions using Blood's `verify` package. Five deliberate errors must each yield a two-action witness. The model bounds the number of taps and checks restoration into fresh buffers for the same rules.
+
+`./tools/check-preview` tests the actual host adapters and a [separate model of the coordinator](../tests/preview-model.mjs). It covers 109 reachable states and 2,196 transitions with bounded clocks, builds, refusals and client membership. It uses the real command queue with simulated devices. Three deliberately broken versions must fail. The native checks compare the exported full frame and simulation step across 4,096 contacts.
+
+`./tools/check-preview --live` edits the rule, material, image and shader in a temporary copy. It exercises real graphics contexts, bad changes, rollback, stale actions, input and replay. The [preview guide](preview.md) describes the browser and mobile variations. When testing visual behavior, keep the default full draws. A fast batch that only draws its last action cannot detect an invalid draw in a skipped frame.
 
 ## One bug through four lenses
 

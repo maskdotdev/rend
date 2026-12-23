@@ -2,7 +2,7 @@
 
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)
 
-**Milestone 1 works headlessly.** [Play, discover, replay, and retry](playtesting.md) using a single Blood sample. [Evidence and limits](milestone-1.md) cover the native build, portable paths, and a separate agent checking a fix. Milestone 0 has open platform questions. The next visible deliverable is the same game running in a real window with hot reload.
+**Milestone 1 works headlessly.** [Play, discover, replay, and retry](playtesting.md) using a single Blood sample. [Evidence and limits](milestone-1.md) cover the native build, portable paths, and a separate agent checking a fix. Milestone 0 has open platform questions. [Milestone 2](preview.md) runs a second Blood game in real windows with live updates. See the platform limits below.
 
 The stages below depend on evidence. Several can overlap. Estimates should follow measurements of the first working session, the toolchain, and the target devices.
 
@@ -58,6 +58,8 @@ Implement the [session interface](architecture.md#choose-a-small-session-interfa
 **Exit** when a second agent can open the case with no server, reproduce the planted failure, identify the first bad command, fix it, and replay it 100 times. Require the same result when seeking from every valid checkpoint. A missing event, corrupt case, or unmatched reply must fail visibly. A disconnected player must never create a real purchase or network write during playback.
 
 ### 2. See the change in the game
+
+**Working for Wispwake.** [Run the preview](preview.md), change a rule under a held press, then save and independently replay a frame. The [milestone report](milestone-2.md) covers native macOS, Linux in an arm64 VM, Windows x64 under Wine, Chromium, WebKit, iOS Simulator and Android emulator. XCTest and Android system input exercise the mobile touch paths. Physical touchscreens, physical gamepads and Windows on a real Windows installation still need evidence.
 
 Show the same scene on macOS and web first, then iOS and Android. Get Windows and Linux runners in parallel. Save a rule, material, image, or shader. Reload only the affected pieces. Report the revision each target actually presented. Show why an edit that cannot preserve state requires a restart.
 

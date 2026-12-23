@@ -17,7 +17,7 @@ In **Wispwake**, tap the spirits in the order shown above the lake. Try **A D D 
 ./rend dev --stop
 ```
 
-The [preview guide](docs/preview.md) walks through a rule change between a press and a release, replaying a capture offline, fast agent batches and adding iOS Simulator or Android emulator windows. The [frame contract](docs/preview-protocol.md) explains how a host loads a game.
+The [preview guide](docs/preview.md) walks through a rule change between a press and a release, replaying a capture offline, fast agent batches and adding mobile or Windows previews. The [milestone report](docs/milestone-2.md) lists tested platforms, timings and gaps. The [frame contract](docs/preview-protocol.md) explains how a host loads a game.
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
@@ -41,7 +41,7 @@ casefile=examples/targets/cases/wrong-target.rendcase
 ./rend retry "$casefile" --repeat 100 --json
 ```
 
-**Setup** requires a native compiler. Use Xcode Command Line Tools on Apple Silicon with macOS 15+, or Clang 16+ on Linux x86-64 or arm64. The launcher uses Blood 0.0.19. If needed, it downloads the pinned release, verifies its SHA-256, and installs it inside `.rend/`. The development compiler download is about 116–120 MiB. An existing compiler can be selected with `BLOOD=/path/to/blood`, or its official release archive with `BLOOD_ARCHIVE=/path/to/archive.tar.gz`. The first build takes longer than later runs.
+**Setup** requires a native compiler. Use Xcode Command Line Tools on Apple Silicon with macOS 15+, or Clang on Linux x86-64 or arm64. The tested Ubuntu build uses Clang 20. Git fetches the locked Blood packages on the first build. The launcher uses Blood 0.0.19. If needed, it downloads the pinned release, verifies its SHA-256, and installs it inside `.rend/`. The development compiler download is about 116–120 MiB. An existing compiler can be selected with `BLOOD=/path/to/blood`, or its official release archive with `BLOOD_ARCHIVE=/path/to/archive.tar.gz`. The first build takes longer than later runs.
 
 ## Let an agent play Targets
 
@@ -70,8 +70,10 @@ The first tap issues a request for B. After the rewind, the panel cancels the pr
 | Time the replay loop | `./rend bench` |
 | Run the Blood tests and play from an external process | `./tools/check` |
 | Add generated schedules, guarded release tests, a full history, and agent timings | `./tools/check --full` |
+| Test hot reload in a temporary copy and keep the replay files | `./tools/check-preview --live --evidence .rend/qa/runs` |
+| Measure save times and 30 seconds of rendering on both clients | `./tools/check-preview --live --samples 30 --pace 30` |
 
-The check scripts use Python 3.10+. [Playtesting guide](docs/playtesting.md) · [What we measured](docs/milestone-1.md) · [Build order and acceptance tests](docs/roadmap.md)
+The headless checks use Python 3.10+. For live checks, [install the browser driver](docs/preview.md#repeat-the-checks). Run individual [Blood properties and model checks](docs/verification.md#check-a-live-game) while editing.
 
 ## A tap in Blood
 
