@@ -1,0 +1,258 @@
+namespace player
+
+// The loop of a one-button sprite game. It decides when to run the game, draw, save and sleep.
+// The game module owns every rule, and `Host` does the rest. Nothing here allocates.
+
+// From docs/preview-protocol.md.
+const ABI: u32 = 2
+const ANY_TICK: u32 = 0xffffffff
+const OFFSTAGE: u32 = 0xffffffff
+const HELD_POINTER: u64 = 5
+const SUSPENDED: u64 = 10
+const STATE_WORDS: u64 = 32
+
+/// Shortest time between saves while playing, and the same when only time has passed.
+const INPUT_SAVE_NS: u64 = 1000000000
+const IDLE_SAVE_NS: u64 = 5000000000
+/// Longest the screen may refuse frames.
+const BLANK_NS: u64 = 2000000000
+/// Nothing is due while hidden, so only an event matters.
+const HIDDEN_WAIT_NS: u64 = 60000000000
+
+@derive(Copy, Eq)
+enum Op { Render, Down, Up, Cancel, NewGame, Suspend, Resume }
+
+@derive(Copy)
+struct Request { op: Op = Op.Render, ticks: u32 = 0, x: u32 = 0, y: u32 = 0, pointer: u32 = 0 }
+
+@derive(Copy, Eq)
+enum Ending { Quit, Failed { news: News } }
+
+struct Player {
+    /// The accepted frame's checkpoint and results. All zeros asks for a new game and is never saved.
+    frame: [u32; 40] = [0; 40],
+    clock: Clock = Clock {},
+    /// Out of sight. The game has been told, and nothing runs or draws.
+    hidden: bool = false,
+    /// The accepted frame is not on screen.
+    dirty: bool = false,
+    /// Start of the unbroken run of frames that failed to show.
+    blank_since: Option<u64> = Option.None,
+    saved_at: u64 = 0,
+    /// Input was accepted since then.
+    touched: bool = false,
+    /// The last save failed.
+    unsaved: bool = false,
+    /// A new game has replaced one that stopped working while it ran.
+    recovered: bool = false,
+    /// A save was set aside, and the player has yet to be told.
+    notice: bool = false,
+    ending: Option<Ending> = Option.None
+}
+
+fn play() -> i32 needs { Host } {
+    let p = Player {}
+    p.open()
+    while p.ending.is_none() {
+        p.cycle()
+        p.listen()
+    }
+    p.save()
+    if p.ending is .Some(.Failed { news }) {
+        Host.report(news)
+        return 1
+    }
+    0
+}
+
+fn Player.cycle(mut p: Player) needs { Host } {
+    if p.hidden { return }
+    p.advance()
+    p.present()
+    p.save_when_due()
+}
+
+/// Sleeps until a tick is due or an event arrives, then handles every event there is.
+fn Player.listen(mut p: Player) needs { Host } {
+    let wait = if p.hidden { HIDDEN_WAIT_NS } else { p.clock.wait(Host.now()) }
+    while p.ending.is_none() {
+        let .Some(event) = Host.event(wait) else { return }
+        p.handle(event)
+        wait = 0
+    }
+}
+
+fn Player.handle(mut p: Player, event: Event) needs { Host } {
+    match event {
+        .Down { contact } => p.input(Request { op: .Down, x: 480, y: 270, pointer: contact }),
+        // Only its own contact ends a press, so a late release does nothing.
+        .Up { contact } => {
+            if p.frame[HELD_POINTER] == contact {
+                p.input(Request { op: .Up, x: 480, y: 270, pointer: contact })
+            }
+        },
+        .Restart => p.input(Request { op: .NewGame }),
+        .Blur => { if p.frame[HELD_POINTER] != 0 { p.input(cancel(p.frame[HELD_POINTER])) } },
+        .Hide => p.hide(),
+        .Show => p.reveal(),
+        .Damage => { p.dirty = true },
+        .Display => p.clock.set_refresh(Host.refresh()),
+        .Quit => p.end(.Quit),
+    }
+}
+
+/// The first reason wins.
+fn Player.end(mut p: Player, why: Ending) { if p.ending.is_none() { p.ending = .Some(why) } }
+
+// Game
+
+/// Asks the game for a frame without accepting it.
+fn evaluate(publish: bool, r: Request, state: [u32]) -> Option<[u32; 40]> needs { Host } {
+    let words: [u32; 40] = [0; 40]
+    let request: [u32; 8] = [ABI, r.ticks, r.op.code(), r.x, r.y, r.pointer, ANY_TICK, 0]
+    for i in 0..request.len() { words[i] = request[i] }
+    for i in 0..STATE_WORDS { words[request.len() + i] = state[i] }
+    let header: [u32; 40] = [0; 40]
+    if Host.evaluate(publish, words, mut header) { .Some(header) } else { .None }
+}
+
+fn Op.code(op: Op) -> u32 {
+    match op { .Render => 0, .Down => 1, .Up => 2, .Cancel => 3, .NewGame => 4, .Suspend => 6, .Resume => 7 }
+}
+
+fn cancel(pointer: u32) -> Request { Request { op: .Cancel, x: OFFSTAGE, y: OFFSTAGE, pointer } }
+
+/// Moves the game on. A refusal changes nothing.
+fn Player.turn(mut p: Player, r: Request) -> bool needs { Host } {
+    let .Some(next) = evaluate(true, r, p.frame) else { return false }
+    p.frame = next
+    p.dirty = true
+    true
+}
+
+fn Player.input(mut p: Player, r: Request) needs { Host } {
+    if p.hidden || !p.turn(r) { return }
+    p.touched = true
+    if r.op == Op.NewGame { p.clock.restart(Host.now()) }
+}
+
+fn Player.advance(mut p: Player) needs { Host } {
+    let ticks = p.clock.take(Host.now())
+    if ticks == 0 || p.turn(Request { ticks }) { return }
+    if p.recovered {
+        p.end(.Failed { news: .GameFailed })
+        return
+    }
+    p.recovered = true
+    p.start_over()
+}
+
+fn Player.new_game(mut p: Player) needs { Host } {
+    p.frame = [0; 40]
+    if !p.turn(Request {}) { p.end(.Failed { news: .GameFailed }) }
+    p.clock.restart(Host.now())
+}
+
+/// Sets aside the save of a game that cannot go on, and starts a new one.
+fn Player.start_over(mut p: Player) needs { Host } {
+    Host.reject()
+    p.new_game()
+    p.notice = p.ending.is_none()
+}
+
+// Window
+
+fn Player.hide(mut p: Player) needs { Host } {
+    if p.hidden { return }
+    p.turn(Request { op: .Suspend })
+    p.hidden = true
+    p.save()
+}
+
+fn Player.reveal(mut p: Player) needs { Host } {
+    if !p.hidden { return }
+    p.hidden = false
+    p.turn(Request { op: .Resume })
+    p.clock.restart(Host.now())
+    p.blank_since = .None
+    p.dirty = true
+}
+
+/// Draws at most once per cycle, however much changed. A window can refuse a frame while it
+/// changes, so that frame is tried again. One that keeps refusing would stay black.
+fn Player.present(mut p: Player) needs { Host } {
+    if !p.dirty { return }
+    let shown = Host.show()
+    let now = Host.now()
+    if !shown {
+        let since = p.blank_since ?? now
+        p.blank_since = .Some(since)
+        if now - since > BLANK_NS { p.end(.Failed { news: .ScreenFailed }) }
+        return
+    }
+    p.clock.swapped = now
+    p.dirty = false
+    p.blank_since = .None
+    if p.notice {
+        p.notice = false
+        Host.report(.SaveRejected)
+        // The message may have kept the player waiting.
+        p.clock.restart(Host.now())
+    }
+}
+
+// Save
+
+fn Player.open(mut p: Player) needs { Host } {
+    p.clock.set_refresh(Host.refresh())
+    p.saved_at = Host.now()
+    let state: [u32; 32] = [0; 32]
+    match Host.read(mut state) {
+        .Missing => p.new_game(),
+        .Found => { if !p.restore(state) { p.start_over() } },
+        .Broken => p.start_over(),
+        // A game with nowhere to save still plays.
+        .Unavailable => {
+            p.set_unsaved(true)
+            p.new_game()
+        },
+    }
+}
+
+fn Player.restore(mut p: Player, state: [u32]) -> bool needs { Host } {
+    if state[0] == 0 { return false } // All zeros would silently ask for a new game.
+    let .Some(settled) = settle(state) else { return false }
+    p.frame = settled
+    p.clock.restart(Host.now())
+    p.turn(Request {})
+}
+
+/// The same game without its press or suspension. Those also live in a device or a window, which a
+/// save cannot bring back. The game does the ending, so its rules hold, and nothing is published.
+fn settle(state: [u32]) -> Option<[u32; 40]> needs { Host } {
+    let held = state[HELD_POINTER]
+    let next = evaluate(false, if held != 0 { cancel(held) } else { Request {} }, state)?
+    if next[SUSPENDED] != 0 { next = evaluate(false, Request { op: .Resume }, next)? }
+    if next[HELD_POINTER] == 0 && next[SUSPENDED] == 0 { .Some(next) } else { .None }
+}
+
+fn Player.save(mut p: Player) needs { Host } {
+    if p.frame[0] == 0 { return }
+    let free = p.frame[HELD_POINTER] == 0 && p.frame[SUSPENDED] == 0
+    let settled = if free { Option.Some(p.frame) } else { settle(p.frame) }
+    let saved = if settled is .Some(frame) { Host.write(frame[..STATE_WORDS]) } else { false }
+    p.set_unsaved(!saved)
+    p.touched = false
+    p.saved_at = Host.now()
+}
+
+fn Player.save_when_due(mut p: Player) needs { Host } {
+    if Host.now() - p.saved_at >= (if p.touched { INPUT_SAVE_NS } else { IDLE_SAVE_NS }) { p.save() }
+}
+
+/// Tells the player only when it changes.
+fn Player.set_unsaved(mut p: Player, unsaved: bool) needs { Host } {
+    if p.unsaved == unsaved { return }
+    p.unsaved = unsaved
+    Host.report(if unsaved { .SaveFailed } else { .SaveWorks })
+}

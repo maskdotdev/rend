@@ -1,0 +1,50 @@
+namespace player
+
+// Turns time into game ticks, 60 a second. All times are nanoseconds.
+
+const MS_NS: u64 = 1000000
+const TICK_NS: u64 = 1000 * MS_NS / 60
+/// Per call. Any longer backlog is dropped.
+const MAX_TICKS: u64 = 8
+
+@derive(Copy, Eq)
+pub struct Clock {
+    /// Time already simulated.
+    time: u64 = 0,
+    /// When the last frame reached the screen.
+    swapped: u64 = 0,
+    at_120hz: bool = false
+}
+
+/// Includes 119.88 Hz. An unknown rate is 0.
+fn Clock.set_refresh(mut c: Clock, millihertz: u32) { c.at_120hz = millihertz >= 119000 && millihertz <= 121000 }
+
+/// Drops the time that has passed.
+fn Clock.restart(mut c: Clock, now: u64) { c.time = now }
+
+/// When the next tick may run. At 120 Hz, starting too soon after a swap can alternate 8 and 25 ms
+/// frames. Half a tick after it keeps them even, and a second due tick ends the wait.
+fn Clock.due(c: Clock) -> u64 {
+    let next = c.time + TICK_NS
+    if c.at_120hz { std.num.clamp(c.swapped + TICK_NS / 2, next, next + TICK_NS) } else { next }
+}
+
+/// How long until then, rounded up to whole milliseconds. That wakes once per tick, and the clock
+/// carries no error over. It also matters at 119.88 Hz: half a tick ends just before a refresh there,
+/// and a frame ready that early would show too soon.
+fn Clock.wait(c: Clock, now: u64) -> u64 {
+    let left = std.num.max(c.due(), now) - now
+    (left + MS_NS - 1) / MS_NS * MS_NS
+}
+
+/// Takes the ticks to run now, at most 8. The rest of a tick stays for the next call.
+fn Clock.take(mut c: Clock, now: u64) -> u32 {
+    if now < c.due() { return 0 }
+    let ticks = (now - c.time) / TICK_NS
+    if ticks > MAX_TICKS {
+        c.time = now
+        return MAX_TICKS.to_u32()
+    }
+    c.time += ticks * TICK_NS
+    ticks.to_u32()
+}

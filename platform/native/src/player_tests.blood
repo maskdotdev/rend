@@ -1,0 +1,432 @@
+namespace player
+
+// The real loop plays the real Sunskip on a scripted system, where time passes only in a wait or a
+// swap. `World` also checks every call the loop makes, and `fault` keeps the first broken rule.
+
+const MS: u64 = 1000000
+const SECOND: u64 = 1000 * MS
+const FOREVER: u64 = 0xffffffffffffffff
+/// The system was up for a while before the player opened.
+const OPENING: u64 = 5 * SECOND
+
+@derive(Copy)
+priv struct Cue { at: u64, event: Event }
+
+/// From `from` until `to`.
+@derive(Copy)
+priv struct Span { from: u64 = FOREVER, to: u64 = FOREVER }
+
+priv fn Span.has(s: Span, time: u64) -> bool { time >= s.from && time < s.to }
+
+priv struct World {
+    now: u64 = OPENING,
+    script: Vec<Cue> = [],
+    next: u64 = 0,
+    millihertz: u32 = 60000,
+    /// Swaps finish on multiples of this, or at once.
+    vsync: u64 = 0,
+    swap: u64 = 0,
+    /// The system wakes the loop up to this much late.
+    late: u64 = 0,
+    save: Save = Save.Missing,
+    file: [u32; 32] = [0; 32],
+    // When each effect fails.
+    no_screen: Span = Span {},
+    no_ticks: Span = Span {},
+    no_game: Span = Span {},
+    no_disk: Span = Span {},
+
+    published: [u32; 40] = [0; 40],
+    probed: [u32; 40] = [0; 40],
+    hidden: bool = false,
+    visible: u64 = 0,
+    ticks: u64 = 0,
+    wakes: u64 = 0,
+    shows: u64 = 0,
+    last_show: u64 = 0,
+    /// Frames that did not stay for two refreshes.
+    uneven: u64 = 0,
+    writes: u64 = 0,
+    rejects: u64 = 0,
+    news: Vec<News> = [],
+    allocs: u64 = 0,
+    fault: str = ""
+}
+
+priv fn World.expect(mut w: World, ok: bool, rule: str) { if !ok && w.fault == "" { w.fault = rule.clone() } }
+
+priv fn World.pass(mut w: World, time: u64) {
+    w.now += time
+    if !w.hidden { w.visible += time }
+}
+
+priv fn World.event(mut w: World, wait_ns: u64) -> Option<Event> {
+    w.wakes += 1
+    if w.wakes == 1 { w.allocs = std.perf.heap_allocs() }
+    let cue = if w.next < w.script.len() { w.script[w.next] } else { Cue { at: w.now, event: .Quit } }
+    if cue.at > w.now + wait_ns {
+        w.pass(wait_ns + w.wakes * 7 % 5 * w.late / 4)
+        return .None
+    }
+    if cue.at > w.now { w.pass(cue.at - w.now) }
+    w.next += 1
+    if cue.event == Event.Hide { w.hidden = true }
+    if cue.event == Event.Show { w.hidden = false }
+    if cue.event == Event.Quit { w.allocs = std.perf.heap_allocs() - w.allocs }
+    .Some(cue.event)
+}
+
+priv fn World.evaluate(mut w: World, publish: bool, request: [u32]) -> Option<[u32; 40]> {
+    let state = request[8..]
+    let zeros: [u32; 32] = [0; 32]
+    let known = state == zeros || state == w.published[..32] || state == w.probed[..32] || state == w.file
+    w.expect(known, "a frame starts from an accepted one")
+    w.expect(!w.hidden || request[1] == 0, "no time passes while hidden")
+    w.expect(publish || request[1] == 0, "a save does not play on")
+    if w.no_game.has(w.now) || (request[1] > 0 && w.no_ticks.has(w.now)) { return .None }
+    let header: [u32; 40] = [0; 40]
+    if rend.step<sunskip.Run>(request, mut header) != 1 { return .None }
+    w.ticks += request[1].to_u64()
+    if publish { w.published = header } else { w.probed = header }
+    .Some(header)
+}
+
+priv fn World.show(mut w: World) -> bool {
+    w.expect(!w.hidden, "nothing draws while hidden")
+    w.expect(w.published[0] != 0, "only a published frame is shown")
+    if w.no_screen.has(w.now) { return false }
+    w.pass(if w.vsync != 0 { w.vsync - w.now % w.vsync } else { w.swap })
+    w.shows += 1
+    // Skip the frames in which the pace settles.
+    if w.shows > 5 && w.vsync != 0 && (w.now - w.last_show) / w.vsync != 2 { w.uneven += 1 }
+    w.last_show = w.now
+    true
+}
+
+priv fn World.write(mut w: World, state: [u32]) -> bool {
+    w.expect(state.len() == 32 && state[0] == 3, "a save has a schema")
+    w.expect(state[4] == 0 && state[5] == 0 && state[10] == 0, "a save holds no press or suspension")
+    w.expect(state[1] == w.published[1] && state[3] == w.published[3], "a save is the accepted frame")
+    if w.no_disk.has(w.now) { return false }
+    w.writes += 1
+    w.save = .Found
+    for i in 0..32 { w.file[i] = state[i] }
+    true
+}
+
+priv layer Scripted(m: view std.sync.Mutex<World>): Host {
+    fn now() -> u64 { m.with { mut w => w.now } }
+    fn event(wait_ns: u64) -> Option<Event> { m.with { mut w => w.event(wait_ns) } }
+    fn refresh() -> u32 { m.with { mut w => w.millihertz } }
+    fn evaluate(publish: bool, request: [u32], mut header: [u32]) -> bool {
+        let .Some(words) = m.with { mut w => w.evaluate(publish, request) } else {
+            header[0] = 0xdeadbeef // The loop must not read a refused frame.
+            return false
+        }
+        for i in 0..words.len() { header[i] = words[i] }
+        true
+    }
+    fn show() -> bool { m.with { mut w => w.show() } }
+    fn read(mut state: [u32]) -> Save {
+        let file = m.with { mut w => w.file }
+        for i in 0..file.len() { state[i] = file[i] }
+        m.with { mut w => w.save }
+    }
+    fn write(state: [u32]) -> bool { m.with { mut w => w.write(state) } }
+    fn reject() {
+        m.with { mut w =>
+            w.rejects += 1
+            w.save = .Missing
+        }
+    }
+    fn report(news: News) { m.with { mut w => w.news.push(news) } }
+}
+
+/// Plays the script, then quits. Returns the exit status and what is left of the world.
+priv fn run_world(move w: World) -> (i32, World) {
+    let m = std.sync.Mutex.new(move w)
+    let status: i32 = 0
+    provide { Scripted(m) } { status = play() }
+    (status, std.sync.Mutex.into_inner(move m))
+}
+
+/// `at` counts from the start of the world.
+priv fn cue(at: u64, event: Event) -> Cue { Cue { at: OPENING + at, event } }
+
+const TAP: Event = Event.Down { contact: MOUSE }
+const LIFT: Event = Event.Up { contact: MOUSE }
+
+/// A checkpoint after 50 ticks of play, with the button and the window as given.
+priv fn sample(pointer: u32, suspended: u32) -> [u32; 32] {
+    let state: [u32; 32] = [0; 32]
+    let words: [u32; 15] = [
+        3, 50, 0, 7, if pointer != 0 { 1 } else { 0 }, pointer, 1, 40, 0, 0, suspended, 0, 0, 5000, 3840,
+    ]
+    for i in 0..words.len() { state[i] = words[i] }
+    state
+}
+
+test "the numbers are those of bridge.h" {
+    let events: [Option<Event>; 15] = [
+        .None, .Some(.Down { contact: 1 }), .Some(.Up { contact: 1 }), .Some(.Down { contact: 3 }),
+        .Some(.Up { contact: 3 }), .Some(.Down { contact: 4 }), .Some(.Up { contact: 4 }), .Some(.Restart),
+        .Some(.Blur), .Some(.Hide), .Some(.Show), .Some(.Damage), .Some(.Quit), .Some(.Display), .None,
+    ]
+    for i in 0..15u32 { assert event_from(i) == events[i.to_u64()] }
+    let saves: [Save; 4] = [.Missing, .Found, .Broken, .Unavailable]
+    for i in 0..4u32 { assert save_from(i) == saves[i.to_u64()] }
+    let news: [News; 5] = [.SaveFailed, .SaveWorks, .SaveRejected, .GameFailed, .ScreenFailed]
+    for i in 0..5u32 { assert news[i.to_u64()].code() == i + 1 }
+}
+
+test "a second of play is sixty ticks and frames, without allocating" {
+    let (status, w) = run_world(World { script: [cue(20 * MS, TAP), cue(90 * MS, LIFT), cue(SECOND + MS, .Quit)] })
+    assert w.fault == "" && status == 0
+    assert w.ticks == 60 && w.published[1] == 60 && w.published[6] == 1
+    // The first frame and the two inputs are drawn at once.
+    assert w.shows == 63
+    assert w.allocs == 0
+    assert w.news.is_empty()
+}
+
+test "a 120 Hz screen gets an even 60 frames a second from any start" {
+    let unpaced: u64 = 0
+    for hertz in [119880u32, 120000] {
+        let vsync = 1000000000000 / hertz.to_u64()
+        for phase in 0..16u64 {
+            // The same screen, first with its rate known and then without.
+            for millihertz in [hertz, 0] {
+                let (_, w) = run_world(
+                    World { now: OPENING + phase * MS / 2, millihertz, vsync, late: 2 * MS, script: [cue(3 * SECOND, .Quit)] }
+                )
+                assert w.fault == "" && w.ticks >= 178 && w.ticks <= 181
+                if millihertz == 0 {
+                    unpaced = std.num.max(unpaced, w.uneven)
+                } else {
+                    // The small difference in rates costs an odd frame now and then.
+                    assert w.uneven <= 2
+                }
+            }
+        }
+    }
+    // The test would notice if the pacing were gone.
+    assert unpaced > 20
+}
+
+test "the clock keeps the rest of a tick, drops a long backlog and evens out 120 Hz" {
+    let c = Clock { time: 1000 }
+    // 16.67 ms, rounded up.
+    assert c.due() == 1000 + TICK_NS && c.wait(1000) == 17 * MS && c.wait(1000 + TICK_NS - 1) == MS
+    assert c.take(1000 + TICK_NS - 1) == 0
+    assert c.take(1000 + 2 * TICK_NS + 5) == 2 && c.time == 1000 + 2 * TICK_NS
+    assert c.wait(c.time + TICK_NS + 9) == 0
+    let backlog = c
+    assert c.take(c.time + 8 * TICK_NS) == 8
+    assert backlog.take(backlog.time + 9 * TICK_NS) == 8 && backlog.time == c.time + TICK_NS
+    let fast = Clock { time: 100 * TICK_NS }
+    for rate in [0u32, 60000, 118999, 121001, 144000] {
+        fast.set_refresh(rate)
+        assert !fast.at_120hz
+    }
+    fast.set_refresh(119880)
+    assert fast.due() == fast.time + TICK_NS
+    fast.swapped = fast.time + TICK_NS - 100
+    assert fast.due() == fast.swapped + TICK_NS / 2 && fast.take(fast.due() - 1) == 0
+    fast.swapped = fast.time + 3 * TICK_NS
+    assert fast.due() == fast.time + 2 * TICK_NS && fast.take(fast.time + 2 * TICK_NS) == 2
+}
+
+test "a storm of damage is one redraw" {
+    let script = [cue(5 * MS, .Damage) for _ in 0..1000]
+    script.push(cue(10 * MS, .Quit))
+    let (_, w) = run_world(World { script: move script })
+    assert w.fault == "" && w.shows == 2 && w.ticks == 0
+}
+
+test "a hidden game sleeps, and returns where it was" {
+    let away: Vec<Cue> = [
+        cue(100 * MS, TAP), cue(200 * MS, .Hide), cue(300 * MS, .Hide), cue(400 * MS, TAP), cue(500 * MS, .Restart),
+        cue(600 * MS, .Damage), cue(600 * SECOND, .Show), cue(600 * SECOND, .Show), cue(600 * SECOND + 100 * MS, LIFT),
+        cue(600 * SECOND + 200 * MS, .Quit),
+    ]
+    let (status, w) = run_world(World { script: move away })
+    assert w.fault == "" && status == 0
+    // 200 ms on each side, and nothing for the ten minutes between.
+    assert w.ticks >= 22 && w.ticks <= 24
+    assert w.published[6] == 1 && w.published[5] == 0 && w.published[10] == 0
+    assert w.wakes < 80
+}
+
+test "leaving while hidden keeps the game that was on screen" {
+    let (_, w) = run_world(World { script: [cue(100 * MS, TAP), cue(200 * MS, .Hide), cue(9 * SECOND, .Quit)] })
+    assert w.fault == "" && w.save == Save.Found
+    assert w.published[10] == 1 && w.file[10] == 0 && w.file[1] == w.published[1] && w.file[6] == 1
+}
+
+test "saves come a second after input, else every five, and on exit" {
+    let (_, idle) = run_world(World { script: [cue(11 * SECOND, .Quit)] })
+    assert idle.fault == "" && idle.writes == 3
+    let (_, held) = run_world(World { script: [cue(2 * SECOND, TAP), cue(3 * SECOND, .Quit)] })
+    assert held.fault == "" && held.writes == 2
+    // The press is still down on screen, and only the save lets go.
+    assert held.published[5] == MOUSE && held.file[5] == 0
+}
+
+test "a full disk is reported once, and so is its end" {
+    let no_disk = Span { from: 0, to: 13 * SECOND }
+    let (status, w) = run_world(World { no_disk, script: [cue(22 * SECOND, .Quit)] })
+    assert w.fault == "" && status == 0
+    assert w.news == [News.SaveFailed, News.SaveWorks]
+    let (_, nowhere) = run_world(World { save: .Unavailable, no_disk: Span { from: 0 }, script: [cue(SECOND + MS, .Quit)] })
+    assert nowhere.fault == "" && nowhere.news == [News.SaveFailed] && nowhere.rejects == 0 && nowhere.ticks == 60
+}
+
+test "a save continues without its press or suspension" {
+    for file in [sample(0, 0), sample(SPACE_KEY, 0), sample(0, 1)] {
+        let (_, w) = run_world(World { save: .Found, file, script: [cue(MS, .Quit)] })
+        assert w.fault == "" && w.rejects == 0 && w.news.is_empty()
+        assert w.published[..32] == sample(0, 0) && w.file == sample(0, 0)
+    }
+}
+
+test "a save the game refuses is set aside" {
+    let strange = sample(0, 0)
+    strange[11] = 36
+    let later = sample(0, 0)
+    later[0] = 4
+    let empty: [u32; 32] = [0; 32]
+    let worlds = [World { save: .Found, file } for file in [strange, later, empty]]
+    worlds.push(World { save: .Broken })
+    for world in move worlds {
+        world.script = [cue(SECOND, .Quit)]
+        let (status, w) = run_world(move world)
+        assert w.fault == "" && status == 0 && w.rejects == 1
+        assert w.news == [News.SaveRejected] && w.published[3] == 0 && w.file[..32] == w.published[..32]
+    }
+}
+
+test "a game that breaks starts over once" {
+    // Just long enough for one tick.
+    let once = Span { from: 6 * SECOND, to: 6 * SECOND + TICK_NS }
+    let (status, w) = run_world(World { no_ticks: once, script: [cue(3 * SECOND, .Quit)] })
+    assert w.fault == "" && status == 0
+    assert w.rejects == 1 && w.news == [News.SaveRejected] && w.published[1] < 125
+    let (failed, broken) = run_world(World { no_ticks: Span { from: 6 * SECOND }, script: [cue(3 * SECOND, .Quit)] })
+    assert broken.fault == "" && failed == 1 && broken.now < 7 * SECOND
+    assert broken.rejects == 1 && broken.news == [News.SaveRejected, News.GameFailed]
+    // Without a new game there is nothing to save.
+    let (none, silent) = run_world(World { no_game: Span { from: 0 }, script: [cue(3 * SECOND, .Quit)] })
+    assert silent.fault == "" && none == 1 && silent.news == [News.GameFailed]
+    assert silent.writes == 0 && silent.shows == 0
+}
+
+test "refused input changes nothing" {
+    let no_game = Span { from: 5 * SECOND + 101 * MS, to: 5 * SECOND + 109 * MS }
+    let (status, w) = run_world(World { no_game, script: [cue(105 * MS, TAP), cue(108 * MS, .Quit)] })
+    assert w.fault == "" && status == 0 && w.rejects == 0 && w.published[6] == 0 && w.published[5] == 0
+}
+
+test "a screen that stays black ends the game, and a short refusal does not" {
+    let (status, w) = run_world(World { no_screen: Span { from: 6 * SECOND }, script: [cue(60 * SECOND, .Quit)] })
+    assert w.fault == "" && status == 1
+    assert w.now > 8 * SECOND && w.now < 8 * SECOND + 100 * MS
+    assert w.wakes < 200 && w.news == [News.ScreenFailed] && w.save == Save.Found
+    let short = Span { from: 6 * SECOND, to: 7 * SECOND + 900 * MS }
+    let (kept, back) = run_world(World { no_screen: short, script: [cue(5 * SECOND, .Quit)] })
+    assert back.fault == "" && kept == 0 && back.news.is_empty()
+}
+
+// Who holds the button. The model says so by hand, and the loop is compared after every edge.
+
+@derive(Copy, Eq, Hash)
+priv struct Button { finger: u32, hidden: bool }
+
+@derive(Copy)
+priv struct Hands {}
+
+impl verify.Model<Button, Event> for Hands {
+    fn init(_m: Self, mut out: Vec<Button>) { out.push(Button { finger: 0, hidden: false }) }
+    fn actions(_m: Self, _s: Button, mut out: Vec<Event>) {
+        for contact in [MOUSE, SPACE_KEY, UP_KEY] {
+            out.push(Event.Down { contact })
+            out.push(Event.Up { contact })
+        }
+        for event in [Event.Restart, Event.Blur, Event.Hide, Event.Show, Event.Damage, Event.Display] { out.push(event) }
+    }
+    fn step(_m: Self, s: Button, event: Event) -> Option<Button> {
+        .Some(match event {
+            .Down { contact } => if s.finger == 0 && !s.hidden { Button { finger: contact, ..s } } else { s },
+            .Up { contact } => if s.finger == contact { Button { finger: 0, ..s } } else { s },
+            .Restart | .Blur => Button { finger: 0, ..s },
+            .Hide => Button { finger: 0, hidden: true },
+            .Show => Button { hidden: false, ..s },
+            .Damage | .Display | .Quit => s,
+        })
+    }
+}
+
+impl verify.Named<Event> for Hands {
+    fn action_name(_m: Self, event: Event) -> str {
+        match event {
+            .Down { contact } => "down $contact", .Up { contact } => "up $contact", .Restart => "restart",
+            .Blur => "blur", .Hide => "hide", .Show => "show", .Damage => "damage", .Quit => "quit",
+            .Display => "display",
+        }
+    }
+}
+
+/// Replays the events so far through `play`, so each edge also covers the loop around it.
+priv struct Desk { events: Vec<Event>, fault: bool = false }
+
+impl verify.Sut<Button, Event> for Desk {
+    fn reset(mut sut: Self) { sut.events.clear() }
+    fn apply(mut sut: Self, event: Event) fails { verify.Refused } { sut.events.push(event) }
+    fn observe(sut: Self) -> Button {
+        let script: Vec<Cue> = []
+        for event in sut.events { script.push(cue((script.len() + 1) * 20 * MS, event)) }
+        let (status, w) = run_world(World { script: move script })
+        assert w.fault == "" && status == 0
+        Button { finger: w.published[5], hidden: w.published[10] == 1 }
+    }
+}
+
+test "only its own contact holds and releases the button" {
+    let spec = verify.spec<Hands, Button, Event>(Hands {})
+    let space = spec.explore(.{ name: "one button" })
+    assert space.is_exhausted()
+    let desk = Desk { events: [] }
+    spec.conform(space, mut desk, .{ name: "one button" })
+}
+
+/// Any session, with swaps of up to 40 ms and a spell without a disk or a screen.
+priv fn session(mut t: std.Tape) -> bool {
+    let events: [Event; 14] = [
+        TAP, LIFT, TAP, LIFT, .Down { contact: SPACE_KEY }, .Up { contact: SPACE_KEY }, .Down { contact: UP_KEY },
+        .Up { contact: UP_KEY }, .Restart, .Blur, .Hide, .Show, .Damage, .Display,
+    ]
+    let script: Vec<Cue> = []
+    let at: u64 = 0
+    let restarts: u64 = 1
+    for _ in 0..40 {
+        at += t.pick(4) * t.pick(400) * MS
+        let event = events[t.pick(14)]
+        if event == Event.Restart || event == Event.Show { restarts += 1 }
+        script.push(cue(at, event))
+    }
+    let from = 5 * SECOND + t.pick(20) * SECOND
+    let world = World {
+        script: move script, millihertz: [0u32, 60000, 120000][t.pick(3)], swap: t.pick(41) * MS,
+        no_disk: Span { from, to: from + 6 * SECOND }, no_screen: Span { from, to: from + SECOND }
+    }
+    let (status, w) = run_world(move world)
+    if w.fault != "" || status != 0 || w.rejects != 0 { return false }
+    // Every tick was paid for by time in sight, and only a fresh start may waste some.
+    let played = w.ticks * TICK_NS
+    let kept = played <= w.visible && w.visible - played <= restarts * 3 * TICK_NS + 41 * MS
+    // It wakes for a tick or an event, and never spins.
+    kept && w.wakes <= 2 * w.ticks + 2 * 41 + w.now / HIDDEN_WAIT_NS + w.shows + 60
+}
+
+test "any session keeps the rules, its time and its sleep" {
+    verify.property(seed: 7, trials: 200) { mut t => session(mut t) }
+}

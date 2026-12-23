@@ -1,0 +1,84 @@
+namespace player
+
+// The system as the loop sees it. `bridge.h` is the C side. Its numbers stay in this file.
+
+@derive(Copy, Eq)
+pub enum Event { Down { contact: u32 }, Up { contact: u32 }, Restart, Blur, Hide, Show, Damage, Quit, Display }
+
+@derive(Copy, Eq)
+pub enum Save { Missing, Found, Broken, Unavailable }
+
+@derive(Copy, Eq)
+pub enum News { SaveFailed, SaveWorks, SaveRejected, GameFailed, ScreenFailed }
+
+/// Contact ids, as in `platform/export/main.c`. Whatever can hold a press has its own, so nothing
+/// else can end it.
+const MOUSE: u32 = 1
+const SPACE_KEY: u32 = 3
+const UP_KEY: u32 = 4
+
+service Host {
+    /// Monotonic nanoseconds.
+    fn now() -> u64
+    /// The next event, or `.None` once `wait_ns` has passed.
+    fn event(wait_ns: u64) -> Option<Event>
+    /// Millihertz, or 0 if unknown.
+    fn refresh() -> u32
+    /// Runs the game once. Only success fills `header`, and only a published frame can be shown.
+    fn evaluate(publish: bool, request: [u32], mut header: [u32]) -> bool
+    /// Puts the published frame on screen. It may fail while the window changes.
+    fn show() -> bool
+    fn read(mut state: [u32]) -> Save
+    fn write(state: [u32]) -> bool
+    /// Sets the save aside.
+    fn reject()
+    fn report(news: News)
+}
+
+extern service Native {
+    fn now() -> u64 = "rp_now";
+    fn event(wait_ns: u64) -> u32 = "rp_event";
+    fn refresh() -> u32 = "rp_refresh";
+    fn evaluate(publish: u32, request: [u32], mut header: [u32]) -> u32 = "rp_evaluate";
+    fn show() -> u32 = "rp_show";
+    fn read(mut state: [u32]) -> u32 = "rp_read";
+    fn write(state: [u32]) -> u32 = "rp_write";
+    fn reject() = "rp_reject";
+    fn report(code: u32) = "rp_report";
+}
+
+layer Bridge: Host needs { Native } {
+    fn now() -> u64 { Native.now() }
+    fn event(wait_ns: u64) -> Option<Event> { event_from(Native.event(wait_ns)) }
+    fn refresh() -> u32 { Native.refresh() }
+    fn evaluate(publish: bool, request: [u32], mut header: [u32]) -> bool {
+        Native.evaluate(if publish { 1 } else { 0 }, request, mut header) == 1
+    }
+    fn show() -> bool { Native.show() == 1 }
+    fn read(mut state: [u32]) -> Save { save_from(Native.read(mut state)) }
+    fn write(state: [u32]) -> bool { Native.write(state) == 1 }
+    fn reject() { Native.reject() }
+    fn report(news: News) { Native.report(news.code()) }
+}
+
+/// Runs the player until it closes. Returns 0, or 1 if something failed.
+@export("rp_run")
+pub fn run() -> i32 { provide { Native, Bridge } { play() } }
+
+fn event_from(code: u32) -> Option<Event> {
+    match code {
+        1 => .Some(.Down { contact: MOUSE }), 2 => .Some(.Up { contact: MOUSE }),
+        3 => .Some(.Down { contact: SPACE_KEY }), 4 => .Some(.Up { contact: SPACE_KEY }),
+        5 => .Some(.Down { contact: UP_KEY }), 6 => .Some(.Up { contact: UP_KEY }),
+        7 => .Some(.Restart), 8 => .Some(.Blur), 9 => .Some(.Hide), 10 => .Some(.Show),
+        11 => .Some(.Damage), 12 => .Some(.Quit), 13 => .Some(.Display), _ => .None,
+    }
+}
+
+fn save_from(code: u32) -> Save {
+    match code { 0 => .Missing, 1 => .Found, 2 => .Broken, _ => .Unavailable }
+}
+
+fn News.code(n: News) -> u32 {
+    match n { .SaveFailed => 1, .SaveWorks => 2, .SaveRejected => 3, .GameFailed => 4, .ScreenFailed => 5 }
+}
