@@ -1,7 +1,8 @@
 // No build, SDK, browser or server. Open the packages as delivered and replay each one.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
+import { MAX_MODULE_BYTES } from "../../platform/web/game.mjs"
 import { playCorpus } from "./corpus.mjs"
 import { smoke } from "./project.mjs"
 
@@ -13,12 +14,8 @@ export function* inspect(project, packages, run) {
   const jobs = packages.map(({ target, arch, artifact, sha256 }) => ({
     target, artifact, sha256, wasm: Boolean(sha256), player: target === "web" ? undefined : [arch, project.title],
   }))
-  // Allow for receipts and base64 modules. Native players accept up to 8 MiB
-  // unpacked. The web page already contains its entire module in base64.
-  let maxBuffer = MiB
-  for (const job of jobs) {
-    if (job.wasm) maxBuffer += job.target === "web" ? statSync(job.artifact).size : 12 * MiB
-  }
+  // Leave room for receipt fields plus each player's module in base64.
+  const maxBuffer = MiB + jobs.length * 4 * Math.ceil(MAX_MODULE_BYTES / 3)
   const output = run("python3", ["tools/export/measure.py", "--batch"], { input: JSON.stringify(jobs), maxBuffer })
   const lines = output.trimEnd().split("\n")
   if (lines.length !== jobs.length) throw Error(`measure.py answered ${lines.length} of ${jobs.length} packages`)

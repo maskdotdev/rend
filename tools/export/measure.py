@@ -57,6 +57,11 @@ def require(passed, message):
         raise ValueError(message)
 
 
+def check_module_size(size):
+    # MAX_MODULE_BYTES in platform/web/game.mjs and platform/portable/interpreter.c.
+    require(0 < size <= 8 << 20, "game.wasm must be 1 byte to 8 MiB unpacked")
+
+
 def identify(contents):
     missing = [name for name in REQUIRED if name not in contents]
     require(not missing, f"missing game files: {', '.join(missing)}")
@@ -80,6 +85,8 @@ def decode(name, value):
     # Encoding again also catches stray padding and unused bits.
     require(data is not None and base64.b64encode(data).decode() == value,
             f"cartridge file {name!r} is not canonical base64")
+    if name == "game.wasm":
+        check_module_size(len(data))
     return data
 
 
@@ -150,8 +157,7 @@ def measure_archive(target, data, payload_out=None, player=None):
             file = name[inside.end():]
             require(file in ("", NOTICES, *GAME_FILES), f"unexpected {name!r} in the game folder")
             if file == "game.wasm":
-                # MAX_MODULE_BYTES in platform/portable/interpreter.c applies after extraction.
-                require(0 < entry.file_size <= 8 << 20, "native game.wasm must be 1 byte to 8 MiB unpacked")
+                check_module_size(entry.file_size)
             unpacked = archive.read(entry)
             expanded += len(unpacked)
             if file in GAME_FILES:

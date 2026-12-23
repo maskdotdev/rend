@@ -171,12 +171,14 @@ class Measure(unittest.TestCase):
             with self.subTest(name=name):
                 self.refuse("linux", self.export("linux", extra=[(name, b"sunskip")]), reason)
 
-    def test_native_module_must_fit_the_interpreter_even_when_it_compresses_well(self):
+    def test_module_must_fit_both_players_even_when_it_compresses_well(self):
         limit = 8 << 20
         for n in (0, limit + 1):
-            data = self.export("linux", {**SUNSKIP, "game.wasm": bytes(n)})
+            game = {**SUNSKIP, "game.wasm": bytes(n)}
+            data = self.export("linux", game)
             self.assertLess(len(data), 16 * 1024)
-            self.refuse("linux", data, "native game.wasm")
+            self.refuse("linux", data, "8 MiB unpacked")
+            self.refuse("web", page(cartridge(game)), "8 MiB unpacked")
         accepted = self.export("linux", {**SUNSKIP, "game.wasm": bytes(limit)})
         self.assertEqual(self.measure("linux", accepted)["files"][0]["bytes"], limit)
 
