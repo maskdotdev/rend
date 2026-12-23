@@ -33,7 +33,7 @@ The SDL build stays in `macos-arm64/`. The new one lives in `macos-arm64-blood/`
 ## Repeat the checks
 
 ~~~sh
-# 16 tests in Blood, including a state model and 200 generated sessions
+# Includes the player state model, 200 generated sessions and display contention
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test platform/native --format=compact
 
 # Both signed packages, 100 corpus runs each, simulated player, disk and window input

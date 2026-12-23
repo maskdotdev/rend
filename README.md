@@ -34,6 +34,7 @@ For web exports add Bun, Python 3.9+ and Node.js 22.16+ to the Blood and Wasm to
 
 ```sh
 ./rend export sunskip --targets macos,web,android
+./rend export sunskip --target macos --player light
 ./rend export sunskip --target macos --player blood
 ./rend export wispwake --target windows
 ./rend help export
@@ -41,7 +42,9 @@ For web exports add Bun, Python 3.9+ and Node.js 22.16+ to the Blood and Wasm to
 
 Every build includes a receipt. The [export guide](docs/milestone-6.md) covers creating another game, playing the packaged code, measuring size, testing an upgrade and switching on the perspective demo.
 
-On Apple silicon, `--player blood` builds [Rend’s lightweight Mac player](docs/milestone-7.md) for one-button sprite games. Use `--player both` to build it beside the default SDL player from the same game files. Run `./tools/check-platform` to play the packaged module through the Blood loop in simulated time, or add `--live --benchmark --evidence .rend/qa/runs` to compare the windows on your Mac.
+On Apple silicon, **`--player light`** draws Sunskip in Blood and checks [its memory budget](examples/sunskip/memory.json) before packaging. Unzip the download and open `Sunskip.app`. Run `./tools/check-light --live --evidence .rend/qa/runs` to check the signed app against the **10 MiB** limit. The [light player guide](docs/milestone-8.md) explains the sprite grid, memory limits and how to replay a measurement.
+
+For the [Blood loop with OpenGL](docs/milestone-7.md), use `--player blood`. Use `--player both` to build it beside the default SDL player from the same game files. Run `./tools/check-platform` to play the packaged module through the Blood loop in simulated time, or add `--live --benchmark --evidence .rend/qa/runs` to compare the windows on your Mac.
 
 ## Update an installed game
 

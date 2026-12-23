@@ -111,6 +111,12 @@ Produce actual desktop, web, and mobile game exports from a clean checkout. Run 
 
 **Exit check** requires a real jump and save transfer in both directions, identical pixels at shared sample ticks and independent replay of every measured gameplay swap. Keep the default player available for games outside this profile.
 
+### 8. Run Sunskip below 10 MiB
+
+**[The light player](milestone-8.md)** draws into small shared buffers with a Blood sprite renderer. A game declares its limits in `memory.json`. The exporter checks the fixed buffers, starts the interpreter and plays the game before it replaces a package. Use `--player light` on Apple silicon. Shader games keep their current renderer.
+
+**Exit check** requires the same 303 frames as the OpenGL reference, a headless peak below 1,363,148 bytes and three independent foreground games with each active median and peak strictly below 10 MiB. Replay the saved measurements against the ZIP and current project limits with `./tools/check-light --verify DIR --live`.
+
 ## Proposed budgets to test
 
 Use these initial thresholds for design reviews. The hard requirement is to budget all three dimensions of slimness. Pick an actual modest phone, reference workstation, browser version, screen resolution, and fixed scene before converting these numbers into release gates. Record device temperature, power mode, toolchain, and revision.
