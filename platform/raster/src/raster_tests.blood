@@ -141,6 +141,21 @@ test "rows of any length, and texels cut by either edge, match the shaders" {
     assert dst == model(frame, palette, texels)
 }
 
+test "a clear block is skipped only when all four alphas are zero" {
+    let colors: [u32; 256] = [0x00ffffff; 256]
+    colors[1] = 0x01ffffff
+    for i in 0..4u64 {
+        let row: [u8; 8] = [0; 8]
+        row[4 + i] = 1
+        let dst: [u32; 8] = [BLACK; 8]
+        copy(row, colors, mut dst)
+        for j in 0..8u64 {
+            let expected = if j == 4 + i { 0xff010101u32 } else { BLACK }
+            assert dst[j] == expected
+        }
+    }
+}
+
 test "blending is exact for every alpha, color and pixel" {
     let wrong: u64 = 0
     for a in 0..256u32 {

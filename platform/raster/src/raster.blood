@@ -152,7 +152,8 @@ fn copy(row: [u8], colors: [u32; 256], mut dst: [u32]) {
     for i in blocks * 4..row.len() { dst[i] = over(colors[row[i].to_u64()], dst[i]) }
 }
 
-/// Most blocks are opaque. The others blend all four pixels, which costs less than a branch each.
+/// Most blocks are opaque, and most others are clear. The rest, at the edges of a shape, blend all
+/// four pixels, which costs less than a branch each.
 @inline
 fn copy_block(row: [u8], colors: [u32; 256], mut dst: [u32]) {
     let a = colors[row[0].to_u64()]
@@ -164,7 +165,7 @@ fn copy_block(row: [u8], colors: [u32; 256], mut dst: [u32]) {
         dst[1] = b
         dst[2] = c
         dst[3] = d
-    } else {
+    } else if (a | b | c | d) >> 24 != 0 {
         dst[0] = over(a, dst[0])
         dst[1] = over(b, dst[1])
         dst[2] = over(c, dst[2])

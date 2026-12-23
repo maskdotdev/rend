@@ -3,6 +3,7 @@
 //
 //   light-frames game.wasm atlas.r8 | shasum -a 256
 //
+// Also times each draw once in real time, for one line on stderr. The game never sees that clock.
 // Build raster.draw with --rt-prefix raster, so its runtime can sit beside the player's.
 #include "../platform/native/bridge.h"
 #include "../platform/raster/raster.h"
@@ -10,8 +11,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define MS 1000000ull
+#define SHOWS 303
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAILED line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
 
 extern int32_t blood_last_trap_code(void);
@@ -27,6 +30,7 @@ static uint64_t now;
 static size_t cue;
 static uint32_t shows, frames[2][REND_WORDS], *shown = frames[0], *next = frames[1];
 static uint32_t pixels[RP_RASTER_PIXELS];
+static uint64_t took[SHOWS]; // Nanoseconds in rp_raster, by frame.
 static struct { uint32_t palette[RP_RASTER_COLORS]; uint8_t texels[RP_RASTER_TEXELS]; } atlas; // As in the file.
 
 uint64_t rp_now(void) { return now; }
@@ -48,8 +52,12 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
 uint32_t rp_show(void) {
     // The title, the start, ticks 1 to 125, the jump at 125, then 126 to 300.
     CHECK(shown[1] == (shows < 2 ? 0 : shows < 127 ? shows - 1 : shows - 2));
-    CHECK(rp_raster(shown, REND_WORDS, atlas.palette, RP_RASTER_COLORS, atlas.texels, RP_RASTER_TEXELS,
-                    pixels, RP_RASTER_PIXELS) == 1 && raster_last_trap_code() == 0);
+    CHECK(shows < SHOWS);
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    uint32_t drawn = rp_raster(shown, REND_WORDS, atlas.palette, RP_RASTER_COLORS, atlas.texels, RP_RASTER_TEXELS,
+                               pixels, RP_RASTER_PIXELS);
+    took[shows] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    CHECK(drawn == 1 && raster_last_trap_code() == 0);
     CHECK(fwrite(pixels, sizeof pixels, 1, stdout) == 1);
     shows++;
     return 1;
@@ -58,6 +66,13 @@ uint32_t rp_read(uint32_t *state, size_t count) { (void)state, (void)count; retu
 uint32_t rp_write(const uint32_t *state, size_t count) { (void)state; return count == REND_STATE; }
 void rp_reject(void) { CHECK(!"no save to reject"); }
 void rp_report(uint32_t code) { fprintf(stderr, "the player reported %u\n", code); exit(1); }
+
+static int ascending(const void *left, const void *right) {
+    uint64_t a = *(const uint64_t *)left, b = *(const uint64_t *)right;
+    return (a > b) - (a < b);
+}
+// Nearest rank: of n sorted draws after the first, take number ceil(percent * n / 100), counting from 1.
+static double rank_us(size_t percent) { return took[(percent * (SHOWS - 1) + 99) / 100] / 1e3; }
 
 int main(int argc, char **argv) {
     char err[REND_ERROR];
@@ -68,7 +83,10 @@ int main(int argc, char **argv) {
     game = game_load(argv[1], err);
     if (!game) { fprintf(stderr, "%s\n", err); return 1; }
     CHECK(rp_run() == 0 && blood_last_trap_code() == 0);
-    CHECK(shows == 303 && shown[1] == 300 && shown[2] == 1 && shown[6] == 2); // One crab cleared, then a crash.
+    CHECK(shows == SHOWS && shown[1] == 300 && shown[2] == 1 && shown[6] == 2); // One crab cleared, then a crash.
     game_destroy(game);
     CHECK(fflush(stdout) == 0);
+    qsort(took + 1, SHOWS - 1, sizeof *took, ascending);
+    fprintf(stderr, "Blood raster only, no display: first %.1f us, next %d median %.1f us, p95 %.1f us, p99 %.1f us\n",
+            took[0] / 1e3, SHOWS - 1, rank_us(50), rank_us(95), rank_us(99));
 }
