@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import vm from 'node:vm'
 import { assemble } from '../tools/ota/install.mjs'
 
@@ -37,7 +37,7 @@ const MOVED = {
   },
 }
 const WORKER = 'platform/shell/sw.js'
-const ALL_SOURCES = [...new Set([...NATIVE, ...WEB, ...Object.values(MOVED).flatMap(moved => Object.values(moved))])]
+const SOURCES = new Set([...NATIVE, ...WEB, ...Object.values(MOVED).flatMap(Object.values), WORKER])
 
 const text = value => new TextEncoder().encode(value)
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -78,13 +78,12 @@ function put(root, name, content) {
   writeFileSync(join(root, name), content)
 }
 
-/// A repository of stand-ins with the real worker template, and files that must never ship.
+/// A repository of the real sources, and files that must never ship.
 async function setup(t) {
   const parent = realpathSync(mkdtempSync(join(tmpdir(), 'rend-install-')))
   t.after(() => rmSync(parent, { recursive: true, force: true }))
   const root = join(parent, 'repo')
-  for (const name of ALL_SOURCES) put(root, name, `/* ${name} */\n`)
-  put(root, WORKER, readFileSync(join(REPO, WORKER)))
+  for (const name of SOURCES) put(root, name, readFileSync(join(REPO, name)))
   for (const name of [
     '.rend/session.json', 'platform/updates/notes.mjs', 'platform/shell/private.pem', 'platform/web/app.mjs',
     'tools/ota/publisher.mjs', 'tools/preview/serve.mjs',
@@ -138,15 +137,15 @@ test('each shell holds exactly its own files, copied byte for byte', async t => 
   assert.equal(statSync(host).mode & 0o100, 0o100)
 })
 
-test('the real modules import nothing that their shell lacks', async t => {
+test('each shell loads from its own files alone', async t => {
   const { root, options } = await setup(t)
-  const pending = []
-  for (const name of ALL_SOURCES) {
-    if (existsSync(join(REPO, name))) put(root, name, readFileSync(join(REPO, name)))
-    else pending.push(name)
+  const shells = await assemble(options)
+  rmSync(root, { recursive: true })
+  // Neither starts a game here: this is not the native command, and there is no page.
+  for (const [platform, dir] of Object.entries(shells)) {
+    const { play } = await import(pathToFileURL(join(dir, `${platform}.mjs`)))
+    assert.equal(typeof play, 'function', platform)
   }
-  if (pending.length) t.diagnostic(`stand-ins for ${pending.join(', ')}`)
-  await assemble(options)
 })
 
 test('an existing directory is never replaced', async t => {

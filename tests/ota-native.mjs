@@ -1,19 +1,19 @@
-// The native update host against a stand-in for the installed executable. It runs from a copy laid out
-// like the installed shell, so an import the shell does not ship fails here. No window opens.
+// The native update host against a stand-in for the installed executable. No window opens.
+// Usage: node --test tests/ota-native.mjs
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
-import { chmod, cp, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import test, { after, before } from 'node:test'
+import test, { after } from 'node:test'
 import { setImmediate as turn } from 'node:timers/promises'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { nativeHost } from '../platform/updates/native.mjs'
+import { IDLE } from '../tools/preview/actions.mjs'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
-const IDLE = { ticks: 0, op: 0, x: 0, y: 0, pointer: 0, expected: 0xffffffff, paused: 2, capture: 0 }
 const TOKEN = /^[0-9a-f]{16}$/
-let shell, nativeHost
+const scratch = mkdtempSync(join(tmpdir(), 'rend-ota-test-'))
+after(() => rm(scratch, { recursive: true, force: true }))
 
 // Stands in for platform/desktop/main.c built with the interpreter. The game "module" is JSON that
 // names its faults. SIGUSR2 is a device press, SIGHUP the close button, and SIGTERM goes unread.
@@ -87,28 +87,8 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 }).on('close', () => process.exit(0))
 `
 
-// Used only until the real module is beside native.mjs.
-const manifestStandIn = `export function parseMaterial(bytes) {
-  const value = JSON.parse(new TextDecoder().decode(bytes))
-  if (Object.keys(value).join() !== 'water,glow,exposure,hue') throw new Error('invalid material')
-  return value
-}`
-
-before(async () => {
-  shell = await mkdtemp(join(tmpdir(), 'rend-ota-test-'))
-  await cp(join(root, 'platform/updates'), join(shell, 'platform/updates'), { recursive: true })
-  await mkdir(join(shell, 'tools/preview'), { recursive: true })
-  for (const name of ['targets.mjs', 'actions.mjs']) {
-    await cp(join(root, 'tools/preview', name), join(shell, 'tools/preview', name))
-  }
-  const manifest = join(shell, 'platform/updates/manifest.mjs')
-  if (!existsSync(manifest)) await writeFile(manifest, manifestStandIn)
-  nativeHost = (await import(pathToFileURL(join(shell, 'platform/updates/native.mjs')))).nativeHost
-})
-after(() => rm(shell, { recursive: true, force: true }))
-
 const bytes = value => new TextEncoder().encode(typeof value === 'string' ? value : JSON.stringify(value))
-const material = glow => ({ water: 1, glow, exposure: 1, hue: 0 })
+const material = glow => ({ hue: 0, exposure: 1.5, glow, water: 2 }) // not in the order of a load
 let revisions = 0
 
 function bundle(game = {}, { lake = 'lake', atlas = 'atlas', glow = 1 } = {}) {
@@ -128,7 +108,7 @@ const saved = frame => ({ state: frame.state, paused: frame.paused })
 
 /** Opens a host on its own copy of the executable and reads back what that did. */
 async function open(t, options = {}) {
-  const home = await mkdtemp(join(shell, 'case-'))
+  const home = await mkdtemp(join(scratch, 'case-'))
   const binary = join(home, 'game')
   await writeFile(binary, executable)
   await chmod(binary, 0o755)
@@ -142,12 +122,14 @@ async function open(t, options = {}) {
   t.after(() => host.close())
   const log = () => readFileSync(join(home, 'log'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
   const starts = () => log().filter(entry => entry.start)
+  const dir = () => join(temp, readdirSync(temp)[0])
+  const files = () => readdirSync(dir()).sort()
   return {
-    host, inputs, reasons, temp, log, starts,
+    host, inputs, reasons, temp, log, starts, dir, files,
     lines: () => log().flatMap(entry => entry.line ?? []),
     loads: () => log().filter(entry => entry.load),
     signal: name => process.kill(starts().at(-1).start, name),
-    files: () => readdirSync(join(temp, readdirSync(temp)[0])).sort(),
+    contents: () => files().map(name => readFileSync(join(dir(), name), 'utf8')).sort(),
   }
 }
 
@@ -169,7 +151,7 @@ test('the first install loads paused, holds, then shows the exact save', async t
   assert.deepEqual(saved(frame), wanted)
   assert.equal(frame.revision, first.revision)
   assert.deepEqual(app.lines(), ['LOAD', 'HOLD 1', 'RESTORE'])
-  assert.deepEqual(app.loads()[0].material, [1, 0.5, 1, 0])
+  assert.deepEqual(app.loads()[0].material, [2, 0.5, 1.5, 0])
   await app.host.release()
   assert.equal(app.lines().at(-1), 'HOLD 0')
 })
@@ -205,6 +187,24 @@ test('an update opens only what changed and keeps one revision for a rollback', 
   assert.equal(app.files().length, 5)
   assert.ok(app.files().every(name => TOKEN.test(name.split('.')[0])))
   assert.equal(app.starts().length, 1)
+})
+
+test('a released update removes the old files and any abandoned draft', async t => {
+  const app = await open(t)
+  const old = bundle({ name: 'old' })
+  await app.host.install(old, save(1))
+  await app.host.release()
+  const held = saved(await app.host.hold())
+  await app.host.install(bundle({ name: 'new' }, { lake: 'new lake', atlas: 'new atlas' }), held)
+  assert.equal(app.files().length, 8) // both revisions and the shaders, until the release
+  await writeFile(join(app.dir(), 'f'.repeat(16) + '.wasm.part'), 'half')
+  await app.host.release()
+  assert.deepEqual(app.contents(), ['fragment', 'new atlas', 'new lake', 'vertex', '{"name":"new"}'])
+
+  // The old revision can still come back, from files written again.
+  await app.host.install(old, held)
+  await app.host.release()
+  assert.deepEqual(app.contents(), ['atlas', 'fragment', 'lake', 'vertex', '{"name":"old"}'])
 })
 
 test('a refused bundle leaves the running game and its files alone', async t => {
@@ -333,6 +333,7 @@ test('bad requests and bundles never reach the window', async t => {
   const lines = app.lines().length
   const swapped = { ...good, files: { ...good.files, lake: good.files.atlas } }
   await assert.rejects(app.host.install(swapped, save(2)), /lake bytes do not match/)
+  await assert.rejects(app.host.install(bundle({}, { glow: 9 }), save(2)), /material glow must be a number from 0 to 4/)
   await assert.rejects(app.host.install({ ...good, revision: '../../../../evil' }, save(2)), /Invalid bundle revision/)
   await assert.rejects(app.host.install(good, { state: ['0\nSTOP', ...Array(31).fill(0)], paused: true }), /Invalid save/)
   await assert.rejects(app.host.install(good, { state: Array(32), paused: true }), /Invalid save/)
@@ -372,7 +373,7 @@ test('close ends the process, removes the private directory and settles pending 
 })
 
 test('a window that cannot open is a plain error with nothing left behind', async t => {
-  const temp = await mkdtemp(join(shell, 'none-'))
+  const temp = await mkdtemp(join(scratch, 'none-'))
   const options = { temp, vert: bytes('v'), frag: bytes('f') }
   await assert.rejects(nativeHost({ ...options, binary: 'game' }), /absolute path/)
   await assert.rejects(nativeHost({ ...options, binary: join(temp, 'missing') }), /Could not open the game window.*ENOENT/)

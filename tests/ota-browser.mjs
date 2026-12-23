@@ -1,5 +1,6 @@
 // Checks installs, rollbacks and blob URL lifetimes in the browser's update host.
-// The web host, its input code and the blob URLs are real. The browser, renderer and game are fakes.
+// The web host, its input code, the material check and the blob URLs are real. The browser, renderer
+// and game are fakes.
 // Usage: node --test tests/ota-browser.mjs
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
@@ -21,7 +22,6 @@ const STUBS = {
     export const loadGame = (url) => otaPage().loadGame(url);`),
   "./renderer.mjs": stub(`export { stageViewport } from "${real("renderer.mjs")}";
     export const createRenderer = () => otaPage().createRenderer();`),
-  "./manifest.mjs": stub("export const parseMaterial = (bytes) => JSON.parse(new TextDecoder().decode(bytes));"),
 };
 registerHooks({
   resolve: (name, context, next) =>
@@ -39,7 +39,7 @@ const read = async (url) => (await fetch(url.slice(prefix.length))).text();
 function bundle(revision, { game = {}, lake = "lake", atlas = "atlas", hue = 0 } = {}) {
   const files = {
     game: encode(game), lake: encode(lake), atlas: encode(atlas),
-    material: encode({ hue, exposure: 3, glow: 2, water: 1 }),
+    material: encode({ hue, exposure: 1, glow: 2, water: 3 }), // not in the order of a load
   };
   const describe = (bytes) => ({ sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length });
   return {
@@ -185,7 +185,7 @@ test("a first install restores the exact save and stays held until the release",
   const { host, running, frames, press, inputs, call } = open(t);
   const base = bundle("a"), saved = save(900);
   shows(await host.install(base, saved), saved, base);
-  assert.deepEqual(page.shown, ["vert", "frag", "lake", "atlas", 1, 2, 3, 0]);
+  assert.deepEqual(page.shown, ["vert", "frag", "lake", "atlas", 3, 2, 1, 0]);
   assert.ok(!running());
   press();
   assert.deepEqual(inputs, []);
@@ -216,9 +216,9 @@ test("an update keeps the game, reuses unchanged files and frees replaced ones",
   await call({ ticks: 2, paused: 1 });
 
   const { state, paused } = await host.hold();
-  const next = bundle("b", { lake: "new lake", hue: 9 });
+  const next = bundle("b", { lake: "new lake", hue: -1 });
   shows(await host.install(next, { state, paused }), save(7, true), next);
-  assert.deepEqual(page.shown, ["vert", "frag", "new lake", "atlas", 1, 2, 3, 9]);
+  assert.deepEqual(page.shown, ["vert", "frag", "new lake", "atlas", 3, 2, 1, -1]);
   assert.equal(urls.size, 5);
   assert.equal(urls.intersection(before).size, 4);
   assert.deepEqual([page.games, page.renderers], [1, 1]);
@@ -230,16 +230,17 @@ test("roles with the same content share one URL", async (t) => {
   assert.equal(urls.size, 4);
 });
 
-for (const [name, rules, message] of [
-  ["traps", { traps: true }, /game refused/],
-  ["refuses the save", { limit: 6 }, /game refused/],
+for (const [name, changes, message] of [
+  ["traps", { game: { traps: true } }, /game refused/],
+  ["refuses the save", { game: { limit: 6 } }, /game refused/],
+  ["has an invalid material", { hue: 9 }, /material hue must be a number/],
 ]) {
   test(`an update that ${name} leaves the old game held and frees its own files`, async (t) => {
     const { host, urls, running, call } = open(t);
     const base = bundle("a"), saved = save(7);
     await host.install(base, saved);
     const before = new Set(urls);
-    await assert.rejects(host.install(bundle("b", { game: rules, lake: "new lake" }), saved), message);
+    await assert.rejects(host.install(bundle("b", { lake: "new lake", ...changes }), saved), message);
     assert.deepEqual(urls, before);
     assert.ok(!running());
     shows(await call(), saved, base);
@@ -315,7 +316,7 @@ test("a lost context refuses installs, then comes back from the active files", a
   lose();
   await assert.rejects(host.install(base, saved), /WebGL context lost/);
   await recover();
-  assert.deepEqual(page.shown, ["vert", "frag", "lake", "atlas", 1, 2, 3, 0]);
+  assert.deepEqual(page.shown, ["vert", "frag", "lake", "atlas", 3, 2, 1, 0]);
   shows(await call(), saved, next);
   assert.ok(!running());
 });
