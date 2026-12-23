@@ -81,6 +81,10 @@ typedef struct {
     uint32_t *frame, *next; // The accepted frame, and space for a candidate.
     uint32_t activated, command; // Results of the request behind the accepted frame.
     Uint64 clock;           // Time already simulated.
+#ifdef SDL_PLATFORM_MACOS
+    Uint64 swapped;         // When present_active() last finished a swap at 120 Hz.
+    bool at_120hz;          // The window's display mode, cached because tick_wait() needs it.
+#endif
     bool paused;
     bool stalled; // A tick failed. Wait for new code or an accepted input.
     bool dirty;  // The accepted frame is not on screen.
@@ -122,6 +126,17 @@ static void set_error(Host *h, const char *error) {
     }
     update_title(h);
 }
+
+#ifdef SDL_PLATFORM_MACOS
+// Includes 119.88 Hz. An unknown rate is 0 and a missing mode is null.
+static bool is_120hz(const SDL_DisplayMode *mode) {
+    return mode && mode->refresh_rate >= 119 && mode->refresh_rate <= 121;
+}
+
+static void update_display(Host *h) {
+    h->at_120hz = is_120hz(SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(h->window)));
+}
+#endif
 
 // Frames
 
@@ -186,6 +201,9 @@ static void present_active(Host *h) {
         set_error(h, err);
         return;
     }
+#ifdef SDL_PLATFORM_MACOS
+    if (h->at_120hz) h->swapped = SDL_GetTicksNS();
+#endif
     update_title(h);
     if (notify && !wire_frame(0, h->revision, h->paused, h->frame, h->activated, h->command)) h->quit = true;
 }
@@ -300,6 +318,10 @@ static void on_event(Host *h, const SDL_Event *e) {
     case SDL_EVENT_QUIT: h->quit = true; break;
     case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
     case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which)); break;
+#ifdef SDL_PLATFORM_MACOS
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: update_display(h); break;
+#endif
     default: break;
     }
     if (!h->game) return;
@@ -539,15 +561,30 @@ static bool SDLCALL watch_event(void *data, SDL_Event *e) {
 }
 #endif
 
+// Nanoseconds to sleep before the next tick, or 0 if it is due. Differences stay right if a time wraps.
+static Sint64 tick_wait(const Host *h, Uint64 now) {
+    Sint64 wait = (Sint64)(h->clock + TICK_NS - now);
+    if (wait <= 0) return 0;
+#ifdef SDL_PLATFORM_MACOS
+    // At 120 Hz a tick that starts too soon after a swap can alternate between refreshes, showing
+    // frames for 8 and 25 ms. Leaving half a tick after the swap keeps them near 16.7 ms.
+    // Other rates are unmeasured and wait for the tick alone.
+    if (h->at_120hz) {
+        Sint64 settled = (Sint64)(h->swapped + TICK_NS / 2 - now);
+        if (settled > wait) wait = settled;
+    }
+#endif
+    return wait;
+}
+
 // Sleeps until the next tick is due. An event, a command or an opened module ends the wait early.
 // An idle or paused host has no tick to wait for, so only those wake it.
 static void wait_for_work(const Host *h) {
     if (!h->opening.thread) wire_arm(); // Commands behind a pending load are not wanted yet.
     Sint64 wait = -1;
     if (running(h)) {
-        Uint64 now = SDL_GetTicksNS(), due = h->clock + TICK_NS;
-        if (due <= now) return;
-        wait = (Sint64)(due - now);
+        wait = tick_wait(h, SDL_GetTicksNS());
+        if (!wait) return;
     }
 #ifdef SDL_PLATFORM_IOS
     // SDL's own wait here polls every millisecond. Touches and wire_wake arrive through the run loop,
@@ -638,6 +675,9 @@ static bool open_window(Host *h, char *err) {
     h->context = SDL_GL_CreateContext(h->window);
     if (!h->context) goto failed;
     if (!SDL_GL_SetSwapInterval(1)) complain("rend: no vertical sync: %s\n", SDL_GetError());
+#ifdef SDL_PLATFORM_MACOS
+    update_display(h);
+#endif
     return true;
 
 failed:

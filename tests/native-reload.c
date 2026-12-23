@@ -5,6 +5,10 @@
 static bool fake_swap(SDL_Window *w);
 static bool fake_size(SDL_Window *w, int *x, int *y);
 static bool fake_title(SDL_Window *w, const char *t) { (void)w; (void)t; return true; }
+static SDL_DisplayID fake_display(SDL_Window *w) { (void)w; return 7; }
+static const SDL_DisplayMode *fake_mode(SDL_DisplayID id);
+#define SDL_GetDisplayForWindow fake_display
+#define SDL_GetCurrentDisplayMode fake_mode
 #define SDL_GL_SwapWindow fake_swap
 #define SDL_GetWindowSizeInPixels fake_size
 #define SDL_SetWindowTitle fake_title
@@ -14,6 +18,8 @@ static bool fake_title(SDL_Window *w, const char *t) { (void)w; (void)t; return 
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
 
+static const SDL_DisplayMode *mode_now; // Null when the display is missing.
+static const SDL_DisplayMode *fake_mode(SDL_DisplayID id) { return id == 7 ? mode_now : NULL; }
 static bool swap_fails, gl_fails;
 static int swaps, checks;
 static uint32_t pixels;
@@ -73,7 +79,7 @@ int main(void) {
     CHECK(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 
     Host host = {.frame = frames[0], .next = frames[1]}, *h = &host;
-    h->paused = true;
+    h->paused = h->at_120hz = true;
     CHECK((h->renderer = renderer_create(err)));
 
     // A first load that cannot be shown leaves nothing loaded.
@@ -103,7 +109,16 @@ int main(void) {
         int count = swaps;
         present_active(h);
         CHECK(swaps == count + 1 && pixels == before && !glGetError());
+        // Only a successful swap moves the pacing time.
+        Uint64 swapped = h->swapped;
+        CHECK(swapped);
+        swap_fails = true; present_active(h); swap_fails = false;
+        CHECK(h->swapped == swapped);
     }
+    // Other display modes never record one.
+    h->at_120hz = false; h->swapped = 0;
+    present_active(h);
+    CHECK(!h->swapped);
     for (int i = 0; i < 2; i++) {
         CHECK(load_for_test(h, &bad[i], err) && !strcmp(h->revision, bad[i].revision));
         CHECK(pixels != before && !glGetError());
@@ -162,6 +177,45 @@ int main(void) {
     toggle_pause(h); advance_clock(h);
     CHECK(!h->paused && h->frame[1] == tick);
     toggle_pause(h);
+
+    // Only the 120 Hz family gets the extra wait. Both display events refresh the cached answer.
+    const struct { float hz; bool wanted; } rates[] = {
+        {0, false}, {59.94f, false}, {60, false}, {75, false}, {100, false}, {118.9f, false}, {119, true},
+        {119.88f, true}, {120, true}, {121, true}, {121.1f, false}, {144, false}, {240, false}};
+    const Uint32 changes[] = {SDL_EVENT_WINDOW_DISPLAY_CHANGED, SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED};
+    Host shown = {0};
+    for (size_t i = 0; i < SDL_arraysize(rates); i++) {
+        SDL_DisplayMode mode = {.refresh_rate = rates[i].hz};
+        for (size_t j = 0; j < SDL_arraysize(changes); j++) {
+            mode_now = &mode;
+            shown.at_120hz = !rates[i].wanted;
+            on_event(&shown, &(SDL_Event){.type = changes[j]});
+            CHECK(shown.at_120hz == rates[i].wanted);
+            mode_now = NULL;
+            shown.at_120hz = true;
+            on_event(&shown, &(SDL_Event){.type = changes[j]});
+            CHECK(!shown.at_120hz);
+        }
+    }
+
+    // Pacing at 120 Hz: a tick waits for its time and for half a tick after the last swap, unless already due.
+    const Uint64 ms = SDL_NS_PER_MS, start = 1000 * ms;
+    Host pace = {.clock = start, .at_120hz = true};
+    CHECK(tick_wait(&pace, start + 4 * ms) == (Sint64)(TICK_NS - 4 * ms)); // No swap yet.
+    pace.swapped = start + 3 * ms; // Early, so the tick decides.
+    CHECK(tick_wait(&pace, start + 4 * ms) == (Sint64)(TICK_NS - 4 * ms));
+    pace.swapped = start + 15 * ms; // Late, so the swap decides.
+    CHECK(tick_wait(&pace, start + 15 * ms) == (Sint64)(TICK_NS / 2));
+    CHECK(tick_wait(&pace, start + 16 * ms) == (Sint64)(TICK_NS / 2 - ms));
+    CHECK(!tick_wait(&pace, start + TICK_NS) && !tick_wait(&pace, start + 40 * ms)); // Due and overdue.
+    pace.at_120hz = false; // Elsewhere the same late swap changes nothing.
+    CHECK(tick_wait(&pace, start + 15 * ms) == (Sint64)(TICK_NS - 15 * ms) && !tick_wait(&pace, start + TICK_NS));
+    pace = (Host){.clock = 0 - 10 * ms, .swapped = 0 - 2 * ms, .at_120hz = true}; // Times just before a wrap.
+    CHECK(tick_wait(&pace, 0) == (Sint64)(TICK_NS - 10 * ms) && !tick_wait(&pace, 7 * ms));
+    pace.swapped = 0 - ms; // Late enough to decide, first across the wrap and then after it.
+    CHECK(tick_wait(&pace, 0) == (Sint64)(TICK_NS / 2 - ms));
+    pace.swapped = 2 * ms;
+    CHECK(tick_wait(&pace, 3 * ms) == (Sint64)(TICK_NS / 2 - ms) && !tick_wait(&pace, 7 * ms));
     printf("ok: %d checks\n", checks);
 
     game_destroy(h->game);
