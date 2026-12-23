@@ -36,6 +36,7 @@ sh tests/native-player.sh
 python3 tests/export_sizes.py
 python3 tests/export_player.py
 python3 tests/export_footprint.py
+python3 tests/export_memory.py
 python3 benchmarks/export/footprint.py "$out"
 SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
     node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-corpus.mjs tests/export-cli.mjs tests/export-pace.mjs
