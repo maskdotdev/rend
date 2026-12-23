@@ -1,0 +1,307 @@
+namespace wispwake
+
+// A paused game whose code is reloaded at every point of a tap.
+//
+// `Player` predicts the game by hand. `Host` runs the real one: every action is one `play` call on
+// fresh buffers with zero ticks, and only checkpoint words pass from one call to the next.
+// `verify` drives both through every reachable state and compares them after every edge.
+
+priv const TEAL: u32 = 1
+priv const CORAL: u32 = 2
+priv const HELP: u32 = 4
+
+/// The spirit tap that may follow the opening one. The tune asks for coral.
+@derive(Copy, Eq, Hash)
+priv enum Second { Waiting, Right, Wrong }
+
+@derive(Copy, Eq, Hash)
+priv struct Paused { held: u32, finger: u32, help: bool, second: Second }
+
+@derive(Copy, Eq)
+priv enum Act {
+    Reload,
+    /// Reloads that must be refused: the checkpoint has another schema, or another tune.
+    OtherSchema,
+    OtherTune,
+    Down { on: u32, finger: u32 },
+    Up { on: u32, finger: u32 },
+    /// Contacts aimed at a tick that is no longer current.
+    LateDown { on: u32 },
+    LateUp { on: u32 },
+    Cancel,
+    HelpKey,
+}
+
+@derive(Copy)
+priv struct Player {}
+
+impl verify.Model<Paused, Act> for Player {
+    fn init(_m: Self, mut out: Vec<Paused>) {
+        out.push(Paused { held: 0, finger: 0, help: false, second: Second.Waiting })
+    }
+    fn actions(_m: Self, s: Paused, mut out: Vec<Act>) {
+        out.push(Act.Reload)
+        out.push(Act.OtherSchema)
+        out.push(Act.OtherTune)
+        for on in [TEAL, CORAL, HELP] {
+            // One more spirit tap is enough. Without this bound the score never stops growing.
+            let playable = on == HELP || s.help || s.second == Second.Waiting
+            for finger in [7u32, 8] {
+                if playable { out.push(Act.Down { on, finger }) }
+                out.push(Act.Up { on, finger })
+            }
+            out.push(Act.LateDown { on })
+            out.push(Act.LateUp { on })
+        }
+        out.push(Act.Cancel)
+        out.push(Act.HelpKey)
+    }
+    fn step(_m: Self, s: Paused, act: Act) -> Option<Paused> {
+        let next = s
+        match act {
+            .Down { on, finger } => {
+                if s.held == 0 {
+                    next.held = under(s, on)
+                    next.finger = finger
+                }
+            },
+            .Up { finger, .. } => {
+                if s.held != 0 && finger == s.finger {
+                    next.held = 0
+                    next.finger = 0
+                }
+            },
+            .Cancel | .HelpKey => {
+                next.held = 0
+                next.finger = 0
+            },
+            _ => {},
+        }
+        let control = activated(s, act)
+        if act == Act.HelpKey || control == HELP { next.help = !s.help }
+        if control == CORAL { next.second = Second.Right }
+        if control == TEAL { next.second = Second.Wrong }
+        .Some(next)
+    }
+}
+
+impl verify.Named<Act> for Player {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Reload => "reload",
+            .OtherSchema => "other schema",
+            .OtherTune => "other tune",
+            .Down { on, finger } => "down $on by $finger",
+            .Up { on, finger } => "up $on by $finger",
+            .LateDown { on } => "late down $on",
+            .LateUp { on } => "late up $on",
+            .Cancel => "cancel",
+            .HelpKey => "help key",
+        }
+    }
+}
+
+/// Open help covers the whole stage.
+priv fn under(s: Paused, on: u32) -> u32 { if s.help { HELP } else { on } }
+
+/// Only the finger that pressed a control can activate it, by letting go over it.
+priv fn activated(s: Paused, act: Act) -> u32 {
+    match act {
+        .Up { on, finger } => if s.held != 0 && finger == s.finger && under(s, on) == s.held { s.held } else { 0 },
+        _ => 0,
+    }
+}
+
+/// The whole checkpoint, worked out by hand. The opening teal tap landed at tick 8, and play paused at 12.
+priv fn checkpoint(s: Paused) -> [u32; 32] {
+    let help: u32 = if s.help { 1 } else { 0 }
+    // score, streak, progress, next, last, correct, age, best
+    let g: [u32; 8] = match s.second {
+        .Waiting => [100, 1, 1, 2, 1, 1, 4, 1],
+        .Right => [200, 2, 2, 2, 2, 1, 0, 2],
+        .Wrong => [100, 0, 0, 1, 1, 0, 0, 1],
+    }
+    [
+        1, 12, g[0], g[1], s.held, s.finger, help, 0, g[2], g[3], 0, g[4], g[5], g[6], g[7], 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+}
+
+/// Planted bugs in the host or the new code. Each one still runs the real game.
+@derive(Copy, Eq)
+priv enum Bug { None, LosesPress, MovesPress, ChangesFinger, LetsGo, ForgetsOldGame }
+
+/// What the last call answered. `untouched` means output words 0 to 39 were not written.
+@derive(Copy, Eq)
+priv struct Reply {
+    code: u32 = 0, packets: u32 = 0, control: u32 = 0, command: u32 = 0, pause: u32 = 0, untouched: bool = true
+}
+
+@derive(Eq)
+priv struct Saved { words: [u32; 32] }
+
+priv struct Host { start: Saved, game: Saved, last: Reply, bug: Bug }
+
+/// Plays the opening tap for real, four ticks before the pause.
+priv fn host(bug: Bug) -> Host {
+    let zeros: [u32; 32] = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    let h = Host { start: Saved { words: zeros }, game: Saved { words: zeros }, last: Reply {}, bug }
+    // ticks, operation, expected tick
+    for q in [(8u32, 1u32, 0u32), (0, 2, 8), (4, 0, 8)] {
+        let words = h.game.words
+        h.call([2, q.0, q.1, 345, 290, 7, q.2, 0], words)
+    }
+    h.start = h.game.clone()
+    h
+}
+
+/// One frame, as a host runs it: the old game is replaced only after success.
+priv fn Host.call(mut h: Host, request: [u32; 8], words: [u32; 32]) {
+    let input = Vec.with_capacity<u32>(40)
+    for w in request { input.push(w) }
+    for w in words { input.push(w) }
+    let output = Vec.with_capacity<u32>(OUTPUT_WORDS)
+    for _ in 0..OUTPUT_WORDS { output.push(0xdeadbeef) }
+
+    let code = play(input, mut output)
+    let untouched = true
+    for i in 0..40 {
+        if output[i] != 0xdeadbeef { untouched = false }
+    }
+    h.last = Reply { code, untouched }
+    if code != 1 { return }
+    h.last = Reply {
+        code, packets: output[32], control: output[33], command: output[34], pause: output[35], untouched
+    }
+    for i in 0..32 { h.game.words[i] = output[i] }
+}
+
+/// A paused request at the current tick.
+priv fn Host.send(mut h: Host, operation: u32, on: u32, finger: u32) {
+    let words = h.game.words
+    h.call(paused_request(operation, on, finger, words[1]), words)
+}
+
+priv fn paused_request(operation: u32, on: u32, finger: u32, tick: u32) -> [u32; 8] {
+    let x: u32 = if on == TEAL { 345 } else if on == CORAL { 615 } else { 838 }
+    [2, 0, operation, x, if on == HELP { 48 } else { 290 }, finger, tick, 1]
+}
+
+/// Hands the saved words to new code: a render with no ticks and no input.
+priv fn Host.reload(mut h: Host) {
+    let words = h.game.words
+    let held = words[4]
+    let operation: u32 = 0
+    if held != 0 {
+        match h.bug {
+            .LosesPress => {
+                words[4] = 0
+                words[5] = 0
+            },
+            .MovesPress => { if held != HELP { words[4] = 3 - held } },
+            .ChangesFinger => { words[5] = 15 - words[5] },
+            .LetsGo => { operation = 2 },
+            _ => {},
+        }
+    }
+    h.call(paused_request(operation, held, words[5], words[1]), words)
+}
+
+/// Offers new code a checkpoint it cannot continue.
+priv fn Host.refuse(mut h: Host, word: u64, value: u32) {
+    let words = h.game.words
+    words[word] = value
+    h.call(paused_request(0, 0, 0, words[1]), words)
+    if h.bug == Bug.ForgetsOldGame && h.last.code != 1 { h.game = h.start.clone() }
+}
+
+impl verify.Sut<Saved, Act> for Host {
+    fn reset(mut sut: Self) {
+        sut.game = sut.start.clone()
+        sut.last = Reply {}
+    }
+    fn apply(mut sut: Self, act: Act) fails { verify.Refused } {
+        let words = sut.game.words
+        match act {
+            .Reload => sut.reload(),
+            .OtherSchema => sut.refuse(0, 2),
+            .OtherTune => sut.refuse(9, 3 - words[9]),
+            .Down { on, finger } => sut.send(1, on, finger),
+            .Up { on, finger } => sut.send(2, on, finger),
+            .LateDown { on } => sut.call(paused_request(1, on, 7, words[1] - 1), words),
+            .LateUp { on } => sut.call(paused_request(2, on, 7, words[1] - 1), words),
+            .Cancel => sut.send(3, 0, 0),
+            .HelpKey => sut.send(5, 0, 0),
+        }
+    }
+    fn observe(sut: Self) -> Saved { sut.game.clone() }
+}
+
+impl verify.Snapshot<Saved> for Host {
+    fn save(sut: Self) -> Saved { sut.game.clone() }
+    fn restore(mut sut: Self, move snap: Saved) { sut.game = snap }
+}
+
+/// The part of the real checkpoint the model tracks. `answer_matches` compares all of it.
+priv fn project(saved: Saved) -> Paused {
+    let w = saved.words
+    let second = if w[3] == 0 { Second.Wrong } else if w[3] == 1 { Second.Waiting } else { Second.Right }
+    Paused { held: w[4], finger: w[5], help: w[6] == 1, second }
+}
+
+/// Checks every checkpoint word and result against the prediction for this edge.
+priv fn answer_matches(s: Paused, act: Act, h: Host) -> bool {
+    let .Some(next) = verify.Model.step(Player {}, s, act) else { return false }
+    if h.game.words != checkpoint(next) { return false }
+    let code: u32 = match act {
+        .OtherSchema | .OtherTune => 3,
+        .LateDown { .. } | .LateUp { .. } => 5,
+        _ => 1,
+    }
+    if code != 1 { return h.last == Reply { code } }
+    let control = activated(s, act)
+    let drawn = h.last.packets >= 1 && h.last.packets <= 1024
+    drawn && h.last == Reply {
+        code, packets: h.last.packets, control, command: if control == HELP { 0 } else { control }, untouched: false
+    }
+}
+
+test "a paused game keeps its press through every reload" {
+    let spec = verify.spec<Player, Paused, Act>(Player {})
+    let space = spec.explore(.{ name: "reload" })
+    // Before the second tap: 7 presses or none, and 3 under help. After it, right or wrong: 3 and 3.
+    assert space.states_len() == 22
+    // 23 actions each, less the 4 spirit presses in the 6 states past the bound.
+    assert space.generated_edges() == 22 * 23 - 6 * 4
+    assert space.is_exhausted()
+
+    let real = host(Bug.None)
+    let .Some(first) = space.get_cloned(0) else { return assert false }
+    assert real.start.words == checkpoint(first)
+    spec.refine_out(space, mut real, .{ name: "reload" }, project, answer_matches)
+}
+
+/// The shortest play that exposes a planted bug.
+priv fn witness(bug: Bug) -> Vec<Act> {
+    let spec = verify.spec<Player, Paused, Act>(Player {})
+    let explored = spec.try_explore(.{ name: "reload" })
+    let broken = host(bug)
+    let proof = spec.try_refine_out(explored.space, mut broken, .{ name: "reload" }, project, answer_matches)
+    match proof {
+        verify.Proof.Violated { witness: verify.Witness.Edge { steps, .. }, .. } => steps,
+        _ => [],
+    }
+}
+
+test "a reload that loses, moves or fires a press is caught in two steps" {
+    for bug in [Bug.LosesPress, Bug.MovesPress, Bug.ChangesFinger, Bug.LetsGo] {
+        assert witness(bug) == [Act.Down { on: TEAL, finger: 7 }, Act.Reload]
+    }
+}
+
+test "a refused reload that forgets the old game is caught in two steps" {
+    assert witness(Bug.ForgetsOldGame) == [Act.Down { on: TEAL, finger: 7 }, Act.OtherSchema]
+}
