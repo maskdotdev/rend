@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
@@ -18,6 +18,7 @@ const { values: options } = parseArgs({ options: {
   samples: { type: 'string', default: '0' },
   'web-only': { type: 'boolean' },
   mobile: { type: 'string' },
+  windows: { type: 'boolean' },
 } })
 const samples = Number(options.samples)
 assert.ok(Number.isSafeInteger(samples) && samples >= 0 && samples <= 100)
@@ -39,10 +40,14 @@ const exec = promisify(execFile)
 const native = !options['web-only']
 const phones = options.mobile ? [...new Set(options.mobile.split(','))] : []
 assert.ok(phones.every(name => name === 'ios' || name === 'android') && (!phones.length || native))
+assert.ok(!options.windows || native)
 const names = native ? ['native', 'web', ...phones] : ['web']
+if (options.windows) names.push('windows')
 const env = { ...process.env, BLOOD: (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim() }
 const linker = join(root, '.rend/llvm/bin/wasm-ld')
 if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+// The scratch tree has no Windows app of its own.
+if (options.windows) env.REND_WINDOWS_HOST = resolve(root, env.REND_WINDOWS_HOST || '.rend/windows/RendPreview.exe')
 const scratch = await mkdtemp(join(tmpdir(), 'rend-play-'))
 const here = name => join(scratch, name)
 const cli = async (...args) => JSON.parse((await exec(here('rend'), [...args, '--json'], { env, cwd: scratch })).stdout)

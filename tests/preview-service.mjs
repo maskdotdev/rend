@@ -126,12 +126,12 @@ function desktopProcess(host) {
 }
 
 // `service.build` stands in for the sources on disk.
-function service(t, { native = false } = {}) {
+function service(t, { native = false, windows = false } = {}) {
   useTimers(t)
-  const s = { build: async () => A, builds: 0, replayed: [], watchers: [], native: new Host() }
+  const s = { build: async () => A, builds: 0, replayed: [], watchers: [], spawned: [], native: new Host(), windows: new Host() }
   s.log = t.mock.method(console, 'error', () => {})
   Object.assign(fakes, {
-    createBuilder: () => () => { s.builds++; return s.build() },
+    createBuilder: options => { s.options = options; return () => { s.builds++; return s.build() } },
     buildDesktop: async () => 'desktop',
     replay: async file => { s.replayed.push(file) },
     watch: (path, options, changed) => {
@@ -139,14 +139,17 @@ function service(t, { native = false } = {}) {
       s.watchers.push(watcher)
       return watcher
     },
-    spawn: () => {
-      const child = desktopProcess(s.native)
-      s.native.send({ type: 'ready' })
+    spawn: (binary, args, options) => {
+      s.spawned.push({ binary, args, ...options })
+      const host = binary === 'desktop' ? s.native : s.windows
+      const child = desktopProcess(host)
+      host.send({ type: 'ready' })
       return child
     },
   })
   s.app = preview({
-    root: '/root', dir: '/run/objects', targets: native ? ['native', 'web'] : ['web'], paused: false, url: 'http://x',
+    root: '/root', dir: '/run/objects', paused: false, url: 'http://x',
+    targets: [...(native ? ['native'] : []), 'web', ...(windows ? ['windows'] : [])],
   })
   t.after(() => s.app.close())
   s.join = () => {
@@ -461,6 +464,63 @@ test('reopening the window presents the active game without disturbing the tab',
   assert.deepEqual(loads(s.native), [B.revision])
   assert.deepEqual(loads(s.web), [A.revision, B.revision])
   assert.equal(s.builds, 2)
+})
+
+function windowsEnv(t, values = {}) {
+  const names = ['REND_WINDOWS_HOST', 'REND_WINDOWS_RUNNER', 'WSLENV']
+  const old = names.map(name => process.env[name])
+  const set = (name, value) => { if (value === undefined) delete process.env[name]; else process.env[name] = value }
+  for (const name of names) set(name, values[name])
+  t.after(() => names.forEach((name, i) => set(name, old[i])))
+}
+
+test('a Windows preview plays the scalar module beside the other clients', async t => {
+  windowsEnv(t)
+  fakes.stat = async () => ({ isFile: () => true })
+  const s = await running(t, { native: true, windows: true })
+  assert.equal(s.options.interpreter, true)
+  const [native, windows] = s.spawned
+  assert.equal(native.env.WSLENV, undefined)
+  assert.deepEqual([windows.binary, windows.args, windows.cwd], ['/root/.rend/windows/RendPreview.exe', [], '/run/objects'])
+  assert.deepEqual([windows.env.REND_START_PAUSED, windows.env.WSLENV], ['0', 'REND_START_PAUSED'])
+  assert.deepEqual((await s.reload(B)).clients.map(c => [c.name, c.revision]),
+    ['native', 'windows', 'web'].map(name => [name, B.revision]))
+  const { frames } = await s.app.request({ op: 'inspect', target: 'windows' })
+  assert.deepEqual(frames.map(f => f.name), ['windows'])
+
+  s.windows.exit()
+  await settle()
+  s.windows = new Host()
+  const reopened = await s.app.request({ op: 'reopen', target: 'windows' })
+  assert.ok(reopened.clients.some(c => c.name === 'windows'))
+  assert.deepEqual(loads(s.windows), [B.revision])
+})
+
+test('a Windows runner receives only the host path', async t => {
+  fakes.stat = async () => ({ isFile: () => true })
+  for (const [runner, binary] of [['wine', 'wine'], ['bin/my wine', '/root/bin/my wine']]) {
+    await t.test(runner, async t => {
+      windowsEnv(t, { REND_WINDOWS_HOST: 'out/Preview.exe', REND_WINDOWS_RUNNER: runner, WSLENV: 'A/p' })
+      const s = await running(t, { windows: true })
+      assert.deepEqual(s.spawned.map(c => [c.binary, c.args]), [[binary, ['/root/out/Preview.exe']]])
+      assert.equal(s.spawned[0].env.WSLENV, 'A/p:REND_START_PAUSED')
+      assert.equal(s.spawned[0].shell, undefined)
+    })
+  }
+})
+
+test('a missing Windows app names its build command before anything opens', async t => {
+  windowsEnv(t)
+  fakes.stat = async () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) }
+  const s = service(t, { native: true, windows: true })
+  await assert.rejects(s.app.start(), /RendPreview\.exe.*\.\/tools\/build-windows/)
+  assert.deepEqual([s.spawned.length, s.builds], [0, 0])
+})
+
+test('without a Windows target the build and native launch are unchanged', async t => {
+  const s = await running(t, { native: true })
+  assert.equal(s.options.interpreter, false)
+  assert.deepEqual(s.spawned.map(c => [c.binary, c.args]), [['desktop', []]])
 })
 
 test('a web-only preview can pause before the first tab connects', async t => {

@@ -1,5 +1,5 @@
-#ifndef REND_IO_H
-#define REND_IO_H
+#ifndef REND_WIRE_H
+#define REND_WIRE_H
 #include "stage.h"
 
 // The line protocol in docs/preview-protocol.md: commands on stdin, receipts on stdout.

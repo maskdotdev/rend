@@ -13,8 +13,9 @@ async function saveFrame(dir, receipt, target) {
   const { name, state, revision, id } = receipt
   const unique = randomBytes(4).toString('hex')
   const file = join(folder, `${name}-${revision}-t${state[1]}-${unique}.png`)
-  if (name === 'native') {
-    await rename(join(dir, id + '.png'), file)
+  if (name === 'native' || name === 'windows') {
+    const prefix = name === 'windows' ? 'windows-' : ''
+    await rename(join(dir, prefix + id + '.png'), file)
   } else {
     let bytes
     if (target.capture) bytes = await target.capture(id)

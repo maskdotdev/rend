@@ -40,6 +40,26 @@ before(() => {
 
 after(() => rmSync(root, { recursive: true, force: true }))
 
+test('desktop and Windows can capture the same request number in one session', async () => {
+  const dir = join(mkdtempSync(join(root, 'both-')), 'objects')
+  mkdirSync(dir)
+  const clients = ['native', 'windows'].map(name => ({
+    name,
+    async request(type, body) {
+      assert.equal(type, 'call')
+      assert.equal(body.capture, 1)
+      const leaf = name === 'native' ? '7.png' : 'windows-7.png'
+      writeFileSync(join(dir, leaf), Buffer.concat([PIXELS, Buffer.from(name)]), { flag: 'wx' })
+      return { name, id: 7, state: [1, 9], revision: REVISION }
+    },
+  }))
+  const { ok, error, frames } = await drive({ op: 'capture', target: 'all' }, clients, dir, manifest)
+  assert.ok(ok, error)
+  assert.equal(frames.length, 2)
+  for (const { name, file } of frames) assert.equal(readFileSync(file).subarray(PIXELS.length).toString(), name)
+  assert.deepEqual(readdirSync(dir), [])
+})
+
 function replay(file, ...options) {
   const cli = join(root, 'tools/preview/cli.mjs')
   const result = spawnSync(process.execPath, [cli, 'live', 'replay', file, ...options], {

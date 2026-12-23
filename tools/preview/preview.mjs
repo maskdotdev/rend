@@ -4,7 +4,7 @@ import { createBuilder, buildDesktop } from './build.mjs'
 import { drive } from './commands.mjs'
 import { createPruner } from './objects.mjs'
 import { replay } from './replay.mjs'
-import { openBrowser, openDesktop } from './targets.mjs'
+import { openBrowser, openDesktop, windowsCommand } from './targets.mjs'
 
 const elapsed = start => Math.round(performance.now() - start)
 const detail = error => String(error?.message ?? error).slice(0, 4096)
@@ -15,9 +15,10 @@ const SAVE_DELAY = 16
 // and acknowledgements run independently so they can finish a pending request.
 export function preview({ root, dir, targets, paused, url }) {
   const native = targets.includes('native')
+  const windows = targets.includes('windows')
   const phones = targets.filter(name => name === 'ios' || name === 'android')
   const apps = targets.filter(name => name !== 'web')
-  const build = createBuilder({ root, dir, native, mobile: phones.length > 0 })
+  const build = createBuilder({ root, dir, native, interpreter: windows || phones.length > 0 })
   const prune = createPruner(dir)
   let devices, reloadSeq = 0
   const clients = new Map()
@@ -143,6 +144,10 @@ export function preview({ root, dir, targets, paused, url }) {
       const binary = await buildDesktop({ root, dir })
       if (closed) return
       app = await openDesktop(binary, dir, paused)
+    } else if (name === 'windows') {
+      const { binary, args } = await windowsCommand(root)
+      if (closed) return
+      app = await openDesktop(binary, dir, paused, { name, args })
     } else {
       const { openMobile } = await import('./mobile.mjs')
       app = await openMobile(name, devices.get(name), dir, paused)
@@ -160,6 +165,7 @@ export function preview({ root, dir, targets, paused, url }) {
   return {
     status,
     start: () => enqueue(async () => {
+      if (windows) await windowsCommand(root) // Fail before slower builds and device setup.
       if (phones.length) {
         const { prepareDevices } = await import('./devices.mjs')
         devices = await prepareDevices(root, phones)
@@ -207,7 +213,7 @@ export function preview({ root, dir, targets, paused, url }) {
       if (body.op === 'status') return status()
       if (body.op === 'reload') return enqueue(reload)
       if (body.op === 'reopen') return enqueue(() => openApp(body.target))
-      if (!['all', 'native', 'web', 'ios', 'android'].includes(body.target)) throw new Error('Unknown target.')
+      if (!['all', 'native', 'web', 'ios', 'android', 'windows'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {
         const hosts = connected()
         if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {

@@ -12,7 +12,7 @@ const stateDir = `${root}.rend/preview`;
 const sessionPath = `${stateDir}/session.json`;
 const logPath = `${stateDir}/server.log`;
 const launchLimit = 180_000;
-const supported = ["native", "web", "ios", "android"];
+const supported = ["native", "web", "ios", "android", "windows"];
 const stopLimit = 15_000;
 const maxWord = 0xffffffff;
 
@@ -22,8 +22,10 @@ const help = {
 Start the live preview for this checkout, or reuse the one already running.
 It stays in the background and reloads when you edit the source.
 
-  --targets LIST   comma-separated native, web, ios, android (default: native,web)
+  --targets LIST   comma-separated native, web, ios, android, windows
+                   (default: native,web)
                    ios and android use booted arm64 simulators or emulators
+                   windows needs the app from ./tools/build-windows
   --paused         start with the clock paused
   --no-open        do not open a browser
   --port PORT      port on 127.0.0.1 (default: any free port)
@@ -37,6 +39,10 @@ Examples:
   ./rend dev --targets web --paused --no-open --json
   ./rend dev --restart
   ./rend dev --stop
+
+Environment for the windows target:
+  REND_WINDOWS_HOST     app to open (default: .rend/windows/RendPreview.exe)
+  REND_WINDOWS_RUNNER   program that runs the app, for example wine
 
 Control it with ./rend live. The log is .rend/preview/server.log.
 `,
@@ -64,7 +70,7 @@ Inspect and control the preview started by ./rend dev.
   help-panel       toggle the help panel inside the game
   reset            start a new game
 
-  --target NAME    native, web, ios, android or all (default: all)
+  --target NAME    native, web, ios, android, windows or all (default: all)
   --tick N         refuse the command unless the game is at tick N
   --pointer N      contact number for tap, down, up and cancel
   --json           print one JSON object on stdout

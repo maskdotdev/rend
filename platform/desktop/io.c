@@ -1,14 +1,11 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
-#include "io.h"
-#include <errno.h>
-#include <fcntl.h>
+#endif
+#include "wire.h"
 #include <math.h>
-#include <poll.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 #ifdef SDL_PLATFORM_IOS
 #include <dispatch/dispatch.h>
 #endif
@@ -21,80 +18,57 @@
 static char buffer[LINE_BYTES];
 static size_t buffered;
 static bool discarding; // Inside the tail of a line that was too long.
-static int stdin_flags = -1;
 
-// The watch. It never reads stdin, so commands stay in the pipe until the main thread wants them.
-enum { ARM = 'a', WAKE = 'w' };
+// The watcher turns signals from stdin and other threads into SDL events for the main thread.
+typedef enum { SIGNAL_NONE, SIGNAL_TIMEOUT, SIGNAL_WAKE, SIGNAL_END } Signal;
 static SDL_Thread *watcher;
-static int control[2] = {-1, -1}; // Bytes from above to the watcher. Closing it ends the thread.
-static SDL_AtomicInt armed;       // Set by the main thread, cleared by the wake it asked for.
 static Uint32 wake_event;
 
-#ifdef SDL_PLATFORM_IOS
-static void SDLCALL end_run_loop_wait(void *unused) { (void)unused; }
-#endif
+// Each platform defines these, and the calls in wire.h that open, close, arm and wake.
+static bool open_signals(char *err);
+static Signal next_signal(int timeout); // Watcher only. Milliseconds, negative to wait for good.
+static ptrdiff_t read_input(char *to, size_t space); // 0 at the end, -1 if nothing is there yet.
 
-// Leaves one wake event in the queue. It skips event watches, which expect the main thread.
-static bool queue_wake(void) {
-    SDL_Event event = {.type = wake_event};
-    SDL_FlushEvent(wake_event);
-    bool queued = SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0) == 1;
-#ifdef SDL_PLATFORM_IOS
-    // SDL cannot interrupt a run loop. A main queue block does, even one queued before the wait.
-    dispatch_async_f(dispatch_get_main_queue(), NULL, end_run_loop_wait);
-#endif
-    return queued;
+#ifdef SDL_PLATFORM_WINDOWS
+#include "../windows/pipe.h"
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <unistd.h>
+
+// The watcher here never reads stdin, so commands stay in the pipe until the main thread wants them.
+enum { ARM = 'a', WAKE = 'w' };
+static int stdin_flags = -1;
+static int control[2] = {-1, -1}; // Bytes from above to the watcher. Closing it ends the thread.
+static SDL_AtomicInt armed;       // Set by the main thread, cleared by the wake it asked for.
+
+static Signal next_signal(int timeout) {
+    // poll ignores a negative descriptor, so unread input cannot spin the watcher.
+    struct pollfd ready[] = {
+        {.fd = control[0], .events = POLLIN},
+        {.fd = SDL_GetAtomicInt(&armed) ? STDIN_FILENO : -1, .events = POLLIN},
+    };
+    int count = poll(ready, 2, timeout);
+    if (count < 0) return errno == EINTR ? SIGNAL_NONE : SIGNAL_END;
+    if (count == 0) return SIGNAL_TIMEOUT;
+
+    char request = 0;
+    if (ready[0].revents && read(control[0], &request, 1) != 1) return SIGNAL_END;
+    bool readable = ready[1].revents != 0;
+    if (readable) SDL_SetAtomicInt(&armed, 0);
+    return readable || request == WAKE ? SIGNAL_WAKE : SIGNAL_NONE;
 }
 
-// SDL loses a wake that lands between its last look at the queue and its sleep, and drops events
-// when the queue is full. So the watcher looks again, ever less often, until its event is taken.
-static int SDLCALL watch(void *unused) {
-    (void)unused;
-    int retry = -1; // Milliseconds. Negative once the main thread took the event.
-    bool queued = false;
-    for (;;) {
-        // poll ignores a negative descriptor, so unread input cannot spin this loop.
-        struct pollfd ready[] = {
-            {.fd = control[0], .events = POLLIN},
-            {.fd = SDL_GetAtomicInt(&armed) ? STDIN_FILENO : -1, .events = POLLIN},
-        };
-        int count = poll(ready, 2, retry);
-        if (count < 0 && errno != EINTR) return 1;
-        if (count < 0) continue;
-
-        char request = 0;
-        if (ready[0].revents && read(control[0], &request, 1) != 1) return 0;
-        bool readable = ready[1].revents != 0;
-        if (readable) SDL_SetAtomicInt(&armed, 0);
-        if (readable || request == WAKE) {
-            retry = 4;
-        } else if (count == 0) {
-            retry = queued && !SDL_HasEvent(wake_event) ? -1 : SDL_min(retry * 2, 1000);
-            if (retry < 0) continue;
-        } else {
-            continue;
-        }
-        queued = queue_wake();
-    }
+static bool open_signals(char *err) {
+    if (!pipe(control)) return true;
+    snprintf(err, REND_ERROR, "watching stdin: %s", strerror(errno));
+    return false;
 }
 
 static void tell_watcher(char request) {
     while (write(control[1], &request, 1) < 0 && errno == EINTR) {}
-}
-
-bool wire_watch(char *err) {
-    if (pipe(control)) {
-        snprintf(err, REND_ERROR, "watching stdin: %s", strerror(errno));
-        return false;
-    }
-    wake_event = SDL_RegisterEvents(1);
-#ifdef SDL_PLATFORM_ANDROID
-    // Here every pump queues this marker, and queuing anything ends SDL's wait, so it would spin.
-    SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
-#endif
-    watcher = SDL_CreateThread(watch, "rend-stdin", NULL);
-    if (!watcher) snprintf(err, REND_ERROR, "watching stdin: %s", SDL_GetError());
-    return watcher != NULL;
 }
 
 void wire_arm(void) {
@@ -125,6 +99,65 @@ void wire_close(void) {
     end_watch();
     // A terminal shares these flags with the shell that started us.
     if (stdin_flags >= 0) fcntl(STDIN_FILENO, F_SETFL, stdin_flags);
+}
+
+static ptrdiff_t read_input(char *to, size_t space) {
+    ssize_t got = read(STDIN_FILENO, to, space);
+    if (got < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : 0;
+    return got;
+}
+#endif
+
+#ifdef SDL_PLATFORM_IOS
+static void SDLCALL end_run_loop_wait(void *unused) { (void)unused; }
+#endif
+
+// Leaves one wake event in the queue. It skips event watches, which expect the main thread.
+static bool queue_wake(void) {
+    SDL_Event event = {.type = wake_event};
+    SDL_FlushEvent(wake_event);
+    bool queued = SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0) == 1;
+#ifdef SDL_PLATFORM_IOS
+    // SDL cannot interrupt a run loop. A main queue block does, even one queued before the wait.
+    dispatch_async_f(dispatch_get_main_queue(), NULL, end_run_loop_wait);
+#endif
+    return queued;
+}
+
+// SDL loses a wake that lands between its last look at the queue and its sleep, and drops events
+// when the queue is full. So the watcher looks again, ever less often, until its event is taken.
+static int SDLCALL watch(void *unused) {
+    (void)unused;
+    int retry = -1; // Milliseconds. Negative once the main thread took the event.
+    bool queued = false;
+    for (;;) {
+        switch (next_signal(retry)) {
+        case SIGNAL_END: return 0;
+        case SIGNAL_NONE: continue;
+        case SIGNAL_WAKE: retry = 4; break;
+        case SIGNAL_TIMEOUT:
+            retry = queued && !SDL_HasEvent(wake_event) ? -1 : SDL_min(retry * 2, 1000);
+            if (retry < 0) continue;
+            break;
+        }
+        queued = queue_wake();
+    }
+}
+
+bool wire_watch(char *err) {
+    if (!open_signals(err)) return false;
+    wake_event = SDL_RegisterEvents(1);
+    if (!wake_event) {
+        snprintf(err, REND_ERROR, "SDL ran out of user events");
+        return false;
+    }
+#ifdef SDL_PLATFORM_ANDROID
+    // Here every pump queues this marker, and queuing anything ends SDL's wait, so it would spin.
+    SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
+#endif
+    watcher = SDL_CreateThread(watch, "rend-stdin", NULL);
+    if (!watcher) snprintf(err, REND_ERROR, "watching stdin: %s", SDL_GetError());
+    return watcher != NULL;
 }
 
 static bool parse_u32(const char *text, uint32_t *value) {
@@ -225,9 +258,8 @@ static void consume(size_t bytes) {
 WireStatus wire_read(Command *command, char *err) {
     char *newline = memchr(buffer, '\n', buffered);
     if (!newline && buffered < LINE_BYTES) {
-        ssize_t got = read(STDIN_FILENO, buffer + buffered, LINE_BYTES - buffered);
-        if (got == 0) return WIRE_END;
-        if (got < 0) return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? WIRE_IDLE : WIRE_END;
+        ptrdiff_t got = read_input(buffer + buffered, LINE_BYTES - buffered);
+        if (got <= 0) return got ? WIRE_IDLE : WIRE_END;
         newline = memchr(buffer + buffered, '\n', (size_t)got);
         buffered += (size_t)got;
     }

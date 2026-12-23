@@ -1,7 +1,7 @@
 // Desktop development host. It owns the window, clock, devices and active revision.
 // The game module owns everything it draws and every rule. REND_MOBILE builds the same host as an
 // iOS or Android app.
-#include "io.h"
+#include "wire.h"
 #include "stage.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,7 +21,7 @@
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
-#ifdef REND_MOBILE
+#if defined(REND_MOBILE) || defined(_WIN32)
 #define MODULE_SUFFIX ".wasm"
 #elif defined(__APPLE__)
 #define MODULE_SUFFIX ".dylib"
@@ -417,8 +417,13 @@ static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) 
     }
     Request r = {call->ticks, call->op, call->x, call->y, call->pointer, call->expected};
     bool paused = call->paused == 2 ? h->paused : call->paused == 1;
-    char png[16];
+    char png[32];
+#ifdef _WIN32
+    // The local desktop and Windows hosts share a directory and their IDs can coincide.
+    snprintf(png, sizeof png, "windows-%u.png", id);
+#else
     snprintf(png, sizeof png, "%u.png", id);
+#endif
     Turn turn;
     if (!take_turn(h, r, paused, &turn, err)) return false;
     if (!present(h, h->next, call->capture ? png : NULL, err)) {

@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { stat } from 'node:fs/promises'
+import { resolve as resolvePath } from 'node:path'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 
@@ -96,21 +98,38 @@ export function desktopLine(msg) {
   return ['CALL', id, ticks, op, x, y, pointer, expected, paused, capture].join(' ')
 }
 
-export async function openDesktop(binary, dir, paused) {
-  const child = spawn(binary, [], {
-    cwd: dir, env: { ...process.env, REND_START_PAUSED: paused ? '1' : '0' },
-    stdio: ['pipe', 'pipe', 'inherit'],
-  })
+// Relative paths start at the checkout. A bare runner name is found on PATH.
+export async function windowsCommand(root) {
+  const { REND_WINDOWS_HOST, REND_WINDOWS_RUNNER: runner } = process.env
+  const host = resolvePath(root, REND_WINDOWS_HOST || '.rend/windows/RendPreview.exe')
+  const info = await stat(host).catch(error => { if (error.code !== 'ENOENT') throw error })
+  if (!info?.isFile()) {
+    throw new Error('No Windows preview app at ' + host + '. Run ./tools/build-windows or set REND_WINDOWS_HOST.')
+  }
+  if (!runner) return { binary: host, args: [] }
+  return { binary: runner.includes('/') ? resolvePath(root, runner) : runner, args: [host] }
+}
+
+export async function openDesktop(binary, dir, paused, { name = 'native', args = [] } = {}) {
+  const windows = name === 'windows'
+  const label = windows ? 'Windows' : 'Native'
+  const env = { ...process.env, REND_START_PAUSED: paused ? '1' : '0' }
+  // WSL only passes the variables listed here to a Windows program.
+  if (windows) env.WSLENV = [env.WSLENV, 'REND_START_PAUSED'].filter(Boolean).join(':')
+  const child = spawn(binary, args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'] })
   const lines = createInterface({ input: child.stdout })
-  const target = new Target('native', message => {
+  const target = new Target(name, message => {
     child.stdin.write(desktopLine(message) + '\n')
   }, () => {
     if (child.stdin.writable) child.stdin.end('STOP\n')
-    if (child.exitCode === null) setTimeout(() => child.kill('SIGTERM'), 1500).unref()
+    if (child.exitCode === null && child.signalCode == null) {
+      const fallback = setTimeout(() => child.kill('SIGTERM'), 2500).unref()
+      child.once('exit', () => clearTimeout(fallback))
+    }
   })
   const exited = once(child, 'exit').then(([code, signal]) => {
     target.close('window closed')
-    return 'Native window closed (' + (signal || code) + '). Check the preview log.'
+    return label + ' window closed (' + (signal || code) + '). Check the preview log.'
   })
   child.stdin.on('error', error => target.close(error.message))
   let timer
@@ -122,10 +141,11 @@ export async function openDesktop(binary, dir, paused) {
           if (message.type === 'ready') resolve(null)
           else target.receive(message)
         } catch (error) {
-          console.error('Native preview output', error.message)
+          console.error(label + ' preview output', error.message)
         }
       })
-      timer = setTimeout(() => resolve('Timed out opening the SDL window.'), 15000)
+      // Wine may have to create its prefix on the first launch.
+      timer = setTimeout(() => resolve('Timed out opening the ' + (windows ? 'Windows' : 'SDL') + ' window.'), windows ? 60000 : 15000)
     }), exited])
     if (result) throw new Error(result)
     return target

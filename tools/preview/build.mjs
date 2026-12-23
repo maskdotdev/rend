@@ -34,7 +34,7 @@ const WASM_START = Buffer.from("0061736d01000000", "hex")
 
 // Wasm is always built because native sessions replay through it. `web` therefore
 // needs no extra output.
-export function createBuilder({ root, dir, native, mobile = false }) {
+export function createBuilder({ root, dir, native, interpreter = false }) {
   const rend = join(root, "rend")
   const suffix = native ? librarySuffix() : null
   let toolchain, compiler
@@ -69,9 +69,9 @@ export function createBuilder({ root, dir, native, mobile = false }) {
       const material = parseMaterial(materialText)
 
       const target = `${process.platform}-${process.arch} wasm32-unknown-unknown`
-      // Phone previews use the scalar interpreter. All clients in that session
+      // Windows and phones use the scalar interpreter. All clients in that session
       // must receive and verify the same module, including the browser.
-      const wasmCPU = mobile ? "-mno-simd128" : process.env.BLOOD_CPU
+      const wasmCPU = interpreter ? "-mno-simd128" : process.env.BLOOD_CPU
       const cpu = wasmCPU ? [wasmCPU] : []
       const names = {
         game: digest("game", toolchain, target, PREVIEW_WORKSPACE, ...NATIVE, ...PORTABLE, ...cpu, ...sources),

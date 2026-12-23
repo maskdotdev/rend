@@ -1,0 +1,65 @@
+#!/bin/sh
+# Cross-build a single Windows development host with static SDL and WAMR.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$(readlink -f "$0")")/.."
+case "$*" in
+    ''|x64) arch=x86_64 ;;
+    arm64) arch=aarch64 ;;
+    *) echo 'Usage: ./tools/build-windows [x64|arm64]' >&2; exit 2 ;;
+esac
+for tool in git cmake ninja; do
+    command -v "$tool" >/dev/null || { echo "Install $tool to build the Windows preview." >&2; exit 1; }
+done
+
+out="$PWD/.rend/windows"
+mkdir -p "$out"
+tmp=$(mktemp -d "$out/stage.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Pin the host toolchain, just as we pin the Blood compiler. LLVM_MINGW points
+# to an existing installation with a bin/ directory, including for offline use.
+version=20261215
+compiler=${LLVM_MINGW:-$out/llvm-mingw-$version}
+if [ -z "${LLVM_MINGW:-}" ] && [ ! -d "$compiler" ]; then
+    case "$(uname -s)-$(uname -m)" in
+        Darwin-*) host=macos-universal
+            digest=b4351e7d29b9b0a706802a29e9006b0c617e06608d8d781d521d463c783bf46c ;;
+        Linux-x86_64) host=ubuntu-22.04-x86_64
+            digest=7f4e94c4c3a22644d55d161c15c3c0cb4aae2373a83af87e460bb8c0af7058be ;;
+        Linux-aarch64) host=ubuntu-22.04-aarch64
+            digest=8285046ceb5fb848bcdb8db2bdaef075725453b128ab339f8d4498140dd62eb5 ;;
+        *) echo 'Set LLVM_MINGW to an LLVM-MinGW installation for this host.' >&2; exit 1 ;;
+    esac
+    archive="llvm-mingw-$version-ucrt-$host.tar.xz"
+    echo "Fetching $archive" >&2
+    curl -fsSL --retry 2 --proto '=https' -o "$tmp/sdk.tar.xz" \
+        "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archive"
+    if command -v sha256sum >/dev/null; then
+        actual=$(sha256sum "$tmp/sdk.tar.xz")
+    else
+        actual=$(shasum -a 256 "$tmp/sdk.tar.xz")
+    fi
+    [ "${actual%% *}" = "$digest" ] || { echo "Unexpected checksum for $archive." >&2; exit 1; }
+    mkdir "$tmp/sdk"
+    tar -xJf "$tmp/sdk.tar.xz" --strip-components=1 -C "$tmp/sdk"
+    mv "$tmp/sdk" "$compiler"
+fi
+
+prefix="$compiler/bin/$arch-w64-mingw32"
+[ -x "$prefix-clang" ] || { echo "Missing compiler at $prefix-clang." >&2; exit 1; }
+prefix="$(CDPATH='' cd -- "$compiler/bin" && pwd -P)/$arch-w64-mingw32"
+. ./tools/lib/portable.sh
+sdl=$(rend_sdl_source)
+wamr=$(rend_wamr_source)
+build="$out/build-$arch"
+cmake -S platform/windows -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR="$arch" \
+    -DCMAKE_C_COMPILER="$prefix-clang" -DCMAKE_CXX_COMPILER="$prefix-clang++" \
+    -DCMAKE_RC_COMPILER="$prefix-windres" -DSDL_SOURCE="$sdl" -DWAMR_SOURCE="$wamr"
+cmake --build "$build" --target RendPreview --parallel 6
+cp "$build/RendPreview.exe" "$tmp/RendPreview.exe"
+chmod +x "$tmp/RendPreview.exe"
+mv "$tmp/RendPreview.exe" "$out/RendPreview.exe"
+echo "Windows $arch preview ready at $out/RendPreview.exe"

@@ -10,6 +10,8 @@
 #include <GLES3/gl3.h>
 #elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
+#elif defined(_WIN32)
+#include "../windows/gl.h"
 #else
 #define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
@@ -306,6 +308,13 @@ Renderer *renderer_create(char *err) {
         fail(err, GL_NAME " or newer is required, found %d.%d", major, minor);
         return NULL;
     }
+#if defined(_WIN32) && !defined(REND_MOBILE)
+    const char *missing = load_gl();
+    if (missing) {
+        fail(err, "the OpenGL driver has no %s", missing);
+        return NULL;
+    }
+#endif
     Renderer *renderer = SDL_calloc(1, sizeof *renderer);
     if (!renderer) {
         fail(err, "out of memory");

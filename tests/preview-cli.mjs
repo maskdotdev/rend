@@ -126,6 +126,7 @@ const frame = { name: "web", state: words, hash: "abc", revision: "r1", paused: 
 test("help is available for both verbs", async () => {
   for (const [args, pattern] of [
     [["dev", "--help"], /--restart/],
+    [["dev", "--help"], /windows needs the app from \.\/tools\/build-windows/],
     [["live", "tap", "-h"], /tap 1\|2/],
     [["--help"], /rend dev[^]*rend live/],
   ]) {
@@ -168,6 +169,7 @@ test("live commands send the documented bodies", async () => {
     [["tap", "2", "--tick", "0"], { op: "tap", target: "all", spirit: 2, expected: 0 }],
     [["down", "345", "290", "--pointer=4"], { op: "down", target: "all", x: 345, y: 290, pointer: 4 }],
     [["help-panel"], { op: "help-panel", target: "all" }],
+    [["inspect", "--target", "windows"], { op: "inspect", target: "windows" }],
   ];
   for (const [args, body] of cases) {
     assert.equal((await rend("live", ...args)).code, 0);
@@ -255,6 +257,9 @@ test("dev starts, reuses, restarts and stops one service", async () => {
   const refused = await rend("dev", "--targets", "native");
   assert.equal(refused.code, 1);
   assert.match(refused.err, /\.\/rend dev --targets native --restart/);
+
+  const windows = await rend("dev", "--restart", "--targets", "web,windows", "--no-open", "--json");
+  assert.deepEqual(JSON.parse(windows.out).targets, ["web", "windows"]);
 
   assert.match((await rend("dev", "--stop")).out, /Preview stopped/);
   assert.equal(existsSync(join(state, "session.json")), false);
