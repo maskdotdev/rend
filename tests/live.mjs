@@ -11,6 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { emulatorID, simulatorID } from '../tools/preview/devices.mjs'
+import { PREVIEW_WORKSPACE } from '../tools/preview/build.mjs'
 
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
@@ -21,8 +22,19 @@ const { values: options } = parseArgs({ options: {
 const samples = Number(options.samples)
 assert.ok(Number.isSafeInteger(samples) && samples >= 0 && samples <= 100)
 assert.ok(['chromium', 'webkit'].includes(options.browser))
-const driver = createRequire(import.meta.url)('playwright')[options.browser]
 const root = fileURLToPath(new URL('..', import.meta.url))
+const require = createRequire(import.meta.url)
+let playwright
+try {
+  playwright = require.resolve('playwright', { paths: [join(root, '.rend/qa'), root] })
+} catch (error) {
+  if (error.code !== 'MODULE_NOT_FOUND') throw error
+  console.error('Install the browser driver for the live checks.\n' +
+    '  npm install --prefix .rend/qa playwright\n' +
+    '  .rend/qa/node_modules/.bin/playwright install ' + options.browser)
+  process.exit(1)
+}
+const driver = require(playwright)[options.browser]
 const exec = promisify(execFile)
 const native = !options['web-only']
 const phones = options.mobile ? [...new Set(options.mobile.split(','))] : []
@@ -128,9 +140,10 @@ function changed(before, after) {
 }
 
 async function launch() {
-  for (const path of ['rend', 'workspace.blood', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', 'examples/wispwake']) {
+  for (const path of ['rend', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', 'examples/wispwake']) {
     await cp(join(root, path), here(path), { recursive: true })
   }
+  await writeFile(here('workspace.blood'), PREVIEW_WORKSPACE)
   if (phones.length) {
     // Use the checkout's SDK cache and debug signing key. Game sources, build
     // stores, captures and the control socket all stay in the scratch tree.

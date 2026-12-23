@@ -21,7 +21,7 @@ const MATERIAL = "examples/wispwake/assets/material.json"
 const ASSETS = [VERT, FRAG, LAKE, ATLAS, MATERIAL]
 const PACKAGES = ["workspace.blood", "package.lock", "engine/package.blood", "examples/wispwake/package.blood"]
 const TREES = ["engine/src", "examples/wispwake/src"]
-const WORKSPACE = 'Workspace { members: ["engine", "examples/wispwake"] }\n'
+export const PREVIEW_WORKSPACE = 'Workspace { members: ["engine", "examples/wispwake"] }\n'
 // Blood 0.0.19's unoptimized dev backend emits invalid Wasm for this scene.
 // Keep the two compiler stores separate and use the fast valid profile for each.
 const NATIVE = ["--dev", "--opt", "1"]
@@ -74,7 +74,7 @@ export function createBuilder({ root, dir, native, mobile = false }) {
       const wasmCPU = mobile ? "-mno-simd128" : process.env.BLOOD_CPU
       const cpu = wasmCPU ? [wasmCPU] : []
       const names = {
-        game: digest("game", toolchain, target, WORKSPACE, ...NATIVE, ...PORTABLE, ...cpu, ...sources),
+        game: digest("game", toolchain, target, PREVIEW_WORKSPACE, ...NATIVE, ...PORTABLE, ...cpu, ...sources),
         vert: digest(vert),
         frag: digest(frag),
         lake: lake.name,
@@ -123,7 +123,7 @@ export function createBuilder({ root, dir, native, mobile = false }) {
 async function syncSources(cwd, sources) {
   const wanted = new Map()
   for (let i = 0; i < sources.length; i += 2) wanted.set(sources[i], sources[i + 1])
-  wanted.set("workspace.blood", Buffer.from(WORKSPACE))
+  wanted.set("workspace.blood", Buffer.from(PREVIEW_WORKSPACE))
   for (const tree of TREES) {
     await mkdir(join(cwd, tree), { recursive: true })
     for (const name of await listSources(cwd, tree, true)) {
