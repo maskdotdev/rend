@@ -5,6 +5,7 @@
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend live ARGS...    drive the running previews and verify their frames
+#   ./rend ota ARGS...     install two shells and test signed local updates
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
 #
@@ -29,9 +30,14 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota) shift; set -- "$1" --help ;;
 esac
 case ${1:-} in
+    ota)
+        command -v node >/dev/null 2>&1 || die 'OTA commands require Node.js 22.16 or newer.'
+        shift
+        exec node "$root/tools/ota/cli.mjs" "$@"
+        ;;
     dev|live)
         command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
         exec node "$root/tools/preview/cli.mjs" "$@"

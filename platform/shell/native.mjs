@@ -51,8 +51,13 @@ async function main([data, ...extra]) {
   const ended = Promise.withResolvers()
   const session = await play({ data, onResult: printer(), onError: complain, onClose: ended.resolve })
   // Before this, a signal may simply end the process. The store survives that and the window follows.
-  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
-    process.once(signal, () => session.close().then(ended.resolve, ended.reject))
+  const stop = () => session.close().then(ended.resolve, ended.reject)
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop)
+  // A standalone install has no parent channel. A lab must give up its save lock when its
+  // supervisor is killed, even when the disconnect happened during startup.
+  if (process.send) {
+    if (process.connected) process.once('disconnect', stop)
+    else stop()
   }
   await ended.promise
 }

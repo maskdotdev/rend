@@ -223,6 +223,7 @@ pub fn help_text(topic: Verb) -> str {
     if topic != .Help { return topic_text(topic) }
     let out = "Rend runs Blood games and records bugs you can replay.\n\n"
     out.push("Play Wispwake with hot reload\n  ./rend dev\n  ./rend live verify\n  ./rend dev --stop\n\n")
+    out.push("Try signed updates and rollback\n  ./rend ota start\n  ./rend ota publish --example bonus\n  ./rend ota rollback 1\n  ./rend ota stop\n\n")
     out.push("Try a headless replay\n  ./rend demo\n\n")
     out.push("Work through a bug\n")
     out.push("  ./rend record wrong-target bug.rendcase\n")
