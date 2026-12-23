@@ -15,6 +15,8 @@ For **Wispwake**, run `./rend export wispwake`. Tap the two spirits in the displ
 
 ## Build for a platform
 
+For the [lightweight Apple silicon player](milestone-7.md), add `--target macos --player blood` to a Sunskip export. It needs only WAMR from the two native libraries below. Use `--player both` for paired downloads. The default and the measurements on this page use SDL.
+
 Start with [Blood 0.0.19](../README.md#find-and-replay-a-bug-without-a-display), [Clang and wasm-ld](preview.md#set-up-a-workstation), Node.js 22.16+ and Python 3.9+. Web builds use Bun. Native builds use Git, CMake 3.21+, a target compiler and `zip`. The first native build fetches pinned [SDL 3.4.20 and WAMR 2.4.6](../tools/lib/portable.sh). Set `SDL_SOURCE` and `WAMR_SOURCE` to existing Git checkouts of those commits to build with local sources. Later exports reuse each platform's build directory.
 
 ~~~sh
@@ -46,7 +48,7 @@ The Android test key stays under `.rend/export/keys/`. Keep it private and use a
 
 ## Make another game
 
-Use the [Sunskip project](../examples/sunskip) as a starting point. Keep the game and engine in Blood. Each target hosts the same portable module. [Native players](../platform/export/main.c) run it inside a platform executable with SDL and the Wasm interpreter. The [web player](../platform/export/player.mjs) uses the browser's Wasm engine. The hosts supply input, pacing, graphics and checkpoint storage.
+Use the [Sunskip project](../examples/sunskip) as a starting point. Keep the game and engine in Blood. Each target hosts the same portable module. The [default native player](../platform/export/main.c) uses SDL and the Wasm interpreter. The [web player](../platform/export/player.mjs) uses the browser's Wasm engine. The hosts supply input, pacing, graphics and checkpoint storage.
 
 1. Copy `examples/sunskip` to `examples/cove` and add `"examples/cove"` to `workspace.blood`. Change `sunskip` to `cove` in `package.blood` and the Blood namespaces. Keep the two exports `rend_frame` and `rend_step`.
 2. Set `export.json` to `{"title":"Cove","id":"org.example.cove","renderer":"sprites","controls":"button"}`. Keep the ID unique and stable. It selects the save. The title names the executable. Use letters and digits, beginning with a letter.

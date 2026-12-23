@@ -105,6 +105,12 @@ Produce actual desktop, web, and mobile game exports from a clean checkout. Run 
 
 **Exit** per target when the game installs, updates, resumes, plays, renders the reference effects, and passes its performance and platform checks. Keep console certification as a separate status. After the 2D targets hold up, add a small perspective scene with a textured mesh, depth occlusion, and the existing 2D HUD. Verify that omitting it restores the original 2D footprint.
 
+### 7. Build a lightweight Blood player
+
+**[Sunskip runs on Apple silicon](milestone-7.md).** The Blood loop drives a macOS window without SDL. Both players share the packaged game, shaders, renderer and checkpoint format. The comparison measures signed download size, memory, process CPU time and swap timing on the same screen. Gamepad support and other native platforms remain with SDL.
+
+**Exit check** requires a real jump and save transfer in both directions, identical pixels at shared sample ticks and independent replay of every measured gameplay swap. Keep the default player available for games outside this profile.
+
 ## Proposed budgets to test
 
 Use these initial thresholds for design reviews. The hard requirement is to budget all three dimensions of slimness. Pick an actual modest phone, reference workstation, browser version, screen resolution, and fixed scene before converting these numbers into release gates. Record device temperature, power mode, toolchain, and revision.

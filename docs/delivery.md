@@ -26,7 +26,7 @@ The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/target
 
 | Target | Available build or planned route | Release checks still needed |
 | --- | --- | --- |
-| macOS | SDL and OpenGL, ad hoc signed app for arm64 and x64. Both ran on Apple silicon, x64 via Rosetta. | Intel hardware, controller coverage, distribution signing, notarization and recovery |
+| macOS | SDL and OpenGL, ad hoc signed app for arm64 and x64. Both ran on Apple silicon, x64 via Rosetta. A [Blood player](milestone-7.md) also runs one-button sprite games on arm64 with AppKit and OpenGL. | Intel hardware, controller coverage, distribution signing, notarization and recovery |
 | Linux | GNU/Linux arm64 and x64 ZIPs, SDL and OpenGL 3.3. Ran in an Ubuntu VM with software graphics and x64 translation. | Distribution and physical GPU coverage, controllers and a native x64 host |
 | Windows | LLVM-MinGW x64 and arm64 ZIPs with SDL and OpenGL 3.3. The x64 app ran under Wine. | Native Windows on both processors, driver and DPI coverage, controllers and signing |
 | Web | Single offline HTML file with Blood Wasm and WebGL 2. Tested with Chromium and WebKit. | Physical mobile browsers, longer storage eviction and GPU coverage |
@@ -40,7 +40,7 @@ There is no verified public Blood console target in the profiles reviewed. Try a
 
 Start platform discovery alongside the first desktop experiments. Keep private SDK code and documentation in access-controlled projects. Use public conformance cases for common behavior and restricted runners for vendor checks. [Xbox program and resources](https://learn.microsoft.com/en-us/xbox/gdk/docs/gdk-dev/development-downloads/access-resources?view=gdk-2604) · [PlayStation registration](https://sonyinteractive.com/en/news/blog/showing-your-game-to-playstation/) · [Nintendo process](https://developer.nintendo.com/the-process)
 
-SDL handles input, windows and graphics contexts in the offline native players. Its [PS4 port](https://wiki.libsdl.org/SDL3/README-ps4) and [Switch port](https://wiki.libsdl.org/SDL3/README-switch) require private access. The [Xbox path](https://wiki.libsdl.org/SDL3/README-gdk) requires the licensed GDKX. Validate each graphics path and shader toolchain separately.
+SDL handles input, windows and graphics contexts in the default offline native players. Its [PS4 port](https://wiki.libsdl.org/SDL3/README-ps4) and [Switch port](https://wiki.libsdl.org/SDL3/README-switch) require private access. The [Xbox path](https://wiki.libsdl.org/SDL3/README-gdk) requires the licensed GDKX. Validate each graphics path and shader toolchain separately.
 
 ## Select headroom per game
 

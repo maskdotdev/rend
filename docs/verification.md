@@ -22,6 +22,7 @@ BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/reload_model_te
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/ota_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/encounter_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/duo_model_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test platform/native --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
 node --test tests/preview-model.mjs
 ```
@@ -31,6 +32,8 @@ The [Fractara model](../examples/fractara/src/encounter_model_tests.blood) runs 
 The [two-player model](../examples/fractara/src/duo_model_tests.blood) starts with a stunned foe and bounds each player to one attack and pickup. It exhausts 6,075 states and 71,767 transitions, including 12 stable cuts. Eight planted bugs must yield counterexamples, including a shared ledger, duplicate rewards and a leaked drop. The [schedule tests](../examples/fractara/src/duo_tests.blood) cover 32,768 orders of five events after simultaneous attacks, 400 generated sessions and a seedable tape. The [live shared-world check](milestone-4.md#repeat-the-checks) verifies real host, gateway and storage behavior beyond the bounded model.
 
 `./tools/check --full` runs generated Blood tapes on 256 seeds per property. [Wispwake's properties](../examples/wispwake/src/frame_tests.blood) compare play with an independently maintained player model and compare the headless path with the drawn one, including damaged requests. [The paused reload model](../examples/wispwake/src/reload_model_tests.blood) exhausts 22 states and 482 transitions using Blood's `verify` package. Five deliberate errors must each yield a two-action witness. The model bounds the number of taps and checks restoration into fresh buffers for the same rules.
+
+The [one-button player model](../platform/native/src/player_tests.blood) checks who owns a press after focus changes, hide/show and interleaved inputs. Its adapter replays the path to every observed transition through the Blood loop. Generated sessions vary timing and failures. [Play the exported game](milestone-7.md#repeat-the-checks) in simulated time, then compare it in two real windows. A finished benchmark folder is independently replayable with `./tools/check-platform --verify DIR`.
 
 `./tools/check-preview` tests the actual host adapters and a [separate model of the coordinator](../tests/preview-model.mjs). It covers 109 reachable states and 2,196 transitions with bounded clocks, builds, refusals and client membership. It uses the real command queue with simulated devices. Three deliberately broken versions must fail. The native checks compare the exported full frame and simulation step across 4,096 contacts.
 

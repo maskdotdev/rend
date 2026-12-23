@@ -34,11 +34,14 @@ For web exports add Bun, Python 3.9+ and Node.js 22.16+ to the Blood and Wasm to
 
 ```sh
 ./rend export sunskip --targets macos,web,android
+./rend export sunskip --target macos --player blood
 ./rend export wispwake --target windows
 ./rend help export
 ```
 
 Every build includes a receipt. The [export guide](docs/milestone-6.md) covers creating another game, playing the packaged code, measuring size, testing an upgrade and switching on the perspective demo.
+
+On Apple silicon, `--player blood` builds [Rend’s lightweight Mac player](docs/milestone-7.md) for one-button sprite games. Use `--player both` to build it beside the default SDL player from the same game files. Run `./tools/check-platform` to play the packaged module through the Blood loop in simulated time, or add `--live --benchmark --evidence .rend/qa/runs` to compare the windows on your Mac.
 
 ## Update an installed game
 
