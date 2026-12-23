@@ -115,6 +115,13 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     const ready = await until('status', s => s.error || s.clients.length === 2, 'native and web connection')
     assert.equal(ready.error, null)
     const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || (c.status === 1 && (!duo || c.partner === true)))
+    const sameCanvas = async () => assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
+    async function refresh() {
+      await sameCanvas()
+      await page.reload()
+      await page.evaluate(() => { window.originalCanvas = document.querySelector('canvas') })
+      await until('encounter', bothOnline, 'browser rejoin')
+    }
     const { encounters } = await until('encounter', bothOnline, 'fresh fixture', 240000)
     for (const c of encounters) assert.equal(c.error, null)
     const bins = await binaries()
@@ -125,8 +132,8 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     const setupMs = Math.round(performance.now() - start)
     console.log('Two clients ready in', setupMs, 'ms')
     const measure = () => measurePace({ page, seconds: pace, log: here('.rend/preview/objects/pace.log'), pause: () => api('pause') })
-    const report = await run({ page, api, cli, until, keep, here, edit, measure: pace && measure })
-    assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
+    const report = await run({ page, api, cli, until, keep, here, edit, refresh, measure: pace && measure })
+    await sameCanvas()
     assert.deepEqual(errors, [])
     const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)
     summary = { serverBuild, browser: name + ' ' + browser.version(), rend: await revision(root),

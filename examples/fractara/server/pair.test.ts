@@ -224,6 +224,23 @@ test("both see a stun, and only the winner sees a reward", async () => {
   }
 });
 
+test("racing the winner records a rejected gesture without leaving a session error", async () => {
+  const { pair, take } = await joined();
+  await pair.act("web", ATTACK, MOB_HANDLE, 1);
+  take("native");
+  for (const [serial, command] of [ATTACK, THROW].entries()) {
+    await pair.act("native", command, MOB_HANDLE, serial + 1);
+    expect(take("native")).toEqual([{ tag: Tag.REJECT, value: Code.TARGET, aux: 0 }]);
+    const view = (await pair.inspect("native"))!;
+    expect(view.online).toBe(true);
+    expect(view.error).toBeNull();
+    expect(view.requests.at(-1)).toMatchObject({
+      status: "rejected", error: "Your teammate already defeated the Skitterer.", sentId: null, serverId: null,
+    });
+  }
+  await pair.close();
+});
+
 test("a lost seat is waiting until it reconnects, and the partner plays on", async () => {
   const room = await joined();
   const { pair, take, clear, cut } = room;

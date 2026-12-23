@@ -328,6 +328,15 @@ export class Encounter {
     this.busy = true;
     try {
       if (refusal) throw reject(Code.REFUSED, refusal);
+      // The partner's victory can overtake an input from the previous frame.
+      // Keep the rejected gesture in the audit trail. The session is healthy.
+      if (this.live && this.duo?.partnerWin() && target === Handle.MOB &&
+          (pending === Pending.ATTACK || pending === Pending.THROW)) {
+        request.status = "rejected";
+        request.error = "Your teammate already defeated the Skitterer.";
+        this.send(Tag.REJECT, Code.TARGET);
+        return;
+      }
       if (pending === Pending.RECONNECT) await this.reconnect();
       else if (pending === Pending.RESET) await this.openFresh();
       else await this.play(request, pending, target);

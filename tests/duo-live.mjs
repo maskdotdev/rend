@@ -32,7 +32,7 @@ function checkHunt({ native, web }, phase) {
   }
 }
 
-export async function playDuo({ api, cli, page, until, here, edit, measure, keep }, resets = 0) {
+export async function playDuo({ api, cli, page, until, here, edit, refresh, measure, keep }, resets = 0) {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
   const live = (...args) => cli('live', ...args)
@@ -209,6 +209,12 @@ export async function playDuo({ api, cli, page, until, here, edit, measure, keep
   assert.equal(rejoined.native.connections, next.native.connections)
   assert.equal(rejoined.native.bag, next.native.bag)
   assert.equal(rejoined.web.bag, 0)
+  await refresh()
+  const replaced = await see(3, pair => pair.web.connections === 1 && pair.web.requests.length === 0)
+  assert.equal(replaced.web.ids.hero, next.web.ids.hero)
+  assert.equal(replaced.web.world, again.worlds.branch.id)
+  assert.equal(replaced.web.bag, 0)
+  assert.equal(replaced.native.bag, next.native.bag)
   const hud = 'examples/fractara/src/hud.blood'
   const source = await read(here(hud))
   const changedText = source.replace('Rift Motes collected', 'Rift Motes secured')
@@ -230,13 +236,34 @@ export async function playDuo({ api, cli, page, until, here, edit, measure, keep
     assert.equal(reloaded[name].world, next[name].world)
     assert.deepEqual(reloaded[name].requests, next[name].requests)
   }
+  await live('play', 'T', 'native:B', '--fresh')
+  await see(1)
   if (measure) {
-    await live('play', 'T', 'native:B', '--fresh')
-    await see(1)
     await api('resume')
     report.pace = await measure()
     console.log('Shared stun', report.pace.native.fps, 'native swaps/s,', report.pace.web.fps, 'WebGL draws/s')
   }
+
+  // Both clients submit the same attack before either gets a reply. One
+  // gesture must lose, without sending a second kill or stranding either UI.
+  const simultaneous = await api('key', { key: 'A' })
+  assert.deepEqual(simultaneous.frames.map(f => f.state[8]), [2, 2])
+  const raced = await see(2, pair => players.every(name => pair[name].requests.at(-1)?.command === 'attack'))
+  const winner = raced.native.ground ? 'native' : 'web'
+  const loser = winner === 'native' ? 'web' : 'native'
+  const quantity = accepted(raced[winner], 'attack', raced[winner].ids.mob).quantity
+  const refused = raced[loser].requests.at(-1)
+  assert.equal(refused.status, 'rejected')
+  assert.equal(refused.sentId, null)
+  assert.equal(raced[loser].ground, 0)
+  await live('play', winner + ':P')
+  const credited = await see(3)
+  assert.equal(credited[winner].bag, quantity)
+  assert.equal(credited[loser].bag, 0)
+  const final = (await api('worlds')).worlds.original
+  assert.equal(final.owner, winner)
+  assert.equal(final.kills, 1)
+  report.race = { winner, quantity, kills: final.kills }
 
   if (resets) {
     const ids = new Set([initial.web.world, next.web.world])
