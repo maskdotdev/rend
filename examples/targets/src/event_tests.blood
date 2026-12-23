@@ -1,5 +1,18 @@
 namespace targets
 
+test "invalid views and exhausted requests leave state unchanged" {
+    let invalid = open(rend.View { width: 0, height: 1 })
+    assert refused(invalid, present(1, 1), .BadEvent)
+    let w = open(PHONE)
+    w.issued = 0xfffffffe
+    let sent = play(mut w, [present(1, 1), down(2, 1, 140, 270), up(3, 1, 140, 270)], .Working)
+    assert sent.request == 0xffffffff && sent.target == B
+    assert w.step(reply(4, sent.request, B), .Working).status == .Ok
+    assert w.step(down(5, 1, 140, 270), .Working).reason == .Pressed
+    assert refused(w, up(6, 1, 140, 270), .BadEvent)
+    assert w.step(at(6, .Cancel), .Working).reason == .Cancelled
+}
+
 const KINDS: [Kind; 11] = [
     .Tick, .Present, .Drop, .Down, .Up, .Cancel, .Suspend, .Resume, .Disconnect, .Reconnect, .Reply,
 ]

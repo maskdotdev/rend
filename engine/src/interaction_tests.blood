@@ -174,11 +174,20 @@ test "regions clip to the view and u32 extremes stay in range" {
     assert s.step(press(1, MAX, MAX, MAX)) == only(.Miss)
 }
 
-test "a restored map with overflowing bounds does not trap" {
+test "a restored region with overflowing bounds cannot capture outside the view" {
     let s = rend.open(rend.View { width: 100, height: 100 })
     s.regions.push(area(1, MAX, MAX, MAX, MAX))
-    assert s.hit(MAX, MAX) == 1
+    assert s.hit(MAX, MAX) == 0
     assert s.hit(5, 5) == 0
+    s.regions.push(area(2, 20, 20, MAX, MAX))
+    assert s.hit(99, 99) == 2 && s.hit(100, 99) == 0
+}
+
+test "two regions with the same ID form one control" {
+    let s = rend.open(rend.View { width: 100, height: 100 })
+    s.present(1, [area(1, 0, 0, 20, 20), area(1, 60, 60, 20, 20)])
+    s.step(press(1, 1, 2, 2))
+    assert s.step(release(1, 1, 62, 62)).activated == 1
 }
 
 test "physical contacts divide by scale" {

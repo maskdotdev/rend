@@ -37,8 +37,13 @@ pub fn open(view: rend.View) -> World { World { ui: rend.open(view) } }
 /// Applies one event. A `Bad*` status leaves the world untouched.
 pub fn World.step(mut w: World, e: Event, rule: Rule) -> Step {
     if e.tick < w.tick { return Step { status: .BadTime, reason: .Invalid } }
-    if !w.accepts(e) { return Step { status: .BadEvent, reason: .Invalid } }
+    if !w.ui.view.valid() || !w.accepts(e) { return Step { status: .BadEvent, reason: .Invalid } }
     if e.kind is .Reply && !w.expects(e) { return Step { status: .BadReply, reason: .Invalid } }
+    // Reserve a request number before releasing a held control. Never let an
+    // exhausted counter trap or leave the pointer half released.
+    if w.issued == 0xffffffff && e.kind == .Up && w.connected && w.pending == 0 && w.ui.held != 0 {
+        return Step { status: .BadEvent, reason: .Invalid }
+    }
 
     w.tick = e.tick
     match e.kind {

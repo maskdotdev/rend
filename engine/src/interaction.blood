@@ -11,7 +11,8 @@ pub struct View { width: u32, height: u32, scale: u32 = 1 }
 @derive(Copy, Eq, std.Json)
 pub struct Rect { x: u32, y: u32, w: u32, h: u32 }
 
-/// `blocks` marks a modal layer: it hides earlier regions and cannot be activated.
+/// A blocking region intercepts contacts inside its bounds. Regions sharing an
+/// ID act as parts of one control, even when their rectangles are disjoint.
 @derive(Copy, Eq, std.Json)
 pub struct Region { id: u32, bounds: Rect, blocks: bool = false }
 
@@ -47,10 +48,19 @@ pub fn View.valid(v: View) -> bool {
 pub fn Session.present(mut s: Session, frame: u32, regions: [Region]) -> Outcome {
     if !s.view.valid() { return Outcome { reason: .Invalid } }
     if frame <= s.frame { return Outcome { reason: .Stale } }
+    let held_visible = false
+    let new_modal = false
     for r in regions {
         if r.id == 0 || r.bounds.w == 0 || r.bounds.h == 0 { return Outcome { reason: .Invalid } }
+        if s.held != 0 && !new_modal && visible(s.view, r.bounds) {
+            if r.blocks {
+                new_modal = !has_modal(s, r.id)
+            } else if r.id == s.held {
+                held_visible = true
+            }
+        }
     }
-    if s.held != 0 && !keeps_capture(s, regions) { clear_capture(mut s) }
+    if s.held != 0 && (new_modal || !held_visible) { clear_capture(mut s) }
     s.frame = frame
     s.regions.clear()
     for r in regions {
@@ -145,18 +155,6 @@ priv fn clear_capture(mut s: Session) {
     s.pointer = 0
 }
 
-// Compares against the outgoing map, so it must run before the new one replaces it.
-priv fn keeps_capture(s: Session, next: [Region]) -> bool {
-    let found = false
-    for r in next {
-        if visible(s.view, r.bounds) {
-            if r.blocks && !has_modal(s, r.id) { return false }
-            if !r.blocks && r.id == s.held { found = true }
-        }
-    }
-    found
-}
-
 priv fn has_modal(s: Session, id: u32) -> bool {
     for r in s.regions {
         if r.blocks && r.id == id { return true }
@@ -168,6 +166,7 @@ priv fn has_modal(s: Session, id: u32) -> bool {
 priv fn topmost(s: Session, x: u32, y: u32) -> Option<Region> {
     let px = x / s.view.scale
     let py = y / s.view.scale
+    if px >= s.view.width || py >= s.view.height { return .None }
     let i = s.regions.len()
     while i > 0 {
         i = i - 1
