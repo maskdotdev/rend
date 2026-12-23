@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Plays the public Rend binary the way an outside agent would: JSON lines and exit codes only.
+"""Play Rend using only the public process, JSON lines and exit codes.
 
   python3 tests/play.py                     check ./rend, building it if needed
   python3 tests/play.py --rend ./run-rend   check a prebuilt binary
   python3 tests/play.py --bench             also print timings as one JSON line
+  python3 tests/play.py --soak              fill history and verify every saved event
 
 Exit status: 0 every check passed, 1 a check failed, 2 the binary can't be run.
 Needs Python 3.10+ on macOS or Linux. Case files go to a temporary folder.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import json
 import os
@@ -90,7 +92,11 @@ class Session:
 
     def exchange(self, line):
         """Sends one line and waits for its answer. Input stays open."""
-        self.process.stdin.write(line.encode() + b"\n")
+        remaining = memoryview(line.encode() + b"\n")
+        while remaining:
+            sent = self.process.stdin.write(remaining)
+            check(sent, "short write to play")
+            remaining = remaining[sent:]
         answer = b""
         while b"\n" not in answer:
             chunk = self.read()
@@ -130,12 +136,14 @@ class Session:
 
 def check_controls(game):
     seen = expect(game.ask("observe"), version=1, ok=True, code="ok", cursor=1, frame=1, connected=True)
+    scale = seen["view"]["scale"]
     bounds = {r["id"]: r["bounds"] for r in seen["regions"]}
     points = game.points()
     check(set(bounds) == set(points) == {A, B}, f"expected two pressable controls: {seen}")
     for target, at in points.items():
         b = bounds[target]
-        check(b["x"] <= at["x"] < b["x"] + b["w"] and b["y"] <= at["y"] < b["y"] + b["h"],
+        x, y = at["x"] // scale, at["y"] // scale
+        check(b["x"] <= x < b["x"] + b["w"] and b["y"] <= y < b["y"] + b["h"],
               f"{at} is outside control {target}: {b}")
         expect(game.ask("down", **at), ok=True, reason="pressed", hit=target, held=target)
         game.refuse("busy", "tap", target=target)
@@ -287,6 +295,8 @@ def check_corruption(rend):
     rend.cli("record", "wrong-target", "original.rendcase")
     text = (rend.folder / "original.rendcase").read_text()
     row = rend.cli("explain", "original.rendcase")["first_failure"] - 1
+    golden = pathlib.Path(__file__).resolve().parents[1] / "examples/targets/cases/wrong-target.rendcase"
+    check(golden.read_text() == text, "the checked-in case and a new recording disagree")
 
     def write(name, content):
         (rend.folder / name).write_text(content if isinstance(content, str) else json.dumps(content))
@@ -304,6 +314,51 @@ def check_corruption(rend):
         case = write(f"{name}.rendcase", content)
         for verb in ("replay", "retry"):
             expect(rend.cli(verb, case, status=2), ok=False, code=code)
+
+
+def check_warm_retries(rend):
+    case = "warm.rendcase"
+    rend.cli("record", "wrong-target", case)
+    with rend.play() as game:
+        before = expect(game.ask("open", path=case), ok=True, assertion_passed=False, first_failure=3, cursor=6)
+        (rend.folder / case).unlink()
+        game.refuse("missing_file", "open", path=case)
+        recorded = game.ask("replay")
+        expect(recorded["run"], code="reproduced", assertion_passed=False, first_failure=3)
+        expect(game.ask("retry", candidate="faulty")["run"], ok=False, first_failure=3, actual=A)
+        tried = expect(game.ask("retry", repeat=100), ok=True, assertion_passed=False, cursor=before["cursor"])
+        expect(tried["run"], ok=True, assertion_passed=True, repeats=100, first_change=3, before=A, after=B,
+               withheld=1, server_result="unverified")
+        check(game.ask("replay")["run"] == recorded["run"], "retry edited the original incident")
+        expect(game.ask("seek", cursor=2), held=B, assertion_passed=True)
+        expect(game.ask("cancel"), cursor=3, history=3, held=0)
+        expect(game.ask("replay")["run"], commands=0, cursor=3, assertion_passed=True)
+
+
+def check_parallel_agents(rend):
+    def drive(scale):
+        with rend.play("--scale", str(scale)) as game:
+            expect(game.ask("observe")["view"], scale=scale)
+            check_controls(game)
+            expect(game.ask("replay", repeat=100)["run"], repeats=100, commands=2, assertion_passed=True)
+
+    with ThreadPoolExecutor(8) as agents:
+        list(agents.map(drive, range(1, 9)))
+
+
+def check_full_history(rend):
+    # Alternate maps every frame. This used to exhaust the file budget long
+    # before hitting the session's declared event limit.
+    with rend.play("--scale", "8") as game:
+        for first in range(2, 65537, 4000):
+            events = [{"kind": "present", "tick": n, "frame": n, "modal": bool(n % 2)}
+                      for n in range(first, min(65537, first + 4000))]
+            expect(game.ask("batch", events=events), ok=True, cursor=events[-1]["tick"])
+        game.refuse("history_full", "tick")
+        expect(game.ask("save", path="full.rendcase"), ok=True, cursor=65536)
+        expect(game.ask("reset"), cursor=1)
+        expect(game.ask("open", path="full.rendcase"), ok=True, frame=65536)
+        expect(game.ask("replay")["run"], assertion_passed=True, cursor=65536)
 
 
 def spread(samples):
@@ -354,11 +409,36 @@ def bench_round_trips(rend, cycles=1000, warmups=50):
     return {f"warm_{name}": spread(spent) for name, spent in times.items()}
 
 
+def bench_warm_replays(rend):
+    """Measure request through parsed verdict, with one resident case."""
+    case = "resident.rendcase"
+    expect(rend.cli("record", "long", case), count=2400)
+    times = {}
+    with rend.play() as game:
+        game.ask("observe")
+        start = time.monotonic_ns()
+        loaded = game.ask("open", path=case)
+        times["open_ms"] = round((time.monotonic_ns() - start) / 1e6, 3)
+        expect(loaded, ok=True, cursor=2400, assertion_passed=True)
+        for repeat, samples in ((1, 100), (100, 20)):
+            durations = []
+            for i in range(samples + 3):
+                start = time.monotonic_ns()
+                reply = game.ask("replay", repeat=repeat)
+                spent = time.monotonic_ns() - start
+                expect(reply["run"], assertion_passed=True, repeats=repeat, commands=240, cursor=2400)
+                if i >= 3:
+                    durations.append(spent)
+            times[f"warm_replay_{repeat}"] = spread(durations)
+    return times
+
+
 def main():
     parser = argparse.ArgumentParser(description="Check the public Rend binary from the outside.")
     parser.add_argument("--rend", default=pathlib.Path(__file__).resolve().parent.parent / "rend",
                         help="binary to check (default: this project's ./rend)")
     parser.add_argument("--bench", action="store_true", help="also print timings as one JSON line")
+    parser.add_argument("--soak", action="store_true", help="fill a live session and replay the resulting case")
     options = parser.parse_args()
     path = os.path.abspath(options.rend)
     if not (os.path.isfile(path) and os.access(path, os.X_OK)):
@@ -391,9 +471,16 @@ def main():
                 run(check_save_and_replay, game, rend)
             run(check_injected_failure, rend)
             run(check_corruption, rend)
+            run(check_warm_retries, rend)
+            run(check_parallel_agents, rend)
+            if options.soak:
+                run(check_full_history, rend)
             print(f"{passed} checks passed", flush=True)
             if options.bench:
-                print(json.dumps({**bench_processes(rend), **bench_round_trips(rend)}))
+                times = {**bench_processes(rend), **bench_round_trips(rend), **bench_warm_replays(rend)}
+                print(json.dumps(times))
+                check(times["warm_replay_1"]["p95_ms"] < 1000, "warm replay exceeded 1 second at p95")
+                check(times["warm_replay_100"]["max_ms"] < 15000, "a batch exceeded 15 seconds")
         except (Failure, subprocess.TimeoutExpired, OSError, ValueError, LookupError) as error:
             print(f"FAILED after {passed} checks. {error}", file=sys.stderr)
             return 1

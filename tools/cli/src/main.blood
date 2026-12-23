@@ -196,7 +196,7 @@ priv fn check_scenario(name:str, view:rend.View, fixed:bool) -> CheckOutput {
 
 fn load_case(path:str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
     let source = try {
-        std.sys.Fs.read_regular_bounded(path, 16777216)?.to_str()?
+        std.sys.Fs.read_regular_bounded(path, MAX_CASE_TEXT)?.to_str()?
     } catch {
         std.sys.IoError { kind, .. } => fail read_refusal(path, kind),
         std.Malformed { .. } => fail Problem { code:"bad_case" },
@@ -209,7 +209,7 @@ priv fn read_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
         .NotFound | .NotDir => ("missing_file", "There is no file at `$path`."),
         .Denied => ("file_denied", "Rend isn't allowed to read `$path`."),
         .IsDir => ("not_a_file", "`$path` is a folder, not a case file."),
-        .Invalid => ("unreadable_file", "`$path` isn't a regular file of 16 MiB or less."),
+        .Invalid => ("unreadable_file", "`$path` isn't a regular file of 24 MiB or less."),
         _ => ("unreadable_file", "Rend couldn't read `$path`."),
     }
     Refusal { code, message:reason, next:"./rend record matching new.rendcase" }

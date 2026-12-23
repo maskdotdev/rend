@@ -296,7 +296,7 @@ priv fn set_option(mut out:Invocation, flag:str, value:str) fails { Refusal } {
     } else if flag == "--scale" {
         out.view.scale = parse_count(verb, flag, value, 0, 4294967295)?
     } else {
-        out.cursor = .Some(parse_count(verb, flag, value, 0, 65536)?)
+        out.cursor = .Some(parse_count(verb, flag, value, 0, MAX_CASE_EVENTS)?)
     }
 }
 
@@ -326,7 +326,7 @@ priv fn set_words(mut out:Invocation, words:[str]) fails { Refusal } {
         out.file = words[1].clone()
     } else {
         out.file = words[0].clone()
-        if verb == .Seek { out.cursor = .Some(parse_count(verb, "N", words[1], 0, 65536)?) }
+        if verb == .Seek { out.cursor = .Some(parse_count(verb, "N", words[1], 0, MAX_CASE_EVENTS)?) }
     }
 }
 

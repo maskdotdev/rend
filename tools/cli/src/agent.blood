@@ -1,7 +1,6 @@
 namespace driver
 
 priv const PLAY_LINE_LIMIT: u64 = 1048576
-priv const PLAY_EVENT_LIMIT: u64 = 65536
 priv const MARK_INTERVAL: u64 = 1024
 priv const FAILURE_PAGE: u64 = 8
 
@@ -74,8 +73,8 @@ priv fn Playtest.refuse(p:Playtest, r:PlayRefusal) -> PlayResponse {
 /// command. Leave it empty to expect whatever the UI activates while a command can be sent.
 fn Playtest.commit(mut p:Playtest, events:[targets.Event], wanted:[u32]) -> PlayResponse fails { PlayRefusal } {
     let count = events.len()
-    if p.cursor + count > PLAY_EVENT_LIMIT {
-        fail PlayRefusal { code:"history_full", message:"a session holds ${PLAY_EVENT_LIMIT} events; save, then reset or seek back" }
+    if p.cursor + count > MAX_CASE_EVENTS {
+        fail PlayRefusal { code:"history_full", message:"a session holds ${MAX_CASE_EVENTS} events. Save, then reset or seek back." }
     }
     let world = p.world.clone()
     let expected = Vec.with_capacity<u32>(count)

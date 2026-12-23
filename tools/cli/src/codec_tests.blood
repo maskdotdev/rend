@@ -201,3 +201,138 @@ test "unknown fields in nested interaction state cannot disappear during decodin
         assert decode_outcome(edited) == "bad_case@0"
     }
 }
+
+const HIGHEST: u32 = 4294967295
+
+// Presents a frame at every event, alternating the modal. The last tick and frame are the highest.
+priv fn present_events(count:u32) -> Vec<targets.Event> {
+    let events = Vec.with_capacity<targets.Event>(count.to_u64())
+    for i in 0..count {
+        let at = HIGHEST - (count - 1 - i)
+        events.push(targets.Event { tick:at, kind:.Present, frame:at, modal:i % 2 == 1 })
+    }
+    events
+}
+
+// Repeats both maps, so a checkpoint at every presentation differs from the sparse set.
+priv fn repeated_maps() -> Vec<targets.Event> {
+    [
+        targets.Event { tick:1, kind:.Present, frame:1 },
+        targets.Event { tick:2, kind:.Present, frame:2 },
+        targets.Event { tick:3, kind:.Present, frame:3, modal:true },
+        targets.Event { tick:4, kind:.Present, frame:4, modal:true },
+        targets.Event { tick:5, kind:.Tick },
+        targets.Event { tick:6, kind:.Present, frame:5 },
+        targets.Event { tick:7, kind:.Tick },
+    ]
+}
+
+priv fn saved_cursors(data:Case) -> Vec<u32> { [saved.cursor for saved in data.checkpoints] }
+
+test "a full session of presentations is saved and opened" {
+    let events = present_events(MAX_CASE_EVENTS.to_u32())
+    let expected = [HIGHEST for _ in events]
+    let tape = capture(codec_view(), events, expected, .Working)?
+    let wanted: Vec<u32> = [0, 1, 2]
+    for i in 1u32..=546 { wanted.push(i * 120) }
+    wanted.push(65536)
+    assert saved_cursors(tape.data) == wanted
+
+    let text = encode(tape)
+    assert text.len() <= MAX_CASE_TEXT
+    let back = decode(text)?
+    assert back.events == events
+    assert back.data.checksum == tape.data.checksum
+    assert back.data.rows[65535].expected == HIGHEST
+    for cursor in [1u32, 2, 3, 119, 120, 65535, 65536] {
+        assert "${seek(back, cursor)?.digest()}" == back.data.rows[cursor.to_u64() - 1].state
+    }
+}
+
+test "the widest full case fits the size limit" {
+    let event = Action {
+        tick:HIGHEST, kind:"disconnect", frame:HIGHEST, modal:false,
+        pointer:HIGHEST, x:HIGHEST, y:HIGHEST, request:HIGHEST, target:HIGHEST
+    }
+    let row = Row {
+        seq:65536, event, expected:HIGHEST, hit:HIGHEST, activated:HIGHEST,
+        request:HIGHEST, target:HIGHEST, reason:"activated", status:"bad_event", state:"18446744073709551615"
+    }
+    let bounds = rend.Rect { x:HIGHEST, y:HIGHEST, w:HIGHEST, h:HIGHEST }
+    let layer = rend.Region { id:HIGHEST, bounds }
+    let ui = rend.Session {
+        view:rend.View { width:HIGHEST, height:HIGHEST, scale:HIGHEST },
+        frame:HIGHEST, held:HIGHEST, pointer:HIGHEST, regions:[layer, layer, layer]
+    }
+    let world = targets.World {
+        ui, tick:HIGHEST, connected:false, issued:HIGHEST, pending:HIGHEST, acknowledged:HIGHEST
+    }
+    let empty = codec_sample(.Working)?.data
+    empty.rows.clear()
+    empty.checkpoints.clear()
+
+    // The start, both maps and the last event, plus one checkpoint per interval.
+    let most = MAX_CASE_EVENTS / CHECKPOINT_INTERVAL.to_u64() + 4
+    let row_bytes = std.json.encode(row).len() + 1
+    let saved_bytes = std.json.encode(Checkpoint { cursor:65536, world }).len() + 1
+    assert row_bytes < 370
+    assert most * saved_bytes < 524288
+    // The other fields can grow by at most 100 bytes from this sample.
+    assert MAX_CASE_EVENTS * row_bytes + most * saved_bytes + std.json.encode(empty).len() + 100 <= MAX_CASE_TEXT
+}
+
+test "contacts with the highest field values are preserved" {
+    let events: Vec<targets.Event> = [
+        targets.Event { tick:HIGHEST - 1, kind:.Present, frame:HIGHEST },
+        targets.Event { tick:HIGHEST, kind:.Down, frame:HIGHEST, pointer:HIGHEST, x:390, y:750 },
+        targets.Event { tick:HIGHEST, kind:.Up, frame:HIGHEST, pointer:HIGHEST, x:HIGHEST, y:HIGHEST },
+        targets.Event { tick:HIGHEST, kind:.Down, frame:1, pointer:HIGHEST, x:HIGHEST, y:HIGHEST },
+    ]
+    let expected = [HIGHEST for _ in events]
+    let tape = capture(codec_view(), events, expected, .Working)?
+    let back = decode(encode(tape))?
+    assert back.events == events
+    assert [row.reason.clone() for row in back.data.rows] == ["presented", "pressed", "cancelled", "stale"]
+}
+
+test "older cases with a checkpoint at every presentation still open" {
+    let events = repeated_maps()
+    let expected = [0u32 for _ in events]
+    let older = record_case(codec_view(), events, expected, .Working, true)?.data
+    assert saved_cursors(older) == [0u32, 1, 2, 3, 4, 6, 7]
+    let good = older.clone()
+    let text = recompute_checksum(mut good)?
+    assert encode(decode(text)?) == text
+
+    let altered = older.clone()
+    altered.checkpoints[2].world.ui.frame = 9
+    assert decode_outcome(recompute_checksum(mut altered)?) == "bad_checkpoint@2"
+
+    let missing = older.clone()
+    let _ = missing.checkpoints.remove(4)?
+    assert decode_outcome(recompute_checksum(mut missing)?) == "bad_checkpoint@4"
+
+    // As many checkpoints as the sparse set, but not the same ones.
+    let wrong = older.clone()
+    wrong.checkpoints.truncate(4)
+    assert decode_outcome(recompute_checksum(mut wrong)?) == "bad_checkpoint@3"
+}
+
+test "every sparse checkpoint is required and extra ones are refused" {
+    let events = repeated_maps()
+    let expected = [0u32 for _ in events]
+    let good = capture(codec_view(), events, expected, .Working)?.data
+    assert saved_cursors(good) == [0u32, 1, 3, 7]
+    for i in 0..good.checkpoints.len() {
+        let missing = good.clone()
+        let _ = missing.checkpoints.remove(i)?
+        let cursor = good.checkpoints[i].cursor
+        assert decode_outcome(recompute_checksum(mut missing)?) == "bad_checkpoint@${cursor}"
+    }
+
+    // The sparse set plus the repeated presentation at 2 is neither format.
+    let mixed = record_case(codec_view(), events, expected, .Working, true)?.data
+    let _ = mixed.checkpoints.remove(5)?
+    let _ = mixed.checkpoints.remove(4)?
+    assert decode_outcome(recompute_checksum(mut mixed)?) == "bad_checkpoint@4"
+}
