@@ -1,5 +1,6 @@
 // Replays native recordings through the WebAssembly guest and compares every row.
-// Usage: node tools/check-wasm.mjs <rend> <targets.wasm>
+// Usage: node tools/check-wasm.mjs <rend> <targets.wasm> [--all-cursors]
+import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
@@ -74,8 +75,8 @@ class Guest {
 
 const byteSize = (words) => Math.max(words, 1) * 4;
 
-function loadModule(path) {
-  const module = new WebAssembly.Module(readFileSync(path));
+function admit(bytes) {
+  const module = new WebAssembly.Module(bytes);
   const imports = WebAssembly.Module.imports(module);
   if (imports.length > 0) {
     throw new Error(`guest must import nothing, found ${imports.map((i) => `${i.module}.${i.name}`).join(", ")}`);
@@ -88,6 +89,16 @@ function loadModule(path) {
     throw new Error(`rend_run takes ${exports.rend_run.length} parameters, expected two (pointer, length) pairs`);
   }
   return module;
+}
+
+// Two tiny valid modules isolate the loader checks from the game. The first
+// has no exports and the second imports host.now, a clock outside the tape.
+function checkLoader() {
+  const header = [0, 97, 115, 109, 1, 0, 0, 0];
+  assert.throws(() => admit(Uint8Array.from(header)), /does not export memory/);
+  const clock = [1, 4, 1, 96, 0, 0, 2, 12, 1, 4, 104, 111, 115, 116, 3, 110, 111, 119, 0, 0];
+  assert.throws(() => admit(Uint8Array.from([...header, ...clock])), /must import nothing, found host\.now/);
+  assert.throws(() => admit(new Uint8Array(1)), WebAssembly.CompileError);
 }
 
 async function record(rend, sample, { flags, view }, path) {
@@ -172,7 +183,7 @@ function checkWords(what, names, expected, actual, firstEvent = 0) {
 // Splits short cases everywhere, and long ones at native checkpoints and a sample of busy moments.
 function splitPoints(tape, { rows }) {
   const all = Array.from({ length: tape.events.length + 1 }, (_, cursor) => cursor);
-  if (all.length <= 64) return all;
+  if (allCursors || all.length <= 64) return all;
   const busy = all.filter((cursor) =>
     cursor > 0 && (column(rows, cursor - 1, "held") || column(rows, cursor - 1, "pending")));
   const stride = Math.ceil(busy.length / 64);
@@ -282,7 +293,8 @@ function checkRejections(guest, tape, full) {
 }
 
 async function check(rend, wasm, scratch) {
-  const module = loadModule(wasm);
+  checkLoader();
+  const module = admit(readFileSync(wasm));
   const guest = new Guest(module);
   const coverage = { restores: 0, held: 0, pending: 0 };
   let [cases, events, codes] = [0, 0, []];
@@ -311,9 +323,10 @@ async function check(rend, wasm, scratch) {
     `(${coverage.held} held, ${coverage.pending} pending)`);
 }
 
-const [rend, wasm] = process.argv.slice(2);
-if (!rend || !wasm || Number(process.versions.node.split(".")[0]) < 20) {
-  console.error("usage: node tools/check-wasm.mjs <rend> <targets.wasm> (Node 20 or newer)");
+const [rend, wasm, option, ...rest] = process.argv.slice(2);
+const allCursors = option === "--all-cursors";
+if (!rend || !wasm || (option && !allCursors) || rest.length || Number(process.versions.node.split(".")[0]) < 20) {
+  console.error("usage: node tools/check-wasm.mjs <rend> <targets.wasm> [--all-cursors] (Node 20 or newer)");
   process.exit(2);
 }
 const scratch = mkdtempSync(join(tmpdir(), "rend-wasm-"));
