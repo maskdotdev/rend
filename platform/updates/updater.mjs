@@ -5,7 +5,7 @@
 // a game that restores the save and draws it twice is confirmed. The caller runs one method at a time.
 //
 // An error with `fatal` set means that no game runs any more. Only a new host and a new boot can recover.
-import { createShelf, hashesOf, openHead } from './bundles.mjs'
+import { createShelf, hashesOf, openHead, sameHead } from './bundles.mjs'
 import { RENDER, checkFrame, checkRender, isSettled, saveOf } from './checkpoint.mjs'
 import { checkTarget } from './manifest.mjs'
 import { encodeRecord, highestFrom, openRecord } from './record.mjs'
@@ -129,7 +129,10 @@ export function updater({ store, host, key, profile, base, source, transition = 
 
   async function update() {
     if (!playing) throw new Error('start the game before updating it')
-    const next = await openHead(await source.head(), key)
+    const head = await source.head()
+    // Polling the exact build authenticated at boot or activation needs no new signature check.
+    // Still apply the sequence fence below, since a more recent attempt may have failed.
+    const next = sameHead(head, playing.build) ? playing.build : await openHead(head, key)
     const { sequence, digest, manifest } = next
     const step = name => transition(name, { sequence })
     await step('fetched')
@@ -151,7 +154,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     await step('verified')
 
     await store.prune(hashesOf([next, ...buildsIn(state)])) // what other attempts left
-    const { files, downloaded, bytes } = await shelf.stage(next, source)
+    const { files, downloaded, bytes } = await shelf.stage(next, source, playing)
     await step('staged')
     checkExpiry(next) // the download may have taken long
 

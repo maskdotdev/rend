@@ -9,6 +9,13 @@ export async function openHead(bytes, key) {
   return { head, digest, revision: digest.slice(0, 16), sequence: manifest.sequence, manifest }
 }
 
+/// A signed envelope contains only ASCII. Compare every byte, including its signature.
+export function sameHead(bytes, { head }) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== head.length) return false
+  for (let i = 0; i < bytes.length; i++) if (bytes[i] !== head.charCodeAt(i)) return false
+  return true
+}
+
 export function hashesOf(builds) {
   return new Set(builds.flatMap(({ manifest }) => ROLES.map(role => manifest.files[role].sha256)))
 }
@@ -16,6 +23,8 @@ export function hashesOf(builds) {
 /// Finds files in the store, then in the base game that came with the shell.
 export function createShelf(store, base, bundled) {
   const inBase = hashesOf([bundled])
+  // Only the active game's immutable bytes can be reused. Nothing here keeps old games alive.
+  const persisted = new WeakSet()
 
   /// Returns verified bytes, or the problem with the last copy. A damaged copy counts as missing.
   async function find(role, file) {
@@ -25,7 +34,11 @@ export function createShelf(store, base, bundled) {
     for (const { stored, read } of places) {
       try {
         const bytes = await read()
-        if (bytes) return { bytes: await verifyFile(role, file, bytes), stored }
+        if (bytes) {
+          await verifyFile(role, file, bytes)
+          if (stored) persisted.add(bytes)
+          return { bytes }
+        }
       } catch (error) {
         problem = error.message
       }
@@ -47,20 +60,25 @@ export function createShelf(store, base, bundled) {
 
     /// Completes a build in the store, downloading only what is missing. Files found in the base are
     /// stored too, because the next shell may bundle others.
-    async stage({ manifest }, source) {
+    async stage({ manifest }, source, playing) {
       const files = {}
       const downloaded = []
       let total = 0
       for (const role of ROLES) {
         const file = manifest.files[role]
-        const found = await find(role, file)
-        let bytes = found.bytes
+        const current = playing.build.manifest.files[role]
+        // The same digest in a different role still needs that role's validation.
+        let bytes = current.sha256 === file.sha256 && current.size === file.size
+          ? playing.files[role] : (await find(role, file)).bytes
         if (!bytes) {
           bytes = await verifyFile(role, file, await source.object(file.sha256, file.size))
           downloaded.push(role)
           total += bytes.length
         }
-        if (!found.stored) await store.put(file.sha256, bytes)
+        if (!persisted.has(bytes)) {
+          await store.put(file.sha256, bytes)
+          persisted.add(bytes)
+        }
         files[role] = bytes
       }
       return { files, downloaded, bytes: total }

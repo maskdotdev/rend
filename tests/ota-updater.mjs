@@ -294,13 +294,35 @@ test('an update keeps the save and downloads only what changed', async () => {
   const doc = JSON.parse(disk.doc)
   assert.deepEqual(doc.active.save, pose)
   assert.deepEqual(doc.previous, { head: new TextDecoder().decode(ONE.head), save: pose })
-  assert.equal(base.asked.length, 6) // four to boot, then the two shared images
+  assert.equal(base.asked.length, 4) // the two shared images never leave memory
 
   // Everything the update needs is now on the device.
   const next = launch({ disk })
   assert.equal((await next.app.boot()).sequence, 2)
   assert.equal(next.base.asked.length, 0)
   assert.deepEqual(poseOf(next.host), pose)
+})
+
+test('a rule swap reuses authenticated art without reading or writing it again', async () => {
+  const { app, feed, store } = await played({ source: TWO })
+  await app.update()
+  const reads = [], writes = []
+  const { get, put } = store
+  store.get = hash => { reads.push(hash); return get(hash) }
+  store.put = (hash, bytes) => { writes.push(hash); return put(hash, bytes) }
+  const next = feed.published = await publish(3, { game: game('three'), material: material(2) })
+  assert.deepEqual((await app.update()).downloaded, ['game'])
+  assert.deepEqual(reads, [next.hash('game')])
+  assert.deepEqual(writes, reads)
+})
+
+test('even a one-byte change to the active signature goes through verification', async () => {
+  const { app, feed } = await played({ source: ONE })
+  assert.equal((await app.update()).outcome, 'current')
+  const head = ONE.head.slice()
+  head[head.length - 7] = head[head.length - 7] === 65 ? 66 : 65
+  feed.published = { ...ONE, head }
+  await assert.rejects(app.update(), /signature does not match/)
 })
 
 test('the installed update is current, even once its head has expired', async () => {
