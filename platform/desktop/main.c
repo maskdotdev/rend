@@ -1,10 +1,17 @@
 // Desktop development host. It owns the window, clock, devices and active revision.
-// The game module owns everything it draws and every rule.
+// The game module owns everything it draws and every rule. REND_MOBILE builds the same host as an
+// iOS or Android app.
 #include "io.h"
 #include "stage.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef REND_MOBILE
+#define GLES_SILENCE_DEPRECATION
+#include "connection.h"
+#include <SDL3/SDL_main.h> // Renames main() and supplies the app's own entry point.
+#include <SDL3/SDL_opengles2.h>
+#endif
 
 #define TITLE "Wispwake | Rend"
 #define TICK_NS (SDL_NS_PER_SECOND / 60)
@@ -12,10 +19,18 @@
 #define IDLE_NS SDL_MS_TO_NS(5) // Longest wait before looking at stdin or a pending load again.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
-#ifdef __APPLE__
+#ifdef REND_MOBILE
+#define MODULE_SUFFIX ".wasm"
+#elif defined(__APPLE__)
 #define MODULE_SUFFIX ".dylib"
 #else
 #define MODULE_SUFFIX ".so"
+#endif
+
+#ifdef REND_MOBILE
+#define complain(...) SDL_Log(__VA_ARGS__) // Android discards stderr.
+#else
+#define complain(...) fprintf(stderr, __VA_ARGS__)
 #endif
 
 // From docs/preview-protocol.md.
@@ -68,6 +83,10 @@ typedef struct {
     bool dirty;  // The accepted frame is not on screen.
     bool notify;  // The accepted frame came from a device and needs a receipt.
     bool quit;
+    bool background; // The app may not draw. Only ever set on mobile.
+#ifdef REND_MOBILE
+    LoadCommand loaded; // Rebuilds the renderer if Android drops the GL context.
+#endif
 
     Finger fingers[MAX_FINGERS];
     char error[REND_ERROR], title[REND_ERROR];
@@ -96,7 +115,7 @@ static void update_title(Host *h) {
 static void set_error(Host *h, const char *error) {
     if (strcmp(h->error, error)) {
         snprintf(h->error, sizeof h->error, "%s", error);
-        if (error[0]) fprintf(stderr, "rend: %s\n", error);
+        if (error[0]) complain("rend: %s\n", error);
     }
     update_title(h);
 }
@@ -122,7 +141,7 @@ static bool take_turn(Host *h, Request r, bool paused, Turn *turn, char *err) {
 }
 
 static bool running(const Host *h) {
-    return h->game && !h->paused && !h->stalled && !h->frame[SUSPENDED];
+    return h->game && !h->paused && !h->stalled && !h->background && !h->frame[SUSPENDED];
 }
 
 // Makes the candidate in h->next the active frame.
@@ -283,6 +302,9 @@ static void on_event(Host *h, const SDL_Event *e) {
     if (!h->game) return;
 
     switch (e->type) {
+#ifdef REND_MOBILE
+    case SDL_EVENT_WINDOW_EXPOSED:
+#endif
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: h->dirty = true; break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: cancel_press(h); break;
     case SDL_EVENT_KEY_DOWN: on_key(h, &e->key); break;
@@ -303,9 +325,10 @@ static void on_event(Host *h, const SDL_Event *e) {
     }
 }
 
+#ifndef REND_MOBILE
 // Redraws exposed windows at once. macOS holds the event loop during a live resize,
 // so waiting for the queue would leave the picture stretched.
-static bool SDLCALL on_exposed(void *data, SDL_Event *e) {
+static bool SDLCALL watch_event(void *data, SDL_Event *e) {
     Host *h = data;
     if (e->type == SDL_EVENT_WINDOW_EXPOSED && h->game) {
         char err[REND_ERROR] = "";
@@ -313,6 +336,7 @@ static bool SDLCALL on_exposed(void *data, SDL_Event *e) {
     }
     return true;
 }
+#endif
 
 // Commands
 
@@ -374,6 +398,9 @@ static bool load_revision(Host *h, const LoadCommand *load, void *library, char 
         memcpy(h->module, load->game, WIRE_TOKEN);
     }
     memcpy(h->revision, load->revision, WIRE_TOKEN);
+#ifdef REND_MOBILE
+    h->loaded = *load;
+#endif
     h->error[0] = '\0';
     adopt(h, &(Turn){.paused = h->paused, .activated = h->next[ACTIVATED], .command = h->next[COMMAND]});
     h->dirty = false;
@@ -468,6 +495,40 @@ static void abandon_load(Host *h) {
 
 // Lifetime
 
+#ifdef REND_MOBILE
+// Android made a new GL context, so everything in the old one is gone.
+static void rebuild_renderer(Host *h) {
+    char err[REND_ERROR] = "";
+    renderer_destroy(h->renderer);
+    h->context = SDL_GL_GetCurrentContext();
+    h->renderer = renderer_create(err);
+    if (!h->renderer) h->quit = true;
+    else if (h->game && prepare_assets(h, &h->loaded, err)) renderer_commit(h->renderer);
+    if (err[0]) set_error(h, err);
+}
+
+// Lifecycle events never reach the queue. SDL sends them on the thread that runs cycle(), while it
+// pumps events. Android's UI thread sends others through here too, which must not touch the host.
+static bool SDLCALL watch_event(void *data, SDL_Event *e) {
+    Host *h = data;
+    switch (e->type) {
+    case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        h->background = true;
+        glFinish(); // iOS ends an app whose GL work runs on in the background.
+        break;
+    case SDL_EVENT_DID_ENTER_FOREGROUND:
+        h->background = false;
+        h->clock = SDL_GetTicksNS();
+        h->dirty = h->game != NULL;
+        break;
+    case SDL_EVENT_RENDER_DEVICE_RESET: rebuild_renderer(h); break;
+    case SDL_EVENT_TERMINATING: h->quit = true; break;
+    default: break;
+    }
+    return true;
+}
+#endif
+
 // Always sleeps unless a tick is due. A device event ends the wait early, but SDL cannot wait on
 // stdin, so an idle or paused host wakes about 200 times a second for one read and draws nothing.
 static void wait_for_work(const Host *h) {
@@ -488,6 +549,12 @@ static void cycle(Host *h) {
     // Stop at an accepted input so that each one is shown and reported.
     while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
     if (h->quit) return;
+    if (h->background) {
+        // Commands and an unsent receipt wait for the screen. Android blocks in the pump until then.
+        SDL_Delay(16);
+        SDL_PumpEvents();
+        return;
+    }
     if (h->notify) {
         present_active(h);
         return;
@@ -513,28 +580,39 @@ static bool open_window(Host *h, char *err) {
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"); // A pen acts as the mouse.
     SDL_SetAppMetadata(TITLE, NULL, NULL);
     if (!SDL_Init(SDL_INIT_VIDEO)) goto failed;
-    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "rend: no gamepads: %s\n", SDL_GetError());
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) complain("rend: no gamepads: %s\n", SDL_GetError());
 
+    int width = STAGE_W, height = STAGE_H;
+    SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+#ifdef REND_MOBILE
+    flags |= SDL_WINDOW_FULLSCREEN; // The system picks the size.
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    SDL_GL_SetAttribute(SDL_GL_RETAINED_BACKING, 0); // Every draw covers the whole window.
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
 
-    int width = STAGE_W, height = STAGE_H;
     SDL_Rect area;
     // Leave room for the title bar.
     if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &area) && area.w >= 1152 && area.h >= 648 + 40) {
         width = 1152;
         height = 648;
     }
-    h->window = SDL_CreateWindow(TITLE, width, height,
-                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+#endif
+    h->window = SDL_CreateWindow(TITLE, width, height, flags);
     if (!h->window) goto failed;
+#ifndef REND_MOBILE
     SDL_SetWindowMinimumSize(h->window, STAGE_W / 2, STAGE_H / 2);
+#endif
     h->context = SDL_GL_CreateContext(h->window);
     if (!h->context) goto failed;
-    if (!SDL_GL_SetSwapInterval(1)) fprintf(stderr, "rend: no vertical sync: %s\n", SDL_GetError());
+    if (!SDL_GL_SetSwapInterval(1)) complain("rend: no vertical sync: %s\n", SDL_GetError());
     return true;
 
 failed:
@@ -542,29 +620,42 @@ failed:
     return false;
 }
 
+#ifdef REND_MOBILE
+int main(int argc, char **argv) {
+    (void)argc, (void)argv;
+#else
 int main(void) {
+#endif
     Host h = {.frame = frames[0], .next = frames[1]};
     char err[REND_ERROR] = "";
     const char *start_paused = getenv("REND_START_PAUSED");
     h.paused = start_paused && !strcmp(start_paused, "1");
 
-    bool started = wire_open(err) && open_window(&h, err) && (h.renderer = renderer_create(err));
+#ifdef REND_MOBILE
+    bool started = open_window(&h, err) && mobile_connect(&h.paused, err) && wire_open(err);
+#else
+    bool started = wire_open(err) && open_window(&h, err);
+#endif
+    started = started && (h.renderer = renderer_create(err));
     if (started) {
         update_title(&h);
-        SDL_AddEventWatch(on_exposed, &h);
+        SDL_AddEventWatch(watch_event, &h);
         if (wire_ready())
             while (!h.quit) cycle(&h);
         abandon_load(&h);
-        SDL_RemoveEventWatch(on_exposed, &h);
+        SDL_RemoveEventWatch(watch_event, &h);
     } else {
-        fprintf(stderr, "rend: %s\n", err);
+        complain("rend: %s\n", err);
     }
 
     if (h.game) game_destroy(h.game);
-    if (h.renderer) renderer_destroy(h.renderer);
+    if (h.renderer && !h.background) renderer_destroy(h.renderer);
     if (h.context) SDL_GL_DestroyContext(h.context);
     if (h.window) SDL_DestroyWindow(h.window);
     SDL_Quit();
     wire_close();
+#if defined(REND_MOBILE) && defined(__APPLE__)
+    exit(started ? 0 : 1); // SDL keeps an iOS app open after main() returns.
+#endif
     return started ? 0 : 1;
 }

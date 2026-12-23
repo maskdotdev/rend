@@ -3,11 +3,28 @@
 #include "stage.h"
 #include <math.h>
 #include <string.h>
-#ifdef __APPLE__
+#if defined(REND_MOBILE) && defined(__APPLE__)
+#define GLES_SILENCE_DEPRECATION
+#include <OpenGLES/ES3/gl.h>
+#elif defined(REND_MOBILE)
+#include <GLES3/gl3.h>
+#elif defined(__APPLE__)
 #include <OpenGL/gl3.h>
 #else
 #define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
+#endif
+
+#ifdef REND_MOBILE
+#define GL_NAME "OpenGL ES 3.0"
+#define SHADER_PREFIX "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+#define PIXEL_FORMAT SDL_PIXELFORMAT_RGBX32
+enum { GL_MINOR = 0, READ_FORMAT = GL_RGBA, PIXEL_BYTES = 4 }; // ES need not support reading RGB.
+#else
+#define GL_NAME "OpenGL 3.3"
+#define SHADER_PREFIX "#version 150\n"
+#define PIXEL_FORMAT SDL_PIXELFORMAT_RGB24
+enum { GL_MINOR = 3, READ_FORMAT = GL_RGB, PIXEL_BYTES = 3 }; // 3.3 added glVertexAttribDivisor.
 #endif
 
 enum {
@@ -63,8 +80,22 @@ static void clear_gl_errors(void) {
     for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
 }
 
+static SDL_IOStream *open_file(const char *path, const char *mode) {
+#ifdef REND_MOBILE
+    // SDL may redirect relative paths to platform-specific directories.
+    char *directory = SDL_GetCurrentDirectory(), *full = NULL; // Ends in a slash.
+    if (directory) SDL_asprintf(&full, "%s%s", directory, path);
+    SDL_IOStream *io = full ? SDL_IOFromFile(full, mode) : NULL;
+    SDL_free(full);
+    SDL_free(directory);
+    return io;
+#else
+    return SDL_IOFromFile(path, mode);
+#endif
+}
+
 static char *read_shader(const char *path, GLint *length, char *err) {
-    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    SDL_IOStream *io = open_file(path, "rb");
     if (!io) {
         fail(err, "%s: %s", path, SDL_GetError());
         return NULL;
@@ -89,7 +120,7 @@ static GLuint compile_shader(GLenum stage, const char *path, char *err) {
     GLint length;
     char *source = read_shader(path, &length, err);
     if (!source) return 0;
-    const GLchar *parts[] = {"#version 150\n", source};
+    const GLchar *parts[] = {SHADER_PREFIX, source};
     const GLint lengths[] = {-1, length};
     GLuint shader = glCreateShader(stage);
     glShaderSource(shader, 2, parts, lengths);
@@ -169,7 +200,7 @@ static Uint32 big_endian(const Uint8 *bytes) {
 static SDL_Surface *read_image(const char *path, bool atlas, Uint32 max_image, char *err) {
     static const char signature[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
     Uint8 header[24];
-    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    SDL_IOStream *io = open_file(path, "rb");
     if (!io) {
         fail(err, "%s: %s", path, SDL_GetError());
         return NULL;
@@ -268,8 +299,8 @@ Renderer *renderer_create(char *err) {
     clear_gl_errors();
     glGetIntegerv(GL_MAJOR_VERSION, &major);
     glGetIntegerv(GL_MINOR_VERSION, &minor);
-    if (major < 3 || (major == 3 && minor < 3)) { // glVertexAttribDivisor
-        fail(err, "OpenGL 3.3 or newer is required, found %d.%d", major, minor);
+    if (major < 3 || (major == 3 && minor < GL_MINOR)) {
+        fail(err, GL_NAME " or newer is required, found %d.%d", major, minor);
         return NULL;
     }
     Renderer *renderer = SDL_calloc(1, sizeof *renderer);
@@ -344,18 +375,19 @@ void renderer_abort(Renderer *renderer) {
 }
 
 static bool save_framebuffer(int width, int height, const char *path, char *err) {
-    int pitch = (width * 3 + 3) & ~3; // default GL_PACK_ALIGNMENT is 4
+    int pitch = (width * PIXEL_BYTES + 3) & ~3; // default GL_PACK_ALIGNMENT is 4
     void *pixels = SDL_malloc((size_t)pitch * (size_t)height);
     if (!pixels) return fail(err, "%s: out of memory", path);
     clear_gl_errors();
-    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+    glReadPixels(0, 0, width, height, READ_FORMAT, GL_UNSIGNED_BYTE, pixels);
     GLenum error = glGetError();
     bool saved = false;
     if (error != GL_NO_ERROR) {
         fail(err, "%s: could not read the framebuffer (0x%04x)", path, error);
     } else {
-        SDL_Surface *image = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGB24, pixels, pitch);
-        saved = image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) && SDL_SavePNG(image, path);
+        SDL_Surface *image = SDL_CreateSurfaceFrom(width, height, PIXEL_FORMAT, pixels, pitch);
+        SDL_IOStream *io = image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) ? open_file(path, "wb") : NULL;
+        saved = io && SDL_SavePNG_IO(image, io, true);
         if (!saved) fail(err, "%s: %s", path, SDL_GetError());
         SDL_DestroySurface(image);
     }

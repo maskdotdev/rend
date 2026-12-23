@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Development preview only. tools/mobile/android sets the SDK versions. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.rend.preview"
+    android:versionCode="1"
+    android:versionName="1.0">
+
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+    <!-- Sockets need this even to reach the development host over loopback. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Debuggable allows run-as. Android 16 ignores orientation on large screens except in games. -->
+    <application
+        android:label="Rend Preview"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        android:appCategory="game"
+        android:debuggable="true"
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="false">
+
+        <!-- SDL cannot survive a recreated activity, so it handles configuration changes itself. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:alwaysRetainTaskState="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

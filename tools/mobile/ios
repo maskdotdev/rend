@@ -1,0 +1,23 @@
+#!/bin/sh
+# Called from tools/build-mobile. The arm64 Simulator bundle never needs a signing account.
+set -eu
+if [ "$(uname -s)-$(uname -m)" != Darwin-arm64 ]; then
+    echo 'The native iOS preview requires an Apple Silicon Mac with Xcode.' >&2
+    exit 1
+fi
+xcrun --sdk iphonesimulator --show-sdk-path >/dev/null
+out=$REND_MOBILE_DIR/ios
+app=$out/RendPreview.app
+mkdir -p "$app"
+cmake -S platform/mobile -B "$out/build" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DSDL_SOURCE="$SDL_SOURCE" -DWAMR_SOURCE="$WAMR_SOURCE"
+cmake --build "$out/build" --target RendPreview --parallel 4
+source=$out/build/RendPreview
+plist=platform/mobile/ios/Info.plist
+if [ ! -x "$app/RendPreview" ] || [ "$source" -nt "$app/RendPreview" ] || ! cmp -s "$plist" "$app/Info.plist"; then
+    cp "$source" "$app/RendPreview"
+    cp "$plist" "$app/Info.plist"
+    codesign --force --sign - "$app"
+fi
+echo "$app"

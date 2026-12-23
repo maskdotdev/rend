@@ -1,0 +1,200 @@
+// The Game half of stage.h for mobile. Interprets the module that platform/web/game.mjs runs.
+// Build WAMR with the fast interpreter, bulk memory and reference types. No JIT, AOT, SIMD, libc or WASI.
+// Blood uses SIMD on wasm32 by default, so build the game with BLOOD_CPU=-mno-simd128.
+#include "stage.h"
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "wasm_export.h"
+
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "game buffers are little endian");
+
+enum { MAX_MODULE_BYTES = 8 * 1024 * 1024, STACK_BYTES = 256 * 1024 };
+enum { INPUT_BYTES = REND_INPUT * 4, OUTPUT_BYTES = REND_WORDS * 4, COUNT = 32 };
+
+struct Game {
+    wasm_module_t module;
+    wasm_module_inst_t instance; // Null after a trap, until the next frame starts a clean one.
+    wasm_exec_env_t env;
+    wasm_function_inst_t frame;
+    uint32_t input_at, output_at; // Guest addresses. Growing guest memory can move the host's.
+    uint32_t size;
+    uint8_t bytes[]; // WAMR edits these and refers to them until the module is unloaded.
+};
+
+static bool fail(char *err, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    vsnprintf(err, REND_ERROR, format, args);
+    va_end(args);
+    return false;
+}
+
+// Only reads the file, so it can run on a worker. WAMR ties its trap handling to the thread that
+// starts it, and stays on the main thread.
+void *game_open(const char *path, char *err) {
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        fail(err, "cannot load game module: %s: %s", path, strerror(errno));
+        return NULL;
+    }
+    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+    Game *game = NULL;
+    if (size <= 0 || size > MAX_MODULE_BYTES) {
+        fail(err, "cannot load game module: %s is not a file of 1 to %d bytes", path, MAX_MODULE_BYTES);
+    } else if (!(game = calloc(1, sizeof *game + (size_t)size))) {
+        fail(err, "out of memory loading the game module");
+    } else {
+        game->size = (uint32_t)size;
+        rewind(file);
+        if (fread(game->bytes, 1, game->size, file) != game->size) {
+            fail(err, "cannot load game module: %s could not be read completely", path);
+            free(game);
+            game = NULL;
+        }
+    }
+    fclose(file);
+    return game;
+}
+
+// Never stops the runtime. WAMR leaves its signal handlers installed, and starting it again would
+// chain them to themselves. Android can run main again on a new thread in the same process.
+static bool start_runtime(void) {
+    static bool started;
+    if (!started) {
+        if (!wasm_runtime_init()) return false;
+        wasm_runtime_set_log_level(WASM_LOG_LEVEL_FATAL); // It logs to stdout. Errors go through err.
+        started = true;
+    }
+    return wasm_runtime_thread_env_inited() || wasm_runtime_init_thread_env();
+}
+
+static bool find_export(wasm_module_t module, const char *name, wasm_import_export_kind_t kind, wasm_export_t *found) {
+    int32_t count = wasm_runtime_get_export_count(module);
+    for (int32_t i = 0; i < count; i++) {
+        wasm_runtime_get_export_type(module, i, found);
+        if (found->kind == kind && !strcmp(found->name, name)) return true;
+    }
+    return false;
+}
+
+static bool check_function(wasm_module_t module, const char *name, uint32_t params, char *err) {
+    wasm_export_t export;
+    if (!find_export(module, name, WASM_IMPORT_EXPORT_KIND_FUNC, &export))
+        return fail(err, "game module does not export the function %s", name);
+    wasm_func_type_t type = export.u.func_type;
+    bool matches = wasm_func_type_get_param_count(type) == params && wasm_func_type_get_result_count(type) == 1 &&
+                   wasm_func_type_get_result_valkind(type, 0) == WASM_I32;
+    for (uint32_t i = 0; matches && i < params; i++)
+        matches = wasm_func_type_get_param_valkind(type, i) == WASM_I32;
+    return matches || fail(err, "game module's %s must take %u i32 values and return one", name, params);
+}
+
+static bool check_interface(wasm_module_t module, char *err) {
+    if (wasm_runtime_get_import_count(module) > 0) {
+        wasm_import_t import;
+        wasm_runtime_get_import_type(module, 0, &import);
+        return fail(err, "game module must import nothing, found %s.%s", import.module_name, import.name);
+    }
+    wasm_export_t memory;
+    if (!find_export(module, "memory", WASM_IMPORT_EXPORT_KIND_MEMORY, &memory))
+        return fail(err, "game module does not export its memory");
+    if (wasm_memory_type_get_shared(memory.u.memory_type)) return fail(err, "game module's memory must not be shared");
+    return check_function(module, "rend_frame", 4, err) && check_function(module, "blood_alloc", 2, err);
+}
+
+static const char *trap_reason(const Game *game) {
+    const char *reason = wasm_runtime_get_exception(game->instance);
+    return reason ? reason : "no reason given";
+}
+
+static void stop(Game *game) {
+    if (game->env) wasm_runtime_destroy_exec_env(game->env);
+    if (game->instance) wasm_runtime_deinstantiate(game->instance);
+    game->env = NULL;
+    game->instance = NULL;
+}
+
+static bool allocate(Game *game, const char *name, uint32_t bytes, uint32_t *at, char *err) {
+    uint32_t args[2] = {bytes, 16}; // The first also receives the result.
+    wasm_function_inst_t alloc = wasm_runtime_lookup_function(game->instance, "blood_alloc");
+    if (!wasm_runtime_call_wasm(game->env, alloc, 2, args))
+        return fail(err, "game trapped allocating its %s buffer: %s", name, trap_reason(game));
+    *at = args[0];
+    if (!*at) return fail(err, "game could not allocate its %s buffer", name);
+    if (*at % 4 || !wasm_runtime_validate_app_addr(game->instance, *at, bytes))
+        return fail(err, "game placed its %s buffer at %u, unaligned or outside memory", name, *at);
+    return true;
+}
+
+static bool prepare(Game *game, char *err) {
+    char reason[256] = "";
+    // This also runs __wasm_call_ctors, because WAMR has bulk memory. Calling it here would run it twice.
+    game->instance = wasm_runtime_instantiate(game->module, STACK_BYTES, 0, reason, sizeof reason);
+    if (!game->instance) return fail(err, "cannot start game module: %s", reason);
+    game->env = wasm_runtime_create_exec_env(game->instance, STACK_BYTES);
+    if (!game->env) return fail(err, "out of memory starting the game module");
+    game->frame = wasm_runtime_lookup_function(game->instance, "rend_frame");
+    if (!allocate(game, "input", INPUT_BYTES, &game->input_at, err) ||
+        !allocate(game, "output", OUTPUT_BYTES, &game->output_at, err)) return false;
+    // Both ends fit in 32 bits: the buffers are inside guest memory.
+    if (game->input_at < game->output_at + OUTPUT_BYTES && game->output_at < game->input_at + INPUT_BYTES)
+        return fail(err, "game input and output buffers overlap");
+    return true;
+}
+
+static bool start(Game *game, char *err) {
+    if (prepare(game, err)) return true;
+    stop(game);
+    return false;
+}
+
+Game *game_activate(void *library, char *err) {
+    Game *game = library;
+    if (!start_runtime()) {
+        fail(err, "cannot start the WebAssembly interpreter");
+        free(game);
+        return NULL;
+    }
+    char reason[256] = "";
+    game->module = wasm_runtime_load(game->bytes, game->size, reason, sizeof reason);
+    if (!game->module) fail(err, "cannot load game module: %s", reason);
+    if (game->module && check_interface(game->module, err) && start(game, err)) return game;
+    game_destroy(game);
+    return NULL;
+}
+
+Game *game_load(const char *path, char *err) {
+    void *library = game_open(path, err);
+    return library ? game_activate(library, err) : NULL;
+}
+
+void game_destroy(Game *game) {
+    if (!game) return;
+    stop(game);
+    if (game->module) wasm_runtime_unload(game->module);
+    free(game);
+}
+
+// A trap leaves the guest's stack and allocator in an unknown state.
+static bool trapped(Game *game, const char *reason, char *err) {
+    fail(err, "game trapped: %s", reason);
+    stop(game);
+    return false;
+}
+
+bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err) {
+    if (!game->instance && !start(game, err)) return false;
+    memcpy(wasm_runtime_addr_app_to_native(game->instance, game->input_at), input, INPUT_BYTES);
+    uint32_t *frame = wasm_runtime_addr_app_to_native(game->instance, game->output_at);
+    // Otherwise a game that writes nothing would appear to repeat its last frame.
+    frame[0] = frame[COUNT] = 0;
+
+    uint32_t args[4] = {game->input_at, REND_INPUT, game->output_at, REND_WORDS};
+    if (!wasm_runtime_call_wasm(game->env, game->frame, 4, args)) return trapped(game, trap_reason(game), err);
+    if (!args[0]) return trapped(game, "rend_frame returned 0", err);
+    frame = wasm_runtime_addr_app_to_native(game->instance, game->output_at); // The call may have moved it.
+    return accept_frame(args[0], input, frame, output, err);
+}

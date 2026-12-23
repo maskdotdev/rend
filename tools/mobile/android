@@ -1,0 +1,158 @@
+#!/bin/sh
+# Builds the arm64 Android preview and prints the path of its debug APK.
+#
+# Requires absolute SDL_SOURCE, WAMR_SOURCE and REND_MOBILE_DIR. Uses only installed tools.
+# ANDROID_HOME, ANDROID_NDK_HOME and JAVA_HOME override the ones found here.
+set -eu
+
+abi=arm64-v8a
+min_api=28
+
+die() {
+    printf 'android: %s\n' "$*" >&2
+    exit 1
+}
+
+# Prints the highest stable version among the entries of $1 named $2VERSION.
+newest() {
+    ls "$1" 2>/dev/null | LC_ALL=C grep -E "^$2[0-9]+(\.[0-9]+)*$" | sed "s/^$2//" |
+        sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+}
+
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256() { sha256sum "$@"; }
+else
+    sha256() { shasum -a 256 "$@"; }
+fi
+
+for name in SDL_SOURCE WAMR_SOURCE REND_MOBILE_DIR; do
+    eval "value=\${$name:-}"
+    case $value in
+        /*) ;;
+        *) die "$name must be an absolute path" ;;
+    esac
+done
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+app=$root/platform/mobile/android
+sdl_java=$SDL_SOURCE/android-project/app/src/main/java/org/libsdl/app
+[ -f "$sdl_java/SDLActivity.java" ] || die "SDL_SOURCE has no Android sources: $SDL_SOURCE"
+[ -d "$WAMR_SOURCE" ] || die "WAMR_SOURCE is not a directory: $WAMR_SOURCE"
+
+# Installed tools
+
+sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$sdk" ]; then
+    for sdk in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" \
+        /opt/homebrew/share/android-commandlinetools /usr/local/share/android-commandlinetools; do
+        [ ! -d "$sdk/platforms" ] || break
+    done
+fi
+[ -d "$sdk/platforms" ] || die 'no Android SDK with a platform found. Set ANDROID_HOME.'
+
+platform=$(newest "$sdk/platforms" android-)
+target_api=${platform%%.*}
+[ "${target_api:-0}" -ge 35 ] || die "Android platform 35 or newer is required in $sdk"
+android_jar=$sdk/platforms/android-$platform/android.jar
+[ -f "$android_jar" ] || die "missing $android_jar"
+
+version=$(newest "$sdk/build-tools" '')
+# Older zipalign cannot align libraries for 16 KB pages.
+[ "${version%%.*}" -ge 35 ] 2>/dev/null || die "Android build-tools 35 or newer are required in $sdk"
+tools=$sdk/build-tools/$version
+
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+[ -n "$ndk" ] || ndk=$sdk/ndk/$(newest "$sdk/ndk" '')
+toolchain=$ndk/build/cmake/android.toolchain.cmake
+[ -f "$toolchain" ] || die 'no Android NDK found. Set ANDROID_NDK_HOME.'
+for strip in "$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-strip; do :; done
+[ -x "$strip" ] || die "no llvm-strip in $ndk"
+
+if [ -z "${JAVA_HOME:-}" ]; then
+    JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home'
+fi
+[ -x "$JAVA_HOME/bin/javac" ] || die "no JDK in $JAVA_HOME. Set JAVA_HOME."
+# d8 and apksigner are scripts that look for java.
+export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+
+for tool in cmake zip; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+generator='Unix Makefiles'
+if command -v ninja >/dev/null 2>&1; then generator=Ninja; fi
+
+# Native libraries
+
+out=$REND_MOBILE_DIR/android
+native=$out/native
+libraries=$out/libraries
+apk=$out/RendPreview.apk
+keystore=$out/debug.keystore
+mkdir -p "$out"
+stage=$(mktemp -d "$out/stage.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# CMake cannot switch toolchains or generators in place. It tracks every other change itself.
+config=$(printf '%s\n' "$root" "$SDL_SOURCE" "$WAMR_SOURCE" "$ndk" "$generator" "$abi" "$min_api")
+if [ "$(cat "$native/rend-config" 2>/dev/null)" != "$config" ]; then
+    rm -rf "$native" "$libraries"
+    cmake -S "$root/platform/mobile" -B "$native" -G "$generator" \
+        -DSDL_SOURCE="$SDL_SOURCE" \
+        -DWAMR_SOURCE="$WAMR_SOURCE" \
+        -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$libraries" \
+        -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
+        -DANDROID_ABI="$abi" \
+        -DANDROID_PLATFORM="$min_api" \
+        -DANDROID_STL=c++_static \
+        -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+        -DCMAKE_BUILD_TYPE=Release >&2
+    printf '%s\n' "$config" > "$native/rend-config"
+fi
+cmake --build "$native" --target main --parallel "$(getconf _NPROCESSORS_ONLN)" >&2
+for lib in SDL3 main; do
+    [ -f "$libraries/lib$lib.so" ] || die "the native build did not produce lib$lib.so"
+done
+
+# Package
+
+# A new key would make Android refuse to update the installed preview, so keep the first one.
+if [ ! -f "$keystore" ]; then
+    keytool -genkeypair -keystore "$stage/debug.keystore" -storepass android -alias rend \
+        -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Rend Preview' >&2
+    chmod 600 "$stage/debug.keystore"
+    mv "$stage/debug.keystore" "$keystore"
+fi
+
+inputs=$(
+    printf '%s\n' "$android_jar" "$tools" "$JAVA_HOME"
+    sha256 "$root/tools/mobile/android" "$app/AndroidManifest.xml" "$app/MainActivity.java" "$sdl_java"/*.java \
+        "$libraries/libSDL3.so" "$libraries/libmain.so" "$keystore"
+) || die 'could not read the package inputs'
+if [ -f "$apk" ] && [ "$(cat "$out/inputs" 2>/dev/null)" = "$inputs" ]; then
+    printf '%s\n' "$apk"
+    exit 0
+fi
+
+mkdir -p "$stage/classes" "$stage/apk/lib/$abi"
+javac --release 11 -encoding UTF-8 -classpath "$android_jar" -d "$stage/classes" \
+    "$sdl_java"/*.java "$app/MainActivity.java" >&2
+jar cf "$stage/classes.jar" -C "$stage/classes" .
+"$tools/d8" --debug --min-api "$min_api" --lib "$android_jar" --output "$stage/apk" "$stage/classes.jar" >&2
+
+for lib in SDL3 main; do
+    "$strip" --strip-unneeded -o "$stage/apk/lib/$abi/lib$lib.so" "$libraries/lib$lib.so"
+done
+
+"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$app/AndroidManifest.xml" \
+    --min-sdk-version "$min_api" --target-sdk-version "$target_api" >&2
+# Android maps uncompressed libraries straight from the APK.
+(cd "$stage/apk" && zip -q -0 -X -D -r ../unaligned.apk classes.dex lib) >&2
+"$tools/zipalign" -P 16 4 "$stage/unaligned.apk" "$stage/aligned.apk" >&2
+"$tools/apksigner" sign --ks "$keystore" --ks-key-alias rend --ks-pass pass:android \
+    --v4-signing-enabled false --out "$stage/signed.apk" "$stage/aligned.apk" >&2
+
+rm -f "$out/inputs"
+mv -f "$stage/signed.apk" "$apk"
+printf '%s\n' "$inputs" > "$out/inputs"
+printf '%s\n' "$apk"
