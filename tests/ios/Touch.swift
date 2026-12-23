@@ -49,6 +49,7 @@ final class Offline: XCTestCase {
         }
         try game.reopen()
         try game.snap("4-reopened")
+        try game.close()
     }
 
     @MainActor
@@ -60,6 +61,7 @@ final class Offline: XCTestCase {
             $0[6] == 1 && $0[2] == 0 && $0[3] == before[3]
         }
         try game.snap("6-retry")
+        try game.close()
     }
 
     @MainActor
@@ -76,6 +78,7 @@ final class Offline: XCTestCase {
         try game.snap("3-tune")
         try game.reopen()
         try game.snap("4-reopened")
+        try game.close()
     }
 
     @MainActor
@@ -87,6 +90,7 @@ final class Offline: XCTestCase {
             $0[2] == before[2] + 100 && $0[3] == before[3] + 1
         }
         try game.snap("6-played")
+        try game.close()
     }
 }
 
@@ -169,6 +173,14 @@ private struct Exported {
         }
     }
 
+    /// Freeze the save before the installer compares it byte for byte. Even idle games save their clock.
+    func close() throws {
+        app.terminate()
+        guard app.wait(for: .notRunning, timeout: 10) else {
+            throw Failure(description: "\(name) was still running when its save was collected")
+        }
+    }
+
     /// Leaves and returns, then ends the app and opens it again.
     func reopen() throws {
         let before = try read()
@@ -180,7 +192,7 @@ private struct Exported {
         let left = try continued(before, "on leaving")
         app.activate()
         try continued(left, "after returning")
-        app.terminate()
+        try close()
         let closed = try read()
         try open()
         try continued(closed, "after reopening")
