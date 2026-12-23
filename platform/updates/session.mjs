@@ -1,10 +1,14 @@
 // Runs an installed game: boots it, polls for updates, saves progress and closes it.
 // Shared by the browser and the native supervisor, which own the window and the messages.
 //
-// Two queues keep everything in order. `work` runs boots, updates and saves one at a time. `play` hands
-// out the game. A scripted call takes one turn. An update takes its turn only when it holds the game,
-// so a slow download never delays play. Nothing in `play` waits for `work`, except that an update's turn
-// lasts until that update ends.
+// Three queues keep everything in order.
+// `work` runs boots and updates one at a time.
+// `access` hands out the updater, which serves one caller at a time. A save takes one turn. An update
+// gives its turn up during each download and then queues for another, so a slow feed never delays a save.
+// `play` hands out the game. A scripted call takes one turn. An update takes its turn only when it holds
+// the game, so a slow download never delays play. That turn lasts until the update ends.
+// An update may wait for `play` during its turn in `access`. Nothing in `play` waits for `access`, so the
+// two cannot block each other.
 
 import { updater } from './updater.mjs'
 
@@ -28,8 +32,9 @@ export function session({
   if (!Number.isInteger(interval) || interval < 0 || interval > MAX_INTERVAL) throw new Error('invalid update interval')
 
   const work = serial()
+  const access = serial()
   const play = serial()
-  const downloads = new Set() // how to give up each download under way
+  let interrupt = null // how to give up the one download under way
   const reported = new Map() // the last error message of each kind of background work
 
   let starting = false
@@ -38,6 +43,7 @@ export function session({
   let fatal = null // the error that closed the session, if one did
   let finished = false // the host has closed, so no more progress can arrive
 
+  let leave = null // ends the running boot or update's turn with the updater
   let turn = null // the running boot or update's claim on the game
   let held = false // the update holds the game, so a device frame arriving now is an old one
   let live = '' // the revision on screen, which may still be on trial
@@ -93,6 +99,7 @@ export function session({
     }
     if (takeNow) claim.take()
     return work(async () => {
+      leave = await enter()
       turn = claim
       try {
         return await job()
@@ -101,7 +108,15 @@ export function session({
         throw error
       } finally {
         over.resolve()
+        leave()
       }
+    })
+  }
+
+  /// Waits for a turn with the updater. Resolves with the function that ends it.
+  function enter() {
+    return new Promise(begin => {
+      access(() => new Promise(end => begin(end)))
     })
   }
 
@@ -117,15 +132,21 @@ export function session({
     }).catch(complain)
   }
 
-  /// Lets `close` end a stalled download. Whatever still arrives is ignored.
+  /// Lets saves in while the update waits for the feed. However the download ends, the update goes on
+  /// only once it has the updater back, after every save queued before that. The updater must download
+  /// one thing at a time.
+  /// `close` can end a stalled download. Whatever still arrives is ignored.
   async function download(get) {
     checkOpen()
+    if (interrupt) throw new Error('an update must finish one download before starting another')
     const stop = Promise.withResolvers()
-    downloads.add(stop.reject)
+    interrupt = stop.reject
+    leave()
     try {
       return await Promise.race([get(), stop.promise])
     } finally {
-      downloads.delete(stop.reject)
+      leave = await enter()
+      interrupt = null
     }
   }
 
@@ -214,13 +235,13 @@ export function session({
   function saveSoon() {
     if (saving || !pending) return
     saving = true
-    work(() => {
+    access(() => {
       saving = false // from here on, newer progress needs another save
       return save()
     }).catch(error => report('save', error))
   }
 
-  /// Runs in `work`, so the active revision cannot change meanwhile. After a failure the frame waits
+  /// Runs in `access`, so the active revision cannot change meanwhile. After a failure the frame waits
   /// for the next attempt, unless newer progress replaces it.
   async function save() {
     const frame = pending
@@ -232,14 +253,15 @@ export function session({
 
   async function shut() {
     clearTimeout(timer)
-    for (const giveUp of downloads) giveUp(new Error('session is closed'))
+    interrupt?.(new Error('session is closed'))
     await play(() => {})
     await work(() => {})
+    await access(() => {})
     try {
       await host.close()
     } finally {
       finished = true
-      await work(save).catch(error => report('save', error))
+      await access(save).catch(error => report('save', error))
       await store.close()
     }
   }
@@ -290,11 +312,12 @@ export function session({
 
     status: () => ({ ...core.status(), unsaved: pending !== null }),
 
-    /// Waits for everything requested so far. Rejects if the latest progress cannot be saved.
+    /// Waits for the calls requested so far, then saves the latest progress. Rejects if that fails.
+    /// An update can delay this while it works, but not while it downloads.
     async flush() {
       checkOpen()
       await play(() => {})
-      await work(save)
+      await access(save)
     },
 
     /// Abandons downloads, finishes an activation under way, saves, then closes the host and the store.

@@ -2,7 +2,9 @@
 //
 // An update first runs as a trial, held, from the exact save of the game it replaces. The trial is
 // recorded before it starts, so a crash at any point comes back to the old game with that save. Only
-// a game that restores the save and draws it twice is confirmed. The caller runs one method at a time.
+// a game that restores the save and draws it twice is confirmed. Operations are serialized except
+// that a suspended source request lets the session save. Never carry state across that await or
+// start another download until the first request has returned.
 //
 // An error with `fatal` set means that no game runs any more. Only a new host and a new boot can recover.
 import { createShelf, hashesOf, openHead, sameHead } from './bundles.mjs'

@@ -85,7 +85,7 @@ export function gallery({ browser, platform, renderer, steps, benchmark, faults,
 <p>The tests compared the saved state, release, score and logical drawing commands at each step.
 The pictures come from the two renderers. You can open either at full size. Both installed shells kept their original files.</p>
 <h3>Recovery checks</h3>
-<p>Both games refused a forged signature and a damaged image, kept playing during a stalled download and installed the repaired update.
+<p>Both games refused a forged signature and a damaged image. Both saved ${faults.savedDuringStall.score} points while a download was stalled and installed the repaired update.
 ${faults.lowStorage.tested ? 'The browser also recovered after hitting its storage quota.' : ''}
 In a separate test, the browser reopened with both servers off and advanced from ${offline.online.score} to ${offline.offline.score} points.</p>
 ${times}

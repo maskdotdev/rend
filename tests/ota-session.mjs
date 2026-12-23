@@ -25,8 +25,10 @@ const settle = () => new Promise(resolve => setImmediate(resolve))
 /// Fails when a second call arrives before the first has ended.
 function alone(label) {
   let running = null
-  return async (name, job) => {
+  let paused = null
+  async function only(name, job) {
     assert.equal(running, null, `${label} got ${name} during ${running}`)
+    if (paused) assert.equal(name, 'save', `${label} got ${name} while ${paused} waits for the feed`)
     running = name
     try {
       await null
@@ -35,6 +37,20 @@ function alone(label) {
       running = null
     }
   }
+  /// Lets saves in while the running call waits for `job`. They must have ended when it goes on.
+  only.pause = async job => {
+    paused = running
+    running = null
+    try {
+      return await job()
+    } finally {
+      const early = running
+      running = paused
+      paused = null
+      assert.equal(early, null, `${label} went on with ${running} during ${early}`)
+    }
+  }
+  return only
 }
 
 /// After a failure here no game runs.
@@ -67,10 +83,10 @@ function fakeCore({ store, host, source, transition = async () => {} }) {
       return describe('booted', { frame })
     }),
     update: () => only('update', async () => {
-      const { sequence, bad } = await source.head()
+      const { sequence, bad } = await only.pause(() => source.head())
       await transition('fetched', { sequence })
       if (sequence === active.sequence) return describe('current')
-      await source.object('hash', 1)
+      await only.pause(() => source.object('hash', 1))
       const { state, paused } = await host.hold().catch(async error => {
         await release()
         throw error
@@ -289,13 +305,117 @@ test('play goes on during a slow download, and the held progress moves to the ne
   world.press(10)
   world.game.state[TICK] = 25 // the clock runs on after the last input
   await settle()
-  assert.deepEqual(world.log, [], 'a save must wait for the update')
+  assert.deepEqual([world.log, world.doc.sequence], [['commit 1', 'commit 10'], 1])
 
   network.resolve()
   assert.equal((await update).outcome, 'updated')
   await world.app.flush()
-  assert.deepEqual(world.log, ['commit 25'], 'input from the old version was saved over the new one')
+  assert.deepEqual(world.log.slice(2), ['commit 25'], 'input from the old version was saved over the new one')
   assert.deepEqual([world.doc.sequence, world.app.status().unsaved], [2, false])
+})
+
+test('saves and flushes while any download stalls, but starts no other update', async t => {
+  for (const part of ['head', 'object']) {
+    await t.test(part, async t => {
+      const world = open(t)
+      await world.app.start()
+      let heads = 0
+      world.head = async () => { heads++; return { sequence: 2 } }
+      const network = Promise.withResolvers()
+      const answer = world[part]
+      world[part] = async () => { await network.promise; return answer() }
+      const updates = [world.app.update(), world.app.update()]
+      await settle()
+
+      world.press(5)
+      await settle()
+      assert.deepEqual([world.saved(), world.app.status().unsaved], [5, false], 'saved without being asked')
+      await world.app.call(STEP)
+      await world.app.flush()
+      assert.deepEqual([world.saved(), world.doc.sequence], [6, 1])
+      assert.equal(heads, part === 'head' ? 0 : 1)
+
+      network.resolve()
+      assert.deepEqual((await Promise.all(updates)).map(({ outcome }) => outcome), ['updated', 'current'])
+      assert.deepEqual([world.saved(), world.doc.sequence, heads, world.errors], [6, 2, 2, []])
+    })
+  }
+})
+
+test('a save asked for while the update works runs as soon as it downloads again', async t => {
+  const check = Promise.withResolvers()
+  const world = open(t, { transition: async name => { if (name === 'fetched') await check.promise } })
+  await world.app.start()
+  world.head = async () => ({ sequence: 2 })
+  const network = stall(world, 'object')
+  const update = world.app.update()
+  await settle()
+  world.press(5)
+  let flushed = false
+  const flush = world.app.flush().then(() => { flushed = true })
+  await settle()
+  assert.deepEqual([world.log, flushed], [[], false])
+
+  check.resolve()
+  await flush // the object has not arrived
+  assert.deepEqual(world.log, ['commit 5'])
+  network.resolve()
+  assert.equal((await update).outcome, 'updated')
+})
+
+test('however a download ends, the update goes on only after the save under way', async t => {
+  const endings = {
+    arrives: [({ network }) => network.resolve(), 'updated', ['commit 1', 'commit 2', 'commit 2']],
+    fails: [({ network }) => network.reject(new Error('offline')), 'offline', ['commit 1', 'commit 2']],
+    'is given up': [
+      ({ app }) => { app.close() }, 'session is closed', ['commit 1', 'commit 2', 'host closed', 'store closed'],
+    ],
+  }
+  for (const [name, [end, expected, log]] of Object.entries(endings)) {
+    await t.test(name, async t => {
+      const world = open(t)
+      await world.app.start()
+      world.head = async () => ({ sequence: 2 })
+      world.network = stall(world, 'object')
+      let settled = null
+      const update = world.app.update().then(({ outcome }) => outcome, error => error.message)
+      update.then(value => { settled = value })
+      await settle()
+      const disk = stall(world, 'commit')
+      world.press(1)
+      await settle()
+      world.press(2) // its save is queued behind the first
+
+      end(world)
+      await settle()
+      assert.deepEqual([settled, world.game.held, world.log], [null, false, []])
+      world.commit = async () => {}
+      disk.resolve()
+      assert.equal(await update, expected)
+      await settle()
+      assert.deepEqual([world.log, world.errors], [log, []])
+    })
+  }
+})
+
+test('a save that fails during a download stops neither the update nor the next save', async t => {
+  const world = open(t)
+  await world.app.start()
+  world.head = async () => ({ sequence: 2 })
+  const network = stall(world, 'object')
+  const update = world.app.update()
+  await settle()
+  world.commit = failing('disk full')
+  world.press(1)
+  await refuses(world.app.flush(), 'disk full')
+  assert.deepEqual([world.errors, world.app.status().unsaved], [['disk full'], true])
+
+  world.commit = async () => {}
+  await world.app.flush()
+  assert.deepEqual([world.saved(), world.app.status().unsaved], [1, false])
+  network.resolve()
+  assert.equal((await update).outcome, 'updated')
+  assert.deepEqual([world.saved(), world.doc.sequence], [1, 2])
 })
 
 test('a call waits while an update holds the game', async t => {
@@ -346,14 +466,16 @@ test('a rollback keeps the progress taken when the game was held', async t => {
 })
 
 test('a failed update still saves the input that waited for it', async t => {
-  const world = open(t)
+  const check = Promise.withResolvers()
+  const world = open(t, { transition: () => check.promise })
   await world.app.start()
-  const network = stall(world, 'head')
   const update = world.app.update()
   await settle()
   world.press(12)
-  network.reject(new Error('offline'))
-  await refuses(update, 'offline')
+  await settle()
+  assert.equal(world.doc, null)
+  check.reject(new Error('bad head'))
+  await refuses(update, 'bad head')
   await settle()
   assert.equal(world.saved(), 12)
   assert.deepEqual(world.errors, [], 'the caller already has this error')
@@ -488,15 +610,30 @@ test('keeps progress that could not be saved, and tries again', async t => {
   assert.deepEqual(world.errors, ['disk full', 'disk full'])
 })
 
-test('flush waits for calls and updates requested before it', async t => {
-  const world = open(t)
+test('flush waits for calls requested before it, and for an update that holds the game', async t => {
+  const trial = Promise.withResolvers()
+  const world = open(t, { transition: async name => { if (name === 'trial') await trial.promise } })
   await world.app.start()
-  world.head = async () => ({ sequence: 2 })
+  const reply = stall(world, 'call')
   const done = []
-  world.app.update().then(() => done.push('update'))
   world.app.call(STEP).then(() => done.push('call'))
-  await world.app.flush()
-  assert.deepEqual(done.sort(), ['call', 'update'])
+  const first = world.app.flush().then(() => done.push('flush'))
+  await settle()
+  assert.deepEqual(done, [])
+  world.call = null
+  reply.resolve()
+  await first
+  assert.deepEqual([done, world.saved()], [['call', 'flush'], 1])
+
+  world.head = async () => ({ sequence: 2 })
+  world.app.update().then(() => done.push('update'))
+  await settle()
+  const second = world.app.flush().then(() => done.push('flush'))
+  await settle()
+  assert.equal(done.length, 2)
+  trial.resolve()
+  await second
+  assert.deepEqual(done.slice(2), ['update', 'flush'])
   assert.deepEqual([world.doc.sequence, world.saved()], [2, 1])
 })
 
@@ -563,7 +700,7 @@ function loseBoth(world) {
   world.install = async () => { if (++installs === 2) throw new Error('no way back') }
 }
 
-test('a poll that loses both games closes everything, tells every waiting caller, and saves nothing', async t => {
+test('a poll that loses both games closes everything, tells every waiting caller, and saves nothing more', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const trial = Promise.withResolvers()
   const world = open(t, {
@@ -577,14 +714,17 @@ test('a poll that loses both games closes everything, tells every waiting caller
   const network = stall(world, 'object')
   t.mock.timers.tick(2000)
   await settle()
-  const old = world.press(10) // its save waits for the poll
+  const old = world.press(10)
+  await settle()
+  assert.deepEqual(log, ['commit 10'])
+  world.game.state[TICK] = 20 // the save of the held game waits for the poll
   network.resolve()
   await settle()
   const waiting = [refuses(app.call(STEP), 'no way back'), refuses(app.update(), 'no way back')]
   trial.resolve()
   await Promise.all(waiting)
   await settle()
-  assert.deepEqual(log, ['host closed', 'store closed', 'fatal: no way back'])
+  assert.deepEqual(log, ['commit 10', 'host closed', 'store closed', 'fatal: no way back'])
 
   world.head = () => assert.fail('polled')
   app.input(old)
@@ -594,8 +734,8 @@ test('a poll that loses both games closes everything, tells every waiting caller
     await refuses(request(), 'no way back')
   }
   await app.close()
-  assert.equal(log.length, 3)
-  assert.equal(world.doc, null)
+  assert.equal(log.length, 4)
+  assert.deepEqual([world.doc.sequence, world.saved()], [1, 10])
   assert.equal(app.status().unsaved, false)
   assert.deepEqual([world.errors, world.results], [[], ['booted 1']])
 })

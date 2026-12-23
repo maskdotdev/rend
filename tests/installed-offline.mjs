@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { readRecord } from './installed-page.mjs'
 import { sha256 } from '../platform/updates/manifest.mjs'
 import { inspect, origins } from '../tools/ota/project.mjs'
 import { serveFeed, serveShell } from '../tools/ota/serve.mjs'
@@ -75,19 +76,7 @@ export async function offline({ browser, dir, sequence, folder = null }) {
 
   /// Reads the installed game's record beside the running game. It never creates or changes the store.
   async function stored() {
-    const text = await page.evaluate(name => new Promise((resolve, reject) => {
-      const opening = indexedDB.open(name)
-      opening.onupgradeneeded = () => opening.transaction.abort() // there is no such store
-      opening.onerror = () => reject(opening.error)
-      opening.onsuccess = () => {
-        const database = opening.result
-        const reading = database.transaction('files').objectStore('files').get('state.json')
-        reading.onsuccess = () => resolve(new TextDecoder().decode(reading.result))
-        reading.onerror = () => reject(reading.error)
-        database.close() // once the read is done
-      }
-    }), 'rend:' + key)
-    const { highest, active } = JSON.parse(text)
+    const { highest, active } = await readRecord(page, key)
     assert.equal(active.head, head.toString(), 'The store does not hold the served release')
     assert.deepEqual([highest.sequence, highest.status], [sequence, 'seen'])
     return active.save

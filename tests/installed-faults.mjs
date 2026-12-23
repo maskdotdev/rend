@@ -6,12 +6,13 @@ import { once } from 'node:events'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { ROLES, sha256 } from '../platform/updates/manifest.mjs'
 import { inspect, origins } from '../tools/ota/project.mjs'
 import { serveShell } from '../tools/ota/serve.mjs'
 import { IDLE } from '../tools/preview/actions.mjs'
-import { preparePage } from './installed-page.mjs'
+import { preparePage, readRecord } from './installed-page.mjs'
 
 const [STEP_MS, BOOT_MS, RUN_MS] = [30_000, 90_000, 300_000] // a first native launch may take a minute
 const SCORE = 2 // checkpoint word
@@ -118,7 +119,9 @@ export async function faults({ browser, dir, sequence }) {
     const cdp = kind === 'chromium' ? await context.newCDPSession(page) : null
     await cdp?.send('Storage.overrideQuotaForOrigin', { origin: url, quotaSize: quota })
 
-    const opening = boot({ module: pathToFileURL(join(dir, 'installed/native/native.mjs')).href, data: join(dir, 'data/faults') })
+    const data = join(dir, 'data/faults')
+    const { key } = JSON.parse(await readFile(join(dir, 'installed/web/config.json'), 'utf8'))
+    const opening = boot({ module: pathToFileURL(join(dir, 'installed/native/native.mjs')).href, data })
     closers.push(() => opening.then(({ session }) => session.close(), () => {})) // even if it opens late
     const loading = page.evaluateHandle(boot, { module: url + '/web.mjs' })
     const [game, tab] = await within('Boot', Promise.all([opening, loading]), BOOT_MS)
@@ -168,8 +171,23 @@ export async function faults({ browser, dir, sequence }) {
     await within('Both lake requests', feed.fault.reached.promise)
     const tap = [1, 2].map(op => ({ ...IDLE, op, x: 345, y: 290, pointer: 2 }))
     await expectGame('stalled tap', base, sequence, 100, tap)
-    await expectGame('stalled', base, sequence, 100)
-    assert.equal(settled, false, 'the downloads must still be stalled after the tap')
+    // Look in both stores without asking either game to save. Killing a stalled client must
+    // not lose progress just because a file is slow.
+    const deadline = performance.now() + 5000
+    do {
+      const [native, web] = await Promise.all([
+        readFile(join(data, 'state.json'), 'utf8').then(JSON.parse), readRecord(page, key),
+      ])
+      if (native.active.save.state[SCORE] === 100 && web.active.save.state[SCORE] === 100) {
+        assert.deepEqual(native, web, 'the stores disagree while the download is stalled')
+        assert.equal(native.highest.sequence, sequence)
+        report.savedDuringStall = { score: 100, highWater: sequence }
+        break
+      }
+      await sleep(20)
+    } while (performance.now() < deadline)
+    assert.ok(report.savedDuringStall, 'the tap was not saved by both clients during the stall')
+    assert.equal(settled, false, 'the downloads must still be stalled after the save')
     feed.sever()
     report.stalled = examine('severed', await updates, { reason: /^object [0-9a-f]{12} was interrupted after \d+ bytes/ })
     await expectGame('severed', base, sequence, 100)
