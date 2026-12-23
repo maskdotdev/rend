@@ -25,6 +25,7 @@ xcrun --sdk "$sdk" --show-sdk-path >/dev/null || { echo "Install Xcode with the 
 
 # The generator fixes where Player lands. A device build must not get the linker's own ad hoc signature.
 set -- -G 'Unix Makefiles'
+clean=
 [ "$REND_TARGET" = macos ] || set -- "$@" -DCMAKE_SYSTEM_NAME=iOS
 [ "$REND_TARGET" != ios ] || set -- "$@" -DCMAKE_EXE_LINKER_FLAGS=-Wl,-no_adhoc_codesign
 # blood_library NAME ENTRY [OPTION...] leaves $REND_BUILD/NAME.
@@ -43,6 +44,12 @@ case $REND_PLAYER_KIND in
         set -- "$@" -DREND_PLAYER_LIBRARY="$REND_BUILD/libplayer.a"
         # Always say which, or CMake would remember the last answer.
         if [ "$REND_PLAYER_KIND" = light ]; then
+            # The system make can miss two changes to flags.make in the same second. A
+            # reconfigured pool must reach both the preflight and the packaged player.
+            cache=$REND_BUILD/CMakeCache.txt
+            if [ -f "$cache" ] && ! grep -Eq "^REND_LIGHT_POOL_BYTES:[A-Z]+=$REND_LIGHT_POOL_BYTES\$" "$cache"; then
+                clean=--clean-first
+            fi
             # Each library carries a Blood runtime. The prefix keeps their symbols, and their traps, apart.
             blood_library libraster.a raster.draw --opt 3 --rt-prefix raster
             set -- "$@" -DREND_LIGHT=ON -DREND_LIGHT_POOL_BYTES="$REND_LIGHT_POOL_BYTES" \
@@ -57,9 +64,14 @@ esac
 cmake -S "$source" -B "$REND_BUILD" "$@" -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
     -DREND_BUNDLE="$REND_BUNDLE" -DWAMR_SOURCE="$WAMR_SOURCE"
-cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS"
+cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS" ${clean:+"$clean"}
 player=$REND_BUILD/Player
 [ -f "$player" ] || { echo "The build left no $player. Player must have MACOSX_BUNDLE FALSE."; exit 1; }
+if [ "$REND_PLAYER_KIND" = light ]; then
+    # A budget can add up and still be too small for the interpreter. Play the game before packaging it.
+    cmake --build "$REND_BUILD" --target LightSmoke --parallel "$REND_JOBS"
+    "$REND_BUILD/LightSmoke" "$REND_BUNDLE/game/game.wasm" "$REND_BUNDLE/game/atlas.r8" "$REND_LIGHT_HEADLESS_BYTES"
+fi
 
 tmp=$(mktemp -d "$REND_BUILD/package.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT

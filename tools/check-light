@@ -69,6 +69,10 @@ app=$tmp/app/Sunskip.app
 game=$app/Contents/Resources/game
 ditto -x -k "$release/Sunskip.zip" "$tmp/app"
 codesign --verify --strict "$app"
+for key in MallocSpaceEfficient MallocMaxMagazines; do
+    [ "$(plutil -extract "LSEnvironment.$key" raw -expect string "$app/Contents/Info.plist")" = 1 ] ||
+        fail "The app must set $key to 1 when launched through macOS."
+done
 
 # The build keeps its symbols. The delivered executable is stripped, but still names what it needs from outside.
 xcrun nm "$base/Player" > "$tmp/symbols"
@@ -100,15 +104,29 @@ done
 . ./tools/lib/portable.sh
 wamr=$(rend_wamr_source)
 host() {
-    name=$1
-    shift
-    cc -std=c11 "${strict[@]}" "${native[@]}" -DREND_LIGHT_POOL_BYTES="$pool" -Iplatform/desktop -Iplatform/portable \
-        -I"$wamr/core/iwasm/include" "tests/$name.c" platform/desktop/frame.c platform/portable/interpreter.c \
+    local name=$1 source=$2 capacity=$3
+    shift 3
+    cc -std=c11 "${strict[@]}" "${native[@]}" -DREND_LIGHT_POOL_BYTES="$capacity" -Iplatform/desktop -Iplatform/portable \
+        -I"$wamr/core/iwasm/include" "$source" platform/desktop/frame.c platform/portable/interpreter.c \
         "$@" "$base/wamr/librend_wamr.a" -o "$tmp/$name"
 }
-host light-runtime
-host native-loop "$base/libplayer.a"
-host light-frames "$base/libplayer.a" "$base/libraster.a"
+# A plausible budget on paper can still fail at startup. Require a useful error, not a crash.
+refuse() {
+    local message=$1
+    shift
+    local status=0
+    "$@" > "$tmp/refused" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -q "$message" "$tmp/refused"; then
+        cat "$tmp/refused" >&2
+        fail "Expected the export check to reject $message (exit 1), got exit $status."
+    fi
+}
+host small-pool tools/export/light-smoke.c 65537 "$base/libraster.a"
+refuse poolLimitBytes "$tmp/small-pool" "$game/game.wasm" "$game/atlas.r8" 1363148
+refuse headlessLimitBytes "$base/LightSmoke" "$game/game.wasm" "$game/atlas.r8" 1
+host light-runtime tests/light-runtime.c "$pool"
+host native-loop tests/native-loop.c "$pool" "$base/libplayer.a"
+host light-frames tests/light-frames.c "$pool" "$base/libplayer.a" "$base/libraster.a"
 (cd "$tmp" && ./light-runtime "$game/game.wasm")
 pixels=$("$tmp/light-frames" "$game/game.wasm" "$game/atlas.r8" | shasum -a 256)
 pixels=${pixels%% *}

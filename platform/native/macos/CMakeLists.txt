@@ -27,15 +27,26 @@ endif()
 add_subdirectory(../../portable/wamr wamr)
 
 add_executable(Player player.m window.m ${drawing} ../../portable/interpreter.c)
-target_compile_features(Player PRIVATE c_std_11)
-target_compile_options(Player PRIVATE -Wall -Wextra -Werror $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
-target_compile_definitions(Player PRIVATE REND_NATIVE=1 REND_PLAYER=1 REND_SPRITES=1 GL_SILENCE_DEPRECATION
-                           $<$<BOOL:${REND_LIGHT}>:REND_LIGHT=1>
-                           $<$<BOOL:${REND_LIGHT}>:REND_LIGHT_POOL_BYTES=${REND_LIGHT_POOL_BYTES}>)
-# A fresh staging path must not force a rebuild of every translation unit.
-configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
-target_include_directories(Player PRIVATE .. ../../desktop "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(Player PRIVATE "${REND_PLAYER_LIBRARY}" rend_wamr "-framework Cocoa" ${graphics}
                       "-framework CoreFoundation" "-framework CoreGraphics" "-framework QuartzCore")
-# The linker only warns about a library built for a newer macOS. The finished program would hide it.
-target_link_options(Player PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-fatal_warnings)
+set(programs Player)
+if(REND_LIGHT)
+    # Never shipped. tools/export/apple plays the game in it before packaging, so both share every setting below.
+    add_executable(LightSmoke EXCLUDE_FROM_ALL ../../../tools/export/light-smoke.c ../../desktop/frame.c
+                   ../../portable/interpreter.c)
+    target_link_libraries(LightSmoke PRIVATE "${REND_RASTER_LIBRARY}" rend_wamr)
+    list(APPEND programs LightSmoke)
+endif()
+
+# A fresh staging path must not force a rebuild of every translation unit.
+configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
+foreach(program IN LISTS programs)
+    target_compile_features(${program} PRIVATE c_std_11)
+    target_compile_options(${program} PRIVATE -Wall -Wextra -Werror $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
+    target_compile_definitions(${program} PRIVATE REND_NATIVE=1 REND_PLAYER=1 REND_SPRITES=1 GL_SILENCE_DEPRECATION
+                               $<$<BOOL:${REND_LIGHT}>:REND_LIGHT=1>
+                               $<$<BOOL:${REND_LIGHT}>:REND_LIGHT_POOL_BYTES=${REND_LIGHT_POOL_BYTES}>)
+    target_include_directories(${program} PRIVATE .. ../../desktop "${CMAKE_CURRENT_BINARY_DIR}")
+    # The linker only warns about a library built for a newer macOS. The finished program would hide it.
+    target_link_options(${program} PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-fatal_warnings)
+endforeach()

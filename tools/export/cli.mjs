@@ -34,6 +34,8 @@ Create standalone, offline games. The default is a single playable web page.
 
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
 The Blood and light players need an Apple silicon Mac and a one-button sprite game.
+Light draws on a 320×180 grid and checks memory.json before packaging.
+Run ./tools/check-light --live to measure Sunskip in a real window.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -133,7 +135,9 @@ function native(game, { name, key, arch, player = "sdl" }, version, stage, artif
   }
   if (player === "light") {
     const files = Object.entries(game.files).map(([name, data]) => ({ name, bytes: data.length, sha256: sha256(data) }))
-    env.REND_LIGHT_POOL_BYTES = String(lightBudget(game, files).poolLimitBytes)
+    const { poolLimitBytes, headlessLimitBytes } = lightBudget(game, files)
+    env.REND_LIGHT_POOL_BYTES = String(poolLimitBytes)
+    env.REND_LIGHT_HEADLESS_BYTES = String(headlessLimitBytes)
   }
   run("./tools/export/native", [], { env })
   if (name === "android") renameSync(join(out, game.title + ".apk"), artifact)
@@ -213,6 +217,11 @@ function main() {
         const bytes = n => n.toLocaleString("en-US")
         const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
         console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
+        if (result.memory) {
+          const { namedBytes, namedLimitBytes } = result.memory
+          console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
+          if (project.name === "sunskip") console.log("  Measure the running app with ./tools/check-light --live")
+        }
         if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
       }
     }
