@@ -79,6 +79,13 @@ case ${1:-} in
             $(pkg-config --cflags sdl3) tests/native-interpreter.c platform/portable/interpreter.c \
             platform/desktop/frame.c "$library" -lm -lpthread -ldl -o "$out/interpreter"
         (cd "$out" && ./interpreter portable.wasm)
+        # The installed desktop game uses the same interpreter with the update protocol enabled.
+        # shellcheck disable=SC2046
+        cc -std=c11 -O2 -Wall -Wextra -Werror -DREND_OTA -Iplatform/desktop -I"$runtime/core/iwasm/include" \
+            $(pkg-config --cflags sdl3) tests/native-ota.c platform/portable/interpreter.c \
+            platform/desktop/frame.c platform/desktop/io.c "$library" $(pkg-config --libs sdl3) \
+            -lm -lpthread -ldl -o "$out/ota"
+        (cd "$out" && ./ota portable.wasm)
         ;;
     --bench) node benchmarks/preview/frames.mjs "$lib" "$wasm" ;;
     --live) shift; node tests/live.mjs "$@" ;;
