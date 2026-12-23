@@ -83,7 +83,7 @@ export function smoke(bytes, sprites) {
 }
 
 export function buildGame(project, bundle, run) {
-  const { name, title, id, home, renderer, arcade, sprites } = project
+  const { name, home, renderer, sprites } = project
   const game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
   const module = join(game, "game.wasm")
@@ -105,13 +105,17 @@ export function buildGame(project, bundle, run) {
   for (const [key, bytes] of Object.entries(files)) {
     if (key !== "game.wasm") writeFileSync(join(game, key), bytes)
   }
-  const values = sprites ? [0, 0, 0, 0] : material(home)
+  return finishBundle(project, bundle, files, sprites ? undefined : material(home))
+}
+
+export function finishBundle(project, bundle, files, values = [0, 0, 0, 0]) {
+  const { title, id, arcade, home } = project
   writeFileSync(join(bundle, "cartridge.h"), [
     `#define REND_TITLE "${title}"`,
     `#define REND_ID "${id}"`,
     `#define REND_ARCADE ${Number(arcade)}`,
     `#define REND_MATERIAL {${values.join(", ")}}`, "",
   ].join("\n"))
-  copyFileSync(join(art, "icon.png"), join(bundle, "icon.png"))
+  copyFileSync(join(home, "assets/icon.png"), join(bundle, "icon.png"))
   return { ...project, bundle, files, material: values }
 }

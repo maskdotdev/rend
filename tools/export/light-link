@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs wasm-ld with a 64 KiB stack and a hard limit of two 64 KiB pages.
+# light.mjs selects this script with BLOOD_WASM_LD and passes any earlier choice in REND_LIGHT_LD.
+set -eu
+linker=${REND_LIGHT_LD:-}
+if [ -z "$linker" ]; then
+    linker=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)/.rend/llvm/bin/wasm-ld
+    [ -x "$linker" ] || linker=wasm-ld
+fi
+if ! found=$(command -v "$linker"); then
+    echo "light-link: cannot find $linker. Set BLOOD_WASM_LD to a wasm-ld." >&2
+    exit 1
+fi
+if [ "$found" -ef "$0" ]; then
+    echo 'light-link: BLOOD_WASM_LD must name the real wasm-ld, not this script.' >&2
+    exit 1
+fi
+# The last value of a repeated option wins.
+exec "$found" "$@" -z stack-size=65536 --max-memory=131072
