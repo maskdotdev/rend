@@ -1,5 +1,5 @@
 // The macOS window, its GL context and what the system reports about them. Main thread only.
-// REND_LIGHT draws with light.m instead, in a bare window with shortcuts for a title bar and menus.
+// REND_LIGHT draws with light.m instead, in a borderless window with whole-pixel zoom steps.
 #include "window.h"
 #include "../bridge.h"
 #include "../../desktop/stage.h"
@@ -7,6 +7,7 @@
 #import <Cocoa/Cocoa.h>
 #ifdef REND_LIGHT
 #include "light.h"
+#include "../../raster/raster.h"
 #else
 #import <QuartzCore/CADisplayLink.h>
 #endif
@@ -87,8 +88,8 @@ static void resized(void) {
 }
 
 #ifdef REND_LIGHT
-// Sizes are whole steps of a fifth of the stage, so the window always has the shape of the picture.
-enum { STEP_W = STAGE_W / 5, STEP_H = STAGE_H / 5, FIRST_STEPS = 6, LEAST_STEPS = 2 };
+// Every texel covers a whole number of points, on both standard and Retina displays.
+enum { STEP_W = RP_RASTER_WIDTH, STEP_H = RP_RASTER_HEIGHT, FIRST_STEPS = 3, LEAST_STEPS = 1 };
 
 // The nearest frame to the one asked for that is all inside the area, if any fits.
 static NSRect fit_frame(CGFloat steps, NSPoint center, NSRect area) {
@@ -164,10 +165,11 @@ static void dispatch(NSEvent *event) {
     bool key = event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp;
     if (key) on_key(event);
 #ifdef REND_LIGHT
-    // This window has no menus or text fields. Never route gameplay keys through the text input system.
-    if (!key)
+    // This window has no text fields. AppKit handles the menus by mouse and on_shortcut handles their keys.
+    if (!key) [NSApp sendEvent:event];
+#else
+    [NSApp sendEvent:event];
 #endif
-        [NSApp sendEvent:event];
     dispatching = false;
 }
 
@@ -238,9 +240,13 @@ static void dispatch(NSEvent *event) {
 - (void)windowDidChangeScreen:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
 - (void)applicationDidChangeScreenParameters:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
 
-#ifndef REND_LIGHT
-- (void)refresh:(id)sender { (void)sender; ready = true; }
 - (void)menuOpened:(NSNotification *)note { (void)note; tell(RP_BLUR); } // An open menu swallows releases.
+#ifdef REND_LIGHT
+- (void)larger:(id)sender { (void)sender; change_size(1); }
+- (void)smaller:(id)sender { (void)sender; change_size(-1); }
+- (void)centerWindow:(id)sender { (void)sender; [window center]; }
+#else
+- (void)refresh:(id)sender { (void)sender; ready = true; }
 #endif
 @end
 
@@ -343,6 +349,8 @@ static NSWindow *make_window(NSRect area) {
     return made;
 }
 
+#endif
+
 static NSMenu *add_menu(NSMenu *bar, NSString *title) {
     NSMenuItem *item = [bar addItemWithTitle:title action:nil keyEquivalent:@""];
     item.submenu = [[NSMenu alloc] initWithTitle:title];
@@ -354,22 +362,33 @@ static void open_menus(NSString *title) {
 
     NSMenu *bar = [NSMenu new], *app = add_menu(bar, title), *view = add_menu(bar, @"Window");
     [app addItemWithTitle:[@"Hide " stringByAppendingString:title] action:@selector(hide:) keyEquivalent:@"h"];
+#ifndef REND_LIGHT
     [app addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"]
         .keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagOption;
     [app addItemWithTitle:@"Show All" action:@selector(unhideAllApplications:) keyEquivalent:@""];
+#endif
     [app addItem:NSMenuItem.separatorItem];
     [app addItemWithTitle:[@"Quit " stringByAppendingString:title] action:@selector(terminate:) keyEquivalent:@"q"];
+#ifdef REND_LIGHT
+    [view addItemWithTitle:@"Larger" action:@selector(larger:) keyEquivalent:@"="].target = host;
+    [view addItemWithTitle:@"Smaller" action:@selector(smaller:) keyEquivalent:@"-"].target = host;
+    [view addItemWithTitle:@"Center" action:@selector(centerWindow:) keyEquivalent:@""].target = host;
+    [view addItem:NSMenuItem.separatorItem];
+    [view addItemWithTitle:@"Close" action:@selector(terminate:) keyEquivalent:@"w"];
+#else
     [view addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
     [view addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
     [view addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
     [view addItemWithTitle:@"Enter Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]
         .keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+#endif
     NSApp.mainMenu = bar;
+#ifndef REND_LIGHT
     NSApp.windowsMenu = view;
+#endif
     [NSNotificationCenter.defaultCenter addObserver:host selector:@selector(menuOpened:)
                                                name:NSMenuDidBeginTrackingNotification object:bar];
 }
-#endif
 
 static void open_app(void) {
     [NSApplication sharedApplication];
@@ -418,9 +437,7 @@ static bool open_stage(NSString *title, char *err) {
 int window_open(const char *title, char *err) {
     @autoreleasepool {
         @autoreleasepool { open_app(); }
-#ifndef REND_LIGHT
-        open_menus(@(title));
-#endif
+        @autoreleasepool { open_menus(@(title)); }
         @autoreleasepool { finish_launching(); }
 #ifndef REND_LIGHT
         if (!open_context()) {

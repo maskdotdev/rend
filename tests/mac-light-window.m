@@ -36,11 +36,11 @@ static NSEvent *mouse(NSEventType type, CGFloat x, CGFloat y, NSEventModifierFla
 
 static void check_fit(void) {
     NSRect laptop = NSMakeRect(0, 60, 1512, 885);
-    CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, laptop).size, NSMakeSize(1152, 648))); // As the GL window.
+    CHECK(NSEqualSizes(fit_frame(FIRST_STEPS, NSZeroPoint, laptop).size, NSMakeSize(960, 540)));
     CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, NSMakeRect(0, 0, 1100, 700)).size, NSMakeSize(960, 540)));
-    CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, NSMakeRect(0, 0, 1024, 480)).size, NSMakeSize(768, 432)));
-    CHECK(NSEqualSizes(fit_frame(-3, NSZeroPoint, laptop).size, NSMakeSize(384, 216)));
-    CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, NSZeroRect).size, NSMakeSize(384, 216))); // No display at all.
+    CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, NSMakeRect(0, 0, 1024, 480)).size, NSMakeSize(640, 360)));
+    CHECK(NSEqualSizes(fit_frame(-3, NSZeroPoint, laptop).size, NSMakeSize(320, 180)));
+    CHECK(NSEqualSizes(fit_frame(6, NSZeroPoint, NSZeroRect).size, NSMakeSize(320, 180))); // No display at all.
     NSRect left = NSMakeRect(-1920, -200, 1920, 1055); // A second display, below and to the left.
     for (int steps = 2; steps < 12; steps++)
         for (int x = -4000; x <= 4000; x += 500)
@@ -72,6 +72,13 @@ int main(void) {
         window.contentView = stage;
         window.delegate = host;
         dispatching = true;
+
+        // A real menu makes a borderless window discoverable even without the shortcuts.
+        open_menus(@"Sunskip");
+        NSMenu *view = [NSApp.mainMenu itemWithTitle:@"Window"].submenu;
+        CHECK(view && [view itemWithTitle:@"Larger"].target == host && [view itemWithTitle:@"Smaller"].target == host);
+        CHECK([[view itemWithTitle:@"Close"].keyEquivalent isEqualToString:@"w"]);
+        CHECK([view itemWithTitle:@"Center"].target == host);
 
         // Closing, hiding and what must not count as either.
         command(@"q");
@@ -127,11 +134,11 @@ int main(void) {
         if (NSScreen.screens.count) {
             resizes = 0;
             for (int i = 0; i < 20; i++) command(@"-");
-            CHECK(NSEqualSizes(window.frame.size, NSMakeSize(384, 216)) && resizes > 0);
+            CHECK(NSEqualSizes(window.frame.size, NSMakeSize(320, 180)) && resizes > 0);
             CHECK(pending_count && NSEqualSizes(stage.frame.size, window.frame.size));
             for (int i = 0; i < 40; i++) command(i % 2 ? @"+" : @"=");
             NSRect area = (window.screen ?: NSScreen.screens.firstObject).visibleFrame, f = window.frame;
-            CHECK(NSContainsRect(area, f) && f.size.width > 384);
+            CHECK(NSContainsRect(area, f) && f.size.width > 320);
             CHECK(f.size.width + STEP_W > area.size.width || f.size.height + STEP_H > area.size.height);
             [window setFrameOrigin:NSMakePoint(NSMinX(area) - 90000, NSMinY(area) - 90000)];
             sync_display();

@@ -77,8 +77,9 @@ if [ "$REND_TARGET" = macos ]; then
     set -- LSMinimumSystemVersion "$minimum"
     case $REND_PLAYER_KIND in blood|light) set -- "$@" RendPlayer "$REND_PLAYER_KIND" ;; esac
     if [ "$REND_PLAYER_KIND" = light ]; then
-        # Launch Services sets this before malloc starts, which is the only time it is read.
-        plutil -replace LSEnvironment -json '{"MallocSpaceEfficient":"1"}' "$plist"
+        # The game loop and rasterizer share the main thread. Pool small allocations in one
+        # magazine across cores. Only Launch Services can set these before malloc starts here.
+        plutil -replace LSEnvironment -json '{"MallocSpaceEfficient":"1","MallocMaxMagazines":"1"}' "$plist"
         plutil -replace NSQuitAlwaysKeepsWindows -bool false "$plist"
     fi
 
