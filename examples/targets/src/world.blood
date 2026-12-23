@@ -35,6 +35,14 @@ pub struct Step {
 
 pub fn open(view: rend.View) -> World { World { ui: rend.open(view) } }
 
+/// Start a fresh game at this view. Only the allocation for the presented map survives.
+pub fn World.reset(mut w: World, view: rend.View) {
+    let fresh = open(view)
+    std.mem.swap(mut fresh.ui.regions, mut w.ui.regions)
+    fresh.ui.regions.clear()
+    w = move fresh
+}
+
 /// Applies one event. A `Bad*` status leaves the world untouched.
 pub fn World.step(mut w: World, e: Event, rule: Rule) -> Step {
     if e.tick < w.tick { return Step { status: .BadTime, reason: .Invalid } }

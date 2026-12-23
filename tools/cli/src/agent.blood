@@ -24,7 +24,8 @@ priv fn playtest(view: rend.View, rule: targets.Rule) -> Playtest fails { PlayRe
 
 /// Starts over in the same view, reusing the history buffers.
 fn Playtest.restart(mut p: Playtest) fails { PlayRefusal } {
-    p.world = targets.open(p.world.ui.view)
+    let view = p.world.ui.view
+    p.world.reset(view)
     p.cursor = 0
     let _ = p.commit([targets.Event { tick: 0, kind: .Present, frame: 1 }], [])?
 }

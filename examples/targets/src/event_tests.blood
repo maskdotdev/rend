@@ -106,3 +106,18 @@ test "labels are lower snake case and parse back" {
     assert Status.Offline.label() == "offline"
     assert Status.Pending.label() == "pending"
 }
+
+test "reset clears the previous game and adopts the new view" {
+    let w = open(PHONE)
+    let _ = play(mut w, [
+        present(1, 1), down(2, 1, 140, 270), up(3, 1, 140, 270), down(4, 1, 95, 270),
+        at(5, .Disconnect),
+    ], .Working)
+    assert w.ui.held == A && w.pending == B && !w.connected
+    let next = rend.View { width: 1280, height: 720, scale: 2 }
+    w.reset(next)
+    assert w.digest() == open(next).digest()
+    assert w.ui.view == next && w.ui.regions.is_empty()
+    let sent = play(mut w, [present(0, 1), down(1, 1, 280, 540), up(2, 1, 280, 540)], .Working)
+    assert sent.request == 1 && sent.target == B
+}

@@ -27,14 +27,11 @@ priv struct Change { field: Field = .Same, before: u32 = 0, after: u32 = 0 }
 @derive(Copy, Eq)
 priv struct Moment { withheld: bool, step: targets.Step, state: u64 }
 
-// `trace` has one entry per candidate event, so repeats that differ anywhere
-// compare unequal. It stays empty for the original, whose every step and state
-// is checked against the recording instead.
-@derive(Eq)
+@derive(Copy, Eq)
 priv struct Pass {
     first_failure: u32 = 0, expected: u32 = 0, actual: u32 = 0,
     first_change: u32 = 0, change: Change = Change {},
-    withheld: u32 = 0, commands: u32 = 0, digest: u64 = 0, trace: Vec<Moment> = []
+    withheld: u32 = 0, commands: u32 = 0, digest: u64 = 0
 }
 
 // Returns the recorded state after `cursor` events, re-verifying every event
@@ -66,10 +63,16 @@ pub fn run(t: Tape, rule: targets.Rule, cursor: u32, repeats: u32) -> Report fai
     if repeats == 0 || repeats > MAX_REPEATS { fail Problem { code: "out_of_range" } }
     let marks = read_marks(t, cursor)?
     let original = rule == t.rule
-    let first = run_original(t, marks)?
-    if !original { first = run_candidate(t, marks, rule)? }
+    let world = targets.open(t.data.view)
+    let trace = Vec.new<Moment>()
+    let first = run_original(mut world, t, marks)?
+    if !original { first = run_candidate(mut world, t, marks, rule, mut trace)? }
     for _ in 1..repeats {
-        let again = if original { run_original(t, marks)? } else { run_candidate(t, marks, rule)? }
+        let again = if original {
+            run_original(mut world, t, marks)?
+        } else {
+            run_candidate(mut world, t, marks, rule, mut trace)?
+        }
         if again != first { fail Problem { code: "nondeterministic", cursor } }
     }
     Report {
@@ -95,8 +98,9 @@ priv fn read_marks(t: Tape, cursor: u32) -> Vec<Mark> fails { Problem } {
     marks
 }
 
-priv fn run_original(t: Tape, marks: [Mark]) -> Pass fails { Problem } {
-    let world = targets.open(t.data.view)
+// Every step and state is checked against the recording, so repeats need no trace.
+priv fn run_original(mut world: targets.World, t: Tape, marks: [Mark]) -> Pass fails { Problem } {
+    world.reset(t.data.view)
     let pass = Pass {}
     let cursor = 0u32
     for mark in marks {
@@ -110,10 +114,15 @@ priv fn run_original(t: Tape, marks: [Mark]) -> Pass fails { Problem } {
 }
 
 // Call only after the original has reproduced, which proves every recorded reply
-// was well formed and in time order.
-priv fn run_candidate(t: Tape, marks: [Mark], rule: targets.Rule) -> Pass fails { Problem } {
-    let world = targets.open(t.data.view)
-    let pass = Pass { trace: Vec.with_capacity<Moment>(marks.len()) }
+// was well formed and in time order. The first pass fills an empty `trace` with
+// one entry per event, and each later pass must match it at every event.
+priv fn run_candidate(
+    mut world: targets.World, t: Tape, marks: [Mark], rule: targets.Rule, mut trace: Vec<Moment>
+) -> Pass fails { Problem } {
+    world.reset(t.data.view)
+    let first_pass = trace.is_empty()
+    if first_pass { trace.reserve(marks.len()) }
+    let pass = Pass {}
     let cursor = 0u32
     // Whether the latest command was sent at the same event, with the same id
     // and target, as the recorded one. Only then does its reply belong to it.
@@ -141,7 +150,12 @@ priv fn run_candidate(t: Tape, marks: [Mark], rule: targets.Rule) -> Pass fails 
             }
         }
         pass.observe(cursor, mark.expected, step)
-        pass.trace.push(Moment { withheld, step, state })
+        let moment = Moment { withheld, step, state }
+        if first_pass {
+            trace.push(moment)
+        } else if trace[cursor.to_u64() - 1] != moment {
+            fail Problem { code: "nondeterministic", cursor }
+        }
     }
     pass.digest = world.digest()
     pass

@@ -309,9 +309,16 @@ test "changed fields follow the documented priority" {
     assert field_label(.State) == "state"
 }
 
+priv fn trace_candidate(t: Tape, rule: targets.Rule) -> Vec<Moment> fails { Problem } {
+    let world = targets.open(PHONE)
+    let trace = Vec.new<Moment>()
+    let _ = run_candidate(mut world, t, read_marks(t, t.data.count)?, rule, mut trace)?
+    trace
+}
+
 test "a candidate trace holds every step, state and withheld reply" {
     let t = two_taps(.Faulty)
-    let pass = run_candidate(t, read_marks(t, 9)?, .Working)?
+    let trace = trace_candidate(t, .Working)?
     let world = targets.open(PHONE)
     let expected = Vec.new<Moment>()
     for i in 0u64..9 {
@@ -321,33 +328,79 @@ test "a candidate trace holds every step, state and withheld reply" {
         let step = world.step(if withheld { idle(e.tick) } else { e }, .Working)
         expected.push(Moment { withheld, step, state: world.digest() })
     }
-    assert pass.trace == expected
-    assert pass.digest == world.digest()
-    assert pass.trace[6].step.status == .Pending
-    assert pass.trace[6].step.reason == .Activated
+    assert trace == expected
+    assert run(t, .Working, 9, 1)?.digest == world.digest()
+    assert trace[6].step.status == .Pending
+    assert trace[6].step.reason == .Activated
 }
 
-test "candidate passes that differ in one part of one event are unequal" {
+test "a later candidate pass must match the first in every part of every event" {
     let t = two_taps(.Faulty)
     let marks = read_marks(t, 9)?
-    let pass = run_candidate(t, marks, .Working)?
-    assert run_candidate(t, marks, .Working)? == pass
-    for part in 0u32..8 {
-        // Everything a report shows still matches. Only the withheld reply's entry differs.
-        let other = run_candidate(t, marks, .Working)?
-        match part {
-            0 => { other.trace[3].withheld = false },
-            1 => { other.trace[3].state += 1 },
-            2 => { other.trace[3].step.status = .Offline },
-            3 => { other.trace[3].step.reason = .Busy },
-            4 => { other.trace[3].step.hit = 1 },
-            5 => { other.trace[3].step.activated = 1 },
-            6 => { other.trace[3].step.request = 1 },
-            _ => { other.trace[3].step.target = 1 },
+    let world = targets.open(PHONE)
+    let trace = Vec.new<Moment>()
+    let first = run_candidate(mut world, t, marks, .Working, mut trace)?
+    let kept = trace.clone()
+    assert run_candidate(mut world, t, marks, .Working, mut trace)? == first
+    assert trace == kept
+    for i in 0u64..9 {
+        for part in 0u32..8 {
+            let other = kept.clone()
+            match part {
+                0 => { other[i].withheld = !other[i].withheld },
+                1 => { other[i].state = other[i].state ^ 1 },
+                2 => { other[i].step.status = .Offline },
+                3 => { other[i].step.reason = .Busy },
+                4 => { other[i].step.hit += 1 },
+                5 => { other[i].step.activated += 1 },
+                6 => { other[i].step.request += 1 },
+                _ => { other[i].step.target += 1 },
+            }
+            let p = try {
+                let _ = run_candidate(mut world, t, marks, .Working, mut other)?
+                Problem { code: "none" }
+            } catch { Problem { code, cursor } => Problem { code, cursor } }
+            assert p.code == "nondeterministic"
+            assert p.cursor == (i + 1).to_u32()
         }
-        assert other.digest == pass.digest
-        assert other != pass
     }
+}
+
+test "every repeat starts from a fresh world whatever the last one left" {
+    let t = record([
+        present(1, 1), down(2, 140), targets.Event { tick: 3, kind: .Suspend },
+        targets.Event { tick: 4, kind: .Resume }, down(5, 140), up(6, 140), down(7, 90),
+        targets.Event { tick: 8, kind: .Disconnect }, targets.Event { tick: 9, kind: .Reconnect },
+        reply(10, 1, 1), targets.Event { tick: 11, kind: .Present, frame: 2, modal: true },
+        targets.Event { tick: 12, kind: .Suspend }
+    ], [0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0], .Faulty)
+    let suspended = false
+    let held_and_pending = false
+    let offline = false
+    let acknowledged = false
+    let modal = false
+    for cursor in 0u32..=12 {
+        let world = seek(t, cursor)?
+        suspended = suspended || world.ui.suspended
+        held_and_pending = held_and_pending || (world.ui.held != 0 && world.pending != 0)
+        offline = offline || !world.connected
+        acknowledged = acknowledged || world.acknowledged != 0
+        modal = modal || world.ui.regions.len() == 3
+        assert run(t, .Faulty, cursor, 3)?.digest == world.digest()
+        let once = run(t, .Working, cursor, 1)?
+        let many = run(t, .Working, cursor, 3)?
+        assert many.digest == once.digest
+        assert many.first_change == once.first_change
+        assert many.commands == once.commands
+        assert many.withheld == once.withheld
+        world.reset(PHONE)
+        assert world.digest() == targets.open(PHONE).digest()
+    }
+    assert suspended
+    assert held_and_pending
+    assert offline
+    assert acknowledged
+    assert modal
 }
 
 test "a candidate reuses replies until its command changes" {
@@ -359,9 +412,9 @@ test "a candidate reuses replies until its command changes" {
     assert r.first_change == 6
     assert r.commands == 2
     assert r.withheld == 1
-    let pass = run_candidate(t, read_marks(t, 7)?, .Working)?
-    assert !pass.trace[3].withheld
-    assert pass.trace[6].withheld
+    let trace = trace_candidate(t, .Working)?
+    assert !trace[3].withheld
+    assert trace[6].withheld
 }
 
 test "a candidate's clock follows the recording through a withheld reply" {
@@ -370,11 +423,11 @@ test "a candidate's clock follows the recording through a withheld reply" {
         [present(1, 1), down(2, 140), up(3, 140), reply(8, 1, 1), idle(5), idle(9)], [0, 0, 2, 0, 0, 0], .Faulty
     )
     assert t.data.rows[4].status == "bad_time"
-    let pass = run_candidate(t, read_marks(t, 6)?, .Working)?
-    assert pass.trace[3].withheld
-    assert pass.trace[4].step.status == .BadTime
-    assert pass.trace[4].state == pass.trace[3].state
-    assert pass.trace[5].step.status == .Ok
+    let trace = trace_candidate(t, .Working)?
+    assert trace[3].withheld
+    assert trace[4].step.status == .BadTime
+    assert trace[4].state == trace[3].state
+    assert trace[5].step.status == .Ok
 }
 
 test "a malformed reply fails even where a candidate would withhold it" {
@@ -400,27 +453,26 @@ test "a malformed reply fails even where a candidate would withhold it" {
 test "a candidate that sent the same command must accept its reply" {
     // Skips the original pass, which would reject this reply first.
     let t = record([present(1, 1), down(2, 90), up(3, 90), reply(4, 1, 2)], [0, 0, 1, 0], .Working)
-    let p = try { let _ = run_candidate(t, read_marks(t, 4)?, .Faulty)?; Problem { code: "none" } } catch { Problem { code, cursor } => Problem { code, cursor } }
+    let p = try { let _ = trace_candidate(t, .Faulty)?; Problem { code: "none" } } catch { Problem { code, cursor } => Problem { code, cursor } }
     assert p.code == "bad_reply"
     assert p.cursor == 4
 }
 
-test "1800 ticks repeat 100 times without allocating per tick" {
+test "1800 ticks replay 100 times with the allocations of one replay" {
     let t = long_tape(.Faulty)
-    let once = run(t, .Working, 1800, 1)?
-    let base = std.perf.heap_allocs()
-    let _ = run(t, .Working, 1800, 1)?
-    let single = std.perf.heap_allocs() - base
-    base = std.perf.heap_allocs()
-    let many = run(t, .Working, 1800, 100)?
-    let total = std.perf.heap_allocs() - base
-    assert many.digest == once.digest
-    assert many.commands == 1
-    assert many.withheld == 30
-    assert many.first_failure == once.first_failure
-    // A few allocations per repeat for the opened world, none per tick.
-    assert total - single < 100 * 16
-    let original = run(t, .Faulty, 1800, 100)?
-    assert original.commands == 30
-    assert original.digest == seek(t, 1800)?.digest()
+    for rule in [targets.Rule.Faulty, .Working] {
+        let base = std.perf.heap_allocs()
+        let once = run(t, rule, 1800, 1)?
+        let single = std.perf.heap_allocs() - base
+        base = std.perf.heap_allocs()
+        let many = run(t, rule, 1800, 100)?
+        let total = std.perf.heap_allocs() - base
+        assert single <= 3
+        assert total == single
+        assert many.digest == once.digest
+        assert many.first_failure == once.first_failure
+        assert many.commands == if rule == .Faulty { 30 } else { 1 }
+        assert many.withheld == if rule == .Faulty { 0 } else { 30 }
+    }
+    assert run(t, .Faulty, 1800, 100)?.digest == seek(t, 1800)?.digest()
 }
