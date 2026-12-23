@@ -1,0 +1,125 @@
+// Keep the operator's active preview, game sources, artifacts and database isolated from this run.
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { cp, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { homedir, tmpdir } from 'node:os'
+import { basename, join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { instrument, measurePace } from '../benchmarks/preview/pace.mjs'
+import { gameProfile } from '../tools/preview/game-profile.mjs'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const exec = promisify(execFile)
+const game = 'examples/fractara'
+const require = createRequire(import.meta.url)
+const read = file => readFile(file, 'utf8')
+const env = { ...process.env }
+const linker = join(root, '.rend/llvm/bin/wasm-ld')
+if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+env.FRACTARA_ROOT = resolve(env.FRACTARA_ROOT || join(homedir(), 'code/games/fractara'))
+env.FRACTARA_PLAYTEST_POSTGRES_BIN = resolve(env.FRACTARA_PLAYTEST_POSTGRES_BIN || join(root, '.rend/deps/pg16/bin'))
+
+export async function withEncounter({ browser: name, pace, evidence }, run) {
+  const start = performance.now()
+  const playwright = require(require.resolve('playwright', { paths: [join(root, '.rend/qa'), root] }))
+  const dependencies = join(root, game, 'node_modules')
+  assert.ok(existsSync(dependencies), 'Run npm ci --prefix examples/fractara')
+  env.BLOOD = (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim()
+  const scratch = await mkdtemp(join(tmpdir(), 'rend-encounter-'))
+  const here = path => join(scratch, path)
+  const errors = []
+  let browser, url, token, out
+
+  async function cli(...args) {
+    const { stdout } = await exec(here('rend'), [...args, '--json'], { env, cwd: scratch, timeout: 120000 })
+    return JSON.parse(stdout)
+  }
+
+  async function api(op, fields = {}) {
+    const response = await fetch(url + '/api', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ op, target: 'all', ...fields }), signal: AbortSignal.timeout(60000),
+    })
+    const data = await response.json()
+    assert.ok(data.ok, op + ' — ' + data.error)
+    return data
+  }
+
+  async function until(op, condition, label, timeout = 20000) {
+    const limit = performance.now() + timeout
+    let last
+    do {
+      last = await api(op)
+      if (condition(last)) return last
+      await delay(75)
+    } while (performance.now() < limit)
+    assert.fail(label + ' timed out. ' + JSON.stringify(last))
+  }
+
+  async function edit(path, source) {
+    const { revision } = await api('status')
+    const began = performance.now()
+    await writeFile(here(path), source)
+    const current = await until('status', s => s.error || (revision !== s.revision &&
+      s.clients.length === 2 && s.clients.every(c => s.revision === c.revision)), 'hot reload')
+    assert.equal(current.error, null)
+    return Math.round(performance.now() - began)
+  }
+
+  async function keep(file, as = basename(file)) {
+    if (out) await copyFile(file, join(out, as))
+    return as
+  }
+
+  try {
+    if (evidence) {
+      await mkdir(resolve(evidence), { recursive: true })
+      out = await mkdtemp(join(resolve(evidence), 'fractara-'))
+      console.log('Evidence', out)
+    }
+    for (const path of ['rend', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', game]) {
+      await cp(join(root, path), here(path), { recursive: true, filter: src => basename(src) !== 'node_modules' })
+    }
+    await symlink(dependencies, here(game + '/node_modules'))
+    await writeFile(here('workspace.blood'), gameProfile('fractara').workspace)
+    if (pace) await instrument(scratch)
+    const up = await cli('dev', '--game', 'fractara', '--no-open', '--paused')
+    assert.equal(up.game, 'fractara')
+    url = up.url
+    token = JSON.parse(await read(here('.rend/preview/session.json'))).token
+    const args = name === 'chromium' && process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : []
+    browser = await playwright[name].launch({ args })
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true })
+    page.on('pageerror', error => errors.push(error.message))
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+    await page.goto(url)
+    await page.evaluate(() => { window.originalCanvas = document.querySelector('canvas') })
+    const ready = await until('status', s => s.error || s.clients.length === 2, 'native and web connection')
+    assert.equal(ready.error, null)
+    const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || c.status === 1)
+    const { encounters } = await until('encounter', bothOnline, 'fresh fixture', 240000)
+    for (const c of encounters) assert.equal(c.error, null)
+    const setupMs = Math.round(performance.now() - start)
+    console.log('Two clients ready in', setupMs, 'ms')
+    const measure = () => measurePace({ page, seconds: pace, log: here('.rend/preview/objects/pace.log'), pause: () => api('pause') })
+    const report = await run({ page, api, until, keep, here, edit, measure: pace && measure })
+    assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
+    assert.deepEqual(errors, [])
+    const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)
+    const summary = { browser: name + ' ' + browser.version(), rend: await revision(root),
+      fractara: await revision(env.FRACTARA_ROOT), setupMs, ...report }
+    if (out) await writeFile(join(out, 'report.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
+  } catch (error) {
+    console.error('Browser errors', errors)
+    console.error((await read(here('.rend/preview/server.log')).catch(() => '')).slice(-1300))
+    throw error
+  } finally {
+    await browser?.close().catch(() => {})
+    if (existsSync(here('.rend/preview/session.json'))) await cli('dev', '--stop')
+    await rm(scratch, { recursive: true, force: true })
+  }
+}

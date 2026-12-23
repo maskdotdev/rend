@@ -1,0 +1,20 @@
+#!/bin/sh
+# The fast pass works without a Fractara checkout, game art or any running services.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case ${1:-} in
+    "") ;;
+    --live) shift; exec node tests/encounter-live.mjs "$@" ;;
+    *) echo 'Usage: ./tools/check-fractara [--live [--browser chromium|webkit] [--pace SECONDS] [--evidence DIR]]' >&2; exit 2 ;;
+esac
+command -v bun >/dev/null || { echo 'Install Bun for the isolated protocol tests.' >&2; exit 1; }
+export BLOOD_NO_VERDICT_CACHE=1
+./rend blood test fractara --format=compact
+bun --no-env-file test examples/fractara/server
+mkdir -p .rend
+out=$(mktemp -d "$PWD/.rend/check-fractara.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+./tools/build-wasm fractara.frame "$out/fractara.wasm"
+REND_FRACTARA_WASM="$out/fractara.wasm" node --test tests/preview-history.mjs tests/preview-case-file.mjs tests/preview-case-runner.mjs
