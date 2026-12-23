@@ -488,3 +488,8 @@ priv fn duo_session(mut t: std.Tape) -> bool {
 test "any shared session stays private, moves forward and ends in agreement" {
     verify.property(seed: 4, trials: 400) { mut t => duo_session(mut t) }
 }
+
+@tag("tape")
+test "a generated two-player schedule preserves each private view" (seed: u64, mut t: std.Tape) {
+    assert duo_session(mut t)
+}
