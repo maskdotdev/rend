@@ -14,6 +14,7 @@ Start a `play` process for each independent agent. Keep it open for as many requ
 | Try many inputs without a round trip for each gesture | `batch` in `play`, or `./rend explore` for generated trials |
 | Understand a failure I already have | `./rend replay FILE --explain` |
 | Check a fix and require the intended result | `./rend retry FILE --repeat 100 --json` |
+| Exercise installed game updates and rollback | [Play both shells](milestone-5.md#repeat-the-checks) with `./tools/check-ota --live --evidence .rend/qa/runs` |
 | Implement an external agent | [The dependency-free Python client](../tests/play.py) and [the wire types in Blood](../tools/cli/src/agent_wire.blood) |
 
 `./rend help --json` includes examples, flags, defaults, and the request list under the command named `play`. `./rend play --help` shows the same operations in pasteable form. The release executable from `./rend build` avoids another source check on each launch. Rebuild after source edits and restart workers to pick up the new binary.

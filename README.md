@@ -21,6 +21,23 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
+## Update an installed game
+
+Run `./rend ota start` on a Mac to open **Wispwake** in a native window and a browser. This uses the preview tools above plus Node.js 22.16 or newer, CMake and Git. The first build fetches the pinned Wasm interpreter. The two installed games get signed releases from a local feed.
+
+Try one command at a time. Wait for the release in each game before continuing.
+
+~~~sh
+./rend ota publish --example aurora
+./rend ota publish --example bonus
+./rend ota publish --example broken
+./rend ota rollback 1
+~~~
+
+The lake turns to winter. A correct tap now pays 250 instead of 100. The broken game fails to open the save, so both clients keep the working rules. The signed rollback restores the original art and scoring with your progress intact.
+
+Use `./rend ota publish` to try your own Blood and asset edits. `./rend ota status` shows the offer and the last native receipt. The browser shows its own result. `./rend ota stop` keeps your installation for next time. See [the walkthrough and recovery checks](docs/milestone-5.md). This feed only serves the local machine.
+
 ## Play Fractara together
 
 Open the native window as **Rowan** and the browser as **Briar**. Both players see the same Phase Skitterer. Either can stun it. Whoever lands the killing blow gets the only drop. Each player sees their own Items.
@@ -143,7 +160,7 @@ The [engine](engine/src/interaction.blood) resolves the touch against the last p
 
 ## Where this is going
 
-[Wispwake](examples/wispwake/src) exercises the preview and portable runtime. The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds](docs/milestone-4.md) let two players try alternate outcomes. [Signed package updates](docs/roadmap.md#5-exercise-real-package-updates) come next.
+[Wispwake](examples/wispwake/src) exercises the preview, portable runtime and [signed package updates](docs/milestone-5.md). The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds](docs/milestone-4.md) let two players try alternate outcomes. [Portability and reuse](docs/roadmap.md#6-prove-portability-and-reuse) come next.
 
 ## Decisions
 

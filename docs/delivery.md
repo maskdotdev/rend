@@ -8,7 +8,9 @@ Author one Blood game. Export the game and its capabilities for each platform. C
 
 The [local development preview](preview.md) delivers game modules, images, materials and shader edits to running clients. The loopback service builds from a source snapshot, preflights changed game code and asks each host to report the revision it presented. Native desktop uses SDL and OpenGL, the browser uses WebGL 2 and the mobile previews use OpenGL ES and an interpreter. These are development backends. The service and test tools live on the workstation.
 
-The launcher's session token controls local commands. Content hashes identify build inputs and replay checksums catch damaged files. Neither supplies production package signatures, rollout policy, distribution approval or a trusted rollback chain. The rest of this page defines the shipping design.
+The launcher's session token controls local commands. Content hashes identify build inputs and replay checksums catch damaged files.
+
+The [installed Wispwake demo](milestone-5.md) has its own signed feed, independent of the development preview. Native and browser shells pin the publisher key and a playable base, verify downloaded Blood modules and assets, and keep a local record of the trial and the confirmed game. A publisher can withdraw a release under a newer sequence. Run `./rend ota report` for the route by target. This proves local behavior on an internal channel. The production requirements below still apply.
 
 ## What an export promises
 

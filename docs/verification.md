@@ -15,6 +15,7 @@ Run these focused checks from the repository root. Disabling the Blood verdict c
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test engine/src/verification_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/reload_model_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/ota_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/encounter_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/duo_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
@@ -30,6 +31,8 @@ The [two-player model](../examples/fractara/src/duo_model_tests.blood) starts wi
 `./tools/check-preview` tests the actual host adapters and a [separate model of the coordinator](../tests/preview-model.mjs). It covers 109 reachable states and 2,196 transitions with bounded clocks, builds, refusals and client membership. It uses the real command queue with simulated devices. Three deliberately broken versions must fail. The native checks compare the exported full frame and simulation step across 4,096 contacts.
 
 `./tools/check-preview --live` edits the rule, material, image and shader in a temporary copy. It exercises real graphics contexts, bad changes, rollback, stale actions, input and replay. The [preview guide](preview.md) describes the browser and mobile variations. When testing visual behavior, keep the default full draws. A fast batch that only draws its last action cannot detect an invalid draw in a skipped frame.
+
+The [installed update model](../examples/wispwake/src/ota_model_tests.blood) explores 846 states and 8,588 transitions. It must catch ten planted failures, including a mixed package, losing a save and confirming a withdrawn candidate. A generated tape varies the order of play, staging, crashes and restarts. [Repeat the package checks](milestone-5.md#repeat-the-checks) to test the actual stores, interpreter, browser and recovery after process death. The model abstracts storage and uses a synthetic save migration. The installed game accepts schema 1 only.
 
 ## One bug through four lenses
 

@@ -91,6 +91,8 @@ One passing Fractara loot run on December 21 used a 390 × 844 browser viewport.
 
 ### 5. Exercise real package updates
 
+**Working on the internal Wispwake channel.** [Update the installed games](milestone-5.md) on macOS and web, keep playing while content downloads, reject a broken trial and withdraw an accepted release. The checks cover Chromium and WebKit. The process termination checks use native and Chromium. A third test installation disables Wasm in its profile and refuses the game before writing a save. Public release channels remain closed.
+
 Use two compatible shells and one deliberately incompatible shell. Test a data-only change, a rule change, and a change that needs an absent capability. Install the base game, stage a verified update, activate it, kill the process at each transition, and recover. Repeat after low storage, bad metadata, stalled downloads, a failed migration, and unavailable servers.
 
 **Exit** when a change report explains the eligible delivery route for every target. Prove local recovery and an authorized withdrawal. Require release-profile review before permitting a real downloadable logic update. No public distribution is part of this plan.
