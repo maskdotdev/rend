@@ -1,5 +1,5 @@
 // No build, SDK, browser or server. Open the packages as delivered and replay each one.
-import { readFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { playCorpus } from "./corpus.mjs"
@@ -7,6 +7,7 @@ import { sha256, smoke } from "./project.mjs"
 
 export function verify(project, { out, version, runs, json }, run) {
   const folder = join(out, project.name, "v" + version)
+  if (!existsSync(folder)) throw Error(`No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
   const results = []
   let reference, assets
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
