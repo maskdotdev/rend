@@ -2,7 +2,7 @@
 # Optional desktop benchmark. No dependency on WAMR in the engine or CLI.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
-. ./tools/lib/wamr.sh
+. ./tools/lib/portable.sh
 build=$PWD/.rend/scene
 runtime=$(rend_wamr_source)
 library=$(rend_wamr_library "$runtime")

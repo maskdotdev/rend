@@ -67,13 +67,13 @@ REND_GAME_WASM="$wasm" REND_WASM="$wasm" REND_REAL_BUILD=1 \
 
 case ${1:-} in
     --interpreter)
-        . ./tools/lib/wamr.sh
+        . ./tools/lib/portable.sh
         runtime=$(rend_wamr_source)
         library=$(rend_wamr_library "$runtime")
         BLOOD_CPU=-mno-simd128 ./tools/build-wasm wispwake.frame "$out/portable.wasm"
         # shellcheck disable=SC2046
         cc -std=c11 -O2 -Wall -Wextra -Werror -Iplatform/desktop -I"$runtime/core/iwasm/include" \
-            $(pkg-config --cflags sdl3) tests/native-interpreter.c platform/mobile/interpreter.c \
+            $(pkg-config --cflags sdl3) tests/native-interpreter.c platform/portable/interpreter.c \
             platform/desktop/frame.c "$library" -lm -lpthread -ldl -o "$out/interpreter"
         (cd "$out" && ./interpreter portable.wasm)
         ;;

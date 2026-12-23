@@ -1,4 +1,4 @@
-// The Game half of stage.h for mobile. Interprets the module that platform/web/game.mjs runs.
+// The Game half of stage.h for portable hosts. Interprets the module that platform/web/game.mjs runs.
 // Build WAMR with the fast interpreter, bulk memory and reference types. No JIT, AOT, SIMD, libc or WASI.
 // Blood uses SIMD on wasm32 by default, so build the game with BLOOD_CPU=-mno-simd128.
 #include "stage.h"

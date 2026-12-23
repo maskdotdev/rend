@@ -11,9 +11,8 @@ for tool in cmake git; do
 done
 export REND_MOBILE_DIR="$PWD/.rend/mobile"
 mkdir -p "$REND_MOBILE_DIR" .rend/scene
-. ./tools/lib/wamr.sh
-SDL_SOURCE=$(rend_pinned_source "${SDL_SOURCE:-$REND_MOBILE_DIR/SDL-3.4.20}" release-3.4.20 \
-    https://github.com/libsdl-org/SDL.git f00dc919ca35b9756316e86c4777392de442f9b2)
+. ./tools/lib/portable.sh
+SDL_SOURCE=$(rend_sdl_source)
 WAMR_SOURCE=$(rend_wamr_source)
 export SDL_SOURCE WAMR_SOURCE
 for target do

@@ -1,4 +1,4 @@
-# Sourced from the workspace root. The mobile builds and desktop tests share
+# Sourced from the workspace root. The portable builds and desktop tests share
 # a single interpreter revision. Only opt-in commands need this source tree.
 rend_pinned_source() {
     directory=$1
@@ -10,6 +10,12 @@ rend_pinned_source() {
         exit 1
     fi
     (CDPATH='' cd -- "$directory" && pwd -P)
+}
+
+rend_sdl_source() {
+    mkdir -p .rend/deps
+    rend_pinned_source "${SDL_SOURCE:-$PWD/.rend/deps/SDL-3.4.20}" release-3.4.20 \
+        https://github.com/libsdl-org/SDL.git f00dc919ca35b9756316e86c4777392de442f9b2
 }
 
 rend_wamr_source() {
