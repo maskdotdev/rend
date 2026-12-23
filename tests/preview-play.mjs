@@ -6,6 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import timers from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { play } from "../tools/preview/play.mjs";
 
@@ -175,14 +176,15 @@ test("a rejected request stops the run with the server's reason", async () => {
   }
 });
 
-test("an older accepted request cannot answer a new one", async () => {
+test("an older accepted request cannot answer a new one", async (t) => {
   for (const options of [{ keys: ["B"] }, { fresh: true }]) {
     const service = fake(["native"], { answer: () => "pending" });
     const [seat] = service.seats;
     seat.serial = 1;
     seat.requests.push({ serial: 1, command: options.fresh ? "reset" : "throw", status: "accepted" });
     // The client itself looks settled again. Only the report is still open.
-    await assert.rejects(run(service, options, 1500), /Timed out waiting for/);
+    const { error } = await onFakeClock(t, () => run(service, options, 1500));
+    assert.match(error.message, /Timed out waiting for/);
     assert.equal(seat.pending, 0);
     assert.deepEqual(keysOf(service), options.fresh ? [] : ["B"]);
   }
@@ -205,18 +207,18 @@ test("fresh resets once, even from an offline world", async () => {
   await assert.rejects(run(ignored, { fresh: true }), /native ignored the reset/);
 });
 
-// Finishes `start()` on a fake clock. Returns its outcome and the seconds that passed on it.
+// Advance by exactly what the poller asked to wait. No timer or event loop turn per tick.
 async function onFakeClock(t, start) {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  t.mock.timers.enable({ apis: ["Date"], now: 0 });
+  const pause = t.mock.method(timers, "setTimeout", async (delay) => {
+    if (Date.now() > 600_000) throw Error("The poller never stopped");
+    t.mock.timers.tick(Math.ceil(delay));
+  });
   try {
-    let outcome;
-    start().then((result) => (outcome = { result }), (error) => (outcome = { error }));
-    for (;;) {
-      await new Promise(setImmediate); // Everything except the clock has now run.
-      if (outcome) return { ...outcome, seconds: Date.now() / 1000 };
-      t.mock.timers.tick(20);
-    }
+    const outcome = await start().then((result) => ({ result }), (error) => ({ error }));
+    return { ...outcome, seconds: Date.now() / 1000 };
   } finally {
+    pause.mock.restore();
     t.mock.timers.reset();
   }
 }
