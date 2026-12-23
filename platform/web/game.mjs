@@ -17,6 +17,7 @@ const DRAW_WORDS = 12;
 const MAX_DRAWS = 1024;
 const [SPRITE, RING, LAST_KIND] = [1, 4, 5];
 const [ATLAS_WIDTH, ATLAS_HEIGHT] = [1024, 512];
+const [SPRITES_ATLAS_WIDTH, SPRITES_ATLAS_HEIGHT] = [512, 256];
 
 const OK = 1;
 const RESTART = 3;
@@ -42,20 +43,23 @@ export async function loadGame(url, signal) {
   return createGame(await response.arrayBuffer());
 }
 
-/** Prepares a game from module bytes. */
-export async function createGame(bytes) {
+/**
+ * Prepares a game from module bytes. With `sprites`, its frames may hold only what the sprite-only
+ * renderer draws: solids and plain sprites from a 512 x 256 atlas.
+ */
+export async function createGame(bytes, { sprites = false } = {}) {
   checkSize(bytes.byteLength);
   const module = await WebAssembly.compile(bytes);
   checkInterface(module);
-  return new Game(module, await WebAssembly.instantiate(module, {}));
+  return new Game(module, await WebAssembly.instantiate(module, {}), sprites);
 }
 
 /** For the local replay worker. Keep browser compilation asynchronous. */
-export function createGameSync(bytes) {
+export function createGameSync(bytes, { sprites = false } = {}) {
   checkSize(bytes.byteLength);
   const module = new WebAssembly.Module(bytes);
   checkInterface(module);
-  return new Game(module, new WebAssembly.Instance(module, {}));
+  return new Game(module, new WebAssembly.Instance(module, {}), sprites);
 }
 
 /** FNV-1a over the words in use. Matches the desktop host. */
@@ -69,6 +73,7 @@ export function frameHash(output) {
 
 class Game {
   #module;
+  #profile;
   #memory;
   #frame = null; // null after a trap, until the next call starts a clean instance
   #step; // undefined when the game does not export rend_step
@@ -79,8 +84,9 @@ class Game {
   #output;
   #header; // the output words before the draws
 
-  constructor(module, instance) {
+  constructor(module, instance, sprites) {
     this.#module = module;
+    this.#profile = { sprites };
     this.#open(instance);
   }
 
@@ -91,7 +97,7 @@ class Game {
    */
   frame(input) {
     this.#call(input, false);
-    checkOutput(this.#output);
+    checkOutput(this.#output, this.#profile);
     checkRender(input, this.#output);
     return this.#output;
   }
@@ -213,12 +219,13 @@ function checkSlots(buffer, inputAt, outputAt) {
 }
 
 /** Throws unless the header and every draw packet follow the contract. Game-owned state is not judged. */
-export function checkOutput(output) {
+export function checkOutput(output, { sprites = false } = {}) {
   if (output.length !== OUTPUT_WORDS) throw new Error(`frame has ${output.length} words, expected ${OUTPUT_WORDS}`);
   checkHeader(output);
+  if (sprites && output[0] !== DYNAMIC_STAGE) throw new Error("a sprite-only game must report its stage");
   const count = output[COUNT];
   if (count < 1 || count > MAX_DRAWS) throw new Error(`draw count is ${count}, expected 1 to ${MAX_DRAWS}`);
-  for (let i = 0; i < count; i += 1) checkDraw(output, i);
+  for (let i = 0; i < count; i += 1) checkDraw(output, i, sprites);
 }
 
 /** Checks the words before the draws, except the draw count. */
@@ -246,10 +253,11 @@ function checkHeader(output) {
   }
 }
 
-function checkDraw(output, index) {
+function checkDraw(output, index, sprites) {
   const at = DRAWS + index * DRAW_WORDS;
   const kind = output[at];
   if (kind > LAST_KIND) throw new Error(`draw ${index}: unknown kind ${kind}`);
+  if (sprites && kind > SPRITE) throw new Error(`draw ${index}: kind ${kind} is not available in a sprite-only game`);
 
   if (output[at + 1] > 8191 || output[at + 2] > 8191) {
     throw new Error(`draw ${index}: position ${output[at + 1]}, ${output[at + 2]} is over 8191`);
@@ -265,15 +273,17 @@ function checkDraw(output, index) {
   const sourceWidth = output[at + 7];
   const sourceHeight = output[at + 8];
   if (kind === SPRITE) {
-    if (sourceWidth < 1 || sourceHeight < 1 || x + sourceWidth > ATLAS_WIDTH || y + sourceHeight > ATLAS_HEIGHT) {
+    const atlasWidth = sprites ? SPRITES_ATLAS_WIDTH : ATLAS_WIDTH;
+    const atlasHeight = sprites ? SPRITES_ATLAS_HEIGHT : ATLAS_HEIGHT;
+    if (sourceWidth < 1 || sourceHeight < 1 || x + sourceWidth > atlasWidth || y + sourceHeight > atlasHeight) {
       throw new Error(`draw ${index}: source ${x}, ${y}, ${sourceWidth} x ${sourceHeight} is outside the atlas`);
     }
   } else if ((x | y | sourceWidth | sourceHeight) !== 0) {
     throw new Error(`draw ${index}: kind ${kind} must not have a source`);
   }
 
-  const maxEffect = kind === SPRITE || kind === RING ? 1000 : 0;
-  const maxExtra = kind === SPRITE ? 1000 : 0;
+  const maxEffect = !sprites && (kind === SPRITE || kind === RING) ? 1000 : 0;
+  const maxExtra = !sprites && kind === SPRITE ? 1000 : 0;
   if (output[at + 10] > maxEffect || output[at + 11] > maxExtra) {
     throw new Error(`draw ${index}: effect ${output[at + 10]}, extra ${output[at + 11]} is over ${maxEffect}, ${maxExtra}`);
   }

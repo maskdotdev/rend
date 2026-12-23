@@ -12,17 +12,28 @@ const PACKET_BYTES = PACKET_WORDS * 4;
 const MAX_PACKETS = 1024;
 
 const LAKE_MAX_SIDE = 4096;
-const ATLAS_WIDTH = 1024;
-const ATLAS_HEIGHT = 512;
 const LOAD_TIMEOUT_MS = 10000;
 const MAX_BYTES = { vert: 256 << 10, frag: 256 << 10, lake: 32 << 20, atlas: 4 << 20 };
-const ASSETS = ["vert", "frag", "lake", "atlas"];
 
 const SHADER_PREFIX = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
 const PREFIX_LINES = 3;
 const ATTRIBUTES = ["aRect", "aSource", "aStyle"]; // Index is the bound location.
-const UNIFORMS = ["uLake", "uAtlas", "uTime", "uMaterial"];
-const STAGE_UNIFORM = "uStage"; // Optional. Shaders without it draw the 960 x 540 stage.
+
+// What a game must supply. Shaders without the optional uStage draw the 960 x 540 stage.
+const FULL = {
+  assets: ["vert", "frag", "lake", "atlas"],
+  atlas: { width: 1024, height: 512 },
+  uniforms: ["uLake", "uAtlas", "uTime", "uMaterial"],
+  optional: ["uStage"],
+  expected: "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial, optional vec2 uStage",
+};
+const SPRITES = {
+  assets: ["vert", "frag", "atlas"],
+  atlas: { width: 512, height: 256 },
+  uniforms: ["uStage", "uAtlas"],
+  optional: [],
+  expected: "vec2 uStage, sampler2D uAtlas",
+};
 
 const LAKE_UNIT = 0;
 const ATLAS_UNIT = 1;
@@ -36,7 +47,9 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
 }
 
 // `installed` is for a shell that verified its files. It loads them only from its own blobs.
-export function createRenderer(canvas, { installed = false } = {}) {
+// `sprites` is for a game of solids and plain sprites. Its manifest needs no lake or material.
+export function createRenderer(canvas, { installed = false, sprites = false } = {}) {
+  const profile = sprites ? SPRITES : FULL;
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -50,7 +63,7 @@ export function createRenderer(canvas, { installed = false } = {}) {
   let generation = 0; // Increments whenever the context, and every object in it, is lost.
   let packets = null;
   let parallelCompile = null;
-  let current = null; // Committed { vert, frag, program, lake, atlas, material }.
+  let current = null; // Committed { vert, frag, program, atlas }, plus lake in the full profile.
   let prepareOrder = 0;
   let committedOrder = 0;
   let destroyed = false;
@@ -151,9 +164,8 @@ export function createRenderer(canvas, { installed = false } = {}) {
     const types = {
       uLake: gl.SAMPLER_2D, uAtlas: gl.SAMPLER_2D, uTime: gl.FLOAT, uMaterial: gl.FLOAT_VEC4, uStage: gl.FLOAT_VEC2,
     };
-    const names = uniforms.has(STAGE_UNIFORM) ? [...UNIFORMS, STAGE_UNIFORM] : UNIFORMS;
-    requireInputs("uniform", uniforms, names, (name) => types[name],
-      "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial, optional vec2 uStage");
+    const names = [...profile.uniforms, ...profile.optional.filter((name) => uniforms.has(name))];
+    requireInputs("uniform", uniforms, names, (name) => types[name], profile.expected);
     piece.uniforms = {};
     for (const name of names) {
       const location = gl.getUniformLocation(program, name);
@@ -184,25 +196,25 @@ export function createRenderer(canvas, { installed = false } = {}) {
   async function prepare(manifest) {
     const epoch = generation;
     assertUsable(epoch);
-    const { urls, material } = readManifest(manifest, installed);
+    const { urls, material } = readManifest(manifest, installed, profile);
     if (!ready) setup();
 
     const order = ++prepareOrder;
     const pieces = {};
     if (current) {
-      for (const name of ASSETS) {
+      for (const name of profile.assets) {
         if (current[name].url === urls[name]) pieces[name] = retain(current[name]);
       }
       if (pieces.vert && pieces.frag) pieces.program = retain(current.program);
     }
 
-    const changed = ASSETS.filter((name) => !pieces[name]);
+    const changed = profile.assets.filter((name) => !pieces[name]);
     const maxSide = Math.min(LAKE_MAX_SIDE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const controller = new AbortController();
     downloads.add(controller);
     let sources = {};
     try {
-      sources = await loadAssets(changed, urls, maxSide, controller);
+      sources = await loadAssets(changed, urls, profile.atlas, maxSide, controller);
       assertUsable(epoch);
       if (sources.vert !== undefined) pieces.vert = compileShader(gl.VERTEX_SHADER, urls.vert, sources.vert);
       if (sources.frag !== undefined) pieces.frag = compileShader(gl.FRAGMENT_SHADER, urls.frag, sources.frag);
@@ -253,11 +265,13 @@ export function createRenderer(canvas, { installed = false } = {}) {
   function activate(pieces, material) {
     const { object: program, uniforms } = pieces.program;
     gl.useProgram(program);
-    gl.uniform1i(uniforms.uLake, LAKE_UNIT);
+    if (!sprites) {
+      gl.uniform1i(uniforms.uLake, LAKE_UNIT);
+      gl.uniform4fv(uniforms.uMaterial, material);
+      gl.activeTexture(gl.TEXTURE0 + LAKE_UNIT);
+      gl.bindTexture(gl.TEXTURE_2D, pieces.lake.object);
+    }
     gl.uniform1i(uniforms.uAtlas, ATLAS_UNIT);
-    gl.uniform4fv(uniforms.uMaterial, material);
-    gl.activeTexture(gl.TEXTURE0 + LAKE_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, pieces.lake.object);
     gl.activeTexture(gl.TEXTURE0 + ATLAS_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, pieces.atlas.object);
     const retired = current;
@@ -282,7 +296,7 @@ export function createRenderer(canvas, { installed = false } = {}) {
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(left, bufferHeight - top - height, width, height); // GL counts from the bottom.
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
-    gl.uniform1f(uTime, output[TICK_WORD] / 60);
+    if (uTime) gl.uniform1f(uTime, output[TICK_WORD] / 60);
     if (uStage) gl.uniform2f(uStage, stageWidth, stageHeight);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
@@ -302,9 +316,9 @@ export function createRenderer(canvas, { installed = false } = {}) {
   return { prepare, draw, destroy };
 }
 
-function readManifest(manifest, installed) {
+function readManifest(manifest, installed, profile) {
   const urls = {};
-  for (const name of ASSETS) {
+  for (const name of profile.assets) {
     if (typeof manifest[name] !== "string") throw new Error(`manifest has no ${name} URL`);
     const url = new URL(manifest[name], location.href);
     if (installed) {
@@ -314,6 +328,7 @@ function readManifest(manifest, installed) {
     }
     urls[name] = url.href;
   }
+  if (profile === SPRITES) return { urls };
   const { material } = manifest;
   if (!Array.isArray(material) || material.length !== 4 ||
       !material.every((value) => typeof value === "number" && Number.isFinite(Math.fround(value)))) {
@@ -322,9 +337,9 @@ function readManifest(manifest, installed) {
   return { urls, material: new Float32Array(material) };
 }
 
-async function loadAssets(names, urls, maxSide, controller) {
+async function loadAssets(names, urls, atlas, maxSide, controller) {
   const timer = setTimeout(() => controller.abort(new Error("asset download timed out")), LOAD_TIMEOUT_MS);
-  const jobs = names.map((name) => loadAsset(name, urls[name], maxSide, controller.signal));
+  const jobs = names.map((name) => loadAsset(name, urls[name], atlas, maxSide, controller.signal));
   try {
     const values = await Promise.all(jobs);
     return Object.fromEntries(names.map((name, index) => [name, values[index]]));
@@ -338,7 +353,7 @@ async function loadAssets(names, urls, maxSide, controller) {
   }
 }
 
-async function loadAsset(name, url, maxSide, signal) {
+async function loadAsset(name, url, atlas, maxSide, signal) {
   const bytes = await download(name, url, MAX_BYTES[name], signal);
   if (name === "vert" || name === "frag") {
     try {
@@ -348,8 +363,8 @@ async function loadAsset(name, url, maxSide, signal) {
     }
   }
   const { width, height } = readPngSize(name, bytes);
-  if (name === "atlas" && (width !== ATLAS_WIDTH || height !== ATLAS_HEIGHT)) {
-    throw new Error(`atlas is ${width}x${height}, expected ${ATLAS_WIDTH}x${ATLAS_HEIGHT}`);
+  if (name === "atlas" && (width !== atlas.width || height !== atlas.height)) {
+    throw new Error(`atlas is ${width}x${height}, expected ${atlas.width}x${atlas.height}`);
   }
   if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
     throw new Error(`${name} is ${width}x${height}, each side must be 1 to ${maxSide}`);
