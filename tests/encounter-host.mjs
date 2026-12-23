@@ -117,7 +117,11 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || (c.status === 1 && (!duo || c.partner === true)))
     const { encounters } = await until('encounter', bothOnline, 'fresh fixture', 240000)
     for (const c of encounters) assert.equal(c.error, null)
-    assert.ok((await clusters()).length && (await binaries()).length, 'Expected a private world under ' + scratch)
+    const bins = await binaries()
+    assert.ok((await clusters()).length && bins.length, 'Expected a private world under ' + scratch)
+    // An unrecognized upstream revision also selects the stock build.
+    const serverBuild = bins.some(name => existsSync(join(cache, name, 'overlay.json'))) ? 'preview' : 'stock'
+    if (env.REND_FRACTARA_STOCK === '1') assert.equal(serverBuild, 'stock')
     const setupMs = Math.round(performance.now() - start)
     console.log('Two clients ready in', setupMs, 'ms')
     const measure = () => measurePace({ page, seconds: pace, log: here('.rend/preview/objects/pace.log'), pause: () => api('pause') })
@@ -125,7 +129,7 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
     assert.deepEqual(errors, [])
     const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)
-    summary = { serverBuild: env.REND_FRACTARA_STOCK === '1' ? 'stock' : 'preview', browser: name + ' ' + browser.version(), rend: await revision(root),
+    summary = { serverBuild, browser: name + ' ' + browser.version(), rend: await revision(root),
       fractara: await revision(env.FRACTARA_ROOT), setupMs, ...report }
   } catch (error) {
     console.error('Browser errors', errors)

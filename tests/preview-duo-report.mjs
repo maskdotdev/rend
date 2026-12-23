@@ -24,7 +24,7 @@ function sample({ native = 21, web = 27 } = {}) {
     checkpoint: { ok: true, ms: 640, seats: seats(stunned),
       worlds: { active: 'original', original: start('world-private'), branch: null, checkpoint: start('image') } },
     restore: { ok: true, ms: 910, seats: seats(stunned, finished),
-      worlds: { active: 'branch', matched: true, originalUnchanged: true, original: original(), branch: start('branch'), checkpoint: start('image') } },
+      worlds: { active: 'branch', matched: true, prefixMatched: true, originalUnchanged: true, original: original(), branch: start('branch'), checkpoint: start('image') } },
     changed: { ok: true, ms: 12, seats: seats(branched),
       worlds: { active: 'branch', matched: false, originalUnchanged: true, original: original(), branch: world('branch', BRANCHED, native, 0) } },
     returned: { ok: true, ms: 320, seats: seats(finished, branched),
@@ -79,6 +79,7 @@ test('any difference withdraws the claim and says what failed', () => {
     [s => s.restore.seats.web.hash++, start, 1],
     [s => (s.restore.worlds.branch.digest = START.slice(0, -1) + 'b'), start, 1],
     [s => (s.restore.worlds.matched = false), start, 0],
+    [s => delete s.restore.worlds.prefixMatched, start, 0],
     [s => s.returned.seats.native.hash++, kept, 1],
     [s => s.returned.seats.web.hash++, kept, 1],
     [s => (s.returned.worlds.original.digest = BRANCHED), kept, 1],
@@ -109,6 +110,16 @@ test('keeps live waits apart from offline throughput', () => {
   assert.match(words(replay), /New branch, Briar 31 4,000 250 ms 16,000 62\.4 µs/)
   assert.match(words(duoReport({ ...sample(), serverBuild: 'preview' })), /is a preview build/)
   assert.throws(() => duoReport({ ...sample(), serverBuild: 'other' }), /Unknown server build/)
+})
+
+test('prepared and back-to-back hunts have separate setup and whole-command medians', () => {
+  const resets = [90, 75, 15, 65].flatMap(ms => [
+    { prepared: true, setupMs: ms, playMs: 300, wallMs: 400 },
+    { prepared: false, setupMs: ms + 2000, playMs: 350, wallMs: 2550 },
+  ])
+  const page = words(duoReport({ ...sample(), resets }))
+  assert.match(page, /Prepared 4 70 ms 300 ms 400 ms/)
+  assert.match(page, /Back-to-back 4 2.07 s 350 ms 2.55 s/)
 })
 
 test('links every case, its replay command and the raw report', () => {

@@ -8,9 +8,15 @@ import { withEncounter } from './encounter-host.mjs'
 import { readBag } from './encounter-digits.mjs'
 
 const { values: options } = parseArgs({ options: {
-  duo: { type: 'boolean' }, browser: { type: 'string', default: 'chromium' }, pace: { type: 'string' }, evidence: { type: 'string' },
+  duo: { type: 'boolean' }, resets: { type: 'string' }, browser: { type: 'string', default: 'chromium' },
+  pace: { type: 'string' }, evidence: { type: 'string' },
 } })
 assert.ok(['chromium', 'webkit'].includes(options.browser))
+if (options.resets !== undefined) {
+  options.resets = Number(options.resets)
+  assert.ok(options.duo && Number.isInteger(options.resets) && options.resets > 0,
+    'Use --duo --resets N for N pairs of prepared and back-to-back hunts')
+}
 if (options.pace !== undefined) {
   options.pace = Number(options.pace)
   assert.ok(Number.isInteger(options.pace) && options.pace >= 1 && options.pace <= 15, 'Use --pace 1 to 15, within a stun')
@@ -38,7 +44,10 @@ function inventory(c, kills, ground, bag) {
   assert.deepEqual([c.ground, c.bag], [ground, bag], c.name + ' checkpoint')
 }
 
-await withEncounter(options, options.duo ? (await import('./duo-live.mjs')).playDuo : playSolo)
+if (options.duo) {
+  const { playDuo } = await import('./duo-live.mjs')
+  await withEncounter(options, hosts => playDuo(hosts, options.resets))
+} else await withEncounter(options, playSolo)
 
 async function playSolo({ api, cli, page, until, here, edit, measure, keep }) {
   const report = { screenshots: {}, cases: {}, counts: {} }

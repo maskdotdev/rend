@@ -5,7 +5,7 @@ CDPATH='' cd -- "$(dirname -- "$0")/.."
 case ${1:-} in
     "") ;;
     --live) shift; exec node tests/encounter-live.mjs "$@" ;;
-    *) echo 'Usage: ./tools/check-fractara [--live [--duo] [--browser chromium|webkit] [--pace SECONDS] [--evidence DIR]]' >&2; exit 2 ;;
+    *) echo 'Usage: ./tools/check-fractara [--live [--duo [--resets PAIRS]] [--browser chromium|webkit] [--pace SECONDS] [--evidence DIR]]' >&2; exit 2 ;;
 esac
 command -v bun >/dev/null || { echo 'Install Bun for the isolated protocol tests.' >&2; exit 1; }
 export BLOOD_NO_VERDICT_CACHE=1

@@ -32,7 +32,7 @@ function checkHunt({ native, web }, phase) {
   }
 }
 
-export async function playDuo({ api, cli, page, until, here, edit, measure, keep }) {
+export async function playDuo({ api, cli, page, until, here, edit, measure, keep }, resets = 0) {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
   const live = (...args) => cli('live', ...args)
@@ -230,6 +230,35 @@ export async function playDuo({ api, cli, page, until, here, edit, measure, keep
     await api('resume')
     report.pace = await measure()
     console.log('Shared stun', report.pace.native.fps, 'native swaps/s,', report.pace.web.fps, 'WebGL draws/s')
+  }
+
+  if (resets) {
+    const ids = new Set([initial.web.world, next.web.world])
+    report.resets = []
+    for (let i = 0; i < resets; i++) {
+      const start = performance.now()
+      await until('worlds', result => result.worlds.standby === 'ready', 'both spare connections', 60000)
+      const waitedMs = Math.round(performance.now() - start)
+      // Switch roles every hunt. Request the second hunt as soon as the first
+      // ends so that a pre-opened world cannot hide the cost of creating one.
+      for (const [thrower, owner] of [['native', 'web'], ['web', 'native']]) {
+        const prepared = owner === 'web'
+        const began = performance.now()
+        const session = await live('play', 'T', thrower + ':B', owner + ':A', owner + ':P', '--fresh')
+        const wallMs = Math.round(performance.now() - began)
+        const hunt = byName(session.encounters)
+        checkHunt(hunt, 3)
+        assert.ok(!ids.has(hunt.web.world), 'reused an earlier hunt')
+        ids.add(hunt.web.world)
+        assert.equal(hunt[thrower].bolas, 2)
+        assert.equal(hunt[thrower].bag, 0)
+        assert.equal(hunt[owner].bolas, 3)
+        assert.ok(hunt[owner].bag > 0)
+        report.resets.push({ prepared, owner, waitedMs: prepared ? waitedMs : 0,
+          setupMs: session.setupMs, playMs: session.ms, wallMs })
+        console.log(prepared ? 'Prepared' : 'Back-to-back', i + 1, 'ready in', session.setupMs, 'ms, CLI finished in', wallMs, 'ms')
+      }
+    }
   }
 
   // Do CPU-heavy offline replays last so server wall time cannot expire the saved stun.

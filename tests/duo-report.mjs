@@ -49,7 +49,7 @@ function examine({ checkpoint, restore, changed, returned }) {
   const back = [...each((name, hero) => pair(`${hero}’s screen`, restore.seats[name].previousHash, returned.seats[name].hash)),
     pair('Server record', parked.digest, kept.digest)]
   const only = (bag, name) => each(seat => (seat === name) === (bag[seat] > 0)).every(Boolean)
-  const exact = restored.every(row => row.same) && restore.worlds.matched === true
+  const exact = restored.every(row => row.same) && restore.worlds.matched === true && restore.worlds.prefixMatched === true
   const unchanged = back.every(row => row.same) && changed.worlds.original.digest === parked.digest &&
     [restore, changed, returned].every(({ worlds }) => worlds.originalUnchanged === true) &&
     each(name => played.original[name] === played.returned[name]).every(Boolean)
@@ -112,6 +112,26 @@ mark { padding: 0 .3em; color: inherit; background: #f6c4b1; font-weight: 650 }
   .step, figure, table, pre { break-inside: avoid } h2, h3 { break-after: avoid } pre { white-space: pre-wrap }
 }`)
 
+const table = (kind, heads, rows) => html`<div class="scroll"><table class="${kind}"><thead><tr>${heads.map(head => html`<th scope="col">${head}</th>`)}</tr></thead>
+<tbody>${rows.map(([label, ...cells]) => html`<tr><th scope="row">${label}</th>${cells.map(cell => html`<td>${cell}</td>`)}</tr>`)}</tbody></table></div>`
+
+function resets(samples) {
+  if (!samples) return ''
+  const rows = [true, false].map(prepared => {
+    const group = samples.filter(s => s.prepared === prepared)
+    const median = field => {
+      const sorted = group.map(s => s[field]).sort((a, b) => a - b)
+      const mid = Math.floor(sorted.length / 2)
+      return time(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2)
+    }
+    return [prepared ? 'Prepared' : 'Back-to-back', group.length, median('setupMs'), median('playMs'), median('wallMs')]
+  })
+  return html`<h3>Repeated hunts</h3>
+<p>Each pair starts with both players connected to a spare world. The second hunt starts as soon as the first ends. The players swap roles.</p>
+${table('numbers', ['Median', 'Hunts', 'Reset', 'Play', 'Whole command'], rows)}
+<p class="about">The whole command includes starting the CLI and reading its result. Preparation before the command is timed separately in report.json.</p>`
+}
+
 /** Returns the page for a finished run. Its images, cases and report.json must sit in the same folder. */
 export function duoReport(summary) {
   const { screenshots, cases, checkpoint, restore, returned } = summary
@@ -139,8 +159,6 @@ export function duoReport(summary) {
       text: `${held(played.returned)} ${unchanged ? 'The original bags and receipts stayed intact.' : 'The original is not as they left it.'}` },
   ]
 
-  const table = (kind, heads, rows) => html`<div class="scroll"><table class="${kind}"><thead><tr>${heads.map(head => html`<th scope="col">${head}</th>`)}</tr></thead>
-<tbody>${rows.map(([label, ...cells]) => html`<tr><th scope="row">${label}</th>${cells.map(cell => html`<td>${cell}</td>`)}</tr>`)}</tbody></table></div>`
   const print = value => html`<code title="${value}">${String(value).slice(0, SHORT)}</code>`
   const compared = (title, heads, rows) => html`<div><h3>${title}</h3>${table('prints', ['', ...heads, 'Result'],
     rows.map(({ label, before, after, same }) => [label, print(before), print(after), same ? 'Same' : html`<mark>Different</mark>`]))}</div>`
@@ -177,7 +195,8 @@ ${table('numbers', ['Live, with both players', 'Time'], [
     ['First launch', time(summary.setupMs)], ['Fresh hunt on the running server', time(summary.freshMs)], ['Moves in that fresh hunt', time(summary.playMs)],
     ['Save the checkpoint', time(checkpoint.ms)], ['Move to the new branch', time(restore.ms)], ['Return to the original', time(returned.ms)],
     ['Reload the game', time(summary.reloadMs)], ['Shut down', time(summary.shutdownMs)]])}
-<p class="about">${summary.standby === 'ready' ? 'The server had a fresh world ready before the reset.' : 'The fresh hunt may have been partly prepared before it was requested.'} ${SERVERS[summary.serverBuild]}</p></section>
+<p class="about">${summary.standby === 'ready' ? 'The server had a fresh world ready before the reset.' : 'The fresh hunt may have been partly prepared before it was requested.'} ${SERVERS[summary.serverBuild]}</p>
+${resets(summary.resets)}</section>
 <section id="replay"><h2>Replay it offline</h2>
 <p>Each case repeats one player’s recorded inputs and server replies. These runs skip drawing and need no server, so they time only the game’s own code.</p>
 ${table('numbers', ['Saved case', 'Steps', 'Runs', 'Total', 'Runs per second', '95% finished within'], replays.map(({ label, file, length, runs, totalMs, p95Ms, rate }) =>
