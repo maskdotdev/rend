@@ -66,6 +66,24 @@ priv fn respond(input: [u32], mut output: [u32]) fails { Fault } {
     publish(turn.board, turn.control, count, mut output)?
 }
 
+/// The optional entry for a host that does not draw. Its output is words 0 to 39 of a frame, with a count of 0.
+@export("rend_step")
+pub fn headless_frame(input: [u32], mut output: [u32]) -> u32 { simulate(input, mut output) }
+
+/// `play` without the drawing. After a fault, the output is untouched.
+pub fn simulate(input: [u32], mut output: [u32]) -> u32 {
+    // A frame's packets start where this output ends.
+    if output.len() != PACKETS_FROM { return Fault.Buffer.code() }
+    let turn = try step(input)
+    match turn {
+        .Ok(t) => {
+            record(t.board, t.control, 0, mut output)
+            1
+        },
+        .Err(fault) => fault.code(),
+    }
+}
+
 /// Everything a frame does except drawing. Without a host, follow it with `record`.
 pub fn step(input: [u32]) -> Turn fails { Fault } {
     if input.len() != REQUEST_WORDS || input[0] != ABI { fail .Buffer }

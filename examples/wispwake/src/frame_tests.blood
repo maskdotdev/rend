@@ -37,23 +37,11 @@ priv fn Rig.send(mut r: Rig, ticks: u32, operation: u32, x: u32, y: u32, pointer
 
 /// Runs the request as it stands.
 priv fn Rig.run(mut r: Rig) -> u32 {
-    let code = if r.drawn { play(r.input, mut r.output) } else { think(r.input, mut r.output) }
+    let code = if r.drawn { play(r.input, mut r.output) } else { simulate(r.input, mut r.output) }
     if code == 1 {
         for i in 0..32 { r.input[8 + i] = r.output[i] }
     }
     code
-}
-
-/// `play` without the drawing.
-priv fn think(input: [u32], mut output: [u32]) -> u32 {
-    let turn = try step(input)
-    match turn {
-        .Ok(t) => {
-            record(t.board, t.control, 0, mut output)
-            1
-        },
-        .Err(fault) => fault.code(),
-    }
 }
 
 priv fn Rig.render(mut r: Rig) -> u32 { r.send(0, 0, 0, 0, 0) }
@@ -281,6 +269,34 @@ test "wrong buffer sizes are refused" {
     assert play(r.input, mut r.output) == 2
     let empty = Vec.new<u32>()
     assert play(r.input, mut empty) == 2
+}
+
+test "a headless step refuses wrong buffer sizes and writes nothing" {
+    let r = headless()
+    r.load(sample())
+    assert simulate(r.input[0..39], mut r.output) == 2
+    assert simulate([], mut r.output) == 2
+    assert r.uncommitted()
+    for size in [0u64, 39, 41, 12328] {
+        let wrong = build_rig(size, false)
+        assert simulate(r.input, mut wrong.output) == 2
+        for w in wrong.output { assert w == UNTOUCHED }
+    }
+}
+
+test "a headless step refuses bad requests and checkpoints and writes nothing" {
+    // input word, value, code
+    let edits: [(u64, u32, u32); 12] = [
+        (0, 1, 2), (1, 9, 6), (2, 8, 6), (2, 1, 6), (7, 2, 6), (6, 89, 5), (6, 91, 5),
+        (8, 2, 3), (17, 1, 3), (10, 0xffffffff, 4), (12, 1, 4), (39, 1, 4),
+    ]
+    for edit in edits {
+        let r = headless()
+        r.load(sample())
+        r.input[edit.0] = edit.1
+        assert simulate(r.input, mut r.output) == edit.2
+        assert r.uncommitted()
+    }
 }
 
 test "malformed checkpoints are refused before anything is committed" {

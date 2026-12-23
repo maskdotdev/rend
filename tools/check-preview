@@ -24,8 +24,10 @@ trap 'exit 143' TERM HUP
 
 lib="$out/game.$ext"
 wasm="$out/game.wasm"
-./rend blood build wispwake.frame --release --emit cdylib -o "$lib"
+./rend blood build wispwake.frame --release --emit cdylib --emit-header "$out/game.h" -o "$lib"
 ./tools/build-wasm wispwake.frame "$wasm"
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$out" tests/native-step.c "$lib" -Wl,-rpath,"$out" -o "$out/step"
+"$out/step"
 cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-module.c -o "$out/stub.$ext"
 # shellcheck disable=SC2046,SC2086
 cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags sdl3) -Iplatform/desktop \
