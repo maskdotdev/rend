@@ -253,8 +253,12 @@ async function playtest() {
     await play('step', { ticks: 1 })
     await edit(file, originals.get(file), { unchanged: true, quiet: true })
   }
-  // Exercise a rollback across APIs. The desktop accepts the change but the browser refuses it.
-  await edit(shader, '#ifdef GL_ES\n#error deliberate web failure\n#endif\n' + originals.get(shader), { rejection: /web/i })
+  // Desktop GL accepts a visibly darker scene. WebGL and mobile GLES must
+  // refuse it. Check the rejecting host and the pixels after rollback.
+  const beforeRollback = await pixels()
+  const dark = replace(shader, 'color * uMaterial.z', 'color * (uMaterial.z * 0.25)')
+  await edit(shader, '#ifdef GL_ES\n#error deliberate rejection\n#endif\n' + dark, { rejection: /^web — /m })
+  assert.deepEqual(await pixels(), beforeRollback)
   await edit(shader, originals.get(shader), { unchanged: true })
   await play('reset')
   await play('down', { x: 345, y: 290, pointer: 7 })
