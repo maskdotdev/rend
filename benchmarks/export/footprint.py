@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Report what the exported sample games cost to download, install, draw and update.
+
+  python3 benchmarks/export/footprint.py EXPORT_ROOT [--version 2] [--json]
+
+EXPORT_ROOT is the --out folder of ./rend export. Every package is measured again and must match its
+receipt. Sizes are those of tools/export/measure.py, plus:
+
+  textureBytes  atlas.png and lake.png as the RGBA8 textures both renderers upload, without mipmaps
+  stagingBytes  file budget for a full replacement, adding the previous install to the new download
+                and any unpacked files. Excludes OS caches, allocation units and installer scratch space.
+
+Exit status: 0 within budget, 1 over budget (after the report) or a bad export, 2 bad usage.
+Needs Python 3.9+. Only reads files, and unpacks nothing to disk.
+"""
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import struct
+import sys
+import zipfile
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(ROOT / "tools/export"))
+from measure import LAYOUTS, measure_archive, measure_web, require  # noqa: E402
+
+GAMES = ("sunskip", "wispwake")
+MIB = 1 << 20
+COLUMNS = ("download", "shell", "content", "installed", "texture", "staging")
+
+
+def texture(name, png):
+    require(len(png) >= 33 and png[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" and
+            zlib.crc32(png[12:29]) == int.from_bytes(png[29:33], "big"), f"{name} has no valid PNG header")
+    width, height = struct.unpack(">II", png[16:24])
+    require(0 < width <= 4096 and 0 < height <= 4096, f"{name} is {width}×{height}, expected 1 to 4096 per side")
+    return {"name": name, "width": width, "height": height, "rgba8Bytes": width * height * 4}
+
+
+def read_package(game, version, folder):
+    project = json.loads((ROOT / "examples" / game / "export.json").read_bytes())
+    title = project.pop("title")
+    web = folder.name == "web"
+    target, arch = ("web", "wasm32") if web else folder.name.rpartition("-")[::2]
+    require(web or target in LAYOUTS and arch in ("arm64", "x64"), "not an export target")
+    artifact = folder / ("index.html" if web else title + (".apk" if target == "android" else ".zip"))
+    data, contents = artifact.read_bytes(), {}
+    sizes = measure_web(data, contents) if web else measure_archive(target, data, contents)
+    receipt = json.loads((folder / "receipt.json").read_bytes())
+    require(isinstance(receipt, dict), "receipt.json is not a JSON object")
+    actual = {"format": "rend.export.1", **project, "version": version, "target": target, "arch": arch,
+              "file": artifact.name, "sha256": hashlib.sha256(data).hexdigest(), **sizes}
+    wrong = [field for field, value in actual.items() if receipt.get(field) != value]
+    require(not wrong, f"receipt.json disagrees with {artifact.name} on {', '.join(wrong)}")
+    textures = [texture(name, contents[name]) for name in ("atlas.png", "lake.png") if name in contents]
+    budgets = {"shellBytes": MIB if web else 8 * MIB, "contentBytes": 8 * MIB}
+    return {"game": game, "version": version, "target": folder.name, "artifact": str(artifact),
+            "sha256": actual["sha256"], **sizes, "textures": textures,
+            "textureBytes": sum(image["rgba8Bytes"] for image in textures), "budgets": budgets,
+            "over": [part for part, limit in budgets.items() if sizes[part] > limit]}
+
+
+def measure(game, version, folder):
+    try:
+        return read_package(game, version, folder)
+    except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
+        raise ValueError(f"{folder}: {error}") from None
+
+
+def report(root, version):
+    packages = []
+    for game in GAMES:
+        versions = {int(path.name[1:]): path for path in (root / game).glob("v*")
+                    if re.fullmatch(r"v[1-9][0-9]{0,7}", path.name)}
+        current = versions.get(version)
+        for folder in sorted(current.iterdir()) if current else ():
+            if folder.name.startswith(".") or not folder.is_dir():
+                continue
+            package = measure(game, version, folder)
+            package.update(previous=None, stagingBytes=None)
+            older = max((n for n, path in versions.items() if n < version and (path / folder.name).is_dir()), default=None)
+            if older is not None:
+                installed = measure(game, older, versions[older] / folder.name)["installedBytes"]
+                # The browser runs the page it downloaded. Android keeps the APK.
+                unpacked = 0 if folder.name.startswith(("web", "android-")) else package["installedBytes"]
+                package["previous"] = {"version": older, "installedBytes": installed}
+                package["stagingBytes"] = installed + package["downloadBytes"] + unpacked
+            packages.append(package)
+    require(packages, f"no sunskip or wispwake v{version} in {root}. Run ./rend export sunskip --version {version} first.")
+    missing = [game for game in GAMES if all(package["game"] != game for package in packages)]
+    return {"format": "rend.footprint.1", "version": version, "missing": missing, "packages": packages}
+
+
+def show(result):
+    print(f"Version {result['version']} in KiB (1,024 bytes). Shell and content are compressed.\n")
+    print(f"{'':28}" + "".join(f"{name:>11}" for name in COLUMNS))
+    for package in result["packages"]:
+        sizes = (package[name + "Bytes"] for name in COLUMNS)
+        cells = "".join(f"{'-' if size is None else format(size / 1024, ',.1f'):>11}" for size in sizes)
+        print(f"{package['game'] + ' ' + package['target']:28}{cells}{'  OVER' if package['over'] else ''}")
+    print("\nTexture is RGBA8 memory. Staging counts the old install, the new download and any unpacked files.")
+    for game in result["missing"]:
+        print(f"No {game} packages at this version.")
+
+
+def build_number(text):
+    if not re.fullmatch(r"[1-9][0-9]{0,7}", text):
+        raise argparse.ArgumentTypeError("expected an integer from 1 to 99999999")
+    return int(text)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Report the footprint of exported sample games.")
+    parser.add_argument("root", type=pathlib.Path, metavar="EXPORT_ROOT", help="the --out folder of ./rend export")
+    parser.add_argument("--version", type=build_number, default=1, help="build number to report, default 1")
+    parser.add_argument("--json", action="store_true", help="print exact bytes, hashes and contents as JSON")
+    options = parser.parse_args()
+    try:
+        result = report(options.root, options.version)
+    except (OSError, ValueError) as error:
+        sys.exit(f"footprint.py: {error}")
+    if options.json:
+        print(json.dumps(result, indent=2))
+    else:
+        show(result)
+    sys.stdout.flush()
+    for package in result["packages"]:
+        for part in package["over"]:
+            print(f"footprint.py: {package['game']} {package['target']} {part} is {package[part]:,}, "
+                  f"over its budget of {package['budgets'][part]:,}", file=sys.stderr)
+    sys.exit(any(package["over"] for package in result["packages"]))
+
+
+if __name__ == "__main__":
+    main()
