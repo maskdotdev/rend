@@ -218,10 +218,13 @@ static SDL_Surface *read_image(const char *path, bool atlas, Uint32 max_image, c
         SDL_CloseIO(io);
         return NULL;
     }
-    SDL_Surface *decoded = SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) == 0 ? SDL_LoadPNG_IO(io, false) : NULL;
-    SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
+    SDL_Surface *image = SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) == 0 ? SDL_LoadPNG_IO(io, false) : NULL;
+    if (image && image->format != SDL_PIXELFORMAT_RGBA32) {
+        SDL_Surface *decoded = image;
+        image = SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(decoded);
+    }
     if (!image) fail(err, "%s: %s", path, SDL_GetError());
-    SDL_DestroySurface(decoded);
     SDL_CloseIO(io);
     if (image && ((Uint32)image->w != width || (Uint32)image->h != height)) {
         fail(err, "%s: decoded size does not match its header", path);
