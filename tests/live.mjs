@@ -12,10 +12,12 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { emulatorID, simulatorID } from '../tools/preview/devices.mjs'
 import { PREVIEW_WORKSPACE } from '../tools/preview/build.mjs'
+import { instrument, measurePace } from '../benchmarks/preview/pace.mjs'
 
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
   samples: { type: 'string', default: '0' },
+  pace: { type: 'string' },
   evidence: { type: 'string' },
   'web-only': { type: 'boolean' },
   mobile: { type: 'string' },
@@ -23,6 +25,11 @@ const { values: options } = parseArgs({ options: {
 } })
 const samples = Number(options.samples)
 assert.ok(Number.isSafeInteger(samples) && samples >= 0 && samples <= 100)
+const pace = Number(options.pace ?? 0)
+if (options.pace !== undefined && (!Number.isInteger(pace) || pace < 1 || pace > 300)) {
+  console.error('--pace takes 1 to 300 whole seconds')
+  process.exit(2)
+}
 assert.ok(['chromium', 'webkit'].includes(options.browser))
 const root = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -150,6 +157,7 @@ async function launch() {
     await cp(join(root, path), here(path), { recursive: true })
   }
   await writeFile(here('workspace.blood'), PREVIEW_WORKSPACE)
+  if (pace && native) await instrument(scratch)
   if (phones.length) {
     // Use the checkout's SDK cache and debug signing key. Game sources, build
     // stores, captures and the control socket all stay in the scratch tree.
@@ -396,6 +404,17 @@ async function benchmark() {
   console.log('save to presentation (ms)', JSON.stringify(summary))
 }
 
+async function measureCadence() {
+  await play('reset')
+  await play('resume')
+  const result = await measurePace({
+    page, seconds: pace, log: native && here('.rend/preview/objects/pace.log'),
+    pause: async () => assert.ok((await api('pause')).ok),
+  })
+  await play('reset')
+  console.log(JSON.stringify({ pace: { browser: options.browser + ' ' + browser.version(), hosts: names, ...result } }))
+}
+
 try {
   await launch()
   await playtest()
@@ -403,6 +422,7 @@ try {
   await restoreContext()
   await runningEdit()
   if (samples) await benchmark()
+  if (pace) await measureCadence()
   assert.deepEqual(errors, [])
   console.log('PASS — native and web preview checks for', names.join(', '))
 } catch (error) {
