@@ -322,7 +322,11 @@ function readManifest(manifest, installed, profile) {
     if (typeof manifest[name] !== "string") throw new Error(`manifest has no ${name} URL`);
     const url = new URL(manifest[name], location.href);
     if (installed) {
-      if (!url.href.startsWith(`blob:${location.origin}/`)) throw new Error(`${name} must be a same-origin blob URL`);
+      // File pages have an opaque origin. Their own object URLs may serialize it as "null".
+      const localFile = location.protocol === "file:" && url.href.startsWith("blob:null/");
+      if (!localFile && !url.href.startsWith(`blob:${location.origin}/`)) {
+        throw new Error(`${name} must be a same-origin blob URL`);
+      }
     } else if (url.origin !== location.origin || !url.pathname.startsWith("/art/")) {
       throw new Error(`${name} must be a same-origin /art/ URL`);
     }
