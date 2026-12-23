@@ -12,8 +12,8 @@ const library = process.platform === "darwin" ? ".dylib" : ".so"
 const source = "examples/wispwake/src/frame.blood"
 const shader = "engine/shaders/stage.frag"
 const materialPath = "examples/wispwake/assets/material.json"
-const NATIVE = "build wispwake.frame --dev --emit cdylib -o"
-const WASM = "build wispwake.frame --release --opt 0 --target wasm32-unknown-unknown --emit cdylib -o"
+const NATIVE = "build wispwake.frame --dev --opt 1 --emit cdylib -o"
+const WASM = "build wispwake.frame --dev --opt 1 --target wasm32-unknown-unknown --emit cdylib -o"
 
 const fakeRend = `#!/bin/sh
 set -eu

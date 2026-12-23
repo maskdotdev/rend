@@ -24,8 +24,8 @@ const TREES = ["engine/src", "examples/wispwake/src"]
 const WORKSPACE = 'Workspace { members: ["engine", "examples/wispwake"] }\n'
 // Blood 0.0.19's unoptimized dev backend emits invalid Wasm for this scene.
 // Keep the two compiler stores separate and use the fast valid profile for each.
-const NATIVE = ["--dev"]
-const PORTABLE = ["--release", "--opt", "0", "--target", "wasm32-unknown-unknown"]
+const NATIVE = ["--dev", "--opt", "1"]
+const PORTABLE = ["--dev", "--opt", "1", "--target", "wasm32-unknown-unknown"]
 
 const MATERIAL_RANGES = { water: [0, 4], glow: [0, 4], exposure: [0.2, 2], hue: [-3.142, 3.142] }
 const PNG_START = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
