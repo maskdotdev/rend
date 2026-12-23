@@ -174,7 +174,8 @@ class Measure(unittest.TestCase):
     def test_archives_refuse_damage_and_foreign_formats(self):
         self.refuse("linux", b"not a zip", "not a zip file")
         self.refuse("linux", self.pack([("sunskip", b"elf")], zipfile.ZIP_LZMA), "compression method 14")
-        damaged = self.pack([("sunskip", b"executable")], zipfile.ZIP_STORED).replace(b"executable", b"executablE", 1)
+        executable = bytes(150_000) + b"executable"
+        damaged = self.pack([("sunskip", executable)], zipfile.ZIP_STORED).replace(b"executable", b"executablE", 1)
         self.refuse("linux", damaged, "Bad CRC-32")
         encrypted = bytearray(self.pack([("sunskip", b"elf")]))
         encrypted[encrypted.index(b"PK\1\2") + 8] |= 1

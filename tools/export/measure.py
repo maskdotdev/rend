@@ -83,22 +83,22 @@ def decode(name, value):
     return data
 
 
-def split_page(html, name):
-    """Return the text of the page's only script with this id, then the page before and after it."""
-    opening = f'<script id="{name}" type="application/json">'
-    count = html.count(opening.encode())
+def script_span(html, name):
+    """Locate the only script with this id without copying the embedded game."""
+    opening = f'<script id="{name}" type="application/json">'.encode()
+    count = html.count(opening)
     require(count == 1 and html.count(f'id="{name}"'.encode()) == 1,
-            f"expected one {opening} and no other {name} id, found {count}")
-    head, found, rest = html.partition(opening.encode())
-    payload, closing, tail = rest.partition(b"</script>")
-    require(closing, f"{name} script is not closed")
-    return payload, head + found, closing + tail
+            f"expected one {opening.decode()} and no other {name} id, found {count}")
+    start = html.index(opening) + len(opening)
+    end = html.find(b"</script>", start)
+    require(end != -1, f"{name} script is not closed")
+    return start, end
 
 
 def measure_web(html, payload_out=None):
-    payload, before, after = split_page(html, "cartridge")
+    start, end = script_span(html, "cartridge")
     try:
-        cartridge = json.loads(payload.decode(), object_pairs_hook=unique_object)
+        cartridge = json.loads(html[start:end].decode(), object_pairs_hook=unique_object)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError(f"cartridge is not JSON: {error}") from None
     require(isinstance(cartridge, dict), "cartridge is not a JSON object")
@@ -108,7 +108,7 @@ def measure_web(html, payload_out=None):
         payload_out.update(contents)
 
     whole = len(gzip.compress(html, 9, mtime=0))
-    shell = len(gzip.compress(before + b"{}" + after, 9, mtime=0))
+    shell = len(gzip.compress(html[:start] + b"{}" + html[end:], 9, mtime=0))
     return {"downloadBytes": len(html), "installedBytes": len(html), "compressedBytes": whole,
             "shellBytes": shell, "contentBytes": whole - shell, "files": files}
 
@@ -137,16 +137,20 @@ def measure_archive(target, data, payload_out=None, player=None):
         for entry in archive.infolist():
             check_entry(entry, seen)
             name = entry.filename
-            unpacked = archive.read(entry)  # Checks the CRC of shell files too.
-            expanded += len(unpacked)
             require(not (android and name.endswith(".so")) or entry.compress_type == zipfile.ZIP_STORED,
                     f"{name!r} is compressed, so Android cannot map it from the APK")
             inside = re.match(r"((?:[^/]+/)*?game)/", name, re.IGNORECASE)
             if not inside:
+                # Read through EOF for the CRC without retaining a copy of the executable.
+                with archive.open(entry) as source:
+                    while chunk := source.read(64 * 1024):
+                        expanded += len(chunk)
                 continue
             folders.add(inside[1])
             file = name[inside.end():]
             require(file in ("", NOTICES, *GAME_FILES), f"unexpected {name!r} in the game folder")
+            unpacked = archive.read(entry)
+            expanded += len(unpacked)
             if file in GAME_FILES:
                 contents[file] = unpacked
                 content += entry.compress_size
@@ -191,7 +195,8 @@ def answer(job):
             return result
         if target == "web":
             title = re.search(rb"<title>(.*?)</title>", data, re.DOTALL)
-            result["page"] = {"title": title and title[1].decode(), "game": split_page(data, "game")[0].decode()}
+            start, end = script_span(data, "game")
+            result["page"] = {"title": title and title[1].decode(), "game": data[start:end].decode()}
         result.update(measure(target, data, job.get("player"), job.get("wasm")))
         # verify.mjs reserves this much output for each job.
         require(len(result.get("wasm", "")) <= 16 << 20, "game.wasm is over the 12 MiB replay limit")
