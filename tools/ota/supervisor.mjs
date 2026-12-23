@@ -19,7 +19,7 @@ import { serveFeed, serveShell } from './serve.mjs'
 
 const BOOT_MS = 60_000 // The first launch of a new binary can be slow.
 const EXIT_MS = 5000
-const OPEN_MS = 5000
+const OPEN_MS = 15_000
 const SQLITE_BUSY = 5
 
 /** Takes the lab's lock and returns its release, or null while a supervisor holds it. */
@@ -180,10 +180,13 @@ function parseReceipt(line) {
 }
 
 async function openTab(url) {
-  const opener = spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true })
+  const mac = process.platform === 'darwin'
+  const opener = spawn(mac ? 'open' : 'xdg-open', [url], { stdio: 'ignore', detached: true })
   try {
-    // On Linux the command can last as long as the browser it started.
-    const [code] = await Promise.race([once(opener, 'exit'), sleep(OPEN_MS, [0], { ref: false })])
+    // xdg-open may last as long as the browser. On macOS open should finish when it hands
+    // off the URL. A slow or stuck handoff is not proof that the tab opened.
+    const timeout = mac ? [null] : [0]
+    const [code] = await Promise.race([once(opener, 'exit'), sleep(mac ? OPEN_MS : 5000, timeout, { ref: false })])
     return code === 0
   } catch {
     return false // There is no such command.
