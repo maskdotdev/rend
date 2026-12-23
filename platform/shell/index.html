@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <!-- The feed is another loopback port. The signed head decides what is accepted from it. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob:; connect-src 'self' blob: http://127.0.0.1:* http://localhost:*; worker-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090e29">
+  <title>Wispwake</title>
+  <link rel="icon" href="/wisp.svg">
+  <link rel="stylesheet" href="/shell.css">
+  <script type="module" src="/web.mjs"></script>
+</head>
+<body>
+  <canvas id="stage" aria-label="Wispwake"></canvas>
+  <section id="failure" role="alert" hidden>
+    <h1>Wispwake could not start</h1>
+    <p></p>
+    <a href="/">Try again</a>
+  </section>
+  <footer id="bar">
+    <span id="release"></span>
+    <span id="status" role="status">Loading</span>
+    <button id="check" type="button" disabled>Check now</button>
+  </footer>
+</body>
+</html>

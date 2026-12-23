@@ -1,0 +1,89 @@
+:root {
+  color-scheme: dark;
+  --night: #090e29;
+  --butter: #fce6bc;
+  --mist: #a9b0d0;
+  --ember: #ffb08a;
+  background: var(--night);
+}
+body {
+  margin: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: minmax(0,1fr) auto;
+  overflow: hidden;
+  color: var(--butter);
+  font: 600 12px/1 ui-monospace, monospace;
+}
+/* The game letterboxes itself. The canvas size must never depend on its own pixels or on the bar's text. */
+#stage {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: block;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#bar {
+  box-sizing: content-box;
+  height: 40px;
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 0 max(16px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(16px,env(safe-area-inset-left));
+  border-top: 1px solid #fce6bc24;
+  letter-spacing: .08em;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+#status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.5;
+  color: var(--mist);
+  font-weight: 400;
+}
+#status.problem { color: var(--ember); }
+#check, #failure a {
+  padding: 7px 10px;
+  border: 1px solid #fce6bc40;
+  border-radius: 2px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity .2s, border-color .2s;
+}
+#check:hover, #failure a:hover { border-color: var(--butter); }
+#check:focus-visible, #failure a:focus-visible { outline: 2px solid var(--butter); outline-offset: 2px; }
+#check:disabled, #check[aria-disabled=true] { opacity: .5; cursor: default; }
+#check[aria-disabled=true] { transition-delay: .15s; } /* a quick check never blinks */
+#failure {
+  grid-row: 1 / -1;
+  place-self: center;
+  box-sizing: border-box;
+  max-width: 560px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 24px;
+  letter-spacing: .04em;
+}
+#failure h1 { margin: 0; font-size: 18px; line-height: 1.4; }
+#failure p {
+  margin: 12px 0 24px;
+  color: var(--mist);
+  font-weight: 400;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#failure a { display: inline-block; }
+[hidden] { display: none !important; }
