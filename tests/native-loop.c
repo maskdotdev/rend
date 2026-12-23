@@ -68,21 +68,31 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     game = game_load(argv[1], err);
     if (!game) { fprintf(stderr, "%s\n", err); return 1; }
-    // Ten minutes on the title, to weigh the loop.
-    struct timespec a, b;
-    clock_gettime(CLOCK_MONOTONIC, &a);
+    // Ten minutes on the title. Check idle saves and detect a busy wait.
     CHECK(PLAY({650 * S + 5000000, RP_QUIT}) == 0);
-    clock_gettime(CLOCK_MONOTONIC, &b);
-    double us = ((b.tv_sec - a.tv_sec) * 1e9 + (b.tv_nsec - a.tv_nsec)) / 1000 / (double)shows;
-    CHECK(ticks == 36000 && shows == 36001 && report_count == 0);
-    printf("ten minutes: %llu ticks, %llu waits, %llu saves, %.2f us per frame with the packaged game (simulated clock, no graphics)\n",
-           (unsigned long long)ticks, (unsigned long long)waits, (unsigned long long)writes, us);
+    CHECK(ticks == 36000 && shows == 36001 && waits == 36001 && writes == 120 && !report_count);
 
-    // Send start and jump just as in the live comparison. The final save must keep the high score.
-    static const Cue jump[] = {
+    // Play the same five seconds as the live comparison. After each quit, restore the actual
+    // checkpoint and start again. Keep the interpreter warm, as an agent running a batch would.
+    Cue jump[] = {
         {50 * S, RP_RESTART}, {50 * S, RP_SPACE_DOWN}, {50 * S, RP_SPACE_UP},
-        {52 * S + 80000000, RP_UP_DOWN}, {52 * S + 80000000, RP_UP_UP}, {53 * S, RP_QUIT},
+        {52 * S + 84000000, RP_UP_DOWN}, {52 * S + 84000000, RP_UP_UP}, {55 * S + 1000000, RP_QUIT},
     };
+    struct timespec a, b;
+    enum { ROUNDS = 120 };
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < ROUNDS; i++) {
+        CHECK(play(jump, REND_COUNT(jump)) == 0);
+        CHECK(ticks == 300 && file[1] == 300 && file[2] == 1 && file[3] == 1 && file[6] == 2);
+        CHECK(!report_count && !rejects && writes && !memcmp(output, file, sizeof file));
+    }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    double seconds = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) / 1e9;
+    printf("%d five-second games, %d ticks in %.1f ms (packaged Wasm, simulated clock, no graphics or disk)\n",
+           ROUNDS, ROUNDS * 300, 1000 * seconds);
+
+    // Quit during a run, after the first point and before the second crab.
+    jump[REND_COUNT(jump) - 1].at = 53 * S;
     CHECK(play(jump, REND_COUNT(jump)) == 0 && file[2] == 1 && file[3] == 1 && file[6] == 1);
     CHECK(output[1] == file[1] && output[5] == 0 && waits < 200);
 
