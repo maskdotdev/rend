@@ -286,6 +286,26 @@ test('the desktop target speaks the line protocol and notices exit', async t => 
   await assert.rejects(failed, /Native window closed/)
 })
 
+test('a cold desktop launch has a separate deadline from presenting a frame', async t => {
+  useTimers(t)
+  const host = new Host()
+  fakes.spawn = () => desktopProcess(host)
+  const slow = openDesktop('desktop', '/run', true)
+  t.mock.timers.tick(TIMEOUT + 1)
+  host.send({ type: 'ready' })
+  const target = await slow
+  host.reply = () => {}
+  const late = assert.rejects(target.request('call', {}), /took too long to present/)
+  t.mock.timers.tick(TIMEOUT)
+  await late
+  host.exit()
+
+  const stalled = assert.rejects(openDesktop('desktop', '/run', true), /did not report ready within 60 seconds/)
+  t.mock.timers.tick(60_000)
+  await stalled
+  host.exit()
+})
+
 test('a browser target sends artifact URLs and closes with its stream', async t => {
   useTimers(t)
   const host = new Host()

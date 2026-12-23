@@ -8,6 +8,7 @@ import {
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, afterEach, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const project = fileURLToPath(new URL("../", import.meta.url));
@@ -236,12 +237,19 @@ test("missing, stale and foreign sessions suggest rend dev", async () => {
 });
 
 test("dev starts, reuses, restarts and stops one service", async () => {
-  const opened = () => readFileSync(join(root, "bin/opened"), "utf8");
+  // Browser openers can outlive the CLI. Wait for the fake opener's receipt.
+  const path = join(root, "bin/opened");
+  const opened = () => existsSync(path) ? readFileSync(path, "utf8") : "";
+  async function expectOpened(expected) {
+    const deadline = Date.now() + 20_000;
+    while (opened().length < expected.length && Date.now() < deadline) await delay(25);
+    assert.equal(opened(), expected);
+  }
   const first = await rend("dev", "--json");
   assert.equal(first.code, 0, first.err);
   const started = JSON.parse(first.out);
   assert.deepEqual(started.targets, ["native", "web"]);
-  assert.equal(opened(), `${started.url}/\n`);
+  await expectOpened(`${started.url}/\n`);
 
   const again = JSON.parse((await rend("dev", "--no-open", "--paused", "--json")).out);
   assert.equal(again.revision, started.revision);
@@ -252,7 +260,7 @@ test("dev starts, reuses, restarts and stops one service", async () => {
   assert.equal(replaced.code, 0, replaced.err);
   const fresh = JSON.parse(replaced.out);
   assert.notEqual(fresh.revision, started.revision);
-  assert.ok(opened().endsWith(`${fresh.url}/?paused=1\n`));
+  await expectOpened(`${started.url}/\n${fresh.url}/?paused=1\n`);
 
   const refused = await rend("dev", "--targets", "native");
   assert.equal(refused.code, 1);

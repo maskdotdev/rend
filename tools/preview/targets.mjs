@@ -153,8 +153,9 @@ export async function openDesktop(binary, dir, paused, { name = 'native', args =
           console.error(label + ' preview output', error.message)
         }
       })
-      // Wine may have to create its prefix on the first launch.
-      timer = setTimeout(() => resolve('Timed out opening the ' + (windows ? 'Windows' : 'SDL') + ' window.'), windows ? 60000 : 15000)
+      // A first launch of a new binary can take longer than a frame request.
+      // Wine may also need to create its prefix. A process exit still fails at once.
+      timer = setTimeout(() => resolve(label + ' window did not report ready within 60 seconds.'), 60_000)
     }), exited])
     if (result) throw new Error(result)
     return target
