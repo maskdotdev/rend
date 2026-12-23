@@ -13,9 +13,6 @@ fi
 
 cli=$(unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU; ./rend build)
 mkdir -p .rend
-if ! ./rend blood build guest.run --release --target wasm32-unknown-unknown --emit cdylib -o .rend/targets.wasm; then
-    echo "check-wasm: guest build failed; for toolchain errors, point BLOOD_CLANG and BLOOD_WASM_LD at an LLVM with wasm32" >&2
-    exit 1
-fi
+./tools/build-wasm guest.run .rend/targets.wasm
 
 exec "$node" tools/check-wasm.mjs "$cli" .rend/targets.wasm "$@"

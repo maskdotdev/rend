@@ -25,13 +25,18 @@ if [ "$(git -C "$runtime" rev-parse HEAD)" != "$pin" ]; then
     exit 2
 fi
 
-cmake -S "$runtime/product-mini/platforms/$host" -B "$build/wamr" "$@" \
+# CMake caches the absolute source directory. Keep a separate build for
+# each checkout so WAMR_SOURCE can be set or unset between runs.
+runtime=$(CDPATH='' cd -- "$runtime" && pwd -P)
+source_id=$(printf '%s' "$runtime" | cksum | cut -d' ' -f1)
+cache=$build/wamr-$source_id
+cmake -S "$runtime/product-mini/platforms/$host" -B "$cache" "$@" \
     -DCMAKE_BUILD_TYPE=Release -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 \
     -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 \
     -DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIBC_WASI=0 -DWAMR_BUILD_SIMD=0 \
     -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_MULTI_MODULE=0 \
     -DWAMR_BUILD_REF_TYPES=1 -DWAMR_BUILD_BULK_MEMORY=1 >&2
-cmake --build "$build/wamr" --target vmlib --parallel 4 >&2
+cmake --build "$cache" --target vmlib --parallel 4 >&2
 
 # LLVM used for Wasm may be a cross-compiler that cannot produce a native object.
 (
@@ -39,10 +44,9 @@ cmake --build "$build/wamr" --target vmlib --parallel 4 >&2
     ./rend blood build scene.run --release --emit staticlib \
         --emit-header "$build/scene.h" -o "$build/scene.a"
 )
-BLOOD_CPU=-mno-simd128 ./rend blood build scene.run --release \
-    --target wasm32-unknown-unknown --emit cdylib -o "$build/scene.wasm"
+BLOOD_CPU=-mno-simd128 ./tools/build-wasm scene.run "$build/scene.wasm"
 
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime/core/iwasm/include" -I"$build" \
-    benchmarks/scene/compare.c "$build/scene.a" "$build/wamr/libiwasm.a" \
+    benchmarks/scene/compare.c "$build/scene.a" "$cache/libiwasm.a" \
     -lm -lpthread -ldl -o "$build/compare"
 exec "$build/compare" "$build/scene.wasm"
