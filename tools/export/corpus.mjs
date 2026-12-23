@@ -4,7 +4,7 @@
 import { createGameSync, frameHash } from "../../platform/web/game.mjs"
 
 const OPERATIONS = ["render", "down", "up", "cancel", "new game", "help", "suspend", "resume"]
-const [RENDER, DOWN, UP, , NEW_GAME, HELP, SUSPEND, RESUME] = OPERATIONS.keys()
+const [RENDER, DOWN, UP, CANCEL, NEW_GAME, HELP, SUSPEND, RESUME] = OPERATIONS.keys()
 const [EXPECTED_TICK, STATE, DRAWS, HEADER] = [6, 8, 32, 40] // word offsets
 const SHARED = { tick: 1, score: 2, held: 4, pointer: 5, suspended: 10 }
 const GAMES = {
@@ -172,7 +172,11 @@ function sunskip(play) {
   play.mark("retried")
   play.act(NEW_GAME).expect({ tick: 0, phase: TITLE, score: 0, best: 1, crab: 6400 })
 
-  play.tap().wait(125).tap().wait(105).tap() // a jump for each crab
+  // The press starts the run at once. A second one would jump.
+  play.act(DOWN, { pointer: 7 }).expect({ pressed: 1, held: 1, pointer: 7, phase: PLAYING, jump: 0 })
+  play.act(CANCEL, { pointer: 7 }).expect({ pressed: 0, held: 0, pointer: 0, phase: PLAYING, jump: 0 })
+  play.act(UP, { pointer: 7 }).expect({ tick: 0, pressed: 0, held: 0, pointer: 0, phase: PLAYING, jump: 0 })
+  play.wait(125).tap().wait(105).tap() // a jump for each crab
   play.wait(23).expect({ phase: PLAYING, score: 1, best: 1, crab: 1029 })
   play.wait(1).expect({ tick: 254, phase: PLAYING, score: 2, best: 2, jump: 25, crab: 992 })
   play.mark("improved")
@@ -206,6 +210,11 @@ function wispwake(play) {
   }
 
   hit(2, 3)
+  // Letting go would score. After a cancel it must not.
+  play.act(DOWN, places[1]).expect({ held: 1, pointer: 7 })
+  play.act(CANCEL, places[1]).expect({ held: 0, pointer: 0, control: 0, command: 0, score: 300 })
+  play.act(UP, places[1]).expect({ tick: 36, held: 0, pointer: 0, control: 0, command: 0, score: 300, progress: 3 })
+
   play.act(DOWN, places[1]).expect({ held: 1, pointer: 7 })
   play.act(SUSPEND).expect({ suspended: 1, held: 0, pointer: 0 })
   play.relaunch().act(RESUME).act(UP, places[1]) // the press ended with the suspend

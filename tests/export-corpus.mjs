@@ -7,7 +7,7 @@ import { createGameSync } from "../platform/web/game.mjs"
 import { playCorpus } from "../tools/export/corpus.mjs"
 
 const HEADER = 40
-const NEW_GAME = 4
+const [CANCEL, NEW_GAME] = [3, 4]
 const EXPECTED = {
   sunskip: { score: 2, best: 2, marks: { cleared: [158, 1], retried: [268, 0], improved: [254, 2] } },
   wispwake: { score: 500, best: 5, marks: { won: [60, 500], missed: [60, 500] } },
@@ -31,6 +31,9 @@ const BROKEN_RULES = {
     }],
   ],
 }
+const STUCK_PRESS = ["a cancelled press stays held", /\(cancel at .+\): held is 1, expected 0/, (input, output) => {
+  if (input[2] === CANCEL) output.set(input.subarray(12, 14), 4) // held and pointer
+}]
 
 // Small repeatable random numbers, below `limit`.
 let seed = 6
@@ -102,7 +105,7 @@ for (const [name, { score, best, marks }] of Object.entries(EXPECTED)) {
     assert.deepEqual(others, rest)
   })
 
-  for (const [title, message, breakRule] of BROKEN_RULES[name]) {
+  for (const [title, message, breakRule] of [...BROKEN_RULES[name], STUCK_PRESS]) {
     check(`fails when ${title}`, (bytes, alter) => {
       for (const entry of ["frame", "step"]) alter(entry, (output, _, input) => breakRule(input, output))
       assert.throws(() => playCorpus(name, bytes), message)
