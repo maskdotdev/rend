@@ -133,6 +133,17 @@ const worlds = (fields) => ({
   ms: 1200,
 });
 
+// What the service must confirm before branch and return succeed.
+const proven = { matched: true, originalUnchanged: true, prefixMatched: true };
+
+// A seat's Motes on the ground and in the bag, then its bolas.
+const seat = ([ground, bag, bolas]) => ({ ground, bag, bolas, kills: 1, characterId: "private-character" });
+
+// A world as the service describes it, with extra fields that the text must leave out.
+const stored = (id, phase, receipts, owner, native, web) => ({
+  id, phase, receipts, owner, digest: "private-digest", hp: 7, seats: { native: seat(native), web: seat(web) },
+});
+
 test("--duo implies fractara and reaches the service, and solo options are unchanged", async () => {
   const started = await dev("--duo");
   assert.deepEqual(started.options, { game: "fractara", targets: both, paused: false, port: 0, duo: true });
@@ -220,11 +231,11 @@ test("play normalizes keys and keeps their player", async () => {
 });
 
 test("world commands send only their name and wait long enough", async () => {
-  const requests = await serve({ ...worlds(), extra: "kept" });
+  const requests = await serve({ ...worlds(proven), extra: "kept" });
   for (const op of ["checkpoint", "branch", "return", "worlds"]) {
     const { code, out, err } = await rend("live", op, "--json");
     assert.equal(code, 0, err);
-    assert.deepEqual(JSON.parse(out), { ...worlds(), extra: "kept" });
+    assert.deepEqual(JSON.parse(out), { ...worlds(proven), extra: "kept" });
     assert.deepEqual(requests.pop(), { op, target: "all" });
   }
   await rend("live", "encounter");
@@ -241,9 +252,9 @@ test("world commands print where both clients are and what to do next", async ()
       "Save a checkpoint with ./rend live checkpoint"]],
     ["checkpoint", { checkpoint }, ["Checkpoint saved in 1200 ms.", "Original    w1  live", "Branch      none",
       "Checkpoint  c1  phase stunned", "Try another outcome with ./rend live branch"]],
-    ["branch", { checkpoint, branch, active: "branch", matched: true, originalUnchanged: true }, [
+    ["branch", { checkpoint, branch, active: "branch", ...proven }, [
       "Both clients moved to a new branch in 1200 ms.", "Original    w1  unchanged", "Branch      w2  live  records match",
-      "Checkpoint  c1  phase stunned", "Go back with ./rend live return"]],
+      "  restore matched the checkpoint", "Checkpoint  c1  phase stunned", "Go back with ./rend live return"]],
     ["return", { checkpoint, branch, matched: false, originalUnchanged: true }, [
       "Both clients returned to the original world in 1200 ms.", "Original    w1  live  unchanged",
       "Branch      w2  records differ", "Checkpoint  c1  phase stunned", "Try another outcome with ./rend live branch"]],
@@ -256,16 +267,77 @@ test("world commands print where both clients are and what to do next", async ()
   }
 });
 
-test("a failed record check exits 1 and keeps the reply", async () => {
+test("worlds shows what each world stored, and diverged worlds still succeed", async () => {
+  const reply = worlds({
+    active: "branch", matched: false, originalUnchanged: true, prefixMatched: true, standby: "ready",
+    original: stored("w1", "collected", 9, "web", [0, 0, 4], [0, 24, 5]),
+    branch: stored("w2", "dropped", 1, "native", [26, 0, 4], [0, 0, 5]),
+    checkpoint: stored("c1", "stunned", 2, null, [0, 0, 4], [0, 0, 5]),
+  });
+  await serve(reply);
+  const { code, out, err } = await rend("live", "worlds");
+  assert.equal(code, 0, err);
+  assert.equal(err, "");
+  assert.deepEqual(out.trimEnd().split("\n"), [
+    "Original    w1  unchanged",
+    "  phase collected  9 receipts  owner Briar",
+    "  Rowan ground 0 bag 0 bolas 4   Briar ground 0 bag 24 bolas 5",
+    "Branch      w2  live  records differ",
+    "  restore matched the checkpoint",
+    "  phase dropped  1 receipt  owner Rowan",
+    "  Rowan ground 26 bag 0 bolas 4   Briar ground 0 bag 0 bolas 5",
+    "Checkpoint  c1  phase stunned",
+    "  2 receipts  owner none",
+    "  Rowan ground 0 bag 0 bolas 4   Briar ground 0 bag 0 bolas 5",
+    "Standby     ready",
+    "Go back with ./rend live return",
+  ]);
+  const json = await rend("live", "worlds", "--json");
+  assert.equal(json.code, 0, json.err);
+  assert.deepEqual(JSON.parse(json.out), reply);
+});
+
+test("a partial world record never looks complete", async () => {
   const cases = [
-    ["branch", { matched: false }, 1], ["branch", { originalUnchanged: false }, 1],
-    ["return", { originalUnchanged: false }, 1], ["return", { matched: false }, 0],
-    ["worlds", { matched: false, originalUnchanged: false }, 0],
+    [{ original: { id: "w1", seats: { native: { bag: 3 } } }, standby: "private" }, [
+      "Original    w1  live", "  Rowan ground ? bag 3 bolas ?   Briar ground ? bag ? bolas ?", "Branch      none"]],
+    [{ branch: { id: "w2", owner: "private" }, prefixMatched: false, matched: false }, [
+      "Original    w1  live", "Branch      w2  records differ", "  restore did NOT match the checkpoint", "  owner unknown"]],
+    [{ branch: { id: "w2" }, prefixMatched: true }, [
+      "Original    w1  live", "Branch      w2", "  restore matched the checkpoint"]],
+    // After a return the service still reports the restore, but no branch.
+    [{ prefixMatched: true }, ["Original    w1  live", "Branch      none"]],
   ];
-  for (const [op, fields, expected] of cases) {
+  for (const [fields, lines] of cases) {
     await serve(worlds(fields));
-    const { code, out } = await rend("live", op, "--json");
-    assert.equal(code, expected, `${op} ${JSON.stringify(fields)}`);
+    const { code, out, err } = await rend("live", "worlds");
+    assert.equal(code, 0, err);
+    assert.deepEqual(out.trimEnd().split("\n"), [
+      ...lines, "Checkpoint  none", "Save a checkpoint with ./rend live checkpoint"]);
+  }
+});
+
+test("a failed or missing record check exits 1 and keeps the reply", async () => {
+  const cases = [
+    ["branch", proven, null],
+    ["branch", {}, "matched is missing, originalUnchanged is missing, prefixMatched is missing"],
+    ["return", { originalUnchanged: true }, null],
+    ["return", { originalUnchanged: true, matched: false }, null],
+    ["return", { matched: true, prefixMatched: true }, "originalUnchanged is missing"],
+    ["return", { ...proven, originalUnchanged: false }, "originalUnchanged is false"],
+    ["checkpoint", {}, null],
+    ["worlds", { matched: false, originalUnchanged: false }, null],
+  ];
+  for (const field of Object.keys(proven)) {
+    const { [field]: _, ...others } = proven;
+    cases.push(["branch", others, `${field} is missing`]);
+    cases.push(["branch", { ...proven, [field]: false }, `${field} is false`]);
+  }
+  for (const [op, fields, problem] of cases) {
+    await serve(worlds(fields));
+    const { code, out, err } = await rend("live", op, "--json");
+    assert.equal(code, problem ? 1 : 0, `${op} ${JSON.stringify(fields)}`);
+    assert.equal(err, problem ? `rend: ${op} failed its record check: ${problem}\n` : "");
     assert.deepEqual(JSON.parse(out), worlds(fields));
   }
   await serve({ ...worlds(), ok: false, error: "Save a checkpoint first" });
@@ -283,7 +355,7 @@ test("missing reply fields do not break the text", async () => {
   for (const reply of [{ ok: true }, { ok: true, worlds: null }, { ok: true, worlds: {} }]) {
     await serve(reply);
     const { code, out, err } = await rend("live", "branch");
-    assert.equal(code, 0, err);
+    assert.equal(code, 1, err);
     assert.match(out, /^Both clients moved to a new branch\.\nOriginal +unknown\nBranch +unknown\nCheckpoint +unknown\n$/);
   }
 });

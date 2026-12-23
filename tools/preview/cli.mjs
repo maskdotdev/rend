@@ -26,6 +26,13 @@ const maxKeys = 64;
 // Commands on a two-player world. Each may copy a world and reconnect both clients.
 const worldCommands = ["checkpoint", "branch", "return", "worlds"];
 const worldLimit = 240_000;
+// What the service must confirm as true. A missing answer proves nothing, so it fails.
+const worldChecks = {
+  branch: ["matched", "originalUnchanged", "prefixMatched"],
+  return: ["originalUnchanged"],
+};
+const heroes = { native: "Rowan", web: "Briar" };
+const standbyStates = ["idle", "starting", "ready"];
 
 const help = {
   dev: `Usage: ./rend dev [options]
@@ -114,7 +121,10 @@ Two players in one world, started by ./rend dev --duo:
   branch           start a new branch from the checkpoint and move both clients
                    to it. The original world is kept
   return           move both clients back to the original world
-  worlds           show which world is live and compare their records
+  worlds           show which world is live, compare their records and list each
+                   world's phase, stored receipts, loot owner and what both
+                   players hold. Rowan plays on native and Briar on web.
+                   Standby is the spare world for the next reset
 
   --target NAME    native, web, ios, android, windows or all (default: all)
   --tick N         refuse the command unless the game is at tick N
@@ -708,7 +718,11 @@ async function live(body, json) {
   }
   if (isWorld) {
     print(json, reply, worldText(body.op, reply));
-    if (!passesWorldCheck(body.op, reply.worlds)) process.exitCode = 1;
+    const failed = failedWorldChecks(body.op, reply.worlds);
+    if (failed.length) {
+      process.exitCode = 1;
+      process.stderr.write(`rend: ${body.op} failed its record check: ${failed.join(", ")}\n`);
+    }
     return;
   }
   const target = body.target === "all" ? "" : `${body.target} `;
@@ -754,14 +768,35 @@ function statusText(status) {
 
 // A new branch must match, and playing one must not change the original. Either world
 // can differ once it is played on, so `worlds` reports differences without failing.
-function passesWorldCheck(op, worlds) {
-  if (op !== "branch" && op !== "return") return true;
-  const { matched, originalUnchanged } = worlds ?? {};
-  return originalUnchanged !== false && (op === "return" || matched !== false);
+function failedWorldChecks(op, worlds) {
+  return (worldChecks[op] ?? [])
+    .filter((field) => worlds?.[field] !== true)
+    .map((field) => `${field} is ${worlds?.[field] === false ? "false" : "missing"}`);
+}
+
+// What the server stored for one world. Leaves out any fact it did not report.
+function storedLines(item, { phase = item?.phase } = {}) {
+  const { receipts, owner, seats: held } = item ?? {};
+  const facts = [];
+  if (phase) facts.push(`phase ${nameOf(fractaraPhases, phase)}`);
+  if (receipts !== undefined) facts.push(`${receipts} ${receipts === 1 ? "receipt" : "receipts"}`);
+  if (owner !== undefined) facts.push(`owner ${owner === null ? "none" : (heroes[owner] ?? "unknown")}`);
+  const players = held ? seats.map((seat) => {
+    const { ground = "?", bag = "?", bolas = "?" } = held[seat] ?? {};
+    return `${heroes[seat]} ground ${ground} bag ${bag} bolas ${bolas}`;
+  }) : [];
+  return [facts.join("  "), players.join("   ")].filter(Boolean).map((line) => `  ${line}`);
+}
+
+// The restore was checked once. The records are compared again for every reply.
+function restoreLines({ branch, prefixMatched }) {
+  if (!branch || typeof prefixMatched !== "boolean") return [];
+  if (!prefixMatched) return ["  restore did NOT match the checkpoint"];
+  return ["  restore matched the checkpoint"];
 }
 
 function worldText(op, { worlds, ms }) {
-  const { active, checkpoint, original, branch, matched, originalUnchanged } = worlds ?? {};
+  const { active, checkpoint, original, branch, matched, originalUnchanged, standby } = worlds ?? {};
   const done = {
     checkpoint: "Checkpoint saved",
     branch: "Both clients moved to a new branch",
@@ -777,9 +812,15 @@ function worldText(op, { worlds, ms }) {
   const lines = done ? [`${done}${ms === undefined ? "" : ` in ${ms} ms`}.`] : [];
   lines.push(
     row("Original", original, active === "original" && "live", verdict(originalUnchanged, "unchanged", "CHANGED")),
+    ...storedLines(original),
     row("Branch", branch, active === "branch" && "live", verdict(matched, "records match", "records differ")),
+    ...restoreLines(worlds ?? {}),
+    ...storedLines(branch),
     row("Checkpoint", checkpoint, phase !== undefined && `phase ${nameOf(fractaraPhases, phase)}`),
+    // The row above already shows its phase.
+    ...storedLines(checkpoint, { phase: null }),
   );
+  if (standbyStates.includes(standby)) lines.push(`${"Standby".padEnd(10)}  ${standby}`);
   if (active === "branch") lines.push("Go back with ./rend live return");
   else if (checkpoint === null) lines.push("Save a checkpoint with ./rend live checkpoint");
   else if (checkpoint) lines.push("Try another outcome with ./rend live branch");
