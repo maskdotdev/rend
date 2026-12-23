@@ -353,6 +353,7 @@ test("restore refuses a failed join, another win and a used pair", async () => {
   await win(original, "web");
   const won = original.pair.checkpoint();
 
+  await expect(setup(structuredClone(original.hunt)).pair.restore({ ...fresh, collected: true })).rejects.toThrow("owner");
   const offline = setup(structuredClone(original.hunt));
   offline.refused.add("native");
   await expect(offline.pair.restore(won)).rejects.toThrow("The native seat could not rejoin: gateway refused");

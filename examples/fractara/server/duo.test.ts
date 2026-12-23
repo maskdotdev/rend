@@ -42,6 +42,7 @@ function proofOf({ stunUntil, killer, collected, bolas, log }: Hunt): Proof {
 class Room {
   open = true;
   life = 90;
+  showStun = true;
   /** Commands wait for this. */
   gate: Promise<void> = Promise.resolve();
   readonly links = new Set<(event: object) => void>();
@@ -77,7 +78,7 @@ class Room {
     return {
       character: { characterId: ID[player], position, health: this.life, maxHealth: 100, level: 20, gold: 7 },
       mob: killer ? null : { mobId: MOB, level: 20, health: HP, maxHealth: HP, position, inView: true },
-      stun: stunUntil && !killer ? { effectId: "e", sourceId: "bolas", startedAtMs: 0, expiresAtMs: stunUntil } : null,
+      stun: this.showStun && stunUntil && !killer ? { effectId: "e", sourceId: "bolas", startedAtMs: 0, expiresAtMs: stunUntil } : null,
       kill: killer && !late ? { mobId: MOB, attackerId: ID[killer], eventId: "k" } : null,
       riftMotes: killer && !collected
         ? [{ worldItemId: LOOT, quantity: QUANTITY, position: null, expiresAtMs: null, droppedByCharacterId: ID[killer] }]
@@ -131,6 +132,7 @@ class Table {
   readonly strays: Notice[] = [];
   /** Changes the next forks, as a faulty restore would. */
   spoil: (hunt: Hunt) => void = () => {};
+  onFork: (room: Room) => void = () => {};
   clients: Views = { native: blank("", 0), web: blank("", 0) };
   private saved = this.clients;
   private held = this.clients;
@@ -172,7 +174,9 @@ class Table {
       const fork = async () => {
         const copy = structuredClone(image);
         this.spoil(copy);
-        return this.world(copy);
+        const child = this.world(copy);
+        this.onFork(this.rooms.at(-1)!);
+        return child;
       };
       return { id, proof: proofOf(image), tables: 1, rows: 1, atMs: 0, fork, close: async () => void this.open.delete(id) };
     };
@@ -293,6 +297,32 @@ test("a checkpoint can be branched again after the original plays on", async () 
 
   expect(await table.branch()).toMatchObject({ branch: image, original: { phase: "collected", owner: "web" } });
   await table.finish(rooms[3]);
+});
+
+test("an effect arriving after the first mob row still matches before switching", async () => {
+  const table = await Table.start();
+  await table.act("native", THROW, MOB_HANDLE);
+  await table.save();
+  table.onFork = room => {
+    room.showStun = false;
+    setImmediate(() => {
+      room.showStun = true;
+      for (const send of room.links) send({ topic: "t", event: "state_update", payload: {} });
+    });
+  };
+  expect((await table.branch()).prefixMatched).toBe(true);
+  expect(table.rooms[1].showStun).toBe(true);
+  await table.finish(table.rooms[1]);
+});
+
+test("matching database records cannot hide a different view on rejoin", async () => {
+  const table = await Table.start();
+  const original = table.rooms[0];
+  original.life--;
+  await table.save();
+  await expect(table.prepare("branch")).rejects.toThrow("gateway views");
+  await expect(table.duo.control("commit")).rejects.toThrow("no prepared");
+  await table.finish(original);
 });
 
 test("a fork that differs from its checkpoint never becomes active", async () => {

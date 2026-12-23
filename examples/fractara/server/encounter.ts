@@ -269,6 +269,30 @@ export class Encounter {
     return structuredClone({ requests, connections, lastSerial });
   }
 
+  /** The durable facts seen on this connection, independent of copied request history. */
+  observation() {
+    if (!this.live || !this.projection) throw Error("The player is offline.");
+    const view = this.projection.snapshot();
+    const { character, inventory, mob } = view;
+    // As in factsOf(), the credited bag takes precedence over a stale
+    // world-item row until the gateway delivers its removal.
+    const drop = whole(inventory.riftMotes) > 0 ? undefined : dropOf(view);
+    const alive = !isDefeated(view, this.duo) && mob?.inView;
+    return {
+      player: character.characterId, level: character.level, health: character.health,
+      maxHealth: character.maxHealth, gold: character.gold, bolas: inventory.bolas, bag: inventory.riftMotes,
+      ground: drop ? [drop.worldItemId, drop.quantity] : null,
+      // A killed mob may be absent on rejoin. The server proof checks the
+      // exact stun deadline. The gateway may only have its rounded tick.
+      foe: alive ? [mob.mobId, mob.health, mob.maxHealth, (view.stun?.expiresAtMs ?? 0) > Date.now()] : null,
+    };
+  }
+
+  /** On a late join the mob's effects sometimes follow its first row. */
+  async waitForStun() {
+    await this.until(view => (view.stun?.expiresAtMs ?? 0) > Date.now(), "the saved stun");
+  }
+
   /**
    * Call after anything in the `DuoView` changes. While a request is judged or
    * the session is offline nothing is sent, and the next publish catches up.

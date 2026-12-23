@@ -23,8 +23,8 @@ export type Views = Record<Player, {
 }>;
 
 export type Control = "worlds" | "checkpoint" | "branch" | "return" | "commit" | "abort";
-type Saved = { image: Checkpoint; prefix: PairPrefix };
-type Alternate = { pair: Pair; parked: Proof };
+type Saved = { image: Checkpoint; prefix: PairPrefix; seen: ReturnType<Pair["observations"]> };
+type Alternate = { pair: Pair; parked: Proof; prefixMatched: boolean };
 type Switch = { action: "branch" | "return"; alternate: Alternate };
 type Emit = (player: Player, world: string, notice: Notice) => void;
 
@@ -185,7 +185,7 @@ export class Duo {
       branch: alternate && branch ? { id: alternate.pair.world.id, ...branch } : null,
       ...(alternate && image && branch && {
         matched: sameProgress(image.proof, branch),
-        prefixMatched: true,
+        prefixMatched: alternate.prefixMatched,
       }),
       ...(baseline && { originalUnchanged: sameProgress(original, baseline) }),
     };
@@ -195,15 +195,18 @@ export class Duo {
     if (this.alternate) throw Error("Return to the original world before saving another checkpoint.");
     const pair = this.original;
     const prefix = checkViews(pair, views, await pair.world.proof());
+    const seen = pair.observations();
     const image = await pair.world.checkpoint();
     try {
-      if (!isDeepStrictEqual(prefix, checkViews(pair, views, image.proof))) throw Error("The hunt changed while saving.");
+      if (!isDeepStrictEqual(prefix, checkViews(pair, views, image.proof)) || !isDeepStrictEqual(seen, pair.observations())) {
+        throw Error("The hunt changed while saving.");
+      }
     } catch (error) {
       await image.close();
       throw error;
     }
     const old = this.saved;
-    this.saved = { image, prefix };
+    this.saved = { image, prefix, seen };
     await old?.image.close();
     return this.describe();
   }
@@ -219,11 +222,16 @@ export class Duo {
     }
     const pair = this.make(await saved.image.fork());
     try {
-      await pair.restore(saved.prefix);
-      const alternate = { pair, parked };
+      await pair.restore(saved.prefix, saved.image.proof.phase === "stunned" ? saved.image.proof.stunUntil : 0);
+      // Record the match at rejoin, before a later event or player action
+      // legitimately changes this world. Check the database separately.
+      const prefixMatched = isDeepStrictEqual(saved.seen, pair.observations())
+        && isDeepStrictEqual(saved.prefix, pair.checkpoint());
+      const alternate = { pair, parked, prefixMatched };
       const report = await this.describe(alternate);
       if (!report.originalUnchanged || !report.branch) throw Error("The original changed while branching.");
       checkRestore(saved, pair, report.branch);
+      if (!prefixMatched) throw Error("The new gateway views did not match the checkpoint. The original is still live.");
       this.staged = { action: "branch", alternate };
       return report;
     } catch (error) {

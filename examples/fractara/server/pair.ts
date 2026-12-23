@@ -111,14 +111,21 @@ export class Pair {
     return { seats, winner: this.winner, collected: this.collected };
   }
 
+  observations() {
+    const { native, web } = this.sessions;
+    if (!native || !web) throw Error("Both players must be connected.");
+    return { native: native.game.observation(), web: web.game.observation() };
+  }
+
   /**
    * Joins both seats to a fork and continues their histories. Closes the pair and
    * throws if either cannot join, or if a seat shows a win the prefix does not have.
    */
-  async restore(prefix: PairPrefix): Promise<void> {
+  async restore(prefix: PairPrefix, stunUntil = 0): Promise<void> {
     const { sessions } = this;
     if (this.closed || sessions.native || sessions.web || this.winner) throw new Error("Only a new pair can be restored");
     const { seats, winner, collected } = structuredClone(prefix);
+    if (collected && !winner) throw Error("A collected drop needs an owner.");
     // Set first, because a seat whose partner won may find no mob to wait for.
     this.winner = winner;
     this.collected = collected;
@@ -126,6 +133,7 @@ export class Pair {
       await Promise.all(PLAYERS.map((seat) => this.join(seat, seats[seat])));
       for (const seat of PLAYERS) await this.requireOnline(seat);
       if (this.winner !== winner || this.collected !== collected) throw new Error("The fork shows a different win");
+      if (stunUntil > Date.now()) await Promise.all(PLAYERS.map(seat => sessions[seat]!.game.waitForStun()));
     } catch (error) {
       await this.close();
       throw error;

@@ -195,11 +195,30 @@ export async function playDuo({ api, cli, page, until, here, edit, measure, keep
   report.freshMs = fresh.setupMs
   report.playMs = fresh.ms
   console.log('Fresh shared hunt ready in', fresh.setupMs, 'ms and played in', fresh.ms, 'ms')
+
+  // A durable cut with loot already in the bag must survive the real
+  // gateway's late-join path, which no longer sees the kill or the drop.
+  const paid = (await live('checkpoint')).worlds.checkpoint
+  assert.equal(paid.phase, 'collected')
+  const again = await live('branch')
+  assert.ok(again.worlds.prefixMatched && again.worlds.originalUnchanged)
+  assert.deepEqual(sameRecords(again.worlds.branch), sameRecords(paid))
+  await live('play', 'web:C')
+  const rejoined = await see(3)
+  assert.equal(rejoined.web.connections, next.web.connections + 1)
+  assert.equal(rejoined.native.connections, next.native.connections)
+  assert.equal(rejoined.native.bag, next.native.bag)
+  assert.equal(rejoined.web.bag, 0)
+  const left = await live('return')
+  assert.equal(left.worlds.originalUnchanged, true)
+  assert.deepEqual(sameRecords(left.worlds.original), sameRecords(paid))
+  report.rejoin = { phase: paid.phase, owner: paid.owner, digest: paid.digest, matched: true }
   const hud = 'examples/fractara/src/hud.blood'
   const source = await read(here(hud))
   const changedText = source.replace('Rift Motes collected', 'Rift Motes secured')
   assert.notEqual(changedText, source)
   report.reloadMs = await edit(hud, changedText)
+  await assert.rejects(api('branch'), /game was rebuilt/)
   const reloaded = await see(3)
   for (const name of players) {
     assert.equal(reloaded[name].world, next[name].world)

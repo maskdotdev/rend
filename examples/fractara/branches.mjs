@@ -172,7 +172,7 @@ export function branches({ seats, request }) {
       throw Error("The server prepared the wrong world.")
     }
     if (op !== "branch") return
-    if (worlds.matched !== true) throw Error("The branch does not match its checkpoint.")
+    if (worlds.matched !== true || worlds.prefixMatched !== true) throw Error("The branch does not match its checkpoint.")
     if (worlds.checkpoint?.id !== saved.id) throw Error("The server has a different checkpoint. Save a new one.")
   }
 

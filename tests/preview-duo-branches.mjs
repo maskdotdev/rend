@@ -113,7 +113,7 @@ class Server {
   branch() {
     const branch = { ...structuredClone(this.worlds.checkpoint), id: `branch-${++this.branches}` }
     this.staged = { ...this.worlds, active: "branch", branch }
-    return { ...this.staged, matched: true, originalUnchanged: true }
+    return { ...this.staged, matched: true, prefixMatched: true, originalUnchanged: true }
   }
 
   return() {
@@ -360,6 +360,7 @@ const STAGING = [
   ["the server cannot stage", ({ server }) => { server.before.branch = () => { throw Error("no room") } }, /no room/],
   ["the branch does not match", reply("branch", worlds => { worlds.matched = false }), /does not match/],
   ["a match is not confirmed", reply("branch", worlds => { delete worlds.matched }), /does not match/],
+  ["the prefix is not confirmed", reply("branch", worlds => { delete worlds.prefixMatched }), /does not match/],
   ["the original changed", reply("branch", worlds => { worlds.originalUnchanged = false }), /original world changed/],
   ["the original is another one", reply("branch", worlds => { worlds.original.id = "x" }), /different original/],
   ["the checkpoint is another one", reply("branch", worlds => { worlds.checkpoint.id = "x" }), /different checkpoint/],
