@@ -1,13 +1,13 @@
 namespace driver
 
-const PHONE: rend.View = rend.View { width:390, height:844 }
+const PHONE: rend.View = rend.View { width: 390, height: 844 }
 
 // Records by stepping the game directly, independent of the codec's capture.
-priv fn record(events:[targets.Event], expected:[u32], rule:targets.Rule) -> Tape {
+priv fn record(events: [targets.Event], expected: [u32], rule: targets.Rule) -> Tape {
     let world = targets.open(PHONE)
     let rows = Vec.new<Row>()
     let checkpoints = Vec.new<Checkpoint>()
-    checkpoints.push(Checkpoint { cursor:0, world:world.clone() })
+    checkpoints.push(Checkpoint { cursor: 0, world: world.clone() })
     let count = events.len().to_u32()
     let seq = 0u32
     for e in events {
@@ -15,28 +15,28 @@ priv fn record(events:[targets.Event], expected:[u32], rule:targets.Rule) -> Tap
         let want = expected[seq.to_u64()]
         seq += 1
         rows.push(Row {
-            seq, event:Action { tick:e.tick, kind:e.kind.label() }, expected:want,
-            hit:step.hit, activated:step.activated, request:step.request, target:step.target,
-            reason:step.reason.label(), status:step.status.label(), state:"${world.digest()}"
+            seq, event: Action { tick: e.tick, kind: e.kind.label() }, expected: want,
+            hit: step.hit, activated: step.activated, request: step.request, target: step.target,
+            reason: step.reason.label(), status: step.status.label(), state: "${world.digest()}"
         })
         if e.kind == .Present || seq % 120 == 0 || seq == count {
-            checkpoints.push(Checkpoint { cursor:seq, world:world.clone() })
+            checkpoints.push(Checkpoint { cursor: seq, world: world.clone() })
         }
     }
     Tape {
-        data:Case { version:1, game:"targets-v1", rule:rule.label(), view:PHONE, count, rows, checkpoints, checksum:"" },
-        events:events.to_vec(), rule
+        data: Case { version: 1, game: "targets-v1", rule: rule.label(), view: PHONE, count, rows, checkpoints, checksum: "" },
+        events: events.to_vec(), rule
     }
 }
 
-priv fn present(tick:u32, frame:u32) -> targets.Event { targets.Event { tick, kind:.Present, frame } }
-priv fn down(tick:u32, x:u32) -> targets.Event { targets.Event { tick, kind:.Down, frame:1, pointer:1, x, y:270 } }
-priv fn up(tick:u32, x:u32) -> targets.Event { targets.Event { tick, kind:.Up, frame:1, pointer:1, x, y:270 } }
-priv fn reply(tick:u32, request:u32, target:u32) -> targets.Event { targets.Event { tick, kind:.Reply, request, target } }
-priv fn idle(tick:u32) -> targets.Event { targets.Event { tick, kind:.Tick } }
+priv fn present(tick: u32, frame: u32) -> targets.Event { targets.Event { tick, kind: .Present, frame } }
+priv fn down(tick: u32, x: u32) -> targets.Event { targets.Event { tick, kind: .Down, frame: 1, pointer: 1, x, y: 270 } }
+priv fn up(tick: u32, x: u32) -> targets.Event { targets.Event { tick, kind: .Up, frame: 1, pointer: 1, x, y: 270 } }
+priv fn reply(tick: u32, request: u32, target: u32) -> targets.Event { targets.Event { tick, kind: .Reply, request, target } }
+priv fn idle(tick: u32) -> targets.Event { targets.Event { tick, kind: .Tick } }
 
 // Taps B, gets the reply, then taps A and gets that reply.
-priv fn two_taps(rule:targets.Rule) -> Tape {
+priv fn two_taps(rule: targets.Rule) -> Tape {
     let sent = if rule == .Faulty { 1u32 } else { 2u32 }
     record([
         present(1, 1), down(2, 140), up(3, 140), reply(4, 1, sent), idle(5),
@@ -45,7 +45,7 @@ priv fn two_taps(rule:targets.Rule) -> Tape {
 }
 
 // 1800 events with a tap and its reply every 60.
-priv fn long_tape(rule:targets.Rule) -> Tape {
+priv fn long_tape(rule: targets.Rule) -> Tape {
     let sent = if rule == .Faulty { 1u32 } else { 2u32 }
     let events = Vec.with_capacity<targets.Event>(1800)
     let expected = Vec.with_capacity<u32>(1800)
@@ -63,12 +63,12 @@ priv fn long_tape(rule:targets.Rule) -> Tape {
     record(events, expected, rule)
 }
 
-priv fn run_problem(t:Tape, rule:targets.Rule, cursor:u32, repeats:u32) -> Problem {
-    try { let _ = run(t, rule, cursor, repeats)?; Problem { code:"none" } } catch { Problem { code, cursor:at } => Problem { code, cursor:at } }
+priv fn run_problem(t: Tape, rule: targets.Rule, cursor: u32, repeats: u32) -> Problem {
+    try { let _ = run(t, rule, cursor, repeats)?; Problem { code: "none" } } catch { Problem { code, cursor: at } => Problem { code, cursor: at } }
 }
 
-priv fn seek_problem(t:Tape, cursor:u32) -> Problem {
-    try { let _ = seek(t, cursor)?; Problem { code:"none" } } catch { Problem { code, cursor:at } => Problem { code, cursor:at } }
+priv fn seek_problem(t: Tape, cursor: u32) -> Problem {
+    try { let _ = seek(t, cursor)?; Problem { code: "none" } } catch { Problem { code, cursor: at } => Problem { code, cursor: at } }
 }
 
 test "playback reproduces a working recording" {
@@ -151,13 +151,13 @@ test "playback accepts a reply when another rule sent the same command" {
 
 test "playback handles interruptions, modals and lost connections" {
     let t = record([
-        present(1, 1), down(1, 140), targets.Event { tick:2, kind:.Cancel }, up(3, 140),
-        targets.Event { tick:4, kind:.Suspend }, down(4, 140), targets.Event { tick:9, kind:.Resume },
-        targets.Event { tick:10, kind:.Disconnect }, down(11, 140), up(12, 140),
-        targets.Event { tick:13, kind:.Reconnect }, down(14, 140), up(15, 140), reply(16, 1, 2),
-        targets.Event { tick:17, kind:.Drop, frame:2, modal:true },
-        targets.Event { tick:18, kind:.Present, frame:2, modal:true },
-        targets.Event { tick:19, kind:.Down, frame:2, pointer:1, x:140, y:270 }
+        present(1, 1), down(1, 140), targets.Event { tick: 2, kind: .Cancel }, up(3, 140),
+        targets.Event { tick: 4, kind: .Suspend }, down(4, 140), targets.Event { tick: 9, kind: .Resume },
+        targets.Event { tick: 10, kind: .Disconnect }, down(11, 140), up(12, 140),
+        targets.Event { tick: 13, kind: .Reconnect }, down(14, 140), up(15, 140), reply(16, 1, 2),
+        targets.Event { tick: 17, kind: .Drop, frame: 2, modal: true },
+        targets.Event { tick: 18, kind: .Present, frame: 2, modal: true },
+        targets.Event { tick: 19, kind: .Down, frame: 2, pointer: 1, x: 140, y: 270 }
     ], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0], .Working)
     let own = run(t, .Working, 17, 3)?
     assert own.commands == 1
@@ -289,21 +289,21 @@ test "seek rejects altered checkpoints" {
 }
 
 test "changed fields follow the documented priority" {
-    let mark = Mark { expected:0, step:targets.Step {}, state:7 }
-    let all = targets.Step { status:.Pending, reason:.Busy, hit:3, activated:4, request:5, target:6 }
-    assert compare(mark, all, 8) == Change { field:.Target, before:0, after:6 }
+    let mark = Mark { expected: 0, step: targets.Step {}, state: 7 }
+    let all = targets.Step { status: .Pending, reason: .Busy, hit: 3, activated: 4, request: 5, target: 6 }
+    assert compare(mark, all, 8) == Change { field: .Target, before: 0, after: 6 }
     all.target = 0
-    assert compare(mark, all, 8) == Change { field:.Request, before:0, after:5 }
+    assert compare(mark, all, 8) == Change { field: .Request, before: 0, after: 5 }
     all.request = 0
-    assert compare(mark, all, 8) == Change { field:.Activated, before:0, after:4 }
+    assert compare(mark, all, 8) == Change { field: .Activated, before: 0, after: 4 }
     all.activated = 0
-    assert compare(mark, all, 8) == Change { field:.Hit, before:0, after:3 }
+    assert compare(mark, all, 8) == Change { field: .Hit, before: 0, after: 3 }
     all.hit = 0
-    assert compare(mark, all, 8) == Change { field:.Status, before:0, after:5 }
+    assert compare(mark, all, 8) == Change { field: .Status, before: 0, after: 5 }
     all.status = .Ok
-    assert compare(mark, all, 8) == Change { field:.Reason, before:0, after:9 }
+    assert compare(mark, all, 8) == Change { field: .Reason, before: 0, after: 9 }
     all.reason = .Idle
-    assert compare(mark, all, 8) == Change { field:.State }
+    assert compare(mark, all, 8) == Change { field: .State }
     assert compare(mark, all, 7) == Change {}
     assert field_label(.Request) == "command.request"
     assert field_label(.State) == "state"
@@ -319,7 +319,7 @@ test "a candidate trace holds every step, state and withheld reply" {
         // Both replies answer commands the working rule did not send.
         let withheld = i == 3 || i == 7
         let step = world.step(if withheld { idle(e.tick) } else { e }, .Working)
-        expected.push(Moment { withheld, step, state:world.digest() })
+        expected.push(Moment { withheld, step, state: world.digest() })
     }
     assert pass.trace == expected
     assert pass.digest == world.digest()
@@ -380,7 +380,7 @@ test "a candidate's clock follows the recording through a withheld reply" {
 test "a malformed reply fails even where a candidate would withhold it" {
     let malformed = [
         reply(5, 1, 2), reply(5, 2, 1), reply(5, 0, 0), reply(2, 1, 1),
-        targets.Event { pointer:1, ..reply(5, 1, 1) }
+        targets.Event { pointer: 1, ..reply(5, 1, 1) }
     ]
     for bad in malformed {
         let t = record([present(1, 1), down(2, 140), up(3, 140), bad], [0, 0, 2, 0], .Faulty)
@@ -400,7 +400,7 @@ test "a malformed reply fails even where a candidate would withhold it" {
 test "a candidate that sent the same command must accept its reply" {
     // Skips the original pass, which would reject this reply first.
     let t = record([present(1, 1), down(2, 90), up(3, 90), reply(4, 1, 2)], [0, 0, 1, 0], .Working)
-    let p = try { let _ = run_candidate(t, read_marks(t, 4)?, .Faulty)?; Problem { code:"none" } } catch { Problem { code, cursor } => Problem { code, cursor } }
+    let p = try { let _ = run_candidate(t, read_marks(t, 4)?, .Faulty)?; Problem { code: "none" } } catch { Problem { code, cursor } => Problem { code, cursor } }
     assert p.code == "bad_reply"
     assert p.cursor == 4
 }

@@ -1,20 +1,20 @@
 namespace driver
 
-const SMALL: rend.View = rend.View { width:200, height:400, scale:3 }
+const SMALL: rend.View = rend.View { width: 200, height: 400, scale: 3 }
 
-priv fn put_case(path:str, name:str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+priv fn put_case(path: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
     std.sys.write_text(path, encode(fixture(name, SMALL)?))?
 }
 
 /// The code of the refusal, or `ok`.
-priv fn open_code(mut p:Playtest, path:str) -> str needs { std.sys.Fs } {
+priv fn open_code(mut p: Playtest, path: str) -> str needs { std.sys.Fs } {
     try { p.open_case(path)?.code } catch { PlayRefusal { code, .. } => code }
 }
 
-priv fn replayed(mut p:Playtest) -> RunOutput needs { std.test.Asserts } fails { PlayRefusal } {
+priv fn replayed(mut p: Playtest) -> RunOutput needs { std.test.Asserts } fails { PlayRefusal } {
     let before = std.json.encode(p.respond())
     let out = p.simulate(.Replay, p.rule, 2)?
-    let .Some(result) = out.run.clone() else { fail PlayRefusal { code:"no_run", message:"" } }
+    let .Some(result) = out.run.clone() else { fail PlayRefusal { code: "no_run", message: "" } }
     out.run = .None
     assert std.json.encode(out) == before
     assert result.cursor.to_u64() == p.cursor && result.count.to_u64() == p.events.len()
@@ -75,7 +75,7 @@ test "a failure under the working rule points just before it" {
 test "replay follows the cursor through prefixes, branches and resets" {
     provide { std.sys.MemFs } {
         put_case("bug.rendcase", "wrong-target")?
-        let p = playtest(rend.View { width:390, height:844 }, .Working)?
+        let p = playtest(rend.View { width: 390, height: 844 }, .Working)?
         assert replayed(mut p)?.count == 1
         let _ = p.open_case("bug.rendcase")?
         let full = std.json.encode(replayed(mut p)?)

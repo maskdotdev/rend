@@ -1,12 +1,12 @@
 namespace driver
 
-priv fn play_lines(rule:targets.Rule, scale:u32, input:str) -> Vec<PlayResponse>
+priv fn play_lines(rule: targets.Rule, scale: u32, input: str) -> Vec<PlayResponse>
     needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.test.Asserts }
     fails { std.Malformed, std.json.Bad } {
-    play_view(rend.View { width:390, height:844, scale }, rule, input)?
+    play_view(rend.View { width: 390, height: 844, scale }, rule, input)?
 }
 
-priv fn play_view(view:rend.View, rule:targets.Rule, input:str) -> Vec<PlayResponse>
+priv fn play_view(view: rend.View, rule: targets.Rule, input: str) -> Vec<PlayResponse>
     needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.test.Asserts }
     fails { std.Malformed, std.json.Bad } {
     std.sys.Stdio.Capture.clear_stdout()
@@ -49,10 +49,10 @@ test "advertised coordinates are physical and press their own control" {
         // The width decides what is clipped: nothing, most of B, or B entirely.
         for width in [390u32, 121, 100] {
             for scale in 1u32..=8u32 {
-                let view = rend.View { width, height:250, scale }
+                let view = rend.View { width, height: 250, scale }
                 let seen = play_view(view, .Working, r#"{"op":"observe"}"#)?
                 assert seen[0].view == view && seen[0].units.input == "physical" && seen[0].units.regions == "logical"
-                assert seen[0].regions[0].bounds == rend.Rect { x:80, y:240, w:std.num.min(80u32, width - 80), h:10 }
+                assert seen[0].regions[0].bounds == rend.Rect { x: 80, y: 240, w: std.num.min(80u32, width - 80), h: 10 }
                 assert seen[0].actions.len() == (if width == 100 { 1u64 } else { 2 })
                 for a in seen[0].actions {
                     assert a.enabled
@@ -96,16 +96,16 @@ test "a modal blocks every control at each scale" {
 
 test "visible points find the only gap between covers" {
     for scale in 1u32..=8u32 {
-        let ui = rend.open(rend.View { width:100, height:100, scale })
-        let under = rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:100, h:100 } }
+        let ui = rend.open(rend.View { width: 100, height: 100, scale })
+        let under = rend.Region { id: 1, bounds: rend.Rect { x: 0, y: 0, w: 100, h: 100 } }
         ui.present(1, [
             under,
-            rend.Region { id:2, bounds:rend.Rect { x:0, y:0, w:60, h:100 } },
-            rend.Region { id:3, bounds:rend.Rect { x:61, y:0, w:39, h:100 } },
-            rend.Region { id:4, bounds:rend.Rect { x:0, y:0, w:100, h:99 }, blocks:true },
+            rend.Region { id: 2, bounds: rend.Rect { x: 0, y: 0, w: 60, h: 100 } },
+            rend.Region { id: 3, bounds: rend.Rect { x: 61, y: 0, w: 39, h: 100 } },
+            rend.Region { id: 4, bounds: rend.Rect { x: 0, y: 0, w: 100, h: 99 }, blocks: true },
         ])
-        let at = visible_point(ui, under) ?? PlayPoint { x:0, y:0 }
-        assert at == PlayPoint { x:60 * scale + scale / 2, y:99 * scale + scale / 2 }
+        let at = visible_point(ui, under) ?? PlayPoint { x: 0, y: 0 }
+        assert at == PlayPoint { x: 60 * scale + scale / 2, y: 99 * scale + scale / 2 }
         assert ui.hit(at.x, at.y) == 1
         assert visible_point(ui, ui.regions[3]).is_none()
     }
@@ -309,27 +309,27 @@ test "every reply names the rule, the pointer and the failure count" {
 }
 
 /// A session showing `regions` as frame 2.
-priv fn play_regions(regions:[rend.Region], scale:u32) -> Playtest needs { std.test.Asserts } fails { PlayRefusal } {
-    let p = playtest(rend.View { width:100, height:100, scale }, .Working)?
+priv fn play_regions(regions: [rend.Region], scale: u32) -> Playtest needs { std.test.Asserts } fails { PlayRefusal } {
+    let p = playtest(rend.View { width: 100, height: 100, scale }, .Working)?
     assert p.world.ui.present(2, regions).reason == .Presented
     p
 }
 
-priv fn refused_tap(mut p:Playtest, target:u32) -> PlayRefusal {
+priv fn refused_tap(mut p: Playtest, target: u32) -> PlayRefusal {
     try {
         let out = p.tap(target, .None, .None)?
-        PlayRefusal { code:out.code, message:"" }
+        PlayRefusal { code: out.code, message: "" }
     } catch { PlayRefusal { code, message, event } => PlayRefusal { code, message, event } }
 }
 
 test "observe and tap share the first hittable region of a split control" {
     // Control 1 has a covered part, a half covered part and an open part, in that order.
     let parts = [
-        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 } },
-        rend.Region { id:2, bounds:rend.Rect { x:80, y:80, w:20, h:20 } },
-        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
-        rend.Region { id:1, bounds:rend.Rect { x:0, y:60, w:20, h:20 } },
-        rend.Region { id:9, bounds:rend.Rect { x:0, y:0, w:50, h:20 }, blocks:true },
+        rend.Region { id: 1, bounds: rend.Rect { x: 0, y: 0, w: 20, h: 20 } },
+        rend.Region { id: 2, bounds: rend.Rect { x: 80, y: 80, w: 20, h: 20 } },
+        rend.Region { id: 1, bounds: rend.Rect { x: 40, y: 0, w: 20, h: 20 } },
+        rend.Region { id: 1, bounds: rend.Rect { x: 0, y: 60, w: 20, h: 20 } },
+        rend.Region { id: 9, bounds: rend.Rect { x: 0, y: 0, w: 50, h: 20 }, blocks: true },
     ]
     for scale in 1u32..=8u32 {
         let p = play_regions(parts, scale)?
@@ -352,10 +352,10 @@ test "observe and tap share the first hittable region of a split control" {
 
 test "a split control is blocked only when every part is covered" {
     let parts = [
-        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 } },
-        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
-        rend.Region { id:9, bounds:rend.Rect { x:0, y:0, w:100, h:20 }, blocks:true },
-        rend.Region { id:9, bounds:rend.Rect { x:0, y:50, w:100, h:20 }, blocks:true },
+        rend.Region { id: 1, bounds: rend.Rect { x: 0, y: 0, w: 20, h: 20 } },
+        rend.Region { id: 1, bounds: rend.Rect { x: 40, y: 0, w: 20, h: 20 } },
+        rend.Region { id: 9, bounds: rend.Rect { x: 0, y: 0, w: 100, h: 20 }, blocks: true },
+        rend.Region { id: 9, bounds: rend.Rect { x: 0, y: 50, w: 100, h: 20 }, blocks: true },
     ]
     let p = play_regions(parts, 1)?
     let seen = p.observe(0)?
@@ -378,8 +378,8 @@ test "a split control is blocked only when every part is covered" {
 
 test "a control that shares its ID with a panel can still be tapped" {
     let p = play_regions([
-        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 }, blocks:true },
-        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
+        rend.Region { id: 1, bounds: rend.Rect { x: 0, y: 0, w: 20, h: 20 }, blocks: true },
+        rend.Region { id: 1, bounds: rend.Rect { x: 40, y: 0, w: 20, h: 20 } },
     ], 1)?
     let seen = p.observe(0)?
     assert seen.actions.len() == 1 && seen.actions[0].enabled && seen.actions[0].x == Option.Some(50u32)
@@ -387,14 +387,14 @@ test "a control that shares its ID with a panel can still be tapped" {
 }
 
 test "seeking across marks matches a full replay" {
-    let p = playtest(rend.View { width:390, height:844 }, .Working)?
+    let p = playtest(rend.View { width: 390, height: 844 }, .Working)?
     let twin = targets.open(p.world.ui.view)
     let states: Vec<u64> = [twin.digest()]
     twin.step(p.events[0], .Working)
     states.push(twin.digest())
     for i in 1u32..=1100u32 {
-        let e = targets.Event { tick:i, kind:.Down, frame:1, pointer:1, x:140, y:270 }
-        let round = [e, targets.Event { kind:.Up, ..e }, targets.Event { tick:i, kind:.Reply, request:i, target:2 }]
+        let e = targets.Event { tick: i, kind: .Down, frame: 1, pointer: 1, x: 140, y: 270 }
+        let round = [e, targets.Event { kind: .Up, ..e }, targets.Event { tick: i, kind: .Reply, request: i, target: 2 }]
         let _ = p.commit(round, [])?
         for step in round {
             twin.step(step, .Working)
@@ -422,9 +422,9 @@ test "seeking across marks matches a full replay" {
 }
 
 test "a warm reset keeps its history buffers" {
-    let p = playtest(rend.View { width:390, height:844 }, .Working)?
+    let p = playtest(rend.View { width: 390, height: 844 }, .Working)?
     let ticks = Vec.with_capacity<targets.Event>(4096)
-    for i in 1u32..=4096u32 { ticks.push(targets.Event { tick:i, kind:.Tick }) }
+    for i in 1u32..=4096u32 { ticks.push(targets.Event { tick: i, kind: .Tick }) }
     let _ = p.commit(ticks, [])?
     let room = p.events.cap()
     p.restart()?
@@ -495,7 +495,7 @@ test "play answers each split line before reading more" {
         let last = "{\"op\":\"observe\"}"
         std.sys.Stdio.Capture.feed_text("${first}${last}")
         provide { DripStdio } {
-            assert play(rend.View { width:390, height:844, scale:1 }, .Working) == 0
+            assert play(rend.View { width: 390, height: 844, scale: 1 }, .Working) == 0
         }
         let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
         assert lines.len() == 2
@@ -513,7 +513,7 @@ test "play stops cleanly when the reader is gone" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs } {
         std.sys.Stdio.Capture.feed_text("{\"op\":\"observe\"}\n{\"op\":\"observe\"}\n")
         provide { ClosedStdout } {
-            assert play(rend.View { width:390, height:844, scale:1 }, .Working) == 0
+            assert play(rend.View { width: 390, height: 844, scale: 1 }, .Working) == 0
         }
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
@@ -523,7 +523,7 @@ priv layer ClosedStdout: std.sys.Stdio needs { std.sys.Stdio } {
     fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
     fn write_out(bytes: [u8]) fails { std.sys.IoError } {
         let _ = bytes
-        fail std.sys.IoError { kind:.BrokenPipe, path:"<stdout>" }
+        fail std.sys.IoError { kind: .BrokenPipe, path: "<stdout>" }
     }
     fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
     fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
@@ -554,7 +554,7 @@ test "play bounds history and seeks across all of it" {
 
 test "play refuses an invalid view on stderr" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs } {
-        assert play(rend.View { width:0, height:844, scale:1 }, .Working) == 2
+        assert play(rend.View { width: 0, height: 844, scale: 1 }, .Working) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert !std.sys.Stdio.Capture.stderr_text()?.is_empty()
     }

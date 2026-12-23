@@ -1,34 +1,34 @@
 namespace driver
 
 priv fn sample_tape() -> Tape {
-    let view = rend.View { width:390, height:844 }
-    let up = Action { tick:2, kind:"up", frame:1, pointer:1, x:140, y:260 }
+    let view = rend.View { width: 390, height: 844 }
+    let up = Action { tick: 2, kind: "up", frame: 1, pointer: 1, x: 140, y: 260 }
     let row = Row {
-        seq:1, event:up, expected:2, hit:2, activated:2, request:1, target:1,
-        reason:"activated", status:"ok", state:"18446744073709551615"
+        seq: 1, event: up, expected: 2, hit: 2, activated: 2, request: 1, target: 1,
+        reason: "activated", status: "ok", state: "18446744073709551615"
     }
     let events: Vec<targets.Event> = []
     let checkpoints: Vec<Checkpoint> = []
     Tape {
-        data:Case {
-            version:1, game:"targets-v1", rule:"faulty", view, count:1,
-            rows:[row], checkpoints, checksum:"1"
+        data: Case {
+            version: 1, game: "targets-v1", rule: "faulty", view, count: 1,
+            rows: [row], checkpoints, checksum: "1"
         },
-        events, rule:.Faulty
+        events, rule: .Faulty
     }
 }
 
 priv fn failed_report() -> Report {
     Report {
-        cursor:1, repeats:1, first_failure:1, expected:2, actual:1,
-        changed_field:"", commands:1, digest:18446744073709551615
+        cursor: 1, repeats: 1, first_failure: 1, expected: 2, actual: 1,
+        changed_field: "", commands: 1, digest: 18446744073709551615
     }
 }
 
 priv fn fixed_report() -> Report {
     Report {
-        cursor:1, repeats:100, first_change:1, changed_field:"command.target", before:1, after:2,
-        withheld:1, commands:1, digest:7
+        cursor: 1, repeats: 100, first_change: 1, changed_field: "command.target", before: 1, after: 2,
+        withheld: 1, commands: 1, digest: 7
     }
 }
 
@@ -72,9 +72,9 @@ test "run JSON keeps its public fields" {
 }
 
 test "a snapshot shows the event and every region" {
-    let world = targets.open(rend.View { width:390, height:844 })
-    world.ui.regions.push(rend.Region { id:1, bounds:rend.Rect { x:80, y:240, w:80, h:80 } })
-    world.ui.regions.push(rend.Region { id:3, bounds:rend.Rect { x:0, y:200, w:390, h:300 }, blocks:true })
+    let world = targets.open(rend.View { width: 390, height: 844 })
+    world.ui.regions.push(rend.Region { id: 1, bounds: rend.Rect { x: 80, y: 240, w: 80, h: 80 } })
+    world.ui.regions.push(rend.Region { id: 3, bounds: rend.Rect { x: 0, y: 200, w: 390, h: 300 }, blocks: true })
     let out = snapshot_output(sample_tape(), .Seek, 1, world.clone(), "next")
     let text = snapshot_text(out)
     assert text.contains("up at 140,260, tick 2, frame 1, pointer 1")
@@ -124,7 +124,7 @@ test "help succeeds as text and JSON" {
 }
 
 /// Sends help lines to a real session and counts the answers that worked.
-priv fn accepted_lines(lines:Vec<str>) -> u64
+priv fn accepted_lines(lines: Vec<str>) -> u64
     needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Clock, std.test.Asserts }
     fails { std.Malformed } {
     std.sys.Stdio.Capture.clear_stdout()
@@ -172,29 +172,29 @@ test "retry help covers defaults, your own fix and withheld replies" {
     }
 }
 
-priv fn touch(tick:u32, kind:targets.Kind, frame:u32, x:u32, y:u32) -> targets.Event {
-    targets.Event { tick, kind, frame, pointer:1, x, y }
+priv fn touch(tick: u32, kind: targets.Kind, frame: u32, x: u32, y: u32) -> targets.Event {
+    targets.Event { tick, kind, frame, pointer: 1, x, y }
 }
 
-priv fn shown(tick:u32, frame:u32, modal:bool) -> targets.Event {
-    targets.Event { tick, kind:.Present, frame, modal }
+priv fn shown(tick: u32, frame: u32, modal: bool) -> targets.Event {
+    targets.Event { tick, kind: .Present, frame, modal }
 }
 
 /// Explains a case whose last event expects `wanted` and gets something else.
-priv fn explain_last(scale:u32, events:[targets.Event], wanted:u32) -> ExplainOutput fails { Problem } {
+priv fn explain_last(scale: u32, events: [targets.Event], wanted: u32) -> ExplainOutput fails { Problem } {
     let expected: Vec<u32> = []
     for _ in 1..events.len() { expected.push(0) }
     expected.push(wanted)
-    let t = capture(rend.View { width:390, height:844, scale }, events, expected, .Working)?
+    let t = capture(rend.View { width: 390, height: 844, scale }, events, expected, .Working)?
     let r = run(t, .Working, t.data.count, 1)?
     explain_output(t, r.first_failure, t.data.count, "next")?
 }
 
-priv fn ids(areas:[rend.Region]) -> Vec<u32> { [area.id for area in areas] }
+priv fn ids(areas: [rend.Region]) -> Vec<u32> { [area.id for area in areas] }
 
 test "a bad tap shows the regions under it at every scale" {
     for scale in 1u32..=8u32 {
-        let t = fixture("wrong-target", rend.View { width:390, height:844, scale })?
+        let t = fixture("wrong-target", rend.View { width: 390, height: 844, scale })?
         let e = explain_output(t, 3, t.data.count, "next")?
         assert e.x == 140 * scale && e.y == 270 * scale
         assert e.logical_x == 140 && e.logical_y == 270
@@ -231,7 +231,7 @@ test "point evidence covers misses, panels, stale touches and dropped frames" {
     assert stale.shown_frame == 2 && stale.frame == 1 && stale.top_at_point == 2
     assert explain_text(stale).contains("in frame 2 at logical 140,270. The touch was for frame 1\n")
 
-    let lost = targets.Event { tick:3, kind:.Drop, frame:2, modal:true }
+    let lost = targets.Event { tick: 3, kind: .Drop, frame: 2, modal: true }
     let dropped = explain_last(1, [shown(1, 1, false), press, lost, touch(4, .Up, 1, 140, 270)], 1)?
     assert dropped.shown_frame == 1 && ids(dropped.under_point) == [1u32, 2]
 
@@ -241,7 +241,7 @@ test "point evidence covers misses, panels, stale touches and dropped frames" {
 }
 
 test "point evidence is left out when the event isn't a touch" {
-    let e = explain_last(1, [shown(1, 1, false), targets.Event { tick:2, kind:.Tick }], 2)?
+    let e = explain_last(1, [shown(1, 1, false), targets.Event { tick: 2, kind: .Tick }], 2)?
     assert e.first_failure == 2 && e.shown_frame == 0 && e.under_point.is_empty()
     let text = explain_text(e)
     assert text.contains("tick, tick 2\n") && !text.contains("at point")
@@ -249,10 +249,10 @@ test "point evidence is left out when the event isn't a touch" {
 
 priv fn found_failure() -> SearchResult fails { Problem } {
     SearchResult {
-        stats:Exploration {
-            seed:4, trials:1000, completed:6, events:240, commands:31, failing_seed:9, original:57, reduced:3
+        stats: Exploration {
+            seed: 4, trials: 1000, completed: 6, events: 240, commands: 31, failing_seed: 9, original: 57, reduced: 3
         },
-        failure:.Some(fixture("wrong-target", rend.View { width:390, height:844 })?)
+        failure: .Some(fixture("wrong-target", rend.View { width: 390, height: 844 })?)
     }
 }
 
@@ -277,7 +277,7 @@ test "explore reports the reduced failure apart from the search" {
 }
 
 test "a passing explore suggests seeds it hasn't played" {
-    let stats = Exploration { seed:4294967290, trials:10, completed:10, events:400, commands:52 }
+    let stats = Exploration { seed: 4294967290, trials: 10, completed: 10, events: 400, commands: 52 }
     let out = explore_output(.Working, SearchResult { stats }, "unused.rendcase")?
     assert out.ok && out.code == "passed" && out.file == "" && out.first_failure == 0
     assert out.next == "./rend explore --seed 4 --trials 10 --rule working"

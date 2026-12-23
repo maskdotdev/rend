@@ -2,12 +2,12 @@ namespace driver
 
 /// A physical pixel, as contacts use.
 @derive(Copy, Eq)
-priv struct PlayPoint { x:u32, y:u32 }
+priv struct PlayPoint { x: u32, y: u32 }
 
 /// A physical pixel where a touch hits `r`, or nothing if `r` is a panel or fully covered.
 /// If any part of `r` shows, one showing cell starts at its left or a cover's right edge, and
 /// at its top or a cover's bottom edge.
-priv fn visible_point(ui:rend.Session, r:rend.Region) -> Option<PlayPoint> {
+priv fn visible_point(ui: rend.Session, r: rend.Region) -> Option<PlayPoint> {
     if r.blocks { return .None }
     let b = r.bounds
     let scale = ui.view.scale
@@ -23,18 +23,18 @@ priv fn visible_point(ui:rend.Session, r:rend.Region) -> Option<PlayPoint> {
                 right = nearer(right, x, o.bounds.x, o.bounds.w)
                 bottom = nearer(bottom, y, o.bounds.y, o.bounds.h)
             }
-            return .Some(PlayPoint { x:middle(x, right, scale), y:middle(y, bottom, scale) })
+            return .Some(PlayPoint { x: middle(x, right, scale), y: middle(y, bottom, scale) })
         }
     }
     .None
 }
 
 /// The closest edge of `start..start + size` past `from`, or `limit`.
-priv fn nearer(limit:u32, from:u32, start:u32, size:u32) -> u32 {
+priv fn nearer(limit: u32, from: u32, start: u32, size: u32) -> u32 {
     if start > from { return std.num.min(limit, start) }
     if start + size > from { return std.num.min(limit, start + size) }
     limit
 }
 
 /// The physical pixel in the middle of the logical span `from..to`.
-priv fn middle(from:u32, to:u32, scale:u32) -> u32 { (from + to) * scale / 2 }
+priv fn middle(from: u32, to: u32, scale: u32) -> u32 { (from + to) * scale / 2 }

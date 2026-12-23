@@ -1,8 +1,8 @@
 namespace driver
 
 /// Replaces the session with a verified case, at its last event. A refusal changes nothing.
-fn Playtest.open_case(mut p:Playtest, path:str) -> PlayResponse needs { std.sys.Fs } fails { PlayRefusal } {
-    if path.contains("\0") { fail PlayRefusal { code:"bad_path", message:"path must not contain a NUL" } }
+fn Playtest.open_case(mut p: Playtest, path: str) -> PlayResponse needs { std.sys.Fs } fails { PlayRefusal } {
+    if path.contains("\0") { fail PlayRefusal { code: "bad_path", message: "path must not contain a NUL" } }
     let tape = try { load_case(path)? } catch {
         Refusal { code, message, .. } => { fail PlayRefusal { code, message } }
         Problem { code, cursor } => { fail case_refusal(Problem { code, cursor }) }
@@ -19,9 +19,9 @@ fn Playtest.open_case(mut p:Playtest, path:str) -> PlayResponse needs { std.sys.
 }
 
 /// Runs the applied events `repeat` times, each from a fresh world. The session stays as it is.
-fn Playtest.simulate(mut p:Playtest, verb:Verb, rule:targets.Rule, repeat:u32) -> PlayResponse fails { PlayRefusal } {
+fn Playtest.simulate(mut p: Playtest, verb: Verb, rule: targets.Rule, repeat: u32) -> PlayResponse fails { PlayRefusal } {
     if repeat == 0 || repeat > MAX_REPEATS {
-        fail PlayRefusal { code:"out_of_range", message:"repeat must be 1 to ${MAX_REPEATS}" }
+        fail PlayRefusal { code: "out_of_range", message: "repeat must be 1 to ${MAX_REPEATS}" }
     }
     let cursor = p.cursor.to_u32()
     let result = try {
@@ -39,12 +39,12 @@ fn Playtest.simulate(mut p:Playtest, verb:Verb, rule:targets.Rule, repeat:u32) -
 }
 
 /// The request to send after a run: look around, try the fix, or stop just before the failure.
-priv fn next_request(rule:targets.Rule, first_failure:u32) -> str {
+priv fn next_request(rule: targets.Rule, first_failure: u32) -> str {
     if first_failure == 0 { return r#"{"op":"observe"}"# }
     if rule == .Faulty { return r#"{"op":"retry","candidate":"working","repeat":100}"# }
     "{\"op\":\"seek\",\"cursor\":${first_failure - 1}}"
 }
 
-priv fn case_refusal(p:Problem) -> PlayRefusal {
-    PlayRefusal { code:p.code.clone(), message:problem_message(p), event:p.cursor }
+priv fn case_refusal(p: Problem) -> PlayRefusal {
+    PlayRefusal { code: p.code.clone(), message: problem_message(p), event: p.cursor }
 }

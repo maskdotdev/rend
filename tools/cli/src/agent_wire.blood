@@ -6,53 +6,53 @@ namespace driver
 @std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
 priv enum PlayRequest {
     /// `failure_offset` is how many failures to skip, from 0 (the default) to `failure_count`.
-    Observe { failure_offset:Option<u32> },
-    Tap { target:u32, frame:Option<u32>, tick:Option<u32> },
-    Down { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
-    Up { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
-    Present { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
-    Drop { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
-    Cancel { tick:Option<u32> },
-    Suspend { tick:Option<u32> },
-    Resume { tick:Option<u32> },
-    Tick { tick:Option<u32> },
-    Disconnect { tick:Option<u32> },
-    Reconnect { tick:Option<u32> },
-    Reply { request:Option<u32>, target:Option<u32>, tick:Option<u32> },
+    Observe { failure_offset: Option<u32> },
+    Tap { target: u32, frame: Option<u32>, tick: Option<u32> },
+    Down { x: u32, y: u32, frame: Option<u32>, pointer: Option<u32>, tick: Option<u32> },
+    Up { x: u32, y: u32, frame: Option<u32>, pointer: Option<u32>, tick: Option<u32> },
+    Present { modal: Option<bool>, frame: Option<u32>, tick: Option<u32> },
+    Drop { modal: Option<bool>, frame: Option<u32>, tick: Option<u32> },
+    Cancel { tick: Option<u32> },
+    Suspend { tick: Option<u32> },
+    Resume { tick: Option<u32> },
+    Tick { tick: Option<u32> },
+    Disconnect { tick: Option<u32> },
+    Reconnect { tick: Option<u32> },
+    Reply { request: Option<u32>, target: Option<u32>, tick: Option<u32> },
     /// `expected` holds the target each event must emit, or 0 for no command. Without it,
     /// each event must emit what the UI activates while a command can be sent.
-    Batch { events:Vec<Action>, expected:Option<Vec<u32>> },
-    Seek { cursor:u32 },
+    Batch { events: Vec<Action>, expected: Option<Vec<u32>> },
+    Seek { cursor: u32 },
     Reset,
-    Save { path:str },
+    Save { path: str },
     /// Replaces the session with a saved case, at its last event.
-    Open { path:str },
+    Open { path: str },
     /// Runs the events up to the cursor under the session's own rule, once by default.
-    Replay { repeat:Option<u32> },
+    Replay { repeat: Option<u32> },
     /// Runs the same events under `candidate`, which is `working` or `faulty`.
-    Retry { candidate:Option<str>, repeat:Option<u32> },
+    Retry { candidate: Option<str>, repeat: Option<u32> },
     Quit,
 }
 
 /// Which pixels each group of coordinates counts. `view.scale` physical pixels make a logical one.
 @derive(std.Json)
-priv struct PlayUnits { view:str = "logical", regions:str = "logical", input:str = "physical", actions:str = "physical" }
+priv struct PlayUnits { view: str = "logical", regions: str = "logical", input: str = "physical", actions: str = "physical" }
 
 @derive(Copy, std.Json)
-priv struct PlayRegion { id:u32, bounds:rend.Rect, blocks:bool, blocked:bool }
+priv struct PlayRegion { id: u32, bounds: rend.Rect, blocks: bool, blocked: bool }
 
 /// One control, however many regions share its ID. A tap on `target` lands exactly at `x` and `y`.
 /// `code` is `ok`, or the reason that tap would be refused now.
 @derive(std.Json)
 priv struct PlayAction {
-    op:str, target:u32, enabled:bool, code:str,
-    @std.Json(omit_empty) x:Option<u32>,
-    @std.Json(omit_empty) y:Option<u32>,
+    op: str, target: u32, enabled: bool, code: str,
+    @std.Json(omit_empty) x: Option<u32>,
+    @std.Json(omit_empty) y: Option<u32>,
 }
 
 /// An activation or a failed expectation. `request` and `target` are 0 when no command was sent.
 @derive(std.Json)
-priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expected:u32 }
+priv struct PlayCommand { cursor: u32, status: str, request: u32, target: u32, expected: u32 }
 
 /// `ok:false` means the request was refused and nothing changed. With `ok:true`, `code` is `ok`,
 /// `offline` or `pending` for a denied command, or `diverged` when this request emitted a target
@@ -68,25 +68,25 @@ priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expec
 /// `run.ok:false` in an accepted request. `run.next` is a request line to send next.
 @derive(std.Json)
 priv struct PlayResponse {
-    version:u32, ok:bool, code:str,
-    @std.Json(omit_empty) message:str,
-    assertion_passed:bool, first_failure:u32, failure_count:u32, rule:str,
-    cursor:u32, history:u32, tick:u32, frame:u32, held:u32, pointer:u32, suspended:bool,
-    connected:bool, issued:u32, pending:u32, acknowledged:u32,
-    @std.Json(omit_empty) event:Option<u32>,
-    @std.Json(omit_empty) reason:Option<str>,
-    @std.Json(omit_empty) hit:Option<u32>,
-    @std.Json(omit_empty) activated:Option<u32>,
-    @std.Json(omit_empty) request:Option<u32>,
-    @std.Json(omit_empty) target:Option<u32>,
-    @std.Json(omit_empty) expected:Option<u32>,
-    @std.Json(omit_empty) path:str,
-    @std.Json(omit_empty) commands:Vec<PlayCommand>,
-    @std.Json(omit_empty) failures:Vec<PlayCommand>,
-    @std.Json(omit_empty) actions:Vec<PlayAction>,
-    @std.Json(omit_empty) run:Option<RunOutput>,
-    view:rend.View, units:PlayUnits, regions:Vec<PlayRegion>,
+    version: u32, ok: bool, code: str,
+    @std.Json(omit_empty) message: str,
+    assertion_passed: bool, first_failure: u32, failure_count: u32, rule: str,
+    cursor: u32, history: u32, tick: u32, frame: u32, held: u32, pointer: u32, suspended: bool,
+    connected: bool, issued: u32, pending: u32, acknowledged: u32,
+    @std.Json(omit_empty) event: Option<u32>,
+    @std.Json(omit_empty) reason: Option<str>,
+    @std.Json(omit_empty) hit: Option<u32>,
+    @std.Json(omit_empty) activated: Option<u32>,
+    @std.Json(omit_empty) request: Option<u32>,
+    @std.Json(omit_empty) target: Option<u32>,
+    @std.Json(omit_empty) expected: Option<u32>,
+    @std.Json(omit_empty) path: str,
+    @std.Json(omit_empty) commands: Vec<PlayCommand>,
+    @std.Json(omit_empty) failures: Vec<PlayCommand>,
+    @std.Json(omit_empty) actions: Vec<PlayAction>,
+    @std.Json(omit_empty) run: Option<RunOutput>,
+    view: rend.View, units: PlayUnits, regions: Vec<PlayRegion>,
 }
 
 /// `event` is the 1-based position of the refused event in its request, case file or run, or 0.
-priv struct PlayRefusal { code:str, message:str, event:u32 = 0 }
+priv struct PlayRefusal { code: str, message: str, event: u32 = 0 }

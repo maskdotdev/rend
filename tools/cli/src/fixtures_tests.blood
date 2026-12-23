@@ -2,15 +2,15 @@ namespace driver
 
 priv fn fixture_views() -> Vec<rend.View> {
     [
-        rend.View { width:390, height:844, scale:1 },
-        rend.View { width:390, height:844, scale:2 },
-        rend.View { width:1280, height:720, scale:1 },
+        rend.View { width: 390, height: 844, scale: 1 },
+        rend.View { width: 390, height: 844, scale: 2 },
+        rend.View { width: 1280, height: 720, scale: 1 },
     ]
 }
 
 // Compares every row with literal targets, then checks the last checkpoint.
 priv fn check_fixture(
-    name:str, rule:targets.Rule, wanted:[u32], sent:[u32], pending:u32, acknowledged:u32
+    name: str, rule: targets.Rule, wanted: [u32], sent: [u32], pending: u32, acknowledged: u32
 ) needs { std.test.Asserts } fails { Problem } {
     for view in fixture_views() {
         let tape = fixture(name, view)?
@@ -124,11 +124,11 @@ test "long session does UI work on every tick and sends 240 commands" {
 }
 
 test "unknown names and invalid views are refused" {
-    let view = rend.View { width:390, height:844, scale:1 }
+    let view = rend.View { width: 390, height: 844, scale: 1 }
     let unknown = try { fixture("matching ", view)?
         "accepted" } catch { Problem { code, .. } => code }
     assert unknown == "unknown_fixture"
-    let invalid = try { fixture("matching", rend.View { width:0, height:844, scale:1 })?
+    let invalid = try { fixture("matching", rend.View { width: 0, height: 844, scale: 1 })?
         "accepted" } catch { Problem { code, .. } => code }
     assert invalid == "invalid_view"
 }

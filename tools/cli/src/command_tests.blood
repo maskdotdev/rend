@@ -1,6 +1,6 @@
 namespace driver
 
-priv fn refused_code(args:[str]) -> str {
+priv fn refused_code(args: [str]) -> str {
     try {
         parse_args(args)?
         "accepted"
@@ -29,7 +29,7 @@ test "replay options work in any order" {
 test "defaults are a phone view, one run and the working rule" {
     let record = parse_args(["record", "wrong-target", "bug.rendcase"])?
     assert record.fixture == "wrong-target" && record.file == "bug.rendcase"
-    assert record.view == rend.View { width:390, height:844, scale:1 }
+    assert record.view == rend.View { width: 390, height: 844, scale: 1 }
     let retry = parse_args(["--json", "retry", "bug.rendcase"])?
     assert retry.json && retry.repeats == 1
     assert retry.rule == .Working

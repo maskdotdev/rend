@@ -1,38 +1,38 @@
 namespace driver
 
-priv fn codec_view() -> rend.View { rend.View { width:390, height:844, scale:3 } }
+priv fn codec_view() -> rend.View { rend.View { width: 390, height: 844, scale: 3 } }
 
 // Tap the overlapping part of B, wait past two interval checkpoints, then accept the reply.
-priv fn codec_events(answered:u32) -> Vec<targets.Event> {
+priv fn codec_events(answered: u32) -> Vec<targets.Event> {
     let scale = codec_view().scale
     let events: Vec<targets.Event> = []
-    events.push(targets.Event { tick:1, kind:.Present, frame:1 })
-    events.push(targets.Event { tick:2, kind:.Down, frame:1, pointer:1, x:130 * scale, y:250 * scale })
-    events.push(targets.Event { tick:3, kind:.Up, frame:1, pointer:1, x:130 * scale, y:250 * scale })
-    for i in 4u32..=250u32 { events.push(targets.Event { tick:i, kind:.Tick }) }
-    events.push(targets.Event { tick:251, kind:.Reply, request:1, target:answered })
+    events.push(targets.Event { tick: 1, kind: .Present, frame: 1 })
+    events.push(targets.Event { tick: 2, kind: .Down, frame: 1, pointer: 1, x: 130 * scale, y: 250 * scale })
+    events.push(targets.Event { tick: 3, kind: .Up, frame: 1, pointer: 1, x: 130 * scale, y: 250 * scale })
+    for i in 4u32..=250u32 { events.push(targets.Event { tick: i, kind: .Tick }) }
+    events.push(targets.Event { tick: 251, kind: .Reply, request: 1, target: answered })
     events
 }
 
-priv fn codec_expected(count:u64) -> Vec<u32> {
+priv fn codec_expected(count: u64) -> Vec<u32> {
     let expected: Vec<u32> = []
     for i in 0..count { expected.push(if i == 2 { 2u32 } else { 0u32 }) }
     expected
 }
 
-priv fn codec_sample(rule:targets.Rule) -> Tape fails { Problem } {
+priv fn codec_sample(rule: targets.Rule) -> Tape fails { Problem } {
     let events = codec_events(if rule == .Working { 2u32 } else { 1u32 })
     capture(codec_view(), events, codec_expected(events.len()), rule)?
 }
 
-priv fn decode_outcome(source:str) -> str {
+priv fn decode_outcome(source: str) -> str {
     try {
         let _ = decode(source)?
         "ok"
     } catch { Problem { code, cursor } => "${code}@${cursor}" }
 }
 
-priv fn capture_outcome(view:rend.View, events:[targets.Event], expected:[u32]) -> str {
+priv fn capture_outcome(view: rend.View, events: [targets.Event], expected: [u32]) -> str {
     try {
         let _ = capture(view, events, expected, .Working)?
         "ok"
@@ -40,7 +40,7 @@ priv fn capture_outcome(view:rend.View, events:[targets.Event], expected:[u32]) 
 }
 
 // Encodes edited data under a checksum that matches it, so later checks are reached.
-priv fn recompute_checksum(mut data:Case) -> str fails { Problem } {
+priv fn recompute_checksum(mut data: Case) -> str fails { Problem } {
     data.checksum = ""
     data.checksum = case_checksum(data)?
     std.json.encode(data)
@@ -188,7 +188,7 @@ test "capture rejects inputs it could not replay" {
     assert capture_outcome(codec_view(), events, expected) == "ok"
     assert capture_outcome(codec_view(), none, nothing) == "bad_case@0"
     assert capture_outcome(codec_view(), events, nothing) == "bad_case@0"
-    assert capture_outcome(rend.View { width:0, height:844 }, events, expected) == "invalid_view@0"
+    assert capture_outcome(rend.View { width: 0, height: 844 }, events, expected) == "invalid_view@0"
     assert capture_outcome(codec_view(), codec_events(1), expected) == "bad_reply@251"
 }
 
@@ -205,11 +205,11 @@ test "unknown fields in nested interaction state cannot disappear during decodin
 const HIGHEST: u32 = 4294967295
 
 // Presents a frame at every event, alternating the modal. The last tick and frame are the highest.
-priv fn present_events(count:u32) -> Vec<targets.Event> {
+priv fn present_events(count: u32) -> Vec<targets.Event> {
     let events = Vec.with_capacity<targets.Event>(count.to_u64())
     for i in 0..count {
         let at = HIGHEST - (count - 1 - i)
-        events.push(targets.Event { tick:at, kind:.Present, frame:at, modal:i % 2 == 1 })
+        events.push(targets.Event { tick: at, kind: .Present, frame: at, modal: i % 2 == 1 })
     }
     events
 }
@@ -217,17 +217,17 @@ priv fn present_events(count:u32) -> Vec<targets.Event> {
 // Repeats both maps, so a checkpoint at every presentation differs from the sparse set.
 priv fn repeated_maps() -> Vec<targets.Event> {
     [
-        targets.Event { tick:1, kind:.Present, frame:1 },
-        targets.Event { tick:2, kind:.Present, frame:2 },
-        targets.Event { tick:3, kind:.Present, frame:3, modal:true },
-        targets.Event { tick:4, kind:.Present, frame:4, modal:true },
-        targets.Event { tick:5, kind:.Tick },
-        targets.Event { tick:6, kind:.Present, frame:5 },
-        targets.Event { tick:7, kind:.Tick },
+        targets.Event { tick: 1, kind: .Present, frame: 1 },
+        targets.Event { tick: 2, kind: .Present, frame: 2 },
+        targets.Event { tick: 3, kind: .Present, frame: 3, modal: true },
+        targets.Event { tick: 4, kind: .Present, frame: 4, modal: true },
+        targets.Event { tick: 5, kind: .Tick },
+        targets.Event { tick: 6, kind: .Present, frame: 5 },
+        targets.Event { tick: 7, kind: .Tick },
     ]
 }
 
-priv fn saved_cursors(data:Case) -> Vec<u32> { [saved.cursor for saved in data.checkpoints] }
+priv fn saved_cursors(data: Case) -> Vec<u32> { [saved.cursor for saved in data.checkpoints] }
 
 test "a full session of presentations is saved and opened" {
     let events = present_events(MAX_CASE_EVENTS.to_u32())
@@ -251,21 +251,21 @@ test "a full session of presentations is saved and opened" {
 
 test "the widest full case fits the size limit" {
     let event = Action {
-        tick:HIGHEST, kind:"disconnect", frame:HIGHEST, modal:false,
-        pointer:HIGHEST, x:HIGHEST, y:HIGHEST, request:HIGHEST, target:HIGHEST
+        tick: HIGHEST, kind: "disconnect", frame: HIGHEST, modal: false,
+        pointer: HIGHEST, x: HIGHEST, y: HIGHEST, request: HIGHEST, target: HIGHEST
     }
     let row = Row {
-        seq:65536, event, expected:HIGHEST, hit:HIGHEST, activated:HIGHEST,
-        request:HIGHEST, target:HIGHEST, reason:"activated", status:"bad_event", state:"18446744073709551615"
+        seq: 65536, event, expected: HIGHEST, hit: HIGHEST, activated: HIGHEST,
+        request: HIGHEST, target: HIGHEST, reason: "activated", status: "bad_event", state: "18446744073709551615"
     }
-    let bounds = rend.Rect { x:HIGHEST, y:HIGHEST, w:HIGHEST, h:HIGHEST }
-    let layer = rend.Region { id:HIGHEST, bounds }
+    let bounds = rend.Rect { x: HIGHEST, y: HIGHEST, w: HIGHEST, h: HIGHEST }
+    let layer = rend.Region { id: HIGHEST, bounds }
     let ui = rend.Session {
-        view:rend.View { width:HIGHEST, height:HIGHEST, scale:HIGHEST },
-        frame:HIGHEST, held:HIGHEST, pointer:HIGHEST, regions:[layer, layer, layer]
+        view: rend.View { width: HIGHEST, height: HIGHEST, scale: HIGHEST },
+        frame: HIGHEST, held: HIGHEST, pointer: HIGHEST, regions: [layer, layer, layer]
     }
     let world = targets.World {
-        ui, tick:HIGHEST, connected:false, issued:HIGHEST, pending:HIGHEST, acknowledged:HIGHEST
+        ui, tick: HIGHEST, connected: false, issued: HIGHEST, pending: HIGHEST, acknowledged: HIGHEST
     }
     let empty = codec_sample(.Working)?.data
     empty.rows.clear()
@@ -274,7 +274,7 @@ test "the widest full case fits the size limit" {
     // The start, both maps and the last event, plus one checkpoint per interval.
     let most = MAX_CASE_EVENTS / CHECKPOINT_INTERVAL.to_u64() + 4
     let row_bytes = std.json.encode(row).len() + 1
-    let saved_bytes = std.json.encode(Checkpoint { cursor:65536, world }).len() + 1
+    let saved_bytes = std.json.encode(Checkpoint { cursor: 65536, world }).len() + 1
     assert row_bytes < 370
     assert most * saved_bytes < 524288
     // The other fields can grow by at most 100 bytes from this sample.
@@ -283,10 +283,10 @@ test "the widest full case fits the size limit" {
 
 test "contacts with the highest field values are preserved" {
     let events: Vec<targets.Event> = [
-        targets.Event { tick:HIGHEST - 1, kind:.Present, frame:HIGHEST },
-        targets.Event { tick:HIGHEST, kind:.Down, frame:HIGHEST, pointer:HIGHEST, x:390, y:750 },
-        targets.Event { tick:HIGHEST, kind:.Up, frame:HIGHEST, pointer:HIGHEST, x:HIGHEST, y:HIGHEST },
-        targets.Event { tick:HIGHEST, kind:.Down, frame:1, pointer:HIGHEST, x:HIGHEST, y:HIGHEST },
+        targets.Event { tick: HIGHEST - 1, kind: .Present, frame: HIGHEST },
+        targets.Event { tick: HIGHEST, kind: .Down, frame: HIGHEST, pointer: HIGHEST, x: 390, y: 750 },
+        targets.Event { tick: HIGHEST, kind: .Up, frame: HIGHEST, pointer: HIGHEST, x: HIGHEST, y: HIGHEST },
+        targets.Event { tick: HIGHEST, kind: .Down, frame: 1, pointer: HIGHEST, x: HIGHEST, y: HIGHEST },
     ]
     let expected = [HIGHEST for _ in events]
     let tape = capture(codec_view(), events, expected, .Working)?

@@ -1,13 +1,13 @@
 namespace driver
 
-priv struct Answer { text:str, exit:u8 = 0 }
+priv struct Answer { text: str, exit: u8 = 0 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } { run_cli(std.os.args()) }
 }
 
 /// Exit status: 0 worked, 1 a check failed, 2 the request couldn't run.
-pub fn run_cli(args:[str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+pub fn run_cli(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     try {
         let call = parse_args(args)?
         if call.verb == .Bench { return benchmark(call.json) }
@@ -22,7 +22,7 @@ pub fn run_cli(args:[str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
             let p = Problem { code, cursor }
             let next = if p.code == "out_of_range" { "./rend --help" } else { "./rend record matching new.rendcase" }
             report_error(asks_for_json(args), ErrorOutput {
-                code:p.code.clone(), cursor, message:problem_message(p), next:next.clone()
+                code: p.code.clone(), cursor, message: problem_message(p), next: next.clone()
             })
         },
         std.sys.IoError { .. } => {
@@ -32,7 +32,7 @@ pub fn run_cli(args:[str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Cloc
     }
 }
 
-priv fn report_error(json:bool, e:ErrorOutput) -> u8 needs { std.sys.Stdio } {
+priv fn report_error(json: bool, e: ErrorOutput) -> u8 needs { std.sys.Stdio } {
     if json {
         std.sys.Stdio.write_out("${std.json.encode(e)}\n") ?? std.sys.Stdio.eprintln("Rend couldn't write its output.")
     } else {
@@ -41,7 +41,7 @@ priv fn report_error(json:bool, e:ErrorOutput) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-priv fn answer_call(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_call(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     match call.verb {
         .Help | .Play | .Bench => {
             let text = if call.json { json_line(help_output()) } else { help_text(call.topic) }
@@ -57,20 +57,20 @@ priv fn answer_call(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refu
     }
 }
 
-priv fn json_line<T:std.Json>(value:T) -> str { "${std.json.encode(value)}\n" }
+priv fn json_line<T: std.Json>(value: T) -> str { "${std.json.encode(value)}\n" }
 
-priv fn answer_record(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_record(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     let tape = fixture(call.fixture, call.view)?
     save_case(call.file, encode(tape))?
     let out = RecordOutput {
-        game:tape.data.game.clone(), rule:tape.rule.label(), fixture:call.fixture.clone(),
-        file:call.file.clone(), count:tape.data.count, view:tape.data.view,
-        checksum:tape.data.checksum.clone(), next:"./rend replay ${shell_path(call.file)} --explain"
+        game: tape.data.game.clone(), rule: tape.rule.label(), fixture: call.fixture.clone(),
+        file: call.file.clone(), count: tape.data.count, view: tape.data.view,
+        checksum: tape.data.checksum.clone(), next: "./rend replay ${shell_path(call.file)} --explain"
     }
-    Answer { text:if call.json { json_line(out) } else { record_text(out) } }
+    Answer { text: if call.json { json_line(out) } else { record_text(out) } }
 }
 
-priv fn answer_run(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_run(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     let tape = load_case(call.file)?
     let cursor = pick_cursor(call, tape.data.count, tape.data.count)?
     let rule = if call.verb == .Retry { call.rule } else { tape.rule }
@@ -86,27 +86,27 @@ priv fn answer_run(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refus
     let out = run_output(tape, call.verb, rule, report, next)
     if call.explain { out.explanation = .Some(explain_output(tape, report.first_failure, cursor, next)?) }
     let exit = if out.ok { 0u8 } else { 1u8 }
-    Answer { text:if call.json { json_line(out) } else { run_text(out) }, exit }
+    Answer { text: if call.json { json_line(out) } else { run_text(out) }, exit }
 }
 
-priv fn answer_explain(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_explain(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     let tape = load_case(call.file)?
     let report = run(tape, tape.rule, tape.data.count, 1)?
     let path = shell_path(call.file)
     let next = if report.first_failure == 0 { "./rend inspect $path" } else { "./rend retry $path --candidate working" }
     let out = explain_output(tape, report.first_failure, tape.data.count, next)?
-    Answer { text:if call.json { json_line(out) } else { explain_text(out) } }
+    Answer { text: if call.json { json_line(out) } else { explain_text(out) } }
 }
 
-priv fn answer_snapshot(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_snapshot(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     let tape = load_case(call.file)?
     let count = tape.data.count
     let cursor = pick_cursor(call, count, if call.verb == .Step { 0 } else { count })?
     if call.verb == .Step {
         if cursor == count {
             fail Refusal {
-                code:"out_of_range", message:"There is no event after $cursor. This case has $count events.",
-                next:"./rend inspect ${shell_path(call.file)}"
+                code: "out_of_range", message: "There is no event after $cursor. This case has $count events.",
+                next: "./rend inspect ${shell_path(call.file)}"
             }
         }
         cursor = cursor + 1
@@ -114,21 +114,21 @@ priv fn answer_snapshot(call:Invocation) -> Answer needs { std.sys.Fs } fails { 
     let path = shell_path(call.file)
     let next = if cursor < count { "./rend step $path --from $cursor" } else { "./rend explain $path" }
     let out = snapshot_output(tape, call.verb, cursor, seek(tape, cursor)?, next)
-    Answer { text:if call.json { json_line(out) } else { snapshot_text(out) } }
+    Answer { text: if call.json { json_line(out) } else { snapshot_text(out) } }
 }
 
-priv fn pick_cursor(call:Invocation, count:u32, fallback:u32) -> u32 fails { Refusal } {
+priv fn pick_cursor(call: Invocation, count: u32, fallback: u32) -> u32 fails { Refusal } {
     let cursor = call.cursor ?? fallback
     if cursor > count {
         fail Refusal {
-            code:"out_of_range", message:"This case has $count events, so choose a number from 0 to $count.",
-            next:"./rend inspect ${shell_path(call.file)}"
+            code: "out_of_range", message: "This case has $count events, so choose a number from 0 to $count.",
+            next: "./rend inspect ${shell_path(call.file)}"
         }
     }
     cursor
 }
 
-priv fn answer_demo(call:Invocation) -> Answer fails { Problem } {
+priv fn answer_demo(call: Invocation) -> Answer fails { Problem } {
     let tape = fixture("wrong-target", call.view)?
     let next = "./rend record wrong-target bug.rendcase"
     let count = tape.data.count
@@ -141,23 +141,23 @@ priv fn answer_demo(call:Invocation) -> Answer fails { Problem } {
         "The demo didn't behave as expected, so this build of Rend isn't proving anything yet."
     }
     let out = DemoOutput {
-        ok, code:if ok { "passed" } else { "assertion_failed" }, game:tape.data.game.clone(),
-        replay:run_output(tape, .Replay, tape.rule, broken, next),
-        retry:run_output(tape, .Retry, .Working, fixed, next), detail, next
+        ok, code: if ok { "passed" } else { "assertion_failed" }, game: tape.data.game.clone(),
+        replay: run_output(tape, .Replay, tape.rule, broken, next),
+        retry: run_output(tape, .Retry, .Working, fixed, next), detail, next
     }
-    Answer { text:if call.json { json_line(out) } else { demo_text(out) }, exit:if ok { 0 } else { 1 } }
+    Answer { text: if call.json { json_line(out) } else { demo_text(out) }, exit: if ok { 0 } else { 1 } }
 }
 
-priv fn is_planted_failure(r:Report) -> bool {
+priv fn is_planted_failure(r: Report) -> bool {
     r.first_failure == 3 && r.expected == 2 && r.actual == 1
 }
 
-priv fn is_planted_recovery(r:Report) -> bool {
+priv fn is_planted_recovery(r: Report) -> bool {
     r.first_failure == 0 && r.first_change == 3 && r.changed_field == "command.target" &&
         r.before == 1 && r.after == 2 && r.withheld == 1
 }
 
-priv fn answer_explore(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_explore(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
     let found = explore(call.rule, call.seed, call.trials)?
     let out = explore_output(call.rule, found, call.file)?
     if !out.file.is_empty() && found.failure is .Some(tape) {
@@ -165,17 +165,17 @@ priv fn answer_explore(call:Invocation) -> Answer needs { std.sys.Fs } fails { R
             Refusal { code, message, .. } => {
                 let seed = found.stats.failing_seed
                 fail Refusal {
-                    code, message:"$message Seed $seed failed, but its case wasn't saved.",
-                    next:"./rend explore --seed $seed --trials 1 --rule ${call.rule.label()}"
+                    code, message: "$message Seed $seed failed, but its case wasn't saved.",
+                    next: "./rend explore --seed $seed --trials 1 --rule ${call.rule.label()}"
                 }
             }
         }
     }
     let exit = if out.ok { 0u8 } else { 1u8 }
-    Answer { text:if call.json { json_line(out) } else { explore_text(out) }, exit }
+    Answer { text: if call.json { json_line(out) } else { explore_text(out) }, exit }
 }
 
-priv fn answer_test(call:Invocation) -> Answer {
+priv fn answer_test(call: Invocation) -> Answer {
     let checks: Vec<CheckOutput> = []
     for name in fixture_names() { checks.push(check_scenario(name, call.view, false)) }
     checks.push(check_scenario("wrong-target", call.view, true))
@@ -183,15 +183,15 @@ priv fn answer_test(call:Invocation) -> Answer {
     for check in checks { if !check.ok { failed = failed + 1 } }
     let ok = failed == 0
     let out = TestOutput {
-        ok, code:if ok { "passed" } else { "assertion_failed" },
-        passed:checks.len().to_u32() - failed, failed, checks:move checks,
-        next:if ok { "./rend demo" } else { "./rend test --json" }
+        ok, code: if ok { "passed" } else { "assertion_failed" },
+        passed: checks.len().to_u32() - failed, failed, checks: move checks,
+        next: if ok { "./rend demo" } else { "./rend test --json" }
     }
-    Answer { text:if call.json { json_line(out) } else { test_text(out) }, exit:if ok { 0 } else { 1 } }
+    Answer { text: if call.json { json_line(out) } else { test_text(out) }, exit: if ok { 0 } else { 1 } }
 }
 
 /// `wrong-target` must fail as recorded and recover with the working rule. The rest must pass.
-priv fn check_scenario(name:str, view:rend.View, fixed:bool) -> CheckOutput {
+priv fn check_scenario(name: str, view: rend.View, fixed: bool) -> CheckOutput {
     let label = if fixed { "$name-fixed" } else { name.clone() }
     try {
         let tape = fixture(name, view)?
@@ -205,25 +205,25 @@ priv fn check_scenario(name:str, view:rend.View, fixed:bool) -> CheckOutput {
             r.first_failure == 0
         }
         CheckOutput {
-            name:label.clone(), ok, code:if ok { "passed" } else { "assertion_failed" }, cursor:r.cursor,
-            commands:r.commands, first_failure:r.first_failure, expected:r.expected, actual:r.actual
+            name: label.clone(), ok, code: if ok { "passed" } else { "assertion_failed" }, cursor: r.cursor,
+            commands: r.commands, first_failure: r.first_failure, expected: r.expected, actual: r.actual
         }
     } catch {
-        Problem { code, cursor } => CheckOutput { name:label.clone(), ok:false, code, cursor }
+        Problem { code, cursor } => CheckOutput { name: label.clone(), ok: false, code, cursor }
     }
 }
 
-fn load_case(path:str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
+fn load_case(path: str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
     let source = try {
         std.sys.Fs.read_regular_bounded(path, MAX_CASE_TEXT)?.to_str()?
     } catch {
         std.sys.IoError { kind, .. } => fail read_refusal(path, kind),
-        std.Malformed { .. } => fail Problem { code:"bad_case" },
+        std.Malformed { .. } => fail Problem { code: "bad_case" },
     }
     decode(source)?
 }
 
-priv fn read_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
+priv fn read_refusal(path: str, kind: std.sys.IoKind) -> Refusal {
     let (code, reason) = match kind {
         .NotFound | .NotDir => ("missing_file", "There is no file at `$path`."),
         .Denied => ("file_denied", "Rend isn't allowed to read `$path`."),
@@ -231,11 +231,11 @@ priv fn read_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
         .Invalid => ("unreadable_file", "`$path` isn't a regular file of 24 MiB or less."),
         _ => ("unreadable_file", "Rend couldn't read `$path`."),
     }
-    Refusal { code, message:reason, next:"./rend record matching new.rendcase" }
+    Refusal { code, message: reason, next: "./rend record matching new.rendcase" }
 }
 
 /// Never replaces a file, and removes its own if the write doesn't finish.
-priv fn save_case(path:str, text:str) needs { std.sys.Fs } fails { Refusal } {
+priv fn save_case(path: str, text: str) needs { std.sys.Fs } fails { Refusal } {
     try { write_new(path, text)? } catch {
         std.sys.IoError { kind, .. } => fail write_refusal(path, kind)
     }
@@ -257,12 +257,12 @@ fn write_new(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError 
     }
 }
 
-priv fn write_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
+priv fn write_refusal(path: str, kind: std.sys.IoKind) -> Refusal {
     let (code, reason) = match kind {
         .Exists => ("file_exists", "`$path` already exists, and Rend won't replace it."),
         .NotFound | .NotDir => ("missing_folder", "The folder for `$path` doesn't exist."),
         .Denied => ("file_denied", "Rend isn't allowed to write `$path`."),
         _ => ("unwritable_file", "Rend couldn't save `$path`."),
     }
-    Refusal { code, message:reason, next:"./rend record --help" }
+    Refusal { code, message: reason, next: "./rend record --help" }
 }

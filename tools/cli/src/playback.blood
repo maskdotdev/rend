@@ -6,9 +6,9 @@ namespace driver
 // before/after hold values, or the declaration index for status and reason.
 // They stay 0 for "state", whose digests do not fit.
 pub struct Report {
-    cursor:u32, repeats:u32, first_failure:u32 = 0, expected:u32 = 0, actual:u32 = 0,
-    first_change:u32 = 0, changed_field:str, before:u32 = 0, after:u32 = 0,
-    withheld:u32 = 0, commands:u32 = 0, digest:u64 = 0
+    cursor: u32, repeats: u32, first_failure: u32 = 0, expected: u32 = 0, actual: u32 = 0,
+    first_change: u32 = 0, changed_field: str, before: u32 = 0, after: u32 = 0,
+    withheld: u32 = 0, commands: u32 = 0, digest: u64 = 0
 }
 
 const MAX_REPEATS: u32 = 10000
@@ -18,40 +18,40 @@ priv enum Field { Same, Target, Request, Activated, Hit, Status, Reason, State }
 
 // One recorded row with its text already parsed.
 @derive(Copy, Eq)
-priv struct Mark { expected:u32, step:targets.Step, state:u64 }
+priv struct Mark { expected: u32, step: targets.Step, state: u64 }
 
 @derive(Copy, Eq)
-priv struct Change { field:Field = .Same, before:u32 = 0, after:u32 = 0 }
+priv struct Change { field: Field = .Same, before: u32 = 0, after: u32 = 0 }
 
 // What a candidate did at one event, and the state it left.
 @derive(Copy, Eq)
-priv struct Moment { withheld:bool, step:targets.Step, state:u64 }
+priv struct Moment { withheld: bool, step: targets.Step, state: u64 }
 
 // `trace` has one entry per candidate event, so repeats that differ anywhere
 // compare unequal. It stays empty for the original, whose every step and state
 // is checked against the recording instead.
 @derive(Eq)
 priv struct Pass {
-    first_failure:u32 = 0, expected:u32 = 0, actual:u32 = 0,
-    first_change:u32 = 0, change:Change = Change {},
-    withheld:u32 = 0, commands:u32 = 0, digest:u64 = 0, trace:Vec<Moment> = []
+    first_failure: u32 = 0, expected: u32 = 0, actual: u32 = 0,
+    first_change: u32 = 0, change: Change = Change {},
+    withheld: u32 = 0, commands: u32 = 0, digest: u64 = 0, trace: Vec<Moment> = []
 }
 
 // Returns the recorded state after `cursor` events, re-verifying every event
 // between the nearest checkpoint and the cursor.
-pub fn seek(t:Tape, cursor:u32) -> targets.World fails { Problem } {
+pub fn seek(t: Tape, cursor: u32) -> targets.World fails { Problem } {
     check_range(t, cursor)?
     let index = checkpoint(t, cursor)
-    if index >= t.data.checkpoints.len() { fail Problem { code:"bad_checkpoint", cursor } }
+    if index >= t.data.checkpoints.len() { fail Problem { code: "bad_checkpoint", cursor } }
     let start = t.data.checkpoints[index].cursor
-    if start > cursor { fail Problem { code:"bad_checkpoint", cursor:start } }
+    if start > cursor { fail Problem { code: "bad_checkpoint", cursor: start } }
     let world = t.data.checkpoints[index].world.clone()
     let recorded = if start == 0 {
         targets.open(t.data.view).digest()
     } else {
         parse_row(t.data.rows[start.to_u64() - 1], start)?.state
     }
-    if world.digest() != recorded { fail Problem { code:"bad_checkpoint", cursor:start } }
+    if world.digest() != recorded { fail Problem { code: "bad_checkpoint", cursor: start } }
     for i in start..cursor {
         let mark = parse_row(t.data.rows[i.to_u64()], i + 1)?
         reproduce(mut world, t.events[i.to_u64()], mark, t.rule, i + 1)?
@@ -61,41 +61,41 @@ pub fn seek(t:Tape, cursor:u32) -> targets.World fails { Problem } {
 
 // Runs the first `cursor` events `repeats` times, each from a fresh world.
 // The recording must reproduce under its own rule before another is compared.
-pub fn run(t:Tape, rule:targets.Rule, cursor:u32, repeats:u32) -> Report fails { Problem } {
+pub fn run(t: Tape, rule: targets.Rule, cursor: u32, repeats: u32) -> Report fails { Problem } {
     check_range(t, cursor)?
-    if repeats == 0 || repeats > MAX_REPEATS { fail Problem { code:"out_of_range" } }
+    if repeats == 0 || repeats > MAX_REPEATS { fail Problem { code: "out_of_range" } }
     let marks = read_marks(t, cursor)?
     let original = rule == t.rule
     let first = run_original(t, marks)?
     if !original { first = run_candidate(t, marks, rule)? }
     for _ in 1..repeats {
         let again = if original { run_original(t, marks)? } else { run_candidate(t, marks, rule)? }
-        if again != first { fail Problem { code:"nondeterministic", cursor } }
+        if again != first { fail Problem { code: "nondeterministic", cursor } }
     }
     Report {
         cursor, repeats,
-        first_failure:first.first_failure, expected:first.expected, actual:first.actual,
-        first_change:first.first_change, changed_field:field_label(first.change.field),
-        before:first.change.before, after:first.change.after,
-        withheld:first.withheld, commands:first.commands, digest:first.digest
+        first_failure: first.first_failure, expected: first.expected, actual: first.actual,
+        first_change: first.first_change, changed_field: field_label(first.change.field),
+        before: first.change.before, after: first.change.after,
+        withheld: first.withheld, commands: first.commands, digest: first.digest
     }
 }
 
-priv fn check_range(t:Tape, cursor:u32) -> () fails { Problem } {
+priv fn check_range(t: Tape, cursor: u32) -> () fails { Problem } {
     let count = t.data.count.to_u64()
-    if t.data.rows.len() != count || t.events.len() != count { fail Problem { code:"missing_event" } }
-    if !t.data.view.valid() { fail Problem { code:"invalid_view" } }
-    if cursor > t.data.count { fail Problem { code:"out_of_range", cursor } }
+    if t.data.rows.len() != count || t.events.len() != count { fail Problem { code: "missing_event" } }
+    if !t.data.view.valid() { fail Problem { code: "invalid_view" } }
+    if cursor > t.data.count { fail Problem { code: "out_of_range", cursor } }
 }
 
 // Read again on every run, because the tape's rows can change between runs.
-priv fn read_marks(t:Tape, cursor:u32) -> Vec<Mark> fails { Problem } {
+priv fn read_marks(t: Tape, cursor: u32) -> Vec<Mark> fails { Problem } {
     let marks = Vec.with_capacity<Mark>(cursor.to_u64())
     for i in 0..cursor { marks.push(parse_row(t.data.rows[i.to_u64()], i + 1)?) }
     marks
 }
 
-priv fn run_original(t:Tape, marks:[Mark]) -> Pass fails { Problem } {
+priv fn run_original(t: Tape, marks: [Mark]) -> Pass fails { Problem } {
     let world = targets.open(t.data.view)
     let pass = Pass {}
     let cursor = 0u32
@@ -111,9 +111,9 @@ priv fn run_original(t:Tape, marks:[Mark]) -> Pass fails { Problem } {
 
 // Call only after the original has reproduced, which proves every recorded reply
 // was well formed and in time order.
-priv fn run_candidate(t:Tape, marks:[Mark], rule:targets.Rule) -> Pass fails { Problem } {
+priv fn run_candidate(t: Tape, marks: [Mark], rule: targets.Rule) -> Pass fails { Problem } {
     let world = targets.open(t.data.view)
-    let pass = Pass { trace:Vec.with_capacity<Moment>(marks.len()) }
+    let pass = Pass { trace: Vec.with_capacity<Moment>(marks.len()) }
     let cursor = 0u32
     // Whether the latest command was sent at the same event, with the same id
     // and target, as the recorded one. Only then does its reply belong to it.
@@ -124,9 +124,9 @@ priv fn run_candidate(t:Tape, marks:[Mark], rule:targets.Rule) -> Pass fails { P
         // At a withheld reply only time passes, so the clock stays with the
         // recording's and the command stays unanswered.
         let withheld = event.kind == .Reply && !same_command
-        let applied = if withheld { targets.Event { tick:event.tick, kind:.Tick } } else { event }
+        let applied = if withheld { targets.Event { tick: event.tick, kind: .Tick } } else { event }
         let step = world.step(applied, rule)
-        if event.kind == .Reply && step.status != .Ok { fail Problem { code:"bad_reply", cursor } }
+        if event.kind == .Reply && step.status != .Ok { fail Problem { code: "bad_reply", cursor } }
         if withheld { pass.withheld += 1 }
         if step.target != 0 || mark.step.target != 0 {
             same_command = step.target == mark.step.target && step.request == mark.step.request
@@ -147,13 +147,13 @@ priv fn run_candidate(t:Tape, marks:[Mark], rule:targets.Rule) -> Pass fails { P
     pass
 }
 
-priv fn reproduce(mut world:targets.World, event:targets.Event, mark:Mark, rule:targets.Rule, cursor:u32) -> () fails { Problem } {
+priv fn reproduce(mut world: targets.World, event: targets.Event, mark: Mark, rule: targets.Rule, cursor: u32) -> () fails { Problem } {
     let step = world.step(event, rule)
-    if step != mark.step || world.digest() != mark.state { fail Problem { code:"diverged", cursor } }
-    if event.kind == .Reply && step.status != .Ok { fail Problem { code:"bad_reply", cursor } }
+    if step != mark.step || world.digest() != mark.state { fail Problem { code: "diverged", cursor } }
+    if event.kind == .Reply && step.status != .Ok { fail Problem { code: "bad_reply", cursor } }
 }
 
-priv fn Pass.observe(mut p:Pass, cursor:u32, expected:u32, step:targets.Step) {
+priv fn Pass.observe(mut p: Pass, cursor: u32, expected: u32, step: targets.Step) {
     if step.target != 0 { p.commands += 1 }
     if p.first_failure == 0 && step.target != expected {
         p.first_failure = cursor
@@ -162,23 +162,23 @@ priv fn Pass.observe(mut p:Pass, cursor:u32, expected:u32, step:targets.Step) {
     }
 }
 
-priv fn compare(mark:Mark, step:targets.Step, state:u64) -> Change {
+priv fn compare(mark: Mark, step: targets.Step, state: u64) -> Change {
     let old = mark.step
-    if old.target != step.target { return Change { field:.Target, before:old.target, after:step.target } }
-    if old.request != step.request { return Change { field:.Request, before:old.request, after:step.request } }
-    if old.activated != step.activated { return Change { field:.Activated, before:old.activated, after:step.activated } }
-    if old.hit != step.hit { return Change { field:.Hit, before:old.hit, after:step.hit } }
+    if old.target != step.target { return Change { field: .Target, before: old.target, after: step.target } }
+    if old.request != step.request { return Change { field: .Request, before: old.request, after: step.request } }
+    if old.activated != step.activated { return Change { field: .Activated, before: old.activated, after: step.activated } }
+    if old.hit != step.hit { return Change { field: .Hit, before: old.hit, after: step.hit } }
     if old.status != step.status {
-        return Change { field:.Status, before:status_index(old.status), after:status_index(step.status) }
+        return Change { field: .Status, before: status_index(old.status), after: status_index(step.status) }
     }
     if old.reason != step.reason {
-        return Change { field:.Reason, before:reason_index(old.reason), after:reason_index(step.reason) }
+        return Change { field: .Reason, before: reason_index(old.reason), after: reason_index(step.reason) }
     }
-    if mark.state != state { return Change { field:.State } }
+    if mark.state != state { return Change { field: .State } }
     Change {}
 }
 
-priv fn field_label(f:Field) -> str {
+priv fn field_label(f: Field) -> str {
     match f {
         .Same => "", .Target => "command.target", .Request => "command.request",
         .Activated => "activated", .Hit => "hit", .Status => "status",
@@ -186,13 +186,13 @@ priv fn field_label(f:Field) -> str {
     }
 }
 
-priv fn parse_row(row:Row, cursor:u32) -> Mark fails { Problem } {
-    let .Some(status) = parse_status(row.status) else { fail Problem { code:"bad_case", cursor } }
-    let .Some(reason) = parse_reason(row.reason) else { fail Problem { code:"bad_case", cursor } }
-    let state = try { std.num.parse_u64(row.state)? } catch { _ => fail Problem { code:"bad_case", cursor } }
+priv fn parse_row(row: Row, cursor: u32) -> Mark fails { Problem } {
+    let .Some(status) = parse_status(row.status) else { fail Problem { code: "bad_case", cursor } }
+    let .Some(reason) = parse_reason(row.reason) else { fail Problem { code: "bad_case", cursor } }
+    let state = try { std.num.parse_u64(row.state)? } catch { _ => fail Problem { code: "bad_case", cursor } }
     Mark {
-        expected:row.expected, state,
-        step:targets.Step { status, reason, hit:row.hit, activated:row.activated, request:row.request, target:row.target }
+        expected: row.expected, state,
+        step: targets.Step { status, reason, hit: row.hit, activated: row.activated, request: row.request, target: row.target }
     }
 }
 
@@ -202,17 +202,17 @@ const REASONS: [rend.Reason; 13] = [
     .Blocked, .Stale, .Busy, .Suspended, .Resumed, .Invalid
 ]
 
-priv fn parse_status(label:str) -> Option<targets.Status> {
+priv fn parse_status(label: str) -> Option<targets.Status> {
     for s in STATUSES { if s.label() == label { return .Some(s) } }
     .None
 }
 
-priv fn parse_reason(label:str) -> Option<rend.Reason> {
+priv fn parse_reason(label: str) -> Option<rend.Reason> {
     for r in REASONS { if r.label() == label { return .Some(r) } }
     .None
 }
 
-priv fn status_index(status:targets.Status) -> u32 {
+priv fn status_index(status: targets.Status) -> u32 {
     let index = 0u32
     for s in STATUSES {
         if s == status { break }
@@ -221,7 +221,7 @@ priv fn status_index(status:targets.Status) -> u32 {
     index
 }
 
-priv fn reason_index(reason:rend.Reason) -> u32 {
+priv fn reason_index(reason: rend.Reason) -> u32 {
     let index = 0u32
     for r in REASONS {
         if r == reason { break }
