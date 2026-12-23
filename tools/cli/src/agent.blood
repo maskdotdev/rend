@@ -7,9 +7,11 @@ priv const MARK_INTERVAL: u64 = 1024
 /// `cursor` events are applied to `world`. Later ones stay seekable until the next input.
 /// `failures` are the events in history that missed their expectation, in order.
 /// `marks[i]` is the world after `(i + 1) * MARK_INTERVAL` events.
+/// `tape`, when present, records exactly `events`, including those after the cursor.
 struct Playtest {
     rule:targets.Rule, world:targets.World, cursor:u64 = 0,
-    events:Vec<targets.Event>, expected:Vec<u32>, failures:Vec<PlayCommand>, marks:Vec<targets.World>
+    events:Vec<targets.Event>, expected:Vec<u32>, failures:Vec<PlayCommand>, marks:Vec<targets.World>,
+    tape:Option<Tape> = .None
 }
 
 priv fn playtest(view:rend.View, rule:targets.Rule) -> Playtest fails { PlayRefusal } {
@@ -45,13 +47,13 @@ priv fn Playtest.describe(p:Playtest, points:[Option<PlayPoint>]) -> PlayRespons
     }
     PlayResponse {
         version:1, ok:true, code:"ok", message:"",
-        pass:!failed, first_failure:if failed { p.failures[0].cursor } else { 0 },
+        assertion_passed:!failed, first_failure:if failed { p.failures[0].cursor } else { 0 },
         cursor:p.cursor.to_u32(), history:p.events.len().to_u32(),
         tick:w.tick, frame:w.ui.frame, held:w.ui.held, suspended:w.ui.suspended,
         connected:w.connected, issued:w.issued, pending:w.pending, acknowledged:w.acknowledged,
         event:.None, reason:.None, hit:.None, activated:.None,
         request:.None, target:.None, expected:.None, path:"",
-        commands:[], failures:[], actions:[],
+        commands:[], failures:[], actions:[], run:.None,
         view:w.ui.view, units:PlayUnits {}, regions
     }
 }
@@ -102,6 +104,7 @@ fn Playtest.commit(mut p:Playtest, events:[targets.Event], wanted:[u32]) -> Play
     if !failures.is_empty() { code = "diverged" }
     let last_wanted = expected[count - 1]
 
+    p.tape = .None
     p.drop_future()
     for e in events { p.events.push(e) }
     p.expected.append_move(move expected)
@@ -315,6 +318,14 @@ priv fn Playtest.handle(mut p:Playtest, move asked:PlayRequest) -> PlayResponse 
             p.respond()
         }
         .Save { path } => p.save(path)?,
+        .Open { path } => p.open_case(path)?,
+        .Replay { repeat } => p.simulate(.Replay, p.rule, repeat ?? 1)?,
+        .Retry { candidate, repeat } => {
+            let .Some(rule) = targets.parse_rule(candidate ?? "working") else {
+                fail PlayRefusal { code:"invalid_rule", message:"candidate must be working or faulty" }
+            }
+            p.simulate(.Retry, rule, repeat ?? 1)?
+        }
         .Quit => p.respond(),
     }
 }

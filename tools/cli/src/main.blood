@@ -194,7 +194,7 @@ priv fn check_scenario(name:str, view:rend.View, fixed:bool) -> CheckOutput {
     }
 }
 
-priv fn load_case(path:str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
+fn load_case(path:str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
     let source = try {
         std.sys.Fs.read_regular_bounded(path, 16777216)?.to_str()?
     } catch {

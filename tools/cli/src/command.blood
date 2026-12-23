@@ -140,6 +140,9 @@ pub fn play_requests() -> Vec<HelpRequest> {
         request(r#"{"op":"reconnect"}"#, "Bring the network back"),
         request(r#"{"op":"seek","cursor":1}"#, "Jump to the state after N events. New input replaces the events after it"),
         request(r#"{"op":"save","path":"play.rendcase"}"#, "Save the events up to here as a new case file"),
+        request(r#"{"op":"open","path":"play.rendcase"}"#, "Load a case and jump to its last event"),
+        request(r#"{"op":"replay"}"#, "Run through the cursor and compare every step with the recording"),
+        request(r#"{"op":"retry","repeat":100}"#, "Run the current rule 100 times. Set candidate to faulty to check the defect"),
         request(r#"{"op":"reset"}"#, "Start again from frame 1"),
         request(r#"{"op":"quit"}"#, "Leave. Closing standard input works too"),
     ]
@@ -169,7 +172,9 @@ pub fn Verb.notes(v:Verb) -> Vec<str> {
             "When ok is true, code diverged means the command went to the wrong control.",
             "Code offline or pending with ok true means the control activated and no command was sent.",
             "Reply only while pending is above 0 and connected is true. Any other reply is refused as bad_reply.",
-            "Hold the reply back to see how the game behaves while a request is waiting.",
+            "Batch accepts an expected array with one target per event. Use 0 for no command.",
+            "Read assertion_passed and first_failure for the history through this cursor.",
+            "Replay and retry leave the cursor alone. Check run.assertion_passed for their separate verdict.",
         ],
         .Replay => [
             "Replay succeeds when the recording happens again, including a recorded failure.",

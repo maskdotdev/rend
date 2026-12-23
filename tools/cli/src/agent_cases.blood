@@ -1,0 +1,50 @@
+namespace driver
+
+/// Replaces the session with a verified case, at its last event. A refusal changes nothing.
+fn Playtest.open_case(mut p:Playtest, path:str) -> PlayResponse needs { std.sys.Fs } fails { PlayRefusal } {
+    if path.contains("\0") { fail PlayRefusal { code:"bad_path", message:"path must not contain a NUL" } }
+    let tape = try { load_case(path)? } catch {
+        Refusal { code, message, .. } => { fail PlayRefusal { code, message } }
+        Problem { code, cursor } => { fail case_refusal(Problem { code, cursor }) }
+    }
+    let opened = playtest(tape.data.view, tape.rule)?
+    let _ = opened.seek_to(0)?
+    let expected = [row.expected for row in tape.data.rows]
+    let _ = opened.commit(tape.events, expected)?
+    opened.tape = .Some(move tape)
+    p = move opened
+    let out = p.respond()
+    out.path = path.clone()
+    out
+}
+
+/// Runs the applied events `repeat` times, each from a fresh world. The session stays as it is.
+fn Playtest.simulate(mut p:Playtest, verb:Verb, rule:targets.Rule, repeat:u32) -> PlayResponse fails { PlayRefusal } {
+    if repeat == 0 || repeat > MAX_REPEATS {
+        fail PlayRefusal { code:"out_of_range", message:"repeat must be 1 to ${MAX_REPEATS}" }
+    }
+    let cursor = p.cursor.to_u32()
+    let result = try {
+        let tape = std.mem.replace(mut p.tape, .None) ?? record_case(p.world.ui.view, p.events, p.expected, p.rule)?
+        let report = run(tape, rule, cursor, repeat)?
+        let result = run_output(tape, verb, rule, report, next_request(rule, report.first_failure))
+        p.tape = .Some(move tape)
+        result
+    } catch {
+        Problem { code, cursor } => { fail case_refusal(Problem { code, cursor }) }
+    }
+    let out = p.respond()
+    out.run = .Some(move result)
+    out
+}
+
+/// The request to send after a run: look around, try the fix, or stop just before the failure.
+priv fn next_request(rule:targets.Rule, first_failure:u32) -> str {
+    if first_failure == 0 { return r#"{"op":"observe"}"# }
+    if rule == .Faulty { return r#"{"op":"retry","candidate":"working","repeat":100}"# }
+    "{\"op\":\"seek\",\"cursor\":${first_failure - 1}}"
+}
+
+priv fn case_refusal(p:Problem) -> PlayRefusal {
+    PlayRefusal { code:p.code.clone(), message:problem_message(p), event:p.cursor }
+}

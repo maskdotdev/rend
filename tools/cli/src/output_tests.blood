@@ -142,7 +142,7 @@ test "every play line in help works as pasted" {
         let starter = play_starter()
         assert accepted_lines(starter)? == starter.len()
         let lines = [request.line.clone() for request in play_requests()]
-        assert lines.len() == 18
+        assert lines.len() == 21
         assert accepted_lines(lines)? == lines.len()
         let text = help_text(.Play)
         for line in lines { assert text.contains(line) }

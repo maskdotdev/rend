@@ -24,6 +24,12 @@ priv enum PlayRequest {
     Seek { cursor:u32 },
     Reset,
     Save { path:str },
+    /// Replaces the session with a saved case, at its last event.
+    Open { path:str },
+    /// Runs the events up to the cursor under the session's own rule, once by default.
+    Replay { repeat:Option<u32> },
+    /// Runs the same events under `candidate`, which is `working` or `faulty`.
+    Retry { candidate:Option<str>, repeat:Option<u32> },
     Quit,
 }
 
@@ -50,13 +56,16 @@ priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expec
 /// `offline` or `pending` for a denied command, or `diverged` when this request emitted a target
 /// other than the expected one.
 ///
-/// `pass` says whether every event up to `cursor` met its expectation. `first_failure` is the
+/// `assertion_passed` says whether every event up to `cursor` met its expectation. `first_failure` is the
 /// cursor of the first that did not, or 0. `observe` lists them all in `failures`.
+///
+/// `run` is the result of `replay` or `retry`. A retry that misses an expectation has
+/// `run.ok:false` in an accepted request. `run.next` is a request line to send next.
 @derive(std.Json)
 priv struct PlayResponse {
     version:u32, ok:bool, code:str,
     @std.Json(omit_empty) message:str,
-    pass:bool, first_failure:u32,
+    assertion_passed:bool, first_failure:u32,
     cursor:u32, history:u32, tick:u32, frame:u32, held:u32, suspended:bool,
     connected:bool, issued:u32, pending:u32, acknowledged:u32,
     @std.Json(omit_empty) event:Option<u32>,
@@ -70,8 +79,9 @@ priv struct PlayResponse {
     @std.Json(omit_empty) commands:Vec<PlayCommand>,
     @std.Json(omit_empty) failures:Vec<PlayCommand>,
     @std.Json(omit_empty) actions:Vec<PlayAction>,
+    @std.Json(omit_empty) run:Option<RunOutput>,
     view:rend.View, units:PlayUnits, regions:Vec<PlayRegion>,
 }
 
-/// `event` is the 1-based position of the refused event within its request, or 0.
+/// `event` is the 1-based position of the refused event in its request, case file or run, or 0.
 priv struct PlayRefusal { code:str, message:str, event:u32 = 0 }

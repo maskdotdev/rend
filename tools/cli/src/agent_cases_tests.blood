@@ -1,0 +1,182 @@
+namespace driver
+
+const SMALL: rend.View = rend.View { width:200, height:400, scale:3 }
+
+priv fn put_case(path:str, name:str) needs { std.sys.Fs } fails { std.sys.IoError, Problem } {
+    std.sys.write_text(path, encode(fixture(name, SMALL)?))?
+}
+
+/// The code of the refusal, or `ok`.
+priv fn open_code(mut p:Playtest, path:str) -> str needs { std.sys.Fs } {
+    try { p.open_case(path)?.code } catch { PlayRefusal { code, .. } => code }
+}
+
+priv fn replayed(mut p:Playtest) -> RunOutput needs { std.test.Asserts } fails { PlayRefusal } {
+    let before = std.json.encode(p.respond())
+    let out = p.simulate(.Replay, p.rule, 2)?
+    let .Some(result) = out.run.clone() else { fail PlayRefusal { code:"no_run", message:"" } }
+    out.run = .None
+    assert std.json.encode(out) == before
+    assert result.cursor.to_u64() == p.cursor && result.count.to_u64() == p.events.len()
+    assert result.digest == "${p.world.digest()}"
+    assert result.assertion_passed == out.assertion_passed && result.first_failure == out.first_failure
+    result
+}
+
+test "open restores the view, rule, history and assertions of a case" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        put_case("bug.rendcase", "wrong-target")?
+        let out = play_lines(.Working, 1, "{\"op\":\"tap\",\"target\":1}\n{\"op\":\"open\",\"path\":\"bug.rendcase\"}\n{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"up\",\"x\":420,\"y\":810}\n{\"op\":\"reset\"}\n")?
+        assert out.len() == 6
+        assert out[1].ok && out[1].code == "ok" && out[1].path == "bug.rendcase" && out[1].run.is_none()
+        assert out[1].view == SMALL && out[1].cursor == 6 && out[1].history == 6 && out[1].tick == 9
+        assert !out[1].assertion_passed && out[1].first_failure == 3 && out[1].acknowledged == 1
+        assert out[2].failures.len() == 1 && out[2].failures[0].expected == 2 && out[2].failures[0].target == 1
+        assert out[3].assertion_passed && out[3].held == 2 && out[3].history == 6
+        // The loaded rule is the faulty one, so the branch sends A for B again.
+        assert out[4].code == "diverged" && out[4].history == 3 && out[4].target == Option.Some(1u32)
+        assert out[5].view == SMALL && out[5].history == 1 && out[5].assertion_passed
+    }
+}
+
+test "replay reproduces the failure and only the working retry passes" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        put_case("bug.rendcase", "wrong-target")?
+        let out = play_lines(.Working, 1, "{\"op\":\"open\",\"path\":\"bug.rendcase\"}\n{\"op\":\"observe\"}\n{\"op\":\"replay\",\"repeat\":1}\n{\"op\":\"retry\",\"candidate\":\"working\",\"repeat\":100}\n{\"op\":\"retry\",\"candidate\":\"faulty\"}\n{\"op\":\"observe\"}\n")?
+        assert out.len() == 6
+        for i in 2..5 { assert out[i].ok && out[i].code == "ok" && !out[i].assertion_passed && out[i].cursor == 6 }
+        assert std.json.encode(out[5]) == std.json.encode(out[1])
+
+        let .Some(bug) = out[2].run.clone() else { assert false; return }
+        assert bug.ok && bug.code == "reproduced" && !bug.assertion_passed && bug.rule == "faulty"
+        assert bug.first_failure == 3 && bug.expected == 2 && bug.actual == 1
+        assert bug.withheld == 0 && bug.server_result == "recorded"
+        assert bug.next == r#"{"op":"retry","candidate":"working","repeat":100}"#
+
+        let .Some(fix) = out[3].run.clone() else { assert false; return }
+        assert fix.ok && fix.code == "passed" && fix.assertion_passed && fix.repeats == 100
+        assert fix.recorded_rule == "faulty" && fix.rule == "working" && fix.first_change == 3
+        assert fix.withheld == 1 && fix.server_result == "unverified" && fix.next == r#"{"op":"observe"}"#
+
+        let .Some(control) = out[4].run.clone() else { assert false; return }
+        assert !control.ok && control.code == "assertion_failed" && !control.assertion_passed
+        assert control.first_failure == 3 && control.repeats == 1
+    }
+}
+
+test "a failure under the working rule points just before it" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,1,0,0]}\n{\"op\":\"retry\",\"candidate\":\"working\"}\n")?
+        let .Some(result) = out[1].run.clone() else { assert false; return }
+        assert out[1].ok && !result.ok && result.first_failure == 3 && result.next == "{\"op\":\"seek\",\"cursor\":2}"
+    }
+}
+
+test "replay follows the cursor through prefixes, branches and resets" {
+    provide { std.sys.MemFs } {
+        put_case("bug.rendcase", "wrong-target")?
+        let p = playtest(rend.View { width:390, height:844 }, .Working)?
+        assert replayed(mut p)?.count == 1
+        let _ = p.open_case("bug.rendcase")?
+        let full = std.json.encode(replayed(mut p)?)
+        for cursor in 0u32..=6u32 {
+            let _ = p.seek_to(cursor)?
+            let part = replayed(mut p)?
+            assert part.assertion_passed == (cursor < 3)
+            assert part.commands == (if cursor < 3 { 0u32 } else { 1 })
+        }
+        assert std.json.encode(replayed(mut p)?) == full
+
+        // Same length as the original, but the press is cancelled instead of released.
+        let _ = p.seek_to(2)?
+        for kind in [targets.Kind.Cancel, .Tick, .Disconnect, .Reconnect] {
+            let _ = p.signal(kind, .None)?
+            assert replayed(mut p)?.commands == 0
+        }
+        assert p.events.len() == 6
+
+        p.restart()?
+        assert replayed(mut p)?.count == 1
+    }
+}
+
+test "a loaded case no longer depends on its file" {
+    provide { std.sys.MemFs } {
+        put_case("live.rendcase", "wrong-target")?
+        let p = playtest(SMALL, .Working)?
+        let _ = p.open_case("live.rendcase")?
+        let first = std.json.encode(replayed(mut p)?)
+
+        std.sys.write_text("live.rendcase", "damaged")?
+        assert std.json.encode(replayed(mut p)?) == first
+        assert open_code(mut p, "live.rendcase") == "bad_case"
+        assert std.json.encode(replayed(mut p)?) == first
+
+        put_case("live.rendcase", "matching")?
+        assert std.json.encode(replayed(mut p)?) == first
+        assert open_code(mut p, "live.rendcase") == "ok"
+        let next = replayed(mut p)?
+        assert next.count == 3 && next.assertion_passed && next.rule == "working"
+    }
+}
+
+test "runs reuse the recording but never a verdict" {
+    provide { std.sys.MemFs } {
+        put_case("bug.rendcase", "wrong-target")?
+        let p = playtest(SMALL, .Working)?
+        let _ = p.open_case("bug.rendcase")?
+        assert p.tape.is_some()
+        let _ = replayed(mut p)?
+        let _ = p.seek_to(4)?
+        let _ = replayed(mut p)?
+        assert p.tape.is_some()
+
+        // A second run has to notice that the recording no longer matches the game.
+        let wrong = fixture("wrong-target", SMALL)?
+        wrong.data.rows[2].state = "1"
+        p.tape = .Some(move wrong)
+        let code = try { p.simulate(.Replay, p.rule, 1)?.code } catch { PlayRefusal { code, event, .. } => "$code $event" }
+        assert code == "diverged 3"
+        let _ = replayed(mut p)?
+
+        let _ = p.signal(.Tick, .None)?
+        assert p.tape.is_none()
+    }
+}
+
+test "refused cases and runs keep the current session" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let good = encode(fixture("matching", SMALL)?)
+        std.sys.write_text("empty.rendcase", "")?
+        std.sys.write_text("text.rendcase", "nope")?
+        std.sys.write_text("edited.rendcase", good.replace("\"expected\":2", "\"expected\":1"))?
+        std.sys.write_text("extra.rendcase", good.replace("{\"version\":1,", "{\"version\":1,\"more\":0,"))?
+        std.sys.write_text("later.rendcase", good.replace("\"version\":1,", "\"version\":2,"))?
+        std.sys.write_text("none.rendcase", "{\"version\":1,\"game\":\"targets-v1\",\"rule\":\"working\",\"view\":{\"width\":200,\"height\":400,\"scale\":3},\"count\":0,\"rows\":[],\"checkpoints\":[],\"checksum\":\"\"}")?
+        std.sys.write_text("good.rendcase", good)?
+        let cases = [
+            ("\"open\",\"path\":\"missing.rendcase\"", "missing_file"),
+            ("\"open\",\"path\":\"empty.rendcase\"", "bad_case"),
+            ("\"open\",\"path\":\"text.rendcase\"", "bad_case"),
+            ("\"open\",\"path\":\"edited.rendcase\"", "bad_checksum"),
+            ("\"open\",\"path\":\"extra.rendcase\"", "bad_case"),
+            ("\"open\",\"path\":\"later.rendcase\"", "unsupported_version"),
+            ("\"open\",\"path\":\"none.rendcase\"", "bad_case"),
+            ("\"open\",\"path\":\"good.rendcase\\u0000\"", "bad_path"),
+            ("\"open\"", "bad_request"),
+            ("\"open\",\"path\":\"good.rendcase\",\"cursor\":1", "bad_request"),
+            ("\"replay\",\"repeat\":0", "out_of_range"),
+            ("\"replay\",\"repeat\":10001", "out_of_range"),
+            ("\"replay\",\"repeat\":\"1\"", "bad_request"),
+            ("\"replay\",\"candidate\":\"working\"", "bad_request"),
+            ("\"retry\",\"candidate\":true", "bad_request"),
+            ("\"retry\",\"candidate\":\"Working\"", "invalid_rule"),
+        ]
+        for c in cases {
+            let out = play_lines(.Faulty, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reply\"}\n{\"op\":\"seek\",\"cursor\":3}\n{\"op\":\"observe\"}\n{\"op\":${c.0}}\n{\"op\":\"observe\"}\n")?
+            assert out.len() == 6
+            assert !out[4].ok && out[4].code == c.1 && !out[4].message.is_empty() && out[4].run.is_none()
+            assert std.json.encode(out[5]) == std.json.encode(out[3])
+        }
+    }
+}

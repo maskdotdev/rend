@@ -175,12 +175,12 @@ priv const PLAY_ROUND: str = "{\"tick\":1,\"kind\":\"down\",\"frame\":1,\"pointe
 test "batch expectations do not depend on what the UI activates" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs } {
         let met = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,0]}\n")?
-        assert met[0].ok && met[0].code == "ok" && met[0].pass && met[0].first_failure == 0
+        assert met[0].ok && met[0].code == "ok" && met[0].assertion_passed && met[0].first_failure == 0
 
         // The working game sends B, so asking for A or for nothing must fail.
         for want in [0u32, 1] {
             let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,${want},0,0]}\n")?
-            assert out[0].ok && out[0].code == "diverged" && !out[0].pass && out[0].first_failure == 3
+            assert out[0].ok && out[0].code == "diverged" && !out[0].assertion_passed && out[0].first_failure == 3
             assert out[0].commands.len() == 1 && out[0].commands[0].target == 2 && out[0].commands[0].expected == want
         }
     }
@@ -190,11 +190,11 @@ test "a missing command stays visible to observe, save and replay" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs } {
         let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,1]}\n{\"op\":\"tick\"}\n{\"op\":\"observe\"}\n{\"op\":\"save\",\"path\":\"m.rendcase\"}\n")?
         assert out[0].code == "diverged" && out[0].commands.len() == 2
-        assert out[1].ok && out[1].code == "ok" && !out[1].pass && out[1].first_failure == 5
+        assert out[1].ok && out[1].code == "ok" && !out[1].assertion_passed && out[1].first_failure == 5
         assert out[2].failures.len() == 1
         let f = out[2].failures[0]
         assert f.cursor == 5 && f.status == "ok" && f.request == 0 && f.target == 0 && f.expected == 1
-        assert out[3].ok && !out[3].pass && out[3].first_failure == 5
+        assert out[3].ok && !out[3].assertion_passed && out[3].first_failure == 5
 
         let tape = decode(std.sys.Fs.read_text("m.rendcase")?)?
         let report = run(tape, .Working, tape.data.count, 2)?
@@ -224,7 +224,7 @@ test "refused batches change nothing" {
             let out = play_lines(.Working, 1, "${setup}{\"op\":\"observe\"}\n{\"op\":\"batch\",${c.0}}\n{\"op\":\"observe\"}\n")?
             assert !out[3].ok && out[3].code == c.1 && !out[3].message.is_empty()
             assert out[3].event == (if c.2 == 0 { Option.None<u32> } else { Option.Some(c.2) })
-            assert out[3].cursor == 2 && out[3].history == 3 && !out[3].pass && out[3].first_failure == 2
+            assert out[3].cursor == 2 && out[3].history == 3 && !out[3].assertion_passed && out[3].first_failure == 2
             assert std.json.encode(out[4]) == std.json.encode(out[2])
         }
     }
@@ -233,16 +233,16 @@ test "refused batches change nothing" {
 test "failures follow the cursor and leave with a forked future" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs } {
         let out = play_lines(.Faulty, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reply\"}\n{\"op\":\"tap\",\"target\":2}\n{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"seek\",\"cursor\":3}\n{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":6}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"cancel\"}\n{\"op\":\"observe\"}\n{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reset\"}\n")?
-        assert out[0].ok && !out[0].pass && out[0].first_failure == 3
-        assert out[1].code == "ok" && out[1].pending == 0 && !out[1].pass && out[1].first_failure == 3
+        assert out[0].ok && !out[0].assertion_passed && out[0].first_failure == 3
+        assert out[1].code == "ok" && out[1].pending == 0 && !out[1].assertion_passed && out[1].first_failure == 3
         assert out[3].failures.len() == 2 && out[3].failures[0].cursor == 3 && out[3].failures[1].cursor == 6
-        assert out[4].pass && out[4].first_failure == 0
-        assert !out[5].pass && out[5].first_failure == 3
+        assert out[4].assertion_passed && out[4].first_failure == 0
+        assert !out[5].assertion_passed && out[5].first_failure == 3
         assert out[6].failures.len() == 1
-        assert !out[7].pass && out[7].first_failure == 3 && out[7].cursor == 6
-        assert out[9].pass && out[9].history == 3 && out[10].failures.is_empty()
-        assert !out[11].pass && out[11].first_failure == 5
-        assert out[12].pass && out[12].first_failure == 0
+        assert !out[7].assertion_passed && out[7].first_failure == 3 && out[7].cursor == 6
+        assert out[9].assertion_passed && out[9].history == 3 && out[10].failures.is_empty()
+        assert !out[11].assertion_passed && out[11].first_failure == 5
+        assert out[12].assertion_passed && out[12].first_failure == 0
     }
 }
 
