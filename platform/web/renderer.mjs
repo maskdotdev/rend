@@ -35,7 +35,8 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
   return { left: (bufferWidth - width) >> 1, top: (bufferHeight - height) >> 1, width, height };
 }
 
-export function createRenderer(canvas) {
+// `installed` is for a shell that verified its files. It loads them only from its own blobs.
+export function createRenderer(canvas, { installed = false } = {}) {
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -183,7 +184,7 @@ export function createRenderer(canvas) {
   async function prepare(manifest) {
     const epoch = generation;
     assertUsable(epoch);
-    const { urls, material } = readManifest(manifest);
+    const { urls, material } = readManifest(manifest, installed);
     if (!ready) setup();
 
     const order = ++prepareOrder;
@@ -301,12 +302,14 @@ export function createRenderer(canvas) {
   return { prepare, draw, destroy };
 }
 
-function readManifest(manifest) {
+function readManifest(manifest, installed) {
   const urls = {};
   for (const name of ASSETS) {
     if (typeof manifest[name] !== "string") throw new Error(`manifest has no ${name} URL`);
     const url = new URL(manifest[name], location.href);
-    if (url.origin !== location.origin || !url.pathname.startsWith("/art/")) {
+    if (installed) {
+      if (!url.href.startsWith(`blob:${location.origin}/`)) throw new Error(`${name} must be a same-origin blob URL`);
+    } else if (url.origin !== location.origin || !url.pathname.startsWith("/art/")) {
       throw new Error(`${name} must be a same-origin /art/ URL`);
     }
     urls[name] = url.href;
@@ -364,6 +367,7 @@ async function loadAsset(name, url, maxSide, signal) {
 
 async function download(name, url, limit, signal) {
   // Asset URLs are immutable, so a cached copy also covers a context restore without the server.
+  // An installed shell keeps the active blobs for that instead.
   const response = await fetch(url, { cache: "force-cache", redirect: "error", signal });
   if (!response.ok) {
     response.body?.cancel().catch(() => {});

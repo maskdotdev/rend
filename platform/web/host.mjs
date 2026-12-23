@@ -60,8 +60,11 @@ function loadGameInTime(url) {
   })
 }
 
-export function start(canvas, report, startPaused = false) {
-  let renderer = createRenderer(canvas)
+/// `installed` is for a shell that keeps its own files and saves. It also allows `restore` on the fixed
+/// stage, and loads only same-origin blob URLs. Keep them until another `load` succeeds, because a lost
+/// context reads them again.
+export function start(canvas, report, startPaused = false, { installed = false } = {}) {
+  let renderer = createRenderer(canvas, { installed })
   const gl = canvas.getContext("webgl2") // the renderer's own context
 
   const input = new Uint32Array(INPUT_WORDS)
@@ -343,7 +346,7 @@ export function start(canvas, report, startPaused = false) {
   })
   listen(canvas, "webglcontextrestored", () => {
     try {
-      renderer = createRenderer(canvas)
+      renderer = createRenderer(canvas, { installed })
       enqueue(rebuild).catch(fail)
     } catch (error) {
       fail(error)
@@ -399,6 +402,9 @@ export function start(canvas, report, startPaused = false) {
     if (destroyed) throw new Error("preview closed")
     if (!renderer) throw new Error(CONTEXT_LOST)
     if (!REVISION.test(next.revision)) throw new Error("invalid revision")
+    if (installed && !String(next.game).startsWith(`blob:${location.origin}/`)) {
+      throw new Error("game must be a same-origin blob URL")
+    }
 
     // The old revision keeps playing while this waits.
     const target = renderer
@@ -515,12 +521,12 @@ export function start(canvas, report, startPaused = false) {
   function checkRestore({ state: words, paused: pause, revision }) {
     if (!held) throw new Error("restore needs a held preview")
     if (revision !== manifest.revision) throw new Error("restore is for another revision")
-    if (!stage.dynamic) throw new Error("this game does not support restore")
+    if (!stage.dynamic && !installed) throw new Error("this game does not support restore")
     if (typeof pause !== "boolean") throw new Error("invalid paused")
     if (!Array.isArray(words) || words.length !== STATE_WORDS || !Array.from(words).every(isWord)) {
       throw new Error("invalid state")
     }
-    if (words[0] !== DYNAMIC_STAGE) throw new Error("invalid state schema")
+    if (words[0] !== state[0]) throw new Error("invalid state schema")
     if (words[HELD_CONTROL] || words[HELD_POINTER]) throw new Error("cannot restore a held press")
     if (words[SUSPENDED]) throw new Error("cannot restore a suspended game")
   }
