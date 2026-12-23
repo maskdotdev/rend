@@ -1,6 +1,6 @@
 // One player's session with a disposable world. Requests from the game go to the
 // real gateway, and what the gateway then shows comes back as absolute facts.
-import { connect, type Gateway } from "./gateway";
+import { connect, type Gateway, type WireEvent } from "./gateway";
 import { command, Projection, type FractaraCatalog, type Geo, type Snapshot } from "./projection";
 import { redact, type Pool, type World } from "./world";
 
@@ -9,6 +9,11 @@ export interface Notice {
   tag: number;
   value: number;
   aux: number;
+  /**
+   * Only on an active STUNNED: the server's absolute deadline, whose remaining
+   * ticks were `aux` when sent. For the host's delivery, never a checkpoint.
+   */
+  expiresAtMs?: number;
 }
 
 export const Tag = {
@@ -38,8 +43,13 @@ const RIFT_MOTE = "rift_mote";
 
 const TICKS_PER_SECOND = 60;
 const SETTLE_TIMEOUT_MS = 6_000;
+/** Timers can stall while the computer sleeps, so a long stun rereads the clock this often. */
+const STUN_CHECK_MS = 1_000;
 const METERS_PER_DEGREE = 111_000;
 const ERROR_LENGTH = 240;
+const REQUEST_HISTORY = 32;
+/** The only server text a request record keeps as is. */
+const ID = /^[\w.:|-]{1,200}$/;
 /** Facts that may change between joins. The others are sent only when joining. */
 const LIVE_TAGS: ReadonlySet<number> = new Set([
   Tag.LIFE, Tag.INVENTORY, Tag.HEALTH, Tag.STUNNED, Tag.DROP, Tag.BAG,
@@ -63,6 +73,7 @@ export interface Inspection {
   /** Read from the database for verification only. Null before the first join. */
   stored: { bag: number; ground: number; kills: number } | null;
   ids: { hero: string; mob: string; loot: string | null };
+  /** The latest requests, oldest first. */
   requests: RequestRecord[];
   /** Sessions joined so far, across every world. */
   connections: number;
@@ -78,7 +89,7 @@ class Problem extends Error {
 const offline = (code: number, message: string) => new Problem(Tag.OFFLINE, code, message);
 const reject = (code: number, message: string) => new Problem(Tag.REJECT, code, message);
 
-const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+const idOf = (value: unknown) => (typeof value === "string" && ID.test(value) ? value : null);
 /** Rounds up, so a mob with a sliver of health is never shown as dead. */
 const whole = (value: number | null | undefined) => Math.max(0, Math.ceil(value ?? 0));
 
@@ -127,8 +138,11 @@ function resolveHandle(handle: number, view: Snapshot): string | null {
   return alive ? view.mob!.mobId : null;
 }
 
-/** Everything the game may know, in tag order. A stun's `aux` is its deadline in ms, or 0. */
-export function factsOf(view: Snapshot): Notice[] {
+/**
+ * Everything the game may know, in tag order. A stun's `aux` is its deadline in
+ * ms, or 0 once it has ended or run out. The gateway shares this machine's clock.
+ */
+export function factsOf(view: Snapshot, nowMs = Date.now()): Notice[] {
   const { character, inventory, mob } = view;
   const drop = dropOf(view);
   const defeated = isDefeated(view);
@@ -142,15 +156,23 @@ export function factsOf(view: Snapshot): Notice[] {
     { tag: Tag.HEALTH, value: defeated ? 0 : whole(mob?.health), aux: whole(mob?.maxHealth) },
     { tag: Tag.READY, value: metersBetween(character.position, defeated && drop ? drop.position : mob?.position), aux: 0 },
   );
-  if (!defeated) facts.push({ tag: Tag.STUNNED, value: Handle.MOB, aux: view.stun?.expiresAtMs ?? 0 });
-  else if (whole(inventory.riftMotes) > 0) {
+  if (!defeated) {
+    const deadline = view.stun?.expiresAtMs ?? 0;
+    facts.push({ tag: Tag.STUNNED, value: Handle.MOB, aux: deadline > nowMs ? deadline : 0 });
+  }
+  if (whole(inventory.riftMotes) > 0) {
     if (inventory.synced) facts.push({ tag: Tag.BAG, value: whole(inventory.riftMotes), aux: 0 });
   } else if (drop) facts.push({ tag: Tag.DROP, value: Handle.LOOT, aux: whole(drop.quantity) });
+  // The server removes expired loot. Its row, not our clock, says it is gone.
+  else if (view.view.synced) facts.push({ tag: Tag.DROP, value: 0, aux: 0 });
   return facts;
 }
 
 const factKey = ({ value, aux }: Notice) => `${value}:${aux}`;
-const noStun = () => new Map<number, string>([[Tag.STUNNED, `${Handle.MOB}:0`]]);
+/** What a fresh game already assumes, so it is told only when it learned otherwise. */
+const ABSENT = new Map<number, string>([[Tag.STUNNED, `${Handle.MOB}:0`], [Tag.DROP, "0:0"]]);
+const isAbsent = (fact: Notice) => ABSENT.get(fact.tag) === factKey(fact);
+const stunIn = (facts: Notice[]) => facts.find(({ tag }) => tag === Tag.STUNNED);
 
 /** Replaced only by tests. */
 const LIVE = {
@@ -173,7 +195,9 @@ export class Encounter {
   private lost: Problem | null = null;
   private wake: () => void = () => {};
   /** What the game was last told, by tag. */
-  private shown = noStun();
+  private shown = new Map(ABSENT);
+  /** Runs only while the game shows an active stun from this session. */
+  private stunTimer?: ReturnType<typeof setTimeout>;
   private readonly requests: RequestRecord[] = [];
   private lastSerial = 0;
   private connections = 0;
@@ -209,15 +233,15 @@ export class Encounter {
       serial, command: COMMAND_NAMES[pending] ?? "unknown", selectedId: null, sentId: null, serverId: null, status: "pending",
     };
     this.requests.push(request);
+    if (this.requests.length > REQUEST_HISTORY) this.requests.shift();
     try {
       if (pending === Pending.RECONNECT) await this.reconnect();
       else if (pending === Pending.RESET) await this.openFresh();
       else await this.play(request, pending, target);
       request.status = "accepted";
     } catch (error) {
-      await this.fail(error);
+      request.error = await this.fail(error);
       request.status = error instanceof Problem && error.tag === Tag.REJECT ? "rejected" : "failed";
-      request.error = this.error!;
     }
   }
 
@@ -241,7 +265,7 @@ export class Encounter {
       },
       requests: this.requests.map((request) => ({ ...request })),
       connections: this.connections,
-      online: this.gateway !== null,
+      online: this.gateway !== null && this.lost === null,
       error: this.error,
     };
   }
@@ -257,6 +281,7 @@ export class Encounter {
 
   private async disconnect(): Promise<void> {
     this.live = false;
+    clearTimeout(this.stunTimer);
     const { gateway } = this;
     this.gateway = null;
     await gateway?.close();
@@ -273,7 +298,7 @@ export class Encounter {
 
   private async openFresh(): Promise<void> {
     this.live = false;
-    this.shown = noStun();
+    this.shown = new Map(ABSENT);
     this.send(Tag.FRESH);
     this.send(Tag.CONNECTING);
     await this.leaveWorld();
@@ -293,42 +318,88 @@ export class Encounter {
     const projection = this.parts.project(world, this.catalog);
     this.projection = projection;
     this.lost = null;
-    this.gateway = await this.parts.connect(world, (event) => {
+    const onEvent = (event: WireEvent) => {
       if (this.projection !== projection) return;
       try {
         projection.receive(event);
       } catch (error) {
         // The projection throws on a catalog from another server build.
-        this.lost ??= offline(Code.MISMATCH, sanitize(error, world.token));
+        return this.lose(offline(Code.MISMATCH, sanitize(error, world.token)));
       }
       if (event.event === "phx_close" || event.event === "phx_error") {
-        this.lost ??= offline(Code.CONNECTION, "The gateway ended a channel");
+        return this.lose(offline(Code.CONNECTION, "The gateway ended a channel"));
       }
       this.wake();
-      if (!this.live) return;
-      if (!this.lost) return this.publish();
-      const { gateway } = this;
-      this.goOffline(this.lost.code, this.lost.message);
-      // Already reported. Nothing here waits for the old socket to finish.
-      gateway?.close().catch(() => {});
-    });
+      if (this.live) this.publish();
+    };
+    const onLost = (error: Error) => {
+      if (this.projection === projection) this.lose(offline(Code.CONNECTION, sanitize(error, world.token)));
+    };
+    this.gateway = await this.parts.connect(world, onEvent, onLost);
     await this.until(isSettled, "the world to load");
     this.connections += 1;
     this.joined = true;
-    this.live = true;
-    this.publish(true);
+    this.resume(true);
+  }
+
+  /** Ends the session. While a request is being judged, its outcome is reported first. */
+  private lose(problem: Problem): void {
+    this.lost ??= problem;
+    this.wake();
+    if (this.live) this.reportLoss();
+  }
+
+  private reportLoss(): void {
+    const { gateway, lost } = this;
+    if (!gateway || !lost) return;
+    this.goOffline(lost.code, lost.message);
+    // Already reported. Nothing here waits for the old socket to finish.
+    gateway.close().catch(() => {});
+  }
+
+  /** Lets facts flow again, unless the session was lost while they were held back. */
+  private resume(joining = false): void {
+    if (this.lost) return this.reportLoss();
+    this.live = this.gateway !== null;
+    if (this.live) this.publish(joining);
   }
 
   /** Sends every fact when joining, and afterwards only the ones that changed. */
   private publish(joining = false): void {
-    for (const fact of factsOf(this.projection!.snapshot())) {
-      const { tag, value, aux } = fact;
-      const changed = LIVE_TAGS.has(tag) && this.shown.get(tag) !== factKey(fact);
-      const absent = tag === Tag.STUNNED && aux === 0;
-      if (!changed && !(joining && !absent)) continue;
-      this.shown.set(tag, factKey(fact));
-      this.send(tag, value, tag === Tag.STUNNED ? remainingTicks(aux, Date.now()) : aux);
+    const facts = factsOf(this.projection!.snapshot());
+    for (const fact of facts) {
+      const changed = LIVE_TAGS.has(fact.tag) && this.shown.get(fact.tag) !== factKey(fact);
+      if (changed || (joining && !isAbsent(fact))) this.show(fact);
     }
+    this.watchStun(stunIn(facts)?.aux ?? 0);
+  }
+
+  private show(fact: Notice): void {
+    const { tag, value, aux } = fact;
+    this.shown.set(tag, factKey(fact));
+    if (tag !== Tag.STUNNED || aux === 0) return this.send(tag, value, aux);
+    // At least one tick, because zero is what ends a stun.
+    this.emit({ tag, value, aux: Math.max(1, remainingTicks(aux, Date.now())), expiresAtMs: aux });
+  }
+
+  /** Follows the deadline the game was last shown. Zero stops watching. */
+  private watchStun(deadline: number): void {
+    clearTimeout(this.stunTimer);
+    if (deadline === 0) return;
+    const wait = Math.min(Math.max(1, deadline - Date.now()), STUN_CHECK_MS);
+    this.stunTimer = setTimeout(() => this.expireStun(deadline), wait);
+  }
+
+  /**
+   * The server may never announce the end, and a paused game does not count it.
+   * Sent even while a request is being judged, since it says nothing about that.
+   */
+  private expireStun(deadline: number): void {
+    if (Date.now() < deadline) return this.watchStun(deadline);
+    if (this.lost || !this.projection) return;
+    // A kill or a newer stun that is still held back replaces this one.
+    const stun = stunIn(factsOf(this.projection.snapshot()));
+    if (stun?.aux === 0) this.show(stun);
   }
 
   /** Resolves on the first event after which `done` holds. */
@@ -365,23 +436,25 @@ export class Encounter {
     // Hold facts back until the reply is checked, then show them together.
     this.live = false;
     const { command: name, payload } = command(action.name, request.selectedId);
-    request.sentId = text(payload[action.idField]);
+    request.sentId = payload[action.idField];
     const { ack } = await gateway.send(name, payload);
     if (ack.status === "rejected") {
       throw reject(Code.REFUSED, `The server refused ${request.command}: ${ack.error?.code ?? "unknown"}`);
     }
     const result = ack.result ?? {};
-    request.serverId = text(result[action.idField]);
+    request.serverId = idOf(result[action.idField]);
     const expect = (agrees: boolean) => {
       if (!agrees) throw offline(Code.MISMATCH, `The ${request.command} reply does not match the request`);
     };
-    expect(ack.status === "accepted" && result.result_type === action.result && request.serverId === request.sentId);
+    const sameTarget = result[action.idField] === request.sentId;
+    expect(ack.status === "accepted" && result.result_type === action.result && sameTarget);
 
     if (pending === Pending.THROW) {
       if (result.resisted === true) throw reject(Code.RESISTED, "The mob resisted the bolas");
       request.stunMs = whole(result.immobilize_duration_ms);
       const stunnedUntil = before.stun?.expiresAtMs ?? 0;
-      await this.until((view) => (view.stun?.expiresAtMs ?? 0) > stunnedUntil, "the stun");
+      // Only an active stun answers the game's throw.
+      await this.until((view) => (view.stun?.expiresAtMs ?? 0) > Math.max(stunnedUntil, Date.now()), "the stun");
     } else if (pending === Pending.ATTACK) {
       expect(result.requested_mob_id === request.sentId);
       request.killed = result.killed === true;
@@ -396,27 +469,31 @@ export class Encounter {
       const total = whole(before.inventory.riftMotes) + quantity;
       await this.until(({ inventory }) => inventory.synced && whole(inventory.riftMotes) >= total, "the motes in the bag");
     }
-    this.live = true;
-    this.publish();
+    this.resume();
   }
 
   private goOffline(code: number, message: string): void {
     this.live = false;
+    clearTimeout(this.stunTimer);
     this.gateway = null;
     this.error = message;
     this.send(Tag.OFFLINE, code);
   }
 
-  private async fail(error: unknown): Promise<void> {
+  /** Reports a failed request and returns its safe message. */
+  private async fail(error: unknown): Promise<string> {
     const message = sanitize(error, this.world?.token);
     if (error instanceof Problem && error.tag === Tag.REJECT) {
       this.error = message;
-      this.live = this.gateway !== null;
-      if (this.live) this.publish();
-      return this.send(Tag.REJECT, error.code);
+      if (!this.lost) this.resume();
+      this.send(Tag.REJECT, error.code);
+      // The refusal is real, but so is a connection that died right after it.
+      if (this.lost) this.reportLoss();
+      return message;
     }
     const code = error instanceof Problem ? error.code : this.world ? Code.CONNECTION : Code.WORLD;
     await this.disconnect();
     this.goOffline(code, message);
+    return message;
   }
 }

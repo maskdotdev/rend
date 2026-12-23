@@ -164,6 +164,7 @@ class Transport {
   constructor(
     world: World,
     private readonly onEvent: (event: WireEvent) => void,
+    private readonly onLost: (error: Error) => void,
   ) {
     const token = Buffer.from(world.token).toString("base64url");
     // Bun accepts headers here; the DOM constructor type does not know them.
@@ -270,10 +271,12 @@ class Transport {
     waiting.resolve({ status: String(status), response });
   }
 
+  /** Every ending except close() comes through here, and only the first counts. */
   private fail(error: Error): void {
     if (this.failure) return;
     this.stop(error);
     (this.socket as any).terminate();
+    this.onLost(error);
   }
 
   private stop(error: Error): void {
@@ -381,13 +384,19 @@ function checkCommand(world: World, command: string, payload: unknown): asserts 
 
 /**
  * Opens a new transport and a new session, then joins the character and its
- * overworld zone. `onEvent` starts receiving before this resolves. To
- * reconnect, close the old connection and call this again.
+ * overworld zone. `onEvent` starts receiving before this resolves. `onLost` is
+ * called at most once, when the connection ends for any reason but close(),
+ * even while idle or still connecting. To reconnect, close the old connection
+ * and call this again.
  */
-export async function connect(world: World, onEvent: (event: WireEvent) => void): Promise<Gateway> {
+export async function connect(
+  world: World,
+  onEvent: (event: WireEvent) => void,
+  onLost: (error: Error) => void = () => {},
+): Promise<Gateway> {
   const seeded = checkWorld(world);
   const compatibility = await readCompatibility(seeded.url);
-  const transport = new Transport(seeded, onEvent);
+  const transport = new Transport(seeded, onEvent, onLost);
   try {
     await transport.open();
     const session = await openSession(transport, seeded.character.id, compatibility);

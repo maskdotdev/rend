@@ -202,12 +202,14 @@ describe("managePool", () => {
 });
 
 describe("startPool failures leave nothing behind", () => {
-  const saved = { PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
+  const { PATH, TMPDIR, GOPATH, GOCACHE, GOMODCACHE } = process.env;
+  const saved = { PATH, TMPDIR, GOPATH, GOCACHE, GOMODCACHE };
   let dir = "";
   const at = (path: string) => join(dir, path);
   const script = (path: string, body: string) => writeFileSync(at(path), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const calls = () => (existsSync(at("calls")) ? readFileSync(at("calls"), "utf8").trim().split("\n") : []);
-  const start = (root = "root") => startPool({ root: at(root), postgresBin: at("pg"), cache: at("cache") });
+  const start = (root = "root", signal?: AbortSignal) =>
+    startPool({ root: at(root), postgresBin: at("pg"), cache: at("cache"), signal });
   // Each checkout has a directory here. This lists the files inside them.
   const savedBinaries = () =>
     readdirSync(at("cache/fractara-builds"), { recursive: true }).map(String).filter((path) => path.includes("/"));
@@ -299,5 +301,55 @@ describe("startPool failures leave nothing behind", () => {
     await expect(start()).rejects.toThrow();
     expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
     expectClean();
+  });
+
+  test("a cluster that exits although pg_ctl reports a failed stop", async () => {
+    script("pg/pg_ctl", `for last; do :; done; echo "pg_ctl $last" >> ${JSON.stringify(at("calls"))}
+      case "$last" in start) touch "$2/postmaster.pid";; stop) rm "$2/postmaster.pid"; exit 1;; esac`);
+    await expect(start()).rejects.toThrow();
+    expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
+    expectClean();
+  });
+
+  test("cancelling while the binaries build", async () => {
+    script("bin/go", "exec sleep 60");
+    const cancel = new AbortController();
+    const starting = start("root", cancel.signal);
+    while (!calls().includes("pg_ctl start")) await Bun.sleep(5);
+    cancel.abort();
+    await expect(starting).rejects.toThrow("closed");
+    expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
+    expectClean();
+  });
+
+  test("cancelling during initdb, which never starts the server", async () => {
+    script("bin/go", "exec sleep 60");
+    script("pg/initdb", `case "$1" in --version) echo "initdb (PostgreSQL) 16.8";;
+      *) mkdir "$2"; echo initdb >> ${JSON.stringify(at("calls"))}; sleep 0.2;; esac`);
+    const cancel = new AbortController();
+    const starting = start("root", cancel.signal);
+    while (!calls().includes("initdb")) await Bun.sleep(5);
+    cancel.abort();
+    await expect(starting).rejects.toThrow("closed");
+    expect(calls().slice(1)).toEqual(["initdb", "geodata stop"]);
+    expectClean();
+  });
+
+  test("cancelling before anything starts", async () => {
+    await expect(start("root", AbortSignal.abort())).rejects.toThrow();
+    expect(calls()).toEqual([]);
+    expect(existsSync(at("cache"))).toBe(false);
+  });
+
+  test("only builds see the Go directories", async () => {
+    const record = (file: string) => `echo "$GOPATH $GOCACHE $GOMODCACHE" >> ${JSON.stringify(at(file))}`;
+    script("bin/go", `${record("build-env")}; echo built > "$3"; chmod +x "$3"`);
+    script("pg/initdb", `${record("other-env")}
+      case "$1" in --version) echo "initdb (PostgreSQL) 16.8";; *) mkdir "$2";; esac`);
+    Object.assign(process.env, { GOPATH: "/go/path", GOCACHE: "/go/cache", GOMODCACHE: "/go/mod" });
+    await expect(start()).rejects.toThrow();
+    const seen = (file: string) => new Set(readFileSync(at(file), "utf8").split("\n").map((line) => line.trim()));
+    expect(seen("build-env")).toEqual(new Set(["/go/path /go/cache /go/mod", ""]));
+    expect(seen("other-env")).toEqual(new Set([""]));
   });
 });

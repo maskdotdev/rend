@@ -217,3 +217,37 @@ test("a lost socket rejects the waiting command, and a new connect gets a new se
   await second.close();
   await expect(second.send("combat.attack_mob", { mob_id: "geomob|14ae73ebc55ceca3" })).rejects.toThrow("closed");
 });
+
+test("an idle connection reports its loss once, even when the server closes cleanly", async () => {
+  const endings: Array<[(peer: Peer) => void, string]> = [
+    [(peer) => peer.close(1000, "server shutdown"), "server shutdown"],
+    [(peer) => push(peer, ZONE_TOPIC, "phx_error", {}), "phx_error"],
+    [(peer) => peer.send("not json"), "malformed frame"],
+  ];
+  for (const [end, reason] of endings) {
+    let peer!: Peer;
+    const { world } = fakeGateway({ answer: (_frame, from) => void (peer = from) });
+    const losses: Error[] = [];
+    const { promise: lost, resolve } = Promise.withResolvers<void>();
+    const gateway = await connect(world, () => {}, (error) => {
+      losses.push(error);
+      resolve();
+    });
+    expect(losses).toHaveLength(0);
+    end(peer);
+    await lost;
+    await expect(gateway.send("combat.attack_mob", { mob_id: world.mob.id })).rejects.toThrow(reason);
+    await gateway.close();
+    expect(losses.map(({ message }) => message)).toEqual([expect.stringContaining(reason)]);
+  }
+});
+
+test("closing on purpose is not a loss", async () => {
+  const { world } = fakeGateway();
+  const losses: Error[] = [];
+  const gateway = await connect(world, () => {}, (error) => losses.push(error));
+  // close() resolves after the socket's own close event.
+  await gateway.close();
+  await Bun.sleep(0);
+  expect(losses).toEqual([]);
+});

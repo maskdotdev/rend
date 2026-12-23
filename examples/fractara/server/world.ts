@@ -11,6 +11,8 @@ import { pathToFileURL } from "node:url";
 
 const LOOPBACK = "127.0.0.1";
 const INHERITED = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "SHELL", "SYSTEMROOT"];
+// Only `go build` sees these.
+const GO_PATHS = ["GOPATH", "GOCACHE", "GOMODCACHE"];
 const GATEWAY_ROLE = "fractara_gateway";
 // Seeded sessions and the loot bonus last 30 minutes, so clones of a template
 // this young keep at least 20.
@@ -75,9 +77,9 @@ const secret = () => randomBytes(32).toString("hex");
 const databaseName = () => `fractara_playtest_${randomBytes(8).toString("hex")}_browser_proof`;
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function localEnvironment(): Env {
+export function localEnvironment(names = INHERITED): Env {
   const env: Env = {};
-  for (const key of INHERITED) if (process.env[key]) env[key] = process.env[key]!;
+  for (const key of names) if (process.env[key]) env[key] = process.env[key]!;
   return env;
 }
 
@@ -129,6 +131,14 @@ async function finishAll(work: Iterable<unknown>) {
   if (errors.length) throw new AggregateError(errors, errors.map(messageOf).join("; "));
 }
 
+/** Asks a child to stop, then kills it after a grace period. */
+async function terminate(child: Bun.Subprocess, signal: "SIGINT" | "SIGTERM") {
+  child.kill(signal);
+  const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+  await child.exited;
+  clearTimeout(timer);
+}
+
 interface Execution {
   cwd?: string;
   env?: Env;
@@ -150,8 +160,9 @@ async function execute(
     stderr: "pipe",
   });
   // SIGINT lets Go remove its work directory.
-  const interrupt = () => child.kill("SIGINT");
+  const interrupt = () => void terminate(child, "SIGINT");
   signal?.addEventListener("abort", interrupt);
+  // The pipes also stay open until any compiler that Go started has finished.
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -193,12 +204,15 @@ export async function onFreePort<T>(start: (port: number) => Promise<T>): Promis
   }
 }
 
-/** Starts a private password-protected PostgreSQL 16 cluster on loopback. */
-async function startCluster(bin: string, password: string, cleanup: Cleanup): Promise<string> {
+/**
+ * Starts a private password-protected PostgreSQL 16 cluster on loopback.
+ * Cancelling takes effect between steps, so no server is left half started.
+ */
+async function startCluster(bin: string, password: string, cleanup: Cleanup, signal: AbortSignal): Promise<string> {
   const initdb = join(bin, "initdb");
   const control = join(bin, "pg_ctl");
   const env = { LC_ALL: "C" };
-  if (!/PostgreSQL\) 16\./.test(await execute([initdb, "--version"], { env }))) {
+  if (!/PostgreSQL\) 16\./.test(await execute([initdb, "--version"], { env, signal }))) {
     throw Error("Fractara test worlds require PostgreSQL 16");
   }
   const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "rend-fractara-pg-"));
@@ -206,8 +220,13 @@ async function startCluster(bin: string, password: string, cleanup: Cleanup): Pr
   const log = join(dir, "server.log");
   const passwordFile = join(dir, "password");
   cleanup.add(async () => {
-    const stop = (mode: string) => execute([control, "-D", data, "-w", "-m", mode, "stop"], { env });
-    if (existsSync(join(data, "postmaster.pid"))) await stop("fast").catch(() => stop("immediate"));
+    const running = () => existsSync(join(data, "postmaster.pid"));
+    // Ctrl-C reaches our children too. pg_ctl can fail although the server stopped.
+    const stop = (mode: string) =>
+      execute([control, "-D", data, "-w", "-m", mode, "stop"], { env }).catch((error) => {
+        if (running()) throw error;
+      });
+    if (running()) await stop("fast").catch(() => stop("immediate"));
     // Kept if both stops fail, so an orphaned server can still be found.
     rmSync(dir, { recursive: true, force: true });
   });
@@ -215,6 +234,7 @@ async function startCluster(bin: string, password: string, cleanup: Cleanup): Pr
   await execute([initdb, "-D", data, "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
     "--pwfile", passwordFile, "-U", "postgres"], { env });
   rmSync(passwordFile);
+  signal.throwIfAborted();
   return onFreePort(async (port) => {
     rmSync(log, { force: true });
     try {
@@ -244,7 +264,7 @@ function prepareTemplate(tools: Tools): Promise<Template> {
     const runtimePassword = secret();
     const token = randomBytes(32).toString("base64url");
     const db = databaseName();
-    const host = await startCluster(tools.postgresBin, ownerPassword, cleanup);
+    const host = await startCluster(tools.postgresBin, ownerPassword, cleanup, tools.signal);
     // Only now, so a failed build never tears down a cluster that is mid-start.
     const seeder = await tools.seeder;
     const ownerUrl = (name: string) => `postgres://postgres:${ownerPassword}@${host}/${name}?sslmode=disable`;
@@ -332,11 +352,7 @@ async function startGateway(tools: Tools, databaseUrl: string, port: number, ali
   const drained = Promise.all([drain(child.stdout), drain(child.stderr)]);
   const exited = () => child.exitCode !== null || child.signalCode !== null;
   const stop = async () => {
-    if (exited()) return;
-    child.kill("SIGTERM");
-    const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
-    await child.exited;
-    clearTimeout(timer);
+    if (!exited()) await terminate(child, "SIGTERM");
   };
   const check = async () => {
     alive();
@@ -487,14 +503,17 @@ export function managePool<T extends Closable & { freshUntil: number }, W extend
 async function build(command: string[], output: string, saved: string, options: Execution): Promise<string> {
   // A copy, never a hard link. Go may rewrite its output in place.
   if (existsSync(saved)) await copyFile(saved, output, constants.COPYFILE_FICLONE);
-  await execute(["go", "build", "-o", output, ...command], options);
+  await execute(["go", "build", "-o", output, ...command], { ...options, env: localEnvironment(GO_PATHS) });
   const next = `${output}.next`;
   await copyFile(output, next, constants.COPYFILE_FICLONE);
   await rename(next, saved);
   return output;
 }
 
-export async function startPool(options: { root: string; postgresBin: string; cache: string }): Promise<Pool> {
+/** Aborting `signal` cancels the start, which rejects once everything is removed. */
+export async function startPool(
+  options: { root: string; postgresBin: string; cache: string; signal?: AbortSignal },
+): Promise<Pool> {
   const root = resolve(options.root);
   const cache = resolve(options.cache);
   const postgresBin = resolve(options.postgresBin);
@@ -503,6 +522,7 @@ export async function startPool(options: { root: string; postgresBin: string; ca
     load("packages/client/tests/playtest/geodata.ts"),
     load("scripts/frac-dev.ts"),
   ]);
+  options.signal?.throwIfAborted();
   return guarded(async (cleanup) => {
     // Saved binaries are kept per checkout, and on the same filesystem as `bin`
     // so that a rename can publish them.
@@ -515,6 +535,7 @@ export async function startPool(options: { root: string; postgresBin: string; ca
     const server = join(root, "server");
     const work = new AbortController();
     const stopWork = () => work.abort(Error("The world pool is closed"));
+    options.signal?.addEventListener("abort", stopWork, { once: true });
     const command = (name: string, args: string[]) =>
       build(args, join(bin, name), join(saved, name), { cwd: server, signal: work.signal });
     const tools: Tools = {
@@ -535,7 +556,9 @@ export async function startPool(options: { root: string; postgresBin: string; ca
         const [template] = await Promise.allSettled(starting);
         if (template.status === "fulfilled") await template.value.close();
       });
-      return (await Promise.all(starting))[0];
+      const [template] = await Promise.all(starting);
+      work.signal.throwIfAborted();
+      return template;
     });
     const pool = managePool(first, prepare, (template, alive) => openWorld(tools, template, alive), cleanup.run);
     return {

@@ -7,7 +7,11 @@ import { Encounter, type Notice } from "./encounter";
 import { startPool } from "./world";
 
 const [root, postgresBin, cache] = process.argv.slice(2);
-const send = (reply: object) => process.stdout.write(JSON.stringify(reply) + "\n");
+const stopping = new AbortController();
+const { signal } = stopping;
+const send = (reply: object) => {
+  if (!signal.aborted) process.stdout.write(JSON.stringify(reply) + "\n");
+};
 const message = (e: unknown) => e instanceof Error ? e.message.slice(0, 700) : "Fixture failed";
 
 type Request = {
@@ -22,10 +26,9 @@ type Seat = { game: Encounter; idle: Promise<void> };
 
 const seats = new Map<string, Seat>();
 const input = createInterface({ input: process.stdin });
-let closing = false;
 async function prepare() {
   const catalog = await import(pathToFileURL(join(root, "packages/shared/src/aoi-v3/index.ts")).href);
-  const pool = await startPool({ root, postgresBin, cache });
+  const pool = await startPool({ root, postgresBin, cache, signal });
   return { pool, catalog };
 }
 const ready = prepare();
@@ -42,7 +45,7 @@ async function run(req: Request) {
     return;
   }
   const { pool, catalog } = await ready;
-  if (closing) return;
+  if (signal.aborted) return;
   if (op === "start") {
     if (seats.has(key)) throw Error("Already connected");
     const emit = (notice: Notice) => send({ key, notice });
@@ -55,7 +58,7 @@ async function run(req: Request) {
       seats.delete(key);
       return seat.game.close();
     }
-    if (closing) return;
+    if (signal.aborted) return;
     if (op === "start") return seat.game.start();
     if (op === "act") return seat.game.act(req.pending, req.target, req.serial);
   });
@@ -64,24 +67,40 @@ async function run(req: Request) {
 }
 
 input.on("line", line => {
-  if (closing) return;
+  if (signal.aborted) return;
   const req: Request = JSON.parse(line);
   run(req).catch(error => send({ key: req.key, id: req.id, error: message(error) }));
 });
-async function stop() {
-  if (closing) return;
-  closing = true;
-  const resources = await ready.catch(() => null);
-  if (!resources) return;
+
+/** Interrupts any work, removes everything this process started, then exits. */
+async function stop(status = 0) {
+  if (signal.aborted) return;
+  stopping.abort();
   try {
-    await Promise.allSettled([...seats.values()].map(async seat => {
-      await seat.idle;
-      await seat.game.close();
-    }));
+    const resources = await ready.catch(error => {
+      // A cancelled start is expected. An aggregate means its cleanup failed.
+      if (error instanceof AggregateError) throw error;
+    });
+    // Close the pool without waiting for the seats. That refuses new worlds and
+    // stops the gateways, which ends whatever a busy seat is waiting for.
+    const closed = resources?.pool.close();
+    for (const { game, idle } of seats.values()) idle.then(() => game.close()).catch(() => {});
+    await closed;
+  } catch (error) {
+    status = 1;
+    console.error("Fractara cleanup failed:", message(error));
   } finally {
-    await resources.pool.close();
+    process.exit(status);
   }
 }
-input.on("close", stop);
-process.once("SIGINT", () => input.close());
-process.once("SIGTERM", () => input.close());
+function crash(error: unknown) {
+  if (signal.aborted) return;
+  console.error("Fractara driver failed:", message(error));
+  stop(1);
+}
+input.on("close", () => stop());
+process.stdout.on("error", () => stop());
+// These stay installed, so a second Ctrl-C cannot kill the cleanup.
+for (const name of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(name, () => stop());
+process.on("uncaughtException", crash);
+process.on("unhandledRejection", crash);
