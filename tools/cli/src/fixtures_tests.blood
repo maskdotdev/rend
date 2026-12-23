@@ -1,0 +1,134 @@
+namespace driver
+
+priv fn fixture_views() -> Vec<rend.View> {
+    [
+        rend.View { width:390, height:844, scale:1 },
+        rend.View { width:390, height:844, scale:2 },
+        rend.View { width:1280, height:720, scale:1 },
+    ]
+}
+
+// Compares every row with literal targets, then checks the last checkpoint.
+priv fn check_fixture(
+    name:str, rule:targets.Rule, wanted:[u32], sent:[u32], pending:u32, acknowledged:u32
+) needs { std.test.Asserts } fails { Problem } {
+    for view in fixture_views() {
+        let tape = fixture(name, view)?
+        assert tape.data.view == view
+        assert tape.rule == rule
+        assert tape.data.rows.len() == wanted.len()
+        for i in 0..wanted.len() {
+            assert tape.data.rows[i].expected == wanted[i]
+            assert tape.data.rows[i].target == sent[i]
+            assert tape.data.rows[i].status == "ok"
+        }
+        let last = tape.data.checkpoints.len() - 1
+        assert tape.data.checkpoints[last].cursor.to_u64() == wanted.len()
+        assert tape.data.checkpoints[last].world.pending == pending
+        assert tape.data.checkpoints[last].world.acknowledged == acknowledged
+        // A stale release cannot change the current frame’s capture.
+        let held = if name == "stale" { 2u32 } else { 0 }
+        assert tape.data.checkpoints[last].world.ui.held == held
+    }
+}
+
+test "matching tap sends B" {
+    check_fixture("matching", .Working, [0, 0, 2], [0, 0, 2], 2, 0)?
+}
+
+test "covered release sends nothing" {
+    check_fixture("covered", .Working, [0, 0, 0, 0], [0, 0, 0, 0], 0, 0)?
+}
+
+test "dropped modal still sends B" {
+    check_fixture("dropped", .Working, [0, 0, 0, 2], [0, 0, 0, 2], 2, 0)?
+}
+
+test "resume does not restore the press" {
+    check_fixture("resume", .Working, [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], 0, 0)?
+}
+
+test "wrong target records A where B was expected" {
+    check_fixture("wrong-target", .Faulty, [0, 0, 2, 0, 0, 0], [0, 0, 1, 0, 0, 0], 0, 1)?
+}
+
+test "working retry of wrong target refuses only the recorded reply" {
+    for view in fixture_views() {
+        let tape = fixture("wrong-target", view)?
+        let world = targets.open(view)
+        for i in 0..tape.events.len() {
+            let step = world.step(tape.events[i], .Working)
+            if i == 2 { assert step.target == 2 }
+            if i == 5 { assert step.status == .BadReply } else { assert step.status == .Ok }
+        }
+        assert world.pending == 2
+        assert world.acknowledged == 0
+    }
+}
+
+test "reconnect sends A once" {
+    check_fixture("reconnect", .Working, [0, 0, 1, 0, 0, 0], [0, 0, 1, 0, 0, 0], 0, 1)?
+}
+
+test "delayed reply acknowledges B" {
+    let wanted: Vec<u32> = [0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    check_fixture("delayed", .Working, wanted, wanted, 0, 2)?
+}
+
+test "stale release sends nothing" {
+    check_fixture("stale", .Working, [0, 0, 0, 0], [0, 0, 0, 0], 0, 0)?
+}
+
+test "long session does UI work on every tick and sends 240 commands" {
+    for view in fixture_views() {
+        let tape = fixture("long", view)?
+        assert tape.data.rows.len() == 2400
+        let ui_tick = 0u32
+        let gaps = 0u32
+        let taps = 0u32
+        let commands = 0u32
+        let wrong = 0u32
+        let offline = 0u32
+        let busy = 0u32
+        let rejected = 0u32
+        for i in 0..tape.events.len() {
+            let event = tape.events[i]
+            let is_ui = event.kind is .Present | .Drop | .Down | .Up
+            if is_ui && event.tick != ui_tick {
+                if event.tick != ui_tick + 1 { gaps += 1 }
+                ui_tick = event.tick
+            }
+            if event.kind == .Up { taps += 1 }
+            if tape.data.rows[i].target != 0 { commands += 1 }
+            if tape.data.rows[i].target != tape.data.rows[i].expected { wrong += 1 }
+            match tape.data.rows[i].status {
+                "ok" => (),
+                "offline" => { offline += 1 },
+                "pending" => { busy += 1 },
+                _ => { rejected += 1 },
+            }
+        }
+        assert ui_tick == 1800
+        assert gaps == 0
+        assert taps == 600
+        assert commands == 240
+        assert wrong == 0
+        assert offline == 120
+        assert busy == 120
+        assert rejected == 0
+        let last = tape.data.checkpoints.len() - 1
+        assert tape.data.checkpoints[last].world.issued == 240
+        assert tape.data.checkpoints[last].world.pending == 0
+        assert tape.data.checkpoints[last].world.acknowledged == 2
+    }
+}
+
+test "unknown names and invalid views are refused" {
+    let view = rend.View { width:390, height:844, scale:1 }
+    let unknown = try { fixture("matching ", view)?
+        "accepted" } catch { Problem { code, .. } => code }
+    assert unknown == "unknown_fixture"
+    let invalid = try { fixture("matching", rend.View { width:0, height:844, scale:1 })?
+        "accepted" } catch { Problem { code, .. } => code }
+    assert invalid == "invalid_view"
+}

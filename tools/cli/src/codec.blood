@@ -1,0 +1,187 @@
+namespace driver
+
+priv const CASE_VERSION: u32 = 1
+priv const CASE_GAME: str = "targets-v1"
+priv const MAX_CASE_EVENTS: u64 = 65536
+priv const MAX_CASE_TEXT: u64 = 16777216
+priv const MAX_CHECKSUM_DIGITS: u64 = 20
+priv const CHECKPOINT_INTERVAL: u32 = 120
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Action {
+    tick:u32, kind:str, frame:u32 = 0, modal:bool = false,
+    pointer:u32 = 0, x:u32 = 0, y:u32 = 0, request:u32 = 0, target:u32 = 0
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Row {
+    seq:u32, event:Action, expected:u32, hit:u32, activated:u32, request:u32, target:u32,
+    reason:str, status:str, state:str
+}
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Checkpoint { cursor:u32, world:targets.World }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Case {
+    version:u32, game:str, rule:str, view:rend.View, count:u32,
+    rows:Vec<Row>, checkpoints:Vec<Checkpoint>, checksum:str
+}
+pub struct Tape { data:Case, events:Vec<targets.Event>, rule:targets.Rule }
+pub struct Problem { code:str, cursor:u32 = 0 }
+
+/// Only the kind is checked here. `World.step` owns the field rules for each kind.
+pub fn unpack(a:Action) -> targets.Event fails { Problem } {
+    let .Some(kind) = targets.parse_kind(a.kind) else { fail Problem { code:"bad_event" } }
+    targets.Event {
+        tick:a.tick, kind, frame:a.frame, modal:a.modal,
+        pointer:a.pointer, x:a.x, y:a.y, request:a.request, target:a.target
+    }
+}
+
+pub fn pack(e:targets.Event) -> Action {
+    Action {
+        tick:e.tick, kind:e.kind.label(), frame:e.frame, modal:e.modal,
+        pointer:e.pointer, x:e.x, y:e.y, request:e.request, target:e.target
+    }
+}
+
+pub fn capture(view:rend.View, events:[targets.Event], expected:[u32], rule:targets.Rule) -> Tape fails { Problem } {
+    let tape = record_case(view, events, expected, rule)?
+    tape.data.checksum = case_checksum(tape.data)?
+    tape
+}
+
+pub fn encode(t:Tape) -> str { std.json.encode(t.data) }
+
+/// Returns the tape rebuilt by running the events. The file's own observations and
+/// checkpoints are compared with it and then discarded.
+pub fn decode(source:str) -> Tape fails { Problem } {
+    if source.len() > MAX_CASE_TEXT { fail Problem { code:"out_of_range" } }
+    let data = parse_case(source)?
+    let rule = check_case_header(data)?
+    let events = Vec.with_capacity<targets.Event>(data.rows.len())
+    let expected = Vec.with_capacity<u32>(data.rows.len())
+    for row in data.rows {
+        let cursor = events.len().to_u32() + 1
+        if row.seq != cursor { fail Problem { code:"missing_event", cursor } }
+        events.push(try { unpack(row.event)? } catch { Problem { code, .. } => fail Problem { code, cursor } })
+        expected.push(row.expected)
+    }
+    if data.count != events.len().to_u32() {
+        fail Problem { code:"missing_event", cursor:events.len().to_u32() + 1 }
+    }
+    let claimed = std.mem.replace(mut data.checksum, "")
+    if case_checksum(data)? != claimed { fail Problem { code:"bad_checksum" } }
+    let tape = record_case(data.view, events, expected, rule)?
+    compare_case(data, tape.data)?
+    tape.data.checksum = move claimed
+    tape
+}
+
+/// Index of the last checkpoint at or before `cursor`. Index 0 is always the start.
+pub fn checkpoint(t:Tape, cursor:u32) -> u64 {
+    let low: u64 = 0
+    let high = t.data.checkpoints.len()
+    while low + 1 < high {
+        let middle = low + (high - low) / 2
+        if t.data.checkpoints[middle].cursor <= cursor { low = middle } else { high = middle }
+    }
+    low
+}
+
+// The version is read first so that a later format reports its version, not its shape.
+priv fn parse_case(source:str) -> Case fails { Problem } {
+    try {
+        let version = std.json.Cursor.new(source).field("version")?.as_u64()?
+        if version != CASE_VERSION.to_u64() { fail Problem { code:"unsupported_version" } }
+        std.json.decode<Case>(source)?
+    } catch {
+        std.json.Bad { .. } => fail Problem { code:"bad_case" },
+        _ => ?,
+    }
+}
+
+priv fn check_case_header(data:Case) -> targets.Rule fails { Problem } {
+    if data.game != CASE_GAME { fail Problem { code:"bad_case" } }
+    let .Some(rule) = targets.parse_rule(data.rule) else { fail Problem { code:"invalid_rule" } }
+    if !data.view.valid() { fail Problem { code:"invalid_view" } }
+    if data.count == 0 { fail Problem { code:"bad_case" } }
+    if data.count.to_u64() > MAX_CASE_EVENTS || data.rows.len() > MAX_CASE_EVENTS {
+        fail Problem { code:"out_of_range" }
+    }
+    rule
+}
+
+// Runs the events from a fresh world and leaves the checksum empty.
+priv fn record_case(view:rend.View, events:[targets.Event], expected:[u32], rule:targets.Rule) -> Tape fails { Problem } {
+    if !view.valid() { fail Problem { code:"invalid_view" } }
+    if events.len() > MAX_CASE_EVENTS { fail Problem { code:"out_of_range" } }
+    if events.len() == 0 || expected.len() != events.len() { fail Problem { code:"bad_case" } }
+    let count = events.len().to_u32()
+    let world = targets.open(view)
+    let rows = Vec.with_capacity<Row>(events.len())
+    let checkpoints: Vec<Checkpoint> = [Checkpoint { cursor:0, world:world.clone() }]
+    for i in 0..events.len() {
+        let event = events[i]
+        let cursor = i.to_u32() + 1
+        let step = world.step(event, rule)
+        match step.status {
+            .BadTime => fail Problem { code:"bad_time", cursor },
+            .BadEvent => fail Problem { code:"bad_event", cursor },
+            .BadReply => fail Problem { code:"bad_reply", cursor },
+            .Ok | .Offline | .Pending => {}
+        }
+        rows.push(Row {
+            seq:cursor, event:pack(event), expected:expected[i],
+            hit:step.hit, activated:step.activated, request:step.request, target:step.target,
+            reason:step.reason.label(), status:step.status.label(), state:"${world.digest()}"
+        })
+        if event.kind == .Present || cursor % CHECKPOINT_INTERVAL == 0 || cursor == count {
+            checkpoints.push(Checkpoint { cursor, world:world.clone() })
+        }
+    }
+    Tape {
+        data:Case {
+            version:CASE_VERSION, game:CASE_GAME, rule:rule.label(), view, count,
+            rows, checkpoints, checksum:""
+        },
+        events:events.to_vec(), rule
+    }
+}
+
+// 64-bit FNV-1a over the compact JSON of a case whose checksum is empty, in decimal.
+// The size limit lives here so every tape that is captured or decoded can be decoded again.
+priv fn case_checksum(unsigned:Case) -> str fails { Problem } {
+    let text = std.json.encode(unsigned)
+    if text.len() + MAX_CHECKSUM_DIGITS > MAX_CASE_TEXT { fail Problem { code:"out_of_range" } }
+    let bytes: [u8] = text
+    let hash = 14695981039346656037u64
+    for byte in bytes { hash = (hash ^ byte.to_u64()).wrapping_mul(1099511628211) }
+    "${hash}"
+}
+
+priv fn compare_case(stored:Case, rebuilt:Case) -> () fails { Problem } {
+    for i in 0..rebuilt.rows.len() {
+        if !same_row(stored.rows[i], rebuilt.rows[i]) {
+            fail Problem { code:"diverged", cursor:rebuilt.rows[i].seq }
+        }
+    }
+    for i in 0..rebuilt.checkpoints.len() {
+        let right = rebuilt.checkpoints[i]
+        if i >= stored.checkpoints.len() || std.json.encode(stored.checkpoints[i]) != std.json.encode(right) {
+            fail Problem { code:"bad_checkpoint", cursor:right.cursor }
+        }
+    }
+    if stored.checkpoints.len() != rebuilt.checkpoints.len() {
+        fail Problem { code:"bad_checkpoint", cursor:rebuilt.count }
+    }
+}
+
+// The remaining event fields and `expected` were inputs to the rebuild, so they already match.
+priv fn same_row(a:Row, b:Row) -> bool {
+    a.event.kind == b.event.kind && a.hit == b.hit && a.activated == b.activated &&
+        a.request == b.request && a.target == b.target && a.reason == b.reason &&
+        a.status == b.status && a.state == b.state
+}

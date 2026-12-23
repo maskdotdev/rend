@@ -1,0 +1,150 @@
+namespace driver
+
+// Logical points, scaled to physical pixels when an event is written.
+const ONLY_A: u32 = 100
+const OVERLAP: u32 = 140
+const ROW_Y: u32 = 270
+
+const LONG_CYCLES: u32 = 120
+const CYCLE_TICKS: u32 = 15
+const CYCLE_FRAMES: u32 = 5
+
+priv struct Script { scale:u32, events:Vec<targets.Event>, expected:Vec<u32> }
+
+priv fn Script.add(mut s:Script, event:targets.Event, target:u32) {
+    s.events.push(event)
+    s.expected.push(target)
+}
+priv fn Script.signal(mut s:Script, tick:u32, kind:targets.Kind) {
+    s.add(targets.Event { tick, kind }, 0)
+}
+priv fn Script.present(mut s:Script, tick:u32, frame:u32, modal:bool) {
+    s.add(targets.Event { tick, kind:.Present, frame, modal }, 0)
+}
+priv fn Script.drop_frame(mut s:Script, tick:u32, frame:u32, modal:bool) {
+    s.add(targets.Event { tick, kind:.Drop, frame, modal }, 0)
+}
+priv fn Script.down(mut s:Script, tick:u32, frame:u32, x:u32) {
+    s.add(targets.Event { tick, kind:.Down, frame, pointer:1, x:x * s.scale, y:ROW_Y * s.scale }, 0)
+}
+priv fn Script.up(mut s:Script, tick:u32, frame:u32, x:u32, target:u32) {
+    s.add(targets.Event { tick, kind:.Up, frame, pointer:1, x:x * s.scale, y:ROW_Y * s.scale }, target)
+}
+priv fn Script.reply(mut s:Script, tick:u32, request:u32, target:u32) {
+    s.add(targets.Event { tick, kind:.Reply, request, target }, 0)
+}
+
+/// Builds a named case. Expected targets are written here, never read back from the game.
+pub fn fixture(name:str, view:rend.View) -> Tape fails { Problem } {
+    if !view.valid() { fail Problem { code:"invalid_view" } }
+    let s = Script { scale:view.scale, events:Vec.new<targets.Event>(), expected:Vec.new<u32>() }
+    let rule = targets.Rule.Working
+    match name {
+        "matching" => matching(mut s),
+        "covered" => covered(mut s),
+        "dropped" => dropped(mut s),
+        "resume" => resume(mut s),
+        "wrong-target" => {
+            wrong_target(mut s)
+            rule = .Faulty
+        },
+        "reconnect" => reconnect(mut s),
+        "delayed" => delayed(mut s),
+        "stale" => stale(mut s),
+        "long" => { for cycle in 0..LONG_CYCLES { long_cycle(mut s, cycle) } },
+        _ => fail Problem { code:"unknown_fixture" },
+    }
+    capture(view, s.events, s.expected, rule)?
+}
+
+priv fn matching(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, OVERLAP)
+    s.up(3, 1, OVERLAP, 2)
+}
+
+priv fn covered(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, OVERLAP)
+    s.present(3, 2, true)
+    s.up(4, 2, OVERLAP, 0)
+}
+
+priv fn dropped(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, OVERLAP)
+    s.drop_frame(3, 2, true)
+    s.up(4, 1, OVERLAP, 2)
+}
+
+priv fn resume(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, OVERLAP)
+    s.signal(3, .Suspend)
+    s.signal(4, .Resume)
+    s.up(5, 1, OVERLAP, 0)
+}
+
+// The reply answers the faulty run's request for A. A working retry asks for B
+// on the same release, so the reply no longer matches and must be withheld.
+priv fn wrong_target(mut s:Script) {
+    matching(mut s)
+    s.signal(4, .Disconnect)
+    s.signal(6, .Reconnect)
+    s.reply(9, 1, 1)
+}
+
+priv fn reconnect(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, ONLY_A)
+    s.up(3, 1, ONLY_A, 1)
+    s.signal(4, .Disconnect)
+    s.signal(6, .Reconnect)
+    s.reply(9, 1, 1)
+}
+
+priv fn delayed(mut s:Script) {
+    matching(mut s)
+    for tick in 4u32..12u32 { s.signal(tick, .Tick) }
+    s.reply(12, 1, 2)
+}
+
+priv fn stale(mut s:Script) {
+    s.present(1, 1, false)
+    s.down(2, 1, OVERLAP)
+    s.present(3, 2, false)
+    s.up(4, 1, OVERLAP, 0)
+}
+
+// Fifteen ticks, each with UI work. Two of the five taps send a command: A, then B.
+// The others are released offline, behind a pending request, or under the modal.
+priv fn long_cycle(mut s:Script, cycle:u32) {
+    let t = cycle * CYCLE_TICKS
+    let f = cycle * CYCLE_FRAMES
+    let request = cycle * 2
+
+    s.present(t + 1, f + 1, false)
+    s.down(t + 2, f + 1, ONLY_A)
+    s.up(t + 3, f + 1, ONLY_A, 1)
+
+    s.signal(t + 4, .Tick)
+    s.signal(t + 4, .Disconnect)
+    s.present(t + 4, f + 2, false)
+    s.down(t + 5, f + 2, OVERLAP)
+    s.up(t + 6, f + 2, OVERLAP, 0)
+
+    s.signal(t + 7, .Reconnect)
+    s.present(t + 7, f + 3, false)
+    s.down(t + 8, f + 3, OVERLAP)
+    s.up(t + 9, f + 3, OVERLAP, 0)
+
+    s.reply(t + 10, request + 1, 1)
+    s.down(t + 10, f + 3, OVERLAP)
+    s.drop_frame(t + 11, f + 4, true)
+    s.up(t + 12, f + 3, OVERLAP, 2)
+
+    s.reply(t + 13, request + 2, 2)
+    s.down(t + 13, f + 3, OVERLAP)
+    s.present(t + 14, f + 5, true)
+    s.up(t + 15, f + 5, OVERLAP, 0)
+}

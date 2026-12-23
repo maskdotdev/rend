@@ -1,0 +1,339 @@
+namespace driver
+
+const PHONE: rend.View = rend.View { width:390, height:844 }
+
+// Records by stepping the game directly, independent of the codec's capture.
+priv fn record(events:[targets.Event], expected:[u32], rule:targets.Rule) -> Tape {
+    let world = targets.open(PHONE)
+    let rows = Vec.new<Row>()
+    let checkpoints = Vec.new<Checkpoint>()
+    checkpoints.push(Checkpoint { cursor:0, world:world.clone() })
+    let count = events.len().to_u32()
+    let seq = 0u32
+    for e in events {
+        let step = world.step(e, rule)
+        let want = expected[seq.to_u64()]
+        seq += 1
+        rows.push(Row {
+            seq, event:Action { tick:e.tick, kind:e.kind.label() }, expected:want,
+            hit:step.hit, activated:step.activated, request:step.request, target:step.target,
+            reason:step.reason.label(), status:step.status.label(), state:"${world.digest()}"
+        })
+        if e.kind == .Present || seq % 120 == 0 || seq == count {
+            checkpoints.push(Checkpoint { cursor:seq, world:world.clone() })
+        }
+    }
+    Tape {
+        data:Case { version:1, game:"targets-v1", rule:rule.label(), view:PHONE, count, rows, checkpoints, checksum:"" },
+        events:events.to_vec(), rule
+    }
+}
+
+priv fn present(tick:u32, frame:u32) -> targets.Event { targets.Event { tick, kind:.Present, frame } }
+priv fn down(tick:u32, x:u32) -> targets.Event { targets.Event { tick, kind:.Down, frame:1, pointer:1, x, y:270 } }
+priv fn up(tick:u32, x:u32) -> targets.Event { targets.Event { tick, kind:.Up, frame:1, pointer:1, x, y:270 } }
+priv fn reply(tick:u32, request:u32, target:u32) -> targets.Event { targets.Event { tick, kind:.Reply, request, target } }
+priv fn idle(tick:u32) -> targets.Event { targets.Event { tick, kind:.Tick } }
+
+// Taps B, gets the reply, then taps A and gets that reply.
+priv fn two_taps(rule:targets.Rule) -> Tape {
+    let sent = if rule == .Faulty { 1u32 } else { 2u32 }
+    record([
+        present(1, 1), down(2, 140), up(3, 140), reply(4, 1, sent), idle(5),
+        down(6, 90), up(7, 90), reply(8, 2, 1), idle(9)
+    ], [0, 0, 2, 0, 0, 0, 1, 0, 0], rule)
+}
+
+// 1800 events with a tap and its reply every 60.
+priv fn long_tape(rule:targets.Rule) -> Tape {
+    let sent = if rule == .Faulty { 1u32 } else { 2u32 }
+    let events = Vec.with_capacity<targets.Event>(1800)
+    let expected = Vec.with_capacity<u32>(1800)
+    events.push(present(1, 1))
+    expected.push(0)
+    let request = 0u32
+    for tick in 2u32..=1800 {
+        let phase = tick % 60
+        if phase == 10 { events.push(down(tick, 140)) }
+        else if phase == 14 { events.push(up(tick, 140)); request += 1 }
+        else if phase == 20 { events.push(reply(tick, request, sent)) }
+        else { events.push(idle(tick)) }
+        expected.push(if phase == 14 { 2 } else { 0 })
+    }
+    record(events, expected, rule)
+}
+
+priv fn run_problem(t:Tape, rule:targets.Rule, cursor:u32, repeats:u32) -> Problem {
+    try { let _ = run(t, rule, cursor, repeats)?; Problem { code:"none" } } catch { Problem { code, cursor:at } => Problem { code, cursor:at } }
+}
+
+priv fn seek_problem(t:Tape, cursor:u32) -> Problem {
+    try { let _ = seek(t, cursor)?; Problem { code:"none" } } catch { Problem { code, cursor:at } => Problem { code, cursor:at } }
+}
+
+test "playback reproduces a working recording" {
+    let t = two_taps(.Working)
+    let r = run(t, .Working, 9, 3)?
+    assert r.cursor == 9
+    assert r.repeats == 3
+    assert r.commands == 2
+    assert r.first_failure == 0
+    assert r.first_change == 0
+    assert r.changed_field == ""
+    assert r.withheld == 0
+    assert r.digest == seek(t, 9)?.digest()
+}
+
+test "playback reproduces a faulty recording and reports the failed expectation" {
+    let r = run(two_taps(.Faulty), .Faulty, 9, 2)?
+    assert r.first_failure == 3
+    assert r.expected == 2
+    assert r.actual == 1
+    assert r.first_change == 0
+    assert r.commands == 2
+    assert r.withheld == 0
+}
+
+test "playback of the fix reports the changed command and withholds replies" {
+    let t = two_taps(.Faulty)
+    let r = run(t, .Working, 9, 5)?
+    assert r.first_change == 3
+    assert r.changed_field == "command.target"
+    assert r.before == 1
+    assert r.after == 2
+    assert r.withheld == 2
+    // The unanswered first command denies the second tap.
+    assert r.commands == 1
+    assert r.first_failure == 7
+    assert r.expected == 1
+    assert r.actual == 0
+    assert r.digest != seek(t, 9)?.digest()
+}
+
+test "playback of the fix passes up to the changed command and leaves it pending" {
+    let t = two_taps(.Faulty)
+    let fixed = run(t, .Working, 4, 2)?
+    assert fixed.first_failure == 0
+    assert fixed.first_change == 3
+    assert fixed.withheld == 1
+    let world = targets.open(PHONE)
+    for i in 0u64..3 { let _ = world.step(t.events[i], .Working) }
+    assert world.pending == 2
+    assert fixed.digest == world.digest()
+}
+
+test "playback of a regression finds the first wrong command" {
+    let r = run(two_taps(.Working), .Faulty, 9, 2)?
+    assert r.first_failure == 3
+    assert r.expected == 2
+    assert r.actual == 1
+    assert r.first_change == 3
+    assert r.before == 2
+    assert r.after == 1
+    assert r.withheld == 2
+}
+
+test "playback accepts a reply when another rule sent the same command" {
+    let t = record(
+        [present(1, 1), down(2, 90), up(3, 90), reply(4, 1, 1), idle(5)], [0, 0, 1, 0, 0], .Working
+    )
+    let r = run(t, .Faulty, 5, 2)?
+    assert r.first_change == 0
+    assert r.changed_field == ""
+    assert r.withheld == 0
+    assert r.commands == 1
+    assert r.first_failure == 0
+    assert r.digest == seek(t, 5)?.digest()
+}
+
+test "playback handles interruptions, modals and lost connections" {
+    let t = record([
+        present(1, 1), down(1, 140), targets.Event { tick:2, kind:.Cancel }, up(3, 140),
+        targets.Event { tick:4, kind:.Suspend }, down(4, 140), targets.Event { tick:9, kind:.Resume },
+        targets.Event { tick:10, kind:.Disconnect }, down(11, 140), up(12, 140),
+        targets.Event { tick:13, kind:.Reconnect }, down(14, 140), up(15, 140), reply(16, 1, 2),
+        targets.Event { tick:17, kind:.Drop, frame:2, modal:true },
+        targets.Event { tick:18, kind:.Present, frame:2, modal:true },
+        targets.Event { tick:19, kind:.Down, frame:2, pointer:1, x:140, y:270 }
+    ], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0], .Working)
+    let own = run(t, .Working, 17, 3)?
+    assert own.commands == 1
+    assert own.first_failure == 0
+    let other = run(t, .Faulty, 17, 3)?
+    assert other.first_change == 13
+    assert other.first_failure == 13
+    assert other.commands == 1
+    assert other.withheld == 1
+    for cursor in 0u32..=17 {
+        assert seek(t, cursor)?.digest() == run(t, .Working, cursor, 1)?.digest
+    }
+}
+
+test "playback checks expectations at events that send nothing" {
+    let t = two_taps(.Working)
+    t.data.rows[4].expected = 1
+    let r = run(t, .Working, 9, 1)?
+    assert r.first_failure == 5
+    assert r.expected == 1
+    assert r.actual == 0
+}
+
+test "playback stops at the requested cursor" {
+    let t = two_taps(.Faulty)
+    let start = run(t, .Working, 0, 2)?
+    assert start.commands == 0
+    assert start.digest == targets.open(PHONE).digest()
+    let before = run(t, .Working, 2, 2)?
+    assert before.first_change == 0
+    assert before.first_failure == 0
+    t.data.rows[5].state = "1"
+    assert run(t, .Faulty, 5, 1)?.cursor == 5
+    assert run_problem(t, .Faulty, 6, 1).code == "diverged"
+}
+
+test "playback reports divergence at the first differing row for every field" {
+    for field in 0u32..7 {
+        let t = two_taps(.Working)
+        match field {
+            0 => { t.data.rows[4].hit += 1 },
+            1 => { t.data.rows[4].activated += 1 },
+            2 => { t.data.rows[4].request += 1 },
+            3 => { t.data.rows[4].target += 1 },
+            4 => { t.data.rows[4].status = "offline" },
+            5 => { t.data.rows[4].reason = "busy" },
+            _ => { t.data.rows[4].state = "1" },
+        }
+        t.data.rows[7].state = "1"
+        let own = run_problem(t, .Working, 9, 1)
+        assert own.code == "diverged"
+        assert own.cursor == 5
+        // Another rule is never compared with a recording that does not reproduce.
+        let other = run_problem(t, .Faulty, 9, 1)
+        assert other.code == "diverged"
+        assert other.cursor == 5
+        let sought = seek_problem(t, 5)
+        assert sought.code == "diverged"
+        assert sought.cursor == 5
+    }
+}
+
+test "playback rejects unreadable rows" {
+    let t = two_taps(.Working)
+    t.data.rows[2].reason = "unknown"
+    assert run_problem(t, .Working, 9, 1).code == "bad_case"
+    assert run_problem(t, .Working, 9, 1).cursor == 3
+    t = two_taps(.Working)
+    t.data.rows[3].status = "unknown"
+    assert run_problem(t, .Working, 9, 1).cursor == 4
+    t = two_taps(.Working)
+    t.data.rows[1].state = "12x"
+    assert run_problem(t, .Working, 9, 1).code == "bad_case"
+    assert run_problem(t, .Working, 9, 1).cursor == 2
+}
+
+test "playback fails a recorded reply the game rejects" {
+    let t = record([present(1, 1), reply(2, 1, 2)], [0, 0], .Working)
+    let p = run_problem(t, .Working, 2, 1)
+    assert p.code == "bad_reply"
+    assert p.cursor == 2
+    assert run_problem(t, .Faulty, 2, 1).code == "bad_reply"
+    assert run_problem(t, .Working, 1, 1).code == "none"
+}
+
+test "playback checks ranges and shape" {
+    let t = two_taps(.Working)
+    assert run_problem(t, .Working, 9, 0).code == "out_of_range"
+    assert run_problem(t, .Working, 9, 10001).code == "out_of_range"
+    assert run_problem(t, .Working, 0, 10000).code == "none"
+    assert run_problem(t, .Working, 10, 1).code == "out_of_range"
+    assert run_problem(t, .Working, 10, 1).cursor == 10
+    assert seek_problem(t, 10).code == "out_of_range"
+    let _ = t.events.pop()?
+    assert run_problem(t, .Working, 2, 1).code == "missing_event"
+    assert seek_problem(t, 2).code == "missing_event"
+    let flat = two_taps(.Working)
+    flat.data.view.width = 0
+    assert run_problem(flat, .Working, 9, 1).code == "invalid_view"
+}
+
+test "seek matches playback from the start at every cursor" {
+    let t = long_tape(.Faulty)
+    let world = targets.open(PHONE)
+    assert seek(t, 0)?.digest() == world.digest()
+    let cursor = 0u32
+    for e in t.events {
+        let _ = world.step(e, .Faulty)
+        cursor += 1
+        let found = seek(t, cursor)?
+        assert found.tick == world.tick
+        assert found.pending == world.pending
+        assert found.digest() == world.digest()
+    }
+    assert cursor == 1800
+}
+
+test "seek rejects altered checkpoints" {
+    let t = two_taps(.Working)
+    for c in mut t.data.checkpoints { c.world.tick += 100 }
+    for cursor in 0u32..=9 { assert seek_problem(t, cursor).code == "bad_checkpoint" }
+    let empty = two_taps(.Working)
+    empty.data.checkpoints.clear()
+    assert seek_problem(empty, 4).code == "bad_checkpoint"
+    let late = two_taps(.Working)
+    late.data.checkpoints[0].cursor = 5
+    late.data.checkpoints.truncate(1)
+    assert seek_problem(late, 4).code == "bad_checkpoint"
+}
+
+test "changed fields follow the documented priority" {
+    let mark = Mark { expected:0, step:targets.Step {}, state:7 }
+    let all = targets.Step { status:.Pending, reason:.Busy, hit:3, activated:4, request:5, target:6 }
+    assert compare(mark, all, 8) == Change { field:.Target, before:0, after:6 }
+    all.target = 0
+    assert compare(mark, all, 8) == Change { field:.Request, before:0, after:5 }
+    all.request = 0
+    assert compare(mark, all, 8) == Change { field:.Activated, before:0, after:4 }
+    all.activated = 0
+    assert compare(mark, all, 8) == Change { field:.Hit, before:0, after:3 }
+    all.hit = 0
+    assert compare(mark, all, 8) == Change { field:.Status, before:0, after:5 }
+    all.status = .Ok
+    assert compare(mark, all, 8) == Change { field:.Reason, before:0, after:9 }
+    all.reason = .Idle
+    assert compare(mark, all, 8) == Change { field:.State }
+    assert compare(mark, all, 7) == Change {}
+    assert field_label(.Request) == "command.request"
+    assert field_label(.State) == "state"
+}
+
+test "replies need the same outstanding request and a connection" {
+    let world = targets.open(PHONE)
+    assert !awaits(world, reply(1, 0, 0))
+    world.issued = 2
+    world.pending = 1
+    assert awaits(world, reply(1, 2, 1))
+    assert !awaits(world, reply(1, 1, 1))
+    assert !awaits(world, reply(1, 2, 2))
+    world.connected = false
+    assert !awaits(world, reply(1, 2, 1))
+}
+
+test "1800 ticks repeat 100 times without allocating per tick" {
+    let t = long_tape(.Faulty)
+    let once = run(t, .Working, 1800, 1)?
+    let base = std.perf.heap_allocs()
+    let _ = run(t, .Working, 1800, 1)?
+    let single = std.perf.heap_allocs() - base
+    base = std.perf.heap_allocs()
+    let many = run(t, .Working, 1800, 100)?
+    let total = std.perf.heap_allocs() - base
+    assert many.digest == once.digest
+    assert many.commands == 1
+    assert many.withheld == 30
+    assert many.first_failure == once.first_failure
+    // A few allocations per repeat for the opened world, none per tick.
+    assert total - single < 100 * 16
+    let original = run(t, .Faulty, 1800, 100)?
+    assert original.commands == 30
+    assert original.digest == seek(t, 1800)?.digest()
+}

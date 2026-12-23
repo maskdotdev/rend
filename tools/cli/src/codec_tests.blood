@@ -1,0 +1,193 @@
+namespace driver
+
+priv fn codec_view() -> rend.View { rend.View { width:390, height:844, scale:3 } }
+
+// Tap the overlapping part of B, wait past two interval checkpoints, then accept the reply.
+priv fn codec_events(answered:u32) -> Vec<targets.Event> {
+    let scale = codec_view().scale
+    let events: Vec<targets.Event> = []
+    events.push(targets.Event { tick:1, kind:.Present, frame:1 })
+    events.push(targets.Event { tick:2, kind:.Down, frame:1, pointer:1, x:130 * scale, y:250 * scale })
+    events.push(targets.Event { tick:3, kind:.Up, frame:1, pointer:1, x:130 * scale, y:250 * scale })
+    for i in 4u32..=250u32 { events.push(targets.Event { tick:i, kind:.Tick }) }
+    events.push(targets.Event { tick:251, kind:.Reply, request:1, target:answered })
+    events
+}
+
+priv fn codec_expected(count:u64) -> Vec<u32> {
+    let expected: Vec<u32> = []
+    for i in 0..count { expected.push(if i == 2 { 2u32 } else { 0u32 }) }
+    expected
+}
+
+priv fn codec_sample(rule:targets.Rule) -> Tape fails { Problem } {
+    let events = codec_events(if rule == .Working { 2u32 } else { 1u32 })
+    capture(codec_view(), events, codec_expected(events.len()), rule)?
+}
+
+priv fn decode_outcome(source:str) -> str {
+    try {
+        let _ = decode(source)?
+        "ok"
+    } catch { Problem { code, cursor } => "${code}@${cursor}" }
+}
+
+priv fn capture_outcome(view:rend.View, events:[targets.Event], expected:[u32]) -> str {
+    try {
+        let _ = capture(view, events, expected, .Working)?
+        "ok"
+    } catch { Problem { code, cursor } => "${code}@${cursor}" }
+}
+
+// Encodes edited data under a checksum that matches it, so later checks are reached.
+priv fn recompute_checksum(mut data:Case) -> str fails { Problem } {
+    data.checksum = ""
+    data.checksum = case_checksum(data)?
+    std.json.encode(data)
+}
+
+test "capture, encode and decode preserve both rules" {
+    for rule in [targets.Rule.Working, targets.Rule.Faulty] {
+        let tape = codec_sample(rule)?
+        let text = encode(tape)
+        let back = decode(text)?
+        assert encode(back) == text
+        assert back.rule == rule
+        assert back.events == tape.events
+        assert back.data.count == 251
+        assert back.data.rows[2].expected == 2
+        assert back.data.rows[2].activated == 2
+        assert back.data.rows[2].request == 1
+        assert back.data.rows[2].target == if rule == .Working { 2u32 } else { 1u32 }
+    }
+}
+
+test "every checkpoint resumes to the recorded states" {
+    let tape = decode(encode(codec_sample(.Working)?))?
+    let cursors = [saved.cursor for saved in tape.data.checkpoints]
+    assert cursors == [0u32, 1, 120, 240, 251]
+    for saved in tape.data.checkpoints {
+        let world = saved.world.clone()
+        for i in saved.cursor.to_u64()..tape.events.len() {
+            let _ = world.step(tape.events[i], tape.rule)
+            assert "${world.digest()}" == tape.data.rows[i].state
+        }
+    }
+    let found = [checkpoint(tape, cursor) for cursor in [0u32, 1, 119, 120, 239, 240, 250, 251, 9999]]
+    assert found == [0u64, 1, 1, 2, 2, 3, 3, 4, 4]
+}
+
+test "structural damage is rejected at its position" {
+    let good = codec_sample(.Working)?.data
+
+    let missing = good.clone()
+    let _ = missing.rows.remove(4)?
+    assert decode_outcome(recompute_checksum(mut missing)?) == "missing_event@5"
+
+    let truncated = good.clone()
+    let _ = truncated.rows.pop()?
+    assert decode_outcome(recompute_checksum(mut truncated)?) == "missing_event@251"
+
+    let swapped = good.clone()
+    swapped.rows[1].seq = 3
+    assert decode_outcome(recompute_checksum(mut swapped)?) == "missing_event@2"
+
+    let unknown = good.clone()
+    unknown.rows[3].event.kind = "teleport"
+    assert decode_outcome(recompute_checksum(mut unknown)?) == "bad_event@4"
+
+    let later = good.clone()
+    later.version = 2
+    assert decode_outcome(recompute_checksum(mut later)?) == "unsupported_version@0"
+
+    let game = good.clone()
+    game.game = "other"
+    assert decode_outcome(recompute_checksum(mut game)?) == "bad_case@0"
+
+    let rule = good.clone()
+    rule.rule = "lucky"
+    assert decode_outcome(recompute_checksum(mut rule)?) == "invalid_rule@0"
+
+    let view = good.clone()
+    view.view.width = 0
+    assert decode_outcome(recompute_checksum(mut view)?) == "invalid_view@0"
+
+    let huge = good.clone()
+    huge.count = 65537
+    assert decode_outcome(recompute_checksum(mut huge)?) == "out_of_range@0"
+}
+
+test "edited rows fail the checksum" {
+    let good = codec_sample(.Working)?
+
+    let expected = good.data.clone()
+    expected.rows[2].expected = 1
+    assert decode_outcome(std.json.encode(expected)) == "bad_checksum@0"
+
+    let moved = good.data.clone()
+    moved.rows[1].event.x = 131
+    assert decode_outcome(std.json.encode(moved)) == "bad_checksum@0"
+
+    let forged = good.data.clone()
+    forged.checksum = "0"
+    assert decode_outcome(std.json.encode(forged)) == "bad_checksum@0"
+}
+
+test "recomputing the checksum cannot hide a divergent rerun" {
+    let good = codec_sample(.Working)?.data
+
+    let time = good.clone()
+    time.rows[9].event.tick = 3
+    assert decode_outcome(recompute_checksum(mut time)?) == "bad_time@10"
+
+    let fields = good.clone()
+    fields.rows[9].event.pointer = 1
+    assert decode_outcome(recompute_checksum(mut fields)?) == "bad_event@10"
+
+    let reply = good.clone()
+    reply.rows[250].event.request = 2
+    assert decode_outcome(recompute_checksum(mut reply)?) == "bad_reply@251"
+
+    let target = good.clone()
+    target.rows[2].target = 1
+    assert decode_outcome(recompute_checksum(mut target)?) == "diverged@3"
+
+    let state = good.clone()
+    state.rows[99].state = "0"
+    assert decode_outcome(recompute_checksum(mut state)?) == "diverged@100"
+
+    let geometry = good.clone()
+    geometry.checkpoints[2].world.ui.regions[1].bounds.x = 121
+    assert decode_outcome(recompute_checksum(mut geometry)?) == "bad_checkpoint@120"
+
+    let dropped = good.clone()
+    let _ = dropped.checkpoints.pop()?
+    assert decode_outcome(recompute_checksum(mut dropped)?) == "bad_checkpoint@251"
+
+    let extra = good.clone()
+    extra.checkpoints.push(good.checkpoints[0].clone())
+    assert decode_outcome(recompute_checksum(mut extra)?) == "bad_checkpoint@251"
+}
+
+test "text that is not a case is rejected" {
+    let text = encode(codec_sample(.Working)?)
+    assert decode_outcome("") == "bad_case@0"
+    assert decode_outcome("[]") == "bad_case@0"
+    assert decode_outcome(text[0..text.len() - 1]) == "bad_case@0"
+    assert decode_outcome("${text} {}") == "bad_case@0"
+    assert decode_outcome(text.replace("\"count\":", "\"note\":1,\"count\":")) == "bad_case@0"
+    assert decode_outcome(text.replace("\"count\":251", "\"count\":4294967547")) == "bad_case@0"
+    assert decode_outcome("${text}\n") == "ok"
+}
+
+test "capture rejects inputs it could not replay" {
+    let events = codec_events(2)
+    let expected = codec_expected(events.len())
+    let none: Vec<targets.Event> = []
+    let nothing: Vec<u32> = []
+    assert capture_outcome(codec_view(), events, expected) == "ok"
+    assert capture_outcome(codec_view(), none, nothing) == "bad_case@0"
+    assert capture_outcome(codec_view(), events, nothing) == "bad_case@0"
+    assert capture_outcome(rend.View { width:0, height:844 }, events, expected) == "invalid_view@0"
+    assert capture_outcome(codec_view(), codec_events(1), expected) == "bad_reply@251"
+}
