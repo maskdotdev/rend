@@ -1,16 +1,34 @@
 #!/bin/sh
-# Resolve the exact same SDL and interpreter sources for every packaged player.
+# Resolve the exact same interpreter, and SDL where it is used, for every packaged player.
 set -eu
 . ./tools/lib/portable.sh
-SDL_SOURCE=$(rend_sdl_source)
+: "${REND_PLAYER_KIND:=sdl}"
+export REND_PLAYER_KIND
+notices=$REND_BUNDLE/game/Notices.txt
+
+case $REND_PLAYER_KIND in
+    sdl)
+        SDL_SOURCE=$(rend_sdl_source)
+        export SDL_SOURCE
+        {
+            printf 'SDL 3.4.20\n\n'
+            cat "$SDL_SOURCE/LICENSE.txt"
+            printf '\n\n'
+        } > "$notices"
+        ;;
+    blood)
+        [ "$REND_TARGET-$REND_ARCH-$REND_SPRITES" = macos-arm64-ON ] ||
+            { echo 'The Blood player runs sprite games on macOS arm64 only.' >&2; exit 2; }
+        : > "$notices"
+        ;;
+    *) echo "Unknown player $REND_PLAYER_KIND, expected sdl or blood" >&2; exit 2 ;;
+esac
 WAMR_SOURCE=$(rend_wamr_source)
-export SDL_SOURCE WAMR_SOURCE
+export WAMR_SOURCE
 {
-    printf 'SDL 3.4.20\n\n'
-    cat "$SDL_SOURCE/LICENSE.txt"
-    printf '\n\nWebAssembly Micro Runtime 2.4.6\n\n'
+    printf 'WebAssembly Micro Runtime 2.4.6\n\n'
     cat "$WAMR_SOURCE/LICENSE"
-} > "$REND_BUNDLE/game/Notices.txt"
+} >> "$notices"
 
 case "$REND_TARGET" in
     macos|ios|ios-simulator) exec ./tools/export/apple ;;

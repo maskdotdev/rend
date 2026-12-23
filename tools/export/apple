@@ -27,10 +27,22 @@ xcrun --sdk "$sdk" --show-sdk-path >/dev/null || { echo "Install Xcode with the 
 set -- -G 'Unix Makefiles'
 [ "$REND_TARGET" = macos ] || set -- "$@" -DCMAKE_SYSTEM_NAME=iOS
 [ "$REND_TARGET" != ios ] || set -- "$@" -DCMAKE_EXE_LINKER_FLAGS=-Wl,-no_adhoc_codesign
-cmake -S platform/export -B "$REND_BUILD" "$@" -DCMAKE_BUILD_TYPE=MinSizeRel \
+if [ "$REND_PLAYER_KIND" = blood ]; then
+    source=platform/native/macos
+    # Keep objects for this minimum macOS out of the workspace's own store.
+    (
+        unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU # They may select a compiler for Wasm.
+        MACOSX_DEPLOYMENT_TARGET=$minimum ./rend blood build player.run --release --opt z --emit staticlib \
+            --db "$REND_BUILD/store" -o "$REND_BUILD/libplayer.a"
+    )
+    set -- "$@" -DREND_PLAYER_LIBRARY="$REND_BUILD/libplayer.a"
+else
+    source=platform/export
+    set -- "$@" -DREND_SPRITES="$REND_SPRITES" -DSDL_SOURCE="$SDL_SOURCE"
+fi
+cmake -S "$source" -B "$REND_BUILD" "$@" -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
-    -DREND_BUNDLE="$REND_BUNDLE" -DREND_SPRITES="$REND_SPRITES" \
-    -DSDL_SOURCE="$SDL_SOURCE" -DWAMR_SOURCE="$WAMR_SOURCE"
+    -DREND_BUNDLE="$REND_BUNDLE" -DWAMR_SOURCE="$WAMR_SOURCE"
 cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS"
 player=$REND_BUILD/Player
 [ -f "$player" ] || { echo "The build left no $player. Player must have MACOSX_BUNDLE FALSE."; exit 1; }
@@ -49,6 +61,7 @@ if [ "$REND_TARGET" = macos ]; then
     mkdir -p "$app/Contents/MacOS" "$resources"
     cp platform/export/apple/macos.plist "$plist"
     set -- LSMinimumSystemVersion "$minimum"
+    [ "$REND_PLAYER_KIND" != blood ] || set -- "$@" RendPlayer blood
 
     mkdir "$tmp/icon.iconset"
     xcrun --sdk macosx swift tools/export/Icon.swift "$REND_BUNDLE/icon.png" "$tmp/icon.iconset"
