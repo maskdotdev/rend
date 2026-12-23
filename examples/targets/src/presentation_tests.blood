@@ -1,0 +1,70 @@
+namespace targets
+
+test "a dropped modal leaves the visible controls usable" {
+    let w = open(PHONE)
+    play(mut w, [present(1, 1), down(2, 1, 130, 250)], .Working)
+    let map = std.json.encode(w.ui)
+
+    let dropped = Event { kind: .Drop, ..present_modal(3, 2) }
+    assert w.step(dropped, .Working) == Step { reason: .Dropped }
+    assert std.json.encode(w.ui) == map
+    assert w.tick == 3
+    assert w.step(up(4, 1, 130, 250), .Working).target == B
+}
+
+test "a presented modal cancels the press it covers" {
+    let w = open(PHONE)
+    play(mut w, [present(1, 1), down(2, 1, 130, 250), present_modal(3, 2)], .Working)
+    assert w.ui.frame == 2
+    assert w.ui.held == 0
+
+    let end = w.step(up(4, 2, 130, 250), .Working)
+    assert end.status == .Ok
+    assert end.request == 0
+    assert w.issued == 0
+}
+
+test "a modal blocks both controls until a frame without it" {
+    let w = open(PHONE)
+    play(mut w, [present_modal(1, 1)], .Working)
+    for x in [100u32, 130, 180] {
+        let blocked = w.step(down(2, 1, x, 250), .Working)
+        assert blocked.status == .Ok
+        assert blocked.reason == .Blocked
+        assert blocked.hit == 0
+    }
+    let sent = play(mut w, [present(3, 2), down(4, 2, 180, 250), up(5, 2, 180, 250)], .Working)
+    assert sent.target == B
+}
+
+test "a press survives a new frame that keeps its control" {
+    let w = open(PHONE)
+    play(mut w, [present(1, 1), down(2, 1, 130, 250), present(3, 2)], .Working)
+    assert w.ui.held == B
+    assert w.step(up(4, 2, 130, 250), .Working).target == B
+}
+
+test "a touch on an old frame is stale and harmless" {
+    let w = open(PHONE)
+    let stale = play(mut w, [present(1, 1), present(2, 2), down(3, 1, 130, 250)], .Working)
+    assert stale == Step { reason: .Stale }
+    assert w.ui.held == 0
+}
+
+test "a touch on a dropped or unpublished frame is stale" {
+    let w = open(PHONE)
+    assert w.step(down(1, 1, 130, 250), .Working) == Step { reason: .Stale }
+    let drop = Event { tick: 3, kind: .Drop, frame: 2 }
+    let stale = play(mut w, [present(2, 1), drop, down(4, 2, 130, 250)], .Working)
+    assert stale == Step { reason: .Stale }
+}
+
+test "a dropped frame can be presented again but a published one cannot" {
+    let w = open(PHONE)
+    let drop = Event { tick: 2, kind: .Drop, frame: 2 }
+    let shown = play(mut w, [present(1, 1), drop, present(3, 2)], .Working)
+    assert shown == Step { reason: .Presented }
+    assert refused(w, present(4, 2), .BadEvent)
+    assert refused(w, present(4, 1), .BadEvent)
+    assert refused(w, Event { tick: 4, kind: .Drop, frame: 2 }, .BadEvent)
+}

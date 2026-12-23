@@ -1,0 +1,14 @@
+namespace targets
+
+pub const A: u32 = 1
+pub const B: u32 = 2
+pub const MODAL: u32 = 3
+
+/// In logical pixels, topmost last. B overlaps the right half of A.
+const LAYERS: [rend.Region; 3] = [
+    rend.Region { id: A, bounds: rend.Rect { x: 80, y: 240, w: 80, h: 80 } },
+    rend.Region { id: B, bounds: rend.Rect { x: 120, y: 240, w: 80, h: 80 } },
+    rend.Region { id: MODAL, bounds: rend.Rect { x: 80, y: 240, w: 120, h: 80 }, blocks: true },
+]
+
+fn visible_layers(modal: bool) -> u64 { if modal { 3 } else { 2 } }

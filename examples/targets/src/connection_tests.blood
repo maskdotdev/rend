@@ -1,0 +1,100 @@
+namespace targets
+
+test "a delayed reply survives a reconnect and frees the next request" {
+    let w = open(PHONE)
+    let first = play(mut w, [present(1, 1), down(2, 1, 130, 250), up(3, 1, 130, 250)], .Working)
+    assert first.request == 1
+
+    assert w.step(at(4, .Disconnect), .Working) == Step {}
+    assert refused(w, reply(5, 1, B), .BadReply)
+    assert w.pending == B
+
+    assert w.step(at(900, .Reconnect), .Working) == Step {}
+    assert w.pending == B
+    assert w.issued == 1
+
+    let early = play(mut w, [down(901, 1, 100, 250), up(902, 1, 100, 250)], .Working)
+    assert early.status == .Pending
+    assert early.activated == A
+    assert early.request == 0
+    assert early.target == 0
+    assert w.ui.held == 0
+    assert w.issued == 1
+
+    assert w.step(reply(903, 1, B), .Working) == Step {}
+    assert w.pending == 0
+    assert w.acknowledged == B
+
+    let next = play(mut w, [down(904, 1, 100, 250), up(905, 1, 100, 250)], .Working)
+    assert next.request == 2
+    assert next.target == A
+    assert w.acknowledged == B
+}
+
+test "an offline tap is consumed and never sent later" {
+    let w = open(PHONE)
+    let tap = [present(1, 1), at(2, .Disconnect), down(3, 1, 130, 250), up(4, 1, 130, 250)]
+    let denied = play(mut w, tap, .Working)
+    assert denied.status == .Offline
+    assert denied.reason == .Activated
+    assert denied.activated == B
+    assert denied.request == 0
+    assert denied.target == 0
+    assert w.ui.held == 0
+
+    assert w.step(at(5, .Reconnect), .Working) == Step {}
+    assert w.step(at(6, .Tick), .Working) == Step {}
+    assert w.issued == 0
+    assert w.pending == 0
+}
+
+test "offline is reported before pending" {
+    let w = open(PHONE)
+    play(mut w, [present(1, 1), down(2, 1, 130, 250), up(3, 1, 130, 250)], .Working)
+    let again = [at(4, .Disconnect), down(5, 1, 130, 250), up(6, 1, 130, 250)]
+    assert play(mut w, again, .Working).status == .Offline
+    assert w.pending == B
+}
+
+test "a press may outlive a dropped connection" {
+    let w = open(PHONE)
+    let gap = [
+        present(1, 1), down(2, 1, 130, 250), at(3, .Disconnect), at(4, .Reconnect),
+        up(5, 1, 130, 250),
+    ]
+    assert play(mut w, gap, .Working).request == 1
+}
+
+test "repeating a transport event changes nothing" {
+    let w = waiting(4, B)
+    assert w.step(at(5, .Reconnect), .Working) == Step {}
+    assert w.connected
+    let once = play(mut w, [at(5, .Disconnect)], .Working)
+    let offline = w.digest()
+    assert w.step(at(5, .Disconnect), .Working) == once
+    assert w.digest() == offline
+    assert w.pending == B
+    assert w.issued == 4
+}
+
+test "a matching reply is consumed exactly once" {
+    let w = waiting(4, B)
+    assert w.step(reply(9, 4, B), .Working) == Step {}
+    assert w.tick == 9
+    assert w.issued == 4
+    assert w.pending == 0
+    assert w.acknowledged == B
+    assert refused(w, reply(9, 4, B), .BadReply)
+}
+
+test "impossible replies are refused" {
+    for request in [0u32, 3, 5, 0xffffffff] {
+        assert refused(waiting(4, B), reply(6, request, B), .BadReply)
+    }
+    for target in [0u32, A, MODAL, 0xffffffff] {
+        assert refused(waiting(4, B), reply(6, 4, target), .BadReply)
+    }
+    assert refused(open(PHONE), reply(0, 0, 0), .BadReply)
+    assert refused(World { pending: 0, ..waiting(4, B) }, reply(6, 4, 0), .BadReply)
+    assert refused(World { connected: false, ..waiting(4, B) }, reply(6, 4, B), .BadReply)
+}

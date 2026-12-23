@@ -1,0 +1,45 @@
+namespace targets
+
+const PHONE: rend.View = rend.View { width: 360, height: 640 }
+
+fn at(tick: u32, kind: Kind) -> Event { Event { tick, kind } }
+
+fn present(tick: u32, frame: u32) -> Event { Event { tick, kind: .Present, frame } }
+
+fn present_modal(tick: u32, frame: u32) -> Event {
+    Event { tick, kind: .Present, frame, modal: true }
+}
+
+fn down(tick: u32, frame: u32, x: u32, y: u32) -> Event {
+    Event { tick, kind: .Down, frame, pointer: 1, x, y }
+}
+
+fn up(tick: u32, frame: u32, x: u32, y: u32) -> Event {
+    Event { tick, kind: .Up, frame, pointer: 1, x, y }
+}
+
+fn reply(tick: u32, request: u32, target: u32) -> Event {
+    Event { tick, kind: .Reply, request, target }
+}
+
+/// Plays events in order and returns the last step. The earlier ones must be `.Ok`.
+fn play(mut w: World, events: [Event], rule: Rule) -> Step needs { std.test.Asserts } {
+    let last = Step {}
+    for e in events {
+        assert last.status == .Ok
+        last = w.step(e, rule)
+    }
+    last
+}
+
+/// A world with a request already in flight. It needs no working UI.
+fn waiting(request: u32, target: u32) -> World {
+    World { ui: rend.open(PHONE), tick: 5, issued: request, pending: target }
+}
+
+/// Tries an event on a copy. It must be refused with `status` and change nothing.
+fn refused(w: World, e: Event, status: Status) -> bool {
+    let copy = w.clone()
+    copy.step(e, .Working) == Step { status, reason: .Invalid } &&
+        std.json.encode(copy) == std.json.encode(w)
+}

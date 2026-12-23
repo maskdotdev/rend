@@ -1,0 +1,161 @@
+namespace targets
+
+/// The transport half of a world, modeled separately from the game.
+@derive(Copy, Eq)
+struct Link { connected: bool = true, issued: u32 = 0, pending: u32 = 0, acknowledged: u32 = 0 }
+
+fn Link.from_world(w: World) -> Link {
+    Link {
+        connected: w.connected, issued: w.issued,
+        pending: w.pending, acknowledged: w.acknowledged,
+    }
+}
+
+/// Predicts the link after a legal event, given what the UI activated.
+fn Link.after(link: Link, e: Event, activated: u32) -> Link {
+    if e.kind is .Disconnect { return Link { connected: false, ..link } }
+    if e.kind is .Reconnect { return Link { connected: true, ..link } }
+    if e.kind is .Reply { return Link { pending: 0, acknowledged: e.target, ..link } }
+    if activated == 0 || !link.connected || link.pending > 0 { return link }
+    Link { issued: link.issued + 1, pending: activated, ..link }
+}
+
+/// Spells out field by field what each kind may carry.
+fn well_formed(w: World, e: Event) -> bool {
+    let map = e.kind is .Present | .Drop
+    let touch = e.kind is .Down | .Up
+    let reply = e.kind is .Reply
+    if map && e.frame <= w.ui.frame { return false }
+    if touch && (e.frame == 0 || e.pointer == 0) { return false }
+    if !map && !touch && e.frame != 0 { return false }
+    if !map && e.modal { return false }
+    if !touch && (e.pointer != 0 || e.x != 0 || e.y != 0) { return false }
+    reply || (e.request == 0 && e.target == 0)
+}
+
+@derive(Copy)
+struct Seen { sent: u64 = 0, offline: u64 = 0, pending: u64 = 0, replied: u64 = 0, refused: u64 = 0 }
+
+/// Steps once and checks everything that must hold for any event in any world.
+fn check_step(mut w: World, e: Event, mut seen: Seen) needs { std.test.Asserts } {
+    let link = Link.from_world(w)
+    let tick = w.tick
+    let digest = w.digest()
+    let covered = w.ui.regions.len() == 3
+    let formed = well_formed(w, e)
+    let expected_reply = link.connected && link.pending != 0 &&
+        e.request == link.issued && e.target == link.pending
+    let step = w.step(e, .Working)
+
+    let refusal = if e.tick < tick { Status.BadTime }
+        else if !formed { Status.BadEvent }
+        else if e.kind is .Reply && !expected_reply { Status.BadReply }
+        else { Status.Ok }
+    if refusal != .Ok {
+        assert step == Step { status: refusal, reason: .Invalid }
+        assert w.digest() == digest
+        seen.refused += 1
+        return
+    }
+
+    assert w.tick == e.tick
+    assert Link.from_world(w) == link.after(e, step.activated)
+    assert w.ui.held == 0 || (w.ui.pointer != 0 && !w.ui.suspended)
+    if e.kind is .Reply { seen.replied += 1 }
+
+    if step.activated == 0 {
+        assert step.status == .Ok
+        assert step.request == 0 && step.target == 0
+        return
+    }
+    let x = e.x / w.ui.view.scale
+    let left = if step.activated == B { 120u32 } else { 80 }
+    assert e.kind is .Up
+    assert !covered
+    assert x >= left && x < left + 80
+    if !link.connected {
+        assert step.status == .Offline
+        seen.offline += 1
+    } else if link.pending != 0 {
+        assert step.status == .Pending
+        seen.pending += 1
+    } else {
+        assert step.status == .Ok
+        assert step.request == link.issued + 1 && step.target == step.activated
+        seen.sent += 1
+        return
+    }
+    assert step.request == 0 && step.target == 0
+}
+
+test "every five-event session keeps the rules" {
+    let seen = Seen {}
+    let actions: u32 = 12
+    for code in 0..actions * actions * actions * actions * actions {
+        let w = open(PHONE)
+        w.step(present(0, 1), .Working)
+        let rest = code
+        for tick in 1u32..=5 {
+            let frame = w.ui.frame
+            let e = match rest % actions {
+                0 => down(tick, frame, 100, 250),
+                1 => up(tick, frame, 100, 250),
+                2 => down(tick, frame, 130, 250),
+                3 => up(tick, frame, 130, 250),
+                4 => present(tick, frame + 1),
+                5 => present_modal(tick, frame + 1),
+                6 => reply(tick, w.issued, w.pending),
+                7 => at(tick, .Disconnect),
+                8 => at(tick, .Reconnect),
+                9 => at(tick, .Cancel),
+                10 => at(tick, .Suspend),
+                _ => at(tick, .Resume),
+            }
+            check_step(mut w, e, mut seen)
+            rest = rest / actions
+        }
+    }
+    assert seen.sent > 0
+    assert seen.offline > 0
+    assert seen.pending > 0
+    assert seen.replied > 0
+    assert seen.refused > 0
+}
+
+test "arbitrary events never break the rules" (seed: u64, mut t: std.Tape) {
+    let scale = 1 + t.pick(8).to_u32()
+    let w = open(rend.View { scale, ..PHONE })
+    let seen = Seen {}
+    for _ in 0..200 {
+        let e = Event {
+            tick: w.tick + t.pick(3).to_u32(),
+            kind: KINDS[t.pick(KINDS.len())],
+        }
+        if e.kind is .Present | .Drop {
+            e.frame = w.ui.frame + 1
+            e.modal = t.pick(4) == 0
+        }
+        if e.kind is .Down | .Up {
+            e.frame = w.ui.frame
+            e.pointer = 1 + t.pick(2).to_u32()
+            e.x = (70 + t.pick(140).to_u32()) * scale
+            e.y = 250 * scale
+        }
+        if e.kind is .Reply { e.request = w.issued; e.target = w.pending }
+
+        // One event in four gets a stray value in one field.
+        match t.pick(32) {
+            0 => { e.tick = t.pick(8).to_u32() },
+            1 => { e.frame = t.pick(8).to_u32() },
+            2 => { e.modal = !e.modal },
+            3 => { e.pointer = t.pick(3).to_u32() },
+            4 => { e.x = 0xffffffff },
+            5 => { e.y = 0xffffffff },
+            6 => { e.request = t.pick(8).to_u32() },
+            7 => { e.target = t.pick(4).to_u32() },
+            _ => {},
+        }
+        check_step(mut w, e, mut seen)
+    }
+    assert seen.refused > 0
+}

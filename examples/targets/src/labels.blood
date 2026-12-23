@@ -1,0 +1,34 @@
+namespace targets
+
+pub fn Kind.label(k: Kind) -> str {
+    match k {
+        .Tick => "tick", .Present => "present", .Drop => "drop", .Down => "down", .Up => "up",
+        .Cancel => "cancel", .Suspend => "suspend", .Resume => "resume",
+        .Disconnect => "disconnect", .Reconnect => "reconnect", .Reply => "reply",
+    }
+}
+
+pub fn parse_kind(s: str) -> Option<Kind> {
+    match s {
+        "tick" => .Some(.Tick), "present" => .Some(.Present), "drop" => .Some(.Drop),
+        "down" => .Some(.Down), "up" => .Some(.Up), "cancel" => .Some(.Cancel),
+        "suspend" => .Some(.Suspend), "resume" => .Some(.Resume),
+        "disconnect" => .Some(.Disconnect), "reconnect" => .Some(.Reconnect),
+        "reply" => .Some(.Reply), _ => .None,
+    }
+}
+
+pub fn Rule.label(r: Rule) -> str {
+    match r { .Working => "working", .Faulty => "faulty" }
+}
+
+pub fn parse_rule(s: str) -> Option<Rule> {
+    match s { "working" => .Some(.Working), "faulty" => .Some(.Faulty), _ => .None }
+}
+
+pub fn Status.label(s: Status) -> str {
+    match s {
+        .Ok => "ok", .BadTime => "bad_time", .BadEvent => "bad_event", .BadReply => "bad_reply",
+        .Offline => "offline", .Pending => "pending",
+    }
+}

@@ -1,0 +1,41 @@
+namespace targets
+
+/// FNV-1a over every field in declaration order, each as a little-endian u32.
+/// The region count comes before the regions.
+pub fn World.digest(w: World) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    h = mix(h, w.ui.view.width)
+    h = mix(h, w.ui.view.height)
+    h = mix(h, w.ui.view.scale)
+    h = mix(h, w.ui.frame)
+    h = mix(h, w.ui.held)
+    h = mix(h, w.ui.pointer)
+    h = mix(h, flag(w.ui.suspended))
+    h = mix(h, w.ui.regions.len().to_u32())
+    for r in w.ui.regions {
+        h = mix(h, r.id)
+        h = mix(h, r.bounds.x)
+        h = mix(h, r.bounds.y)
+        h = mix(h, r.bounds.w)
+        h = mix(h, r.bounds.h)
+        h = mix(h, flag(r.blocks))
+    }
+    h = mix(h, w.tick)
+    h = mix(h, flag(w.connected))
+    h = mix(h, w.issued)
+    h = mix(h, w.pending)
+    mix(h, w.acknowledged)
+}
+
+@overflow(wrap)
+priv fn mix(hash: u64, word: u32) -> u64 {
+    let h = hash
+    let rest = word.to_u64()
+    for _ in 0..4 {
+        h = (h ^ (rest & 0xff)) * 0x100000001b3
+        rest = rest >> 8
+    }
+    h
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }

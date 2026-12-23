@@ -1,0 +1,98 @@
+namespace targets
+
+// Two overlapping controls share one connection. Only one request can be in flight.
+
+@derive(Copy, Eq)
+pub enum Kind { Tick, Present, Drop, Down, Up, Cancel, Suspend, Resume, Disconnect, Reconnect, Reply }
+
+/// `Faulty` sends A when the player activates B. The UI looks the same either way.
+@derive(Copy, Eq)
+pub enum Rule { Working, Faulty }
+
+/// Fields that a kind does not use must keep their defaults.
+@derive(Copy, Eq)
+pub struct Event {
+    tick: u32, kind: Kind, frame: u32 = 0, modal: bool = false,
+    pointer: u32 = 0, x: u32 = 0, y: u32 = 0, request: u32 = 0, target: u32 = 0
+}
+
+@derive(std.Json)
+pub struct World {
+    ui: rend.Session, tick: u32 = 0, connected: bool = true,
+    issued: u32 = 0, pending: u32 = 0, acknowledged: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Status { Ok, BadTime, BadEvent, BadReply, Offline, Pending }
+
+/// What one event did. A nonzero `request` is a command to send.
+@derive(Copy, Eq)
+pub struct Step {
+    status: Status = .Ok, reason: rend.Reason = .Idle, hit: u32 = 0,
+    activated: u32 = 0, request: u32 = 0, target: u32 = 0
+}
+
+pub fn open(view: rend.View) -> World { World { ui: rend.open(view) } }
+
+/// Applies one event. A `Bad*` status leaves the world untouched.
+pub fn World.step(mut w: World, e: Event, rule: Rule) -> Step {
+    if e.tick < w.tick { return Step { status: .BadTime, reason: .Invalid } }
+    if !w.accepts(e) { return Step { status: .BadEvent, reason: .Invalid } }
+    if e.kind is .Reply && !w.expects(e) { return Step { status: .BadReply, reason: .Invalid } }
+
+    w.tick = e.tick
+    match e.kind {
+        .Tick => Step {},
+        .Present => observe(w.ui.present(e.frame, LAYERS[0..visible_layers(e.modal)])),
+        .Drop => Step { reason: .Dropped },
+        .Down => w.input(.Press { at: e.contact() }, rule),
+        .Up => w.input(.Release { at: e.contact() }, rule),
+        .Cancel => w.input(.Cancel, rule),
+        .Suspend => w.input(.Suspend, rule),
+        .Resume => w.input(.Resume, rule),
+        .Disconnect => { w.connected = false; Step {} },
+        .Reconnect => { w.connected = true; Step {} },
+        .Reply => { w.acknowledged = w.pending; w.pending = 0; Step {} },
+    }
+}
+
+priv fn World.input(mut w: World, input: rend.Input, rule: Rule) -> Step {
+    let seen = observe(w.ui.step(input))
+    if seen.activated == 0 { return seen }
+    if !w.connected { return Step { status: .Offline, ..seen } }
+    if w.pending != 0 { return Step { status: .Pending, ..seen } }
+
+    w.issued += 1
+    w.pending = rule.target(seen.activated)
+    Step { request: w.issued, target: w.pending, ..seen }
+}
+
+priv fn Rule.target(rule: Rule, activated: u32) -> u32 {
+    if rule is .Faulty && activated == B { A } else { activated }
+}
+
+priv fn observe(o: rend.Outcome) -> Step {
+    Step { reason: o.reason, hit: o.hit, activated: o.activated }
+}
+
+/// Rebuilding the event from the fields its kind uses exposes any stray value.
+priv fn World.accepts(w: World, e: Event) -> bool {
+    let bare = Event { tick: e.tick, kind: e.kind }
+    match e.kind {
+        .Present | .Drop =>
+            e.frame > w.ui.frame && e == Event { frame: e.frame, modal: e.modal, ..bare },
+        .Down | .Up =>
+            e.frame > 0 && e.pointer > 0 &&
+                e == Event { frame: e.frame, pointer: e.pointer, x: e.x, y: e.y, ..bare },
+        .Reply => e == Event { request: e.request, target: e.target, ..bare },
+        .Tick | .Cancel | .Suspend | .Resume | .Disconnect | .Reconnect => e == bare,
+    }
+}
+
+priv fn World.expects(w: World, reply: Event) -> bool {
+    w.connected && w.pending != 0 && reply.request == w.issued && reply.target == w.pending
+}
+
+priv fn Event.contact(e: Event) -> rend.Contact {
+    rend.Contact { frame: e.frame, pointer: e.pointer, x: e.x, y: e.y }
+}

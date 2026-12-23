@@ -1,0 +1,124 @@
+namespace targets
+
+test "tapping the overlap sends B because B is on top" {
+    let w = open(PHONE)
+    let pressed = play(mut w, [present(1, 1), down(2, 1, 130, 250)], .Working)
+    assert pressed == Step { reason: .Pressed, hit: B }
+    assert w.ui.held == B
+
+    let sent = w.step(up(3, 1, 130, 250), .Working)
+    assert sent.status == .Ok
+    assert sent.reason == .Activated
+    assert sent.activated == B
+    assert sent.request == 1
+    assert sent.target == B
+    assert w.ui.held == 0
+    assert w.pending == B
+}
+
+test "tapping the uncovered part of A sends A under both rules" {
+    for rule in [Rule.Working, Rule.Faulty] {
+        let w = open(PHONE)
+        let sent = play(mut w, [present(1, 1), down(2, 1, 100, 250), up(3, 1, 100, 250)], rule)
+        assert sent.activated == A
+        assert sent.target == A
+    }
+}
+
+test "the faulty rule sends A for B and leaves the same UI" {
+    let good = open(PHONE)
+    let bad = open(PHONE)
+    let tap = [present(1, 1), down(2, 1, 130, 250), up(3, 1, 130, 250)]
+    let right = play(mut good, tap, .Working)
+    let wrong = play(mut bad, tap, .Faulty)
+
+    assert std.json.encode(good.ui) == std.json.encode(bad.ui)
+    assert right.activated == B
+    assert right.target == B
+    assert wrong == Step { target: A, ..right }
+    assert good.pending == B
+    assert bad.pending == A
+    assert good.digest() != bad.digest()
+
+    assert refused(bad, reply(4, 1, B), .BadReply)
+    assert bad.step(reply(4, 1, A), .Faulty).status == .Ok
+    assert bad.acknowledged == A
+}
+
+test "controls include their first pixel and exclude the one past their last" {
+    let w = open(PHONE)
+    play(mut w, [present(1, 1)], .Working)
+    assert w.ui.hit(79, 240) == 0
+    assert w.ui.hit(80, 239) == 0
+    assert w.ui.hit(80, 240) == A
+    assert w.ui.hit(119, 319) == A
+    assert w.ui.hit(120, 240) == B
+    assert w.ui.hit(199, 319) == B
+    assert w.ui.hit(200, 319) == 0
+    assert w.ui.hit(199, 320) == 0
+}
+
+test "releasing over the other control sends nothing" {
+    let w = open(PHONE)
+    let end = play(mut w, [present(1, 1), down(2, 1, 100, 250), up(3, 1, 180, 250)], .Working)
+    assert end.status == .Ok
+    assert end.activated == 0
+    assert end.request == 0
+    assert w.ui.held == 0
+    assert w.issued == 0
+}
+
+test "a second finger cannot finish the first finger's press" {
+    let w = open(PHONE)
+    let other = Event { pointer: 2, ..up(3, 1, 130, 250) }
+    let ignored = play(mut w, [present(1, 1), down(2, 1, 130, 250), other], .Working)
+    assert ignored.status == .Ok
+    assert ignored.request == 0
+    assert w.ui.held == B
+    assert w.step(up(4, 1, 130, 250), .Working).target == B
+}
+
+test "cancel and suspend both abandon a press" {
+    for interruption in [Kind.Cancel, Kind.Suspend] {
+        let w = open(PHONE)
+        play(mut w, [present(1, 1), down(2, 1, 130, 250), at(3, interruption)], .Working)
+        assert w.ui.held == 0
+        let late = play(mut w, [at(4, .Resume), up(5, 1, 130, 250)], .Working)
+        assert late.status == .Ok
+        assert late.request == 0
+        let sent = play(mut w, [down(6, 1, 130, 250), up(7, 1, 130, 250)], .Working)
+        assert sent.request == 1
+    }
+}
+
+test "touches are ignored until resume" {
+    let w = open(PHONE)
+    let touch = play(mut w, [present(1, 1), at(2, .Suspend), down(3, 1, 130, 250)], .Working)
+    assert touch.status == .Ok
+    assert touch.reason == .Suspended
+    assert w.ui.held == 0
+}
+
+test "touches are physical while the layout is logical" {
+    for scale in 1u32..=8 {
+        let w = open(rend.View { scale, ..PHONE })
+        play(mut w, [present(1, 1)], .Working)
+        let y = 240 * scale
+        assert w.step(down(2, 1, 80 * scale - 1, y), .Working).reason == .Miss
+        assert w.step(down(2, 1, 200 * scale, y), .Working).reason == .Miss
+        assert w.step(down(2, 1, 120 * scale - 1, y), .Working).hit == A
+        assert w.step(up(2, 1, 80 * scale, y), .Working).target == A
+        assert w.step(reply(2, 1, A), .Working).status == .Ok
+        assert w.step(down(2, 1, 200 * scale - 1, y), .Working).hit == B
+        assert w.step(up(2, 1, 120 * scale, y), .Working).target == B
+    }
+}
+
+test "a small view clips the controls and far touches miss" {
+    let w = open(rend.View { width: 130, height: 300, scale: 2 })
+    play(mut w, [present(1, 1)], .Working)
+    let limit: u32 = 0xffffffff
+    assert w.step(down(2, 1, 260, 500), .Working).reason == .Miss
+    assert w.step(down(2, 1, limit, limit), .Working).reason == .Miss
+    assert w.step(down(2, 1, 259, 500), .Working).hit == B
+}

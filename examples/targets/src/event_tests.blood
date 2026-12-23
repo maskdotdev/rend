@@ -1,0 +1,95 @@
+namespace targets
+
+const KINDS: [Kind; 11] = [
+    .Tick, .Present, .Drop, .Down, .Up, .Cancel, .Suspend, .Resume, .Disconnect, .Reconnect, .Reply,
+]
+
+/// The smallest event of each kind that `waiting(4, B)` accepts.
+fn legal(kind: Kind) -> Event {
+    let e = Event { tick: 5, kind }
+    match kind {
+        .Present | .Drop => Event { frame: 1, ..e },
+        .Down | .Up => Event { frame: 1, pointer: 1, ..e },
+        .Reply => Event { request: 4, target: B, ..e },
+        _ => e,
+    }
+}
+
+test "every kind refuses the fields it does not use" {
+    for kind in KINDS {
+        let good = legal(kind)
+        let accepted = waiting(4, B)
+        assert accepted.step(good, .Working).status == .Ok
+
+        let touch = kind is .Down | .Up
+        let frame = kind is .Present | .Drop
+        if !touch && !frame { assert refused(waiting(4, B), Event { frame: 1, ..good }, .BadEvent) }
+        if !frame { assert refused(waiting(4, B), Event { modal: true, ..good }, .BadEvent) }
+        if !touch {
+            assert refused(waiting(4, B), Event { pointer: 1, ..good }, .BadEvent)
+            assert refused(waiting(4, B), Event { x: 1, ..good }, .BadEvent)
+            assert refused(waiting(4, B), Event { y: 1, ..good }, .BadEvent)
+        }
+        if !(kind is .Reply) {
+            assert refused(waiting(4, B), Event { request: 4, ..good }, .BadEvent)
+            assert refused(waiting(4, B), Event { target: B, ..good }, .BadEvent)
+        }
+    }
+}
+
+test "frames and pointers must be positive where they are used" {
+    for kind in [Kind.Present, Kind.Drop, Kind.Down, Kind.Up] {
+        assert refused(waiting(4, B), Event { frame: 0, ..legal(kind) }, .BadEvent)
+    }
+    for kind in [Kind.Down, Kind.Up] {
+        assert refused(waiting(4, B), Event { pointer: 0, ..legal(kind) }, .BadEvent)
+    }
+}
+
+test "time may repeat or jump but never go back" {
+    for kind in KINDS {
+        assert refused(waiting(4, B), Event { tick: 4, ..legal(kind) }, .BadTime)
+        for tick in [5u32, 6, 0xffffffff] {
+            let w = waiting(4, B)
+            assert w.step(Event { tick, ..legal(kind) }, .Working).status == .Ok
+            assert w.tick == tick
+        }
+    }
+}
+
+test "time is checked first, then fields, then the reply" {
+    assert refused(waiting(4, B), Event { x: 1, ..reply(4, 9, A) }, .BadTime)
+    assert refused(waiting(4, B), Event { x: 1, ..reply(5, 9, A) }, .BadEvent)
+    assert refused(waiting(4, B), reply(5, 9, A), .BadReply)
+}
+
+test "a tick only advances the clock" {
+    let w = waiting(4, B)
+    let expected = World { tick: 77, ..waiting(4, B) }
+    assert w.step(at(77, .Tick), .Working) == Step {}
+    assert w.digest() == expected.digest()
+}
+
+test "labels are lower snake case and parse back" {
+    let names = [
+        "tick", "present", "drop", "down", "up", "cancel", "suspend", "resume",
+        "disconnect", "reconnect", "reply",
+    ]
+    for i in 0..KINDS.len() {
+        assert KINDS[i].label() == names[i]
+        assert parse_kind(names[i]) == Option.Some(KINDS[i])
+    }
+    assert Rule.Working.label() == "working"
+    assert Rule.Faulty.label() == "faulty"
+    assert parse_rule("working") == Option.Some(Rule.Working)
+    assert parse_rule("faulty") == Option.Some(Rule.Faulty)
+    for wrong in ["", "Tick", "tick ", "ticks", "working"] { assert parse_kind(wrong).is_none() }
+    for wrong in ["", "Working", " faulty", "tick"] { assert parse_rule(wrong).is_none() }
+
+    assert Status.Ok.label() == "ok"
+    assert Status.BadTime.label() == "bad_time"
+    assert Status.BadEvent.label() == "bad_event"
+    assert Status.BadReply.label() == "bad_reply"
+    assert Status.Offline.label() == "offline"
+    assert Status.Pending.label() == "pending"
+}
