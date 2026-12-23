@@ -556,7 +556,7 @@ export function start(canvas, report, startPaused = false, { installed = false }
       const pause = message.paused === 2 ? paused : message.paused
       if (ticks || capture) restartClock() // exact steps and image encoding are not elapsed game time
       const frame = receipt(id, advance(ticks, op, x, y, pointer, pause, expected))
-      if (op === SUSPEND) away = false // now a scripted suspend, which showing the page leaves alone
+      if (op === SUSPEND || op === RESUME) away = false // the script now owns this transition
       if (capture) frame.png = canvas.toDataURL("image/png") // the buffer lasts until this task ends
       wake()
       return frame

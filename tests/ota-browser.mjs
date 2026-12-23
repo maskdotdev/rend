@@ -289,6 +289,19 @@ test("a failed swap that also breaks the old picture can be rolled back", async 
   shows(await host.install(base, saved), saved, base);
 });
 
+test("a hold abandoned while hidden does not resume the game twice", async (t) => {
+  const { host, inputs, show, frames } = open(t);
+  await host.install(bundle("a"), save(3));
+  await host.release();
+  show(false);
+  await host.hold(); // the hold itself already resumed the checkpoint
+  await host.release(); // the installer ran out of disk before a trial could begin
+  const before = inputs.length;
+  show(true);
+  frames(2);
+  assert.equal(inputs.length, before);
+});
+
 test("a hold ends a press and a suspension, so its frame can be restored", async (t) => {
   const { host, press, show, running } = open(t);
   await host.install(bundle("a"), save(3));
