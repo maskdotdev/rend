@@ -19,12 +19,29 @@ const FIELDS = {
   cancel: ['pointer'], 'help-panel': [], step: ['ticks'], reset: [], rewind: [],
 }
 
+// Fractara is the only game with checkpoint schema 3. A fork of it has no server, so a request
+// stays pending. Its actions are all a player's, and none can carry a server fact.
+const ENCOUNTER_SCHEMA = 3
+const { tap: _spirits, ...SHARED_FIELDS } = FIELDS
+const ENCOUNTER_FIELDS = { ...SHARED_FIELDS, key: ['key'] }
+// The checkpoint words, in the order of examples/fractara/src/state.blood.
+// Its `error` is a code from the server. In a reply, `error` says why the fork refused a request.
+const ENCOUNTER_STATE = [
+  'schema', 'tick', 'bag', 'ground', 'held', 'pointer', 'panel', 'selected', 'pending', 'target', 'suspended',
+  'status', 'mob', 'loot', 'hp', 'max_hp', 'stun', 'life', 'max_life', 'bolas', 'gold', 'serial', 'receipt', 'hero',
+  'level', 'enemy_level', 'feedback', 'age', 'phase', 'error_code', 'distance', 'tall',
+]
+const REQUEST_KINDS = ['none', 'bolas', 'attack', 'pickup', 'reconnect', 'reset']
+
 if (!isMainThread) play(workerData)
 
 function play({ bytes, frame }) {
   const game = createGameSync(bytes)
   const proof = verifyGame(game, frame.before, frame.call, frame.after)
-  const saved = frame.after
+  // Receipts leave out the stage size.
+  const saved = { ...frame.after, width: proof.width, height: proof.height }
+  const encounter = saved.state[0] === ENCOUNTER_SCHEMA
+  const fields = encounter ? ENCOUNTER_FIELDS : FIELDS
   let current = saved
   const input = new Uint32Array(INPUT_WORDS)
   // Each step holds the host calls of one action. Only a complete request replaces the frame.
@@ -34,7 +51,7 @@ function play({ bytes, frame }) {
     let request, steps
     try {
       request = JSON.parse(line)
-      steps = request?.op === 'batch' ? planBatch(request) : [plan(request)]
+      steps = request?.op === 'batch' ? planBatch(request, fields) : [plan(request, fields)]
     } catch (error) {
       parentPort.postMessage({ ok: false, error: error.message })
       return
@@ -62,10 +79,24 @@ function play({ bytes, frame }) {
     }
     current = next
     const { state, paused, activated, command, draws, hash } = current
-    const named = Object.fromEntries(STATE.map((name, i) => [name, state[i]]))
-    parentPort.postMessage({ ok: true, ...named, paused, activated, command, draws, hash, revision: saved.revision, state })
+    const words = encounter ? describe(current, saved) : named(STATE, state)
+    parentPort.postMessage({ ok: true, ...words, paused, activated, command, draws, hash, revision: saved.revision, state })
   })
   parentPort.postMessage(proof)
+}
+
+function named(names, state) {
+  return Object.fromEntries(names.map((name, i) => [name, state[i]]))
+}
+
+// The fields of an encounter reply. `request` is what the game waits for, or null.
+function describe({ state, width, height }, saved) {
+  const words = named(ENCOUNTER_STATE, state)
+  // Serials only rise, so a higher one was asked here and never reached a server.
+  const from = words.serial > named(ENCOUNTER_STATE, saved.state).serial ? 'fork' : 'recording'
+  const { pending, target, serial } = words
+  const request = pending ? { kind: REQUEST_KINDS[pending] ?? 'unknown', target, serial, from } : null
+  return { ...words, width, height, server: 'none', request }
 }
 
 function load(input, { state, paused }) {
@@ -95,27 +126,28 @@ function checkFields(request, allowed) {
 }
 
 // Returns the host calls of one action. Null stands for the saved frame.
-function plan(request) {
-  if (!Object.hasOwn(FIELDS, request?.op)) {
-    throw new Error(`op must be ${Object.keys(FIELDS).join(', ')}, or batch outside a batch`)
+function plan(request, fields) {
+  if (!Object.hasOwn(fields, request?.op)) {
+    const note = fields === ENCOUNTER_FIELDS ? '. A fork has no server and accepts no server results' : ''
+    throw new Error(`op must be ${Object.keys(fields).join(', ')}, or batch outside a batch${note}`)
   }
-  checkFields(request, FIELDS[request.op])
+  checkFields(request, fields[request.op])
   if (request.op === 'rewind') return [translate({ ...request, op: 'inspect' }), null]
   const call = translate(request)
   return request.op === 'tap' ? [call, release(call)] : [call]
 }
 
-function planBatch(request) {
+function planBatch(request, fields) {
   const { actions, expected, draw = 'all' } = request
   checkFields(request, ['actions', 'draw'])
   if (draw !== 'all' && draw !== 'last') throw new Error('draw must be all or last')
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > MAX_ACTIONS) {
     throw new Error(`actions must be a list of 1 to ${MAX_ACTIONS} requests`)
   }
-  const guard = plan({ op: 'inspect', expected })
+  const guard = plan({ op: 'inspect', expected }, fields)
   return [guard, ...actions.map((action, i) => {
     try {
-      return plan(action)
+      return plan(action, fields)
     } catch (error) {
       throw new Error(`actions[${i}]: ${error.message}`)
     }
