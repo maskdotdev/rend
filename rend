@@ -6,6 +6,7 @@
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
+#   ./rend blood-path      locate the pinned compiler for isolated workspaces
 #
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
@@ -148,6 +149,10 @@ build_if_needed() {
 
 find_blood
 case ${1:-} in
+    blood-path)
+        [ "$#" -eq 1 ] || die 'blood-path takes no arguments'
+        printf '%s\n' "$blood"
+        ;;
     blood)
         shift
         cd "$root"

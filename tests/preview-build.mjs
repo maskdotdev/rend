@@ -12,27 +12,29 @@ const library = process.platform === "darwin" ? ".dylib" : ".so"
 const source = "examples/wispwake/src/frame.blood"
 const shader = "engine/shaders/stage.frag"
 const materialPath = "examples/wispwake/assets/material.json"
-const NATIVE = "native blood build wispwake.frame --release --emit cdylib -o"
-const WASM = "wasm wispwake.frame"
+const NATIVE = "build wispwake.frame --dev --emit cdylib -o"
+const WASM = "build wispwake.frame --release --opt 0 --target wasm32-unknown-unknown --emit cdylib -o"
 
-// Each fake tool logs its arguments up to the output path, runs the test's hook, then
-// writes a module.
 const fakeRend = `#!/bin/sh
 set -eu
-root=$(dirname "$0")
-if [ "$2" = --version ]; then echo 'blood fake'; exit; fi
-echo "native $1 $2 $3 $4 $5 $6 $7" >>"$root/log"
-kind=native
-if [ -f "$root/hook" ]; then . "$root/hook"; fi
-printf native >"$8"
+[ "$1" = blood-path ]
+echo "$(dirname "$0")/compiler"
 `
-const fakeWasm = `#!/bin/sh
+const fakeCompiler = `#!/bin/sh
 set -eu
-root=$(dirname "$0")/..
-echo "wasm $1" >>"$root/log"
-kind=wasm
+root=$(dirname "$0")
+if [ "$1" = --version ]; then echo 'blood fake'; exit; fi
+case "$PWD" in
+  */.native) kind=native ;;
+  */.wasm) kind=wasm ;;
+  *) echo 'not an isolated compiler workspace' >&2; exit 1 ;;
+esac
+for output; do :; done
+args="$*"
+printf '%s\\n' "\${args% "$output"}" >>"$root/log"
 if [ -f "$root/hook" ]; then . "$root/hook"; fi
-printf '\\0asm\\1\\0\\0\\0' >"$2"
+if [ "$kind" = native ]; then printf native >"$output"
+else printf '\\0asm\\1\\0\\0\\0' >"$output"; fi
 `
 
 function png(width, height) {
@@ -54,7 +56,7 @@ async function project(t) {
     await writeFile(join(root, path), data, { mode })
   }
   await put("rend", fakeRend, 0o755)
-  await put("tools/build-wasm", fakeWasm, 0o755)
+  await put("compiler", fakeCompiler, 0o755)
   for (const path of ["workspace.blood", "package.lock", "engine/package.blood", "examples/wispwake/package.blood"]) {
     await put(path, path)
   }
@@ -72,12 +74,12 @@ async function project(t) {
     dir,
     put,
     build: createBuilder({ root, dir, native: true, web: true }),
-    files: async () => (await readdir(dir)).sort(),
+    files: async () => (await readdir(dir)).filter(f => !f.startsWith(".")).sort(),
     // Returns the tool runs since the last call.
     runs: async () => {
       const log = await readFile(join(root, "log"), "utf8").catch(() => "")
       await rm(join(root, "log"), { force: true })
-      return log.split("\n").filter(Boolean)
+      return log.split("\n").filter(Boolean).sort()
     },
   }
 }
@@ -152,7 +154,7 @@ test("a failed compile keeps its diagnostics and publishes nothing", async (t) =
   await p.put(source, "broken")
   await p.put(shader, "new shader")
   await p.put("hook", `[ $kind = native ] || { echo 'frame.blood:3: bad type' >&2; exit 1; }`)
-  await assert.rejects(p.build(), /build-wasm wispwake\.frame .* failed \(exit 1\)\nframe\.blood:3: bad type/)
+  await assert.rejects(p.build(), /compiler build wispwake\.frame .* failed \(exit 1\)\nframe\.blood:3: bad type/)
   assert.deepEqual(await p.files(), before)
 
   // The native half succeeded, but the retry must not trust it.
@@ -184,9 +186,9 @@ test("rejects edits during a build, even undone ones", async (t) => {
 test("rejects bad modules", async (t) => {
   const p = await project(t)
   const cases = [
-    [`[ $kind = native ] && exit 0`, /did not write/],
-    [`[ $kind = native ] || { printf nope >"$2"; exit 0; }`, /not a WebAssembly module/],
-    [`[ $kind = native ] || { head -c 8388609 /dev/zero >"$2"; exit 0; }`, /8388609 bytes/],
+    [`if [ $kind = native ]; then exit 0; fi`, /did not write/],
+    [`[ $kind = native ] || { printf nope >"$output"; exit 0; }`, /not a WebAssembly module/],
+    [`[ $kind = native ] || { head -c 8388609 /dev/zero >"$output"; exit 0; }`, /8388609 bytes/],
   ]
   for (const [hook, expected] of cases) {
     await p.put("hook", hook)

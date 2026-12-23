@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 
 const KiB = 1024
 const MiB = 1024 * KiB
@@ -21,6 +21,11 @@ const MATERIAL = "examples/wispwake/assets/material.json"
 const ASSETS = [VERT, FRAG, LAKE, ATLAS, MATERIAL]
 const PACKAGES = ["workspace.blood", "package.lock", "engine/package.blood", "examples/wispwake/package.blood"]
 const TREES = ["engine/src", "examples/wispwake/src"]
+const WORKSPACE = 'Workspace { members: ["engine", "examples/wispwake"] }\n'
+// Blood 0.0.19's unoptimized dev backend emits invalid Wasm for this scene.
+// Keep the two compiler stores separate and use the fast valid profile for each.
+const NATIVE = ["--dev"]
+const PORTABLE = ["--release", "--opt", "0", "--target", "wasm32-unknown-unknown"]
 
 const MATERIAL_RANGES = { water: [0, 4], glow: [0, 4], exposure: [0.2, 2], hue: [-3.142, 3.142] }
 const PNG_START = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex")
@@ -31,12 +36,12 @@ const WASM_START = Buffer.from("0061736d01000000", "hex")
 // needs no extra output.
 export function createBuilder({ root, dir, native }) {
   const rend = join(root, "rend")
-  const buildWasm = join(root, "tools/build-wasm")
   const suffix = native ? librarySuffix() : null
-  let toolchain
+  let toolchain, compiler
 
   return async function build() {
-    toolchain ??= await run(rend, ["blood", "--version"])
+    compiler ??= (await run(rend, ["blood-path"])).trim()
+    toolchain ??= await run(compiler, ["--version"])
     return publishing(root, dir, gameInputs, async (inputs, stage) => {
       const assets = new Map(inputs.slice(0, ASSETS.length).map((input) => [input.path, input]))
       const load = (path, limit) => read(root, assets.get(path), limit)
@@ -54,7 +59,7 @@ export function createBuilder({ root, dir, native }) {
 
       const target = `${process.platform}-${process.arch} wasm32-unknown-unknown`
       const names = {
-        game: digest("game", toolchain, target, ...sources),
+        game: digest("game", toolchain, target, WORKSPACE, ...NATIVE, ...PORTABLE, ...sources),
         vert: digest(vert),
         frag: digest(frag),
         lake: digest(lake),
@@ -72,22 +77,51 @@ export function createBuilder({ root, dir, native }) {
       await add(`${names.lake}.png`, (file) => writeFile(file, lake))
       await add(`${names.atlas}.png`, (file) => writeFile(file, atlas))
 
-      // The launcher holds one build lock, so parallel compiles would only queue.
-      if (native) {
-        await add(names.game + suffix, async (file) => {
-          await run(rend, ["blood", "build", "wispwake.frame", "--release", "--emit", "cdylib", "-o", file])
-          await checkModule(file)
+      async function compile(target, flags, extension) {
+        await add(names.game + extension, async file => {
+          const cwd = join(dir, "." + target)
+          await syncSources(cwd, sources)
+          const env = { ...process.env }
+          const linker = join(root, ".rend/llvm/bin/wasm-ld")
+          if (target === "wasm" && !env.BLOOD_WASM_LD && await isFile(linker)) env.BLOOD_WASM_LD = linker
+          await run(compiler, ["build", "wispwake.frame", ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
+          await checkModule(file, target === "wasm" ? WASM_START : undefined)
         })
       }
-      await add(`${names.game}.wasm`, async (file) => {
-        await run(buildWasm, ["wispwake.frame", file])
-        await checkModule(file, WASM_START)
-      })
+      // Wait for both writers before removing the stage, including on a bad edit.
+      const jobs = [compile("wasm", PORTABLE, ".wasm")]
+      if (native) jobs.push(compile("native", NATIVE, suffix))
+      const failed = (await Promise.allSettled(jobs)).find(step => step.status === "rejected")
+      if (failed) throw failed.reason
 
       const revision = digest("revision", ...Object.values(names), JSON.stringify(material))
       return { files, result: { revision, ...names, material } }
     })
   }
+}
+
+// Build the exact bytes that were hashed. Each persistent preview workspace has
+// one writer. Preserve unchanged mtimes so the compiler can reuse its work.
+async function syncSources(cwd, sources) {
+  const wanted = new Map()
+  for (let i = 0; i < sources.length; i += 2) wanted.set(sources[i], sources[i + 1])
+  wanted.set("workspace.blood", Buffer.from(WORKSPACE))
+  for (const tree of TREES) {
+    await mkdir(join(cwd, tree), { recursive: true })
+    for (const name of await listSources(cwd, tree, true)) {
+      if (!wanted.has(name)) await rm(join(cwd, name))
+    }
+  }
+  await Promise.all([...wanted].map(async ([name, data]) => {
+    const file = join(cwd, name)
+    try {
+      if (data.equals(await readFile(file))) return
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e
+      await mkdir(dirname(file), { recursive: true })
+    }
+    await writeFile(file, data)
+  }))
 }
 
 // Compiles platform/desktop into dir and returns the executable's absolute path.
@@ -264,9 +298,9 @@ function splitFlags(text) {
 
 // Resolves with stdout. Failures carry the tool's full output, and warnings from a
 // successful run go to stderr.
-function run(file, args) {
+function run(file, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: ["ignore", "pipe", "pipe"] })
+    const child = spawn(file, args, { ...options, stdio: ["ignore", "pipe", "pipe"] })
     let stdout = ""
     let stderr = ""
     child.stdout.setEncoding("utf8").on("data", (text) => (stdout += text))
