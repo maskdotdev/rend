@@ -101,11 +101,50 @@ test("an export is one page with the game's identity, its own files and a matchi
   const data = id => JSON.parse(page.split(`<script id="${id}" type="application/json">`)[1].split("</script>")[0])
   assert.partialDeepStrictEqual(data("game"), { id: identity.id, version: 1, arcade: true, sprites: true })
   const { "game.wasm": wasm, ...art } = data("cartridge")
-  assert.ok(WebAssembly.validate(Buffer.from(wasm, "base64")))
+  assert.deepEqual(WebAssembly.Module.imports(new WebAssembly.Module(Buffer.from(wasm, "base64"))), [])
   const packed = { "atlas.png": join(game, "assets/atlas.png") }
   for (const ext of ["vert", "frag"]) packed["stage." + ext] = join(root, "engine/shaders/sprites." + ext)
   assert.deepEqual(art, Object.fromEntries(Object.entries(packed).map(([name, path]) => [name, readFileSync(path, "base64")])))
   assert.ok(result.shellBytes < 1 << 20 && result.contentBytes < 8 << 20)
+})
+
+test("the complete game fits a hundred Blood lines and a small player API", () => {
+  const sources = readdirSync(join(game, "src")).filter(name => name.endsWith(".blood") && !name.endsWith("_tests.blood"))
+  const code = sources.map(name => readFileSync(join(game, "src", name), "utf8").trimEnd()).join("\n")
+  assert.ok(code.split("\n").length <= 100, "count the comments and the blank lines too")
+  const names = new Set(code.match(/\brend\.\w+|\.\w+(?=\()/g))
+  names.delete(".to_i32") // integer conversion in Blood
+  names.delete(".min") // std.num.min
+  names.delete(".Some") // Option.Some
+  assert.deepEqual([...names].sort(), [
+    ".finish", ".sprite", "rend.Arcade", "rend.Game", "rend.Phase", "rend.Screen", "rend.frame", "rend.step",
+  ])
+})
+
+test("Sunskip needs neither networking, maps, stage effects nor another game in its workspace", () => {
+  const slim = join(scratch, "minimal")
+  for (const name of [
+    "rend", "package.lock", "engine/package.blood", "engine/src", "engine/shaders/sprites.vert", "engine/shaders/sprites.frag",
+    "examples/sunskip", "tools/build-wasm", "tools/export", "platform/export", "platform/web",
+  ]) cpSync(join(root, name), join(slim, name), { recursive: true })
+  writeFileSync(join(slim, "workspace.blood"), 'Workspace { members: ["engine", "examples/sunskip"] }\n')
+  function run(...args) {
+    const result = spawnSync("./rend", ["export", ...args, "--json"], {
+      cwd: slim, env, encoding: "utf8", timeout: 300_000,
+    })
+    assert.equal(result.status, 0, result.stderr)
+    return JSON.parse(result.stdout)
+  }
+  // Blood can emit different immediates when workspace membership changes. Require the exact same shell
+  // and assets, measure the two modules, and compare their entire play results including the frame hash.
+  const standalone = run("sunskip").exports[0]
+  const whole = shipped.exports[0]
+  const withoutCode = item => readFileSync(item.artifact, "utf8").replace(/"game\.wasm":"[^"]+"/, '"game.wasm":""')
+  const codeBytes = item => item.files.find(file => file.name === "game.wasm").bytes
+  assert.equal(withoutCode(standalone), withoutCode(whole))
+  assert.ok(Math.abs(codeBytes(standalone) - codeBytes(whole)) <= 128, "check for newly linked features")
+  assert.ok(Math.max(codeBytes(standalone), codeBytes(whole)) <= 12 * 1024, "the one-button game should fit in 12 KiB")
+  assert.deepEqual(run("check", "sunskip").play, JSON.parse(passes(["export", "check", "sunskip", "--json"])).play)
 })
 
 test("check replays the delivered page without a compiler", () => {
