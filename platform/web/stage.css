@@ -1,0 +1,43 @@
+:root { color-scheme: dark; background: #000; }
+body { margin: 0; overflow: hidden; }
+#stage {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  display: block;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+#loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  background: #090e29;
+  color: #fce6bc;
+  font: 700 14px/1.4 ui-monospace, monospace;
+  letter-spacing: .28em;
+  pointer-events: none;
+}
+#loading img { width: 46px; }
+#notice {
+  position: fixed;
+  inset: auto max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  margin: 0 auto;
+  box-sizing: border-box;
+  max-width: 760px;
+  max-height: 28vh;
+  overflow: auto;
+  padding: 12px 14px;
+  background: #150f20ef;
+  border-left: 3px solid #ff9468;
+  color: #ffddc8;
+  font: 13px/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+[hidden] { display: none !important; }

@@ -1,0 +1,444 @@
+// WebGL 2 presenter for the draw packets described in docs/preview-protocol.md.
+// prepare() does every fetch, decode, compile and upload. draw() only uploads packets and draws.
+
+const STAGE_WIDTH = 960;
+const STAGE_HEIGHT = 540;
+const TICK_WORD = 1;
+const COUNT_WORD = 32;
+const PACKET_START = 40;
+const PACKET_WORDS = 12;
+const PACKET_BYTES = PACKET_WORDS * 4;
+const MAX_PACKETS = 1024;
+
+const LAKE_MAX_SIDE = 4096;
+const ATLAS_WIDTH = 1024;
+const ATLAS_HEIGHT = 512;
+const LOAD_TIMEOUT_MS = 30000;
+const MAX_BYTES = { vert: 256 << 10, frag: 256 << 10, lake: 32 << 20, atlas: 4 << 20 };
+const ASSETS = ["vert", "frag", "lake", "atlas"];
+
+const SHADER_PREFIX = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
+const PREFIX_LINES = 3;
+const ATTRIBUTES = ["aRect", "aSource", "aStyle"]; // Index is the bound location.
+const UNIFORMS = ["uLake", "uAtlas", "uTime", "uMaterial"];
+
+const LAKE_UNIT = 0;
+const ATLAS_UNIT = 1;
+const UPLOAD_UNIT = 2; // Staging never disturbs the textures bound for drawing.
+
+export function createRenderer(canvas) {
+  const gl = canvas.getContext("webgl2", {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+  });
+  if (!gl) throw new Error("WebGL 2 is not available");
+
+  let ready = false; // Fixed state and the packet buffer exist in the current context.
+  let generation = 0; // Increments whenever the context, and every object in it, is lost.
+  let packets = null;
+  let parallelCompile = null;
+  let current = null; // Committed { vert, frag, program, lake, atlas, material }.
+  let prepareOrder = 0;
+  let committedOrder = 0;
+  let destroyed = false;
+  const downloads = new Set();
+
+  function onContextLost(event) {
+    event.preventDefault(); // Lets the browser restore it. The next prepare() rebuilds everything.
+    generation++;
+    ready = false;
+    packets = null;
+    current = null;
+  }
+  canvas.addEventListener("webglcontextlost", onContextLost);
+
+  function assertUsable(expectedGeneration) {
+    if (destroyed) throw new Error("renderer was destroyed");
+    if (gl.isContextLost()) throw new Error("WebGL context is lost");
+    if (expectedGeneration !== generation) throw new Error("WebGL context was lost while staging");
+  }
+
+  function setup() {
+    parallelCompile = gl.getExtension("KHR_parallel_shader_compile");
+    packets = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, packets);
+    gl.bufferData(gl.ARRAY_BUFFER, MAX_PACKETS * PACKET_BYTES, gl.STREAM_DRAW);
+    for (let location = 0; location < ATTRIBUTES.length; location++) {
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribIPointer(location, 4, gl.UNSIGNED_INT, PACKET_BYTES, location * 16);
+      gl.vertexAttribDivisor(location, 1);
+    }
+    gl.disable(gl.DITHER);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0, 0, 0, 1);
+    // These apply to the <img> fallback. An ImageBitmap fixes them when it is decoded.
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+    ready = true;
+  }
+
+  // Revisions share unchanged pieces, so each GL object is counted and freed with its last user.
+  function retain(piece) {
+    piece.refs++;
+    return piece;
+  }
+
+  function release(pieces) {
+    for (const piece of Object.values(pieces)) if (--piece.refs === 0) piece.free();
+  }
+
+  function compileShader(type, url, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, SHADER_PREFIX + source);
+    gl.compileShader(shader);
+    return { object: shader, url, refs: 1, free: () => gl.deleteShader(shader) };
+  }
+
+  function linkProgram(vert, frag) {
+    const program = gl.createProgram();
+    gl.attachShader(program, vert.object);
+    gl.attachShader(program, frag.object);
+    ATTRIBUTES.forEach((name, location) => gl.bindAttribLocation(program, location, name));
+    gl.linkProgram(program);
+    return { object: program, uniforms: null, refs: 1, free: () => gl.deleteProgram(program) };
+  }
+
+  async function compilationFinished(program) {
+    if (!parallelCompile) return;
+    while (!gl.isContextLost() && !gl.getProgramParameter(program, parallelCompile.COMPLETION_STATUS_KHR)) {
+      await new Promise((resolve) => setTimeout(resolve, 4));
+    }
+  }
+
+  function validateProgram(vert, frag, piece) {
+    const program = piece.object;
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const errors = [];
+      for (const [name, shader] of [["stage.vert", vert.object], ["stage.frag", frag.object]]) {
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+          errors.push(`${name} failed to compile: ${shaderLog(gl.getShaderInfoLog(shader))}`);
+        }
+      }
+      if (errors.length === 0) errors.push(`shaders failed to link: ${shaderLog(gl.getProgramInfoLog(program))}`);
+      throw new Error(errors.join("\n"));
+    }
+
+    const attributes = activeInputs(gl.getProgramParameter(program, gl.ACTIVE_ATTRIBUTES),
+      (index) => gl.getActiveAttrib(program, index));
+    requireInputs("attribute", attributes, ATTRIBUTES, () => gl.UNSIGNED_INT_VEC4, "uvec4");
+    ATTRIBUTES.forEach((name, location) => {
+      const actual = gl.getAttribLocation(program, name);
+      if (actual !== location) throw new Error(`attribute ${name} is at location ${actual}, expected ${location}`);
+    });
+
+    const uniforms = activeInputs(gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS),
+      (index) => gl.getActiveUniform(program, index));
+    const types = { uLake: gl.SAMPLER_2D, uAtlas: gl.SAMPLER_2D, uTime: gl.FLOAT, uMaterial: gl.FLOAT_VEC4 };
+    requireInputs("uniform", uniforms, UNIFORMS, (name) => types[name],
+      "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial");
+    piece.uniforms = {};
+    for (const name of UNIFORMS) {
+      const location = gl.getUniformLocation(program, name);
+      if (location === null) throw new Error(`uniform ${name} has no location`);
+      piece.uniforms[name] = location;
+    }
+  }
+
+  function uploadTexture(name, url, { image, width, height }) {
+    while (gl.getError() !== gl.NO_ERROR); // Only this upload's errors matter below.
+    const texture = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    const error = gl.getError();
+    if (error !== gl.NO_ERROR) {
+      gl.deleteTexture(texture);
+      throw new Error(`${name} texture upload failed (GL error 0x${error.toString(16)})`);
+    }
+    return { object: texture, url, refs: 1, free: () => gl.deleteTexture(texture) };
+  }
+
+  async function prepare(manifest) {
+    const epoch = generation;
+    assertUsable(epoch);
+    const { urls, material } = readManifest(manifest);
+    if (!ready) setup();
+
+    const order = ++prepareOrder;
+    const pieces = {};
+    if (current) {
+      for (const name of ASSETS) {
+        if (current[name].url === urls[name]) pieces[name] = retain(current[name]);
+      }
+      if (pieces.vert && pieces.frag) pieces.program = retain(current.program);
+    }
+
+    const changed = ASSETS.filter((name) => !pieces[name]);
+    const maxSide = Math.min(LAKE_MAX_SIDE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const controller = new AbortController();
+    downloads.add(controller);
+    let sources = {};
+    try {
+      sources = await loadAssets(changed, urls, maxSide, controller);
+      assertUsable(epoch);
+      if (sources.vert !== undefined) pieces.vert = compileShader(gl.VERTEX_SHADER, urls.vert, sources.vert);
+      if (sources.frag !== undefined) pieces.frag = compileShader(gl.FRAGMENT_SHADER, urls.frag, sources.frag);
+      if (!pieces.program) {
+        pieces.program = linkProgram(pieces.vert, pieces.frag);
+        await compilationFinished(pieces.program.object);
+        assertUsable(epoch);
+        validateProgram(pieces.vert, pieces.frag, pieces.program);
+      }
+      if (sources.lake) pieces.lake = uploadTexture("lake", urls.lake, sources.lake);
+      if (sources.atlas) pieces.atlas = uploadTexture("atlas", urls.atlas, sources.atlas);
+      assertUsable(epoch);
+    } catch (error) {
+      release(pieces);
+      throw error;
+    } finally {
+      downloads.delete(controller);
+      closeImages(Object.values(sources));
+    }
+
+    let open = true;
+    return {
+      commit() {
+        if (!open) throw new Error("renderer revision was already committed or aborted");
+        open = false;
+        try {
+          assertUsable(epoch);
+          if (order < committedOrder) throw new Error("a newer renderer revision is already active");
+        } catch (error) {
+          release(pieces);
+          throw error;
+        }
+        committedOrder = order;
+        activate(pieces, material);
+      },
+      abort() {
+        if (!open) return;
+        open = false;
+        release(pieces);
+      },
+    };
+  }
+
+  function activate(pieces, material) {
+    const { object: program, uniforms } = pieces.program;
+    gl.useProgram(program);
+    gl.uniform1i(uniforms.uLake, LAKE_UNIT);
+    gl.uniform1i(uniforms.uAtlas, ATLAS_UNIT);
+    gl.uniform4fv(uniforms.uMaterial, material);
+    gl.activeTexture(gl.TEXTURE0 + LAKE_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, pieces.lake.object);
+    gl.activeTexture(gl.TEXTURE0 + ATLAS_UNIT);
+    gl.bindTexture(gl.TEXTURE_2D, pieces.atlas.object);
+    const retired = current;
+    current = pieces;
+    if (retired) release(retired);
+  }
+
+  // Everything else a draw needs stays bound from setup() and activate().
+  function draw(output) {
+    if (gl.isContextLost()) throw new Error("WebGL context is lost");
+    if (current === null) throw new Error("no renderer revision is active");
+    const count = output[COUNT_WORD];
+    if (!(count >= 1 && count <= MAX_PACKETS && PACKET_START + count * PACKET_WORDS <= output.length)) {
+      throw new RangeError("invalid draw packet count");
+    }
+    const width = gl.drawingBufferWidth;
+    const height = gl.drawingBufferHeight;
+    const stageWidth = Math.max(1, Math.min(width, Math.floor(height * STAGE_WIDTH / STAGE_HEIGHT)));
+    const stageHeight = Math.max(1, Math.min(height, Math.floor(width * STAGE_HEIGHT / STAGE_WIDTH)));
+
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.viewport((width - stageWidth) >> 1, (height - stageHeight + 1) >> 1, stageWidth, stageHeight);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
+    gl.uniform1f(current.program.uniforms.uTime, output[TICK_WORD] / 60);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+  }
+
+  // Leaves the context alive, so a new renderer can be created on the same canvas.
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    canvas.removeEventListener("webglcontextlost", onContextLost);
+    for (const controller of downloads) controller.abort(new Error("renderer was destroyed"));
+    if (current) release(current);
+    current = null;
+    gl.deleteBuffer(packets);
+    packets = null;
+  }
+
+  return { prepare, draw, destroy };
+}
+
+function readManifest(manifest) {
+  const urls = {};
+  for (const name of ASSETS) {
+    if (typeof manifest[name] !== "string") throw new Error(`manifest has no ${name} URL`);
+    const url = new URL(manifest[name], location.href);
+    if (url.origin !== location.origin || !url.pathname.startsWith("/art/")) {
+      throw new Error(`${name} must be a same-origin /art/ URL`);
+    }
+    urls[name] = url.href;
+  }
+  const { material } = manifest;
+  if (!Array.isArray(material) || material.length !== 4 ||
+      !material.every((value) => typeof value === "number" && Number.isFinite(Math.fround(value)))) {
+    throw new Error("material must be four finite numbers");
+  }
+  return { urls, material: new Float32Array(material) };
+}
+
+async function loadAssets(names, urls, maxSide, controller) {
+  const timer = setTimeout(() => controller.abort(new Error("asset download timed out")), LOAD_TIMEOUT_MS);
+  const jobs = names.map((name) => loadAsset(name, urls[name], maxSide, controller.signal));
+  try {
+    const values = await Promise.all(jobs);
+    return Object.fromEntries(names.map((name, index) => [name, values[index]]));
+  } catch (error) {
+    controller.abort(error);
+    const results = await Promise.allSettled(jobs);
+    closeImages(results.map((result) => result.value));
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadAsset(name, url, maxSide, signal) {
+  const bytes = await download(name, url, MAX_BYTES[name], signal);
+  if (name === "vert" || name === "frag") {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error(`stage.${name} is not valid UTF-8`);
+    }
+  }
+  const { width, height } = readPngSize(name, bytes);
+  if (name === "atlas" && (width !== ATLAS_WIDTH || height !== ATLAS_HEIGHT)) {
+    throw new Error(`atlas is ${width}x${height}, expected ${ATLAS_WIDTH}x${ATLAS_HEIGHT}`);
+  }
+  if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
+    throw new Error(`${name} is ${width}x${height}, each side must be 1 to ${maxSide}`);
+  }
+  const image = await decodePng(name, bytes);
+  const source = { image, width, height };
+  const decodedWidth = image.naturalWidth ?? image.width;
+  const decodedHeight = image.naturalHeight ?? image.height;
+  if (decodedWidth !== width || decodedHeight !== height) {
+    closeImages([source]);
+    throw new Error(`${name} decoded to ${decodedWidth}x${decodedHeight}, expected ${width}x${height}`);
+  }
+  return source;
+}
+
+async function download(name, url, limit, signal) {
+  // Asset URLs are immutable, so a cached copy also covers a context restore without the server.
+  const response = await fetch(url, { cache: "force-cache", redirect: "error", signal });
+  if (!response.ok) {
+    response.body?.cancel().catch(() => {});
+    throw new Error(`${name} download failed with HTTP ${response.status}`);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = Number(response.headers.get("content-length")) > limit ? Infinity : 0;
+  while (size <= limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  if (size > limit) {
+    reader.cancel().catch(() => {});
+    throw new Error(`${name} is larger than ${limit} bytes`);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
+}
+
+// Reads IHDR and walks the chunks to IEND, because browsers may decode a truncated file without error.
+function readPngSize(name, bytes) {
+  const IHDR = 0x49484452;
+  const IEND = 0x49454e44;
+  const view = new DataView(bytes.buffer);
+  if (bytes.length < 45 || view.getUint32(0) !== 0x89504e47 || view.getUint32(4) !== 0x0d0a1a0a ||
+      view.getUint32(8) !== 13 || view.getUint32(12) !== IHDR) {
+    throw new Error(`${name} is not a PNG`);
+  }
+  let chunk = 33;
+  while (chunk + 12 <= bytes.length) {
+    if (view.getUint32(chunk + 4) === IEND) return { width: view.getUint32(16), height: view.getUint32(20) };
+    chunk += 12 + view.getUint32(chunk);
+  }
+  throw new Error(`${name} PNG is truncated`);
+}
+
+async function decodePng(name, bytes) {
+  const blob = new Blob([bytes], { type: "image/png" });
+  try {
+    return await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  } catch {
+    // Missing API or options. WebGL applies the same rules to <img> through its UNPACK settings.
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    return image;
+  } catch {
+    throw new Error(`${name} PNG could not be decoded`);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function closeImages(sources) {
+  for (const source of sources) source?.image?.close?.();
+}
+
+function activeInputs(count, get) {
+  const inputs = new Map();
+  for (let index = 0; index < count; index++) {
+    const info = get(index);
+    if (info && !info.name.startsWith("gl_")) inputs.set(info.name, info);
+  }
+  return inputs;
+}
+
+function requireInputs(label, inputs, names, typeOf, expected) {
+  for (const name of names) {
+    const info = inputs.get(name);
+    if (!info) throw new Error(`${label} ${name} is missing or unused`);
+    if (info.type !== typeOf(name) || info.size !== 1) {
+      throw new Error(`${label} ${name} has the wrong type, expected ${expected}`);
+    }
+  }
+  for (const name of inputs.keys()) {
+    if (!names.includes(name)) throw new Error(`unexpected ${label} ${name}, the host cannot supply it`);
+  }
+}
+
+// Reports lines as they appear in the source file, without the prepended prefix.
+function shaderLog(log) {
+  const text = (log ?? "").replace(/\0/g, "").trim();
+  if (!text) return "no details from the driver";
+  return text.replace(/\b0:(\d+)/g, (_, line) => `line ${Math.max(1, line - PREFIX_LINES)}`);
+}
