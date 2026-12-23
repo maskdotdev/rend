@@ -1,8 +1,9 @@
 // Disposable Fractara worlds. Each has its own gateway and database, cloned from
 // an offline template that the real seeder prepared in a private cluster.
 import { SQL } from "bun";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFile, rename } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -60,8 +61,11 @@ interface Template extends Closable {
 interface Tools {
   server: string;
   postgresBin: string;
-  seeder: string;
-  gateway: string;
+  /** Paths, once built. */
+  seeder: Promise<string>;
+  gateway: Promise<string>;
+  /** Aborted when the pool closes or fails to start. */
+  signal: AbortSignal;
   geodata: Env;
   provision(ownerUrl: string, password: string): Promise<void>;
 }
@@ -118,10 +122,26 @@ async function guarded<T>(work: (cleanup: Cleanup) => Promise<T>): Promise<T> {
   }
 }
 
+/** Waits for everything, then reports all failures together. */
+async function finishAll(work: Iterable<unknown>) {
+  const results = await Promise.allSettled(work);
+  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length) throw new AggregateError(errors, errors.map(messageOf).join("; "));
+}
+
+interface Execution {
+  cwd?: string;
+  env?: Env;
+  input?: string;
+  secrets?: string[];
+  signal?: AbortSignal;
+}
+
 async function execute(
   command: string[],
-  { cwd, env = {}, input, secrets = [] }: { cwd?: string; env?: Env; input?: string; secrets?: string[] } = {},
+  { cwd, env = {}, input, secrets = [], signal }: Execution = {},
 ): Promise<string> {
+  signal?.throwIfAborted();
   const child = Bun.spawn(command, {
     cwd,
     env: { ...localEnvironment(), ...env },
@@ -129,11 +149,15 @@ async function execute(
     stdout: "pipe",
     stderr: "pipe",
   });
+  // SIGINT lets Go remove its work directory.
+  const interrupt = () => child.kill("SIGINT");
+  signal?.addEventListener("abort", interrupt);
   const [code, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
-  ]);
+  ]).finally(() => signal?.removeEventListener("abort", interrupt));
+  signal?.throwIfAborted();
   if (code !== 0) {
     throw Error(`${command[0].split("/").at(-1)} failed (${code}): ${redact(stderr, secrets).trim().slice(-OUTPUT_TAIL)}`);
   }
@@ -221,6 +245,8 @@ function prepareTemplate(tools: Tools): Promise<Template> {
     const token = randomBytes(32).toString("base64url");
     const db = databaseName();
     const host = await startCluster(tools.postgresBin, ownerPassword, cleanup);
+    // Only now, so a failed build never tears down a cluster that is mid-start.
+    const seeder = await tools.seeder;
     const ownerUrl = (name: string) => `postgres://postgres:${ownerPassword}@${host}/${name}?sslmode=disable`;
     const runtimeUrl = (name: string) => `postgres://${GATEWAY_ROLE}:${runtimePassword}@${host}/${name}?sslmode=disable`;
     // One connection, so clones and drops run one at a time.
@@ -229,12 +255,13 @@ function prepareTemplate(tools: Tools): Promise<Template> {
     await admin.unsafe(`CREATE DATABASE ${db}`);
     const freshUntil = Date.now() + TEMPLATE_MAX_AGE_MS;
     const manifest = await execute(
-      [tools.seeder, "--new-playtest", "--confirm-database", db, "--players", "1", "--loot-bonus"],
+      [seeder, "--new-playtest", "--confirm-database", db, "--players", "1", "--loot-bonus"],
       {
         cwd: tools.server,
         env: { ...tools.geodata, FRACTARA_DATABASE_URL: ownerUrl(db), FRACTARA_DEV_FIXTURES: "browser_journey_v1" },
         input: token,
         secrets: [ownerPassword, token],
+        signal: tools.signal,
       },
     );
     const { character, mob } = readManifest(manifest, db);
@@ -272,7 +299,7 @@ async function cloneDatabase(admin: SQL, template: string, db: string) {
 async function startGateway(tools: Tools, databaseUrl: string, port: number, alive: () => void) {
   const url = `http://${LOOPBACK}:${port}`;
   const secrets = { FRACTARA_OPS_BEARER_TOKEN: secret(), FRACTARA_SECRET: secret(), FRACTARA_ROLL_SECRET: secret() };
-  const child = Bun.spawn([tools.gateway], {
+  const child = Bun.spawn([await tools.gateway], {
     cwd: tools.server,
     env: {
       ...localEnvironment(),
@@ -371,50 +398,75 @@ function openWorld(tools: Tools, template: Template, alive: () => void): Promise
   });
 }
 
-/** Replaces stale templates and closes everything opened, including late opens. */
+/**
+ * Replaces stale templates and closes everything opened, including late opens.
+ * Worlds pin their template from before they start until they have closed. A
+ * replaced template closes once nothing pins it.
+ */
 export function managePool<T extends Closable & { freshUntil: number }, W extends Closable>(
   first: T,
   prepare: () => Promise<T>,
   start: (template: T, alive: () => void) => Promise<W>,
   release: () => Promise<void>,
 ) {
-  const templates = [first];
+  type Lease = { template: T; pins: number };
+  let current: Lease = { template: first, pins: 0 };
+  // Opening, open and closing worlds.
   const worlds = new Set<Promise<W>>();
-  let refresh: Promise<T> | undefined;
+  // Replaced templates that are closing or failed to. close() reports failures.
+  const retired = new Set<Promise<void>>();
+  let refresh: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
   const alive = () => {
     if (closing) throw Error("The world pool is closed");
   };
-  const fresh = async () => {
-    const current = templates.at(-1)!;
-    if (Date.now() < current.freshUntil) return current;
-    refresh ??= prepare()
-      .then((template) => {
-        templates.push(template);
-        return template;
-      })
-      .finally(() => (refresh = undefined));
-    return refresh;
+  const retireIfUnused = (lease: Lease) => {
+    if (lease === current || lease.pins) return;
+    const closed = lease.template.close();
+    retired.add(closed);
+    closed.then(() => retired.delete(closed), () => {});
   };
-  const shutDown = async () => {
+  const replace = async () => {
+    const template = await prepare();
+    const previous = current;
+    current = { template, pins: 0 };
+    retireIfUnused(previous);
+  };
+  const pin = async () => {
+    if (Date.now() >= current.template.freshUntil) await (refresh ??= replace().finally(() => (refresh = undefined)));
+    // Read and pinned in one step, so it cannot be retired in between.
+    const lease = current;
+    lease.pins++;
+    return lease;
+  };
+  const shutDown = () => {
     const cleanup = cleanupStack();
     cleanup.add(release);
-    const opened = await Promise.allSettled(worlds);
-    for (const template of templates) cleanup.add(template.close);
+    cleanup.add(() => finishAll(retired));
+    cleanup.add(() => current.template.close());
     cleanup.add(async () => {
-      const closed = await Promise.allSettled(opened.map((world) => (world.status === "fulfilled" ? world.value.close() : undefined)));
-      const errors = closed.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
-      if (errors.length) throw new AggregateError(errors, errors.map(messageOf).join("; "));
+      const opened = await Promise.allSettled(worlds);
+      await finishAll(opened.map((world) => (world.status === "fulfilled" ? world.value.close() : undefined)));
     });
-    await cleanup.run();
+    return cleanup.run();
   };
   return {
     async open(): Promise<W> {
       alive();
-      const world = fresh().then((template) => start(template, alive));
-      worlds.add(world);
-      world.catch(() => worlds.delete(world));
-      return world;
+      // A failed open and an explicit close undo the same steps.
+      const opening: Promise<W> = guarded(async (cleanup) => {
+        cleanup.add(() => worlds.delete(opening));
+        const lease = await pin();
+        cleanup.add(() => {
+          lease.pins--;
+          retireIfUnused(lease);
+        });
+        const world = await start(lease.template, alive);
+        cleanup.add(() => world.close());
+        return { ...world, close: cleanup.run };
+      });
+      worlds.add(opening);
+      return opening;
     },
     close(): Promise<void> {
       if (!closing) {
@@ -427,6 +479,21 @@ export function managePool<T extends Closable & { freshUntil: number }, W extend
   };
 }
 
+/**
+ * Builds a private copy of one command. It starts from the last binary built for
+ * this checkout, which Go keeps if it is current and relinks if not. Pools never
+ * share a file being written, so they can start together without a lock.
+ */
+async function build(command: string[], output: string, saved: string, options: Execution): Promise<string> {
+  // A copy, never a hard link. Go may rewrite its output in place.
+  if (existsSync(saved)) await copyFile(saved, output, constants.COPYFILE_FICLONE);
+  await execute(["go", "build", "-o", output, ...command], options);
+  const next = `${output}.next`;
+  await copyFile(output, next, constants.COPYFILE_FICLONE);
+  await rename(next, saved);
+  return output;
+}
+
 export async function startPool(options: { root: string; postgresBin: string; cache: string }): Promise<Pool> {
   const root = resolve(options.root);
   const cache = resolve(options.cache);
@@ -437,28 +504,47 @@ export async function startPool(options: { root: string; postgresBin: string; ca
     load("scripts/frac-dev.ts"),
   ]);
   return guarded(async (cleanup) => {
-    mkdirSync(cache, { recursive: true });
-    // Private to this pool, so another build never replaces a running binary.
-    // Go's own build cache keeps repeat builds short.
+    // Saved binaries are kept per checkout, and on the same filesystem as `bin`
+    // so that a rename can publish them.
+    const saved = join(cache, "fractara-builds", createHash("sha256").update(root).digest("hex"));
+    mkdirSync(saved, { recursive: true });
     const bin = mkdtempSync(join(cache, "fractara-bin-"));
     cleanup.add(() => rmSync(bin, { recursive: true, force: true }));
     const publications = geodataCache(join(root, ".cache/playtest/geodata"));
     cleanup.add(() => publications.stop());
+    const server = join(root, "server");
+    const work = new AbortController();
+    const stopWork = () => work.abort(Error("The world pool is closed"));
+    const command = (name: string, args: string[]) =>
+      build(args, join(bin, name), join(saved, name), { cwd: server, signal: work.signal });
     const tools: Tools = {
-      server: join(root, "server"),
+      server,
       postgresBin,
-      seeder: join(bin, "browserjourneyseed"),
-      gateway: join(bin, "gateway"),
+      seeder: command("browserjourneyseed", ["-tags=devfixture", "./tools/cmd/browserjourneyseed"]),
+      gateway: command("gateway", ["./cmd/server"]),
+      signal: work.signal,
       geodata: publications.env,
       provision: provisionLocalRuntimeLogin,
     };
-    // Let both builds finish before a failure removes their output directory.
-    const builds = await Promise.allSettled([
-      execute(["go", "build", "-tags=devfixture", "-o", tools.seeder, "./tools/cmd/browserjourneyseed"], { cwd: tools.server }),
-      execute(["go", "build", "-o", tools.gateway, "./cmd/server"], { cwd: tools.server }),
-    ]);
-    for (const build of builds) if (build.status === "rejected") throw build.reason;
     const prepare = () => prepareTemplate(tools);
-    return managePool(await prepare(), prepare, (template, alive) => openWorld(tools, template, alive), cleanup.run);
+    // The cluster starts during the builds, and seeding waits only for the seeder.
+    const first = await guarded(async (startup) => {
+      const starting = [prepare(), tools.seeder, tools.gateway] as const;
+      startup.add(async () => {
+        stopWork();
+        const [template] = await Promise.allSettled(starting);
+        if (template.status === "fulfilled") await template.value.close();
+      });
+      return (await Promise.all(starting))[0];
+    });
+    const pool = managePool(first, prepare, (template, alive) => openWorld(tools, template, alive), cleanup.run);
+    return {
+      open: pool.open,
+      close() {
+        // Interrupts a refresh that is seeding. Its cluster is still removed.
+        stopWork();
+        return pool.close();
+      },
+    };
   });
 }

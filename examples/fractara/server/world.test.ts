@@ -1,6 +1,6 @@
 // Offline checks. Stub tools stand in for Fractara, Go and PostgreSQL.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupStack, localEnvironment, managePool, onFreePort, readManifest, redact, startPool } from "./world";
@@ -87,7 +87,77 @@ describe("managePool", () => {
     expect(worlds.map((world) => world.name)).toEqual(["new", "new"]);
     expect(prepared).toBe(1);
     await pool.close();
-    expect(log).toEqual(["world new", "world new", "template new", "template old", "release"]);
+    expect(log).toEqual(["template old", "world new", "world new", "template new", "release"]);
+  });
+
+  /** A pool with one open and one pending world on a template that was then replaced. */
+  const replaced = async (log: string[], closeOld = async () => void log.push("template old")) => {
+    const old = { ...template("old", log), close: closeOld };
+    const ready = Promise.withResolvers<void>();
+    let starts = 0;
+    const pool = managePool(old, async () => template("new", log), async ({ name }) => {
+      if (++starts === 2) await ready.promise;
+      return { name, close: async () => void log.push(`world ${name}`) };
+    }, async () => void log.push("release"));
+    const active = await pool.open();
+    const pending = pool.open();
+    old.freshUntil = 0;
+    expect((await pool.open()).name).toBe("new");
+    return { pool, active, pending, ready };
+  };
+
+  test("a replaced template closes with its last world, pending ones included", async () => {
+    const log: string[] = [];
+    const { pool, active, pending, ready } = await replaced(log);
+    await Promise.all([active.close(), active.close()]);
+    expect(log).toEqual(["world old"]);
+    ready.resolve();
+    await (await pending).close();
+    expect(log).toEqual(["world old", "world old", "template old"]);
+    await pool.close();
+    expect(log.slice(3)).toEqual(["world new", "template new", "release"]);
+  });
+
+  test("a failed open releases a replaced template", async () => {
+    const log: string[] = [];
+    const { pool, active, pending, ready } = await replaced(log);
+    await active.close();
+    ready.reject(Error("no gateway"));
+    await expect(pending).rejects.toThrow("no gateway");
+    expect(log).toEqual(["world old", "template old"]);
+    await pool.close();
+  });
+
+  test("closing the pool waits for a replaced template and reports its failure", async () => {
+    const log: string[] = [];
+    const { pool, active, pending, ready } = await replaced(log, async () => {
+      await Bun.sleep(5);
+      log.push("template old");
+      throw Error("still running");
+    });
+    ready.resolve();
+    await active.close();
+    await (await pending).close();
+    await expect(pool.close()).rejects.toThrow("still running");
+    expect(log).toContain("template old");
+    expect(log.at(-1)).toBe("release");
+  });
+
+  test("closed worlds can be collected while the pool stays open", async () => {
+    const count = 50;
+    const refs: WeakRef<object>[] = [];
+    const pool = managePool(template("only", []), async () => template("unused", []), async () => {
+      const world = { close: async () => {} };
+      refs.push(new WeakRef(world));
+      return world;
+    }, async () => {});
+    for (let i = 0; i < count; i++) await (await pool.open()).close();
+    // Weak references hold until the current job ends.
+    await Bun.sleep(1);
+    Bun.gc(true);
+    // The collector scans the stack conservatively, so a few may survive.
+    expect(refs.filter((ref) => ref.deref()).length).toBeLessThan(count / 2);
+    await pool.close();
   });
 
   test("a failed refresh can be tried again", async () => {
@@ -137,7 +207,10 @@ describe("startPool failures leave nothing behind", () => {
   const at = (path: string) => join(dir, path);
   const script = (path: string, body: string) => writeFileSync(at(path), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const calls = () => (existsSync(at("calls")) ? readFileSync(at("calls"), "utf8").trim().split("\n") : []);
-  const start = () => startPool({ root: at("root"), postgresBin: at("pg"), cache: at("cache") });
+  const start = (root = "root") => startPool({ root: at(root), postgresBin: at("pg"), cache: at("cache") });
+  // Each checkout has a directory here. This lists the files inside them.
+  const savedBinaries = () =>
+    readdirSync(at("cache/fractara-builds"), { recursive: true }).map(String).filter((path) => path.includes("/"));
 
   beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "rend-world-test-")));
@@ -151,7 +224,10 @@ describe("startPool failures leave nothing behind", () => {
         return { env: {}, stop: () => appendFileSync(${calls}, "geodata stop\\n") };
       };`);
     writeFileSync(at("root/scripts/frac-dev.ts"), "export const provisionLocalRuntimeLogin = async () => {};");
-    script("bin/go", "exit 0");
+    // Called as: go build -o OUTPUT [FLAGS] PACKAGE
+    script("bin/go", `for last; do :; done
+      if [ -x "$3" ]; then echo "kept $(cat "$3")"; else echo "built $last"; fi >> ${JSON.stringify(at("builds"))}
+      echo "$last" > "$3"; chmod +x "$3"`);
     script("pg/initdb", `case "$1" in --version) echo "initdb (PostgreSQL) 16.8";; *) mkdir "$2";; esac`);
     // "Starts" without listening, so the first connection is refused.
     script("pg/pg_ctl", `for last; do :; done; echo "pg_ctl $last" >> ${calls}
@@ -167,22 +243,50 @@ describe("startPool failures leave nothing behind", () => {
     rmSync(dir, { recursive: true, force: true });
   });
   const expectClean = () => {
-    expect(readdirSync(at("cache"))).toEqual([]);
+    // Only the saved binaries stay.
+    expect(readdirSync(at("cache"))).toEqual(["fractara-builds"]);
     expect(readdirSync(at("tmp"))).toEqual([]);
     expect(calls()[0]).toBe(`geodata ${at("root/.cache/playtest/geodata")}`);
     expect(calls().at(-1)).toBe("geodata stop");
   };
 
   test("a failed Go build", async () => {
-    script("bin/go", "echo broken build >&2; exit 1");
+    script("bin/go", 'echo partial > "$3"; echo broken build >&2; exit 1');
     await expect(start()).rejects.toThrow("broken build");
     expectClean();
+    expect(savedBinaries()).toEqual([]);
   });
 
-  test("another PostgreSQL version", async () => {
+  test("another PostgreSQL version, without waiting for the builds", async () => {
+    script("bin/go", "exec sleep 60");
     script("pg/initdb", 'echo "initdb (PostgreSQL) 15.2"');
     await expect(start()).rejects.toThrow("PostgreSQL 16");
     expectClean();
+  });
+
+  test("a cluster that started while the binaries were building", async () => {
+    // Stops waiting if the test ends first.
+    script("bin/go", `while [ -e "$0" ] && ! grep -qs "pg_ctl start" ${JSON.stringify(at("calls"))}; do sleep 0.01; done
+      echo broken build >&2; exit 1`);
+    await expect(start()).rejects.toThrow("broken build");
+    expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
+    expectClean();
+  });
+
+  test("saved binaries seed later builds of the same checkout only", async () => {
+    const seeder = "./tools/cmd/browserjourneyseed";
+    const seederBuilds = () => readFileSync(at("builds"), "utf8").split("\n").filter((line) => line.endsWith(seeder));
+    // Each start fails at the database, which is after its seeder was saved.
+    await Promise.allSettled([start(), start()]);
+    const before = seederBuilds().length;
+    expect(before).toBe(2);
+    await Promise.allSettled([start()]);
+    expect(seederBuilds().slice(before)).toEqual([`kept ${seeder}`]);
+    cpSync(at("root"), at("other"), { recursive: true });
+    await Promise.allSettled([start("other")]);
+    expect(seederBuilds().at(-1)).toBe(`built ${seeder}`);
+    expect(savedBinaries().filter((path) => path.endsWith("browserjourneyseed"))).toHaveLength(2);
+    expect(readdirSync(at("cache"))).toEqual(["fractara-builds"]);
   });
 
   test("a cluster that cannot start", async () => {
