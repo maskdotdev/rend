@@ -181,3 +181,32 @@ test "duo scenery stays valid and inside its budget through every effect" {
         }
     }
 }
+
+/// Outcomes and the first age at which each has nothing left to show.
+priv const PAIR_OUTCOMES: [(u32, u32); 5] = [
+    (TOLD_THROWN, 46), (TOLD_KILLED, 56), (TOLD_COLLECTED, 64), (TOLD_RECONNECTED, 56), (TOLD_REJECTED, 34),
+]
+
+/// Packets that one outcome alone adds to a frame.
+priv fn pair_outcome(s: State, at: WorldFigure) -> u32 {
+    let words = Vec.with_capacity<u32>(12288)
+    for _ in 0..12288u32 { words.push(0) }
+    let c = rend.Canvas.open()
+    world_outcome(mut c, s, at, at, at)
+    c.write(mut words[0..])
+}
+
+test "duo scenery outcomes show through their last tick and then do no work" {
+    let stage = WorldFigure { x: 200, y: 300, ground: 360 }
+    // Placing anything around this spot overflows and traps. The canvas drops transparent packets
+    // by itself, so counting packets alone would miss work done for nothing.
+    let least: i32 = -2147483648
+    let nowhere = WorldFigure { x: least, y: least, ground: least }
+    for (feedback, life) in PAIR_OUTCOMES {
+        for hero in [PAIR_SOLO, PAIR_ROWAN, PAIR_BRIAR] {
+            let s = State { feedback, ..pair_sample(hero, true) }
+            for age in 0..life { assert pair_outcome(State { age, ..s }, stage) > 0 }
+            for age in life..=600 { assert pair_outcome(State { age, ..s }, nowhere) == 0 }
+        }
+    }
+}

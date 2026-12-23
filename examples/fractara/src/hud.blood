@@ -60,6 +60,9 @@ priv const HUD_CORNER_KEY: i32 = 13
 priv const HUD_YOU_GAP: i32 = 6
 /// Extra room in a teammate's name plate for the jewel after the name.
 priv const HUD_ALLY_JEWEL_W: i32 = 14
+/// From a teammate's name plate down to their resting crown. A breath takes 4 of it, and the
+/// whole keeps the plate 5 above the local hero's.
+priv const HUD_ALLY_TAG_GAP: i32 = 12
 priv const HUD_TICKS_PER_SECOND: u32 = 60
 
 /// Draws the whole interface over a finished world.
@@ -387,14 +390,18 @@ priv fn hud_tags(s: State, mut c: rend.Canvas) {
 /// The teammate's name, with a jade jewel and underline so it never reads as the player's own.
 priv fn hud_ally_tag(s: State, mut c: rend.Canvas) {
     if !s.partner_online() { return }
-    let name = hud_seat(s).ally
-    let body = companion(s)
-    let w = measure(name, HUD_BODY) + 16 + HUD_ALLY_JEWEL_W
+    let a = hud_ally_plate(s)
+    hud_name(mut c, hud_seat(s).ally, a.x, a.y, a.w)
+    hud_diamond(mut c, a.x + a.w - 13, a.y + HUD_TAG_H / 2, 4, HUD_JADE)
+    hud_block(mut c, a.x + 2, a.y + HUD_TAG_H - 3, a.w - 4, 1, rend.fade(HUD_JADE, 600))
+}
+
+/// Hung from the resting pose, so the name holds still while the teammate breathes.
+priv fn hud_ally_plate(s: State) -> rend.Area {
+    let body = companion_rest(s)
+    let w = measure(hud_seat(s).ally, HUD_BODY) + 16 + HUD_ALLY_JEWEL_W
     let x = hud_inside(s, body.x + (body.w - w) / 2, w)
-    let y = body.y - HUD_TAG_H - 4
-    hud_name(mut c, name, x, y, w)
-    hud_diamond(mut c, x + w - 13, y + HUD_TAG_H / 2, 4, HUD_JADE)
-    hud_block(mut c, x + 2, y + HUD_TAG_H - 3, w - 4, 1, rend.fade(HUD_JADE, 600))
+    rend.Area { x, y: body.y - HUD_TAG_H - HUD_ALLY_TAG_GAP, w, h: HUD_TAG_H }
 }
 
 priv fn hud_width(s: State) -> i32 { layout_of(s).w }

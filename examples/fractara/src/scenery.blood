@@ -142,9 +142,10 @@ pub fn scenery(s: State, mut c: rend.Canvas) {
 
 /// The teammate's art rectangle at this tick, breath included. They have a place whether or not
 /// they are here, so ask `partner_online` before drawing anything by it.
-pub fn companion(s: State) -> rend.Area {
-    world_hero_area(world_ally_art(s), world_ally_foot(s), world_ally_height(s), world_wave(s.tick, 95, 210, 2) + 2)
-}
+pub fn companion(s: State) -> rend.Area { world_ally_area(s, world_wave(s.tick, 95, 210, 2) + 2) }
+
+/// The same art between breaths. It never moves, so a label can hang from it.
+pub fn companion_rest(s: State) -> rend.Area { world_ally_area(s, 0) }
 
 /// The answer to act out. Once the teammate has won, an older answer about our own throw, strike
 /// or pickup must not bring back the foe or its loot.
@@ -276,6 +277,10 @@ priv fn world_hero_art(s: State) -> rend.Rect {
 }
 
 priv fn world_ally_art(s: State) -> rend.Rect { if s.rowan() { WORLD_BRIAR_ART } else { WORLD_HERO_ART } }
+
+priv fn world_ally_area(s: State, breath: i32) -> rend.Area {
+    world_hero_area(world_ally_art(s), world_ally_foot(s), world_ally_height(s), breath)
+}
 
 priv fn world_ally_foot(s: State) -> WorldSpot { if s.tall { WORLD_ALLY_TALL } else { WORLD_ALLY_WIDE } }
 
@@ -419,14 +424,16 @@ priv fn world_bolas(mut c: rend.Canvas, at: WorldSpot, back: u32, size: i32) {
 
 priv fn world_outcome(mut c: rend.Canvas, s: State, hero: WorldFigure, foe: WorldFigure, loot: WorldFigure) {
     match world_told(s) {
-        TOLD_THROWN => { world_throw(mut c, s.age, hero, foe) },
+        TOLD_THROWN => { if s.age < WORLD_FLIGHT + WORLD_IMPACT { world_throw(mut c, s.age, hero, foe) } },
         TOLD_KILLED => { if s.age < WORLD_BURST { world_kill(mut c, s.age, hero, foe) } },
         TOLD_COLLECTED => { if s.age < WORLD_REWARD { world_collect(mut c, s.age, hero, loot) } },
         TOLD_RECONNECTED => {
-            world_shock(mut c, hero, s.age, WORLD_BURST, 210, WORLD_TEAL)
-            c.glow(world_at(hero.x, hero.y - 40, 120, 380), rend.fade(WORLD_TEAL, world_fall(s.age, WORLD_BURST) / 2))
+            if s.age < WORLD_BURST {
+                world_shock(mut c, hero, s.age, WORLD_BURST, 210, WORLD_TEAL)
+                c.glow(world_at(hero.x, hero.y - 40, 120, 380), rend.fade(WORLD_TEAL, world_fall(s.age, WORLD_BURST) / 2))
+            }
         },
-        TOLD_REJECTED => { world_shock(mut c, hero, s.age, WORLD_IMPACT, 40, WORLD_CORAL) },
+        TOLD_REJECTED => { if s.age < WORLD_IMPACT { world_shock(mut c, hero, s.age, WORLD_IMPACT, 40, WORLD_CORAL) } },
         _ => {},
     }
 }

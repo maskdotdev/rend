@@ -94,8 +94,7 @@ test "the teammate's label is centered on them and touches nothing else" {
                 hud_ally_tag(s, mut c)
                 let tag = hud_shot_of(c)
                 let body = companion(s)
-                let w = measure(duo_seat_of(hero).ally, HUD_BODY) + 16 + HUD_ALLY_JEWEL_W
-                let plate = rend.Area { x: hud_inside(s, body.x + (body.w - w) / 2, w), y: body.y - HUD_TAG_H - 4, w, h: HUD_TAG_H }
+                let plate = hud_ally_plate(s)
                 assert tag.count > 0 && hud_outside(tag, plate) == 0
                 let off = plate.x * 2 + plate.w - body.x * 2 - body.w
                 assert off >= -1 && off <= 1
@@ -108,6 +107,58 @@ test "the teammate's label is centered on them and touches nothing else" {
                 assert hud_overlapping(hud_shot_of(rest), plate) == 0
                 assert hud_overlapping(tag, bounds(s, HERO)) == 0
             }
+        }
+    }
+}
+
+test "the teammate's label holds still, clear of their head and the local hero's label" {
+    // The least empty space around the plate, and the ticks in one whole breath.
+    let clear: i32 = 4
+    let breath: u32 = 210
+    for tall in [false, true] {
+        for hero in [DUO_ROWAN, DUO_BRIAR] {
+            let s = duo_open(hero, tall, MAP, FOE_READY)
+            let plate = hud_ally_plate(s)
+            // Wholly above the local hero's label, however wide either name is.
+            assert plate.y + plate.h + clear <= bounds(s, HERO).y - HUD_TAG_H - 4
+            let first = rend.Canvas.open()
+            hud_ally_tag(s, mut first)
+            let still = hud_shot_of(first)
+            for tick in 0..breath {
+                let now = State { tick, ..s }
+                let c = rend.Canvas.open()
+                hud_ally_tag(now, mut c)
+                assert hud_shot_of(c).words == still.words
+                assert companion(now).y >= plate.y + plate.h + clear
+                // Without the teammate, what is left is the local hero's label and the foe's.
+                let rest = rend.Canvas.open()
+                hud_tags(State { hero: hero + 2, ..now }, mut rest)
+                assert hud_overlapping(hud_shot_of(rest), hud_grow(plate, clear)) == 0
+            }
+        }
+    }
+}
+
+test "the teammate's jewel sits inside their label, after the name" {
+    for tall in [false, true] {
+        for hero in [DUO_ROWAN, DUO_BRIAR] {
+            let s = duo_open(hero, tall, MAP, FOE_READY)
+            let plate = hud_ally_plate(s)
+            let name_end = plate.x + 8 + measure(duo_seat_of(hero).ally, HUD_BODY)
+            let c = rend.Canvas.open()
+            hud_ally_tag(s, mut c)
+            let p = hud_shot_of(c)
+            let rows: u32 = 0
+            for i in 0..p.count.to_u64() {
+                let w = p.words[i * 12..i * 12 + 12]
+                if w[9] != HUD_JADE { continue }
+                rows += 1
+                let x = w[1].to_i32() - 4096
+                let y = w[2].to_i32() - 4096
+                assert x > name_end && x + w[3].to_i32() < plate.x + plate.w - 2
+                assert y > plate.y && y + w[4].to_i32() < plate.y + plate.h
+            }
+            assert rows == 9
         }
     }
 }
