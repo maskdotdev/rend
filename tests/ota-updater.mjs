@@ -341,6 +341,32 @@ test('a withdrawal returns to the old files under a newer sequence, with the cur
   assert.equal((await launch({ disk }).app.boot()).sequence, 3)
 })
 
+test('offline recovery never reopens a withdrawn game when its replacement is damaged', async () => {
+  const { app, feed, host, disk } = await played({ source: TWO })
+  await app.update()
+  feed.published = THREE
+  await app.update()
+  host.play(900)
+  const pose = poseOf(host)
+  const old = JSON.parse(disk.doc).active
+  feed.published = await publish(4, { game: game('two'), material: material(2) }, { action: 'withdraw' })
+  assert.equal((await app.update()).outcome, 'withdrawn')
+  const record = JSON.parse(disk.doc)
+  assert.equal(record.previous, null)
+  assert.equal(disk.objects.has(THREE.hash('game')), false)
+
+  // Also exercise a record made before withdrawal started dropping the previous entry.
+  record.previous = old
+  disk.doc = JSON.stringify(record)
+  disk.objects.set(THREE.hash('game'), THREE.objects.get(THREE.hash('game')))
+  disk.objects.get(TWO.hash('game'))[9] ^= 1
+  const next = launch({ disk })
+  const result = await next.app.boot()
+  assert.deepEqual([result.outcome, result.sequence, result.highWater], ['recovered', 1, 4])
+  assert.equal(next.host.running.name, 'one')
+  assert.deepEqual(poseOf(next.host), pose)
+})
+
 test('only the installed and previous games stay in the store', async () => {
   const { app, feed, disk } = await played({ source: TWO })
   await app.update()

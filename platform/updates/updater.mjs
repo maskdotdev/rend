@@ -57,7 +57,9 @@ export function updater({ store, host, key, profile, base, source, transition = 
   /// The installed game first, then older ones. The latest progress is offered to each before its own save.
   function candidates({ active, previous }, bundled) {
     const list = [active]
-    if (previous) list.push({ build: previous.build, save: active.save }, previous)
+    if (previous && active.build.manifest.action !== 'withdraw') {
+      list.push({ build: previous.build, save: active.save }, previous)
+    }
     if (!list.some(({ build }) => build.digest === bundled.digest)) list.push({ build: bundled, save: active.save })
     return list
   }
@@ -99,7 +101,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     }
     if (bundled.sequence > highest.sequence) highest = highestFrom(bundled)
 
-    const previous = moved ? null : known?.previous ?? null
+    const previous = moved || build.manifest.action === 'withdraw' ? null : known?.previous ?? null
     const next = { highest, active: { build, save: saveOf(frame) }, previous }
     // An ordinary boot writes nothing, so it also works on a full disk.
     if (!known || moved || highest !== known.highest) await persist(next)
@@ -179,7 +181,10 @@ export function updater({ store, host, key, profile, base, source, transition = 
       return { frame: await goBack(save, oldWith('failed')), fault: error?.message || 'the update failed' }
     }
     try {
-      await persist({ highest: highestFrom(next.build), active: { build: next.build, save }, previous: old })
+      // The old game is safe to resume only until a withdrawal is confirmed. Offline recovery
+      // after that point must never pick it as a fallback.
+      const fallback = next.build.manifest.action === 'withdraw' ? null : old
+      await persist({ highest: highestFrom(next.build), active: { build: next.build, save }, previous: fallback })
     } catch (error) {
       await goBack(save, oldWith('seen')) // storage failed, not the update
       throw error
