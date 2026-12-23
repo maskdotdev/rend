@@ -1,11 +1,14 @@
 // Transport to a simulator's private app directory. Never select hardware or
 // choose between multiple running devices on the developer's behalf.
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const APP = 'org.rend.preview'
+const ARTIFACT = /^[a-f0-9]{16}\.(wasm|vert|frag|png)$/
+// The same names as a shell pattern. It leaves tickets, captures and everything else alone.
+const EVERY_ARTIFACT = ['wasm', 'vert', 'frag', 'png'].map(type => '[0-9a-f]'.repeat(16) + '.' + type).join(' ')
 const exec = promisify(execFile)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const adb = sdk ? join(sdk, 'platform-tools', 'adb') : 'adb'
@@ -16,6 +19,11 @@ async function run(file, args, input, binary = false) {
   result.child.stdin.end(input)
   const { stdout } = await result
   return binary ? stdout : stdout.trim()
+}
+
+export function artifactNames(names) {
+  if (!names.every(name => ARTIFACT.test(name))) throw new Error('Invalid mobile artifact name.')
+  return names
 }
 
 export function choose(devices, variable, requested, kind) {
@@ -38,6 +46,10 @@ export async function simulatorID() {
 async function iphone(root) {
   const id = await simulatorID()
   let folder
+  // One at a time, so a failure leaves no removal running behind it.
+  async function remove(names) {
+    for (const name of artifactNames(names)) await rm(join(folder, name), { force: true })
+  }
   return {
     async install(port) {
       await sim('install', id, join(root, 'ios/RendPreview.app'))
@@ -46,11 +58,14 @@ async function iphone(root) {
       await mkdir(folder, { recursive: true, mode: 0o700 })
       return port
     },
+    // Each session stages its own artifacts, so whatever an earlier one left is stale.
     async start(ticket) {
+      await remove((await readdir(folder)).filter(name => ARTIFACT.test(name)))
       await writeFile(join(folder, 'connect'), ticket, { mode: 0o600 })
       await sim('launch', '--terminate-running-process', id, APP)
     },
     send: (source, name) => copyFile(source, join(folder, name)),
+    remove,
     async capture(name) {
       const file = join(folder, name)
       const pixels = await readFile(file)
@@ -82,13 +97,17 @@ async function android(root) {
       reverse = 'tcp:' + remote
       return remote
     },
+    // Sweeping an earlier session's artifacts shares the ticket's adb call.
     async start(ticket) {
-      await files('cat > connect', ticket)
+      await files(`rm -f ${EVERY_ARTIFACT} && cat > connect`, ticket)
       const output = await command('shell', 'am', 'start', '-S', '-n', APP + '/.MainActivity')
       if (output.includes('Error:')) throw new Error(output)
     },
     async send(source, name) {
       await files('cat > ' + name, await readFile(source))
+    },
+    async remove(names) {
+      await files('rm -f ' + artifactNames(names).join(' '))
     },
     capture: name => files(`cat ${name} && rm ${name}`, undefined, true),
     async dispose() {
