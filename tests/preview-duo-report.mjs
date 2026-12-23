@@ -124,12 +124,13 @@ test('prepared and back-to-back hunts have separate setup and whole-command medi
 
 test('a measured run includes the two real hosts and a separate contested attack', () => {
   const pace = { resolution: [390, 844], fps: 30, medianMs: 33, p95Ms: 34, maxMs: 51 }
-  const timed = { ...sample(), pace: { web: pace, native: { ...pace, fps: 60, resolution: [2304, 1296] }, seconds: 8 },
+  const timed = { ...sample(), ready: { hp: 236, ms: 850 }, pace: { web: pace, native: { ...pace, fps: 60, resolution: [2304, 1296] }, seconds: 8 },
     race: { winner: 'native', quantity: 27, kills: 1 }, rejoin: { restored: {} } }
   const page = words(duoReport(timed))
   assert.match(page, /Rowan · native window 2304 × 1296 60/)
   assert.match(page, /Briar · browser 390 × 844 30 33 ms 34 ms 51 ms/)
   assert.match(page, /recorded 1 kill and only Rowan collected the 27 Motes/)
+  assert.match(page, /before the throw in 850 ms.*full health \(236 HP\)/)
 })
 
 test('links every case, its replay command and the raw report', () => {

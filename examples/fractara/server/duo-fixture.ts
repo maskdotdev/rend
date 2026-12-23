@@ -11,6 +11,7 @@ const SEEDED_NAMES = ["Rowan", "Briar"];
 const SEEDED_LEVEL = 20;
 const SEEDED_BOLAS = 3;
 const SEEDED_MOTES = 3;
+const SEEDED_MOB_HEALTH = 1;
 /** The seeded attack range. The host stands 22 m from the mob. */
 const COMBAT_RANGE_M = 30;
 const METERS_PER_DEGREE = 111_195;
@@ -44,6 +45,7 @@ function readPair(text: string, db: string): { host: Character; peerId: string; 
   demand(host.id === players[0].id && host.username === players[0].username, "the first player is not the host");
   demand(host.level === SEEDED_LEVEL && host.zone_id === mob.world_zone_id && mob.loot_item_id === "rift_mote",
     "the encounter differs from the seeded one");
+  demand(mob.health === SEEDED_MOB_HEALTH, "the manifest mob does not have its seeded health");
   return { host, peerId: players[1].id, mob };
 }
 
@@ -77,9 +79,10 @@ async function readSeats(tx: SQL, hostId: string, peerId: string): Promise<[Seat
 
 /**
  * Puts both players at the host's place in combat range, removes their travel
- * motes and gives each the seeder's solo loot boost. Everything is checked and
- * written in one transaction, so a wrong or already prepared fixture is
- * refused unchanged. `sql` must connect as the database owner.
+ * motes and gives each the seeder's solo loot boost. The mob starts at full
+ * health, because the seeded 1 HP would regenerate during a checkpoint.
+ * Everything is checked and written in one transaction, so a wrong or already
+ * prepared fixture is refused unchanged. `sql` must connect as the database owner.
  */
 export async function prepareDuo(
   sql: SQL,
@@ -97,13 +100,23 @@ export async function prepareDuo(
     demand(samePlace(before[0], host), "the host is not where the manifest says");
     demand(before[1].zone_id === host.zone_id, "the players are in different zones");
     demand(before.every((seat) => seat.motes === SEEDED_MOTES && seat.boosts === 0), "it was already prepared");
-    const [target] = await tx`SELECT lat, lng,
-        (species = ${mob.species} AND zone_id = ${mob.world_zone_id} AND health > 0 AND died_at_wall_ms = 0) AS alive,
+    // The spawn snapshot is the server's own record of how it built this mob.
+    const [target] = await tx`SELECT m.lat, m.lng, m.health, m.construction_id,
+        s.snapshot_payload->>'MaxHealth' AS max_health,
+        (m.species = ${mob.species} AND m.zone_id = ${mob.world_zone_id}
+          AND m.health > 0 AND m.died_at_wall_ms = 0) AS alive,
         (SELECT count(*)::int FROM combat_kill_events) AS kills,
         (SELECT count(*)::int FROM world_items WHERE base_item_id = 'rift_mote') AS drops
-      FROM overworld_mob_state WHERE mob_id = ${mob.id}`;
+      FROM overworld_mob_state m
+      LEFT JOIN overworld_mob_spawn_snapshots s
+        ON s.mob_id = m.mob_id AND s.zone_id = m.zone_id AND s.construction_id = m.construction_id
+      WHERE m.mob_id = ${mob.id}`;
     demand(target?.alive === true && target.kills === 0 && target.drops === 0, "the encounter is not fresh");
     demand(metersBetween(before[0], target as Place) <= COMBAT_RANGE_M, "the host is out of combat range");
+    demand(Number(target.health) === SEEDED_MOB_HEALTH, "the mob no longer has its seeded health");
+    const fullHealth = Number(target.max_health);
+    demand(Number.isSafeInteger(fullHealth) && fullHealth > SEEDED_MOB_HEALTH,
+      "the mob's spawn snapshot has no usable full health");
 
     // Copied inside the database, so both rows hold exactly the same numbers.
     await tx`UPDATE character_world_state AS peer
@@ -111,6 +124,12 @@ export async function prepareDuo(
           cell_id = host.cell_id, updated_at = now()
       FROM character_world_state AS host
       WHERE peer.character_id = ${peerId} AND host.character_id = ${host.id}`;
+    const healed = await tx`UPDATE overworld_mob_state
+      SET health = ${fullHealth}, updated_at = now()
+      WHERE mob_id = ${mob.id} AND zone_id = ${mob.world_zone_id}
+        AND construction_id = ${target.construction_id} AND health = ${SEEDED_MOB_HEALTH}
+      RETURNING health`;
+    demand(healed.length === 1 && Number(healed[0].health) === fullHealth, "the mob was not set to full health");
     for (const { id } of before) {
       await tx`DELETE FROM character_inventory_items WHERE character_id = ${id} AND base_item_id = 'rift_mote'`;
       // The seeder's --loot-bonus row, which it only offers to solo players.
@@ -127,6 +146,6 @@ export async function prepareDuo(
     demand(after.every((seat) => samePlace(seat, host) && seat.motes === 0 && seat.boosts === 1),
       "the preparation did not take effect");
     const peer: Character = { ...host, id: peerId, username: after[1].username };
-    return { characters: [host, peer] as [Character, Character], mob };
+    return { characters: [host, peer] as [Character, Character], mob: { ...mob, health: fullHealth } };
   });
 }

@@ -21,7 +21,7 @@ npm ci --prefix examples/fractara
 
 Briar can now tap the glowing Rift Motes and choose **Pick up**. Open **Items** in each window. Rowan spent one of three Bolas. Briar kept hers and received all the Motes. The amount can vary. Either player can stun or strike. A second attack cannot earn a second drop.
 
-This local QA fixture uses two level 20 characters with boosted damage so one hit will settle the fight. It starts both bags at zero Motes. The two views use the same Blood game and different controls, identities and histories. The desktop and browser share one loopback server on your machine. One browser tab owns Briar at a time. Refreshing it reconnects that seat.
+This local QA fixture uses two level 20 characters with boosted damage so one hit will settle the fight. It starts both bags at zero Motes and gives the Skitterer its full health from the server's spawn record. That keeps it from healing in the middle of a pre-fight checkpoint. The two views use the same Blood game and different controls, identities and histories. The desktop and browser share one loopback server on your machine. One browser tab owns Briar at a time. Refreshing it reconnects that seat.
 
 ## Give an agent both players
 

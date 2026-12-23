@@ -95,10 +95,22 @@ export async function playDuo({ api, cli, page, until, here, edit, refresh, meas
   }
 
   const initial = await see(0)
-  await capture('opening')
+  const opening = await capture('opening')
   await touches(495, 242)
   await page.touchscreen.tap(247, 355)
   await see(0, pair => players.every(p => pair[p].selected === pair[p].ids.mob))
+  // The README saves before throwing. An injured spawn can regenerate
+  // mid-copy, even when both players are idle and their clocks are held.
+  const ready = await live('checkpoint')
+  const { phase, hp } = ready.worlds.checkpoint
+  assert.equal(phase, 'ready')
+  assert.ok(hp > 0)
+  for (const name of players) {
+    const [current, maximum] = opening[name].state.slice(14, 16)
+    assert.deepEqual([current, maximum], [hp, hp], name + ' starts with a fully healed Skitterer')
+  }
+  report.ready = { hp, ms: ready.ms }
+  console.log('Ready checkpoint saved at full health in', ready.ms, 'ms')
   await live('play', 'native:B')
   const prefix = await see(1)
   assert.deepEqual([prefix.native.bolas, prefix.web.bolas], [2, 3])

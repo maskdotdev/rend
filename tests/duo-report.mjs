@@ -202,6 +202,7 @@ ${each(name => figure(id, name, moment))}</section>
 <p>Each frame hash covers the game state and drawing commands. The server’s covers its stored commands, kills, rewards, drops and pickups. Long ones are shortened here but were compared in full.</p>
 <div class="tables">${compared('The branch starts at the checkpoint', ['Checkpoint', 'Branch'], restored)}
 ${compared('The original survives the branch', ['Before the branch', 'After the return'], back)}</div>
+${summary.ready ? html`<p>Rend also saved a checkpoint before the throw in ${time(summary.ready.ms)}. Both players and the server saw the Skitterer at full health (${number(summary.ready.hp)} HP).</p>` : ''}
 ${summary.rejoin?.restored && summary.race ? html`<h3>Two more checks</h3>
 <p>In a second branch the browser rejoined after pickup. Both players returned to the original after a live game edit.</p>
 <p>In a new hunt both players attacked together. The server recorded ${number(summary.race.kills)} kill and only ${SEATS[summary.race.winner].hero} collected the ${number(summary.race.quantity)} Motes.</p>` : ''}</section>
