@@ -3,10 +3,14 @@
 // An update first runs as a trial, held, from the exact save of the game it replaces. The trial is
 // recorded before it starts, so a crash at any point comes back to the old game with that save. Only
 // a game that restores the save and draws it twice is confirmed. The caller runs one method at a time.
+//
+// An error with `fatal` set means that no game runs any more. Only a new host and a new boot can recover.
 import { createShelf, hashesOf, openHead } from './bundles.mjs'
 import { RENDER, checkFrame, checkRender, isSettled, saveOf } from './checkpoint.mjs'
 import { checkTarget } from './manifest.mjs'
 import { encodeRecord, highestFrom, openRecord } from './record.mjs'
+
+const fatal = (message, cause) => Object.assign(new Error(message, { cause }), { fatal: true })
 
 export function updater({ store, host, key, profile, base, source, transition = async () => {}, now = Date.now }) {
   let state = null // what the store holds, or should hold after a failed write
@@ -42,13 +46,21 @@ export function updater({ store, host, key, profile, base, source, transition = 
     return again
   }
 
+  async function release() {
+    try {
+      await host.release()
+    } catch (cause) {
+      throw fatal(`game ${playing.build.sequence} could not resume: ${cause.message}`, cause)
+    }
+  }
+
   /// Lets the game continue after a failure that did not touch it. Returns the error to throw.
   async function resumeAfter(error) {
     try {
       await host.release()
       return error
     } catch (stuck) {
-      return new Error(`${error.message}. The game could not resume: ${stuck.message}`, { cause: error })
+      return fatal(`${error.message}. The game could not resume: ${stuck.message}`, error)
     }
   }
 
@@ -107,7 +119,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     if (!known || moved || highest !== known.highest) await persist(next)
     else state = next
     playing = { build, files }
-    await host.release()
+    await release()
 
     const outcome = !known ? 'installed' : interrupted || moved ? 'recovered' : 'booted'
     return result(outcome, problems.length ? { frame, reason: problems.join('; ') } : { frame })
@@ -194,7 +206,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     try {
       await step('confirmed')
     } finally {
-      await host.release()
+      await release()
     }
     return { frame }
   }
@@ -209,7 +221,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     try {
       frame = await present(old, save)
     } catch (cause) {
-      throw new Error(`could not return to game ${old.build.sequence}: ${cause.message}`, { cause })
+      throw fatal(`could not return to game ${old.build.sequence}: ${cause.message}`, cause)
     }
     playing = old
     try {
@@ -217,7 +229,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     } catch (error) {
       throw await resumeAfter(error)
     }
-    await host.release()
+    await release()
     return frame
   }
 

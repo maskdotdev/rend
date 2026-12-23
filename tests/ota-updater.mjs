@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { test } from 'node:test'
 import { ROLES, sha256 } from '../platform/updates/manifest.mjs'
+import { session } from '../platform/updates/session.mjs'
 import { updater } from '../platform/updates/updater.mjs'
 
 const PROFILE = {
@@ -526,9 +527,65 @@ test('if the old game cannot return either, nothing is released and the next boo
   const host = openHost({ fail: op => broken && op === 'install' })
   const { app, disk } = await played({ source: TWO, host, transition: async name => { broken ||= name === 'trial' } })
   const pose = poseOf(host)
-  await assert.rejects(app.update(), /could not return to game 1/)
+  await assert.rejects(app.update(), { message: 'could not return to game 1: host refused install', fatal: true })
   assert.equal(host.held, true)
   await assert.rejects(app.save(host.frame()), /start the game/)
+  const next = launch({ disk })
+  assert.equal((await next.app.boot()).outcome, 'recovered')
+  assert.deepEqual(poseOf(next.host), pose)
+})
+
+test('a game that cannot be released is fatal, and the next boot has its save', async t => {
+  const bad = await publish(2, { game: game('bad', { broken: true }) })
+  const cases = {
+    'after a confirmation': [TWO, {}, 'game 2 could not resume: host refused release', 'booted', 2],
+    'after a rollback': [bad, {}, 'game 1 could not resume: host refused release', 'booted', 1],
+    'after a refused hold': [
+      TWO, { command: 1 }, /pending command.*\. The game could not resume: host refused release$/, 'booted', 1],
+  }
+  for (const [name, [source, holding, message, outcome, sequence]] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      let stuck = false
+      const { app, host, disk } = await played({ source, host: openHost({ fail: op => stuck && op === 'release' }) })
+      const pose = poseOf(host)
+      host.holding = holding
+      stuck = true
+      await assert.rejects(app.update(), { message, fatal: true })
+      const next = launch({ disk })
+      const result = await next.app.boot()
+      assert.deepEqual([result.outcome, result.sequence], [outcome, sequence])
+      assert.deepEqual(poseOf(next.host), pose)
+    })
+  }
+
+  await t.test('at the first boot', async () => {
+    const { app, disk } = launch({ host: openHost({ fail: op => op === 'release' }) })
+    await assert.rejects(app.boot(), { message: 'game 1 could not resume: host refused release', fatal: true })
+    assert.equal((await launch({ disk }).app.boot()).outcome, 'booted')
+  })
+})
+
+test('a session that loses both games leaves the trial as recorded for the next boot', async () => {
+  let recorded = null
+  const { host, store, disk, base, feed } = launch({ source: TWO, host: openHost({ fail: op => recorded && op === 'install' }) })
+  const fatal = []
+  const app = session({
+    store, host, key: KEY.raw, profile: PROFILE, base, source: feed, now: () => NOW, interval: 0,
+    transition: async name => { if (name === 'trial') recorded = disk.doc },
+    onError: error => assert.fail(error),
+    onFatal: error => fatal.push(error),
+  })
+  await app.start()
+  const update = app.update()
+  app.input(host.play(500)) // its save waits for the update
+  const pose = poseOf(host)
+  const error = await update.catch(error => error)
+  assert.match(error.message, /could not return to game 1/)
+  await app.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(fatal, [error])
+  assert.equal(disk.doc, recorded)
+
   const next = launch({ disk })
   assert.equal((await next.app.boot()).outcome, 'recovered')
   assert.deepEqual(poseOf(next.host), pose)
@@ -590,6 +647,7 @@ test('any single storage fault leaves a playable game, now and after a restart',
         if (settled instanceof Error) {
           thrown++
           assert.match(settled.message, /disk full/, label)
+          assert.equal(settled.fatal, undefined, label)
           assert.equal(host.running.name, 'one', label)
           assert.equal(app.status().sequence, 1, label)
         } else {
@@ -635,6 +693,7 @@ test('any single host fault ends with one game running or a recoverable restart'
     const settled = await app.update().catch(error => error)
     assert.deepEqual(poseOf(host), pose)
     assert.equal(host.running.revision, app.status().revision, `request ${at}`)
+    assert.equal(settled.fatal ?? false, host.held, `request ${at}`)
     if (!(settled instanceof Error)) assert.equal(settled.outcome, 'rolled-back')
     const next = launch({ disk })
     assert.equal((await next.app.boot()).revision, app.status().revision)

@@ -9,12 +9,12 @@ import { launch, parseSettings } from './platform/updates/settings.mjs'
 
 /// Resolves with the session once the game is on screen. `interval` 0 checks for updates only on
 /// `session.update()`.
-export async function play({ canvas, paused = false, interval, onResult, onError, onClose, transition } = {}) {
+export async function play({ canvas, paused = false, interval, onResult, onError, onClose, onFatal, transition } = {}) {
   const [config, vert, frag] = await Promise.all([
     read('/config.json').then(parseSettings), read('/shaders/stage.vert'), read('/shaders/stage.frag'),
   ])
   return launch({
-    config, interval, onResult, onError, onClose, transition,
+    config, interval, onResult, onError, onClose, onFatal, transition,
     base: httpSource(new URL('/base', location.href).href),
     openStore: () => openIndexed('rend:' + config.key),
     openHost: handlers => browserHost({ canvas, vert, frag, paused, ...handlers }),
@@ -80,10 +80,20 @@ async function run(canvas) {
   }
 
   function onError(error) {
-    console.error('wispwake:', error)
+    if (error.fatal) return // onFatal owns the error panel
+    console.warn('wispwake:', error)
     const found = diagnose(error)
     say(found.text, { problem: true, detail: error.message })
     passing = found.passing
+  }
+
+  function onFatal(error) {
+    console.error('wispwake:', error)
+    canvas.hidden = true
+    document.querySelector('#bar').hidden = true
+    if (error.fatal) failure.querySelector('h1').textContent = 'Wispwake needs to restart'
+    failure.querySelector('p').textContent = error.message
+    failure.hidden = false
   }
 
   // Keeps the page for offline play. It neither delays the game nor needs it to start.
@@ -91,14 +101,9 @@ async function run(canvas) {
 
   try {
     const paused = new URLSearchParams(location.search).get('paused') === '1' // only a new game heeds it
-    session = await play({ canvas, paused, onResult, onError })
+    session = await play({ canvas, paused, onResult, onError, onFatal })
   } catch (error) {
-    console.error('wispwake:', error)
-    canvas.hidden = true
-    document.querySelector('#bar').hidden = true
-    failure.querySelector('p').textContent = error.message
-    failure.hidden = false
-    return
+    return onFatal(error)
   }
 
   check.disabled = false

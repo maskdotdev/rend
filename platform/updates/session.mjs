@@ -18,9 +18,12 @@ const MAX_INTERVAL = 0x7fffffff // a longer timer fires at once
 /// `onResult(result)` gets every boot and requested update. A poll reports only news: a result that
 /// repeats the last one, such as `current`, stays silent until something changes or fails.
 /// `onError(error)` gets failures that no caller sees, once until that kind of work succeeds again.
+/// `onFatal(error)` runs once if an update leaves no game running, after the session has closed the host
+/// and the store. A caller waiting for an update or a call gets that error too. If the boot fails, only
+/// the caller of `start` hears of it.
 export function session({
   store, host, key, profile, base, source, transition, now,
-  interval = 2000, onResult = () => {}, onError = () => {},
+  interval = 2000, onResult = () => {}, onError = () => {}, onFatal = onError,
 }) {
   if (!Number.isInteger(interval) || interval < 0 || interval > MAX_INTERVAL) throw new Error('invalid update interval')
 
@@ -32,6 +35,7 @@ export function session({
   let starting = false
   let booted = false
   let closing = null // what close() returns
+  let fatal = null // the error that closed the session, if one did
   let finished = false // the host has closed, so no more progress can arrive
 
   let turn = null // the running boot or update's claim on the game
@@ -92,10 +96,25 @@ export function session({
       turn = claim
       try {
         return await job()
+      } catch (error) {
+        if (error?.fatal) abandon(error)
+        throw error
       } finally {
         over.resolve()
       }
     })
+  }
+
+  /// Closes the session, because no game runs any more. `shut` waits for the job that calls this, so
+  /// this must not wait for `shut`.
+  function abandon(error) {
+    if (held) pending = null // the record of the interrupted trial has it
+    if (closing) return // the player or the shell is leaving anyway
+    fatal = error
+    closing = shut()
+    closing.catch(complain).then(() => {
+      if (booted) onFatal(error)
+    }).catch(complain)
   }
 
   /// Lets `close` end a stalled download. Whatever still arrives is ignored.
@@ -111,7 +130,7 @@ export function session({
   }
 
   function checkOpen() {
-    if (closing) throw new Error('session is closed')
+    if (closing) throw fatal ?? new Error('session is closed')
   }
 
   function checkBooted() {

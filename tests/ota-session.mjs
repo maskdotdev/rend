@@ -16,6 +16,7 @@ registerHooks({
   resolve: (name, context, next) => name === './updater.mjs' ? { url: CORE, shortCircuit: true } : next(name, context),
 })
 const { session } = await import('../platform/updates/session.mjs')
+const { launch } = await import('../platform/updates/settings.mjs')
 
 const revisionOf = sequence => sequence.toString(16).padStart(16, '0')
 /// Every fake answers in microtasks, so one turn of the event loop finishes all that can finish.
@@ -36,10 +37,21 @@ function alone(label) {
   }
 }
 
+/// After a failure here no game runs.
+async function orFatal(job) {
+  try {
+    return await job()
+  } catch (error) {
+    throw Object.assign(error, { fatal: true })
+  }
+}
+
 /// Follows the updater's contract with sequences in place of signed heads. `bad` heads roll back.
 function fakeCore({ store, host, source, transition = async () => {} }) {
   const only = alone('core')
+  const release = () => orFatal(() => host.release())
   let active = null
+  let lost = false // neither game could be shown
   const bundle = sequence => ({ revision: revisionOf(sequence) })
   const describe = (outcome, extra) => ({ outcome, ...active, downloaded: [], bytes: 0, ...extra })
   const activate = sequence => { active = { sequence, highWater: sequence, revision: revisionOf(sequence) } }
@@ -51,7 +63,7 @@ function fakeCore({ store, host, source, transition = async () => {} }) {
       const sequence = doc?.sequence ?? 1
       const frame = await host.install(bundle(sequence), doc?.save ?? null)
       activate(sequence)
-      await host.release()
+      await release()
       return describe('booted', { frame })
     }),
     update: () => only('update', async () => {
@@ -59,38 +71,45 @@ function fakeCore({ store, host, source, transition = async () => {} }) {
       await transition('fetched', { sequence })
       if (sequence === active.sequence) return describe('current')
       await source.object('hash', 1)
-      const { state, paused } = await host.hold()
+      const { state, paused } = await host.hold().catch(async error => {
+        await release()
+        throw error
+      })
       await transition('trial', { sequence })
       const saved = { state, paused }
       let frame = await host.install(bundle(sequence), saved)
       await host.call(STEP)
       if (bad) {
-        frame = await host.install(bundle(active.sequence), saved)
-        await host.release()
+        lost = true
+        frame = await orFatal(() => host.install(bundle(active.sequence), saved))
+        lost = false
+        await release()
         return describe('rolled-back', { frame })
       }
       await store.commit({ sequence, save: saved })
       activate(sequence)
       await transition('confirmed', { sequence })
-      await host.release()
+      await release()
       return describe('updated', { frame })
     }),
     save: ({ revision, state, paused }) => only('save', async () => {
+      assert.equal(lost, false, 'saved over an interrupted trial')
       assert.equal(revision, active.revision, 'saved progress of another revision')
       await store.commit({ sequence: active.sequence, save: { state, paused } })
     }),
   }
 }
 
-/// Tests replace `head`, `object`, `commit`, `install`, `call` or `closeHost` to stall or fail that part.
+/// Tests replace `head`, `object`, `commit`, `install`, `hold`, `release`, `call` or `closeHost` to stall
+/// or fail that part.
 function open(t, options = {}) {
   const log = [], results = [], errors = []
   const world = {
-    log, results, errors, doc: null,
+    log, results, errors, doc: null, store: null, host: null,
     head: async () => ({ sequence: 1 }), object: async () => {}, commit: async () => {},
   }
 
-  const store = {
+  const store = world.store = {
     read: async () => structuredClone(world.doc),
     async commit(doc) {
       await world.commit()
@@ -103,7 +122,7 @@ function open(t, options = {}) {
   const only = alone('host')
   const game = { revision: '', state: null, paused: false, held: false }
   const frame = extra => structuredClone({ revision: game.revision, state: game.state, paused: game.paused, command: 0, ...extra })
-  const host = {
+  const host = world.host = {
     install: ({ revision }, save) => only('install', async () => {
       assert.ok(game.held || !game.revision, 'installed without a hold')
       await world.install?.()
@@ -111,10 +130,14 @@ function open(t, options = {}) {
       return frame()
     }),
     hold: () => only('hold', async () => {
+      await world.hold?.()
       game.held = true
       return frame()
     }),
-    release: () => only('release', async () => { game.held = false }),
+    release: () => only('release', async () => {
+      await world.release?.()
+      game.held = false
+    }),
     call: request => only('call', async () => {
       await world.call?.()
       game.state[TICK] += request.ticks
@@ -527,4 +550,161 @@ test('closes the store even if the last save and the host fail', async t => {
   await refuses(world.app.close(), 'window stuck')
   assert.deepEqual(world.errors, ['disk full'])
   assert.deepEqual(world.log, ['host closed', 'store closed'])
+})
+
+// No game left
+
+const failing = message => async () => { throw new Error(message) }
+
+/// Makes the next update fail its trial, and then the return to the old game.
+function loseBoth(world) {
+  let installs = 0
+  world.head = async () => ({ sequence: 2, bad: true })
+  world.install = async () => { if (++installs === 2) throw new Error('no way back') }
+}
+
+test('a poll that loses both games closes everything, tells every waiting caller, and saves nothing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const trial = Promise.withResolvers()
+  const world = open(t, {
+    interval: 2000,
+    transition: async name => { if (name === 'trial') await trial.promise },
+    onFatal: error => world.log.push('fatal: ' + error.message),
+  })
+  const { app, log } = world
+  await app.start()
+  loseBoth(world)
+  const network = stall(world, 'object')
+  t.mock.timers.tick(2000)
+  await settle()
+  const old = world.press(10) // its save waits for the poll
+  network.resolve()
+  await settle()
+  const waiting = [refuses(app.call(STEP), 'no way back'), refuses(app.update(), 'no way back')]
+  trial.resolve()
+  await Promise.all(waiting)
+  await settle()
+  assert.deepEqual(log, ['host closed', 'store closed', 'fatal: no way back'])
+
+  world.head = () => assert.fail('polled')
+  app.input(old)
+  t.mock.timers.tick(1_000_000)
+  await settle()
+  for (const request of [() => app.start(), () => app.update(), () => app.call(LOOK), () => app.flush()]) {
+    await refuses(request(), 'no way back')
+  }
+  await app.close()
+  assert.equal(log.length, 3)
+  assert.equal(world.doc, null)
+  assert.equal(app.status().unsaved, false)
+  assert.deepEqual([world.errors, world.results], [[], ['booted 1']])
+})
+
+test('a game that cannot resume ends the session, whatever the update had reached', async t => {
+  const cases = {
+    'after a confirmation': [{ sequence: 2 }, {}, 2, 20],
+    'after a rollback': [{ sequence: 2, bad: true }, {}, 1, 20],
+    'after a failed hold': [{ sequence: 2 }, { hold: failing('no answer') }, 1, 10], // the last input is still worth saving
+  }
+  for (const [name, [head, faults, sequence, tick]] of Object.entries(cases)) {
+    await t.test(name, async t => {
+      const fatal = []
+      const world = open(t, { onFatal: error => fatal.push([error.message, world.log.at(-1)]) })
+      await world.app.start()
+      const network = stall(world, 'object')
+      world.head = async () => head
+      const update = refuses(world.app.update(), 'frozen')
+      await settle()
+      world.press(10)
+      world.game.state[TICK] = 20
+      Object.assign(world, faults, { release: failing('frozen') })
+      network.resolve()
+      await update
+      await settle()
+      assert.deepEqual(fatal, [['frozen', 'store closed']])
+      assert.deepEqual([world.doc.sequence, world.saved()], [sequence, tick])
+      assert.deepEqual(world.errors, [])
+    })
+  }
+})
+
+test('a rollback or a refused update is not fatal', async t => {
+  const world = open(t, { onFatal: () => assert.fail('fatal') })
+  await world.app.start()
+  world.head = async () => ({ sequence: 2, bad: true })
+  assert.equal((await world.app.update()).outcome, 'rolled-back')
+  world.hold = failing('held press')
+  await refuses(world.app.update(), 'held press')
+  world.hold = null
+  world.head = async () => ({ sequence: 3 })
+  assert.equal((await world.app.update()).outcome, 'updated')
+  assert.equal((await world.app.call(STEP)).revision, revisionOf(3))
+})
+
+test('without a fatal handler, or if one throws, the error handler hears of it', async t => {
+  const quiet = open(t)
+  await quiet.app.start()
+  loseBoth(quiet)
+  quiet.closeHost = failing('window stuck')
+  await refuses(quiet.app.update(), 'no way back')
+  await settle()
+  assert.deepEqual(quiet.errors, ['window stuck', 'no way back'])
+  assert.deepEqual(quiet.log, ['host closed', 'store closed'])
+
+  const broken = open(t, { onFatal: () => { throw new Error('bad fatal handler') } })
+  await broken.app.start()
+  loseBoth(broken)
+  await refuses(broken.app.update(), 'no way back')
+  await settle()
+  assert.deepEqual(broken.errors, ['bad fatal handler'])
+})
+
+/// Launches as a shell does, over the fakes of `open`. `leave(reason)` is the player closing the window.
+async function shell(t, prepare = () => {}) {
+  const world = open(t)
+  const { log } = world
+  prepare(world)
+  const core = globalThis.otaCore
+  globalThis.otaCore = options => core({ ...options, source: { head: () => world.head(), object: () => world.object() } })
+  t.after(() => { globalThis.otaCore = core })
+  const app = await launch({
+    config: { feed: 'http://127.0.0.1:1/', key: '0'.repeat(64), baseHash: '0'.repeat(64), interval: 0 },
+    openStore: async () => world.store,
+    openHost: async ({ onClose }) => {
+      world.leave = onClose
+      return world.host
+    },
+    onError: error => log.push('error: ' + error.message),
+    onClose: reason => log.push('closed: ' + reason),
+    onFatal: error => log.push('fatal: ' + error.message),
+  }).catch(error => {
+    log.push('launch: ' + error.message)
+  })
+  return { world, app, log }
+}
+
+test('a launched game reports one ending, after everything is closed', async t => {
+  await t.test('when both games are lost', async t => {
+    const { world, app, log } = await shell(t)
+    loseBoth(world)
+    await refuses(app.update(), 'no way back')
+    await settle()
+    assert.deepEqual(log, ['host closed', 'store closed', 'fatal: no way back'])
+  })
+
+  await t.test('when the player closes the window during a trial', async t => {
+    const { world, app, log } = await shell(t)
+    loseBoth(world)
+    world.hold = async () => { world.leave('window closed') }
+    await refuses(app.update(), 'no way back')
+    await settle()
+    assert.deepEqual(log, ['host closed', 'store closed', 'closed: window closed'])
+  })
+
+  await t.test('when the first game cannot run', async t => {
+    const { app, log } = await shell(t, world => { world.release = failing('frozen') })
+    await settle()
+    assert.equal(app, undefined)
+    assert.deepEqual(log, ['host closed', 'store closed', 'launch: frozen'])
+  })
 })

@@ -25,10 +25,11 @@ export function parseSettings(bytes) {
 
 /// Resolves with the running session. It owns the store and the host from here on, so closing it
 /// closes both. A native window may take time to open.
-/// The caller's `onClose(reason)` runs after everything is closed.
+/// The caller's `onClose(reason)` runs after everything is closed. So does `onFatal(error)`, when an
+/// update leaves no game running. Without it, `onError` gets that error.
 export async function launch({
   config, base, openStore, openHost, transition, interval = config.interval,
-  onResult, onError = () => {}, onClose = () => {},
+  onResult, onError = () => {}, onFatal, onClose = () => {},
 }) {
   const key = Uint8Array.from(config.key.match(/../g), pair => parseInt(pair, 16))
   const source = httpSource(config.feed)
@@ -41,7 +42,7 @@ export async function launch({
     })
     session = createSession({
       store, host, key, profile: config.profile, base: pinned(base, config.baseHash), source,
-      transition, interval, onResult, onError,
+      transition, interval, onResult, onError, onFatal,
     })
     await session.start()
     return session

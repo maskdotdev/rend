@@ -16,12 +16,12 @@ const read = name => readFile(installed(name))
 
 /// Resolves with the session once the game is on screen. `interval` 0 checks for updates only on
 /// `session.update()`. If the window goes away, `onClose(reason)` runs after the store is closed.
-export async function play({ data, paused = false, interval, onResult, onError, onClose, transition } = {}) {
+export async function play({ data, paused = false, interval, onResult, onError, onClose, onFatal, transition } = {}) {
   const [config, vert, frag] = await Promise.all([
     read('config.json').then(parseSettings), read('shaders/stage.vert'), read('shaders/stage.frag'),
   ])
   return launch({
-    config, interval, onResult, onError, onClose, transition,
+    config, interval, onResult, onError, onClose, onFatal, transition,
     base: { head: () => read('base/head.json'), object: hash => read('base/objects/' + hash) },
     openStore: () => openFiles(data ?? userData(config.key)),
     openHost: handlers => nativeHost({ binary: fileURLToPath(installed('host')), vert, frag, paused, ...handlers }),
@@ -49,7 +49,15 @@ const complain = error => console.error('wispwake: ' + error.message)
 async function main([data, ...extra]) {
   if (data?.startsWith('-') || extra.length) throw new Error('usage: node native.mjs [DATA_DIR]')
   const ended = Promise.withResolvers()
-  const session = await play({ data, onResult: printer(), onError: complain, onClose: ended.resolve })
+  const report = printer()
+  let session
+  session = await play({
+    data, onResult: report, onClose: ended.resolve, onFatal: ended.reject,
+    onError(error) {
+      complain(error)
+      if (session) report({ ...session.status(), outcome: 'error', reason: error.message })
+    },
+  })
   // Before this, a signal may simply end the process. The store survives that and the window follows.
   const stop = () => session.close().then(ended.resolve, ended.reject)
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, stop)
