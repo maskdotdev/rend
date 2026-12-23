@@ -11,6 +11,8 @@ const DATABASE = /^fractara_playtest_[0-9a-f]{16}_browser_proof$/;
 const DATA_DIRECTORY = /^\/[^'\\]*\/rend-fractara-pg-[A-Za-z0-9]{6}\/data$/;
 const TABLE = "r";
 const SEQUENCE = "S";
+// Statements per round trip. Worlds have hundreds of tables, most of them small.
+const BATCH_SIZE = 64;
 
 const PLACE = `SELECT current_database()::text AS db, host(inet_server_addr()) AS host,
   current_setting('data_directory') AS data,
@@ -60,12 +62,26 @@ async function sharedCluster(source: Connection, destination: Connection): Promi
   return dirname(to.data);
 }
 
-/** Runs one COPY and returns its row count. */
-async function copy(connection: Connection, statement: string): Promise<number> {
-  const { command, count } = await connection.unsafe(statement);
-  // Bun reports a count of 0 for a reply it did not recognize.
-  if (command !== "COPY" || !Number.isSafeInteger(count)) throw Error("PostgreSQL did not report a COPY row count");
-  return count;
+/** Runs statements of one kind in order, in batches. Returns the row count of each. */
+async function runAll(tx: Connection, command: "COPY" | "DELETE", statements: string[]): Promise<number[]> {
+  const counts: number[] = [];
+  for (let start = 0; start < statements.length; start += BATCH_SIZE) {
+    const batch = statements.slice(start, start + BATCH_SIZE);
+    const reply = await tx.unsafe(batch.join(";\n")).simple();
+    // Bun wraps receipts in an array only when there are several.
+    const receipts = batch.length === 1 ? [reply] : reply;
+    if (receipts?.length !== batch.length) {
+      throw Error(`PostgreSQL sent ${receipts?.length ?? 0} receipts for ${batch.length} ${command} statements`);
+    }
+    for (const receipt of receipts) {
+      // Bun reports a count of 0 for a reply it did not recognize.
+      if (receipt?.command !== command || !Number.isSafeInteger(receipt.count) || receipt.count < 0) {
+        throw Error(`PostgreSQL did not report a ${command} row count`);
+      }
+      counts.push(receipt.count);
+    }
+  }
+  return counts;
 }
 
 async function capture(tx: Connection, dir: string): Promise<Snapshot> {
@@ -75,12 +91,12 @@ async function capture(tx: Connection, dir: string): Promise<Snapshot> {
   const unsupported = layout.filter((relation) => relation.unsupported).map(({ name }) => name);
   if (unsupported.length) throw Error(`Snapshots do not support ${unsupported.join(", ")}`);
 
-  const tables: TableCopy[] = [];
-  for (const { name, columns } of layout.filter(({ kind }) => kind === TABLE)) {
-    const file = join(dir, `${tables.length}.copy`);
-    const rows = await copy(tx, `COPY ${name} (${columns}) TO '${file}' (FORMAT binary)`);
-    tables.push({ name, columns, file, rows });
-  }
+  const targets = layout
+    .filter(({ kind }) => kind === TABLE)
+    .map(({ name, columns }, index) => ({ name, columns, file: join(dir, `${index}.copy`) }));
+  const copied = await runAll(tx, "COPY", targets.map(({ name, columns, file }) =>
+    `COPY ${name} (${columns}) TO '${file}' (FORMAT binary)`));
+  const tables: TableCopy[] = targets.map((target, index) => ({ ...target, rows: copied[index] }));
   // Sequences ignore snapshots. Read last, they are never behind the copied rows.
   const sequences: SequenceState[] = [];
   for (const { name } of layout.filter(({ kind }) => kind === SEQUENCE)) {
@@ -97,11 +113,12 @@ async function restore(tx: Connection, { layout, tables, sequences }: Snapshot) 
   }
   // Skips foreign keys and ordinary triggers. The copied rows already reflect both.
   await tx.unsafe("SET LOCAL session_replication_role = replica");
-  for (const { name } of tables) await tx.unsafe(`DELETE FROM ONLY ${name}`);
-  for (const { name, columns, file, rows } of tables) {
-    if (!rows) continue;
-    const loaded = await copy(tx, `COPY ${name} (${columns}) FROM '${file}' (FORMAT binary)`);
-    if (loaded !== rows) throw Error(`Loaded ${loaded} of ${rows} rows into ${name}`);
+  await runAll(tx, "DELETE", tables.map(({ name }) => `DELETE FROM ONLY ${name}`));
+  const filled = tables.filter(({ rows }) => rows > 0);
+  const loaded = await runAll(tx, "COPY", filled.map(({ name, columns, file }) =>
+    `COPY ${name} (${columns}) FROM '${file}' (FORMAT binary)`));
+  for (const [index, { name, rows }] of filled.entries()) {
+    if (loaded[index] !== rows) throw Error(`Loaded ${loaded[index]} of ${rows} rows into ${name}`);
   }
   for (const { name, last, called } of sequences) {
     await tx.unsafe("SELECT setval($1::text::regclass, $2::text::bigint, $3::boolean)", [name, last, called]);
