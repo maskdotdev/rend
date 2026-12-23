@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <SDL3/SDL.h>
+#define REND_INPUT 40u
 #define REND_WORDS 12328u
 #define REND_STATE 32u
 #define REND_ERROR 512
@@ -42,5 +43,6 @@ Game *game_activate(void *library, char *err); // takes the opened library, even
 Game *game_load(const char *path, char *err);  // both at once
 void game_destroy(Game *game);
 bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err); // validates result incl frame packets
+bool accept_frame(uint32_t status, const uint32_t *input, const uint32_t *frame, uint32_t *output, char *err);
 uint32_t frame_hash(const uint32_t *frame);
 #endif

@@ -16,6 +16,6 @@ trap 'rm -rf "$dir"' EXIT
 # main.c is included by the test.
 # shellcheck disable=SC2046,SC2086
 cc -O1 -g -std=c11 -Wall -Wextra -Werror -DGL_SILENCE_DEPRECATION -I"$desktop" \
-    "$root/tests/native-input.c" "$desktop/game.c" "$desktop/draw.c" "$desktop/io.c" \
+    "$root/tests/native-input.c" "$desktop/game.c" "$desktop/frame.c" "$desktop/draw.c" "$desktop/io.c" \
     -o "$dir/native-input" $(pkg-config --cflags --libs sdl3) $gl
 "$dir/native-input" "$1"

@@ -28,14 +28,14 @@ wasm="$out/game.wasm"
 cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-module.c -o "$out/stub.$ext"
 # shellcheck disable=SC2046,SC2086
 cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags sdl3) -Iplatform/desktop \
-    tests/native-module.c platform/desktop/game.c $ldflags -o "$out/module"
+    tests/native-module.c platform/desktop/game.c platform/desktop/frame.c $ldflags -o "$out/module"
 "$out/module" "$out/stub.$ext" "$lib"
 ./tests/native-input.sh "$lib"
 # Run the same loader the live window uses, with a deliberately slow constructor.
 # shellcheck disable=SC2086
 cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o "$out/slow.$ext" $ldflags
 # shellcheck disable=SC2046,SC2086
-cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c \
+cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c platform/desktop/frame.c \
     platform/desktop/io.c -o "$out/loading" $(pkg-config --cflags --libs sdl3) $ldflags
 if ! "$out/loading" "$out/slow.$ext" "$lib" 2>"$out/loading.log"; then
     cat "$out/loading.log" >&2
@@ -55,7 +55,7 @@ if [ "$(uname -s)" = Darwin ]; then
     cp examples/wispwake/assets/atlas.png "$out/8888888888888888.png"
     # shellcheck disable=SC2046
     cc -O2 -std=c11 -Wall -Wextra -Werror -DGL_SILENCE_DEPRECATION -DSDL_GL_GetCurrentContext=probe_context \
-        -Iplatform/desktop tests/native-reload.c platform/desktop/game.c platform/desktop/draw.c \
+        -Iplatform/desktop tests/native-reload.c platform/desktop/game.c platform/desktop/frame.c platform/desktop/draw.c \
         platform/desktop/io.c $(pkg-config --cflags --libs sdl3) -framework OpenGL -o "$out/reload"
     (cd "$out" && ./reload)
 fi

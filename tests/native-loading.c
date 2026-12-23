@@ -2,7 +2,7 @@
 // over real pipes. Drawing is a stub and the dummy video driver opens no window.
 // This file builds twice, from the repository root:
 //   cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o slow.dylib
-//   cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c \
+//   cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c platform/desktop/frame.c \
 //      platform/desktop/io.c -o native-loading $(pkg-config --cflags --libs sdl3)   (Linux: add -ldl)
 //   ./native-loading slow.dylib [real-game.dylib]
 #define _GNU_SOURCE

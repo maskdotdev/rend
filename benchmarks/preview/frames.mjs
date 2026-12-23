@@ -115,7 +115,7 @@ function withNative(library, { calls, lengths }, use) {
     const sdl = run("pkg-config", ["--cflags", "sdl3"]).toString().split(/\s+/).filter(Boolean)
     run("cc", [
       "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", ...sdl, "-Iplatform/desktop",
-      "tests/native-frames.c", "platform/desktop/game.c", "-o", binary,
+      "tests/native-frames.c", "platform/desktop/game.c", "platform/desktop/frame.c", "-o", binary,
       ...(process.platform === "linux" ? ["-ldl"] : []),
     ])
     const scenario = Uint32Array.of(...lengths, ...calls)

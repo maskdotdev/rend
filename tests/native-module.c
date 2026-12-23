@@ -1,7 +1,7 @@
 // Tests platform/desktop/game.c without a window. This file builds twice, from the repository root:
 //   cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-module.c -o stand-in.dylib
 //   cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags sdl3) -Iplatform/desktop \
-//      tests/native-module.c platform/desktop/game.c -o native-module     (Linux: add -ldl if needed)
+//      tests/native-module.c platform/desktop/game.c platform/desktop/frame.c -o native-module     (Linux: add -ldl if needed)
 //   ./native-module ./stand-in.dylib [real-game.dylib]
 #include <stdint.h>
 #include <stddef.h>
