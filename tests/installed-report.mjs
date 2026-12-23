@@ -12,7 +12,8 @@ const STORY = {
 const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
-export function gallery({ browser, platform, renderer, steps, benchmark, faults, offline }) {
+export function gallery({ browser, platform, renderer, steps, benchmark, faults, offline, installed }) {
+  const size = bytes => bytes.toLocaleString('en-US') + ' B'
   const labels = {
     native: 'Native · ' + platform.replace('darwin', 'macOS'),
     web: 'Web · ' + browser.replace('chromium', 'Chromium').replace('webkit', 'WebKit'),
@@ -31,7 +32,7 @@ export function gallery({ browser, platform, renderer, steps, benchmark, faults,
       <div class="pair">${pair}</div>
       <dl><div><dt>Offer</dt><dd>${signed ? 'Release ' + signed.sequence : 'Offline'}</dd></div>
         <div><dt>Score on both</dt><dd>${score} pts</dd></div>
-        <div><dt>Game files per client</dt><dd>${clients.web.bytes.toLocaleString('en-US')} B</dd></div>
+        <div><dt>Game files per client</dt><dd>${size(clients.web.bytes)}</dd></div>
         <div><dt>Frame hash</dt><dd>${escape(frameHash)}</dd></div></dl>
     </section>`
   }).join('')
@@ -84,6 +85,10 @@ export function gallery({ browser, platform, renderer, steps, benchmark, faults,
 <h3>What the two games agreed on</h3>
 <p>The tests compared the saved state, release, score and logical drawing commands at each step.
 The pictures come from the two renderers. You can open either at full size. Both installed shells kept their original files.</p>
+<h3>Installed files</h3>
+<p>The native shell weighed ${size(installed.native.shellBytes)} and the web shell ${size(installed.web.shellBytes)}.
+Each included another ${size(installed.native.baseBytes)} for the same playable base game. These are uncompressed file sizes.
+They exclude system dependencies such as Node.js, SDL and the browser.</p>
 <h3>Recovery checks</h3>
 <p>Both games refused a forged signature and a damaged image. Both saved ${faults.savedDuringStall.score} points while a download was stalled and installed the repaired update.
 ${faults.lowStorage.tested ? 'The browser also recovered after hitting its storage quota.' : ''}

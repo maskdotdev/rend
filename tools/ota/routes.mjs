@@ -12,7 +12,7 @@ const native = { title: 'wispwake', channel: OPEN_CHANNEL, shell: 1, abi: 2, pro
 export const PROFILES = { native, web: { ...native, shell: 2 } }
 const NATIVE = { ...native, name: 'native' }
 const WEB = { ...PROFILES.web, name: 'web' }
-const OLD = { ...NATIVE, name: 'old', capabilities: ['material', 'sprites'] }
+export const OLD = { ...NATIVE, name: 'old', capabilities: ['material', 'sprites'] }
 
 const list = words => new Intl.ListFormat('en-GB').format(words)
 

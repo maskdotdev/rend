@@ -5,15 +5,16 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { subscribe } from 'node:diagnostics_channel'
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { join, relative, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { ROLES } from '../platform/updates/manifest.mjs'
 import { offer, prepare, rollback } from '../tools/ota/project.mjs'
+import { OLD } from '../tools/ota/routes.mjs'
 import { serveFeed, serveShell } from '../tools/ota/serve.mjs'
 import { IDLE } from '../tools/preview/actions.mjs'
 import { preparePage } from './installed-page.mjs'
@@ -150,8 +151,34 @@ async function within(label, work) {
 async function fingerprint(dir) {
   const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter(entry => !entry.isDirectory())
   const paths = files.map(entry => join(entry.parentPath, entry.name)).sort()
-  const lines = await Promise.all(paths.map(async path => `${sha256(await readFile(path))} ${relative(dir, path)}\n`))
-  return { files: paths.length, sha256: sha256(lines.join('')) }
+  let baseBytes = 0, shellBytes = 0
+  const lines = await Promise.all(paths.map(async path => {
+    const name = relative(dir, path)
+    const bytes = await readFile(path)
+    if (name.startsWith('base' + sep)) baseBytes += bytes.length
+    else shellBytes += bytes.length
+    return `${sha256(bytes)} ${name}\n`
+  }))
+  return { files: paths.length, shellBytes, baseBytes, sha256: sha256(lines.join('')) }
+}
+
+/// Launch one more copy with the incompatible profile from the delivery report. Preserve the
+/// bundled game, its digest and key. Capability refusal must happen before writing any state.
+async function incompatible() {
+  const native = join(dir, 'installed/native'), old = join(scratch, 'old'), data = join(scratch, 'old-data')
+  const path = join(native, 'config.json')
+  const config = JSON.parse(await readFile(path))
+  await cp(native, old, { recursive: true, filter: name => name !== path })
+  await writeFile(join(old, 'config.json'), JSON.stringify({ ...config, profile: OLD }), { flag: 'wx' })
+  const { play } = await import(pathToFileURL(join(old, 'native.mjs')))
+  const reason = 'update needs wasm, which this shell does not have'
+  await assert.rejects(async () => {
+    const game = await play({ data, interval: 0 })
+    await game.close()
+  }, { message: reason })
+  assert.deepEqual((await readdir(data)).filter(name => name !== 'windows' && name !== 'lock'), [])
+  assert.deepEqual(await readdir(join(data, 'windows')), [])
+  return { profile: OLD.name, outcome: 'refused', reason }
 }
 
 /// Both hosts must show the same game, down to its draw packets.
@@ -193,12 +220,16 @@ const scratch = await realpath(await mkdtemp(join(tmpdir(), 'rend-installed-')))
 const dir = join(scratch, 'demo') // prepare() creates it whole
 // Run last to first. A build stopped by a signal may still be writing for a moment.
 const closers = [() => rm(scratch, { recursive: true, force: true, maxRetries: 5 })]
-const report = { ok: false, browser: options.browser, platform: `${process.platform} ${process.arch}`, node: process.version, steps: [] }
+const report = {
+  ok: false, date: new Date().toISOString(), browser: options.browser,
+  platform: `${process.platform} ${process.arch}`, node: process.version, steps: [],
+}
 
 async function run() {
   console.log('building the installed shells')
   const { url, feed } = await prepare(root, dir)
   const installed = await byClient(name => fingerprint(join(dir, 'installed', name)))
+  assert.equal(installed.native.baseBytes, installed.web.baseBytes, 'both shells need the same bundled game')
   report.installed = installed
 
   const feedServer = await serveFeed(join(dir, 'publisher', 'public'), { port: Number(new URL(feed).port) })
@@ -211,6 +242,9 @@ async function run() {
   subscribe('http.server.request.start', ({ request }) => {
     if ('http://' + request.headers.host === feed) requests[request.headers.origin === url ? 'web' : 'native'].push(request.url)
   })
+  report.incompatible = await within('Old shell', incompatible())
+  assert.deepEqual(requests.native, [], 'an incompatible shell contacted the feed')
+  console.log('old shell  refused     missing wasm, no feed request or save')
 
   const gpu = process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : ['--enable-unsafe-swiftshader']
   const browser = await driver.launch({
@@ -238,10 +272,11 @@ async function run() {
   closers.push(close) // the native session, the page goes with its browser
 
   const revisions = [] // by sequence, from the signed bytes
-  const sign = async sequence => {
-    const digest = sha256(await readFile(join(dir, 'publisher', 'history', `${sequence}.json`)))
-    revisions[sequence] = digest.slice(0, 16)
-    return digest
+  const signedHead = async sequence => {
+    const bytes = await readFile(join(dir, 'publisher', 'history', `${sequence}.json`))
+    const head = sha256(bytes)
+    revisions[sequence] = head.slice(0, 16)
+    return { sequence, head, headBytes: bytes.length }
   }
 
   /// Checks the outcome on each client and returns what the report keeps of it.
@@ -286,17 +321,17 @@ async function run() {
     }
     report.steps.push(entry)
     const { native, web } = entry.clients
-    console.log(name.padEnd(10), native.outcome.padEnd(11), `release ${sequence}, score ${score}, ${native.bytes} bytes` +
+    console.log(name.padEnd(10), native.outcome.padEnd(11), `release ${sequence}, score ${score}, ${native.bytes} content bytes` +
       (native.activationMs === undefined || native.activationMs === null ? '' :
         `, activated in ${native.activationMs} ms native and ${web.activationMs} ms web`))
     return shown
   }
 
-  const head = await sign(1)
+  const bundled = await signedHead(1)
   const booted = await start('base')
   report.renderer = await page.evaluate(describeWebGL)
   const base = { sequence: 1, highWater: 1, revision: revisions[1], downloaded: [], bytes: 0 }
-  const first = { name: 'base', signed: { sequence: 1, head }, clients: examine('base', booted, { outcome: 'installed', ...base }) }
+  const first = { name: 'base', signed: bundled, clients: examine('base', booted, { outcome: 'installed', ...base }) }
   await tap('base', LEFT)
   let before = await finish(first, 100, 1)
   assert.deepEqual(requests, { native: [], web: [] }, 'the base game must not need the feed')
@@ -308,7 +343,7 @@ async function run() {
     const { manifest, report: change } = target ? await rollback(dir, target) : await offer(root, dir, example)
     assert.equal(manifest.sequence, signed, name + ': signed sequence')
     const { files } = manifest
-    const entry = { name, signed: { sequence: signed, action: manifest.action, change: change.kind, head: await sign(signed) } }
+    const entry = { name, signed: { ...await signedHead(signed), action: manifest.action, change: change.kind } }
     if (outcome !== 'refused') highWater = signed // a shell only remembers what it could run
 
     for (const client of CLIENTS) requests[client].length = 0
