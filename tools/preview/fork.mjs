@@ -3,11 +3,15 @@
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
-import { createGameSync } from '../../platform/web/game.mjs'
+import { INPUT_WORDS, createGameSync } from '../../platform/web/game.mjs'
 import { STATE, advance, verifyGame } from './verify.mjs'
 
 const LIMIT_MS = 10_000
 const MAX_ACTIONS = 10_000
+// Words of docs/preview-protocol.md. The state follows the pause mode in the input.
+const ABI = 2
+const [PAUSED, STATE_AT, PAUSE_REQUEST] = [7, 8, 35]
+const KEEP_PAUSE = 2
 // What each action accepts besides `op` and `expected`.
 const FIELDS = {
   inspect: [], tap: ['spirit', 'pointer'], down: ['x', 'y', 'pointer'], up: ['x', 'y', 'pointer'],
@@ -21,11 +25,21 @@ function play({ bytes, frame }) {
   const proof = verifyGame(game, frame.before, frame.call, frame.after)
   const saved = frame.after
   let current = saved
+  const input = new Uint32Array(INPUT_WORDS)
   // Each step holds the host calls of one action. Only a complete request replaces the frame.
-  parentPort.on('message', steps => {
+  parentPort.on('message', ({ steps, draw }) => {
     let next = current
     let index = 0
+    // The last action always draws, so it returns the same frame either way.
+    const undrawn = draw === 'last' && game.canStep ? steps.length - 1 : 0
     try {
+      if (undrawn > 0) {
+        load(input, next)
+        for (; index < undrawn; index++) {
+          for (const call of steps[index]) call ? simulate(game, input, call) : load(input, saved)
+        }
+        next = { state: input.subarray(STATE_AT), paused: input[PAUSED] === 1 }
+      }
       for (; index < steps.length; index++) {
         for (const call of steps[index]) next = call ? advance(game, next, call) : saved
       }
@@ -39,6 +53,27 @@ function play({ bytes, frame }) {
     parentPort.postMessage({ ok: true, ...named, paused, activated, command, draws, hash, revision: saved.revision, state })
   })
   parentPort.postMessage(proof)
+}
+
+function load(input, { state, paused }) {
+  input[0] = ABI
+  input[PAUSED] = Number(paused)
+  input.set(state, STATE_AT)
+}
+
+// Does what `advance` does to the state and pause mode in `input`, without drawing.
+// The redraw after a pause request is left out, since a redraw cannot change the state.
+function simulate(game, input, call) {
+  input[1] = call.ticks
+  input[2] = call.op
+  input[3] = call.x
+  input[4] = call.y
+  input[5] = call.pointer
+  input[6] = call.expected
+  if (call.paused !== KEEP_PAUSE) input[PAUSED] = call.paused
+  const output = game.step(input)
+  for (let i = STATE_AT; i < INPUT_WORDS; i++) input[i] = output[i - STATE_AT]
+  input[PAUSED] ^= output[PAUSE_REQUEST]
 }
 
 function checkFields(request, allowed) {
@@ -58,8 +93,9 @@ function plan(request, { translate, release }) {
 }
 
 function planBatch(request, commands) {
-  const { actions, expected } = request
-  checkFields(request, ['actions'])
+  const { actions, expected, draw = 'all' } = request
+  checkFields(request, ['actions', 'draw'])
+  if (draw !== 'all' && draw !== 'last') throw new Error('draw must be all or last')
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > MAX_ACTIONS) {
     throw new Error(`actions must be a list of 1 to ${MAX_ACTIONS} requests`)
   }
@@ -93,14 +129,14 @@ export async function playtest(path) {
   const reply = async () => (await once(worker, 'message'))[0]
 
   async function answer(line) {
-    let steps
+    let request, steps
     try {
-      const request = JSON.parse(line)
+      request = JSON.parse(line)
       steps = request?.op === 'batch' ? planBatch(request, commands) : [plan(request, commands)]
     } catch (error) {
       return { ok: false, error: error.message }
     }
-    worker.postMessage(steps)
+    worker.postMessage({ steps, draw: request.draw })
     const { index, ...result } = await inTime(reply())
     // Step 0 of a batch is its own guard.
     if (index > 0) result.error = `actions[${index - 1}]: ${result.error}`

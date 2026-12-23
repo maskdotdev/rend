@@ -32,8 +32,16 @@ before(() => {
 
 after(() => rmSync(root, { recursive: true, force: true }))
 
+// Code for smallModule that edits the supplied checkpoint and then draws it.
+const HOLDS = {
+  1: '2000 2000280214 360234', // down: held pointer = pointer
+  2: '2000 4100 360234', // up: held pointer = 0
+  4: '2000 4100 360224', // reset: tick = 0
+}
+
 // Keeps the state, adds the ticks, refuses a stale tick and draws one rectangle.
-// `faults` maps an operation number to the code that it runs instead.
+// An up activates control 1 and a cancel asks for a pause toggle.
+// `faults` maps an operation number to code that it runs first.
 function smallModule(faults = {}) {
   const size = n => n < 128 ? [n] : [n & 127 | 128, n >> 7]
   const section = (id, ...items) => {
@@ -57,6 +65,7 @@ function smallModule(faults = {}) {
       code(`${broken} 2000280218 417f 47 2000280218 2000280224 47 71 0440 4105 0f 0b
         2002 2000 4120 6a 418001 fc0a0000
         2002 4101 360200
+        2002 2000280208 4102 46 36028401 2002 2000280208 4103 46 36028c01
         2002 2000280224 2000280204 6a 360204
         2002 4101 36028001 2002 4101 3602ac01 2002 4101 3602b001 4101`)),
   ])
@@ -145,6 +154,9 @@ test('malformed, stale and failed requests change nothing', async () => {
     [batch(step(1), { op: 'help-panel' }), /^actions\[1\]: game trapped/],
     [{ ...batch(step(1)), expected: 9 }, /^stale input/],
     [{ ...batch(step(1)), repeat: 2 }, /batch does not accept 'repeat'/],
+    ...['none', '', null, true].map(draw => [{ ...batch(step(1)), draw }, /draw must be all or last/]),
+    [{ ...step(1), draw: 'last' }, /step does not accept 'draw'/],
+    [batch({ ...step(1), draw: 'last' }), /^actions\[0\]: step does not accept 'draw'/],
   ]
   const results = fork(file, cases.flatMap(([request]) => [request, { op: 'inspect', expected: 1 }]), 1)
   assert.equal(results.length, cases.length * 2)
@@ -212,6 +224,75 @@ function hashed(bytes) {
   return { sha256: createHash('sha256').update(bytes).digest('hex'), base64: bytes.toString('base64') }
 }
 
+// Plays each batch from the same frame with both draw modes. Every reply, refused or not, and the
+// frame that it leaves behind must match. Returns the replies.
+function playBoth(file, batches, status) {
+  const requests = batches.flatMap(batch => ['all', 'last'].flatMap(draw =>
+    [{ op: 'rewind' }, step(1), { op: 'batch', ...batch, draw }, { op: 'inspect' }]))
+  const results = fork(file, requests, status)
+  assert.equal(results.length, requests.length)
+  return batches.map((batch, i) => {
+    const [, before, all, left, , , last, leftByLast] = results.slice(i * 8)
+    assert.deepEqual(last, all, JSON.stringify(batch))
+    assert.deepEqual(leftByLast, left, JSON.stringify(batch))
+    if (!all.ok) assert.deepEqual(seen(left), seen(before), 'a refused batch moved the game')
+    return all
+  })
+}
+
+test('draw last refuses and rolls back exactly like draw all', async () => {
+  const { file } = await record(smallModule({ 5: TRAP }))
+  // Every batch starts at tick 2, and rewind returns to tick 1.
+  const cases = [
+    [{ expected: 9, actions: [step(1)] }, /^stale input/],
+    [{ actions: [{ ...step(1), expected: 9 }, step(1)] }, /^actions\[0\]: stale input/],
+    [{ actions: [step(1), { op: 'tap', spirit: 1, expected: 2 }, step(1)] }, /^actions\[1\]: stale input/],
+    [{ actions: [step(1), { op: 'rewind', expected: 2 }, step(1)] }, /^actions\[1\]: stale input/],
+    [{ actions: [step(1), { op: 'rewind', expected: 2 }] }, /^actions\[1\]: stale input/],
+    [{ actions: [step(1), step(2), { op: 'inspect', expected: 2 }] }, /^actions\[2\]: stale input/],
+    [{ actions: [step(1), { op: 'help-panel' }, step(1)] }, /^actions\[1\]: game trapped/],
+    [{ actions: [step(1), { op: 'help-panel' }] }, /^actions\[1\]: game trapped/],
+  ]
+  playBoth(file, cases.map(([batch]) => batch), 1).forEach((reply, i) => {
+    assert.equal(reply.ok, false)
+    assert.match(reply.error, cases[i][1])
+  })
+  const accepted = playBoth(file, [
+    { expected: 2, actions: [step(1)] },
+    { expected: 2, actions: [step(8), { ...step(2), expected: 10 }, { op: 'inspect', expected: 12 }] },
+    { actions: [step(8), { op: 'rewind', expected: 10 }, { ...step(2), expected: 1 }] },
+    { actions: [step(8), { op: 'rewind', expected: 10 }] },
+  ])
+  assert.deepEqual(accepted.map(reply => reply.tick), [3, 12, 3, 1])
+})
+
+test('draw last follows holds, taps, pauses, resets and rewinds', async () => {
+  const { file } = await record(smallModule(HOLDS))
+  // Each action, and the tick, held pointer, pause mode and activation after it.
+  const script = [
+    [at('down', 1, 2, 4), 2, 4, true, 0],
+    [step(3), 5, 4, true, 0],
+    [at('up', 1, 2, 4), 5, 0, true, 1],
+    [{ op: 'cancel' }, 5, 0, false, 0],
+    [{ op: 'inspect' }, 5, 0, false, 0],
+    [{ op: 'tap', spirit: 1 }, 5, 0, false, 1],
+    [{ op: 'cancel' }, 5, 0, true, 0],
+    [{ op: 'cancel' }, 5, 0, false, 0],
+    [step(2), 7, 0, true, 0],
+    [{ op: 'cancel' }, 7, 0, false, 0],
+    [{ op: 'rewind' }, 1, 0, true, 0],
+    [{ op: 'tap', spirit: 2 }, 1, 0, true, 1],
+    [{ op: 'reset' }, 0, 0, true, 0],
+    [step(1), 1, 0, true, 0],
+    [at('down', 1, 2, 9), 1, 9, true, 0],
+    [{ op: 'rewind' }, 1, 0, true, 0],
+  ]
+  // Ending after each action makes every one of them the drawn action once.
+  const actions = script.map(([action]) => action)
+  const replies = playBoth(file, actions.map((_, i) => ({ actions: actions.slice(0, i + 1) })))
+  assert.deepEqual(replies.map(r => [r.tick, r.pointer, r.paused, r.activated]), script.map(([, ...after]) => after))
+})
+
 test('ten thousand actions fit in one batch', async t => {
   const wasm = real.skip ? smallModule() : readFileSync(process.env.REND_WASM)
   const { file } = await record(wasm)
@@ -223,9 +304,36 @@ test('ten thousand actions fit in one batch', async t => {
   }
   const [, idle] = time([{ op: 'inspect' }])
   const [last, busy] = time([{ op: 'batch', actions }])
+  const [undrawn, quick] = time([{ op: 'batch', draw: 'last', actions }])
   assert.equal(last.tick, 1 + 5000 * 8)
+  assert.deepEqual(undrawn, last)
   t.diagnostic(`${real.skip ? 'small' : 'real'} module: ${idle.toFixed(0)} ms to start and inspect, ` +
-    `${(busy - idle).toFixed(0)} ms more for 5000 taps and 5000 steps`)
+    `${(busy - idle).toFixed(0)} ms more for 5000 taps and 5000 steps, ` +
+    `${(quick - idle).toFixed(0)} ms with draw last (canStep ${createGameSync(wasm).canStep})`)
+})
+
+test('draw last plays the real game exactly like draw all', real, async t => {
+  const wasm = readFileSync(process.env.REND_WASM)
+  t.diagnostic(`canStep ${createGameSync(wasm).canStep}`) // without it both modes draw everything
+  const { file, frame } = await record(wasm)
+  const tap = spirit => ({ op: 'tap', spirit })
+  const pause = [at('down', 906, 48), at('up', 906, 48)]
+  const script = [
+    tap(2), step(8), at('down', 615, 290, 4), step(3), at('up', 615, 290, 4), // a hold across ticks
+    at('down', 345, 290), { op: 'cancel' }, at('up', 345, 290),
+    ...pause, { op: 'inspect' }, tap(1), ...pause, step(1), ...pause, // resumes, pauses, resumes
+    { op: 'help-panel' }, step(8), tap(1), tap(1),
+    at('down', 345, 290), { op: 'rewind' }, tap(2), { op: 'reset' }, tap(1), step(2), ...pause, { op: 'rewind' },
+  ]
+  // Ending after each action makes every one of them the drawn action once.
+  const replies = playBoth(file, script.map((_, i) => ({ actions: script.slice(0, i + 1) })))
+  assert.deepEqual([replies[0].score, replies[0].activated, replies[0].command], [200, 2, 2])
+  assert.deepEqual([replies[3].held, replies[3].pointer, replies[4].score], [2, 4, 300])
+  assert.deepEqual([9, 10, 13, 14, 16].map(i => replies[i].paused), [false, false, true, true, false])
+  assert.deepEqual(seen(replies.at(-1)), seen(frame))
+
+  const [stale] = playBoth(file, [{ actions: [tap(2), ...pause, { ...step(1), expected: 9 }, tap(1)] }], 1)
+  assert.match(stale.error, /^actions\[3\]: stale input/)
 })
 
 test('the real game plays exactly as it does in a live host', real, async () => {

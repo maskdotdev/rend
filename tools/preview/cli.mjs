@@ -77,6 +77,8 @@ Fork requests. Time moves only with step:
   {"op":"reset"}                   start a new game
   {"op":"rewind"}                  return to the saved frame
   {"op":"batch","actions":[...]}   run 1 to 10000 requests, print the last frame
+  Add "draw":"last" to a batch to simulate intermediate actions without drawing.
+  Use the default "draw":"all" to check every frame. Older games always draw.
   Any request can add "expected":TICK, and contacts can add "pointer":N.
   A refused request or batch changes nothing.
 
