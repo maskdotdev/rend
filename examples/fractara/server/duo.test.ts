@@ -1,7 +1,7 @@
 // Runs the real Duo, Pair and Encounter against scripted worlds and two small
 // clients, which know only what they were told. The gateway, projection and
 // database are faked here and covered by the live run.
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { Duo, PLAYERS, type Views } from "./duo";
 import { Code, Tag, type Notice } from "./encounter";
 import type { FractaraCatalog, Snapshot } from "./projection";
@@ -19,10 +19,15 @@ const LONG_STUN_MS = 30_000;
 /** Long enough to branch during it, short enough to wait for. */
 const SHORT_STUN_MS = 150;
 const TIMER_SLACK_MS = 30;
+const WAIT_MS = 2_000;
+/** Longer than any spare is kept. */
+const LATER_MS = 10 * 60_000;
+/** What a handed over session says, in order. It never claims to be connecting. */
+const HANDOVER = [Tag.FRESH, Tag.HERO, Tag.LIFE, Tag.INVENTORY, Tag.MOB, Tag.HEALTH, Tag.READY];
 
 /** What one server stored. */
-interface Hunt { stunUntil: number; killer: Player | null; collected: boolean; bolas: Record<Player, number>; log: string[] }
-const freshHunt = (): Hunt => ({ stunUntil: 0, killer: null, collected: false, bolas: { native: 3, web: 3 }, log: [] });
+interface Hunt { life: number; stunUntil: number; killer: Player | null; collected: boolean; bolas: Record<Player, number>; log: string[] }
+const freshHunt = (): Hunt => ({ life: 90, stunUntil: 0, killer: null, collected: false, bolas: { native: 3, web: 3 }, log: [] });
 
 function proofOf({ stunUntil, killer, collected, bolas, log }: Hunt): Proof {
   const stunned = !killer && stunUntil > Date.now();
@@ -41,11 +46,19 @@ function proofOf({ stunUntil, killer, collected, bolas, log }: Hunt): Proof {
 
 class Room {
   open = true;
-  life = 90;
   showStun = true;
   /** Commands wait for this. */
   gate: Promise<void> = Promise.resolve();
   readonly links = new Set<(event: object) => void>();
+  /** Every connection attempt so far. */
+  readonly joins: Player[] = [];
+  /** New connections wait for this. */
+  door: Promise<void> = Promise.resolve();
+  refuses?: Player;
+  /** Ends a seat's latest session from the server's side. */
+  readonly cut: Partial<Record<Player, () => void>> = {};
+  /** Sessions that were closed only after their world was. */
+  lateCloses = 0;
   constructor(readonly id: string, readonly hunt: Hunt, private readonly stunMs: number) {}
 
   /** Always accepts, since what a server refuses is not Duo's concern. */
@@ -76,7 +89,7 @@ class Room {
     const { killer, collected, stunUntil, bolas } = this.hunt;
     const position = { lat: 0, lng: 0 };
     return {
-      character: { characterId: ID[player], position, health: this.life, maxHealth: 100, level: 20, gold: 7 },
+      character: { characterId: ID[player], position, health: this.hunt.life, maxHealth: 100, level: 20, gold: 7 },
       mob: killer ? null : { mobId: MOB, level: 20, health: HP, maxHealth: HP, position, inView: true },
       stun: this.showStun && stunUntil && !killer ? { effectId: "e", sourceId: "bolas", startedAtMs: 0, expiresAtMs: stunUntil } : null,
       kill: killer && !late ? { mobId: MOB, attackerId: ID[killer], eventId: "k" } : null,
@@ -96,14 +109,21 @@ const PARTS = {
     const late = room.hunt.killer !== null;
     return { receive() {}, snapshot: () => room.view(player, late) };
   },
-  async connect({ room, player }: SeatWorld, deliver: (event: object) => void) {
+  async connect({ room, player }: SeatWorld, deliver: (event: object) => void, lose: (error: Error) => void) {
+    room.joins.push(player);
+    await room.door;
+    if (room.refuses === player) throw Error("gateway refused");
     room.links.add(deliver);
+    room.cut[player] = () => lose(Error("gateway closed the socket (1006)"));
     return {
       async send(command: string) {
         await room.gate;
         return { ack: room.serve(player, command) };
       },
-      close: async () => void room.links.delete(deliver),
+      close: async () => {
+        room.links.delete(deliver);
+        if (!room.open) room.lateCloses++;
+      },
     };
   },
 } as unknown as ConstructorParameters<typeof Duo>[4];
@@ -132,7 +152,8 @@ class Table {
   readonly strays: Notice[] = [];
   /** Changes the next forks, as a faulty restore would. */
   spoil: (hunt: Hunt) => void = () => {};
-  onFork: (room: Room) => void = () => {};
+  /** Changes a new world before anyone can join it. */
+  arrange: (room: Room) => void = () => {};
   clients: Views = { native: blank("", 0), web: blank("", 0) };
   private saved = this.clients;
   private held = this.clients;
@@ -155,6 +176,7 @@ class Table {
   private world(hunt: Hunt): SharedWorld {
     const room = new Room(`world-${this.rooms.length}`, hunt, this.stunMs);
     this.rooms.push(room);
+    this.arrange(room);
     this.open.add(room.id);
     const seat = (player: Player) => ({
       room, player, token: "", character: { id: ID[player] }, mob: { id: MOB }, close: async () => {},
@@ -174,9 +196,7 @@ class Table {
       const fork = async () => {
         const copy = structuredClone(image);
         this.spoil(copy);
-        const child = this.world(copy);
-        this.onFork(this.rooms.at(-1)!);
-        return child;
+        return this.world(copy);
       };
       return { id, proof: proofOf(image), tables: 1, rows: 1, atMs: 0, fork, close: async () => void this.open.delete(id) };
     };
@@ -186,6 +206,19 @@ class Table {
   act(player: Player, pending: number, target: number) {
     const client = this.clients[player];
     return this.duo.act(player, client.world, pending, target, ++client.serial);
+  }
+
+  /** Starts a spare and waits for it. Returns its world. */
+  async prime(): Promise<Room> {
+    this.duo.prime();
+    await until(() => this.duo.standby() === "ready");
+    return this.rooms.at(-1)!;
+  }
+
+  /** Each named player asks for a fresh hunt in the same turn. */
+  reset(...asking: Player[]) {
+    const { world } = this.clients[asking[0]];
+    return this.duo.reset(world, new Map(asking.map((player) => [player, ++this.clients[player].serial])));
   }
 
   prepare(action: "checkpoint" | "branch" | "return") { return this.duo.control(action, this.clients); }
@@ -223,6 +256,13 @@ class Table {
 }
 /** Parked facts and closed worlds follow a switch in the background. */
 const nextTurn = () => new Promise<void>((done) => setImmediate(done));
+async function until(done: () => boolean) {
+  const deadline = performance.now() + WAIT_MS;
+  while (!done()) {
+    if (performance.now() > deadline) throw Error("Timed out waiting");
+    await Bun.sleep(1);
+  }
+}
 
 test("a browser leaving cancels either direction of an uncommitted switch", async () => {
   const table = await Table.start();
@@ -248,7 +288,7 @@ test("a new fact after a switch supersedes the same fact received during it", as
   await table.prepare("branch");
   const branch = table.rooms[1];
   const changeHealth = () => {
-    branch.life--;
+    branch.hunt.life--;
     for (const send of branch.links) send({ topic: "t", event: "state_update", payload: {} });
   };
   changeHealth();
@@ -257,7 +297,7 @@ test("a new fact after a switch supersedes the same fact received during it", as
   table.notices.length = 0;
   changeHealth();
   await nextTurn();
-  expect(table.notices.filter(n => n.tag === Tag.LIFE).map(n => n.value)).toEqual([branch.life, branch.life]);
+  expect(table.notices.filter(n => n.tag === Tag.LIFE).map(n => n.value)).toEqual([branch.hunt.life, branch.hunt.life]);
   await table.finish(branch);
 });
 
@@ -303,7 +343,7 @@ test("an effect arriving after the first mob row still matches before switching"
   const table = await Table.start();
   await table.act("native", THROW, MOB_HANDLE);
   await table.save();
-  table.onFork = room => {
+  table.arrange = room => {
     room.showStun = false;
     setImmediate(() => {
       room.showStun = true;
@@ -318,7 +358,7 @@ test("an effect arriving after the first mob row still matches before switching"
 test("matching database records cannot hide a different view on rejoin", async () => {
   const table = await Table.start();
   const original = table.rooms[0];
-  original.life--;
+  table.arrange = room => { room.hunt.life--; };
   await table.save();
   await expect(table.prepare("branch")).rejects.toThrow("gateway views");
   await expect(table.duo.control("commit")).rejects.toThrow("no prepared");
@@ -515,14 +555,205 @@ test("a fact between rejoin and commit waits for the matching world to be active
   await table.prepare("branch");
   const alternate = table.rooms[1];
   table.notices.length = 0;
-  alternate.life--;
+  alternate.hunt.life--;
   for (const deliver of alternate.links) deliver({ topic: "t", event: "state_update", payload: {} });
   expect(table.notices).toHaveLength(0);
   await table.duo.control("commit");
   for (const player of PLAYERS) table.clients[player].world = alternate.id;
   await nextTurn();
   for (const player of PLAYERS) {
-    expect(table.notices).toContainEqual({ player, world: alternate.id, tag: Tag.LIFE, value: alternate.life });
+    expect(table.notices).toContainEqual({ player, world: alternate.id, tag: Tag.LIFE, value: alternate.hunt.life });
   }
   await table.finish(alternate);
+});
+
+test("a prepared reset hands over both joined sessions at once", async () => {
+  for (const asking of [["web"], ["native", "web"]] as Player[][]) {
+    const table = await Table.start();
+    const { duo, rooms, notices, clients, open } = table;
+    await table.act("native", THROW, MOB_HANDLE);
+    notices.length = 0;
+    const next = await table.prime();
+    expect(next.joins.toSorted()).toEqual(["native", "web"]);
+    // What happens there stays unseen, but the handover knows about it.
+    next.hunt.life--;
+    for (const deliver of next.links) deliver({ topic: "t", event: "state_update", payload: {} });
+    await nextTurn();
+    expect(notices).toEqual([]);
+
+    // Nothing may be left to wait for.
+    next.door = new Promise(() => {});
+    const sessions = [...next.links];
+    await table.reset(...asking);
+    for (const player of PLAYERS) {
+      const told = notices.filter((notice) => notice.player === player);
+      expect(told.map(({ tag }) => tag)).toEqual(HANDOVER);
+      expect(told.every(({ world }) => world === next.id)).toBe(true);
+      expect(told).toContainEqual({ player, world: next.id, tag: Tag.LIFE, value: next.hunt.life });
+      const serial = (player === "native" ? 1 : 0) + (asking.includes(player) ? 1 : 0);
+      expect(clients[player]).toEqual({ ...blank(next.id, serial), hero: player === "native" ? 4 : 5, bolas: 3 });
+      const { requests, connections, online, partner } = (await duo.inspect(player))!;
+      expect({ connections, online, partner }).toEqual({ connections: 1, online: true, partner: true });
+      expect(requests).toEqual(asking.includes(player)
+        ? [{ serial, command: "reset", selectedId: null, sentId: null, serverId: null, status: "accepted" }] : []);
+    }
+    expect([...next.links]).toEqual(sessions);
+    expect([next.joins.length, rooms.length, duo.standby()]).toEqual([2, 2, "idle"]);
+    await nextTurn();
+    expect([...open]).toEqual([next.id]);
+
+    // An old serial does nothing. The sessions play, save and branch like any other.
+    await duo.act("native", next.id, ATTACK, MOB_HANDLE, clients.native.serial);
+    expect(next.hunt.log).toEqual([]);
+    await table.act("web", THROW, MOB_HANDLE);
+    await table.save();
+    await table.branch();
+    await table.act("native", ATTACK, MOB_HANDLE);
+    await table.back();
+    await table.finish(next);
+  }
+});
+
+test("a spare that went bad is closed and the reset opens a world as usual", async () => {
+  const faults: [string, (table: Table, spare: Room) => unknown][] = [
+    ["one session was lost", (_, spare) => spare.cut.native!()],
+    ["a player left", ({ duo }) => duo.leave("web")],
+    ["it expired before its timer ran", () => setSystemTime(new Date(Date.now() + LATER_MS))],
+  ];
+  for (const [fault, spoil] of faults) {
+    const table = await Table.start();
+    const { duo, rooms, notices, open } = table;
+    const spare = await table.prime();
+    notices.length = 0;
+    try {
+      await spoil(table, spare);
+      expect([fault, duo.standby()]).toEqual([fault, "idle"]);
+      expect(notices.filter(({ world }) => world === spare.id)).toEqual([]);
+      await table.reset("native");
+    } finally {
+      setSystemTime();
+    }
+    await until(() => open.size === 1);
+    expect([fault, ...open]).toEqual([fault, rooms[2].id]);
+    expect([spare.links.size, spare.lateCloses]).toEqual([0, 0]);
+    const alone = fault === "a player left";
+    expect(rooms[2].links.size).toBe(alone ? 1 : 2);
+    expect(table.clients.native).toMatchObject({ world: rooms[2].id, hero: alone ? 6 : 4 });
+    await table.finish(rooms[2]);
+  }
+});
+
+test("a spare that cannot join is silent, and a reset waiting for it falls back", async () => {
+  const table = await Table.start();
+  const { duo, rooms, notices, open } = table;
+  table.arrange = (room) => { if (room.id === "world-1") room.refuses = "web"; };
+  notices.length = 0;
+  duo.prime();
+  expect(duo.standby()).toBe("starting");
+  await table.reset("web");
+  expect(notices.filter(({ world }) => world !== rooms[2].id)).toEqual([]);
+  expect(notices.some(({ tag }) => tag === Tag.OFFLINE)).toBe(false);
+  await until(() => open.size === 1);
+  expect([...open]).toEqual([rooms[2].id]);
+  expect([rooms[1].links.size, rooms[1].lateCloses]).toEqual([0, 0]);
+  await table.finish(rooms[2]);
+});
+
+test("a bad spare is replaced by the next primes, never doubled", async () => {
+  const table = await Table.start();
+  const { duo, rooms, open } = table;
+  const spare = await table.prime();
+  duo.prime();
+  expect(rooms).toHaveLength(2);
+  spare.cut.web!();
+  duo.prime();
+  await until(() => !open.has(spare.id));
+  await nextTurn();
+  const next = await table.prime();
+  expect(rooms).toHaveLength(3);
+  await table.reset("native");
+  await table.finish(next);
+});
+
+test("a new browser on a seat takes over the session joined for it", async () => {
+  const table = await Table.start();
+  const { duo, clients } = table;
+  await table.act("web", THROW, MOB_HANDLE);
+  const spare = await table.prime();
+  await duo.leave("web");
+  expect(duo.standby()).toBe("idle");
+  clients.web.serial = 0;
+  await duo.join("web", 0);
+  expect(duo.standby()).toBe("ready");
+  await table.reset("web");
+  expect(clients.web).toMatchObject({ world: spare.id, serial: 1, hero: 5 });
+  expect((await duo.inspect("web"))!.requests).toMatchObject([{ serial: 1, command: "reset" }]);
+  expect(spare.joins).toHaveLength(2);
+  await table.finish(spare);
+});
+
+test("a player alone gets a spare world that nobody has joined", async () => {
+  const table = await Table.start();
+  await table.duo.leave("web");
+  const spare = await table.prime();
+  expect(spare.joins).toEqual([]);
+  await table.reset("native");
+  expect(spare.joins).toEqual(["native"]);
+  expect(table.clients.native).toMatchObject({ world: spare.id, hero: 6 });
+  await table.finish(spare);
+});
+
+test("a spare adds one world to a parked original and its branch", async () => {
+  const table = await Table.start();
+  const { duo, rooms } = table;
+  await table.save();
+  await table.branch();
+  const spare = await table.prime();
+  await table.act("web", THROW, MOB_HANDLE);
+  duo.prime();
+  expect(rooms).toHaveLength(3);
+  // A branch refuses the reset and leaves the spare alone.
+  await table.reset("web");
+  expect(duo.standby()).toBe("ready");
+  await table.back();
+  await table.reset("web");
+  await nextTurn();
+  expect(rooms.filter(({ open }) => open)).toEqual([spare]);
+  expect(spare.joins).toHaveLength(2);
+  await table.finish(spare);
+});
+
+test("closing ends a ready spare, one that is joining, and the reset waiting for it", async () => {
+  for (const stage of ["ready", "joining", "claimed"]) {
+    const table = await Table.start();
+    const { duo, rooms, open } = table;
+    const door = Promise.withResolvers<void>();
+    if (stage !== "ready") table.arrange = (room) => void (room.door = door.promise);
+    duo.prime();
+    await until(() => (stage === "ready" ? duo.standby() === "ready" : rooms[1]?.joins.length === 2));
+    const reset = stage === "claimed" ? table.reset("web").then(() => "reset", (error) => error.message) : "closed";
+    table.notices.length = 0;
+    const closing = duo.close();
+    door.resolve();
+    await closing;
+    expect(await reset).toContain("closed");
+    duo.prime();
+    expect(duo.standby()).toBe("idle");
+    // The caller owns the pool, and with it the world the players were in.
+    expect([...open]).toEqual([rooms[0].id]);
+    expect([rooms.length, rooms[1].links.size, rooms[1].lateCloses]).toEqual([2, 0, 0]);
+    expect(rooms[0].links.size).toBe(0);
+    expect(table.notices).toEqual([]);
+  }
+});
+
+test("a reset that gets its world after closing gives it back", async () => {
+  const table = await Table.start();
+  const { duo, rooms, open } = table;
+  // Without a spare, the pool has already started this world.
+  const reset = table.reset("web").then(() => "reset", (error) => error.message);
+  await duo.close();
+  expect(await reset).toContain("closed");
+  expect([...open]).toEqual([rooms[0].id]);
+  expect(rooms.flatMap(({ links }) => [...links])).toEqual([]);
 });

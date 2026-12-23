@@ -7,6 +7,8 @@ import { Pair, type PairPrefix } from "./pair";
 import { sameProgress } from "./proof";
 import type { FractaraCatalog } from "./projection";
 import type { Checkpoint, Player, Proof, SharedPool, SharedWorld } from "./shared";
+import { standby } from "./standby";
+import { finishAll } from "./world";
 
 export const PLAYERS = ["native", "web"] as const;
 const PHASE = { ready: 0, stunned: 1, dropped: 2, collected: 3 };
@@ -64,6 +66,8 @@ function resetPrefix(serial: number, requested: boolean): EncounterCheckpoint {
   }] : [] };
 }
 
+const dispose = (pair: Pair) => pair.close().finally(() => pair.world.close());
+
 export class Duo {
   private original: Pair;
   private alternate?: Alternate;
@@ -75,6 +79,14 @@ export class Duo {
   private attached = new Map<Player, number>();
   private retiring = new Set<Promise<void>>();
   private cleanupError?: Error;
+  private closed = false;
+  /** The next hunt, prepared where neither player can see it. */
+  private readonly spare = standby<Pair>({
+    open: () => this.warm(),
+    // A session joined for a player who has since left would look like a teammate.
+    usable: (pair) => PLAYERS.every((p) => !pair.isAttached(p) || (this.attached.has(p) && pair.isOnline(p))),
+    close: dispose,
+  });
 
   constructor(
     private pool: SharedPool, first: SharedWorld, private catalog: FractaraCatalog, private emit: Emit,
@@ -128,6 +140,31 @@ export class Duo {
     await this.active.leave(player);
   }
 
+  /** Prepares the next reset ahead of time, unless that is done or under way. */
+  prime() { this.spare.prime(); }
+
+  standby() { return this.spare.status(); }
+
+  /** Opens a world and, if both players are here, joins its two real sessions. */
+  private async warm() {
+    const pair = this.make(await this.pool.open());
+    if (this.attached.size < PLAYERS.length) return pair;
+    try {
+      await pair.joinBoth();
+      return pair;
+    } catch (error) {
+      await finishAll([dispose(pair)]);
+      throw error;
+    }
+  }
+
+  private async openNext() {
+    const pair = (await this.spare.take()) ?? this.make(await this.pool.open());
+    if (!this.closed) return pair;
+    await dispose(pair);
+    throw Error("The hunt is closed.");
+  }
+
   inspect(player: Player) { return this.active.inspect(player); }
 
   async act(player: Player, world: string, pending: number, target: number, serial: number) {
@@ -155,20 +192,21 @@ export class Duo {
       return;
     }
     const previous = this.original;
-    const next = this.make(await this.pool.open());
+    const next = await this.openNext();
     this.original = next;
     this.saved = undefined;
     this.retire(previous);
     const joins = Array.from(this.attached, ([player, serial]) => {
       const start = requested.get(player) ?? serial;
+      const prefix = resetPrefix(start, requested.has(player));
       this.attached.set(player, start);
-      return next.join(player, resetPrefix(start, requested.has(player)));
+      return next.isAttached(player) ? next.adopt(player, prefix) : next.join(player, prefix);
     });
     await Promise.all(joins);
   }
 
   private retire(pair: Pair) {
-    const close = pair.close().finally(() => pair.world.close())
+    const close = dispose(pair)
       .catch(error => { this.cleanupError ??= error; })
       .finally(() => this.retiring.delete(close));
     this.retiring.add(close);
@@ -294,9 +332,11 @@ export class Duo {
     throw Error("Unknown world command.");
   }
 
+  /** Close the pool first, which interrupts a spare that is still starting. */
   async close() {
+    this.closed = true;
     const pairs = new Set([this.original, this.alternate?.pair, this.staged?.alternate.pair]);
-    await Promise.all([...pairs].map(pair => pair?.close()));
+    await finishAll([this.spare.close(), ...[...pairs].map(pair => pair?.close())]);
     await Promise.all(this.retiring);
     if (this.cleanupError) throw this.cleanupError;
   }

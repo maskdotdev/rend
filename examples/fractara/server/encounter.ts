@@ -294,6 +294,18 @@ export class Encounter {
   }
 
   /**
+   * Hands a session that joined unseen to its player, with that player's history.
+   * Sends FRESH and every current fact. CONNECTING is left out, since it is over.
+   */
+  adopt(prefix: EncounterCheckpoint): void {
+    if (this.busy || !this.live) throw new Error("Only an idle, online encounter can be adopted");
+    this.restore(prefix);
+    this.shown = new Map(ABSENT);
+    this.send(Tag.FRESH);
+    this.publish(true);
+  }
+
+  /**
    * Call after anything in the `DuoView` changes. While a request is judged or
    * the session is offline nothing is sent, and the next publish catches up.
    */

@@ -7,7 +7,6 @@ import { Encounter, Seat, type Notice } from "./encounter";
 import { Duo, PLAYERS, type Control, type Views } from "./duo";
 import type { Player } from "./shared";
 import { startPool, startDuoPool } from "./world";
-import { standby } from "./standby";
 
 const [root, postgresBin, cache, mode] = process.argv.slice(2);
 const stopping = new AbortController();
@@ -37,7 +36,7 @@ async function prepare() {
   const catalog = await import(pathToFileURL(join(root, "packages/shared/src/aoi-v3/index.ts")).href);
   const options = { root, postgresBin, cache, signal };
   if (mode !== "duo") return { pool: await startPool(options), catalog, room: undefined };
-  const pool = standby(await startDuoPool(options));
+  const pool = await startDuoPool(options);
   // Start one gateway during native compilation and browser launch.
   const cancel = () => { pool.close().catch(() => {}); };
   signal.addEventListener("abort", cancel);
@@ -63,11 +62,11 @@ let duo: Duo | undefined;
 
 async function sharedTurn(req: Request) {
   const { key, op, id } = req;
-  const { room, pool } = await ready;
+  const { room } = await ready;
   if (!room || signal.aborted) return;
   if (op === "world") {
     const result = await room.control(req.action, req.views);
-    send({ key, id, result: { ...result, standby: pool.status() } });
+    send({ key, id, result: { ...result, standby: room.standby() } });
     return;
   }
   if (op === "start") {
@@ -75,7 +74,7 @@ async function sharedTurn(req: Request) {
     players.set(key, req.name);
     try {
       await room.join(req.name, req.serial);
-      if (players.size === 2) pool.prime();
+      if (players.size === 2) room.prime();
     } catch (error) {
       players.delete(key);
       throw error;
@@ -98,7 +97,7 @@ async function sharedTurn(req: Request) {
     await room.leave(player);
   } else if (op === "act") {
     await room.act(player, req.world, req.pending, req.target, req.serial);
-    if (req.pending === 1 || req.pending === 3) pool.prime();
+    if (req.pending === 1 || req.pending === 3) room.prime();
   }
 }
 

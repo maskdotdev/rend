@@ -1,9 +1,8 @@
-// Runs the real pool bookkeeping over fake worlds that open when a test says so.
+// Runs spares and the real pool bookkeeping over fake worlds that open when a test says so.
 // An unhandled rejection anywhere here fails the run.
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import type { SharedWorld } from "./shared";
 import { standby } from "./standby";
-import { managePool } from "./world";
+import { finishAll, managePool } from "./world";
 
 /** Long enough for a busy host to claim a ready spare in time. */
 const SHORT_MS = 150;
@@ -25,7 +24,8 @@ async function until(done: () => boolean) {
 function setup(lifetimeMs?: number) {
   const starts: PromiseWithResolvers<void>[] = [];
   const closed: string[] = [];
-  const faults = { close: new Set<string>() };
+  /** Ids of worlds that cannot close, and of worlds that are no longer usable. */
+  const faults = { close: new Set<string>(), bad: new Set<string>() };
   const base = managePool(
     { freshUntil: Infinity, close: async () => {} },
     async () => { throw Error("The template never goes stale"); },
@@ -39,11 +39,21 @@ function setup(lifetimeMs?: number) {
         closed.push(id);
         if (faults.close.has(id)) throw Error(`drop ${id} failed`);
       };
-      return { id, close } as SharedWorld;
+      return { id, close };
     },
     async () => {},
   );
-  return { base, pool: standby(base, lifetimeMs), starts, closed, faults };
+  const spares = standby({
+    open: base.open, usable: ({ id }) => !faults.bad.has(id), close: (world) => world.close(),
+  }, lifetimeMs);
+  let closing: Promise<void> | undefined;
+  /** Falls back and closes in the same order as Duo and the worker. */
+  const pool = {
+    ...spares,
+    open: async () => (await spares.take()) ?? base.open(),
+    close: () => (closing ??= finishAll([base.close(), spares.close()])),
+  };
+  return { spares, pool, starts, closed, faults };
 }
 
 /** A setup whose first spare is ready. */
@@ -173,15 +183,34 @@ test("a failed prime is silent, can be retried, and falls back for a waiting ope
   await pool.close();
 });
 
+test("a spare that went bad is never handed out, and the next prime drops it", async () => {
+  for (const next of ["take", "prime"] as const) {
+    const { spares, pool, starts, closed, faults } = await primed();
+    faults.bad.add("0");
+    expect(pool.status()).toBe("idle");
+    if (next === "take") expect(await spares.take()).toBeUndefined();
+    else spares.prime();
+    await until(() => closed.length === 1);
+    await settle();
+    expect(starts).toHaveLength(1);
+    pool.prime();
+    await until(() => starts.length === 2);
+    starts[1].resolve();
+    expect((await spares.take())?.id).toBe("1");
+    await pool.close();
+    expect(closed).toEqual(["0", "1"]);
+  }
+});
+
 test("closing interrupts a starting spare and the open that waits for it", async () => {
-  const { pool, starts, closed } = setup();
+  const { spares, pool, starts, closed } = setup();
   pool.prime();
   const opening = pool.open();
   // Bun's `rejects` blocks until the promise settles, so it cannot wait here.
   const refused = opening.then(() => "opened", (error) => error.message);
   await until(() => starts.length === 1);
   const closing = pool.close();
-  expect(pool.close() === closing).toBe(true);
+  expect(spares.close() === spares.close()).toBe(true);
   expect(await refused).toContain("closed");
   pool.prime();
   expect(pool.status()).toBe("idle");

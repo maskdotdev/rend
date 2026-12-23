@@ -73,6 +73,27 @@ export class Pair {
     await this.track(session, game.start(prefix));
   }
 
+  /** Throws unless both seats end up online. The caller then closes the pair. */
+  async joinBoth(prefixes?: Record<Player, EncounterCheckpoint>): Promise<void> {
+    await Promise.all(PLAYERS.map((seat) => this.join(seat, prefixes?.[seat])));
+    for (const seat of PLAYERS) await this.requireOnline(seat);
+  }
+
+  /** Gives a seat that was joined ahead of time to its player. */
+  adopt(seat: Player, prefix: EncounterCheckpoint): void {
+    const session = this.sessions[seat];
+    if (!session) throw new Error(`The ${seat} seat is not attached`);
+    session.game.adopt(prefix);
+  }
+
+  isAttached(seat: Player): boolean {
+    return this.sessions[seat] !== null;
+  }
+
+  isOnline(seat: Player): boolean {
+    return this.sessions[seat]?.online ?? false;
+  }
+
   /** Detaches at once, so nothing the old session still says reaches either client. */
   async leave(seat: Player): Promise<void> {
     const session = this.sessions[seat];
@@ -130,8 +151,7 @@ export class Pair {
     this.winner = winner;
     this.collected = collected;
     try {
-      await Promise.all(PLAYERS.map((seat) => this.join(seat, seats[seat])));
-      for (const seat of PLAYERS) await this.requireOnline(seat);
+      await this.joinBoth(seats);
       if (this.winner !== winner || this.collected !== collected) throw new Error("The fork shows a different win");
       if (stunUntil > Date.now()) await Promise.all(PLAYERS.map(seat => sessions[seat]!.game.waitForStun()));
     } catch (error) {
@@ -187,10 +207,6 @@ export class Pair {
 
   private refresh(seat: Player): void {
     this.sessions[seat]?.game.refreshPartner();
-  }
-
-  private isOnline(seat: Player): boolean {
-    return this.sessions[seat]?.online ?? false;
   }
 
   private hero(seat: Player): number {

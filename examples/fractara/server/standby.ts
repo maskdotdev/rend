@@ -1,57 +1,65 @@
-// Opens one spare world ahead of time, so the next reset need not wait for it.
+// Prepares one spare ahead of time, so the next reset need not wait for it.
 // The spare lives in this process only. It is handed out once or closed.
-import type { SharedPool, SharedWorld } from "./shared";
-import { finishAll } from "./world";
-
 const LIFETIME_MS = 60_000;
 
-/** What the next open() would find. */
-export type StandbyStatus = "idle" | "starting" | "ready";
-export interface StandbyPool extends SharedPool {
-  /** Starts a spare unless one exists, is being claimed, or is still closing. */
-  prime(): void;
-  status(): StandbyStatus;
+/** How to make and unmake a spare. */
+export interface Source<T> {
+  /** A failure must leave nothing behind. An AggregateError means something was. */
+  open(): Promise<T>;
+  /** Asked again whenever a ready spare is wanted, since it can go bad while waiting. */
+  usable(item: T): boolean;
+  close(item: T): Promise<void>;
 }
-interface Spare {
-  opening: Promise<SharedWorld>;
+/** What the next take() would find. */
+export type StandbyStatus = "idle" | "starting" | "ready";
+export interface Standby<T> {
+  /** Starts a spare unless a good one exists or the last one is still closing. */
+  prime(): void;
+  /** Waits for a spare that is still starting. Without a good one, the caller opens its own. */
+  take(): Promise<T | undefined>;
+  status(): StandbyStatus;
+  /** Interrupts a waiting take(), then waits until the spare is closed. */
+  close(): Promise<void>;
+}
+interface Spare<T> {
+  opening: Promise<T>;
+  /** Set once it has opened. */
+  item?: T;
   expiresAt: number;
   timer: ReturnType<typeof setTimeout>;
-  ready: boolean;
-  /** An open() is waiting for it. */
+  /** A take() is waiting for it. */
   claimed: boolean;
   /** Resolves when the spare is dropped, so a claim can stop waiting. */
   dropped: Promise<void>;
   drop(): void;
 }
 
-/**
- * The lifetime runs from prime(), since the world's sessions may be that old.
- * `pool` must own every world it opens. Close this wrapper instead of `pool`,
- * which cannot tell the wrapper that a waiting spare has gone.
- */
-export function standby(pool: SharedPool, lifetimeMs = LIFETIME_MS): StandbyPool {
-  let spare: Spare | undefined;
+/** The lifetime runs from prime(), since the spare's sessions may be that old. */
+export function standby<T extends object>(source: Source<T>, lifetimeMs = LIFETIME_MS): Standby<T> {
+  let spare: Spare<T> | undefined;
   // The last dropped spare until it has closed. A failure stays here, which
   // stops further priming and leaves the error for close() to report.
   let discarding: Promise<void> | undefined;
   let closing: Promise<void> | undefined;
 
-  const discard = (opening: Promise<SharedWorld>) => {
-    const done = opening.then((world) => world.close(), (error) => {
-      // A failed open has undone its own work. An aggregate means it could not.
+  const discard = (opening: Promise<T>) => {
+    const done = opening.then((item) => source.close(item), (error) => {
       if (error instanceof AggregateError) throw error;
     });
     discarding = done;
     done.then(() => (discarding = undefined), () => {});
   };
 
+  // The clock is checked too, because a busy or sleeping host runs timers late.
+  const isGood = ({ item, expiresAt }: Spare<T>) => Date.now() < expiresAt && (!item || source.usable(item));
+
   const prime = () => {
+    if (spare && !isGood(spare)) spare.drop();
     if (spare || discarding || closing) return;
     const { promise: dropped, resolve } = Promise.withResolvers<void>();
-    const expiresAt = Date.now() + lifetimeMs;
-    const opening = pool.open();
-    const mine: Spare = {
-      opening, dropped, expiresAt, ready: false, claimed: false,
+    const opening = source.open();
+    const mine: Spare<T> = {
+      opening, dropped, expiresAt: Date.now() + lifetimeMs, claimed: false,
       timer: setTimeout(() => mine.drop(), lifetimeMs),
       drop() {
         if (spare !== mine) return;
@@ -62,37 +70,39 @@ export function standby(pool: SharedPool, lifetimeMs = LIFETIME_MS): StandbyPool
       },
     };
     spare = mine;
-    opening.then(() => (mine.ready = true), mine.drop);
+    opening.then((item) => (mine.item = item), mine.drop);
   };
 
-  const open = async () => {
+  const refuseClosed = () => {
+    if (closing) throw Error("The standby is closed");
+  };
+  const take = async () => {
+    refuseClosed();
     const mine = spare;
-    if (!mine || mine.claimed) return pool.open();
+    if (!mine || mine.claimed) return undefined;
     mine.claimed = true;
-    const world = await Promise.race([mine.opening.catch(() => undefined), mine.dropped]);
-    // The clock is checked too, because a busy or sleeping host runs timers late.
-    if (world && spare === mine && Date.now() < mine.expiresAt) {
+    const item = await Promise.race([mine.opening.catch(() => undefined), mine.dropped]);
+    refuseClosed();
+    if (item && spare === mine && isGood(mine)) {
       spare = undefined;
       clearTimeout(mine.timer);
-      return world;
+      return item;
     }
     mine.drop();
-    return pool.open();
+    return undefined;
   };
 
-  const shutDown = () => {
-    // Closing the pool first interrupts a spare that is still starting.
-    const closed = pool.close();
+  const shutDown = async () => {
     spare?.drop();
-    return finishAll([closed, discarding]);
+    await discarding;
   };
 
   return {
     prime,
-    open,
+    take,
     status: () => {
-      if (!spare || spare.claimed || Date.now() >= spare.expiresAt) return "idle";
-      return spare.ready ? "ready" : "starting";
+      if (!spare || spare.claimed || !isGood(spare)) return "idle";
+      return spare.item ? "ready" : "starting";
     },
     close: () => (closing ??= shutDown()),
   };
