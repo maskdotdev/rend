@@ -290,6 +290,10 @@ test "no order of taps, answers, repeats and lost links breaks an encounter" {
     let spec = verify.spec<Encounter, Meeting, Move>(Encounter { slip: Slip.None })
     let space = spec.explore(.{ name: "encounter" })
     assert space.is_exhausted()
+    // With the two starts, three requests and one lost link above. A dropped
+    // action can silently remove paths even when all surviving states pass.
+    assert space.states_len() == 65059
+    assert space.generated_edges() == 1402212
 
     // The laws would also hold if nothing ever happened, so look for the hard cases.
     let seen: [bool; 8] = [false; 8]
