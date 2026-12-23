@@ -1,0 +1,464 @@
+// Disposable Fractara worlds. Each has its own gateway and database, cloned from
+// an offline template that the real seeder prepared in a private cluster.
+import { SQL } from "bun";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const LOOPBACK = "127.0.0.1";
+const INHERITED = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "SHELL", "SYSTEMROOT"];
+const GATEWAY_ROLE = "fractara_gateway";
+// Seeded sessions and the loot bonus last 30 minutes, so clones of a template
+// this young keep at least 20.
+const TEMPLATE_MAX_AGE_MS = 10 * 60_000;
+const GATEWAY_START_MS = 180_000;
+const HEALTH_TIMEOUT_MS = 1_000;
+const HEALTH_POLL_MS = 100;
+const STOP_GRACE_MS = 5_000;
+const PORT_ATTEMPTS = 3;
+const OUTPUT_TAIL = 4_096;
+// Several gateways share the cluster, each with its own connection pool.
+const MAX_CONNECTIONS = 300;
+
+type Env = Record<string, string>;
+type Place = { id: string; lat: number; lng: number };
+export type Character = Place & { username: string; level: number; zone_id: string; cell_id: string };
+export type Mob = Place & {
+  species: string; world_zone_id: string; cell_id: string; health: number; loot_item_id: string;
+};
+export type LootState = { kills: number; ground: number; bag: number };
+export interface World {
+  url: string;
+  origin: string;
+  /** Session token. Worlds cloned from one template share it. Never log it. */
+  token: string;
+  character: Character;
+  mob: Mob;
+  lootState(): Promise<LootState>;
+  close(): Promise<void>;
+}
+export interface Pool {
+  open(): Promise<World>;
+  close(): Promise<void>;
+}
+interface Closable {
+  close(): Promise<void>;
+}
+interface Template extends Closable {
+  freshUntil: number;
+  admin: SQL;
+  db: string;
+  token: string;
+  character: Character;
+  mob: Mob;
+  ownerUrl(db: string): string;
+  runtimeUrl(db: string): string;
+}
+interface Tools {
+  server: string;
+  postgresBin: string;
+  seeder: string;
+  gateway: string;
+  geodata: Env;
+  provision(ownerUrl: string, password: string): Promise<void>;
+}
+
+const secret = () => randomBytes(32).toString("hex");
+// The seeder accepts only this generated shape.
+const databaseName = () => `fractara_playtest_${randomBytes(8).toString("hex")}_browser_proof`;
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+export function localEnvironment(): Env {
+  const env: Env = {};
+  for (const key of INHERITED) if (process.env[key]) env[key] = process.env[key]!;
+  return env;
+}
+
+export function redact(text: string, secrets: string[]): string {
+  return secrets.reduce((safe, value) => (value ? safe.replaceAll(value, "[redacted]") : safe), text);
+}
+
+/** Undo steps, newest first. Every step runs once, even if another one fails. */
+export function cleanupStack() {
+  const steps: (() => unknown)[] = [];
+  let running: Promise<void> | undefined;
+  const drain = async () => {
+    const errors: unknown[] = [];
+    while (steps.length) {
+      try {
+        await steps.pop()!();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length) throw new AggregateError(errors, `Cleanup failed: ${errors.map(messageOf).join("; ")}`);
+  };
+  return {
+    add: (step: () => unknown) => void steps.push(step),
+    run: () => (running ??= drain()),
+  };
+}
+type Cleanup = ReturnType<typeof cleanupStack>;
+
+/** Runs `work`, undoing its partial effects if it throws. */
+async function guarded<T>(work: (cleanup: Cleanup) => Promise<T>): Promise<T> {
+  const cleanup = cleanupStack();
+  try {
+    return await work(cleanup);
+  } catch (error) {
+    try {
+      await cleanup.run();
+    } catch (failure) {
+      throw new AggregateError([error, failure], `${messageOf(error)}. ${messageOf(failure)}`);
+    }
+    throw error;
+  }
+}
+
+async function execute(
+  command: string[],
+  { cwd, env = {}, input, secrets = [] }: { cwd?: string; env?: Env; input?: string; secrets?: string[] } = {},
+): Promise<string> {
+  const child = Bun.spawn(command, {
+    cwd,
+    env: { ...localEnvironment(), ...env },
+    stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  if (code !== 0) {
+    throw Error(`${command[0].split("/").at(-1)} failed (${code}): ${redact(stderr, secrets).trim().slice(-OUTPUT_TAIL)}`);
+  }
+  return stdout.trim();
+}
+
+// A port is handed out once per process. Parallel worlds cannot collide, and a
+// client of a closed world cannot reconnect to a later one.
+const issuedPorts = new Set<number>();
+
+async function freePort(): Promise<number> {
+  for (;;) {
+    const probe = createServer();
+    const port = await new Promise<number>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen(0, LOOPBACK, () => resolve((probe.address() as { port: number }).port));
+    });
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    if (issuedPorts.has(port)) continue;
+    issuedPorts.add(port);
+    return port;
+  }
+}
+
+/** Another process can take a port before our child binds it. Only then, retry. */
+export async function onFreePort<T>(start: (port: number) => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await start(await freePort());
+    } catch (error) {
+      if (attempt === PORT_ATTEMPTS || !/address already in use/i.test(messageOf(error))) throw error;
+    }
+  }
+}
+
+/** Starts a private password-protected PostgreSQL 16 cluster on loopback. */
+async function startCluster(bin: string, password: string, cleanup: Cleanup): Promise<string> {
+  const initdb = join(bin, "initdb");
+  const control = join(bin, "pg_ctl");
+  const env = { LC_ALL: "C" };
+  if (!/PostgreSQL\) 16\./.test(await execute([initdb, "--version"], { env }))) {
+    throw Error("Fractara test worlds require PostgreSQL 16");
+  }
+  const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "rend-fractara-pg-"));
+  const data = join(dir, "data");
+  const log = join(dir, "server.log");
+  const passwordFile = join(dir, "password");
+  cleanup.add(async () => {
+    const stop = (mode: string) => execute([control, "-D", data, "-w", "-m", mode, "stop"], { env });
+    if (existsSync(join(data, "postmaster.pid"))) await stop("fast").catch(() => stop("immediate"));
+    // Kept if both stops fail, so an orphaned server can still be found.
+    rmSync(dir, { recursive: true, force: true });
+  });
+  writeFileSync(passwordFile, password + "\n", { mode: 0o600 });
+  await execute([initdb, "-D", data, "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
+    "--pwfile", passwordFile, "-U", "postgres"], { env });
+  rmSync(passwordFile);
+  return onFreePort(async (port) => {
+    rmSync(log, { force: true });
+    try {
+      // -F skips fsync. This data never needs to survive a crash.
+      await execute([control, "-D", data, "-l", log, "-w", "-o",
+        `-h ${LOOPBACK} -k '' -p ${port} -F -c max_connections=${MAX_CONNECTIONS}`, "start"], { env });
+    } catch (error) {
+      const detail = existsSync(log) ? redact(readFileSync(log, "utf8"), [password]).slice(-OUTPUT_TAIL) : "";
+      throw Error(`${messageOf(error)}\n${detail}`);
+    }
+    return `${LOOPBACK}:${port}`;
+  });
+}
+
+export function readManifest(text: string, db: string): { character: Character; mob: Mob } {
+  const { database, character, mob } = JSON.parse(text);
+  const placed = (at?: Place) => Boolean(at?.id) && Number.isFinite(at!.lat) && Number.isFinite(at!.lng);
+  if (database !== db || !placed(character) || !placed(mob) || mob.species !== "phase_skitterer") {
+    throw Error("Unexpected Fractara fixture manifest");
+  }
+  return { character, mob };
+}
+
+function prepareTemplate(tools: Tools): Promise<Template> {
+  return guarded(async (cleanup) => {
+    const ownerPassword = secret();
+    const runtimePassword = secret();
+    const token = randomBytes(32).toString("base64url");
+    const db = databaseName();
+    const host = await startCluster(tools.postgresBin, ownerPassword, cleanup);
+    const ownerUrl = (name: string) => `postgres://postgres:${ownerPassword}@${host}/${name}?sslmode=disable`;
+    const runtimeUrl = (name: string) => `postgres://${GATEWAY_ROLE}:${runtimePassword}@${host}/${name}?sslmode=disable`;
+    // One connection, so clones and drops run one at a time.
+    const admin = new SQL(ownerUrl("postgres"), { max: 1 });
+    cleanup.add(() => admin.close());
+    await admin.unsafe(`CREATE DATABASE ${db}`);
+    const freshUntil = Date.now() + TEMPLATE_MAX_AGE_MS;
+    const manifest = await execute(
+      [tools.seeder, "--new-playtest", "--confirm-database", db, "--players", "1", "--loot-bonus"],
+      {
+        cwd: tools.server,
+        env: { ...tools.geodata, FRACTARA_DATABASE_URL: ownerUrl(db), FRACTARA_DEV_FIXTURES: "browser_journey_v1" },
+        input: token,
+        secrets: [ownerPassword, token],
+      },
+    );
+    const { character, mob } = readManifest(manifest, db);
+    await tools.provision(ownerUrl(db), runtimePassword);
+    // PostgreSQL refuses to clone a database that is in use. Keep everyone out.
+    await admin.unsafe(`ALTER DATABASE ${db} WITH ALLOW_CONNECTIONS false`);
+    return { freshUntil, admin, db, token, character, mob, ownerUrl, runtimeUrl, close: cleanup.run };
+  });
+}
+
+/** Clones the template, including the grants and settings CREATE DATABASE omits. */
+async function cloneDatabase(admin: SQL, template: string, db: string) {
+  await admin.unsafe(`CREATE DATABASE ${db} TEMPLATE ${template}`);
+  await admin.begin(async (tx) => {
+    const grants = await tx`SELECT format('GRANT %s ON DATABASE %I TO %s%s', a.privilege_type, ${db}::text,
+        CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END,
+        CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) AS statement
+      FROM pg_database d, aclexplode(d.datacl) a WHERE d.datname = ${template}::text`;
+    if (grants.length) await tx.unsafe(`REVOKE ALL ON DATABASE ${db} FROM PUBLIC`);
+    for (const { statement } of grants) await tx.unsafe(statement);
+    const settings = await tx`SELECT split_part(entry, '=', 1) AS key, substr(entry, strpos(entry, '=') + 1) AS value,
+        format('%s SET %I FROM CURRENT', CASE WHEN s.setrole = 0 THEN format('ALTER DATABASE %I', ${db}::text)
+          ELSE format('ALTER ROLE %I IN DATABASE %I', pg_get_userbyid(s.setrole), ${db}::text) END,
+          split_part(entry, '=', 1)) AS statement
+      FROM pg_db_role_setting s JOIN pg_database d ON d.oid = s.setdatabase, unnest(s.setconfig) entry
+      WHERE d.datname = ${template}::text`;
+    for (const { key, value, statement } of settings) {
+      await tx`SELECT set_config(${key}::text, ${value}::text, true)`;
+      await tx.unsafe(statement);
+    }
+  });
+}
+
+/** Starts one gateway and returns once it is healthy. Stops it on any failure. */
+async function startGateway(tools: Tools, databaseUrl: string, port: number, alive: () => void) {
+  const url = `http://${LOOPBACK}:${port}`;
+  const secrets = { FRACTARA_OPS_BEARER_TOKEN: secret(), FRACTARA_SECRET: secret(), FRACTARA_ROLL_SECRET: secret() };
+  const child = Bun.spawn([tools.gateway], {
+    cwd: tools.server,
+    env: {
+      ...localEnvironment(),
+      ...tools.geodata,
+      ...secrets,
+      FRACTARA_ADDR: `${LOOPBACK}:${port}`,
+      FRACTARA_OPS_ADDR: `${LOOPBACK}:0`,
+      FRACTARA_CORS_ORIGINS: url,
+      FRACTARA_DATABASE_URL: databaseUrl,
+      FRACTARA_LOG_LEVEL: "warn",
+      // Match the settings of Fractara's own playtest worlds.
+      FRACTARA_DEV_BETA_ECONOMY: "true",
+      FRACTARA_MAGE_ENABLED: "true",
+      FRACTARA_TAVERN_TABLE: "true",
+      FRACTARA_CHRISTMAS_RAID_ENABLED: "false",
+      FRACTARA_CLERK_ISSUER: "https://clerk.fractara.invalid",
+      FRACTARA_CLERK_JWKS_URL: "https://clerk.fractara.invalid/.well-known/jwks.json",
+      CLERK_AUTHORIZED_PARTIES: url,
+    },
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  let output = "";
+  const drain = async (pipe: ReadableStream<Uint8Array>) => {
+    const decoder = new TextDecoder();
+    // Keep more than is reported, so a secret cut in half here is never shown.
+    for await (const bytes of pipe) output = (output + decoder.decode(bytes, { stream: true })).slice(-2 * OUTPUT_TAIL);
+  };
+  const drained = Promise.all([drain(child.stdout), drain(child.stderr)]);
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
+  const stop = async () => {
+    if (exited()) return;
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), STOP_GRACE_MS);
+    await child.exited;
+    clearTimeout(timer);
+  };
+  const check = async () => {
+    alive();
+    if (!exited()) return;
+    await drained;
+    const safe = redact(output, [new URL(databaseUrl).password, ...Object.values(secrets)]);
+    throw Error(`The gateway exited early: ${safe.slice(-OUTPUT_TAIL)}`);
+  };
+  try {
+    const deadline = Date.now() + GATEWAY_START_MS;
+    while (Date.now() < deadline) {
+      await check();
+      const healthy = await fetch(`${url}/healthz`, { redirect: "error", signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) })
+        .then((response) => response.ok, () => false);
+      if (healthy) {
+        // An answer from someone else's process must not count as ours.
+        await check();
+        return { url, stop };
+      }
+      await Bun.sleep(HEALTH_POLL_MS);
+    }
+    throw Error("Timed out waiting for the gateway");
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+function openWorld(tools: Tools, template: Template, alive: () => void): Promise<World> {
+  return guarded(async (cleanup) => {
+    alive();
+    const { admin, token } = template;
+    const character = structuredClone(template.character);
+    const mob = structuredClone(template.mob);
+    const db = databaseName();
+    cleanup.add(() => admin.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`));
+    await cloneDatabase(admin, template.db, db);
+    const database = new SQL(template.ownerUrl(db), { max: 1 });
+    cleanup.add(() => database.close());
+    const gateway = await onFreePort((port) => startGateway(tools, template.runtimeUrl(db), port, alive));
+    cleanup.add(gateway.stop);
+    return {
+      url: gateway.url,
+      origin: gateway.url,
+      token,
+      character,
+      mob,
+      // Reads what the server stored. Nothing here writes game state.
+      async lootState() {
+        const [row] = await database`SELECT
+          (SELECT coalesce(sum(quantity),0)::int FROM character_inventory_items
+            WHERE character_id=${character.id} AND base_item_id='rift_mote') AS bag,
+          (SELECT coalesce(sum(quantity),0)::int FROM world_items WHERE base_item_id='rift_mote') AS ground,
+          (SELECT count(*)::int FROM combat_kill_events) AS kills`;
+        return { kills: Number(row.kills), ground: Number(row.ground), bag: Number(row.bag) };
+      },
+      close: cleanup.run,
+    };
+  });
+}
+
+/** Replaces stale templates and closes everything opened, including late opens. */
+export function managePool<T extends Closable & { freshUntil: number }, W extends Closable>(
+  first: T,
+  prepare: () => Promise<T>,
+  start: (template: T, alive: () => void) => Promise<W>,
+  release: () => Promise<void>,
+) {
+  const templates = [first];
+  const worlds = new Set<Promise<W>>();
+  let refresh: Promise<T> | undefined;
+  let closing: Promise<void> | undefined;
+  const alive = () => {
+    if (closing) throw Error("The world pool is closed");
+  };
+  const fresh = async () => {
+    const current = templates.at(-1)!;
+    if (Date.now() < current.freshUntil) return current;
+    refresh ??= prepare()
+      .then((template) => {
+        templates.push(template);
+        return template;
+      })
+      .finally(() => (refresh = undefined));
+    return refresh;
+  };
+  const shutDown = async () => {
+    const cleanup = cleanupStack();
+    cleanup.add(release);
+    const opened = await Promise.allSettled(worlds);
+    for (const template of templates) cleanup.add(template.close);
+    cleanup.add(async () => {
+      const closed = await Promise.allSettled(opened.map((world) => (world.status === "fulfilled" ? world.value.close() : undefined)));
+      const errors = closed.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+      if (errors.length) throw new AggregateError(errors, errors.map(messageOf).join("; "));
+    });
+    await cleanup.run();
+  };
+  return {
+    async open(): Promise<W> {
+      alive();
+      const world = fresh().then((template) => start(template, alive));
+      worlds.add(world);
+      world.catch(() => worlds.delete(world));
+      return world;
+    },
+    close(): Promise<void> {
+      if (!closing) {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        closing = promise;
+        resolve(shutDown());
+      }
+      return closing;
+    },
+  };
+}
+
+export async function startPool(options: { root: string; postgresBin: string; cache: string }): Promise<Pool> {
+  const root = resolve(options.root);
+  const cache = resolve(options.cache);
+  const postgresBin = resolve(options.postgresBin);
+  const load = (path: string) => import(pathToFileURL(join(root, path)).href);
+  const [{ geodataCache }, { provisionLocalRuntimeLogin }] = await Promise.all([
+    load("packages/client/tests/playtest/geodata.ts"),
+    load("scripts/frac-dev.ts"),
+  ]);
+  return guarded(async (cleanup) => {
+    mkdirSync(cache, { recursive: true });
+    // Private to this pool, so another build never replaces a running binary.
+    // Go's own build cache keeps repeat builds short.
+    const bin = mkdtempSync(join(cache, "fractara-bin-"));
+    cleanup.add(() => rmSync(bin, { recursive: true, force: true }));
+    const publications = geodataCache(join(root, ".cache/playtest/geodata"));
+    cleanup.add(() => publications.stop());
+    const tools: Tools = {
+      server: join(root, "server"),
+      postgresBin,
+      seeder: join(bin, "browserjourneyseed"),
+      gateway: join(bin, "gateway"),
+      geodata: publications.env,
+      provision: provisionLocalRuntimeLogin,
+    };
+    // Let both builds finish before a failure removes their output directory.
+    const builds = await Promise.allSettled([
+      execute(["go", "build", "-tags=devfixture", "-o", tools.seeder, "./tools/cmd/browserjourneyseed"], { cwd: tools.server }),
+      execute(["go", "build", "-o", tools.gateway, "./cmd/server"], { cwd: tools.server }),
+    ]);
+    for (const build of builds) if (build.status === "rejected") throw build.reason;
+    const prepare = () => prepareTemplate(tools);
+    return managePool(await prepare(), prepare, (template, alive) => openWorld(tools, template, alive), cleanup.run);
+  });
+}
