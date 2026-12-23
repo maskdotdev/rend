@@ -48,11 +48,12 @@ priv struct Gesture {
     press: Spot, release: Spot, other: Spot
 }
 
-priv struct Trial { view: rend.View, gestures: Vec<Gesture> }
+struct Trial { view: rend.View, gestures: Vec<Gesture> }
 
-/// A trial written out as events, each with the command it should send.
+/// A trial written out as events, each with the command it should send. `world` is where the
+/// last run ended.
 struct TrialScript {
-    view: rend.View, events: Vec<targets.Event>, expected: Vec<u32>,
+    view: rend.View, events: Vec<targets.Event>, expected: Vec<u32>, world: targets.World,
     frame: u32 = 0, shown: u32 = 0, tick: u32 = 0, requests: u32 = 0
 }
 
@@ -65,9 +66,10 @@ pub fn explore(rule: targets.Rule, seed: u32, trials: u32) -> SearchResult fails
     if trials == 0 || trials > MAX_TRIALS { fail Problem { code: "out_of_range" } }
     let stats = Exploration { seed, trials }
     let script = TrialScript.new()
+    let trial = Trial { view: TRIAL_SIZES[0], gestures: Vec.new<Gesture>() }
     for i in 0..trials {
         let trial_seed = seed.wrapping_add(i)
-        let trial = deal(trial_seed)
+        trial.deal(trial_seed)
         let found = script.attempt(trial, rule)?
         stats.completed += 1
         stats.events += found.played.to_u64()
@@ -105,8 +107,9 @@ priv fn reduce(mut script: TrialScript, move trial: Trial, found: Attempt, rule:
     best
 }
 
-/// Trials with one gesture removed, or with one gesture's complication removed.
-priv fn Trial.simpler(t: Trial) -> Vec<Trial> {
+/// Trials with one gesture removed, or with one gesture's complication removed. A slip is as
+/// short as a plain tap, so it stays.
+fn Trial.simpler(t: Trial) -> Vec<Trial> {
     let all = Vec.new<Trial>()
     for i in 0..t.gestures.len() {
         let fewer = Vec.new<Gesture>()
@@ -115,22 +118,25 @@ priv fn Trial.simpler(t: Trial) -> Vec<Trial> {
     }
     for i in 0..t.gestures.len() {
         let g = t.gestures[i]
-        for plainer in [
-            Gesture { twist: .Plain, ..g }, Gesture { link: .Online, ..g }, Gesture { link: .Waiting, ..g }
-        ] {
-            let gestures = t.gestures.clone()
-            gestures[i] = plainer
-            all.push(Trial { view: t.view, gestures: move gestures })
-        }
+        if !(g.twist is .Plain | .Slip) { all.push(t.with(i, Gesture { twist: .Plain, ..g })) }
+        if g.link != .Online { all.push(t.with(i, Gesture { link: .Online, ..g })) }
+        if g.link == .Rejoined { all.push(t.with(i, Gesture { link: .Waiting, ..g })) }
     }
     all
+}
+
+priv fn Trial.with(t: Trial, index: u64, g: Gesture) -> Trial {
+    let changed = t.clone()
+    changed.gestures[index] = g
+    changed
 }
 
 /// Whether the player meant this tap to go through, as far as touch is concerned.
 priv fn Twist.completes(t: Twist) -> bool { t is .Plain | .Dropped | .StaleUp | .OtherFinger }
 
 fn TrialScript.new() -> TrialScript {
-    TrialScript { view: TRIAL_SIZES[0], events: Vec.new<targets.Event>(), expected: Vec.new<u32>() }
+    let view = TRIAL_SIZES[0]
+    TrialScript { view, events: Vec.new<targets.Event>(), expected: Vec.new<u32>(), world: targets.open(view) }
 }
 
 fn TrialScript.attempt(mut p: TrialScript, trial: Trial, rule: targets.Rule) -> Attempt fails { Problem } {
@@ -139,11 +145,11 @@ fn TrialScript.attempt(mut p: TrialScript, trial: Trial, rule: targets.Rule) -> 
 }
 
 /// Plays from a new world and stops at the first wrong command.
-fn TrialScript.run(p: TrialScript, rule: targets.Rule) -> Attempt fails { Problem } {
-    let world = targets.open(p.view)
+fn TrialScript.run(mut p: TrialScript, rule: targets.Rule) -> Attempt fails { Problem } {
+    p.world.reset(p.view)
     let seen = Attempt {}
     for i in 0..p.events.len() {
-        let step = world.step(p.events[i], rule)
+        let step = p.world.step(p.events[i], rule)
         seen.played += 1
         // Every written event is legal, so a refusal is a broken game and not a passing trial.
         match step.status {
@@ -176,10 +182,7 @@ fn TrialScript.write(mut p: TrialScript, trial: Trial) {
 priv fn TrialScript.gesture(mut p: TrialScript, g: Gesture) {
     let other = targets.A + targets.B - g.target
     let owed = g.link is .Waiting | .Rejoined
-    if owed {
-        p.touch(.Down, g.finger, g.other, p.shown)
-        p.touch(.Up, g.finger, g.other, p.shown, other)
-    }
+    if owed { p.tap(g.finger, g.other, g.other, other) }
     if g.link is .Offline | .Rejoined { p.signal(.Disconnect) }
     if g.link == .Rejoined { p.signal(.Reconnect) }
 
@@ -197,10 +200,18 @@ priv fn TrialScript.gesture(mut p: TrialScript, g: Gesture) {
             p.present(false)
             p.touch(.Up, g.finger, g.release, old)
         },
-        .OtherFinger => p.touch(.Up, g.finger + 1, g.release, old),
-        .Covered => p.present(true),
+        // A second finger can neither take over the press nor end it.
+        .OtherFinger => p.tap(g.finger + 1, g.other, g.other),
+        // The panel ends the press for good, and is gone before the finger lifts on the target.
+        // A second finger taps the panel, because the first lifting there would end the press.
+        .Covered => {
+            p.present(true)
+            p.tap(g.finger + 1, g.press, g.release)
+            p.present(false)
+        },
         .Suspended => {
             p.signal(.Suspend)
+            p.tap(g.finger, g.press, g.release)
             p.signal(.Resume)
         },
         .Cancelled => p.signal(.Cancel),
@@ -208,13 +219,6 @@ priv fn TrialScript.gesture(mut p: TrialScript, g: Gesture) {
     let sends = g.twist.completes() && g.link is .Online | .Blip
     let lifted = if g.twist == .Slip { g.other } else { g.release }
     p.touch(.Up, g.finger, lifted, p.shown, if sends { g.target } else { 0 })
-
-    if g.twist == .Covered {
-        // A whole tap on the panel sends nothing either.
-        p.touch(.Down, g.finger, g.press, p.shown)
-        p.touch(.Up, g.finger, g.release, p.shown)
-        p.present(false)
-    }
     if g.link == .Offline { p.signal(.Reconnect) }
     if owed { p.reply(other, g.delay) } else if sends { p.reply(g.target, g.delay) }
 }
@@ -243,29 +247,36 @@ priv fn TrialScript.touch(mut p: TrialScript, kind: targets.Kind, finger: u32, a
     p.add(targets.Event { tick: 0, kind, frame, pointer: finger, x: at.x, y: at.y }, target)
 }
 
+/// A whole tap on the frame now shown.
+priv fn TrialScript.tap(mut p: TrialScript, finger: u32, press: Spot, release: Spot, target: u32 = 0) {
+    p.touch(.Down, finger, press, p.shown)
+    p.touch(.Up, finger, release, p.shown, target)
+}
+
 priv fn TrialScript.reply(mut p: TrialScript, target: u32, delay: u32) {
     p.tick += delay
     p.requests += 1
     p.add(targets.Event { tick: 0, kind: .Reply, request: p.requests, target })
 }
 
-priv fn deal(seed: u32) -> Trial {
+/// Replaces the trial with the one for `seed`.
+fn Trial.deal(mut t: Trial, seed: u32) {
     let dice = Dice { state: seed.to_u64() }
     let size = TRIAL_SIZES[dice.below(4).to_u64()]
-    let view = rend.View { scale: 1 + dice.below(8), ..size }
+    let scale = 1 + dice.below(8)
     let count = 2 + dice.below(4)
-    let gestures = Vec.with_capacity<Gesture>(count.to_u64())
+    t.view = rend.View { scale, ..size }
+    t.gestures.clear()
     for _ in 0..count {
         let target = if dice.below(2) == 0 { targets.A } else { targets.B }
         let other = targets.A + targets.B - target
-        gestures.push(Gesture {
+        t.gestures.push(Gesture {
             target, twist: TWISTS[dice.below(9).to_u64()], link: LINKS[dice.below(5).to_u64()],
             finger: 1 + dice.below(10), delay: dice.below(120),
-            press: dice.spot(target, view.scale), release: dice.spot(target, view.scale),
-            other: dice.spot(other, view.scale)
+            press: dice.spot(target, scale), release: dice.spot(target, scale),
+            other: dice.spot(other, scale)
         })
     }
-    Trial { view, gestures: move gestures }
 }
 
 /// SplitMix64, which gives unrelated trials for neighbouring seeds.

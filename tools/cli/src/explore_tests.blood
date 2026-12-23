@@ -16,6 +16,12 @@ priv fn trial_of(gestures: [Gesture]) -> Trial {
     Trial { view: rend.View { width: 200, height: 320, scale: 2 }, gestures: gestures.to_vec() }
 }
 
+priv fn dealt(seed: u32) -> Trial {
+    let trial = trial_of([])
+    trial.deal(seed)
+    trial
+}
+
 test "the working game passes every trial" {
     let r = explore(.Working, 1, 3000)?
     assert r.failure.is_none()
@@ -27,53 +33,207 @@ test "the working game passes every trial" {
     assert r.stats.reduced == 0
 }
 
-test "every twist and link does to a tap what a player would expect" {
+/// One event, without its tick, and the reason the game should give for it.
+@derive(Copy, Eq)
+priv struct Beat { event: targets.Event, reason: rend.Reason }
+
+priv fn touched(kind: targets.Kind, pointer: u32, at: Spot, frame: u32, reason: rend.Reason) -> Beat {
+    Beat { event: targets.Event { tick: 0, kind, frame, pointer, x: at.x, y: at.y }, reason }
+}
+
+priv fn framed(kind: targets.Kind, frame: u32, modal: bool, reason: rend.Reason) -> Beat {
+    Beat { event: targets.Event { tick: 0, kind, frame, modal }, reason }
+}
+
+priv fn signalled(kind: targets.Kind, reason: rend.Reason) -> Beat {
+    Beat { event: targets.Event { tick: 0, kind }, reason }
+}
+
+/// The whole tap when it comes first in a trial, without the connection's own events.
+priv fn beats(g: Gesture) -> Vec<Beat> {
+    let pressed = touched(.Down, 3, g.press, 1, .Pressed)
+    match g.twist {
+        .Plain => [pressed, touched(.Up, 3, g.release, 1, .Activated)],
+        .Dropped => [
+            pressed, framed(.Drop, 2, true, .Dropped), touched(.Up, 3, g.release, 1, .Activated),
+        ],
+        .StaleUp => [
+            pressed, framed(.Present, 2, false, .Presented),
+            touched(.Up, 3, g.release, 1, .Stale), touched(.Up, 3, g.release, 2, .Activated),
+        ],
+        .OtherFinger => [
+            pressed, touched(.Down, 4, g.other, 1, .Busy), touched(.Up, 4, g.other, 1, .Busy),
+            touched(.Up, 3, g.release, 1, .Activated),
+        ],
+        .Slip => [pressed, touched(.Up, 3, g.other, 1, .Cancelled)],
+        .Covered => [
+            pressed, framed(.Present, 2, true, .Presented),
+            touched(.Down, 4, g.press, 2, .Blocked), touched(.Up, 4, g.release, 2, .Idle),
+            framed(.Present, 3, false, .Presented), touched(.Up, 3, g.release, 3, .Idle),
+        ],
+        .Suspended => [
+            pressed, signalled(.Suspend, .Suspended),
+            touched(.Down, 3, g.press, 1, .Suspended), touched(.Up, 3, g.release, 1, .Suspended),
+            signalled(.Resume, .Resumed), touched(.Up, 3, g.release, 1, .Idle),
+        ],
+        .Cancelled => [
+            pressed, signalled(.Cancel, .Cancelled), touched(.Up, 3, g.release, 1, .Idle),
+        ],
+        .StaleDown => [
+            framed(.Present, 2, false, .Presented),
+            touched(.Down, 3, g.press, 1, .Stale), touched(.Up, 3, g.release, 2, .Idle),
+        ],
+    }
+}
+
+test "every twist plays its exact events, reasons and commands on every link" {
     let script = TrialScript.new()
     for target in [targets.A, targets.B] {
         for twist in TWISTS {
             for link in LINKS {
-                let trial = trial_of([gesture_on(target, twist, link)])
-                let seen = script.attempt(trial, .Working)?
+                let g = gesture_on(target, twist, link)
+                let seen = script.attempt(trial_of([g]), .Working)?
                 assert seen.expected == seen.actual
                 assert seen.played.to_u64() == script.events.len()
 
-                let tape = capture(script.view, script.events, script.expected, .Working)?
-                let own = 0u32
-                let earlier = 0u32
-                for row in tape.data.rows {
-                    if row.target == target { own += 1 } else if row.target != 0 { earlier += 1 }
+                let owed = link is .Waiting | .Rejoined
+                let sends = twist is .Plain | .Dropped | .StaleUp | .OtherFinger && link is .Online | .Blip
+                let status: targets.Status = match link {
+                    .Online | .Blip => .Ok, .Offline => .Offline, .Waiting | .Rejoined => .Pending,
                 }
-                let kept = twist is .Plain | .Dropped | .StaleUp | .OtherFinger
-                assert own == (if kept && link is .Online | .Blip { 1u32 } else { 0 })
-                assert earlier == (if link is .Waiting | .Rejoined { 1u32 } else { 0 })
+                let expected = beats(g)
+                let next = 0u64
+                let losses = 0u32
+                let commands = Vec.new<u32>()
+                let world = targets.open(script.view)
+                for i in 0..script.events.len() {
+                    let event = script.events[i]
+                    if event.kind == .Disconnect {
+                        losses += 1
+                        assert (world.ui.held != 0) == (link == .Blip && twist != .StaleDown)
+                    }
+                    let step = world.step(event, .Working)
+                    assert step.target == script.expected[i]
+                    if step.target != 0 { commands.push(step.target) }
 
-                // Each twist must really reach the behaviour it is named for.
-                let reason = match twist {
-                    .Plain => "activated", .Dropped => "dropped", .StaleUp | .StaleDown => "stale",
-                    .OtherFinger => "busy", .Covered => "blocked", .Slip | .Cancelled => "cancelled",
-                    .Suspended => "suspended",
+                    // The first frame and any earlier tap come before this one.
+                    let earlier = i == 0 || owed && i < 3
+                    if earlier || event.kind is .Disconnect | .Reconnect | .Reply {
+                        assert step.status == .Ok
+                    } else {
+                        let own = Beat { event: targets.Event { tick: 0, ..event }, reason: step.reason }
+                        assert own == expected[next]
+                        assert step.status == (if step.reason == .Activated { status } else { .Ok })
+                        next += 1
+                    }
                 }
-                let status = match link {
-                    .Online | .Blip => "ok", .Offline => "offline", .Waiting | .Rejoined => "pending",
-                }
-                let reason_seen = false
-                let status_seen = false
-                for row in tape.data.rows {
-                    if row.reason == reason { reason_seen = true }
-                    if row.status == status { status_seen = true }
-                }
-                assert reason_seen
-                assert status_seen == (kept || status == "ok")
+                assert next == expected.len()
+                assert losses == (if link is .Blip | .Offline | .Rejoined { 1u32 } else { 0 })
+                let sent = Vec.new<u32>()
+                if owed { sent.push(targets.A + targets.B - target) }
+                if sends { sent.push(target) }
+                assert commands == sent
 
-                let world = tape.data.checkpoints[tape.data.checkpoints.len() - 1].world.clone()
                 assert world.connected
                 assert !world.ui.suspended
                 assert world.ui.held == 0
                 assert world.pending == 0
                 assert world.ui.regions.len() == 2
+                let tape = capture(script.view, script.events, script.expected, .Working)?
+                assert tape.data.count == seen.played
+                assert tape.data.checkpoints[tape.data.checkpoints.len() - 1].world.digest() == world.digest()
             }
         }
     }
+}
+
+/// A guard the engine could lose. `caught_without` undoes its effect by hand.
+@derive(Copy, Eq)
+priv enum Lost { Nothing, SuspendedCheck, SuspendClears, CoverClears, BusyCheck, PointerCheck }
+
+@derive(Copy, Eq)
+priv struct Wrong { kind: targets.Kind, pointer: u32, frame: u32, expected: u32, actual: u32 }
+
+/// The first wrong command the script catches in a game without that guard.
+priv fn caught_without(p: TrialScript, lost: Lost) -> Option<Wrong> {
+    let world = targets.open(p.view)
+    for i in 0..p.events.len() {
+        let event = p.events[i]
+        if lost == .BusyCheck && event.kind == .Down { world.ui.held = 0 }
+        if lost == .PointerCheck && event.kind == .Up && world.ui.held != 0 { world.ui.pointer = event.pointer }
+        let held = world.ui.held
+        let pointer = world.ui.pointer
+        let step = world.step(event, .Working)
+        if lost == .SuspendedCheck && event.kind == .Suspend { world.ui.suspended = false }
+        let kept = lost == .SuspendClears && event.kind == .Suspend || lost == .CoverClears && event.modal
+        if kept {
+            world.ui.held = held
+            world.ui.pointer = pointer
+        }
+        if step.target != p.expected[i] {
+            return .Some(Wrong {
+                kind: event.kind, pointer: event.pointer, frame: event.frame,
+                expected: p.expected[i], actual: step.target
+            })
+        }
+    }
+    .None
+}
+
+test "a game that loses a guard sends a wrong command" {
+    let script = TrialScript.new()
+    for target in [targets.A, targets.B] {
+        let other = targets.A + targets.B - target
+        for link in [Link.Online, Link.Blip] {
+            for twist in TWISTS {
+                script.write(trial_of([gesture_on(target, twist, link)]))
+                assert caught_without(script, .Nothing).is_none()
+            }
+
+            script.write(trial_of([gesture_on(target, .Suspended, link)]))
+            let sent = Wrong { kind: .Up, pointer: 3, frame: 1, expected: 0, actual: target }
+            assert caught_without(script, .SuspendedCheck) == Option.Some(sent)
+            assert caught_without(script, .SuspendClears) == Option.Some(sent)
+
+            script.write(trial_of([gesture_on(target, .Covered, link)]))
+            assert caught_without(script, .CoverClears) == Option.Some(Wrong { frame: 3, ..sent })
+
+            script.write(trial_of([gesture_on(target, .OtherFinger, link)]))
+            assert caught_without(script, .BusyCheck) == Option.Some(Wrong { pointer: 4, actual: other, ..sent })
+            assert caught_without(script, .PointerCheck) == Option.Some(Wrong { expected: target, actual: 0, ..sent })
+        }
+    }
+}
+
+test "a reused script plays every trial as a new one would" {
+    let reused = TrialScript.new()
+    let trial = trial_of([])
+    for seed in 0u32..300 {
+        // A failure stops partway, which leaves this world with work in progress.
+        trial.deal(seed + 1000)
+        let _ = reused.attempt(trial, .Faulty)?
+
+        trial.deal(seed)
+        let fresh = TrialScript.new()
+        assert reused.attempt(trial, .Working)? == fresh.attempt(dealt(seed), .Working)?
+        assert reused.events == fresh.events
+        assert reused.expected == fresh.expected
+        assert reused.world.digest() == fresh.world.digest()
+    }
+}
+
+test "passing trials do not allocate once the buffers have grown" {
+    let script = TrialScript.new()
+    let trial = trial_of([])
+    let grown = 0u64
+    for pass in 0..2 {
+        if pass == 1 { grown = std.perf.heap_allocs() }
+        for seed in 0u32..500 {
+            trial.deal(seed)
+            let _ = script.attempt(trial, .Working)?
+        }
+    }
+    assert std.perf.heap_allocs() == grown
 }
 
 test "seeds cover every combination, scale and size with touches on the right control" {
@@ -82,7 +242,7 @@ test "seeds cover every combination, scale and size with touches on the right co
     let overlaps = 0u32
     let bare = 0u32
     for seed in 0u32..1500 {
-        let trial = deal(seed)
+        let trial = dealt(seed)
         assert trial.gestures.len() >= 2
         assert trial.gestures.len() <= 5
         let _ = views.insert(trial.view.width * 10 + trial.view.scale)
@@ -155,7 +315,7 @@ test "the faulty game fails exactly the trials that send B" {
     let script = TrialScript.new()
     let failures = 0u32
     for seed in 0u32..100 {
-        script.write(deal(seed))
+        script.write(dealt(seed))
         let sends_b = script.expected.contains(targets.B)
         let r = explore(.Faulty, seed, 1)?
         assert r.failure.is_some() == sends_b
@@ -179,7 +339,29 @@ test "searches repeat and seeds wrap" {
     }
     assert whole.stats.events == events
     assert whole.stats.commands == commands
-    assert deal(0xffffffff).gestures != deal(0).gestures
+    assert dealt(0xffffffff).gestures != dealt(0).gestures
+}
+
+test "simpler trials only remove something" {
+    let script = TrialScript.new()
+    for link in LINKS {
+        for twist in TWISTS {
+            let g = gesture_on(targets.B, twist, link)
+            let plainer = Vec.new<Gesture>()
+            if !(twist is .Plain | .Slip) { plainer.push(Gesture { twist: .Plain, ..g }) }
+            if link != .Online { plainer.push(Gesture { link: .Online, ..g }) }
+            if link == .Rejoined { plainer.push(Gesture { link: .Waiting, ..g }) }
+
+            let simpler = trial_of([g]).simpler()
+            assert simpler.len() == 1 + plainer.len()
+            assert simpler[0].gestures.is_empty()
+            for i in 0..plainer.len() { assert simpler[i + 1].gestures == [plainer[i]] }
+        }
+        // Straightening a slip never saves an event, so it isn't tried.
+        let slip = script.attempt(trial_of([gesture_on(targets.B, .Slip, link)]), .Working)?.played
+        let plain = script.attempt(trial_of([gesture_on(targets.B, .Plain, link)]), .Working)?.played
+        assert slip <= plain
+    }
 }
 
 test "reduction drops unrelated gestures and complications" {
