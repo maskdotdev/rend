@@ -64,16 +64,16 @@ export function attachInput(canvas, gl, stage, controls) {
     } catch {
       // The pointer has already gone. Its up or cancel event still arrives.
     }
-    controls.down(pointerOf(event), spot.x, spot.y)
+    controls.down(pointerOf(event.pointerId),spot.x, spot.y)
   })
   listen(canvas, "pointerup", (event) => {
     if (!contacts.delete(event.pointerId)) return
     const spot = locate(event) // a release over the bars still ends its press
-    controls.up(pointerOf(event), spot?.x ?? OFFSTAGE, spot?.y ?? OFFSTAGE)
+    controls.up(pointerOf(event.pointerId),spot?.x ?? OFFSTAGE, spot?.y ?? OFFSTAGE)
   })
   // Capture is also lost after an ordinary release, which has left `contacts` by then.
   const cancel = (event) => {
-    if (contacts.delete(event.pointerId)) controls.cancel(pointerOf(event))
+    if (contacts.delete(event.pointerId)) controls.cancel(pointerOf(event.pointerId))
   }
   listen(canvas, "pointercancel", cancel)
   listen(canvas, "lostpointercapture", cancel)
@@ -126,11 +126,23 @@ export function attachInput(canvas, gl, stage, controls) {
       }
     },
 
+    /// Whether a finger or mouse button that is down now owns this game pointer.
+    touching: (pointer) => Array.from(contacts, pointerOf).includes(pointer),
+
+    /// Whatever is pressed now must be released before it counts.
+    ignorePressed() {
+      forget()
+      if (!connected) return
+      // A gamepad that connected since the last poll has no entry yet.
+      const found = navigator.getGamepads()
+      for (let i = 0; i < found.length; i++) if (found[i]) pads[i] = ALL_BUTTONS
+    },
+
     destroy: () => listeners.abort(),
   }
 }
 
-const pointerOf = (event) => POINTER_BASE + (event.pointerId & POINTER_MASK)
+const pointerOf = (id) => POINTER_BASE + (id & POINTER_MASK)
 
 // Indices from the standard mapping: bottom face, right face, Start.
 function buttonBits(buttons) {

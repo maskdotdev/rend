@@ -119,6 +119,20 @@ int main(void) {
     CHECK(load('b', '2', '2'));
     covers(355, 0, 604, 540);
 
+    // A restored checkpoint brings back its own stage, and a refused one never reaches the screen.
+    RestoreCommand saved = {.revision = "2222222222222222", .paused = 1};
+    memcpy(saved.state, host.frame, sizeof saved.state);
+    uint32_t hash = frame_hash(host.frame);
+    CHECK(call(OP_STAGE, STAGE_W, STAGE_H, false));
+    covers(0, 0, 960, 540);
+    CHECK(hold_game(&host, &(HoldCommand){1}, err) && restore_game(&host, &saved, err));
+    CHECK(frame_hash(host.frame) == hash);
+    covers(355, 0, 604, 540);
+    saved.state[HELD_POINTER] = 1;
+    unsigned before = swaps;
+    CHECK(!restore_game(&host, &saved, err) && swaps == before && frame_hash(host.frame) == hash);
+    host.held = false;
+
     // The window turns. Until the game answers, its last stage is fitted to the new shape.
     width = 390, height = 844;
     CHECK(call(OP_STAGE, STAGE_W, STAGE_H, false));

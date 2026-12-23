@@ -13,6 +13,7 @@ const INPUT_WORDS = 40
 const HEADER_WORDS = 8
 const STATE_WORDS = 32
 const REQUEST_WORDS = 6 // ticks, op, x, y, pointer, paused
+const HELD_CONTROL = 4
 const HELD_POINTER = 5
 const SUSPENDED = 10
 const DRAWS = 32
@@ -27,6 +28,7 @@ const WIDE = [960, 540] // also the fixed stage of every other game
 const TALL = [390, 844]
 
 const ANY_TICK = 0xffffffff
+const MAX_WORD = 0xffffffff
 const MAX_TICKS = 8
 const TICKS_PER_MS = 60 / 1000
 // Starting halfway between 1/3 and 1/2 keeps tick boundaries away from 60, 120, 180 and 240 Hz
@@ -46,6 +48,8 @@ const CALL_LIMITS = Object.entries({
   id: ANY_TICK, ticks: MAX_TICKS, op: SHORTCUT, x: ANY_TICK, y: ANY_TICK,
   pointer: ANY_TICK, expected: ANY_TICK, paused: 2, capture: 1,
 })
+
+const isWord = (value) => Number.isInteger(value) && value >= 0 && value <= MAX_WORD
 
 /// Gives up on a stalled download, which would otherwise hold up every later revision.
 function loadGameInTime(url) {
@@ -77,6 +81,9 @@ export function start(canvas, report, startPaused = false) {
   let turned = false // the stage does not suit the window's orientation, fit it before the next paint
   let destroyed = false
 
+  let held = false // the preview service holds the game, so only its requests may change anything
+  let stranded = 0 // the game pointer of a device press that was down when the hold began
+
   let raf = 0
   let last = -1 // timestamp of the last clock frame, or -1 to start without elapsed time
   let phase = START_PHASE // fractional ticks
@@ -85,7 +92,7 @@ export function start(canvas, report, startPaused = false) {
 
   // Frames
 
-  function request(ticks, op, x, y, pointer, expected, pause) {
+  function request(ticks, op, x, y, pointer, expected, pause, checkpoint = state) {
     input[0] = ABI
     input[1] = ticks
     input[2] = op
@@ -94,7 +101,7 @@ export function start(canvas, report, startPaused = false) {
     input[5] = pointer
     input[6] = expected
     input[7] = pause
-    input.set(state, HEADER_WORDS)
+    input.set(checkpoint, HEADER_WORDS)
     return input
   }
 
@@ -133,6 +140,21 @@ export function start(canvas, report, startPaused = false) {
       restartClock()
       retitle()
     }
+    return output
+  }
+
+  /// Draws a checkpoint without changing it. `accept` may still refuse the frame before it is drawn.
+  function show(checkpoint, pause, accept = () => {}) {
+    const output = game.frame(request(0, RENDER, 0, 0, 0, ANY_TICK, pause, checkpoint))
+    if (output[ACTIVATED] || output[PAUSE_REQUEST]) throw new Error("render activated a control or requested a pause")
+    accept(output)
+    paint(output)
+    keep(output)
+    activated = 0
+    command = output[COMMAND]
+    paused = pause
+    halted = false
+    retitle()
     return output
   }
 
@@ -175,7 +197,7 @@ export function start(canvas, report, startPaused = false) {
   const running = () => !paused && !state[SUSPENDED]
 
   const active = () =>
-    game && ready && !halted && !document.hidden && (owed || away || turned || running() || devices.polling())
+    game && ready && !held && !halted && !document.hidden && (owed || away || turned || running() || devices.polling())
 
   /// The next clock frame only records its time.
   function restartClock() {
@@ -235,7 +257,7 @@ export function start(canvas, report, startPaused = false) {
   /// `perform` returns the frame to report. A failed input never leaves a contact held.
   /// Returns whether the game accepted it.
   function interact(perform, releases = false) {
-    if (!game) return false
+    if (!game || held) return false
     if (!ready) {
       owed ||= releases
       return false
@@ -260,7 +282,7 @@ export function start(canvas, report, startPaused = false) {
   /// A game that refuses keeps its old stage, letterboxed.
   function fit() {
     turned = false
-    if (!misfit()) return false
+    if (held || !misfit()) return false // the release looks again
     const [width, height] = isTall() ? TALL : WIDE
     return interact(() => advance(0, RESIZE, width, height))
   }
@@ -461,6 +483,52 @@ export function start(canvas, report, startPaused = false) {
     wake()
   }
 
+  // Holding
+
+  /// Waits for a rebuild under way, like `call`.
+  async function presentable() {
+    if (!ready && renderer) await queue
+    if (!game) throw new Error("no revision loaded")
+    if (!ready) throw new Error(CONTEXT_LOST)
+  }
+
+  function freeze() {
+    if (held) return
+    held = true
+    stranded = devices.touching(state[HELD_POINTER]) ? state[HELD_POINTER] : 0
+    cancelAnimationFrame(raf)
+    raf = 0
+  }
+
+  /// Device input from during the hold is dropped, including the end of an earlier press.
+  function release() {
+    if (!held) return
+    held = false
+    devices.ignorePressed()
+    if (stranded && state[HELD_POINTER] === stranded) owed = true
+    turned = misfit()
+    restartClock()
+    wake()
+  }
+
+  /// Everything a checkpoint must satisfy before the game sees it.
+  function checkRestore({ state: words, paused: pause, revision }) {
+    if (!held) throw new Error("restore needs a held preview")
+    if (revision !== manifest.revision) throw new Error("restore is for another revision")
+    if (!stage.dynamic) throw new Error("this game does not support restore")
+    if (typeof pause !== "boolean") throw new Error("invalid paused")
+    if (!Array.isArray(words) || words.length !== STATE_WORDS || !Array.from(words).every(isWord)) {
+      throw new Error("invalid state")
+    }
+    if (words[0] !== DYNAMIC_STAGE) throw new Error("invalid state schema")
+    if (words[HELD_CONTROL] || words[HELD_POINTER]) throw new Error("cannot restore a held press")
+    if (words[SUSPENDED]) throw new Error("cannot restore a suspended game")
+  }
+
+  function refusePending(output) {
+    if (output[COMMAND]) throw new Error("cannot restore a pending command")
+  }
+
   return {
     get revision() { return manifest?.revision ?? "" },
 
@@ -487,6 +555,35 @@ export function start(canvas, report, startPaused = false) {
       wake()
       return frame
     },
+
+    /// Freezes the game for the preview service, or lets it go. Repeating either is harmless.
+    /// A release takes effect even if its redraw fails, so an error cannot leave the page stuck.
+    async hold({ id, held: wanted }) {
+      if (!isWord(id)) throw new Error("invalid id")
+      if (typeof wanted !== "boolean") throw new Error("invalid held")
+      try {
+        await presentable()
+        const frame = receipt(id, show(state, paused))
+        if (wanted) freeze()
+        return frame
+      } finally {
+        if (!wanted) release()
+      }
+    },
+
+    /// Replaces the held game's checkpoint and pause mode. A refusal keeps both, and the picture.
+    async restore(message) {
+      if (!isWord(message.id)) throw new Error("invalid id")
+      await presentable()
+      checkRestore(message)
+      const output = show(message.state, message.paused ? 1 : 0, refusePending)
+      owed = away = false // they belonged to the replaced checkpoint
+      stranded = 0
+      return receipt(message.id, output)
+    },
+
+    /// Ends a hold without a receipt, for a service that has gone.
+    release,
 
     destroy() {
       if (destroyed) return

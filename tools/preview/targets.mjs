@@ -108,6 +108,10 @@ export function desktopLine(msg) {
   if (msg.type === 'load') {
     return ['LOAD', msg.id, msg.revision, msg.game, msg.vert, msg.frag, msg.lake, msg.atlas, ...msg.material].join(' ')
   }
+  if (msg.type === 'hold') return ['HOLD', msg.id, Number(msg.held)].join(' ')
+  if (msg.type === 'restore') {
+    return ['RESTORE', msg.id, msg.revision, Number(msg.paused), ...msg.state].join(' ')
+  }
   const { id, ticks, op, x, y, pointer, expected, paused, capture } = msg
   return ['CALL', id, ticks, op, x, y, pointer, expected, paused, capture].join(' ')
 }

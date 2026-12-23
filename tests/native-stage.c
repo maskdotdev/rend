@@ -11,9 +11,10 @@
 #ifdef STAND_IN
 // Not a game. The first letter of its file name picks what it does: a and b play, c refuses to change
 // its stage, and d has a fixed stage but takes any operation. Help asks for a pause, a key becomes a
-// command, and a new game goes back to the wide stage.
+// command, and a new game goes back to the wide stage. Checkpoints can carry a pending command, a
+// word it refuses and an activation that every render repeats.
 #include <dlfcn.h>
-enum { HELD = 4, POINTER = 5, NEXT = 9, SUSPEND = 10, TALL = 11, DATA = 12 }; // DATA takes 3 words.
+enum { HELD = 4, POINTER = 5, NEXT = 9, SUSPEND = 10, TALL = 11, DATA = 12, PENDING = 15, REFUSED, ACTS }; // DATA takes 3 words.
 static char letter;
 
 __attribute__((constructor)) static void read_name(void) {
@@ -30,9 +31,12 @@ uint32_t rend_frame(const uint32_t *in, size_t in_len, uint32_t *out, size_t out
     if (in_len != 40 || out_len != 12328 || in[0] != 2) return 2;
     uint32_t schema = letter == 'd' ? 1 : 3, op = in[2], x = in[3], y = in[4], pointer = in[5];
     if (in[8] && in[8] != schema) return 3;
+    if (in[8 + REFUSED]) return 4;
     memset(out, 0, 64 * sizeof *out);
     if (op != 4) memcpy(out, in + 8, 32 * sizeof *out);
     out[0] = schema;
+    out[33] = out[ACTS];
+    out[34] = out[PENDING];
     out[1] += in[1];
     if (schema == 1) out[NEXT] = 1;
     switch (op) {
@@ -74,11 +78,14 @@ static bool logged_frame(Game *game, const uint32_t *input, uint32_t *output, ch
 #undef main
 #undef game_frame
 
-enum { TALL = 11, DATA = 12 }; // The stand-in's own words.
+enum { TICK = 1, TALL = 11, DATA = 12, PENDING = 15, REFUSED, ACTS }; // The stand-in's own words.
 static Host host;
 static int commands, replies;
 static char sent[1024], reply[4096], receipt[4096]; // receipt is the last reply with id 0.
 static unsigned checks, draws, receipts;
+static bool broken;      // Drawing fails.
+static SDL_Keycode late; // Pressed during the next draw, after the host last looked for events.
+static void key(SDL_Keycode code, SDL_Keymod mod, bool repeat);
 
 #define CHECK(ok) do { checks++; if (!(ok)) { \
     fprintf(stderr, "native-stage.c:%d: %s\n  sent: \"%s\"\n  reply: %s\n  host error: \"%s\"\n", \
@@ -97,9 +104,12 @@ void renderer_commit(Renderer *r) { (void)r; }
 void renderer_abort(Renderer *r) { (void)r; }
 void renderer_destroy(Renderer *r) { (void)r; }
 bool renderer_draw(Renderer *r, const uint32_t *frame, int width, int height, const char *png, char *err) {
-    (void)r, (void)frame, (void)width, (void)height, (void)png, (void)err;
+    (void)r, (void)frame, (void)width, (void)height, (void)png;
     draws++;
-    return true;
+    if (late) key(late, SDL_KMOD_NONE, false);
+    late = 0;
+    if (broken) snprintf(err, REND_ERROR, "no screen");
+    return !broken;
 }
 
 static bool logged_frame(Game *game, const uint32_t *in, uint32_t *output, char *err) {
@@ -123,7 +133,7 @@ static void await(void) {
         ssize_t got = read(replies, reply, sizeof reply - 1);
         if (got <= 0) continue;
         reply[got] = '\0';
-        if (!strstr(reply, "\"id\":0,")) return;
+        if (!strstr(reply, "\"type\":\"frame\",\"id\":0,")) return; // An unreadable id is rejected as 0.
         memcpy(receipt, reply, sizeof receipt);
         receipts++;
     }
@@ -153,6 +163,25 @@ static void load(char game, char revision) {
 }
 
 static void rejected(const char *reason) { CHECK(strstr(reply, "\"type\":\"rejected\"") && strstr(reply, reason)); }
+
+static void command(const char *line) {
+    CHECK(dprintf(commands, "%s\n", line) > 0);
+    await();
+}
+
+static void hold(bool held) {
+    command(held ? "HOLD 8 1" : "HOLD 8 0");
+    CHECK(strstr(reply, "\"type\":\"frame\",\"id\":8,") && strstr(reply, "\"activated\":0,") && host.held == held);
+}
+
+static void restore_state(char revision, bool paused, const uint32_t *state) {
+    char line[512], version[17] = "";
+    memset(version, revision, 16);
+    int used = snprintf(line, sizeof line, "RESTORE 6 %s %d", version, paused);
+    for (unsigned i = 0; i < REND_STATE; i++)
+        used += snprintf(line + used, sizeof line - (size_t)used, " %u", state[i]);
+    command(line);
+}
 
 static void push(SDL_Event event) { CHECK(SDL_PushEvent(&event)); }
 
@@ -276,6 +305,9 @@ static void begin(void) {
 static void test_first_load(void) {
     resize(390, 844);
     begin();
+    command("HOLD 8 1");
+    rejected("no revision is loaded");
+    CHECK(!host.held);
     load('a', '1');
     STAGE(STAGE_W, STAGE_H); // The load reports the game's own first frame.
     CHECK(!receipts && !strcmp(sent, "draw"));
@@ -432,6 +464,195 @@ static void test_refusal(void) {
     STAGE(TALL_W, TALL_H);
 }
 
+// STATE8 is eight zero words of a RESTORE line.
+#define STATE8 " 0 0 0 0 0 0 0 0"
+static void test_private_lines(void) {
+    static const struct { const char *line, *reason; } bad[] = {
+        {"hold 5 1", "unknown command"},
+        {"HOLD 0 1", "HOLD needs a positive 32-bit id"},
+        {"HOLD 5", "HOLD needs 3 fields separated by single spaces, got 2"},
+        {"HOLD 5 1 1", "HOLD needs 3 fields"},
+        {"HOLD 5  1", "HOLD needs 3 fields"},
+        {"HOLD 5 2", "HOLD field 2 is not an integer from 0 to 1"},
+        {"HOLD 5 true", "HOLD field 2"},
+        {"RESTORE 5 5555555555555555 1" STATE8 STATE8 STATE8, "RESTORE needs 36 fields separated by single spaces, got 28"},
+        {"RESTORE 5 5555555555555555 1" STATE8 STATE8 STATE8 STATE8 " 0", "RESTORE needs 36 fields"},
+        {"RESTORE 5 555555555555555X 1" STATE8 STATE8 STATE8 STATE8, "RESTORE field 2 is not 16 lowercase hex"},
+        {"RESTORE 5 5555555555555555 2" STATE8 STATE8 STATE8 STATE8, "RESTORE field 3 is not an integer from 0 to 1"},
+        {"RESTORE 5 5555555555555555 1 -1 0 0 0 0 0 0 0" STATE8 STATE8 STATE8, "RESTORE field 4"},
+        {"RESTORE 5 5555555555555555 1" STATE8 STATE8 STATE8 " 0 0 0 0 0 0 0 4294967296", "RESTORE field 35"},
+    };
+    uint32_t hash = frame_hash(host.frame);
+    for (size_t i = 0; i < SDL_arraysize(bad); i++) {
+        command(bad[i].line);
+        rejected(bad[i].reason);
+        CHECK(!host.held && frame_hash(host.frame) == hash);
+    }
+}
+
+// Starts and ends paused, on the wide stage of a game that plays.
+static void test_hold(void) {
+    call(OP_DOWN, 10, 10, 7);
+    call(OP_UP, 10, 10, 7);
+    CHECK(strstr(reply, "\"activated\":1,"));
+    uint32_t state[REND_STATE];
+    memcpy(state, host.frame, sizeof state);
+    hold(true); // The redraw does not repeat the activation.
+    hold(true);
+    CHECK(!memcmp(host.frame, state, sizeof state) && host.paused);
+    settle();
+    sent[0] = '\0', receipts = 0;
+
+    // Devices and the window's shape wait, commands do not.
+    key(SDLK_B, SDL_KMOD_NONE, false);
+    key(SDLK_R, SDL_KMOD_NONE, false);
+    key(SDLK_SPACE, SDL_KMOD_NONE, false);
+    key(SDLK_PERIOD, SDL_KMOD_NONE, false);
+    pad(SDL_GAMEPAD_BUTTON_START);
+    click(100, 100);
+    resize(960, 540);
+    SENT("", 0);
+    STAGE(TALL_W, TALL_H);
+    CHECK(host.paused && !memcmp(host.frame, state, sizeof state));
+    call(OP_KEY, 'B', 0, 0);
+    CHECK(strstr(reply, "\"command\":366}"));
+    load('a', '7');
+    CHECK(host.held);
+    sent[0] = '\0';
+
+    late = SDLK_B; // Still part of the hold.
+    hold(false);
+    CHECK(!late);
+    STAGE(TALL_W, TALL_H);
+    SENT("draw stage 960,540 #0", 1);
+    hold(false);
+    SENT("draw", 0);
+
+    // The clock stops although the game is not paused, and that time never counts.
+    hold(true);
+    command("CALL 9 3 0 0 0 0 4294967295 0 0");
+    uint32_t tick = host.frame[TICK];
+    CHECK(!host.paused && tick == state[TICK] + 3);
+    SDL_Delay(50);
+    settle();
+    CHECK(host.frame[TICK] == tick);
+    Uint64 released = SDL_GetTicksNS();
+    hold(false);
+    CHECK(!host.paused && host.frame[TICK] == tick && host.clock >= released);
+    while (host.frame[TICK] == tick) cycle(&host); // It runs again.
+    command("CALL 9 0 0 0 0 0 4294967295 1 0");
+    CHECK(host.paused);
+    sent[0] = '\0', receipts = 0;
+
+    // A press that ended during the hold is cancelled after it.
+    mouse(true, 100, 100);
+    settle();
+    hold(true);
+    mouse(false, 100, 100);
+    settle();
+    CHECK(host.frame[HELD_POINTER] == MOUSE);
+    hold(false);
+    CHECK(host.frame[HELD_POINTER] == MOUSE);
+    SENT("down 100,100 #1 draw draw cancel off #1", 2);
+    CHECK(!host.frame[HELD_POINTER]);
+    // One that outlasts it ends as usual, and one that began in it never reaches the game.
+    mouse(true, 100, 100);
+    settle();
+    hold(true);
+    hold(false);
+    mouse(false, 100, 100);
+    SENT("down 100,100 #1 draw draw up 100,100 #1", 2);
+    hold(true);
+    mouse(true, 100, 100);
+    settle();
+    hold(false);
+    mouse(false, 100, 100);
+    SENT("draw draw", 0);
+    // A command's own press is left alone.
+    mouse(true, 100, 100);
+    settle();
+    hold(true);
+    mouse(false, 100, 100);
+    call(OP_CANCEL, 1, 1, MOUSE);
+    call(OP_DOWN, 2, 2, 5);
+    hold(false);
+    SENT("down 100,100 #1 draw cancel 1,1 #1 down 2,2 #5 draw", 1);
+    CHECK(host.frame[HELD_POINTER] == 5);
+    call(OP_CANCEL, 2, 2, 5);
+
+    broken = true;
+    command("HOLD 8 1");
+    rejected("no screen");
+    CHECK(!host.held && host.dirty);
+    broken = false;
+    hold(true);
+    push((SDL_Event){.type = SDL_EVENT_QUIT});
+    cycle(&host);
+    CHECK(host.quit);
+    host.quit = false;
+    hold(false);
+    settle();
+    sent[0] = '\0', receipts = 0;
+}
+
+static void test_restore(void) {
+    static const struct { uint32_t word, value; const char *reason; } bad[] = {
+        {0, 0, "unsupported state schema"},   {0, FIXED_SCHEMA, "unsupported state schema"},
+        {HELD_POINTER, 1, "held contact"},    {SUSPENDED, 1, "suspended game"},
+        {PENDING, 301, "pending command"},    {REFUSED, 1, "invalid checkpoint"},
+        {ACTS, 1, "acted on a plain render"},
+    };
+    uint32_t saved[REND_STATE], changed[REND_STATE];
+    call(8, 5, UINT32_MAX, 6);
+    memcpy(saved, host.frame, sizeof saved);
+    call(OP_STAGE, TALL_W, TALL_H, 0);
+    call(8, 1, 2, 3);
+    restore_state('7', true, saved);
+    rejected("needs a held game");
+
+    mouse(true, 400, 100);
+    settle();
+    CHECK(host.frame[HELD_POINTER] == MOUSE);
+    hold(true);
+    mouse(false, 400, 100);
+    settle();
+    sent[0] = '\0', receipts = 0;
+    restore_state('7', false, saved);
+    CHECK(strstr(reply, "{\"type\":\"frame\",\"id\":6,\"revision\":\"7777777777777777\",\"paused\":false,") == reply);
+    CHECK(strstr(reply, "\"activated\":0,\"command\":0}"));
+    CHECK(!memcmp(host.frame, saved, sizeof saved) && !host.paused && host.held);
+    STAGE(STAGE_W, STAGE_H);
+    SENT("draw", 0);
+
+    uint32_t hash = frame_hash(host.frame);
+#define KEPT() CHECK(frame_hash(host.frame) == hash && !host.paused && host.held)
+    for (size_t i = 0; i < SDL_arraysize(bad); i++) {
+        memcpy(changed, saved, sizeof changed);
+        changed[TICK] = 99;
+        changed[bad[i].word] = bad[i].value;
+        restore_state('7', true, changed);
+        rejected(bad[i].reason);
+        KEPT();
+    }
+    restore_state('8', true, saved);
+    rejected("another revision");
+    KEPT();
+    broken = true;
+    restore_state('7', true, saved);
+    rejected("no screen");
+    KEPT();
+    broken = false;
+
+    // The press that this state replaced has nothing left to cancel.
+    restore_state('7', true, saved);
+    CHECK(host.paused);
+    hold(false);
+    settle();
+    sent[0] = '\0';
+    SENT("", 0);
+    CHECK(!memcmp(host.frame, saved, sizeof saved));
+}
+
 // Nothing here may reach a game with a fixed stage, even one that would take it.
 static void test_fixed(char game) {
     resize(390, 844);
@@ -448,6 +669,14 @@ static void test_fixed(char game) {
         rejected("does not support operation");
         CHECK(frame_hash(host.frame) == hash);
     }
+    hold(true);
+    uint32_t state[REND_STATE];
+    memcpy(state, host.frame, sizeof state);
+    restore_state('6', true, state);
+    rejected("does not support RESTORE");
+    hold(false);
+    CHECK(frame_hash(host.frame) == hash);
+    sent[0] = '\0';
     key(SDLK_B, SDL_KMOD_NONE, false);
     key(SDLK_RETURN, SDL_KMOD_NONE, false);
     SENT("", 0);
@@ -530,6 +759,9 @@ int main(int argc, char **argv) {
     test_keys();
     test_operations();
     test_refusal();
+    test_private_lines();
+    test_hold();
+    test_restore();
     test_fixed('d');
     if (argc > 2) test_fixed('1');
     test_names();

@@ -45,6 +45,7 @@ async function handle(message) {
   if (message.type === 'stop') {
     events.close()
     key = null
+    app?.release()
     warn('Preview stopped. You can still play this version.')
     return
   }
@@ -58,6 +59,10 @@ async function handle(message) {
       warn()
     } else if (message.type === 'call') {
       receipt = await app.call(message)
+    } else if (message.type === 'hold') {
+      receipt = await app.hold(message)
+    } else if (message.type === 'restore') {
+      receipt = await app.restore(message)
     } else throw new Error('Unknown preview message.')
     await acknowledge(receipt, session)
   } catch (error) {
@@ -71,7 +76,11 @@ let requests = Promise.resolve()
 events.onmessage = ({ data }) => {
   requests = requests.then(() => handle(JSON.parse(data))).catch(error => warn(error.message))
 }
-events.onerror = () => warn('Reconnecting to the preview…')
+events.onerror = () => {
+  warn('Reconnecting to the preview…')
+  // The service forgets this tab with its connection, so nobody else would end a hold.
+  requests = requests.then(() => app?.release()).catch(error => warn(error.message))
+}
 window.addEventListener('pagehide', () => {
   events.close()
   app?.destroy()

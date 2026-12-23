@@ -8,7 +8,7 @@
 #define WIRE_MAX_OP 10
 #define WIRE_INPUT 6 // Words of a reported input: ticks, op, x, y, pointer, paused.
 
-typedef enum { COMMAND_LOAD, COMMAND_CALL } CommandKind;
+typedef enum { COMMAND_LOAD, COMMAND_CALL, COMMAND_HOLD, COMMAND_RESTORE } CommandKind;
 
 typedef struct {
     char revision[WIRE_TOKEN], game[WIRE_TOKEN], vertex[WIRE_TOKEN];
@@ -22,12 +22,25 @@ typedef struct {
     uint32_t capture;
 } CallCommand;
 
+// Private to the preview service. While held, only commands may change the game.
+typedef struct {
+    uint32_t held; // 0 or 1.
+} HoldCommand;
+
+typedef struct {
+    char revision[WIRE_TOKEN]; // Must be the active one.
+    uint32_t paused;           // 0 or 1.
+    uint32_t state[REND_STATE];
+} RestoreCommand;
+
 typedef struct {
     CommandKind kind;
     uint32_t id; // 0 when an invalid line had no readable id.
     union {
         LoadCommand load;
         CallCommand call;
+        HoldCommand hold;
+        RestoreCommand restore;
     };
 } Command;
 

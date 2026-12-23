@@ -11,9 +11,16 @@
 #endif
 
 #define LINE_BYTES 1024
-#define LOAD_FIELDS 12
-#define CALL_FIELDS 10
-#define MAX_FIELDS 12
+#define RESTORE_STATE 4 // The field with state word 0.
+#define MAX_FIELDS (RESTORE_STATE + (int)REND_STATE)
+
+// Fields include the name and the id.
+static const struct { const char *name; int fields; } forms[] = {
+    [COMMAND_LOAD] = {"LOAD", 12},
+    [COMMAND_CALL] = {"CALL", 10},
+    [COMMAND_HOLD] = {"HOLD", 3},
+    [COMMAND_RESTORE] = {"RESTORE", MAX_FIELDS},
+};
 
 static char buffer[LINE_BYTES];
 static size_t buffered;
@@ -204,18 +211,41 @@ static bool parse_load(char **field, LoadCommand *load, char *err) {
     return true;
 }
 
+static bool parse_word(char **field, int index, uint32_t max, uint32_t *value, char *err) {
+    if (parse_u32(field[index], value) && *value <= max) return true;
+    snprintf(err, REND_ERROR, "%s field %d is not an integer from 0 to %u", field[0], index, max);
+    return false;
+}
+
 static bool parse_call(char **field, CallCommand *call, char *err) {
     struct { uint32_t *value, max; } rules[] = {
         {&call->ticks, 8}, {&call->op, WIRE_MAX_OP}, {&call->x, UINT32_MAX}, {&call->y, UINT32_MAX},
         {&call->pointer, UINT32_MAX}, {&call->expected, UINT32_MAX}, {&call->paused, 2}, {&call->capture, 1},
     };
-    for (int i = 0; i < 8; i++) {
-        if (!parse_u32(field[2 + i], rules[i].value) || *rules[i].value > rules[i].max) {
-            snprintf(err, REND_ERROR, "CALL field %d is not an integer from 0 to %u", 2 + i, rules[i].max);
-            return false;
-        }
-    }
+    for (int i = 0; i < 8; i++)
+        if (!parse_word(field, 2 + i, rules[i].max, rules[i].value, err)) return false;
     return true;
+}
+
+static bool parse_restore(char **field, RestoreCommand *restore, char *err) {
+    if (!parse_token(field[2], restore->revision)) {
+        snprintf(err, REND_ERROR, "RESTORE field 2 is not 16 lowercase hex characters");
+        return false;
+    }
+    if (!parse_word(field, 3, 1, &restore->paused, err)) return false;
+    for (int i = 0; i < (int)REND_STATE; i++)
+        if (!parse_word(field, RESTORE_STATE + i, UINT32_MAX, &restore->state[i], err)) return false;
+    return true;
+}
+
+static bool parse_fields(char **field, Command *command, char *err) {
+    switch (command->kind) {
+    case COMMAND_LOAD: return parse_load(field, &command->load, err);
+    case COMMAND_CALL: return parse_call(field, &command->call, err);
+    case COMMAND_HOLD: return parse_word(field, 2, 1, &command->hold.held, err);
+    case COMMAND_RESTORE: return parse_restore(field, &command->restore, err);
+    }
+    return false;
 }
 
 static WireStatus parse_line(char *line, Command *command, char *err) {
@@ -230,8 +260,9 @@ static WireStatus parse_line(char *line, Command *command, char *err) {
         if (count < MAX_FIELDS) field[count] = start;
     }
 
-    bool load = !strcmp(field[0], "LOAD");
-    if (!load && strcmp(field[0], "CALL")) {
+    size_t kind = 0;
+    while (kind < SDL_arraysize(forms) && strcmp(field[0], forms[kind].name)) kind++;
+    if (kind == SDL_arraysize(forms)) {
         snprintf(err, REND_ERROR, "unknown command");
         return WIRE_INVALID;
     }
@@ -240,14 +271,13 @@ static WireStatus parse_line(char *line, Command *command, char *err) {
         snprintf(err, REND_ERROR, "%s needs a positive 32-bit id", field[0]);
         return WIRE_INVALID;
     }
-    int wanted = load ? LOAD_FIELDS : CALL_FIELDS;
+    int wanted = forms[kind].fields;
     if (count != wanted) {
         snprintf(err, REND_ERROR, "%s needs %d fields separated by single spaces, got %d", field[0], wanted, count);
         return WIRE_INVALID;
     }
-    command->kind = load ? COMMAND_LOAD : COMMAND_CALL;
-    bool valid = load ? parse_load(field, &command->load, err) : parse_call(field, &command->call, err);
-    return valid ? WIRE_COMMAND : WIRE_INVALID;
+    command->kind = (CommandKind)kind;
+    return parse_fields(field, command, err) ? WIRE_COMMAND : WIRE_INVALID;
 }
 
 static void consume(size_t bytes) {

@@ -97,6 +97,8 @@ typedef struct {
     uint32_t input[WIRE_INPUT]; // The device request behind that receipt.
     bool gap; // An accepted input never got its receipt. The next one leaves out its own to say so.
     bool quit;
+    bool held; // By the preview service. Until it lets go, only commands may change the game.
+    uint32_t owed; // The contact of a press that ended during the hold, to cancel afterwards.
     bool background; // The app may not draw. Only ever set on mobile.
 #ifdef REND_MOBILE
     LoadCommand loaded; // Rebuilds the renderer if Android drops the GL context.
@@ -183,7 +185,7 @@ static bool take_turn(Host *h, Request r, bool paused, Turn *turn, char *err) {
 static bool is_tall(SDL_Point size) { return size.x < size.y; }
 
 static bool running(const Host *h) {
-    return h->game && !h->paused && !h->stalled && !h->background && !h->frame[SUSPENDED];
+    return h->game && !h->held && !h->paused && !h->stalled && !h->background && !h->frame[SUSPENDED];
 }
 
 // Makes the candidate in h->next the active frame.
@@ -199,6 +201,7 @@ static void adopt(Host *h, const Turn *turn) {
     h->activated = turn->activated;
     h->command = turn->command;
     h->dirty = true;
+    if (h->frame[HELD_POINTER] != h->owed) h->owed = 0; // A command has ended that press.
     if (h->stalled) {
         h->stalled = false;
         h->error[0] = '\0';
@@ -286,6 +289,10 @@ static bool interact(Host *h, Request r, bool paused) {
     Turn turn;
     char err[REND_ERROR] = "";
     if (!h->game) return false;
+    if (h->held) {
+        if (r.op == OP_UP || r.op == OP_CANCEL) h->owed = r.pointer;
+        return false;
+    }
     r.expected = ANY_TICK;
     if (!take_turn(h, r, paused, &turn, err)) {
         set_error(h, err);
@@ -303,7 +310,7 @@ static bool interact(Host *h, Request r, bool paused) {
 // one accepted request settles it. A refused one is tried again with new code or a new size.
 static void fit_stage(Host *h) {
     SDL_Point window;
-    if (!h->game || h->fit != FIT_DUE) return;
+    if (!h->game || h->held || h->fit != FIT_DUE) return; // After a hold it is still due.
     if (!SDL_GetWindowSizeInPixels(h->window, &window.x, &window.y) || window.x <= 0 || window.y <= 0) return;
     h->fit = FIT_DONE;
     bool tall = is_tall(window);
@@ -559,14 +566,83 @@ static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) 
     return true;
 }
 
-static void execute(Host *h, const Command *command, void *library, char *err) {
-    bool load = command->kind == COMMAND_LOAD;
-    bool done = load ? load_revision(h, &command->load, library, err)
-                     : call_game(h, command->id, &command->call, err);
-    // Exact steps, loading and image encoding must not turn into elapsed game time.
-    if (load || command->call.ticks || command->call.capture) h->clock = SDL_GetTicksNS();
+// Draws a state of the active game into h->next. accept_frame() refuses any changed state word.
+static bool render_state(Host *h, const uint32_t *state, bool paused, char *err) {
+    if (!evaluate(h, h->game, state, (Request){.expected = ANY_TICK}, paused, err)) return false;
+    if (!h->next[ACTIVATED] && !h->next[PAUSE_REQUEST]) return true;
+    snprintf(err, REND_ERROR, "the game acted on a plain render");
+    return false;
+}
 
-    if (!done && load) set_error(h, err);
+// Shows what render_state() drew, then makes it active.
+static bool show_state(Host *h, bool paused, char *err) {
+    if (!present(h, h->next, NULL, err)) {
+        h->dirty = true; // Put the accepted frame back on screen.
+        return false;
+    }
+    adopt(h, &(Turn){.paused = paused, .command = h->next[COMMAND]});
+    h->dirty = false;
+    return true;
+}
+
+// Input from a hold may still be queued when it ends. Takes all of it while it is still ignored.
+static void drain_events(Host *h) {
+    SDL_Event event;
+    SDL_PumpEvents();
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) on_event(h, &event);
+}
+
+static bool hold_game(Host *h, const HoldCommand *hold, char *err) {
+    if (!h->game) {
+        snprintf(err, REND_ERROR, "no revision is loaded");
+        return false;
+    }
+    if (!render_state(h, h->frame, h->paused, err) || !show_state(h, h->paused, err)) return false;
+    if (h->held && !hold->held) drain_events(h);
+    h->held = hold->held;
+    return true;
+}
+
+// Why the running game may not take this checkpoint, or null. A press, a suspension or a pending
+// command also lives in a device, a window or a server, which a checkpoint does not bring back.
+static const char *restore_fault(const Host *h, const RestoreCommand *saved) {
+    if (!h->game) return "no revision is loaded";
+    if (!h->held) return "RESTORE needs a held game";
+    if (strcmp(saved->revision, h->revision)) return "RESTORE is for another revision";
+    if (!dynamic_stage(h->frame)) return "this game does not support RESTORE";
+    if (!dynamic_stage(saved->state)) return "RESTORE has an unsupported state schema";
+    if (saved->state[HELD_POINTER]) return "RESTORE has a held contact";
+    if (saved->state[SUSPENDED]) return "RESTORE has a suspended game";
+    return NULL;
+}
+
+static bool restore_game(Host *h, const RestoreCommand *saved, char *err) {
+    const char *fault = restore_fault(h, saved);
+    if (!fault) {
+        if (!render_state(h, saved->state, saved->paused, err)) return false;
+        if (!h->next[COMMAND]) return show_state(h, saved->paused, err);
+        fault = "RESTORE has a pending command"; // Only the game knows which word that is.
+    }
+    snprintf(err, REND_ERROR, "%s", fault);
+    return false;
+}
+
+static bool perform(Host *h, const Command *command, void *library, char *err) {
+    switch (command->kind) {
+    case COMMAND_LOAD: return load_revision(h, &command->load, library, err);
+    case COMMAND_CALL: return call_game(h, command->id, &command->call, err);
+    case COMMAND_HOLD: return hold_game(h, &command->hold, err);
+    case COMMAND_RESTORE: return restore_game(h, &command->restore, err);
+    }
+    return false;
+}
+
+static void execute(Host *h, const Command *command, void *library, char *err) {
+    bool done = perform(h, command, library, err);
+    // A hold, exact steps, loading and image encoding must not turn into elapsed game time.
+    if (command->kind != COMMAND_CALL || command->call.ticks || command->call.capture) h->clock = SDL_GetTicksNS();
+
+    if (!done && command->kind == COMMAND_LOAD) set_error(h, err);
     update_title(h);
     bool sent = done ? wire_frame(command->id, h->revision, h->paused, h->frame, h->activated, h->command)
                      : wire_rejected(command->id, h->revision, err);
@@ -688,6 +764,10 @@ static void cycle(Host *h) {
     Command command;
     char err[REND_ERROR] = "";
 
+    if (h->owed && !h->held) {
+        h->owed = 0;
+        cancel_press(h); // Reported like any device input, after the receipt that ended the hold.
+    }
     // In the background a receipt waits for the screen. On a dynamic stage it must still describe one
     // input when it goes out, so no tick or resize may run before it.
     if (!h->notify || !dynamic_stage(h->frame)) {
