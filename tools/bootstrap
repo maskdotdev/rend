@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs the pinned Blood compiler into .rend/toolchain. Changes nothing else.
+# Installs the pinned Blood compiler into .rend/toolchain. BLOOD_ARCHIVE can
+# point at an existing official release archive for offline worktrees.
 set -eu
 
 version=0.0.19
@@ -46,7 +47,6 @@ elif command -v shasum >/dev/null 2>&1; then
 else
     die 'sha256sum or shasum is required'
 fi
-command -v curl >/dev/null 2>&1 || die 'curl is required'
 
 mkdir -p "$root/.rend"
 stage=$(mktemp -d "$root/.rend/toolchain.XXXXXX")
@@ -54,10 +54,16 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
-url=https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz
-printf 'Downloading Blood %s for %s\n' "$version" "$platform" >&2
-curl --fail --location --silent --show-error --proto '=https' --retry 3 --connect-timeout 20 \
-    --output "$stage/archive" "$url" || die "download failed: $url"
+if [ -n "${BLOOD_ARCHIVE:-}" ]; then
+    url=$BLOOD_ARCHIVE
+    cp -- "$BLOOD_ARCHIVE" "$stage/archive" || die "could not read $BLOOD_ARCHIVE"
+else
+    command -v curl >/dev/null 2>&1 || die 'curl is required'
+    url=https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz
+    printf 'Downloading Blood %s for %s\n' "$version" "$platform" >&2
+    curl --fail --location --silent --show-error --proto '=https' --retry 3 --connect-timeout 20 \
+        --output "$stage/archive" "$url" || die "download failed: $url"
+fi
 
 actual=$(sha256 "$stage/archive") || die 'could not hash the download'
 actual=${actual%% *}

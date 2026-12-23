@@ -2,14 +2,22 @@
 # Builds the Rend CLI when its sources change, then runs it with your arguments.
 #
 #   ./rend ARGS...         run the CLI
-#   ./rend build           build the CLI without running it
+#   ./rend build           print the path to the current release binary
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
 blood_version=0.0.19
-root=$(dirname "$(readlink -f "$0")")
+if [ -L "$0" ]; then
+    entry=$(readlink -f "$0")
+else
+    entry=$0
+fi
+case $entry in
+    */*) root=$(CDPATH='' cd -- "${entry%/*}" && pwd -P) ;;
+    *) root=$PWD ;;
+esac
 state=$root/.rend
 
 die() {
@@ -17,8 +25,25 @@ die() {
     exit 1
 }
 
+# Blood has one writer per workspace. Keep the lock in the shell, never in
+# an agent's game process or in a background compiler service.
+with_build_lock() {
+    mkdir -p "$state"
+    {
+        if command -v flock >/dev/null 2>&1; then
+            flock -x 9
+        elif command -v lockf >/dev/null 2>&1; then
+            lockf 9
+        else
+            die 'Building requires flock on Linux or lockf on macOS.'
+        fi
+        "$@" 9>&-
+    } 9>>"$state/build.lock"
+}
+
 is_pinned() {
-    case $("$1" --version 2>/dev/null </dev/null) in
+    toolchain=$("$1" --version 2>/dev/null </dev/null) || return 1
+    case $toolchain in
         "blood $blood_version" | "blood $blood_version "*) return 0 ;;
         *) return 1 ;;
     esac
@@ -33,7 +58,7 @@ find_blood() {
     elif blood=$(command -v blood) && is_pinned "$blood"; then
         :
     else
-        "$root/tools/bootstrap" </dev/null >&2 || exit 1
+        with_build_lock "$root/tools/bootstrap" </dev/null >&2
         blood=$state/toolchain/blood
         is_pinned "$blood" || die "tools/bootstrap did not install Blood $blood_version"
     fi
@@ -54,7 +79,6 @@ fingerprint() (
     sources=$(find workspace.blood package.lock engine examples/targets tools/cli \
         -type f \( -name '*.blood' -o -name package.lock -o -name '*.[chm]' \) \
         -exec "$@" {} +) || exit 1
-    toolchain=$("$blood" --version </dev/null) || exit 1
     key=$({
         printf '%s\n' "$toolchain"
         uname -sm
@@ -64,9 +88,19 @@ fingerprint() (
 )
 
 # Sets cli to a binary built from the current sources, or exits.
-build() {
+select_cli() {
     key=$(fingerprint) || die 'could not read the sources. Try again.'
     cli=$state/bin/$key/rend
+}
+
+build() {
+    select_cli
+    [ -x "$cli" ] || with_build_lock build_if_needed
+}
+
+build_if_needed() {
+    # Another writer may have built this revision or edited it while we waited.
+    select_cli
     [ ! -x "$cli" ] || return 0
 
     mkdir -p "$state/bin" "$state/tmp"
@@ -84,8 +118,7 @@ build() {
 
         # An edit during the build means the binary may not match either version.
         built=$key
-        key=$(fingerprint) || die 'could not read the sources. Try again.'
-        cli=$state/bin/$key/rend
+        select_cli
         if [ "$key" = "$built" ]; then
             mkdir -p "$state/bin/$key"
             mv -f "$stage/rend" "$cli"
@@ -109,11 +142,15 @@ case ${1:-} in
     blood)
         shift
         cd "$root"
-        exec "$blood" "$@"
+        case ${1:-} in
+            build|test|check|lint|bench|pkg) with_build_lock "$blood" "$@" ;;
+            *) exec "$blood" "$@" ;;
+        esac
         ;;
     build)
         [ "$#" -eq 1 ] || die 'build takes no arguments'
         build
+        printf '%s\n' "$cli"
         ;;
     *)
         build
