@@ -174,7 +174,9 @@ test('an update opens only what changed and keeps one revision for a rollback', 
 
   const before = await app.host.hold()
   const next = bundle({ name: 'new' }, { glow: 0.25 })
+  const sent = app.lines().length
   assert.deepEqual((await app.host.install(next, saved(before))).state, before.state)
+  assert.deepEqual(app.lines().slice(sent), ['LOAD'], 'a held LOAD already presents the save')
   assert.deepEqual(app.loads()[1].opened, ['game'])
   assert.equal(app.files().length, 6)
   const probe = await app.host.call({ ...IDLE, ticks: 3 })
@@ -263,7 +265,8 @@ test('a candidate that crashes is rolled back in a new window', async t => {
     await app.host.install(old, save(3))
     await app.host.release()
     const held = saved(await app.host.hold())
-    const attempt = app.host.install(bundle({ crash }), held).then(() => app.host.call(IDLE))
+    const attempt = app.host.install(bundle({ crash }), held).then(() =>
+      crash === 'hold' ? app.host.hold() : app.host.call(IDLE))
     await assert.rejects(attempt, /^Error: The game window stopped \((SIGKILL|exit 3)\)\.$/)
     const back = await app.host.install(old, held)
     assert.deepEqual([back.revision, saved(back)], [old.revision, held])

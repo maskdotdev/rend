@@ -19,6 +19,8 @@ const STOP_MS = 3500 // after openDesktop's own SIGTERM
 
 const isWord = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff
 const sameState = (a, b) => a.every((word, i) => word === b[i])
+const matches = (frame, save) => frame.paused === save.paused && sameState(frame.state, save.state)
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 
 /** Throws before anything is written or sent. */
 function checkInstall(bundle, save) {
@@ -26,8 +28,7 @@ function checkInstall(bundle, save) {
   for (const role of [...Object.keys(EXTENSIONS), 'material']) {
     const bytes = bundle.files[role]
     if (!(bytes instanceof Uint8Array)) throw new Error(`The bundle has no ${role} bytes.`)
-    const digest = createHash('sha256').update(bytes).digest('hex')
-    if (digest !== bundle.manifest.files[role].sha256) throw new Error(`The ${role} bytes do not match the manifest.`)
+    if (hash(bytes) !== bundle.manifest.files[role].sha256) throw new Error(`The ${role} bytes do not match the manifest.`)
   }
   if (save === null) return
   const valid = Array.isArray(save?.state) && save.state.length === STATE_WORDS &&
@@ -40,8 +41,8 @@ function createStore(dir) {
   const names = new Map() // full SHA-256 and extension to file name
   let serial = 0
   return {
-    async put(bytes, extension) {
-      const key = createHash('sha256').update(bytes).digest('hex') + '.' + extension
+    async put(bytes, extension, digest = hash(bytes)) {
+      const key = digest + '.' + extension
       if (!names.has(key)) {
         const name = (++serial).toString(16).padStart(TOKEN, '0') + '.' + extension
         const draft = join(dir, name + '.part')
@@ -168,9 +169,7 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
 
   async function restore(revision, save) {
     const frame = await request('restore', { revision, state: save.state, paused: save.paused })
-    if (frame.paused !== save.paused || !sameState(frame.state, save.state)) {
-      throw new Error('The game did not restore the exact save.')
-    }
+    if (!matches(frame, save)) throw new Error('The game did not restore the exact save.')
     return frame
   }
 
@@ -181,7 +180,7 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
     if (save && !reason && !stuck) {
       try {
         const frame = await request('hold', { held: true })
-        if (!sameState(frame.state, save.state)) await restore(frame.revision, save)
+        if (!matches(frame, save)) await restore(frame.revision, save)
         return
       } catch {
         checkOpen()
@@ -201,15 +200,25 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
     const { water, glow, exposure, hue } = parseMaterial(files.material)
     try {
       const names = {}
-      for (const [role, extension] of Object.entries(EXTENSIONS)) names[role] = await store.put(files[role], extension)
+      for (const [role, extension] of Object.entries(EXTENSIONS)) {
+        names[role] = await store.put(files[role], extension, bundle.manifest.files[role].sha256)
+      }
+      // LOAD preserves the hold and checks every word of the checkpoint. In the common case
+      // that frame is already the first proof. The updater still asks for an independent render.
+      const carry = held && save && app.playable && !app.reason && !app.stuck &&
+        !app.target.closed && matches(app.target.latest, save)
       held = true
-      await prepare(save)
+      if (!carry) await prepare(save)
       const [game, lake, atlas, vertex, fragment] = [names.game, names.lake, names.atlas, ...shaders]
         .map(name => name.slice(0, TOKEN))
       const loaded = await request('load', {
         revision, game, lake, atlas, vert: vertex, frag: fragment, material: [water, glow, exposure, hue],
       })
       active = Object.values(names)
+      if (carry) {
+        if (!matches(loaded, save)) throw new Error('The game did not restore the exact save.')
+        return loaded
+      }
       // The first load has no barrier. Restoring its own frame drops any input from before the hold.
       await request('hold', { held: true })
       const frame = await restore(revision, save ?? { state: loaded.state, paused })
