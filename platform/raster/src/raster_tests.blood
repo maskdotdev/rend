@@ -293,3 +293,89 @@ test "every buffer length is checked" {
     assert !render(frame, palette, texels[..TEXELS], mut short)
     assert short == filled(PIXELS - 1, UNTOUCHED)
 }
+
+/// Whether bands of `rows` rows, with a shorter last one if needed, add up to `whole`. Also checks
+/// that each writes only its own pixels and allocates nothing.
+priv fn bands_match(frame: [u32], palette: [u32], texels: [u8], rows: u64, whole: [u32]) -> bool {
+    let first: u64 = 0
+    while first < HEIGHT {
+        let size = std.num.min(rows, HEIGHT - first) * WIDTH
+        let band = filled(size + 18, UNTOUCHED)
+        let before = std.perf.heap_allocs()
+        let drawn = render_rows(frame, palette, texels, first.to_u32(), mut band[9..9 + size])
+        assert std.perf.heap_allocs() == before
+        assert band[..9] == filled(9, UNTOUCHED)
+        assert band[9 + size..] == filled(9, UNTOUCHED)
+        if !drawn || band[9..9 + size] != whole[first * WIDTH..first * WIDTH + size] { return false }
+        first += rows
+    }
+    true
+}
+
+test "bands of any height add up to the whole frame" {
+    let palette = some_palette()
+    let texels = some_texels()
+    verify.property(seed: 21, trials: 100) { mut t =>
+        let packets: Vec<[u32; 12]> = []
+        if t.bool() { packets.push(backdrop()) }
+        for _ in 0..t.uint_span(1, 8) { packets.push(some_packet(mut t)) }
+        let frame = frame_of(packets)
+        let rows = if t.bool() { t.uint_span(1, 16) } else { t.uint_span(1, 180) }
+        let whole = filled(PIXELS, UNTOUCHED)
+        render(frame, palette, texels, mut whole) && bands_match(frame, palette, texels, rows, whole)
+    }
+}
+
+test "bands that cut scaled, tinted and see-through shapes match the shaders" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let frame = frame_of([
+        backdrop(),
+        // Texels of 5 by 7 pixels, cut by the top left corner, then tinted ones by the bottom right.
+        [1, 4096 - 21, 4096 - 33, 600, 840, 3, 5, 40, 40, WHITE, 0, 0],
+        [1, 4096 + 900, 4096 + 390, 300, 630, 100, 50, 20, 30, 0x80ff40a0, 0, 0],
+        // A see-through rectangle over every row, another of one row, and an opaque one past the bottom.
+        [0, 4096 + 300, 4096 - 3, 90, 546, 0, 0, 0, 0, 0x33669980, 0, 0],
+        [0, 4096 - 3, 4096 + 48, 966, 3, 0, 0, 0, 0, 0xff000040, 0, 0],
+        [0, 4096 + 600, 4096 + 510, 30, 90, 0, 0, 0, 0, 0x00ff00ff, 0, 0],
+    ])
+    let whole = model(frame, palette, texels)
+    for rows in [1u64, 4, 7, 16, 180] { assert bands_match(frame, palette, texels, rows, whole) }
+}
+
+/// Whether `render_rows` accepts a band of `size` pixels. A refusal must leave it alone.
+priv fn accepts_band(frame: [u32], palette: [u32], texels: [u8], first_row: u32, size: u64) -> bool {
+    let dst = filled(size, UNTOUCHED)
+    let drawn = render_rows(frame, palette, texels, first_row, mut dst)
+    assert drawn || dst == filled(size, UNTOUCHED)
+    drawn
+}
+
+test "a band is whole rows of the stage" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let frame = frame_of([backdrop()])
+    for size in [0u64, 1, 319, 321, 639, PIXELS - 1, PIXELS + 1, PIXELS + 320] {
+        assert !accepts_band(frame, palette, texels, 0, size)
+    }
+    for row in [0u32, 90, 179] { assert accepts_band(frame, palette, texels, row, 320) }
+    for row in [180u32, 181, 0x7fffffff, 0x80000000, WHITE] { assert !accepts_band(frame, palette, texels, row, 320) }
+    assert accepts_band(frame, palette, texels, 164, 16 * 320)
+    assert !accepts_band(frame, palette, texels, 165, 16 * 320)
+    assert accepts_band(frame, palette, texels, 0, PIXELS)
+    assert !accepts_band(frame, palette, texels, 1, PIXELS)
+}
+
+test "a band checks the whole frame and every input" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let frame = frame_of([backdrop()])
+    assert !accepts_band(frame[..51], palette, texels, 0, 320)
+    assert !accepts_band(frame, palette[..255], texels, 0, 320)
+    assert !accepts_band(frame, palette, texels[..TEXELS - 1], 0, 320)
+    // The last packet is far below the band, and only its height is wrong.
+    let below: [u32; 12] = [0, 4096, 4096 + 300, 3, 3, 0, 0, 0, 0, WHITE, 0, 0]
+    assert accepts_band(frame_of([backdrop(), below]), palette, texels, 0, 320)
+    below[4] = 4
+    assert !accepts_band(frame_of([backdrop(), below]), palette, texels, 0, 320)
+}

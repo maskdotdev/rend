@@ -72,6 +72,14 @@ int main(void) {
         }
         CHECK(draw() == 1);
         CHECK(!memcmp(dst, expected, sizeof expected));
+
+        // Exercise the exported strip ABI with a different crop of each reference picture.
+        unsigned first = next() % RP_RASTER_HEIGHT;
+        size_t count = (1 + next() % (RP_RASTER_HEIGHT - first)) * RP_RASTER_WIDTH;
+        memset(pixels, 0x5a, sizeof pixels);
+        CHECK(rp_raster_rows(frame, WORDS, palette, 256, texels, RP_RASTER_TEXELS, first, dst, count) == 1);
+        CHECK(!memcmp(dst, expected + first * RP_RASTER_WIDTH, count * sizeof *dst));
+        CHECK(dst[-1] == 0x5a5a5a5a && dst[count] == 0x5a5a5a5a);
     }
 
     // Lengths count elements, and an empty buffer may be null.
@@ -83,6 +91,9 @@ int main(void) {
     CHECK(rp_raster(frame, used, palette, 256, texels, RP_RASTER_TEXELS - 1, dst, RP_RASTER_PIXELS) == 0);
     CHECK(rp_raster(frame, used, palette, 256, texels, RP_RASTER_TEXELS, dst, RP_RASTER_PIXELS - 1) == 0);
     CHECK(rp_raster(NULL, 0, NULL, 0, NULL, 0, NULL, 0) == 0);
+    CHECK(!rp_raster_rows(frame, used, palette, 256, texels, RP_RASTER_TEXELS, 179, dst, 640));
+    CHECK(!rp_raster_rows(frame, used, palette, 256, texels, RP_RASTER_TEXELS, UINT32_MAX, dst, 320));
+    CHECK(!rp_raster_rows(frame, used, palette, 256, texels, RP_RASTER_TEXELS, 0, NULL, 0));
     CHECK(untouched());
 
     // Any garbage in a packet is refused or drawn inside the buffer. It never traps.

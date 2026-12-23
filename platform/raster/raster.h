@@ -23,4 +23,14 @@ enum {
 // a null pointer is allowed only with a count of 0.
 uint32_t rp_raster(const uint32_t *frame, size_t words, const uint32_t *palette, size_t colors,
                    const uint8_t *texels, size_t texel_count, uint32_t *dst, size_t capacity);
+
+// Draws only the pixel_count / RP_RASTER_WIDTH rows from first_row, into the start of dst. They
+// are the rows rp_raster would draw, so a small buffer can produce a whole frame, one band at a
+// time. Each call checks and reads the whole frame again, so keep it unchanged between bands.
+//
+// pixel_count must be a nonzero multiple of RP_RASTER_WIDTH, and the band must end by row
+// RP_RASTER_HEIGHT. Everything else, including the result, is as for rp_raster.
+uint32_t rp_raster_rows(const uint32_t *frame, size_t frame_words, const uint32_t *palette, size_t colors,
+                        const uint8_t *texels, size_t texel_count, uint32_t first_row,
+                        uint32_t *dst, size_t pixel_count);
 #endif

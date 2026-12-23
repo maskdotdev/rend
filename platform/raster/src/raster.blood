@@ -31,15 +31,27 @@ pub fn draw(frame: [u32], palette: [u32], texels: [u8], mut dst: [u32]) -> u32 {
     if render(frame, palette, texels, mut dst) { 1 } else { 0 }
 }
 
-/// Blood cannot call an export, so the tests start here.
+/// Draws only the rows from `first_row` that fill `dst`. Returns 1, or 0 with `dst` untouched.
+@export("rp_raster_rows")
+pub fn draw_rows(frame: [u32], palette: [u32], texels: [u8], first_row: u32, mut dst: [u32]) -> u32 {
+    if render_rows(frame, palette, texels, first_row, mut dst) { 1 } else { 0 }
+}
+
+/// Blood cannot call an export, so the tests start here and at `render_rows`.
 fn render(frame: [u32], palette: [u32], texels: [u8], mut dst: [u32]) -> bool {
-    if palette.len() != COLORS || texels.len() != TEXELS || dst.len() < PIXELS || !valid(frame) { return false }
+    if dst.len() < PIXELS { return false }
+    render_rows(frame, palette, texels, 0, mut dst[..PIXELS])
+}
+
+fn render_rows(frame: [u32], palette: [u32], texels: [u8], first_row: u32, mut dst: [u32]) -> bool {
+    if dst.len() == 0 || dst.len() % WIDTH != 0 || first_row.to_u64() + dst.len() / WIDTH > HEIGHT { return false }
+    if palette.len() != COLORS || texels.len() != TEXELS || !valid(frame) { return false }
     // A `u8` always indexes an array of 256, so the pixel loops need no check for it.
     let colors: [u32; 256] = [0; 256]
     for i in 0..COLORS { colors[i] = palette[i] }
-    for i in 0..PIXELS { dst[i] = BLACK }
+    fill(BLACK, mut dst)
     for i in 0..frame[COUNT].to_u64() {
-        if read(packet(frame, i)) is .Some(shape) { shape.paint(colors, texels, mut dst) }
+        if read(packet(frame, i)) is .Some(shape) { shape.paint(colors, texels, first_row.to_i32(), mut dst) }
     }
     true
 }
@@ -98,7 +110,7 @@ fn read_source(p: [u32], w: u32, h: u32) -> Option<Source> {
     .Some(Source { x: p[5].to_u64(), y: p[6].to_u64(), across: (w / p[7]).to_u64(), down: (h / p[8]).to_u64() })
 }
 
-/// The part of one axis that is on stage: `len` output pixels from `at`, after `skip` hidden ones.
+/// The part of one axis that is in view: `len` output pixels from `at`, after `skip` hidden ones.
 @derive(Copy)
 struct Span { at: u64 = 0, len: u64 = 0, skip: u64 = 0 }
 
@@ -109,9 +121,10 @@ fn clip(start: i32, size: u32, limit: u64) -> Span {
     Span { at: from.to_u64(), len: (to - from).to_u64(), skip: (from - start).to_u64() }
 }
 
-fn Shape.paint(s: Shape, colors: [u32; 256], texels: [u8], mut dst: [u32]) {
+/// `dst` holds whole rows of the stage, from `first_row`.
+fn Shape.paint(s: Shape, colors: [u32; 256], texels: [u8], first_row: i32, mut dst: [u32]) {
     let across = clip(s.x, s.w, WIDTH)
-    let down = clip(s.y, s.h, HEIGHT)
+    let down = clip(s.y - first_row, s.h, dst.len() / WIDTH)
     if across.len == 0 || down.len == 0 { return }
     if s.source is .Some(source) {
         if s.color == WHITE {
