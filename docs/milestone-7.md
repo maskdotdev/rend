@@ -74,7 +74,7 @@ Keep windows visible during the benchmark. If another app covers one, run `./too
 | Whole ZIP | 162.9 KiB | 708.2 KiB |
 | Extracted file bytes | 360.9 KiB | 1,681.6 KiB |
 
-Apple M5 Pro, macOS 26.7.2, Apple Clang 21.0.0, 2,304 × 1,296 backing pixels, 120 Hz maximum. Short runs on a shared machine. The comparison resumed after occlusion and retained only complete trials. The table reports the median of six launches per variant, except the two total rows. Each timing percentile is calculated within a run before taking the median.
+Apple M5 Pro, macOS 26.7.2, Apple Clang 21.0.0, 2,304 × 1,296 backing pixels, 120 Hz maximum. Short runs on a shared machine. The comparison resumed after occlusion and retained only complete trials. The table reports the median of six launches per variant, except for the totals. Each timing percentile is calculated within a run before taking the median.
 
 | Measurement | Blood | SDL | SDL without gamepad startup |
 | --- | ---: | ---: | ---: |
@@ -82,18 +82,22 @@ Apple M5 Pro, macOS 26.7.2, Apple Clang 21.0.0, 2,304 × 1,296 backing pixels, 1
 | Gameplay swaps per second | 60.34 | 60.13 | 60.13 |
 | Swap interval, p95 | 17.63 ms | 17.56 ms | 17.44 ms |
 | Swap interval, p99 | 20.32 ms | 18.29 ms | 17.76 ms |
+| Queued jump to first swap with a jump | 8.17 ms | 8.52 ms | 8.30 ms |
 | Process CPU during play | 5.55% | 5.71% | 5.45% |
 | Interrupt wakeups per second during play | 68.0 | 208.7 | 190.2 |
 | Physical footprint during play | 165.5 MiB | 163.6 MiB | 163.1 MiB |
 | CPU while hidden | 0.012% | 0.240% | 0.181% |
 | Interrupt wakeups per second while hidden | 1.0 | 122.2 | 122.0 |
 | Total gameplay intervals above 25 ms | 39 | 29 | 11 |
+| Total ticks between swaps without a separate draw | 19 | 42 | 13 |
 | Total gameplay swaps verified | 5,417 | 5,394 | 5,423 |
 
 CPU uses 100% for one fully occupied core. The physical footprint is the median of process samples during play. Swap intervals measure time between returns from the host swap operation within a round. Pressing a button can produce an extra swap between ticks. The launch clock starts just before spawning the instrumented process. Caches were warm. No cold boot, display scanout, input-to-photon latency or battery measurement was attempted.
 
 The strongest differences were the smaller package and fewer background wakeups. Blood used about 1.8 MiB more memory during play. Its p95 swap interval was within 0.1 ms of SDL’s and its p99 was about 2 ms longer. Every hidden sample recorded zero swaps. An independent Wasm host matched all 16,234 timed gameplay swaps. The separate visual passes matched all 8 shared RGBA samples. Every jump started at tick 125. Real keyboard play on the uninstrumented apps cleared the first crab and transferred the high score in both directions.
 
-The slowest intervals varied by run. Of the 39 Blood intervals over 25 ms, 32 came from the first and last runs. In 30 of the 39, the longest part of the interval was between submitting the swap and its return, including the wait for a display pulse. Of the 29 SDL intervals over 25 ms, 25 occurred in its first run. The shared desktop and the gap between sessions make small CPU and launch differences hard to interpret.
+**Timing limits.** The fifth order had a 38.7-minute gap between launches after a window was covered. Two Blood launches and one of each SDL variant ran in the busier second session. These four runs account for 24 of Blood's 39 intervals over 25 ms. SDL recorded 25 of its 29 long intervals in its very first run. This makes the differences in launch time, active CPU and long frames inconclusive. In 30 of the 39 long Blood intervals, the biggest part was waiting for the display pulse and swapping buffers.
+
+The test queues Up just after a swap. Its per-run median time to the next swap showing a jump ranged from 3.82 to 12.66 ms for Blood and 8.20 to 8.70 ms for SDL. Real keyboard input can arrive anywhere within a frame. The tick counts measure how often simulation advanced by multiple steps between draws. The game still simulated each of those ticks.
 
 The linked headless test took a median **62.9 ms for 120 five-second games** in seven consecutive standalone runs (61.5–63.0 ms). The first pass during other build and test activity took 411.7 ms. Use the batch timing to estimate local playtest throughput after setup. The native desktop game still runs in real time.
