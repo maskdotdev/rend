@@ -146,7 +146,8 @@ test("invalid usage exits 2 without contacting the service", async () => {
     ["live", "down", "1.5", "2"], ["live", "up", "-1", "2"], ["live", "pause", "now"],
     ["live", "pause", "--pointer", "1"], ["live", "tap", "1", "--pointer", "0"],
     ["live", "tap", "1", "--tick", "4294967295"], ["live", "status", "--target", "ios"],
-    ["live", "reload", "--target", "web"],
+    ["live", "reload", "--target", "web"], ["live", "replay"], ["live", "replay", "web.json"],
+    ["live", "replay", "a.png", "b.png"], ["live", "replay", "a.png", "--tick", "1"],
   ];
   for (const args of cases) {
     const { code, out, err } = await rend(...args);

@@ -47,6 +47,8 @@ Inspect and control the preview started by ./rend dev.
   capture          save a screenshot of each client and print its path
   verify           pause, advance one tick, compare with a fresh Wasm instance
                    and save a screenshot
+  replay FILE      repeat a saved verify from its .png or .png.json. Needs no
+                   running preview. Checks the screenshot's checksum only
   reload           rebuild now
   pause, resume    stop or start the clock
   step [1..8]      advance by a number of ticks (default: 1)
@@ -69,6 +71,7 @@ Examples:
   ./rend live tap 1 --target web --tick 240
   ./rend live down 345 290 --pointer 2
   ./rend live verify --json
+  ./rend live replay path/to/verify.png
 
 Exit status: 0 success, 1 failed command, reload or proof, 2 invalid usage.
 `,
@@ -97,6 +100,7 @@ const liveCommands = {
   inspect: ["target", "tick"],
   capture: ["target", "tick"],
   verify: ["target", "tick"],
+  replay: [],
   reload: [],
   pause: ["target", "tick"],
   resume: ["target", "tick"],
@@ -158,7 +162,7 @@ function parseDev(args) {
   };
 }
 
-// Returns the request body for the service.
+// Returns the request body for the service. Only replay is handled here instead.
 function parseLive(args) {
   const { values, positionals } = parse(args, liveOptions, true);
   const [op, ...rest] = positionals;
@@ -193,6 +197,11 @@ function parseLive(args) {
     }
     body.x = integer(rest[0], "X", 0, maxWord);
     body.y = integer(rest[1], "Y", 0, maxWord);
+  } else if (op === "replay") {
+    if (rest.length !== 1 || !/\.png(\.json)?$/.test(rest[0])) {
+      throw new UsageError("replay needs one .png or .png.json file saved by ./rend live verify");
+    }
+    body.file = rest[0];
   } else if (rest.length > 0) {
     throw new UsageError(`${op} takes no arguments, got '${rest.join(" ")}'`);
   }
@@ -410,7 +419,16 @@ async function dev(options, argv) {
   print(options.json, status, statusText(status));
 }
 
+// Loaded on demand, since every other command only talks to the service.
+async function replay(file, json) {
+  const { replayEvidence } = await import("./evidence.mjs");
+  const frame = await replayEvidence(file);
+  const note = "  screenshot checksum passed (no pixel comparison)";
+  print(json, { ok: true, frames: [frame] }, `${frameText(frame)}\n${note}`);
+}
+
 async function live(body, json) {
+  if (body.op === "replay") return replay(body.file, json);
   const session = readSession();
   const none = "No preview is running for this checkout. Start one with ./rend dev";
   if (!session) throw new ServiceError(none);

@@ -1,6 +1,7 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { saveEvidence } from './evidence.mjs'
 import { replay } from './replay.mjs'
 
 const ANY = 0xffffffff
@@ -82,10 +83,11 @@ async function run(target, op, call, dir, manifest) {
     await saveFrame(dir, frame)
     if (frame.revision !== manifest.revision) throw new Error('Target has a different revision. Reload first.')
     const wasm = join(dir, manifest.game + '.wasm')
-    const recorded = { before, call: step, after: { ...frame } }
+    const { file, ...after } = frame
+    const recorded = { before, call: step, after }
     frame.proof = await replay(wasm, recorded)
-    // Keep the inputs next to the pixels so the comparison can be repeated offline.
-    await writeFile(frame.file + '.json', JSON.stringify({ ...recorded, manifest, proof: frame.proof }) + '\n')
+    // Keep the inputs and the module next to the pixels so `live replay` works offline.
+    await saveEvidence(file, wasm, { ...recorded, manifest, proof: frame.proof })
   }
   return frame
 }

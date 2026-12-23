@@ -3,6 +3,7 @@
 // Usage: node --test --test-timeout=5000 tests/preview-service.mjs (Node 22.15 or later)
 // The limit matters. A queue that deadlocks would otherwise hang the run.
 import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
@@ -15,7 +16,7 @@ const fake = (...names) => 'data:text/javascript,' + encodeURIComponent(
 const replaced = {
   'node:child_process': fake('spawn'),
   'node:fs': fake('watch'),
-  'node:fs/promises': fake('mkdir', 'rename', 'writeFile'),
+  'node:fs/promises': fake('mkdir', 'readFile', 'rename', 'stat', 'writeFile'),
   './build.mjs': fake('createBuilder', 'buildDesktop'),
   './replay.mjs': fake('replay'),
 }
@@ -350,11 +351,15 @@ test('one failing host does not hide the others', async t => {
 
 test('capture and verify save real evidence', async t => {
   useTimers(t)
-  const saved = new Map(), renames = []
+  const module = Buffer.from('the exact module')
+  const saved = new Map([[`/run/objects/${A.game}.wasm`, module]]), renames = []
+  const sha256 = data => createHash('sha256').update(data).digest('hex')
   const proof = { ok: true }
   Object.assign(fakes, {
     mkdir: async () => {},
     writeFile: async (file, data) => { saved.set(file, data) },
+    readFile: async file => saved.get(file),
+    stat: async file => ({ size: saved.get(file).length, isFile: () => true }),
     rename: async (from, to) => { renames.push([from, to]) },
     replay: t.mock.fn(async () => proof),
   })
@@ -376,7 +381,10 @@ test('capture and verify save real evidence', async t => {
   const [wasm, recorded] = fakes.replay.mock.calls[0].arguments
   assert.equal(wasm, `/run/objects/${A.game}.wasm`)
   assert.deepEqual([recorded.before.state[1], recorded.call.expected, recorded.call.ticks, recorded.after.state[1]], [4, 4, 1, 5])
-  assert.deepEqual(JSON.parse(saved.get(checked.file + '.json')), JSON.parse(JSON.stringify({ ...recorded, manifest: A, proof })))
+  assert.deepEqual(JSON.parse(saved.get(checked.file + '.json')), JSON.parse(JSON.stringify({
+    version: 1, ...recorded, manifest: A, proof, screenshot: { sha256: sha256(PNG) },
+    module: { sha256: sha256(module), base64: module.toString('base64') },
+  })))
 
   web.showing = B.revision
   assert.match((await verify()).error, /revision did not match/)

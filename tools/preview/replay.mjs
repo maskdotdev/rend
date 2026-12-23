@@ -5,14 +5,14 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { checkModule, verifyFrame } from './verify.mjs'
 
 if (!isMainThread) {
-  const { file, frame } = workerData
-  const bytes = readFileSync(file)
+  const { source, frame } = workerData
+  const bytes = typeof source === 'string' ? readFileSync(source) : source
   parentPort.postMessage(frame ? verifyFrame(bytes, frame.before, frame.call, frame.after) : checkModule(bytes))
 }
 
-export function replay(file, frame) {
+export function replay(source, frame) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { file, frame }, execArgv: [] })
+    const worker = new Worker(new URL(import.meta.url), { workerData: { source, frame }, execArgv: [] })
     const timeout = setTimeout(() => {
       reject(new Error('Game did not finish the replay check in 5 seconds.'))
       worker.terminate()
