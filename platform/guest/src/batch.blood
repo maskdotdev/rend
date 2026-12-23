@@ -1,0 +1,38 @@
+namespace guest
+
+/// The C and WebAssembly entry. Blood callers use `replay`: an export cannot be called from Blood.
+@export("rend_run")
+pub fn run(input: [u32], mut output: [u32]) -> u32 { replay(input, mut output) }
+
+/// Replays one batch from a checkpoint. `wire.blood` describes both buffers.
+/// Returns 0, or a `Fault.code`. After a fault the output is unspecified.
+pub fn replay(input: [u32], mut output: [u32]) -> u32 {
+    let played = try play(input, mut output)
+    if played is .Err(fault) { fault.code() } else { 0 }
+}
+
+priv fn play(input: [u32], mut output: [u32]) fails { Fault } {
+    let header = Header.read(input, output.len())?
+    let start = Checkpoint.read(input[HEADER_WORDS..event_at(0)])?
+    let world = start.restore(header.view)?
+    let modal = start.modal
+    for i in 0..header.count {
+        let event = read_event(input[event_at(i)..event_at(i + 1)])?
+        let step = world.step(event, header.rule)
+        match step.status {
+            .BadTime => fail .Time,
+            .BadEvent => fail .Event,
+            .BadReply => fail .Reply,
+            .Ok | .Offline | .Pending => {},
+        }
+        // Stop here: the next request would overflow the counter.
+        if world.issued == REQUEST_LIMIT { fail .Exhausted }
+        if event.kind is .Present { modal = event.modal }
+        put(mut output, row_at(i), row(step, world))
+    }
+    put(mut output, 0, Checkpoint.of(world, modal).words())
+}
+
+priv fn put(mut output: [u32], at: u64, words: [u32]) {
+    for i in 0..words.len() { output[at + i] = words[i] }
+}

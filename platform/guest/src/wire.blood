@@ -1,0 +1,163 @@
+namespace guest
+
+// Every wire value is one little-endian u32. Booleans are 0 or 1.
+// Input:  header, checkpoint, then `count` events.
+// Output: checkpoint, then one row per event.
+
+const HEADER_WORDS: u64 = 6
+const CHECKPOINT_WORDS: u64 = 10
+const EVENT_WORDS: u64 = 9
+const ROW_WORDS: u64 = 12
+
+const VERSION: u32 = 1
+const MAX_EVENTS: u32 = 65536
+const REQUEST_LIMIT: u32 = 0xffffffff
+
+@derive(Copy, Eq)
+pub enum Fault { Shape, Version, Header, Checkpoint, Event, Time, Reply, Exhausted }
+
+/// These numbers are part of the ABI. 0 is success.
+pub fn Fault.code(f: Fault) -> u32 {
+    match f {
+        .Shape => 1, .Version => 2, .Header => 3, .Checkpoint => 4,
+        .Event => 5, .Time => 6, .Reply => 7, .Exhausted => 8,
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Header { view: rend.View, rule: targets.Rule, count: u32 }
+
+/// Checks both buffer lengths, so later reads and writes stay in bounds.
+pub fn Header.read(input: [u32], output_len: u64) -> Header fails { Fault } {
+    if input.len() < HEADER_WORDS + CHECKPOINT_WORDS { fail .Shape }
+    if input[0] != VERSION { fail .Version }
+    let count = input[5]
+    if count > MAX_EVENTS { fail .Shape }
+    if input.len() != event_at(count) || output_len != row_at(count) { fail .Shape }
+    let view = rend.View { width: input[1], height: input[2], scale: input[3] }
+    if !view.valid() { fail .Header }
+    let rule: targets.Rule = match input[4] { 0 => .Working, 1 => .Faulty, _ => fail .Header }
+    Header { view, rule, count }
+}
+
+fn event_at(index: u32) -> u64 { HEADER_WORDS + CHECKPOINT_WORDS + index.to_u64() * EVENT_WORDS }
+
+fn row_at(index: u32) -> u64 { CHECKPOINT_WORDS + index.to_u64() * ROW_WORDS }
+
+/// The hit map is not stored. `frame` and `modal` are enough to present it again.
+@derive(Copy, Eq)
+pub struct Checkpoint {
+    frame: u32 = 0, modal: bool = false, held: u32 = 0, pointer: u32 = 0,
+    suspended: bool = false, tick: u32 = 0, connected: bool = true,
+    issued: u32 = 0, pending: u32 = 0, acknowledged: u32 = 0
+}
+
+pub fn Checkpoint.of(w: targets.World, modal: bool) -> Checkpoint {
+    Checkpoint {
+        frame: w.ui.frame, modal, held: w.ui.held, pointer: w.ui.pointer,
+        suspended: w.ui.suspended, tick: w.tick, connected: w.connected,
+        issued: w.issued, pending: w.pending, acknowledged: w.acknowledged
+    }
+}
+
+pub fn Checkpoint.read(words: [u32]) -> Checkpoint fails { Fault } {
+    Checkpoint {
+        frame: words[0], modal: flag(words[1]) ?? fail .Checkpoint,
+        held: words[2], pointer: words[3], suspended: flag(words[4]) ?? fail .Checkpoint,
+        tick: words[5], connected: flag(words[6]) ?? fail .Checkpoint,
+        issued: words[7], pending: words[8], acknowledged: words[9]
+    }
+}
+
+pub fn Checkpoint.words(c: Checkpoint) -> [u32; 10] {
+    [
+        c.frame, bit(c.modal), c.held, c.pointer, bit(c.suspended),
+        c.tick, bit(c.connected), c.issued, c.pending, c.acknowledged,
+    ]
+}
+
+/// Rebuilds the world, refusing any state that no event sequence could reach.
+pub fn Checkpoint.restore(c: Checkpoint, view: rend.View) -> targets.World fails { Fault } {
+    let w = targets.open(view)
+    if c.frame != 0 {
+        let shown = w.step(
+            targets.Event { tick: c.tick, kind: .Present, frame: c.frame, modal: c.modal }, .Working
+        )
+        if shown.reason != rend.Reason.Presented { fail .Checkpoint }
+    }
+    if !c.reachable(w.ui.regions) { fail .Checkpoint }
+    w.ui.held = c.held
+    w.ui.pointer = c.pointer
+    w.ui.suspended = c.suspended
+    w.tick = c.tick
+    w.connected = c.connected
+    w.issued = c.issued
+    w.pending = c.pending
+    w.acknowledged = c.acknowledged
+    w
+}
+
+// Before the first frame the map is empty, so no target can be held or requested.
+priv fn Checkpoint.reachable(c: Checkpoint, map: [rend.Region]) -> bool {
+    let in_flight: u32 = if c.pending != 0 { 1 } else { 0 }
+    if c.frame == 0 && c.modal { return false }
+    if (c.held != 0) != (c.pointer != 0) { return false }
+    if c.held != 0 && (c.suspended || c.modal) { return false }
+    if c.issued < in_flight || c.issued == REQUEST_LIMIT { return false }
+    if (c.acknowledged != 0) != (c.issued > in_flight) { return false }
+    offers(map, c.held) && offers(map, c.pending) && offers(map, c.acknowledged)
+}
+
+priv fn offers(map: [rend.Region], target: u32) -> bool {
+    if target == 0 { return true }
+    for r in map {
+        if r.id == target && !r.blocks { return true }
+    }
+    false
+}
+
+pub fn read_event(words: [u32]) -> targets.Event fails { Fault } {
+    targets.Event {
+        tick: words[0], kind: kind_from(words[1]) ?? fail .Event,
+        frame: words[2], modal: flag(words[3]) ?? fail .Event,
+        pointer: words[4], x: words[5], y: words[6], request: words[7], target: words[8]
+    }
+}
+
+/// What one event did, followed by the state it left behind.
+pub fn row(step: targets.Step, w: targets.World) -> [u32; 12] {
+    let digest = w.digest()
+    [
+        status_code(step.status), reason_code(step.reason), step.hit, step.activated,
+        step.request, step.target, w.ui.frame, w.ui.held, w.pending, w.acknowledged,
+        (digest & 0xffffffff).to_u32(), (digest >> 32).to_u32(),
+    ]
+}
+
+pub fn kind_from(code: u32) -> Option<targets.Kind> {
+    match code {
+        0 => .Some(.Tick), 1 => .Some(.Present), 2 => .Some(.Drop), 3 => .Some(.Down),
+        4 => .Some(.Up), 5 => .Some(.Cancel), 6 => .Some(.Suspend), 7 => .Some(.Resume),
+        8 => .Some(.Disconnect), 9 => .Some(.Reconnect), 10 => .Some(.Reply), _ => .None,
+    }
+}
+
+pub fn status_code(s: targets.Status) -> u32 {
+    match s {
+        .Ok => 0, .BadTime => 1, .BadEvent => 2, .BadReply => 3, .Offline => 4, .Pending => 5,
+    }
+}
+
+pub fn reason_code(r: rend.Reason) -> u32 {
+    match r {
+        .Idle => 0, .Presented => 1, .Dropped => 2, .Pressed => 3, .Activated => 4,
+        .Cancelled => 5, .Miss => 6, .Blocked => 7, .Stale => 8, .Busy => 9,
+        .Suspended => 10, .Resumed => 11, .Invalid => 12,
+    }
+}
+
+priv fn flag(word: u32) -> Option<bool> {
+    match word { 0 => .Some(false), 1 => .Some(true), _ => .None }
+}
+
+priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }

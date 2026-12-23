@@ -1,0 +1,329 @@
+namespace guest
+
+const VIEW: rend.View = rend.View { width: 320, height: 480, scale: 2 }
+
+/// Physical points that only one control covers.
+const AT_A: u32 = 180
+const AT_B: u32 = 360
+const AT_Y: u32 = 500
+
+priv struct Played { code: u32, output: Vec<u32> }
+
+priv fn on(tick: u32, kind: targets.Kind) -> targets.Event { targets.Event { tick, kind } }
+
+priv fn show(tick: u32, frame: u32, modal: bool) -> targets.Event {
+    targets.Event { tick, kind: .Present, frame, modal }
+}
+
+priv fn touch(tick: u32, kind: targets.Kind, frame: u32, x: u32) -> targets.Event {
+    targets.Event { tick, kind, frame, pointer: 7, x, y: AT_Y }
+}
+
+priv fn reply(tick: u32, request: u32, target: u32) -> targets.Event {
+    targets.Event { tick, kind: .Reply, request, target }
+}
+
+priv fn kind_code(kind: targets.Kind) -> u32 {
+    match kind {
+        .Tick => 0, .Present => 1, .Drop => 2, .Down => 3, .Up => 4, .Cancel => 5,
+        .Suspend => 6, .Resume => 7, .Disconnect => 8, .Reconnect => 9, .Reply => 10,
+    }
+}
+
+priv fn encode(rule: u32, start: [u32], events: [targets.Event]) -> Vec<u32> {
+    let words = Vec.new<u32>()
+    for w in [VERSION, VIEW.width, VIEW.height, VIEW.scale, rule, events.len().to_u32()] { words.push(w) }
+    for w in start { words.push(w) }
+    for e in events {
+        let modal: u32 = if e.modal { 1 } else { 0 }
+        for w in [e.tick, kind_code(e.kind), e.frame, modal, e.pointer, e.x, e.y, e.request, e.target] {
+            words.push(w)
+        }
+    }
+    words
+}
+
+priv fn zeros(n: u64) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(n)
+    for _ in 0..n { words.push(0) }
+    words
+}
+
+priv fn send(input: [u32], output_len: u64) -> Played {
+    let output = zeros(output_len)
+    let code = replay(input, mut output)
+    Played { code, output }
+}
+
+priv fn batch(rule: u32, start: [u32], events: [targets.Event]) -> Played {
+    send(encode(rule, start, events), 10 + 12 * events.len())
+}
+
+priv fn code_from(start: [u32], events: [targets.Event]) -> u32 { batch(0, start, events).code }
+
+priv fn first() -> [u32; 10] { [0, 0, 0, 0, 0, 0, 1, 0, 0, 0] }
+
+/// Covers every kind except Reply, with offline, modal, suspended and cancelled presses.
+priv fn session() -> Vec<targets.Event> {
+    [
+        touch(0, .Down, 1, AT_B), show(1, 1, false), touch(2, .Down, 1, AT_B),
+        touch(2, .Down, 1, AT_A), on(3, .Tick), touch(4, .Up, 1, AT_B),
+        touch(5, .Down, 1, AT_A), touch(6, .Up, 1, AT_A), on(7, .Disconnect),
+        touch(8, .Down, 1, AT_A), touch(9, .Up, 1, AT_A), on(10, .Reconnect),
+        show(11, 2, true), touch(12, .Down, 2, AT_B), show(13, 3, false),
+        touch(14, .Down, 3, AT_A), on(15, .Suspend), touch(16, .Up, 3, AT_A),
+        on(17, .Resume), on(18, .Cancel), touch(19, .Down, 3, AT_A), on(20, .Cancel),
+        targets.Event { tick: 21, kind: .Drop, frame: 4 }, touch(22, .Down, 3, 0),
+        touch(23, .Down, 3, AT_A), show(24, 5, true), show(25, 6, false),
+    ]
+}
+
+/// Checks the whole output against the engine, with no wire code on the expected side
+/// except the enum codes, which have their own test.
+priv fn matches_engine(rule: targets.Rule, events: [targets.Event], output: [u32]) -> bool {
+    let w = targets.open(VIEW)
+    for i in 0..events.len() {
+        let s = w.step(events[i], rule)
+        let at = 10 + 12 * i
+        let digest = output[at + 10].to_u64() + output[at + 11].to_u64() * 4294967296
+        if output[at] != status_code(s.status) || output[at + 1] != reason_code(s.reason) { return false }
+        if output[at + 2] != s.hit || output[at + 3] != s.activated { return false }
+        if output[at + 4] != s.request || output[at + 5] != s.target { return false }
+        if output[at + 6] != w.ui.frame || output[at + 7] != w.ui.held { return false }
+        if output[at + 8] != w.pending || output[at + 9] != w.acknowledged { return false }
+        if digest != w.digest() { return false }
+    }
+    output[0] == w.ui.frame && output[2] == w.ui.held && output[3] == w.ui.pointer &&
+        output[5] == w.tick && output[7] == w.issued && output[8] == w.pending
+}
+
+/// Runs both halves through checkpoint words and compares them with one direct batch.
+priv fn split_agrees(rule: u32, events: [targets.Event], cut: u64) -> bool {
+    let whole = batch(rule, first(), events)
+    let head = batch(rule, first(), events[0..cut])
+    if whole.code != 0 || head.code != 0 { return false }
+    let tail = batch(rule, head.output[0..10], events[cut..events.len()])
+    if tail.code != 0 || tail.output[0..10] != whole.output[0..10] { return false }
+    let middle = 10 + 12 * cut
+    head.output[10..middle] == whole.output[10..middle] &&
+        tail.output[10..tail.output.len()] == whole.output[middle..whole.output.len()]
+}
+
+test "an empty batch returns its checkpoint" {
+    let played = batch(0, first(), [])
+    assert played.code == 0
+    assert played.output == first()
+}
+
+test "wire codes follow declaration order" {
+    let kinds: [targets.Kind; 11] = [
+        .Tick, .Present, .Drop, .Down, .Up, .Cancel, .Suspend, .Resume, .Disconnect, .Reconnect, .Reply,
+    ]
+    for i in 0..kinds.len() { assert kind_from(i.to_u32()) == Option.Some(kinds[i]) }
+    assert kind_from(11).is_none()
+    let statuses: [targets.Status; 6] = [.Ok, .BadTime, .BadEvent, .BadReply, .Offline, .Pending]
+    for i in 0..statuses.len() { assert status_code(statuses[i]) == i.to_u32() }
+    let reasons: [rend.Reason; 13] = [
+        .Idle, .Presented, .Dropped, .Pressed, .Activated, .Cancelled, .Miss, .Blocked,
+        .Stale, .Busy, .Suspended, .Resumed, .Invalid,
+    ]
+    for i in 0..reasons.len() { assert reason_code(reasons[i]) == i.to_u32() }
+    let faults: [Fault; 8] = [.Shape, .Version, .Header, .Checkpoint, .Event, .Time, .Reply, .Exhausted]
+    for i in 0..faults.len() { assert faults[i].code() == i.to_u32() + 1 }
+}
+
+test "each row matches the engine under both rules" {
+    let events = session()
+    let working = batch(0, first(), events)
+    let faulty = batch(1, first(), events)
+    assert working.code == 0
+    assert faulty.code == 0
+    assert matches_engine(.Working, events, working.output)
+    assert matches_engine(.Faulty, events, faulty.output)
+    assert working.output != faulty.output
+}
+
+test "a split at any event matches the direct run" {
+    let events = session()
+    for cut in 0..=events.len() {
+        assert split_agrees(0, events, cut)
+        assert split_agrees(1, events, cut)
+    }
+}
+
+test "a held press survives a checkpoint and a rule switch" {
+    let head = batch(0, first(), [show(1, 1, false), touch(2, .Down, 1, AT_B)])
+    assert head.code == 0
+    assert head.output[0..10] == [1, 0, targets.B, 7, 0, 2, 1, 0, 0, 0]
+    let release = [touch(3, .Up, 1, AT_B)]
+    let working = batch(0, head.output[0..10], release)
+    let faulty = batch(1, head.output[0..10], release)
+    assert working.code == 0
+    assert faulty.code == 0
+    // status, reason, hit, activated, request, target
+    assert working.output[10..16] == [0, 4, targets.B, targets.B, 1, targets.B]
+    assert faulty.output[10..16] == [0, 4, targets.B, targets.B, 1, targets.A]
+}
+
+test "a reply can arrive after a checkpoint" {
+    let sent = batch(1, first(), [
+        show(1, 1, false), touch(2, .Down, 1, AT_B), touch(3, .Up, 1, AT_B), on(4, .Disconnect),
+    ])
+    assert sent.code == 0
+    let saved = sent.output[0..10]
+    assert saved == [1, 0, 0, 0, 0, 4, 0, 1, targets.A, 0]
+    assert code_from(saved, [reply(5, 1, targets.A)]) == Fault.Reply.code()
+    assert code_from(saved, [on(5, .Reconnect), reply(6, 1, targets.B)]) == Fault.Reply.code()
+    assert code_from(saved, [on(5, .Reconnect), reply(6, 2, targets.A)]) == Fault.Reply.code()
+    // The working rule still settles the request that the faulty rule sent.
+    let done = batch(0, saved, [on(5, .Reconnect), reply(6, 1, targets.A)])
+    assert done.code == 0
+    assert done.output[0..10] == [1, 0, 0, 0, 0, 6, 1, 1, 0, targets.A]
+    assert code_from(done.output[0..10], [reply(7, 1, targets.A)]) == Fault.Reply.code()
+}
+
+test "a restored modal still blocks" {
+    let head = batch(0, first(), [show(1, 1, true)])
+    assert head.code == 0
+    assert head.output[1] == 1
+    let tail = batch(0, head.output[0..10], [touch(2, .Down, 1, AT_B)])
+    assert tail.code == 0
+    assert tail.output[11] == reason_code(.Blocked)
+}
+
+test "malformed buffers and headers are refused" {
+    let good = encode(0, first(), [on(1, .Tick)])
+    assert send(good, 22).code == 0
+    assert send([], 0).code == Fault.Shape.code()
+    assert send(good[0..15], 22).code == Fault.Shape.code()
+    assert send(good[0..24], 22).code == Fault.Shape.code()
+    assert send(good, 21).code == Fault.Shape.code()
+    assert send(good, 23).code == Fault.Shape.code()
+    let long = good.clone()
+    long.push(0)
+    assert send(long, 22).code == Fault.Shape.code()
+    // word, value, fault
+    let edits: [(u32, u32, Fault); 9] = [
+        (0, 0, .Version), (0, 2, .Version), (1, 0, .Header), (2, 16385, .Header), (3, 9, .Header),
+        (4, 2, .Header), (5, 0, .Shape), (5, 65537, .Shape), (5, 0xffffffff, .Shape),
+    ]
+    for edit in edits {
+        let bad = good.clone()
+        bad[edit.0.to_u64()] = edit.1
+        assert send(bad, 22).code == edit.2.code()
+    }
+}
+
+test "unreachable checkpoints are refused" {
+    let bad: [[u32; 10]; 20] = [
+        [1, 2, 0, 0, 0, 0, 1, 0, 0, 0], // modal is not a boolean
+        [1, 0, 0, 0, 2, 0, 1, 0, 0, 0], // suspended is not a boolean
+        [1, 0, 0, 0, 0, 0, 2, 0, 0, 0], // connected is not a boolean
+        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0], // modal before any frame
+        [0, 0, 1, 7, 0, 0, 1, 0, 0, 0], // held before any frame
+        [0, 0, 0, 0, 0, 0, 1, 1, 1, 0], // pending before any frame
+        [0, 0, 0, 0, 0, 0, 1, 1, 0, 1], // acknowledged before any frame
+        [1, 0, 1, 0, 0, 0, 1, 0, 0, 0], // held without a pointer
+        [1, 0, 0, 7, 0, 0, 1, 0, 0, 0], // pointer without a hold
+        [1, 0, 3, 7, 0, 0, 1, 0, 0, 0], // the modal cannot be held
+        [1, 0, 4, 7, 0, 0, 1, 0, 0, 0], // no such control
+        [1, 0, 1, 7, 1, 0, 1, 0, 0, 0], // held while suspended
+        [1, 1, 1, 7, 0, 0, 1, 0, 0, 0], // held under a modal
+        [1, 0, 0, 0, 0, 0, 1, 0, 1, 0], // pending but never issued
+        [1, 0, 0, 0, 0, 0, 1, 1, 0, 0], // issued, then neither pending nor acknowledged
+        [1, 0, 0, 0, 0, 0, 1, 1, 1, 1], // acknowledged before the first reply
+        [1, 0, 0, 0, 0, 0, 1, 2, 1, 0], // a second request with no first reply
+        [1, 0, 0, 0, 0, 0, 1, 1, 3, 0], // pending on the modal
+        [1, 0, 0, 0, 0, 0, 1, 1, 0, 9], // acknowledged an unknown control
+        [1, 0, 0, 0, 0, 0, 1, 0xffffffff, 0, 1], // no request number left
+    ]
+    for start in bad { assert code_from(start, []) == Fault.Checkpoint.code() }
+}
+
+test "a control outside the view cannot be held" {
+    let input = encode(0, [1, 0, targets.B, 7, 0, 0, 1, 0, 0, 0], [])
+    assert send(input, 10).code == 0
+    input[1] = 120
+    assert send(input, 10).code == Fault.Checkpoint.code()
+}
+
+test "bad events are refused" {
+    let shown = show(5, 1, false)
+    assert code_from(first(), [shown, on(4, .Tick)]) == Fault.Time.code()
+    assert code_from(first(), [shown, show(6, 1, false)]) == Fault.Event.code()
+    assert code_from(first(), [shown, targets.Event { x: 1, ..on(6, .Tick) }]) == Fault.Event.code()
+    assert code_from(first(), [shown, targets.Event { tick: 6, kind: .Down, frame: 1 }]) == Fault.Event.code()
+    assert code_from(first(), [reply(1, 1, 1)]) == Fault.Reply.code()
+    let input = encode(0, first(), [on(1, .Tick)])
+    input[17] = 11
+    assert send(input, 22).code == Fault.Event.code()
+    input[17] = 0
+    input[19] = 2
+    assert send(input, 22).code == Fault.Event.code()
+}
+
+test "the last request number is refused, not overflowed" {
+    let press = [touch(1, .Down, 1, AT_A), touch(2, .Up, 1, AT_A)]
+    let near = batch(0, [1, 0, 0, 0, 0, 0, 1, 0xfffffffd, 0, 1], press)
+    assert near.code == 0
+    assert near.output[7] == 0xfffffffe
+    assert code_from(near.output[0..10], [on(3, .Tick)]) == 0
+    assert code_from([1, 0, 0, 0, 0, 0, 1, 0xfffffffe, 0, 1], press) == Fault.Exhausted.code()
+}
+
+/// An all-zero event is a tick at time 0, so only the header and checkpoint need values.
+priv fn ticks(count: u32) -> Vec<u32> {
+    let words = zeros(event_at(count))
+    words[0] = VERSION
+    words[1] = VIEW.width
+    words[2] = VIEW.height
+    words[3] = VIEW.scale
+    words[5] = count
+    words[12] = 1
+    words
+}
+
+test "a batch holds 65536 events" {
+    let input = ticks(65536)
+    input[event_at(65535)] = 9
+    let full = send(input, row_at(65536))
+    assert full.code == 0
+    assert full.output[5] == 9
+}
+
+test "a batch over the event limit is refused" {
+    assert send(ticks(65537), row_at(65537)).code == Fault.Shape.code()
+}
+
+/// Draws a valid event from the live state, so long runs reach deep states.
+priv fn draw(mut t: std.Tape, w: targets.World) -> targets.Event {
+    let tick = w.tick + t.pick(2).to_u32()
+    let x = t.pick(4).to_u32() * AT_A / 2 + AT_A / 2
+    match t.pick(10) {
+        0 => show(tick, w.ui.frame + 1, t.pick(3) == 0),
+        1 | 2 => touch(tick, .Down, std.num.max(w.ui.frame, 1), x),
+        3 | 4 => touch(tick, .Up, std.num.max(w.ui.frame, 1), x),
+        5 => on(tick, .Cancel),
+        6 => on(tick, if t.pick(2) == 0 { .Suspend } else { .Resume }),
+        7 => on(tick, if t.pick(3) == 0 { .Disconnect } else { .Reconnect }),
+        8 => if w.connected && w.pending != 0 { reply(tick, w.issued, w.pending) } else { on(tick, .Tick) },
+        _ => on(tick, .Tick),
+    }
+}
+
+test "generated sessions match the engine and split anywhere" (seed: u64, mut t: std.Tape) {
+    let faulty = t.pick(2) == 1
+    let rule: targets.Rule = if faulty { .Faulty } else { .Working }
+    let code: u32 = if faulty { 1 } else { 0 }
+    let w = targets.open(VIEW)
+    let events = Vec.new<targets.Event>()
+    for _ in 0..48 {
+        let event = draw(mut t, w)
+        w.step(event, rule)
+        events.push(event)
+    }
+    let whole = batch(code, first(), events)
+    assert whole.code == 0
+    assert matches_engine(rule, events, whole.output)
+    assert split_agrees(code, events, t.pick(49))
+}

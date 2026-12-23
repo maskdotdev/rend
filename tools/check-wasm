@@ -1,0 +1,21 @@
+#!/bin/sh
+# Builds the targets sample for WebAssembly and checks it against native recordings.
+# Needs Node 20+, and a wasm32-capable clang and wasm-ld on PATH or in BLOOD_CLANG and BLOOD_WASM_LD.
+set -eu
+
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+
+node=${NODE:-node}
+if ! command -v "$node" >/dev/null 2>&1; then
+    echo "check-wasm: '$node' not found; install Node 20+ or set NODE to its path" >&2
+    exit 2
+fi
+
+./rend build
+mkdir -p .rend
+if ! ./rend blood build guest.run --release --target wasm32-unknown-unknown --emit cdylib -o .rend/targets.wasm; then
+    echo "check-wasm: guest build failed; for toolchain errors, point BLOOD_CLANG and BLOOD_WASM_LD at an LLVM with wasm32" >&2
+    exit 1
+fi
+
+exec "$node" tools/check-wasm.mjs ./rend .rend/targets.wasm

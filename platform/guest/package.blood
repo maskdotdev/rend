@@ -1,0 +1,1 @@
+Package { name: "guest", caps: [], entry: "guest.run", deps: [Dep { name: "rend" }, Dep { name: "targets" }], ffi: Ffi { symbols: ["rend_run"] } }
