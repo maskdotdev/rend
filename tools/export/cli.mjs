@@ -27,14 +27,15 @@ Create standalone, offline games. The default is a single playable web page.
   --json            report the artifact paths, sizes and file hashes
   --verbose         show compiler and packaging output
 
-Build Linux on Linux and Apple apps on macOS. Android uses a local test key.
+Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
+Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const state = join(root, ".rend/export")
 const MiB = 1 << 20
 const platforms = {
-  web: ["wasm32"], macos: [process.arch, "arm64", "x64"], linux: [process.arch],
+  web: ["wasm32"], macos: [process.arch, "arm64", "x64"], linux: [process.arch, "arm64", "x64"],
   windows: ["x64", "arm64"], android: ["arm64"], "ios-simulator": ["arm64"], ios: ["arm64"],
 }
 

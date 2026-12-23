@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packages one game for Linux or Windows: a stripped executable beside its game folder.
-# Linux builds natively. Windows cross-builds with the preview's pinned toolchain.
+# Linux can use its native or a GNU cross compiler. Windows uses the preview's pinned toolchain.
 # Called by ./rend export, which supplies REND_*, SDL_SOURCE and WAMR_SOURCE.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/../.."
@@ -21,10 +21,18 @@ if command -v ninja >/dev/null; then generator=Ninja; fi
 
 case $REND_TARGET in
     linux)
-        host="$(uname -s) $(uname -m)"
-        [ "$host" = "Linux $cpu" ] || die "Linux $REND_ARCH builds need a Linux $cpu host, not $host"
+        [ "$(uname -s)" = Linux ] || die 'Build a Linux export on Linux.'
         prefix='' suffix=''
         set -- -DCMAKE_EXE_LINKER_FLAGS_MINSIZEREL=-s
+        if [ "$(uname -m)" != "$cpu" ]; then
+            # Restrict library discovery to the requested architecture, including SDL's optional drivers.
+            triple=$cpu-linux-gnu
+            prefix=$(command -v "$triple-gcc") || die "Install $triple-gcc and target OpenGL and X11 development files."
+            command -v "$triple-g++" >/dev/null || die "Install $triple-g++."
+            export PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="/usr/lib/$triple/pkgconfig:/usr/share/pkgconfig"
+            set -- "$@" -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR="$cpu" \
+                -DCMAKE_C_COMPILER="$prefix" -DCMAKE_CXX_COMPILER="$triple-g++"
+        fi
         ;;
     windows)
         . ./tools/lib/mingw.sh
