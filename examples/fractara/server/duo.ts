@@ -87,12 +87,17 @@ export class Duo {
 
   private make(world: SharedWorld) {
     const pair: Pair = new Pair(world, this.catalog, (player, notice) => {
-      if (pair === this.active && !this.staged) return this.emit(player, world.id, notice);
+      const key = `${player}-${notice.tag}`;
+      if (pair === this.active && !this.staged) {
+        // A newer value can arrive before resume's next turn.
+        this.deferred.get(pair)?.delete(key);
+        return this.emit(player, world.id, notice);
+      }
       // Ignore a new pair's initial join. Its two clients restore their own
       // saved frames. Keep real updates received while a switch is in flight.
       if (pair !== this.original && pair !== this.staged?.alternate.pair) return;
       const updates = this.deferred.get(pair) ?? new Map<string, [Player, Notice]>();
-      updates.set(`${player}-${notice.tag}`, [player, notice]);
+      updates.set(key, [player, notice]);
       this.deferred.set(pair, updates);
     }, this.parts);
     return pair;
@@ -115,7 +120,11 @@ export class Duo {
   }
 
   async leave(player: Player) {
+    // A replacement browser must never inherit the old browser's vote to switch.
+    if (this.staged) this.abort();
     this.attached.delete(player);
+    const updates = this.deferred.get(this.active);
+    if (updates) for (const [key, [owner]] of updates) if (owner === player) updates.delete(key);
     await this.active.leave(player);
   }
 
@@ -241,28 +250,31 @@ export class Duo {
     const { action, alternate } = staged;
     const report = await this.describe(alternate);
     if (!report.originalUnchanged || !report.branch) throw Error("The original world changed before activation.");
+    const prefix = (action === "branch" ? alternate.pair : this.original).checkpoint();
     if (action === "branch") {
       checkRestore(this.saved!, alternate.pair, report.branch);
       this.alternate = alternate;
     } else {
-      this.original.checkpoint();
       this.alternate = undefined;
       this.retire(alternate.pair);
     }
     this.staged = undefined;
-    const prefix = this.active.checkpoint();
     for (const p of PLAYERS) this.attached.set(p, prefix.seats[p].lastSerial);
     this.resume(this.active);
     if (action === "branch") return report;
     return { ...report, active: "original", branch: null, matched: undefined };
   }
 
+  private abort() {
+    if (this.staged?.action === "branch") this.retire(this.staged.alternate.pair);
+    this.staged = undefined;
+    this.resume(this.active);
+  }
+
   async control(action: Control, views?: Views) {
     if (action === "worlds") return this.describe();
     if (action === "abort") {
-      if (this.staged?.action === "branch") this.retire(this.staged.alternate.pair);
-      this.staged = undefined;
-      this.resume(this.active);
+      this.abort();
       return this.describe();
     }
     if (action === "commit") return this.commit();
@@ -270,7 +282,8 @@ export class Duo {
     if (!views) throw Error("Missing client views.");
     if (action === "checkpoint") return this.capture(views);
     if (action === "branch") return this.branch(views);
-    return this.back(views);
+    if (action === "return") return this.back(views);
+    throw Error("Unknown world command.");
   }
 
   async close() {

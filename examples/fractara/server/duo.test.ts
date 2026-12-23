@@ -220,6 +220,43 @@ class Table {
 /** Parked facts and closed worlds follow a switch in the background. */
 const nextTurn = () => new Promise<void>((done) => setImmediate(done));
 
+test("a browser leaving cancels either direction of an uncommitted switch", async () => {
+  const table = await Table.start();
+  const { duo, rooms } = table;
+  await table.save();
+  for (const action of ["branch", "return"] as const) {
+    await table.prepare(action);
+    await duo.leave("web");
+    await expect(duo.control("commit")).rejects.toThrow("no prepared");
+    expect((await duo.control("worlds")).active).toBe(action === "branch" ? "original" : "branch");
+    await duo.join("web", 0);
+    if (action === "branch") await table.branch();
+    else await table.back();
+  }
+  await nextTurn();
+  expect(rooms.slice(1).filter(({ open }) => open)).toHaveLength(0);
+  await table.finish(rooms[0]);
+});
+
+test("a new fact after a switch supersedes the same fact received during it", async () => {
+  const table = await Table.start();
+  await table.save();
+  await table.prepare("branch");
+  const branch = table.rooms[1];
+  const changeHealth = () => {
+    branch.life--;
+    for (const send of branch.links) send({ topic: "t", event: "state_update", payload: {} });
+  };
+  changeHealth();
+  await table.duo.control("commit");
+  for (const player of PLAYERS) table.clients[player].world = branch.id;
+  table.notices.length = 0;
+  changeHealth();
+  await nextTurn();
+  expect(table.notices.filter(n => n.tag === Tag.LIFE).map(n => n.value)).toEqual([branch.life, branch.life]);
+  await table.finish(branch);
+});
+
 test("a checkpoint can be branched again after the original plays on", async () => {
   const table = await Table.start();
   const { duo, rooms, open } = table;

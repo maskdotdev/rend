@@ -56,7 +56,14 @@ export async function prepare({ root, enqueue, duo = false }) {
     if (tag === 10 && value > 0) seat.pickup = call
     if (tag === 1) seat.pickup = null
     enqueue(async () => {
-      if (seat.client.closed || seat.stalled || seat.lane !== lane) return
+      if (seat.client.closed || seat.lane !== lane) return
+      // Either player can start a fresh hunt. The first complete snapshot
+      // also recovers a partner who missed an earlier fact.
+      if (tag === 1) {
+        seat.stalled = false
+        seat.error = null
+      }
+      if (seat.stalled) return
       if (tag === 8 && Number.isFinite(expiresAtMs)) {
         call.pointer = Math.max(0, Math.ceil((expiresAtMs - Date.now()) * 0.06))
       }
@@ -94,7 +101,6 @@ export async function prepare({ root, enqueue, duo = false }) {
     }
     if (reply.notice) {
       if (reply.world) seat.world = reply.world
-      if (reply.notice.tag === 1) seat.error = null
       fact(seat, reply.notice)
     }
   })
