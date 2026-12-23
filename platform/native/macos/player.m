@@ -5,6 +5,9 @@
 #include "../bridge.h"
 #include "window.h"
 #include "cartridge.h"
+#ifdef REND_LIGHT
+#include "light.h"
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -20,8 +23,6 @@ extern int32_t blood_last_trap_code(void);
 extern const char *blood_last_trap_msg(void);
 
 static Game *game;
-static Renderer *renderer;
-static bool previewing; // The renderer has yet to show its first frame.
 
 static uint32_t frames[2][REND_WORDS];
 static uint32_t *shown = frames[0], *next = frames[1]; // The published frame, and space for a candidate.
@@ -88,6 +89,57 @@ void rp_report(uint32_t code) {
     }
 }
 
+// Screen
+
+static bool bundle_path(char *path, NSString *name) {
+    NSString *file = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:[@"game" stringByAppendingPathComponent:name]];
+    if ([file getFileSystemRepresentation:path maxLength:REND_PATH]) return true;
+    snprintf(error, sizeof error, "the path of the game's folder is too long");
+    return false;
+}
+
+#ifdef REND_LIGHT
+static bool open_screen(void) {
+    char atlas[REND_PATH];
+    return bundle_path(atlas, @"atlas.r8") && light_open(atlas, error);
+}
+
+static bool present(void) {
+    @autoreleasepool { return light_present(shown, error); }
+}
+#else
+static Renderer *renderer;
+static bool previewing; // The renderer has yet to show its first frame.
+
+// The renderer checks its first frame in full, so that one is a preview until it is on screen.
+static bool open_screen(void) {
+    Assets assets = {.material = REND_MATERIAL};
+    if (!bundle_path(assets.vertex, @"stage.vert") || !bundle_path(assets.fragment, @"stage.frag") ||
+        !bundle_path(assets.atlas, @"atlas.png")) return false;
+    renderer = renderer_create(error);
+    if (!renderer || !renderer_prepare(renderer, &assets, error)) return false;
+    renderer_preview(renderer);
+    previewing = true;
+    return true;
+}
+
+static bool present(void) {
+    int width, height;
+    if (!window_size(&width, &height)) {
+        snprintf(error, sizeof error, "the window has no size");
+        return false;
+    }
+    if (!renderer_draw(renderer, shown, width, height, NULL, error)) return false;
+    if (!window_swap()) {
+        snprintf(error, sizeof error, "the window did not take a frame");
+        return false;
+    }
+    if (previewing) renderer_commit(renderer);
+    previewing = false;
+    return true;
+}
+#endif
+
 // Frames
 
 uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, uint32_t *header, size_t capacity) {
@@ -110,19 +162,7 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
 }
 
 uint32_t rp_show(void) {
-    int width, height;
-    if (!shown[0]) return 0; // An early resize can precede the first frame.
-    if (!window_size(&width, &height)) {
-        snprintf(error, sizeof error, "the window has no size");
-        return 0;
-    }
-    if (!renderer_draw(renderer, shown, width, height, NULL, error)) return 0;
-    if (!window_swap()) {
-        snprintf(error, sizeof error, "the window did not take a frame");
-        return 0;
-    }
-    if (previewing) renderer_commit(renderer);
-    previewing = false;
+    if (!shown[0] || !present()) return 0; // An early resize can precede the first frame.
     update_title();
     return 1;
 }
@@ -205,27 +245,15 @@ void rp_reject(void) {
 
 // Lifetime
 
-static bool bundle_path(char *path, NSString *name) {
-    NSString *file = [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:[@"game" stringByAppendingPathComponent:name]];
-    if ([file getFileSystemRepresentation:path maxLength:REND_PATH]) return true;
-    snprintf(error, sizeof error, "the path of the game's folder is too long");
-    return false;
-}
-
-// The renderer checks its first frame in full, so that one is a preview until it is on screen.
 static bool start(void) {
-    Assets assets = {.material = REND_MATERIAL};
-    char module[REND_PATH];
-    if (!bundle_path(assets.vertex, @"stage.vert") || !bundle_path(assets.fragment, @"stage.frag") ||
-        !bundle_path(assets.atlas, @"atlas.png") || !bundle_path(module, @"game.wasm")) return false;
-    renderer = renderer_create(error);
-    if (!renderer || !renderer_prepare(renderer, &assets, error)) return false;
-    renderer_preview(renderer);
-    previewing = true;
-    game = game_load(module, error);
-    if (!game) return false;
-    open_saves(); // A game with nowhere to save still plays.
-    return true;
+    @autoreleasepool { // What loading leaves behind would otherwise last as long as the game.
+        char module[REND_PATH];
+        if (!bundle_path(module, @"game.wasm") || !open_screen()) return false;
+        game = game_load(module, error);
+        if (!game) return false;
+        open_saves(); // A game with nowhere to save still plays.
+        return true;
+    }
 }
 
 int main(void) {
@@ -242,7 +270,9 @@ int main(void) {
             show_fatal(error);
         }
         game_destroy(game);
+#ifndef REND_LIGHT
         renderer_destroy(renderer);
+#endif
         if (opened) window_close();
         return failed;
     }

@@ -1,10 +1,15 @@
 // The macOS window, its GL context and what the system reports about them. Main thread only.
+// REND_LIGHT draws with light.m instead, in a bare window with shortcuts for a title bar and menus.
 #include "window.h"
 #include "../bridge.h"
 #include "../../desktop/stage.h"
 #import <Carbon/Carbon.h> // Key codes and the quit event. Nothing here links Carbon.
 #import <Cocoa/Cocoa.h>
+#ifdef REND_LIGHT
+#include "light.h"
+#else
 #import <QuartzCore/CADisplayLink.h>
+#endif
 #include <stdio.h>
 #include <time.h>
 
@@ -17,15 +22,22 @@
 static Host *host; // AppKit's delegate references are weak.
 static NSWindow *window;
 static Stage *stage;
+#ifdef REND_LIGHT
+static NSPoint grip; // Where a drag holds the window, from its bottom left.
+static bool dragging;
+#else
 static NSOpenGLContext *context;
 static CADisplayLink *display_link API_AVAILABLE(macos(14.0));
 static NSRunLoopMode const present_mode = @"RendPresent";
 static bool ready;
+#endif
 
 static uint32_t pending[RP_DISPLAY]; // Oldest first, each fact at most once, so it cannot overflow.
 static size_t pending_count;
 static bool dispatching;  // Inside sendEvent:, which AppKit holds while it tracks a menu or a resize.
 static bool out_of_sight; // As last told.
+static const NSEventModifierFlags shortcut_keys =
+    NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
 static void sync_display(void);
 
 // Facts
@@ -56,48 +68,125 @@ static void update_sight(void) {
     bool hidden = NSApp.hidden || window.miniaturized || !(window.occlusionState & NSWindowOcclusionStateVisible);
     if (hidden == out_of_sight) return;
     out_of_sight = hidden;
+#ifndef REND_LIGHT
     if (@available(macOS 14.0, *)) display_link.paused = hidden;
+#endif
     tell(hidden ? RP_HIDE : RP_SHOW);
 }
 
 static void resized(void) {
-    [context update]; // The surface does not follow its view otherwise.
+    // The surface does not follow its view otherwise.
+#ifdef REND_LIGHT
+    light_resize();
+#else
+    [context update];
+#endif
     tell(RP_DAMAGE);
     // Blood cannot run until AppKit lets go of a resize, so the last frame has to fill in.
     if (dispatching && stage.inLiveResize && !out_of_sight) rp_show();
 }
 
+#ifdef REND_LIGHT
+// Sizes are whole steps of a fifth of the stage, so the window always has the shape of the picture.
+enum { STEP_W = STAGE_W / 5, STEP_H = STAGE_H / 5, FIRST_STEPS = 6, LEAST_STEPS = 2 };
+
+// The nearest frame to the one asked for that is all inside the area, if any fits.
+static NSRect fit_frame(CGFloat steps, NSPoint center, NSRect area) {
+    steps = MAX(LEAST_STEPS, floor(MIN(steps, MIN(area.size.width / STEP_W, area.size.height / STEP_H))));
+    CGFloat w = steps * STEP_W, h = steps * STEP_H;
+    return NSMakeRect(MAX(NSMinX(area), MIN(floor(center.x - w / 2), NSMaxX(area) - w)),
+                      MAX(NSMinY(area), MIN(floor(center.y - h / 2), NSMaxY(area) - h)), w, h);
+}
+
+static void change_size(int steps) {
+    NSScreen *screen = window.screen ?: NSScreen.screens.firstObject; // Its own display may be gone.
+    if (!screen) return;
+    NSRect old = window.frame, frame = fit_frame(old.size.width / STEP_W + steps,
+                                                 NSMakePoint(NSMidX(old), NSMidY(old)), screen.visibleFrame);
+    dragging = false; // The grip may no longer be inside.
+    if (!NSEqualRects(frame, old)) [window setFrame:frame display:NO];
+}
+
+// Brings the window back into view after a display changes. During a drag it is already under the pointer.
+static void sync_display(void) {
+    if (!dragging) change_size(0);
+}
+
+static void grab(NSEvent *event) {
+    grip = event.locationInWindow;
+    dragging = true;
+}
+
+static void drag(void) {
+    NSPoint mouse = NSEvent.mouseLocation;
+    if (dragging) [window setFrameOrigin:NSMakePoint(mouse.x - grip.x, mouse.y - grip.y)];
+}
+
+static void on_shortcut(NSEvent *event) {
+    NSEventModifierFlags held = event.modifierFlags & shortcut_keys;
+    if (!held && event.keyCode == kVK_Escape) tell(RP_QUIT);
+    if (held != NSEventModifierFlagCommand) return;
+    NSString *key = event.characters; // As in a menu. Some layouts change while Command is down.
+    switch (key.length ? [key characterAtIndex:0] : 0) {
+    case 'Q': case 'q':
+    case 'W': case 'w': tell(RP_QUIT); break;
+    case 'H': case 'h': [NSApp hide:nil]; break;
+    case '=': // The same key without Shift.
+    case '+': change_size(1); break;
+    case '-': change_size(-1); break;
+    }
+}
+#endif
+
 // Read before AppKit sees them. It keeps the release of a key from the window while Command is down.
 static void on_key(NSEvent *event) {
     bool down = event.type == NSEventTypeKeyDown;
-    NSEventModifierFlags shortcut = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
-    if (down && (event.ARepeat || (event.modifierFlags & shortcut) || event.window != window)) return;
+    if (down && (event.ARepeat || event.window != window)) return;
+#ifdef REND_LIGHT
+    if (down) on_shortcut(event);
+#endif
+    if (down && (event.modifierFlags & shortcut_keys)) return;
     switch (event.keyCode) {
     case kVK_Space: tell(down ? RP_SPACE_DOWN : RP_SPACE_UP); break;
     case kVK_UpArrow: tell(down ? RP_UP_DOWN : RP_UP_UP); break;
     default:
         // R is a letter, so follow the current layout (including Dvorak).
-        if (down && [event.charactersIgnoringModifiers.lowercaseString isEqualToString:@"r"]) tell(RP_RESTART);
+        if (down) {
+            NSString *key = event.charactersIgnoringModifiers;
+            if ([key isEqualToString:@"r"] || [key isEqualToString:@"R"]) tell(RP_RESTART);
+        }
         break;
     }
 }
 
 static void dispatch(NSEvent *event) {
     dispatching = true;
-    if (event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp) on_key(event);
-    [NSApp sendEvent:event];
+    bool key = event.type == NSEventTypeKeyDown || event.type == NSEventTypeKeyUp;
+    if (key) on_key(event);
+#ifdef REND_LIGHT
+    // This window has no menus or text fields. Never route gameplay keys through the text input system.
+    if (!key)
+#endif
+        [NSApp sendEvent:event];
     dispatching = false;
 }
 
 @implementation Stage
 - (BOOL)isOpaque { return YES; }
 - (BOOL)acceptsFirstResponder { return YES; }
-- (BOOL)wantsUpdateLayer { return YES; } // GL draws here, so AppKit needs no bitmap of its own.
+- (BOOL)wantsUpdateLayer { return YES; } // The game draws here, so AppKit needs no bitmap of its own.
 - (void)updateLayer { tell(RP_DAMAGE); }
 - (void)keyDown:(NSEvent *)event { (void)event; } // An unhandled key beeps.
 // The title bar and resize edges take their own clicks, and so does the click that activates the window.
 // The view that got the press also gets its release, wherever that is.
 - (void)mouseDown:(NSEvent *)event {
+#ifdef REND_LIGHT
+    dragging = false; // The last release can get lost.
+    if (event.modifierFlags & shortcut_keys) {
+        grab(event);
+        return;
+    }
+#endif
     int width, height;
     if (!window_size(&width, &height)) return;
     StageRect area = stage_viewport((StagePoint){STAGE_W, STAGE_H}, width, height);
@@ -106,11 +195,19 @@ static void dispatch(NSEvent *event) {
     CGFloat x = p.x - area.x, y = height - p.y - area.y;
     if (x >= 0 && x < area.w && y >= 0 && y < area.h) tell(RP_MOUSE_DOWN);
 }
+#ifdef REND_LIGHT
+// Blood ignores the release that ends a drag, because no press came before it.
+- (void)mouseUp:(NSEvent *)event { (void)event; dragging = false; tell(RP_MOUSE_UP); }
+- (void)mouseDragged:(NSEvent *)event { (void)event; drag(); }
+- (void)rightMouseDown:(NSEvent *)event { grab(event); }
+- (void)rightMouseDragged:(NSEvent *)event { (void)event; drag(); }
+- (void)rightMouseUp:(NSEvent *)event { (void)event; dragging = false; }
+#else
 - (void)mouseUp:(NSEvent *)event { (void)event; tell(RP_MOUSE_UP); }
+#endif
 @end
 
 @implementation Host
-- (void)refresh:(id)sender { (void)sender; ready = true; }
 // Blood saves and then returns from rp_run(), so AppKit must never exit the process itself.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     (void)app;
@@ -135,12 +232,16 @@ static void dispatch(NSEvent *event) {
 - (void)windowDidChangeOcclusionState:(NSNotification *)note { (void)note; update_sight(); }
 
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; tell(RP_BLUR); }
-- (void)menuOpened:(NSNotification *)note { (void)note; tell(RP_BLUR); } // An open menu swallows releases.
 
 - (void)windowDidResize:(NSNotification *)note { (void)note; resized(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)note { (void)note; resized(); }
 - (void)windowDidChangeScreen:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
 - (void)applicationDidChangeScreenParameters:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
+
+#ifndef REND_LIGHT
+- (void)refresh:(id)sender { (void)sender; ready = true; }
+- (void)menuOpened:(NSNotification *)note { (void)note; tell(RP_BLUR); } // An open menu swallows releases.
+#endif
 @end
 
 // Bridge
@@ -174,6 +275,23 @@ uint32_t rp_refresh(void) {
 
 // Window
 
+#ifdef REND_LIGHT
+@interface BareWindow : NSWindow
+@end
+
+@implementation BareWindow // AppKit keeps the keyboard from a window without a title bar.
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+@end
+
+static NSWindow *make_window(NSRect area) {
+    NSWindow *made = [[BareWindow alloc] initWithContentRect:fit_frame(FIRST_STEPS, NSZeroPoint, area)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered defer:NO];
+    made.animationBehavior = NSWindowAnimationBehaviorNone; // An animation needs a copy of the window.
+    return made;
+}
+#else
 // On ProMotion, waiting in flushBuffer can alternate short and long frames. Let the view tell
 // us when to swap. Blood still chooses when to draw. Standard displays keep the GL interval.
 static void sync_display(void) {
@@ -193,17 +311,45 @@ static void sync_display(void) {
     [context setValues:&interval forParameter:NSOpenGLContextParameterSwapInterval];
 }
 
+static bool open_context(void) {
+    const NSOpenGLPixelFormatAttribute wanted[] = {
+        NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion4_1Core, NSOpenGLPFADoubleBuffer, NSOpenGLPFAColorSize, 24,
+        NSOpenGLPFADepthSize, 0, NSOpenGLPFAAllowOfflineRenderers, // Lets a laptop stay on its integrated GPU.
+        0,
+    };
+    NSOpenGLPixelFormat *format = [[NSOpenGLPixelFormat alloc] initWithAttributes:wanted];
+    if (format) context = [[NSOpenGLContext alloc] initWithFormat:format shareContext:nil];
+    return context;
+}
+
+static void bind_context(void) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations" // GL_SILENCE_DEPRECATION misses these two.
+    stage.wantsBestResolutionOpenGLSurface = YES;
+    context.view = stage;
+#pragma clang diagnostic pop
+    [context makeCurrentContext];
+    sync_display();
+}
+
+static NSWindow *make_window(NSRect area) {
+    NSRect frame = {NSZeroPoint, {STAGE_W, STAGE_H}};
+    if (area.size.width >= 1152 && area.size.height >= 648 + 40) frame.size = NSMakeSize(1152, 648); // Leaves room for the title bar.
+    NSWindow *made = [[NSWindow alloc] initWithContentRect:frame
+                                                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                           NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+                                                   backing:NSBackingStoreBuffered defer:NO];
+    made.contentMinSize = NSMakeSize(STAGE_W / 2, STAGE_H / 2);
+    return made;
+}
+
 static NSMenu *add_menu(NSMenu *bar, NSString *title) {
     NSMenuItem *item = [bar addItemWithTitle:title action:nil keyEquivalent:@""];
     item.submenu = [[NSMenu alloc] initWithTitle:title];
     return item.submenu;
 }
 
-static void open_app(NSString *title) {
-    [NSApplication sharedApplication];
-    host = [Host new];
-    NSApp.delegate = host;
-    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; // For a player outside an app bundle.
+static void open_menus(NSString *title) {
     NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
 
     NSMenu *bar = [NSMenu new], *app = add_menu(bar, title), *view = add_menu(bar, @"Window");
@@ -222,81 +368,88 @@ static void open_app(NSString *title) {
     NSApp.windowsMenu = view;
     [NSNotificationCenter.defaultCenter addObserver:host selector:@selector(menuOpened:)
                                                name:NSMenuDidBeginTrackingNotification object:bar];
+}
+#endif
 
+static void open_app(void) {
+    [NSApplication sharedApplication];
+    host = [Host new];
+    NSApp.delegate = host;
+    [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; // For a player outside an app bundle.
+}
+
+static void finish_launching(void) {
     [NSApp finishLaunching]; // Blood's loop stands in for [NSApp run], which would do this.
     [NSAppleEventManager.sharedAppleEventManager setEventHandler:host andSelector:@selector(quit:reply:)
                                                    forEventClass:kCoreEventClass andEventID:kAEQuitApplication];
 }
 
-static bool open_context(void) {
-    const NSOpenGLPixelFormatAttribute wanted[] = {
-        NSOpenGLPFAOpenGLProfile, NSOpenGLProfileVersion4_1Core, NSOpenGLPFADoubleBuffer, NSOpenGLPFAColorSize, 24,
-        NSOpenGLPFADepthSize, 0, NSOpenGLPFAAllowOfflineRenderers, // Lets a laptop stay on its integrated GPU.
-        0,
-    };
-    NSOpenGLPixelFormat *format = [[NSOpenGLPixelFormat alloc] initWithAttributes:wanted];
-    if (format) context = [[NSOpenGLContext alloc] initWithFormat:format shareContext:nil];
-    return context;
-}
-
-static void open_stage(NSString *title) {
-    NSSize size = {STAGE_W, STAGE_H}, area = NSScreen.screens.firstObject.visibleFrame.size;
-    if (area.width >= 1152 && area.height >= 648 + 40) size = NSMakeSize(1152, 648); // Leaves room for the title bar.
-    NSRect frame = {NSZeroPoint, size};
-    window = [[NSWindow alloc] initWithContentRect:frame
-                                         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                                   NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
-                                           backing:NSBackingStoreBuffered defer:NO];
+static bool open_stage(NSString *title, char *err) {
+    window = make_window(NSScreen.screens.firstObject.visibleFrame);
     window.releasedWhenClosed = NO; // ARC owns it.
     window.restorable = NO;
     window.title = title;
-    window.contentMinSize = NSMakeSize(STAGE_W / 2, STAGE_H / 2);
     window.backgroundColor = NSColor.blackColor; // Until the first frame.
     window.colorSpace = NSColorSpace.sRGBColorSpace; // A wide display would oversaturate the game's colors.
 
-    stage = [[Stage alloc] initWithFrame:frame];
+    stage = [[Stage alloc] initWithFrame:(NSRect){NSZeroPoint, [window contentRectForFrameRect:window.frame].size}];
+#ifdef REND_LIGHT
+    if (!light_attach(stage, err)) return false;
+#else
+    (void)err;
+#endif
     window.contentView = stage;
     [window makeFirstResponder:stage];
     [window center];
-
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations" // GL_SILENCE_DEPRECATION misses these two.
-    stage.wantsBestResolutionOpenGLSurface = YES;
-    context.view = stage;
-#pragma clang diagnostic pop
-    [context makeCurrentContext];
-    sync_display();
+#ifdef REND_LIGHT
+    light_resize(); // The view has no display scale until it joins the window.
+#else
+    bind_context();
+#endif
 
     window.delegate = host;
     [window makeKeyAndOrderFront:nil];
     // Launched hidden, it stays so, and no notification would say it.
     if (NSApp.hidden) update_sight();
     else [NSApp activateIgnoringOtherApps:YES]; // A player started from a terminal opens behind it otherwise.
+    return true;
 }
 
 int window_open(const char *title, char *err) {
     @autoreleasepool {
-        open_app(@(title));
+        @autoreleasepool { open_app(); }
+#ifndef REND_LIGHT
+        open_menus(@(title));
+#endif
+        @autoreleasepool { finish_launching(); }
+#ifndef REND_LIGHT
         if (!open_context()) {
             snprintf(err, REND_ERROR, "window: this Mac has no OpenGL 4.1 renderer");
             return 0;
         }
-        open_stage(@(title));
-        return 1;
+#endif
+        if (open_stage(@(title), err)) return 1;
+        window_close();
+        return 0;
     }
 }
 
 void window_close(void) {
     @autoreleasepool {
+        window.delegate = nil;
+#ifdef REND_LIGHT
+        light_close();
+        dragging = false;
+#else
         if (@available(macOS 14.0, *)) {
             [display_link invalidate];
             display_link = nil;
         }
-        window.delegate = nil;
         [NSOpenGLContext clearCurrentContext];
         [context clearDrawable];
-        [window close];
         context = nil;
+#endif
+        [window close];
         stage = nil;
         window = nil;
         pending_count = 0;
@@ -311,6 +464,7 @@ int window_size(int *width, int *height) {
     return *width > 0 && *height > 0;
 }
 
+#ifndef REND_LIGHT
 int window_swap(void) {
     @autoreleasepool {
         if (@available(macOS 14.0, *)) {
@@ -327,6 +481,7 @@ int window_swap(void) {
         return context != nil;
     }
 }
+#endif
 
 void window_title(const char *title) {
     @autoreleasepool { window.title = @(title); }
