@@ -27,14 +27,20 @@ fi
 case $(uname -s)-$(uname -m) in
     Darwin-arm64)
         platform=macos-arm64
+        asset=923816011
+        size=121604720
         expected=7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128
         ;;
     Linux-aarch64 | Linux-arm64)
         platform=linux-arm64
+        asset=923816015
+        size=122922046
         expected=248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90
         ;;
     Linux-x86_64 | Linux-amd64)
         platform=linux-x86_64
+        asset=923816013
+        size=125343511
         expected=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
         ;;
     *) die "no pinned Blood release for $(uname -s) $(uname -m)" ;;
@@ -54,6 +60,11 @@ trap 'rm -rf "$stage"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 
+fetch_range() {
+    curl --fail --location --silent --show-error --proto '=https' --connect-timeout 20 \
+        --range "$start-$((stop - 1))" --output "$stage/part" "$@"
+}
+
 if [ -n "${BLOOD_ARCHIVE:-}" ]; then
     url=$BLOOD_ARCHIVE
     cp -- "$BLOOD_ARCHIVE" "$stage/archive" || die "could not read $BLOOD_ARCHIVE"
@@ -61,8 +72,28 @@ else
     command -v curl >/dev/null 2>&1 || die 'curl is required'
     url=https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz
     printf 'Downloading Blood %s for %s\n' "$version" "$platform" >&2
-    curl --fail --location --silent --show-error --proto '=https' --retry 3 --connect-timeout 20 \
-        --output "$stage/archive" "$url" || die "download failed: $url"
+    # Retry just the current 8 MiB range on a slow or interrupted connection.
+    # Some mirrors ignore Range and return the entire archive in one response.
+    start=0
+    while [ "$start" -lt "$size" ]; do
+        stop=$((start + 8388608))
+        if [ "$stop" -gt "$size" ]; then stop=$size; fi
+        if ! fetch_range --speed-limit 49152 --speed-time 8 "$url" 2>"$stage/reason"; then
+            # GitHub serves the same pinned file through both release endpoints.
+            printf 'Retrying Blood download from byte %s\n' "$start" >&2
+            fetch_range --retry 2 -H 'Accept: application/octet-stream' \
+                "https://api.github.com/repos/anomalyco/blood/releases/assets/$asset" ||
+                { cat "$stage/reason" >&2; die "download failed: $url"; }
+        fi
+        received=$(wc -c < "$stage/part")
+        if [ "$received" -eq "$size" ]; then
+            mv "$stage/part" "$stage/archive"
+            break
+        fi
+        [ "$received" -eq "$((stop - start))" ] || die "incomplete download at byte $start"
+        cat "$stage/part" >> "$stage/archive"
+        start=$stop
+    done
 fi
 
 actual=$(sha256 "$stage/archive") || die 'could not hash the download'
