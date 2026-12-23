@@ -41,7 +41,7 @@ if ! "$out/loading" "$out/slow.$ext" "$lib" 2>"$out/loading.log"; then
     cat "$out/loading.log" >&2
     exit 1
 fi
-grep -E '^(ok:|real module:)' "$out/loading.log"
+grep -E '^(ok:|idle:|real module:)' "$out/loading.log"
 if [ "$(uname -s)" = Darwin ]; then
     # Exercise GL rollback without opening a window. Each logical resource is
     # addressed with the same 16-digit name used by the live development service.

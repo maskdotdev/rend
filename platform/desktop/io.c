@@ -3,11 +3,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef SDL_PLATFORM_IOS
+#include <dispatch/dispatch.h>
+#endif
 
 #define LINE_BYTES 1024
 #define LOAD_FIELDS 12
@@ -18,6 +22,94 @@ static char buffer[LINE_BYTES];
 static size_t buffered;
 static bool discarding; // Inside the tail of a line that was too long.
 static int stdin_flags = -1;
+
+// The watch. It never reads stdin, so commands stay in the pipe until the main thread wants them.
+enum { ARM = 'a', WAKE = 'w' };
+static SDL_Thread *watcher;
+static int control[2] = {-1, -1}; // Bytes from above to the watcher. Closing it ends the thread.
+static SDL_AtomicInt armed;       // Set by the main thread, cleared by the wake it asked for.
+static Uint32 wake_event;
+
+#ifdef SDL_PLATFORM_IOS
+static void SDLCALL end_run_loop_wait(void *unused) { (void)unused; }
+#endif
+
+// Leaves one wake event in the queue. It skips event watches, which expect the main thread.
+static bool queue_wake(void) {
+    SDL_Event event = {.type = wake_event};
+    SDL_FlushEvent(wake_event);
+    bool queued = SDL_PeepEvents(&event, 1, SDL_ADDEVENT, 0, 0) == 1;
+#ifdef SDL_PLATFORM_IOS
+    // SDL cannot interrupt a run loop. A main queue block does, even one queued before the wait.
+    dispatch_async_f(dispatch_get_main_queue(), NULL, end_run_loop_wait);
+#endif
+    return queued;
+}
+
+// SDL loses a wake that lands between its last look at the queue and its sleep, and drops events
+// when the queue is full. So the watcher looks again, ever less often, until its event is taken.
+static int SDLCALL watch(void *unused) {
+    (void)unused;
+    int retry = -1; // Milliseconds. Negative once the main thread took the event.
+    bool queued = false;
+    for (;;) {
+        // poll ignores a negative descriptor, so unread input cannot spin this loop.
+        struct pollfd ready[] = {
+            {.fd = control[0], .events = POLLIN},
+            {.fd = SDL_GetAtomicInt(&armed) ? STDIN_FILENO : -1, .events = POLLIN},
+        };
+        int count = poll(ready, 2, retry);
+        if (count < 0 && errno != EINTR) return 1;
+        if (count < 0) continue;
+
+        char request = 0;
+        if (ready[0].revents && read(control[0], &request, 1) != 1) return 0;
+        bool readable = ready[1].revents != 0;
+        if (readable) SDL_SetAtomicInt(&armed, 0);
+        if (readable || request == WAKE) {
+            retry = 4;
+        } else if (count == 0) {
+            retry = queued && !SDL_HasEvent(wake_event) ? -1 : SDL_min(retry * 2, 1000);
+            if (retry < 0) continue;
+        } else {
+            continue;
+        }
+        queued = queue_wake();
+    }
+}
+
+static void tell_watcher(char request) {
+    while (write(control[1], &request, 1) < 0 && errno == EINTR) {}
+}
+
+bool wire_watch(char *err) {
+    if (pipe(control)) {
+        snprintf(err, REND_ERROR, "watching stdin: %s", strerror(errno));
+        return false;
+    }
+    wake_event = SDL_RegisterEvents(1);
+#ifdef SDL_PLATFORM_ANDROID
+    // Here every pump queues this marker, and queuing anything ends SDL's wait, so it would spin.
+    SDL_SetEventEnabled(SDL_EVENT_POLL_SENTINEL, false);
+#endif
+    watcher = SDL_CreateThread(watch, "rend-stdin", NULL);
+    if (!watcher) snprintf(err, REND_ERROR, "watching stdin: %s", SDL_GetError());
+    return watcher != NULL;
+}
+
+void wire_arm(void) {
+    if (!SDL_SetAtomicInt(&armed, 1)) tell_watcher(ARM);
+}
+
+void wire_wake(void) { tell_watcher(WAKE); }
+
+static void end_watch(void) {
+    if (control[1] >= 0) close(control[1]);
+    SDL_WaitThread(watcher, NULL); // It only ever waits in poll, so this is immediate.
+    if (control[0] >= 0) close(control[0]);
+    watcher = NULL;
+    control[0] = control[1] = -1;
+}
 
 bool wire_open(char *err) {
     signal(SIGPIPE, SIG_IGN); // A vanished reader becomes a failed write.
@@ -30,6 +122,7 @@ bool wire_open(char *err) {
 }
 
 void wire_close(void) {
+    end_watch();
     // A terminal shares these flags with the shell that started us.
     if (stdin_flags >= 0) fcntl(STDIN_FILENO, F_SETFL, stdin_flags);
 }
@@ -142,7 +235,8 @@ WireStatus wire_read(Command *command, char *err) {
     if (discarding) {
         consume(newline ? (size_t)(newline - buffer) + 1 : buffered);
         discarding = !newline;
-        return WIRE_IDLE;
+        // A command may already be buffered behind that line, where no watch on stdin would see it.
+        return newline ? wire_read(command, err) : WIRE_IDLE;
     }
     if (!newline && buffered < LINE_BYTES) return WIRE_IDLE;
 

@@ -107,6 +107,7 @@ async function edit(file, bytes, { rejection, unchanged = false, quiet = false }
   assert.equal(visible.paused, true)
   assert.ok((await page.title()).includes(visible.revision))
   if (!quiet) console.log(rejection ? 'refused' : 'presented', file, ms + ' ms', current.error?.split('\n')[0] ?? current.revision)
+  if (!quiet && !rejection && !unchanged && process.env.REND_TIMINGS) console.log(JSON.stringify(current.timing))
   return { ms, build: current.buildMs, present: current.presentMs, revision: current.revision, ...current.timing }
 }
 
@@ -248,6 +249,28 @@ async function devices() {
   await page.setViewportSize({ width: 960, height: 540 })
   await page.waitForFunction(() => document.querySelector('canvas').width === 960)
   await play('reset')
+  if (phones.includes('android')) {
+    // Travel through Android's input stack and SDL, bypassing the Rend control channel.
+    const selected = env.ANDROID_SERIAL ? ['-s', env.ANDROID_SERIAL] : ['-e']
+    const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
+    const adb = sdk ? join(sdk, 'platform-tools', 'adb') : 'adb'
+    const { stdout } = await exec(adb, [...selected, 'shell', 'dumpsys', 'window', 'windows'], { timeout: 15000 })
+    const focus = stdout.match(/mCurrentFocus=.*$/m)?.[0]
+    if (focus?.includes('ImmersiveModeConfirmation')) {
+      assert.fail('Dismiss the Android first-run fullscreen tip in the emulator and repeat this check.')
+    }
+    if (focus) assert.match(focus, /org\.rend\.preview/, 'Only tap when Rend Preview has focus')
+    const { stdout: png } = await exec(adb, [...selected, 'exec-out', 'screencap', '-p'],
+      { encoding: 'buffer', maxBuffer: 32 << 20, timeout: 15000 })
+    const width = png.readUInt32BE(16), height = png.readUInt32BE(20)
+    assert.ok(width > height, 'Android should show the landscape stage')
+    const scale = Math.min(width / 960, height / 540)
+    const x = String(Math.round(width / 2 - 135 * scale)), y = String(Math.round(height / 2 + 20 * scale))
+    await exec(adb, [...selected, 'shell', 'input', 'tap', x, y])
+    await statusUntil(s => s.clients.find(f => f.name === 'android')?.state[2] === 100, 'Android tap')
+    await play('reset')
+    console.log('Android OS touch reached the spirit through SDL', width, height)
+  }
   await play('resume')
   await delay(450)
   const frozen = await api('pause')

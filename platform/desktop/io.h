@@ -33,8 +33,13 @@ typedef struct {
 typedef enum { WIRE_IDLE, WIRE_COMMAND, WIRE_INVALID, WIRE_END } WireStatus;
 
 bool wire_open(char *err);
-void wire_close(void);
+void wire_close(void); // Also ends the watch, so call it before SDL_Quit.
 WireStatus wire_read(Command *command, char *err); // Never blocks. Returns at most one command.
+
+// SDL cannot wait on stdin, so a thread does and queues an SDL event to wake the main thread.
+bool wire_watch(char *err); // Starts it. SDL must be initialized.
+void wire_arm(void);        // Main thread, after WIRE_IDLE. Asks for one wake once stdin has more.
+void wire_wake(void);       // Any thread. Wakes the main thread now.
 
 // Each sends one flushed line and returns false once the reader is gone.
 bool wire_ready(void);

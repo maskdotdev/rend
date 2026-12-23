@@ -12,11 +12,13 @@
 #include <SDL3/SDL_main.h> // Renames main() and supplies the app's own entry point.
 #include <SDL3/SDL_opengles2.h>
 #endif
+#ifdef SDL_PLATFORM_IOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 #define TITLE "Wispwake | Rend"
 #define TICK_NS (SDL_NS_PER_SECOND / 60)
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
-#define IDLE_NS SDL_MS_TO_NS(5) // Longest wait before looking at stdin or a pending load again.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
 #ifdef REND_MOBILE
@@ -59,9 +61,10 @@ typedef struct {
 } Finger;
 
 // A LOAD whose module is new. macOS checks each new library, which can take most of a second, so a
-// worker opens it. The worker reads path and writes library and err, all its own until it is joined.
+// worker opens it. The worker reads path and writes library and err, all its own until it sets opened.
 typedef struct {
     SDL_Thread *thread; // Null when no load is pending.
+    SDL_AtomicInt opened;
     Command command;
     void *library;
     char path[REND_PATH], err[REND_ERROR];
@@ -444,6 +447,8 @@ static void execute(Host *h, const Command *command, void *library, char *err) {
 static int SDLCALL open_module(void *data) {
     Opening *o = data;
     o->library = game_open(o->path, o->err);
+    SDL_SetAtomicInt(&o->opened, 1);
+    wire_wake();
     return 0;
 }
 
@@ -460,15 +465,15 @@ static void run_command(Host *h, const Command *command) {
     snprintf(o->path, sizeof o->path, "./%s%s", command->load.game, MODULE_SUFFIX);
     // Before the first load there is nothing to keep playing.
     if (h->game && (o->thread = SDL_CreateThread(open_module, "rend-open", o))) return;
-    open_module(o);
-    execute(h, command, o->library, o->err);
+    void *library = game_open(o->path, o->err);
+    execute(h, command, library, o->err);
 }
 
 // Once the module is open, answers the pending load from the state the game has reached by now.
 static bool finish_load(Host *h) {
     Opening *o = &h->opening;
-    if (SDL_GetThreadState(o->thread) != SDL_THREAD_COMPLETE) return false;
-    SDL_WaitThread(o->thread, NULL);
+    if (!SDL_GetAtomicInt(&o->opened)) return false;
+    SDL_WaitThread(o->thread, NULL); // It has nothing left to do but return.
     o->thread = NULL;
     execute(h, &o->command, o->library, o->err);
     return true;
@@ -529,15 +534,25 @@ static bool SDLCALL watch_event(void *data, SDL_Event *e) {
 }
 #endif
 
-// Always sleeps unless a tick is due. A device event ends the wait early, but SDL cannot wait on
-// stdin, so an idle or paused host wakes about 200 times a second for one read and draws nothing.
+// Sleeps until the next tick is due. An event, a command or an opened module ends the wait early.
+// An idle or paused host has no tick to wait for, so only those wake it.
 static void wait_for_work(const Host *h) {
-    Uint64 wait = IDLE_NS;
+    if (!h->opening.thread) wire_arm(); // Commands behind a pending load are not wanted yet.
+    Sint64 wait = -1;
     if (running(h)) {
         Uint64 now = SDL_GetTicksNS(), due = h->clock + TICK_NS;
-        wait = due > now ? SDL_min(wait, due - now) : 0;
+        if (due <= now) return;
+        wait = (Sint64)(due - now);
     }
-    SDL_WaitEventTimeout(NULL, (Sint32)((wait + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS));
+#ifdef SDL_PLATFORM_IOS
+    // SDL's own wait here polls every millisecond. Touches and wire_wake arrive through the run loop,
+    // but SDL reads these devices outside it, so with one attached look for its events every tick.
+    if ((wait < 0 || wait > (Sint64)TICK_NS) && (SDL_HasKeyboard() || SDL_HasMouse() || SDL_HasGamepad())) wait = TICK_NS;
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait < 0 ? 1e10 : (double)wait / SDL_NS_PER_SECOND, true);
+#else
+    // SDL counts in milliseconds. Rounding up wakes once per tick, and the clock carries no error over.
+    SDL_WaitEventTimeout(NULL, wait < 0 ? -1 : (Sint32)((wait + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS));
+#endif
 }
 
 static void cycle(Host *h) {
@@ -584,6 +599,11 @@ static bool open_window(Host *h, char *err) {
 
     int width = STAGE_W, height = STAGE_H;
     SDL_WindowFlags flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#if defined(SDL_PLATFORM_IOS) && TARGET_OS_SIMULATOR
+    // The simulator draws OpenGL ES in software. A point-sized drawable avoids
+    // paying for nine fragments per point on a 3x simulator screen.
+    flags &= ~SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
 #ifdef REND_MOBILE
     flags |= SDL_WINDOW_FULLSCREEN; // The system picks the size.
@@ -636,7 +656,7 @@ int main(void) {
 #else
     bool started = wire_open(err) && open_window(&h, err);
 #endif
-    started = started && (h.renderer = renderer_create(err));
+    started = started && (h.renderer = renderer_create(err)) && wire_watch(err);
     if (started) {
         update_title(&h);
         SDL_AddEventWatch(watch_event, &h);
@@ -648,12 +668,12 @@ int main(void) {
         complain("rend: %s\n", err);
     }
 
+    wire_close(); // First, because the watch wakes a window that must still exist.
     if (h.game) game_destroy(h.game);
     if (h.renderer && !h.background) renderer_destroy(h.renderer);
     if (h.context) SDL_GL_DestroyContext(h.context);
     if (h.window) SDL_DestroyWindow(h.window);
     SDL_Quit();
-    wire_close();
 #if defined(REND_MOBILE) && defined(__APPLE__)
     exit(started ? 0 : 1); // SDL keeps an iOS app open after main() returns.
 #endif

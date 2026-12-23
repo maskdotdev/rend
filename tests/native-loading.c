@@ -1,5 +1,7 @@
-// Checks that the desktop host keeps playing while a slow module opens. It runs the host's own loop
-// over real pipes. Drawing is a stub and the dummy video driver opens no window.
+// Checks that the desktop host keeps playing while a slow module opens, sleeps when it has nothing to
+// do, and wakes for every command. It runs the host's own loop over real pipes. Drawing is a stub and
+// the dummy video driver opens no window. On macOS, adding -DSDL_PLATFORM_IOS=1 -framework
+// CoreFoundation to the second build runs the same checks on the iOS wait.
 // This file builds twice, from the repository root:
 //   cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o slow.dylib
 //   cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c platform/desktop/frame.c \
@@ -110,6 +112,11 @@ static void await(void) {
     while (!step()) CHECK(!host.quit && SDL_GetTicksNS() < deadline);
 }
 
+// Draws the current state again, in the current mode.
+#define CALL(id) "CALL " id " 0 0 0 0 0 4294967295 2 0\n"
+
+static void send_call(uint32_t id) { CHECK(dprintf(commands, CALL("%u"), id) > 0); }
+
 // The revision is the id, in the 16 digits the wire asks for.
 static void load(uint32_t id, char game) {
     char name[17] = "";
@@ -140,7 +147,7 @@ static void test_swap(void) {
     CHECK(host.game && color == 'a');
 
     start_load(2, 'b');
-    CHECK(dprintf(commands, "CALL 3 0 0 0 0 0 4294967295 2 0\n") > 0); // Must wait its turn.
+    send_call(3); // Must wait its turn.
     uint32_t from = host.frame[TICK], drawn = draws, last = from;
     push((SDL_Event){.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT, .down = true, .x = 9, .y = 9}});
     while (!step()) {
@@ -195,9 +202,123 @@ static void test_paused(void) {
     while (!host.paused) CHECK(!step());
     uint32_t tick = host.frame[TICK];
     start_load(20, 'a');
-    await();
+    send_call(22);
+    unsigned cycles = 1;
+    while (!step()) cycles++;
+    CHECK(cycles <= 6); // Neither the open nor the command behind it keeps the host awake.
     answered(20, 20, NULL);
     CHECK(color == 'a' && host.paused && host.frame[TICK] == tick);
+    await();
+    answered(22, 20, NULL);
+}
+
+// Acts as the service while the host sleeps. No text closes the pipe.
+typedef struct {
+    const char *text;
+    Uint64 wait, sent;
+} Late;
+
+static int SDLCALL act_late(void *data) {
+    Late *late = data;
+    SDL_DelayNS(late->wait);
+    late->sent = SDL_GetTicksNS();
+    if (!late->text) return close(commands);
+    return write(commands, late->text, strlen(late->text)) < 0;
+}
+
+// Returns the host cycles until the answer, and how long the answer took.
+static unsigned answer_late(const char *text, Uint64 wait, Uint64 *took) {
+    Late late = {.text = text, .wait = wait};
+    SDL_Thread *thread = SDL_CreateThread(act_late, "late", &late);
+    CHECK(thread);
+    unsigned cycles = 1;
+    while (!step()) cycles++;
+    Uint64 now = SDL_GetTicksNS();
+    int failed;
+    SDL_WaitThread(thread, &failed);
+    CHECK(!failed);
+    *took = now - late.sent;
+    return cycles;
+}
+
+static void test_idle(void) {
+    CHECK(host.paused);
+    Uint64 took, total = 0, worst = 0;
+    unsigned drawn = draws;
+    clock_t cpu = clock();
+    unsigned cycles = answer_late(CALL("30"), SDL_NS_PER_SECOND, &took);
+    cpu = clock() - cpu;
+    answered(30, 20, NULL);
+    CHECK(cycles <= 10 && draws == drawn + 1);
+
+    // Many short sleeps, so that some wakes land just as the host falls asleep.
+    enum { ROUNDS = 300 };
+    for (int i = 0; i < ROUNDS; i++) {
+        answer_late(CALL("31"), (Uint64)i * 7000, &took);
+        answered(31, 20, NULL);
+        total += took;
+        worst = SDL_max(worst, took);
+    }
+    CHECK(worst < SDL_MS_TO_NS(250));
+    fprintf(stderr, "idle: %u cycles and %.2f ms of CPU in 1 s, answers in %.2f ms, worst %.2f ms\n", cycles,
+            (double)cpu * 1000 / CLOCKS_PER_SEC, (double)total / ROUNDS / 1e6, (double)worst / 1e6);
+}
+
+// One wake has to be enough for whatever arrived with it.
+static void test_lines(void) {
+    Uint64 took;
+    unsigned cycles = answer_late(CALL("40") CALL("41") CALL("42") CALL("43") CALL("44"), SDL_MS_TO_NS(20), &took);
+    answered(40, 20, NULL);
+    for (uint32_t id = 41; id <= 44; id++) {
+        while (!step()) cycles++;
+        answered(id, 20, NULL);
+    }
+    CHECK(cycles <= 12);
+
+    CHECK(write(commands, "CALL 45 0 0 0 ", 14) == 14);
+    answer_late("0 0 4294967295 2 0\n", SDL_MS_TO_NS(20), &took);
+    answered(45, 20, NULL);
+
+    // This command is read together with the end of a line that is too long.
+    char text[1100];
+    memset(text, 'x', 1030);
+    snprintf(text + 1030, sizeof text - 1030, "\n%s", CALL("46"));
+    answer_late(text, SDL_MS_TO_NS(20), &took);
+    answered(46, 20, NULL);
+}
+
+// A running host wakes for each tick, not in between, and keeps to 60 Hz.
+static void test_ticks(void) {
+    const SDL_Event space = {.key = {.type = SDL_EVENT_KEY_DOWN, .key = SDLK_SPACE, .down = true}};
+    push(space);
+    while (host.paused) CHECK(!step());
+    uint32_t from = host.frame[TICK];
+    Uint64 start = SDL_GetTicksNS();
+    unsigned cycles = 0;
+    while (host.frame[TICK] < from + 60) {
+        CHECK(!step());
+        cycles++;
+    }
+    Uint64 took = SDL_GetTicksNS() - start;
+    CHECK(took > SDL_MS_TO_NS(900) && took < SDL_MS_TO_NS(1200));
+    CHECK(cycles <= 200); // One to draw the tick, one to sleep, and one in case a timer fires early.
+    push(space);
+    while (!host.paused) CHECK(!step());
+    fprintf(stderr, "playing: %u cycles for 60 ticks in %.1f ms\n", cycles, (double)took / 1e6);
+}
+
+static void test_close(void) {
+    host.quit = false;
+    host.paused = true;
+    Late late = {.wait = SDL_MS_TO_NS(50)};
+    SDL_Thread *thread = SDL_CreateThread(act_late, "late", &late);
+    CHECK(thread);
+    while (!host.quit) CHECK(!step());
+    Uint64 now = SDL_GetTicksNS();
+    SDL_WaitThread(thread, NULL);
+    CHECK(now - late.sent < SDL_MS_TO_NS(250));
+    wire_close();
+    CHECK(SDL_GetTicksNS() - now < SDL_MS_TO_NS(250));
 }
 
 static void test_quit(void) {
@@ -234,11 +355,14 @@ static void setup(void) {
     commands = in[1];
     replies = out[0];
     CHECK(fcntl(replies, F_SETFL, O_NONBLOCK) >= 0 && wire_open(err));
-    // Leave the screen alone, whatever the environment says.
-    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
+    // Leave the screen alone, whatever the environment says. SDL polls every millisecond under the
+    // dummy driver, so set REND_TEST_VIDEO=cocoa to measure a real wait. Its window stays hidden.
+    const char *video = getenv("REND_TEST_VIDEO");
+    SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, video ? video : "dummy", SDL_HINT_OVERRIDE);
+    SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
     CHECK(SDL_Init(SDL_INIT_VIDEO));
-    host.window = SDL_CreateWindow("native-loading", STAGE_W, STAGE_H, 0);
-    CHECK(host.window);
+    host.window = SDL_CreateWindow("native-loading", STAGE_W, STAGE_H, SDL_WINDOW_HIDDEN);
+    CHECK(host.window && wire_watch(err));
 }
 
 static char directory[] = "/tmp/native-loading.XXXXXX";
@@ -274,6 +398,7 @@ static void clean(void) {
 
 int main(int argc, char **argv) {
     if (argc < 2) return fprintf(stderr, "usage: native-loading SLOW [GAME]\n"), 2;
+    alarm(90); // A missed wake leaves the host asleep for good.
     CHECK(mkdtemp(directory));
     for (const char *c = "abcf5"; *c; c++) copy_module(argv[1], *c);
     copy_module(__FILE__, 'e'); // Not a library.
@@ -298,8 +423,12 @@ int main(int argc, char **argv) {
     test_same_module();
     test_rollback();
     test_paused();
+    test_idle();
+    test_lines();
+    test_ticks();
     test_quit();
     if (argc > 2) test_real();
+    test_close();
 
     int status = -1;
     Uint64 start = SDL_GetTicksNS();
