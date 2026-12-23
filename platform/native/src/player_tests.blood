@@ -215,8 +215,7 @@ test "a 120 Hz screen gets an even 60 frames a second from any start" {
 
 test "the clock keeps the rest of a tick, drops a long backlog and evens out 120 Hz" {
     let c = Clock { time: 1000 }
-    // 16.67 ms, rounded up.
-    assert c.due() == 1000 + TICK_NS && c.wait(1000) == 17 * MS && c.wait(1000 + TICK_NS - 1) == MS
+    assert c.due() == 1000 + TICK_NS && c.wait(1000) == TICK_NS && c.wait(1000 + TICK_NS - 1) == 1
     assert c.take(1000 + TICK_NS - 1) == 0
     assert c.take(1000 + 2 * TICK_NS + 5) == 2 && c.time == 1000 + 2 * TICK_NS
     assert c.wait(c.time + TICK_NS + 9) == 0
@@ -231,7 +230,10 @@ test "the clock keeps the rest of a tick, drops a long backlog and evens out 120
     fast.set_refresh(119880)
     assert fast.due() == fast.time + TICK_NS
     fast.swapped = fast.time + TICK_NS - 100
-    assert fast.due() == fast.swapped + TICK_NS / 2 && fast.take(fast.due() - 1) == 0
+    // Even when an input interrupts a wait, the first refresh at 119.88 Hz is too early.
+    let first = fast.swapped + 1000000000000 / 119880
+    assert fast.due() > first && fast.due() < first + MS && fast.take(first) == 0
+    assert fast.wait(fast.swapped + 333333) > 8 * MS
     fast.swapped = fast.time + 3 * TICK_NS
     assert fast.due() == fast.time + 2 * TICK_NS && fast.take(fast.time + 2 * TICK_NS) == 2
 }
@@ -286,6 +288,7 @@ test "a save continues without its press or suspension" {
         let (_, w) = run_world(World { save: .Found, file, script: [cue(MS, .Quit)] })
         assert w.fault == "" && w.rejects == 0 && w.news.is_empty()
         assert w.published[..32] == sample(0, 0) && w.file == sample(0, 0)
+        if file[5] == 0 && file[10] == 0 { assert w.probed[0] == 0 }
     }
 }
 

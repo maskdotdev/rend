@@ -173,6 +173,7 @@ fn Player.reveal(mut p: Player) needs { Host } {
     if !p.hidden { return }
     p.hidden = false
     p.turn(Request { op: .Resume })
+    p.clock.set_refresh(Host.refresh())
     p.clock.restart(Host.now())
     p.blank_since = .None
     p.dirty = true
@@ -221,10 +222,18 @@ fn Player.open(mut p: Player) needs { Host } {
 
 fn Player.restore(mut p: Player, state: [u32]) -> bool needs { Host } {
     if state[0] == 0 { return false } // All zeros would silently ask for a new game.
-    let .Some(settled) = settle(state) else { return false }
-    p.frame = settled
+    // Saves written by Rend are already settled. Only older or imported states need a probe.
+    if state[HELD_POINTER] == 0 && state[SUSPENDED] == 0 {
+        let .Some(next) = evaluate(true, Request {}, state) else { return false }
+        p.frame = next
+        p.dirty = true
+    } else {
+        let .Some(settled) = settle(state) else { return false }
+        p.frame = settled
+        if !p.turn(Request {}) { return false }
+    }
     p.clock.restart(Host.now())
-    p.turn(Request {})
+    true
 }
 
 /// The same game without its press or suspension. Those also live in a device or a window, which a

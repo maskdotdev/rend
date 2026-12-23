@@ -23,19 +23,14 @@ fn Clock.set_refresh(mut c: Clock, millihertz: u32) { c.at_120hz = millihertz >=
 fn Clock.restart(mut c: Clock, now: u64) { c.time = now }
 
 /// When the next tick may run. At 120 Hz, starting too soon after a swap can alternate 8 and 25 ms
-/// frames. Half a tick after it keeps them even, and a second due tick ends the wait.
+/// frames. Wait just past one refresh (8.40 ms even at 119 Hz) unless a second tick is due.
+/// Put this margin here so an early input waking the player cannot bypass it.
 fn Clock.due(c: Clock) -> u64 {
     let next = c.time + TICK_NS
-    if c.at_120hz { std.num.clamp(c.swapped + TICK_NS / 2, next, next + TICK_NS) } else { next }
+    if c.at_120hz { std.num.clamp(c.swapped + 9 * MS_NS, next, next + TICK_NS) } else { next }
 }
 
-/// How long until then, rounded up to whole milliseconds. That wakes once per tick, and the clock
-/// carries no error over. It also matters at 119.88 Hz: half a tick ends just before a refresh there,
-/// and a frame ready that early would show too soon.
-fn Clock.wait(c: Clock, now: u64) -> u64 {
-    let left = std.num.max(c.due(), now) - now
-    (left + MS_NS - 1) / MS_NS * MS_NS
-}
+fn Clock.wait(c: Clock, now: u64) -> u64 { std.num.max(c.due(), now) - now }
 
 /// Takes the ticks to run now, at most 8. The rest of a tick stays for the next call.
 fn Clock.take(mut c: Clock, now: u64) -> u32 {
