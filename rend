@@ -71,6 +71,9 @@ with_build_lock() {
 if [ "${1:-}" = export ]; then
     command -v node >/dev/null 2>&1 || die 'Exports require Node.js 22.16 or newer.'
     shift
+    case ${1:-} in
+        help|--help|-h|check) exec node "$root/tools/export/cli.mjs" "$@" ;;
+    esac
     with_lock export node "$root/tools/export/cli.mjs" "$@"
     exit
 fi

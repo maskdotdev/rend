@@ -6,12 +6,14 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { buildGame, readProject, sha256 } from "./project.mjs"
+import { verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
 const help = `Usage  ./rend export GAME [options]
 
   ./rend export sunskip
   ./rend export wispwake --targets macos,web,android
+  ./rend export check wispwake --runs 100
   ./rend export sunskip --target windows --arch x64 --version 2 --json
 
 Create standalone, offline games. The default is a single playable web page.
@@ -21,6 +23,7 @@ Create standalone, offline games. The default is a single playable web page.
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
   --version N       positive build number, default 1
   --out DIR         output root, default .rend/exports
+  --runs N          with check, replay every packaged sample game N times
   --json            report the artifact paths, sizes and file hashes
   --verbose         show compiler and packaging output
 
@@ -52,10 +55,17 @@ function options() {
     options: {
       help: { type: "boolean", short: "h" }, json: { type: "boolean" }, verbose: { type: "boolean" },
       target: { type: "string" }, targets: { type: "string" }, arch: { type: "string" },
-      out: { type: "string" }, version: { type: "string", default: "1" },
+      runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
     },
   })
   if (values.help || positionals[0] === "help") return
+  const check = positionals[0] === "check"
+  if (check) positionals.shift()
+  if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
+  if (check && (values.target !== undefined || values.targets !== undefined || values.arch !== undefined)) {
+    throw Error("export check reads every target in the game’s version folder")
+  }
+  if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
   if (positionals.length !== 1) throw Error("Choose one game. Try ./rend export sunskip")
   if (values.target !== undefined && values.targets !== undefined) throw Error("Use --target or --targets once")
   if (values.arch !== undefined && !["arm64", "x64"].includes(values.arch)) throw Error("--arch accepts arm64 or x64")
@@ -63,7 +73,7 @@ function options() {
   const targets = (values.targets ?? values.target ?? "web").split(",").map(s => target(s.trim(), values.arch))
   if (new Set(targets.map(t => t.key)).size !== targets.length) throw Error("Remove the repeated target")
   const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
-  return { ...values, name: positionals[0], version: Number(values.version), targets, out }
+  return { ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), targets, out }
 }
 
 function run(command, args, env, cwd = root) {
@@ -146,6 +156,7 @@ function main() {
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
+  if (opts.check) return verify(project, opts, run)
   mkdirSync(state, { recursive: true })
   const bundle = mkdtempSync(join(state, "game-"))
   try {

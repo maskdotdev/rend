@@ -77,7 +77,7 @@ def decode(name, value):
     return data
 
 
-def measure_web(html):
+def measure_web(html, payload_out=None):
     count = html.count(CARTRIDGE)
     require(count == 1 and html.count(b'id="cartridge"') == 1,
             f"expected one {CARTRIDGE.decode()} and no other cartridge id, found {count}")
@@ -89,7 +89,10 @@ def measure_web(html):
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
         raise ValueError(f"cartridge is not JSON: {error}") from None
     require(isinstance(cartridge, dict), "cartridge is not a JSON object")
-    files = identify({name: decode(name, value) for name, value in cartridge.items()})
+    contents = {name: decode(name, value) for name, value in cartridge.items()}
+    files = identify(contents)
+    if payload_out is not None:
+        payload_out.update(contents)
 
     whole = len(gzip.compress(html, 9, mtime=0))
     shell = len(gzip.compress(head + CARTRIDGE + b"{}" + closing + tail, 9, mtime=0))
@@ -113,7 +116,7 @@ def check_entry(entry, seen):
             f"{name!r} uses compression method {entry.compress_type}, expected stored or deflate")
 
 
-def measure_archive(target, data):
+def measure_archive(target, data, payload_out=None):
     android = target == "android"
     seen, folders, contents = set(), set(), {}
     expanded = content = 0
@@ -140,6 +143,8 @@ def measure_archive(target, data):
     folder = folders.pop()
     require(re.fullmatch(LAYOUTS[target], folder), f"the {target} player does not read its game from {folder!r}")
     files = identify(contents)
+    if payload_out is not None:
+        payload_out.update(contents)
 
     sizes = {"downloadBytes": len(data), "installedBytes": len(data) if android else expanded,
              "compressedBytes": len(data), "shellBytes": len(data) - content, "contentBytes": content}
@@ -152,10 +157,14 @@ def main():
     parser = argparse.ArgumentParser(description="Measure one exported game and identify its game files.")
     parser.add_argument("target", choices=("web", *LAYOUTS))
     parser.add_argument("artifact", type=pathlib.Path)
+    parser.add_argument("--with-wasm", action="store_true", help="Include the packed game module as base64")
     options = parser.parse_args()
     try:
         data = options.artifact.read_bytes()
-        result = measure_web(data) if options.target == "web" else measure_archive(options.target, data)
+        files = {} if options.with_wasm else None
+        result = measure_web(data, files) if options.target == "web" else measure_archive(options.target, data, files)
+        if files is not None:
+            result["wasm"] = base64.b64encode(files["game.wasm"]).decode("ascii")
     except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
         sys.exit(f"measure.py: {options.artifact}: {error}")
     print(json.dumps(result, indent=2))
