@@ -1,0 +1,50 @@
+#!/bin/sh
+# Builds the desktop host for package updates. It is the preview's SDL host with the scalar WebAssembly
+# interpreter linked in, so it plays .wasm games and loads no native game code. Prints OUTPUT when done.
+# Build its games with BLOOD_CPU=-mno-simd128. Set WAMR_SOURCE to use an existing WAMR checkout.
+set -eu
+usage() {
+    echo 'Usage: ./tools/build-ota-host OUTPUT, where OUTPUT is the absolute path of the new executable' >&2
+    exit 2
+}
+[ "$#" -eq 1 ] || usage
+case $1 in
+    */|*/.|*/..) usage ;;
+    /*) output=$1 ;;
+    *) usage ;;
+esac
+[ ! -d "$output" ] || { echo "$output is a directory." >&2; exit 2; }
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+
+case $(uname -s) in
+    Darwin) system='-framework OpenGL' ;;
+    Linux) system='-lGL -lm -lpthread -ldl' ;;
+    *) echo 'The OTA host requires macOS or Linux.' >&2; exit 1 ;;
+esac
+for tool in cc cmake git pkg-config; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Install $tool to build the OTA host." >&2; exit 1; }
+done
+pkg-config --exists sdl3 || { echo 'The OTA host needs the SDL3 development files.' >&2; exit 1; }
+# As in tools/preview/build.mjs, libpng only makes large screenshots faster.
+packages=sdl3 png=''
+if pkg-config --exists libpng16; then packages='sdl3 libpng16' png=-DREND_LIBPNG; fi
+
+. ./tools/lib/portable.sh
+runtime=$(rend_wamr_source)
+library=$(rend_wamr_library "$runtime")
+
+# Link beside the output, so that the last step is a rename and a failed build leaves the old file.
+parent=$(dirname -- "$output")
+mkdir -p -- "$parent"
+stage=$(mktemp -d "$parent/.build-ota-host.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# shellcheck disable=SC2046,SC2086
+cc -O2 -std=c11 -Wall -Wextra -Werror -DGL_SILENCE_DEPRECATION -DREND_OTA $png \
+    -Iplatform/desktop -I"$runtime/core/iwasm/include" $(pkg-config --cflags $packages) \
+    platform/desktop/main.c platform/desktop/draw.c platform/desktop/frame.c platform/desktop/io.c \
+    platform/portable/interpreter.c "$library" -o "$stage/host" $(pkg-config --libs $packages) $system >&2
+mv -f -- "$stage/host" "$output"
+printf '%s\n' "$output"

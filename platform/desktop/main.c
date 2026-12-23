@@ -1,6 +1,7 @@
 // Desktop development host. It owns the window, clock, devices and active revision.
 // The game module owns everything it draws and every rule. REND_MOBILE builds the same host as an
-// iOS or Android app.
+// iOS or Android app. REND_OTA builds the desktop host for tools/build-ota-host, which plays .wasm
+// games through platform/portable/interpreter.c and loads no native game code.
 #include "wire.h"
 #include "stage.h"
 #include <stdio.h>
@@ -21,7 +22,7 @@
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
-#if defined(REND_MOBILE) || defined(_WIN32)
+#if defined(REND_MOBILE) || defined(REND_OTA) || defined(_WIN32)
 #define MODULE_SUFFIX ".wasm"
 #elif defined(__APPLE__)
 #define MODULE_SUFFIX ".dylib"
@@ -609,8 +610,10 @@ static const char *restore_fault(const Host *h, const RestoreCommand *saved) {
     if (!h->game) return "no revision is loaded";
     if (!h->held) return "RESTORE needs a held game";
     if (strcmp(saved->revision, h->revision)) return "RESTORE is for another revision";
+#ifndef REND_OTA // An update has to bring back a game with a fixed stage too.
     if (!dynamic_stage(h->frame)) return "this game does not support RESTORE";
-    if (!dynamic_stage(saved->state)) return "RESTORE has an unsupported state schema";
+#endif
+    if (saved->state[0] != h->frame[0]) return "RESTORE has an unsupported state schema";
     if (saved->state[HELD_POINTER]) return "RESTORE has a held contact";
     if (saved->state[SUSPENDED]) return "RESTORE has a suspended game";
     return NULL;
