@@ -123,6 +123,130 @@ test "help succeeds as text and JSON" {
     }
 }
 
+/// Sends help lines to a real session and counts the answers that worked.
+priv fn accepted_lines(lines:Vec<str>) -> u64
+    needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Clock, std.test.Asserts }
+    fails { std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.feed_text(std.text.join(lines, "\n"))
+    assert run_cli(["play"]) == 0
+    let count = 0u64
+    for line in std.sys.Stdio.Capture.stdout_text()?.lines() {
+        if line.starts_with("{\"version\":1,\"ok\":true,\"code\":\"ok\"") { count += 1 }
+    }
+    count
+}
+
+test "every play line in help works as pasted" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let starter = play_starter()
+        assert accepted_lines(starter)? == starter.len()
+        let lines = [request.line.clone() for request in play_requests()]
+        assert lines.len() == 18
+        assert accepted_lines(lines)? == lines.len()
+        let text = help_text(.Play)
+        for line in lines { assert text.contains(line) }
+    }
+}
+
+test "play and root help share one JSON answer" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["play", "--help", "--json"]) == 0
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.lines().len() == 1
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--help", "--json"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == text
+        let help = std.json.decode<HelpOutput>(text.trim())?
+        for entry in help.commands {
+            assert !entry.options.is_empty()
+            assert entry.requests.is_empty() == (entry.name != "play")
+        }
+    }
+}
+
+test "retry help covers defaults, your own fix and withheld replies" {
+    let text = help_text(.Retry)
+    for part in ["Default working.", "Default 1.", "examples/targets/src/world.blood", "assertion_failed", "withheld"] {
+        assert text.contains(part)
+    }
+}
+
+priv fn touch(tick:u32, kind:targets.Kind, frame:u32, x:u32, y:u32) -> targets.Event {
+    targets.Event { tick, kind, frame, pointer:1, x, y }
+}
+
+priv fn shown(tick:u32, frame:u32, modal:bool) -> targets.Event {
+    targets.Event { tick, kind:.Present, frame, modal }
+}
+
+/// Explains a case whose last event expects `wanted` and gets something else.
+priv fn explain_last(scale:u32, events:[targets.Event], wanted:u32) -> ExplainOutput fails { Problem } {
+    let expected: Vec<u32> = []
+    for _ in 1..events.len() { expected.push(0) }
+    expected.push(wanted)
+    let t = capture(rend.View { width:390, height:844, scale }, events, expected, .Working)?
+    let r = run(t, .Working, t.data.count, 1)?
+    explain_output(t, r.first_failure, t.data.count, "next")?
+}
+
+priv fn ids(areas:[rend.Region]) -> Vec<u32> { [area.id for area in areas] }
+
+test "a bad tap shows the regions under it at every scale" {
+    for scale in 1u32..=8u32 {
+        let t = fixture("wrong-target", rend.View { width:390, height:844, scale })?
+        let e = explain_output(t, 3, t.data.count, "next")?
+        assert e.x == 140 * scale && e.y == 270 * scale
+        assert e.logical_x == 140 && e.logical_y == 270
+        assert e.shown_frame == 1 && e.top_at_point == 2
+        assert e.under_point == seek(t, 2)?.ui.regions
+        assert ids(e.under_point) == [1u32, 2]
+        assert explain_text(e).contains("B (2) on top, then A (1), in frame 1 at logical 140,270\n")
+    }
+}
+
+test "point evidence follows region edges and rounds down to logical units" {
+    let cases = [
+        (239u32, 540u32, 1u32, 1u64), (240, 540, 2, 2), (319, 639, 2, 2), (320, 540, 2, 1),
+        (400, 540, 0, 0), (240, 640, 0, 0), (4294967295, 540, 0, 0),
+    ]
+    for c in cases {
+        let e = explain_last(2, [shown(1, 1, false), touch(2, .Up, 1, c.0, c.1)], 2)?
+        assert e.logical_x == c.0 / 2 && e.logical_y == c.1 / 2
+        assert e.top_at_point == c.2 && e.under_point.len() == c.3
+    }
+}
+
+test "point evidence covers misses, panels, stale touches and dropped frames" {
+    let press = touch(2, .Down, 1, 140, 270)
+    let miss = explain_last(1, [shown(1, 1, false), press, touch(3, .Up, 1, 10, 10)], 2)?
+    assert miss.under_point.is_empty() && miss.top_at_point == 0 && miss.held_before == 2
+    assert explain_text(miss).contains("nothing, in frame 1 at logical 10,10\n")
+
+    let panel = explain_last(1, [shown(1, 1, false), press, shown(3, 2, true), touch(4, .Up, 2, 140, 270)], 2)?
+    assert ids(panel.under_point) == [1u32, 2, 3] && panel.top_at_point == 3 && panel.hit == 0
+    assert explain_text(panel).contains("panel (3) on top blocking input, then B (2), then A (1), in frame 2")
+
+    let stale = explain_last(1, [shown(1, 1, false), press, shown(3, 2, false), touch(4, .Up, 1, 140, 270)], 2)?
+    assert stale.shown_frame == 2 && stale.frame == 1 && stale.top_at_point == 2
+    assert explain_text(stale).contains("in frame 2 at logical 140,270. The touch was for frame 1\n")
+
+    let lost = targets.Event { tick:3, kind:.Drop, frame:2, modal:true }
+    let dropped = explain_last(1, [shown(1, 1, false), press, lost, touch(4, .Up, 1, 140, 270)], 1)?
+    assert dropped.shown_frame == 1 && ids(dropped.under_point) == [1u32, 2]
+
+    let early = explain_last(1, [touch(1, .Up, 1, 140, 270)], 2)?
+    assert early.shown_frame == 0 && early.under_point.is_empty()
+    assert explain_text(early).contains("no frame had been shown yet")
+}
+
+test "point evidence is left out when the event isn't a touch" {
+    let e = explain_last(1, [shown(1, 1, false), targets.Event { tick:2, kind:.Tick }], 2)?
+    assert e.first_failure == 2 && e.shown_frame == 0 && e.under_point.is_empty()
+    let text = explain_text(e)
+    assert text.contains("tick, tick 2\n") && !text.contains("at point")
+}
+
 test "saving never replaces a file" {
     provide { std.sys.MemFs } {
         save_case("a.rendcase", "first")?

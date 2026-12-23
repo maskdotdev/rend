@@ -71,6 +71,39 @@ test "numbers are strict and bounded" {
     assert refused_code(["play", "--width", "4294967296"]) == "out_of_range"
 }
 
+test "help lists exactly the options each command accepts" {
+    let flags: Vec<str> = [
+        "--json", "--width", "--height", "--scale", "--rule", "--candidate",
+        "--repeat", "--until", "--explain", "--at", "--from",
+    ]
+    for verb in all_verbs() {
+        let listed = [option.flag.clone() for option in verb.options()]
+        for flag in flags {
+            let refused = refused_code([verb.label(), flag.clone()]) == "unknown_flag"
+            assert listed.contains(flag) != refused
+        }
+        for flag in listed { assert flags.contains(flag) }
+    }
+}
+
+test "documented defaults match the parser" {
+    let plain = parse_args(["play"])?
+    let spelled: Vec<str> = ["play"]
+    for option in Verb.Play.options() {
+        if option.default.is_empty() { continue }
+        spelled.push(option.flag.clone())
+        spelled.push(option.default.clone())
+    }
+    assert spelled.len() == 9
+    let call = parse_args(spelled)?
+    assert call.view == plain.view && call.rule == plain.rule
+    let retry = parse_args(["retry", "a"])?
+    for option in Verb.Retry.options() {
+        if option.flag == "--candidate" { assert option.default == retry.rule.label() }
+        if option.flag == "--repeat" { assert option.default == "${retry.repeats}" }
+    }
+}
+
 test "every command explains itself" {
     for verb in all_verbs() {
         assert verb.usage().starts_with("./rend ${verb.label()}")

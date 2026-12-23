@@ -4,11 +4,18 @@ namespace driver
 pub struct ErrorOutput {
     version:u32 = 1, ok:bool = false, code:str, cursor:u32 = 0, message:str, next:str
 }
+/// `examples` are shell commands. `requests` are lines for standard input.
 @derive(std.Json)
-pub struct HelpEntry { name:str, usage:str, summary:str }
+pub struct HelpEntry {
+    name:str, usage:str, summary:str, options:Vec<HelpOption>,
+    @std.Json(omit_empty) examples:Vec<str>,
+    @std.Json(omit_empty) requests:Vec<HelpRequest>,
+    @std.Json(omit_empty) notes:Vec<str>
+}
 @derive(std.Json)
 pub struct HelpOutput {
-    version:u32 = 1, ok:bool = true, code:str = "help", commands:Vec<HelpEntry>, fixtures:Vec<str>
+    version:u32 = 1, ok:bool = true, code:str = "help", commands:Vec<HelpEntry>, fixtures:Vec<str>,
+    notes:Vec<str>
 }
 @derive(std.Json)
 pub struct RecordOutput {
@@ -16,6 +23,8 @@ pub struct RecordOutput {
     game:str, rule:str, fixture:str, file:str, count:u32, view:rend.View, checksum:str, next:str
 }
 /// Evidence for the first wrong command. All event fields are zero when nothing failed.
+/// For a touch, `under_point` holds the regions below it in `shown_frame`, topmost last.
+/// `x` and `y` are physical. `logical_x`, `logical_y` and region bounds are logical.
 @derive(std.Json)
 pub struct ExplainOutput {
     version:u32 = 1, ok:bool = true, code:str, command:str = "explain", game:str, rule:str,
@@ -23,6 +32,8 @@ pub struct ExplainOutput {
     kind:str = "", tick:u32 = 0, frame:u32 = 0, pointer:u32 = 0, x:u32 = 0, y:u32 = 0,
     held_before:u32 = 0, hit:u32 = 0, activated:u32 = 0, request:u32 = 0,
     expected:u32 = 0, actual:u32 = 0, reason:str = "", status:str = "",
+    shown_frame:u32 = 0, logical_x:u32 = 0, logical_y:u32 = 0,
+    top_at_point:u32 = 0, under_point:Vec<rend.Region> = [],
     held_at_end:u32 = 0, pending_at_end:u32 = 0, digest:str, detail:str, next:str
 }
 @derive(std.Json)
@@ -94,26 +105,56 @@ pub fn problem_message(p:Problem) -> str {
 
 pub fn help_output() -> HelpOutput {
     let commands = [
-        HelpEntry { name:verb.label(), usage:verb.usage(), summary:verb.summary() } for verb in all_verbs()
+        HelpEntry {
+            name:verb.label(), usage:verb.usage(), summary:verb.summary(), options:verb.options(),
+            examples:verb.examples(), requests:if verb == .Play { play_requests() } else { [] }, notes:verb.notes()
+        } for verb in all_verbs()
     ]
-    HelpOutput { commands, fixtures:fixture_names() }
+    HelpOutput { commands, fixtures:fixture_names(), notes:shared_notes() }
 }
 
 pub fn help_text(topic:Verb) -> str {
-    if topic != .Help { return "${topic.summary()}.\n\n  ${topic.usage()}\n" }
+    if topic != .Help { return topic_text(topic) }
     let out = "Rend turns a game bug into a file you can replay, explain and retest.\n\n"
     out.push("Start here\n  ./rend demo\n\n")
     out.push("Work through a bug\n")
     out.push("  ./rend record wrong-target bug.rendcase\n")
     out.push("  ./rend replay bug.rendcase --explain\n")
     out.push("  ./rend retry bug.rendcase --candidate working --repeat 100\n\n")
+    out.push("Play it yourself\n  ./rend play --help\n\n")
     out.push("Commands\n")
     for verb in all_verbs() { push_field(mut out, verb.label(), verb.summary()) }
     out.push("\nAvailable fixtures\n  ${std.text.join(fixture_names(), ", ")}\n\n")
-    out.push("N counts events, so 0 is the state before the first one.\n")
-    out.push("Use --json for a single JSON response. Play always uses one JSON object per line.\n")
-    out.push("A successful run exits 0, a failed check exits 1, and an invalid request exits 2.\n")
+    for note in shared_notes() { out.push("$note\n") }
     out.push("See a command’s options with ./rend replay --help\n")
+    out
+}
+
+priv fn topic_text(topic:Verb) -> str {
+    let out = "${topic.summary()}.\n\n  ${topic.usage()}\n"
+    if topic == .Play {
+        out.push("\nStart ./rend play, then paste these lines\n")
+        for line in play_starter() { out.push("  $line\n") }
+    }
+    let examples = topic.examples()
+    if !examples.is_empty() {
+        out.push("\nExamples\n")
+        for example in examples { out.push("  $example\n") }
+    }
+    out.push("\nOptions\n")
+    for option in topic.options() {
+        let fallback = if option.default.is_empty() { "" } else { " Default ${option.default}." }
+        push_field(mut out, option.flag, "${option.summary}.$fallback")
+    }
+    if topic == .Play {
+        out.push("\nEvery request\n")
+        for request in play_requests() { out.push("  ${request.line}\n      ${request.summary}.\n") }
+    }
+    let notes = topic.notes()
+    if !notes.is_empty() {
+        out.push("\nGood to know\n")
+        for note in notes { out.push("  $note\n") }
+    }
     out
 }
 
@@ -204,6 +245,18 @@ pub fn explain_output(t:Tape, first_failure:u32, cursor:u32, next:str) -> Explai
     if first_failure == 0 { return base }
     let before = seek(t, first_failure - 1)?
     let row = t.data.rows[(first_failure - 1).to_u64()]
+    if is_touch(row.event.kind) {
+        let x = row.event.x / t.data.view.scale
+        let y = row.event.y / t.data.view.scale
+        base.shown_frame = before.ui.frame
+        base.logical_x = x
+        base.logical_y = y
+        for area in before.ui.regions {
+            if !covers(area.bounds, x, y) { continue }
+            base.under_point.push(area)
+            base.top_at_point = area.id
+        }
+    }
     ExplainOutput {
         code:"failure_found", assertion_passed:false, first_failure,
         kind:row.event.kind.clone(), tick:row.event.tick, frame:row.event.frame, pointer:row.event.pointer,
@@ -211,6 +264,12 @@ pub fn explain_output(t:Tape, first_failure:u32, cursor:u32, next:str) -> Explai
         request:row.request, expected:row.expected, actual:row.target,
         reason:row.reason.clone(), status:row.status.clone(), detail:failure_detail(row), ..base
     }
+}
+
+priv fn is_touch(kind:str) -> bool { kind == "down" || kind == "up" }
+
+priv fn covers(b:rend.Rect, x:u32, y:u32) -> bool {
+    x >= b.x && x - b.x < b.w && y >= b.y && y - b.y < b.h
 }
 
 pub fn explain_text(e:ExplainOutput) -> str {
@@ -225,7 +284,12 @@ priv fn push_explanation(mut out:str, e:ExplainOutput) {
         out.push("No wrong command in ${e.cursor} events.\n\n")
     } else {
         out.push("First wrong command: event ${e.first_failure} of ${e.count}. ${e.detail}\n\n")
-        push_field(mut out, "input", "${e.kind} at ${e.x},${e.y}, tick ${e.tick}, frame ${e.frame}, pointer ${e.pointer}")
+        if is_touch(e.kind) {
+            push_field(mut out, "input", "${e.kind} at ${e.x},${e.y}, tick ${e.tick}, frame ${e.frame}, pointer ${e.pointer}")
+            push_field(mut out, "at point", point_text(e))
+        } else {
+            push_field(mut out, "input", "${e.kind}, tick ${e.tick}")
+        }
         push_field(mut out, "held", "${control_label(e.held_before)} before this event")
         push_field(mut out, "hit", control_label(e.hit))
         push_field(mut out, "activated", "${control_label(e.activated)} (reason ${e.reason}, status ${e.status})")
@@ -233,6 +297,23 @@ priv fn push_explanation(mut out:str, e:ExplainOutput) {
         push_field(mut out, "actual", sent_text(e.actual, e.request))
     }
     push_field(mut out, "at end", "holding ${control_label(e.held_at_end)}, ${waiting_text(e.pending_at_end)}")
+}
+
+/// Names what was under the touch, topmost first.
+priv fn point_text(e:ExplainOutput) -> str {
+    if e.shown_frame == 0 { return "no frame had been shown yet" }
+    let names: Vec<str> = []
+    let i = e.under_point.len()
+    while i > 0 {
+        i = i - 1
+        let area = e.under_point[i]
+        let top = if names.is_empty() && i > 0 { " on top" } else { "" }
+        let blocks = if area.blocks { " blocking input" } else { "" }
+        names.push("${control_label(area.id)}$top$blocks")
+    }
+    let found = if names.is_empty() { "nothing" } else { std.text.join(names, ", then ") }
+    let aimed = if e.frame == e.shown_frame { "" } else { ". The touch was for frame ${e.frame}" }
+    "$found, in frame ${e.shown_frame} at logical ${e.logical_x},${e.logical_y}$aimed"
 }
 
 priv fn failure_detail(row:Row) -> str {
