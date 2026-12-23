@@ -57,7 +57,7 @@ export function translate(request) {
  */
 export const release = call => ({ ...call, op: 2, expected: ANY })
 
-async function saveFrame(dir, receipt) {
+async function saveFrame(dir, receipt, target) {
   const folder = join(dir, '..', 'captures')
   await mkdir(folder, { recursive: true, mode: 0o700 })
   const { name, state, revision, id } = receipt
@@ -66,10 +66,14 @@ async function saveFrame(dir, receipt) {
   if (name === 'native') {
     await rename(join(dir, id + '.png'), file)
   } else {
-    const prefix = 'data:image/png;base64,'
-    if (!receipt.png?.startsWith(prefix)) throw new Error(name + ' did not return a PNG.')
-    const bytes = Buffer.from(receipt.png.slice(prefix.length), 'base64')
-    if (!bytes.subarray(0, 8).equals(PNG)) throw new Error('Invalid browser screenshot.')
+    let bytes
+    if (target.capture) bytes = await target.capture(id)
+    else {
+      const prefix = 'data:image/png;base64,'
+      if (!receipt.png?.startsWith(prefix)) throw new Error(name + ' did not return a PNG.')
+      bytes = Buffer.from(receipt.png.slice(prefix.length), 'base64')
+    }
+    if (!bytes.subarray(0, 8).equals(PNG)) throw new Error('Invalid screenshot from ' + name + '.')
     await writeFile(file, bytes, { flag: 'wx' })
   }
   delete receipt.png
@@ -81,12 +85,12 @@ async function run(target, op, call, dir, manifest) {
   const send = body => target.request('call', body)
   let frame = await send(call)
   if (op === 'tap') frame = await send(release(call))
-  if (op === 'capture') await saveFrame(dir, frame)
+  if (op === 'capture') await saveFrame(dir, frame, target)
   if (op === 'verify') {
     const before = frame
     const step = { ...IDLE, paused: 1, ticks: 1, capture: 1, expected: before.state[1] }
     frame = await send(step)
-    await saveFrame(dir, frame)
+    await saveFrame(dir, frame, target)
     if (frame.revision !== manifest.revision) throw new Error('Target has a different revision. Reload first.')
     const wasm = join(dir, manifest.game + '.wasm')
     const { file, ...after } = frame

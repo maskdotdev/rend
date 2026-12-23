@@ -14,7 +14,10 @@ const SAVE_DELAY = 16
 // and acknowledgements run independently so they can finish a pending request.
 export function preview({ root, dir, targets, paused, url }) {
   const native = targets.includes('native')
-  const build = createBuilder({ root, dir, native })
+  const phones = targets.filter(name => name === 'ios' || name === 'android')
+  const apps = targets.filter(name => name !== 'web')
+  const build = createBuilder({ root, dir, native, mobile: phones.length > 0 })
+  let devices, reloadSeq = 0
   const clients = new Map()
   const uncertain = new WeakSet()
   const watchers = []
@@ -22,7 +25,7 @@ export function preview({ root, dir, targets, paused, url }) {
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
-    ok: true, url, targets, paused, revision: active?.revision,
+    ok: true, url, targets, paused, reloadSeq, revision: active?.revision,
     clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, timing, error,
   })
 
@@ -39,7 +42,7 @@ export function preview({ root, dir, targets, paused, url }) {
     error = message
     if (message) console.error(message)
     for (const t of connected()) {
-      if (t.name !== 'native') t.send({ type: 'notice', error: message })
+      if (t.name.startsWith('web')) t.send({ type: 'notice', error: message })
     }
   }
 
@@ -101,6 +104,7 @@ export function preview({ root, dir, targets, paused, url }) {
       if (!active) throw e
       notice(detail(e))
     }
+    reloadSeq++
     return status()
   }
 
@@ -121,22 +125,28 @@ export function preview({ root, dir, targets, paused, url }) {
     watchers.push(watcher)
   }
 
-  async function openNative() {
-    if (!native) throw new Error('This preview was started without a native window.')
+  async function openApp(name) {
+    if (!apps.includes(name)) throw new Error('This preview was started without a ' + name + ' window.')
     for (const target of clients.values()) {
-      if (target.name !== 'native') continue
+      if (target.name !== name) continue
       if (!target.closed) return status()
       clients.delete(target.key)
     }
-    const binary = await buildDesktop({ root, dir })
-    if (closed) return
-    const desktop = await openDesktop(binary, dir, paused)
-    if (closed) { desktop.close(); return }
-    clients.set(desktop.key, desktop)
+    let app
+    if (name === 'native') {
+      const binary = await buildDesktop({ root, dir })
+      if (closed) return
+      app = await openDesktop(binary, dir, paused)
+    } else {
+      const { openMobile } = await import('./mobile.mjs')
+      app = await openMobile(name, devices.get(name), dir, paused)
+    }
+    if (closed) { app.close(); return }
+    clients.set(app.key, app)
     // Reopening a closed window must not rebuild the game or reset other clients.
     if (active) {
-      try { await desktop.request('load', active) }
-      catch (error) { desktop.close(); throw error }
+      try { await app.request('load', active) }
+      catch (error) { app.close(); throw error }
     }
     return status()
   }
@@ -144,7 +154,14 @@ export function preview({ root, dir, targets, paused, url }) {
   return {
     status,
     start: () => enqueue(async () => {
-      if (native) await openNative()
+      if (phones.length) {
+        const { prepareDevices } = await import('./devices.mjs')
+        devices = await prepareDevices(root, phones)
+      }
+      for (const name of apps) {
+        if (closed) return
+        await openApp(name)
+      }
       if (closed) return
       for (const tree of ['engine', 'examples/wispwake']) {
         observe(tree, /^package\.blood$/)
@@ -154,7 +171,9 @@ export function preview({ root, dir, targets, paused, url }) {
       observe('engine/shaders', /^stage\.(frag|vert)$/)
       observe('examples/wispwake/assets', /^(lake\.png|atlas\.png|material\.json)$/)
       const result = await reload()
-      if (native && !result?.clients.some(t => t.name === 'native')) throw new Error('Native window closed during startup.')
+      for (const name of apps) {
+        if (!result?.clients.some(t => t.name === name)) throw new Error(name + ' window closed during startup.')
+      }
       return result
     }),
 
@@ -173,7 +192,7 @@ export function preview({ root, dir, targets, paused, url }) {
 
     receive(key, receipt) {
       const target = clients.get(key)
-      if (!target || target.name === 'native' || !receipt) return false
+      if (!target?.name.startsWith('web') || !receipt) return false
       target.receive(receipt)
       return true
     },
@@ -181,8 +200,8 @@ export function preview({ root, dir, targets, paused, url }) {
     request(body) {
       if (body.op === 'status') return status()
       if (body.op === 'reload') return enqueue(reload)
-      if (body.op === 'reopen') return enqueue(openNative)
-      if (!['all', 'native', 'web'].includes(body.target)) throw new Error('Unknown target.')
+      if (body.op === 'reopen') return enqueue(() => openApp(body.target))
+      if (!['all', 'native', 'web', 'ios', 'android'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {
         const hosts = connected()
         if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {
@@ -200,7 +219,7 @@ export function preview({ root, dir, targets, paused, url }) {
       clearTimeout(debounce)
       for (const w of watchers) w.close()
       for (const t of connected()) {
-        if (t.name !== 'native') t.send({ type: 'stop' })
+        if (t.name.startsWith('web')) t.send({ type: 'stop' })
         t.close()
       }
     },

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,6 +15,7 @@ const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
   samples: { type: 'string', default: '0' },
   'web-only': { type: 'boolean' },
+  mobile: { type: 'string' },
 } })
 const samples = Number(options.samples)
 assert.ok(Number.isSafeInteger(samples) && samples >= 0 && samples <= 100)
@@ -23,7 +24,9 @@ const driver = createRequire(import.meta.url)('playwright')[options.browser]
 const root = fileURLToPath(new URL('..', import.meta.url))
 const exec = promisify(execFile)
 const native = !options['web-only']
-const names = native ? ['native', 'web'] : ['web']
+const phones = options.mobile ? [...new Set(options.mobile.split(','))] : []
+assert.ok(phones.every(name => name === 'ios' || name === 'android') && (!phones.length || native))
+const names = native ? ['native', 'web', ...phones] : ['web']
 const env = { ...process.env, BLOOD: (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim() }
 const linker = join(root, '.rend/llvm/bin/wasm-ld')
 if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
@@ -61,7 +64,7 @@ async function statusUntil(condition, label) {
 }
 
 function aligned(frames) {
-  assert.deepEqual(frames.map(f => f.name).sort(), names)
+  assert.deepEqual(frames.map(f => f.name).sort(), [...names].sort())
   for (const current of frames.slice(1)) {
     for (const field of ['revision', 'paused', 'state', 'hash', 'activated', 'command', 'draws']) {
       assert.deepEqual(current[field], frames[0][field], current.name + ' disagrees on ' + field)
@@ -89,7 +92,8 @@ async function edit(file, bytes, { rejection, unchanged = false, quiet = false }
   const start = performance.now()
   await writeFile(here(file), bytes)
   const current = await statusUntil(s => {
-    if (rejection) return s.error && s.error !== old.error
+    if (s.reloadSeq <= old.reloadSeq) return false
+    if (rejection) return s.error
     return !s.error && (unchanged ? s.revision === old.revision : s.revision !== old.revision)
   }, file + ' edit')
   const ms = Math.round(performance.now() - start)
@@ -124,6 +128,13 @@ function changed(before, after) {
 async function launch() {
   for (const path of ['rend', 'workspace.blood', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', 'examples/wispwake']) {
     await cp(join(root, path), here(path), { recursive: true })
+  }
+  if (phones.length) {
+    // Use the checkout's SDK cache and debug signing key. Game sources, build
+    // stores, captures and the control socket all stay in the scratch tree.
+    await mkdir(here('.rend'))
+    await symlink(join(root, 'tools/build-mobile'), here('tools/build-mobile'))
+    await symlink(join(root, '.rend/mobile'), here('.rend/mobile'))
   }
   for (const file of [frame, rules, shader, material]) originals.set(file, await read(file))
   for (const file of [lake, assets + 'atlas.png']) originals.set(file, await readFile(here(file)))

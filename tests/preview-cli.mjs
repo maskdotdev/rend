@@ -139,13 +139,13 @@ test("help is available for both verbs", async () => {
 test("invalid usage exits 2 without contacting the service", async () => {
   const requests = await serve({ ok: true, frames: [frame] });
   const cases = [
-    [], ["play"], ["dev", "extra"], ["dev", "--bogus"], ["dev", "--targets", "ios"], ["dev", "--targets="],
+    [], ["play"], ["dev", "extra"], ["dev", "--bogus"], ["dev", "--targets", "unknown"], ["dev", "--targets="],
     ["dev", "--port", "70000"], ["dev", "--port"], ["dev", "--stop", "--restart"], ["dev", "--stop", "--paused"],
     ["live"], ["live", "jump"], ["live", "toString"], ["live", "step", "0"], ["live", "step", "9"],
     ["live", "step", "1", "2"], ["live", "tap"], ["live", "tap", "3"], ["live", "down", "1"],
     ["live", "down", "1.5", "2"], ["live", "up", "-1", "2"], ["live", "pause", "now"],
     ["live", "pause", "--pointer", "1"], ["live", "tap", "1", "--pointer", "0"],
-    ["live", "tap", "1", "--tick", "4294967295"], ["live", "status", "--target", "ios"],
+    ["live", "tap", "1", "--tick", "4294967295"], ["live", "status", "--target", "unknown"],
     ["live", "reload", "--target", "web"], ["live", "replay"], ["live", "replay", "web.json"],
     ["live", "replay", "a.png", "b.png"], ["live", "replay", "a.png", "--tick", "1"],
   ];

@@ -34,7 +34,7 @@ const WASM_START = Buffer.from("0061736d01000000", "hex")
 
 // Wasm is always built because native sessions replay through it. `web` therefore
 // needs no extra output.
-export function createBuilder({ root, dir, native }) {
+export function createBuilder({ root, dir, native, mobile = false }) {
   const rend = join(root, "rend")
   const suffix = native ? librarySuffix() : null
   let toolchain, compiler
@@ -69,8 +69,12 @@ export function createBuilder({ root, dir, native }) {
       const material = parseMaterial(materialText)
 
       const target = `${process.platform}-${process.arch} wasm32-unknown-unknown`
+      // Phone previews use the scalar interpreter. All clients in that session
+      // must receive and verify the same module, including the browser.
+      const wasmCPU = mobile ? "-mno-simd128" : process.env.BLOOD_CPU
+      const cpu = wasmCPU ? [wasmCPU] : []
       const names = {
-        game: digest("game", toolchain, target, WORKSPACE, ...NATIVE, ...PORTABLE, ...sources),
+        game: digest("game", toolchain, target, WORKSPACE, ...NATIVE, ...PORTABLE, ...cpu, ...sources),
         vert: digest(vert),
         frag: digest(frag),
         lake: lake.name,
@@ -94,6 +98,7 @@ export function createBuilder({ root, dir, native }) {
           const cwd = join(dir, "." + target)
           await syncSources(cwd, sources)
           const env = { ...process.env }
+          if (target === "wasm" && wasmCPU) env.BLOOD_CPU = wasmCPU
           const linker = join(root, ".rend/llvm/bin/wasm-ld")
           if (target === "wasm" && !env.BLOOD_WASM_LD && await isFile(linker)) env.BLOOD_WASM_LD = linker
           await run(compiler, ["build", "wispwake.frame", ...flags, "--emit", "cdylib", "-o", file], { cwd, env })

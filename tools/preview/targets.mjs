@@ -88,7 +88,7 @@ function validReceipt(frame) {
     uint(frame.draws) && frame.draws >= 1 && frame.draws <= 1024
 }
 
-function desktopLine(msg) {
+export function desktopLine(msg) {
   if (msg.type === 'load') {
     return ['LOAD', msg.id, msg.revision, msg.game, msg.vert, msg.frag, msg.lake, msg.atlas, ...msg.material].join(' ')
   }

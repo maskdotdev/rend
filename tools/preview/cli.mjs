@@ -12,6 +12,7 @@ const stateDir = `${root}.rend/preview`;
 const sessionPath = `${stateDir}/session.json`;
 const logPath = `${stateDir}/server.log`;
 const launchLimit = 180_000;
+const supported = ["native", "web", "ios", "android"];
 const stopLimit = 15_000;
 const maxWord = 0xffffffff;
 
@@ -21,7 +22,8 @@ const help = {
 Start the live preview for this checkout, or reuse the one already running.
 It stays in the background and reloads when you edit the source.
 
-  --targets LIST   native, web, or native,web (default: native,web)
+  --targets LIST   comma-separated native, web, ios, android (default: native,web)
+                   ios and android use booted arm64 simulators or emulators
   --paused         start with the clock paused
   --no-open        do not open a browser
   --port PORT      port on 127.0.0.1 (default: any free port)
@@ -62,7 +64,7 @@ Inspect and control the preview started by ./rend dev.
   help-panel       toggle the help panel inside the game
   reset            start a new game
 
-  --target NAME    native, web or all (default: all)
+  --target NAME    native, web, ios, android or all (default: all)
   --tick N         refuse the command unless the game is at tick N
   --pointer N      contact number for tap, down, up and cancel
   --json           print one JSON object on stdout
@@ -165,8 +167,8 @@ function parseDev(args) {
     if (extra) throw new UsageError(`--stop cannot be combined with --${extra}`);
   }
   const targets = [...new Set((values.targets ?? "native,web").split(","))];
-  if (!targets.every((name) => name === "native" || name === "web")) {
-    throw new UsageError(`--targets must be native, web or native,web, not '${values.targets}'`);
+  if (!targets.every((name) => supported.includes(name))) {
+    throw new UsageError(`Choose --targets from ${supported.join(", ")}. Got '${values.targets}'`);
   }
   return {
     ...values,
@@ -194,8 +196,8 @@ function parseLive(args) {
   }
 
   const body = { op, target: values.target ?? "all" };
-  if (!["native", "web", "all"].includes(body.target)) {
-    throw new UsageError(`--target must be native, web or all, not '${body.target}'`);
+  if (body.target !== "all" && !supported.includes(body.target)) {
+    throw new UsageError(`Choose --target from ${supported.join(", ")}, all. Got '${body.target}'`);
   }
   // The largest word means "any tick" in the frame protocol.
   if (values.tick !== undefined) body.expected = integer(values.tick, "--tick", 0, maxWord - 1);
@@ -330,6 +332,7 @@ function launchError(reason, targets) {
 }
 
 async function launch({ targets, paused, port }) {
+  const startup = targets.some((t) => t === "ios" || t === "android") ? 600_000 : launchLimit;
   process.stderr.write("Starting the preview. The first build can take a few minutes.\n");
   mkdirSync(stateDir, { recursive: true });
   const log = openSync(logPath, "a", 0o600);
@@ -358,8 +361,8 @@ async function launch({ targets, paused, port }) {
       });
       timer = setTimeout(() => {
         child.kill();
-        fail(`The preview was not ready after ${launchLimit / 1000} seconds`);
-      }, launchLimit);
+        fail(`The preview was not ready after ${startup / 1000} seconds`);
+      }, startup);
     });
     if (!reply.ok) throw launchError(reply.error || "The preview could not start", targets);
     return reply;
@@ -412,9 +415,10 @@ async function reuse(options, argv) {
         `To replace it, run ./rend ${argv.join(" ")} --restart`,
     );
   }
-  if (options.targets.includes("native") && status.targets.includes("native") &&
-      !status.clients.some((client) => client.name === "native")) {
-    status = await call(session, { op: "reopen", target: "native" });
+  for (const target of options.targets) {
+    if (target !== "web" && status.targets.includes(target) && !status.clients.some((c) => c.name === target)) {
+      status = await call(session, { op: "reopen", target }, 60_000);
+    }
   }
   if (options.paused && (!status.paused || status.clients.some((client) => !client.paused))) {
     await call(session, { op: "pause", target: "all" });
