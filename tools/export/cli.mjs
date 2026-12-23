@@ -5,6 +5,8 @@ import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { lightBudget } from "./budget.mjs"
+import { buildLight } from "./light.mjs"
 import { buildGame, readProject, sha256 } from "./project.mjs"
 import { inspect, packageKey, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
@@ -16,13 +18,14 @@ const help = `Usage  ./rend export GAME [options]
   ./rend export check wispwake --runs 100
   ./rend export sunskip --target windows --arch x64 --version 2 --json
   ./rend export sunskip --target macos --player both
+  ./rend export sunskip --target macos --player light
 
 Create standalone, offline games. The default is a single playable web page.
 
   --target NAME     web, macos, linux, windows, android, ios-simulator or ios
   --targets LIST    export several, separated by commas
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
-  --player KIND     sdl (default), blood or both, for macOS
+  --player KIND     sdl (default), blood, both (sdl and blood) or light, for macOS
   --version N       positive build number, default 1
   --out DIR         output root, default .rend/exports
   --runs N          with check, replay every packaged sample game N times
@@ -30,7 +33,7 @@ Create standalone, offline games. The default is a single playable web page.
   --verbose         show compiler and packaging output
 
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
-The Blood player needs an Apple silicon Mac and a one-button sprite game.
+The Blood and light players need an Apple silicon Mac and a one-button sprite game.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -53,10 +56,12 @@ function target(name, requested) {
   return { name, arch, key: packageKey(name, arch) }
 }
 
-/** Adds the Blood player beside the SDL one for macOS, or replaces it. Every other target is always SDL or web. */
+/** Replaces the SDL player for macOS, or adds the Blood one beside it. Every other target is always SDL or web. */
 function withPlayers(targets, choice) {
   if (choice === undefined) return targets
-  if (!["sdl", "blood", "both"].includes(choice)) throw Error("--player accepts sdl, blood or both")
+  if (!["sdl", "blood", "both", "light"].includes(choice)) {
+    throw Error("--player accepts sdl, blood or both, or light on its own")
+  }
   if (choice === "sdl") {
     if (targets.every(t => t.name === "web")) throw Error("--player sdl needs a native target, such as --target macos")
     return targets
@@ -66,8 +71,9 @@ function withPlayers(targets, choice) {
   if (mac.arch !== "arm64" || process.arch !== "arm64") {
     throw Error(`--player ${choice} needs --arch arm64 on an Apple silicon Mac`)
   }
-  const blood = { ...mac, player: "blood", key: packageKey(mac.name, mac.arch, "blood") }
-  return targets.flatMap(t => t !== mac ? t : choice === "both" ? [mac, blood] : blood)
+  const player = choice === "both" ? "blood" : choice
+  const chosen = { ...mac, player, key: packageKey(mac.name, mac.arch, player) }
+  return targets.flatMap(t => t !== mac ? t : choice === "both" ? [mac, chosen] : chosen)
 }
 
 function options() {
@@ -125,6 +131,10 @@ function native(game, { name, key, arch, player = "sdl" }, version, stage, artif
     REND_BUNDLE: game.bundle, REND_BUILD: build, REND_OUT: out,
     REND_JOBS: String(Math.min(8, availableParallelism())),
   }
+  if (player === "light") {
+    const files = Object.entries(game.files).map(([name, data]) => ({ name, bytes: data.length, sha256: sha256(data) }))
+    env.REND_LIGHT_POOL_BYTES = String(lightBudget(game, files).poolLimitBytes)
+  }
   run("./tools/export/native", [], { env })
   if (name === "android") renameSync(join(out, game.title + ".apk"), artifact)
   else run("zip", ["-q", "-9", "-X", "-r", artifact, "."], { cwd: out, env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
@@ -159,6 +169,7 @@ function pack(game, platform, { out, version }) {
     const result = {
       format: "rend.export.1", id: game.id, version, target: name, arch, player,
       renderer: game.renderer, controls: game.controls, file: filename, ...sizes,
+      ...(player === "light" && { memory: lightBudget(game, sizes.files) }),
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     mkdirSync(folder, { recursive: true })
@@ -178,21 +189,24 @@ function main() {
   const project = readProject(opts.name)
   if (opts.check) return verify(project, opts, run)
   const blood = opts.targets.some(t => t.player === "blood")
-  if (blood && !(project.sprites && project.arcade)) {
-    throw Error(`The Blood player needs a one-button sprite game, and ${project.title} is not one`)
+  const light = opts.targets.some(t => t.player === "light")
+  if ((blood || light) && !(project.sprites && project.arcade)) {
+    throw Error(`The ${blood ? "Blood" : "light"} player needs a one-button sprite game, and ${project.title} is not one`)
   }
   mkdirSync(state, { recursive: true })
   const bundle = mkdtempSync(join(state, "game-"))
   try {
-    const game = buildGame(project, bundle, run)
-    const atlas = game.files["atlas.png"]
+    const game = opts.targets.some(t => t.player !== "light") && buildGame(project, bundle, run)
+    const atlas = blood && game.files["atlas.png"]
     if (blood && (atlas[24] !== 8 || atlas[25] !== 6)) {
       throw Error("The Blood player needs an 8-bit RGBA atlas.png to preserve the original pixels")
     }
+    // Light links the same source again in a folder of its own, so no other package can pick up its files.
+    const lightGame = light && buildLight(project, mkdtempSync(join(bundle, "light-")), run)
     const exports = []
     for (const platform of opts.targets) {
-      console.error(`Exporting ${game.title} for ${platform.key}…`)
-      const result = pack(game, platform, opts)
+      console.error(`Exporting ${project.title} for ${platform.key}…`)
+      const result = pack(platform.player === "light" ? lightGame : game, platform, opts)
       exports.push(result)
       if (!opts.json) {
         console.log(result.artifact)
@@ -202,7 +216,7 @@ function main() {
         if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
       }
     }
-    if (opts.json) console.log(JSON.stringify({ game: game.name, exports }))
+    if (opts.json) console.log(JSON.stringify({ game: project.name, exports }))
   } finally {
     rmSync(bundle, { recursive: true, force: true })
   }

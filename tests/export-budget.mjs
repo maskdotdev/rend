@@ -16,7 +16,7 @@ const caps = {
 }
 const wasm = { name: "game.wasm", bytes: 9952, sha256: "a".repeat(64) }
 const atlas = { name: "atlas.r8", bytes: 132096, sha256: "b".repeat(64) }
-const FIXED = 1475904 // everything except the module
+const FIXED = 1213760 // everything except the module
 
 function budget(config = caps, files = [wasm, atlas]) {
   writeFileSync(join(home, "memory.json"), typeof config === "string" ? config : JSON.stringify(config))
@@ -26,8 +26,8 @@ function budget(config = caps, files = [wasm, atlas]) {
 test("a budget lists every buffer, the exact total and each ceiling", () => {
   const result = budget()
   assert.deepEqual(result, {
-    namedBytes: 1485856, ...caps,
-    buffers: { module: 9952, atlas: 132096, guest: 131072, interpreterPool: 131072, frames: 98624, display: 983040 },
+    namedBytes: 1223712, ...caps,
+    buffers: { module: 9952, atlas: 132096, guest: 131072, interpreterPool: 114688, frames: 98624, display: 737280 },
   })
   assert.deepEqual(JSON.parse(JSON.stringify(result)), result)
 })
@@ -57,7 +57,7 @@ test("the named total may reach its ceiling and not pass it", () => {
   const total = FIXED + wasm.bytes
   assert.equal(budget({ ...caps, namedLimitBytes: total }).namedBytes, total)
   assert.throws(() => budget({ ...caps, namedLimitBytes: total - 1 }),
-    /needs 1,485,856 bytes, 1 over namedLimitBytes in .*memory\.json \(module 9,952, .*display 983,040\)/)
+    /needs 1,223,712 bytes, 1 over namedLimitBytes in .*memory\.json \(module 9,952, .*display 737,280\)/)
 })
 
 test("missing, unknown, repeated and malformed settings are refused", () => {
@@ -80,7 +80,7 @@ test("ceilings that contradict each other are refused", () => {
   assert.throws(() => budget({ ...caps, peakLimitBytes: 9000000 }), /more active than peak/)
   assert.equal(budget({ ...caps, activeLimitBytes: 9000000, peakLimitBytes: 9000000 }).peakLimitBytes, 9000000)
   assert.throws(() => budget({ ...caps, poolLimitBytes: 65536 }), /above the 65,536 byte interpreter stack/)
-  assert.equal(budget({ ...caps, poolLimitBytes: 65537 }).poolLimitBytes, 65537)
+  assert.equal(budget({ ...caps, poolLimitBytes: 65537 }).buffers.interpreterPool, 65537)
 })
 
 test("a missing budget names the file to add", () => {

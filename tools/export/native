@@ -16,12 +16,12 @@ case $REND_PLAYER_KIND in
             printf '\n\n'
         } > "$notices"
         ;;
-    blood)
+    blood|light)
         [ "$REND_TARGET-$REND_ARCH-$REND_SPRITES" = macos-arm64-ON ] ||
-            { echo 'The Blood player runs sprite games on macOS arm64 only.' >&2; exit 2; }
+            { echo "The $REND_PLAYER_KIND player runs sprite games on macOS arm64 only." >&2; exit 2; }
         : > "$notices"
         ;;
-    *) echo "Unknown player $REND_PLAYER_KIND, expected sdl or blood" >&2; exit 2 ;;
+    *) echo "Unknown player $REND_PLAYER_KIND, expected sdl, blood or light" >&2; exit 2 ;;
 esac
 WAMR_SOURCE=$(rend_wamr_source)
 export WAMR_SOURCE

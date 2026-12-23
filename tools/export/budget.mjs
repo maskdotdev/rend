@@ -13,7 +13,7 @@ const caps = {
   headlessLimitBytes: 1363148,       // whole headless process, 1.30 MiB
   activeLimitBytes: 10 * 1024 * KiB, // Mac app in front. Measurements must stay below this.
   peakLimitBytes: 10 * 1024 * KiB,   // the same, at its highest
-  poolLimitBytes: 112 * KiB,         // interpreter pool high-water mark
+  poolLimitBytes: 112 * KiB,         // static arena, including the stack and allocator metadata
 }
 const fields = Object.keys(caps)
 const count = n => n.toLocaleString("en-US")
@@ -82,9 +82,9 @@ export function lightBudget(project, files) {
     module: moduleBytes(files),
     atlas: ATLAS_BYTES,
     guest: 128 * KiB,           // linear memory, initial and maximum, with the guest's own stack
-    interpreterPool: 128 * KiB, // includes STACK_BYTES
+    interpreterPool: limits.poolLimitBytes,
     frames: 2 * 12328 * 4,      // current and candidate frames in 32-bit words
-    display: 4 * 245760,        // three surfaces and one in reserve
+    display: 3 * 245760,        // three BGRA surfaces, rounded up to 16 KiB pages
   }
   const namedBytes = Object.values(buffers).reduce((sum, bytes) => sum + bytes)
   if (namedBytes > limits.namedLimitBytes) {

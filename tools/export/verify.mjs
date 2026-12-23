@@ -3,8 +3,10 @@ import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { MAX_MODULE_BYTES } from "../../platform/web/game.mjs"
+import { lightBudget } from "./budget.mjs"
 import { playCorpus } from "./corpus.mjs"
-import { smoke } from "./project.mjs"
+import { checkLightModule, packAtlas } from "./light.mjs"
+import { sha256, smoke } from "./project.mjs"
 
 const MiB = 1 << 20
 
@@ -55,13 +57,16 @@ export function verify(project, { out, version, runs, json }, run) {
     const key = packageKey(info.target, info.arch, info.player)
     const filename = info.target === "web" ? "index.html" : project.title + (info.target === "android" ? ".apk" : ".zip")
     if (info.format !== "rend.export.1" || key !== name || info.file !== filename || info.id !== project.id || !info.sha256 ||
-        (info.player !== undefined && (info.player !== "blood" || info.target !== "macos" ||
+        (info.player !== undefined && (!["blood", "light"].includes(info.player) || info.target !== "macos" ||
           info.arch !== "arm64" || !project.sprites || !project.arcade)) ||
         info.renderer !== project.renderer || info.controls !== project.controls || info.version !== version) {
       throw Error(`Unexpected receipt in ${dir}`)
     }
     return { ...info, key, artifact: join(dir, filename) }
   })
+  // Light stores the atlas in another form. Tie every form in its release to the same source image.
+  const png = packages.some(p => p.player === "light") && readFileSync(join(project.home, "assets/atlas.png"))
+  const atlases = png && { "atlas.png": sha256(png), "atlas.r8": sha256(packAtlas(png)) }
   const results = []
   let reference, assets
   for (const { info, sizes } of inspect(project, packages, run)) {
@@ -70,10 +75,19 @@ export function verify(project, { out, version, runs, json }, run) {
     for (const [field, value] of Object.entries(measured)) {
       if (!isDeepStrictEqual(info[field], value)) throw Error(`${key} ${field} differs from the receipt`)
     }
+    const light = info.player === "light"
+    if (!isDeepStrictEqual(info.memory, light ? lightBudget(project, measured.files) : undefined)) {
+      throw Error(`${key} memory differs from the receipt`)
+    }
     const art = measured.files.filter(f => f.name !== "game.wasm")
-    assets ??= art
-    if (!isDeepStrictEqual(art, assets)) throw Error(`${key} and ${results[0].target} contain different art or shaders`)
+    const atlas = art.find(f => f.name.startsWith("atlas."))
+    if (atlases && atlas.sha256 !== atlases[atlas.name]) throw Error(`${key} ${atlas.name} differs from the source atlas`)
+    if (!light) {
+      assets ??= { key, art }
+      if (!isDeepStrictEqual(art, assets.art)) throw Error(`${key} and ${assets.key} contain different art or shaders`)
+    }
     const bytes = Buffer.from(wasm, "base64")
+    if (light) checkLightModule(bytes)
     const start = performance.now()
     smoke(bytes, project.sprites)
     const example = ["sunskip", "wispwake"].includes(project.name)

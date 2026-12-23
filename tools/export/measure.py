@@ -18,8 +18,9 @@ executable beside its game/ folder. Prints one JSON object:
 --batch serves ./rend export. JOBS is a JSON array of {target, artifact, player: [ARCH, TITLE],
 sha256, wasm}, and each job gets one line of JSON, in order. It adds the artifact's sha256, the title
 and game settings of a page, and with wasm the module as base64. A bad artifact gets only an error,
-and one whose hash differs from the job's gets only its actual sha256. The Blood player for macOS is
-[ARCH, TITLE, "blood"].
+and one whose hash differs from the job's gets only its actual sha256. The other players for
+macOS are [ARCH, TITLE, "blood"] and [ARCH, TITLE, "light"]. Only light has a game folder of its own
+kind, with game.wasm and atlas.r8.
 
 Exit status: 0 measured, 1 the artifact is malformed or unreadable, 2 bad usage.
 Needs Python 3.9+. Only reads ARTIFACT, and unpacks nothing to disk.
@@ -39,6 +40,9 @@ import zlib
 
 REQUIRED = ("game.wasm", "atlas.png", "stage.vert", "stage.frag")
 GAME_FILES = (*REQUIRED, "lake.png")
+LIGHT_FILES = ("game.wasm", "atlas.r8")
+LIGHT_MODULE_BYTES = 16 << 10
+LIGHT_ATLAS_BYTES = 256 * 4 + 512 * 256  # A BGRA palette and one index per pixel.
 NOTICES = "Notices.txt"
 
 # Where each player looks for its game folder.
@@ -63,11 +67,18 @@ def check_module_size(size):
     require(0 < size <= 8 << 20, "game.wasm must be 1 byte to 8 MiB unpacked")
 
 
-def identify(contents):
-    missing = [name for name in REQUIRED if name not in contents]
+def check_light_size(name, size):
+    if name == "game.wasm":
+        require(0 < size <= LIGHT_MODULE_BYTES, "game.wasm must be 1 byte to 16 KiB unpacked for the light player")
+    elif name == "atlas.r8":
+        require(size == LIGHT_ATLAS_BYTES, f"atlas.r8 is {size} bytes unpacked, expected {LIGHT_ATLAS_BYTES}")
+
+
+def identify(contents, required=REQUIRED, names=GAME_FILES):
+    missing = [name for name in required if name not in contents]
     require(not missing, f"missing game files: {', '.join(missing)}")
     return [{"name": name, "bytes": len(contents[name]), "sha256": hashlib.sha256(contents[name]).hexdigest()}
-            for name in GAME_FILES if name in contents]
+            for name in names if name in contents]
 
 
 def unique_object(pairs):
@@ -139,6 +150,8 @@ def check_entry(entry, seen):
 
 def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
+    light = bool(player) and player[2:] == ["light"]
+    required, names = (LIGHT_FILES, LIGHT_FILES) if light else (REQUIRED, GAME_FILES)
     seen, folders, contents = set(), set(), {}
     expanded = content = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -156,12 +169,16 @@ def measure_archive(target, data, payload_out=None, player=None):
                 continue
             folders.add(inside[1])
             file = name[inside.end():]
-            require(file in ("", NOTICES, *GAME_FILES), f"unexpected {name!r} in the game folder")
-            if file == "game.wasm":
+            require(file in ("", NOTICES, *names), f"unexpected {name!r} in the game folder")
+            if light:
+                check_light_size(file, entry.file_size)
+            elif file == "game.wasm":
                 check_module_size(entry.file_size)
             unpacked = archive.read(entry)
+            if light:
+                check_light_size(file, len(unpacked))  # The ZIP directory can promise more than it holds.
             expanded += len(unpacked)
-            if file in GAME_FILES:
+            if file in names:
                 contents[file] = unpacked
                 content += entry.compress_size
         if player:
@@ -172,7 +189,7 @@ def measure_archive(target, data, payload_out=None, player=None):
     require(len(folders) == 1, f"expected one game folder, found {', '.join(sorted(folders)) or 'none'}")
     folder = folders.pop()
     require(re.fullmatch(LAYOUTS[target], folder), f"the {target} player does not read its game from {folder!r}")
-    files = identify(contents)
+    files = identify(contents, required, names)
     if payload_out is not None:
         payload_out.update(contents)
 
