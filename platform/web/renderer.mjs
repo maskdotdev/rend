@@ -161,13 +161,13 @@ export function createRenderer(canvas) {
     }
   }
 
-  function uploadTexture(name, url, { image, width, height }) {
+  function uploadTexture(name, url, { image, width, height }, filter = gl.NEAREST) {
     while (gl.getError() !== gl.NO_ERROR); // Only this upload's errors matter below.
     const texture = gl.createTexture();
     gl.activeTexture(gl.TEXTURE0 + UPLOAD_UNIT);
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
@@ -211,7 +211,10 @@ export function createRenderer(canvas) {
         assertUsable(epoch);
         validateProgram(pieces.vert, pieces.frag, pieces.program);
       }
-      if (sources.lake) pieces.lake = uploadTexture("lake", urls.lake, sources.lake);
+      if (sources.lake) {
+        const filter = pieces.program.uniforms.uStage === undefined ? gl.NEAREST : gl.LINEAR;
+        pieces.lake = uploadTexture("lake", urls.lake, sources.lake, filter);
+      }
       if (sources.atlas) pieces.atlas = uploadTexture("atlas", urls.atlas, sources.atlas);
       assertUsable(epoch);
     } catch (error) {

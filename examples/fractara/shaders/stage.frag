@@ -44,8 +44,6 @@ const float EMBER_CELL = 15.0;                        // texels
 
 const vec3 NAVY = vec3(0.020, 0.035, 0.095);
 const vec3 MOONLIGHT = vec3(0.86, 0.97, 1.16);
-const vec3 FIREFLY = vec3(0.62, 1.0, 0.80);
-const float FIREFLY_CELL = 56.0;                      // logical pixels
 
 // ---- Noise. Integer hashes, the same on every GPU. ----
 
@@ -250,31 +248,9 @@ vec4 ring(float thickness) {
 
 // ---- Map ----
 
-// Fills the quad from the middle of the art and crops whatever does not fit.
-vec3 mapArt() {
-    ivec2 size = textureSize(uLake, 0);
-    float crop = (vRadius.x * float(size.y)) / (vRadius.y * float(size.x));
-    vec2 span = vec2(min(crop, 1.0), min(1.0 / crop, 1.0));
-    vec2 uv = (vLocal - 0.5) * span + 0.5;
-    return smoothTexel(uLake, uv * vec2(size), ivec2(0), size - 1).rgb;
-}
-
-// Sparse fireflies on a coarse grid. Each is dark for most of its cycle.
-float fireflies(vec2 at) {
-    vec2 grid = at / FIREFLY_CELL;
-    vec2 cell = floor(grid);
-    uint seed = scramble(ivec2(cell));
-    if (low(seed) > 0.28) return 0.0;
-    float phase = mid(seed) * TAU;
-    vec2 home = 0.5 + 0.26 * vec2(sin(uTime * 0.37 + phase), cos(uTime * 0.29 + phase * 2.0));
-    float away = length(grid - cell - home) * FIREFLY_CELL;
-    float pulse = max(sin(uTime * 0.8 + high(seed) * TAU), 0.0);
-    float halo = max(1.0 - away / 9.0, 0.0);
-    return pulse * pulse * (halo * halo * halo * 0.40 + 0.75 * (1.0 - smoothstep(0.6, 1.6, away)));
-}
-
 vec4 backdrop() {
-    vec3 color = mapArt();
+    // The map is opaque. Use the GPU filter and reserve alpha-aware sampling for the atlas.
+    vec3 color = textureLod(uLake, vTexel, 0.0).rgb;
     vec2 at = vLocal * vRadius * 2.0;  // logical pixels, so motion matches in both layouts
 
     // Broad pools of moonlight wander, and painted lights breathe a little.
@@ -283,7 +259,6 @@ vec4 backdrop() {
     color *= mix(vec3(1.0), MOONLIGHT, 0.30 * uMaterial.x * smoothstep(-0.2, 1.2, pool)) * (1.0 + 0.05 * uMaterial.x * pool);
     float bright = smoothstep(0.50, 0.90, max(color.r, max(color.g, color.b)));
     color *= 1.0 + 0.14 * uMaterial.x * bright * sin(uTime * 1.3 + at.x * 0.031 + at.y * 0.023);
-    color += FIREFLY * fireflies(at) * uMaterial.x * uMaterial.y;
 
     // Navy closes in at the edges, whatever part of the art is showing.
     vec2 edge = vLocal * 2.0 - 1.0;

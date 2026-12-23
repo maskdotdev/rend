@@ -4,6 +4,7 @@
 // Everything stays in logical stage pixels, top left origin, y down, until the
 // last line. The game picks the stage size, so wide and tall share this file.
 
+uniform sampler2D uLake;
 uniform vec2 uStage;  // logical width, height
 
 in uvec4 aRect;   // kind, x + 4096, y + 4096, width
@@ -19,6 +20,7 @@ flat out vec2 vRadius;   // half the quad, logical pixels
 flat out vec2 vEffect;   // effect, extra as 0..1
 
 const uint SPRITE = 1u;
+const uint BACKDROP = 2u;
 const uint STUN_OUTLINE = 1000u;  // reserved for the stunned Phase Skitterer
 const int STUNNED = 6;            // private kind, never on the wire
 const float SPILL = 24.0;         // extra texels per side for sparks to fly into
@@ -39,6 +41,13 @@ void main() {
     }
 
     vTexel = vec2(aSource.yz) + corner * vec2(region);
+    // Compute the centre crop once per corner. Portrait and wide share the map.
+    if (aRect.x == BACKDROP) {
+        vec2 mapSize = vec2(textureSize(uLake, 0));
+        float crop = (size.x * mapSize.y) / (size.y * mapSize.x);
+        vec2 span = min(vec2(crop, 1.0 / crop), vec2(1.0));
+        vTexel = (corner - 0.5) * span + 0.5;
+    }
     vRegion = ivec4(ivec2(aSource.yz), ivec2(aSource.yz + region) - 1);
     vColor = vec4(uvec4(rgba >> 24u, rgba >> 16u, rgba >> 8u, rgba) & 255u) / 255.0;
     vRadius = size * 0.5;

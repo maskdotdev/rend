@@ -245,14 +245,14 @@ static SDL_Surface *read_image(const char *path, bool atlas, Uint32 max_image, c
     return image;
 }
 
-static GLuint load_texture(const char *path, bool atlas, Uint32 max_image, char *err) {
+static GLuint load_texture(const char *path, bool atlas, GLint filter, Uint32 max_image, char *err) {
     SDL_Surface *image = read_image(path, atlas, max_image, err);
     if (!image) return 0;
     GLuint texture = 0;
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture); // unit 2, which drawing never samples
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
@@ -293,11 +293,11 @@ static bool stage_revision(Renderer *renderer, const Assets *assets, char *err) 
     if (fragment && !(next->fragment = compile_shader(GL_FRAGMENT_SHADER, assets->fragment, err))) return false;
     if ((vertex || fragment) && !link_program(next, err)) return false;
     if ((first || strcmp(assets->lake, active->assets.lake) != 0) &&
-        !(next->lake = load_texture(assets->lake, false, renderer->max_image, err))) {
+        !(next->lake = load_texture(assets->lake, false, next->stage >= 0 ? GL_LINEAR : GL_NEAREST, renderer->max_image, err))) {
         return false;
     }
     if ((first || strcmp(assets->atlas, active->assets.atlas) != 0) &&
-        !(next->atlas = load_texture(assets->atlas, true, renderer->max_image, err))) {
+        !(next->atlas = load_texture(assets->atlas, true, GL_NEAREST, renderer->max_image, err))) {
         return false;
     }
     GLenum error = glGetError();

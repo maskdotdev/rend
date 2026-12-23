@@ -1,0 +1,209 @@
+namespace fractara
+
+/// The most packets the world may use. The HUD gets the rest of the 1024.
+priv const WORLD_PACKETS: u32 = 150
+
+// Packet kinds on the wire.
+priv const WORLD_SPRITE: u32 = 1
+priv const WORLD_BACKDROP: u32 = 2
+priv const WORLD_GLOW: u32 = 3
+priv const WORLD_RING: u32 = 4
+
+/// The painted lanterns and their steps on the wide stage. A tall stage crops them away.
+priv const WORLD_LANTERNS: [rend.Area; 2] = [
+    rend.Area { x: 40, y: 215, w: 85, h: 110 }, rend.Area { x: 830, y: 60, w: 95, h: 115 },
+]
+
+priv struct WorldFrame { count: u32, words: Vec<u32> }
+
+priv fn world_painted(s: State) -> WorldFrame {
+    let words = Vec.with_capacity<u32>(12288)
+    for _ in 0..12288u32 { words.push(0) }
+    let c = rend.Canvas.open()
+    scenery(s, mut c)
+    let count = c.write(mut words[0..])
+    WorldFrame { count, words }
+}
+
+/// How many sprites show `art` with exactly this `outline`.
+priv fn world_shown(f: WorldFrame, art: rend.Rect, outline: u32) -> u32 {
+    let found: u32 = 0
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        if p[0] == WORLD_SPRITE && p[5] == art.x && p[6] == art.y && p[11] == outline { found += 1 }
+    }
+    found
+}
+
+priv fn world_rings(s: State) -> u32 {
+    let f = world_painted(s)
+    let found: u32 = 0
+    for i in 0..f.count.to_u64() {
+        if f.words[i * 12] == WORLD_RING { found += 1 }
+    }
+    found
+}
+
+/// The area of packet `i`, without the wire's bias.
+priv fn world_area(f: WorldFrame, i: u64) -> rend.Area {
+    let p = f.words[i * 12..i * 12 + 12]
+    rend.Area { x: p[1].to_i32() - 4096, y: p[2].to_i32() - 4096, w: p[3].to_i32(), h: p[4].to_i32() }
+}
+
+priv fn world_near(a: i32, b: i32, by: i32) -> bool { a - b <= by && b - a <= by }
+
+/// Whether some shadow is centered within a few pixels of this spot.
+priv fn world_shaded(f: WorldFrame, x: i32, y: i32) -> bool {
+    for i in 0..f.count.to_u64() {
+        let a = world_area(f, i)
+        let near = world_near(a.x + a.w / 2, x, 3) && world_near(a.y + a.h / 2, y, 3)
+        if near && f.words[i * 12] == WORLD_GLOW && f.words[i * 12 + 9] >> 8 == WORLD_NIGHT >> 8 { return true }
+    }
+    false
+}
+
+/// The host's own packet rules, the backdrop first, and room left for the HUD.
+priv fn check_world(s: State) {
+    let f = world_painted(s)
+    assert f.count > 0
+    assert f.count <= WORLD_PACKETS
+    assert f.words[0] == WORLD_BACKDROP
+    let bad: u32 = 0
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        let sprite = p[0] == WORLD_SPRITE
+        let sized = p[3] >= 1 && p[3] <= 4096 && p[4] >= 1 && p[4] <= 4096
+        let source = if sprite { p[5] + p[7] <= 1024 && p[6] + p[8] <= 256 } else { p[5] | p[6] | p[7] | p[8] == 0 }
+        let style = p[10] <= 1000 && p[11] <= 1000 && (sprite || p[11] == 0) && (sprite || p[0] == WORLD_RING || p[10] == 0)
+        if p[0] > 5 || p[1] > 8191 || p[2] > 8191 || !sized || !source || !style { bad += 1 }
+    }
+    assert bad == 0
+}
+
+priv fn world_sample() -> State {
+    State { tick: 400, status: ONLINE, hero: 7, mob: 9, life: 90, max_life: 100, hp: 40, max_hp: 40, age: 600 }
+}
+
+priv fn world_overlaps(a: rend.Area, b: rend.Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+test "scenery paints valid packets inside its budget at every moment of every effect" {
+    check_world(State {})
+    check_world(State { tall: true })
+    for tall in [false, true] {
+        for tick in [0u32, 413, 0xffffffff] {
+            for age in 0..70u32 {
+                let s = State { tall, tick, age, ..world_sample() }
+                check_world(State { phase: FOE_STUNNED, stun: 0xffffffff, selected: 9, pending: ASK_ATTACK, feedback: TOLD_THROWN, ..s })
+                check_world(State { phase: FOE_DEFEATED, loot: 11, ground: 24, pending: ASK_PICKUP, feedback: TOLD_KILLED, ..s })
+                check_world(State { phase: FOE_COLLECTED, selected: 7, panel: BAG, feedback: TOLD_COLLECTED, ..s })
+                check_world(State { selected: 9, pending: ASK_THROW, feedback: TOLD_RECONNECTED, ..s })
+                check_world(State { panel: CHOOSER, feedback: TOLD_REJECTED, status: OFFLINE, ..s })
+            }
+        }
+    }
+}
+
+test "scenery stands both actors on the same ground, on their own shadows" {
+    for tall in [false, true] {
+        let s = State { tall, ..world_sample() }
+        let f = world_painted(s)
+        let hero = bounds(s, HERO)
+        let foe = bounds(s, FOE)
+        let boots = hero.y + hero.h - 3
+        let middle: i32 = 0
+        for i in 0..f.count.to_u64() {
+            let a = world_area(f, i)
+            // The breath only stretches the top, so the bottom edge fixes the middle.
+            if f.words[i * 12] == WORLD_SPRITE && f.words[i * 12 + 5] == WORLD_FOE_ART.x { middle = a.y + a.h - WORLD_FOE_SIZE / 2 }
+        }
+        // The front claw is 39 below the middle of the art.
+        assert world_near(middle + 39, boots, 4)
+        for claw in WORLD_CLAWS { assert world_shaded(f, foe.x + foe.w / 2 + claw.x, middle + claw.y) }
+        assert world_shaded(f, hero.x + hero.w / 2 - 13, boots - 4)
+    }
+}
+
+test "scenery shows one stunned foe only after the server says so and the bolas land" {
+    let asked = world_painted(State { pending: ASK_THROW, target: 9, ..world_sample() })
+    assert world_shown(asked, WORLD_FOE_ART, 1000) == 0
+    assert world_shown(asked, WORLD_BOLAS_ART, 0) == 1
+    let stunned = State { phase: FOE_STUNNED, stun: 200, feedback: TOLD_THROWN, ..world_sample() }
+    for age in 0..70u32 {
+        let f = world_painted(State { age, ..stunned })
+        let flying = age < WORLD_FLIGHT
+        assert world_shown(f, WORLD_FOE_ART, 1000) == if flying { 0 } else { 1 }
+        // Once spent, the bolas never cover the foe.
+        assert world_shown(f, WORLD_BOLAS_ART, 0) == if flying { 1 } else { 0 }
+    }
+    // A reload keeps the stun and has no throw to replay.
+    assert world_shown(world_painted(State { feedback: 0, age: 0, ..stunned }), WORLD_FOE_ART, 1000) == 1
+    assert world_shown(world_painted(State { stun: 0, phase: FOE_READY, ..stunned }), WORLD_FOE_ART, 1000) == 0
+}
+
+test "scenery swaps foe for loot and loot for nothing" {
+    let striking = world_painted(State { phase: FOE_STUNNED, stun: 90, pending: ASK_ATTACK, ..world_sample() })
+    assert world_shown(striking, WORLD_FOE_ART, 1000) == 1 && world_shown(striking, WORLD_LOOT_ART, 0) == 0
+    let dropped = State { phase: FOE_DEFEATED, hp: 0, loot: 11, ground: 24, feedback: TOLD_KILLED, age: 300, ..world_sample() }
+    let down = world_painted(dropped)
+    assert world_shown(down, WORLD_FOE_ART, 0) == 0 && world_shown(down, WORLD_LOOT_ART, 0) == 1
+    // The last moment of the foe plays out over its own drop.
+    let dying = world_painted(State { age: 8, ..dropped })
+    assert world_shown(dying, WORLD_FOE_ART, 0) == 1 && world_shown(dying, WORLD_LOOT_ART, 0) == 1
+    let taken = State { phase: FOE_COLLECTED, ground: 0, bag: 24, feedback: TOLD_COLLECTED, ..dropped }
+    assert world_shown(world_painted(taken), WORLD_LOOT_ART, 0) == 0
+    // The motes fly to the hero once. A reconnect shows the same bag without repeating it.
+    assert world_shown(world_painted(State { age: 5, ..taken }), WORLD_LOOT_ART, 0) == 1
+    assert world_shown(world_painted(State { age: 5, feedback: TOLD_RECONNECTED, ..taken }), WORLD_LOOT_ART, 0) == 0
+}
+
+test "scenery rings an actor only while a tap is undecided" {
+    let s = world_sample()
+    // The HUD brackets a selected actor, so the ground stays plain.
+    for calm in [s, State { panel: TARGET, selected: 9, ..s }, State { panel: PROFILE, selected: 7, ..s }] {
+        assert world_rings(calm) == 0
+    }
+    assert world_rings(State { held: FOE, ..s }) == 1
+    assert world_rings(State { held: OVERLAP, ..s }) == 2
+    let choosing = State { panel: CHOOSER, held: CHOOSE_OTHER, ..s }
+    assert world_rings(choosing) == 2
+    assert world_emphasis(choosing, FOE, CHOOSE_OTHER) > world_emphasis(choosing, HERO, CHOOSE_HERO)
+}
+
+test "scenery props stay clear of the encounter and the painted lanterns" {
+    for tall in [false, true] {
+        let s = State { tall, ..world_sample() }
+        let stage = world_stage(s)
+        for p in if tall { WORLD_TALL_PROPS } else { WORLD_WIDE_PROPS } {
+            let area = world_prop_area(p)
+            assert area.x >= 0 && area.y >= 0 && area.x + area.w <= stage.w && area.y + area.h <= stage.h
+            for control in [HERO, FOE] { assert !world_overlaps(area, bounds(s, control)) }
+            if !tall {
+                for lantern in WORLD_LANTERNS { assert !world_overlaps(area, lantern) }
+            }
+        }
+    }
+}
+
+test "scenery fills both stages without squeezing the map" {
+    for tall in [false, true] {
+        let s = State { tall, ..world_sample() }
+        let stage = world_stage(s)
+        let map = world_area(world_painted(s), 0)
+        assert map.x <= 0 && map.x + map.w >= stage.w
+        assert map.h == stage.h && map.w == stage.h * 16 / 9
+    }
+}
+
+test "scenery repeats exactly, moves with the tick and allocates nothing" {
+    let s = State { selected: 9, ..world_sample() }
+    let first = world_painted(s)
+    assert first.words == world_painted(s).words
+    assert first.words != world_painted(State { tick: 401, ..s }).words
+    let c = rend.Canvas.open()
+    let before = std.perf.heap_allocs()
+    scenery(s, mut c)
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+}
