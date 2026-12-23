@@ -4,6 +4,8 @@
 
 The game author should be able to make a new enemy, change an input rule, and test both without touching a platform project. The same sources must run with a window, in the browser, on mobile, and with no display. This page describes the intended runtime. Today the [interaction core](../engine/src/interaction.blood) owns presentation and contact routing, the [sample](../examples/targets/src/world.blood) owns state and commands, and the [driver](playtesting.md) owns time, inputs, and history. The [portable check](milestone-1.md) calls the same game through a bounded buffer.
 
+The [Wispwake preview](preview.md) implements a second, visible loop. The macOS and Linux hosts dynamically load a native Blood library. The browser loads WebAssembly. The mobile and Windows shells interpret the same scalar Wasm module used by the browser in a session with those targets. Each host sends time and player input to Blood, validates the returned [checkpoint and draw packets](preview-protocol.md), then displays them. The development service never generates a game result itself. A fork may skip intermediate paint work and use the same Blood step that the live frame uses.
+
 ## What ships and what stays on the development machine
 
 | Artifact | Contents | Reason to change it |

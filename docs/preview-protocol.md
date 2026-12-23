@@ -6,7 +6,7 @@ The development host owns the clock, device input, GL resources and active revis
 
 Build `wispwake.frame` from `examples/wispwake` with Blood 0.0.19 as a native cdylib or a no-import wasm32 cdylib. The exported function is `uint32_t rend_frame(const uint32_t *input, size_t input_len, uint32_t *output, size_t output_len)`. Lengths count little-endian 32-bit words. Use separate arrays. No retained pointers. The native ABI uses the Blood thread and trap API. Web hosts use the exported Blood allocator once per instance. Only status 1 means success. Code 0 is a trap, 2 a bad buffer or ABI, 3 an incompatible state requiring a restart, 4 an invalid checkpoint, 5 stale input and 6 an invalid request. Check every frame before replacing anything.
 
-Input has exactly 40 words. Its first eight are ABI 2, ticks to advance (0–8 at 60 Hz), operation, x, y, pointer, expected tick (0xffffffff for unrestricted), paused (0 or 1). Operations are 0 render or advance, 1 down, 2 up, 3 cancel, 4 new game, 5 toggle help, 6 suspend, 7 resume. Pointer is positive for contacts. Offstage coordinates may be 0xffffffff. The expected tick is compared with the state before advance. While paused an explicit step advances one tick. Pausing is a host function. A render with no input and zero ticks must leave the supplied state unchanged. A newly loaded module must validate and render the old state exactly before being allowed to play.
+Input has exactly 40 words. Its first eight are ABI 2, ticks to advance (0–8 at 60 Hz), operation, x, y, pointer, expected tick (0xffffffff for unrestricted), paused (0 or 1). Operations are 0 render or advance, 1 down, 2 up, 3 cancel, 4 new game, 5 toggle help, 6 suspend, 7 resume. Pointer is positive for contacts. Offstage coordinates may be 0xffffffff. The expected tick is compared with the state before advance. While paused, an explicit step advances the requested 1 to 8 ticks. Pausing is a host function. A render with no input and zero ticks must leave the supplied state unchanged. A newly loaded module must validate and render the old state exactly before being allowed to play.
 
 The remaining 32 words are the previous checkpoint. All zeros requests a new game. Checkpoint word 0 is schema 1, 1 tick, 2 score, 3 streak, 4 held control, 5 held pointer, 6 help open (0 or 1), 7 completed rounds, 8 progress (0–4), 9 next target (1 or 2), 10 suspended (0 or 1). The remaining fields belong to the game. Hosts pass them back verbatim. A host must never invent game results.
 
@@ -14,8 +14,39 @@ Output has exactly 12,328 words. Words 0–31 are the new checkpoint. Word 32 co
 
 ## Renderer
 
-Use one ordered instanced triangle strip with 4 vertices per instance. Source files are `engine/shaders/stage.vert` and `stage.frag`, without version directives. Prepend `#version 150` and a newline on desktop, `#version 300 es`, precision highp float and int, and newlines on WebGL 2. Bind uvec4 attributes aRect, aSource, aStyle to locations 0, 1, 2 before link. They read consecutive groups of 4 uints in the packet, stride 48 bytes. Uniforms are sampler2D uLake (unit 0), sampler2D uAtlas (unit 1), float uTime (tick / 60), vec4 uMaterial (water, glow, exposure, hue). Require all attributes and uniforms and their types. Use straight alpha, SRC_ALPHA and ONE_MINUS_SRC_ALPHA, no sRGB conversion, NEAREST and CLAMP_TO_EDGE, RGBA8 texture data in top-to-bottom order. Validate a whole revision before presenting any part of it.
+Use one ordered instanced triangle strip with 4 vertices per instance. Source files are `engine/shaders/stage.vert` and `stage.frag`, without version directives. Prepend `#version 150` and a newline on desktop, `#version 300 es`, precision highp float and int, and newlines on WebGL 2 and OpenGL ES 3. Bind uvec4 attributes aRect, aSource, aStyle to locations 0, 1, 2 before link. They read consecutive groups of 4 uints in the packet, stride 48 bytes. Uniforms are sampler2D uLake (unit 0), sampler2D uAtlas (unit 1), float uTime (tick / 60), vec4 uMaterial (water, glow, exposure, hue). Require all attributes and uniforms and their types. Use straight alpha, SRC_ALPHA and ONE_MINUS_SRC_ALPHA, no sRGB conversion, NEAREST and CLAMP_TO_EDGE, RGBA8 texture data in top-to-bottom order. Validate a whole revision before presenting any part of it.
 
 ## Controls
 
 A or left arrow taps (345,290). D or right arrow taps (615,290). Space pauses, period steps while paused, H or Escape toggles help, R resets. A gamepad's primary buttons mirror the two keys, Start pauses. Focus loss cancels a press. Pause and step preserve a held contact. A semantic tap always passes through down and up. Update the window or document title after a frame reaches the display.
+
+## Simulate an action without drawing
+
+The optional `rend_step` export has the same signature, input and status codes as `rend_frame`. Its output is exactly 40 words. Word 32 is zero. All other words must match the full frame for the same request. Both exports call [the same Blood step](../examples/wispwake/src/frame.blood). A rejected call leaves the output header untouched. Only a full successful frame can replace a displayed frame.
+
+In an offline batch with `"draw":"last"`, the fork uses this entry for intermediate actions, then requests a full frame for the last action. A final rewind restores the saved frame. Modules without this entry draw every action. A failed batch leaves the fork at its starting checkpoint. Use the default mode to check every draw.
+
+## Connect a host
+
+These are internal development protocols. Game authors and agents use [the command line](preview.md#play-from-a-terminal).
+
+The desktop host reads one line per command on stdin and writes one JSON receipt per line on stdout. The service stages files in the host's working directory. Mobile shells use the same lines over a local socket after a one-use connection handshake. Their adapter copies changed files into app storage before loading. The service sends only one outstanding request per host.
+
+```text
+LOAD id revision game vertex fragment lake atlas water glow exposure hue
+CALL id ticks op x y pointer expected paused capture
+STOP
+```
+
+- `id` is a positive unsigned 32-bit integer. Separate fields with a single space. End the line with LF.
+- A revision and all five object names are 16 lowercase hex characters each. Append `.dylib` or `.so` for native Blood, `.wasm` for the interpreter, `.vert` and `.frag` for the shaders, and `.png` for both textures. Material values are finite decimal numbers.
+- `CALL` uses the input words above. The service may send 2 for `paused` to retain the current mode. The host resolves it before calling Blood. `capture` is 0 or 1. A capture writes `<id>.png` before sending the receipt. Windows uses `windows-<id>.png` so that both desktop processes can share a directory.
+- `ready` signals that the host can accept its first load. A `frame` reports the ID, active revision, paused flag, 32-word state, hash, draw count, activation and command. `rejected` reports the ID, active revision and error. Unsolicited frames carry ID 0 and cannot satisfy a request. `STOP` or end of input closes the host.
+
+The web host opens `GET /events` and receives a per-tab key. Its load messages contain same-origin object URLs. It posts receipts to `/ack/<key>` with an increasing serial so late posts cannot replace a newer input. A capture returns a PNG data URL. The separate `POST /api` control endpoint requires the session's bearer token. The service binds to loopback and checks the host and origin. Only use game code you trust.
+
+## Compare a displayed frame
+
+The logical hash begins at 2166136261. For each word in the 40-word header and every used packet, XOR the word into the hash, multiply by 16777619 and keep the low 32 bits. Unused packet space and GPU pixels are outside this hash.
+
+`live verify` pauses the host, records its checkpoint and requests one tick with a screenshot. A fresh Wasm instance replays that call. The service compares the checkpoint, activation, command, draw count and hash. The screenshot and Wasm module have separate SHA-256 checksums in the adjacent `.png.json` file. The file includes the module, both receipts, call, manifest and proof. This checks one transition. Keep a longer input history separately when earlier decisions matter. A visual assertion still needs the PNG or a render test.

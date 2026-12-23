@@ -4,6 +4,12 @@
 
 Author one Blood game. Export the game and its capabilities for each platform. Choose the delivery route separately for each change. The game package can contain all client logic, even on a target where that package must ship inside the reviewed app.
 
+## What runs today
+
+The [local development preview](preview.md) delivers game modules, images, materials and shader edits to running clients. The loopback service builds from a source snapshot, preflights changed game code and asks each host to report the revision it presented. Native desktop uses SDL and OpenGL, the browser uses WebGL 2 and the mobile previews use OpenGL ES and an interpreter. These are development backends. The service and test tools live on the workstation.
+
+The launcher's session token controls local commands. Content hashes identify build inputs and replay checksums catch damaged files. Neither supplies production package signatures, rollout policy, distribution approval or a trusted rollback chain. The rest of this page defines the shipping design.
+
 ## What an export promises
 
 An export builds from a locked source revision, asset inventory, Blood toolchain, selected modules, shader toolchain, target SDK, and distribution profile. It reports per-module size, shared dependencies, required permissions, unresolved features, compatible shell versions, and the exact output IDs. Keep platform signing separate from compiling and testing.

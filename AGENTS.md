@@ -1,6 +1,6 @@
 # Working on Rend
 
-The engine and the sample game are Blood. Start with [the quickstart](README.md) and [playtesting guide](docs/playtesting.md). Source files and commands are the authoring interface.
+The engine and the sample game are Blood. Start with [the quickstart](README.md), [live preview](docs/preview.md) and [headless playtesting](docs/playtesting.md). Source files and commands are the authoring interface.
 
 ## Find the owner
 
@@ -8,6 +8,9 @@ The engine and the sample game are Blood. Start with [the quickstart](README.md)
 - `examples/targets/src/` owns the layout, rules, commands, connection state, and deterministic digest. Keep the game free of clock, network, and file access.
 - `tools/cli/src/` owns fixtures, case encoding, playback, exploration, agent requests, and command output. Keep protocol examples executable and version observable changes deliberately.
 - `platform/guest/` exposes the same game to WebAssembly. `benchmarks/scene/` stresses Blood simulation and draw packet production. C and JavaScript here are measurement and interop hosts.
+- `examples/wispwake/src/` owns the live game's rules, checkpoints, UI and ordered draws. `rend_frame` and `rend_step` share the same simulation. Preserve the [buffer contract](docs/preview-protocol.md).
+- `engine/shaders/` contains shared GLSL. `platform/desktop/` owns SDL, input, packet validation and GL for desktop and mobile. `platform/portable/` owns the interpreter shared by the `platform/mobile/` and `platform/windows/` shells. `platform/web/` owns the browser, Wasm adapter and WebGL 2.
+- `tools/preview/` owns builds, revision delivery, control, captures, replay and forks. Keep proof files self-contained. `tests/live.mjs` makes actual source edits in its own temporary copy.
 - `tests/play.py` acts as a player using only the public executable. Keep expected commands independent of the implementation under test.
 
 ## Before handing off
@@ -17,4 +20,5 @@ Use `./rend blood` for the pinned compiler. The launcher serializes builds in a 
 1. Run the affected Blood tests, for example `BLOOD_NO_VERDICT_CACHE=1 ./rend blood test engine --format=compact`. Check the executed count, failures, and refusals.
 2. Run `./rend test` for fast scenario feedback. For a behavior change, save a failing case or add a test that detects the old behavior, then verify the fix. Preserve historical cases. Invalid recordings must fail visibly.
 3. Run `./tools/check` before integration. Use `./tools/check --full` for replay or performance changes and `./tools/check-wasm --all-cursors` for portable state, input, or ABI changes.
-4. Describe what ran, what changed, and what remains unverified. A successful reproduction can contain a failed gameplay assertion. A local retry cannot establish a server outcome.
+4. Run `./tools/check-preview` for game or host changes and `./tools/check-preview --live` for window, shader, input or reload changes. Use `--interpreter` for scalar Wasm changes. For durable proof use `--live --evidence .rend/qa/runs`. Keep mobile checks on dedicated virtual devices. A display test needs fresh receipts from each client.
+5. Describe what ran, what changed, and what remains unverified. A successful reproduction can contain a failed gameplay assertion. A local retry cannot establish a server outcome.

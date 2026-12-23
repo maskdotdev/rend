@@ -1,4 +1,4 @@
-// Tests platform/mobile/interpreter.c without a window, on a real game and on small modules built here.
+// Tests platform/portable/interpreter.c without a window, on a real game and on small modules built here.
 // Run ./tools/check-preview --interpreter from the repository root.
 #define _DEFAULT_SOURCE
 #include "stage.h"
