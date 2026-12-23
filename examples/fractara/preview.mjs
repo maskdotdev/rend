@@ -13,7 +13,7 @@ async function requireFile(path, advice) {
   try { await access(path) } catch { throw Error(advice + " Missing " + path) }
 }
 
-export async function prepare({ root, enqueue, duo = false }) {
+export async function prepare({ root, enqueue, load, duo = false }) {
   const game = join(root, "examples/fractara")
   const work = join(root, ".rend/fractara")
   const source = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
@@ -140,10 +140,10 @@ export async function prepare({ root, enqueue, duo = false }) {
   }
 
   return {
-    world: branches && branches({
-      seats,
+    ...(branches && branches({
+      seats, load,
       request: (action, views) => ask({ op: "world", action, views }),
-    }),
+    })),
 
     attach(client) {
       const { key } = client

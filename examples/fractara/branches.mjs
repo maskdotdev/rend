@@ -1,6 +1,7 @@
 // Moves both clients and the server between the original hunt and a branch of
 // its checkpoint, or moves none of them. Runs inside the preview's serial queue.
 // The server stages a switch, both screens prove theirs, then the server commits.
+// A return after an edit goes through the build that drew the original's frames.
 
 const PLAYERS = ["native", "web"]
 const OPS = ["worlds", "checkpoint", "branch", "return"]
@@ -22,8 +23,10 @@ const TOTALS = ["bag", "ground", "kills", "bolas"]
 const detail = error => String(error?.message ?? error)
 const both = make => Object.fromEntries(PLAYERS.map(name => [name, make(name)]))
 
-const sameFrame = (a, b) => a.revision === b.revision && a.paused === b.paused && a.hash === b.hash &&
-  a.draws === b.draws && a.state.length === b.state.length && a.state.every((word, i) => word === b.state[i])
+const sameMoment = (a, b) => a.paused === b.paused && a.state.length === b.state.length &&
+  a.state.every((word, i) => word === b.state[i])
+const sameFrame = (a, b) => a.revision === b.revision && a.hash === b.hash && a.draws === b.draws && sameMoment(a, b)
+const framesOf = saved => both(name => saved[name].frame)
 
 /** Waits for both seats even if one fails, because a client takes one request at a time. */
 async function each(pair, work) {
@@ -78,7 +81,7 @@ function checkStill(pair, before, frames) {
     const seat = pair[name], { books } = before[name]
     if (seat.client.closed) throw Error(`${name} disconnected.`)
     if (seat.stalled || BOOKS.some(field => seat[field] !== books[field])) throw Error(`${name} received an update meanwhile. Try again.`)
-    if (!sameFrame(seat.client.latest, frames[name].frame)) throw Error(`${name} changed meanwhile. Try again.`)
+    if (!sameFrame(seat.client.latest, frames[name])) throw Error(`${name} changed meanwhile. Try again.`)
   }
 }
 
@@ -133,36 +136,84 @@ function readWorlds(raw) {
 
 const activeId = worlds => worlds[worlds.active].id
 
-/** `seats` maps client keys to seats. `request` asks the server, see `readWorlds` for its reply. */
-export function branches({ seats, request }) {
+/**
+ * `seats` maps client keys to seats. `request` asks the server, see `readWorlds` for its reply.
+ * `load` hot reloads one client to a build. The client keeps its state, or refuses the build.
+ */
+export function branches({ seats, request, load }) {
   let checkpoint = null // { id, world, seats }, the server's image and what both clients showed then
-  let parked = null // { world, branch, seats }, the original while a branch is active
+  let parked = null // { world, branch, build, seats }, the original while a branch is active
 
   const ask = async (action, views) => readWorlds(await (views ? request(action, views) : request(action)))
 
-  /** Draws saved frames on the held clients. Only an exact copy of each counts. */
-  async function show(pair, saved) {
+  /** Frames drawn by `work` are not play. The seats neither record them nor send their requests. */
+  async function redraw(pair, work) {
     for (const name of PLAYERS) pair[name].restoring = true
     try {
-      return await each(pair, async ({ client }, name) => {
-        const { frame } = saved[name]
-        const { state, revision, paused } = frame
-        const shown = await client.request("restore", { state: state.slice(), revision, paused })
-        if (!sameFrame(shown, frame)) throw Error("The restored frame differs from the saved one.")
-      })
+      return await each(pair, work)
     } finally {
       for (const name of PLAYERS) pair[name].restoring = false
     }
   }
 
-  function chooseTarget(op, world, revision) {
-    const saved = op === "branch" ? checkpoint : parked
-    if (!saved) throw Error(op === "branch" ? "Save a checkpoint first." : "No branch is active.")
-    if (op === "branch" && saved.world !== world) throw Error("The checkpoint is from an earlier hunt. Save a new one.")
-    if (PLAYERS.some(name => saved.seats[name].frame.revision !== revision)) {
-      throw Error("The game was rebuilt since these frames were saved. Go back to that build, or save a new checkpoint.")
+  /** Draws a saved frame on a held client. Only an exact copy counts. */
+  async function show(client, frame) {
+    const { state, revision, paused } = frame
+    const shown = await client.request("restore", { state: state.slice(), revision, paused })
+    if (!sameFrame(shown, frame)) throw Error("The restored frame differs from the saved one.")
+    return shown
+  }
+
+  /** Hot reloads a client that shows `frame`. The build may draw it differently, but not change it. */
+  async function carry(client, build, frame, refusal) {
+    try {
+      const shown = await load(client, build)
+      if (!sameMoment(shown, frame)) throw Error("The reload changed the state.")
+      return shown
+    } catch (error) {
+      throw Error(`${refusal} ${detail(error)}`, { cause: error })
     }
-    return saved
+  }
+
+  // A route moves both screens to the target. It can also bring them back from anywhere on the way.
+
+  const directRoute = (pair, before, target) => ({
+    go: () => redraw(pair, ({ client }, name) => show(client, target.seats[name].frame)),
+    back: () => redraw(pair, ({ client }, name) => show(client, before[name].frame)),
+  })
+
+  /** Restores each frame only in the build that drew it. Ordinary hot reloads do the rest. */
+  function rebuiltRoute(pair, before, target, current) {
+    const original = target.build
+    const arrived = {} // the branch as each client showed it in the original build
+    return {
+      go: () => redraw(pair, async ({ client }, name) => {
+        const { frame } = target.seats[name]
+        arrived[name] = await carry(client, original, before[name].frame, "The original build cannot show this branch.")
+        await show(client, frame)
+        return carry(client, current, frame, "The edited build cannot continue the original hunt. Undo the edit, then return.")
+      }),
+      back: () => redraw(pair, async ({ client }, name) => {
+        if (arrived[name]) {
+          await load(client, original)
+          await show(client, arrived[name])
+        }
+        if (!sameFrame(await load(client, current), before[name].frame)) throw Error("The branch looks different now.")
+      }),
+    }
+  }
+
+  function chooseTarget(op, world, { revision }) {
+    if (op === "return") {
+      if (!parked) throw Error("No branch is active.")
+      return parked
+    }
+    if (!checkpoint) throw Error("Save a checkpoint first.")
+    if (checkpoint.world !== world) throw Error("The checkpoint is from an earlier hunt. Save a new one.")
+    if (PLAYERS.some(name => checkpoint.seats[name].frame.revision !== revision)) {
+      throw Error("The game was rebuilt since this checkpoint. Go back to that build, or save a new checkpoint.")
+    }
+    return checkpoint
   }
 
   function checkProposal(op, worlds, world, saved) {
@@ -187,7 +238,7 @@ export function branches({ seats, request }) {
   }
 
   /** Returns what went wrong on the way back. A seat that cannot be trusted waits for a reconnect. */
-  async function undo(pair, before, { moved, committing }) {
+  async function undo(pair, before, { back, committing }) {
     const problems = []
     const distrust = (seat, message) => {
       seat.stalled = true
@@ -203,8 +254,8 @@ export function branches({ seats, request }) {
         if (missed) distrust(seat, `${name} missed a server update during the switch. Reconnect to refresh it.`)
       }
     }
-    if (moved) {
-      const { failures } = await show(pair, before)
+    if (back) {
+      const { failures } = await back()
       for (const { seat, name, message } of failures) {
         if (!seat.client.closed) distrust(seat, `${name} could not go back to its frame. ${message}`)
       }
@@ -224,20 +275,23 @@ export function branches({ seats, request }) {
     return problems
   }
 
-  async function change(op, pair, frames, revision) {
+  async function change(op, pair, frames, build) {
     const { world } = pair.native
-    const saved = chooseTarget(op, world, revision)
+    const saved = chooseTarget(op, world, build)
     const before = capture(pair, frames)
-    const progress = { moved: false, committing: null }
-    let proposed, committed
+    const rebuilt = op === "return" && saved.build.revision !== build.revision
+    const route = rebuilt ? rebuiltRoute(pair, before, saved, build) : directRoute(pair, before, saved)
+    const progress = { back: null, committing: null }
+    let proposed, committed, shown
     try {
       proposed = await ask(op, viewsOf(pair, frames))
       checkProposal(op, proposed, world, saved)
-      checkStill(pair, before, before)
-      progress.moved = true
-      const { failures } = await show(pair, saved.seats)
+      checkStill(pair, before, framesOf(before))
+      progress.back = route.back
+      const { results, failures } = await route.go()
       if (failures.length) throw Error(describe(failures))
-      checkStill(pair, before, saved.seats)
+      shown = results
+      checkStill(pair, before, shown)
       // The new world can send updates along with the reply to the commit. They
       // must find its counters in place, so no await may come before the request.
       progress.committing = saved.seats
@@ -250,9 +304,23 @@ export function branches({ seats, request }) {
       const problems = await undo(pair, before, progress)
       throw Error([detail(error), ...problems].join(" "), { cause: error })
     }
-    parked = op === "branch" ? { world, branch: activeId(proposed), seats: before } : null
+    parked = op === "branch" ? { world, branch: activeId(proposed), build, seats: before } : null
     const { matched, originalUnchanged } = proposed
-    return { worlds: { matched, originalUnchanged, ...committed }, shown: saved.seats }
+    return {
+      worlds: { matched, originalUnchanged, ...committed }, shown,
+      detour: rebuilt ? explainDetour(saved, build) : {},
+    }
+  }
+
+  /** Both screens end in another build than the one that proved the original, so report that proof too. */
+  function explainDetour({ build: original, seats: saved }, current) {
+    return {
+      note: `Restored the exact original frames in build ${original.revision}, then hot reloaded build ${current.revision}.`,
+      restored: both(name => {
+        const { revision, state, draws, hash } = saved[name].frame
+        return { revision, tick: state[TICK], draws, hash }
+      }),
+    }
   }
 
   async function save(pair, frames) {
@@ -264,10 +332,10 @@ export function branches({ seats, request }) {
     if (worlds.active !== "original" || worlds.original.id !== world || !worlds.checkpoint) {
       throw Error("The server saved a different world.")
     }
-    checkStill(pair, before, before)
+    checkStill(pair, before, framesOf(before))
     checkpoint = { id: worlds.checkpoint.id, world, seats: copies }
     parked = null // it belonged to an earlier hunt, if any
-    return { worlds, shown: before }
+    return { worlds, shown: framesOf(before) }
   }
 
   /** Hashes and counters only. The frames themselves stay here. */
@@ -284,16 +352,16 @@ export function branches({ seats, request }) {
     })
   }
 
-  async function transact(op, revision) {
+  async function transact(op, build) {
     const pair = findPair(seats)
     let result, failure
     try {
       const { results: frames, failures } = await each(pair, ({ client }) => client.request("hold", { held: true }))
       if (failures.length) throw Error(describe(failures))
-      checkHeld(pair, frames, revision)
+      checkHeld(pair, frames, build.revision)
       if (op !== "return" && parked?.branch === pair.native.world) throw Error("Return to the original first.")
-      const { worlds, shown } = op === "checkpoint" ? await save(pair, frames) : await change(op, pair, frames, revision)
-      result = { worlds, seats: evidence(pair, both(name => shown[name].frame), frames) }
+      const { worlds, shown, detour } = op === "checkpoint" ? await save(pair, frames) : await change(op, pair, frames, build)
+      result = { worlds, seats: evidence(pair, shown, frames), ...detour }
     } catch (error) {
       failure = error
     }
@@ -315,11 +383,17 @@ export function branches({ seats, request }) {
     return { worlds, seats: evidence(pair, both(name => pair[name]?.client.latest)) }
   }
 
-  /** `revision` is the preview's active one. A rejection says so if the switch still took effect. */
-  return async function world(op, revision) {
-    if (!OPS.includes(op)) throw Error("Unknown world command.")
-    const start = performance.now()
-    const result = op === "worlds" ? await look() : await transact(op, revision)
-    return { ok: true, ...result, ms: Math.round(performance.now() - start) }
+  return {
+    /** `build` is the preview's active one. A rejection says so if the switch still took effect. */
+    async world(op, build) {
+      if (!OPS.includes(op)) throw Error("Unknown world command.")
+      const start = performance.now()
+      const result = op === "worlds" ? await look() : await transact(op, build)
+      const oldBuild = result.worlds.checkpoint && checkpoint?.seats.native.frame.revision !== build.revision
+      return { ok: true, ...result, ...(oldBuild && { checkpointNeedsUpdate: true }), ms: Math.round(performance.now() - start) }
+    },
+
+    /** Builds whose files a later return still needs. */
+    neededBuilds: () => parked ? [parked.build] : [],
   }
 }

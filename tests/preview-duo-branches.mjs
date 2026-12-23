@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { branches } from "../examples/fractara/branches.mjs"
 import { IDLE } from "../tools/preview/actions.mjs"
+import { History } from "../tools/preview/history.mjs"
 import { Target } from "../tools/preview/targets.mjs"
 
 const REVISION = "0123456789abcdef", REBUILT = "fedcba9876543210"
@@ -13,7 +14,9 @@ const FACT = 8, BAG_FACT = 10, STAGE_FACT = 14
 const NAMES = ["native", "web"]
 const PRIVATE = "char-secret"
 
-const hashOf = state => state.reduce((hash, word) => Math.imul(hash ^ word, 16777619) >>> 0, 2166136261)
+/** Every build draws the same state differently, so a frame shown in the wrong one cannot match. */
+const hashOf = (state, revision = REVISION) =>
+  state.reduce((hash, word) => Math.imul(hash ^ word, 16777619) >>> 0, parseInt(revision.slice(0, 8), 16))
 
 class Trail {
   constructor(steps = []) { this.steps = steps }
@@ -37,7 +40,7 @@ class Host {
 
   frame(id) {
     const { state, revision, paused } = this
-    return { type: "frame", id, revision, paused, state: state.slice(), hash: hashOf(state), draws: 9,
+    return { type: "frame", id, revision, paused, state: state.slice(), hash: hashOf(state, revision), draws: 9,
       activated: 0, command: state[PENDING] }
   }
 
@@ -55,6 +58,13 @@ class Host {
   }
 
   hold({ held }) { this.held = held }
+
+  /** Like the real hosts, a load keeps the state and the hold. */
+  load({ revision }) {
+    this.refuse?.(revision, this.state)
+    this.log[this.log.length - 1] = revision === REVISION ? "load original" : "load edited"
+    this.revision = revision
+  }
 
   restore({ state, revision, paused }) {
     if (!this.held) throw Error("needs a hold")
@@ -170,11 +180,15 @@ function setup() {
 
   // `worlds` is the fake's data, so reading it has another name.
   const request = (action, ...rest) => server.request(action === "worlds" ? "read" : action, ...rest)
-  const world = branches({ seats, request })
+  const load = (client, build) => client.request("load", build)
+  const { world, neededBuilds } = branches({ seats, request, load })
   const self = {
+    neededBuilds,
     server, hosts, seats, byName, fact, enqueue,
     idle: () => enqueue(() => {}),
-    run: (op, revision = REVISION) => enqueue(() => world(op, revision)),
+    run: (op, revision = REVISION) => enqueue(() => world(op, { revision })),
+    /** An ordinary hot reload of both clients. */
+    rebuild: revision => enqueue(() => Promise.all(NAMES.map(name => load(hosts[name].target, { revision })))),
     /** One seat collects motes, on the server and then on its screen. */
     async collect(name, bag) {
       const { worlds } = server
@@ -541,24 +555,185 @@ test("a client that closes while it draws sends the other one back", async () =>
   assert.deepEqual(world.server.log, ["branch", "abort"])
 })
 
-test("frames of an earlier build are never restored", async () => {
+test("a checkpoint of an earlier build is never restored", async () => {
+  const world = await advanced()
+  await world.rebuild(REBUILT)
+  await assert.rejects(world.run("branch", REBUILT), /game was rebuilt/)
+  await assert.rejects(world.run("branch", REVISION), /another revision/)
+  assert.deepEqual(world.server.log, [])
+  await world.rebuild(REVISION)
+  await world.run("branch")
+  assert.equal(world.hosts.native.state[BAG], 0)
+})
+
+/** A branch that was played on and then edited. Its original has 24 motes. */
+async function edited() {
+  const world = await advanced()
+  const original = NAMES.map(name => world.hosts[name].state.slice())
+  await world.run("branch")
+  await world.collect("web", 21)
+  await world.rebuild(REBUILT)
+  world.server.log.length = 0
+  for (const name of NAMES) world.hosts[name].log.length = 0
+  return { ...world, original }
+}
+
+/** The edited branch, exactly as it was, with a return still possible. */
+function assertOnBranch(world, before) {
+  assert.deepEqual(world.snapshot(), before)
+  for (const name of NAMES) assert.equal(world.hosts[name].revision, REBUILT)
+  assert.equal(world.server.worlds.active, "branch")
+  assert.equal(world.server.staged, null)
+  assert.deepEqual(world.neededBuilds(), [{ revision: REVISION }])
+}
+
+test("a return after an edit proves the original in its own build, then reloads the edit", async () => {
+  const world = await edited()
+  const { hosts, byName, server, original } = world
+  const branch = NAMES.map(name => hosts[name].state.slice())
+  assert.deepEqual(world.neededBuilds(), [{ revision: REVISION }])
+  server.before.commit = () => {
+    for (const name of NAMES) assert.deepEqual([hosts[name].revision, hosts[name].held], [REBUILT, true])
+  }
+  const result = await world.run("return", REBUILT)
+  assert.deepEqual(server.log, ["return", "commit"])
+  NAMES.forEach((name, i) => {
+    assert.deepEqual(hosts[name].log, ["hold true", "load original", "restore", "load edited", "hold false"])
+    assert.deepEqual([hosts[name].state, hosts[name].revision, hosts[name].held], [original[i], REBUILT, false])
+    assert.deepEqual(result.restored[name], { revision: REVISION, tick: original[i][TICK], draws: 9, hash: hashOf(original[i]) })
+    const { revision, hash, previousHash } = result.seats[name]
+    assert.deepEqual([revision, hash, previousHash], [REBUILT, hashOf(original[i], REBUILT), hashOf(branch[i], REBUILT)])
+    assert.deepEqual([byName[name].world, byName[name].restoring, byName[name].stalled], ["world-a", false, false])
+  })
+  assert.match(result.note, new RegExp(`exact original frames in build ${REVISION}, then hot reloaded build ${REBUILT}`))
+  assert.doesNotMatch(JSON.stringify(result), new RegExp(`${PRIVATE}|"state"`))
+  assert.deepEqual(world.neededBuilds(), [])
+
+  await assert.rejects(world.run("branch", REBUILT), /game was rebuilt/) // the checkpoint is still outdated
+  await world.run("checkpoint", REBUILT)
+  await world.run("branch", REBUILT)
+})
+
+test("a return without an edit loads nothing and has nothing to explain", async () => {
   const world = await advanced()
   await world.run("branch")
-  const rebuild = async revision => {
-    for (const name of NAMES) {
-      world.hosts[name].revision = revision
-      await world.enqueue(() => world.hosts[name].target.request("load", { revision }))
-    }
+  const result = await world.run("return")
+  assert.deepEqual([result.note, result.restored], [undefined, undefined])
+  for (const name of NAMES) assert.ok(!world.hosts[name].log.some(line => line.startsWith("load")))
+})
+
+test("the original's recording ends at the edit, as after any reload", async () => {
+  const world = setup()
+  for (const name of NAMES) world.byName[name].history = new History()
+  await world.run("checkpoint")
+  await world.run("branch")
+  await world.rebuild(REBUILT)
+  await world.run("return", REBUILT)
+  for (const name of NAMES) {
+    const { history, client } = world.byName[name]
+    await world.enqueue(() => client.request("call", { ...IDLE }))
+    assert.equal(history.save(client.latest).boundary, "reload")
   }
-  for (const name of NAMES) world.hosts[name].load = () => {}
-  await rebuild(REBUILT)
-  const count = world.server.log.length
-  await assert.rejects(world.run("return", REBUILT), /rebuilt/)
-  await assert.rejects(world.run("return", REVISION), /another revision/)
-  assert.equal(world.server.log.length, count)
-  await rebuild(REVISION)
+})
+
+const refuseOnce = when => {
+  let done = false
+  return (revision, state) => {
+    if (done || !when(revision, state)) return
+    done = true
+    throw Error("restart required")
+  }
+}
+const DETOURS = [
+  ["the original build refuses the branch", host => {
+    host.refuse = refuseOnce(revision => revision === REVISION)
+  }, /original build cannot show this branch. restart required/],
+  ["the original frame differs", host => {
+    host.fail.restore = once(frame => ({ ...frame, hash: (frame.hash ^ 1) >>> 0 }))
+  }, /restored frame differs/],
+  ["the original frame cannot be drawn", host => {
+    host.fail.restore = once(() => { throw Error("no screen") })
+  }, /no screen/],
+  // This one lasts. The way back must not ask the edited build for the original either.
+  ["the edited build refuses the original", (host, original) => {
+    host.refuse = (revision, state) => {
+      if (revision === REBUILT && state[TICK] === original[TICK] && state[BAG] === original[BAG]) throw Error("restart required")
+    }
+  }, /edited build cannot continue the original hunt. Undo the edit, then return. restart required/],
+  ["the edited build changes the original", host => {
+    let loads = 0
+    host.fail.load = frame => ++loads === 2 ? { ...frame, state: frame.state.with(31, 1) } : undefined
+  }, /The reload changed the state/],
+]
+for (const [i, name] of NAMES.entries()) {
+  for (const [what, change, message] of DETOURS) {
+    test(`both clients stay on the edited branch when ${what} on ${name}`, async () => {
+      const world = await edited()
+      const before = world.snapshot()
+      const recorded = NAMES.map(seat => world.byName[seat].history.steps.length)
+      change(world.hosts[name], world.original[i])
+      await assert.rejects(world.run("return", REBUILT), error =>
+        message.test(error.message) && error.message.startsWith(name) && !/could not go back/.test(error.message))
+      assert.deepEqual(world.server.log, ["return", "abort"])
+      assertOnBranch(world, before)
+      // Only the hold and the release are part of the branch's recording.
+      assert.deepEqual(NAMES.map(seat => world.byName[seat].history.steps.length), recorded.map(steps => steps + 2))
+
+      world.hosts[name].refuse = null
+      world.hosts[name].fail = {}
+      await world.run("return", REBUILT)
+      assert.deepEqual(NAMES.map(seat => world.hosts[seat].state), world.original)
+    })
+  }
+}
+
+test("undoing a refused edit still leads back to the original", async () => {
+  const world = await edited()
+  world.hosts.web.refuse = (revision, state) => {
+    if (revision === REBUILT && state[BAG] === 0) throw Error("restart required")
+  }
+  await assert.rejects(world.run("return", REBUILT), /Undo the edit/)
+  await world.rebuild(REVISION)
   await world.run("return")
-  assert.equal(world.hosts.native.state[BAG], 24)
+  assert.deepEqual(NAMES.map(name => world.hosts[name].state), world.original)
+})
+
+test("an update or a failed commit after the reloads goes back to the edited branch", async () => {
+  const world = await edited()
+  const before = world.snapshot()
+  world.server.before.commit = () => { throw Error("lost it") }
+  await assert.rejects(world.run("return", REBUILT), /lost it/)
+  assert.deepEqual(world.server.log, ["return", "commit", "abort", "read"])
+  assertOnBranch(world, before)
+
+  world.server.before = {}
+  world.hosts.web.fail.load = once(() => { world.fact("native", STAGE_FACT, 3) })
+  await assert.rejects(world.run("return", REBUILT), /native received an update meanwhile/)
+  await world.idle()
+  assert.equal(world.server.worlds.active, "branch")
+  assert.deepEqual([world.hosts.native.state[PHASE], world.hosts.native.revision], [3, REBUILT])
+})
+
+test("a client that cannot reload the edit again is not trusted", async () => {
+  const world = await edited()
+  world.server.before.commit = () => {
+    world.hosts.web.refuse = revision => { if (revision === REBUILT) throw Error("no screen") }
+    throw Error("lost it")
+  }
+  await assert.rejects(world.run("return", REBUILT), /lost it.*web could not go back to its frame. no screen/)
+  assert.deepEqual([world.byName.native.stalled, world.byName.web.stalled], [false, true])
+  assert.deepEqual([world.hosts.native.held, world.hosts.web.held], [false, false])
+  assert.equal(world.hosts.native.revision, REBUILT)
+})
+
+test("a client that closes on the way sends the other one back to the edited branch", async () => {
+  const world = await edited()
+  const { state } = world.hosts.native
+  world.hosts.web.fail.restore = () => { world.hosts.web.target.close("tab closed") }
+  await assert.rejects(world.run("return", REBUILT), error => /tab closed/.test(error.message) && !/release/.test(error.message))
+  assert.deepEqual([world.hosts.native.state, world.hosts.native.revision, world.hosts.native.held], [state, REBUILT, false])
+  assert.equal(world.byName.native.stalled, false)
+  assert.deepEqual(world.server.log, ["return", "abort"])
 })
 
 test("a client that cannot resume does not undo a finished switch", async () => {

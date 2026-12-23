@@ -52,12 +52,26 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     }
   }
 
+  // Until a host confirms a load, it may show either revision.
+  async function load(target, manifest) {
+    uncertain.add(target)
+    const frame = await target.request('load', manifest)
+    uncertain.delete(target)
+    return frame
+  }
+
+  // A page clears its notice after any load, even if the last edit is still broken.
+  async function loadAndNotify(target, manifest) {
+    const frame = await load(target, manifest)
+    if (error && target.name.startsWith('web')) target.send({ type: 'notice', error })
+    return frame
+  }
+
   async function present(next, sample) {
     const hosts = connected().filter(t => uncertain.has(t) || t.latest?.revision !== next.revision)
     const outcomes = await Promise.allSettled(hosts.map(async t => {
       const start = performance.now()
-      await t.request('load', next)
-      uncertain.delete(t)
+      await load(t, next)
       sample[t.name + 'PresentMs'] = elapsed(start)
     }))
     const failures = []
@@ -71,10 +85,8 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
       await Promise.all(hosts.map(async t => {
         if (t.closed) return
         try {
-          await t.request('load', active)
-          uncertain.delete(t)
+          await load(t, active)
         } catch (e) {
-          uncertain.add(t)
           failures.push(t.name + ' could not restore the previous version — ' + detail(e))
         }
       }))
@@ -113,7 +125,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
     }
     // A host that never confirmed the active revision may still need an older one.
     const settled = connected().every(t => !uncertain.has(t) && t.latest?.revision === active.revision)
-    if (settled && !closed) prune([active, submitted])
+    if (settled && !closed) prune([active, submitted, ...(driver?.neededBuilds?.() ?? [])])
     reloadSeq++
     return status()
   }
@@ -188,7 +200,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
       }
       if (game === 'fractara') {
         if (phones.length || windows) throw new Error('Fractara currently runs on native and web.')
-        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue, duo }))
+        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue, load: loadAndNotify, duo }))
         driver = await opening
         if (closed) return
       }
@@ -236,8 +248,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
         for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
         driver?.attach(tab)
-        await tab.request('load', { ...active, paused })
-        if (error) tab.send({ type: 'notice', error })
+        await loadAndNotify(tab, { ...active, paused })
       }).catch(e => { if (!tab.closed) notice(tab.name + ' — ' + detail(e)) })
     },
 
@@ -253,7 +264,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake', du
       if (body.op === 'reload') return enqueue(reload)
       if (['worlds', 'checkpoint', 'branch', 'return'].includes(body.op)) {
         if (!driver?.world) throw new Error('Start ./rend dev --duo --restart first.')
-        return enqueue(() => driver.world(body.op, active.revision))
+        return enqueue(() => driver.world(body.op, active))
       }
       if (body.op === 'reopen') return enqueue(() => openApp(body.target))
       if (!['all', 'native', 'web', 'ios', 'android', 'windows'].includes(body.target)) throw new Error('Unknown target.')

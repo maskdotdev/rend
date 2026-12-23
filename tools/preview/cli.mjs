@@ -795,7 +795,7 @@ function restoreLines({ branch, prefixMatched }) {
   return ["  restore matched the checkpoint"];
 }
 
-function worldText(op, { worlds, ms }) {
+function worldText(op, { worlds, ms, note, checkpointNeedsUpdate }) {
   const { active, checkpoint, original, branch, matched, originalUnchanged, standby } = worlds ?? {};
   const done = {
     checkpoint: "Checkpoint saved",
@@ -810,6 +810,7 @@ function worldText(op, { worlds, ms }) {
   const verdict = (value, yes, no) => typeof value === "boolean" && (value ? yes : no);
   const phase = checkpoint?.phase;
   const lines = done ? [`${done}${ms === undefined ? "" : ` in ${ms} ms`}.`] : [];
+  if (note) lines.push(note);
   lines.push(
     row("Original", original, active === "original" && "live", verdict(originalUnchanged, "unchanged", "CHANGED")),
     ...storedLines(original),
@@ -822,6 +823,7 @@ function worldText(op, { worlds, ms }) {
   );
   if (standbyStates.includes(standby)) lines.push(`${"Standby".padEnd(10)}  ${standby}`);
   if (active === "branch") lines.push("Go back with ./rend live return");
+  else if (checkpointNeedsUpdate) lines.push("The build changed. Save a new checkpoint with ./rend live checkpoint");
   else if (checkpoint === null) lines.push("Save a checkpoint with ./rend live checkpoint");
   else if (checkpoint) lines.push("Try another outcome with ./rend live branch");
   return lines.join("\n");

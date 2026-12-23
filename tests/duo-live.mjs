@@ -209,15 +209,21 @@ export async function playDuo({ api, cli, page, until, here, edit, measure, keep
   assert.equal(rejoined.native.connections, next.native.connections)
   assert.equal(rejoined.native.bag, next.native.bag)
   assert.equal(rejoined.web.bag, 0)
-  const left = await live('return')
-  assert.equal(left.worlds.originalUnchanged, true)
-  assert.deepEqual(sameRecords(left.worlds.original), sameRecords(paid))
-  report.rejoin = { phase: paid.phase, owner: paid.owner, digest: paid.digest, matched: true }
   const hud = 'examples/fractara/src/hud.blood'
   const source = await read(here(hud))
   const changedText = source.replace('Rift Motes collected', 'Rift Motes secured')
   assert.notEqual(changedText, source)
   report.reloadMs = await edit(hud, changedText)
+  const left = await live('return')
+  assert.equal(left.worlds.originalUnchanged, true)
+  assert.deepEqual(sameRecords(left.worlds.original), sameRecords(paid))
+  for (const name of players) {
+    assert.equal(left.restored[name].hash, again.seats[name].previousHash)
+    assert.equal(left.restored[name].revision, again.seats[name].revision)
+    assert.notEqual(left.seats[name].revision, left.restored[name].revision)
+  }
+  assert.equal(left.checkpointNeedsUpdate, true)
+  report.rejoin = { phase: paid.phase, owner: paid.owner, digest: paid.digest, restored: left.restored, note: left.note }
   await assert.rejects(api('branch'), /game was rebuilt/)
   const reloaded = await see(3)
   for (const name of players) {
