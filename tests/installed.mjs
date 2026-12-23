@@ -19,6 +19,7 @@ import { IDLE } from '../tools/preview/actions.mjs'
 import { preparePage } from './installed-page.mjs'
 import { offline as checkOffline } from './installed-offline.mjs'
 import { faults } from './installed-faults.mjs'
+import { gallery } from './installed-report.mjs'
 
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
@@ -391,6 +392,7 @@ if (folder) {
     [resolve(root), '<checkout>'], [homedir(), '~'],
   ]) text = text.replaceAll(path, name)
   await writeFile(join(folder, 'report.json'), text)
+  if (report.ok) await writeFile(join(folder, 'index.html'), gallery(report))
 }
 for (const error of failures) console.error(error)
 if (report.ok) console.log(`PASS: ${report.steps.length} steps on native and ${report.browser} (${report.renderer})`)
