@@ -170,6 +170,12 @@ async function playtest() {
   }
   console.log('held contact survived a rule edit, scored 350, verified tick 1')
   await edit(rules, originals.get(rules))
+  // Replay the edited module after the clients have moved on to a different one.
+  for (const result of verified.frames) {
+    const replayed = await cli('live', 'replay', result.file)
+    assert.deepEqual(replayed.frames[0].proof, result.proof)
+    assert.deepEqual(replayed.frames[0].state, result.state)
+  }
   const first = await pixels()
   await edit(material, replace(material, '"hue": 0', '"hue": 1.3'))
   assert.deepEqual(assetsFetched, [])
@@ -238,6 +244,49 @@ async function devices() {
   console.log('keyboard, touch, pointer, help, resize, animation and pause passed')
 }
 
+async function restoreContext() {
+  const before = await play('step', { ticks: 3 })
+  const pixelsBefore = await pixels()
+  const restored = await page.evaluate(() => new Promise((resolve, reject) => {
+    const canvas = document.querySelector('canvas')
+    const loss = canvas.getContext('webgl2').getExtension('WEBGL_lose_context')
+    if (!loss) return resolve(false)
+    const timeout = setTimeout(() => reject(new Error('WebGL restoration timed out')), 5000)
+    canvas.addEventListener('webglcontextlost', () => setTimeout(() => loss.restoreContext(), 100), { once: true })
+    canvas.addEventListener('webglcontextrestored', () => {
+      clearTimeout(timeout)
+      resolve(true)
+    }, { once: true })
+    loss.loseContext()
+  }))
+  if (!restored) {
+    console.log('browser does not expose WEBGL_lose_context')
+    return
+  }
+  const after = await play('inspect')
+  assert.deepEqual(after.state, before.state)
+  assert.equal(after.hash, before.hash)
+  assert.deepEqual(await pixels(), pixelsBefore)
+  console.log('WebGL context restored with the same checkpoint and pixels')
+}
+
+async function runningEdit() {
+  await play('reset')
+  const old = await play('resume')
+  await writeFile(here(rules), replace(rules, 'points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { 275 }'))
+  // The browser must keep accepting device input while the compiler is working.
+  await page.keyboard.press('KeyA')
+  const next = await statusUntil(s => !s.error && s.revision !== old.revision, 'live rule change')
+  assert.ok(next.clients.every(f => !f.paused && f.state[1] > 0 && f.revision === next.revision))
+  await page.touchscreen.tap(615, 290)
+  await statusUntil(s => s.clients.find(c => c.name === 'web')?.state[2] === 375, 'live score')
+  const stopped = await api('pause')
+  assert.ok(stopped.ok)
+  await play('reset')
+  await edit(rules, originals.get(rules))
+  console.log('running clocks and keyboard input survived a live rule change')
+}
+
 async function benchmark() {
   const summary = {}
   for (const [file, change] of [
@@ -264,6 +313,8 @@ try {
   await launch()
   await playtest()
   await devices()
+  await restoreContext()
+  await runningEdit()
   if (samples) await benchmark()
   assert.deepEqual(errors, [])
   console.log('PASS — native and web preview checks for', names.join(', '))

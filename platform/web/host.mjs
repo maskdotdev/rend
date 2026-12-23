@@ -409,12 +409,15 @@ export function start(canvas, report) {
 
     load: (next, id) => enqueue(() => install(next, id)),
 
-    call(message) {
+    async call(message) {
       for (const [name, limit] of CALL_LIMITS) {
         const value = message[name]
         if (!Number.isInteger(value) || value < 0 || value > limit) throw new Error(`invalid ${name}`)
       }
       if (!game) throw new Error("no revision loaded")
+      // The browser fires contextrestored before our textures are ready. Wait
+      // for that rebuild so the next command sees the restored checkpoint.
+      if (!ready && renderer) await queue
       if (!ready) throw new Error(CONTEXT_LOST)
       const { id, ticks, op, x, y, pointer, expected, capture } = message
       const pause = message.paused === 2 ? paused : message.paused
