@@ -6,7 +6,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { gzipSync } from "node:zlib"
 import { buildGame, readProject } from "../../tools/export/project.mjs"
 import { web } from "../../tools/export/web.mjs"
 
@@ -23,7 +22,9 @@ try {
   function build(file, entry) {
     web(game, 1, file, run, entry)
     const bytes = readFileSync(file)
-    console.log(`${file}   ${bytes.length} bytes, ${gzipSync(bytes, { level: 9 }).length} gzip`)
+    // Match the export receipt even when Node and Python have different deflate implementations.
+    const { compressedBytes } = JSON.parse(run("python3", ["tools/export/measure.py", "web", file]))
+    console.log(`${file}   ${bytes.length} bytes, ${compressedBytes} gzip`)
     return bytes
   }
   const before = build(join(bundle, "before.html"))
