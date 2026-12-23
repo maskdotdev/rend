@@ -83,16 +83,37 @@ static void check_viewport(NSWindow *window, Screen *view) {
 }
 
 // Push frames as quickly as the compositor will take them. If all three are held,
-// pump AppKit as rp_event does. Sleeping here can strand the first transaction.
+// pump AppKit as rp_event does. Never block a test on a stuck transaction.
 static int present_when_ready(void) {
     CFTimeInterval deadline = CACurrentMediaTime() + 2;
     for (;;) @autoreleasepool {
         int result = light_present(frame, err);
         if (result != RP_BUSY) return result;
-        CHECK(CACurrentMediaTime() < deadline);
+        if (CACurrentMediaTime() >= deadline) {
+            fprintf(stderr, "mac-light: frame %u still busy after %u attempts\n", frame[0], busy_frames);
+            exit(1);
+        }
         NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.002];
         NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
         if (event) [NSApp sendEvent:event];
+    }
+}
+
+// Submit three frames before AppKit runs. Even without another event, the presenter must
+// eventually free a surface and display the latest frame rather than replaying the burst.
+static void check_burst(void) {
+    for (frame[0] = 1; frame[0] <= SURFACES; frame[0]++) CHECK(light_present(frame, err) == RP_SHOWN);
+    for (int shown = 0; shown < 5; shown++) {
+        int result;
+        CFTimeInterval deadline = CACurrentMediaTime() + 2;
+        do {
+            frame[0]++;
+            result = light_present(frame, err);
+            if (result == RP_BUSY) [NSThread sleepForTimeInterval:0.002];
+        } while (result == RP_BUSY && CACurrentMediaTime() < deadline);
+        CHECK(result == RP_SHOWN && !busy_frames && surface_count == SURFACES);
+        CHECK(picture.contents == (__bridge id)surfaces[0] && target == IOSurfaceGetBaseAddress(surfaces[0]));
+        CHECK(target[0] == (0xff000000 | frame[0]));
     }
 }
 
@@ -155,7 +176,9 @@ static void check_exhaustion(void) {
     }
     CHECK(light_surface_bytes() == bytes && !memcmp(held, surfaces, sizeof held));
     for (unsigned i = 0; i < count; i++) {
-        CHECK(CFGetRetainCount(held[i]) <= owners[i]); // Core Animation may still let go of one.
+        // A resubmission can still be in flight, but must not keep additional owners.
+        for (int wait = 0; wait < 200 && CFGetRetainCount(held[i]) > owners[i]; wait++) [NSThread sleepForTimeInterval:0.005];
+        CHECK(CFGetRetainCount(held[i]) <= owners[i]);
         CHECK(*(uint32_t *)IOSurfaceGetBaseAddress(held[i]) == pixels[i]);
     }
 
@@ -169,7 +192,7 @@ static void check_exhaustion(void) {
     for (unsigned i = 0; i < 2; i++) IOSurfaceDecrementUseCount(held[i]);
     CHECK(light_present(frame, err) == RP_BUSY && !target);
     IOSurfaceDecrementUseCount(oldest);
-    CHECK(present_when_ready() == RP_SHOWN && surfaces[0] == oldest && surface_count == SURFACES);
+    CHECK(present_when_ready() == RP_SHOWN && !busy_frames && surfaces[0] == oldest && surface_count == SURFACES);
     CHECK(picture.contents == (__bridge id)oldest && target[0] == (0xff000000 | frame[0])); // The latest frame.
 }
 
@@ -192,6 +215,13 @@ int main(int count, char **args) {
             check_atlas(@(args[1]));
             check_viewport(window, view);
             CHECK(!light_surface_count() && !light_surface_bytes());
+            if (round == 0) {
+                check_burst();
+                light_close();
+                CHECK(!light_surface_count() && !busy_frames);
+                CHECK(light_attach(view, err));
+                check_atlas(@(args[1]));
+            }
             check_present();
             check_exhaustion();
             [view display];

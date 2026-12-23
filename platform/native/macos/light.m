@@ -16,7 +16,8 @@
 enum {
     WIDTH = RP_RASTER_WIDTH, HEIGHT = RP_RASTER_HEIGHT, PITCH = WIDTH * 4,
     COLORS = RP_RASTER_COLORS, TEXELS = RP_RASTER_TEXELS,
-    SURFACES = 3, MAX_SURFACE_BYTES = 245760
+    SURFACES = 3, MAX_SURFACE_BYTES = 245760,
+    FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy frames in a row before submitting the picture again, and between repeats.
 };
 
 extern int32_t raster_last_trap_code(void);
@@ -34,6 +35,7 @@ static CALayer *picture; // Covers the viewport. The black layer behind it shows
 static const Atlas *atlas;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count;
+static unsigned busy_frames; // In a row.
 
 static int fail(char *err, const char *what, const char *why) {
     snprintf(err, REND_ERROR, "%s: %s", what, why);
@@ -121,16 +123,33 @@ static unsigned free_surface(void) {
     return surface_count++;
 }
 
+// Blood may not return to the run loop soon. During a live resize AppKit commits this along with the window.
+static void commit_picture(void) {
+    if (!stage.inLiveResize) [CATransaction flush];
+}
+
+// A burst of frames right after opening can leave the compositor holding every surface for good. It lets go
+// once the picture is submitted again. A flush alone changes nothing, and setting the same contents may not
+// count as a change. Both assignments share a transaction, so the screen never goes blank.
+static void resubmit(void) {
+    id current = picture.contents;
+    picture.contents = nil;
+    picture.contents = current;
+    commit_picture();
+}
+
 int light_present(const uint32_t *frame, char *err) {
     if (!picture || !atlas) return fail(err, "screen", "not open");
     @autoreleasepool {
         unsigned index = free_surface();
         if (index == SURFACES) {
             if (surface_count < SURFACES) return fail(err, "screen", "could not create a surface within the memory limit");
-            // Holding the previous picture is normal. Preserve any earlier diagnostic.
-            if (picture.contents) return RP_BUSY;
-            return fail(err, "screen", "every surface is still in use");
+            if (!picture.contents) return fail(err, "screen", "every surface is still in use");
+            // Holding the previous picture is normal for a moment. Preserve any earlier diagnostic.
+            if (++busy_frames % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
+            return RP_BUSY;
         }
+        busy_frames = 0;
         IOSurfaceRef surface = surfaces[index];
         if (IOSurfaceLock(surface, 0, NULL)) return fail(err, "screen", "could not lock a surface");
         bool drawn = rp_raster(frame, REND_WORDS, atlas->palette, COLORS, atlas->texels, TEXELS,
@@ -142,8 +161,7 @@ int light_present(const uint32_t *frame, char *err) {
         memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
         surfaces[0] = surface;
         picture.contents = (__bridge id)surface;
-        // Blood may not return to the run loop soon. During a live resize AppKit commits this along with the window.
-        if (!stage.inLiveResize) [CATransaction flush];
+        commit_picture();
         return RP_SHOWN;
     }
 }
@@ -155,6 +173,7 @@ void light_close(void) {
         picture = nil;
         stage = nil;
         while (surface_count) CFRelease(surfaces[--surface_count]);
+        busy_frames = 0;
         if (atlas) munmap((void *)atlas, sizeof(Atlas));
         atlas = NULL;
     }
