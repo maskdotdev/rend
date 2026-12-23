@@ -84,3 +84,39 @@ test "transparent packets are dropped" {
     assert fade(0x102030c8, 500) == 0x10203064
     assert fade(0x102030c8, 4000) == 0x102030c8
 }
+
+@tag("tape")
+test "generated draw streams keep order, skip invisible shapes and commit whole" (seed: u64, mut t: std.Tape) {
+    let c = Canvas.open()
+    let expected = Vec.new<u32>()
+    let slot = t.at
+    let shapes = t.uint_span(0, 48)
+    let valid = true
+    for _ in 0..shapes {
+        let start = t.at
+        let x = t.pick(8192).to_u32()
+        let y = t.pick(8192).to_u32()
+        let width = if t.pick(16) == 0 { 0u32 } else { t.pick(4096).to_u32() + 1 }
+        let alpha = if t.bool() { 0u32 } else { t.pick(255).to_u32() + 1 }
+        let color = 0x66442200u32 | alpha
+        let to = Area { x: x.to_i32() - 4096, y: y.to_i32() - 4096, w: width.to_i32(), h: 1 }
+        c.solid(to, color)
+        if alpha != 0 {
+            if width == 0 { valid = false }
+            for word in [0u32, x, y, width, 1, 0, 0, 0, 0, color, 0, 0] { expected.push(word) }
+        }
+        t.mark(slot, start)
+    }
+
+    // Try a buffer one word short and check the sentinels on both sides.
+    let room = if expected.len() > 0 && t.bool() { expected.len() - 1 } else { expected.len() }
+    let out = blank(room + 2)
+    let written = c.write(mut out[1..room + 1])
+    if valid && room == expected.len() {
+        assert written.to_u64() * 12 == expected.len()
+        assert out[1..room + 1] == expected[0..]
+        assert out[0] == UNTOUCHED && out[room + 1] == UNTOUCHED
+    } else {
+        assert written == 0 && out == blank(room + 2)
+    }
+}
