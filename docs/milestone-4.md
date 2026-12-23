@@ -90,7 +90,7 @@ A private PostgreSQL cluster hosts a seeded template. New opens refresh it after
 
 ## Local measurements
 
-On December 23, an Apple M5 Pro ran the macOS window and a touch browser against Fractara `6c87c3875564` with warm build caches. The launch column includes getting both clients into one world. Each checkpoint copied 618 tables. Each row is one run, with other workloads on the same machine.
+On December 23, 2026 an Apple M5 Pro ran the macOS window and a touch browser against Fractara `6c87c3875564` with warm build caches. The launch column includes getting both clients into one world. Each checkpoint copied 618 tables. Each row is one run. Other builds were running on the same machine during the last five runs.
 
 | Browser and Go build | Launch | Checkpoint | Branch | Return |
 | --- | ---: | ---: | ---: | ---: |
@@ -98,6 +98,9 @@ On December 23, an Apple M5 Pro ran the macOS window and a touch browser against
 | Chromium, preview | 9.33 s | 782 ms | 2.49 s | 17 ms |
 | Chromium, preview under load | 21.90 s | 3.76 s | 7.70 s | 64 ms |
 | WebKit, preview under load | 16.87 s | 1.57 s | 3.76 s | 50 ms |
+| Chromium, stock at `971f98f` | 31.01 s | 2.77 s | 13.74 s | 57 ms |
+| Chromium, preview at `971f98f` | 19.86 s | 2.49 s | 4.74 s | 42 ms |
+| WebKit, preview at `971f98f` | 28.78 s | 2.45 s | 4.43 s | 35 ms |
 
 For agents, the useful question is how often a new hunt can start. The table gives medians within each preview run. The whole command starts a new hunt, selects, stuns, attacks and collects. Time spent waiting for a spare **before** launching the command is excluded.
 
@@ -106,5 +109,7 @@ For agents, the useful question is how often a new hunt can start. The table giv
 | Chromium | 5 | 95 ms | 391 ms | 2.21 s | 2.53 s |
 | Chromium under load | 5 | 159 ms | 594 ms | 3.62 s | 4.02 s |
 | WebKit under load | 3 | 109 ms | 611 ms | 3.45 s | 3.85 s |
+| Chromium at `971f98f` | 5 | 529 ms | 1.36 s | 4.39 s | 5.27 s |
+| WebKit at `971f98f` | 3 | 329 ms | 908 ms | 3.99 s | 4.65 s |
 
-During eight seconds of shared combat, the first preview row recorded 59.69 native swaps and 60 WebGL draws per second. The loaded Chromium run recorded 51.65 and 60. The WebKit run recorded 59.07 and 30.01. A separate busy run fell to 4.08 native swaps per second. Another sample failed the timing check because the native log missed part of the interval. The cause of the low outlier is unresolved. These are host submission rates. They cannot establish what a physical display presented.
+The five preview runs each measured eight seconds of shared combat. They recorded 51.28 to 59.69 native swaps per second, 60 WebGL draws per second in Chromium and about 30 in WebKit. A separate busy run fell to 4.08 native swaps per second. Another sample failed the timing check because the native log missed part of the interval. The cause of the low outlier is unresolved. These are host submission rates. They cannot establish what a physical display presented.
