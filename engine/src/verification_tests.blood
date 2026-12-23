@@ -1,0 +1,354 @@
+namespace rend.verification
+
+priv const A: u32 = 1
+priv const B: u32 = 2
+priv const EDGE: u32 = 3
+priv const MODAL: u32 = 4
+
+priv fn target_a() -> rend.Region {
+    rend.Region { id: A, bounds: rend.Rect { x: 80, y: 240, w: 80, h: 80 } }
+}
+
+priv fn target_b() -> rend.Region {
+    rend.Region { id: B, bounds: rend.Rect { x: 120, y: 240, w: 80, h: 80 } }
+}
+
+priv fn open_targets() -> rend.Session {
+    let session = rend.open(rend.View { width: 320, height: 480 })
+    session.present(1, [target_a(), target_b()])
+    session
+}
+
+/// A at 90,270. B at 140,270, where it covers A.
+priv fn touch(id: u32) -> rend.Contact {
+    rend.Contact { frame: 1, pointer: 1, x: if id == A { 90 } else { 140 }, y: 270 }
+}
+
+test "press and release over the overlap activates B" {
+    let session = open_targets()
+    assert session.frame == 1
+    assert session.hit(90, 270) == A
+    assert session.hit(140, 270) == B
+
+    let down = session.step(.Press { at: touch(B) })
+    assert down.reason == rend.Reason.Pressed
+    assert down.hit == B
+    assert down.activated == 0
+    assert session.held == B
+
+    let up = session.step(.Release { at: touch(B) })
+    assert up.reason == rend.Reason.Activated
+    assert up.activated == B
+    assert session.held == 0
+}
+
+// One pointer over two overlapping targets. The model state is the held target id, 0 when idle.
+
+@derive(Copy, Eq)
+priv enum Act { Wait, Press { on: u32 }, Cancel, Release { over: u32 } }
+
+@derive(Copy)
+priv struct OnePointer {}
+
+impl verify.Model<u32, Act> for OnePointer {
+    fn init(_m: Self, mut out: Vec<u32>) { out.push(0u32) }
+    fn actions(_m: Self, _held: u32, mut out: Vec<Act>) {
+        out.push(Act.Wait)
+        out.push(Act.Press { on: A })
+        out.push(Act.Press { on: B })
+        out.push(Act.Cancel)
+        out.push(Act.Release { over: A })
+        out.push(Act.Release { over: B })
+    }
+    fn step(_m: Self, held: u32, act: Act) -> Option<u32> {
+        match act {
+            .Wait => .Some(held),
+            .Press { on } => .Some(if held == 0 { on } else { held }),
+            .Cancel | .Release { .. } => .Some(0),
+        }
+    }
+}
+
+impl verify.Named<Act> for OnePointer {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Wait => "wait",
+            .Press { on } => if on == A { "downA" } else { "downB" },
+            .Cancel => "cancel",
+            .Release { over } => if over == A { "upA" } else { "upB" },
+        }
+    }
+}
+
+/// The part of a session that input can change while frame 1 stays published.
+@derive(Copy, Eq)
+priv struct Capture { held: u32, pointer: u32, suspended: bool }
+
+priv struct Live { session: rend.Session, last: rend.Outcome, wrong_target: bool }
+
+priv fn live(wrong_target: bool) -> Live {
+    Live { session: open_targets(), last: rend.Outcome { reason: .Idle }, wrong_target }
+}
+
+impl verify.Sut<Capture, Act> for Live {
+    fn reset(mut sut: Self) {
+        sut.session = open_targets()
+        sut.last = rend.Outcome { reason: .Idle }
+    }
+    fn apply(mut sut: Self, act: Act) fails { verify.Refused } {
+        sut.last = match act {
+            .Wait => rend.Outcome { reason: .Idle },
+            .Press { on } => sut.session.step(.Press { at: touch(on) }),
+            .Cancel => sut.session.step(.Cancel),
+            .Release { over } => sut.session.step(.Release { at: touch(over) }),
+        }
+        if sut.wrong_target && sut.last.activated == B { sut.last.activated = A }
+    }
+    fn observe(sut: Self) -> Capture {
+        Capture { held: sut.session.held, pointer: sut.session.pointer, suspended: sut.session.suspended }
+    }
+}
+
+impl verify.Snapshot<Capture> for Live {
+    fn save(sut: Self) -> Capture { verify.Sut.observe(sut) }
+    fn restore(mut sut: Self, move snap: Capture) {
+        sut.session.held = snap.held
+        sut.session.pointer = snap.pointer
+        sut.session.suspended = snap.suspended
+    }
+}
+
+priv fn output_matches(held: u32, act: Act, sut: Live) -> bool {
+    let out = sut.last
+    let activated = match act { .Release { over } if over == held => held, _ => 0 }
+    let pressed = match act { .Press { on } if held == 0 => on, _ => 0 }
+    out.activated == activated
+        && (out.reason == rend.Reason.Activated) == (activated != 0)
+        && (out.reason == rend.Reason.Pressed) == (pressed != 0)
+        && (pressed == 0 || out.hit == pressed)
+        && sut.session.pointer == (if sut.session.held == 0 { 0 } else { 1 })
+        && sut.session.frame == 1
+        && !sut.session.suspended
+}
+
+test "one pointer refines the model and a wrong target is caught" {
+    let spec = verify.spec<OnePointer, u32, Act>(OnePointer {})
+    let space = spec.explore(.{ name: "pointer" })
+    assert space.states_len() == 3
+    assert space.generated_edges() == 18
+
+    let real = live(false)
+    spec.refine_out(
+        space, mut real, .{ name: "pointer" },
+        |c: Capture| -> u32 { c.held },
+        |held: u32, act: Act, sut: Live| -> bool { output_matches(held, act, sut) },
+    )
+
+    let wrong = live(true)
+    let proof = spec.try_refine_out(
+        space, mut wrong, .{ name: "pointer" },
+        |c: Capture| -> u32 { c.held },
+        |held: u32, act: Act, sut: Live| -> bool { output_matches(held, act, sut) },
+    )
+    assert match proof {
+        verify.Proof.Violated { id, witness: verify.Witness.Edge { steps, .. }, .. } =>
+            id.kind == verify.FailureKind.ConformOutput && steps.len() == 2 &&
+                steps[0] == Act.Press { on: B } && steps[1] == Act.Release { over: B },
+        _ => false,
+    }
+}
+
+// Generated schedules use logical points whose target is known by construction.
+
+/// `full` is the target with every region published, `without_b` once B is gone.
+@derive(Copy)
+priv struct Spot { x: u32, y: u32, full: u32, without_b: u32 }
+
+priv fn spots() -> Vec<Spot> {
+    [
+        Spot { x: 140, y: 270, full: B, without_b: A },
+        Spot { x: 80, y: 240, full: A, without_b: A },
+        Spot { x: 119, y: 319, full: A, without_b: A },
+        Spot { x: 120, y: 240, full: B, without_b: A },
+        Spot { x: 159, y: 319, full: B, without_b: A },
+        Spot { x: 160, y: 270, full: B, without_b: 0 },
+        Spot { x: 199, y: 319, full: B, without_b: 0 },
+        Spot { x: 300, y: 400, full: EDGE, without_b: EDGE },
+        Spot { x: 319, y: 479, full: EDGE, without_b: EDGE },
+        Spot { x: 79, y: 270, full: 0, without_b: 0 },
+        Spot { x: 200, y: 270, full: 0, without_b: 0 },
+        Spot { x: 140, y: 239, full: 0, without_b: 0 },
+        Spot { x: 140, y: 320, full: 0, without_b: 0 },
+        Spot { x: 320, y: 479, full: 0, without_b: 0 },
+        Spot { x: 319, y: 480, full: 0, without_b: 0 },
+    ]
+}
+
+@derive(Copy, Eq)
+priv enum Layout { Full, WithoutB, Modal }
+
+priv fn layout_regions(layout: Layout) -> Vec<rend.Region> {
+    let out: Vec<rend.Region> = [target_a()]
+    if layout != Layout.WithoutB { out.push(target_b()) }
+    out.push(rend.Region { id: EDGE, bounds: rend.Rect { x: 300, y: 400, w: 4294967295, h: 4294967295 } })
+    if layout == Layout.Modal {
+        out.push(rend.Region { id: MODAL, bounds: rend.Rect { x: 0, y: 0, w: 320, h: 480 }, blocks: true })
+    }
+    out
+}
+
+priv fn target_at(spot: Spot, layout: Layout) -> u32 {
+    match layout { .Full => spot.full, .WithoutB => spot.without_b, .Modal => 0 }
+}
+
+priv struct Seen {
+    activated: u64 = 0,
+    slid_off: u64 = 0,
+    foreign_release: u64 = 0,
+    second_press: u64 = 0,
+    blocked: u64 = 0,
+    stale_while_held: u64 = 0,
+    suspended_while_held: u64 = 0,
+    suspended_touch: u64 = 0,
+    kept_by_present: u64 = 0,
+    dropped_by_present: u64 = 0,
+}
+
+priv fn walk(mut t: std.Tape, mut seen: Seen) needs { std.test.Asserts } {
+    let scale = t.pick(8).to_u32() + 1
+    let session = rend.open(rend.View { width: 320, height: 480, scale })
+    let all = spots()
+    let layout = Layout.Full
+    let frame = 1u32
+    let held = 0u32
+    let owner = 0u32
+    let suspended = false
+    let last = all[0]
+    assert session.present(frame, layout_regions(layout)).reason == rend.Reason.Presented
+
+    // Marking each step against the length draw lets a failure shrink by whole steps.
+    let steps_slot = t.at
+    let steps = t.uint_span(0, 256)
+    for _ in 0..steps {
+        let step_start = t.at
+        let action = t.pick(9)
+        let out = rend.Outcome { reason: .Idle }
+        let activated = 0u32
+        if action <= 4 {
+            let press = action <= 1
+            let spot = if !press && t.bool() { last } else { all[t.pick(all.len())] }
+            if press { last = spot }
+            let pointer = t.pick(4).to_u32() / 3 + 1
+            let x = spot.x * scale + t.pick(scale.to_u64()).to_u32()
+            let y = spot.y * scale + t.pick(scale.to_u64()).to_u32()
+            let target = target_at(spot, layout)
+            assert session.hit(x, y) == target
+
+            let stale = action == 4
+            let sent = if !stale { frame } else if t.bool() { 0 } else if t.bool() { frame - 1 } else { frame + 1 }
+            let at = rend.Contact { frame: sent, pointer, x, y }
+            let release = action == 2 || action == 3 || (stale && t.bool())
+            out = if release { session.step(.Release { at }) } else { session.step(.Press { at }) }
+
+            if stale {
+                assert out.reason == rend.Reason.Stale || (suspended && out.reason == rend.Reason.Suspended)
+                if held != 0 { seen.stale_while_held = seen.stale_while_held + 1 }
+            } else if suspended {
+                assert out.reason == rend.Reason.Suspended
+                seen.suspended_touch = seen.suspended_touch + 1
+            } else if release {
+                if held != 0 && pointer == owner {
+                    if target == held {
+                        activated = held
+                        assert out.hit == held
+                        seen.activated = seen.activated + 1
+                    } else {
+                        seen.slid_off = seen.slid_off + 1
+                    }
+                    held = 0
+                    owner = 0
+                } else if held != 0 {
+                    seen.foreign_release = seen.foreign_release + 1
+                }
+            } else if held != 0 {
+                assert out.reason != rend.Reason.Pressed
+                seen.second_press = seen.second_press + 1
+            } else if target != 0 {
+                assert out.reason == rend.Reason.Pressed
+                assert out.hit == target
+                held = target
+                owner = pointer
+            } else {
+                let covered = layout == Layout.Modal && spot.x < 320 && spot.y < 480
+                assert out.reason == (if covered { rend.Reason.Blocked } else { rend.Reason.Miss })
+                assert out.hit == 0
+                if covered { seen.blocked = seen.blocked + 1 }
+            }
+        } else if action == 5 {
+            out = session.step(.Cancel)
+            held = 0
+            owner = 0
+        } else if action == 6 {
+            if suspended {
+                out = session.step(.Resume)
+                assert out.reason == rend.Reason.Resumed
+            } else {
+                out = session.step(.Suspend)
+                assert out.reason == rend.Reason.Suspended
+                if held != 0 { seen.suspended_while_held = seen.suspended_while_held + 1 }
+                held = 0
+                owner = 0
+            }
+            suspended = !suspended
+        } else if action == 7 && !suspended {
+            layout = match t.pick(3) { 0 => Layout.Full, 1 => Layout.WithoutB, _ => Layout.Modal }
+            frame = frame + 1 + t.pick(3).to_u32()
+            out = session.present(frame, layout_regions(layout))
+            assert out.reason == rend.Reason.Presented || out.reason == rend.Reason.Cancelled
+            if held != 0 {
+                if layout == Layout.Modal || (layout == Layout.WithoutB && held == B) {
+                    held = 0
+                    owner = 0
+                    seen.dropped_by_present = seen.dropped_by_present + 1
+                } else {
+                    seen.kept_by_present = seen.kept_by_present + 1
+                }
+            }
+        } else if action == 8 && !suspended {
+            out = session.present(frame - t.pick(2).to_u32(), [])
+            assert out.reason == rend.Reason.Stale
+        }
+
+        t.mark(steps_slot, step_start)
+
+        assert out.activated == activated
+        assert (out.reason == rend.Reason.Activated) == (activated != 0)
+        assert session.held == held
+        assert session.pointer == owner
+        assert session.suspended == suspended
+        assert session.frame == frame
+    }
+}
+
+test "generated touches activate only the pressed target" (seed: u64, mut t: std.Tape) {
+    let seen = Seen {}
+    walk(mut t, mut seen)
+}
+
+test "generated touches reach every capture rule" {
+    let seen = Seen {}
+    for seed in 0u64..64u64 {
+        let t = std.tape.fresh(seed)
+        walk(mut t, mut seen)
+    }
+    assert seen.activated > 0
+    assert seen.slid_off > 0
+    assert seen.foreign_release > 0
+    assert seen.second_press > 0
+    assert seen.blocked > 0
+    assert seen.stale_while_held > 0
+    assert seen.suspended_while_held > 0
+    assert seen.suspended_touch > 0
+    assert seen.kept_by_present > 0
+    assert seen.dropped_by_present > 0
+}
