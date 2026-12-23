@@ -1,7 +1,7 @@
 // Plays signed updates on both installed shells: the native window and WebGL in a real browser.
 // The project, servers, sessions and stores are the ones people use. All of it lives in a scratch
 // directory. Leave the game window alone while this runs, because a click in it counts as play.
-// Usage: node tests/installed.mjs [--browser chromium|webkit] [--evidence DIR] (Node 22.16 or later)
+// Usage: ./tools/check-ota --live [--browser chromium|webkit] [--samples N] [--evidence DIR]
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { subscribe } from 'node:diagnostics_channel'
@@ -18,11 +18,18 @@ import { serveFeed, serveShell } from '../tools/ota/serve.mjs'
 import { IDLE } from '../tools/preview/actions.mjs'
 import { preparePage } from './installed-page.mjs'
 import { offline as checkOffline } from './installed-offline.mjs'
+import { faults } from './installed-faults.mjs'
 
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
+  samples: { type: 'string', default: '0' },
   evidence: { type: 'string' },
 } })
+const samples = Number(options.samples)
+if (!Number.isInteger(samples) || samples < 0 || samples > 100) {
+  console.error('--samples takes a whole number from 0 to 100')
+  process.exit(2)
+}
 if (!['chromium', 'webkit'].includes(options.browser)) {
   console.error('--browser takes chromium or webkit')
   process.exit(2)
@@ -65,14 +72,19 @@ async function boot({ module, data }) {
 async function update() {
   const { session } = globalThis.qa
   const marks = globalThis.qa.marks = {}
+  const start = performance.now()
   let result
   try {
     result = await session.update()
   } catch (error) {
     result = { outcome: 'refused', ...session.status(), downloaded: [], bytes: 0, reason: error.message }
   }
-  const end = marks.confirmed ?? performance.now()
-  return { ...result, activationMs: marks.staged === undefined ? null : Math.round(end - marks.staged) }
+  const end = performance.now()
+  const ms = duration => Math.round(duration * 100) / 100
+  return {
+    ...result, totalMs: ms(end - start),
+    activationMs: marks.staged === undefined ? null : ms((marks.confirmed ?? end) - marks.staged),
+  }
 }
 
 const call = async request => globalThis.qa.session.call(request)
@@ -87,6 +99,39 @@ function describeWebGL() {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const byClient = async job => Object.fromEntries(await Promise.all(CLIENTS.map(async name => [name, await job(name)])))
+
+/// Alternate genuinely different signed games. The first two offers warm the object store.
+/// Only the in-game checks are timed. Publication, captures and Playwright are outside these spans.
+async function measure(both, state) {
+  const rows = []
+  for (let i = 0; i < samples + 2; i++) {
+    const example = i % 2 ? 'bonus' : 'aurora'
+    const { manifest } = await offer(root, dir, example)
+    const results = await both('timed swap', update)
+    const row = { sequence: manifest.sequence, example }
+    for (const name of CLIENTS) {
+      const { outcome, sequence, bytes, activationMs, totalMs, frame } = results[name]
+      assert.deepEqual([outcome, sequence], ['updated', manifest.sequence])
+      assert.deepEqual(frame.state, state)
+      if (i >= 2) assert.equal(bytes, 0, 'a cached swap downloaded content')
+      row[name] = { bytes, totalMs, activationMs }
+    }
+    rows.push(row)
+  }
+  const warmup = rows.splice(0, 2)
+  const summary = {}
+  for (const name of CLIENTS) {
+    const stats = metric => {
+      const sorted = rows.map(row => row[name][metric]).sort((a, b) => a - b)
+      const at = q => sorted[Math.ceil(q * samples) - 1]
+      return { p50: at(0.5), p95: at(0.95), max: at(1) }
+    }
+    const totalMs = stats('totalMs')
+    summary[name] = { totalMs, activationMs: stats('activationMs') }
+    console.log(`${name} · ${samples} cached swaps · p50 ${totalMs.p50} ms · p95 ${totalMs.p95} ms`)
+  }
+  return { warmup, rows, summary }
+}
 
 async function within(label, work) {
   const timer = new AbortController()
@@ -201,11 +246,11 @@ async function run() {
   /// Checks the outcome on each client and returns what the report keeps of it.
   function examine(label, results, expected, files = {}) {
     return Object.fromEntries(CLIENTS.map(name => {
-      const { outcome, sequence, highWater, revision, downloaded, bytes, reason, activationMs } = results[name]
+      const { outcome, sequence, highWater, revision, downloaded, bytes, reason, activationMs, totalMs } = results[name]
       assert.deepEqual({ outcome, sequence, highWater, revision, downloaded, bytes }, expected,
         `${label}: ${name} ${reason ?? ''}`)
       const sizes = Object.fromEntries(downloaded.map(role => [role, files[role].size]))
-      return [name, { outcome, sequence, highWater, revision, downloaded: sizes, bytes, activationMs, reason }]
+      return [name, { outcome, sequence, highWater, revision, downloaded: sizes, bytes, activationMs, totalMs, reason }]
     }))
   }
 
@@ -304,12 +349,22 @@ async function run() {
   }
   const { state, hash } = await finish(entry, 550, 6)
   assert.deepEqual({ state, hash }, { state: before.state, hash: before.hash }, 'offline: the restart changed the game')
+  if (samples) {
+    const restarted = await serveFeed(join(dir, 'publisher', 'public'), { port: Number(new URL(feed).port) })
+    closers.push(() => restarted.close())
+    offline = false
+    report.benchmark = await measure(both, state)
+    await restarted.close()
+  }
   await both('close', close)
 
   await shell.close()
   // A different profile takes a new art update through the ordinary UI, then reopens
   // the game from its service worker with both origins unavailable.
   const art = await offer(root, dir, 'aurora')
+  report.faults = await faults({ browser, dir, sequence: art.manifest.sequence })
+  console.log('both games played through a stalled download and refused a bad signature and damaged object')
+  if (report.faults.lowStorage.tested) console.log('the web game recovered after exceeding its storage quota')
   report.offline = await within('Service worker', checkOffline({ browser, dir, folder, sequence: art.manifest.sequence }))
   console.log('reopened the web app with both servers stopped and scored again')
 

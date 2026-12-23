@@ -1,0 +1,31 @@
+#!/bin/sh
+# Real Blood game, packaging, signatures, crash boundaries and both update stores.
+# The live checks create throwaway projects and never use a developer's installation.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+usage() {
+    echo 'Usage: ./tools/check-ota [--live [--browser chromium|webkit] [--samples N] [--evidence DIR] | --kill [--evidence DIR]]'
+}
+case "${1:-}" in
+    "") ;;
+    --live) shift; exec node tests/installed.mjs "$@" ;;
+    --kill) shift; exec node tests/installed-kill.mjs "$@" ;;
+    --help|-h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+command -v node >/dev/null 2>&1 || { echo 'Install Node.js 22.16 or newer.' >&2; exit 1; }
+pkg-config --exists sdl3 || { echo 'Install SDL3 development headers and pkg-config.' >&2; exit 1; }
+mkdir -p .rend
+out=$(mktemp -d "$PWD/.rend/check-ota.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake --format=compact
+# Also exercise refusal paths a real game cannot trigger.
+# shellcheck disable=SC2046
+cc -std=c11 -O2 -Wall -Wextra -Werror -DREND_OTA -DSTAND_IN -Iplatform/desktop \
+    tests/native-ota.c platform/desktop/frame.c platform/desktop/io.c \
+    $(pkg-config --cflags --libs sdl3) -o "$out/host"
+"$out/host"
+REND_REAL_BUILD=1 node --test --test-concurrency=4 --test-timeout=120000 tests/ota-*.mjs
