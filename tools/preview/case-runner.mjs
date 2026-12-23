@@ -111,24 +111,29 @@ function play(game, { initial, steps, expect }, retry) {
   return { ok: true, mode, matched: !divergence, passed, ...summary(steps.length), checks }
 }
 
-/** Repeats a replayed case without drawing. Every run compares the state after every step. */
+/**
+ * Repeats a replayed case without drawing. Every run compares the state after every step.
+ * The loop must not allocate, or garbage collection shows up in the times.
+ */
 function benchmark(game, { initial, steps }, runs) {
   const input = new Uint32Array(INPUT_WORDS)
+  load(input, initial)
+  const first = input.slice()
+  const state = input.subarray(STATE_AT)
   const times = new Float64Array(runs)
   const start = performance.now()
   for (let run = 0; run < runs; run++) {
     const began = performance.now()
-    load(input, initial)
+    input.set(first)
     for (let i = 0; i < steps.length; i++) {
       const { idle, calls, after } = steps[i]
       pass(game, input, idle)
       let output
-      for (const call of calls) output = simulate(game, input, call)
-      const stepped = {
-        state: input.subarray(STATE_AT), activated: output[ACTIVATED_AT], command: output[COMMAND_AT],
+      for (let j = 0; j < calls.length; j++) output = simulate(game, input, calls[j])
+      if (!matches(state, output, after)) {
+        const stepped = { state, activated: output[ACTIVATED_AT], command: output[COMMAND_AT] }
+        throw mismatch(`headless run ${run} step ${i}`, compare(stepped, after, STEPPED_FIELDS))
       }
-      const difference = compare(stepped, after, STEPPED_FIELDS)
-      if (difference) throw mismatch(`headless run ${run} step ${i}`, difference)
     }
     times[run] = performance.now() - began
   }
@@ -149,24 +154,30 @@ function load(input, { state, paused }) {
   input.set(state, STATE_AT)
 }
 
-// Moves the state in `input` one call ahead. The result is only valid until the next call.
-function simulate(game, input, [ticks, op, x, y, pointer, paused]) {
-  input[1] = ticks
-  input[2] = op
-  input[3] = x
-  input[4] = y
-  input[5] = pointer
-  input[7] = paused
+// Makes the call in `input` and moves its state ahead. The result is only valid until the next call.
+function send(game, input) {
   const output = game.step(input)
   if (output[PAUSE_REQUEST_AT] !== 0) throw new Error('the game asked for a pause')
   for (let i = 0; i < STATE_WORDS; i++) input[STATE_AT + i] = output[i]
   return output
 }
 
+function simulate(game, input, call) {
+  input[1] = call[0]
+  input[2] = call[1]
+  input[3] = call[2]
+  input[4] = call[3]
+  input[5] = call[4]
+  input[7] = call[5]
+  return send(game, input)
+}
+
+// Keeps the pause mode in `input`.
 function pass(game, input, idle) {
-  const paused = input[7]
+  input[2] = input[3] = input[4] = input[5] = 0
   for (let left = idle; left > 0; left -= MAX_CALL_TICKS) {
-    simulate(game, input, [Math.min(left, MAX_CALL_TICKS), 0, 0, 0, 0, paused])
+    input[1] = Math.min(left, MAX_CALL_TICKS)
+    send(game, input)
   }
 }
 
@@ -190,6 +201,13 @@ function openRequest(before, { calls, after }, index) {
 // An earlier reply in the same step may already have settled the request.
 function mayAnswer(known, proposed, answered) {
   return sameRequest(known, proposed) || (answered && known.serial === proposed.serial && proposed.pending === 0)
+}
+
+/** Whether `compare` with STEPPED_FIELDS would find no difference. */
+function matches(state, output, after) {
+  const recorded = after.state
+  for (let i = 0; i < STATE_WORDS; i++) if (state[i] !== recorded[i]) return false
+  return output[ACTIVATED_AT] === after.activated && output[COMMAND_AT] === after.command
 }
 
 function compare(actual, recorded, fields) {
