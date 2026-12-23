@@ -297,6 +297,19 @@ test("worlds shows what each world stored, and diverged worlds still succeed", a
   assert.deepEqual(JSON.parse(json.out), reply);
 });
 
+test("the next command accounts for server time and a hot reload on a branch", async () => {
+  const checkpoint = { id: "cut", phase: "stunned", stunUntil: Date.now() + 60_000 };
+  await serve(worlds({ checkpoint }));
+  assert.match((await rend("live", "worlds")).out, /live branch before the stun ends/);
+  await serve(worlds({ checkpoint: { ...checkpoint, stunUntil: 1 } }));
+  assert.match((await rend("live", "worlds")).out, /saved stun expired.*live checkpoint/);
+  const note = "Restored both frames, then reloaded.";
+  await serve({ ...worlds({ checkpoint, originalUnchanged: true }), checkpointNeedsUpdate: true, note });
+  const reply = await rend("live", "return");
+  assert.ok(reply.out.includes(note));
+  assert.match(reply.out, /build changed.*live checkpoint/);
+});
+
 test("a partial world record never looks complete", async () => {
   const cases = [
     [{ original: { id: "w1", seats: { native: { bag: 3 } } }, standby: "private" }, [

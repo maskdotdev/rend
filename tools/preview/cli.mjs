@@ -822,10 +822,15 @@ function worldText(op, { worlds, ms, note, checkpointNeedsUpdate }) {
     ...storedLines(checkpoint, { phase: null }),
   );
   if (standbyStates.includes(standby)) lines.push(`${"Standby".padEnd(10)}  ${standby}`);
+  const timed = checkpoint?.phase === "stunned" && checkpoint.stunUntil > 0;
   if (active === "branch") lines.push("Go back with ./rend live return");
   else if (checkpointNeedsUpdate) lines.push("The build changed. Save a new checkpoint with ./rend live checkpoint");
-  else if (checkpoint === null) lines.push("Save a checkpoint with ./rend live checkpoint");
-  else if (checkpoint) lines.push("Try another outcome with ./rend live branch");
+  else if (timed && checkpoint.stunUntil <= Date.now()) {
+    lines.push("The saved stun expired. Save a new checkpoint with ./rend live checkpoint");
+  } else if (checkpoint === null) lines.push("Save a checkpoint with ./rend live checkpoint");
+  else if (checkpoint) {
+    lines.push("Try another outcome with ./rend live branch" + (timed ? " before the stun ends" : ""));
+  }
   return lines.join("\n");
 }
 
