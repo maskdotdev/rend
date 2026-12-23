@@ -1,0 +1,77 @@
+namespace wispwake
+
+/// Score for each correct tap.
+const POINTS: u32 = 100
+
+/// One tune per round, repeating. 1 is the teal spirit, 2 is the coral one.
+const TUNES: [[u32; 5]; 6] = [
+    [1, 2, 2, 1, 2],
+    [2, 1, 1, 2, 1],
+    [1, 1, 2, 1, 2],
+    [2, 2, 1, 2, 1],
+    [1, 2, 1, 1, 2],
+    [2, 1, 2, 2, 1],
+]
+const TUNE_NOTES: u32 = 5
+
+/// Tap feedback has fully faded at this age, in ticks.
+const AGE_MAX: u32 = 120
+
+/// Counters stop here. One more is the host's marker for an unrestricted tick.
+const COUNTER_MAX: u32 = 0xfffffffe
+
+/// The whole game. `last` is the latest spirit tapped, `age` the ticks since then,
+/// and `best` the longest streak of this game.
+@derive(Copy, Eq)
+pub struct Board {
+    tick: u32 = 0, score: u32 = 0, streak: u32 = 0, held: u32 = 0, pointer: u32 = 0,
+    help: bool = false, rounds: u32 = 0, progress: u32 = 0, suspended: bool = false,
+    last: u32 = 0, correct: bool = false, age: u32 = 120, best: u32 = 0
+}
+
+/// The spirit to tap, 1 or 2, for `index` 0 to 4.
+pub fn note(rounds: u32, index: u32) -> u32 {
+    TUNES[(rounds % TUNES.len().to_u32()).to_u64()][index.to_u64()]
+}
+
+/// Time stands still while help is open.
+pub fn Board.advance(mut b: Board, ticks: u32) {
+    if b.help { return }
+    b.tick = raise(b.tick, ticks)
+    b.age = std.num.min(raise(b.age, ticks), AGE_MAX)
+}
+
+pub fn Board.tap(mut b: Board, spirit: u32) {
+    b.last = spirit
+    b.age = 0
+    b.correct = spirit == note(b.rounds, b.progress)
+    if !b.correct {
+        b.streak = 0
+        b.progress = 0
+        return
+    }
+    b.score = raise(b.score, POINTS)
+    b.streak = raise(b.streak, 1)
+    b.best = std.num.max(b.best, b.streak)
+    b.progress += 1
+    if b.progress == TUNE_NOTES {
+        b.progress = 0
+        b.rounds = raise(b.rounds, 1)
+    }
+}
+
+/// Bounds that hold whatever a tap is worth, so a saved game survives a scoring edit.
+/// `restore` checks `held` and `pointer` against the controls on screen.
+pub fn Board.valid(b: Board) -> bool {
+    for counter in [b.tick, b.score, b.streak, b.rounds, b.best] {
+        if counter > COUNTER_MAX { return false }
+    }
+    if b.progress >= TUNE_NOTES || b.last > 2 || b.age > AGE_MAX || b.streak > b.best { return false }
+    if b.last != 0 { return b.age <= b.tick }
+    // Nothing has been tapped yet.
+    b.score == 0 && b.best == 0 && b.rounds == 0 && b.progress == 0 && !b.correct && b.age == AGE_MAX
+}
+
+priv fn raise(value: u32, by: u32) -> u32 {
+    if by > COUNTER_MAX - value { COUNTER_MAX } else { value + by }
+}

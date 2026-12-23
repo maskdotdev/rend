@@ -1,0 +1,107 @@
+namespace rend
+
+pub const PACKET_WORDS: u64 = 12
+pub const MAX_PACKETS: u64 = 1024
+
+const BIAS: i32 = 4096
+const MAX_BIASED: i32 = 8191
+const MAX_SIZE: i32 = 4096
+const MAX_EFFECT: u32 = 1000
+
+const SOLID: u32 = 0
+const SPRITE: u32 = 1
+const BACKDROP: u32 = 2
+const GLOW: u32 = 3
+const RING: u32 = 4
+const ELLIPSE: u32 = 5
+
+/// Logical pixels. The origin may be off stage.
+@derive(Copy, Eq)
+pub struct Area { x: i32, y: i32, w: i32, h: i32 }
+
+/// One draw command in wire order. `x` and `y` carry a bias of 4096. Colors are 0xRRGGBBAA.
+@derive(Copy, Eq)
+pub struct Packet {
+    kind: u32, x: u32, y: u32, w: u32, h: u32,
+    source_x: u32 = 0, source_y: u32 = 0, source_w: u32 = 0, source_h: u32 = 0,
+    color: u32, effect: u32 = 0, extra: u32 = 0
+}
+
+/// Collects one frame, back to front. A frame with a malformed packet or one too many is
+/// refused whole, so it cannot reach the screen half drawn.
+pub struct Canvas { packets: Vec<Packet>, valid: bool = true }
+
+pub fn Canvas.open() -> Canvas { Canvas { packets: Vec.with_capacity<Packet>(MAX_PACKETS) } }
+
+pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
+
+/// The scene's background image, stretched over `to`.
+pub fn Canvas.backdrop(mut c: Canvas, to: Area, color: u32) { c.shape(BACKDROP, to, color, 0) }
+
+pub fn Canvas.glow(mut c: Canvas, to: Area, color: u32) { c.shape(GLOW, to, color, 0) }
+
+pub fn Canvas.ellipse(mut c: Canvas, to: Area, color: u32) { c.shape(ELLIPSE, to, color, 0) }
+
+/// `thickness` is in thousandths of the radius.
+pub fn Canvas.ring(mut c: Canvas, to: Area, color: u32, thickness: u32) { c.shape(RING, to, color, thickness) }
+
+/// Draws `from`, in atlas pixels, over `to`. `flash` and `outline` range from 0 to 1000.
+/// An empty `from` refuses the frame.
+pub fn Canvas.sprite(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32 = 0, outline: u32 = 0) {
+    c.push(to, Packet {
+        kind: SPRITE, x: 0, y: 0, w: 0, h: 0,
+        source_x: from.x, source_y: from.y, source_w: from.w, source_h: from.h,
+        color, effect: flash, extra: outline
+    })
+}
+
+/// Writes the packets from the start of `words` and returns how many there are.
+/// Returns 0 and writes nothing when the frame was refused or does not fit.
+pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
+    if !c.valid || c.packets.len() * PACKET_WORDS > words.len() { return 0 }
+    let at: u64 = 0
+    for p in c.packets {
+        words[at] = p.kind
+        words[at + 1] = p.x
+        words[at + 2] = p.y
+        words[at + 3] = p.w
+        words[at + 4] = p.h
+        words[at + 5] = p.source_x
+        words[at + 6] = p.source_y
+        words[at + 7] = p.source_w
+        words[at + 8] = p.source_h
+        words[at + 9] = p.color
+        words[at + 10] = p.effect
+        words[at + 11] = p.extra
+        at += PACKET_WORDS
+    }
+    c.packets.len().to_u32()
+}
+
+/// Scales the color's opacity by `level` thousandths.
+pub fn fade(color: u32, level: u32) -> u32 {
+    (color & 0xffffff00) | ((color & 255) * std.num.min(level, 1000) / 1000)
+}
+
+priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
+    c.push(to, Packet { kind, x: 0, y: 0, w: 0, h: 0, color, effect })
+}
+
+/// Transparent packets are dropped here, so callers can fade things out without checking.
+priv fn Canvas.push(mut c: Canvas, to: Area, p: Packet) {
+    if p.color & 255 == 0 { return }
+    let no_source = p.kind == SPRITE && (p.source_w == 0 || p.source_h == 0)
+    if c.packets.len() == MAX_PACKETS || no_source || !fits(to) || p.effect > MAX_EFFECT || p.extra > MAX_EFFECT {
+        c.valid = false
+        return
+    }
+    c.packets.push(Packet {
+        x: (to.x + BIAS).to_u32(), y: (to.y + BIAS).to_u32(), w: to.w.to_u32(), h: to.h.to_u32(), ..p
+    })
+}
+
+priv fn fits(a: Area) -> bool {
+    a.x >= 0 - BIAS && a.x <= MAX_BIASED - BIAS &&
+        a.y >= 0 - BIAS && a.y <= MAX_BIASED - BIAS &&
+        a.w >= 1 && a.w <= MAX_SIZE && a.h >= 1 && a.h <= MAX_SIZE
+}

@@ -1,0 +1,168 @@
+namespace wispwake
+
+// Motion and particles. Everything is a pure integer function of the board, so a replayed tick
+// draws the same frame. Loose pixels sit on a 2-pixel grid to match the background's art.
+
+priv const FIREFLIES: [(i32, i32); 8] = [
+    (84, 404), (168, 462), (66, 322), (238, 500), (812, 452), (892, 404), (728, 502), (906, 334),
+]
+
+/// Where each leaf lets go of the canopy.
+priv const LEAVES: [(i32, i32); 5] = [(96, 96), (212, 84), (372, 40), (838, 70), (918, 130)]
+
+/// Unit vectors scaled to 100, 36 degrees apart.
+priv const RAYS: [(i32, i32); 10] = [
+    (0, -100), (59, -81), (95, -31), (95, 31), (59, 81), (0, 100), (-59, 81), (-95, 31), (-95, -31), (-59, -81),
+]
+
+priv const MOTES: [i32; 6] = [-62, 48, -30, 72, 14, -80]
+
+/// Position in a repeating cycle. `shift` keeps neighbours out of step.
+priv fn cycle(tick: u32, shift: u32, period: u32) -> u32 { (tick % period + shift) % period }
+
+/// Eases between `-reach` and `reach` and back. `period` must be even.
+priv fn sway(tick: u32, shift: u32, period: u32, reach: i32) -> i32 {
+    let half = (period / 2).to_i32()
+    let at = cycle(tick, shift, period).to_i32()
+    let x = at % half
+    let offset = 4 * reach * x * (half - x) / (half * half)
+    if at < half { offset } else { -offset }
+}
+
+/// Eases between 0 and 1000.
+priv fn swell(tick: u32, shift: u32, period: u32) -> u32 { (500 + sway(tick, shift, period, 500)).to_u32() }
+
+/// What is left of `life` at `age`, from 1000 down to 0.
+priv fn remaining(age: u32, life: u32) -> u32 { if age < life { (life - age) * 1000 / life } else { 0 } }
+
+priv fn snap(v: i32) -> i32 { v / 2 * 2 }
+
+priv fn centered(x: i32, y: i32, w: i32, h: i32) -> rend.Area { rend.Area { x: x - w / 2, y: y - h / 2, w, h } }
+
+priv fn draw_block(mut c: rend.Canvas, x: i32, y: i32, w: i32, h: i32, color: u32) {
+    c.solid(rend.Area { x, y, w, h }, color)
+}
+
+priv fn draw_fireflies(mut c: rend.Canvas, tick: u32) {
+    for i in 0..FIREFLIES.len() {
+        let n = i.to_u32()
+        let (home_x, home_y) = FIREFLIES[i]
+        let x = snap(home_x + sway(tick, n * 70, 500 + n * 36, 24))
+        let y = snap(home_y + sway(tick, n * 110, 380 + n * 28, 14))
+        let level = swell(tick, n * 47, 170 + n * 14)
+        c.glow(centered(x + 1, y + 1, 26, 26), rend.fade(INK_GOLD, level / 2))
+        draw_block(mut c, x, y, 2, 2, rend.fade(INK_CREAM, 200 + level * 4 / 5))
+    }
+}
+
+/// Leaves drift from the canopy towards the middle and dissolve on the water.
+priv fn draw_leaves(mut c: rend.Canvas, tick: u32) {
+    for i in 0..LEAVES.len() {
+        let n = i.to_u32()
+        let age = cycle(tick, n * 431, 1500)
+        let level = remaining(age, 620) * 4
+        let (from_x, from_y) = LEAVES[i]
+        let drift = age.to_i32() / 8
+        let x = from_x + if from_x < 480 { drift } else { -drift } + sway(tick, n * 37, 220, 16)
+        let y = from_y + age.to_i32() * 5 / 8
+        let broad = cycle(tick, n * 13, 72) < 40
+        draw_leaf(mut c, snap(x), snap(y), broad, level)
+    }
+}
+
+priv fn draw_leaf(mut c: rend.Canvas, x: i32, y: i32, broad: bool, level: u32) {
+    let light = rend.fade(0xf0484cff, level)
+    let dark = rend.fade(0xa8213fff, level)
+    if broad {
+        draw_block(mut c, x + 2, y, 2, 2, light)
+        draw_block(mut c, x + 6, y, 2, 2, light)
+        draw_block(mut c, x, y + 2, 10, 2, light)
+        draw_block(mut c, x + 2, y + 4, 6, 2, dark)
+        draw_block(mut c, x + 4, y + 6, 2, 2, dark)
+    } else {
+        draw_block(mut c, x + 4, y, 2, 2, light)
+        draw_block(mut c, x + 2, y + 2, 4, 2, light)
+        draw_block(mut c, x + 2, y + 4, 6, 2, dark)
+        draw_block(mut c, x + 6, y + 6, 2, 2, dark)
+    }
+}
+
+/// Shadow, broken reflection and slow ripples on the water below a spirit.
+priv fn draw_reflection(mut c: rend.Canvas, b: Board, id: u32, x: i32, ink: u32) {
+    let shift = id * 41
+    c.ellipse(centered(x, 398, 128, 22), 0x03081a78)
+    for i in 0..2u32 {
+        let age = cycle(b.tick, shift + i * 100, 200)
+        draw_ripple(mut c, x, 84 + age.to_i32() / 2, rend.fade(ink, remaining(age, 200) * 2 / 5))
+    }
+    for i in 0..9u32 {
+        let row = i.to_i32()
+        let w = snap(98 - row * 9 + sway(b.tick, shift + i * 23, 110, 10))
+        let left = snap(x + sway(b.tick, shift + i * 31, 150, 5) - w / 2)
+        draw_block(mut c, left, 394 + row * 5, w, 2, rend.fade(ink, 620 - i * 58))
+    }
+    let glint = swell(b.tick, shift, 160)
+    draw_icon(mut c, ICON_RIPPLE, x - 84, 390, rend.fade(INK_WHITE, glint / 2))
+    draw_icon(mut c, ICON_RIPPLE, x + 52, 390, rend.fade(INK_WHITE, (1000 - glint) / 2))
+    if b.last == id {
+        draw_ripple(mut c, x, 110 + b.age.to_i32() * 3, rend.fade(ink, remaining(b.age, 44) * 4 / 5))
+    }
+}
+
+priv fn draw_ripple(mut c: rend.Canvas, x: i32, w: i32, color: u32) {
+    c.ring(centered(x, 400, w, w / 5), color, 90)
+}
+
+/// Embers that rise off a spirit's tail.
+priv fn draw_motes(mut c: rend.Canvas, tick: u32, id: u32, x: i32, ink: u32) {
+    for i in 0..MOTES.len() {
+        let n = i.to_u32()
+        let age = cycle(tick, id * 37 + n * 19, 114)
+        let left = snap(x + MOTES[i] + sway(tick, n * 29, 90, 6))
+        let size = if age < 50 { 4 } else { 2 }
+        let color = if i % 3 == 2 { INK_CREAM } else { ink }
+        draw_block(mut c, left, snap(376 - age.to_i32()), size, size, rend.fade(color, remaining(age, 114) * 4 / 5))
+    }
+}
+
+/// The answer to the last tap, drawn over the spirit that took it.
+priv fn draw_burst(mut c: rend.Canvas, b: Board, x: i32, y: i32, ink: u32) {
+    let age = b.age.to_i32()
+    if !b.correct {
+        c.ring(centered(x, y, 150 + age, 150 + age), rend.fade(INK_DUSK, remaining(b.age, 26) / 2), 40)
+        return
+    }
+    if b.age < 36 {
+        let level = remaining(b.age, 36)
+        let left = 36 - age
+        let reach = 58 + 66 * (1296 - left * left) / 1296
+        c.ring(centered(x, y, reach * 2, reach * 2), rend.fade(ink, level * 3 / 5), 50)
+        for i in 0..RAYS.len() {
+            let (ray_x, ray_y) = RAYS[i]
+            let at_x = snap(x + ray_x * reach / 100)
+            let at_y = snap(y + ray_y * reach / 100 + age * age / 60)
+            if i % 2 == 0 {
+                draw_icon(mut c, ICON_SPARKLE, at_x - 16, at_y - 16, rend.fade(INK_WHITE, level))
+            } else {
+                draw_block(mut c, at_x - 2, at_y - 2, 4, 4, rend.fade(ink, level))
+            }
+        }
+    }
+    let rise = std.num.min(age, 24)
+    let level = remaining(b.age, 56) * 3
+    draw_labeled_number(mut c, x + 2, 190 - rise + 2, "+", POINTS, rend.fade(INK_SHADE, level))
+    draw_labeled_number(mut c, x, 190 - rise, "+", POINTS, rend.fade(INK_CREAM, level))
+}
+
+/// Gold sparks thrown from the plaque when all five lights are matched.
+priv fn draw_celebration(mut c: rend.Canvas, b: Board) {
+    let level = remaining(b.age, 64)
+    let age = b.age.to_i32()
+    c.glow(centered(480, 54, 420, 180), rend.fade(INK_GOLD, level / 3))
+    for i in 0..RAYS.len() {
+        let (ray_x, ray_y) = RAYS[i]
+        let x = snap(480 + ray_x * (60 + age * 3) / 100)
+        let y = snap(66 + ray_y * (20 + age) / 100 + age * age / 40)
+        draw_icon(mut c, ICON_SPARKLE, x - 16, y - 16, rend.fade(INK_WHITE, level))
+    }
+}

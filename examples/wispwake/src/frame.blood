@@ -1,0 +1,187 @@
+namespace wispwake
+
+// Every wire value is one u32. docs/preview-protocol.md owns the layout.
+// Input:  8 request words, then the previous checkpoint.
+// Output: the next checkpoint, 8 result words, then draw packets.
+//
+// The game's own checkpoint words, after the shared words 0 to 10:
+//   11 last spirit tapped (0 before the first tap, then 1 or 2)
+//   12 that tap was correct (0 or 1)
+//   13 ticks since that tap, at most 120 (120 before the first tap)
+//   14 longest streak of this game
+//   15 to 31 reserved, always zero
+
+const ABI: u32 = 2
+const SCHEMA: u32 = 1
+const REQUEST_WORDS: u64 = 40
+const OUTPUT_WORDS: u64 = 12328
+const CHECKPOINT_AT: u64 = 8
+const PACKETS_FROM: u64 = 40
+const PACKETS_MAX: u32 = 1024
+const TICKS_MAX: u32 = 8
+const ANY_TICK: u32 = 0xffffffff
+
+const PAUSE_BUTTON: u32 = 3
+const HELP_BUTTON: u32 = 4
+
+/// In logical pixels.
+const CONTROLS: [rend.Region; 4] = [
+    rend.Region { id: 1, bounds: rend.Rect { x: 252, y: 188, w: 186, h: 205 } },
+    rend.Region { id: 2, bounds: rend.Rect { x: 522, y: 188, w: 186, h: 205 } },
+    rend.Region { id: PAUSE_BUTTON, bounds: rend.Rect { x: 876, y: 22, w: 60, h: 52 } },
+    rend.Region { id: HELP_BUTTON, bounds: rend.Rect { x: 808, y: 22, w: 60, h: 52 } },
+]
+
+/// While help is open, a tap anywhere closes it.
+const HELP_CONTROLS: [rend.Region; 1] = [
+    rend.Region { id: HELP_BUTTON, bounds: rend.Rect { x: 0, y: 0, w: 960, h: 540 } },
+]
+
+@derive(Copy, Eq)
+pub enum Fault { Buffer, Incompatible, Checkpoint, Stale, Request }
+
+/// These numbers are part of the ABI. 0 is a trap and 1 is success.
+pub fn Fault.code(f: Fault) -> u32 {
+    match f { .Buffer => 2, .Incompatible => 3, .Checkpoint => 4, .Stale => 5, .Request => 6 }
+}
+
+/// The game after one request, and the control that request activated, or 0.
+@derive(Copy, Eq)
+pub struct Turn { board: Board, control: u32 }
+
+/// The C and WebAssembly entry. Blood callers use `play`: an export cannot be called from Blood.
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { play(input, mut output) }
+
+/// Runs one frame. After a fault, output words 0 to 39 are untouched and the packets are unspecified.
+pub fn play(input: [u32], mut output: [u32]) -> u32 {
+    let shown = try respond(input, mut output)
+    if shown is .Err(fault) { fault.code() } else { 1 }
+}
+
+priv fn respond(input: [u32], mut output: [u32]) fails { Fault } {
+    if output.len() != OUTPUT_WORDS { fail .Buffer }
+    let turn = step(input)?
+    let count = paint(turn.board, input[7] == 1, mut output)
+    publish(turn.board, turn.control, count, mut output)?
+}
+
+/// Everything a frame does except drawing. Without a host, follow it with `record`.
+pub fn step(input: [u32]) -> Turn fails { Fault } {
+    if input.len() != REQUEST_WORDS || input[0] != ABI { fail .Buffer }
+    let touches = input[2] == 1 || input[2] == 2
+    if input[1] > TICKS_MAX || input[2] > 7 || input[7] > 1 || (touches && input[5] == 0) { fail .Request }
+    let b = restore(input[CHECKPOINT_AT..REQUEST_WORDS])?
+    if input[6] != ANY_TICK && input[6] != b.tick { fail .Stale }
+
+    b.advance(input[1])
+    // Most frames only pass time, and need no session.
+    let control = if input[2] == 0 { 0 } else { b.operate(input) }
+    Turn { board: b, control }
+}
+
+/// Reads a checkpoint. All zeros is a new game.
+priv fn restore(words: [u32]) -> Board fails { Fault } {
+    let used = false
+    for w in words {
+        if w != 0 { used = true }
+    }
+    if !used { return Board {} }
+    if words[0] != SCHEMA { fail .Incompatible }
+    for i in 15..words.len() {
+        if words[i] != 0 { fail .Checkpoint }
+    }
+    let b = Board {
+        tick: words[1], score: words[2], streak: words[3], held: words[4], pointer: words[5],
+        help: truth(words[6])?, rounds: words[7], progress: words[8], suspended: truth(words[10])?,
+        last: words[11], correct: truth(words[12])?, age: words[13], best: words[14]
+    }
+    if !b.valid() || words[9] == 0 || words[9] > 2 { fail .Checkpoint }
+    // Another revision wrote this game with different tunes.
+    if words[9] != note(b.rounds, b.progress) { fail .Incompatible }
+    if !b.holdable() { fail .Checkpoint }
+    b
+}
+
+/// True when nothing is held, or one pointer holds a control on screen in a game that is not suspended.
+priv fn Board.holdable(b: Board) -> bool {
+    if b.held == 0 { return b.pointer == 0 }
+    if b.pointer == 0 || b.suspended { return false }
+    if b.help { lists(HELP_CONTROLS, b.held) } else { lists(CONTROLS, b.held) }
+}
+
+priv fn lists(controls: [rend.Region], id: u32) -> bool {
+    for r in controls {
+        if r.id == id { return true }
+    }
+    false
+}
+
+/// Presents the controls the player was looking at. `restore` has checked the press.
+priv fn Board.session(b: Board) -> rend.Session {
+    let ui = rend.open(rend.View { width: 960, height: 540 })
+    ui.held = b.held
+    ui.pointer = b.pointer
+    ui.suspended = b.suspended
+    if b.help { ui.present(1, HELP_CONTROLS) } else { ui.present(1, CONTROLS) }
+    ui
+}
+
+/// Applies the requested operation and returns the activated control, or 0.
+priv fn Board.operate(mut b: Board, input: [u32]) -> u32 {
+    let ui = b.session()
+    let at = rend.Contact { frame: ui.frame, pointer: input[5], x: input[3], y: input[4] }
+    let control: u32 = 0
+    match input[2] {
+        1 => { ui.step(.Press { at }) },
+        2 => { control = ui.step(.Release { at }).activated },
+        // Another finger's cancel leaves the held press alone. Pointer 0 cancels any press.
+        3 => {
+            if at.pointer == 0 || at.pointer == ui.pointer { ui.step(.Cancel) }
+        },
+        4 => {
+            ui.step(.Cancel)
+            b = Board {}
+        },
+        5 => {
+            ui.step(.Cancel)
+            b.help = !b.help
+        },
+        6 => { ui.step(.Suspend) },
+        7 => { ui.step(.Resume) },
+        _ => {},
+    }
+    if control == HELP_BUTTON { b.help = !b.help }
+    if control == 1 || control == 2 { b.tap(control) }
+    b.held = ui.held
+    b.pointer = ui.pointer
+    b.suspended = ui.suspended
+    control
+}
+
+/// Records the frame last, so a scene that failed to draw changes none of words 0 to 39.
+fn publish(b: Board, control: u32, count: u32, mut output: [u32]) fails { Fault } {
+    if count == 0 || count > PACKETS_MAX { fail .Buffer }
+    record(b, control, count, mut output)
+}
+
+/// Writes words 0 to 39: the checkpoint, then the results. `count` is 0 when nothing was drawn.
+pub fn record(b: Board, control: u32, count: u32, mut output: [u32]) {
+    let words: [u32; 15] = [
+        SCHEMA, b.tick, b.score, b.streak, b.held, b.pointer, bit(b.help), b.rounds, b.progress,
+        note(b.rounds, b.progress), bit(b.suspended), b.last, bit(b.correct), b.age, b.best,
+    ]
+    for i in 0..words.len() { output[i] = words[i] }
+    for i in words.len()..PACKETS_FROM { output[i] = 0 }
+    output[32] = count
+    output[33] = control
+    output[34] = if control <= 2 { control } else { 0 }
+    output[35] = bit(control == PAUSE_BUTTON)
+}
+
+priv fn truth(word: u32) -> bool fails { Fault } {
+    if word > 1 { fail .Checkpoint }
+    word == 1
+}
+
+priv fn bit(on: bool) -> u32 { if on { 1 } else { 0 } }

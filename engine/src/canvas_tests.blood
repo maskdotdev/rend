@@ -1,0 +1,86 @@
+namespace rend
+
+priv const UNTOUCHED: u32 = 0xabababab
+priv const DOT: Area = Area { x: 0, y: 0, w: 1, h: 1 }
+
+priv fn blank(words: u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(words)
+    for _ in 0..words { out.push(UNTOUCHED) }
+    out
+}
+
+priv fn accepts(to: Area) -> bool {
+    let c = Canvas.open()
+    c.solid(to, 0xffffffff)
+    let out = blank(PACKET_WORDS)
+    c.write(mut out) == 1
+}
+
+test "packets keep wire order and draw order" {
+    let c = Canvas.open()
+    c.backdrop(Area { x: 0, y: 0, w: 960, h: 540 }, 0xffffffff)
+    c.sprite(Area { x: -5, y: 7, w: 64, h: 32 }, Rect { x: 128, y: 256, w: 32, h: 16 }, 0x11223344, 250, 1000)
+    c.ring(Area { x: 10, y: 20, w: 30, h: 40 }, 0x01020304, 90)
+    c.solid(DOT, 1)
+    c.glow(DOT, 2)
+    c.ellipse(DOT, 3)
+    let out = blank(PACKET_WORDS * 7)
+    assert c.write(mut out) == 6
+    assert out[0..12] == [2, 4096, 4096, 960, 540, 0, 0, 0, 0, 0xffffffff, 0, 0]
+    assert out[12..24] == [1, 4091, 4103, 64, 32, 128, 256, 32, 16, 0x11223344, 250, 1000]
+    assert out[24..36] == [4, 4106, 4116, 30, 40, 0, 0, 0, 0, 0x01020304, 90, 0]
+    assert out[36] == 0 && out[48] == 3 && out[60] == 5
+    assert out[72..84] == blank(PACKET_WORDS)
+}
+
+test "geometry outside the wire range refuses the frame" {
+    assert accepts(DOT)
+    assert accepts(Area { x: 0 - 4096, y: 4095, w: 4096, h: 4096 })
+    assert !accepts(Area { x: 0 - 4097, ..DOT })
+    assert !accepts(Area { y: 4096, ..DOT })
+    assert !accepts(Area { w: 0, ..DOT })
+    assert !accepts(Area { h: 4097, ..DOT })
+}
+
+test "a sprite without a source refuses the frame" {
+    let tile = Rect { x: 128, y: 256, w: 1, h: 1 }
+    for (from, count) in [(tile, 2u32), (Rect { w: 0, ..tile }, 0), (Rect { h: 0, ..tile }, 0)] {
+        let c = Canvas.open()
+        c.solid(DOT, 0xffffffff)
+        c.sprite(DOT, from, 0xffffffff)
+        let out = blank(PACKET_WORDS * 2)
+        assert c.write(mut out) == count
+        assert (out == blank(PACKET_WORDS * 2)) == (count == 0)
+    }
+}
+
+test "a full frame allocates once" {
+    let out = blank(MAX_PACKETS * PACKET_WORDS)
+    let before = std.perf.heap_allocs()
+    let c = Canvas.open()
+    for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
+    let count = c.write(mut out)
+    let made = std.perf.heap_allocs() - before
+    assert count == 1024 && made == 1
+}
+
+test "a frame that does not fit is refused whole" {
+    let c = Canvas.open()
+    for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
+    let short = blank(MAX_PACKETS * PACKET_WORDS - 1)
+    assert c.write(mut short) == 0
+    assert short == blank(short.len())
+    let full = blank(MAX_PACKETS * PACKET_WORDS)
+    assert c.write(mut full) == 1024
+    c.solid(DOT, 0xffffffff)
+    assert c.write(mut full) == 0
+}
+
+test "transparent packets are dropped" {
+    let c = Canvas.open()
+    c.solid(DOT, 0xffffff00)
+    c.solid(DOT, fade(0xffffffff, 0))
+    assert c.packets.len() == 0 && c.valid
+    assert fade(0x102030c8, 500) == 0x10203064
+    assert fade(0x102030c8, 4000) == 0x102030c8
+}

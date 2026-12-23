@@ -1,0 +1,79 @@
+namespace wispwake
+
+priv fn after(taps: [u32]) -> Board {
+    let b = Board {}
+    for spirit in taps { b.tap(spirit) }
+    b
+}
+
+test "the first tune is teal coral coral teal coral" {
+    let want: [u32; 5] = [1, 2, 2, 1, 2]
+    for i in 0..want.len() { assert note(0, i.to_u32()) == want[i] }
+}
+
+test "every tune uses both spirits and differs from the one before" {
+    for round in 0..64 {
+        let coral: u32 = 0
+        let changed = false
+        for i in 0..5 {
+            let now = note(round.to_u32() + 1, i.to_u32())
+            assert now == 1 || now == 2
+            coral += now - 1
+            if now != note(round.to_u32(), i.to_u32()) { changed = true }
+        }
+        assert coral > 0 && coral < 5
+        assert changed
+    }
+    assert note(0xffffffff, 4) == note(0xffffffff % 6, 4)
+}
+
+test "a correct tap scores 100 and moves to the next note" {
+    let b = after([1])
+    assert b == Board { score: 100, streak: 1, progress: 1, last: 1, correct: true, age: 0, best: 1 }
+}
+
+test "a wrong tap resets the streak and progress but keeps the score" {
+    let b = after([1, 2, 1])
+    assert b == Board { score: 200, last: 1, age: 0, best: 2 }
+    b.tap(1)
+    assert b.streak == 1
+    assert b.progress == 1
+    assert b.best == 2
+}
+
+test "five correct taps complete a round and keep the streak" {
+    let b = after([1, 2, 2, 1, 2])
+    assert b.rounds == 1
+    assert b.progress == 0
+    assert b.streak == 5
+    assert b.score == 500
+    assert note(b.rounds, b.progress) == 2
+}
+
+test "help stops time and feedback saturates" {
+    let b = after([1])
+    b.help = true
+    b.advance(8)
+    assert b.tick == 0
+    assert b.age == 0
+    b.help = false
+    for _ in 0..20 { b.advance(8) }
+    assert b.tick == 160
+    assert b.age == 120
+}
+
+test "counters stop at their limit" {
+    let top: u32 = 0xfffffffe
+    let b = Board {
+        tick: top - 3, score: top - 1, streak: top, rounds: top, progress: 4, last: 1, correct: true, age: 0, best: top
+    }
+    b.tap(note(top, 4))
+    b.advance(8)
+    assert b.tick == top
+    assert b.score == top
+    assert b.streak == top
+    assert b.best == top
+    assert b.rounds == top
+    assert b.progress == 0
+    assert b.valid()
+}

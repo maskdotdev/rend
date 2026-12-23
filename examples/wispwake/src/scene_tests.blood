@@ -1,0 +1,209 @@
+namespace wispwake
+
+priv const BLANK_WORD: u32 = 0xabababab
+
+priv struct Painted { count: u32, words: Vec<u32> }
+
+priv fn paint_into(b: Board, paused: bool, size: u64) -> Painted {
+    let words = Vec.with_capacity<u32>(size)
+    for _ in 0..size { words.push(BLANK_WORD) }
+    let count = paint(b, paused, mut words)
+    Painted { count, words }
+}
+
+priv fn painted(b: Board, paused: bool) -> Painted { paint_into(b, paused, OUTPUT_WORDS) }
+
+priv fn all_blank(words: [u32]) -> bool {
+    for w in words {
+        if w != BLANK_WORD { return false }
+    }
+    true
+}
+
+/// Finds a sprite packet by destination and source corner.
+priv fn has_sprite(p: Painted, x: u32, y: u32, w: u32, source_x: u32, source_y: u32) -> bool {
+    for i in 0..p.count.to_u64() {
+        let at = PACKETS_FROM + i * 12
+        if p.words[at] == 1 && p.words[at + 1] == x + 4096 && p.words[at + 2] == y + 4096 && p.words[at + 3] == w &&
+            p.words[at + 5] == source_x && p.words[at + 6] == source_y { return true }
+    }
+    false
+}
+
+/// Finds every letter of `text`, with the pen starting at `x`.
+priv fn has_text(p: Painted, x: u32, y: u32, text: str) -> bool {
+    let pen = x
+    for i in 0..text.len() {
+        let code = text.byte(i).to_u32()
+        if code == ' ' {
+            pen += 8
+        } else {
+            if !has_sprite(p, pen - 1, y, 16, code % 32 * 16, 320 + code / 32 * 24) { return false }
+            pen += 14
+        }
+    }
+    true
+}
+
+priv fn written(c: rend.Canvas) -> Painted {
+    let words = Vec.with_capacity<u32>(OUTPUT_WORDS)
+    for _ in 0..OUTPUT_WORDS { words.push(BLANK_WORD) }
+    let count = c.write(mut words[PACKETS_FROM..])
+    Painted { count, words }
+}
+
+/// The source must be a whole pose, icon or drawable letter.
+priv fn known_source(x: u32, y: u32, w: u32, h: u32) -> bool {
+    if y < 256 { return w == 128 && h == 128 && x % 128 == 0 && x < 640 && y % 128 == 0 }
+    if y == 256 { return w == 32 && h == 32 && x % 32 == 0 && x < 352 }
+    if y < 320 || w != 16 || h != 24 || x % 16 != 0 || (y - 320) % 24 != 0 { return false }
+    let code = (y - 320) / 24 * 32 + x / 16
+    code >= '0' && code <= '9' || code >= 'A' && code <= 'Z' || drawn_mark(code)
+}
+
+priv fn drawn_mark(code: u32) -> bool {
+    for mark in b":.!?/-+[]'" {
+        if code == mark { return true }
+    }
+    false
+}
+
+priv fn check_frame(b: Board, paused: bool) {
+    let p = painted(b, paused)
+    assert p.count > 0 && p.count <= 1024
+    let end = PACKETS_FROM + p.count.to_u64() * 12
+    assert all_blank(p.words[..PACKETS_FROM])
+    assert all_blank(p.words[end..])
+    assert p.words[40..52] == [2, 4096, 4096, 960, 540, 0, 0, 0, 0, 0xffffffff, 0, 0]
+    let bad: u32 = 0
+    let at = PACKETS_FROM
+    while at < end {
+        let q = p.words[at..at + 12]
+        let sized = q[3] >= 1 && q[3] <= 4096 && q[4] >= 1 && q[4] <= 4096
+        let source = if q[0] == 1 { known_source(q[5], q[6], q[7], q[8]) } else { q[5] | q[6] | q[7] | q[8] == 0 }
+        let style = q[10] <= 1000 && q[11] <= 1000 && (q[0] == 1 || q[11] == 0) &&
+            (q[0] == 1 || q[0] == 4 || q[10] == 0)
+        if q[0] > 5 || q[1] > 8191 || q[2] > 8191 || !sized || !source || !style { bad += 1 }
+        at += 12
+    }
+    assert bad == 0
+}
+
+test "every state paints valid packets inside the budget" {
+    for tick in [0u32, 1, 59, 317, 4000, 0xffffffff] {
+        for age in [0u32, 1, 9, 23, 35, 47, 63, 120] {
+            for progress in 0..5u32 {
+                let b = Board {
+                    tick, age, progress, last: 1 + progress % 2, correct: age % 2 == 1,
+                    held: progress, rounds: tick, score: tick, streak: tick
+                }
+                check_frame(b, false)
+                check_frame(Board { help: true, ..b }, true)
+                check_frame(Board { correct: !b.correct, ..b }, true)
+            }
+        }
+    }
+}
+
+test "a frame that does not fit returns zero and writes nothing" {
+    let b = Board { help: true }
+    let whole = painted(b, true)
+    let need = PACKETS_FROM + whole.count.to_u64() * 12
+    assert paint_into(b, true, need).count == whole.count
+    for size in [0u64, 39, 40, need - 1] {
+        let p = paint_into(b, true, size)
+        assert p.count == 0
+        assert all_blank(p.words)
+    }
+}
+
+test "the same board paints the same frame and time moves it" {
+    let b = Board { tick: 777, score: 300, streak: 3, progress: 3, last: 1, correct: true, age: 12 }
+    let first = painted(b, false)
+    let again = painted(b, false)
+    assert first.count == again.count && first.words == again.words
+    assert painted(Board { tick: 778, ..b }, false).words != first.words
+}
+
+test "spirits hold their marks and react to the last tap" {
+    let still = Board { tick: 120 }
+    for tick in 0..240u32 {
+        let y = SPIRIT_Y + sway(tick, 53, 168, 4)
+        assert y >= 286 && y <= 294
+    }
+    let hit = Board { last: 1, correct: true, progress: 1, age: 30, ..still }
+    let miss = Board { last: 2, age: 30, ..still }
+    let won = Board { last: 1, correct: true, rounds: 1, age: 30, ..still }
+    assert pose(hit, 1) == POSE_HAPPY && pose(hit, 2) != POSE_HAPPY
+    assert pose(miss, 2) == POSE_SAD && pose(miss, 1) != POSE_SAD
+    assert pose(won, 1) == POSE_HAPPY && pose(won, 2) == POSE_HAPPY
+    assert pose(Board { age: 120, ..hit }, 1) != POSE_HAPPY
+    let y = (SPIRIT_Y + sway(120, 53, 168, 4) - 88).to_u32()
+    assert has_sprite(painted(hit, false), 257, y, 176, 384, 0)
+}
+
+test "the interface follows the board" {
+    let b = Board { score: 1200, progress: 2 }
+    let play = painted(b, false)
+    assert has_sprite(play, 890, 32, 32, 128, 256)
+    assert has_sprite(play, 822, 32, 32, 192, 256)
+    assert has_sprite(play, 71 + 2 * 14, 47, 16, 17 * 16, 344)
+    assert has_sprite(play, 71 + 3 * 14, 47, 16, 18 * 16, 344)
+    let paused = painted(b, true)
+    assert has_sprite(paused, 890, 32, 32, 160, 256)
+    assert has_sprite(paused, 418, 109, 32, 128, 256)
+    assert !has_sprite(play, 418, 109, 32, 128, 256)
+    assert painted(Board { help: true, ..b }, false).count > play.count
+}
+
+test "help and the rising score show what a tap is worth" {
+    let digits = "$POINTS"
+    let half = digits.len().to_u32() * 7
+    // Half of 15 letters and 3 spaces.
+    let help = painted(Board { help: true }, false)
+    assert has_text(help, 480 - 117 - half, 304, "EACH LIGHT SCORES $digits")
+
+    let hit = Board { last: 1, correct: true, progress: 1, age: 10, tick: 10 }
+    assert has_text(painted(hit, false), 345 - 7 - half, 180, "+$digits")
+    assert has_text(painted(Board { last: 2, ..hit }, false), 615 - 7 - half, 180, "+$digits")
+    assert has_text(painted(Board { age: 30, tick: 30, ..hit }, false), 345 - 7 - half, 166, "+$digits")
+
+    let miss = painted(Board { correct: false, progress: 0, ..hit }, false)
+    assert !has_text(miss, 345 - 7 - half, 180, "+")
+    let faded = painted(Board { age: 56, tick: 56, ..hit }, false)
+    assert !has_text(faded, 345 - 7 - half, 166, "+")
+}
+
+test "a labeled number stays whole and centered at any value" {
+    for (value, text) in [
+        (0u32, "+0"), (9, "+9"), (10, "+10"), (250, "+250"), (1000, "+1000"), (0xffffffff, "+4294967295"),
+    ] {
+        let c = rend.Canvas.open()
+        draw_labeled_number(mut c, 480, 100, "+", value, INK_CREAM)
+        let p = written(c)
+        assert p.count.to_u64() == text.len()
+        assert has_text(p, 480 - text.len().to_u32() * 7, 100, text)
+    }
+}
+
+test "a fixed-width number pads with zeros and stops at nines" {
+    for (value, digits, text) in [
+        (0u32, 6u32, "000000"), (1200, 6, "001200"), (999999, 6, "999999"), (1000000, 6, "999999"),
+        (1000, 3, "999"), (7, 10, "0000000007"), (0xffffffff, 10, "4294967295"),
+    ] {
+        let c = rend.Canvas.open()
+        draw_number(mut c, 72, 47, value, digits, INK_CREAM)
+        let p = written(c)
+        assert p.count == digits
+        assert has_text(p, 72, 47, text)
+    }
+}
+
+test "a frame makes one allocation" {
+    let words = painted(Board {}, false).words
+    let before = std.perf.heap_allocs()
+    let count = paint(Board { help: true, last: 1, correct: true, age: 5 }, true, mut words)
+    let made = std.perf.heap_allocs() - before
+    assert count > 0
+    assert made == 1
+}

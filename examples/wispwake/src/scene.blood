@@ -1,0 +1,85 @@
+namespace wispwake
+
+// Composes one frame, back to front. Layout is in logical pixels on a 960 by 540 stage.
+
+priv const SPIRIT_Y: i32 = 290
+priv const SPIRIT_SIZE: i32 = 176
+
+// Columns of 128-pixel frames in the atlas.
+priv const POSE_REST: u32 = 0
+priv const POSE_WAG: u32 = 1
+priv const POSE_BLINK: u32 = 2
+priv const POSE_HAPPY: u32 = 3
+priv const POSE_SAD: u32 = 4
+
+/// How long a spirit reacts to a tap.
+priv const REACT_TICKS: u32 = 48
+
+/// Writes the frame's packets and returns how many there are, or 0 when they do not fit.
+pub fn paint(b: Board, paused: bool, mut output: [u32]) -> u32 {
+    if output.len() < PACKETS_FROM { return 0 }
+    let c = rend.Canvas.open()
+    c.backdrop(rend.Area { x: 0, y: 0, w: 960, h: 540 }, INK_WHITE)
+    draw_leaves(mut c, b.tick)
+    draw_fireflies(mut c, b.tick)
+    draw_spirit(mut c, b, 1, 345, INK_TEAL)
+    draw_spirit(mut c, b, 2, 615, INK_CORAL)
+
+    if round_won(b) { draw_celebration(mut c, b) }
+    draw_score(mut c, b)
+    draw_notes(mut c, b)
+    draw_buttons(mut c, b, paused)
+    draw_keys(mut c, b)
+    draw_hint(mut c, b)
+    if paused { draw_paused(mut c) }
+    if b.help { draw_help(mut c) }
+    c.write(mut output[PACKETS_FROM..])
+}
+
+/// The last tap finished a round. Progress is already back at the first light.
+priv fn round_won(b: Board) -> bool { b.last != 0 && b.correct && b.progress == 0 }
+
+priv fn draw_spirit(mut c: rend.Canvas, b: Board, id: u32, home: i32, ink: u32) {
+    let tapped = b.last == id
+    let missed = tapped && !b.correct && b.age < REACT_TICKS
+    let next = note(b.rounds, b.progress) == id && !missed
+    let held = b.held == id
+    let x = home + if missed { shake(b.age) } else { 0 }
+    let y = SPIRIT_Y + sway(b.tick, id * 53, 168, 4) + if held { 4 } else { 0 } -
+        if tapped && b.correct { hop(b.age) } else { 0 }
+
+    draw_reflection(mut c, b, id, home, ink)
+    let pulse = swell(b.tick, 0, 72)
+    c.glow(centered(x, y + 8, 244, 244), rend.fade(ink, if next { 300 + pulse / 5 } else { 220 }))
+    draw_motes(mut c, b.tick, id, home, ink)
+
+    let flash = if tapped && b.correct { remaining(b.age, 10) / 2 } else { 0 }
+    let outline = if held { 1000 } else if next { 200 + pulse / 2 } else { 0 }
+    c.sprite(
+        centered(x, y, SPIRIT_SIZE, SPIRIT_SIZE),
+        rend.Rect { x: pose(b, id) * 128, y: (id - 1) * 128, w: 128, h: 128 },
+        if missed { 0xc4bedcff } else { INK_WHITE }, flash, outline)
+    if tapped { draw_burst(mut c, b, home, y, ink) }
+}
+
+priv fn pose(b: Board, id: u32) -> u32 {
+    if b.age < REACT_TICKS {
+        if round_won(b) { return POSE_HAPPY }
+        if b.last == id { return if b.correct { POSE_HAPPY } else { POSE_SAD } }
+    }
+    let at = cycle(b.tick, id * 97, 240)
+    if at < 8 { POSE_BLINK } else if at / 24 % 2 == 0 { POSE_REST } else { POSE_WAG }
+}
+
+/// A short leap that lands after 22 ticks.
+priv fn hop(age: u32) -> i32 {
+    if age >= 22 { return 0 }
+    let at = age.to_i32()
+    at * (22 - at) / 8
+}
+
+/// A shiver that settles within 18 ticks.
+priv fn shake(age: u32) -> i32 {
+    let reach = (remaining(age, 18) / 180).to_i32()
+    if age / 3 % 2 == 0 { reach } else { -reach }
+}

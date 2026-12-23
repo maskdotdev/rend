@@ -1,0 +1,276 @@
+namespace wispwake
+
+// Type, panels and the interface. Button positions match the hit regions in the game rules.
+
+priv const INK_WHITE: u32 = 0xffffffff
+priv const INK_CREAM: u32 = 0xfff3d2ff
+priv const INK_GOLD: u32 = 0xf0c064ff
+priv const INK_BRONZE: u32 = 0x9c7040ff
+priv const INK_TEAL: u32 = 0x62e8e0ff
+priv const INK_CORAL: u32 = 0xff8e60ff
+priv const INK_DUSK: u32 = 0xa9a2d8ff
+priv const INK_NAVY: u32 = 0x0b1336e6
+priv const INK_SHADE: u32 = 0x050a20ff
+
+// 32-pixel tiles along the atlas row at y 256.
+priv const ICON_TEAL_NOTE: u32 = 0
+priv const ICON_CORAL_NOTE: u32 = 1
+priv const ICON_STAR: u32 = 2
+priv const ICON_MOON: u32 = 3
+priv const ICON_PAUSE: u32 = 4
+priv const ICON_PLAY: u32 = 5
+priv const ICON_HELP: u32 = 6
+priv const ICON_COIN: u32 = 7
+priv const ICON_SPARKLE: u32 = 8
+priv const ICON_RIPPLE: u32 = 9
+priv const ICON_STREAK: u32 = 10
+
+/// Letters are narrower than their 16-pixel cell.
+priv const LETTER_STEP: i32 = 14
+priv const SPACE_STEP: i32 = 8
+
+priv const CONTROL_PAUSE: u32 = 3
+priv const CONTROL_HELP: u32 = 4
+
+/// How long feedback replaces the standing hint.
+priv const HINT_TICKS: u32 = 80
+
+priv const PRAISE: [str; 5] = ["THE LAKE SINGS!", "GOOD!", "LOVELY!", "BRIGHT!", "RADIANT!"]
+
+priv fn draw_icon(mut c: rend.Canvas, icon: u32, x: i32, y: i32, color: u32) {
+    c.sprite(rend.Area { x, y, w: 32, h: 32 }, rend.Rect { x: icon * 32, y: 256, w: 32, h: 32 }, color)
+}
+
+priv fn draw_letter(mut c: rend.Canvas, x: i32, y: i32, letter: u8, color: u32, scale: i32) {
+    let code = letter.to_u32()
+    let cell = rend.Rect { x: code % 32 * 16, y: 320 + code / 32 * 24, w: 16, h: 24 }
+    c.sprite(rend.Area { x: x - scale, y, w: 16 * scale, h: 24 * scale }, cell, color)
+}
+
+priv fn letter_step(letter: u8) -> i32 { if letter == ' ' { SPACE_STEP } else { LETTER_STEP } }
+
+priv fn text_width(text: str) -> i32 {
+    let w: i32 = 0
+    for i in 0..text.len() { w += letter_step(text.byte(i)) }
+    w
+}
+
+/// Uppercase letters, digits, spaces and `:.!?/-+[]'` only.
+priv fn draw_text(mut c: rend.Canvas, x: i32, y: i32, text: str, color: u32, scale: i32 = 1) {
+    let pen = x
+    for i in 0..text.len() {
+        let letter = text.byte(i)
+        if letter != ' ' { draw_letter(mut c, pen, y, letter, color, scale) }
+        pen += letter_step(letter) * scale
+    }
+}
+
+priv fn draw_text_centered(mut c: rend.Canvas, x: i32, y: i32, text: str, color: u32, scale: i32 = 1) {
+    draw_text(mut c, x - text_width(text) * scale / 2, y, text, color, scale)
+}
+
+priv fn digit_count(value: u32) -> u32 {
+    let count: u32 = 1
+    let rest = value / 10
+    while rest > 0 {
+        count += 1
+        rest /= 10
+    }
+    count
+}
+
+/// Pads with zeros to `digits` and shows all nines when the value needs more.
+priv fn draw_number(mut c: rend.Canvas, x: i32, y: i32, value: u32, digits: u32, color: u32) {
+    let full = digit_count(value) > digits
+    let rest = value
+    for i in 0..digits {
+        let column = (digits - 1 - i).to_i32()
+        let digit = if full { 9 } else { rest % 10 }
+        draw_letter(mut c, x + column * LETTER_STEP, y, '0' + digit.to_u8(), color, 1)
+        rest /= 10
+    }
+}
+
+/// Centers `label` and the whole value after it as one line.
+priv fn draw_labeled_number(mut c: rend.Canvas, x: i32, y: i32, label: str, value: u32, color: u32) {
+    let digits = digit_count(value)
+    let label_width = text_width(label)
+    let left = x - (label_width + digits.to_i32() * LETTER_STEP) / 2
+    draw_text(mut c, left, y, label, color)
+    draw_number(mut c, left + label_width, y, value, digits, color)
+}
+
+/// A slab with stepped corners. The bands do not overlap, so a translucent fill stays even.
+priv fn draw_panel(mut c: rend.Canvas, x: i32, y: i32, w: i32, h: i32, fill: u32, trim: u32) {
+    draw_block(mut c, x + 6, y + h, w - 12, 2, 0x03081a80)
+    draw_block(mut c, x + 6, y, w - 12, 2, trim)
+    draw_block(mut c, x + 6, y + 2, w - 12, 2, fill)
+    draw_block(mut c, x + 4, y + 4, w - 8, 2, fill)
+    draw_block(mut c, x + 2, y + 6, w - 4, h - 12, fill)
+    draw_block(mut c, x + 4, y + h - 6, w - 8, 2, fill)
+    draw_block(mut c, x + 6, y + h - 4, w - 12, 2, fill)
+    draw_block(mut c, x + 6, y + h - 2, w - 12, 2, trim)
+    draw_block(mut c, x, y + 6, 2, h - 12, trim)
+    draw_block(mut c, x + w - 2, y + 6, 2, h - 12, trim)
+    for right in [x + 2, x + w - 6] {
+        draw_block(mut c, right, y + 2, 4, 2, trim)
+        draw_block(mut c, right, y + h - 4, 4, 2, trim)
+    }
+    for side in [x + 2, x + w - 4] {
+        draw_block(mut c, side, y + 4, 2, 2, trim)
+        draw_block(mut c, side, y + h - 6, 2, 2, trim)
+    }
+}
+
+/// A panel with an inner bronze line and a gold stud on each side.
+priv fn draw_plaque(mut c: rend.Canvas, x: i32, y: i32, w: i32, h: i32) {
+    draw_panel(mut c, x, y, w, h, INK_NAVY, INK_GOLD)
+    draw_block(mut c, x + 12, y + 6, w - 24, 2, INK_BRONZE)
+    draw_block(mut c, x + 12, y + h - 8, w - 24, 2, INK_BRONZE)
+    draw_block(mut c, x + 6, y + 12, 2, h - 24, INK_BRONZE)
+    draw_block(mut c, x + w - 8, y + 12, 2, h - 24, INK_BRONZE)
+    draw_stud(mut c, x + 1, y + h / 2)
+    draw_stud(mut c, x + w - 1, y + h / 2)
+}
+
+priv fn draw_stud(mut c: rend.Canvas, x: i32, y: i32) {
+    c.solid(centered(x, y, 6, 14), INK_GOLD)
+    c.solid(centered(x, y, 10, 10), INK_GOLD)
+    c.solid(centered(x, y, 14, 6), INK_GOLD)
+    c.solid(centered(x, y, 6, 6), INK_CREAM)
+}
+
+priv fn draw_score(mut c: rend.Canvas, b: Board) {
+    draw_panel(mut c, 22, 22, 240, 52, INK_NAVY, INK_GOLD)
+    draw_icon(mut c, ICON_COIN, 32, 32, INK_WHITE)
+    draw_text(mut c, 72, 25, "SCORE", INK_GOLD)
+    let scored = b.correct && b.age < 20
+    draw_number(mut c, 72, 47, b.score, 6, if scored { INK_GOLD } else { INK_CREAM })
+    draw_block(mut c, 166, 32, 2, 32, INK_BRONZE)
+    let lit = b.streak > 0
+    draw_icon(mut c, ICON_STREAK, 174, 32, rend.fade(INK_WHITE, if lit { 1000 } else { 400 }))
+    let digits = std.num.min(digit_count(b.streak), 3)
+    draw_number(mut c, 210, 36, b.streak, digits, if lit { INK_CREAM } else { INK_DUSK })
+}
+
+/// The five lights of the round. A mark under each one says done, next or still to come.
+priv fn draw_notes(mut c: rend.Canvas, b: Board) {
+    draw_plaque(mut c, 332, 14, 296, 82)
+    for i in 0..5u32 {
+        let x = 480 + (i.to_i32() - 2) * 52
+        let teal = note(b.rounds, i) == 1
+        let icon = if teal { ICON_TEAL_NOTE } else { ICON_CORAL_NOTE }
+        // A new round's lights rise into place one after another.
+        let shown = if round_won(b) { std.num.min(b.age * 60 - std.num.min(b.age * 60, i * 240), 1000) } else { 1000 }
+        let y = 26 + ((1000 - shown) / 100).to_i32()
+        if i < b.progress {
+            draw_icon(mut c, icon, x - 16, y, rend.fade(INK_WHITE, 450))
+            draw_check(mut c, x - 6, 66)
+        } else if i == b.progress {
+            let pulse = swell(b.tick, 0, 72)
+            let ink = if teal { INK_TEAL } else { INK_CORAL }
+            c.glow(centered(x, y + 16, 56, 56), rend.fade(ink, 300 + pulse * 3 / 10))
+            draw_icon(mut c, icon, x - 16, y - 2, rend.fade(INK_WHITE, shown))
+            draw_pointer(mut c, x, 64 + (pulse / 400).to_i32())
+        } else {
+            draw_icon(mut c, icon, x - 16, y, rend.fade(INK_WHITE, shown))
+            c.solid(centered(x, 72, 4, 4), INK_BRONZE)
+        }
+    }
+}
+
+priv fn draw_check(mut c: rend.Canvas, x: i32, y: i32) {
+    for (dx, dy) in [(0i32, 4i32), (2, 6), (4, 4), (6, 2), (8, 0)] {
+        draw_block(mut c, x + dx, y + dy, 4, 4, INK_GOLD)
+    }
+}
+
+priv fn draw_pointer(mut c: rend.Canvas, x: i32, y: i32) {
+    for row in 0..4i32 { draw_block(mut c, x - 1 - row * 2, y + row * 2, 2 + row * 4, 2, INK_CREAM) }
+}
+
+priv fn draw_buttons(mut c: rend.Canvas, b: Board, paused: bool) {
+    draw_button(mut c, 808, ICON_HELP, b.held == CONTROL_HELP)
+    draw_button(mut c, 876, if paused { ICON_PLAY } else { ICON_PAUSE }, b.held == CONTROL_PAUSE)
+}
+
+priv fn draw_button(mut c: rend.Canvas, x: i32, icon: u32, held: bool) {
+    draw_panel(mut c, x, 22, 60, 52, if held { 0x2b3b74f0 } else { INK_NAVY }, if held { INK_CREAM } else { INK_GOLD })
+    draw_icon(mut c, icon, x + 14, if held { 34 } else { 32 }, INK_WHITE)
+}
+
+/// A keycap centered on `x`. It sinks and lights up while held.
+priv fn draw_key(mut c: rend.Canvas, x: i32, y: i32, label: str, held: bool, ink: u32) {
+    let w = text_width(label) + 16
+    let left = x - w / 2
+    let top = if held { y + 2 } else { y }
+    draw_block(mut c, left + 2, y + 28, w - 4, 2, 0x03081ac0)
+    draw_block(mut c, left, top + 2, w, 26, 0x0a1130f0)
+    draw_block(mut c, left + 2, top, w - 4, 2, ink)
+    draw_block(mut c, left + 2, top + 2, w - 4, 20, if held { ink } else { 0x26366cff })
+    draw_text(mut c, left + 8, top, label, if held { INK_SHADE } else { INK_CREAM })
+}
+
+priv fn draw_keys(mut c: rend.Canvas, b: Board) {
+    draw_key(mut c, 345, 446, "A", b.held == 1, INK_TEAL)
+    draw_key(mut c, 615, 446, "D", b.held == 2, INK_CORAL)
+}
+
+priv fn draw_hint(mut c: rend.Canvas, b: Board) {
+    draw_panel(mut c, 280, 488, 400, 38, 0x0b1336c4, INK_BRONZE)
+    draw_icon(mut c, ICON_STAR, 288, 491, rend.fade(INK_WHITE, 800))
+    draw_icon(mut c, ICON_STAR, 640, 491, rend.fade(INK_WHITE, 800))
+    if b.last == 0 || b.age >= HINT_TICKS {
+        draw_text_centered(mut c, 480, 495, "FOLLOW THE LIGHTS", INK_CREAM)
+    } else if b.correct {
+        draw_text_centered(mut c, 480, 495, PRAISE[(b.progress % 5).to_u64()], INK_GOLD)
+    } else {
+        draw_text_centered(mut c, 480, 495, "BACK TO THE FIRST LIGHT", INK_CORAL)
+    }
+}
+
+priv fn draw_paused(mut c: rend.Canvas) {
+    draw_panel(mut c, 404, 106, 152, 38, INK_NAVY, INK_GOLD)
+    draw_icon(mut c, ICON_PAUSE, 418, 109, INK_WHITE)
+    draw_text(mut c, 456, 113, "PAUSED", INK_CREAM)
+}
+
+priv fn draw_help(mut c: rend.Canvas) {
+    draw_block(mut c, 0, 0, 960, 540, 0x050a20b0)
+    draw_plaque(mut c, 190, 58, 580, 424)
+    draw_text_centered(mut c, 482, 80, "WISPWAKE", INK_BRONZE, 2)
+    draw_text_centered(mut c, 480, 78, "WISPWAKE", INK_CREAM, 2)
+    draw_icon(mut c, ICON_MOON, 320, 86, INK_WHITE)
+    draw_icon(mut c, ICON_STAR, 608, 86, INK_WHITE)
+    draw_rule(mut c, 136)
+
+    draw_text_centered(mut c, 480, 150, "MATCH THE FIVE LIGHTS IN ORDER", INK_CREAM)
+    draw_fox_key(mut c, 345, ICON_TEAL_NOTE, "TEAL FOX", "A", INK_TEAL)
+    draw_fox_key(mut c, 615, ICON_CORAL_NOTE, "CORAL FOX", "D", INK_CORAL)
+    draw_text_centered(mut c, 480, 238, "OR", INK_DUSK)
+    draw_text_centered(mut c, 480, 262, "TAP THEM", INK_DUSK)
+
+    draw_labeled_number(mut c, 480, 304, "EACH LIGHT SCORES ", POINTS, INK_CREAM)
+    draw_text_centered(mut c, 480, 328, "A MISS STARTS THE FIVE AGAIN", INK_CREAM)
+    draw_rule(mut c, 364)
+
+    draw_key(mut c, 293, 380, "SPACE", false, INK_GOLD)
+    draw_text(mut c, 344, 382, "PAUSE", INK_CREAM)
+    draw_key(mut c, 461, 380, "H", false, INK_GOLD)
+    draw_text(mut c, 484, 382, "HELP", INK_CREAM)
+    draw_key(mut c, 587, 380, "R", false, INK_GOLD)
+    draw_text(mut c, 610, 382, "NEW GAME", INK_CREAM)
+    draw_text_centered(mut c, 480, 434, "CLICK OR TAP ANYWHERE TO CLOSE", INK_GOLD)
+}
+
+priv fn draw_fox_key(mut c: rend.Canvas, x: i32, icon: u32, name: str, key: str, ink: u32) {
+    draw_icon(mut c, icon, x - 16, 186, INK_WHITE)
+    draw_text_centered(mut c, x, 222, name, ink)
+    draw_key(mut c, x, 252, key, false, ink)
+}
+
+priv fn draw_rule(mut c: rend.Canvas, y: i32) {
+    draw_block(mut c, 250, y, 210, 2, INK_BRONZE)
+    draw_block(mut c, 500, y, 210, 2, INK_BRONZE)
+    draw_stud(mut c, 480, y + 1)
+}

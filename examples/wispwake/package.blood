@@ -1,0 +1,1 @@
+Package { name: "wispwake", caps: [], entry: "wispwake.frame", deps: [Dep { name: "rend" }], ffi: Ffi { symbols: ["rend_frame"] } }
