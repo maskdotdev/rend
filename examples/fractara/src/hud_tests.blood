@@ -56,7 +56,7 @@ priv fn hud_test_state() -> State {
 }
 
 priv fn hud_test_drop() -> State {
-    State { phase: HUD_DEFEATED, hp: 0, loot: 8, ground: 24, ..hud_test_state() }
+    State { phase: FOE_DEFEATED, hp: 0, loot: 8, ground: 24, ..hud_test_state() }
 }
 
 /// Every number the server could send, at its largest.
@@ -71,7 +71,63 @@ priv fn hud_test_extreme(s: State) -> State {
 priv fn check_hud_frame(s: State) {
     let p = hud_shot(s)
     assert p.count > 0 && p.count < HUD_TEST_BUDGET
-    assert hud_outside(p, rend.Area { x: 0, y: 0, w: hud_width(s), h: hud_height(s) }) == 0
+    assert hud_outside(p, layout_stage(s.tall)) == 0
+}
+
+/// An online game with `panel` open on the subject that `phase` allows.
+priv fn hud_test_open(tall: bool, panel: u32, phase: u32) -> State {
+    let selected: u32 = if panel == PROFILE { 9 } else if panel == TARGET { 7 } else if panel == DROP { 8 } else { 0 }
+    let fallen = phase >= FOE_DEFEATED
+    let dropped = phase == FOE_DEFEATED
+    State {
+        tall, panel, phase, selected, hp: if fallen { 0 } else { 45 }, stun: if phase == FOE_STUNNED { 250 } else { 0 },
+        loot: if dropped { 8 } else { 0 }, ground: if dropped { 24 } else { 0 }, ..hud_test_state()
+    }
+}
+
+/// The buttons a panel draws, with the key of each.
+priv fn hud_test_buttons(panel: u32) -> [(u32, u32); 3] {
+    let items: (u32, u32) = (ITEMS, 'I')
+    match panel {
+        CHOOSER => [(CHOOSE_HERO, '1'), (CHOOSE_OTHER, '2'), items],
+        TARGET => [(BOLAS, 'B'), (ATTACK, 'A'), items],
+        DROP => [(PICKUP, 'P'), items, items],
+        BAG => [(RECONNECT, 'C'), (RESET, 'R'), items],
+        GUIDE => [(RESET, 'R'), items, items],
+        _ => [items, items, items],
+    }
+}
+
+/// How many button faces of `ink` fill `a`.
+priv fn hud_faces(p: HudShot, a: rend.Area, ink: u32) -> u32 {
+    let found: u32 = 0
+    for i in 0..p.count.to_u64() {
+        let w = p.words[i * 12..i * 12 + 12]
+        if w[0] == 0 && w[9] == ink && w[1].to_i32() - 4096 == a.x + HUD_NOTCH && w[2].to_i32() - 4096 == a.y &&
+            w[3].to_i32() == a.w - HUD_NOTCH * 2 && w[4].to_i32() == a.h { found += 1 }
+    }
+    found
+}
+
+/// Letters, other than its own, that a key cap covers or touches.
+priv fn hud_keys_over_words(p: HudShot) -> u32 {
+    let hits: u32 = 0
+    for i in 0..p.count.to_u64() {
+        let cap = p.words[i * 12..i * 12 + 12]
+        let keyed = cap[0] == 0 && (cap[9] == HUD_BRONZE || cap[9] == HUD_SLATE) &&
+            (cap[4] == 20 || cap[4] == 18) && cap[3] > 12
+        if !keyed { continue }
+        let own: u64 = if cap[3] > 35 { 5 } else { 1 }
+        for j in 0..p.count.to_u64() {
+            let glyph = p.words[j * 12..j * 12 + 12]
+            if glyph[0] != 1 || glyph[6] < TYPE_SANS_Y || (j >= i + 2 && j < i + 2 + own) { continue }
+            // A cell is wider than its letter. Eight pixels hold the narrowest useful letter.
+            let beside = glyph[1] + 1 >= cap[1] + cap[3] || glyph[1] + 9 <= cap[1]
+            let apart = glyph[2] + 3 >= cap[2] + cap[4] || glyph[2] + glyph[4] <= cap[2] + 3
+            if !beside && !apart { hits += 1 }
+        }
+    }
+    hits
 }
 
 test "every state fits the stage and the packet budget" {
@@ -81,7 +137,7 @@ test "every state fits the stage and the packet budget" {
                 for phase in 0..4u32 {
                     let s = State {
                         tall, panel, status, phase, loot: 8, ground: 24, selected: 7,
-                        stun: if phase == HUD_STUNNED { 250 } else { 0 }, ..hud_test_state()
+                        stun: if phase == FOE_STUNNED { 250 } else { 0 }, ..hud_test_state()
                     }
                     check_hud_frame(s)
                     check_hud_frame(hud_test_extreme(s))
@@ -138,23 +194,110 @@ test "the map leaves both actors uncovered" {
     }
 }
 
-test "an action lights up only when pressing it would work" {
-    let target = State { panel: TARGET, selected: 7, ..hud_test_state() }
-    assert hud_can_throw(target) && !hud_can_attack(target)
-    assert !hud_can_throw(State { bolas: 0, ..target })
-    assert !hud_can_throw(State { selected: 9, ..target })
-    let stunned = State { phase: HUD_STUNNED, stun: 1, ..target }
-    assert hud_can_attack(stunned) && !hud_can_throw(stunned)
-    assert !hud_can_attack(State { stun: 0, ..stunned })
-    let drop = State { panel: DROP, selected: 8, ..hud_test_drop() }
-    assert hud_can_collect(drop) && !hud_can_collect(State { ground: 0, ..drop })
-    for busy in [State { pending: 1, ..drop }, State { status: OFFLINE, ..drop }, State { status: CONNECTING, ..drop }] {
-        assert !hud_can_collect(busy) && !hud_can_reset(State { panel: GUIDE, ..busy })
+test "an open sheet and every label leave both bodies in view" {
+    for tall in [false, true] {
+        for panel in CHOOSER..=GUIDE {
+            for phase in FOE_READY..=FOE_COLLECTED {
+                let s = hud_test_open(tall, panel, phase)
+                for shown in [s, State { stun: if s.stun > 0 { HUD_TEST_MOST } else { 0 }, ..hud_test_extreme(s) }] {
+                    // Everything but the brackets, which belong around a body.
+                    let c = rend.Canvas.open()
+                    hud_tags(shown, mut c)
+                    let tags = hud_shot_of(c)
+                    assert hud_overlapping(tags, hud_grow(sheet(shown), 12)) == 0
+                    hud_caption(shown, true, mut c)
+                    hud_hero(shown, mut c)
+                    hud_corner_buttons(shown, mut c)
+                    hud_bottom_left(shown, mut c)
+                    hud_sheet(shown, mut c)
+                    let p = hud_shot_of(c)
+                    assert hud_overlapping(p, bounds(shown, HERO)) == 0
+                    // Loot is smaller than the foe, so its name hangs lower.
+                    let other = if shown.loot_waits() { LOOT } else { FOE }
+                    assert hud_overlapping(p, bounds(shown, other)) == 0
+                }
+            }
+        }
     }
-    assert hud_can_rejoin(State { status: OFFLINE, ..target }) && hud_can_rejoin(State { status: ERROR, pending: 4, ..target })
-    assert !hud_can_rejoin(State { status: CONNECTING, ..target }) && !hud_can_rejoin(State { pending: 1, ..target })
-    assert !hud_can_reset(State { panel: BAG, ..target })
-    assert hud_can_reset(State { panel: BAG, phase: HUD_FINISHED, ..target }) && hud_can_reset(State { panel: GUIDE, ..target })
+}
+
+test "a button is lit exactly when a tap on it works, and then its key works too" {
+    let lit: u32 = 0
+    for tall in [false, true] {
+        for panel in CHOOSER..=GUIDE {
+            for phase in FOE_READY..=FOE_COLLECTED {
+                for status in CONNECTING..=ERROR {
+                    for pending in [0u32, ASK_THROW, ASK_RECONNECT, ASK_RESET] {
+                        let s = State { status, pending, ..hud_test_open(tall, panel, phase) }
+                        let p = hud_shot(s)
+                        for (control, key) in hud_test_buttons(panel) {
+                            let a = bounds(s, control)
+                            let works = layout_tap(s, a.x + a.w / 2, a.y + a.h / 2) == control
+                            assert hud_faces(p, a, HUD_RAISED) == if works { 1 } else { 0 }
+                            assert !works || hud_press(s, key) == control
+                            if works { lit += 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert lit > 0
+    // Nothing can be tapped while the game is suspended.
+    for panel in CHOOSER..=GUIDE {
+        let s = State { suspended: true, ..hud_test_open(false, panel, FOE_READY) }
+        for (control, _) in hud_test_buttons(panel) { assert hud_faces(hud_shot(s), bounds(s, control), HUD_RAISED) == 0 }
+    }
+}
+
+test "a key cap follows the key, not the button" {
+    let target = hud_test_open(false, TARGET, FOE_READY)
+    let stunned = hud_test_open(false, TARGET, FOE_STUNNED)
+    let before = target
+    assert hud_press(target, 'B') == BOLAS && hud_press(target, 'A') == 0
+    assert target == before
+    assert hud_press(stunned, 'A') == ATTACK && hud_press(stunned, 'B') == 0
+    assert hud_press(target, 'H') == HELP && hud_press(target, 'I') == ITEMS
+    // From the guide, T still finds the foe. B needs it selected first.
+    let guide = hud_test_open(false, GUIDE, FOE_READY)
+    assert hud_press(guide, 'T') == FOE && hud_press(guide, 'B') == 0 && hud_press(guide, 'P') == 0
+    assert hud_press(hud_test_open(false, GUIDE, FOE_DEFEATED), 'P') == PICKUP
+    // C may replace a lost answer while the button waits for it.
+    let waiting = State { pending: ASK_THROW, ..hud_test_open(false, BAG, FOE_READY) }
+    assert !waiting.offers(RECONNECT) && hud_press(waiting, 'C') == RECONNECT
+    let away = State { suspended: true, ..target }
+    let keys: [u32; 5] = ['B', 'I', 'H', 'C', KEY_ENTER]
+    for key in keys { assert hud_press(away, key) == 0 }
+}
+
+test "Enter is named only when it takes the step in the hint" {
+    for (panel, phase, control) in [
+        (MAP, FOE_READY, FOE), (TARGET, FOE_READY, BOLAS), (MAP, FOE_STUNNED, FOE), (TARGET, FOE_STUNNED, ATTACK),
+        (MAP, FOE_DEFEATED, LOOT), (DROP, FOE_DEFEATED, PICKUP),
+    ] {
+        let s = hud_test_open(false, panel, phase)
+        assert hud_hint(s).next == control && hud_press(s, KEY_ENTER) == control
+    }
+    // Here Enter closes the sheet instead.
+    let bag = hud_test_open(false, BAG, FOE_READY)
+    assert hud_hint(bag).next == FOE && hud_press(bag, KEY_ENTER) == CLOSE
+    assert hud_hint(State { status: OFFLINE, ..bag }).next == RECONNECT
+    assert hud_hint(State { pending: ASK_THROW, ..bag }).next == 0
+}
+
+test "keys stay off the words beside them and off the phone" {
+    for panel in MAP..=GUIDE {
+        for phase in FOE_READY..=FOE_COLLECTED {
+            for status in [ONLINE, OFFLINE] {
+                let s = State { status, ..hud_test_open(false, panel, phase) }
+                for shown in [s, hud_test_extreme(s)] { assert hud_keys_over_words(hud_shot(shown)) == 0 }
+            }
+            assert !hud_shows_keys(hud_test_open(true, panel, phase))
+        }
+    }
+    // The hint keeps its place and size on the phone.
+    let phone = hud_shot(hud_test_open(true, MAP, FOE_READY))
+    assert hud_faces(phone, rend.Area { x: 16, y: 776, w: 246, h: 52 }, 0x0a1129dc) == 1
 }
 
 test "a held button looks pressed and a dim one ignores the press" {
@@ -185,17 +328,18 @@ test "the hint names the next step and puts trouble first" {
     let s = hud_test_state()
     assert hud_hint(s).title == "Select the Skitterer"
     assert hud_hint(State { panel: TARGET, ..s }).title == "Throw Bolas to stun it"
-    let stunned = State { phase: HUD_STUNNED, stun: 60, panel: TARGET, ..s }
+    let stunned = State { phase: FOE_STUNNED, stun: 60, panel: TARGET, ..s }
     assert hud_hint(stunned).title == "Attack while it is dazed"
     assert hud_hint(State { stun: 0, phase: 0, ..stunned }).title == "Throw Bolas to stun it"
     assert hud_hint(hud_test_drop()).title == "Select the Rift Motes"
-    assert hud_hint(State { phase: HUD_FINISHED, ..s }).title == "Rift Motes collected"
+    assert hud_hint(State { phase: FOE_COLLECTED, ..s }).title == "Rift Motes collected"
     assert hud_hint(State { bolas: 0, ..s }).title == "You have no Bolas left"
-    assert hud_hint(State { pending: HUD_ATTACKING, ..stunned }).title == "Attacking"
-    let refused = State { feedback: HUD_REJECTED, age: 0, ..stunned }
+    assert hud_hint(State { pending: ASK_ATTACK, ..stunned }).title == "Attacking"
+    let refused = State { feedback: TOLD_REJECTED, age: 0, ..stunned }
     assert hud_hint(refused).title == "Not this time. Try again."
     assert hud_hint(State { age: HUD_NOTICE_TICKS, ..refused }).title == "Attack while it is dazed"
     assert hud_hint(State { status: OFFLINE, ..refused }).title == "Reconnect to continue"
+    assert hud_hint(State { status: OFFLINE, pending: ASK_RECONNECT, ..refused }).title == "Reconnecting"
     assert hud_hint(State { status: CONNECTING, ..refused }).title == "Entering the wilds"
 }
 
@@ -205,7 +349,10 @@ test "pausing or suspending shows the notice and the same tick draws the same fr
     assert play.words == hud_shot(s).words
     let paused = hud_shot(s, true)
     assert paused.words != play.words
-    assert hud_shot(State { suspended: true, ..s }).words == paused.words
+    // Suspending shows the same notice whether or not the host is paused, and dims the controls.
+    let away = State { suspended: true, ..s }
+    assert hud_shot(away).words == hud_shot(away, true).words
+    assert hud_shot(away).words != paused.words
 }
 
 test "drawing allocates nothing" {

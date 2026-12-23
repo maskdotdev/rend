@@ -57,7 +57,7 @@ export function createGameSync(bytes) {
     };
     const other = () => s[LOOT] || s[MOB];
     const spots = () => {
-      const [width, height, foe, foeY, overlap] = s[TALL_FLAG] ? [390, 844, 247, 355, 188] : [960, 540, 545, 260, 474];
+      const [width, height, foe, foeY, overlap] = s[TALL_FLAG] ? [390, 844, 247, 355, 188] : [960, 540, 495, 242, 423];
       return [[width - 66, height - 42, 5], [overlap, foeY, 3], [foe, foeY, s[LOOT] ? 4 : 2]];
     };
     const hit = () => spots().find(([sx, sy]) => Math.abs(x - sx) < 20 && Math.abs(y - sy) < 20)?.[2] ?? 0;

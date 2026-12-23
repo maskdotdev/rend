@@ -1,7 +1,8 @@
 namespace fractara
 
 // The interface over the world. Every control is drawn at its layout bounds, so a button is
-// always where it can be pressed. A gold rim means a press will work. Dim means it will not.
+// always where it can be pressed. A gold rim means a tap will work. Dim means it will not.
+// `State.offers` decides that for taps, and a trial of the real key press does for key caps.
 
 priv const HUD_IVORY: u32 = 0xf8efd8ff
 priv const HUD_SOFT: u32 = 0xb7c1dcff
@@ -38,37 +39,22 @@ priv const HUD_FOE_NAME: str = "Phase Skitterer"
 priv const HUD_LOOT_NAME: str = "Rift Motes"
 priv const HUD_BIOME: str = "Mediterranean Scrub"
 
-// Commands in `State.pending`.
-priv const HUD_THROWING: u32 = 1
-priv const HUD_ATTACKING: u32 = 2
-priv const HUD_COLLECTING: u32 = 3
-priv const HUD_REJOINING: u32 = 4
-priv const HUD_RESETTING: u32 = 5
-
-// Outcomes in `State.feedback`, and how long each stays on screen.
-priv const HUD_COLLECTED: u32 = 3
-priv const HUD_REJOINED: u32 = 4
-priv const HUD_REJECTED: u32 = 5
+// How long an answer stays on screen.
 priv const HUD_NOTICE_TICKS: u32 = 240
 priv const HUD_SPARKLE_TICKS: u32 = 120
 
-// Steps in `State.phase`.
-priv const HUD_STUNNED: u32 = 1
-priv const HUD_DEFEATED: u32 = 2
-priv const HUD_FINISHED: u32 = 3
-
 priv const HUD_MARGIN: i32 = 16
 priv const HUD_NOTCH: i32 = 6
-priv const HUD_ROW_H: i32 = 52
-priv const HUD_ROW_UP: i32 = 68
-/// Kept clear of the hint for the Items button.
-priv const HUD_ROW_END: i32 = 128
+/// Between the hint and the Items button.
+priv const HUD_ROW_GAP: i32 = 12
 priv const HUD_PLATE_W: i32 = 264
 priv const HUD_PLATE_H: i32 = 76
 priv const HUD_TAG_H: i32 = 26
 priv const HUD_BODY: i32 = 17
 priv const HUD_META: i32 = 15
 priv const HUD_SMALLEST: i32 = 11
+/// The letter on a key cap in the corner of an icon.
+priv const HUD_CORNER_KEY: i32 = 13
 priv const HUD_TICKS_PER_SECOND: u32 = 60
 
 /// Draws the whole interface over a finished world.
@@ -84,29 +70,22 @@ pub fn hud(s: State, paused: bool, mut c: rend.Canvas) {
 
 // ---- What the state allows ----
 
-priv fn hud_foe_here(s: State) -> bool { s.mob != 0 && s.phase < HUD_DEFEATED }
-
-priv fn hud_loot_here(s: State) -> bool { s.loot != 0 && s.ground > 0 && s.phase == HUD_DEFEATED }
-
-priv fn hud_stunned(s: State) -> bool { hud_foe_here(s) && s.stun > 0 }
+priv fn hud_stunned(s: State) -> bool { s.foe_lives() && s.phase == FOE_STUNNED && s.stun > 0 }
 
 priv fn hud_idle(s: State) -> bool { s.status == ONLINE && s.pending == 0 }
 
-priv fn hud_can_throw(s: State) -> bool {
-    hud_idle(s) && hud_foe_here(s) && s.selected == s.mob && s.stun == 0 && s.bolas > 0
+/// The control a key would activate now, or 0, found by pressing it on a copy of the game.
+/// The host sends R and H as operations of their own.
+priv fn hud_press(s: State, key: u32) -> u32 {
+    let input: [u32; 40] = [0; 40]
+    input[OP_AT] = match key { 'R' => OP_RESET, 'H' => OP_HELP, _ => OP_KEY }
+    input[X_AT] = key
+    let trial = s
+    trial.operate(input)
 }
 
-priv fn hud_can_attack(s: State) -> bool { hud_idle(s) && hud_stunned(s) && s.selected == s.mob }
-
-priv fn hud_can_collect(s: State) -> bool { hud_idle(s) && hud_loot_here(s) }
-
-priv fn hud_can_rejoin(s: State) -> bool {
-    s.status == OFFLINE || s.status == ERROR || hud_idle(s)
-}
-
-priv fn hud_can_reset(s: State) -> bool {
-    hud_idle(s) && (s.panel == GUIDE || s.phase == HUD_FINISHED)
-}
+/// Keys help at a keyboard and only crowd a phone.
+priv fn hud_shows_keys(s: State) -> bool { !s.tall }
 
 // ---- Primitives ----
 
@@ -308,9 +287,14 @@ priv fn hud_level(mut c: rend.Canvas, level: u32, x: i32, y: i32, size: i32, ink
 
 /// Brackets around whatever the open sheet is about.
 priv fn hud_selection(s: State, mut c: rend.Canvas) {
-    let control = if s.panel == PROFILE { HERO } else if s.panel == TARGET && hud_foe_here(s) { FOE }
-        else if s.panel == DROP && hud_loot_here(s) { LOOT } else { return }
+    let control = if s.panel == PROFILE { HERO } else if s.panel == TARGET && s.foe_lives() { FOE }
+        else if s.panel == DROP && s.loot_waits() { LOOT } else { return }
     let a = hud_grow(bounds(s, control), 2 + (hud_pulse(s.tick, 90) / 400).to_i32())
+    // Frame the opaque body. The Skitterer has space above it for sparks.
+    if control == FOE {
+        a.y += 42
+        a.h -= 42
+    }
     let arm = 14
     for x in [a.x, a.x + a.w - arm] {
         hud_block(mut c, x, a.y, arm, 2, HUD_PALE)
@@ -325,11 +309,11 @@ priv fn hud_selection(s: State, mut c: rend.Canvas) {
 /// Names float over each actor unless the open sheet already carries the name.
 priv fn hud_tags(s: State, mut c: rend.Canvas) {
     let hero = bounds(s, HERO)
-    let loot = hud_loot_here(s)
+    let loot = s.loot_waits()
     let other = if loot { bounds(s, LOOT) } else { bounds(s, FOE) }
     let other_name = if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME }
     let show_hero = s.hero != 0 && s.panel != PROFILE
-    let present = loot || hud_foe_here(s)
+    let present = loot || s.foe_lives()
     let show_other = present && s.panel != if loot { DROP } else { TARGET }
 
     // Neighbours on a phone stand closer than their names are wide, so the names step apart.
@@ -359,12 +343,10 @@ priv fn hud_tags(s: State, mut c: rend.Canvas) {
         hud_stun_tag(s, center, top, mut c)
         top -= HUD_TAG_H + 4
     }
-    if s.panel == MAP && hud_idle(s) { hud_pointer(s, center, top + 10, mut c) }
+    if hud_idle(s) && s.offers(if loot { LOOT } else { FOE }) { hud_pointer(s, center, top + 10, mut c) }
 }
 
-priv fn hud_width(s: State) -> i32 { if s.tall { 390 } else { 960 } }
-
-priv fn hud_height(s: State) -> i32 { if s.tall { 844 } else { 540 } }
+priv fn hud_width(s: State) -> i32 { layout_of(s).w }
 
 /// Keeps something `w` wide on the stage.
 priv fn hud_inside(s: State, x: i32, w: i32) -> i32 {
@@ -461,19 +443,23 @@ priv fn hud_medal(mut c: rend.Canvas, art: rend.Rect, x: i32, y: i32, size: i32,
 }
 
 /// A control as the player reads it. A `count` above zero leads the note.
+/// `prime` asks for a glow, which only a working button gets.
 priv struct HudButton {
     control: u32, title: str, note: str = "", count: u32 = 0, key: str = "",
-    art: rend.Rect = HUD_NO_ART, ready: bool = true, prime: bool = false
+    art: rend.Rect = HUD_NO_ART, prime: bool = false
 }
 
 priv fn hud_button(s: State, b: HudButton, mut c: rend.Canvas) {
     let a = bounds(s, b.control)
     if a.w <= 0 || a.h <= 0 { return }
-    let held = b.ready && s.held == b.control
-    hud_button_face(s, a, b.ready, held, b.prime, mut c)
+    let ready = s.offers(b.control)
+    let held = ready && s.held == b.control
+    let prime = ready && b.prime
+    hud_button_face(s, a, ready, held, prime, mut c)
 
-    // Keys help at a keyboard and only crowd a phone.
-    let key_w = if s.tall || b.key.len() == 0 { 0 } else { measure(b.key, HUD_META) + 12 }
+    // A key sits on the icon's corner, where it costs the text no room, or else at the right end.
+    let keyed = hud_shows_keys(s) && b.key.len() > 0
+    let key_w = if keyed && b.art.w == 0 { hud_key_width(b.key) } else { 0 }
     let icon = if b.art.w == 0 { 0 } else { std.num.min(a.h - 16, 38) }
     let gap = if icon == 0 { 0 } else { 8 }
     let room = a.w - 20 - icon - gap - if key_w == 0 { 0 } else { key_w + 6 }
@@ -484,19 +470,26 @@ priv fn hud_button(s: State, b: HudButton, mut c: rend.Canvas) {
     let x = a.x + 10 + std.num.max((room - text_w) / 2, 0)
     let sink = if held { 1 } else { 0 }
     let y = a.y + sink
-    hud_art(mut c, b.art, x, y + (a.h - icon) / 2, icon, if b.ready { HUD_WHITE } else { 0x8c97b8a0 })
+    hud_art(mut c, b.art, x, y + (a.h - icon) / 2, icon, if ready { HUD_WHITE } else { 0x8c97b8a0 })
 
     let text_x = x + icon + gap
     let alone = b.note.len() == 0
     let title_y = y + if alone { (a.h - title_size) / 2 } else { a.h / 2 - 19 + (20 - title_size) / 2 }
-    label(mut c, b.title, text_x, title_y, title_size, if b.ready { HUD_IVORY } else { HUD_DIM })
+    label(mut c, b.title, text_x, title_y, title_size, if ready { HUD_IVORY } else { HUD_DIM })
     if !alone {
-        let ink = if !b.ready { HUD_DIM } else if b.prime { HUD_PALE } else { HUD_SOFT }
+        let ink = if !ready { HUD_DIM } else if prime { HUD_PALE } else { HUD_SOFT }
         let note_y = y + a.h / 2 + 4
         let at = if b.count == 0 { text_x } else { hud_count(mut c, b.count, text_x, note_y, HUD_META, ink) }
         label(mut c, b.note, at, note_y + (HUD_META - note_size) / 2, note_size, ink)
     }
-    if key_w > 0 { hud_key(mut c, b.key, a.x + a.w - 10 - key_w, y + (a.h - 20) / 2, b.ready) }
+    if !keyed { return }
+    let works = hud_press(s, b.key.byte(0).to_u32()) == b.control
+    if key_w > 0 {
+        hud_key(mut c, b.key, a.x + a.w - 10 - key_w, y + (a.h - 20) / 2, works)
+    } else {
+        let corner = x + icon + 4 - hud_key_width(b.key, HUD_CORNER_KEY)
+        hud_key(mut c, b.key, corner, y + (a.h + icon) / 2 - 15, works, HUD_CORNER_KEY)
+    }
 }
 
 priv fn hud_button_face(s: State, a: rend.Area, ready: bool, held: bool, prime: bool, mut c: rend.Canvas) {
@@ -516,91 +509,98 @@ priv fn hud_button_face(s: State, a: rend.Area, ready: bool, held: bool, prime: 
     hud_rim(mut c, a, 2, if held || prime { HUD_PALE } else { HUD_GOLD })
 }
 
-priv fn hud_key(mut c: rend.Canvas, key: str, x: i32, y: i32, ready: bool) {
-    let w = measure(key, HUD_META) + 12
-    hud_block(mut c, x, y, w, 20, if ready { HUD_BRONZE } else { HUD_SLATE })
-    hud_block(mut c, x + 1, y + 1, w - 2, 17, HUD_WELL)
-    let _ = label(mut c, key, x + 6, y + 2, HUD_META, if ready { HUD_PALE } else { HUD_DIM })
+/// A key cap, 5 pixels higher than its letter. It is lit when the key would work now.
+priv fn hud_key(mut c: rend.Canvas, key: str, x: i32, y: i32, works: bool, size: i32 = HUD_META) {
+    let w = hud_key_width(key, size)
+    hud_block(mut c, x, y, w, size + 5, if works { HUD_BRONZE } else { HUD_SLATE })
+    hud_block(mut c, x + 1, y + 1, w - 2, size + 2, HUD_WELL)
+    let _ = label(mut c, key, x + 6, y + 2, size, if works { HUD_PALE } else { HUD_DIM })
 }
+
+priv fn hud_key_width(key: str, size: i32 = HUD_META) -> i32 { measure(key, size) + 12 }
 
 priv fn hud_corner_buttons(s: State, mut c: rend.Canvas) {
     let help = bounds(s, HELP)
-    if help.w > 0 && help.h > 0 {
-        let held = s.held == HELP
-        hud_button_face(s, help, true, held, s.panel == GUIDE, mut c)
-        let y = help.y + (help.h - 26) / 2 + if held { 1 } else { 0 }
-        hud_centered(mut c, "?", help.x + help.w / 2, y, 26, HUD_PALE, true)
+    let ready = s.offers(HELP)
+    let held = ready && s.held == HELP
+    hud_button_face(s, help, ready, held, s.panel == GUIDE, mut c)
+    let y = help.y + (help.h - 26) / 2 + if held { 1 } else { 0 }
+    hud_centered(mut c, "?", help.x + help.w / 2, y, 26, if ready { HUD_PALE } else { HUD_DIM }, true)
+    if hud_shows_keys(s) {
+        hud_key(mut c, "H", help.x - 6 - hud_key_width("H"), help.y + (help.h - 20) / 2, hud_press(s, 'H') == HELP)
     }
-    hud_button(s, HudButton { control: ITEMS, title: "Items", art: HUD_BAG, prime: s.panel == BAG }, mut c)
+    hud_button(s, HudButton { control: ITEMS, title: "Items", key: "I", art: HUD_BAG, prime: s.panel == BAG }, mut c)
 }
 
-priv struct HudHint { title: str, note: str, ink: u32 = HUD_GOLD, busy: bool = false }
+/// `next` is the control that takes the step, or 0 when there is nothing to press.
+priv struct HudHint { title: str, note: str, ink: u32 = HUD_GOLD, busy: bool = false, next: u32 = 0 }
 
-/// The one thing worth knowing now: the connection, then a request, its result, then the next step.
+/// The one thing worth knowing now: a request, a lost connection, the last answer, then the next step.
 priv fn hud_hint(s: State) -> HudHint {
     if s.status == CONNECTING { return HudHint { title: "Entering the wilds", note: "Connecting", busy: true } }
-    if s.status != ONLINE {
-        return HudHint { title: "Reconnect to continue", note: "Connection lost", ink: HUD_ROSE }
-    }
     if s.pending != 0 { return HudHint { title: hud_request(s.pending), note: "One moment", busy: true } }
+    if link_lost(s) {
+        return HudHint { title: "Reconnect to continue", note: "Connection lost", ink: HUD_ROSE, next: RECONNECT }
+    }
     if s.age < HUD_NOTICE_TICKS {
-        if s.feedback == HUD_REJECTED {
+        if s.feedback == TOLD_REJECTED {
             return HudHint { title: "Not this time. Try again.", note: "Request refused", ink: HUD_ROSE }
         }
-        if s.feedback == HUD_REJOINED {
+        if s.feedback == TOLD_RECONNECTED {
             return HudHint { title: "Welcome back", note: "Reconnected", ink: HUD_JADE }
         }
     }
-    if s.phase >= HUD_FINISHED {
+    if s.phase >= FOE_COLLECTED {
         return HudHint { title: "Rift Motes collected", note: "Hunt complete", ink: HUD_JADE }
     }
-    if s.phase == HUD_DEFEATED {
-        let title = if s.panel == DROP { "Pick up the Rift Motes" } else { "Select the Rift Motes" }
-        return HudHint { title, note: "Skitterer defeated", ink: HUD_JADE }
+    if s.phase == FOE_DEFEATED {
+        let near = s.panel == DROP
+        let title = if near { "Pick up the Rift Motes" } else { "Select the Rift Motes" }
+        return HudHint { title, note: "Skitterer defeated", ink: HUD_JADE, next: if near { PICKUP } else { LOOT } }
     }
     let near = s.panel == TARGET
     if hud_stunned(s) {
         let title = if near { "Attack while it is dazed" } else { "Select it and attack" }
-        return HudHint { title, note: "Skitterer stunned", ink: HUD_AMBER }
+        return HudHint { title, note: "Skitterer stunned", ink: HUD_AMBER, next: if near { ATTACK } else { FOE } }
     }
     if s.bolas == 0 && s.mob != 0 { return HudHint { title: "You have no Bolas left", note: "Objective" } }
     let title = if near { "Throw Bolas to stun it" } else { "Select the Skitterer" }
-    HudHint { title, note: "Objective" }
+    HudHint { title, note: "Objective", next: if near { BOLAS } else { FOE } }
 }
 
 priv fn hud_request(pending: u32) -> str {
-    if pending == HUD_THROWING { return "Throwing Bolas" }
-    if pending == HUD_ATTACKING { return "Attacking" }
-    if pending == HUD_COLLECTING { return "Picking up Rift Motes" }
-    if pending == HUD_REJOINING { return "Reconnecting" }
-    if pending == HUD_RESETTING { return "Starting a new hunt" }
+    if pending == ASK_THROW { return "Throwing Bolas" }
+    if pending == ASK_ATTACK { return "Attacking" }
+    if pending == ASK_PICKUP { return "Picking up Rift Motes" }
+    if pending == ASK_RECONNECT { return "Reconnecting" }
+    if pending == ASK_RESET { return "Starting a new hunt" }
     "Waiting for the world"
 }
 
 /// The hint, or Reconnect in its place when layout offers it on the bottom row.
 priv fn hud_bottom_left(s: State, mut c: rend.Canvas) {
-    let y = hud_height(s) - HUD_ROW_UP
-    if s.panel == MAP && (s.status == OFFLINE || s.status == ERROR) {
-        let a = bounds(s, RECONNECT)
-        if a.w > 0 && a.h > 0 && a.y >= y {
-            let b = HudButton { control: RECONNECT, title: "Reconnect", note: "Connection lost", key: "C", prime: true }
-            hud_button(s, b, mut c)
-            return
-        }
+    if s.panel == MAP && s.offers(RECONNECT) {
+        let b = HudButton { control: RECONNECT, title: "Reconnect", note: "Connection lost", key: "C", prime: true }
+        hud_button(s, b, mut c)
+        return
     }
     let hint = hud_hint(s)
-    let room = hud_width(s) - HUD_ROW_END - HUD_MARGIN
-    let text_room = room - 58
-    let size = hud_fit(hint.title, 18, text_room, false)
+    // Enter is named only while it takes the very step the hint describes.
+    let keyed = hud_shows_keys(s) && hint.next != 0 && hud_press(s, KEY_ENTER) == hint.next
+    let key_w = if keyed { hud_key_width("Enter") + 14 } else { 0 }
+    let items = bounds(s, ITEMS)
+    let room = items.x - HUD_ROW_GAP - HUD_MARGIN
+    let size = hud_fit(hint.title, 18, room - 58 - key_w, false)
     let text_w = std.num.max(measure(hint.title, size), measure(hint.note, HUD_META))
-    let w = if s.tall { room } else { std.num.min(std.num.max(text_w + 58, 280), room) }
-    let a = rend.Area { x: HUD_MARGIN, y, w, h: HUD_ROW_H }
+    let w = if s.tall { room } else { std.num.min(std.num.max(text_w + 58 + key_w, 280), room) }
+    let a = rend.Area { x: HUD_MARGIN, w, ..items }
     hud_fill(mut c, a, 0x0a1129dc)
     hud_rim(mut c, a, 1, HUD_BRONZE)
     let stone = if hint.busy { rend.fade(hint.ink, 250 + hud_pulse(s.tick, 48) * 3 / 4) } else { hint.ink }
-    hud_stone(mut c, a.x + 24, y + HUD_ROW_H / 2, 12, stone)
-    label(mut c, hint.note, a.x + 46, y + 7, HUD_META, hint.ink)
-    let _ = label(mut c, hint.title, a.x + 46, y + 25 + (18 - size) / 2, size, HUD_IVORY)
+    hud_stone(mut c, a.x + 24, a.y + a.h / 2, 12, stone)
+    label(mut c, hint.note, a.x + 46, a.y + 7, HUD_META, hint.ink)
+    label(mut c, hint.title, a.x + 46, a.y + 25 + (18 - size) / 2, size, HUD_IVORY)
+    if keyed { hud_key(mut c, "Enter", a.x + a.w - key_w, a.y + (a.h - 20) / 2, true) }
 }
 
 // ---- Sheets ----
@@ -633,16 +633,18 @@ priv fn hud_crest(mut c: rend.Canvas, x: i32, y: i32) {
 priv fn hud_close(s: State, mut c: rend.Canvas) {
     let a = bounds(s, CLOSE)
     if a.w <= 0 || a.h <= 0 { return }
-    let held = s.held == CLOSE
+    let ready = s.offers(CLOSE)
+    let held = ready && s.held == CLOSE
     // The press area is a full 44 pixels. The face is drawn smaller to keep the sheet quiet.
     let face = hud_grow(a, -5)
     hud_fill(mut c, face, if held { HUD_PRESSED } else { HUD_RAISED })
-    hud_rim(mut c, face, 1, if held { HUD_PALE } else { HUD_GOLD })
+    hud_rim(mut c, face, 1, if !ready { HUD_SLATE } else if held { HUD_PALE } else { HUD_GOLD })
+    let ink = if ready { HUD_IVORY } else { HUD_DIM }
     let x = a.x + a.w / 2 - 6
     let y = a.y + a.h / 2 - 5
     for step in 0..11i32 {
-        hud_block(mut c, x + step, y + step, 2, 1, HUD_IVORY)
-        if step != 5 { hud_block(mut c, x + 10 - step, y + step, 2, 1, HUD_IVORY) }
+        hud_block(mut c, x + step, y + step, 2, 1, ink)
+        if step != 5 { hud_block(mut c, x + 10 - step, y + step, 2, 1, ink) }
     }
 }
 
@@ -659,19 +661,16 @@ priv fn hud_subtitle(mut c: rend.Canvas, a: rend.Area, text: str, x: i32, y: i32
 }
 
 priv fn hud_chooser(s: State, a: rend.Area, mut c: rend.Canvas) {
-    let loot = hud_loot_here(s)
+    let loot = s.loot_waits()
     hud_title(mut c, a, "Who do you mean?", a.x + 18, a.y + 16)
     hud_subtitle(mut c, a, "They are standing close together", a.x + 18, a.y + 43)
-    let hero = HudButton {
-        control: CHOOSE_HERO, title: HUD_HERO_NAME, note: "You", key: "1", ready: s.hero != 0
-    }
+    let hero = HudButton { control: CHOOSE_HERO, title: HUD_HERO_NAME, note: "You", key: "1" }
     let other = HudButton {
         control: CHOOSE_OTHER, title: if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME },
-        note: if loot { " on the ground" } else { "Hostile" }, count: if loot { s.ground } else { 0 },
-        key: "2", ready: loot || hud_foe_here(s)
+        note: if loot { " on the ground" } else { "Hostile" }, count: if loot { s.ground } else { 0 }, key: "2"
     }
     hud_choice_art(s, CHOOSE_HERO, HUD_PORTRAIT, a, mut c)
-    if other.ready { hud_choice_art(s, CHOOSE_OTHER, if loot { HUD_MOTES } else { HUD_FOE }, a, mut c) }
+    if loot || s.foe_lives() { hud_choice_art(s, CHOOSE_OTHER, if loot { HUD_MOTES } else { HUD_FOE }, a, mut c) }
     hud_button(s, hero, mut c)
     hud_button(s, other, mut c)
 }
@@ -703,17 +702,17 @@ priv fn hud_target(s: State, a: rend.Area, mut c: rend.Canvas) {
     }
     hud_health(mut c, s, x, a.y + 78, a.x + a.w - 18 - x, s.hp, s.max_hp)
 
-    let throw_note = if s.pending == HUD_THROWING { "Throwing" } else if hud_stunned(s) { "Already stunned" }
+    let throw_note = if s.pending == ASK_THROW { "Throwing" } else if hud_stunned(s) { "Already stunned" }
         else if s.bolas == 0 { "None left" } else { " left" }
-    let counted = s.pending != HUD_THROWING && !hud_stunned(s)
+    let counted = s.pending != ASK_THROW && !hud_stunned(s)
     hud_button(s, HudButton {
         control: BOLAS, title: "Throw Bolas", note: throw_note, count: if counted { s.bolas } else { 0 }, key: "B",
-        art: HUD_BOLAS, ready: hud_can_throw(s), prime: hud_can_throw(s)
+        art: HUD_BOLAS, prime: true
     }, mut c)
-    let attack_note = if s.pending == HUD_ATTACKING { "Attacking" } else if hud_stunned(s) { "Strike now" } else { "Stun it first" }
+    let attack_note = if s.pending == ASK_ATTACK { "Attacking" } else if !hud_stunned(s) { "Stun it first" }
+        else if s.offers(ATTACK) { "Strike now" } else { "Not yet" }
     hud_button(s, HudButton {
-        control: ATTACK, title: "Attack", note: attack_note, key: "A",
-        art: HUD_SWORD, ready: hud_can_attack(s), prime: hud_can_attack(s)
+        control: ATTACK, title: "Attack", note: attack_note, key: "A", art: HUD_SWORD, prime: true
     }, mut c)
 }
 
@@ -725,8 +724,8 @@ priv fn hud_drop(s: State, a: rend.Area, mut c: rend.Canvas) {
     let end = hud_count(mut c, s.ground, x, a.y + 76, 36, HUD_PALE)
     label(mut c, "on the ground", end + 8, a.y + 90, HUD_BODY, HUD_SOFT)
     hud_button(s, HudButton {
-        control: PICKUP, title: "Pick up", note: if s.pending == HUD_COLLECTING { "Picking up" } else { "Add to your bag" },
-        key: "P", art: HUD_BAG, ready: hud_can_collect(s), prime: hud_can_collect(s)
+        control: PICKUP, title: "Pick up", note: if s.pending == ASK_PICKUP { "Picking up" } else { "Add to your bag" },
+        key: "P", art: HUD_BAG, prime: true
     }, mut c)
 }
 
@@ -744,7 +743,7 @@ priv fn hud_bag(s: State, a: rend.Area, mut c: rend.Canvas) {
     let wide = w * 2 / 5
     let rest = (w - wide) / 2
     let y = a.y + 62
-    if s.feedback == HUD_COLLECTED && s.age < HUD_SPARKLE_TICKS {
+    if s.feedback == TOLD_COLLECTED && s.age < HUD_SPARKLE_TICKS {
         hud_glow(mut c, a.x + 40, y + 24, 96, rend.fade(HUD_PALE, (HUD_SPARKLE_TICKS - s.age) * 900 / HUD_SPARKLE_TICKS))
     }
     hud_stack(mut c, HUD_MOTES, HUD_LOOT_NAME, s.bag, a.x + 16, y, wide)
@@ -752,11 +751,10 @@ priv fn hud_bag(s: State, a: rend.Area, mut c: rend.Canvas) {
     hud_stack(mut c, HUD_COIN, "Gold", s.gold, a.x + 16 + wide + rest, y, rest)
     for x in [a.x + 12 + wide, a.x + 12 + wide + rest] { hud_block(mut c, x, y + 6, 1, 36, HUD_SLATE) }
 
-    let rejoin_note = if s.pending == HUD_REJOINING || s.status == CONNECTING { "Connecting" }
+    let rejoin_note = if s.pending == ASK_RECONNECT || s.status == CONNECTING { "Connecting" }
         else if online { "Reload items" } else { "Connection lost" }
     hud_button(s, HudButton {
-        control: RECONNECT, title: "Reconnect", note: rejoin_note, key: "C",
-        ready: hud_can_rejoin(s), prime: s.status == OFFLINE || s.status == ERROR
+        control: RECONNECT, title: "Reconnect", note: rejoin_note, key: "C", prime: link_lost(s)
     }, mut c)
     hud_reset(s, mut c)
 }
@@ -772,11 +770,11 @@ priv fn hud_stack(mut c: rend.Canvas, art: rend.Rect, name: str, count: u32, x: 
 }
 
 priv fn hud_reset(s: State, mut c: rend.Canvas) {
-    let ready = hud_can_reset(s)
-    let note = if s.pending == HUD_RESETTING { "Starting" } else if s.status != ONLINE { "Reconnect first" }
-        else if ready { "Start afresh" } else if s.pending != 0 { "One moment" } else { "After this hunt" }
+    let note = if s.pending == ASK_RESET { "Starting" } else if s.offers(RESET) { "Start afresh" }
+        else if s.suspended { "Paused" } else if s.status != ONLINE { "Reconnect first" }
+        else if s.pending != 0 { "One moment" } else { "After this hunt" }
     hud_button(s, HudButton {
-        control: RESET, title: "New hunt", note, key: "R", ready, prime: ready && s.phase == HUD_FINISHED
+        control: RESET, title: "New hunt", note, key: "R", prime: s.phase == FOE_COLLECTED
     }, mut c)
 }
 
@@ -794,24 +792,31 @@ priv fn hud_profile(s: State, a: rend.Area, mut c: rend.Canvas) {
 priv fn hud_guide(s: State, a: rend.Area, mut c: rend.Canvas) {
     hud_title(mut c, a, "The hunt", a.x + 18, a.y + 16)
     let steps = ["Select the Phase Skitterer", "Throw Bolas, attack while stunned", "Pick up the Rift Motes"]
-    let now = if s.phase >= HUD_FINISHED { 3 } else if s.phase == HUD_DEFEATED { 2 }
-        else if s.phase == HUD_STUNNED || (s.mob != 0 && s.selected == s.mob) { 1 } else { 0u64 }
+    let now = if s.phase >= FOE_COLLECTED { 3 } else if s.phase == FOE_DEFEATED { 2 }
+        else if s.phase == FOE_STUNNED || (s.mob != 0 && s.selected == s.mob) { 1 } else { 0u64 }
+    // Beside their keys the steps sit lower, so the first key clears the close button.
+    let top = a.y + if hud_shows_keys(s) { 53 } else { 50 }
     for i in 0..3u64 {
-        let y = a.y + 50 + i.to_i32() * 25
+        let y = top + i.to_i32() * 25
         let done = i < now
         let pip = rend.Area { x: a.x + 20, y: y + 3, w: 12, h: 12 }
         if done { c.ellipse(pip, HUD_JADE) } else { c.ring(pip, if i == now { HUD_GOLD } else { HUD_SLATE }, 350) }
         if i == now { c.ellipse(hud_grow(pip, -4), HUD_PALE) }
         label(mut c, steps[i], a.x + 42, y, HUD_BODY, if i == now { HUD_IVORY } else { HUD_SOFT })
     }
-    if !s.tall {
-        let keys = ["T", "I", "C"]
-        let uses = ["Target", "Items", "Reconnect"]
-        for i in 0..3u64 {
-            let y = a.y + 48 + i.to_i32() * 25
-            hud_key(mut c, keys[i], a.x + a.w - 134, y, true)
-            label(mut c, uses[i], a.x + a.w - 102, y + 1, HUD_BODY, HUD_SOFT)
-        }
+    if hud_shows_keys(s) {
+        let end = a.x + a.w - 18
+        hud_step_key(s, "T", FOE, end, top, mut c)
+        let attack = hud_step_key(s, "A", ATTACK, end, top + 25, mut c)
+        hud_step_key(s, "B", BOLAS, attack - 4, top + 25, mut c)
+        hud_step_key(s, "P", PICKUP, end, top + 50, mut c)
     }
     hud_reset(s, mut c)
+}
+
+/// The key for a step of the guide, ending at `end`. Returns where it starts.
+priv fn hud_step_key(s: State, key: str, control: u32, end: i32, y: i32, mut c: rend.Canvas) -> i32 {
+    let x = end - hud_key_width(key)
+    hud_key(mut c, key, x, y - 1, hud_press(s, key.byte(0).to_u32()) == control)
+    x
 }

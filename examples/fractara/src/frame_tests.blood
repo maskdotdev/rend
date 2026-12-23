@@ -94,17 +94,17 @@ priv fn frozen_encounter() -> [[u32; 5]; 41] {
         server_fact(8, 7, 12, 0),
         [8, 0, 0, 0, 0],
         // Select the foe, then throw the Bolas from its sheet.
-        [0, 1, 580, 260, 7],
+        [0, 1, 495, 242, 7],
         [2, 0, 0, 0, 0],
-        [1, 2, 580, 260, 7],
-        [0, 1, 359, 414, 7],
-        [1, 2, 359, 414, 7],
+        [1, 2, 495, 242, 7],
+        [0, 1, 680, 328, 7],
+        [1, 2, 680, 328, 7],
         shortcut(66), // B
         server_fact(9, 4, 2, 57),
         server_fact(10, 8, TEST_FOE, 300),
         [8, 0, 0, 0, 0],
         // Turn the phone with a press down, then turn it back.
-        [0, 1, 601, 414, 7],
+        [0, 1, 849, 328, 7],
         [0, 9, 390, 844, 0],
         [0, 2, 279, 718, 7],
         [0, 9, 960, 540, 0],
@@ -127,7 +127,7 @@ priv fn frozen_encounter() -> [[u32; 5]; 41] {
         [0, 4, 0, 0, 0],
         // Refused: too many ticks, no pointer, and an unknown operation.
         [9, 0, 0, 0, 0],
-        [0, 1, 580, 260, 0],
+        [0, 1, 495, 242, 0],
         [0, 11, 0, 0, 0],
     ]
 }
@@ -357,8 +357,8 @@ test "an idle step allocates nothing" {
 @tag("tape")
 test "generated play never commits a checkpoint it would refuse" (seed: u64, mut t: std.Tape) {
     let keys: [u32; 11] = [66, 65, 80, 73, 67, 84, 49, 50, 27, 13, 90]
-    let xs: [u32; 6] = [370, 480, 580, 359, 601, 922]
-    let ys: [u32; 4] = [38, 260, 414, 498]
+    let xs: [u32; 6] = [365, 423, 495, 680, 849, 922]
+    let ys: [u32; 4] = [38, 242, 328, 498]
     let h = blind_host()
     let serial: u32 = 0
     for _ in 0..96 {

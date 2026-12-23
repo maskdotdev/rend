@@ -165,7 +165,7 @@ test('a saved encounter opens from either file with its own field names', async 
 
 test('keys and contacts reach the game', async () => {
   const { file } = await record(smallModule(), FIGHT)
-  const spot = { x: 545, y: 260 }
+  const spot = { x: 495, y: 242 }
   const replies = fork(file, [
     key('T'), key('Enter'), key('Esc'), key('1'), { ...key('A'), expected: 1 },
     contact('down', spot, 4), step(2), contact('up', spot, 4), contact('down', spot), rewind,
@@ -300,7 +300,7 @@ test('the real encounter waits for a server at every step', real, async () => {
 
 test('the real encounter plays as in a live host, one by one or in a batch', real, async () => {
   const { file, live } = await record(readFileSync(wasm), ONLINE)
-  const spot = { x: 545, y: 260 }
+  const spot = { x: 495, y: 242 }
   const script = [
     [contact('down', spot, 4), { op: DOWN, ...spot, pointer: 4 }],
     [step(3), { ticks: 3, paused: 1 }],

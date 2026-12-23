@@ -348,7 +348,7 @@ const ERROR_CODE = 7;
 
 // Loot takes the foe's place. The overlap points are inside both drawn bodies.
 const STAGES = [
-  { tall: 0, width: 960, height: 540, foe: { x: 545, y: 260 }, overlap: { x: 474, y: 260 }, items: { x: 894, y: 498 } },
+  { tall: 0, width: 960, height: 540, foe: { x: 495, y: 242 }, overlap: { x: 423, y: 242 }, items: { x: 894, y: 498 } },
   { tall: 1, width: 390, height: 844, foe: { x: 247, y: 355 }, overlap: { x: 188, y: 355 }, items: { x: 324, y: 802 } },
 ];
 

@@ -1,0 +1,198 @@
+namespace fractara
+
+// `State.touch` keeps no session. These tests hold it to a `rend.Session` that presents the same controls,
+// and count what a touch allocates.
+
+priv const TOUCH_FINGER: u32 = 7
+priv const TOUCH_OTHER_FINGER: u32 = 8
+priv const TOUCH_SAMPLES: u32 = 20000
+
+/// The controls on offer, presented to a session that then restores the press. The first frame shows
+/// the sheet, so it isn't a new modal. The second drops a press whose control is gone.
+priv fn touch_reference(s: State) -> rend.Session {
+    let (w, h) = if s.tall { (390u32, 844u32) } else { (960u32, 540u32) }
+    let regions = Vec.new<rend.Region>()
+    if s.panel != MAP {
+        regions.push(rend.Region { id: CLOSE, bounds: rend.Rect { x: 0, y: 0, w, h } })
+        regions.push(rend.Region { id: 15, bounds: touch_rect(sheet(s)), blocks: true })
+    }
+    for control in CONTROL_LAYERS {
+        if s.offers(control) { regions.push(rend.Region { id: control, bounds: touch_rect(tap_area(s, control)) }) }
+    }
+    let ui = rend.open(rend.View { width: w, height: h })
+    ui.present(1, regions)
+    ui.held = s.held
+    ui.pointer = s.pointer
+    ui.suspended = s.suspended
+    ui.present(2, regions)
+    ui
+}
+
+priv fn touch_rect(a: rend.Area) -> rend.Rect {
+    rend.Rect { x: a.x.to_u32(), y: a.y.to_u32(), w: a.w.to_u32(), h: a.h.to_u32() }
+}
+
+/// The state and the activated control that a session gives for the same input.
+priv fn touch_by_session(s: State, input: [u32]) -> (State, u32) {
+    let ui = touch_reference(s)
+    let at = rend.Contact { frame: ui.frame, pointer: input[5], x: input[3], y: input[4] }
+    let activated: u32 = 0
+    match input[2] {
+        1 => { ui.step(.Press { at }) },
+        2 => { activated = ui.step(.Release { at }).activated },
+        3 => {
+            if at.pointer == 0 || at.pointer == ui.pointer { ui.step(.Cancel) }
+        },
+        6 => { ui.step(.Suspend) },
+        7 => { ui.step(.Resume) },
+        _ => {},
+    }
+    (State { held: ui.held, pointer: ui.pointer, suspended: ui.suspended, ..s }, activated)
+}
+
+priv fn touch_input(operation: u32, x: u32, y: u32, pointer: u32) -> [u32; 40] {
+    let input: [u32; 40] = [0; 40]
+    input[2] = operation
+    input[3] = x
+    input[4] = y
+    input[5] = pointer
+    input
+}
+
+/// Selected foe or loot, online, with everything the fight needs.
+priv fn touch_state(tall: bool, panel: u32, phase: u32) -> State {
+    let s = State { tall, panel, phase, status: ONLINE, hero: 11, mob: 21, bolas: 3 }
+    match phase {
+        FOE_READY => State { hp: 30, selected: 21, ..s },
+        FOE_STUNNED => State { hp: 30, selected: 21, stun: 90, ..s },
+        FOE_DEFEATED => State { loot: 31, ground: 25, selected: 31, ..s },
+        _ => State { bag: 25, ..s },
+    }
+}
+
+test "every touch agrees with a session in every kind of state" {
+    let compared: u64 = 0
+    let activated: u64 = 0
+    let dropped: u64 = 0
+    for tall in [false, true] {
+        for panel in MAP..=GUIDE {
+            for phase in FOE_READY..=FOE_COLLECTED {
+                for status in [ONLINE, OFFLINE] {
+                    // 15 is the sheet's surface, which is never a control.
+                    for held in 0u32..=15u32 {
+                        let s = State {
+                            status, held, pointer: if held == 0 { 0 } else { TOUCH_FINGER },
+                            ..touch_state(tall, panel, phase)
+                        }
+                        let own = tap_area(s, if held == 0 || held == 15 { HERO } else { held })
+                        for suspended in [false, true] {
+                            let from = State { suspended, ..s }
+                            for operation in [0u32, 1, 2, 3, 6, 7] {
+                                for pointer in [0u32, TOUCH_FINGER, TOUCH_OTHER_FINGER] {
+                                    // The middle of the held control, then a point away from every body and button.
+                                    for (x, y) in [((own.x + own.w / 2).to_u32(), (own.y + own.h / 2).to_u32()), (5u32, 100u32)] {
+                                        let input = touch_input(operation, x, y, pointer)
+                                        let to = from
+                                        let control = to.touch(input)
+                                        let (expected, expected_control) = touch_by_session(from, input)
+                                        assert to == expected
+                                        assert control == expected_control
+                                        compared += 1
+                                        if control != 0 { activated += 1 }
+                                        if operation == 0 && to.held != held { dropped += 1 }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert compared == 2 * 7 * 4 * 2 * 16 * 2 * 6 * 3 * 2
+    assert activated > 0 && dropped > 0
+}
+
+@tag("tape")
+test "generated touches agree with a session" (seed: u64, mut t: std.Tape) {
+    let operations: [u32; 6] = [0, 1, 2, 3, 6, 7]
+    for _ in 0..40 {
+        let held = t.pick(16).to_u32()
+        let s = State {
+            tall: t.pick(2) == 1, panel: t.pick(7).to_u32(), status: t.pick(4).to_u32(),
+            pending: t.pick(6).to_u32(), hero: t.pick(3).to_u32(), mob: t.pick(3).to_u32(), hp: t.pick(3).to_u32(),
+            loot: t.pick(2).to_u32(), ground: t.pick(3).to_u32(), selected: t.pick(3).to_u32(),
+            stun: t.pick(2).to_u32(), bolas: t.pick(2).to_u32(), phase: t.pick(4).to_u32(),
+            held, pointer: 6 + t.pick(3).to_u32(), suspended: t.pick(6) == 0
+        }
+        let near = tap_area(s, 1 + t.pick(14).to_u32())
+        let x = near.x.to_u32() + t.pick(near.w.to_u64() + 4).to_u32()
+        let y = near.y.to_u32() + t.pick(near.h.to_u64() + 4).to_u32()
+        let input = touch_input(operations[t.pick(6)], x, y, 6 + t.pick(3).to_u32())
+        let to = s
+        let control = to.touch(input)
+        let (expected, expected_control) = touch_by_session(s, input)
+        assert to == expected
+        assert control == expected_control
+    }
+}
+
+/// Presses and releases one control `samples` times, and returns how often that activated it.
+priv fn touch_taps(from: State, control: u32, samples: u32) -> u32 {
+    let s = from
+    let area = bounds(s, control)
+    let x = (area.x + area.w / 2).to_u32()
+    let y = (area.y + area.h / 2).to_u32()
+    let press = touch_input(1, x, y, TOUCH_FINGER)
+    let release = touch_input(2, x, y, TOUCH_FINGER)
+    let activated: u32 = 0
+    for _ in 0..samples {
+        s.touch(press)
+        if s.touch(release) == control { activated += 1 }
+    }
+    activated
+}
+
+test "no touch operation allocates" {
+    // The counter sees the session that this replaces.
+    let cold = std.perf.heap_allocs()
+    let busy = touch_state(true, TARGET, FOE_STUNNED)
+    let _ = touch_by_session(busy, touch_input(1, 100, 700, TOUCH_FINGER))
+    assert std.perf.heap_allocs() > cold
+
+    let activated: u32 = 0
+    let before = std.perf.heap_allocs()
+    for tall in [false, true] {
+        activated += touch_taps(touch_state(tall, MAP, FOE_READY), HERO, TOUCH_SAMPLES)
+        activated += touch_taps(touch_state(tall, TARGET, FOE_STUNNED), ATTACK, TOUCH_SAMPLES)
+        activated += touch_taps(touch_state(tall, BAG, FOE_COLLECTED), RESET, TOUCH_SAMPLES)
+        let s = touch_state(tall, MAP, FOE_READY)
+        for operation in [0u32, 3, 6, 7] {
+            let input = touch_input(operation, 0, 0, 0)
+            for _ in 0..TOUCH_SAMPLES { s.touch(input) }
+        }
+    }
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+    assert activated == 6 * TOUCH_SAMPLES
+}
+
+test "keys and touches through a whole request allocate nothing" {
+    let s = touch_state(false, MAP, FOE_READY)
+    let hero = bounds(s, HERO)
+    let x = (hero.x + hero.w / 2).to_u32()
+    let y = (hero.y + hero.h / 2).to_u32()
+    let down = touch_input(1, x, y, TOUCH_FINGER)
+    let up = touch_input(2, x, y, TOUCH_FINGER)
+    let escape = touch_input(10, 27, 0, 0)
+    let opened: u32 = 0
+    let before = std.perf.heap_allocs()
+    for _ in 0..TOUCH_SAMPLES {
+        s.operate(down)
+        if s.operate(up) == HERO && s.panel == PROFILE { opened += 1 }
+        s.operate(escape)
+    }
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+    assert opened == TOUCH_SAMPLES && s.panel == MAP
+}
