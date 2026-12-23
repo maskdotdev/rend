@@ -39,6 +39,13 @@ const draw = (packet, index = 0) => packet.flatMap((value, i) => store(40 + inde
 const FRAME = [...COPY_STATE, ...store(0, 1), ...store(32, 1), ...draw(RECT)];
 const GOOD = [...FRAME, ...status(1)];
 
+// A step returns status 2 unless both lengths are 40.
+const unlessForty = (local) => [0x20, local, ...num(40), 0x47, 0x04, 0x40, ...status(2), 0x0f, 0x0b];
+const RESULTS = [0, 2, 2, 1, 0, 0, 0, 0]; // words 32 to 39
+const STEP_STATE = [...unlessForty(1), ...unlessForty(3), ...COPY_STATE, ...store(0, 1)];
+const STEP = [...STEP_STATE, ...RESULTS.flatMap((value, i) => store(32 + i, value))];
+const GOOD_STEP = [...STEP, ...status(1)];
+
 const BUMP = [0x23, 0, 0x23, 0, 0x20, 0, 0x6a, 0x24, 0]; // returns the global, then adds the size to it
 const text = (value) => [value.length, ...Buffer.from(value)];
 const section = (id, items) => {
@@ -52,17 +59,18 @@ const func = (body) => {
 const HEADER = [0, 97, 115, 109, 1, 0, 0, 0];
 
 function assemble({
-  frame = GOOD, alloc = BUMP, heap = 1024, params = 4, exports = ["memory", "rend_frame", "blood_alloc"],
+  frame = GOOD, step, stepTarget = step && [0, 2], alloc = BUMP, heap = 1024, params = 4,
+  exports = ["memory", "rend_frame", "blood_alloc", ...(stepTarget ? ["rend_step"] : [])],
 } = {}) {
-  const targets = { memory: [2, 0], rend_frame: [0, 0], blood_alloc: [0, 1] };
+  const targets = { memory: [2, 0], rend_frame: [0, 0], blood_alloc: [0, 1], rend_step: stepTarget };
   return Uint8Array.from([
     ...HEADER,
     ...section(1, [[0x60, params, ...Array(params).fill(0x7f), 1, 0x7f], [0x60, 2, 0x7f, 0x7f, 1, 0x7f]]),
-    ...section(3, [[0], [1]]),
+    ...section(3, step ? [[0], [1], [0]] : [[0], [1]]),
     ...section(5, [[0, 1]]),
     ...section(6, [[0x7f, 1, ...num(heap), 0x0b]]),
     ...section(7, exports.map((name) => [...text(name), ...(targets[name] ?? targets.rend_frame)])),
-    ...section(10, [func(frame), func(alloc)]),
+    ...section(10, [func(frame), func(alloc), ...(step ? [func(step)] : [])]),
   ]);
 }
 
@@ -220,6 +228,77 @@ test("a game that reports success must write a valid frame", async () => {
   assert.throws(() => unknown.frame(request()), /draw 0: unknown kind 9/);
 });
 
+test("a step returns the checkpoint and results without draws", async () => {
+  const game = await createGame(assemble({ step: GOOD_STEP }));
+  assert.equal(game.canStep, true);
+  const frame = game.frame(request({ state: played }));
+  const first = game.step(request({ state: played }));
+  assert.deepEqual([...first], [...played, ...RESULTS]);
+  assert.equal(game.step(request({ state: played.with(1, 9), ticks: 1 })), first);
+  assert.equal(first[1], 9);
+  assert.equal(game.frame(request({ state: played })), frame);
+  assert.deepEqual([...frame.subarray(40, 52)], RECT);
+  for (const bad of [new Uint32Array(39), new Uint32Array(41), Array(40).fill(0), undefined]) {
+    assert.throws(() => game.step(bad), TypeError);
+  }
+  game.destroy();
+  assert.equal(game.canStep, false);
+  assert.throws(() => game.step(request()), /destroyed/);
+});
+
+test("a game without rend_step refuses to step and keeps its last frame", async () => {
+  const game = await createGame(assemble());
+  assert.equal(game.canStep, false);
+  const frame = game.frame(request({ state: played }));
+  assert.throws(() => game.step(request()), /does not export rend_step/);
+  assert.deepEqual([...frame.subarray(0, 33)], [...played, 1]);
+  game.destroy();
+  assert.throws(() => game.step(request()), /destroyed/);
+});
+
+test("memory growth during a step refreshes the views of both calls", async () => {
+  const game = await createGame(assemble({ step: [...GROW, ...GOOD_STEP] }));
+  const frame = game.frame(request());
+  const first = game.step(request({ state: played }));
+  assert.deepEqual([...first], [...played, ...RESULTS]);
+  assert.equal(frame.length, 0);
+  assert.equal(game.step(request({ state: played.with(1, 9) }))[1], 9);
+  assert.equal(first.length, 0);
+  assert.equal(game.frame(request({ state: played })).length, OUTPUT_WORDS);
+});
+
+test("a step that traps or is refused leaves both calls working", async () => {
+  const failures = [2, 3, 4, 5, 6, 7].map((code) => [code, [...status(code), 0x0f]]);
+  for (const [code, body] of [[0, [...GROW, 0x00]], ...failures]) {
+    const game = await createGame(assemble({ step: [...whenTicks(8, body), ...GOOD_STEP] }));
+    const size = game.step(request()).buffer.byteLength;
+    assert.throws(() => game.step(request({ ticks: 8 })), (error) => error.status === code, `status ${code}`);
+    assert.equal(game.canStep, true);
+    const next = game.step(request({ state: played }));
+    assert.deepEqual([...next], [...played, ...RESULTS]);
+    assert.equal(next.buffer.byteLength, size);
+    assert.equal(game.frame(request())[32], 1);
+  }
+});
+
+test("a step that reports success must write a valid result", async () => {
+  const words = [
+    [0, 2, /restart required/], [1, 5, /render changed state word 1 /], [6, 2, /help/], [10, 2, /suspended/],
+    [32, 1, /draw count 1, expected 0/], [34, 3, /command/], [35, 2, /pause/], [36, 1, /reserved/], [39, 1, /reserved/],
+    [40, 2, /past its 40-word output/],
+  ];
+  const cases = [
+    [[], /without a checkpoint/],
+    [STEP_STATE, /draw count 4294967295, expected 0/], // never written
+    ...words.map(([word, value, message]) => [[...STEP, ...store(word, value)], message]),
+  ];
+  for (const [body, message] of cases) {
+    const game = await createGame(assemble({ step: [...body, ...status(1)] }));
+    game.frame(request({ state: played }));
+    assert.throws(() => game.step(request({ state: played })), message);
+  }
+});
+
 test("malformed modules are rejected before play", async () => {
   const clock = [1, 4, 1, 96, 0, 0, 2, 12, 1, 4, 104, 111, 115, 116, 3, 110, 111, 119, 0, 0];
   const cases = [
@@ -231,6 +310,8 @@ test("malformed modules are rejected before play", async () => {
     [assemble({ exports: ["memory", "blood_alloc"] }), /does not export function rend_frame/],
     [assemble({ exports: ["memory", "rend_frame"] }), /does not export function blood_alloc/],
     [assemble({ params: 3, frame: status(1) }), /rend_frame takes 3 parameters, expected 4/],
+    [assemble({ stepTarget: [3, 0] }), /rend_step, but not as a function/],
+    [assemble({ stepTarget: [0, 1] }), /rend_step takes 2 parameters, expected 4/],
     [assemble({ alloc: num(0) }), /could not allocate its input/],
     [assemble({ alloc: num(1026) }), /unaligned or outside/],
     [assemble({ heap: 65536 - 160 }), /output buffer at 65536, unaligned or outside/],
@@ -258,12 +339,15 @@ test("loading asks for a same-origin file and checks the response", async (t) =>
 const compiled = process.env.REND_GAME_WASM;
 test("a compiled game follows the contract", { skip: compiled ? false : "set REND_GAME_WASM" }, async () => {
   const game = await createGame(readFileSync(compiled));
+  if (process.env.REND_REAL_BUILD) assert.equal(game.canStep, true, "Wispwake must export rend_step");
   let frame = game.frame(request());
   let state = frame.slice(0, 32);
   const hash = frameHash(frame);
   assert.equal(frameHash(game.frame(request({ state }))), hash);
   for (let i = 0; i < 600; i += 1) {
+    const stepped = game.canStep && game.step(request({ state, ticks: 1 })).slice();
     frame = game.frame(request({ state, ticks: 1 }));
+    if (stepped) assert.deepEqual(stepped, frame.slice(0, 40).fill(0, 32, 33));
     assert.equal(frame[1], state[1] + 1);
     state = frame.slice(0, 32);
   }
@@ -273,6 +357,7 @@ test("a compiled game follows the contract", { skip: compiled ? false : "set REN
   ];
   for (const [fields, code] of rejected) {
     assert.throws(() => game.frame(request(fields)), (error) => error.status === code, `status ${code}`);
+    if (game.canStep) assert.throws(() => game.step(request(fields)), (error) => error.status === code, `step ${code}`);
   }
   assert.deepEqual(game.frame(request({ state })).slice(0, 32), state);
   game.destroy();

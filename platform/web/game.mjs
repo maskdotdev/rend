@@ -67,12 +67,14 @@ export function frameHash(output) {
 class Game {
   #module;
   #memory;
-  #run = null; // null after a trap, until the next frame starts a clean instance
+  #frame = null; // null after a trap, until the next call starts a clean instance
+  #step; // undefined when the game does not export rend_step
   #inputAt = 0;
   #outputAt = 0;
   #buffer;
   #input;
   #output;
+  #header; // the output words before the draws
 
   constructor(module, instance) {
     this.#module = module;
@@ -85,38 +87,67 @@ class Game {
    * Errors for a status the game returned carry it as `status`.
    */
   frame(input) {
-    if (this.#module === null) throw new Error("game was destroyed");
-    if (!(input instanceof Uint32Array) || input.length !== INPUT_WORDS) {
-      throw new TypeError(`input must be a Uint32Array of ${INPUT_WORDS} words`);
-    }
-    if (this.#run === null) this.#open(new WebAssembly.Instance(this.#module, {}));
-
-    this.#input.set(input);
-    // Otherwise a game that writes nothing would appear to repeat its last frame.
-    this.#output[0] = 0;
-    this.#output[COUNT] = 0;
-    let status;
-    try {
-      status = this.#run(this.#inputAt, INPUT_WORDS, this.#outputAt, OUTPUT_WORDS);
-    } catch (cause) {
-      // A trap leaves the guest stack and allocator in an unknown state.
-      this.#run = null;
-      throw refusal(0, `${REFUSALS[0]}: ${cause.message}`, cause);
-    }
-    if (this.#memory.buffer !== this.#buffer) this.#view();
-    if (status !== OK) throw refusal(status, REFUSALS[status] || `game returned unknown status ${status}`);
+    this.#call(input, false);
     checkOutput(this.#output);
     checkRender(input, this.#output);
     return this.#output;
   }
 
+  /** Whether the game exports the optional rend_step. */
+  get canStep() {
+    return this.#module !== null && this.#step !== undefined;
+  }
+
+  /** Like `frame` without drawing. The view holds only the words before the draws, with a draw count of 0. */
+  step(input) {
+    // Checked first, so that an unsupported call leaves the last frame intact.
+    if (this.#module !== null && !this.canStep) throw new Error("game does not export rend_step");
+    this.#call(input, true);
+    if (this.#output[DRAWS] !== 0xffffffff) throw new Error("step wrote past its 40-word output");
+    checkHeader(this.#header);
+    if (this.#header[COUNT] !== 0) throw new Error(`step has draw count ${this.#header[COUNT]}, expected 0`);
+    checkRender(input, this.#header);
+    return this.#header;
+  }
+
   destroy() {
-    this.#module = this.#memory = this.#run = this.#buffer = this.#input = this.#output = null;
+    this.#module = this.#memory = this.#frame = this.#step = null;
+    this.#buffer = this.#input = this.#output = this.#header = null;
+  }
+
+  // Leaves an accepted but unchecked result in the output buffer.
+  #call(input, stepping) {
+    if (this.#module === null) throw new Error("game was destroyed");
+    if (!(input instanceof Uint32Array) || input.length !== INPUT_WORDS) {
+      throw new TypeError(`input must be a Uint32Array of ${INPUT_WORDS} words`);
+    }
+    if (this.#frame === null) this.#open(new WebAssembly.Instance(this.#module, {}));
+
+    this.#input.set(input);
+    // Both entries share one allocation. A step must never start a draw packet.
+    if (stepping) this.#output[DRAWS] = 0xffffffff;
+    // Otherwise a game that writes nothing would appear to repeat its last result.
+    // The count starts out invalid for the kind of call.
+    this.#output[0] = 0;
+    this.#output[COUNT] = stepping ? 0xffffffff : 0;
+    let status;
+    try {
+      status = stepping
+        ? this.#step(this.#inputAt, INPUT_WORDS, this.#outputAt, DRAWS)
+        : this.#frame(this.#inputAt, INPUT_WORDS, this.#outputAt, OUTPUT_WORDS);
+    } catch (cause) {
+      // A trap leaves the guest stack and allocator in an unknown state.
+      this.#frame = null;
+      throw refusal(0, `${REFUSALS[0]}: ${cause.message}`, cause);
+    }
+    if (this.#memory.buffer !== this.#buffer) this.#view();
+    if (status !== OK) throw refusal(status, REFUSALS[status] || `game returned unknown status ${status}`);
   }
 
   #open({ exports }) {
-    const { memory, rend_frame, blood_alloc, __wasm_call_ctors } = exports;
+    const { memory, rend_frame, rend_step, blood_alloc, __wasm_call_ctors } = exports;
     checkArity("rend_frame", rend_frame, 4);
+    if (rend_step !== undefined) checkArity("rend_step", rend_step, 4);
     checkArity("blood_alloc", blood_alloc, 2);
     __wasm_call_ctors?.();
     this.#inputAt = blood_alloc(INPUT_WORDS * 4, 16) >>> 0;
@@ -124,7 +155,8 @@ class Game {
     checkSlots(memory.buffer, this.#inputAt, this.#outputAt);
     this.#memory = memory;
     this.#view();
-    this.#run = rend_frame;
+    this.#step = rend_step;
+    this.#frame = rend_frame;
   }
 
   // Growing memory detaches every earlier view.
@@ -132,6 +164,7 @@ class Game {
     this.#buffer = this.#memory.buffer;
     this.#input = new Uint32Array(this.#buffer, this.#inputAt, INPUT_WORDS);
     this.#output = new Uint32Array(this.#buffer, this.#outputAt, OUTPUT_WORDS);
+    this.#header = this.#output.subarray(0, DRAWS);
   }
 }
 
@@ -151,6 +184,9 @@ function checkInterface(module) {
   const kinds = new Map(WebAssembly.Module.exports(module).map(({ name, kind }) => [name, kind]));
   for (const [name, kind] of [["memory", "memory"], ["rend_frame", "function"], ["blood_alloc", "function"]]) {
     if (kinds.get(name) !== kind) throw new Error(`game does not export ${kind} ${name}`);
+  }
+  if (kinds.has("rend_step") && kinds.get("rend_step") !== "function") {
+    throw new Error("game exports rend_step, but not as a function");
   }
 }
 
@@ -176,6 +212,14 @@ function checkSlots(buffer, inputAt, outputAt) {
 /** Throws unless the header and every draw packet follow the contract. Game-owned state is not judged. */
 export function checkOutput(output) {
   if (output.length !== OUTPUT_WORDS) throw new Error(`frame has ${output.length} words, expected ${OUTPUT_WORDS}`);
+  checkHeader(output);
+  const count = output[COUNT];
+  if (count < 1 || count > MAX_DRAWS) throw new Error(`draw count is ${count}, expected 1 to ${MAX_DRAWS}`);
+  for (let i = 0; i < count; i += 1) checkDraw(output, i);
+}
+
+/** Checks the words before the draws, except the draw count. */
+function checkHeader(output) {
   if (output[0] === 0) throw new Error("game reported success without a checkpoint");
   if (output[0] !== SCHEMA) {
     throw refusal(RESTART, `restart required: checkpoint schema is ${output[0]}, expected ${SCHEMA}`);
@@ -187,9 +231,6 @@ export function checkOutput(output) {
   for (let i = RESERVED; i < DRAWS; i += 1) {
     if (output[i] !== 0) throw new Error(`reserved word ${i} is ${output[i]}, expected 0`);
   }
-  const count = output[COUNT];
-  if (count < 1 || count > MAX_DRAWS) throw new Error(`draw count is ${count}, expected 1 to ${MAX_DRAWS}`);
-  for (let i = 0; i < count; i += 1) checkDraw(output, i);
 }
 
 function checkDraw(output, index) {
