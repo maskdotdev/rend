@@ -22,6 +22,8 @@ export interface FractaraCatalog {
   DELTA_COLUMNS_BY_ENTITY_KIND: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>>;
   MOB_SPECIES_CODE_TO_NAME: Names;
   COMBAT_STATE_CODE_TO_NAME: Names;
+  /** Without it, only a stun spelled `=stun` can be read from a mob's row. */
+  EFFECT_KIND_CODE_TO_NAME?: Names;
   REMOVAL_REASON_CODE_TO_NAME: Names;
   dequantizePositionFromOriginCm(cm: { latCm: number; lngCm: number }, origin: ScopeOrigin): Geo;
 }
@@ -30,6 +32,9 @@ export type Snapshot = ReturnType<Projection["snapshot"]>;
 
 const RIFT_MOTE = "rift_mote";
 const BOLAS = "bolas";
+const STUN = "stun";
+/** How a row's stun is drawn, which is all the row says about its source. 0 is generic. */
+const STUN_VISUALS: Names = { 0: "", 1: BOLAS, 2: "rift_snare" };
 const TICK_MS = 100;
 /** handle, kind code, id, x_cm (east), y_cm (north) precede the kind's columns. */
 const FIXED_ADD_COLUMNS = 5;
@@ -70,11 +75,15 @@ interface View {
 }
 
 interface Stun {
-  effectId: string;
+  /** Null while only the mob's row has shown this stun. */
+  effectId: string | null;
   sourceId: string | null;
   startedAtMs: number | null;
   expiresAtMs: number;
 }
+
+/** Ended stuns are kept, so that a late event or row cannot bring one back. */
+type StunRecord = Stun & { ended: boolean; inRow: boolean };
 
 /** Held items by instance id. */
 type Bag = Map<string, { itemId: string; quantity: number }>;
@@ -89,6 +98,12 @@ const text = (value: unknown) => (typeof value === "string" && value !== "" ? va
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const rows = (value: unknown): Row[] => list(value).filter(Array.isArray);
 const timeMs = (value: unknown) => (typeof value === "string" ? num(Date.parse(value)) : null);
+
+/** Rows carry whole ticks, so one stun's row and event times differ by less than a tick. */
+function sameStun(a: Stun, b: Stun): boolean {
+  const near = (x: number | null, y: number | null) => x === null || y === null || Math.abs(x - y) < TICK_MS;
+  return near(a.startedAtMs, b.startedAtMs) && near(a.expiresAtMs, b.expiresAtMs);
+}
 
 /** Queues a frame that beat its snapshot. A delta pushed out shows up later as a revision gap. */
 function hold<T>(queue: T[], frame: T): void {
@@ -127,7 +142,12 @@ export class Projection {
 
   private target: Entity | null = null;
   private removalReason: string | null = null;
-  private stuns = new Map<string, Stun & { ended: boolean }>();
+  private stuns: StunRecord[] = [];
+  private readonly stunEntry: RegExp;
+  /** The selected mob's `effects` as last read in this view. */
+  private effects: unknown;
+  /** A kill was reported, but the rows still show that life. */
+  private killed = false;
   private kill: { mobId: string; attackerId: string | null; eventId: string } | null = null;
   private combatEvents = new Set<string>();
 
@@ -142,7 +162,11 @@ export class Projection {
     private readonly characterId: string,
     private readonly mobId: string,
     private readonly catalog: FractaraCatalog,
-  ) {}
+  ) {
+    const code = Object.entries(catalog.EFFECT_KIND_CODE_TO_NAME ?? {}).find(([, name]) => name === STUN)?.[0];
+    // `kind.expires.started.visual` among comma-separated effects. `=name` is a kind the catalog lacks.
+    this.stunEntry = new RegExp(`(?:^|,)${code ?? `=${STUN}`}\\.(\\d{1,10})\\.(\\d{1,10})\\.(\\d+)(?:,|$)`);
+  }
 
   /** Throws when the server's catalog is not the supplied one; no view exists after that. */
   receive({ topic, event, payload }: Frame): void {
@@ -173,7 +197,7 @@ export class Projection {
         maxHealth: num(target.fields.max_hp_abs),
         combatState: this.name("combat_state", catalog.COMBAT_STATE_CODE_TO_NAME, target.fields.combat_state),
         position: target.position && { ...target.position },
-        inView: view?.entities.get(target.handle) === target,
+        inView: this.inView(target),
         removalReason: this.removalReason,
       },
       /** Not expired here: compare `expiresAtMs` with a server-aligned clock. */
@@ -332,32 +356,85 @@ export class Projection {
     if (this.target && num(body.new_health) !== null) this.target.fields.hp_abs = body.new_health;
     if (body.killed !== true) return;
     this.kill ??= { mobId: this.mobId, attackerId: text(body.attacker_id), eventId };
-    for (const stun of this.stuns.values()) stun.ended = true;
+    this.endStuns();
+    this.killed = !this.view || (this.inView(this.target) && !this.rowIsDead());
+  }
+
+  private endStuns(): void {
+    for (const stun of this.stuns) stun.ended = true;
   }
 
   private onEffect(body: Fields, removed: boolean): void {
-    if (body.target_type !== "mob" || body.target_id !== this.mobId || body.effect_type !== "stun") return;
+    if (body.target_type !== "mob" || body.target_id !== this.mobId || body.effect_type !== STUN) return;
     const effectId = String(body.effect_id);
-    const known = this.stuns.get(effectId);
+    const known = this.stuns.findLast((stun) => stun.effectId === effectId);
     if (removed && known) known.ended = true;
+    const sourceId = text(body.source_id);
     const startedAtMs = timeMs(body.started_at);
     const expiresAtMs = timeMs(body.expires_at);
-    if (removed || expiresAtMs === null) return;
+    if (expiresAtMs === null) return;
     // A replay must not revive an ended stun or rewind a refreshed one.
     const age = (startedAtMs ?? 0) - (known?.startedAtMs ?? 0);
     if (known && (age < 0 || (known.ended && age === 0))) return;
-    this.stuns.set(effectId, { effectId, sourceId: text(body.source_id), startedAtMs, expiresAtMs, ended: false });
+    const next = { effectId, sourceId, startedAtMs, expiresAtMs, ended: removed || this.killed, inRow: false };
+    // The row may have shown this stun first, without its id.
+    const held = this.stuns.find((stun) => (stun === known || stun.effectId === null) && sameStun(stun, next));
+    if (known && known !== held) known.ended = true;
+    if (!held) return void this.stuns.push(next);
+    const { ended, inRow } = held;
+    Object.assign(held, next, { sourceId: sourceId ?? held.sourceId, ended: ended || next.ended, inRow });
+  }
+
+  /**
+   * Runs after each applied view or delta, and parses only when the selected
+   * mob's effects changed. A row shows the stun that expires last, so it ends
+   * any later one it used to show. One it never showed may be newer than the row.
+   */
+  private readRowStun(view: View): void {
+    const { target } = this;
+    if (!target || !this.inView(target)) return void (this.killed = false);
+    if (this.rowIsDead()) {
+      this.killed = false;
+      return this.endStuns();
+    }
+    const { effects } = target.fields;
+    if (effects === this.effects || typeof effects !== "string" || view.tickBaseMs === null) return;
+    this.effects = effects;
+    const next = this.decodeStun(effects);
+    for (const stun of this.stuns) {
+      if (stun.inRow && (!next || stun.expiresAtMs >= next.expiresAtMs + TICK_MS)) stun.ended = true;
+    }
+    if (!next) return;
+    const held = this.stuns.filter((stun) => sameStun(stun, next));
+    for (const stun of held) stun.inRow = true;
+    if (held.length === 0) this.stuns.push({ ...next, ended: this.killed, inRow: true });
+  }
+
+  private decodeStun(effects: string): Stun | null {
+    const [, expires, started, visual] = this.stunEntry.exec(effects) ?? [];
+    const expiresAtMs = this.tickTime(Number(expires));
+    if (expiresAtMs === null) return null;
+    const sourceId = text(this.name("stun_visual", STUN_VISUALS, Number(visual)));
+    return { effectId: null, sourceId, startedAtMs: this.tickTime(Number(started)), expiresAtMs };
   }
 
   private currentStun(): Stun | null {
-    const active = [...this.stuns.values()].filter(({ ended }) => !ended);
+    const active = this.stuns.filter(({ ended }) => !ended);
     const latest = active.sort((a, b) => b.expiresAtMs - a.expiresAtMs)[0];
     if (!latest) return null;
-    const { ended, ...stun } = latest;
+    const { ended, inRow, ...stun } = latest;
     return stun;
   }
 
   // AOI v3: positional rows scoped to an epoch and a view revision.
+
+  private inView(entity: Entity | null): boolean {
+    return entity !== null && this.view?.entities.get(entity.handle) === entity;
+  }
+
+  private rowIsDead(): boolean {
+    return this.catalog.COMBAT_STATE_CODE_TO_NAME[int(this.target?.fields.combat_state) ?? -1] === "dead";
+  }
 
   private dropView(): void {
     this.view = null;
@@ -387,6 +464,8 @@ export class Projection {
     const view: View = { epoch, revision, tickBaseMs, origin: { originLatE7, originLngE7 }, entities: new Map() };
     this.view = view;
     for (const page of pages) for (const row of rows(page.a)) this.addRow(view, row, -1);
+    this.effects = undefined; // Its ticks count from the new view's base.
+    this.readRowStun(view);
     for (const { type, frame } of this.earlyAoi.splice(0)) this.onAoi(type, frame);
   }
 
@@ -407,6 +486,7 @@ export class Projection {
     for (const page of pages) for (const row of rows(page.a)) this.addRow(view, row, tick);
     for (const page of pages) for (const row of rows(page.u)) this.updateRow(view, row);
     for (const page of pages) for (const row of rows(page.x)) this.removeRow(view, row);
+    this.readRowStun(view);
     view.revision = revision;
   }
 
@@ -456,9 +536,12 @@ export class Projection {
     const entity = view.entities.get(int(row[0]) ?? -1);
     if (!entity) return;
     view.entities.delete(entity.handle);
-    if (entity === this.target) {
-      this.removalReason = this.name("reason", this.catalog.REMOVAL_REASON_CODE_TO_NAME, row[1]);
-    }
+    if (entity.kind !== "mob" || entity.id !== this.mobId) return;
+    const reason = this.name("reason", this.catalog.REMOVAL_REASON_CODE_TO_NAME, row[1]);
+    // The mob can respawn under the same id, even within this delta.
+    this.killed = false;
+    if (reason === "death") this.endStuns();
+    if (entity === this.target) this.removalReason = reason;
   }
 
   private moveRow(view: View, row: Row, tick: number): void {

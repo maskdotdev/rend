@@ -19,18 +19,19 @@ const CATALOG: FractaraCatalog = {
   ENTITY_KIND_CODE_TO_NAME: { 0: "player", 1: "mob", 5: "world_item" },
   ADD_COLUMNS_BY_ENTITY_KIND: {
     player: names("username"),
-    mob: names("species", "combat_state", "hp_abs", "max_hp_abs", "level"),
+    mob: names("species", "combat_state", "hp_abs", "max_hp_abs", "level", "effects"),
     world_item: names("item_id", "quantity", "expires_at", "dropped_by_character_id"),
   },
-  FIELD_MASKS_BY_ENTITY_KIND: { mob: { level: 8, hp_permille: 1, combat_state: 2, special: 4 } },
+  FIELD_MASKS_BY_ENTITY_KIND: { mob: { level: 8, hp_permille: 1, combat_state: 2, special: 4, effects: 512 } },
   DELTA_COLUMNS_BY_ENTITY_KIND: { mob: { special: ["special_a", "special_b"] } },
   MOB_SPECIES_CODE_TO_NAME: { 23: "phase_skitterer" },
-  COMBAT_STATE_CODE_TO_NAME: { 1: "roaming", 2: "combat" },
+  COMBAT_STATE_CODE_TO_NAME: { 1: "roaming", 2: "combat", 5: "dead" },
+  EFFECT_KIND_CODE_TO_NAME: { 3: "fire", 25: "stun", 31: "infusion_suspend" },
   REMOVAL_REASON_CODE_TO_NAME: { 0: "out_of_view", 1: "death" },
   dequantizePositionFromOriginCm: ({ latCm, lngCm }) => ({ lat: latCm / 1e6, lng: lngCm / 1e6 }),
 };
 
-const mobRow = (handle: number, id: string) => [handle, 1, id, 0, 0, 23, 1, 80, 100, 8];
+const mobRow = (handle: number, id: string, effects = "") => [handle, 1, id, 0, 0, 23, 1, 80, 100, 8, effects];
 const moteRow = (handle: number, id: string, quantity: number) => [handle, 5, id, 100, 200, "rift_mote", quantity, 50, HERO];
 const motes = (instance_id: string, quantity: number) => ({ instance_id, item_id: "rift_mote", quantity });
 const bolas = (quantity: number) => ({ instance_id: "i-bolas", item_id: "bolas", quantity });
@@ -40,8 +41,18 @@ const effect = (over: object = {}) => ({
   source_id: "bolas", started_at: STUN_START, expires_at: STUN_END, ...over,
 });
 
+const START_MS = Date.parse(STUN_START);
+const END_MS = Date.parse(STUN_END);
+const EFFECTS_MASK = 512;
+/** Writes a stun as the server's encodeMobAOIEffects does: the start rounds down and the expiry up. */
+const rowStun = (startMs = START_MS, endMs = END_MS, { visual = 1, base = TICK_BASE_MS, kind = "25" } = {}) =>
+  `${kind}.${Math.ceil((endMs - base) / 100)}.${Math.floor((startMs - base) / 100)}.${visual}`;
+
 class Journey {
-  readonly projection = new Projection(HERO, MOB, CATALOG);
+  readonly projection: Projection;
+  constructor(catalog = CATALOG) {
+    this.projection = new Projection(HERO, MOB, catalog);
+  }
   get now() {
     return this.projection.snapshot();
   }
@@ -64,6 +75,9 @@ class Journey {
   }
   delta(r: number, over: object) {
     this.update("aoi.delta", { e: EPOCH, r, t: 9001, p: [0, 1], a: [], u: [], x: [], ...over });
+  }
+  effects(r: number, effects: string, handle = 9) {
+    this.delta(r, { u: [[handle, EFFECTS_MASK, effects]] });
   }
   hit(event_id: string, new_health: number, killed = false, target_id = MOB) {
     this.update("combat.event", { event_id, target_id, attacker_id: HERO, killed, new_health });
@@ -182,6 +196,118 @@ describe("combat", () => {
     expect(j.now.stun).toBeNull();
     j.update("combat.effect.updated", effect({ started_at: STUN_END, expires_at: "2026-07-29T12:00:10Z" }));
     expect(j.now.stun?.expiresAtMs).toBe(Date.parse("2026-07-29T12:00:10Z"));
+  });
+});
+
+describe("stun in the mob's row", () => {
+  const LATER_MS = END_MS + 4_000;
+
+  test("a new connection sees a stun thrown before it joined", () => {
+    const j = new Journey();
+    j.replace([mobRow(8, "mob-other", rowStun(START_MS, LATER_MS)), mobRow(9, MOB, `3.70,125.9.9.1,${rowStun()},31.90.80.1`)]);
+    expect(j.now.stun).toEqual({
+      effectId: null, sourceId: "bolas",
+      startedAtMs: Date.parse("2026-07-29T12:00:00.100Z"), expiresAtMs: Date.parse("2026-07-29T12:00:05.200Z"),
+    });
+    j.effects(2, "3.70");
+    expect(j.now.stun).toBeNull();
+  });
+
+  test("deltas start, extend and end it, for the selected mob only", () => {
+    const j = new Journey();
+    j.replace([mobRow(8, "mob-other"), mobRow(9, MOB)]);
+    j.effects(2, rowStun(), 8);
+    j.effects(3, "3.70,31.90.80.1,=stunned.90");
+    expect(j.now.stun).toBeNull();
+    j.effects(4, rowStun(START_MS, END_MS, { visual: 2 }));
+    expect(j.now.stun).toMatchObject({ sourceId: "rift_snare", expiresAtMs: END_MS + 77 });
+    j.effects(5, rowStun(START_MS + 1_000, LATER_MS, { visual: 0 }));
+    expect(j.now.stun).toMatchObject({ sourceId: null, expiresAtMs: LATER_MS + 77 });
+    j.effects(6, "", 8);
+    expect(j.now.stun).not.toBeNull();
+    j.effects(7, "");
+    expect(j.now.stun).toBeNull(); // The shorter stun it replaced does not resurface.
+  });
+
+  test.each(["event", "row"])("the named event wins when the %s comes first", (first) => {
+    const j = new Journey();
+    j.replace([mobRow(9, MOB)]);
+    const steps = [() => j.update("combat.effect.updated", effect()), () => j.effects(2, rowStun())];
+    for (const step of first === "event" ? steps : steps.reverse()) step();
+    expect(j.now.stun).toEqual({ effectId: "effect-1", sourceId: "bolas", startedAtMs: START_MS, expiresAtMs: END_MS });
+    j.effects(3, "");
+    j.update("combat.effect.updated", effect());
+    j.effects(4, rowStun());
+    expect(j.now.stun).toBeNull();
+  });
+
+  test("a row older than the event neither clears nor shortens it", () => {
+    const j = new Journey();
+    j.replace([mobRow(9, MOB, rowStun())]);
+    j.update("combat.effect.updated", effect());
+    const refreshed = effect({ started_at: "2026-07-29T12:00:03Z", expires_at: "2026-07-29T12:00:08Z" });
+    j.update("combat.effect.updated", refreshed);
+    j.effects(2, `3.70,${rowStun()}`);
+    j.effects(3, "");
+    expect(j.now.stun).toMatchObject({ effectId: "effect-1", expiresAtMs: Date.parse("2026-07-29T12:00:08Z") });
+    j.update("combat.effect.removed", refreshed);
+    j.effects(4, rowStun());
+    expect(j.now.stun).toBeNull();
+  });
+
+  test("a removal that beats the first view still counts", () => {
+    const j = new Journey();
+    j.update("combat.effect.removed", effect());
+    j.replace([mobRow(9, MOB, rowStun())]);
+    expect(j.now.stun).toBeNull();
+  });
+
+  test("when the longest stun ends early, the next one shows", () => {
+    const j = new Journey();
+    j.replace([mobRow(9, MOB)]);
+    j.update("combat.effect.updated", effect());
+    j.effects(2, rowStun(START_MS + 1_000, LATER_MS));
+    expect(j.now.stun?.effectId).toBeNull();
+    j.effects(3, rowStun());
+    expect(j.now.stun?.effectId).toBe("effect-1");
+  });
+
+  test("a new view may count ticks from another base", () => {
+    const j = new Journey();
+    const base = TICK_BASE_MS + 12_345;
+    j.replace([mobRow(9, MOB, rowStun())]);
+    j.update("combat.effect.removed", effect());
+    j.replace([mobRow(3, MOB, rowStun(START_MS, END_MS, { base }))], { scope_epoch: EPOCH + 1, tick_base_ms: base });
+    expect(j.now.stun).toBeNull();
+    j.delta(2, { e: EPOCH + 1, u: [[3, EFFECTS_MASK, rowStun(START_MS, LATER_MS, { base })]] });
+    expect(j.now.stun?.expiresAtMs).toBeWithin(LATER_MS, LATER_MS + 100);
+  });
+
+  test("a kill ends stuns until the mob respawns", () => {
+    const j = new Journey();
+    j.replace([mobRow(9, MOB)]);
+    j.hit("e-1", 0, true);
+    j.effects(2, rowStun()); // Sent before the kill.
+    expect(j.now.stun).toBeNull();
+    j.delta(3, { x: [[9, 1]], a: [mobRow(10, MOB, rowStun(LATER_MS, LATER_MS + 5_000))] });
+    expect(j.now).toMatchObject({ stun: { startedAtMs: LATER_MS - 23 }, mob: { inView: true, removalReason: null } });
+  });
+
+  test.each([
+    ["removal", { x: [[9, 1]] }],
+    ["dead state", { u: [[9, 2, 5]] }],
+  ])("a death seen only as a row's %s ends every stun", (_, death) => {
+    const j = new Journey();
+    j.replace([mobRow(9, MOB, rowStun())]);
+    j.update("combat.effect.updated", effect({ effect_id: "effect-2", expires_at: "2026-07-29T12:00:09Z" }));
+    j.delta(2, death);
+    expect(j.now.stun).toBeNull();
+  });
+
+  test("a catalog without the kind reads the name the server writes instead", () => {
+    const j = new Journey({ ...CATALOG, EFFECT_KIND_CODE_TO_NAME: undefined });
+    j.replace([mobRow(9, MOB, `3.70,${rowStun(START_MS, END_MS, { kind: "=stun" })}`)]);
+    expect(j.now.stun?.sourceId).toBe("bolas");
   });
 });
 
