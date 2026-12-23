@@ -21,7 +21,9 @@ const PAUSE_REQUEST = 35
 const ANY_TICK = 0xffffffff
 const MAX_TICKS = 8
 const TICKS_PER_MS = 60 / 1000
-const CENTRED = 0.5 // starting phase that keeps display jitter from alternating 0 and 2 ticks
+// Starting halfway between 1/3 and 1/2 keeps tick boundaries away from 60, 120, 180 and 240 Hz
+// display timestamps. Starting at exactly 1/2 can turn tiny timing errors into 8 and 25 ms gaps.
+const START_PHASE = 5 / 12
 
 const TAP_POINTER = 0xffff
 const LEFT_X = 345, RIGHT_X = 615, TARGET_Y = 290
@@ -63,7 +65,7 @@ export function start(canvas, report, startPaused = false) {
 
   let raf = 0
   let last = -1 // timestamp of the last clock frame, or -1 to start without elapsed time
-  let phase = CENTRED // fractional ticks
+  let phase = START_PHASE // fractional ticks
 
   let queue = Promise.resolve() // revisions change one at a time, in order
 
@@ -154,7 +156,7 @@ export function start(canvas, report, startPaused = false) {
   /// The next clock frame only records its time.
   function restartClock() {
     last = -1
-    phase = CENTRED
+    phase = START_PHASE
   }
 
   function wake() {

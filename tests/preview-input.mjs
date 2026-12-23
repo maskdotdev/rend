@@ -500,7 +500,7 @@ test("a new game starts its clock afresh", async (t) => {
     restart();
     page.frame();
     page.calls();
-    page.frame(0.4 * TICK); // almost a whole tick, from the centred phase
+    page.frame(0.4 * TICK); // almost a whole tick, from the starting phase
     restart();
     page.frame(1000);
     page.frame(0.4 * TICK);
@@ -525,6 +525,43 @@ test("captures and exact steps are not caught up, other calls keep the clock", a
   page.frame();
   assert.equal(ticked(page), 1);
 });
+
+const JITTER = [0.5, -0.5, 0.2, -0.3, 0.4, -0.1, -0.4]; // ms, an odd count so it slides over even cadences
+
+/// Ticks of each display frame after the first, from timestamps rounded to 0.1 ms like a browser's.
+function play(page, hz, seconds, jitter = [0]) {
+  const stamp = (i) => Math.round((i * 1000 / hz + jitter[i % jitter.length]) * 10) / 10;
+  page.frame();
+  page.calls();
+  return Array.from({ length: hz * seconds }, (_, i) => {
+    page.frame(stamp(i + 1) - stamp(i));
+    return ticked(page);
+  });
+}
+
+for (const hz of [60, 120, 180, 240]) {
+  for (const [name, jitter] of [["rounded", [0]], ["early", JITTER], ["late", JITTER.map((ms) => -ms)]]) {
+    test(`${hz} Hz with ${name} timestamps draws one tick every ${hz / 60} frames`, async (t) => {
+      const ticks = play(await open(t), hz, 10, jitter);
+      const drawn = ticks.flatMap((count, i) => count ? [i] : []);
+      const intervals = new Set(drawn.slice(1).map((frame, i) => frame - drawn[i]));
+      assert.deepEqual([...intervals], [hz / 60]);
+      assert.equal(Math.max(...ticks), 1);
+      assert.equal(drawn.length, 600);
+    });
+  }
+}
+
+for (const hz of [30, 50, 59.94, 75, 90, 100, 119.88, 144, 165]) {
+  test(`${hz} Hz keeps real time without uneven bunching`, async (t) => {
+    let total = 0;
+    for (const [i, count] of play(await open(t), hz, 60, JITTER).entries()) {
+      total += count;
+      assert.ok(Math.abs(total - (i + 1) * 60 / hz) < 1, `frame ${i}: ${total} ticks`);
+      assert.ok(count <= Math.ceil(60 / hz), `frame ${i}: ${count} at once`);
+    }
+  });
+}
 
 // Loading
 
