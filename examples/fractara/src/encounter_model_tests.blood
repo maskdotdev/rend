@@ -1,0 +1,339 @@
+namespace fractara
+
+// Every order in which one encounter's taps, answers, repeats and lost links can meet.
+//
+// The client is the live game: every step is a real `simulate` call, and only checkpoint words
+// pass from one call to the next. The server and the wire are modelled. The wire numbers each
+// fact once and delivers in order, but may repeat any fact it has already delivered.
+//
+// Play starts online, beside a foe or beside its drop. From there the bounds are three requests,
+// with reconnects and resets among them, and one lost link. A replaced request is either served
+// before its replacement or lost.
+
+priv const MEET_ASKS: u32 = 3
+priv const MEET_HERO: u32 = 71
+priv const MEET_FOE: u32 = 72
+priv const MEET_LOOT: u32 = 73
+priv const MEET_MOTES: u32 = 24
+priv const MEET_REFUSAL: u32 = 9
+/// As many ticks as one call can pass, so a stun can wear off in one step.
+priv const MEET_STUN: u32 = 8
+
+@derive(Copy, Eq, Hash)
+priv struct Mail { tag: u32 = 0, value: u32 = 0, aux: u32 = 0 }
+
+@derive(Copy, Eq)
+priv enum Move {
+    Key { key: u32 }, TapOverlap, Reset, StunEnds,
+    /// The server answers the newest request, or refuses it.
+    Serve, Refuse,
+    Deliver, Repeat { fact: u32 },
+    /// The link drops, either between answers or after the server acted but before it could say so.
+    Cut, CutAnswer,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Broken { Nothing, Crash, Echo, Request }
+
+@derive(Copy, Eq, Hash)
+priv struct Meeting {
+    saved: [u32; 32], mail: [Mail; 32], sent: u32 = 0, read: u32 = 0,
+    phase: u32 = 0, online: bool = true, cut: bool = false, served: u32 = 0, paid: u32 = 0,
+    /// `waiting` is worked out from requests and facts, never from the client's `pending`.
+    waiting: bool = false, credited: u32 = 0, broken: Broken = Broken.Nothing
+}
+
+/// Planted bugs. Each one still runs the real game, then spoils its checkpoint or its mail.
+@derive(Copy, Eq)
+priv enum Slip { None, HearsTwice, PanelDropsWait, PaysEarly, AddsTotals }
+
+@derive(Copy)
+priv struct Encounter { slip: Slip }
+
+priv fn Meeting.client(m: Meeting) -> State {
+    let loaded = try load_state(m.saved)
+    match loaded { .Ok(s) => s, .Err(_) => State {} }
+}
+
+/// One real frame without drawing.
+priv fn Meeting.call(mut m: Meeting, ticks: u32, op: u32, x: u32 = 0, y: u32 = 0, aux: u32 = 0) {
+    let input: [u32; 40] = [0; 40]
+    let request: [u32; 8] = [FRAME_ABI, ticks, op, x, y, aux, m.saved[1], 0]
+    for i in 0..8 { input[i] = request[i] }
+    for i in 0..32 { input[i + 8] = m.saved[i] }
+    let output: [u32; 40] = [0; 40]
+    if simulate(input, mut output) != 1 { m.broken = Broken.Crash }
+    for i in 0..32 { m.saved[i] = output[i] }
+}
+
+priv fn Meeting.hear(mut m: Meeting, fact: u32, number: u32) {
+    let f = m.mail[fact.to_u64()]
+    m.call(0, OP_FACT, number * FACT_TAGS + f.tag, f.value, f.aux)
+}
+
+priv fn Meeting.say(mut m: Meeting, tag: u32, value: u32 = 0, aux: u32 = 0) {
+    m.mail[m.sent.to_u64()] = Mail { tag, value, aux }
+    m.sent += 1
+}
+
+/// What a new connection hears. A throw requires Bolas in the bag.
+priv fn Meeting.snapshot(mut m: Meeting) {
+    m.say(FACT_HERO, MEET_HERO, 12)
+    if m.phase < FOE_DEFEATED {
+        m.say(FACT_INVENTORY, 3, 0)
+        m.say(FACT_MOB, MEET_FOE, 8)
+        m.say(FACT_HEALTH, 40, 40)
+    }
+    if m.phase == FOE_STUNNED { m.say(FACT_STUNNED, MEET_FOE, MEET_STUN) }
+    if m.phase == FOE_DEFEATED { m.say(FACT_DROP, MEET_LOOT, MEET_MOTES) }
+    m.say(FACT_BAG, if m.phase == FOE_COLLECTED { MEET_MOTES } else { 0 })
+    m.say(FACT_READY, 6)
+}
+
+/// The server alone decides a stun, a kill or a payout. Late news follows under new numbers.
+priv fn Meeting.serve(mut m: Meeting) {
+    let s = m.client()
+    m.served = s.serial
+    if s.pending >= ASK_RECONNECT {
+        m.online = true
+        m.say(FACT_CONNECTING)
+        if s.pending == ASK_RESET {
+            m.phase = FOE_READY
+            m.say(FACT_CLEAR)
+        }
+        m.snapshot()
+        return
+    }
+    // A request into a dead link is lost. The offline fact is already in the mail.
+    if !m.online { return }
+    if s.pending == ASK_THROW && s.target == MEET_FOE && m.phase < FOE_DEFEATED {
+        m.phase = FOE_STUNNED
+        m.say(FACT_STUNNED, MEET_FOE, MEET_STUN)
+    } else if s.pending == ASK_ATTACK && s.target == MEET_FOE && m.phase == FOE_STUNNED {
+        m.phase = FOE_DEFEATED
+        m.say(FACT_DROP, MEET_LOOT, MEET_MOTES)
+        m.say(FACT_MOB, MEET_FOE, 8)
+        m.say(FACT_HEALTH, 11, 40)
+    } else if s.pending == ASK_PICKUP && s.target == MEET_LOOT && m.phase == FOE_DEFEATED {
+        m.phase = FOE_COLLECTED
+        m.paid += 1
+        m.say(FACT_BAG, MEET_MOTES)
+        m.say(FACT_DROP, MEET_LOOT, MEET_MOTES)
+    } else {
+        m.say(FACT_REJECT, MEET_REFUSAL)
+    }
+}
+
+priv fn Meeting.lose_link(mut m: Meeting) {
+    m.online = false
+    m.cut = true
+    m.say(FACT_OFFLINE, 3)
+}
+
+/// The furthest phase the delivered mail has reported for this world.
+priv fn Meeting.told(m: Meeting) -> u32 {
+    let far = FOE_READY
+    for i in 0..m.read.to_u64() {
+        let f = m.mail[i]
+        let phase = match f.tag {
+            FACT_STUNNED => FOE_STUNNED,
+            FACT_DROP => FOE_DEFEATED,
+            FACT_BAG => if f.value != 0 { FOE_COLLECTED } else { FOE_READY },
+            _ => FOE_READY,
+        }
+        far = if f.tag == FACT_CLEAR { FOE_READY } else { std.num.max(far, phase) }
+    }
+    far
+}
+
+/// Whether a new fact ends the wait for `request`.
+priv fn Mail.answers(f: Mail, request: u32) -> bool {
+    match f.tag {
+        FACT_CLEAR | FACT_READY | FACT_OFFLINE | FACT_REJECT => true,
+        FACT_STUNNED => request == ASK_THROW,
+        FACT_DROP => request == ASK_THROW || request == ASK_ATTACK,
+        FACT_BAG => f.value != 0 && request < ASK_RECONNECT,
+        _ => false,
+    }
+}
+
+/// Judges a new request, and counts each pickup the client reports as collected.
+priv fn Meeting.judge(mut next: Meeting, m: Meeting) {
+    let old = m.client()
+    let s = next.client()
+    if old.pending == ASK_PICKUP && s.pending == 0 && s.feedback == TOLD_COLLECTED { next.credited += 1 }
+    if s.serial == old.serial { return }
+    next.waiting = true
+    let fits = match s.pending {
+        ASK_THROW | ASK_ATTACK => !m.waiting && m.told() < FOE_DEFEATED && s.target == MEET_FOE,
+        ASK_PICKUP => !m.waiting && m.told() == FOE_DEFEATED && s.target == MEET_LOOT,
+        _ => s.pending > old.pending && s.target == 0,
+    }
+    if s.serial != old.serial + 1 || !fits { next.broken = Broken.Request }
+}
+
+/// Checkpoint words: 2 bag, 8 pending, 9 target.
+priv fn Encounter.spoil(e: Encounter, m: Meeting, mut next: Meeting) {
+    let old = m.client()
+    let s = next.client()
+    match e.slip {
+        .PanelDropsWait => {
+            if s.panel != old.panel && old.pending == ASK_PICKUP {
+                next.saved[8] = 0
+                next.saved[9] = 0
+            }
+        },
+        .PaysEarly => { if s.pending == ASK_PICKUP { next.saved[2] = MEET_MOTES } },
+        .AddsTotals => {
+            if next.read != m.read && m.mail[m.read.to_u64()].tag == FACT_BAG { next.saved[2] = old.bag + s.bag }
+        },
+        _ => {},
+    }
+}
+
+impl verify.Model<Meeting, Move> for Encounter {
+    fn init(_e: Self, mut out: Vec<Meeting>) {
+        for phase in [FOE_READY, FOE_DEFEATED] {
+            let m = Meeting { saved: [0; 32], mail: [Mail {}; 32], phase }
+            m.snapshot()
+            while m.read < m.sent {
+                m.read += 1
+                m.hear(m.read - 1, m.read)
+            }
+            out.push(m)
+        }
+    }
+    fn actions(_e: Self, m: Meeting, mut out: Vec<Move>) {
+        let s = m.client()
+        let views: [u32; 4] = ['T', 'I', '2', KEY_ESCAPE]
+        let asks: [u32; 4] = ['B', 'A', 'P', 'C']
+        for key in views { out.push(Move.Key { key }) }
+        out.push(Move.TapOverlap)
+        if s.serial < MEET_ASKS {
+            for key in asks { out.push(Move.Key { key }) }
+            out.push(Move.Reset)
+        }
+        if s.phase == FOE_STUNNED { out.push(Move.StunEnds) }
+        let unserved = s.serial != m.served
+        let refusable = unserved && s.pending < ASK_RECONNECT && m.online
+        if unserved { out.push(Move.Serve) }
+        if refusable { out.push(Move.Refuse) }
+        if m.online && !m.cut {
+            out.push(Move.Cut)
+            if refusable { out.push(Move.CutAnswer) }
+        }
+        if m.read < m.sent { out.push(Move.Deliver) }
+        for fact in 0..m.read { out.push(Move.Repeat { fact }) }
+    }
+    fn step(e: Self, m: Meeting, act: Move) -> Option<Meeting> {
+        let next = m
+        let s = m.client()
+        match act {
+            .Key { key } => next.call(0, OP_KEY, key),
+            .TapOverlap => {
+                let at = bounds(s, OVERLAP)
+                let x = (at.x + at.w / 2).to_u32()
+                let y = (at.y + at.h / 2).to_u32()
+                next.call(0, FRAME_PRESS, x, y, 7)
+                next.call(0, FRAME_RELEASE, x, y, 7)
+            },
+            .Reset => next.call(0, OP_RESET),
+            .StunEnds => next.call(MEET_STUN, 0),
+            .Serve => next.serve(),
+            .Refuse => {
+                next.served = s.serial
+                next.say(FACT_REJECT, MEET_REFUSAL)
+            },
+            .Deliver => {
+                next.read += 1
+                next.hear(m.read, next.read)
+                if m.mail[m.read.to_u64()].answers(s.pending) { next.waiting = false }
+            },
+            .Repeat { fact } => {
+                next.hear(fact, if e.slip == Slip.HearsTwice { s.receipt + 1 } else { fact + 1 })
+                if next.saved != m.saved { next.broken = Broken.Echo }
+            },
+            .Cut => next.lose_link(),
+            .CutAnswer => {
+                next.serve()
+                next.mail = m.mail
+                next.sent = m.sent
+                next.lose_link()
+            },
+        }
+        e.spoil(m, mut next)
+        next.judge(m)
+        .Some(next)
+    }
+    fn check(_e: Self, m: Meeting, mut broken: Vec<verify.FailureId>) {
+        let s = m.client()
+        let told = m.told()
+        // A stun may also wear off on the local clock.
+        let phase_fits = s.phase == told || (told == FOE_STUNNED && s.phase == FOE_READY)
+        let bag: u32 = if told == FOE_COLLECTED { MEET_MOTES } else { 0 }
+        let ground: u32 = if told == FOE_DEFEATED { MEET_MOTES } else { 0 }
+        let settled = m.served == s.serial && m.read == m.sent
+        for law in [
+            ("every call succeeds", m.broken != Broken.Crash),
+            ("a repeat changes nothing", m.broken != Broken.Echo),
+            ("one request at a time", m.broken != Broken.Request && (s.pending != 0) == m.waiting),
+            ("the world is what the mail says", phase_fits && s.bag == bag && s.ground == ground),
+            ("one credit for each payout", m.credited <= m.paid),
+            ("every wait ends", !settled || s.pending == 0),
+        ] {
+            if !law.1 { broken.push(verify.FailureId.invariant(law.0, verify.FailureKind.Custom("law"))) }
+        }
+    }
+}
+
+test "no order of taps, answers, repeats and lost links breaks an encounter" {
+    let spec = verify.spec<Encounter, Meeting, Move>(Encounter { slip: Slip.None })
+    let space = spec.explore(.{ name: "encounter" })
+    assert space.is_exhausted()
+
+    // The laws would also hold if nothing ever happened, so look for the hard cases.
+    let seen: [bool; 8] = [false; 8]
+    for i in 0..space.states_len() {
+        let .Some(m) = space.get_cloned(i) else { return assert false }
+        let s = m.client()
+        let cases: [bool; 8] = [
+            // Items opened during a pickup, and the picker opened over the drop.
+            s.pending == ASK_PICKUP && s.panel == BAG,
+            s.panel == CHOOSER && s.phase == FOE_DEFEATED,
+            // Another throw after the stun wore off here.
+            s.pending == ASK_THROW && s.phase == FOE_READY && m.told() == FOE_STUNNED,
+            // A refused pickup leaves the drop.
+            s.error == MEET_REFUSAL && s.pending == 0 && s.ground != 0,
+            // Paid, but the answer was lost. Then a snapshot tells of it, without a second credit.
+            s.status == OFFLINE && m.paid == 1 && s.bag == 0,
+            m.paid == 1 && m.credited == 0 && s.bag != 0,
+            // Collected, then told the same total by a reconnect.
+            m.credited == 1 && s.bag != 0 && s.feedback == TOLD_RECONNECTED,
+            // Collected, then given a fresh world.
+            m.credited == 1 && s.bag == 0 && s.mob != 0,
+        ]
+        for c in 0..8 { if cases[c] { seen[c] = true } }
+    }
+    for c in 0..8 { assert seen[c] }
+}
+
+/// The law a planted bug breaks, and the shortest play that shows it.
+priv fn caught(slip: Slip) -> (str, Vec<Move>) {
+    let spec = verify.spec<Encounter, Meeting, Move>(Encounter { slip })
+    match spec.try_explore(.{ name: "encounter" }).verdict {
+        verify.Proof.Violated { id, witness: verify.Witness.Trace { steps, .. }, .. } => (id.op, steps),
+        _ => ("", []),
+    }
+}
+
+test "planted bugs are caught by their shortest play" {
+    let pickup = Move.Key { key: 'P' }
+    assert caught(Slip.HearsTwice) == ("a repeat changes nothing", [Move.Repeat { fact: 0 }])
+    assert caught(Slip.PanelDropsWait) == ("one request at a time", [pickup, Move.Key { key: 'I' }])
+    assert caught(Slip.PaysEarly) == ("the world is what the mail says", [pickup])
+    // The payout is on its way during a reconnect, whose snapshot tells the same total again.
+    assert caught(Slip.AddsTotals) == ("the world is what the mail says", [
+        pickup, Move.Serve, Move.Key { key: 'C' }, Move.Serve,
+        Move.Deliver, Move.Deliver, Move.Deliver, Move.Deliver, Move.Deliver,
+    ])
+}
