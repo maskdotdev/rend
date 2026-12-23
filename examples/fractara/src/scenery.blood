@@ -1,0 +1,825 @@
+namespace fractara
+
+// The world behind the interface, back to front. Everything is a pure integer function of the
+// state, so a replayed tick draws the same frame. Motion that waits on the server loops on the
+// tick. Outcomes start from `feedback` and its age, and are never drawn before the server's word.
+// The package is one namespace, so every helper here starts with `world_`.
+
+/// The HUD gets the rest of the 1024 packet canvas.
+priv const WORLD_PACKETS: u32 = 300
+
+priv const WORLD_WHITE: u32 = 0xffffffff
+priv const WORLD_PEARL: u32 = 0xfff6dcff
+priv const WORLD_GOLD: u32 = 0xffcb66ff
+priv const WORLD_TEAL: u32 = 0x5fe3d6ff
+priv const WORLD_CORAL: u32 = 0xff7363ff
+priv const WORLD_RIFT: u32 = 0xa474ffff
+priv const WORLD_MOON: u32 = 0x9dbdffff
+priv const WORLD_NIGHT: u32 = 0x050a1cff
+
+// Values of State.pending and State.feedback.
+priv const WORLD_ASK_BOLAS: u32 = 1
+priv const WORLD_ASK_ATTACK: u32 = 2
+priv const WORLD_ASK_PICKUP: u32 = 3
+priv const WORLD_THROWN: u32 = 1
+priv const WORLD_KILLED: u32 = 2
+priv const WORLD_COLLECTED: u32 = 3
+priv const WORLD_RETURNED: u32 = 4
+priv const WORLD_REJECTED: u32 = 5
+
+// Values of State.phase.
+priv const WORLD_STUNNED: u32 = 1
+priv const WORLD_DEFEATED: u32 = 2
+
+// Effect lengths in ticks, 60 to the second.
+priv const WORLD_FLIGHT: u32 = 12
+priv const WORLD_IMPACT: u32 = 34
+priv const WORLD_SLASH: u32 = 22
+priv const WORLD_DYING: u32 = 36
+priv const WORLD_BURST: u32 = 56
+priv const WORLD_TOSS: u32 = 22
+priv const WORLD_BOUNCE: u32 = 12
+priv const WORLD_GATHER: u32 = 26
+priv const WORLD_REWARD: u32 = 64
+priv const WORLD_STUN_ENDS: u32 = 90
+
+/// From an actor's middle down to where it stands, inside the sprite's padding.
+priv const WORLD_FEET: i32 = 70
+
+priv const WORLD_HERO_ART: rend.Rect = rend.Rect { x: 0, y: 0, w: 160, h: 192 }
+priv const WORLD_FOE_ART: rend.Rect = rend.Rect { x: 160, y: 0, w: 160, h: 160 }
+priv const WORLD_LOOT_ART: rend.Rect = rend.Rect { x: 320, y: 0, w: 112, h: 112 }
+priv const WORLD_BOLAS_ART: rend.Rect = rend.Rect { x: 432, y: 0, w: 112, h: 112 }
+priv const WORLD_SWORD_ART: rend.Rect = rend.Rect { x: 544, y: 0, w: 112, h: 112 }
+priv const WORLD_OLIVE: rend.Rect = rend.Rect { x: 320, y: 112, w: 160, h: 144 }
+priv const WORLD_BERRY: rend.Rect = rend.Rect { x: 480, y: 112, w: 160, h: 144 }
+priv const WORLD_SHRUB: rend.Rect = rend.Rect { x: 640, y: 112, w: 96, h: 96 }
+priv const WORLD_ROCK: rend.Rect = rend.Rect { x: 736, y: 112, w: 96, h: 96 }
+priv const WORLD_CAPS: rend.Rect = rend.Rect { x: 832, y: 112, w: 96, h: 96 }
+
+/// Plants bend in rows this many atlas pixels high.
+priv const WORLD_ROW: u32 = 24
+
+// Tints put the far scrub under moonlight and turn the nearest plants into a dark frame.
+priv const WORLD_FAR: u32 = 0x93a8ccff
+priv const WORLD_NEAR: u32 = 0xc9d4eaff
+priv const WORLD_FRAME: u32 = 0x7f90b8ff
+
+/// Decoration standing at `x`, `y`. `bend` is how far the wind pushes its crown, 0 for stone.
+@derive(Copy, Eq)
+priv struct WorldProp { art: rend.Rect, x: i32, y: i32, w: i32, bend: i32, tint: u32 }
+
+@derive(Copy, Eq)
+priv struct WorldSpot { x: i32, y: i32 }
+
+// Sorted by y. Both keep clear of the encounter in the middle of the path.
+priv const WORLD_WIDE_PROPS: [WorldProp; 13] = [
+    WorldProp { art: WORLD_ROCK, x: 262, y: 206, w: 40, bend: 0, tint: WORLD_FAR },
+    WorldProp { art: WORLD_BERRY, x: 806, y: 214, w: 118, bend: 3, tint: WORLD_FAR },
+    WorldProp { art: WORLD_OLIVE, x: 152, y: 236, w: 136, bend: 3, tint: WORLD_FAR },
+    WorldProp { art: WORLD_SHRUB, x: 728, y: 238, w: 54, bend: 2, tint: WORLD_FAR },
+    WorldProp { art: WORLD_SHRUB, x: 74, y: 318, w: 76, bend: 2, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_ROCK, x: 872, y: 330, w: 82, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_CAPS, x: 816, y: 346, w: 42, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_CAPS, x: 196, y: 372, w: 50, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_ROCK, x: 150, y: 384, w: 62, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_SHRUB, x: 790, y: 440, w: 84, bend: 3, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_SHRUB, x: 128, y: 474, w: 100, bend: 3, tint: WORLD_FRAME },
+    WorldProp { art: WORLD_BERRY, x: 930, y: 488, w: 208, bend: 5, tint: WORLD_FRAME },
+    WorldProp { art: WORLD_OLIVE, x: 18, y: 502, w: 216, bend: 5, tint: WORLD_FRAME },
+]
+
+priv const WORLD_TALL_PROPS: [WorldProp; 13] = [
+    WorldProp { art: WORLD_ROCK, x: 112, y: 224, w: 34, bend: 0, tint: WORLD_FAR },
+    WorldProp { art: WORLD_BERRY, x: 350, y: 246, w: 112, bend: 3, tint: WORLD_FAR },
+    WorldProp { art: WORLD_OLIVE, x: 34, y: 262, w: 128, bend: 3, tint: WORLD_FAR },
+    WorldProp { art: WORLD_SHRUB, x: 330, y: 266, w: 44, bend: 2, tint: WORLD_FAR },
+    WorldProp { art: WORLD_SHRUB, x: 22, y: 398, w: 64, bend: 2, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_CAPS, x: 368, y: 408, w: 40, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_ROCK, x: 362, y: 520, w: 74, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_CAPS, x: 74, y: 556, w: 46, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_ROCK, x: 30, y: 572, w: 66, bend: 0, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_SHRUB, x: 306, y: 640, w: 74, bend: 3, tint: WORLD_NEAR },
+    WorldProp { art: WORLD_SHRUB, x: 104, y: 716, w: 88, bend: 3, tint: WORLD_FRAME },
+    WorldProp { art: WORLD_BERRY, x: 372, y: 742, w: 184, bend: 5, tint: WORLD_FRAME },
+    WorldProp { art: WORLD_OLIVE, x: 14, y: 756, w: 190, bend: 5, tint: WORLD_FRAME },
+]
+
+/// Firefly homes in thousandths of the stage, away from faces and buttons.
+priv const WORLD_FIREFLIES: [WorldSpot; 16] = [
+    WorldSpot { x: 70, y: 560 }, WorldSpot { x: 168, y: 690 }, WorldSpot { x: 236, y: 505 }, WorldSpot { x: 118, y: 385 },
+    WorldSpot { x: 290, y: 780 }, WorldSpot { x: 402, y: 730 }, WorldSpot { x: 318, y: 300 }, WorldSpot { x: 498, y: 246 },
+    WorldSpot { x: 610, y: 775 }, WorldSpot { x: 700, y: 296 }, WorldSpot { x: 748, y: 640 }, WorldSpot { x: 812, y: 520 },
+    WorldSpot { x: 884, y: 400 }, WorldSpot { x: 926, y: 610 }, WorldSpot { x: 846, y: 742 }, WorldSpot { x: 530, y: 700 },
+]
+
+/// Unit vectors scaled to 100, 30 degrees apart.
+priv const WORLD_RAYS: [WorldSpot; 12] = [
+    WorldSpot { x: 0, y: -100 }, WorldSpot { x: 50, y: -87 }, WorldSpot { x: 87, y: -50 }, WorldSpot { x: 100, y: 0 },
+    WorldSpot { x: 87, y: 50 }, WorldSpot { x: 50, y: 87 }, WorldSpot { x: 0, y: 100 }, WorldSpot { x: -50, y: 87 },
+    WorldSpot { x: -87, y: 50 }, WorldSpot { x: -100, y: 0 }, WorldSpot { x: -87, y: -50 }, WorldSpot { x: -50, y: -87 },
+]
+
+/// Paints the world. Call it before the HUD, on a fresh canvas.
+pub fn scenery(s: State, mut c: rend.Canvas) {
+    let stage = world_stage(s)
+    let hero = world_middle(bounds(s, HERO))
+    let foe = world_middle(bounds(s, FOE))
+    let loot = world_middle(bounds(s, LOOT))
+    let ground = hero.y + WORLD_FEET
+
+    world_backdrop(mut c, stage)
+    world_light(mut c, s, stage, hero, foe)
+    world_props(mut c, s, 0 - 4096, ground)
+    world_haze(mut c, s, foe)
+
+    world_marks(mut c, s, hero, foe, loot)
+    if world_has_loot(s) { world_loot(mut c, s, loot) }
+    world_foe(mut c, s, foe)
+    if s.hero != 0 { world_hero(mut c, s, hero, foe) }
+
+    world_props(mut c, s, ground, 4096)
+    world_leaves(mut c, s.tick, stage)
+    world_vignette(mut c, stage)
+    world_fireflies(mut c, s.tick, stage)
+    world_outcome(mut c, s, hero, foe, loot)
+    if s.status != ONLINE {
+        c.solid(stage, rend.fade(WORLD_NIGHT, 400 + world_swell(s.tick, 0, 180) / 10))
+    }
+}
+
+// ---- What the state shows ----
+
+priv fn world_has_foe(s: State) -> bool { s.mob != 0 && s.phase < WORLD_DEFEATED }
+
+priv fn world_has_loot(s: State) -> bool { s.loot != 0 && s.ground != 0 && s.phase == WORLD_DEFEATED }
+
+priv fn world_stunned(s: State) -> bool { world_has_foe(s) && s.phase == WORLD_STUNNED && s.stun != 0 }
+
+/// The latest server answer was `kind`, less than `life` ticks ago.
+priv fn world_recent(s: State, kind: u32, life: u32) -> bool { s.feedback == kind && s.age < life }
+
+/// How strongly to mark an actor. A press on the overlap or in the chooser lights whom it means.
+priv fn world_emphasis(s: State, handle: u32, control: u32, choice: u32) -> u32 {
+    if s.held == control || s.held == choice { return 1000 }
+    if handle != 0 && s.selected == handle { return 1000 }
+    if s.held == OVERLAP || s.panel == CHOOSER { return 720 }
+    230 + world_swell(s.tick, control * 40, 150) / 12
+}
+
+// ---- Setting ----
+
+priv fn world_stage(s: State) -> rend.Area {
+    if s.tall { rend.Area { x: 0, y: 0, w: 390, h: 844 } } else { rend.Area { x: 0, y: 0, w: 960, h: 540 } }
+}
+
+/// The map is painted 16 by 9. A tall stage shows its middle instead of squeezing it.
+priv fn world_backdrop(mut c: rend.Canvas, stage: rend.Area) {
+    let w = std.num.max(stage.w, stage.h * 16 / 9)
+    c.backdrop(rend.Area { x: (stage.w - w) / 2, y: 0, w, h: stage.h }, WORLD_WHITE)
+}
+
+/// Moonlight from the upper left, and a warm clearing that seats the two actors together.
+priv fn world_light(mut c: rend.Canvas, s: State, stage: rend.Area, hero: WorldSpot, foe: WorldSpot) {
+    let breath = world_swell(s.tick, 0, 420)
+    c.glow(world_at(stage.w / 5, stage.h / 6, stage.w, stage.h), rend.fade(WORLD_MOON, 150 + breath / 25))
+    let x = (hero.x + foe.x) / 2
+    let y = hero.y + WORLD_FEET
+    c.glow(world_at(x, y - 10, 430, 210), rend.fade(WORLD_GOLD, 170 + breath / 20))
+    c.glow(world_at(x, y, 300, 96), rend.fade(WORLD_PEARL, 130))
+}
+
+priv fn world_props(mut c: rend.Canvas, s: State, above: i32, below: i32) {
+    for i in 0..WORLD_WIDE_PROPS.len() {
+        let p = if s.tall { WORLD_TALL_PROPS[i] } else { WORLD_WIDE_PROPS[i] }
+        if p.y >= above && p.y < below { world_prop(mut c, s.tick, p) }
+    }
+}
+
+/// A plant leans in rows, more towards its crown. The gust crosses the stage from left to right.
+priv fn world_prop(mut c: rend.Canvas, tick: u32, p: WorldProp) {
+    let h = p.w * p.art.h.to_i32() / p.art.w.to_i32()
+    c.glow(world_at(p.x + p.w / 12, p.y - h / 14, p.w * 5 / 4, p.w * 2 / 5), rend.fade(WORLD_NIGHT, 780))
+    let from = WorldSpot { x: p.x - p.w / 2, y: p.y - h }
+    if p.bend == 0 {
+        c.sprite(rend.Area { x: from.x, y: from.y, w: p.w, h }, p.art, p.tint)
+        return
+    }
+    let lag = (1200 - p.x).to_u32() / 4
+    let lean = world_wave(tick, lag, 300, p.bend * 100) + world_wave(tick, lag * 2, 116, p.bend * 30)
+    let rows = p.art.h / WORLD_ROW
+    for row in 0..rows {
+        let top = h * row.to_i32() / rows.to_i32()
+        let end = h * (row + 1).to_i32() / rows.to_i32()
+        let up = (rows - row - 1).to_i32()
+        let reach = (rows * rows * 100).to_i32()
+        c.sprite(
+            rend.Area { x: from.x + lean * up * up / reach, y: from.y + top, w: p.w, h: end - top },
+            rend.Rect { x: p.art.x, y: p.art.y + row * WORLD_ROW, w: p.art.w, h: WORLD_ROW }, p.tint)
+    }
+}
+
+/// Violet breath of the rift where the Skitterer came through. It thins once the foe is gone.
+priv fn world_haze(mut c: rend.Canvas, s: State, foe: WorldSpot) {
+    let level: u32 = if world_has_foe(s) { 1000 } else { 420 }
+    for i in 0..5u32 {
+        let n = i.to_i32()
+        let x = foe.x + 14 + (n - 2) * 40 + world_wave(s.tick, i * 131, 640 + i * 60, 26)
+        let y = foe.y + WORLD_FEET - 22 - n % 2 * 34 + world_wave(s.tick, i * 97, 460, 7)
+        let ink = rend.fade(WORLD_RIFT, (130 + world_swell(s.tick, i * 77, 380) / 8) * level / 1000)
+        c.glow(world_at(x, y, 170 - n * 10, 74 - n * 4), ink)
+    }
+    for i in 0..6u32 {
+        let age = world_cycle(s.tick, i * 47, 282)
+        let x = foe.x + world_ray(i * 5).x * 7 / 10 + world_wave(s.tick, i * 31, 130, 6)
+        let y = foe.y + WORLD_FEET - age.to_i32() / 2
+        world_mote(mut c, x, y, 3, WORLD_RIFT, world_hump(age, 282) * level / 1400)
+    }
+}
+
+/// Loose leaves ride the same wind and fade before they land.
+priv fn world_leaves(mut c: rend.Canvas, tick: u32, stage: rend.Area) {
+    for i in 0..6u32 {
+        let age = world_cycle(tick, i * 263, 1578)
+        if age < 640 {
+            let n = i.to_i32()
+            let t = age.to_i32()
+            let x = stage.w * (n * 17 - 8) / 100 + t * 2 / 5 + world_wave(tick, i * 41, 170, 14)
+            let y = stage.h * (18 + n * 7 % 22) / 100 + t * 9 / 20 + world_wave(tick, i * 23, 110, 5)
+            let w = 5 + world_wave(tick, i * 19, 64, 3)
+            let ink: u32 = if i % 3 == 0 { 0xd98f9cff } else { 0x9db37cff }
+            c.ellipse(world_at(x, y, w, 4), rend.fade(ink, world_hump(age, 640) * 4 / 5))
+        }
+    }
+}
+
+/// Night closes in from the corners, which also quiets the ground under the interface.
+priv fn world_vignette(mut c: rend.Canvas, stage: rend.Area) {
+    let ink = rend.fade(WORLD_NIGHT, 620)
+    for x in [0i32, stage.w] {
+        for y in [0i32, stage.h] { c.glow(world_at(x, y, stage.w * 6 / 5, stage.h * 11 / 10), ink) }
+    }
+}
+
+priv fn world_fireflies(mut c: rend.Canvas, tick: u32, stage: rend.Area) {
+    for i in 0..WORLD_FIREFLIES.len() {
+        let n = i.to_u32()
+        let home = WORLD_FIREFLIES[i]
+        let x = stage.w * home.x / 1000 + world_wave(tick, n * 71, 520 + n * 34, 24)
+        let y = stage.h * home.y / 1000 + world_wave(tick, n * 113, 390 + n * 26, 15)
+        let ink = if n % 4 == 3 { WORLD_TEAL } else { WORLD_GOLD }
+        let size = if n % 3 == 0 { 4 } else { 3 }
+        world_mote(mut c, x, y, size, ink, world_swell(tick, n * 53, 190 + n * 14) * 9 / 10)
+    }
+}
+
+// ---- Selection ----
+
+/// Marks lie on the ground under the actors. Where two reaches cross, a glint says a tap must choose.
+priv fn world_marks(mut c: rend.Canvas, s: State, hero: WorldSpot, foe: WorldSpot, loot: WorldSpot) {
+    if s.hero != 0 { world_mark(mut c, s.tick, hero, 126, WORLD_TEAL, world_emphasis(s, s.hero, HERO, CHOOSE_HERO)) }
+    let has_loot = world_has_loot(s)
+    if has_loot {
+        world_mark(mut c, s.tick, loot, 118, WORLD_GOLD, world_emphasis(s, s.loot, LOOT, CHOOSE_OTHER))
+    } else if world_has_foe(s) {
+        world_mark(mut c, s.tick, foe, 146, WORLD_CORAL, world_emphasis(s, s.mob, FOE, CHOOSE_OTHER))
+    } else {
+        return
+    }
+    if s.hero == 0 { return }
+    let other = if has_loot { loot } else { foe }
+    let x = (hero.x + other.x) / 2
+    let chosen = s.held == OVERLAP || s.panel == CHOOSER
+    let level = if chosen { 900 } else { 200 + world_swell(s.tick, 0, 150) / 5 }
+    c.glow(world_at(x, hero.y + WORLD_FEET, 74, 30), rend.fade(WORLD_PEARL, level))
+    if chosen { c.glow(world_at(x, hero.y, 70, 190), rend.fade(WORLD_PEARL, 420)) }
+}
+
+/// A strong mark adds a halo behind the shoulders, which stays visible above an open sheet.
+priv fn world_mark(mut c: rend.Canvas, tick: u32, at: WorldSpot, w: i32, ink: u32, level: u32) {
+    let y = at.y + WORLD_FEET
+    let h = w * 3 / 10
+    c.glow(world_at(at.x, y, w * 3 / 2, h * 3 / 2), rend.fade(ink, level / 2))
+    c.ring(world_at(at.x, y, w, h), rend.fade(ink, level), 46)
+    if level < 700 { return }
+    let pulse = world_swell(tick, 0, 90).to_i32()
+    c.ring(world_at(at.x, y, w * 5 / 4 + pulse / 160, h * 5 / 4 + pulse / 500), rend.fade(ink, level / 3), 22)
+    c.glow(world_at(at.x, at.y - 14, w * 7 / 4, 200), rend.fade(ink, level * 2 / 5))
+    c.ring(world_at(at.x, at.y - 16, w + 26, w + 26), rend.fade(ink, level * 11 / 20), 18)
+    for i in 0..4u32 {
+        let orbit = world_orbit(tick, i * 60, 240, w / 2, h / 2)
+        world_mote(mut c, at.x + orbit.x, y + orbit.y, 4, ink, level)
+    }
+}
+
+// ---- Actors ----
+
+priv fn world_hero(mut c: rend.Canvas, s: State, at: WorldSpot, foe: WorldSpot) {
+    let bolas = s.pending == WORLD_ASK_BOLAS
+    let attack = s.pending == WORLD_ASK_ATTACK
+    if bolas { world_charge(mut c, s.tick, at, WORLD_TEAL) }
+    if attack { world_charge(mut c, s.tick, at, WORLD_GOLD) }
+
+    let step = if world_recent(s, WORLD_KILLED, WORLD_SLASH) {
+        world_lunge(s.age, (foe.x - at.x) / 3)
+    } else if world_recent(s, WORLD_THROWN, WORLD_FLIGHT) {
+        world_fall(s.age, WORLD_FLIGHT).to_i32() / 100
+    } else if world_recent(s, WORLD_REJECTED, WORLD_SLASH) {
+        world_shiver(s.age, WORLD_SLASH)
+    } else if attack {
+        world_wave(s.tick, 0, 8, 1) - 7
+    } else {
+        0
+    }
+    let x = at.x + step
+    world_shadow(mut c, x, at.y + WORLD_FEET, 92)
+    if bolas { world_whirl(mut c, s.tick, at, false) }
+    let breath = if attack { -5 } else { world_wave(s.tick, 0, 190, 2) + 2 }
+    let flash = if world_recent(s, WORLD_COLLECTED, WORLD_REWARD) && s.age >= WORLD_GATHER {
+        world_fall(s.age - WORLD_GATHER, 16) / 3
+    } else {
+        0
+    }
+    let tint: u32 = if s.life == 0 && s.max_life != 0 { 0x77809cff } else { WORLD_WHITE }
+    c.sprite(rend.Area { x: x - 64, y: at.y - 80 - breath, w: 128, h: 160 + breath }, WORLD_HERO_ART, tint, flash)
+    if bolas { world_whirl(mut c, s.tick, at, true) }
+    if attack {
+        let shine = world_swell(s.tick, 0, 24)
+        // Held off the shoulder, so its light leaves the hero's face readable.
+        c.glow(world_at(x + 44, at.y - 62, 96, 96), rend.fade(WORLD_GOLD, 420 + shine / 3))
+        c.sprite(world_at(x + 44, at.y - 64 + world_wave(s.tick, 0, 6, 2), 62, 62), WORLD_SWORD_ART, WORLD_WHITE, shine / 3)
+    }
+}
+
+/// The living foe, or the last moment of a dying one. The custom shader reads `outline` as the stun.
+priv fn world_foe(mut c: rend.Canvas, s: State, at: WorldSpot) {
+    let y = at.y + WORLD_FEET
+    if world_recent(s, WORLD_KILLED, WORLD_DYING) {
+        // Hold a white frame on contact, then stretch away as light.
+        let gone = world_rise(s.age, 6, WORLD_DYING)
+        let thin = 154 - (gone / 14).to_i32()
+        let high = 154 + (gone / 18).to_i32()
+        world_shadow(mut c, at.x, y, thin * 2 / 3)
+        c.sprite(
+            rend.Area { x: at.x - thin / 2 + world_shiver(s.age, 14), y: at.y + 77 - high - (gone / 30).to_i32(), w: thin, h: high },
+            WORLD_FOE_ART, rend.fade(0xe9d8ffff, 1000 - gone), 1000 - gone / 3)
+        return
+    }
+    if !world_has_foe(s) { return }
+
+    world_shadow(mut c, at.x, y, 116)
+    c.glow(world_at(at.x, at.y + 6, 220, 200), rend.fade(WORLD_RIFT, 190 + world_swell(s.tick, 0, 130) / 7))
+    if world_stunned(s) {
+        let hit = world_recent(s, WORLD_THROWN, WORLD_IMPACT) && s.age >= WORLD_FLIGHT
+        let landed = !world_recent(s, WORLD_THROWN, WORLD_FLIGHT)
+        let shake = if hit { world_shiver(s.age - WORLD_FLIGHT, 16) } else { 0 }
+        let flash = if hit { world_fall(s.age - WORLD_FLIGHT, 12) * 4 / 5 } else { 0 }
+        if landed { world_daze(mut c, s, at, false) }
+        c.sprite(world_at(at.x + shake, at.y, 154, 154), WORLD_FOE_ART, WORLD_WHITE, flash, 1000)
+        if landed {
+            c.sprite(world_at(at.x + shake, y - 20, 68, 68), WORLD_BOLAS_ART, WORLD_WHITE)
+            world_daze(mut c, s, at, true)
+        }
+        return
+    }
+    // Now and then it slips half out of phase, leaving a ghost to either side.
+    let slip = world_cycle(s.tick, 0, 260)
+    let reach = (world_hump(slip, 34) / 70).to_i32()
+    let ghost = rend.fade(0xb79bffff, world_hump(slip, 34) * 2 / 5)
+    c.sprite(world_at(at.x - reach, at.y, 154, 154), WORLD_FOE_ART, ghost)
+    c.sprite(world_at(at.x + reach, at.y - 2, 154, 154), WORLD_FOE_ART, ghost)
+    let breath = world_wave(s.tick, 40, 110, 2) + 2
+    c.sprite(rend.Area { x: at.x - 77, y: at.y - 77 - breath, w: 154, h: 154 + breath }, WORLD_FOE_ART, WORLD_WHITE)
+}
+
+/// Sparks circle a stunned head. They flicker when it is about to clear.
+priv fn world_daze(mut c: rend.Canvas, s: State, at: WorldSpot, front: bool) {
+    let blink = s.stun < WORLD_STUN_ENDS && s.stun / 5 % 2 == 0
+    for i in 0..5u32 {
+        let orbit = world_orbit(s.tick, i * 20, 100, 60, 15)
+        if orbit.y >= 0 == front {
+            let level: u32 = if blink { 250 } else if front { 1000 } else { 550 }
+            world_mote(mut c, at.x + orbit.x, at.y - 44 + orbit.y, if front { 6 } else { 4 }, WORLD_GOLD, level)
+        }
+    }
+}
+
+/// The motes hang in their own light. A fresh drop leaps out of the foe and bounces once.
+priv fn world_loot(mut c: rend.Canvas, s: State, at: WorldSpot) {
+    let fresh = world_recent(s, WORLD_KILLED, WORLD_BURST)
+    let landing = WORLD_TOSS + WORLD_BOUNCE
+    let hover = 6 + world_wave(s.tick, 0, 150, 4)
+    let hop = if !fresh {
+        hover
+    } else if s.age >= landing {
+        hover * world_rise(s.age, landing, WORLD_BURST).to_i32() / 1000
+    } else if s.age < WORLD_TOSS {
+        (world_hump(s.age, WORLD_TOSS) * 70 / 1000).to_i32()
+    } else {
+        (world_hump(s.age - WORLD_TOSS, WORLD_BOUNCE) * 16 / 1000).to_i32()
+    }
+    let shown = if fresh { world_rise(s.age, 4, 14) } else { 1000 }
+    let lift = if s.pending == WORLD_ASK_PICKUP { 8 } else { 0 }
+    let pulse = world_swell(s.tick, 0, 120)
+    let y = at.y + 16 - hop - lift
+    world_shadow(mut c, at.x, at.y + WORLD_FEET, 72 - hop / 3)
+    c.glow(world_at(at.x, at.y - 34, 88, 300), rend.fade(WORLD_GOLD, (300 + pulse / 8) * shown / 1000))
+    c.glow(world_at(at.x, y, 190, 170), rend.fade(WORLD_RIFT, (480 + pulse / 4) * shown / 1000))
+    if lift != 0 { world_charge(mut c, s.tick, at, WORLD_GOLD) }
+    c.sprite(world_at(at.x, y, 100, 100), WORLD_LOOT_ART, rend.fade(WORLD_WHITE, shown), pulse / 8)
+    for i in 0..5u32 {
+        let age = world_cycle(s.tick, i * 33, 165)
+        let x = at.x + world_ray(i * 5 + 1).x * 2 / 5 + world_wave(s.tick, i * 29, 90, 4)
+        world_mote(mut c, x, at.y + 40 - age.to_i32() * 2 / 3, 3, WORLD_PEARL, world_hump(age, 165) * shown / 1200)
+    }
+}
+
+// ---- Wind-ups, looping until the server answers ----
+
+/// Light runs in along the ground and gathers in the caster.
+priv fn world_charge(mut c: rend.Canvas, tick: u32, at: WorldSpot, ink: u32) {
+    let y = at.y + WORLD_FEET
+    c.glow(world_at(at.x, at.y + 4, 210, 230), rend.fade(ink, 330 + world_swell(tick, 0, 44) / 4))
+    for i in 0..2u32 {
+        let age = world_cycle(tick, i * 22, 44)
+        let w = 196 - age.to_i32() * 3
+        c.ring(world_at(at.x, y, w, w * 3 / 10), rend.fade(ink, world_hump(age, 44) * 4 / 5), 40)
+    }
+    for i in 0..8u32 {
+        let age = world_cycle(tick, i * 17, 40)
+        let ray = world_ray(i * 5)
+        let left = 40 - age.to_i32()
+        let x = at.x + ray.x * (18 + left * 2) / 100
+        world_mote(mut c, x, at.y - 6 + ray.y * (14 + left * 3 / 2) / 100, 4, ink, world_hump(age, 40))
+    }
+}
+
+/// The bolas circle overhead with a tail of light, half behind the hero and half in front.
+priv fn world_whirl(mut c: rend.Canvas, tick: u32, at: WorldSpot, front: bool) {
+    let period: u32 = 26
+    for i in 0..8u32 {
+        let back = 7 - i
+        let orbit = world_orbit(tick, period - back, period, 58, 17)
+        if orbit.y >= 0 == front {
+            let x = at.x + orbit.x
+            let y = at.y - 60 + orbit.y
+            let size = 44 - back.to_i32() * 3
+            c.glow(world_at(x, y, size, size), rend.fade(WORLD_TEAL, 640 - back * 75))
+            if back == 0 { c.sprite(world_at(x, y, 50, 50), WORLD_BOLAS_ART, WORLD_WHITE) }
+        }
+    }
+}
+
+// ---- Outcomes, once each per answer ----
+
+priv fn world_outcome(mut c: rend.Canvas, s: State, hero: WorldSpot, foe: WorldSpot, loot: WorldSpot) {
+    if world_recent(s, WORLD_THROWN, WORLD_FLIGHT) { world_throw(mut c, s.age, hero, foe) }
+    if world_recent(s, WORLD_THROWN, WORLD_FLIGHT + WORLD_IMPACT) && s.age >= WORLD_FLIGHT {
+        let age = s.age - WORLD_FLIGHT
+        world_shock(mut c, foe, age, WORLD_IMPACT, 170, WORLD_GOLD)
+        world_burst(mut c, WorldSpot { x: foe.x, y: foe.y - 8 }, age, WORLD_IMPACT, 104, WORLD_GOLD)
+    }
+    if world_recent(s, WORLD_KILLED, WORLD_BURST) { world_kill(mut c, s.age, hero, foe) }
+    if world_recent(s, WORLD_COLLECTED, WORLD_REWARD) { world_collect(mut c, s.age, hero, loot) }
+    if world_recent(s, WORLD_RETURNED, WORLD_BURST) {
+        world_shock(mut c, hero, s.age, WORLD_BURST, 210, WORLD_TEAL)
+        c.glow(world_at(hero.x, hero.y - 40, 120, 380), rend.fade(WORLD_TEAL, world_fall(s.age, WORLD_BURST) / 2))
+    }
+    if world_recent(s, WORLD_REJECTED, WORLD_IMPACT) { world_shock(mut c, hero, s.age, WORLD_IMPACT, 40, WORLD_CORAL) }
+}
+
+/// The bolas leave the hand flat and fast with a streak behind them.
+priv fn world_throw(mut c: rend.Canvas, age: u32, hero: WorldSpot, foe: WorldSpot) {
+    let from = WorldSpot { x: hero.x + 34, y: hero.y - 44 }
+    for i in 0..7u32 {
+        let back = 6 - i
+        if age * 2 >= back {
+            let spot = world_arc(from, foe, 34, (age * 2 - back) * 500 / WORLD_FLIGHT)
+            let size = 54 - back.to_i32() * 5
+            c.glow(world_at(spot.x, spot.y, size, size), rend.fade(WORLD_TEAL, 900 - back * 120))
+            if back == 0 { c.sprite(world_at(spot.x, spot.y, 58, 58), WORLD_BOLAS_ART, WORLD_WHITE) }
+        }
+    }
+}
+
+/// A crescent through the foe, a flash, two rings on the ground, then the rift lets go.
+priv fn world_kill(mut c: rend.Canvas, age: u32, hero: WorldSpot, foe: WorldSpot) {
+    let heart = WorldSpot { x: foe.x, y: foe.y - 6 }
+    let flash = world_fall(age, 20)
+    c.glow(world_at(heart.x, heart.y, 420, 340), rend.fade(WORLD_RIFT, flash * 7 / 10))
+    c.glow(world_at(heart.x, heart.y, 210, 190), rend.fade(WORLD_PEARL, flash * 9 / 10))
+    world_shock(mut c, foe, age, 40, 260, WORLD_RIFT)
+    if age >= 6 { world_shock(mut c, foe, age - 6, 40, 180, WORLD_PEARL) }
+    if age < WORLD_SLASH { world_slash(mut c, age, hero, foe) }
+    if age >= 3 { world_burst(mut c, heart, age - 3, WORLD_BURST - 3, 150, WORLD_RIFT) }
+    for i in 0..7u32 {
+        let start = 8 + i * 3
+        if age >= start {
+            let since = age - start
+            let x = foe.x + world_ray(i * 5 + 2).x * 6 / 10 + world_wave(since, i * 13, 40, 9)
+            world_mote(mut c, x, foe.y + 40 - since.to_i32() * 7 / 2, 5, WORLD_PEARL, world_fall(age, WORLD_BURST))
+        }
+    }
+}
+
+/// Overlapping beads along a curve, thick in the middle. The head runs ahead and the tail fades.
+priv fn world_slash(mut c: rend.Canvas, age: u32, hero: WorldSpot, foe: WorldSpot) {
+    let from = WorldSpot { x: (hero.x + foe.x) / 2 - 6, y: foe.y - 74 }
+    let bend = WorldSpot { x: foe.x + 96, y: foe.y - 62 }
+    let to = WorldSpot { x: foe.x + 26, y: foe.y + 62 }
+    let head = age * 8 + 8
+    let level = world_fall(age, WORLD_SLASH)
+    for i in 0..41u32 {
+        if i <= head {
+            let t = i * 25
+            let spot = world_curve(from, bend, to, t)
+            let thick = (world_hump(t, 1000) / 66).to_i32() + 3
+            let near = 1000 - (40 - i) * 15
+            if i % 2 == 0 { c.glow(world_at(spot.x, spot.y, thick * 3, thick * 3), rend.fade(WORLD_GOLD, level * near / 1800)) }
+            c.ellipse(world_at(spot.x, spot.y, thick, thick), rend.fade(WORLD_PEARL, level * near / 1000))
+        }
+    }
+}
+
+/// Each mote takes its own path to the hero, who answers with a ring and a lift of sparks.
+priv fn world_collect(mut c: rend.Canvas, age: u32, hero: WorldSpot, loot: WorldSpot) {
+    let chest = WorldSpot { x: hero.x, y: hero.y - 16 }
+    let from = WorldSpot { x: loot.x, y: loot.y + 10 }
+    if age < WORLD_GATHER {
+        let t = world_rise(age, 0, WORLD_GATHER)
+        let pull = t * t / 1000
+        let spot = world_arc(from, chest, 58, pull)
+        let size = 100 - (pull * 7 / 100).to_i32()
+        c.glow(world_at(spot.x, spot.y, size * 2, size * 2), rend.fade(WORLD_RIFT, 700))
+        c.sprite(world_at(spot.x, spot.y, size, size), WORLD_LOOT_ART, rend.fade(WORLD_WHITE, (1000 - pull) * 3), t / 2)
+    }
+    for i in 0..12u32 {
+        let start = i * 2
+        if age >= start && age < start + WORLD_GATHER {
+            let t = world_rise(age - start, 0, WORLD_GATHER)
+            let ray = world_ray(i * 5)
+            let edge = WorldSpot { x: from.x + ray.x * 2 / 5, y: from.y + ray.y / 3 }
+            let spot = world_arc(edge, chest, 30 + (i % 4).to_i32() * 26, t * t / 1000)
+            let ink = if i % 3 == 0 { WORLD_RIFT } else { WORLD_GOLD }
+            world_mote(mut c, spot.x, spot.y, 6, ink, 500 + world_hump(age - start, WORLD_GATHER) / 2)
+        }
+    }
+    if age < WORLD_GATHER - 6 { return }
+    let since = age - (WORLD_GATHER - 6)
+    let life = WORLD_REWARD - WORLD_GATHER + 6
+    let level = world_fall(since, life)
+    c.glow(world_at(hero.x, hero.y, 250, 270), rend.fade(WORLD_GOLD, level * 7 / 10))
+    world_shock(mut c, hero, since, life, 150, WORLD_GOLD)
+    for i in 0..8u32 {
+        let x = hero.x + world_ray(i * 5 + 1).x * 7 / 10
+        let y = hero.y + 56 - (i % 3).to_i32() * 18 - since.to_i32() * 5 / 2
+        world_mote(mut c, x, y, 4, WORLD_PEARL, level)
+    }
+}
+
+/// A ring that races out along the ground, slowing as it goes.
+priv fn world_shock(mut c: rend.Canvas, at: WorldSpot, age: u32, life: u32, reach: i32, ink: u32) {
+    let left = world_fall(age, life)
+    let w = 90 + reach * (1000 - (left * left / 1000).to_i32()) / 1000
+    c.ring(world_at(at.x, at.y + WORLD_FEET, w, w * 3 / 10), rend.fade(ink, left), 24 + left / 12)
+}
+
+/// Sparks thrown out in uneven lengths, then pulled down.
+priv fn world_burst(mut c: rend.Canvas, at: WorldSpot, age: u32, life: u32, reach: i32, ink: u32) {
+    let left = world_fall(age, life)
+    let out = 1000 - (left * left / 1000).to_i32()
+    let drop = (age * age).to_i32() / 90
+    for i in 0..WORLD_RAYS.len() {
+        let n = i.to_i32()
+        let ray = WORLD_RAYS[i]
+        let far = reach * (70 + n * 5 % 4 * 14) / 100 * out / 1000
+        let tint = if i % 3 == 0 { WORLD_PEARL } else { ink }
+        world_mote(mut c, at.x + ray.x * far / 100, at.y + ray.y * far / 100 + drop, 7 - n % 3, tint, left)
+    }
+}
+
+// ---- Drawing and motion ----
+
+/// A small light: a soft bloom around a solid heart.
+priv fn world_mote(mut c: rend.Canvas, x: i32, y: i32, size: i32, ink: u32, level: u32) {
+    c.glow(world_at(x, y, size * 6, size * 6), rend.fade(ink, level * 3 / 5))
+    c.ellipse(world_at(x, y, size, size), rend.fade(WORLD_PEARL, level))
+}
+
+/// A wide soft shade with a tight contact under it, so that feet touch the path.
+priv fn world_shadow(mut c: rend.Canvas, x: i32, y: i32, w: i32) {
+    c.glow(world_at(x, y, w * 8 / 5, w * 11 / 20), rend.fade(WORLD_NIGHT, 900))
+    c.glow(world_at(x, y, w, w / 4), rend.fade(WORLD_NIGHT, 800))
+}
+
+/// Centered on `x`, `y`, and never empty.
+priv fn world_at(x: i32, y: i32, w: i32, h: i32) -> rend.Area {
+    rend.Area { x: x - w / 2, y: y - h / 2, w: std.num.max(w, 1), h: std.num.max(h, 1) }
+}
+
+priv fn world_middle(a: rend.Area) -> WorldSpot { WorldSpot { x: a.x + a.w / 2, y: a.y + a.h / 2 } }
+
+priv fn world_ray(i: u32) -> WorldSpot { WORLD_RAYS[(i % 12).to_u64()] }
+
+/// Position in a repeating cycle. `shift` keeps neighbours out of step.
+priv fn world_cycle(tick: u32, shift: u32, period: u32) -> u32 { (tick % period + shift) % period }
+
+/// Eases between `-reach` and `reach` and back. `period` must be even.
+priv fn world_wave(tick: u32, shift: u32, period: u32, reach: i32) -> i32 {
+    let half = (period / 2).to_i32()
+    let at = world_cycle(tick, shift, period).to_i32()
+    let x = at % half
+    let offset = 4 * reach * x * (half - x) / (half * half)
+    if at < half { offset } else { -offset }
+}
+
+/// Eases between 0 and 1000.
+priv fn world_swell(tick: u32, shift: u32, period: u32) -> u32 { (500 + world_wave(tick, shift, period, 500)).to_u32() }
+
+/// A point on an ellipse. `period` must divide by 4 or lose under a tick of its quarter turn.
+priv fn world_orbit(tick: u32, shift: u32, period: u32, rx: i32, ry: i32) -> WorldSpot {
+    WorldSpot { x: world_wave(tick, shift + period / 4, period, rx), y: world_wave(tick, shift, period, ry) }
+}
+
+/// From 1000 down to 0 over `life`.
+priv fn world_fall(age: u32, life: u32) -> u32 { if age < life { (life - age) * 1000 / life } else { 0 } }
+
+/// From 0 at `from` up to 1000 at `to`.
+priv fn world_rise(age: u32, from: u32, to: u32) -> u32 {
+    if age <= from { 0 } else if age >= to { 1000 } else { (age - from) * 1000 / (to - from) }
+}
+
+/// From 0 up to 1000 halfway through `life`, and back. `life` is at most 1000.
+priv fn world_hump(age: u32, life: u32) -> u32 {
+    if age < life { 4000 * age * (life - age) / (life * life) } else { 0 }
+}
+
+/// Out in 5 ticks, a short hold on contact, and an easy step back.
+priv fn world_lunge(age: u32, reach: i32) -> i32 {
+    if age < 5 { reach * (age + 1).to_i32() / 5 } else if age < 9 { reach } else {
+        reach * world_fall(age - 9, WORLD_SLASH - 9).to_i32() / 1000
+    }
+}
+
+/// A shudder that settles within `life`.
+priv fn world_shiver(age: u32, life: u32) -> i32 {
+    let reach = (world_fall(age, life) / 170).to_i32()
+    if age / 2 % 2 == 0 { reach } else { -reach }
+}
+
+priv fn world_mix(from: i32, to: i32, t: u32) -> i32 { from + (to - from) * t.to_i32() / 1000 }
+
+/// A quadratic curve pulled towards `bend`. `t` runs from 0 to 1000.
+priv fn world_curve(from: WorldSpot, bend: WorldSpot, to: WorldSpot, t: u32) -> WorldSpot {
+    WorldSpot {
+        x: world_mix(world_mix(from.x, bend.x, t), world_mix(bend.x, to.x, t), t),
+        y: world_mix(world_mix(from.y, bend.y, t), world_mix(bend.y, to.y, t), t)
+    }
+}
+
+/// A throw that rises `lift` above the straight line.
+priv fn world_arc(from: WorldSpot, to: WorldSpot, lift: i32, t: u32) -> WorldSpot {
+    let bend = WorldSpot { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - lift * 2 }
+    world_curve(from, bend, to, t)
+}
+
+// ---- Tests ----
+
+priv struct WorldFrame { count: u32, words: Vec<u32> }
+
+priv fn world_blank() -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(12288)
+    for _ in 0..12288u32 { words.push(0) }
+    words
+}
+
+priv fn world_painted(s: State) -> WorldFrame {
+    let words = world_blank()
+    let c = rend.Canvas.open()
+    scenery(s, mut c)
+    let count = c.write(mut words[0..])
+    WorldFrame { count, words }
+}
+
+/// How many sprites show `art` with exactly this `outline`.
+priv fn world_shown(f: WorldFrame, art: rend.Rect, outline: u32) -> u32 {
+    let found: u32 = 0
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        if p[0] == 1 && p[5] == art.x && p[6] == art.y && p[7] == art.w && p[8] == art.h && p[11] == outline { found += 1 }
+    }
+    found
+}
+
+/// The host's own packet rules, the backdrop first, and room left for the HUD.
+priv fn check_world(s: State) {
+    let f = world_painted(s)
+    assert f.count > 0 && f.count <= WORLD_PACKETS
+    assert f.words[0] == 2
+    let bad: u32 = 0
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        let sized = p[3] >= 1 && p[3] <= 4096 && p[4] >= 1 && p[4] <= 4096
+        let source = if p[0] == 1 { p[5] + p[7] <= 1024 && p[6] + p[8] <= 256 } else { p[5] | p[6] | p[7] | p[8] == 0 }
+        let style = p[10] <= 1000 && p[11] <= 1000 && (p[0] == 1 || p[11] == 0) && (p[0] == 1 || p[0] == 4 || p[10] == 0)
+        if p[0] > 5 || p[1] > 8191 || p[2] > 8191 || !sized || !source || !style { bad += 1 }
+    }
+    assert bad == 0
+}
+
+priv fn world_sample() -> State {
+    State { tick: 400, status: ONLINE, hero: 7, mob: 9, life: 90, max_life: 100, hp: 40, max_hp: 40, age: 600 }
+}
+
+priv fn world_overlaps(a: rend.Area, b: rend.Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+test "scenery paints valid packets inside its budget at every moment of every effect" {
+    check_world(State {})
+    check_world(State { tall: true })
+    for tall in [false, true] {
+        for tick in [0u32, 413, 0xffffffff] {
+            for age in 0..70u32 {
+                let s = State { tall, tick, age, ..world_sample() }
+                check_world(State { phase: 1, stun: 0xffffffff, selected: 9, pending: 2, feedback: 1, ..s })
+                check_world(State { phase: 2, loot: 11, ground: 24, selected: 11, pending: 3, feedback: 2, ..s })
+                check_world(State { phase: 3, selected: 7, panel: BAG, feedback: 3, ..s })
+                check_world(State { selected: 9, pending: 1, feedback: 4, ..s })
+                check_world(State { panel: CHOOSER, feedback: 5, status: OFFLINE, ..s })
+            }
+        }
+    }
+}
+
+test "scenery shows one stunned foe only after the server says so" {
+    let asked = world_painted(State { pending: 1, target: 9, ..world_sample() })
+    assert world_shown(asked, WORLD_FOE_ART, 1000) == 0
+    assert world_shown(asked, WORLD_BOLAS_ART, 0) == 1
+    let stunned = State { phase: 1, stun: 200, feedback: 1, age: 90, ..world_sample() }
+    assert world_shown(world_painted(stunned), WORLD_FOE_ART, 1000) == 1
+    assert world_shown(world_painted(State { stun: 0, phase: 0, ..stunned }), WORLD_FOE_ART, 1000) == 0
+}
+
+test "scenery swaps foe for loot and loot for nothing" {
+    let striking = world_painted(State { phase: 1, stun: 90, pending: 2, ..world_sample() })
+    assert world_shown(striking, WORLD_FOE_ART, 1000) == 1 && world_shown(striking, WORLD_LOOT_ART, 0) == 0
+    let dropped = State { phase: 2, loot: 11, ground: 24, feedback: 2, age: 300, ..world_sample() }
+    let down = world_painted(dropped)
+    assert world_shown(down, WORLD_FOE_ART, 0) == 0 && world_shown(down, WORLD_LOOT_ART, 0) == 1
+    let taken = State { phase: 3, ground: 0, bag: 24, feedback: 3, ..dropped }
+    assert world_shown(world_painted(taken), WORLD_LOOT_ART, 0) == 0
+    // The motes fly to the hero once. A reconnect shows the same bag without repeating it.
+    assert world_shown(world_painted(State { age: 5, ..taken }), WORLD_LOOT_ART, 0) == 1
+    assert world_shown(world_painted(State { age: 5, feedback: 4, ..taken }), WORLD_LOOT_ART, 0) == 0
+}
+
+test "scenery marks what a tap means" {
+    let s = world_sample()
+    let idle = world_emphasis(s, s.hero, HERO, CHOOSE_HERO)
+    assert idle < 700
+    assert world_emphasis(State { selected: 9, ..s }, 9, FOE, CHOOSE_OTHER) == 1000
+    assert world_emphasis(State { selected: 9, ..s }, 7, HERO, CHOOSE_HERO) < 700
+    for unsure in [State { panel: CHOOSER, ..s }, State { held: OVERLAP, ..s }] {
+        let hero = world_emphasis(unsure, 7, HERO, CHOOSE_HERO)
+        assert hero > idle && hero < 1000 && hero == world_emphasis(unsure, 9, FOE, CHOOSE_OTHER)
+    }
+    let choosing = State { panel: CHOOSER, held: CHOOSE_OTHER, ..s }
+    assert world_emphasis(choosing, 9, FOE, CHOOSE_OTHER) == 1000
+}
+
+test "scenery decoration stays clear of the encounter and fills both stages" {
+    for tall in [false, true] {
+        let s = State { tall, ..world_sample() }
+        let last: i32 = 0
+        for i in 0..WORLD_WIDE_PROPS.len() {
+            let p = if tall { WORLD_TALL_PROPS[i] } else { WORLD_WIDE_PROPS[i] }
+            let h = p.w * p.art.h.to_i32() / p.art.w.to_i32()
+            let area = rend.Area { x: p.x - p.w / 2, y: p.y - h, w: p.w, h }
+            for control in [HERO, FOE] {
+                let at = world_middle(bounds(s, control))
+                assert !world_overlaps(area, world_at(at.x, at.y, 154, 160))
+            }
+            assert world_overlaps(area, world_stage(s))
+            assert p.y >= last
+            last = p.y
+        }
+        let f = world_painted(s)
+        let stage = world_stage(s)
+        let left = f.words[1].to_i32() - 4096
+        assert left <= 0 && left + f.words[3].to_i32() >= stage.w && f.words[4].to_i32() == stage.h
+        assert f.words[3].to_i32() == stage.h * 16 / 9
+    }
+}
+
+test "scenery repeats exactly, moves with the tick and allocates nothing" {
+    let s = State { selected: 9, ..world_sample() }
+    let first = world_painted(s)
+    assert first.words == world_painted(s).words
+    assert first.words != world_painted(State { tick: 401, ..s }).words
+    let c = rend.Canvas.open()
+    let before = std.perf.heap_allocs()
+    scenery(s, mut c)
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+}

@@ -1,0 +1,200 @@
+namespace fractara
+
+/// The contract allows fewer than 700. The world shares the same 1024, so stay well below.
+priv const HUD_TEST_BUDGET: u32 = 640
+priv const HUD_TEST_WORDS: u64 = 12288
+priv const HUD_TEST_MOST: u32 = 0xffffffff
+
+priv struct HudShot { count: u32, words: Vec<u32> }
+
+priv fn hud_shot_of(c: rend.Canvas) -> HudShot {
+    let words = Vec.with_capacity<u32>(HUD_TEST_WORDS)
+    for _ in 0..HUD_TEST_WORDS { words.push(0) }
+    let count = c.write(mut words[0..])
+    HudShot { count, words }
+}
+
+priv fn hud_shot(s: State, paused: bool = false) -> HudShot {
+    let c = rend.Canvas.open()
+    hud(s, paused, mut c)
+    hud_shot_of(c)
+}
+
+/// Packets reaching outside `a`. Glows are soft light, so they may spill.
+priv fn hud_outside(p: HudShot, a: rend.Area) -> u32 {
+    let out: u32 = 0
+    for i in 0..p.count.to_u64() {
+        let at = i * rend.PACKET_WORDS
+        if p.words[at] == 3 { continue }
+        let x = p.words[at + 1].to_i32() - 4096
+        let y = p.words[at + 2].to_i32() - 4096
+        let right = x + p.words[at + 3].to_i32()
+        let base = y + p.words[at + 4].to_i32()
+        if x < a.x || y < a.y || right > a.x + a.w || base > a.y + a.h { out += 1 }
+    }
+    out
+}
+
+priv fn hud_overlapping(p: HudShot, a: rend.Area) -> u32 {
+    let hits: u32 = 0
+    for i in 0..p.count.to_u64() {
+        let at = i * rend.PACKET_WORDS
+        let x = p.words[at + 1].to_i32() - 4096
+        let y = p.words[at + 2].to_i32() - 4096
+        let clear = x >= a.x + a.w || y >= a.y + a.h ||
+            x + p.words[at + 3].to_i32() <= a.x || y + p.words[at + 4].to_i32() <= a.y
+        if !clear { hits += 1 }
+    }
+    hits
+}
+
+priv fn hud_test_state() -> State {
+    State {
+        tick: 400, status: ONLINE, hero: 9, mob: 7, hp: 45, max_hp: 60, life: 96, max_life: 120,
+        bolas: 5, gold: 1284, level: 12, enemy_level: 11, distance: 6, age: 600
+    }
+}
+
+priv fn hud_test_drop() -> State {
+    State { phase: HUD_DEFEATED, hp: 0, loot: 8, ground: 24, ..hud_test_state() }
+}
+
+/// Every number the server could send, at its largest.
+priv fn hud_test_extreme(s: State) -> State {
+    let most = HUD_TEST_MOST
+    State {
+        gold: most, bolas: most, level: most, enemy_level: most, life: most, max_life: most,
+        hp: most, max_hp: most, distance: most, bag: most, ground: most, ..s
+    }
+}
+
+priv fn check_hud_frame(s: State) {
+    let p = hud_shot(s)
+    assert p.count > 0 && p.count < HUD_TEST_BUDGET
+    assert hud_outside(p, rend.Area { x: 0, y: 0, w: hud_width(s), h: hud_height(s) }) == 0
+}
+
+test "every state fits the stage and the packet budget" {
+    for tall in [false, true] {
+        for panel in MAP..GUIDE + 2 {
+            for status in CONNECTING..ERROR + 1 {
+                for phase in 0..4u32 {
+                    let s = State {
+                        tall, panel, status, phase, loot: 8, ground: 24, selected: 7,
+                        stun: if phase == HUD_STUNNED { 250 } else { 0 }, ..hud_test_state()
+                    }
+                    check_hud_frame(s)
+                    check_hud_frame(hud_test_extreme(s))
+                    check_hud_frame(State { tall, panel, status, phase })
+                }
+            }
+            for pending in 0..7u32 { check_hud_frame(State { tall, panel, pending, ..hud_test_state() }) }
+        }
+    }
+}
+
+test "sheets keep their contents inside at any amount" {
+    // The crest and the glow around the next action reach a little past the border.
+    let ledge = 14
+    for tall in [false, true] {
+        for panel in CHOOSER..GUIDE + 1 {
+            for phase in 0..4u32 {
+                let s = State { tall, panel, phase, loot: 8, ground: 24, selected: 7, ..hud_test_state() }
+                for shown in [s, hud_test_extreme(s)] {
+                    let c = rend.Canvas.open()
+                    hud_sheet(shown, mut c)
+                    assert hud_outside(hud_shot_of(c), hud_grow(sheet(shown), ledge)) == 0
+                }
+            }
+        }
+    }
+}
+
+test "the map leaves both actors uncovered" {
+    for tall in [false, true] {
+        let s = State { tall, ..hud_test_state() }
+        let p = hud_shot(s)
+        assert hud_overlapping(p, hud_grow(bounds(s, HERO), -8)) == 0
+        assert hud_overlapping(p, hud_grow(bounds(s, FOE), -8)) == 0
+        let d = State { tall, ..hud_test_drop() }
+        assert hud_overlapping(hud_shot(d), hud_grow(bounds(d, LOOT), -8)) == 0
+    }
+}
+
+test "an action lights up only when pressing it would work" {
+    let target = State { panel: TARGET, selected: 7, ..hud_test_state() }
+    assert hud_can_throw(target) && !hud_can_attack(target)
+    assert !hud_can_throw(State { bolas: 0, ..target })
+    assert !hud_can_throw(State { selected: 9, ..target })
+    let stunned = State { phase: HUD_STUNNED, stun: 1, ..target }
+    assert hud_can_attack(stunned) && !hud_can_throw(stunned)
+    assert !hud_can_attack(State { stun: 0, ..stunned })
+    let drop = State { panel: DROP, selected: 8, ..hud_test_drop() }
+    assert hud_can_collect(drop) && !hud_can_collect(State { ground: 0, ..drop })
+    for busy in [State { pending: 1, ..drop }, State { status: OFFLINE, ..drop }, State { status: CONNECTING, ..drop }] {
+        assert !hud_can_collect(busy) && !hud_can_reset(State { panel: GUIDE, ..busy })
+    }
+    assert hud_can_rejoin(State { status: OFFLINE, ..target }) && hud_can_rejoin(State { status: ERROR, pending: 4, ..target })
+    assert !hud_can_rejoin(State { status: CONNECTING, ..target }) && !hud_can_rejoin(State { pending: 1, ..target })
+    assert !hud_can_reset(State { panel: BAG, ..target })
+    assert hud_can_reset(State { panel: BAG, phase: HUD_FINISHED, ..target }) && hud_can_reset(State { panel: GUIDE, ..target })
+}
+
+test "a held button looks pressed and a dim one ignores the press" {
+    let s = State { panel: TARGET, selected: 7, ..hud_test_state() }
+    let still = hud_shot(s)
+    for control in [BOLAS, CLOSE, HELP, ITEMS] { assert hud_shot(State { held: control, ..s }).words != still.words }
+    assert hud_shot(State { held: ATTACK, ..s }).words == still.words
+}
+
+test "large amounts shorten and never round up" {
+    for (value, shown, unit) in [
+        (0u32, 0u32, 0u32), (99_999, 99_999, 0), (100_000, 100, 1), (199_999, 199, 1), (9_999_999, 9999, 1),
+        (10_000_000, 10, 2), (HUD_TEST_MOST, 4294, 2),
+    ] {
+        assert hud_amount(value) == HudAmount { shown, unit }
+    }
+}
+
+test "a bar is empty only at zero and full only at the maximum" {
+    assert hud_filled(0, 60, 100) == 0 && hud_filled(5, 0, 100) == 0
+    assert hud_filled(1, HUD_TEST_MOST, 100) == 1
+    assert hud_filled(30, 60, 100) == 50
+    assert hud_filled(HUD_TEST_MOST - 1, HUD_TEST_MOST, 100) == 99
+    assert hud_filled(60, 60, 100) == 100 && hud_filled(90, 60, 100) == 100
+}
+
+test "the hint names the next step and puts trouble first" {
+    let s = hud_test_state()
+    assert hud_hint(s).title == "Select the Skitterer"
+    assert hud_hint(State { panel: TARGET, ..s }).title == "Throw Bolas to stun it"
+    let stunned = State { phase: HUD_STUNNED, stun: 60, panel: TARGET, ..s }
+    assert hud_hint(stunned).title == "Attack while it is dazed"
+    assert hud_hint(State { stun: 0, phase: 0, ..stunned }).title == "Throw Bolas to stun it"
+    assert hud_hint(hud_test_drop()).title == "Select the Rift Motes"
+    assert hud_hint(State { phase: HUD_FINISHED, ..s }).title == "Rift Motes collected"
+    assert hud_hint(State { bolas: 0, ..s }).title == "You have no Bolas left"
+    assert hud_hint(State { pending: HUD_ATTACKING, ..stunned }).title == "Attacking"
+    let refused = State { feedback: HUD_REJECTED, age: 0, ..stunned }
+    assert hud_hint(refused).title == "Not this time. Try again."
+    assert hud_hint(State { age: HUD_NOTICE_TICKS, ..refused }).title == "Attack while it is dazed"
+    assert hud_hint(State { status: OFFLINE, ..refused }).title == "Reconnect to continue"
+    assert hud_hint(State { status: CONNECTING, ..refused }).title == "Entering the wilds"
+}
+
+test "pausing or suspending shows the notice and the same tick draws the same frame" {
+    let s = hud_test_state()
+    let play = hud_shot(s)
+    assert play.words == hud_shot(s).words
+    let paused = hud_shot(s, true)
+    assert paused.words != play.words
+    assert hud_shot(State { suspended: true, ..s }).words == paused.words
+}
+
+test "drawing allocates nothing" {
+    let c = rend.Canvas.open()
+    let before = std.perf.heap_allocs()
+    for panel in MAP..GUIDE + 1 { hud(State { panel, selected: 7, tall: panel % 2 == 0, ..hud_test_state() }, false, mut c) }
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+}

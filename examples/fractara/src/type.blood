@@ -1,0 +1,100 @@
+namespace fractara
+
+// Text from the atlas. SANS_ADVANCE and SERIF_ADVANCE hold widths in atlas pixels for a
+// 40-pixel line, so a width times a size is a distance in fortieths of a stage pixel.
+// Pens keep that precision and round only where a glyph lands or a line ends.
+
+priv const TYPE_LINE: i32 = 40
+priv const TYPE_CELL_W: u32 = 32
+priv const TYPE_CELL_H: u32 = 42
+priv const TYPE_COLUMNS: u32 = 32
+/// Blank border inside each cell.
+priv const TYPE_PAD: i32 = 1
+priv const TYPE_SANS_Y: u32 = 256
+priv const TYPE_SERIF_Y: u32 = 382
+
+priv const TYPE_SPACE: u32 = 32
+priv const TYPE_LAST: u32 = 126
+priv const TYPE_ZERO: u32 = 48
+
+/// Draws printable ASCII and skips every other byte. `x` and `y` are the top left of a line
+/// `size` high. Returns the x after the text, always `x + measure(value, size, serif)`.
+pub fn label(mut c: rend.Canvas, value: str, x: i32, y: i32, size: i32, ink: u32, serif: bool = false) -> i32 {
+    let cell = type_cell(x, y, size)
+    let top = if serif { TYPE_SERIF_Y } else { TYPE_SANS_Y }
+    let pen: i32 = 0
+    for i in 0..value.len() {
+        let code = value.byte(i).to_u32()
+        if type_prints(code) {
+            if code != TYPE_SPACE { type_glyph(mut c, cell, pen, code, top, ink) }
+            pen += type_advance(code, serif) * size
+        }
+    }
+    x + type_round(pen)
+}
+
+pub fn measure(value: str, size: i32, serif: bool = false) -> i32 {
+    let units: i32 = 0
+    for i in 0..value.len() {
+        let code = value.byte(i).to_u32()
+        if type_prints(code) { units += type_advance(code, serif) }
+    }
+    type_round(units * size)
+}
+
+/// Draws a sans number whose digits all take the width of a zero, so a changing value holds
+/// still. Returns the x after it, always `x + digits(value, size)`.
+pub fn number(mut c: rend.Canvas, value: u32, x: i32, y: i32, size: i32, ink: u32) -> i32 {
+    let cell = type_cell(x, y, size)
+    let step = type_advance(TYPE_ZERO, false) * size
+    let count = type_digit_count(value)
+    let rest = value
+    for i in 0..count {
+        type_glyph(mut c, cell, (count - 1 - i) * step, TYPE_ZERO + rest % 10, TYPE_SANS_Y, ink)
+        rest /= 10
+    }
+    x + type_round(count * step)
+}
+
+/// The width `number` takes.
+pub fn digits(value: u32, size: i32) -> i32 {
+    type_round(type_digit_count(value) * type_advance(TYPE_ZERO, false) * size)
+}
+
+priv fn type_prints(code: u32) -> bool { code >= TYPE_SPACE && code <= TYPE_LAST }
+
+priv fn type_advance(code: u32, serif: bool) -> i32 {
+    let i = (code - TYPE_SPACE).to_u64()
+    if serif { SERIF_ADVANCE[i] } else { SANS_ADVANCE[i] }
+}
+
+/// Fortieths of a pixel to the nearest pixel.
+priv fn type_round(units: i32) -> i32 { (units + TYPE_LINE / 2) / TYPE_LINE }
+
+/// Where a glyph lands when the pen is at the start of the line.
+priv fn type_cell(x: i32, y: i32, size: i32) -> rend.Area {
+    rend.Area {
+        x: x - TYPE_PAD, y: y - TYPE_PAD,
+        w: std.num.max(1, type_round(size * TYPE_CELL_W.to_i32())),
+        h: std.num.max(1, type_round(size * TYPE_CELL_H.to_i32()))
+    }
+}
+
+priv fn type_glyph(mut c: rend.Canvas, cell: rend.Area, pen: i32, code: u32, top: u32, ink: u32) {
+    let i = code - TYPE_SPACE
+    let from = rend.Rect {
+        x: i % TYPE_COLUMNS * TYPE_CELL_W, y: top + i / TYPE_COLUMNS * TYPE_CELL_H,
+        w: TYPE_CELL_W, h: TYPE_CELL_H
+    }
+    c.sprite(rend.Area { x: cell.x + type_round(pen), ..cell }, from, ink)
+}
+
+priv fn type_digit_count(value: u32) -> i32 {
+    let count: i32 = 1
+    let rest = value / 10
+    while rest > 0 {
+        count += 1
+        rest /= 10
+    }
+    count
+}

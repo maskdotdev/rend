@@ -1,0 +1,166 @@
+namespace fractara
+
+// Every wire value is one u32.
+// Input:  8 request words, then the previous checkpoint.
+// Output: the next checkpoint, 8 result words, then draw packets.
+//
+// Checkpoint word 0 is the schema. Words 1 to 31 are the fields of `State`, in order.
+// Result words: 32 packet count, 33 activated control, 34 pending command, 35 pause request
+// (always 0), 36 and 37 stage size, 38 and 39 zero.
+
+const FRAME_ABI: u32 = 2
+const FRAME_SCHEMA: u32 = 3
+const FRAME_REQUEST_WORDS: u64 = 40
+const FRAME_CHECKPOINT_AT: u64 = 8
+const FRAME_HEADER_WORDS: u64 = 40
+const FRAME_OUTPUT_WORDS: u64 = 12328
+
+const FRAME_TICKS_MAX: u32 = 8
+const FRAME_ANY_TICK: u32 = 0xffffffff
+const FRAME_PRESS: u32 = 1
+const FRAME_RELEASE: u32 = 2
+const FRAME_RESIZE: u32 = 9
+const FRAME_LAST_OPERATION: u32 = 10
+
+/// Logical width and height.
+const FRAME_WIDE: (u32, u32) = (960, 540)
+const FRAME_TALL: (u32, u32) = (390, 844)
+
+/// The largest values a checkpoint can hold. Commands 1 to 3 act on a target.
+const SAVED_TARGETED_MAX: u32 = 3
+const SAVED_COMMAND_MAX: u32 = 5
+const SAVED_FEEDBACK_MAX: u32 = 5
+const SAVED_PHASE_MAX: u32 = 3
+const SAVED_AGE_MAX: u32 = 600
+
+@derive(Copy, Eq)
+pub enum Fault { Buffer, Incompatible, Checkpoint, Stale, Request }
+
+/// These numbers are part of the ABI. 0 is a trap and 1 is success.
+pub fn Fault.code(f: Fault) -> u32 {
+    match f { .Buffer => 2, .Incompatible => 3, .Checkpoint => 4, .Stale => 5, .Request => 6 }
+}
+
+/// The game after one request, and the control that request activated, or 0.
+@derive(Copy, Eq)
+pub struct Turn { state: State, control: u32 }
+
+/// The C and WebAssembly entry. Blood callers use `play`: an export cannot be called from Blood.
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { play(input, mut output) }
+
+/// The entry for a host that does not draw. Its output is words 0 to 39 of a frame, with a count of 0.
+@export("rend_step")
+pub fn headless_frame(input: [u32], mut output: [u32]) -> u32 { simulate(input, mut output) }
+
+/// Runs and draws one frame. After a fault, output words 0 to 39 are untouched and the packets are unspecified.
+pub fn play(input: [u32], mut output: [u32]) -> u32 {
+    let shown = try show_frame(input, mut output)
+    if shown is .Err(fault) { fault.code() } else { 1 }
+}
+
+/// `play` without the drawing. After a fault, the output is untouched.
+pub fn simulate(input: [u32], mut output: [u32]) -> u32 {
+    if output.len() != FRAME_HEADER_WORDS { return Fault.Buffer.code() }
+    let stepped = try step(input)
+    match stepped {
+        .Ok(turn) => {
+            write_header(turn.state, turn.control, 0, mut output)
+            1
+        },
+        .Err(fault) => fault.code(),
+    }
+}
+
+/// Everything a frame does except drawing.
+pub fn step(input: [u32]) -> Turn fails { Fault } {
+    if input.len() != FRAME_REQUEST_WORDS || input[0] != FRAME_ABI { fail .Buffer }
+    if !request_allowed(input) { fail .Request }
+    let s = load_state(input[FRAME_CHECKPOINT_AT..])?
+    if input[6] != FRAME_ANY_TICK && input[6] != s.tick { fail .Stale }
+
+    s.advance(input[1])
+    let control = s.operate(input)
+    // The host keeps its last good checkpoint instead of one that could never load again.
+    if !s.restorable() { fail .Checkpoint }
+    Turn { state: s, control }
+}
+
+/// Shortcut keys and server facts are the game's to judge, so they pass through.
+priv fn request_allowed(input: [u32]) -> bool {
+    if input[1] > FRAME_TICKS_MAX || input[2] > FRAME_LAST_OPERATION || input[7] > 1 { return false }
+    match input[2] {
+        FRAME_PRESS | FRAME_RELEASE => input[5] != 0,
+        FRAME_RESIZE => input[3] != 0 && input[4] != 0,
+        _ => true,
+    }
+}
+
+priv fn show_frame(input: [u32], mut output: [u32]) fails { Fault } {
+    if output.len() != FRAME_OUTPUT_WORDS { fail .Buffer }
+    let turn = step(input)?
+    let c = rend.Canvas.open()
+    scenery(turn.state, mut c)
+    hud(turn.state, input[7] == 1, mut c)
+    let count = c.write(mut output[FRAME_HEADER_WORDS..])
+    commit_frame(turn, count, mut output)?
+}
+
+/// Writes the header last, so a refused drawing changes none of words 0 to 39.
+priv fn commit_frame(turn: Turn, count: u32, mut output: [u32]) fails { Fault } {
+    if count == 0 { fail .Buffer }
+    write_header(turn.state, turn.control, count, mut output)
+}
+
+/// Writes words 0 to 39. `count` is 0 when nothing was drawn.
+priv fn write_header(s: State, control: u32, count: u32, mut output: [u32]) {
+    let stage = if s.tall { FRAME_TALL } else { FRAME_WIDE }
+    let words: [u32; 40] = [
+        FRAME_SCHEMA, s.tick, s.bag, s.ground, s.held, s.pointer, s.panel, s.selected,
+        s.pending, s.target, saved_bit(s.suspended), s.status, s.mob, s.loot, s.hp, s.max_hp,
+        s.stun, s.life, s.max_life, s.bolas, s.gold, s.serial, s.receipt, s.hero,
+        s.level, s.enemy_level, s.feedback, s.age, s.phase, s.error, s.distance, saved_bit(s.tall),
+        count, control, s.pending, 0, stage.0, stage.1, 0, 0,
+    ]
+    for i in 0..words.len() { output[i] = words[i] }
+}
+
+/// Reads a checkpoint. All zeros is a new game.
+priv fn load_state(words: [u32]) -> State fails { Fault } {
+    let used = false
+    for w in words {
+        if w != 0 { used = true }
+    }
+    if !used { return State {} }
+    if words[0] != FRAME_SCHEMA { fail .Incompatible }
+    let s = State {
+        tick: words[1], bag: words[2], ground: words[3], held: words[4], pointer: words[5],
+        panel: words[6], selected: words[7], pending: words[8], target: words[9],
+        suspended: saved_flag(words[10])?, status: words[11], mob: words[12], loot: words[13],
+        hp: words[14], max_hp: words[15], stun: words[16], life: words[17], max_life: words[18],
+        bolas: words[19], gold: words[20], serial: words[21], receipt: words[22], hero: words[23],
+        level: words[24], enemy_level: words[25], feedback: words[26], age: words[27],
+        phase: words[28], error: words[29], distance: words[30], tall: saved_flag(words[31])?
+    }
+    if !s.restorable() { fail .Checkpoint }
+    s
+}
+
+/// Checks only what the shared contract fixes: known codes, a press that one pointer owns, and
+/// a command the gateway could send. Quantities and handles are server facts and pass unjudged.
+priv fn State.restorable(s: State) -> bool {
+    if s.tick == FRAME_ANY_TICK || s.age > SAVED_AGE_MAX { return false }
+    if s.panel > GUIDE || s.status > ERROR || s.phase > SAVED_PHASE_MAX { return false }
+    if s.feedback > SAVED_FEEDBACK_MAX || s.pending > SAVED_COMMAND_MAX { return false }
+    if s.held > CHOOSE_OTHER || (s.held == 0) != (s.pointer == 0) { return false }
+    if s.held != 0 && s.suspended { return false }
+    if s.pending == 0 { return true }
+    s.serial != 0 && (s.pending > SAVED_TARGETED_MAX || s.target != 0)
+}
+
+priv fn saved_flag(word: u32) -> bool fails { Fault } {
+    if word > 1 { fail .Checkpoint }
+    word == 1
+}
+
+priv fn saved_bit(on: bool) -> u32 { if on { 1 } else { 0 } }

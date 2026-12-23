@@ -1,0 +1,138 @@
+namespace fractara
+
+// Expected positions come from the shipped advance tables, so new metrics need no edits here.
+
+priv const TYPE_INK: u32 = 0xf4ead2ff
+priv const TYPE_WORDS: u64 = 12
+priv const TYPE_ROOM: u64 = 1200
+
+@derive(Copy, Eq, Show)
+priv struct TypeQuad { x: i32, y: i32, w: u32, h: u32, from_x: u32, from_y: u32 }
+
+/// Every packet of the frame, checked to be a plain 32x42 atlas cell in the test ink.
+priv fn type_quads(c: rend.Canvas) -> Vec<TypeQuad> {
+    let words = Vec.with_capacity<u32>(TYPE_ROOM)
+    for _ in 0..TYPE_ROOM { words.push(0) }
+    let count = c.write(mut words).to_u64()
+    let out = Vec.with_capacity<TypeQuad>(count)
+    for i in 0..count {
+        let p = i * TYPE_WORDS
+        assert words[p] == 1 && words[p + 7] == 32 && words[p + 8] == 42
+        assert words[p + 9] == TYPE_INK && words[p + 10] == 0 && words[p + 11] == 0
+        out.push(TypeQuad {
+            x: words[p + 1].to_i32() - 4096, y: words[p + 2].to_i32() - 4096, w: words[p + 3], h: words[p + 4],
+            from_x: words[p + 5], from_y: words[p + 6]
+        })
+    }
+    out
+}
+
+/// Fortieths rounded to the nearest pixel, halves up, without the module's arithmetic.
+priv fn type_nearest(units: i32) -> i32 {
+    let whole = units / 40
+    if units % 40 >= 20 { whole + 1 } else { whole }
+}
+
+test "glyphs come from their own atlas cell at the scaled size" {
+    let c = rend.Canvas.open()
+    label(mut c, "A", 100, 50, 40, TYPE_INK)
+    label(mut c, "A", 100, 50, 20, TYPE_INK, true)
+    label(mut c, "~", 100, 50, 17, TYPE_INK)
+    label(mut c, "~", 0, 0, 40, TYPE_INK, true)
+    label(mut c, "!", 0, 0, 1, TYPE_INK)
+    let q = type_quads(c)
+    assert q.len() == 5
+    assert q[0] == TypeQuad { x: 99, y: 49, w: 32, h: 42, from_x: 32, from_y: 298 }
+    assert q[1] == TypeQuad { x: 99, y: 49, w: 16, h: 21, from_x: 32, from_y: 424 }
+    assert q[2] == TypeQuad { x: 99, y: 49, w: 14, h: 18, from_x: 960, from_y: 340 }
+    assert q[3] == TypeQuad { x: 0 - 1, y: 0 - 1, w: 32, h: 42, from_x: 960, from_y: 466 }
+    assert q[4] == TypeQuad { x: 0 - 1, y: 0 - 1, w: 1, h: 1, from_x: 32, from_y: 256 }
+}
+
+test "the pen keeps fractions and rounds each glyph once" {
+    let text = "Rift Motes, 27 il.WM"
+    for serif in [false, true] {
+        for size in [1i32, 13, 17, 18, 23, 40, 57] {
+            let c = rend.Canvas.open()
+            let end = label(mut c, text, 30, 9, size, TYPE_INK, serif)
+            let q = type_quads(c)
+            let units: i32 = 0
+            let drawn: u64 = 0
+            for i in 0..text.len() {
+                let slot = text.byte(i).to_u64() - 32
+                if slot != 0 {
+                    assert q[drawn].x == 29 + type_nearest(units * size)
+                    drawn += 1
+                }
+                units += if serif { SERIF_ADVANCE[slot] } else { SANS_ADVANCE[slot] }
+            }
+            assert q.len() == drawn
+            assert end == 30 + type_nearest(units * size)
+            assert measure(text, size, serif) == end - 30
+        }
+    }
+}
+
+test "spaces advance without drawing and unprintable bytes do neither" {
+    let c = rend.Canvas.open()
+    assert label(mut c, "", 5, 5, 20, TYPE_INK) == 5
+    assert label(mut c, "   ", 5, 5, 20, TYPE_INK) == 5 + type_nearest(SANS_ADVANCE[0] * 60)
+    assert label(mut c, "\n\t\0é\u{7f}", 5, 5, 20, TYPE_INK, true) == 5
+    assert type_quads(c).len() == 0
+    assert measure("", 20) == 0
+    assert measure("A\né\u{7f}B", 20) == measure("AB", 20)
+}
+
+test "numbers draw every digit from zero to the largest value" {
+    let zero = rend.Canvas.open()
+    assert number(mut zero, 0, 10, 20, 24, TYPE_INK) == 10 + digits(0, 24)
+    let only = type_quads(zero)
+    assert only.len() == 1
+    assert only[0] == TypeQuad { x: 9, y: 19, w: 19, h: 25, from_x: 512, from_y: 256 }
+
+    let c = rend.Canvas.open()
+    assert number(mut c, std.u32.MAX, 10, 20, 17, TYPE_INK) == 10 + digits(std.u32.MAX, 17)
+    let q = type_quads(c)
+    let expected = [4u32, 2, 9, 4, 9, 6, 7, 2, 9, 5]
+    assert q.len() == 10
+    // The last digit is drawn first.
+    for i in 0..10u64 {
+        let place = 9 - i
+        assert q[i].from_x == 512 + expected[place] * 32 && q[i].from_y == 256
+        assert q[i].x == 9 + type_nearest(place.to_i32() * SANS_ADVANCE[16] * 17)
+    }
+}
+
+test "numbers of one length share one width" {
+    for size in [13i32, 17, 40] {
+        let floor: u32 = 1
+        for count in 1..=10i32 {
+            let width = type_nearest(count * SANS_ADVANCE[16] * size)
+            let ceiling = if count == 10 { std.u32.MAX } else { floor * 10 - 1 }
+            assert digits(floor, size) == width && digits(ceiling, size) == width
+            if count < 10 { floor *= 10 }
+        }
+    }
+}
+
+test "a zero size stays drawable and takes no width" {
+    let c = rend.Canvas.open()
+    assert label(mut c, "Hi", 5, 5, 0, TYPE_INK) == 5
+    assert number(mut c, 42, 5, 5, 0, TYPE_INK) == 5
+    assert measure("Hi", 0) == 0 && digits(42, 0) == 0
+    let q = type_quads(c)
+    assert q.len() == 4
+    for quad in q { assert quad.w == 1 && quad.h == 1 }
+}
+
+test "drawing and measuring never allocate" {
+    let c = rend.Canvas.open()
+    let before = std.perf.heap_allocs()
+    let end = label(mut c, "A line longer than an inline string holds", 0, 0, 18, TYPE_INK, true)
+    let wide = measure("A line longer than an inline string holds", 18, true)
+    let last = number(mut c, std.u32.MAX, 0, 0, 18, TYPE_INK)
+    let counted = digits(std.u32.MAX, 18)
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+    assert end == wide && last == counted
+}

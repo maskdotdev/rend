@@ -1,0 +1,368 @@
+namespace fractara
+
+// The client half of the encounter. A control may open a panel or ask the server for
+// something. Only a fact from the gateway changes the world, the bag or the outcome.
+
+/// `State.pending`. A request may be replaced only by a recovery request with a higher number.
+pub const ASK_THROW: u32 = 1
+pub const ASK_ATTACK: u32 = 2
+pub const ASK_PICKUP: u32 = 3
+pub const ASK_RECONNECT: u32 = 4
+pub const ASK_RESET: u32 = 5
+
+/// `State.feedback`, the last answer worth showing.
+pub const TOLD_THROWN: u32 = 1
+pub const TOLD_KILLED: u32 = 2
+pub const TOLD_COLLECTED: u32 = 3
+pub const TOLD_RECONNECTED: u32 = 4
+pub const TOLD_REJECTED: u32 = 5
+
+/// `State.phase`. It only moves back from stunned to ready, or on a fresh world.
+pub const FOE_READY: u32 = 0
+pub const FOE_STUNNED: u32 = 1
+pub const FOE_DEFEATED: u32 = 2
+pub const FOE_COLLECTED: u32 = 3
+
+/// Feedback has fully faded at this age, in ticks.
+pub const FEEDBACK_AGE_MAX: u32 = 600
+
+/// Counters stop here. One more is the host's marker for an unrestricted tick.
+pub const COUNT_LIMIT: u32 = 0xfffffffe
+
+// Words of the frame request.
+priv const OP_AT: u64 = 2
+priv const X_AT: u64 = 3
+priv const Y_AT: u64 = 4
+priv const AUX_AT: u64 = 5
+
+priv const OP_RESET: u32 = 4
+priv const OP_HELP: u32 = 5
+priv const OP_FACT: u32 = 8
+priv const OP_STAGE: u32 = 9
+priv const OP_KEY: u32 = 10
+
+/// A fact's first word is its receipt serial times this, plus one of the tags below.
+priv const FACT_TAGS: u32 = 256
+priv const FACT_CLEAR: u32 = 1
+priv const FACT_HERO: u32 = 2
+priv const FACT_LIFE: u32 = 3
+priv const FACT_INVENTORY: u32 = 4
+priv const FACT_MOB: u32 = 5
+priv const FACT_HEALTH: u32 = 6
+priv const FACT_READY: u32 = 7
+priv const FACT_STUNNED: u32 = 8
+priv const FACT_DROP: u32 = 9
+priv const FACT_BAG: u32 = 10
+priv const FACT_OFFLINE: u32 = 11
+priv const FACT_REJECT: u32 = 12
+priv const FACT_CONNECTING: u32 = 13
+
+priv const KEY_ENTER: u32 = 13
+priv const KEY_ESCAPE: u32 = 27
+
+/// Passes local time. A stun that runs out here allows another throw; the server still decides.
+pub fn State.advance(mut s: State, ticks: u32) {
+    if s.suspended || ticks == 0 { return }
+    let before = s
+    s.tick = count_up(s.tick, ticks, COUNT_LIMIT)
+    if s.feedback != 0 { s.age = count_up(s.age, ticks, FEEDBACK_AGE_MAX) }
+    if s.phase == FOE_STUNNED {
+        s.stun -= std.num.min(s.stun, ticks)
+        if s.stun == 0 { s.phase = FOE_READY }
+    }
+    s.settle(before)
+}
+
+/// Applies one request and returns the control that took effect, or 0. `input` is all 40 words.
+pub fn State.operate(mut s: State, input: [u32]) -> u32 {
+    let before = s
+    let x = input[X_AT]
+    let y = input[Y_AT]
+    let control: u32 = 0
+    match input[OP_AT] {
+        1 | 2 | 3 | 6 | 7 => {
+            let touched = s.touch(input)
+            control = s.perform(touched)
+        },
+        OP_RESET => { control = s.perform(RESET) },
+        OP_HELP => { control = s.perform(HELP) },
+        OP_FACT => { s.learn(x, y, input[AUX_AT]) },
+        OP_STAGE => {
+            s.tall = x < y
+            s.drop_press()
+        },
+        OP_KEY => { control = s.press_key(x) },
+        _ => { return 0 },
+    }
+    s.settle(before)
+    control
+}
+
+/// The foe can still be selected and fought.
+pub fn State.foe_lives(s: State) -> bool { s.mob != 0 && s.hp != 0 && s.phase < FOE_DEFEATED }
+
+/// The drop is on the ground.
+pub fn State.loot_waits(s: State) -> bool { s.loot != 0 && s.ground > 0 && s.phase == FOE_DEFEATED }
+
+/// Whether using `control` now would do something. This covers a tap, a key and a held press.
+pub fn State.allows(s: State, control: u32) -> bool {
+    if s.suspended { return control == RESET && s.can_ask(ASK_RESET) }
+    let map = s.panel == MAP
+    match control {
+        HERO => map && s.hero != 0,
+        FOE => map && s.foe_lives(),
+        LOOT => map && s.loot_waits(),
+        OVERLAP => map && s.hero != 0 && s.other() != 0,
+        CHOOSE_HERO => s.panel == CHOOSER && s.hero != 0,
+        CHOOSE_OTHER => s.panel == CHOOSER && s.other() != 0,
+        BOLAS => s.panel == TARGET && s.selected == s.mob && s.foe_lives() && s.bolas > 0 &&
+            s.phase == FOE_READY && s.stun == 0 && s.can_ask(ASK_THROW),
+        ATTACK => s.panel == TARGET && s.selected == s.mob && s.foe_lives() &&
+            s.phase == FOE_STUNNED && s.stun > 0 && s.can_ask(ASK_ATTACK),
+        PICKUP => s.panel == DROP && s.selected == s.loot && s.loot_waits() && s.can_ask(ASK_PICKUP),
+        RECONNECT => s.can_ask(ASK_RECONNECT),
+        RESET => s.can_ask(ASK_RESET),
+        CLOSE => !map,
+        ITEMS | HELP => true,
+        _ => false,
+    }
+}
+
+/// Reconnect and reset may replace a request whose answer never came. Nothing else goes out twice.
+priv fn State.can_ask(s: State, request: u32) -> bool {
+    if s.serial >= COUNT_LIMIT { return false }
+    if request >= ASK_RECONNECT { return s.pending < request }
+    s.status == ONLINE && s.pending == 0
+}
+
+/// What stands beside the hero: the live foe, then its drop, or 0.
+priv fn State.other(s: State) -> u32 {
+    if s.foe_lives() { s.mob } else if s.loot_waits() { s.loot } else { 0 }
+}
+
+/// Uses a control and returns it, or 0 when it does nothing now.
+pub fn State.perform(mut s: State, control: u32) -> u32 {
+    if !s.allows(control) { return 0 }
+    match control {
+        HERO | CHOOSE_HERO => { s.show(PROFILE, s.hero) },
+        FOE | LOOT | CHOOSE_OTHER => { s.show(if s.foe_lives() { TARGET } else { DROP }, s.other()) },
+        OVERLAP => { s.show(CHOOSER, 0) },
+        ITEMS => { s.show(if s.panel == BAG { MAP } else { BAG }, 0) },
+        HELP => { s.show(if s.panel == GUIDE { MAP } else { GUIDE }, 0) },
+        CLOSE => { s.show(MAP, 0) },
+        BOLAS => { s.ask(ASK_THROW, s.selected) },
+        ATTACK => { s.ask(ASK_ATTACK, s.selected) },
+        PICKUP => { s.ask(ASK_PICKUP, s.selected) },
+        RECONNECT => { s.ask(ASK_RECONNECT, 0) },
+        RESET => { s.ask(ASK_RESET, 0) },
+        _ => {},
+    }
+    control
+}
+
+priv fn State.show(mut s: State, panel: u32, selected: u32) {
+    s.panel = panel
+    s.selected = selected
+}
+
+/// Sends a request. Its result arrives later as facts, so nothing in the world changes here.
+priv fn State.ask(mut s: State, request: u32, target: u32) {
+    s.serial += 1
+    s.pending = request
+    s.target = target
+    s.feedback = 0
+    s.age = 0
+    s.error = 0
+}
+
+priv fn State.press_key(mut s: State, key: u32) -> u32 {
+    if s.suspended { return 0 }
+    match key {
+        'T' => {
+            if !s.foe_lives() { return 0 }
+            s.show(MAP, 0)
+            s.perform(FOE)
+        },
+        'P' => {
+            if !s.loot_waits() || !s.can_ask(ASK_PICKUP) { return 0 }
+            s.show(DROP, s.loot)
+            s.perform(PICKUP)
+        },
+        'B' => s.perform(BOLAS),
+        'A' => s.perform(ATTACK),
+        'I' => s.perform(ITEMS),
+        'C' => s.perform(RECONNECT),
+        '1' => s.perform(CHOOSE_HERO),
+        '2' => s.perform(CHOOSE_OTHER),
+        KEY_ESCAPE => s.perform(CLOSE),
+        KEY_ENTER => s.perform(s.primary()),
+        _ => 0,
+    }
+}
+
+/// The control that Enter uses.
+priv fn State.primary(s: State) -> u32 {
+    if s.status >= OFFLINE { return RECONNECT }
+    match s.panel {
+        MAP => if s.foe_lives() { FOE } else { LOOT },
+        CHOOSER => CHOOSE_OTHER,
+        TARGET => if s.phase == FOE_STUNNED { ATTACK } else { BOLAS },
+        DROP => PICKUP,
+        _ => CLOSE,
+    }
+}
+
+/// Takes one fact. A receipt that is not newer than the last one changes nothing.
+priv fn State.learn(mut s: State, word: u32, value: u32, aux: u32) {
+    let receipt = word / FACT_TAGS
+    if receipt <= s.receipt { return }
+    s.receipt = receipt
+    match word % FACT_TAGS {
+        FACT_CLEAR => {
+            s = State {
+                tick: s.tick, serial: s.serial, receipt: s.receipt, tall: s.tall, suspended: s.suspended
+            }
+        },
+        FACT_HERO => {
+            s.hero = value
+            s.level = aux
+        },
+        FACT_LIFE => {
+            s.life = std.num.min(value, aux)
+            s.max_life = aux
+        },
+        FACT_INVENTORY => {
+            s.bolas = value
+            s.gold = aux
+        },
+        FACT_MOB => { s.learn_mob(value, aux) },
+        FACT_HEALTH => {
+            if s.phase < FOE_DEFEATED {
+                s.hp = std.num.min(value, aux)
+                s.max_hp = aux
+            }
+        },
+        FACT_READY => {
+            if s.pending == ASK_RECONNECT { s.tell(TOLD_RECONNECTED) }
+            s.status = ONLINE
+            s.distance = value
+            s.error = 0
+            s.resolve()
+        },
+        FACT_STUNNED => { s.learn_stun(value, aux) },
+        FACT_DROP => { s.learn_drop(value, aux) },
+        FACT_BAG => { s.learn_bag(value) },
+        FACT_OFFLINE => {
+            s.status = OFFLINE
+            s.error = value
+            s.resolve()
+        },
+        FACT_REJECT => {
+            // Refused before it was online: the connection itself failed.
+            if s.status != ONLINE { s.status = ERROR }
+            s.tell(TOLD_REJECTED)
+            s.error = value
+            s.resolve()
+        },
+        FACT_CONNECTING => {
+            s.status = CONNECTING
+            s.show(MAP, 0)
+        },
+        _ => {},
+    }
+}
+
+/// A defeated foe stays defeated until a fresh world, however late its movement arrives.
+priv fn State.learn_mob(mut s: State, mob: u32, level: u32) {
+    if s.phase >= FOE_DEFEATED { return }
+    if mob != s.mob {
+        s.phase = FOE_READY
+        s.stun = 0
+        s.hp = 0
+        s.max_hp = 0
+    }
+    s.mob = mob
+    s.enemy_level = level
+}
+
+priv fn State.learn_stun(mut s: State, mob: u32, ticks: u32) {
+    if mob == 0 || mob != s.mob || s.phase >= FOE_DEFEATED { return }
+    s.stun = ticks
+    s.phase = if ticks == 0 { FOE_READY } else { FOE_STUNNED }
+    if ticks != 0 && s.pending == ASK_THROW {
+        s.tell(TOLD_THROWN)
+        s.resolve()
+    }
+}
+
+/// The kill, or a new total for a drop already on the ground.
+priv fn State.learn_drop(mut s: State, loot: u32, quantity: u32) {
+    if s.phase == FOE_COLLECTED { return }
+    if loot == 0 || quantity == 0 {
+        s.loot = 0
+        s.ground = 0
+        return
+    }
+    let killed = s.phase != FOE_DEFEATED
+    s.loot = loot
+    s.ground = quantity
+    if !killed { return }
+    s.end_fight(FOE_DEFEATED)
+    s.show(MAP, 0)
+    if s.pending == ASK_ATTACK { s.tell(TOLD_KILLED) }
+    // A throw at a dead foe has no other answer coming.
+    if s.pending == ASK_ATTACK || s.pending == ASK_THROW { s.resolve() }
+}
+
+/// `motes` is the stored total, never an amount to add.
+priv fn State.learn_bag(mut s: State, motes: u32) {
+    s.bag = motes
+    if motes == 0 { return }
+    s.end_fight(FOE_COLLECTED)
+    s.loot = 0
+    s.ground = 0
+    if s.pending == ASK_PICKUP {
+        s.tell(TOLD_COLLECTED)
+        s.show(BAG, 0)
+    }
+    // Reconnect and reset still wait for the ready fact.
+    if s.pending < ASK_RECONNECT { s.resolve() }
+}
+
+priv fn State.end_fight(mut s: State, phase: u32) {
+    s.phase = phase
+    s.hp = 0
+    s.stun = 0
+}
+
+priv fn State.tell(mut s: State, feedback: u32) {
+    s.feedback = feedback
+    s.age = 0
+}
+
+priv fn State.resolve(mut s: State) {
+    s.pending = 0
+    s.target = 0
+}
+
+/// Closes a panel whose subject is gone, and drops a press whose control may have gone with it.
+priv fn State.settle(mut s: State, before: State) {
+    let stands = match s.panel {
+        CHOOSER => s.hero != 0 && s.other() != 0,
+        TARGET => s.foe_lives() && s.selected == s.mob,
+        DROP => s.loot_waits() && s.selected == s.loot,
+        PROFILE => s.hero != 0 && s.selected == s.hero,
+        _ => true,
+    }
+    if !stands { s.show(MAP, 0) }
+    if s.panel != before.panel || s.status != before.status || !s.allows(s.held) { s.drop_press() }
+}
+
+priv fn State.drop_press(mut s: State) {
+    s.held = 0
+    s.pointer = 0
+}
+
+priv fn count_up(value: u32, by: u32, limit: u32) -> u32 {
+    if value >= limit || by > limit - value { limit } else { value + by }
+}

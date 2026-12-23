@@ -1,0 +1,808 @@
+namespace fractara
+
+// The interface over the world. Every control is drawn at its layout bounds, so a button is
+// always where it can be pressed. A gold rim means a press will work. Dim means it will not.
+
+priv const HUD_IVORY: u32 = 0xf8efd8ff
+priv const HUD_SOFT: u32 = 0xb7c1dcff
+priv const HUD_DIM: u32 = 0x7d8bb0ff
+priv const HUD_GOLD: u32 = 0xddb25fff
+priv const HUD_PALE: u32 = 0xffebb4ff
+priv const HUD_BRONZE: u32 = 0x7d6440ff
+priv const HUD_SLATE: u32 = 0x3a4870ff
+priv const HUD_NIGHT: u32 = 0x0a1129f2
+priv const HUD_WELL: u32 = 0x050919ff
+priv const HUD_RAISED: u32 = 0x1a2854ff
+priv const HUD_PRESSED: u32 = 0x34498cff
+priv const HUD_SHEEN: u32 = 0x6f8fe812
+priv const HUD_SHADOW: u32 = 0x02040e80
+priv const HUD_RUBY: u32 = 0xc9354cff
+priv const HUD_ROSE: u32 = 0xff8a8cff
+priv const HUD_JADE: u32 = 0x63dfc2ff
+priv const HUD_AMBER: u32 = 0xffb45cff
+priv const HUD_WHITE: u32 = 0xffffffff
+
+// Atlas art.
+priv const HUD_NO_ART: rend.Rect = rend.Rect { x: 0, y: 0, w: 0, h: 0 }
+priv const HUD_FOE: rend.Rect = rend.Rect { x: 160, y: 0, w: 160, h: 160 }
+priv const HUD_MOTES: rend.Rect = rend.Rect { x: 320, y: 0, w: 112, h: 112 }
+priv const HUD_BOLAS: rend.Rect = rend.Rect { x: 432, y: 0, w: 112, h: 112 }
+priv const HUD_SWORD: rend.Rect = rend.Rect { x: 544, y: 0, w: 112, h: 112 }
+priv const HUD_COIN: rend.Rect = rend.Rect { x: 656, y: 0, w: 80, h: 80 }
+priv const HUD_BAG: rend.Rect = rend.Rect { x: 736, y: 0, w: 80, h: 80 }
+priv const HUD_PORTRAIT: rend.Rect = rend.Rect { x: 816, y: 0, w: 96, h: 96 }
+priv const HUD_DAZE: rend.Rect = rend.Rect { x: 912, y: 0, w: 80, h: 80 }
+
+priv const HUD_HERO_NAME: str = "Playtester"
+priv const HUD_FOE_NAME: str = "Phase Skitterer"
+priv const HUD_LOOT_NAME: str = "Rift Motes"
+priv const HUD_BIOME: str = "Mediterranean Scrub"
+
+// Commands in `State.pending`.
+priv const HUD_THROWING: u32 = 1
+priv const HUD_ATTACKING: u32 = 2
+priv const HUD_COLLECTING: u32 = 3
+priv const HUD_REJOINING: u32 = 4
+priv const HUD_RESETTING: u32 = 5
+
+// Outcomes in `State.feedback`, and how long each stays on screen.
+priv const HUD_COLLECTED: u32 = 3
+priv const HUD_REJOINED: u32 = 4
+priv const HUD_REJECTED: u32 = 5
+priv const HUD_NOTICE_TICKS: u32 = 240
+priv const HUD_SPARKLE_TICKS: u32 = 120
+
+// Steps in `State.phase`.
+priv const HUD_STUNNED: u32 = 1
+priv const HUD_DEFEATED: u32 = 2
+priv const HUD_FINISHED: u32 = 3
+
+priv const HUD_MARGIN: i32 = 16
+priv const HUD_NOTCH: i32 = 6
+priv const HUD_ROW_H: i32 = 52
+priv const HUD_ROW_UP: i32 = 68
+/// Kept clear of the hint for the Items button.
+priv const HUD_ROW_END: i32 = 128
+priv const HUD_PLATE_W: i32 = 264
+priv const HUD_PLATE_H: i32 = 76
+priv const HUD_TAG_H: i32 = 26
+priv const HUD_BODY: i32 = 17
+priv const HUD_META: i32 = 15
+priv const HUD_SMALLEST: i32 = 11
+priv const HUD_TICKS_PER_SECOND: u32 = 60
+
+/// Draws the whole interface over a finished world.
+pub fn hud(s: State, paused: bool, mut c: rend.Canvas) {
+    hud_selection(s, mut c)
+    hud_tags(s, mut c)
+    hud_caption(s, paused || s.suspended, mut c)
+    hud_hero(s, mut c)
+    hud_corner_buttons(s, mut c)
+    hud_bottom_left(s, mut c)
+    if s.panel >= CHOOSER && s.panel <= GUIDE { hud_sheet(s, mut c) }
+}
+
+// ---- What the state allows ----
+
+priv fn hud_foe_here(s: State) -> bool { s.mob != 0 && s.phase < HUD_DEFEATED }
+
+priv fn hud_loot_here(s: State) -> bool { s.loot != 0 && s.ground > 0 && s.phase == HUD_DEFEATED }
+
+priv fn hud_stunned(s: State) -> bool { hud_foe_here(s) && s.stun > 0 }
+
+priv fn hud_idle(s: State) -> bool { s.status == ONLINE && s.pending == 0 }
+
+priv fn hud_can_throw(s: State) -> bool {
+    hud_idle(s) && hud_foe_here(s) && s.selected == s.mob && s.stun == 0 && s.bolas > 0
+}
+
+priv fn hud_can_attack(s: State) -> bool { hud_idle(s) && hud_stunned(s) && s.selected == s.mob }
+
+priv fn hud_can_collect(s: State) -> bool { hud_idle(s) && hud_loot_here(s) }
+
+priv fn hud_can_rejoin(s: State) -> bool {
+    s.status == OFFLINE || s.status == ERROR || hud_idle(s)
+}
+
+priv fn hud_can_reset(s: State) -> bool {
+    hud_idle(s) && (s.panel == GUIDE || s.phase == HUD_FINISHED)
+}
+
+// ---- Primitives ----
+
+/// An empty area would make the canvas refuse the whole frame, so it is skipped here.
+priv fn hud_block(mut c: rend.Canvas, x: i32, y: i32, w: i32, h: i32, ink: u32) {
+    if w > 0 && h > 0 { c.solid(rend.Area { x, y, w, h }, ink) }
+}
+
+priv fn hud_art(mut c: rend.Canvas, art: rend.Rect, x: i32, y: i32, size: i32, ink: u32) {
+    if art.w > 0 && size > 0 { c.sprite(rend.Area { x, y, w: size, h: size }, art, ink) }
+}
+
+priv fn hud_glow(mut c: rend.Canvas, x: i32, y: i32, size: i32, ink: u32) {
+    c.glow(rend.Area { x: x - size / 2, y: y - size / 2, w: size, h: size }, ink)
+}
+
+priv fn hud_diamond(mut c: rend.Canvas, x: i32, y: i32, r: i32, ink: u32) {
+    for row in 0..r * 2 + 1 {
+        let reach = if row <= r { row } else { r * 2 - row }
+        hud_block(mut c, x - reach, y - r + row, reach * 2 + 1, 1, ink)
+    }
+}
+
+/// A gold setting, a dark seat and a lit stone.
+priv fn hud_jewel(mut c: rend.Canvas, x: i32, y: i32, r: i32, ink: u32) {
+    hud_diamond(mut c, x, y, r, HUD_GOLD)
+    hud_diamond(mut c, x, y, r - 2, HUD_WELL)
+    hud_diamond(mut c, x, y, r - 4, ink)
+}
+
+/// A smooth round stone in a gold setting. Far cheaper than a large stepped diamond.
+priv fn hud_stone(mut c: rend.Canvas, x: i32, y: i32, r: i32, ink: u32) {
+    c.ellipse(rend.Area { x: x - r, y: y - r, w: r * 2, h: r * 2 }, HUD_GOLD)
+    c.ellipse(rend.Area { x: x - r + 2, y: y - r + 2, w: r * 2 - 4, h: r * 2 - 4 }, HUD_WELL)
+    c.ellipse(rend.Area { x: x - r + 4, y: y - r + 4, w: r * 2 - 8, h: r * 2 - 8 }, ink)
+    c.ellipse(rend.Area { x: x - r / 2, y: y - r / 2, w: r / 2, h: r / 3 }, rend.fade(HUD_WHITE, 550))
+}
+
+/// An outline whose corners are cut out as squares.
+priv fn hud_rim(mut c: rend.Canvas, a: rend.Area, t: i32, ink: u32) {
+    let n = HUD_NOTCH
+    let right = a.x + a.w
+    let base = a.y + a.h
+    hud_block(mut c, a.x + n, a.y, a.w - n * 2, t, ink)
+    hud_block(mut c, a.x + n, base - t, a.w - n * 2, t, ink)
+    hud_block(mut c, a.x, a.y + n, t, a.h - n * 2, ink)
+    hud_block(mut c, right - t, a.y + n, t, a.h - n * 2, ink)
+    for x in [a.x + n, right - n - t] {
+        hud_block(mut c, x, a.y + t, t, n - t, ink)
+        hud_block(mut c, x, base - n, t, n - t, ink)
+    }
+    for x in [a.x + t, right - n - t] {
+        hud_block(mut c, x, a.y + n, n, t, ink)
+        hud_block(mut c, x, base - n - t, n, t, ink)
+    }
+}
+
+/// The matching fill. Its parts do not overlap, so a translucent color stays even.
+priv fn hud_fill(mut c: rend.Canvas, a: rend.Area, ink: u32) {
+    let n = HUD_NOTCH
+    hud_block(mut c, a.x + n, a.y, a.w - n * 2, a.h, ink)
+    hud_block(mut c, a.x, a.y + n, n, a.h - n * 2, ink)
+    hud_block(mut c, a.x + a.w - n, a.y + n, n, a.h - n * 2, ink)
+}
+
+/// Light falling from above, in four steps.
+priv fn hud_sheen(mut c: rend.Canvas, a: rend.Area) {
+    for step in 1..5i32 { hud_block(mut c, a.x + HUD_NOTCH, a.y + 2, a.w - HUD_NOTCH * 2, a.h * step / 9, HUD_SHEEN) }
+}
+
+priv fn hud_grow(a: rend.Area, by: i32) -> rend.Area {
+    rend.Area { x: a.x - by, y: a.y - by, w: a.w + by * 2, h: a.h + by * 2 }
+}
+
+/// The double border, with a stud in each cut corner.
+priv fn hud_panel(mut c: rend.Canvas, a: rend.Area) {
+    hud_block(mut c, a.x + HUD_NOTCH, a.y + a.h, a.w - HUD_NOTCH * 2, 3, HUD_SHADOW)
+    hud_fill(mut c, a, HUD_NIGHT)
+    hud_sheen(mut c, a)
+    hud_rim(mut c, a, 2, HUD_GOLD)
+    hud_rim(mut c, hud_grow(a, -4), 1, HUD_BRONZE)
+    for x in [a.x + 1, a.x + a.w - 4] {
+        hud_block(mut c, x, a.y + 1, 3, 3, HUD_GOLD)
+        hud_block(mut c, x, a.y + a.h - 4, 3, 3, HUD_GOLD)
+    }
+}
+
+/// Two small staves, `turn` 0 or 1, on a 7 by 11 grid.
+priv fn hud_rune(mut c: rend.Canvas, x: i32, y: i32, turn: u32, ink: u32) {
+    if turn == 0 {
+        hud_block(mut c, x + 3, y, 1, 11, ink)
+        for step in 0..3i32 {
+            hud_block(mut c, x + step, y + 1 + step, 1, 2, ink)
+            hud_block(mut c, x + 6 - step, y + 1 + step, 1, 2, ink)
+        }
+    } else {
+        hud_block(mut c, x + 1, y, 1, 11, ink)
+        for step in 0..4i32 {
+            hud_block(mut c, x + 2 + step, y + 3 - step, 1, 2, ink)
+            hud_block(mut c, x + 2 + step, y + 7 - step, 1, 2, ink)
+        }
+    }
+}
+
+/// A triangle wave from 0 to 1000 and back. It stops with the game clock.
+priv fn hud_pulse(tick: u32, period: u32) -> u32 {
+    let at = tick % period
+    std.num.min(at, period - at) * 2000 / period
+}
+
+// ---- Type and numbers ----
+
+/// The largest size, up to `size`, at which `value` fits in `width`.
+priv fn hud_fit(value: str, size: i32, width: i32, serif: bool) -> i32 {
+    let at = size
+    while at > HUD_SMALLEST && measure(value, at, serif) > width { at -= 1 }
+    at
+}
+
+priv fn hud_centered(mut c: rend.Canvas, value: str, x: i32, y: i32, size: i32, ink: u32, serif: bool) {
+    let _ = label(mut c, value, x - measure(value, size, serif) / 2, y, size, ink, serif)
+}
+
+/// Whole up to 99,999, then thousands, then millions. Never more than five characters, rounded down.
+@derive(Copy, Eq)
+priv struct HudAmount { shown: u32, unit: u32 = 0 }
+
+priv fn hud_amount(value: u32) -> HudAmount {
+    if value >= 10_000_000 { return HudAmount { shown: value / 1_000_000, unit: 2 } }
+    if value >= 100_000 { return HudAmount { shown: value / 1000, unit: 1 } }
+    HudAmount { shown: value }
+}
+
+priv fn hud_unit(a: HudAmount) -> str { if a.unit == 1 { "K" } else { "M" } }
+
+priv fn hud_count_width(value: u32, size: i32) -> i32 {
+    let a = hud_amount(value)
+    digits(a.shown, size) + if a.unit == 0 { 0 } else { measure(hud_unit(a), size) }
+}
+
+priv fn hud_count(mut c: rend.Canvas, value: u32, x: i32, y: i32, size: i32, ink: u32) -> i32 {
+    let a = hud_amount(value)
+    let end = number(mut c, a.shown, x, y, size, ink)
+    if a.unit == 0 { end } else { label(mut c, hud_unit(a), end, y, size, ink) }
+}
+
+priv fn hud_count_fit(value: u32, size: i32, width: i32) -> i32 {
+    let at = size
+    while at > HUD_SMALLEST && hud_count_width(value, at) > width { at -= 1 }
+    at
+}
+
+priv fn hud_ratio_width(value: u32, most: u32, size: i32) -> i32 {
+    hud_count_width(value, size) + measure(" / ", size) + hud_count_width(most, size)
+}
+
+/// `value / most`. An unknown maximum shows a dash and never a false zero.
+priv fn hud_ratio(mut c: rend.Canvas, value: u32, most: u32, x: i32, y: i32, size: i32) -> i32 {
+    if most == 0 { return label(mut c, "-", x, y, size, HUD_DIM) }
+    let slash = hud_count(mut c, value, x, y, size, HUD_IVORY)
+    hud_count(mut c, most, label(mut c, " / ", slash, y, size, HUD_DIM), y, size, HUD_SOFT)
+}
+
+/// Filled pixels out of `width`. Any life at all shows, and only full life fills the bar.
+priv fn hud_filled(value: u32, most: u32, width: i32) -> i32 {
+    if value == 0 || most == 0 || width <= 0 { return 0 }
+    if value >= most { return width }
+    let exact = (value.to_u64() * width.to_u64() / most.to_u64()).to_i32()
+    std.num.clamp(exact, 1, std.num.max(width - 1, 1))
+}
+
+priv fn hud_bar(mut c: rend.Canvas, s: State, x: i32, y: i32, w: i32, h: i32, value: u32, most: u32) {
+    hud_block(mut c, x, y, w, h, HUD_BRONZE)
+    hud_block(mut c, x + 1, y + 1, w - 2, h - 2, HUD_WELL)
+    let inner = w - 4
+    let filled = hud_filled(value, most, inner)
+    hud_block(mut c, x + 2, y + 2, filled, h - 4, HUD_RUBY)
+    if value.to_u64() * 4 <= most.to_u64() {
+        hud_block(mut c, x + 2, y + 2, filled, h - 4, rend.fade(HUD_ROSE, hud_pulse(s.tick, 60) * 7 / 10))
+    }
+    hud_block(mut c, x + 2, y + 2, filled, (h - 4) / 3, rend.fade(HUD_ROSE, 550))
+    for quarter in 1..4i32 { hud_block(mut c, x + 2 + inner * quarter / 4, y + 2, 1, h - 4, 0x0509198c) }
+}
+
+/// A caption and its amounts over a full-width bar, 34 pixels high.
+priv fn hud_health(mut c: rend.Canvas, s: State, x: i32, y: i32, w: i32, value: u32, most: u32) {
+    label(mut c, "Health", x, y, HUD_BODY, HUD_SOFT)
+    let shown = if most == 0 { measure("-", HUD_BODY) } else { hud_ratio_width(value, most, HUD_BODY) }
+    hud_ratio(mut c, value, most, x + w - shown, y, HUD_BODY)
+    hud_bar(mut c, s, x, y + 22, w, 12, value, most)
+}
+
+priv fn hud_level(mut c: rend.Canvas, level: u32, x: i32, y: i32, size: i32, ink: u32) -> i32 {
+    if level == 0 { return x }
+    hud_count(mut c, level, label(mut c, "Level ", x, y, size, ink), y, size, ink)
+}
+
+// ---- Over the world ----
+
+/// Brackets around whatever the open sheet is about.
+priv fn hud_selection(s: State, mut c: rend.Canvas) {
+    let control = if s.panel == PROFILE { HERO } else if s.panel == TARGET && hud_foe_here(s) { FOE }
+        else if s.panel == DROP && hud_loot_here(s) { LOOT } else { return }
+    let a = hud_grow(bounds(s, control), 2 + (hud_pulse(s.tick, 90) / 400).to_i32())
+    let arm = 14
+    for x in [a.x, a.x + a.w - arm] {
+        hud_block(mut c, x, a.y, arm, 2, HUD_PALE)
+        hud_block(mut c, x, a.y + a.h - 2, arm, 2, HUD_PALE)
+    }
+    for x in [a.x, a.x + a.w - 2] {
+        hud_block(mut c, x, a.y + 2, 2, arm - 2, HUD_PALE)
+        hud_block(mut c, x, a.y + a.h - arm, 2, arm - 2, HUD_PALE)
+    }
+}
+
+/// Names float over each actor unless the open sheet already carries the name.
+priv fn hud_tags(s: State, mut c: rend.Canvas) {
+    let hero = bounds(s, HERO)
+    let loot = hud_loot_here(s)
+    let other = if loot { bounds(s, LOOT) } else { bounds(s, FOE) }
+    let other_name = if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME }
+    let show_hero = s.hero != 0 && s.panel != PROFILE
+    let present = loot || hud_foe_here(s)
+    let show_other = present && s.panel != if loot { DROP } else { TARGET }
+
+    // Neighbours on a phone stand closer than their names are wide, so the names step apart.
+    let hero_w = measure(HUD_HERO_NAME, HUD_BODY) + 16
+    let other_w = measure(other_name, HUD_BODY) + 16
+    let hero_x = hero.x + (hero.w - hero_w) / 2
+    let other_x = other.x + (other.w - other_w) / 2
+    let overlap = hero_x + hero_w + 4 - other_x
+    if show_hero && show_other && overlap > 0 {
+        hero_x -= (overlap + 1) / 2
+        other_x += (overlap + 1) / 2
+    }
+    if show_hero { hud_name(mut c, HUD_HERO_NAME, hud_inside(s, hero_x, hero_w), hero.y - HUD_TAG_H - 4, hero_w) }
+    if !present { return }
+
+    let top = other.y - HUD_TAG_H - 4
+    if show_other {
+        let x = hud_inside(s, other_x, other_w)
+        hud_name(mut c, other_name, x, top, other_w)
+        if !loot {
+            hud_block(mut c, x + 2, top + HUD_TAG_H - 4, hud_filled(s.hp, s.max_hp, other_w - 4), 2, HUD_RUBY)
+        }
+        top -= HUD_TAG_H + 4
+    }
+    let center = other.x + other.w / 2
+    if hud_stunned(s) {
+        hud_stun_tag(s, center, top, mut c)
+        top -= HUD_TAG_H + 4
+    }
+    if s.panel == MAP && hud_idle(s) { hud_pointer(s, center, top + 10, mut c) }
+}
+
+priv fn hud_width(s: State) -> i32 { if s.tall { 390 } else { 960 } }
+
+priv fn hud_height(s: State) -> i32 { if s.tall { 844 } else { 540 } }
+
+/// Keeps something `w` wide on the stage.
+priv fn hud_inside(s: State, x: i32, w: i32) -> i32 {
+    std.num.max(std.num.min(x, hud_width(s) - 8 - w), 8)
+}
+
+priv fn hud_name(mut c: rend.Canvas, name: str, x: i32, y: i32, w: i32) {
+    hud_block(mut c, x + 2, y, w - 4, HUD_TAG_H, 0x070c20c4)
+    hud_block(mut c, x, y + 2, 2, HUD_TAG_H - 4, 0x070c20c4)
+    hud_block(mut c, x + w - 2, y + 2, 2, HUD_TAG_H - 4, 0x070c20c4)
+    let _ = label(mut c, name, x + 8, y + 4, HUD_BODY, HUD_IVORY)
+}
+
+priv fn hud_stun_tag(s: State, center: i32, y: i32, mut c: rend.Canvas) {
+    let seconds = s.stun / HUD_TICKS_PER_SECOND + if s.stun % HUD_TICKS_PER_SECOND == 0 { 0 } else { 1 }
+    let text_w = measure("Stunned ", HUD_BODY) + hud_count_width(seconds, HUD_BODY) + measure("s", HUD_BODY)
+    let w = text_w + 40
+    let a = rend.Area { x: hud_inside(s, center - w / 2, w), y, w, h: HUD_TAG_H }
+    hud_fill(mut c, a, 0x2a1a10f0)
+    hud_rim(mut c, a, 1, HUD_AMBER)
+    hud_art(mut c, HUD_DAZE, a.x + 8, y + 3, 20, HUD_WHITE)
+    let at = label(mut c, "Stunned ", a.x + 31, y + 4, HUD_BODY, HUD_AMBER)
+    let _ = label(mut c, "s", hud_count(mut c, seconds, at, y + 4, HUD_BODY, HUD_IVORY), y + 4, HUD_BODY, HUD_IVORY)
+}
+
+/// A bobbing arrowhead over the next thing to touch.
+priv fn hud_pointer(s: State, x: i32, y: i32, mut c: rend.Canvas) {
+    let top = y + (hud_pulse(s.tick, 72) / 250).to_i32()
+    for row in 0..7i32 {
+        hud_block(mut c, x - 8 + row, top + row, 17 - row * 2, 2, HUD_WELL)
+        hud_block(mut c, x - 6 + row, top + row, 13 - row * 2, 1, HUD_PALE)
+    }
+}
+
+// ---- Always on screen ----
+
+/// The place name. It gives way to the paused notice, so neither ever covers the field.
+priv fn hud_caption(s: State, paused: bool, mut c: rend.Canvas) {
+    let text = if paused { "Paused" } else { HUD_BIOME }
+    let size = if s.tall { 18 } else { 20 }
+    let h = 30
+    let w = measure(text, size, true) + 64
+    let x = (hud_width(s) - w) / 2
+    let y = if s.tall { HUD_MARGIN + HUD_PLATE_H + 10 } else { HUD_MARGIN }
+    hud_block(mut c, x, y, w, h, 0x070c20b4)
+    hud_block(mut c, x + 10, y, w - 20, 1, HUD_BRONZE)
+    hud_block(mut c, x + 10, y + h - 1, w - 20, 1, HUD_BRONZE)
+    hud_diamond(mut c, x, y + h / 2, 3, HUD_GOLD)
+    hud_diamond(mut c, x + w - 1, y + h / 2, 3, HUD_GOLD)
+    if paused {
+        for bar in [x + 15, x + 20, x + w - 23, x + w - 18] { hud_block(mut c, bar, y + 9, 3, 12, HUD_PALE) }
+    } else {
+        hud_rune(mut c, x + 14, y + 9, 0, HUD_GOLD)
+        hud_rune(mut c, x + w - 21, y + 9, 1, HUD_GOLD)
+    }
+    hud_centered(mut c, text, x + w / 2, y + (h - size) / 2, size, if paused { HUD_PALE } else { HUD_IVORY }, true)
+}
+
+priv fn hud_hero(s: State, mut c: rend.Canvas) {
+    let a = rend.Area { x: HUD_MARGIN, y: HUD_MARGIN, w: HUD_PLATE_W, h: HUD_PLATE_H }
+    hud_panel(mut c, a)
+    hud_medal(mut c, HUD_PORTRAIT, a.x + 8, a.y + 8, HUD_PLATE_H - 16, HUD_WHITE)
+    let x = a.x + HUD_PLATE_H + 2
+    let w = a.x + a.w - 12 - x
+    let level_w = if s.level == 0 { 0 } else { measure("Lv ", HUD_BODY) + hud_count_width(s.level, HUD_BODY) }
+    let name_size = hud_fit(HUD_HERO_NAME, 20, w - level_w - 8, true)
+    label(mut c, HUD_HERO_NAME, x, a.y + 9 + (20 - name_size) / 2, name_size, HUD_IVORY, true)
+    if s.level > 0 {
+        let at = label(mut c, "Lv ", x + w - level_w, a.y + 11, HUD_BODY, HUD_GOLD)
+        hud_count(mut c, s.level, at, a.y + 11, HUD_BODY, HUD_PALE)
+    }
+    hud_bar(mut c, s, x, a.y + 33, w, 12, s.life, s.max_life)
+
+    // Life and gold share a line. Both shrink together in the rare case they would touch.
+    let coin = 16
+    let size = HUD_BODY
+    while size > HUD_SMALLEST &&
+        hud_ratio_width(s.life, s.max_life, size) + 10 + coin + 4 + hud_count_width(s.gold, size) > w { size -= 1 }
+    let y = a.y + 49 + (HUD_BODY - size) / 2
+    hud_ratio(mut c, s.life, s.max_life, x, y, size)
+    if s.hero == 0 { return }
+    let gold_x = x + w - hud_count_width(s.gold, size)
+    hud_art(mut c, HUD_COIN, gold_x - coin - 4, a.y + 50, coin, HUD_WHITE)
+    let _ = hud_count(mut c, s.gold, gold_x, y, size, HUD_PALE)
+}
+
+/// Art in a dark, rimmed well.
+priv fn hud_medal(mut c: rend.Canvas, art: rend.Rect, x: i32, y: i32, size: i32, ink: u32) {
+    let a = rend.Area { x, y, w: size, h: size }
+    hud_fill(mut c, a, HUD_WELL)
+    hud_glow(mut c, x + size / 2, y + size / 2, size - 4, 0x4a6fe070)
+    hud_art(mut c, art, x + 4, y + 4, size - 8, ink)
+    hud_rim(mut c, a, 1, HUD_GOLD)
+}
+
+/// A control as the player reads it. A `count` above zero leads the note.
+priv struct HudButton {
+    control: u32, title: str, note: str = "", count: u32 = 0, key: str = "",
+    art: rend.Rect = rend.Rect { x: 0, y: 0, w: 0, h: 0 }, ready: bool = true, prime: bool = false
+}
+
+priv fn hud_button(s: State, b: HudButton, mut c: rend.Canvas) {
+    let a = bounds(s, b.control)
+    if a.w <= 0 || a.h <= 0 { return }
+    let held = b.ready && s.held == b.control
+    hud_button_face(s, a, b.ready, held, b.prime, mut c)
+
+    // Keys help at a keyboard and only crowd a phone.
+    let key_w = if s.tall || b.key.len() == 0 { 0 } else { measure(b.key, HUD_META) + 12 }
+    let icon = if b.art.w == 0 { 0 } else { std.num.min(a.h - 16, 38) }
+    let gap = if icon == 0 { 0 } else { 8 }
+    let room = a.w - 20 - icon - gap - if key_w == 0 { 0 } else { key_w + 6 }
+    let title_size = hud_fit(b.title, 20, room, false)
+    let count_w = if b.count == 0 { 0 } else { hud_count_width(b.count, HUD_META) }
+    let note_size = hud_fit(b.note, HUD_META, room - count_w, false)
+    let text_w = std.num.max(measure(b.title, title_size), count_w + measure(b.note, note_size))
+    let x = a.x + 10 + std.num.max((room - text_w) / 2, 0)
+    let sink = if held { 1 } else { 0 }
+    let y = a.y + sink
+    hud_art(mut c, b.art, x, y + (a.h - icon) / 2, icon, if b.ready { HUD_WHITE } else { 0x8c97b8a0 })
+
+    let text_x = x + icon + gap
+    let alone = b.note.len() == 0
+    let title_y = y + if alone { (a.h - title_size) / 2 } else { a.h / 2 - 19 + (20 - title_size) / 2 }
+    label(mut c, b.title, text_x, title_y, title_size, if b.ready { HUD_IVORY } else { HUD_DIM })
+    if !alone {
+        let ink = if !b.ready { HUD_DIM } else if b.prime { HUD_PALE } else { HUD_SOFT }
+        let note_y = y + a.h / 2 + 4
+        let at = if b.count == 0 { text_x } else { hud_count(mut c, b.count, text_x, note_y, HUD_META, ink) }
+        label(mut c, b.note, at, note_y, note_size, ink)
+    }
+    if key_w > 0 { hud_key(mut c, b.key, a.x + a.w - 10 - key_w, y + (a.h - 20) / 2, b.ready) }
+}
+
+priv fn hud_button_face(s: State, a: rend.Area, ready: bool, held: bool, prime: bool, mut c: rend.Canvas) {
+    if !ready {
+        hud_fill(mut c, a, 0x0c1430e8)
+        hud_rim(mut c, a, 1, HUD_SLATE)
+        return
+    }
+    if prime && !held { hud_rim(mut c, hud_grow(a, 3), 1, rend.fade(HUD_PALE, 150 + hud_pulse(s.tick, 80) * 6 / 10)) }
+    hud_fill(mut c, a, if held { HUD_PRESSED } else { HUD_RAISED })
+    if held {
+        hud_block(mut c, a.x + HUD_NOTCH, a.y + 2, a.w - HUD_NOTCH * 2, 3, HUD_SHADOW)
+    } else {
+        hud_sheen(mut c, a)
+        hud_block(mut c, a.x + HUD_NOTCH + 2, a.y + a.h - 5, a.w - HUD_NOTCH * 2 - 4, 3, HUD_SHADOW)
+    }
+    hud_rim(mut c, a, 2, if held || prime { HUD_PALE } else { HUD_GOLD })
+}
+
+priv fn hud_key(mut c: rend.Canvas, key: str, x: i32, y: i32, ready: bool) {
+    let w = measure(key, HUD_META) + 12
+    hud_block(mut c, x, y, w, 20, if ready { HUD_BRONZE } else { HUD_SLATE })
+    hud_block(mut c, x + 1, y + 1, w - 2, 17, HUD_WELL)
+    let _ = label(mut c, key, x + 6, y + 2, HUD_META, if ready { HUD_PALE } else { HUD_DIM })
+}
+
+priv fn hud_corner_buttons(s: State, mut c: rend.Canvas) {
+    let help = bounds(s, HELP)
+    if help.w > 0 && help.h > 0 {
+        let held = s.held == HELP
+        hud_button_face(s, help, true, held, s.panel == GUIDE, mut c)
+        let y = help.y + (help.h - 26) / 2 + if held { 1 } else { 0 }
+        hud_centered(mut c, "?", help.x + help.w / 2, y, 26, HUD_PALE, true)
+    }
+    hud_button(s, HudButton { control: ITEMS, title: "Items", art: HUD_BAG, prime: s.panel == BAG }, mut c)
+}
+
+priv struct HudHint { title: str, note: str, ink: u32 = HUD_GOLD, busy: bool = false }
+
+/// The one thing worth knowing now: the connection, then a request, its result, then the next step.
+priv fn hud_hint(s: State) -> HudHint {
+    if s.status == CONNECTING { return HudHint { title: "Entering the wilds", note: "Connecting", busy: true } }
+    if s.status != ONLINE {
+        return HudHint { title: "Reconnect to continue", note: "Connection lost", ink: HUD_ROSE }
+    }
+    if s.pending != 0 { return HudHint { title: hud_request(s.pending), note: "One moment", busy: true } }
+    if s.age < HUD_NOTICE_TICKS {
+        if s.feedback == HUD_REJECTED {
+            return HudHint { title: "Not this time. Try again.", note: "Nothing changed", ink: HUD_ROSE }
+        }
+        if s.feedback == HUD_REJOINED {
+            return HudHint { title: "Welcome back", note: "Reconnected", ink: HUD_JADE }
+        }
+    }
+    if s.phase >= HUD_FINISHED {
+        return HudHint { title: "Rift Motes collected", note: "Hunt complete", ink: HUD_JADE }
+    }
+    if s.phase == HUD_DEFEATED {
+        let title = if s.panel == DROP { "Pick up the Rift Motes" } else { "Select the Rift Motes" }
+        return HudHint { title, note: "Skitterer defeated", ink: HUD_JADE }
+    }
+    let near = s.panel == TARGET
+    if hud_stunned(s) {
+        let title = if near { "Attack while it is dazed" } else { "Select it and attack" }
+        return HudHint { title, note: "Skitterer stunned", ink: HUD_AMBER }
+    }
+    if s.bolas == 0 && s.mob != 0 { return HudHint { title: "You have no Bolas left", note: "Objective" } }
+    let title = if near { "Throw Bolas to stun it" } else { "Select the Skitterer" }
+    HudHint { title, note: "Objective" }
+}
+
+priv fn hud_request(pending: u32) -> str {
+    if pending == HUD_THROWING { return "Throwing Bolas" }
+    if pending == HUD_ATTACKING { return "Attacking" }
+    if pending == HUD_COLLECTING { return "Picking up Rift Motes" }
+    if pending == HUD_REJOINING { return "Reconnecting" }
+    if pending == HUD_RESETTING { return "Starting a new hunt" }
+    "Waiting for the world"
+}
+
+/// The hint, or Reconnect in its place when layout offers it on the bottom row.
+priv fn hud_bottom_left(s: State, mut c: rend.Canvas) {
+    let y = hud_height(s) - HUD_ROW_UP
+    if s.panel == MAP && (s.status == OFFLINE || s.status == ERROR) {
+        let a = bounds(s, RECONNECT)
+        if a.w > 0 && a.h > 0 && a.y >= y {
+            let b = HudButton { control: RECONNECT, title: "Reconnect", note: "Connection lost", key: "C", prime: true }
+            hud_button(s, b, mut c)
+            return
+        }
+    }
+    let hint = hud_hint(s)
+    let room = hud_width(s) - HUD_ROW_END - HUD_MARGIN
+    let text_room = room - 58
+    let size = hud_fit(hint.title, 18, text_room, false)
+    let text_w = std.num.max(measure(hint.title, size), measure(hint.note, HUD_META))
+    let w = if s.tall { room } else { std.num.min(std.num.max(text_w + 58, 280), room) }
+    let a = rend.Area { x: HUD_MARGIN, y, w, h: HUD_ROW_H }
+    hud_fill(mut c, a, 0x0a1129dc)
+    hud_rim(mut c, a, 1, HUD_BRONZE)
+    let stone = if hint.busy { rend.fade(hint.ink, 250 + hud_pulse(s.tick, 48) * 3 / 4) } else { hint.ink }
+    hud_stone(mut c, a.x + 24, y + HUD_ROW_H / 2, 12, stone)
+    label(mut c, hint.note, a.x + 46, y + 7, HUD_META, hint.ink)
+    let _ = label(mut c, hint.title, a.x + 46, y + 25 + (18 - size) / 2, size, HUD_IVORY)
+}
+
+// ---- Sheets ----
+
+priv fn hud_sheet(s: State, mut c: rend.Canvas) {
+    let a = sheet(s)
+    if a.w <= 0 || a.h <= 0 { return }
+    hud_panel(mut c, a)
+    hud_crest(mut c, a.x + a.w / 2, a.y + 1)
+    hud_close(s, mut c)
+    if s.panel == CHOOSER { hud_chooser(s, a, mut c) }
+    if s.panel == TARGET { hud_target(s, a, mut c) }
+    if s.panel == DROP { hud_drop(s, a, mut c) }
+    if s.panel == BAG { hud_bag(s, a, mut c) }
+    if s.panel == PROFILE { hud_profile(s, a, mut c) }
+    if s.panel == GUIDE { hud_guide(s, a, mut c) }
+}
+
+/// A jewel over the top border, held by two tapering wings.
+priv fn hud_crest(mut c: rend.Canvas, x: i32, y: i32) {
+    for row in 0..3i32 {
+        let reach = 34 - row * 9
+        hud_block(mut c, x - reach, y - 3 + row, reach * 2 + 1, 1, HUD_GOLD)
+        hud_block(mut c, x - reach, y + 3 - row, reach * 2 + 1, 1, HUD_GOLD)
+    }
+    hud_jewel(mut c, x, y, 9, HUD_JADE)
+    hud_block(mut c, x - 1, y - 3, 1, 1, HUD_WHITE)
+}
+
+priv fn hud_close(s: State, mut c: rend.Canvas) {
+    let a = bounds(s, CLOSE)
+    if a.w <= 0 || a.h <= 0 { return }
+    let held = s.held == CLOSE
+    // The press area is a full 44 pixels. The face is drawn smaller to keep the sheet quiet.
+    let face = hud_grow(a, -5)
+    hud_fill(mut c, face, if held { HUD_PRESSED } else { HUD_RAISED })
+    hud_rim(mut c, face, 1, if held { HUD_PALE } else { HUD_GOLD })
+    let x = a.x + a.w / 2 - 6
+    let y = a.y + a.h / 2 - 5
+    for step in 0..11i32 {
+        hud_block(mut c, x + step, y + step, 2, 1, HUD_IVORY)
+        if step != 5 { hud_block(mut c, x + 10 - step, y + step, 2, 1, HUD_IVORY) }
+    }
+}
+
+/// A serif title that stops short of the close button.
+priv fn hud_title(mut c: rend.Canvas, a: rend.Area, text: str, x: i32, y: i32) {
+    let size = hud_fit(text, 24, a.x + a.w - 58 - x, true)
+    let _ = label(mut c, text, x, y + (24 - size) / 2, size, HUD_IVORY, true)
+}
+
+priv fn hud_chooser(s: State, a: rend.Area, mut c: rend.Canvas) {
+    let loot = hud_loot_here(s)
+    hud_title(mut c, a, "Who do you mean?", a.x + 18, a.y + 16)
+    label(mut c, "They are standing close together", a.x + 18, a.y + 43, HUD_META, HUD_SOFT)
+    let hero = HudButton {
+        control: CHOOSE_HERO, title: HUD_HERO_NAME, note: "You", key: "1", ready: s.hero != 0
+    }
+    let other = HudButton {
+        control: CHOOSE_OTHER, title: if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME },
+        note: if loot { " on the ground" } else { "Your target" }, count: if loot { s.ground } else { 0 },
+        key: "2", ready: loot || hud_foe_here(s)
+    }
+    hud_choice_art(s, CHOOSE_HERO, HUD_PORTRAIT, a, mut c)
+    if other.ready { hud_choice_art(s, CHOOSE_OTHER, if loot { HUD_MOTES } else { HUD_FOE }, a, mut c) }
+    hud_button(s, hero, mut c)
+    hud_button(s, other, mut c)
+}
+
+priv fn hud_choice_art(s: State, control: u32, art: rend.Rect, a: rend.Area, mut c: rend.Canvas) {
+    let b = bounds(s, control)
+    let size = b.y - a.y - 68
+    if size <= 0 { return }
+    let x = b.x + b.w / 2
+    hud_glow(mut c, x, a.y + 64 + size / 2, size + 24, 0x5f86ff80)
+    hud_art(mut c, art, x - size / 2, a.y + 64, size, HUD_WHITE)
+}
+
+priv fn hud_target(s: State, a: rend.Area, mut c: rend.Canvas) {
+    hud_medal(mut c, HUD_FOE, a.x + 16, a.y + 20, 96, HUD_WHITE)
+    let x = a.x + 126
+    hud_title(mut c, a, HUD_FOE_NAME, x, a.y + 18)
+    let at = hud_level(mut c, s.enemy_level, x, a.y + 46, HUD_BODY, HUD_SOFT)
+    if s.distance > 0 {
+        if at > x {
+            hud_diamond(mut c, at + 9, a.y + 55, 2, HUD_GOLD)
+            at += 19
+        }
+        let end = hud_count(mut c, s.distance, at, a.y + 46, HUD_BODY, HUD_SOFT)
+        label(mut c, " m away", end, a.y + 46, HUD_BODY, HUD_SOFT)
+    }
+    hud_health(mut c, s, x, a.y + 78, a.x + a.w - 18 - x, s.hp, s.max_hp)
+
+    let throw_note = if s.pending == HUD_THROWING { "Throwing" } else if hud_stunned(s) { "Already stunned" }
+        else if s.bolas == 0 { "None left" } else { " left" }
+    let counted = s.pending != HUD_THROWING && !hud_stunned(s)
+    hud_button(s, HudButton {
+        control: BOLAS, title: "Bolas", note: throw_note, count: if counted { s.bolas } else { 0 }, key: "B",
+        art: HUD_BOLAS, ready: hud_can_throw(s), prime: hud_can_throw(s)
+    }, mut c)
+    let attack_note = if s.pending == HUD_ATTACKING { "Attacking" } else if hud_stunned(s) { "Strike now" } else { "Stun it first" }
+    hud_button(s, HudButton {
+        control: ATTACK, title: "Attack", note: attack_note, key: "A",
+        art: HUD_SWORD, ready: hud_can_attack(s), prime: hud_can_attack(s)
+    }, mut c)
+}
+
+priv fn hud_drop(s: State, a: rend.Area, mut c: rend.Canvas) {
+    hud_medal(mut c, HUD_MOTES, a.x + 16, a.y + 20, 96, HUD_WHITE)
+    let x = a.x + 126
+    hud_title(mut c, a, HUD_LOOT_NAME, x, a.y + 18)
+    label(mut c, "Left by the Skitterer", x, a.y + 46, HUD_BODY, HUD_SOFT)
+    let end = hud_count(mut c, s.ground, x, a.y + 76, 36, HUD_PALE)
+    label(mut c, "on the ground", end + 8, a.y + 90, HUD_BODY, HUD_SOFT)
+    hud_button(s, HudButton {
+        control: PICKUP, title: "Pick up", note: if s.pending == HUD_COLLECTING { "Picking up" } else { "Add to your bag" },
+        key: "P", art: HUD_BAG, ready: hud_can_collect(s), prime: hud_can_collect(s)
+    }, mut c)
+}
+
+priv fn hud_bag(s: State, a: rend.Area, mut c: rend.Canvas) {
+    hud_title(mut c, a, "Items", a.x + 18, a.y + 16)
+    let link = a.x + 18 + measure("Items", 24, true) + 18
+    let online = s.status == ONLINE
+    let ink = if online { HUD_JADE } else if s.status == CONNECTING { HUD_GOLD } else { HUD_ROSE }
+    hud_diamond(mut c, link, a.y + 29, 3, ink)
+    let state = if online { "Online" } else if s.status == CONNECTING { "Connecting" } else { "Offline" }
+    label(mut c, state, link + 9, a.y + 21, HUD_META, ink)
+
+    // Rift Motes take the widest share because they are what the hunt is for.
+    let w = a.w - 32
+    let wide = w * 2 / 5
+    let rest = (w - wide) / 2
+    let y = a.y + 62
+    if s.feedback == HUD_COLLECTED && s.age < HUD_SPARKLE_TICKS {
+        hud_glow(mut c, a.x + 40, y + 24, 96, rend.fade(HUD_PALE, (HUD_SPARKLE_TICKS - s.age) * 900 / HUD_SPARKLE_TICKS))
+    }
+    hud_stack(mut c, HUD_MOTES, HUD_LOOT_NAME, s.bag, a.x + 16, y, wide)
+    hud_stack(mut c, HUD_BOLAS, "Bolas", s.bolas, a.x + 16 + wide, y, rest)
+    hud_stack(mut c, HUD_COIN, "Gold", s.gold, a.x + 16 + wide + rest, y, rest)
+    for x in [a.x + 12 + wide, a.x + 12 + wide + rest] { hud_block(mut c, x, y + 6, 1, 36, HUD_SLATE) }
+
+    let rejoin_note = if s.pending == HUD_REJOINING || s.status == CONNECTING { "Connecting" }
+        else if online { "Reload items" } else { "Connection lost" }
+    hud_button(s, HudButton {
+        control: RECONNECT, title: "Reconnect", note: rejoin_note, key: "C",
+        ready: hud_can_rejoin(s), prime: s.status == OFFLINE || s.status == ERROR
+    }, mut c)
+    hud_reset(s, mut c)
+}
+
+/// An icon, how many, and of what.
+priv fn hud_stack(mut c: rend.Canvas, art: rend.Rect, name: str, count: u32, x: i32, y: i32, w: i32) {
+    let icon = 44
+    hud_art(mut c, art, x, y + 2, icon, if count == 0 { 0xffffff78 } else { HUD_WHITE })
+    let room = w - icon - 12
+    let size = hud_count_fit(count, 24, room)
+    hud_count(mut c, count, x + icon + 5, y + (24 - size) / 2, size, if count == 0 { HUD_DIM } else { HUD_IVORY })
+    let _ = label(mut c, name, x + icon + 5, y + 28, hud_fit(name, HUD_META, room, false), HUD_SOFT)
+}
+
+priv fn hud_reset(s: State, mut c: rend.Canvas) {
+    let ready = hud_can_reset(s)
+    let note = if s.pending == HUD_RESETTING { "Starting" } else if s.status != ONLINE { "Reconnect first" }
+        else if ready { "Start afresh" } else if s.pending != 0 { "One moment" } else { "After this hunt" }
+    hud_button(s, HudButton {
+        control: RESET, title: "New hunt", note, key: "R", ready, prime: ready && s.phase == HUD_FINISHED
+    }, mut c)
+}
+
+priv fn hud_profile(s: State, a: rend.Area, mut c: rend.Canvas) {
+    hud_medal(mut c, HUD_PORTRAIT, a.x + 16, a.y + 38, 128, HUD_WHITE)
+    let x = a.x + 160
+    let w = a.x + a.w - 18 - x
+    hud_title(mut c, a, HUD_HERO_NAME, x, a.y + 26)
+    hud_level(mut c, s.level, x, a.y + 56, HUD_BODY, HUD_SOFT)
+    hud_health(mut c, s, x, a.y + 86, w, s.life, s.max_life)
+    hud_stack(mut c, HUD_COIN, "Gold", s.gold, x, a.y + 134, w / 2)
+    hud_stack(mut c, HUD_BOLAS, "Bolas", s.bolas, x + w / 2, a.y + 134, w - w / 2)
+}
+
+priv fn hud_guide(s: State, a: rend.Area, mut c: rend.Canvas) {
+    hud_title(mut c, a, "The hunt", a.x + 18, a.y + 16)
+    let steps = ["Select the Phase Skitterer", "Throw Bolas, attack while stunned", "Pick up the Rift Motes"]
+    let now = if s.phase >= HUD_FINISHED { 3 } else if s.phase == HUD_DEFEATED { 2 }
+        else if s.phase == HUD_STUNNED || (s.mob != 0 && s.selected == s.mob) { 1 } else { 0u64 }
+    for i in 0..3u64 {
+        let y = a.y + 50 + i.to_i32() * 25
+        let done = i < now
+        let pip = rend.Area { x: a.x + 20, y: y + 3, w: 12, h: 12 }
+        if done { c.ellipse(pip, HUD_JADE) } else { c.ring(pip, if i == now { HUD_GOLD } else { HUD_SLATE }, 350) }
+        if i == now { c.ellipse(hud_grow(pip, -4), HUD_PALE) }
+        label(mut c, steps[i], a.x + 42, y, HUD_BODY, if i == now { HUD_IVORY } else { HUD_SOFT })
+    }
+    if !s.tall {
+        let keys = ["T", "I", "C"]
+        let uses = ["Target", "Items", "Reconnect"]
+        for i in 0..3u64 {
+            let y = a.y + 48 + i.to_i32() * 25
+            hud_key(mut c, keys[i], a.x + a.w - 134, y, true)
+            label(mut c, uses[i], a.x + a.w - 102, y + 1, HUD_BODY, HUD_SOFT)
+        }
+    }
+    hud_reset(s, mut c)
+}

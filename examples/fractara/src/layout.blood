@@ -1,0 +1,200 @@
+namespace fractara
+
+// Where every control sits, which of them work right now, and how touches reach them.
+// `rend.Session` owns hit testing and capture. Rules for what a control does live in logic.blood.
+
+/// Everything that differs between the two stages, in logical pixels.
+/// Bodies are placed by their centers. `other_x` is the foe, or the loot it left behind.
+@derive(Copy)
+priv struct Layout { w: i32, h: i32, sheet_w: i32, hero_x: i32, other_x: i32, body_y: i32 }
+
+// The wide sheet starts at y 254, so the bodies stand high enough to keep their middles in view.
+priv const WIDE_LAYOUT: Layout = Layout { w: 960, h: 540, sheet_w: 504, hero_x: 415, other_x: 545, body_y: 230 }
+priv const TALL_LAYOUT: Layout = Layout { w: 390, h: 844, sheet_w: 358, hero_x: 143, other_x: 247, body_y: 355 }
+
+priv const HERO_BODY_W: i32 = 128
+priv const HERO_BODY_H: i32 = 160
+priv const FOE_BODY_SIZE: i32 = 154
+priv const LOOT_BODY_SIZE: i32 = 112
+
+/// How far a tap may land outside a body. It also widens the shared strip to a full touch target.
+priv const BODY_TAP_MARGIN: i32 = 17
+
+priv const EDGE_GAP: i32 = 16
+priv const ICON_BUTTON_SIZE: i32 = 44
+priv const BOTTOM_ROW_H: i32 = 52
+priv const ITEMS_BUTTON_W: i32 = 100
+/// Fills the hint area on the tall stage. The wide stage uses the same size.
+priv const HINT_BUTTON_W: i32 = 246
+
+/// From the top of the sheet to the bottom of the stage.
+priv const SHEET_RISE: i32 = 286
+priv const SHEET_BODY_H: i32 = 204
+priv const SHEET_PADDING: i32 = 14
+priv const SHEET_ROW_Y: i32 = 132
+priv const SHEET_ROW_H: i32 = 56
+/// Half of the space between two buttons in a row.
+priv const SHEET_ROW_HALF_GAP: i32 = 4
+priv const CLOSE_INSET: i32 = 8
+
+/// The ID of the sheet's own surface. It blocks touches and is never a control.
+priv const SHEET_SURFACE: u32 = 15
+
+
+/// Every control, topmost last. Only OVERLAP covers part of another control.
+priv const CONTROL_LAYERS: [u32; 14] = [
+    HERO, FOE, LOOT, OVERLAP, ITEMS, HELP, CLOSE,
+    CHOOSE_HERO, CHOOSE_OTHER, BOLAS, ATTACK, PICKUP, RECONNECT, RESET,
+]
+
+/// Where to draw a control, whether or not it works right now.
+/// An unknown control has an empty area, which a canvas refuses.
+pub fn bounds(s: State, control: u32) -> rend.Area {
+    let l = layout_of(s)
+    match control {
+        HERO => centered(l.hero_x, l.body_y, HERO_BODY_W, HERO_BODY_H),
+        FOE => centered(l.other_x, l.body_y, FOE_BODY_SIZE, FOE_BODY_SIZE),
+        LOOT => centered(l.other_x, l.body_y, LOOT_BODY_SIZE, LOOT_BODY_SIZE),
+        OVERLAP => shared_area(tap_area(s, HERO), tap_area(s, FOE)),
+        HELP => rend.Area { x: l.w - EDGE_GAP - ICON_BUTTON_SIZE, y: EDGE_GAP, w: ICON_BUTTON_SIZE, h: ICON_BUTTON_SIZE },
+        ITEMS => bottom_row(l, l.w - EDGE_GAP - ITEMS_BUTTON_W, ITEMS_BUTTON_W),
+        CLOSE => {
+            let to = sheet(s)
+            rend.Area {
+                x: to.x + to.w - CLOSE_INSET - ICON_BUTTON_SIZE, y: to.y + CLOSE_INSET,
+                w: ICON_BUTTON_SIZE, h: ICON_BUTTON_SIZE
+            }
+        },
+        CHOOSE_HERO | BOLAS => sheet_left(s),
+        CHOOSE_OTHER | ATTACK => sheet_right(s),
+        PICKUP => sheet_row(s),
+        RECONNECT => if s.panel == MAP { bottom_row(l, EDGE_GAP, HINT_BUTTON_W) } else { sheet_left(s) },
+        RESET => if s.panel == GUIDE { sheet_row(s) } else { sheet_right(s) },
+        _ => rend.Area { x: 0, y: 0, w: 0, h: 0 },
+    }
+}
+
+/// The bottom drawer. Every panel except MAP uses it.
+pub fn sheet(s: State) -> rend.Area {
+    let l = layout_of(s)
+    rend.Area { x: (l.w - l.sheet_w) / 2, y: l.h - SHEET_RISE, w: l.sheet_w, h: SHEET_BODY_H }
+}
+
+/// True when a tap on this control would do something. Touches reach no other control.
+pub fn State.offers(s: State, control: u32) -> bool {
+    // Shortcuts for recovery are also available when their sheet isn't open.
+    match control {
+        RECONNECT => (s.panel == BAG || (s.panel == MAP && link_lost(s))) && accepts_restart(s),
+        RESET => (s.panel == GUIDE || (s.panel == BAG && s.phase == FOE_COLLECTED)) && accepts_restart(s),
+        _ => s.allows(control),
+    }
+}
+
+/// Applies one touch operation: 1 down, 2 up, 3 cancel, 6 suspend or 7 resume.
+/// Returns the control it activated, or 0. Only `held`, `pointer` and `suspended` change.
+pub fn State.touch(mut s: State, input: [u32]) -> u32 {
+    let ui = touch_session(s)
+    let at = rend.Contact { frame: ui.frame, pointer: input[5], x: input[3], y: input[4] }
+    let activated: u32 = 0
+    match input[2] {
+        1 => { ui.step(.Press { at }) },
+        2 => { activated = ui.step(.Release { at }).activated },
+        // Another finger's cancel leaves the held press alone. Pointer 0 cancels any press.
+        3 => {
+            if at.pointer == 0 || at.pointer == ui.pointer { ui.step(.Cancel) }
+        },
+        6 => { ui.step(.Suspend) },
+        7 => { ui.step(.Resume) },
+        _ => {},
+    }
+    s.held = ui.held
+    s.pointer = ui.pointer
+    s.suspended = ui.suspended
+    activated
+}
+
+/// Restores the press from the checkpoint. The first frame puts the sheet on screen, so it does
+/// not count as a new modal. The second drops a press whose control is no longer offered.
+priv fn touch_session(s: State) -> rend.Session {
+    let l = layout_of(s)
+    let ui = rend.open(rend.View { width: l.w.to_u32(), height: l.h.to_u32() })
+    let regions = touch_regions(s)
+    ui.present(1, regions)
+    ui.held = s.held
+    ui.pointer = s.pointer
+    ui.suspended = s.suspended
+    ui.present(2, regions)
+    ui
+}
+
+/// Only the controls on offer, topmost last.
+priv fn touch_regions(s: State) -> Vec<rend.Region> {
+    let regions = Vec.with_capacity<rend.Region>(CONTROL_LAYERS.len())
+    if s.panel != MAP {
+        // Everything around the sheet closes it, and the sheet swallows stray taps.
+        let l = layout_of(s)
+        regions.push(rend.Region { id: CLOSE, bounds: to_rect(rend.Area { x: 0, y: 0, w: l.w, h: l.h }) })
+        regions.push(rend.Region { id: SHEET_SURFACE, bounds: to_rect(sheet(s)), blocks: true })
+    }
+    for control in CONTROL_LAYERS {
+        if s.offers(control) {
+            regions.push(rend.Region { id: control, bounds: to_rect(tap_area(s, control)) })
+        }
+    }
+    regions
+}
+
+/// Buttons take touches exactly where they are drawn. Bodies reach a little further.
+/// Loot keeps the foe's larger area, so the same spot works before and after the kill.
+priv fn tap_area(s: State, control: u32) -> rend.Area {
+    match control {
+        HERO => widened(bounds(s, HERO), BODY_TAP_MARGIN),
+        FOE | LOOT => widened(bounds(s, FOE), BODY_TAP_MARGIN),
+        _ => bounds(s, control),
+    }
+}
+
+/// A lost link may leave a request unanswered. That must not block the way back.
+priv fn accepts_restart(s: State) -> bool { link_lost(s) || (s.status == ONLINE && s.pending == 0) }
+
+priv fn link_lost(s: State) -> bool { s.status == OFFLINE || s.status == ERROR }
+
+priv fn layout_of(s: State) -> Layout { if s.tall { TALL_LAYOUT } else { WIDE_LAYOUT } }
+
+priv fn bottom_row(l: Layout, x: i32, w: i32) -> rend.Area {
+    rend.Area { x, y: l.h - EDGE_GAP - BOTTOM_ROW_H, w, h: BOTTOM_ROW_H }
+}
+
+/// The whole button row of the sheet.
+priv fn sheet_row(s: State) -> rend.Area {
+    let to = sheet(s)
+    rend.Area { x: to.x + SHEET_PADDING, y: to.y + SHEET_ROW_Y, w: to.w - 2 * SHEET_PADDING, h: SHEET_ROW_H }
+}
+
+priv fn sheet_left(s: State) -> rend.Area {
+    let row = sheet_row(s)
+    rend.Area { w: row.w / 2 - SHEET_ROW_HALF_GAP, ..row }
+}
+
+priv fn sheet_right(s: State) -> rend.Area {
+    let row = sheet_row(s)
+    rend.Area { x: row.x + row.w / 2 + SHEET_ROW_HALF_GAP, w: row.w / 2 - SHEET_ROW_HALF_GAP, ..row }
+}
+
+priv fn centered(x: i32, y: i32, w: i32, h: i32) -> rend.Area { rend.Area { x: x - w / 2, y: y - h / 2, w, h } }
+
+priv fn widened(a: rend.Area, by: i32) -> rend.Area {
+    rend.Area { x: a.x - by, y: a.y - by, w: a.w + 2 * by, h: a.h + 2 * by }
+}
+
+/// The part two areas share. Callers pass areas that meet.
+priv fn shared_area(a: rend.Area, b: rend.Area) -> rend.Area {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    rend.Area { x, y, w: std.num.min(a.x + a.w, b.x + b.w) - x, h: std.num.min(a.y + a.h, b.y + b.h) - y }
+}
+
+/// Every area here lies on the stage, so no coordinate is negative.
+priv fn to_rect(a: rend.Area) -> rend.Rect {
+    rend.Rect { x: a.x.to_u32(), y: a.y.to_u32(), w: a.w.to_u32(), h: a.h.to_u32() }
+}

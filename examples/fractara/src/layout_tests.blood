@@ -1,0 +1,382 @@
+namespace fractara
+
+// Expected positions here are worked out by hand from the layout contract, never from layout.blood's constants.
+
+priv const LAYOUT_MIN_TARGET: i32 = 44
+priv const LAYOUT_FINGER: u32 = 7
+priv const LAYOUT_OTHER_FINGER: u32 = 8
+
+/// What stands across from the hero.
+@derive(Copy, Eq)
+priv enum LayoutScene { Empty, Foe, Stunned, Loot, Collected }
+
+priv const LAYOUT_SCENES: [LayoutScene; 5] = [.Empty, .Foe, .Stunned, .Loot, .Collected]
+
+/// An online game with the matching target selected.
+priv fn layout_state(tall: bool, panel: u32, scene: LayoutScene) -> State {
+    let s = State { tall, panel, status: ONLINE, hero: 11, bolas: 3 }
+    match scene {
+        .Empty => s,
+        .Foe => State { mob: 21, hp: 30, selected: 21, ..s },
+        .Stunned => State { mob: 21, hp: 30, selected: 21, stun: 90, phase: 1, ..s },
+        .Loot => State { mob: 21, loot: 31, ground: 25, selected: 31, phase: 2, ..s },
+        .Collected => State { mob: 21, bag: 25, phase: 3, ..s },
+    }
+}
+
+priv fn layout_send(mut s: State, operation: u32, x: i32, y: i32, pointer: u32) -> u32 {
+    let input: [u32; 40] = [0; 40]
+    input[2] = operation
+    input[3] = x.to_u32()
+    input[4] = y.to_u32()
+    input[5] = pointer
+    s.touch(input)
+}
+
+priv fn layout_down(mut s: State, x: i32, y: i32) { let _ = layout_send(mut s, 1, x, y, LAYOUT_FINGER) }
+
+priv fn layout_up(mut s: State, x: i32, y: i32) -> u32 { layout_send(mut s, 2, x, y, LAYOUT_FINGER) }
+
+/// Taps a copy, so one state can take many independent taps.
+priv fn layout_tap(s: State, x: i32, y: i32) -> u32 {
+    let copy = s
+    layout_down(mut copy, x, y)
+    layout_up(mut copy, x, y)
+}
+
+priv fn layout_inside(a: rend.Area, x: i32, y: i32) -> bool {
+    x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h
+}
+
+priv fn layout_contains(outer: rend.Area, a: rend.Area) -> bool {
+    a.x >= outer.x && a.y >= outer.y && a.x + a.w <= outer.x + outer.w && a.y + a.h <= outer.y + outer.h
+}
+
+priv fn layout_meet(a: rend.Area, b: rend.Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+priv fn layout_stage(tall: bool) -> rend.Area {
+    if tall { rend.Area { x: 0, y: 0, w: 390, h: 844 } } else { rend.Area { x: 0, y: 0, w: 960, h: 540 } }
+}
+
+priv fn layout_is_body(control: u32) -> bool {
+    control == HERO || control == FOE || control == LOOT || control == OVERLAP
+}
+
+test "the wide stage matches the layout contract" {
+    let map = layout_state(false, MAP, .Foe)
+    assert bounds(map, HERO) == rend.Area { x: 351, y: 150, w: 128, h: 160 }
+    assert bounds(map, FOE) == rend.Area { x: 468, y: 153, w: 154, h: 154 }
+    assert bounds(map, LOOT) == rend.Area { x: 489, y: 174, w: 112, h: 112 }
+    assert bounds(map, OVERLAP) == rend.Area { x: 451, y: 136, w: 45, h: 188 }
+    assert bounds(map, HELP) == rend.Area { x: 900, y: 16, w: 44, h: 44 }
+    assert bounds(map, ITEMS) == rend.Area { x: 844, y: 472, w: 100, h: 52 }
+    assert bounds(map, RECONNECT) == rend.Area { x: 16, y: 472, w: 246, h: 52 }
+
+    let bag = layout_state(false, BAG, .Collected)
+    let left = rend.Area { x: 242, y: 386, w: 234, h: 56 }
+    let right = rend.Area { x: 484, y: 386, w: 234, h: 56 }
+    let row = rend.Area { x: 242, y: 386, w: 476, h: 56 }
+    assert sheet(bag) == rend.Area { x: 228, y: 254, w: 504, h: 204 }
+    assert bounds(bag, CLOSE) == rend.Area { x: 680, y: 262, w: 44, h: 44 }
+    for control in [CHOOSE_HERO, BOLAS, RECONNECT] { assert bounds(bag, control) == left }
+    for control in [CHOOSE_OTHER, ATTACK, RESET] { assert bounds(bag, control) == right }
+    assert bounds(bag, PICKUP) == row
+    assert bounds(layout_state(false, GUIDE, .Foe), RESET) == row
+}
+
+test "the tall stage matches the layout contract" {
+    let map = layout_state(true, MAP, .Foe)
+    assert bounds(map, HERO) == rend.Area { x: 79, y: 275, w: 128, h: 160 }
+    assert bounds(map, FOE) == rend.Area { x: 170, y: 278, w: 154, h: 154 }
+    assert bounds(map, LOOT) == rend.Area { x: 191, y: 299, w: 112, h: 112 }
+    assert bounds(map, OVERLAP) == rend.Area { x: 153, y: 261, w: 71, h: 188 }
+    assert bounds(map, HELP) == rend.Area { x: 330, y: 16, w: 44, h: 44 }
+    assert bounds(map, ITEMS) == rend.Area { x: 274, y: 776, w: 100, h: 52 }
+    assert bounds(map, RECONNECT) == rend.Area { x: 16, y: 776, w: 246, h: 52 }
+
+    let bag = layout_state(true, BAG, .Collected)
+    let left = rend.Area { x: 30, y: 690, w: 161, h: 56 }
+    let right = rend.Area { x: 199, y: 690, w: 161, h: 56 }
+    let row = rend.Area { x: 30, y: 690, w: 330, h: 56 }
+    assert sheet(bag) == rend.Area { x: 16, y: 558, w: 358, h: 204 }
+    assert bounds(bag, CLOSE) == rend.Area { x: 322, y: 566, w: 44, h: 44 }
+    for control in [CHOOSE_HERO, BOLAS, RECONNECT] { assert bounds(bag, control) == left }
+    for control in [CHOOSE_OTHER, ATTACK, RESET] { assert bounds(bag, control) == right }
+    assert bounds(bag, PICKUP) == row
+    assert bounds(layout_state(true, GUIDE, .Foe), RESET) == row
+}
+
+test "an open sheet leaves the middle of every body in view" {
+    for tall in [false, true] {
+        let s = layout_state(tall, TARGET, .Foe)
+        for control in [HERO, FOE, LOOT] {
+            let body = bounds(s, control)
+            assert body.y + body.h / 2 < sheet(s).y
+        }
+    }
+}
+
+test "the strip between two bodies picks OVERLAP and each side picks one body" {
+    // Each row holds the first pixel of the hero, the strip and the other body, then the first pixel past it.
+    for (tall, y, hero, strip, other, end) in [(false, 230i32, 334i32, 451i32, 496i32, 639i32), (true, 355, 62, 153, 224, 341)] {
+        assert strip - hero >= LAYOUT_MIN_TARGET
+        assert other - strip >= LAYOUT_MIN_TARGET
+        assert end - other >= LAYOUT_MIN_TARGET
+        for (scene, across) in [(LayoutScene.Foe, FOE), (LayoutScene.Loot, LOOT)] {
+            let s = layout_state(tall, MAP, scene)
+            assert layout_tap(s, hero - 1, y) == 0
+            assert layout_tap(s, hero, y) == HERO
+            assert layout_tap(s, strip - 1, y) == HERO
+            assert layout_tap(s, strip, y) == OVERLAP
+            assert layout_tap(s, other - 1, y) == OVERLAP
+            assert layout_tap(s, other, y) == across
+            assert layout_tap(s, end - 1, y) == across
+            assert layout_tap(s, end, y) == 0
+        }
+        // With nobody across, the hero's whole area is the hero.
+        assert layout_tap(layout_state(tall, MAP, .Empty), other - 1, y) == HERO
+        assert layout_tap(layout_state(tall, MAP, .Collected), other, y) == 0
+    }
+}
+
+test "every offered control is large, separate and activates from its center" {
+    let checked: u64 = 0
+    for tall in [false, true] {
+        for panel in MAP..=GUIDE {
+            for scene in LAYOUT_SCENES {
+                for status in CONNECTING..=ERROR {
+                    for pending in [0u32, 1] {
+                        let s = State { status, pending, ..layout_state(tall, panel, scene) }
+                        for a in HERO..=CHOOSE_OTHER {
+                            if !s.offers(a) { continue }
+                            checked += 1
+                            let area = tap_area(s, a)
+                            assert area.w >= LAYOUT_MIN_TARGET && area.h >= LAYOUT_MIN_TARGET
+                            assert layout_contains(layout_stage(tall), area)
+                            assert layout_contains(area, bounds(s, a))
+                            assert layout_tap(s, area.x + area.w / 2, area.y + area.h / 2) == a
+                            if panel != MAP {
+                                assert layout_contains(sheet(s), area) == (a != ITEMS && a != HELP)
+                                assert layout_contains(sheet(s), area) || !layout_meet(sheet(s), area)
+                            }
+                            for b in a + 1..=CHOOSE_OTHER {
+                                if !s.offers(b) || (layout_is_body(a) && layout_is_body(b)) { continue }
+                                assert !layout_meet(area, tap_area(s, b))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert checked > 0
+}
+
+test "each command is offered only when it can work" {
+    let target = layout_state(false, TARGET, .Foe)
+    let stunned = layout_state(false, TARGET, .Stunned)
+    let drop = layout_state(false, DROP, .Loot)
+    assert target.offers(BOLAS) && !target.offers(ATTACK)
+    assert !stunned.offers(BOLAS) && stunned.offers(ATTACK)
+    assert drop.offers(PICKUP)
+    assert !State { bolas: 0, ..target }.offers(BOLAS)
+    assert !State { selected: 99, ..target }.offers(BOLAS)
+    assert !State { selected: 99, ..stunned }.offers(ATTACK)
+    assert !State { ground: 0, ..drop }.offers(PICKUP)
+    for blocked in [State { pending: 1, ..target }, State { status: OFFLINE, ..target }, State { status: CONNECTING, ..target }] {
+        assert !blocked.offers(BOLAS)
+        assert !State { stun: 90, ..blocked }.offers(ATTACK)
+        assert !State { pending: blocked.pending, status: blocked.status, ..drop }.offers(PICKUP)
+    }
+}
+
+test "reconnect and reset recover from a lost link but never repeat a request" {
+    let map = layout_state(true, MAP, .Foe)
+    let bag = layout_state(true, BAG, .Foe)
+    let done = layout_state(true, BAG, .Collected)
+    let guide = layout_state(true, GUIDE, .Foe)
+    assert !map.offers(RECONNECT) && !map.offers(RESET)
+    assert bag.offers(RECONNECT) && !bag.offers(RESET)
+    assert done.offers(RECONNECT) && done.offers(RESET)
+    assert !guide.offers(RECONNECT) && guide.offers(RESET)
+    for s in [bag, done, guide] {
+        assert !State { pending: 1, ..s }.offers(RECONNECT) && !State { pending: 1, ..s }.offers(RESET)
+        assert !State { status: CONNECTING, ..s }.offers(RECONNECT)
+        assert !State { status: CONNECTING, ..s }.offers(RESET)
+    }
+    for status in [OFFLINE, ERROR] {
+        assert State { status, pending: 1, ..map }.offers(RECONNECT)
+        assert State { status, pending: 1, ..bag }.offers(RECONNECT)
+        assert State { status, pending: 1, ..guide }.offers(RESET)
+    }
+}
+
+test "a sheet covers the world, swallows stray taps and closes from outside" {
+    for (tall, body_x, body_y, blank_x, blank_y) in [(false, 415i32, 200i32, 300i32, 340i32), (true, 143, 355, 100, 640)] {
+        for panel in CHOOSER..=GUIDE {
+            let s = layout_state(tall, panel, .Foe)
+            assert layout_tap(s, body_x, body_y) == CLOSE
+            assert layout_tap(s, blank_x, blank_y) == 0
+            // The outside and the X are one control. The sheet between them is not part of it.
+            let to = bounds(s, CLOSE)
+            layout_down(mut s, body_x, body_y)
+            assert s.held == CLOSE
+            assert layout_up(mut s, blank_x, blank_y) == 0
+            layout_down(mut s, body_x, body_y)
+            assert layout_up(mut s, to.x, to.y) == CLOSE
+        }
+        assert layout_tap(layout_state(tall, MAP, .Foe), 5, 100) == 0
+    }
+}
+
+test "a refused button is part of the sheet, not a way to close it" {
+    for tall in [false, true] {
+        let s = layout_state(tall, TARGET, .Foe)
+        let attack = bounds(s, ATTACK)
+        assert layout_tap(s, attack.x + 5, attack.y + 5) == 0
+    }
+}
+
+test "a press activates only its own control, once" {
+    let s = layout_state(false, MAP, .Foe)
+    layout_down(mut s, 415, 230)
+    assert s.held == HERO && s.pointer == LAYOUT_FINGER
+    assert layout_up(mut s, 545, 230) == 0
+    assert s.held == 0 && s.pointer == 0
+
+    layout_down(mut s, 415, 230)
+    assert layout_up(mut s, 340, 300) == HERO
+    assert s.held == 0 && s.pointer == 0
+    assert layout_up(mut s, 415, 230) == 0
+}
+
+test "a second finger cannot take, finish or cancel a press" {
+    let s = layout_state(false, MAP, .Foe)
+    layout_down(mut s, 415, 230)
+    layout_send(mut s, 1, 545, 230, LAYOUT_OTHER_FINGER)
+    assert layout_send(mut s, 2, 415, 230, LAYOUT_OTHER_FINGER) == 0
+    layout_send(mut s, 3, 0, 0, LAYOUT_OTHER_FINGER)
+    assert s.held == HERO && s.pointer == LAYOUT_FINGER
+    assert layout_up(mut s, 415, 230) == HERO
+}
+
+test "cancel and suspend abandon a press" {
+    for (operation, pointer) in [(3u32, LAYOUT_FINGER), (3, 0u32), (6, 0)] {
+        let s = layout_state(true, BAG, .Collected)
+        layout_down(mut s, 100, 700)
+        assert s.held == RECONNECT
+        assert layout_send(mut s, operation, 0, 0, pointer) == 0
+        assert s.held == 0 && s.pointer == 0
+        assert s.suspended == (operation == 6)
+
+        // A suspended game ignores touches, and the old press does not come back.
+        if s.suspended {
+            layout_down(mut s, 100, 700)
+            assert s.held == 0
+            layout_send(mut s, 7, 0, 0, 0)
+            assert !s.suspended
+        }
+        assert layout_up(mut s, 100, 700) == 0
+        assert layout_tap(s, 100, 700) == RECONNECT
+    }
+}
+
+test "a press ends when its control stops working under the finger" {
+    // The foe falls and leaves loot in the same place.
+    let map = layout_state(false, MAP, .Foe)
+    layout_down(mut map, 545, 230)
+    assert map.held == FOE
+    let fallen = State { held: map.held, pointer: map.pointer, ..layout_state(false, MAP, .Loot) }
+    assert layout_up(mut fallen, 545, 230) == 0
+    assert fallen.held == 0 && fallen.pointer == 0
+
+    // The dead press must not keep another finger waiting.
+    let waiting = State { held: FOE, pointer: LAYOUT_FINGER, ..layout_state(false, MAP, .Loot) }
+    layout_send(mut waiting, 1, 415, 230, LAYOUT_OTHER_FINGER)
+    assert waiting.held == HERO && waiting.pointer == LAYOUT_OTHER_FINGER
+    assert layout_send(mut waiting, 2, 415, 230, LAYOUT_OTHER_FINGER) == HERO
+
+    // The stun wears off before the attack is released.
+    let target = layout_state(false, TARGET, .Stunned)
+    layout_down(mut target, 600, 400)
+    assert target.held == ATTACK
+    target.stun = 0
+    assert layout_up(mut target, 600, 400) == 0
+
+    // A sheet opens over a press on the map.
+    let covered = layout_state(true, MAP, .Foe)
+    layout_down(mut covered, 100, 355)
+    assert covered.held == HERO
+    covered.panel = BAG
+    assert layout_up(mut covered, 100, 355) == 0
+}
+
+test "a press on a sheet survives checkpoints between touches" {
+    let s = layout_state(true, TARGET, .Foe)
+    layout_down(mut s, 100, 700)
+    for _ in 0..3 {
+        // No other touch operation, so this only restores and saves the press.
+        assert layout_send(mut s, 0, 0, 0, 0) == 0
+        assert s.held == BOLAS && s.pointer == LAYOUT_FINGER
+    }
+    assert layout_up(mut s, 100, 700) == BOLAS
+}
+
+/// The control under a point, worked out from which areas hold it and not from drawing order.
+priv fn layout_expected(s: State, x: i32, y: i32) -> u32 {
+    if !layout_inside(layout_stage(s.tall), x, y) { return 0 }
+    for control in ITEMS..=CHOOSE_OTHER {
+        if s.offers(control) && layout_inside(bounds(s, control), x, y) { return control }
+    }
+    if s.panel != MAP { return if layout_inside(sheet(s), x, y) { 0 } else { CLOSE } }
+    let (hero, across) = if s.tall {
+        (rend.Area { x: 62, y: 258, w: 162, h: 194 }, rend.Area { x: 153, y: 261, w: 188, h: 188 })
+    } else {
+        (rend.Area { x: 334, y: 133, w: 162, h: 194 }, rend.Area { x: 451, y: 136, w: 188, h: 188 })
+    }
+    let on_hero = s.hero != 0 && layout_inside(hero, x, y)
+    let other = if s.offers(LOOT) { LOOT } else if s.offers(FOE) { FOE } else { 0u32 }
+    let on_other = other != 0 && layout_inside(across, x, y)
+    if on_hero && on_other { OVERLAP } else if on_hero { HERO } else if on_other { other } else { 0 }
+}
+
+priv fn layout_draw_state(mut t: std.Tape) -> State {
+    State {
+        tall: t.pick(2) == 1, panel: t.pick(7).to_u32(), status: t.pick(4).to_u32(),
+        pending: if t.pick(3) == 0 { 1 + t.pick(5).to_u32() } else { 0 },
+        hero: t.pick(4).to_u32(), mob: t.pick(3).to_u32(), hp: t.pick(3).to_u32(),
+        loot: t.pick(2).to_u32(), ground: t.pick(3).to_u32(), selected: t.pick(3).to_u32(),
+        stun: t.pick(2).to_u32(), bolas: t.pick(3).to_u32(), phase: t.pick(4).to_u32()
+    }
+}
+
+/// Usually near a control, sometimes anywhere, including just past the stage.
+priv fn layout_draw_point(s: State, mut t: std.Tape) -> (i32, i32) {
+    let near = if t.pick(4) == 0 { layout_stage(s.tall) } else { bounds(s, 1 + t.pick(14).to_u32()) }
+    let x = near.x - 4 + t.pick(near.w.to_u64() + 8).to_i32()
+    let y = near.y - 4 + t.pick(near.h.to_u64() + 8).to_i32()
+    (std.num.max(x, 0), std.num.max(y, 0))
+}
+
+@tag("tape")
+test "any press and release agree with the areas on screen" (seed: u64, mut t: std.Tape) {
+    for _ in 0..50 {
+        let s = layout_draw_state(mut t)
+        let from = layout_draw_point(s, mut t)
+        let to = if t.pick(2) == 0 { from } else { layout_draw_point(s, mut t) }
+        let before = s
+
+        let pressed = layout_expected(s, from.0, from.1)
+        layout_down(mut s, from.0, from.1)
+        assert s.held == pressed
+        assert s.pointer == (if pressed == 0 { 0 } else { LAYOUT_FINGER })
+        assert pressed == 0 || s.offers(pressed)
+
+        let released = layout_expected(s, to.0, to.1)
+        assert layout_up(mut s, to.0, to.1) == (if released == pressed { pressed } else { 0 })
+        // A finished touch leaves the rest of the game alone.
+        assert s == before
+    }
+}

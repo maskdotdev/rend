@@ -1,0 +1,45 @@
+namespace fractara
+
+/// A pointer, keyboard shortcut and a recorded action all go through these controls.
+pub const HERO: u32 = 1
+pub const FOE: u32 = 2
+pub const OVERLAP: u32 = 3
+pub const LOOT: u32 = 4
+pub const ITEMS: u32 = 5
+pub const BOLAS: u32 = 6
+pub const ATTACK: u32 = 7
+pub const PICKUP: u32 = 8
+pub const RECONNECT: u32 = 9
+pub const RESET: u32 = 10
+pub const CLOSE: u32 = 11
+pub const HELP: u32 = 12
+pub const CHOOSE_HERO: u32 = 13
+pub const CHOOSE_OTHER: u32 = 14
+
+pub const MAP: u32 = 0
+pub const CHOOSER: u32 = 1
+pub const TARGET: u32 = 2
+pub const DROP: u32 = 3
+pub const BAG: u32 = 4
+pub const PROFILE: u32 = 5
+pub const GUIDE: u32 = 6
+
+pub const CONNECTING: u32 = 0
+pub const ONLINE: u32 = 1
+pub const OFFLINE: u32 = 2
+pub const ERROR: u32 = 3
+
+/// Only the local gateway adapter can assign object handles. Zero means absent.
+/// Keep this order in the checkpoint. Word 0 is the schema. The tick and
+/// feedback age are local, while the quantities come from absolute server totals.
+@derive(Copy, Eq)
+pub struct State {
+    tick: u32 = 0, bag: u32 = 0, ground: u32 = 0, held: u32 = 0, pointer: u32 = 0,
+    panel: u32 = 0, selected: u32 = 0, pending: u32 = 0, target: u32 = 0,
+    suspended: bool = false, status: u32 = 0, mob: u32 = 0, loot: u32 = 0,
+    hp: u32 = 0, max_hp: u32 = 0, stun: u32 = 0, life: u32 = 0,
+    max_life: u32 = 0, bolas: u32 = 0, gold: u32 = 0, serial: u32 = 0,
+    receipt: u32 = 0, hero: u32 = 0, level: u32 = 0, enemy_level: u32 = 0,
+    feedback: u32 = 0, age: u32 = 0, phase: u32 = 0, error: u32 = 0,
+    distance: u32 = 0, tall: bool = false
+}

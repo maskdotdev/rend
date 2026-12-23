@@ -1,0 +1,538 @@
+namespace fractara
+
+// `Rift` plays the server and gateway by hand. It alone decides kills and payouts, and numbers
+// each fact once. The client sees it only through facts, and it sees only `serial`, `pending`
+// and `target`. Every step of the client also goes through `check_step`.
+
+priv const RIFT_HERO: u32 = 71
+priv const RIFT_FOE: u32 = 72
+priv const RIFT_LOOT: u32 = 73
+priv const RIFT_MOTES: u32 = 24
+priv const RIFT_FOE_HP: u32 = 40
+priv const RIFT_STUN: u32 = 180
+priv const RIFT_REFUSAL: u32 = 9
+priv const RIFT_LOST: u32 = 3
+
+@derive(Copy, Eq)
+priv struct RiftFact { tag: u32, value: u32 = 0, aux: u32 = 0 }
+
+priv struct Rift {
+    client: State = State {}, facts: Vec<RiftFact> = [], sent: u64 = 0, handled: u32 = 0,
+    online: bool = true, phase: u32 = 0, paid: u32 = 0, credited: u32 = 0
+}
+
+priv fn logic_request(op: u32, x: u32, y: u32, pointer: u32) -> [u32; 40] {
+    let input: [u32; 40] = [0; 40]
+    input[0] = 2
+    input[2] = op
+    input[3] = x
+    input[4] = y
+    input[5] = pointer
+    input
+}
+
+/// Relations between fields that hold in every state the game can reach.
+priv fn coherent(s: State) -> bool {
+    let subject = s.panel == TARGET || s.panel == DROP || s.panel == PROFILE
+    let aimed = s.pending >= 1 && s.pending <= 3
+    (s.held == 0) == (s.pointer == 0) &&
+        (s.selected != 0) == subject &&
+        (s.target != 0) == aimed &&
+        (s.stun != 0) == (s.phase == 1) &&
+        (s.loot != 0) == (s.ground != 0) &&
+        (s.ground == 0 || s.phase == 2) &&
+        (s.hp == 0 || s.phase < 2) &&
+        s.hp <= s.max_hp && s.life <= s.max_life &&
+        s.age <= 600 && (s.age == 0 || s.feedback != 0)
+}
+
+/// Runs one request and checks what may change: only facts touch the world, and only input asks.
+priv fn check_step(mut s: State, op: u32, x: u32, y: u32, pointer: u32) -> u32 needs { std.test.Asserts } {
+    let old = s
+    let control = s.operate(logic_request(op, x, y, pointer))
+    assert coherent(s)
+    if op == 8 {
+        assert s.serial == old.serial
+        if x / 256 <= old.receipt { assert s == old }
+        return control
+    }
+    // Everything a control or the host may change. The rest is server truth.
+    let local = State {
+        held: s.held, pointer: s.pointer, panel: s.panel, selected: s.selected, suspended: s.suspended,
+        tall: s.tall, pending: s.pending, target: s.target, serial: s.serial, feedback: s.feedback,
+        age: s.age, error: s.error, ..old
+    }
+    assert s == local
+    if s.serial == old.serial {
+        assert s.pending == old.pending && s.target == old.target
+        assert s.feedback == old.feedback && s.error == old.error
+        return control
+    }
+    assert s.serial == old.serial + 1
+    assert s.feedback == 0 && s.error == 0
+    if s.pending <= 3 {
+        assert old.pending == 0 && old.status == ONLINE && !old.suspended
+        assert s.target == if s.pending == 3 { old.loot } else { old.mob }
+    } else {
+        assert old.pending < s.pending
+    }
+    control
+}
+
+priv fn Rift.say(mut r: Rift, tag: u32, value: u32 = 0, aux: u32 = 0) {
+    r.facts.push(RiftFact { tag, value, aux })
+}
+
+/// Everything a client needs to know again, then ready.
+priv fn Rift.snapshot(mut r: Rift) {
+    r.say(2, RIFT_HERO, 12)
+    r.say(3, 90, 100)
+    r.say(4, 5, 250)
+    if r.phase < 2 {
+        r.say(5, RIFT_FOE, 8)
+        r.say(6, RIFT_FOE_HP, RIFT_FOE_HP)
+    }
+    if r.phase == 1 { r.say(8, RIFT_FOE, RIFT_STUN) }
+    if r.phase == 2 { r.say(9, RIFT_LOOT, RIFT_MOTES) }
+    r.say(10, if r.phase == 3 { RIFT_MOTES } else { 0 })
+    r.say(7, 6)
+}
+
+/// Answers a request the first time its serial is seen. A request sent into a dead link is lost.
+priv fn Rift.serve(mut r: Rift) {
+    let s = r.client
+    if s.serial == r.handled { return }
+    r.handled = s.serial
+    if s.pending == 4 || s.pending == 5 {
+        r.online = true
+        if s.pending == 5 { r.phase = 0 }
+        r.say(13)
+        if s.pending == 5 { r.say(1) }
+        r.snapshot()
+        return
+    }
+    if !r.online { return }
+    if s.pending == 1 && s.target == RIFT_FOE && r.phase < 2 {
+        r.phase = 1
+        r.say(8, RIFT_FOE, RIFT_STUN)
+    } else if s.pending == 2 && s.target == RIFT_FOE && r.phase == 1 {
+        r.phase = 2
+        r.say(9, RIFT_LOOT, RIFT_MOTES)
+        // Movement and damage that were already on their way.
+        r.say(5, RIFT_FOE, 8)
+        r.say(6, 11, RIFT_FOE_HP)
+    } else if s.pending == 3 && s.target == RIFT_LOOT && r.phase == 2 {
+        r.phase = 3
+        r.paid += 1
+        r.say(10, RIFT_MOTES)
+        r.say(9, RIFT_LOOT, RIFT_MOTES)
+    } else {
+        r.say(12, RIFT_REFUSAL)
+    }
+}
+
+/// Delivers fact `i`, which may be one the client has already had.
+priv fn Rift.deliver(mut r: Rift, i: u64) needs { std.test.Asserts } {
+    let old = r.client
+    let fact = r.facts[i]
+    check_step(mut r.client, 8, (i.to_u32() + 1) * 256 + fact.tag, fact.value, fact.aux)
+    if old.pending == 3 && r.client.pending == 0 && r.client.feedback == 3 { r.credited += 1 }
+    assert r.credited <= r.paid
+}
+
+priv fn Rift.next(mut r: Rift) needs { std.test.Asserts } {
+    if r.sent == r.facts.len() { return }
+    r.deliver(r.sent)
+    r.sent += 1
+}
+
+/// Lets every request and fact land. The client must then agree with the server.
+priv fn Rift.settle_up(mut r: Rift) needs { std.test.Asserts } {
+    r.serve()
+    while r.sent < r.facts.len() { r.next() }
+    let s = r.client
+    assert s.pending == 0
+    assert (s.status == ONLINE) == r.online
+    assert s.bag == if r.phase == 3 { RIFT_MOTES } else { 0 }
+    assert s.ground == if r.phase == 2 { RIFT_MOTES } else { 0 }
+    assert (s.phase == r.phase) || (s.phase < 2 && r.phase < 2)
+}
+
+priv fn Rift.drop_link(mut r: Rift) {
+    if !r.online { return }
+    r.online = false
+    r.say(11, RIFT_LOST)
+}
+
+priv fn Rift.key(mut r: Rift, key: u32) -> u32 needs { std.test.Asserts } {
+    check_step(mut r.client, 10, key, 0, 0)
+}
+
+/// An online world, played up to `phase`.
+priv fn rift_at(phase: u32) -> Rift needs { std.test.Asserts } {
+    let r = Rift {}
+    r.snapshot()
+    r.settle_up()
+    let keys: [u32; 3] = ['B', 'A', 'P']
+    for i in 0..phase.to_u64() {
+        if i == 0 { r.key('T') }
+        r.key(keys[i])
+        r.settle_up()
+    }
+    assert r.client.phase == phase
+    r
+}
+
+test "one encounter asks three times and collects one payout" {
+    let r = rift_at(0)
+    assert r.client == State {
+        status: ONLINE, hero: 71, level: 12, life: 90, max_life: 100, bolas: 5, gold: 250,
+        mob: 72, enemy_level: 8, hp: 40, max_hp: 40, distance: 6, receipt: 7
+    }
+
+    assert r.key('T') == FOE
+    assert r.client.panel == TARGET && r.client.selected == 72
+    assert r.key('B') == BOLAS
+    assert r.client.serial == 1 && r.client.pending == 1 && r.client.target == 72
+    assert r.client.phase == 0 && r.client.stun == 0
+    r.settle_up()
+    assert r.client.phase == 1 && r.client.stun == 180 && r.client.feedback == 1
+    assert r.client.panel == TARGET && r.client.selected == 72
+
+    assert r.key('A') == ATTACK
+    assert r.client.serial == 2 && r.client.pending == 2 && r.client.target == 72
+    assert r.client.hp == 40 && r.client.ground == 0
+    r.settle_up()
+    assert r.client.phase == 2 && r.client.feedback == 2 && r.client.hp == 0
+    assert r.client.loot == 73 && r.client.ground == 24 && r.client.bag == 0
+    assert r.client.panel == MAP && r.client.selected == 0
+
+    assert r.key('P') == PICKUP
+    assert r.client.serial == 3 && r.client.pending == 3 && r.client.target == 73
+    assert r.client.ground == 24 && r.client.bag == 0
+    r.settle_up()
+    assert r.client.phase == 3 && r.client.feedback == 3
+    assert r.client.ground == 0 && r.client.bag == 24 && r.client.panel == BAG
+    assert r.paid == 1 && r.credited == 1
+}
+
+test "a repeated receipt changes nothing, whatever it says" {
+    let r = rift_at(3)
+    let done = r.client
+    for i in 0..r.facts.len() { r.deliver(i) }
+    for tag in 0u32..20 {
+        check_step(mut r.client, 8, done.receipt * 256 + tag, 500, 500)
+    }
+    assert r.client == done
+    assert r.credited == 1
+}
+
+test "the same total under a new receipt is not a second payout" {
+    let r = rift_at(3)
+    let age = r.client.age
+    r.client.advance(30)
+    r.say(10, RIFT_MOTES)
+    r.settle_up()
+    assert r.client.bag == 24 && r.client.panel == BAG
+    assert r.client.age == age + 30
+    assert r.credited == 1
+}
+
+test "Items shows the stored total after a reconnect" {
+    let r = rift_at(3)
+    r.key('I')
+    assert r.client.panel == MAP
+    assert r.key('C') == RECONNECT
+    assert r.client.pending == 4 && r.client.target == 0
+    r.settle_up()
+    assert r.client.feedback == 4 && r.client.panel == MAP
+    assert r.client.bag == 24 && r.client.phase == 3
+    assert r.key('I') == ITEMS
+    assert r.client.panel == BAG
+    assert r.paid == 1 && r.credited == 1
+}
+
+test "a payout whose answer was cut off appears once, after the reconnect" {
+    let r = rift_at(2)
+    r.key('P')
+    r.serve()
+    assert r.paid == 1
+    assert r.key('C') == RECONNECT
+    r.settle_up()
+    assert r.client.bag == 24 && r.client.ground == 0
+    assert r.credited == 0 && r.client.feedback == 4
+}
+
+test "a waiting request blocks every other action but recovery" {
+    let r = rift_at(1)
+    r.key('A')
+    let waiting = r.client
+    let keys: [u32; 4] = ['A', 'B', 'P', 13]
+    for key in keys {
+        assert r.key(key) == 0
+        assert r.client == waiting
+    }
+    assert r.key('C') == RECONNECT
+    assert r.client.serial == waiting.serial + 1
+    assert r.key('C') == 0
+    // A reset can still replace a reconnect that hangs.
+    assert check_step(mut r.client, 4, 0, 0, 0) == RESET
+    assert check_step(mut r.client, 4, 0, 0, 0) == 0
+    assert r.key('C') == 0
+    assert r.client.serial == waiting.serial + 2
+}
+
+test "a refusal or a lost link ends the wait and allows a retry" {
+    for tag in [11u32, 12] {
+        let r = rift_at(1)
+        r.key('A')
+        r.handled = r.client.serial
+        r.online = tag == 12
+        r.say(tag, 9)
+        r.settle_up()
+        assert r.client.error == 9 && r.client.phase == 1 && r.client.hp == 40
+        if tag == 12 {
+            assert r.client.feedback == 5
+        } else {
+            assert r.key('A') == 0
+            assert r.key(13) == RECONNECT
+            r.settle_up()
+            assert r.key('T') == FOE
+        }
+        assert r.key('A') == ATTACK
+        r.settle_up()
+        assert r.client.feedback == 2 && r.client.error == 0
+    }
+}
+
+test "a connection refused before it is ready is an error" {
+    let s = State {}
+    check_step(mut s, 8, 256 + 13, 0, 0)
+    check_step(mut s, 8, 512 + 12, 4, 0)
+    assert s.status == ERROR && s.error == 4
+    assert check_step(mut s, 10, 'C', 0, 0) == RECONNECT
+}
+
+test "late facts cannot revive a dead foe or put loot back" {
+    for phase in [2u32, 3] {
+        let r = rift_at(phase)
+        let settled = r.client
+        r.say(5, RIFT_FOE, 8)
+        r.say(6, 33, 40)
+        r.say(8, RIFT_FOE, 90)
+        r.say(8, RIFT_FOE, 0)
+        if phase == 3 { r.say(9, RIFT_LOOT, RIFT_MOTES) }
+        r.settle_up()
+        assert r.client == State { receipt: r.client.receipt, ..settled }
+    }
+}
+
+test "a drop cannot be claimed as a kill nobody asked for" {
+    let r = rift_at(1)
+    r.phase = 2
+    r.say(9, RIFT_LOOT, RIFT_MOTES)
+    r.settle_up()
+    assert r.client.phase == 2 && r.client.ground == 24
+    assert r.client.feedback == 1
+}
+
+test "a reset waits for the server and keeps the session counters" {
+    let r = rift_at(3)
+    r.client.tall = true
+    let old = r.client
+    assert check_step(mut r.client, 4, 0, 0, 0) == RESET
+    assert r.client.bag == 24 && r.client.phase == 3
+    assert r.client.pending == 5 && r.client.target == 0
+    r.serve()
+    r.next()
+    r.next()
+    assert r.client == State {
+        tick: old.tick, serial: old.serial + 1, receipt: old.receipt + 2, tall: true
+    }
+    r.settle_up()
+    assert r.client.status == ONLINE && r.client.phase == 0 && r.client.bag == 0
+}
+
+test "stun runs out on the local clock and allows another throw" {
+    let r = rift_at(1)
+    r.client.advance(179)
+    assert r.client.stun == 1 && r.key('B') == 0
+    r.client.advance(8)
+    assert r.client.stun == 0 && r.client.phase == 0
+    assert r.key('A') == 0
+    assert r.key('B') == BOLAS
+}
+
+test "time stops while suspended and counters stop at their limits" {
+    let s = State { tick: 0xfffffff0, feedback: 1, phase: 1, stun: 700, mob: 72, hp: 1, max_hp: 1 }
+    s.suspended = true
+    let held = s
+    s.advance(8)
+    assert s == held
+    s.suspended = false
+    s.advance(0)
+    assert s.tick == 0xfffffff0 && s.age == 0
+    s.advance(500)
+    s.advance(500)
+    assert s.tick == 0xfffffffe && s.age == 600
+    assert s.stun == 0 && s.phase == 0
+
+    let full = State { serial: 0xfffffffe, status: ONLINE }
+    assert check_step(mut full, 10, 'C', 0, 0) == 0
+}
+
+test "a suspended game takes facts, resizes and resets but no other input" {
+    let r = rift_at(0)
+    check_step(mut r.client, 6, 0, 0, 0)
+    assert r.client.suspended
+    let keys: [u32; 5] = ['T', 'I', 'C', 13, 27]
+    for key in keys { assert r.key(key) == 0 }
+    assert check_step(mut r.client, 5, 0, 0, 0) == 0
+    r.say(4, 6, 300)
+    r.settle_up()
+    assert r.client.gold == 300
+    check_step(mut r.client, 9, 390, 844, 0)
+    assert r.client.tall
+    assert check_step(mut r.client, 4, 0, 0, 0) == RESET
+    check_step(mut r.client, 7, 0, 0, 0)
+    assert !r.client.suspended && r.key('I') == ITEMS
+}
+
+test "the overlap asks who was meant" {
+    let r = rift_at(0)
+    assert r.client.perform(OVERLAP) == OVERLAP
+    assert r.client.panel == CHOOSER && r.client.selected == 0
+    assert r.key('1') == CHOOSE_HERO
+    assert r.client.panel == PROFILE && r.client.selected == 71
+    assert r.key(27) == CLOSE
+    assert r.client.panel == MAP && r.client.selected == 0
+    r.client.perform(OVERLAP)
+    assert r.key('2') == CHOOSE_OTHER
+    assert r.client.panel == TARGET && r.client.selected == 72
+    r.key(27)
+    assert r.key('1') == 0 && r.key('2') == 0
+
+    let dropped = rift_at(2)
+    dropped.client.perform(OVERLAP)
+    dropped.key('2')
+    assert dropped.client.panel == DROP && dropped.client.selected == 73
+}
+
+test "keys toggle panels and act only on a selection" {
+    let r = rift_at(0)
+    assert r.key('B') == 0 && r.key('A') == 0 && r.key('P') == 0
+    assert r.client.serial == 0
+    r.key('I')
+    assert r.client.panel == BAG
+    check_step(mut r.client, 5, 0, 0, 0)
+    assert r.client.panel == GUIDE
+    check_step(mut r.client, 5, 0, 0, 0)
+    assert r.client.panel == MAP
+    assert r.key('Z') == 0
+}
+
+test "Enter plays the whole encounter" {
+    let r = rift_at(0)
+    for control in [FOE, BOLAS, ATTACK, LOOT, PICKUP, CLOSE] {
+        assert r.key(13) == control
+        r.settle_up()
+    }
+    assert r.paid == 1 && r.credited == 1 && r.client.panel == MAP
+}
+
+test "a tap on Items opens the bag, and a resize cancels a press" {
+    let r = rift_at(0)
+    let at = bounds(r.client, ITEMS)
+    let x = (at.x + at.w / 2).to_u32()
+    let y = (at.y + at.h / 2).to_u32()
+    check_step(mut r.client, 1, x, y, 7)
+    assert r.client.held == ITEMS && r.client.pointer == 7
+    check_step(mut r.client, 9, 960, 540, 0)
+    assert r.client.held == 0
+    assert check_step(mut r.client, 2, x, y, 7) == 0
+    check_step(mut r.client, 1, x, y, 7)
+    assert check_step(mut r.client, 2, x, y, 7) == ITEMS
+    assert r.client.panel == BAG
+}
+
+test "a press ends when its control goes away and survives other news" {
+    let r = rift_at(1)
+    r.client.held = ATTACK
+    r.client.pointer = 7
+    r.say(3, 80, 100)
+    r.settle_up()
+    assert r.client.held == ATTACK
+    r.client.advance(180)
+    assert r.client.held == 0 && r.client.pointer == 0
+}
+
+/// One choice by the player, the network or the clock.
+priv fn Rift.choose(mut r: Rift, choice: u64) needs { std.test.Asserts } {
+    match choice {
+        0 => { r.key(13) },
+        1 => { r.key('T') },
+        2 => { r.key('C') },
+        3 => { check_step(mut r.client, 4, 0, 0, 0) },
+        4 => { r.serve() },
+        5 => { r.next() },
+        6 => { if r.sent > 0 { r.deliver(r.sent - 1) } },
+        7 => { r.drop_link() },
+        _ => { r.client.advance(200) },
+    }
+    assert coherent(r.client)
+}
+
+test "every five-step session from every phase ends in agreement" {
+    let choices: u64 = 9
+    let credited: u32 = 0
+    for phase in 0u32..4 {
+        for code in 0..choices * choices * choices * choices * choices {
+            let r = rift_at(phase)
+            let rest = code
+            for _ in 0..5 {
+                r.choose(rest % choices)
+                rest = rest / choices
+            }
+            r.settle_up()
+            credited += r.credited
+        }
+    }
+    assert credited > 0
+}
+
+@tag("tape")
+test "long sessions with any controls, delays and repeats stay honest" (seed: u64, mut t: std.Tape) {
+    let r = rift_at(0)
+    let keys: [u32; 10] = ['T', 'B', 'A', 'P', 'I', 'C', '1', '2', 13, 27]
+    for _ in 0..150 {
+        match t.pick(8) {
+            0 => { r.key(keys[t.pick(keys.len())]) },
+            1 => {
+                let old = r.client
+                let control = 1 + t.pick(14).to_u32()
+                r.client.perform(control)
+                assert coherent(r.client)
+                assert r.client.bag == old.bag && r.client.ground == old.ground && r.client.phase == old.phase
+            },
+            2 => { if r.sent > 0 { r.deliver(t.pick(r.sent)) } },
+            3 => { r.client.advance(1 + t.pick(8).to_u32()) },
+            _ => { r.choose(t.pick(9)) },
+        }
+    }
+    r.settle_up()
+}
+
+@tag("tape")
+test "arbitrary requests and facts keep the state coherent" (seed: u64, mut t: std.Tape) {
+    let s = State {}
+    let odd: [u32; 6] = [0, 1, 2, 72, 0x7fffffff, 0xffffffff]
+    for _ in 0..200 {
+        let op = 1 + t.pick(10).to_u32()
+        let x = t.pick(1000).to_u32()
+        if op == 8 { x = (s.receipt + t.pick(3).to_u32()) * 256 + t.pick(16).to_u32() }
+        if op == 10 { x = t.pick(128).to_u32() }
+        check_step(mut s, op, x, odd[t.pick(odd.len())], odd[t.pick(odd.len())])
+        s.advance(t.pick(9).to_u32())
+        assert coherent(s)
+    }
+}
