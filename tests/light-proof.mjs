@@ -182,6 +182,10 @@ test("the median covers 250 to 3750 ms after Space and rounds down between two s
 
 test("one run counts once and malformed trials are named", () => {
   assert.throws(() => verifyLightProof(memory, headless, [trial(), trial()]), /Live trial 2 repeats an earlier one/)
+  const retimed = trial({ elapsedMs: 5846.343 })
+  assert.throws(() => verifyLightProof(memory, headless, [trial(), retimed]), /repeats an earlier one/)
+  const copied = trial({ pid: 2, elapsedMs: 5846.343 })
+  assert.throws(() => verifyLightProof(memory, headless, [trial(), copied]), /repeats an earlier one/)
   for (const trials of [null, {}]) assert.throws(() => verifyLightProof(memory, headless, trials), /Live trials need an array/)
   for (const bad of [null, undefined, {}, { pid: 0 }]) {
     assert.throws(() => verifyLightProof(memory, headless, [trial(), bad]), /Live trial 2 has no process ID/)

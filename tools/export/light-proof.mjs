@@ -99,13 +99,15 @@ function checkTrial(memory, trial, name) {
 export function verifyLightProof(memory, headless, trials = []) {
   if (!Array.isArray(trials)) throw Error("Live trials need an array")
   const proof = { ...checkHeadless(memory, headless), trials: trials.length }
-  const seen = new Set()
+  const processes = new Set(), traces = new Set()
   for (const [i, trial] of trials.entries()) {
     const name = `Live trial ${i + 1}`
     const { activeBytes, peakBytes } = checkTrial(memory, trial, name)
-    const run = `${trial.pid} ${trial.elapsedMs}`
-    if (seen.has(run)) throw Error(`${name} repeats an earlier one`)
-    seen.add(run)
+    // Changing the PID or quit time on a copied trial cannot turn one launch into two.
+    const trace = JSON.stringify(trial.samples.map(({ ms, bytes, peakBytes }) => [ms, bytes, peakBytes]))
+    if (processes.has(trial.pid) || traces.has(trace)) throw Error(`${name} repeats an earlier one`)
+    processes.add(trial.pid)
+    traces.add(trace)
     proof.activeBytes = Math.max(proof.activeBytes ?? 0, activeBytes)
     proof.peakBytes = Math.max(proof.peakBytes ?? 0, peakBytes)
   }

@@ -153,4 +153,8 @@ fi
 
 # Bash 3.2 treats an empty array as unset.
 node benchmarks/light/report.mjs record "$out" "$pixels" "$tmp/headless.json" ${trials[@]+"${trials[@]}"}
-if [ -n "$evidence" ]; then printf 'Replay with ./tools/check-light --verify %q\n' "$out"; fi
+if [ -n "$evidence" ]; then
+    require_live=''
+    if "$live"; then require_live=' --live'; fi
+    printf 'Replay with ./tools/check-light --verify %q%s\n' "$out" "$require_live"
+fi
