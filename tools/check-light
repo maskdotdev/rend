@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Check the low memory player as delivered. Every number comes from the release libraries or the signed app.
+set -euo pipefail
+usage() {
+    cat <<'HELP'
+Usage: ./tools/check-light [--live] [--evidence DIR]
+       ./tools/check-light --verify DIR [--live]
+
+Build Sunskip for the light player on Apple silicon, then check its pixels, limits and memory without a window.
+  --live         Also play the signed app three times and measure it. Needs Accessibility permission.
+  --evidence DIR Keep a new folder with the download and proof.json.
+  --verify DIR   Replay a saved folder with Python and Node on any platform. No build or display.
+                 With --live, require a proof with three live trials. Nothing is launched.
+
+For live trials unlock the Mac and leave it alone. Each takes about seven seconds. All saves are temporary.
+HELP
+}
+misuse() { usage >&2; exit 2; }
+fail() { echo "check-light: $*" >&2; exit 1; }
+
+live=false evidence='' saved=''
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --live) live=true ;;
+        --evidence|--verify)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || misuse
+            if [ "$1" = --verify ]; then saved=$2; else evidence=$2; fi
+            shift ;;
+        *) misuse ;;
+    esac
+    shift
+done
+
+if [ -n "$saved" ]; then
+    [ -z "$evidence" ] || misuse
+    [ -f "$saved/proof.json" ] || fail "No proof.json in $saved. Pass the folder printed by --evidence."
+    saved=$(CDPATH='' cd -- "$saved" && pwd)
+    CDPATH='' cd -- "$(dirname -- "$0")/.."
+    ./rend export check sunskip --out "$saved" --runs 100
+    set -- verify "$saved"
+    if "$live"; then set -- "$@" --live; fi
+    exec node benchmarks/light/report.mjs "$@"
+fi
+
+[ "$(uname -sm)" = 'Darwin arm64' ] || fail 'Run this on an Apple silicon Mac, or use --verify DIR.'
+case $evidence in ''|/*) ;; *) evidence=$PWD/$evidence ;; esac
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+mkdir -p .rend/qa
+tmp=$(mktemp -d "$PWD/.rend/qa/check-light.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+out=$tmp/out
+if [ -n "$evidence" ]; then
+    mkdir -p "$evidence"
+    out=$(mktemp -d "$evidence/light.XXXXXX")
+    echo "Saving results in $out"
+fi
+
+node --test --test-reporter=dot tests/light-report.mjs
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test platform/raster --release --guard --format=compact
+./rend export sunskip --target macos --player light --out "$out"
+./rend export check sunskip --out "$out" --runs 100
+
+release=$out/sunskip/v1/macos-arm64-light
+base=$PWD/.rend/export/build/macos-arm64-light
+app=$tmp/app/Sunskip.app
+game=$app/Contents/Resources/game
+ditto -x -k "$release/Sunskip.zip" "$tmp/app"
+codesign --verify --strict "$app"
+
+# The build keeps its symbols. The delivered executable is stripped, but still names what it needs from outside.
+xcrun nm "$base/Player" > "$tmp/symbols"
+for entry in _rp_run _rp_raster; do
+    grep -Eq " T $entry\$" "$tmp/symbols" || fail "The player has no Blood function $entry."
+done
+{ xcrun nm -u "$app/Contents/MacOS/Sunskip"; xcrun otool -L "$app/Contents/MacOS/Sunskip"; } >> "$tmp/symbols"
+if grep -E '_SDL_|OpenGL|_CGL|_gl[A-Z]|libSDL' "$tmp/symbols" >&2; then fail 'The light player contains SDL or OpenGL.'; fi
+pool=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).memory.poolLimitBytes' "$release/receipt.json")
+grep -Eq "^REND_LIGHT_POOL_BYTES:[A-Z]+=$pool\$" "$base/CMakeCache.txt" ||
+    fail "The player was not built with the receipt's interpreter pool of $pool bytes."
+
+# Mac code against stand-ins. No window is shown.
+strict=(-O2 -Wall -Wextra -Werror)
+native=(-DREND_NATIVE -DREND_LIGHT -DREND_PLAYER -DREND_SPRITES)
+cc -std=c11 "${strict[@]}" tests/raster.c "$base/libraster.a" -o "$tmp/raster"
+"$tmp/raster"
+cc "${strict[@]}" -fobjc-arc -DREND_NATIVE tests/mac-light.m -framework Cocoa -framework QuartzCore \
+    -framework CoreGraphics -framework IOSurface -o "$tmp/mac-light"
+mkdir "$tmp/atlases" "$tmp/home"
+"$tmp/mac-light" "$tmp/atlases"
+for name in mac-light-window mac-light-player; do
+    cc "${strict[@]}" -fobjc-arc "${native[@]}" -I"$base" "tests/$name.m" -framework Cocoa \
+        -framework QuartzCore -Wl,-dead_strip -o "$tmp/$name"
+    HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" "$tmp/$name"
+done
+
+# The packaged game with the release libraries, in simulated time.
+. ./tools/lib/portable.sh
+wamr=$(rend_wamr_source)
+host() {
+    name=$1
+    shift
+    cc -std=c11 "${strict[@]}" "${native[@]}" -DREND_LIGHT_POOL_BYTES="$pool" -Iplatform/desktop -Iplatform/portable \
+        -I"$wamr/core/iwasm/include" "tests/$name.c" platform/desktop/frame.c platform/portable/interpreter.c \
+        "$@" "$base/wamr/librend_wamr.a" -o "$tmp/$name"
+}
+host light-runtime
+host native-loop "$base/libplayer.a"
+host light-frames "$base/libplayer.a" "$base/libraster.a"
+(cd "$tmp" && ./light-runtime "$game/game.wasm")
+pixels=$("$tmp/light-frames" "$game/game.wasm" "$game/atlas.r8" | shasum -a 256)
+pixels=${pixels%% *}
+"$tmp/native-loop" "$game/game.wasm" > "$tmp/headless.json"
+node benchmarks/light/report.mjs check "$out" "$pixels" "$tmp/headless.json"
+
+trials=()
+if "$live"; then
+    xcrun swiftc -O tests/light-play.swift -o "$tmp/light-play"
+    echo 'Playing three rounds in a real window. Leave the Mac alone for about 30 seconds.'
+    for i in 1 2 3; do
+        "$tmp/light-play" "$app" "$tmp/trial-$i" > "$tmp/trial-$i.json" ||
+            fail "Live trial $i failed, so there is no proof. Fix the cause and run all three again."
+        # Read the save itself: schema 3, one point, best of one, round over.
+        save="$tmp/trial-$i/home/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin"
+        [ -f "$save" ] && [ "$(wc -c < "$save")" -eq 128 ] || fail "Live trial $i left no complete save."
+        read -r schema _ score best _ _ phase _ <<< "$(od -An -v -t u4 "$save" | tr '\n' ' ')"
+        [ "$schema $score $best $phase" = '3 1 1 2' ] ||
+            fail "Live trial $i saved schema $schema, score $score, best $best, phase $phase. Expected 3, 1, 1 and 2."
+        trials+=("$tmp/trial-$i.json")
+        echo "Live trial $i of 3 passed"
+    done
+fi
+
+# Bash 3.2 treats an empty array as unset.
+node benchmarks/light/report.mjs record "$out" "$pixels" "$tmp/headless.json" ${trials[@]+"${trials[@]}"}
+if [ -n "$evidence" ]; then printf 'Replay with ./tools/check-light --verify %q\n' "$out"; fi
