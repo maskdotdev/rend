@@ -1,7 +1,7 @@
 // Drives the adapter with a scripted gateway and view. The real server, wire
 // frames and database are covered by the integration run.
 import { expect, test } from "bun:test";
-import { Code, Encounter, factsOf, remainingTicks, sanitize, Tag, type Notice } from "./encounter";
+import { Code, Encounter, factsOf, remainingTicks, sanitize, Seat, Tag, type Notice } from "./encounter";
 import type { FractaraCatalog, Snapshot } from "./projection";
 
 const HERO = "character-1";
@@ -56,6 +56,7 @@ function setup({ views = [freshView()], openFails = false, catalogFails = false 
   /** Ends the transport of each connection made so far. */
   const cut: ((error: Error) => void)[] = [];
   let connects = 0;
+  let opened = 0;
   let closed = 0;
   let view = views[0];
   let deliver: (event: any) => void = () => {};
@@ -65,6 +66,7 @@ function setup({ views = [freshView()], openFails = false, catalogFails = false 
   };
   const pool = {
     async open() {
+      opened++;
       if (openFails) throw new Error(`Refused postgres://postgres:pw@127.0.0.1:5432/x with ${TOKEN}`);
       return {
         url: "http://127.0.0.1:1", origin: "http://127.0.0.1:1", token: TOKEN,
@@ -107,7 +109,10 @@ function setup({ views = [freshView()], openFails = false, catalogFails = false 
     for (let poll = 0; poll < POLLS && !notices.length; poll++) await Bun.sleep(POLL_MS);
     return take();
   };
-  return { encounter, sent, replies, cut, push, take, next, tags: () => take().map(({ tag }) => tag), closed: () => closed };
+  return {
+    encounter, sent, replies, cut, push, take, next, tags: () => take().map(({ tag }) => tag),
+    opened: () => opened, closed: () => closed,
+  };
 }
 
 const STUN_OVER = { tag: Tag.STUNNED, value: 2, aux: 0 };
@@ -463,6 +468,93 @@ test("a world that cannot open reports a code and a safe message", async () => {
   const { error, stored } = await encounter.inspect();
   expect(error).toBe("Refused [address] with [redacted]");
   expect(stored).toBeNull();
+});
+
+/** A started seat whose pool is ready only once `ready` is called. */
+function waitingSeat(options = {}) {
+  const world = setup(options);
+  const pool = Promise.withResolvers<void>();
+  const stopping = new AbortController();
+  const seat = new Seat(() => pool.promise.then(() => world.encounter), stopping.signal);
+  return { ...world, seat, started: seat.start(), ready: pool.resolve, fail: pool.reject, stop: () => stopping.abort() };
+}
+
+test("a reset that comes before the pool opens the only world", async () => {
+  const { seat, ready, tags, opened, closed } = waitingSeat();
+  const reset = seat.act(RESET, 0, 7);
+  expect(await seat.inspect()).toBeNull();
+  ready();
+  await reset;
+  expect(tags()).toEqual([Tag.FRESH, Tag.CONNECTING, ...JOINED]);
+  expect([opened(), closed()]).toEqual([1, 0]);
+  const { requests, connections } = (await seat.inspect())!;
+  expect(requests).toMatchObject([{ serial: 7, command: "reset", status: "accepted" }]);
+  expect(connections).toBe(1);
+
+  await seat.act(RESET, 0, 8);
+  expect(tags()).toEqual([Tag.FRESH, Tag.CONNECTING, ...JOINED]);
+  expect([opened(), closed()]).toEqual([2, 1]);
+});
+
+test("a reset that cannot open the first world is recorded as failed", async () => {
+  const { seat, ready, tags, opened } = waitingSeat({ openFails: true });
+  const reset = seat.act(RESET, 0, 7);
+  ready();
+  await reset;
+  expect(tags()).toEqual([Tag.FRESH, Tag.CONNECTING, Tag.OFFLINE]);
+  expect(opened()).toBe(1);
+  const { requests } = (await seat.inspect())!;
+  expect(requests).toMatchObject([{ serial: 7, status: "failed", error: "Refused [address] with [redacted]" }]);
+});
+
+test("other early actions, a second reset and a later reset still replace a world", async () => {
+  const cases: [number[], string[]][] = [
+    [[RECONNECT, RESET], ["accepted", "accepted"]],
+    [[THROW, RESET], ["rejected", "accepted"]],
+    [[RESET, RESET], ["accepted", "accepted"]],
+  ];
+  for (const [actions, statuses] of cases) {
+    const { seat, ready, opened, closed } = waitingSeat();
+    const done = actions.map((pending, index) => seat.act(pending, 0, index + 1));
+    ready();
+    await Promise.all(done);
+    expect([opened(), closed()]).toEqual([2, 1]);
+    expect((await seat.inspect())!.requests.map(({ status }) => status)).toEqual(statuses);
+  }
+
+  // The first world is still opening when this reset arrives.
+  const { seat, ready, tags, opened, closed } = waitingSeat();
+  ready();
+  while (!opened()) await Promise.resolve();
+  await seat.act(RESET, 0, 1);
+  expect([opened(), closed()]).toEqual([2, 1]);
+  const world = [Tag.FRESH, Tag.CONNECTING, ...JOINED];
+  expect(tags()).toEqual([...world, ...world]);
+});
+
+test("a seat closed or stopped before the pool is ready opens nothing", async () => {
+  type Waiting = ReturnType<typeof waitingSeat>;
+  const endings: ((waiting: Waiting) => unknown)[] = [({ seat }) => seat.close(), ({ stop }) => stop()];
+  for (const end of endings) {
+    const waiting = waitingSeat();
+    const { seat, started, ready, tags, opened } = waiting;
+    const reset = seat.act(RESET, 0, 1);
+    const ended = end(waiting);
+    ready();
+    await Promise.all([started, reset, ended]);
+    expect(tags()).toEqual([]);
+    expect(opened()).toBe(0);
+  }
+});
+
+test("a pool that fails is reported by the start, and the seat still closes", async () => {
+  const { seat, started, fail, tags, opened } = waitingSeat();
+  fail(new Error("no pool"));
+  await expect(started).rejects.toThrow("no pool");
+  await seat.act(RESET, 0, 1);
+  await seat.close();
+  expect(tags()).toEqual([]);
+  expect(opened()).toBe(0);
 });
 
 test("a catalog for another build is refused without waiting", async () => {

@@ -497,3 +497,52 @@ export class Encounter {
     return message;
   }
 }
+
+/**
+ * Runs one client's requests in order, starting before the pool is ready. No
+ * world exists while it waits. A close then means none is needed, and a reset
+ * that comes first opens the first world itself instead of replacing one.
+ */
+export class Seat {
+  private game: Encounter | null = null;
+  private idle: Promise<void> = Promise.resolve();
+  /** The first action, if it came before the pool was ready. */
+  private early: number | null = null;
+  private closed = false;
+
+  /** `create` waits for the pool. Work that has not begun when `signal` aborts is skipped. */
+  constructor(private readonly create: () => Promise<Encounter>, private readonly signal: AbortSignal) {}
+
+  start(): Promise<void> {
+    return this.queue(async () => {
+      const game = await this.create();
+      if (this.closed || this.signal.aborted) return;
+      this.game = game;
+      // An early reset is next in the queue.
+      if (this.early !== Pending.RESET) await game.start();
+    });
+  }
+
+  act(pending: number, target: number, serial: number): Promise<void> {
+    if (!this.game) this.early ??= pending;
+    return this.queue(async () => {
+      if (!this.signal.aborted) await this.game?.act(pending, target, serial);
+    });
+  }
+
+  close(): Promise<void> {
+    this.closed = true;
+    return this.queue(async () => this.game?.close());
+  }
+
+  /** Never queued. Null until the pool is ready. */
+  async inspect(): Promise<Inspection | null> {
+    return this.game?.inspect() ?? null;
+  }
+
+  private queue(step: () => Promise<void>): Promise<void> {
+    const task = this.idle.then(step);
+    this.idle = task.catch(() => {});
+    return task;
+  }
+}

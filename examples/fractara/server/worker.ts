@@ -3,7 +3,7 @@
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { Encounter, type Notice } from "./encounter";
+import { Encounter, Seat, type Notice } from "./encounter";
 import { startPool } from "./world";
 
 const [root, postgresBin, cache] = process.argv.slice(2);
@@ -22,7 +22,6 @@ type Request = {
   target: number;
   serial: number;
 };
-type Seat = { game: Encounter; idle: Promise<void> };
 
 const seats = new Map<string, Seat>();
 const input = createInterface({ input: process.stdin });
@@ -34,36 +33,28 @@ async function prepare() {
 const ready = prepare();
 ready.then(() => send({ ready: true }), error => send({ fatal: message(error) }));
 
-// An independent queue per world lets the desktop and web start in parallel.
-// Inspection never waits for the gateway to start or for a command to resolve.
+// An independent queue per seat lets the desktop and web start in parallel.
+// Inspection never waits for the pool, the gateway or a command to resolve.
 async function run(req: Request) {
   const { key, op, id } = req;
-  if (op === "inspect") {
-    const seat = seats.get(key);
-    const result = seat ? await seat.game.inspect() : null;
-    send({ key, id, result });
-    return;
-  }
-  const { pool, catalog } = await ready;
-  if (signal.aborted) return;
-  if (op === "start") {
-    if (seats.has(key)) throw Error("Already connected");
-    const emit = (notice: Notice) => send({ key, notice });
-    seats.set(key, { game: new Encounter(pool, catalog, emit), idle: Promise.resolve() });
-  }
   const seat = seats.get(key);
-  if (!seat) return;
-  const task = seat.idle.then(async () => {
-    if (op === "close") {
-      seats.delete(key);
-      return seat.game.close();
-    }
-    if (signal.aborted) return;
-    if (op === "start") return seat.game.start();
-    if (op === "act") return seat.game.act(req.pending, req.target, req.serial);
-  });
-  seat.idle = task.catch(() => {});
-  await task;
+  if (op === "inspect") {
+    send({ key, id, result: seat ? await seat.inspect() : null });
+  } else if (op === "start") {
+    if (seat) throw Error("Already connected");
+    const emit = (notice: Notice) => send({ key, notice });
+    const opened = new Seat(async () => {
+      const { pool, catalog } = await ready;
+      return new Encounter(pool, catalog, emit);
+    }, signal);
+    seats.set(key, opened);
+    await opened.start();
+  } else if (op === "act") {
+    await seat?.act(req.pending, req.target, req.serial);
+  } else if (op === "close") {
+    seats.delete(key);
+    await seat?.close();
+  }
 }
 
 input.on("line", line => {
@@ -84,7 +75,7 @@ async function stop(status = 0) {
     // Close the pool without waiting for the seats. That refuses new worlds and
     // stops the gateways, which ends whatever a busy seat is waiting for.
     const closed = resources?.pool.close();
-    for (const { game, idle } of seats.values()) idle.then(() => game.close()).catch(() => {});
+    for (const seat of seats.values()) seat.close().catch(() => {});
     await closed;
   } catch (error) {
     status = 1;
