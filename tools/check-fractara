@@ -18,4 +18,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 ./tools/build-wasm fractara.frame "$out/fractara.wasm"
 REND_FRACTARA_WASM="$out/fractara.wasm" node --test tests/preview-history.mjs tests/preview-receipts.mjs \
-    tests/preview-case-file.mjs tests/preview-case-runner.mjs
+    tests/preview-case-file.mjs tests/preview-case-runner.mjs tests/preview-encounter-*.mjs tests/preview-play.mjs

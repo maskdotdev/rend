@@ -143,7 +143,7 @@ export async function prepare({ root, enqueue }) {
       }
     },
 
-    async save({ frames, manifest, dir, bag }) {
+    async save({ frames, manifest, dir, bag, fromReset }) {
       const { saveCase } = await import("../../tools/preview/case-file.mjs")
       return Promise.all(frames.map(async frame => {
         const seat = [...seats.values()].find(s => s.client.name === frame.name)
@@ -151,7 +151,21 @@ export async function prepare({ root, enqueue }) {
         const report = await inspect(seat)
         // The device may have acted while we read the database. Compare the
         // entire presentation again before associating a total with the PNG.
-        const { boundary, tape } = seat.history.save(frame)
+        const saved = seat.history.save(frame)
+        const { tape } = saved
+        if (fromReset) {
+          // A fresh agent run owns one hunt. Leave the longer live history
+          // intact for anyone investigating what led up to that reset.
+          const serial = fromReset[frame.name]
+          const start = tape.steps.findIndex(({ after, calls }) =>
+            after.state[21] === serial && after.state[8] === 5 && calls.some(call => call[1] === 4))
+          if (start < 0) throw Error(frame.name + " lost the start of this hunt. Run again with --fresh.")
+          if (start) tape.initial = tape.steps[start - 1].after
+          tape.steps = tape.steps.slice(start)
+          if (report.requests) report.requests = report.requests.filter(r => r.serial >= serial)
+          saved.boundary = "reset"
+        }
+        const { boundary } = saved
         if (report.stored && !frame.state[8] && frame.state[11] === 1) {
           tape.expect = { bag: report.stored.bag, ground: report.stored.ground }
         }

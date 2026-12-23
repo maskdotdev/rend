@@ -19,6 +19,7 @@ const games = { wispwake: supported, fractara: ["native", "web"] };
 const defaultGame = "wispwake";
 const stopLimit = 15_000;
 const maxWord = 0xffffffff;
+const maxKeys = 64;
 
 const help = {
   dev: `Usage: ./rend dev [options]
@@ -82,6 +83,11 @@ Inspect and control the preview started by ./rend dev.
                    C reconnect, 1 or 2 choose
   encounter        show what each Fractara client displays and what its server
                    stored
+  play KEY...      press 1 to 64 Fractara keys in order, once the clients are
+                   ready. Wait for the server to accept each request. Stop at
+                   the first key that is ignored or refused.
+                   --fresh starts a new world first. --save ends by saving a
+                   screenshot and .rendcase of each client
   redeliver        send the last pickup receipt to the client again, then
                    compare its bag with storage without sending another pickup
   save             save a Fractara history, screenshot and module for offline
@@ -116,6 +122,7 @@ Examples:
   ./rend live down 345 290 --pointer 2
   ./rend live key B --target web
   ./rend live encounter --json
+  ./rend live play T B A P C I --target native --save --json
   ./rend live verify --json
   ./rend live replay path/to/verify.png
   echo '{"op":"tap","spirit":1}' | ./rend live fork path/to/verify.png
@@ -137,6 +144,8 @@ const devOptions = {
 };
 
 const liveOptions = {
+  fresh: { type: "boolean" },
+  save: { type: "boolean" },
   bag: { type: "string" },
   runs: { type: "string" },
   change: { type: "string" },
@@ -170,8 +179,9 @@ const liveCommands = {
   key: ["target", "tick"],
   encounter: ["target"],
   redeliver: ["target"],
+  play: ["target", "fresh", "save"],
 };
-const fractaraCommands = ["key", "encounter", "redeliver", "save"];
+const fractaraCommands = ["key", "play", "encounter", "redeliver", "save"];
 const namedKeys = { ENTER: "Enter", ESC: "Esc" };
 // Every game has these two, so they are commands of their own.
 const commandKeys = { R: "reset", H: "help-panel" };
@@ -293,6 +303,13 @@ function parseLive(args) {
   } else if (op === "key") {
     if (rest.length !== 1) throw new UsageError("key needs one key, for example ./rend live key B");
     body.key = parseKey(rest[0]);
+  } else if (op === "play") {
+    if (rest.length < 1 || rest.length > maxKeys) {
+      throw new UsageError(`play needs 1 to ${maxKeys} keys, for example ./rend live play T B A`);
+    }
+    body.keys = rest.map((text) => parseKey(text));
+    body.fresh = values.fresh ?? false;
+    body.save = values.save ?? false;
   } else if (op === "retry" || (op === "replay" && (rest[0]?.endsWith(".rendcase") || values.runs))) {
     if (rest.length !== 1 || !rest[0].endsWith(".rendcase")) {
       throw new UsageError("Use one .rendcase file from ./rend live save");
@@ -602,9 +619,14 @@ async function live(body, json) {
   if (!session) throw new ServiceError(none);
   let reply;
   try {
-    reply = await call(session, body, body.op === "reload" ? launchLimit : undefined);
+    if (body.op === "play") {
+      const { play } = await import("./play.mjs");
+      reply = await play(body, (request) => call(session, request), ServiceError);
+    } else {
+      reply = await call(session, body, body.op === "reload" ? launchLimit : undefined);
+    }
   } catch (error) {
-    throw error.gone ? new ServiceError(none) : error;
+    throw error.gone ? new ServiceError(none, { reply: error.reply }) : error;
   }
 
   if (body.op === "status" || body.op === "reload") {
@@ -614,6 +636,10 @@ async function live(body, json) {
     return;
   }
   const target = body.target === "all" ? "" : `${body.target} `;
+  if (body.op === "play") {
+    print(json, reply, playText(reply));
+    return;
+  }
   if (body.op === "save") {
     print(json, reply, reply.cases.map(c => `${c.name}  ${c.steps} steps since ${c.boundary}  ${c.file}`).join("\n"));
     return;
@@ -699,6 +725,18 @@ function encounterText({ name, status, selected, phase, bag, ground, stored }) {
   ];
   const saved = stored ? `bag ${stored.bag}  ground ${stored.ground}  kills ${stored.kills}` : "unknown";
   return `${shown.join("  ")}\n  stored  ${saved}`;
+}
+
+function playText({ targets, actions, encounters, setupMs, ms, cases = [] }) {
+  const count = actions.length === 1 ? "1 key" : `${actions.length} keys`;
+  const lines = [`Played ${count} on ${targets.join(", ")} in ${ms} ms. Ready after ${setupMs} ms.`];
+  for (const { key, ms: keyMs, clients } of actions) {
+    const accepted = clients.filter(({ command }) => command).map(({ name, command }) => `${name} ${command} accepted`);
+    lines.push(`  ${[key.padEnd(5), `${keyMs} ms`, ...accepted].join("  ")}`);
+  }
+  lines.push(...encounters.map(encounterText));
+  for (const { name, file, image } of cases) lines.push(`${name.padEnd(8)}  case ${file}`, `  screenshot ${image}`);
+  return lines.join("\n");
 }
 
 function frameText({ name, state, paused, revision, hash, file, proof }) {

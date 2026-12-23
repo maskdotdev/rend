@@ -237,7 +237,8 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
           if (!driver) throw new Error('Start ./rend dev --game fractara --restart first.')
           const result = await drive({ op: 'capture', target: body.target }, hosts, dir, active)
           if (!result.ok) return result
-          const cases = await driver.save({ frames: result.frames, manifest: active, dir, bag: body.bag })
+          const cases = await driver.save({ frames: result.frames, manifest: active, dir,
+            bag: body.bag, fromReset: body.fromReset })
           return { ok: true, cases }
         }
         if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {

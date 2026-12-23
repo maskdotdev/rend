@@ -106,7 +106,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     const setupMs = Math.round(performance.now() - start)
     console.log('Two clients ready in', setupMs, 'ms')
     const measure = () => measurePace({ page, seconds: pace, log: here('.rend/preview/objects/pace.log'), pause: () => api('pause') })
-    const report = await run({ page, api, until, keep, here, edit, measure: pace && measure })
+    const report = await run({ page, api, cli, until, keep, here, edit, measure: pace && measure })
     assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
     assert.deepEqual(errors, [])
     const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)

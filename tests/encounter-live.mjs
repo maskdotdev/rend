@@ -38,7 +38,7 @@ function inventory(c, kills, ground, bag) {
   assert.deepEqual([c.ground, c.bag], [ground, bag], c.name + ' checkpoint')
 }
 
-await withEncounter(options, async ({ api, page, until, here, edit, measure, keep }) => {
+await withEncounter(options, async ({ api, cli, page, until, here, edit, measure, keep }) => {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
   const quantities = new Map(), loot = new Map()
@@ -227,6 +227,24 @@ await withEncounter(options, async ({ api, page, until, here, edit, measure, kee
   inventory(changed, 0, 0, 0)
   report.fresh = changed
   console.log('Withheld', withheld, 'server inputs. Fresh world confirmed reconnect with no kill or drop.')
+
+  // One command should be enough for a new agent, even after all the edits and hunts above.
+  const session = await cli('live', 'play', 'T', 'B', 'A', 'P', 'C', 'I', '--fresh', '--save')
+  assert.deepEqual(session.targets, ['native', 'web'])
+  const hunts = {}
+  for (const c of session.encounters) {
+    assert.ok(bagOpen(c) && c.bag >= 20 && c.bag <= 30)
+    inventory(c, 1, 0, c.bag)
+    const item = session.cases.find(x => x.name === c.name)
+    assert.equal(item.boundary, 'reset')
+    const replay = await replayCase(item.file)
+    assert.ok(replay.ok && replay.matched && replay.passed)
+    assert.deepEqual(replay.case.requests.map(r => r.command), ['reset', 'throw', 'attack', 'pickup', 'reconnect'])
+    assert.equal(await readBag(item.image, atlas, c.tall), c.bag)
+    hunts[c.name] = { bag: c.bag, file: await keep(item.file), image: await keep(item.image) }
+  }
+  report.agent = { ms: session.ms, setupMs: session.setupMs, actions: session.actions, hunts }
+  console.log('Six keys on both clients in', session.ms, 'ms after', session.setupMs, 'ms of setup')
   return report
 })
 console.log('PASS — Fractara on native and web')
