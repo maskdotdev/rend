@@ -21,7 +21,7 @@ const CONFIG_TIMEOUT_MS = 5_000;
 const DIAL_TIMEOUT_MS = 10_000;
 const REPLY_TIMEOUT_MS = 20_000;
 const JOIN_RETRY_BUDGET_MS = 20_000;
-const JOIN_RETRY_DELAY_MS = 250;
+const MAX_JOIN_DELAY_MS = 250;
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
 const CLOSE_TIMEOUT_MS = 2_000;
@@ -349,14 +349,14 @@ async function openSession(transport: Transport, characterId: string, compatibil
 /** Joins a scoped topic, waiting out a zone the gateway says is still loading. */
 async function joinScope(transport: Transport, topic: string, payload: Fields) {
   const deadline = performance.now() + JOIN_RETRY_BUDGET_MS;
-  for (;;) {
+  for (let delay = 20; ; delay = Math.min(delay * 2, MAX_JOIN_DELAY_MS)) {
     const { joinRef, reply } = await transport.join(topic, payload);
     if (reply.status === "ok") return { joinRef, joined: fieldsOf(reply.response) };
     const { reason } = fieldsOf(reply.response);
-    if (fieldsOf(reason).retryable !== true || performance.now() + JOIN_RETRY_DELAY_MS > deadline) {
+    if (fieldsOf(reason).retryable !== true || performance.now() + delay > deadline) {
       throw new Error(`${topic} join failed: ${describeProblem(reason)}`);
     }
-    await Bun.sleep(JOIN_RETRY_DELAY_MS);
+    await Bun.sleep(delay);
   }
 }
 

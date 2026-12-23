@@ -51,7 +51,7 @@ async function reuse(output: string, saved: string): Promise<boolean> {
   }
   const [ours, theirs] = await Promise.all([lstat(output), lstat(pinned)]);
   // The mode includes the file type.
-  if (ours.mode === theirs.mode && ours.uid === theirs.uid && (await sameContent(output, pinned))) {
+  if (ours.mode === theirs.mode && ours.uid === theirs.uid && ours.size === theirs.size && await sameContent(output, pinned)) {
     await rename(pinned, output);
     return true;
   }

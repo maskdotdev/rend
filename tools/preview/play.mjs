@@ -8,7 +8,7 @@ const waitLimit = 60_000;
 // For one world to open. Its gateway alone may take 180 seconds to start.
 const worldLimit = 240_000;
 const firstDelay = 20;
-const maxDelay = 500;
+const maxDelay = 200;
 
 // Checkpoint words and codes from examples/fractara/src/state.blood.
 const PENDING = 8;
@@ -73,10 +73,10 @@ export async function play({ target, keys, fresh, save }, call, Failure, limit) 
   }
 
   // Calls `check` until it returns a result. It returns nothing while there is more to wait for.
-  async function poll(what, check, wait = waitLimit) {
+  async function poll(what, check, wait = waitLimit, cap = maxDelay) {
     const deadline = Date.now() + (limit ?? wait);
     holdup = "";
-    for (let delay = firstDelay; ; delay = Math.min(delay * 1.5, maxDelay)) {
+    for (let delay = firstDelay; ; delay = Math.min(delay * 1.5, cap)) {
       const result = await check();
       if (result) return result;
       if (Date.now() + delay > deadline) throw new Failure(`Timed out waiting for ${what}${holdup}`);
@@ -182,7 +182,7 @@ export async function play({ target, keys, fresh, save }, call, Failure, limit) 
     }
     // A report can arrive ahead of the final queued facts. Read again behind
     // those facts immediately. Back off only if a client is actually waiting.
-    return poll(what, async () => (await observe()) && observe(), wait);
+    return poll(what, async () => (await observe()) && observe(), wait, wait === waitLimit ? 80 : maxDelay);
   }
 
   // Sends one input and returns what each client did with it.

@@ -21,7 +21,7 @@ const GATEWAY_ROLE = "fractara_gateway";
 const TEMPLATE_MAX_AGE_MS = 10 * 60_000;
 const GATEWAY_START_MS = 180_000;
 const HEALTH_TIMEOUT_MS = 1_000;
-const HEALTH_POLL_MS = 100;
+const MAX_HEALTH_POLL_MS = 100;
 const STOP_GRACE_MS = 5_000;
 const PORT_ATTEMPTS = 3;
 const OUTPUT_TAIL = 4_096;
@@ -333,7 +333,9 @@ function prepareTemplate(tools: Tools, fixture: Fixture): Promise<Template> {
 
 /** Clones a sealed database, including the grants and settings CREATE DATABASE omits. */
 async function cloneDatabase(admin: SQL, template: string, db: string) {
-  await admin.unsafe(`CREATE DATABASE ${db} TEMPLATE ${template}`);
+  // This private, disposable cluster can afford FILE_COPY's two checkpoints.
+  // Avoid writing every block of the large fixture to the WAL on each fork.
+  await admin.unsafe(`CREATE DATABASE ${db} TEMPLATE ${template} STRATEGY FILE_COPY`);
   await admin.begin(async (tx) => {
     const grants = await tx`SELECT format('GRANT %s ON DATABASE %I TO %s%s', a.privilege_type, ${db}::text,
         CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(a.grantee)) END,
@@ -402,7 +404,7 @@ async function startGateway(tools: Tools, databaseUrl: string, { rollSecret, ali
   };
   try {
     const deadline = Date.now() + GATEWAY_START_MS;
-    while (Date.now() < deadline) {
+    for (let delay = 15; Date.now() < deadline; delay = Math.min(delay * 2, MAX_HEALTH_POLL_MS)) {
       await check();
       const healthy = await fetch(`${url}/healthz`, { redirect: "error", signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) })
         .then((response) => response.ok, () => false);
@@ -411,7 +413,7 @@ async function startGateway(tools: Tools, databaseUrl: string, { rollSecret, ali
         await check();
         return { url, stop };
       }
-      await Bun.sleep(HEALTH_POLL_MS);
+      await Bun.sleep(delay);
     }
     throw Error("Timed out waiting for the gateway");
   } catch (error) {
@@ -626,10 +628,7 @@ async function launch<W extends Closable>(
   ]);
   options.signal?.throwIfAborted();
   return guarded(async (cleanup) => {
-    // Saved binaries are kept per checkout, and on the same filesystem as `bin`
-    // so that a rename can publish them.
-    const saved = join(cache, "fractara-builds", createHash("sha256").update(root).digest("hex"));
-    mkdirSync(saved, { recursive: true });
+    mkdirSync(cache, { recursive: true });
     const bin = mkdtempSync(join(cache, "fractara-bin-"));
     cleanup.add(() => rmSync(bin, { recursive: true, force: true }));
     const publications = geodataCache(join(root, ".cache/playtest/geodata"));
@@ -639,6 +638,10 @@ async function launch<W extends Closable>(
     const stopWork = () => work.abort(Error("The world pool is closed"));
     options.signal?.addEventListener("abort", stopWork, { once: true });
     const flags = previewFlags(server, bin, process.env.REND_FRACTARA_STOCK === "1");
+    // Keep stock and preview outputs separate, on the same volume as bin.
+    const checkout = createHash("sha256").update(root).digest("hex");
+    const saved = join(cache, "fractara-builds", flags.length ? checkout : `${checkout}-stock`);
+    mkdirSync(saved, { recursive: true });
     const command = (name: string, args: string[]) =>
       buildLocal([...flags, ...args], join(bin, name), join(saved, name), cmd =>
         execute(cmd, { cwd: server, env: localEnvironment(GO_PATHS), signal: work.signal }));
