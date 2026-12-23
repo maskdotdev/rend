@@ -1,9 +1,7 @@
 // Plays one exported game in a page of its own. Owns the clock, the canvas size, the saved checkpoint and
 // the #status text. The contract is docs/preview-protocol.md.
 
-import { createGame } from "../web/game.mjs"
 import { attachInput } from "../web/input.mjs"
-import { createRenderer } from "../web/renderer.mjs"
 
 const ABI = 2
 const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, NEW_GAME = 4, HELP = 5, SUSPEND = 6, RESUME = 7
@@ -30,7 +28,7 @@ const SAVE_EVERY_MS = 5000
 
 /// Starts the game, or says in #status why it cannot. Never rejects. `arcade` makes the whole screen one
 /// button. Keep the blob URLs in `assets`, because a lost WebGL context reads them again.
-export async function play({ canvas, id, arcade, sprites, wasm, assets }) {
+export async function play({ canvas, id, arcade, sprites, wasm, assets }, { createGame, createRenderer }) {
   const status = document.querySelector("#status")
   const saveKey = `${id}.checkpoint`
   const input = new Uint32Array(INPUT_WORDS)

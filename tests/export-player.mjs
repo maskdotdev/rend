@@ -1,24 +1,11 @@
 // Drives the exported player and the real input code with a fake game, renderer and page.
 // Usage: node --test tests/export-player.mjs
 import { strict as assert } from "node:assert"
-import { registerHooks } from "node:module"
 import { test } from "node:test"
+import { play } from "../platform/export/player.mjs"
 
 const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, NEW_GAME = 4, HELP = 5, SUSPEND = 6, RESUME = 7
 const KEY = "org.x.checkpoint"
-
-let fakes
-globalThis.playerFakes = () => fakes
-const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`
-const STUBS = {
-  "../web/game.mjs": stub("export const createGame = async (...args) => playerFakes().createGame(...args)"),
-  "../web/renderer.mjs": stub("export const createRenderer = (...args) => playerFakes().createRenderer(...args)"),
-}
-registerHooks({
-  resolve: (name, context, next) =>
-    name in STUBS ? { url: STUBS[name], shortCircuit: true } : next(name, context),
-})
-const { play } = await import("../platform/export/player.mjs")
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 2))
 const words = (fields) => JSON.stringify(Object.assign(Array(32).fill(0), fields))
@@ -63,7 +50,7 @@ async function open({
     return output
   }
 
-  fakes = {
+  const fakes = {
     createGame: async (wasm, given) => {
       options.push(given)
       return { frame }
@@ -111,7 +98,7 @@ async function open({
   for (const [name, value] of Object.entries(globals)) {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
   }
-  await play({ canvas, id: "org.x", arcade, sprites: arcade, wasm: new Uint8Array(1), assets: {} })
+  await play({ canvas, id: "org.x", arcade, sprites: arcade, wasm: new Uint8Array(1), assets: {} }, fakes)
 
   const send = (target, type, fields) =>
     target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields))

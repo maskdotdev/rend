@@ -1,10 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-export function web(game, version, output, run) {
+export function web(game, version, output, run, entry = "platform/export/boot.mjs") {
   const { title, id, arcade, sprites, material, files, bundle } = game
   const script = join(bundle, "browser.js")
-  run("bun", ["--no-env-file", "build", "platform/export/boot.mjs", "--target=browser", "--format=iife",
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=iife",
     "--minify", "--outfile", script])
   const code = readFileSync(script, "utf8").replace(/<\/script/gi, "<\\/script")
   const favicon = join(game.home, "assets/favicon.png")
