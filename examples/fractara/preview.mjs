@@ -1,5 +1,6 @@
 // Run the optional game driver out of process. The clients know only the
 // handles and absolute values their Blood game records in a checkpoint.
+import { sharedResets } from "./resets.mjs"
 import { spawn } from "node:child_process"
 import { access } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -45,6 +46,8 @@ export async function prepare({ root, enqueue, duo = false }) {
   function post(request) {
     if (!closing && !failure) driver.stdin.write(JSON.stringify(request) + "\n")
   }
+
+  const reset = duo && sharedResets(enqueue, post)
 
   function fact(seat, { tag, value, aux, expiresAtMs }) {
     const lane = seat.lane
@@ -166,6 +169,7 @@ export async function prepare({ root, enqueue, duo = false }) {
         seat.error = null
         if (pending >= 4) seat.stalled = false
         if (failure) fact(seat, { tag: 11, value: 1, aux: 0 })
+        else if (duo && pending === 5) reset(seat, serial)
         else post({ key, op: "act", pending, target: state[9], serial, world: seat.world })
       }
     },

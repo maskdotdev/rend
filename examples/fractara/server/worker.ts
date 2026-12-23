@@ -7,6 +7,7 @@ import { Encounter, Seat, type Notice } from "./encounter";
 import { Duo, PLAYERS, type Control, type Views } from "./duo";
 import type { Player } from "./shared";
 import { startPool, startDuoPool } from "./world";
+import { standby } from "./standby";
 
 const [root, postgresBin, cache, mode] = process.argv.slice(2);
 const stopping = new AbortController();
@@ -19,7 +20,8 @@ const message = (e: unknown) => e instanceof Error ? e.message.slice(0, 700) : "
 type Request = {
   key: string;
   id: number;
-  op: "start" | "act" | "inspect" | "close" | "world";
+  op: "start" | "act" | "inspect" | "close" | "world" | "reset";
+  requests: { key: string; serial: number }[];
   name: Player;
   world: string;
   action: Control;
@@ -35,7 +37,7 @@ async function prepare() {
   const catalog = await import(pathToFileURL(join(root, "packages/shared/src/aoi-v3/index.ts")).href);
   const options = { root, postgresBin, cache, signal };
   if (mode !== "duo") return { pool: await startPool(options), catalog, room: undefined };
-  const pool = await startDuoPool(options);
+  const pool = standby(await startDuoPool(options));
   // Start one gateway during native compilation and browser launch.
   const cancel = () => { pool.close().catch(() => {}); };
   signal.addEventListener("abort", cancel);
@@ -57,16 +59,15 @@ async function prepare() {
 // Inspection stays independent so it can show startup and pending actions.
 let turns: Promise<unknown> = Promise.resolve();
 const players = new Map<string, Player>();
-const resets = new Map<string, Map<Player, number>>();
 let duo: Duo | undefined;
 
-async function sharedTurn(req: Request, reset?: Map<Player, number>) {
+async function sharedTurn(req: Request) {
   const { key, op, id } = req;
-  const { room } = await ready;
+  const { room, pool } = await ready;
   if (!room || signal.aborted) return;
   if (op === "world") {
     const result = await room.control(req.action, req.views);
-    send({ key, id, result });
+    send({ key, id, result: { ...result, standby: pool.status() } });
     return;
   }
   if (op === "start") {
@@ -74,10 +75,20 @@ async function sharedTurn(req: Request, reset?: Map<Player, number>) {
     players.set(key, req.name);
     try {
       await room.join(req.name, req.serial);
+      if (players.size === 2) pool.prime();
     } catch (error) {
       players.delete(key);
       throw error;
     }
+    return;
+  }
+  if (op === "reset") {
+    const batch = new Map<Player, number>();
+    for (const input of req.requests) {
+      const player = players.get(input.key);
+      if (player) batch.set(player, input.serial);
+    }
+    if (batch.size) await room.reset(req.world, batch);
     return;
   }
   const player = players.get(key);
@@ -85,11 +96,9 @@ async function sharedTurn(req: Request, reset?: Map<Player, number>) {
   if (op === "close") {
     players.delete(key);
     await room.leave(player);
-  } else if (reset) {
-    try { await room.reset(req.world, reset); }
-    finally { resets.delete(req.world); }
   } else if (op === "act") {
     await room.act(player, req.world, req.pending, req.target, req.serial);
+    if (req.pending === 1 || req.pending === 3) pool.prime();
   }
 }
 
@@ -100,17 +109,7 @@ async function group(req: Request) {
     send({ key, id, result: player && duo ? await duo.inspect(player) : null });
     return;
   }
-  let reset: Map<Player, number> | undefined;
-  if (req.op === "act" && req.pending === 5 && player) {
-    const batch = resets.get(req.world);
-    if (batch) {
-      batch.set(player, req.serial);
-      return;
-    }
-    reset = new Map([[player, req.serial]]);
-    resets.set(req.world, reset);
-  }
-  const work = turns.then(() => sharedTurn(req, reset));
+  const work = turns.then(() => sharedTurn(req));
   turns = work.catch(() => {});
   await work;
 }
@@ -130,7 +129,8 @@ async function run(req: Request) {
     if (seat) throw Error("Already connected");
     const emit = (notice: Notice) => send({ key, notice });
     const opened = new Seat(async () => {
-      const { pool, catalog } = await ready;
+      const { pool, catalog, room } = await ready;
+      if (room) throw Error("Each shared seat belongs to the pair.");
       return new Encounter(pool, catalog, emit);
     }, signal);
     seats.set(key, opened);
@@ -146,7 +146,10 @@ async function run(req: Request) {
 input.on("line", line => {
   if (signal.aborted) return;
   const req: Request = JSON.parse(line);
-  run(req).catch(error => send({ key: req.key, id: req.id, error: message(error) }));
+  run(req).catch(error => {
+    const keys = req.op === "reset" ? req.requests.map(item => item.key) : [req.key];
+    for (const key of keys) send({ key, id: req.id, error: message(error) });
+  });
 });
 
 /** Interrupts any work, removes everything this process started, then exits. */

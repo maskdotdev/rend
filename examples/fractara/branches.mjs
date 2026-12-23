@@ -127,6 +127,7 @@ function readWorlds(raw) {
     throw Error("The server sent an invalid description of its worlds.")
   }
   for (const field of ["matched", "prefixMatched", "originalUnchanged"]) if (typeof raw[field] === "boolean") worlds[field] = raw[field]
+  if (["idle", "starting", "ready"].includes(raw.standby)) worlds.standby = raw.standby
   return worlds
 }
 
