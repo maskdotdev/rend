@@ -250,7 +250,7 @@ priv fn draw_help(mut c: rend.Canvas) {
     draw_text_centered(mut c, 480, 238, "OR", INK_DUSK)
     draw_text_centered(mut c, 480, 262, "TAP THEM", INK_DUSK)
 
-    draw_labeled_number(mut c, 480, 304, "EACH LIGHT SCORES ", POINTS, INK_CREAM)
+    draw_labeled_number(mut c, 480, 304, "EACH LIGHT SCORES ", points_per_hit(), INK_CREAM)
     draw_text_centered(mut c, 480, 328, "A MISS STARTS THE FIVE AGAIN", INK_CREAM)
     draw_rule(mut c, 364)
 

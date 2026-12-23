@@ -157,7 +157,7 @@ async function playtest() {
   await play('tap', { spirit: 1 })
   const held = await play('down', { x: 615, y: 290, pointer: 17, expected: 0 })
   assert.deepEqual(held.state.slice(1, 6), [0, 100, 1, 2, 17])
-  await edit(rules, replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = 250'))
+  await edit(rules, replace(rules, 'points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { 250 }'))
   assert.deepEqual(assetsFetched, ['wasm'])
   const released = await play('up', { x: 615, y: 290, pointer: 17 })
   assert.deepEqual(released.state.slice(1, 6), [0, 350, 2, 0, 0])
@@ -189,7 +189,7 @@ async function playtest() {
   const invalid = [
     [shader, 'not valid GLSL', /shader|ERROR|syntax|compile/i],
     [rules, 'not valid Blood', /failed|error/i],
-    [rules, replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = 0'), /did not raise the score/i],
+    [rules, replace(rules, 'points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { 0 }'), /did not raise the score/i],
     [frame, replace(frame, 'SCHEMA: u32 = 1', 'SCHEMA: u32 = 2'), /schema|restart/i],
     [frame, replace(frame, 'output[32] = count', 'output[32] = count + 1024'), /packet|count|draw/i],
     [material, '{"hue":3}', /water/i],
@@ -243,7 +243,7 @@ async function benchmark() {
   for (const [file, change] of [
     [material, i => replace(material, '"hue": 0', '"hue": ' + (0.01 * i).toFixed(3))],
     [shader, i => replace(shader, 'color * uMaterial.z', 'color * (uMaterial.z * ' + (0.9 - 0.001 * i).toFixed(4) + ')')],
-    [rules, i => replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = ' + (300 + i))],
+    [rules, i => replace(rules, 'points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { ' + (300 + i) + ' }')],
   ]) {
     const times = []
     for (let i = 1; i <= samples + 3; i++) {

@@ -248,7 +248,7 @@ test "a scoring edit keeps an old game" {
     assert r.render() == 1
     assert r.output[2] == 137
     assert r.follow() == 1
-    assert r.output[2] == 137 + POINTS
+    assert r.output[2] == 137 + points_per_hit()
 }
 
 test "malformed requests are refused before anything is committed" {
@@ -489,7 +489,7 @@ test "generated play matches a player's model and restores at every frame" (seed
         assert r.send(ticks, operation, spot.0, spot.1, pointer) == 1
         h.act(wanted, ticks, operation, spot.2, pointer)
         assert r.output[1] == h.tick
-        assert r.output[2] == h.score * POINTS
+        assert r.output[2] == h.score * points_per_hit()
         assert r.output[3] == h.run
         assert r.output[4] == h.held
         assert r.output[5] == h.pointer

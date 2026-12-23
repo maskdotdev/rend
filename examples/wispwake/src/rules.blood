@@ -1,7 +1,7 @@
 namespace wispwake
 
 /// Score for each correct tap.
-const POINTS: u32 = 100
+fn points_per_hit() -> u32 { 100 }
 
 /// One tune per round, repeating. 1 is the teal spirit, 2 is the coral one.
 const TUNES: [[u32; 5]; 6] = [
@@ -50,7 +50,7 @@ pub fn Board.tap(mut b: Board, spirit: u32) {
         b.progress = 0
         return
     }
-    b.score = raise(b.score, POINTS)
+    b.score = raise(b.score, points_per_hit())
     b.streak = raise(b.streak, 1)
     b.best = std.num.max(b.best, b.streak)
     b.progress += 1

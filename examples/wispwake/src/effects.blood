@@ -150,8 +150,8 @@ priv fn draw_burst(mut c: rend.Canvas, b: Board, x: i32, y: i32, ink: u32) {
     }
     let rise = std.num.min(age, 24)
     let level = remaining(b.age, 56) * 3
-    draw_labeled_number(mut c, x + 2, 190 - rise + 2, "+", POINTS, rend.fade(INK_SHADE, level))
-    draw_labeled_number(mut c, x, 190 - rise, "+", POINTS, rend.fade(INK_CREAM, level))
+    draw_labeled_number(mut c, x + 2, 190 - rise + 2, "+", points_per_hit(), rend.fade(INK_SHADE, level))
+    draw_labeled_number(mut c, x, 190 - rise, "+", points_per_hit(), rend.fade(INK_CREAM, level))
 }
 
 /// Gold sparks thrown from the plaque when all five lights are matched.

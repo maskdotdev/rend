@@ -157,7 +157,8 @@ test "the interface follows the board" {
 }
 
 test "help and the rising score show what a tap is worth" {
-    let digits = "$POINTS"
+    let amount = points_per_hit()
+    let digits = "$amount"
     let half = digits.len().to_u32() * 7
     // Half of 15 letters and 3 spaces.
     let help = painted(Board { help: true }, false)
