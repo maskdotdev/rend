@@ -48,6 +48,15 @@ function measure(name, { samples, beganMs, elapsedMs }) {
       throw Error(`${name} has ${bytes} bytes with a peak of ${peakBytes} at ${ms} ms`)
     }
     if (peakBytes < peak) throw Error(`${name} has a lifetime peak that falls from ${peak} to ${peakBytes} at ${ms} ms`)
+    if (sample.recheck !== undefined) {
+      // The Swift monitor only rereads a peak that trailed the current footprint.
+      // The original bytes still count toward the median and the final peak must cover both.
+      const { firstPeakBytes, secondBytes } = sample.recheck ?? {}
+      if (!positive(firstPeakBytes) || firstPeakBytes < peak || firstPeakBytes >= bytes ||
+          !(positive(secondBytes) || (ms >= elapsedMs && secondBytes === 0)) || secondBytes > peakBytes) {
+        throw Error(`${name} has an inconsistent peak recheck at ${ms} ms`)
+      }
+    }
     if (within(ms, ACTIVE_MS, beganMs)) active.push(bytes)
     last = ms
     peak = peakBytes

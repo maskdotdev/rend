@@ -151,6 +151,20 @@ test("each sample has a possible footprint and lifetime peaks never fall", () =>
   }
 })
 
+test("a second kernel read must confirm the footprint of both readings without hiding a peak", () => {
+  const original = ACTIVE - 16384
+  const reading = (firstPeakBytes, secondBytes) => sampled(all => {
+    all[13].recheck = { firstPeakBytes, secondBytes }
+  })
+  accepts(reading(original, ACTIVE + 1))
+  refuses(reading(original, PEAK + 1), /recheck/)
+  refuses(reading(ACTIVE, ACTIVE), /recheck/)
+  refuses(reading(1, ACTIVE), /recheck/)
+  refuses(reading(original, -1), /recheck/)
+  refuses(reading(original, "1"), /recheck/)
+  refuses(sampled(all => { all[13].recheck = null }), /recheck/)
+})
+
 test("claimed figures match the samples", () => {
   refuses(trial({ activeBytes: ACTIVE - 1 }), /claims activeBytes 9437183, but its samples give 9437184/)
   refuses(trial({ peakBytes: PEAK - 1 }), /claims peakBytes 9502719, but its samples give 9502720/)

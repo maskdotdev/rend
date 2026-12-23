@@ -45,7 +45,12 @@ func key(typing letter: String, with flags: CGEventFlags = []) throws -> CGKeyCo
     return found
 }
 
-struct Sample: Encodable { let ms: Double, bytes: UInt64, peakBytes: UInt64 }
+struct Sample: Encodable {
+    let ms: Double, bytes: UInt64, peakBytes: UInt64
+    // When the first high-water mark lagged the footprint, keep both readings.
+    struct Recheck: Encodable { let firstPeakBytes: UInt64, secondBytes: UInt64 }
+    let recheck: Recheck?
+}
 
 /// `ms` counts from the moment macOS handed over the process, as do `beganMs`, when Space went down, and
 /// `elapsedMs`, when Command-Q did. `playMs` runs from R, which sets the ticks to zero, to Command-Q.
@@ -112,22 +117,39 @@ final class Trial {
 
     func milliseconds(_ time: Double) -> Double { ((time - start) * 1e6).rounded() / 1e3 }
 
-    /// Returns false once the process has exited. A zombie still answers, with its exit time. Just before that an
-    /// exiting process can have no footprint left, which gives no sample but is not yet the end.
-    func sample(exiting: Bool = false) throws -> Bool {
+    func readUsage() throws -> rusage_info_v4? {
         var usage = rusage_info_v4()
         let failure = withUnsafeMutablePointer(to: &usage) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                 proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) == 0 ? 0 : errno
             }
         }
-        if failure == ESRCH { return false }
+        if failure == ESRCH { return nil }
         try require(failure == 0, "could not measure the game: \(String(cString: strerror(failure)))")
+        return usage
+    }
+
+    /// Returns false once the process has exited. A zombie still answers, with its exit time. Just before that an
+    /// exiting process can have no footprint left, which gives no sample but is not yet the end.
+    func sample(exiting: Bool = false) throws -> Bool {
+        guard let usage = try readUsage() else { return false }
+        let ms = milliseconds(now())
         let bytes = usage.ri_phys_footprint, peak = usage.ri_lifetime_max_phys_footprint
         let running = usage.ri_proc_exit_abstime == 0
         if exiting && (bytes == 0 || peak == 0) { return running }
         try require(bytes > 0 && peak > 0, "macOS reported an empty footprint for pid \(pid)")
-        samples.append(Sample(ms: milliseconds(now()), bytes: bytes, peakBytes: peak))
+        // At launch or quit the footprint can be one page ahead of the kernel peak.
+        // Keep the original footprint. Require a real peak covering both reads, never clamp a value.
+        if bytes > peak {
+            guard let next = try readUsage(), next.ri_proc_start_abstime == usage.ri_proc_start_abstime,
+                  next.ri_lifetime_max_phys_footprint >= max(bytes, next.ri_phys_footprint) else {
+                throw Failure(description: "macOS could not confirm the peak for \(bytes) bytes at \(ms) ms")
+            }
+            let extra = Sample.Recheck(firstPeakBytes: peak, secondBytes: next.ri_phys_footprint)
+            samples.append(Sample(ms: ms, bytes: bytes, peakBytes: next.ri_lifetime_max_phys_footprint, recheck: extra))
+            return next.ri_proc_exit_abstime == 0
+        }
+        samples.append(Sample(ms: ms, bytes: bytes, peakBytes: peak, recheck: nil))
         return running
     }
 
