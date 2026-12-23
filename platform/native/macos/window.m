@@ -27,12 +27,13 @@ static bool out_of_sight; // As last told.
 
 // Repeating a fact moves it to the end, so the last of any opposing pair still wins.
 static void tell(uint32_t fact) {
+    bool wake = !dispatching && !pending_count;
     size_t kept = 0;
     for (size_t i = 0; i < pending_count; i++)
         if (pending[i] != fact) pending[kept++] = pending[i];
     pending[kept++] = fact;
     pending_count = kept;
-    if (dispatching) return;
+    if (!wake) return;
     // Notifications can arrive while nextEventMatchingMask: sleeps. Only an event ends that.
     [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0
                                        timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0]
@@ -57,7 +58,7 @@ static void resized(void) {
     [context update]; // The surface does not follow its view otherwise.
     tell(RP_DAMAGE);
     // Blood cannot run until AppKit lets go of a resize, so the last frame has to fill in.
-    if (dispatching) rp_show();
+    if (dispatching && stage.inLiveResize && !out_of_sight) rp_show();
 }
 
 // Read before AppKit sees them. It keeps the release of a key from the window while Command is down.
@@ -90,7 +91,15 @@ static void dispatch(NSEvent *event) {
 - (void)keyDown:(NSEvent *)event { (void)event; } // An unhandled key beeps.
 // The title bar and resize edges take their own clicks, and so does the click that activates the window.
 // The view that got the press also gets its release, wherever that is.
-- (void)mouseDown:(NSEvent *)event { (void)event; tell(RP_MOUSE_DOWN); }
+- (void)mouseDown:(NSEvent *)event {
+    int width, height;
+    if (!window_size(&width, &height)) return;
+    StageRect area = stage_viewport((StagePoint){STAGE_W, STAGE_H}, width, height);
+    NSPoint p = [self convertPointToBacking:[self convertPoint:event.locationInWindow fromView:nil]];
+    // AppKit starts at the bottom left. Presses in the black bars do nothing.
+    CGFloat x = p.x - area.x, y = height - p.y - area.y;
+    if (x >= 0 && x < area.w && y >= 0 && y < area.h) tell(RP_MOUSE_DOWN);
+}
 - (void)mouseUp:(NSEvent *)event { (void)event; tell(RP_MOUSE_UP); }
 @end
 
