@@ -17,7 +17,6 @@ const REQUEST_WORDS: u64 = 40
 const OUTPUT_WORDS: u64 = 12328
 const CHECKPOINT_AT: u64 = 8
 const PACKETS_FROM: u64 = 40
-const PACKETS_MAX: u32 = 1024
 const TICKS_MAX: u32 = 8
 const ANY_TICK: u32 = 0xffffffff
 
@@ -179,7 +178,7 @@ priv fn Board.operate(mut b: Board, input: [u32]) -> u32 {
 
 /// Records the frame last, so a scene that failed to draw changes none of words 0 to 39.
 fn publish(b: Board, control: u32, count: u32, mut output: [u32]) fails { Fault } {
-    if count == 0 || count > PACKETS_MAX { fail .Buffer }
+    if count == 0 || count.to_u64() > rend.MAX_PACKETS { fail .Buffer }
     record(b, control, count, mut output)
 }
 

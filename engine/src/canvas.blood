@@ -29,9 +29,14 @@ pub struct Packet {
 
 /// Collects one frame, back to front. A frame with a malformed packet or one too many is
 /// refused whole, so it cannot reach the screen half drawn.
-pub struct Canvas { packets: Vec<Packet>, valid: bool = true }
+/// Keep one per draw pass and pass it by mutable borrow. The 48 KiB packet buffer lives
+/// inline. Canvas deliberately has no Copy derive.
+pub struct Canvas { priv packets: [Packet; 1024], priv count: u64 = 0, priv valid: bool = true }
 
-pub fn Canvas.open() -> Canvas { Canvas { packets: Vec.with_capacity<Packet>(MAX_PACKETS) } }
+// Blood 0.0.19 requires a literal length. The capacity test ties it to MAX_PACKETS.
+pub fn Canvas.open() -> Canvas {
+    Canvas { packets: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 1024] }
+}
 
 pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
 
@@ -58,9 +63,9 @@ pub fn Canvas.sprite(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32
 /// Writes the packets from the start of `words` and returns how many there are.
 /// Returns 0 and writes nothing when the frame was refused or does not fit.
 pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
-    if !c.valid || c.packets.len() * PACKET_WORDS > words.len() { return 0 }
+    if !c.valid || c.count * PACKET_WORDS > words.len() { return 0 }
     let at: u64 = 0
-    for p in c.packets {
+    for p in c.packets[..c.count] {
         words[at] = p.kind
         words[at + 1] = p.x
         words[at + 2] = p.y
@@ -75,7 +80,7 @@ pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
         words[at + 11] = p.extra
         at += PACKET_WORDS
     }
-    c.packets.len().to_u32()
+    c.count.to_u32()
 }
 
 /// Scales the color's opacity by `level` thousandths.
@@ -91,13 +96,14 @@ priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32
 priv fn Canvas.push(mut c: Canvas, to: Area, p: Packet) {
     if p.color & 255 == 0 { return }
     let no_source = p.kind == SPRITE && (p.source_w == 0 || p.source_h == 0)
-    if c.packets.len() == MAX_PACKETS || no_source || !fits(to) || p.effect > MAX_EFFECT || p.extra > MAX_EFFECT {
+    if c.count >= MAX_PACKETS || no_source || !fits(to) || p.effect > MAX_EFFECT || p.extra > MAX_EFFECT {
         c.valid = false
         return
     }
-    c.packets.push(Packet {
+    c.packets[c.count] = Packet {
         x: (to.x + BIAS).to_u32(), y: (to.y + BIAS).to_u32(), w: to.w.to_u32(), h: to.h.to_u32(), ..p
-    })
+    }
+    c.count += 1
 }
 
 priv fn fits(a: Area) -> bool {

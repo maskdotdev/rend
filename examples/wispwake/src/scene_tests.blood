@@ -200,11 +200,15 @@ test "a fixed-width number pads with zeros and stops at nines" {
     }
 }
 
-test "a frame makes one allocation" {
+test "the host buffer fits exactly one full canvas" {
+    assert OUTPUT_WORDS == PACKETS_FROM + rend.MAX_PACKETS * rend.PACKET_WORDS
+}
+
+test "painting into a host buffer allocates nothing" {
     let words = painted(Board {}, false).words
     let before = std.perf.heap_allocs()
     let count = paint(Board { help: true, last: 1, correct: true, age: 5 }, true, mut words)
     let made = std.perf.heap_allocs() - before
     assert count > 0
-    assert made == 1
+    assert made == 0
 }

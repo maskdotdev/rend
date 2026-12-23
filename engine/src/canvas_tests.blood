@@ -54,14 +54,54 @@ test "a sprite without a source refuses the frame" {
     }
 }
 
-test "a full frame allocates once" {
+test "a refused frame stays refused and writes nothing" {
+    let tile = Rect { x: 0, y: 0, w: 1, h: 1 }
+    for bad in 0..4u32 {
+        let c = Canvas.open()
+        c.solid(DOT, 0xffffffff)
+        match bad {
+            0 => c.solid(Area { w: 0, ..DOT }, 0xffffffff),
+            1 => c.ring(DOT, 0xffffffff, 1001),
+            2 => c.sprite(DOT, tile, 0xffffffff, 1001),
+            _ => c.sprite(DOT, tile, 0xffffffff, 0, 1001),
+        }
+        c.solid(DOT, 0xffffffff)
+        let out = blank(PACKET_WORDS * 3)
+        assert c.write(mut out) == 0
+        assert out == blank(PACKET_WORDS * 3)
+    }
+}
+
+test "a full frame makes no allocation" {
     let out = blank(MAX_PACKETS * PACKET_WORDS)
     let before = std.perf.heap_allocs()
     let c = Canvas.open()
     for _ in 0..MAX_PACKETS { c.solid(DOT, 0xffffffff) }
     let count = c.write(mut out)
     let made = std.perf.heap_allocs() - before
-    assert count == 1024 && made == 1
+    assert c.packets.len() == MAX_PACKETS
+    assert count == 1024 && made == 0
+}
+
+test "every packet of a full frame is written, and one more refuses it" {
+    let c = Canvas.open()
+    for i in 0..MAX_PACKETS { c.solid(Area { x: i.to_i32(), ..DOT }, i.to_u32() * 256 + 255) }
+    let out = blank((MAX_PACKETS + 1) * PACKET_WORDS)
+    assert c.write(mut out) == 1024
+    for i in 0..MAX_PACKETS {
+        let at = i * PACKET_WORDS
+        let n = i.to_u32()
+        assert out[at..at + PACKET_WORDS] == [0, 4096 + n, 4096, 1, 1, 0, 0, 0, 0, n * 256 + 255, 0, 0]
+    }
+    assert out[MAX_PACKETS * PACKET_WORDS..] == blank(PACKET_WORDS)
+
+    // A transparent packet takes no room, even in a full frame.
+    c.solid(DOT, 0)
+    assert c.write(mut out) == 1024
+    c.solid(DOT, 0xffffffff)
+    let after = blank((MAX_PACKETS + 1) * PACKET_WORDS)
+    assert c.write(mut after) == 0
+    assert after == blank(after.len())
 }
 
 test "a frame that does not fit is refused whole" {
@@ -80,7 +120,7 @@ test "transparent packets are dropped" {
     let c = Canvas.open()
     c.solid(DOT, 0xffffff00)
     c.solid(DOT, fade(0xffffffff, 0))
-    assert c.packets.len() == 0 && c.valid
+    assert c.count == 0 && c.valid
     assert fade(0x102030c8, 500) == 0x10203064
     assert fade(0x102030c8, 4000) == 0x102030c8
 }
