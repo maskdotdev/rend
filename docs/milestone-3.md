@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [Frame contract](preview-protocol.md#fractara-checkpoint-and-requests) · [Verification](verification.md) · [Roadmap](roadmap.md#3-the-first-playable-encounter)
 
-Hunt a Phase Skitterer in a native window or browser. The Blood game draws the world, handles a crowded tap, lets you throw Bolas and shows the actual drop in Items. Each window or tab plays against its own disposable copy of the Fractara server. Two clients can roll different loot.
+Hunt a Phase Skitterer in a native window or browser. The Blood game draws the world, handles a crowded tap, lets you throw Bolas and shows the actual drop in Items. In solo mode each window or tab gets a disposable copy of the Fractara server. Two solo clients can roll different loot. For one shared hunt and a server fork, [use duo mode](milestone-4.md).
 
 ## Start a hunt
 

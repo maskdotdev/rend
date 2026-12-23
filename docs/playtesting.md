@@ -2,6 +2,8 @@
 
 [Rend](../README.md) · [Release checks and timings](milestone-1.md) · [Verification design](verification.md)
 
+For a real server, [drive both Fractara players](milestone-4.md) with `./rend live play T native:B web:A web:P --fresh --save --json`. Use `./rend live branch` to ask an isolated server what happens next. Use `./rend live replay` to repeat a recorded client run without a server.
+
 Start a `play` process for each independent agent. Keep it open for as many requests as you need. There is no background clock. Waiting for a person or a model to think costs the game zero ticks. The current game is [Targets](../examples/targets/src/world.blood). Its server replies are synthetic.
 
 ## Pick a route

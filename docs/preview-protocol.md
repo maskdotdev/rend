@@ -35,6 +35,8 @@ Header word 34 mirrors the pending command. Only a new serial with a pending req
 
 Request codes 1–5 mean throw, attack, pickup, reconnect and reset. The [fixture adapter](../examples/fractara/server/encounter.ts) translates a real gateway snapshot into numbered facts. Tags 1–7 provide a fresh state, the hero, life, inventory, mob, health and readiness. Tags 8–13 cover stun, drop, bag total, disconnect, rejection and connection in progress. Ignore older and duplicate receipts. Bag and ground values replace earlier totals. The driver turns the gateway's stun deadline into remaining ticks at delivery. Blood never reads the wall clock.
 
+In [duo mode](milestone-4.md), hero handles 4 and 5 mean Rowan and Briar together, 6 and 7 mean the same heroes waiting for their partner. Tag 14 reports the partner's drop (1) or pickup (2). The partner's item identifier and quantity stay private. The two clients keep separate receipt and request counters. A shared reset advances the world even if only one player asked for it.
+
 ## Renderer
 
 Use one ordered instanced triangle strip with 4 vertices per instance. Wispwake uses `engine/shaders/stage.vert` and `stage.frag`. Fractara uses its own pair under `examples/fractara/shaders`. Supply sources without version directives. Prepend `#version 150` and a newline on desktop, `#version 300 es`, precision highp float and int, and newlines on WebGL 2 and OpenGL ES 3. Bind uvec4 attributes aRect, aSource, aStyle to locations 0, 1, 2 before link. They read consecutive groups of 4 uints in the packet, stride 48 bytes. Uniforms are sampler2D uLake (unit 0), sampler2D uAtlas (unit 1), float uTime (tick / 60), vec4 uMaterial (water, glow, exposure, hue). Require all attributes and uniforms and their types. Use straight alpha, SRC_ALPHA and ONE_MINUS_SRC_ALPHA, no sRGB conversion, CLAMP_TO_EDGE and NEAREST (LINEAR for the Fractara background), RGBA8 texture data in top-to-bottom order. Validate a whole revision before presenting any part of it.
@@ -58,12 +60,15 @@ The desktop host reads one line per command on stdin and writes one JSON receipt
 ```text
 LOAD id revision game vertex fragment lake atlas water glow exposure hue
 CALL id ticks op x y pointer expected paused capture
+HOLD id held
+RESTORE id revision paused state0 ... state31
 STOP
 ```
 
 - `id` is a positive unsigned 32-bit integer. Separate fields with a single space. End the line with LF.
 - A revision and all five object names are 16 lowercase hex characters each. Append `.dylib` or `.so` for native Blood, `.wasm` for the interpreter, `.vert` and `.frag` for the shaders, and `.png` for both textures. Material values are finite decimal numbers.
 - `CALL` uses the input words above. The service may send 2 for `paused` to retain the current mode. The host resolves it before calling Blood. `capture` is 0 or 1. A capture writes `<id>.png` before sending the receipt. Windows uses `windows-<id>.png` so that both desktop processes can share a directory.
+- Desktop and web support a temporary input and tick barrier for shared worlds. `HOLD` takes 1 to enter and 0 to leave, preserving the user's pause setting. `RESTORE` requires that barrier, the exact revision, a pause bit and all 32 words. It refuses an active press, suspension, a pending command or a state the game cannot round-trip. The controller compares each returned logical frame to that seat's saved frame before switching servers. The mobile and Windows protocols do not participate in duo mode.
 - `ready` signals that the host can accept its first load. A `frame` reports the ID, active revision, paused flag, 32-word state, hash, draw count, activation and command. `rejected` reports the ID, active revision and error. Unsolicited frames carry ID 0 and cannot satisfy a request. `STOP` or end of input closes the host.
 
 The web host opens `GET /events` and receives a per-tab key. Its load messages contain same-origin object URLs. It posts receipts to `/ack/<key>` in presentation order with an increasing serial. A late post cannot replace a newer input. A serial gap starts a fresh recording from the next complete checkpoint. A capture returns a PNG data URL. The separate `POST /api` control endpoint requires the session's bearer token. The service binds to loopback and checks the host and origin. Only use game code you trust.

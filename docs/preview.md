@@ -4,7 +4,7 @@
 
 Wispwake is a small game written in Blood. Match the five notes above the lake by tapping the two spirits. Every preview runs its own copy of the game. Your source files drive all of them.
 
-For a networked game, see [the Fractara encounter](milestone-3.md). Rend remembers the active game. To switch back to the lake, run `./rend dev --game wispwake --restart`.
+For a networked game, see [the solo Fractara encounter](milestone-3.md) or [two players on one server](milestone-4.md). Rend remembers the active game. To switch back to the lake, run `./rend dev --game wispwake --restart`.
 
 ```sh
 ./rend dev
@@ -77,7 +77,7 @@ A changed checkpoint schema needs a compatible reader or a clean start. Rend ref
 
 - `status` returns the most recent receipts, the active revision, `reloadSeq`, timing details and any edit error. A successful status query can report a rejected edit. Check `error` and the revision of **every client you need**.
 - `inspect` requests a fresh frame. Use it for a running clock. `capture` saves the current pixels. `verify` also saves the inputs and executable game needed for replay.
-- `--target` accepts `native`, `web`, `ios`, `android`, `windows` or `all`. Web addresses all connected tabs. Separate taps in those windows affect separate worlds. A multi-client command reports each result and can partly succeed.
+- `--target` accepts `native`, `web`, `ios`, `android`, `windows` or `all`. Web addresses all connected tabs. Most previews give each client its own world. [Fractara duo](milestone-4.md) gives one browser and one native window different seats in the same world. A multi-client command reports each result and can partly succeed.
 - `--tick N` rejects an action on a client whose tick has changed. Coordinates use the 960 × 540 stage, with the origin at top left. A semantic tap still issues a down and an up. Use separate calls to test interruption or cancellation.
 - `./rend dev --targets web --no-open --paused --json` starts the service for a browser driver. Connect a tab to the returned `url`, then wait for `clients` to contain its receipt. `--no-open` leaves navigation to the caller.
 - For independent live sessions use separate worktrees. For many agents starting from one failure, fork its recording as often as needed. Each fork has independent memory and no real-time clock.

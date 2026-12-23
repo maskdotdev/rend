@@ -6,6 +6,8 @@ The game author should be able to make a new enemy, change an input rule, and te
 
 The [Wispwake preview](preview.md) implements a second, visible loop. The macOS and Linux hosts dynamically load a native Blood library. The browser loads WebAssembly. The mobile and Windows shells interpret the same scalar Wasm module used by the browser in a session with those targets. Each host sends time and player input to Blood, validates the returned [checkpoint and draw packets](preview-protocol.md), then displays them. The development service never generates a game result itself. A fork may skip intermediate paint work and use the same Blood step that the live frame uses.
 
+The [two-player Fractara preview](milestone-4.md) connects two Blood clients to one disposable Go server. The client game consumes private facts. The development adapter owns credentials, maps handles, snapshots local storage and coordinates the switch. Each real host has to render its own checkpoint again before the new server becomes active. A server fork is optional for a game. It requires a verifiable restore point from that game's server.
+
 ## What ships and what stays on the development machine
 
 | Artifact | Contents | Reason to change it |

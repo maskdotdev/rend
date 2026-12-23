@@ -21,7 +21,32 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
-## Hunt a Phase Skitterer in Fractara
+## Play Fractara together
+
+Open the native window as **Rowan** and the browser as **Briar**. Both players see the same Phase Skitterer. Either can stun it. Whoever lands the killing blow gets the only drop. Each player sees their own Items.
+
+Use a [prepared local Fractara checkout and PostgreSQL 16](docs/milestone-3.md#start-a-hunt). Starting with `--restart` closes the previous preview.
+
+~~~sh
+npm ci --prefix examples/fractara
+./rend dev --duo --restart
+~~~
+
+Select the Skitterer in both windows. Throw Bolas on native, then attack and pick up the Motes on web. Or give an agent both seats and try a different winner from the same checkpoint.
+
+~~~sh
+./rend live play T --fresh
+./rend live checkpoint
+./rend live play native:B web:A web:P --save
+./rend live branch
+./rend live play native:B native:A native:P --save
+./rend live worlds
+./rend live return
+~~~
+
+[Two players, two outcomes](docs/milestone-4.md) covers the verified server fork, hot reload, fast resets and replay. `./rend live worlds` shows both inventories in each world. Return brings back Briar's win and discards the branch.
+
+## Hunt solo in Fractara
 
 With an [authorized Fractara checkout and PostgreSQL 16](docs/milestone-3.md#start-a-hunt), play against the real Go gateway in a disposable world. Each app gets its own hunt. To switch games, `--restart` closes the current preview.
 
@@ -118,7 +143,7 @@ The [engine](engine/src/interaction.blood) resolves the touch against the last p
 
 ## Where this is going
 
-[Wispwake](examples/wispwake/src) exercises the preview and portable runtime. The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds and alternate outcomes](docs/roadmap.md#4-test-two-players-and-alternate-outcomes) come next. Signed production updates and platform exports have separate acceptance tests.
+[Wispwake](examples/wispwake/src) exercises the preview and portable runtime. The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds](docs/milestone-4.md) let two players try alternate outcomes. [Signed package updates](docs/roadmap.md#5-exercise-real-package-updates) come next.
 
 ## Decisions
 

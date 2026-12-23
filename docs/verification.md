@@ -16,11 +16,14 @@ Run these focused checks from the repository root. Disabling the Blood verdict c
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test engine/src/verification_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/reload_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/encounter_model_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/duo_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
 node --test tests/preview-model.mjs
 ```
 
 The [Fractara model](../examples/fractara/src/encounter_model_tests.blood) runs the Blood simulation over saved checkpoints. It can repeat earlier server messages and lose a connection. Starting beside the enemy or its drop, it explores 65,059 reachable states and 1,402,212 transitions with up to three requests and one lost link. It must find short counterexamples for four deliberately broken versions. Five property tests vary contacts, requests, snapshots and restoration. The [live encounter check](milestone-3.md#repeat-the-checks) uses the real gateway and compares rendered digits with PostgreSQL.
+
+The [two-player model](../examples/fractara/src/duo_model_tests.blood) starts with a stunned foe and bounds each player to one attack and pickup. It exhausts 6,075 states and 71,767 transitions, including 12 stable cuts. Eight planted bugs must yield counterexamples, including a shared ledger, duplicate rewards and a leaked drop. The [schedule tests](../examples/fractara/src/duo_tests.blood) cover 32,768 orders of five events after simultaneous attacks, 400 generated sessions and a seedable tape. The [live shared-world check](milestone-4.md#repeat-the-checks) verifies real host, gateway and storage behavior beyond the bounded model.
 
 `./tools/check --full` runs generated Blood tapes on 256 seeds per property. [Wispwake's properties](../examples/wispwake/src/frame_tests.blood) compare play with an independently maintained player model and compare the headless path with the drawn one, including damaged requests. [The paused reload model](../examples/wispwake/src/reload_model_tests.blood) exhausts 22 states and 482 transitions using Blood's `verify` package. Five deliberate errors must each yield a two-action witness. The model bounds the number of taps and checks restoration into fresh buffers for the same rules.
 
@@ -91,9 +94,11 @@ The replay contract applies even when recording is off. Keep player capture off 
 
 ## A server fork that deserves the name
 
+[The Fractara two-player test](milestone-4.md) verifies the narrower case of a settled local encounter. Its two synthetic characters retain their identities across isolated database copies. It checks both gateway views, client frames, command histories, gameplay receipts and inventory. It rejects a timed effect that has expired and does not attempt to rewind a running process.
+
 For Fractara, coordinate a test-only restore point across the Go world's in-memory owner state, database revision, pending requests, idempotency receipts, scheduled work, random streams, connected players, and event cursors. The client and server must agree on the last acknowledged message. Test for duplicates and in-flight commands. Restore into isolated local storage with new synthetic identities. Keep real commerce, chat delivery, and accounts inaccessible.
 
-Before exposing the fork, run an unchanged prefix through both branches and check equivalent starting observations. Reject mismatched builds or unavailable state. Then let an agent change one action. Verify the original world is unchanged. A PostgreSQL snapshot alone can miss acknowledged combat that has yet to be written. The existing test harness gives us fresh worlds. Arbitrary mid-fight restore is a new piece of work.
+Before exposing the fork, run an unchanged prefix through both branches and check equivalent starting observations. Reject mismatched builds or unavailable state. Then let an agent change one action. Verify the original world is unchanged. A PostgreSQL snapshot alone can miss acknowledged combat that has yet to be written. Arbitrary mid-fight restore would also require the server to capture pending work and its in-memory state.
 
 ## Agents and humans use the same game
 

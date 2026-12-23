@@ -67,7 +67,7 @@ Show the same scene on macOS and web first, then iOS and Android. Get Windows an
 
 ### 3. The first playable encounter
 
-**Working on macOS, Chromium and WebKit.** [Play the encounter and reproduce the checks](milestone-3.md). Each client has a separate disposable world. The server can start a fresh hunt or reconnect to the current one. Restoring a shared world at an arbitrary tick remains in the next milestone.
+**Working on macOS, Chromium and WebKit.** [Play the solo encounter and reproduce the checks](milestone-3.md). Each solo client has a separate disposable world. The server can start a fresh hunt or reconnect to the current one.
 
 Build a narrow Fractara test client using real assets and protocol in the game's authorized workspace. Keep the current clients intact.
 
@@ -85,9 +85,9 @@ One passing Fractara loot run on December 21 used a 390 × 844 browser viewport.
 
 ### 4. Test two players and alternate outcomes
 
-Add a second controlled player in a shared disposable world. Start from the existing party or exploration fixture. Add a dedicated two-player encounter, since the existing loot test is solo. Give each player a separate view, inventory, credentials, and action stream. Confirm each sees only the expected data.
+**Working for settled Fractara encounters on macOS, Chromium and WebKit.** [Play both seats and change the winner](milestone-4.md). One local server hosts two real sessions. Each seat has its own inventory, credentials, commands, screen and replay. Both clients must match a restored checkpoint before the new gateway receives another move.
 
-**Exit** when an agent can restore a shared checkpoint, take a different action on one seat, compare both clients, and verify that the original world's receipts and inventory did not change. First require that an unchanged branch matches the original prefix. If the server lacks a matching restore point, the supported result is offline replay plus a clearly labeled reconstruction. Keep the full fork milestone open.
+**Exit check** reached for this fixture. An agent can checkpoint during a live stun, give the killing blow to a different player, compare both screens and both databases, and return to the untouched original. Unsupported cuts fail closed. Arbitrary in-flight server state, frozen server time and whole-world deterministic resimulation remain open.
 
 ### 5. Exercise real package updates
 
