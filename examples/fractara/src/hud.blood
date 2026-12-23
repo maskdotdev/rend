@@ -463,7 +463,7 @@ priv fn hud_medal(mut c: rend.Canvas, art: rend.Rect, x: i32, y: i32, size: i32,
 /// A control as the player reads it. A `count` above zero leads the note.
 priv struct HudButton {
     control: u32, title: str, note: str = "", count: u32 = 0, key: str = "",
-    art: rend.Rect = rend.Rect { x: 0, y: 0, w: 0, h: 0 }, ready: bool = true, prime: bool = false
+    art: rend.Rect = HUD_NO_ART, ready: bool = true, prime: bool = false
 }
 
 priv fn hud_button(s: State, b: HudButton, mut c: rend.Canvas) {
@@ -494,7 +494,7 @@ priv fn hud_button(s: State, b: HudButton, mut c: rend.Canvas) {
         let ink = if !b.ready { HUD_DIM } else if b.prime { HUD_PALE } else { HUD_SOFT }
         let note_y = y + a.h / 2 + 4
         let at = if b.count == 0 { text_x } else { hud_count(mut c, b.count, text_x, note_y, HUD_META, ink) }
-        label(mut c, b.note, at, note_y, note_size, ink)
+        label(mut c, b.note, at, note_y + (HUD_META - note_size) / 2, note_size, ink)
     }
     if key_w > 0 { hud_key(mut c, b.key, a.x + a.w - 10 - key_w, y + (a.h - 20) / 2, b.ready) }
 }
@@ -545,7 +545,7 @@ priv fn hud_hint(s: State) -> HudHint {
     if s.pending != 0 { return HudHint { title: hud_request(s.pending), note: "One moment", busy: true } }
     if s.age < HUD_NOTICE_TICKS {
         if s.feedback == HUD_REJECTED {
-            return HudHint { title: "Not this time. Try again.", note: "Nothing changed", ink: HUD_ROSE }
+            return HudHint { title: "Not this time. Try again.", note: "Request refused", ink: HUD_ROSE }
         }
         if s.feedback == HUD_REJOINED {
             return HudHint { title: "Welcome back", note: "Reconnected", ink: HUD_JADE }
@@ -646,22 +646,28 @@ priv fn hud_close(s: State, mut c: rend.Canvas) {
     }
 }
 
-/// A serif title that stops short of the close button.
+/// Where text beside the close button has to stop.
+priv fn hud_text_end(a: rend.Area) -> i32 { a.x + a.w - 58 }
+
 priv fn hud_title(mut c: rend.Canvas, a: rend.Area, text: str, x: i32, y: i32) {
-    let size = hud_fit(text, 24, a.x + a.w - 58 - x, true)
+    let size = hud_fit(text, 24, hud_text_end(a) - x, true)
     let _ = label(mut c, text, x, y + (24 - size) / 2, size, HUD_IVORY, true)
+}
+
+priv fn hud_subtitle(mut c: rend.Canvas, a: rend.Area, text: str, x: i32, y: i32) {
+    let _ = label(mut c, text, x, y, hud_fit(text, HUD_BODY, hud_text_end(a) - x, false), HUD_SOFT)
 }
 
 priv fn hud_chooser(s: State, a: rend.Area, mut c: rend.Canvas) {
     let loot = hud_loot_here(s)
     hud_title(mut c, a, "Who do you mean?", a.x + 18, a.y + 16)
-    label(mut c, "They are standing close together", a.x + 18, a.y + 43, HUD_META, HUD_SOFT)
+    hud_subtitle(mut c, a, "They are standing close together", a.x + 18, a.y + 43)
     let hero = HudButton {
         control: CHOOSE_HERO, title: HUD_HERO_NAME, note: "You", key: "1", ready: s.hero != 0
     }
     let other = HudButton {
         control: CHOOSE_OTHER, title: if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME },
-        note: if loot { " on the ground" } else { "Your target" }, count: if loot { s.ground } else { 0 },
+        note: if loot { " on the ground" } else { "Hostile" }, count: if loot { s.ground } else { 0 },
         key: "2", ready: loot || hud_foe_here(s)
     }
     hud_choice_art(s, CHOOSE_HERO, HUD_PORTRAIT, a, mut c)
@@ -683,14 +689,17 @@ priv fn hud_target(s: State, a: rend.Area, mut c: rend.Canvas) {
     hud_medal(mut c, HUD_FOE, a.x + 16, a.y + 20, 96, HUD_WHITE)
     let x = a.x + 126
     hud_title(mut c, a, HUD_FOE_NAME, x, a.y + 18)
-    let at = hud_level(mut c, s.enemy_level, x, a.y + 46, HUD_BODY, HUD_SOFT)
+    // Level and distance shrink together so they stay clear of the close button.
+    let size = HUD_BODY
+    while size > HUD_SMALLEST && x + 19 + measure("Level  m away", size) + hud_count_width(s.enemy_level, size) +
+        hud_count_width(s.distance, size) > hud_text_end(a) { size -= 1 }
+    let at = hud_level(mut c, s.enemy_level, x, a.y + 46, size, HUD_SOFT)
     if s.distance > 0 {
         if at > x {
-            hud_diamond(mut c, at + 9, a.y + 55, 2, HUD_GOLD)
+            hud_diamond(mut c, at + 9, a.y + 46 + size / 2, 2, HUD_GOLD)
             at += 19
         }
-        let end = hud_count(mut c, s.distance, at, a.y + 46, HUD_BODY, HUD_SOFT)
-        label(mut c, " m away", end, a.y + 46, HUD_BODY, HUD_SOFT)
+        label(mut c, " m away", hud_count(mut c, s.distance, at, a.y + 46, size, HUD_SOFT), a.y + 46, size, HUD_SOFT)
     }
     hud_health(mut c, s, x, a.y + 78, a.x + a.w - 18 - x, s.hp, s.max_hp)
 
@@ -698,7 +707,7 @@ priv fn hud_target(s: State, a: rend.Area, mut c: rend.Canvas) {
         else if s.bolas == 0 { "None left" } else { " left" }
     let counted = s.pending != HUD_THROWING && !hud_stunned(s)
     hud_button(s, HudButton {
-        control: BOLAS, title: "Bolas", note: throw_note, count: if counted { s.bolas } else { 0 }, key: "B",
+        control: BOLAS, title: "Throw Bolas", note: throw_note, count: if counted { s.bolas } else { 0 }, key: "B",
         art: HUD_BOLAS, ready: hud_can_throw(s), prime: hud_can_throw(s)
     }, mut c)
     let attack_note = if s.pending == HUD_ATTACKING { "Attacking" } else if hud_stunned(s) { "Strike now" } else { "Stun it first" }
@@ -712,7 +721,7 @@ priv fn hud_drop(s: State, a: rend.Area, mut c: rend.Canvas) {
     hud_medal(mut c, HUD_MOTES, a.x + 16, a.y + 20, 96, HUD_WHITE)
     let x = a.x + 126
     hud_title(mut c, a, HUD_LOOT_NAME, x, a.y + 18)
-    label(mut c, "Left by the Skitterer", x, a.y + 46, HUD_BODY, HUD_SOFT)
+    hud_subtitle(mut c, a, "Left by the Skitterer", x, a.y + 46)
     let end = hud_count(mut c, s.ground, x, a.y + 76, 36, HUD_PALE)
     label(mut c, "on the ground", end + 8, a.y + 90, HUD_BODY, HUD_SOFT)
     hud_button(s, HudButton {

@@ -110,6 +110,23 @@ test "sheets keep their contents inside at any amount" {
     }
 }
 
+test "nothing in a sheet reaches the close button" {
+    for tall in [false, true] {
+        for panel in CHOOSER..GUIDE + 1 {
+            let s = State { tall, panel, phase: panel % 4, loot: 8, ground: 24, selected: 7, ..hud_test_state() }
+            for shown in [s, hud_test_extreme(s)] {
+                let bare = rend.Canvas.open()
+                hud_panel(mut bare, sheet(shown))
+                hud_close(shown, mut bare)
+                let whole = rend.Canvas.open()
+                hud_sheet(shown, mut whole)
+                let close = bounds(shown, CLOSE)
+                assert hud_overlapping(hud_shot_of(whole), close) == hud_overlapping(hud_shot_of(bare), close)
+            }
+        }
+    }
+}
+
 test "the map leaves both actors uncovered" {
     for tall in [false, true] {
         let s = State { tall, ..hud_test_state() }
