@@ -1,10 +1,14 @@
-// Draws the Wispwake sprite atlas and writes it as an RGBA8 PNG.
+// Draws the Wispwake sprite atlas (RGBA8 PNG) and app icon (opaque RGB8 PNG).
 //
-//   node tools/make-atlas.mjs [output.png]
+//   node tools/make-atlas.mjs [atlas.png [icon.png]]
+//
+// Without paths it writes both files in examples/wispwake/assets. With paths it
+// writes only the files named.
 //
 // Foxes are painted on a 64 x 64 grid and icons on a 16 x 16 grid, then every
 // pixel is doubled. Font strokes use the same doubled pixel. Output is
 // deterministic and every pixel is either fully opaque or fully transparent.
+// The app icon is one 64 x 64 painting enlarged 16 times.
 
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -1031,6 +1035,64 @@ function drawFont(atlas) {
   }
 }
 
+// ---------------------------------------------------------------- app icon
+
+const APP_ICON_SIZE = 64;
+const APP_ICON_SCALE = 16;
+const HORIZON = 47;
+
+// Twilight from the top of the sky to the horizon, as [first row, colour].
+const DUSK = [
+  [0, 0x150d45], [8, 0x1b1157], [16, 0x23176b], [23, 0x2e1e80],
+  [29, 0x432894], [34, 0x67359f], [38, 0xa24799], [41, 0xe8697f],
+];
+const LAKE = [[HORIZON, 0x2c2a86], [51, 0x1f1c6c], [57, 0x171352]];
+const HILLS = 0x2e2380;
+
+const STARS = [[32, 7], [41, 3], [52, 7], [58, 18], [55, 24],[14, 18], [9, 8], [3, 14], [4, 3], [60, 4]];
+const CLOUD = ["....vvv.....", "..vvpppvv...", "vvpppppppvvv"];
+// Dusk and moonlight on the water, as [x, y, width, colour].
+const GLINTS = [
+  [4, 50, 4, 0xf58a8c], [55, 49, 5, 0xf58a8c], [8, 54, 5, 0xf58a8c], [49, 53, 6, 0xf58a8c],
+  [25, 60, 11, GOLD[2]], [29, 62, 5, GOLD[1]],
+];
+
+// Neighbouring bands meet in two checkered rows.
+function banded(bands) {
+  return (x, y) => {
+    const row = y + 2 * ((Math.floor(x) + Math.floor(y)) % 2);
+    return bands.findLast(([first], i) => i === 0 || first <= row)[1];
+  };
+}
+
+function drawAppIcon() {
+  const icon = createSprite(APP_ICON_SIZE);
+  paint(icon, () => true, banded(DUSK));
+  paint(icon, polygon([0, 42], [4, 41], [12, 44], [24, 44], [24, 47], [0, 47]), HILLS);
+  paint(icon, polygon([64, 42], [60, 41], [55, 44], [46, 47], [64, 47]), HILLS);
+  paint(icon, (x, y) => y > HORIZON, banded(LAKE));
+  stamp(icon, CLOUD, 53, 31, { v: 0x8a4aa8, p: 0xe07a9a });
+
+  // The lake's crescent moon cradles the face.
+  const crescent = without(ellipse(31, 31, 27), ellipse(35, 28, 25));
+  paint(icon, crescent, (x, y) => GOLD[Math.hypot(x - 31, y - 31) > 25.6 ? 3 : 2]);
+
+  for (const [x, y] of STARS) setPixel(icon, x, y, 0xc9d8ff);
+  for (const [x, y, width, color] of GLINTS) stamp(icon, ["g".repeat(width)], x, y, { g: color });
+  stamp(icon, SPARK, 50, 12, { l: 0x8fb4ff, W: WHITE });
+
+  const pose = { ...POSES[0], mouth: "laugh" };
+  const face = createSprite(FOX_SIZE);
+  paintCollar(face, WATER, pose);
+  paintHead(face, WATER, "water", pose);
+  inkSilhouette(face, WATER.line);
+  blit(icon, face, -8, 7, 1);
+
+  const enlarged = createSprite(APP_ICON_SIZE * APP_ICON_SCALE);
+  blit(enlarged, icon, 0, 0, APP_ICON_SCALE);
+  return enlarged;
+}
+
 // ---------------------------------------------------------------- output
 
 function drawAtlas() {
@@ -1055,19 +1117,22 @@ function pngChunk(type, body) {
   return chunk;
 }
 
+// A sprite with transparent pixels becomes RGBA, a fully opaque one RGB.
 function encodePng({ width, height, data }) {
+  const channels = data.includes(CLEAR) ? 4 : 3;
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header.set([8, 6, 0, 0, 0], 8); // 8 bit RGBA, no interlace
+  header.set([8, channels === 4 ? 6 : 2, 0, 0, 0], 8); // 8 bit RGBA or RGB, no interlace
 
   // One leading zero per row selects PNG filter "none".
-  const stride = width * 4 + 1;
+  const stride = width * channels + 1;
   const raw = Buffer.alloc(stride * height);
   data.forEach((color, i) => {
     if (color === CLEAR) return;
-    const offset = Math.floor(i / width) * stride + 1 + (i % width) * 4;
-    raw.writeUInt32BE(color * 256 + 255, offset);
+    const offset = Math.floor(i / width) * stride + 1 + (i % width) * channels;
+    raw.writeUIntBE(color, offset, 3);
+    if (channels === 4) raw[offset + 3] = 255;
   });
 
   return Buffer.concat([
@@ -1078,8 +1143,14 @@ function encodePng({ width, height, data }) {
   ]);
 }
 
-const defaultOutput = fileURLToPath(new URL("../examples/wispwake/assets/atlas.png", import.meta.url));
-const output = process.argv[2] ?? defaultOutput;
-const png = encodePng(drawAtlas());
-writeFileSync(output, png);
-console.log(`${output}: ${ATLAS_WIDTH}x${ATLAS_HEIGHT}, ${png.length} bytes`);
+function writePng(path, sprite) {
+  const png = encodePng(sprite);
+  writeFileSync(path, png);
+  console.log(`${path}: ${sprite.width}x${sprite.height}, ${png.length} bytes`);
+}
+
+const asset = (name) => fileURLToPath(new URL(`../examples/wispwake/assets/${name}`, import.meta.url));
+const paths = process.argv.slice(2);
+const [atlasPath, iconPath] = paths.length > 0 ? paths : [asset("atlas.png"), asset("icon.png")];
+writePng(atlasPath, drawAtlas());
+if (iconPath) writePng(iconPath, drawAppIcon());
