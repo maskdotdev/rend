@@ -13,7 +13,7 @@ const MAX_PACKETS = 1024;
 const LAKE_MAX_SIDE = 4096;
 const ATLAS_WIDTH = 1024;
 const ATLAS_HEIGHT = 512;
-const LOAD_TIMEOUT_MS = 30000;
+const LOAD_TIMEOUT_MS = 10000;
 const MAX_BYTES = { vert: 256 << 10, frag: 256 << 10, lake: 32 << 20, atlas: 4 << 20 };
 const ASSETS = ["vert", "frag", "lake", "atlas"];
 
@@ -25,6 +25,13 @@ const UNIFORMS = ["uLake", "uAtlas", "uTime", "uMaterial"];
 const LAKE_UNIT = 0;
 const ATLAS_UNIT = 1;
 const UPLOAD_UNIT = 2; // Staging never disturbs the textures bound for drawing.
+
+// The stage inside a framebuffer, in pixels from the top left. An odd spare pixel goes right or below.
+export function stageViewport(bufferWidth, bufferHeight) {
+  const width = Math.max(1, Math.min(bufferWidth, Math.floor(bufferHeight * STAGE_WIDTH / STAGE_HEIGHT)));
+  const height = Math.max(1, Math.min(bufferHeight, Math.floor(bufferWidth * STAGE_HEIGHT / STAGE_WIDTH)));
+  return { left: (bufferWidth - width) >> 1, top: (bufferHeight - height) >> 1, width, height };
+}
 
 export function createRenderer(canvas) {
   const gl = canvas.getContext("webgl2", {
@@ -256,13 +263,11 @@ export function createRenderer(canvas) {
     if (!(count >= 1 && count <= MAX_PACKETS && PACKET_START + count * PACKET_WORDS <= output.length)) {
       throw new RangeError("invalid draw packet count");
     }
-    const width = gl.drawingBufferWidth;
-    const height = gl.drawingBufferHeight;
-    const stageWidth = Math.max(1, Math.min(width, Math.floor(height * STAGE_WIDTH / STAGE_HEIGHT)));
-    const stageHeight = Math.max(1, Math.min(height, Math.floor(width * STAGE_HEIGHT / STAGE_WIDTH)));
+    const bufferHeight = gl.drawingBufferHeight; // The browser may cap it below canvas.height.
+    const { left, top, width, height } = stageViewport(gl.drawingBufferWidth, bufferHeight);
 
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport((width - stageWidth) >> 1, (height - stageHeight + 1) >> 1, stageWidth, stageHeight);
+    gl.viewport(left, bufferHeight - top - height, width, height); // GL counts from the bottom.
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
     gl.uniform1f(current.program.uniforms.uTime, output[TICK_WORD] / 60);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);

@@ -1,8 +1,11 @@
 // Turns browser devices into the controls in docs/preview-protocol.md.
 
+import { stageViewport } from "./renderer.mjs"
+
 const STAGE_WIDTH = 960
 const STAGE_HEIGHT = 540
 const OFFSTAGE = 0xffffffff
+const EDGE_SLACK = 1 / 1024 // framebuffer pixels, absorbs rounding of positions exactly on an edge
 
 // Keeps browser pointer IDs, which may be 0, positive and apart from scripted contacts.
 const POINTER_BASE = 0x10000
@@ -21,8 +24,9 @@ const KEYS = new Map([
   ["r", "restart"],
 ])
 
+/// `gl` is the canvas's context, which knows the real framebuffer size.
 /// `controls` has left, right, pause, step, help, restart, down, up, cancel, blur and wake.
-export function attachInput(canvas, controls) {
+export function attachInput(canvas, gl, controls) {
   const listeners = new AbortController()
   const contacts = new Set() // browser pointer IDs currently pressed on the canvas
   const pads = [] // last seen button bits by gamepad index
@@ -31,29 +35,35 @@ export function attachInput(canvas, controls) {
   const listen = (target, type, handler) =>
     target.addEventListener(type, handler, { signal: listeners.signal })
 
-  // Must agree with the renderer's centred letterbox.
-  const contact = (event, act) => {
+  /// The stage position under the pointer, or null over the bars.
+  const locate = (event) => {
     const box = canvas.getBoundingClientRect()
-    const scale = Math.min(box.width / STAGE_WIDTH, box.height / STAGE_HEIGHT)
-    const x = Math.floor((event.clientX - box.left - box.width / 2) / scale + STAGE_WIDTH / 2)
-    const y = Math.floor((event.clientY - box.top - box.height / 2) / scale + STAGE_HEIGHT / 2)
-    const inside = x >= 0 && x < STAGE_WIDTH && y >= 0 && y < STAGE_HEIGHT
-    act(pointerOf(event), inside ? x : OFFSTAGE, inside ? y : OFFSTAGE)
+    const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight
+    const stage = stageViewport(width, height)
+    // From here in framebuffer pixels, inside the area the renderer fills.
+    const x = (event.clientX - box.left) * width / box.width - stage.left + EDGE_SLACK
+    const y = (event.clientY - box.top) * height / box.height - stage.top + EDGE_SLACK
+    if (!(x >= 0 && x < stage.width && y >= 0 && y < stage.height)) return null
+    return { x: Math.floor(x * STAGE_WIDTH / stage.width), y: Math.floor(y * STAGE_HEIGHT / stage.height) }
   }
 
   listen(canvas, "pointerdown", (event) => {
     if (event.button !== 0) return
     event.preventDefault()
+    const spot = locate(event)
+    if (!spot) return
     contacts.add(event.pointerId)
     try {
       canvas.setPointerCapture(event.pointerId)
     } catch {
       // The pointer has already gone. Its up or cancel event still arrives.
     }
-    contact(event, controls.down)
+    controls.down(pointerOf(event), spot.x, spot.y)
   })
   listen(canvas, "pointerup", (event) => {
-    if (contacts.delete(event.pointerId)) contact(event, controls.up)
+    if (!contacts.delete(event.pointerId)) return
+    const spot = locate(event) // a release over the bars still ends its press
+    controls.up(pointerOf(event), spot?.x ?? OFFSTAGE, spot?.y ?? OFFSTAGE)
   })
   // Capture is also lost after an ordinary release, which has left `contacts` by then.
   const cancel = (event) => {
@@ -72,11 +82,15 @@ export function attachInput(canvas, controls) {
     if (!event.repeat) controls[control]()
   })
 
-  listen(window, "blur", () => {
+  const forget = () => {
     contacts.clear()
     pads.fill(ALL_BUTTONS) // a button held on return must be released before it counts
+  }
+  listen(window, "blur", () => {
+    forget()
     controls.blur()
   })
+  listen(document, "visibilitychange", () => { if (document.hidden) forget() })
   listen(window, "focus", controls.wake)
   listen(window, "gamepadconnected", () => {
     connected = true

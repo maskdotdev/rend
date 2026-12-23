@@ -101,8 +101,7 @@ async function route(req, res) {
   }
   if (web && req.method === 'POST' && /^\/ack\/[a-f0-9]{32}$/.test(path)) {
     const ok = app.receive(path.slice(5), await body(req, 32 * 1024 * 1024))
-    res.writeHead(ok ? 204 : 404)
-    return res.end()
+    return json(res, { ok }, ok ? 200 : 404)
   }
   if (web && req.method === 'GET') {
     if (path === '/events') return app.join(res)

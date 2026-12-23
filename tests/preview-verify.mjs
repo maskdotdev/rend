@@ -119,12 +119,16 @@ function host(api, bytes) {
       const call = { ...IDLE, ...change };
       if (call.paused !== 2) paused = call.paused === 1;
       const input = Uint32Array.of(2, ...["ticks", "op", "x", "y", "pointer", "expected"].map((name) => call[name]), Number(paused), ...state);
-      const output = game.frame(input);
+      let output = game.frame(input);
       state = Array.from(output.subarray(0, 32));
-      if (output[35] === 1) paused = !paused;
+      const [activated, command] = output.subarray(33, 35);
+      if (output[35] === 1) {
+        paused = !paused;
+        output = game.frame(Uint32Array.of(2, 0, 0, 0, 0, 0, 0xffffffff, Number(paused), ...state));
+      }
       return {
         type: "frame", id: 1, revision: REVISION, paused, state,
-        hash: api.frameHash(output), draws: output[32], activated: output[33], command: output[34],
+        hash: api.frameHash(output), draws: output[32], activated, command,
       };
     },
   };
@@ -237,4 +241,17 @@ test("the real module passes the same checks", { skip: wasm ? false : "REND_WASM
   assert.equal(checkModule(bytes).ok, true);
   const { createGameSync, frameHash } = await import("../platform/web/game.mjs");
   checkReceipts(verifyFrame, { createGame: createGameSync, frameHash }, bytes);
+  const live = host({ createGame: createGameSync, frameHash }, bytes);
+  try {
+    const point = { ...IDLE, x: 906, y: 48, pointer: 1 };
+    live.call({ ...point, op: 1 });
+    const start = live.call();
+    const release = { ...point, op: 2 };
+    const end = live.call(release);
+    assert.equal(end.paused, false);
+    assert.equal(end.activated, 3);
+    assert.equal(verifyFrame(bytes, start, release, end).hash, live.call().hash);
+  } finally {
+    live.destroy();
+  }
 });

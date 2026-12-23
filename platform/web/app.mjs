@@ -12,10 +12,11 @@ function warn(message = '') {
 async function acknowledge(message, session = key) {
   if (!session) return
   try {
-    await fetch('/ack/' + session, {
+    const response = await fetch('/ack/' + session, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(message), redirect: 'error',
     })
+    await response.arrayBuffer()
   } catch {
     // The game keeps playing locally if the development server stops.
   }

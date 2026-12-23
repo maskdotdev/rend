@@ -28,8 +28,8 @@ const REFUSALS = [
 ];
 
 /** Fetches and prepares a game. Rejects anything that is not a same-origin, import-free Blood game. */
-export async function loadGame(url) {
-  const response = await fetch(url, { mode: "same-origin", redirect: "error" });
+export async function loadGame(url, signal) {
+  const response = await fetch(url, { mode: "same-origin", redirect: "error", signal });
   if (!response.ok) throw new Error(`could not load game: HTTP ${response.status}`);
   const declared = Number(response.headers.get("content-length"));
   if (declared > MAX_MODULE_BYTES) {

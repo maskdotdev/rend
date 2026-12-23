@@ -20,7 +20,7 @@
 #endif
 
 // From docs/preview-protocol.md.
-enum { ABI = 2, HEADER = 8, HELD_POINTER = 5, PAUSE_REQUEST = 35 };
+enum { ABI = 2, HEADER = 8, HELD_POINTER = 5, SUSPENDED = 10, ACTIVATED = 33, COMMAND = 34, PAUSE_REQUEST = 35 };
 enum { OP_RENDER, OP_DOWN, OP_UP, OP_CANCEL, OP_NEW_GAME, OP_HELP };
 #define OFFSTAGE UINT32_MAX
 #define ANY_TICK UINT32_MAX
@@ -31,6 +31,12 @@ enum { MOUSE = 1, TAP = 2, FIRST_FINGER = 3, MAX_FINGERS = 10 };
 typedef struct {
     uint32_t ticks, op, x, y, pointer, expected;
 } Request;
+
+// What an accepted request did, apart from its frame.
+typedef struct {
+    bool paused, new_game;
+    uint32_t activated, command;
+} Turn;
 
 typedef struct {
     SDL_TouchID touch;
@@ -46,11 +52,11 @@ typedef struct {
     char revision[WIRE_TOKEN], module[WIRE_TOKEN];
 
     uint32_t *frame, *next; // The accepted frame, and space for a candidate.
+    uint32_t activated, command; // Results of the request behind the accepted frame.
     Uint64 clock;           // Time already simulated.
     bool paused;
     bool stalled; // A tick failed. Wait for new code or an accepted input.
-    bool refresh; // The accepted frame was drawn with the previous pause mode.
-    bool dirty;   // The accepted frame is not on screen.
+    bool dirty;  // The accepted frame is not on screen.
     bool notify;  // The accepted frame came from a device and needs a receipt.
     bool quit;
 
@@ -95,13 +101,31 @@ static bool evaluate(Host *h, Game *game, const uint32_t *state, Request r, bool
     return game_frame(game, input, h->next, err);
 }
 
-// Makes the candidate in h->next the active frame and applies any pause it asks for.
-static void adopt(Host *h, bool paused) {
+// Runs a request on the active game into h->next. After a pause request the frame is drawn again
+// in the new mode, so mode, pixels and hash agree. That redraw has no results of its own, so the
+// turn keeps the request's. platform/web/host.mjs does the same in advance().
+static bool take_turn(Host *h, Request r, bool paused, Turn *turn, char *err) {
+    if (!evaluate(h, h->game, h->frame, r, paused, err)) return false;
+    *turn = (Turn){paused, r.op == OP_NEW_GAME, h->next[ACTIVATED], h->next[COMMAND]};
+    if (!h->next[PAUSE_REQUEST]) return true;
+    turn->paused = !paused;
+    return evaluate(h, h->game, h->next, (Request){.expected = ANY_TICK}, turn->paused, err);
+}
+
+static bool running(const Host *h) {
+    return h->game && !h->paused && !h->stalled && !h->frame[SUSPENDED];
+}
+
+// Makes the candidate in h->next the active frame.
+static void adopt(Host *h, const Turn *turn) {
+    // Time before a new game or a resume belongs to neither.
+    if (turn->new_game || !running(h)) h->clock = SDL_GetTicksNS();
     uint32_t *old = h->frame;
     h->frame = h->next;
     h->next = old;
-    h->refresh = h->frame[PAUSE_REQUEST] != 0;
-    h->paused = paused != h->refresh;
+    h->paused = turn->paused;
+    h->activated = turn->activated;
+    h->command = turn->command;
     h->dirty = true;
     if (h->stalled) {
         h->stalled = false;
@@ -132,27 +156,23 @@ static void present_active(Host *h) {
         return;
     }
     update_title(h);
-    if (notify && !wire_frame(0, h->revision, h->paused, h->frame)) h->quit = true;
+    if (notify && !wire_frame(0, h->revision, h->paused, h->frame, h->activated, h->command)) h->quit = true;
 }
 
 static void advance_clock(Host *h) {
-    Uint64 now = SDL_GetTicksNS(), ticks = 0;
-    if (!h->game || h->paused || h->stalled) {
+    if (!running(h)) return; // adopt() restarts the clock.
+    Uint64 now = SDL_GetTicksNS(), ticks = (now - h->clock) / TICK_NS;
+    if (!ticks) return;
+    h->clock += ticks * TICK_NS;
+    if (ticks > MAX_TICKS) {
+        ticks = MAX_TICKS;
         h->clock = now;
-    } else {
-        ticks = (now - h->clock) / TICK_NS;
-        h->clock += ticks * TICK_NS;
-        if (ticks > MAX_TICKS) {
-            ticks = MAX_TICKS;
-            h->clock = now;
-        }
     }
-    if (!ticks && !h->refresh) return;
 
+    Turn turn;
     char err[REND_ERROR] = "";
-    h->refresh = false;
-    if (evaluate(h, h->game, h->frame, (Request){.ticks = (uint32_t)ticks, .expected = ANY_TICK}, h->paused, err)) {
-        adopt(h,h->paused);
+    if (take_turn(h, (Request){.ticks = (uint32_t)ticks, .expected = ANY_TICK}, h->paused, &turn, err)) {
+        adopt(h, &turn);
     } else {
         h->stalled = true;
         set_error(h, err);
@@ -162,14 +182,15 @@ static void advance_clock(Host *h) {
 // Device input
 
 static bool interact(Host *h, Request r, bool paused) {
+    Turn turn;
     char err[REND_ERROR] = "";
     if (!h->game) return false;
     r.expected = ANY_TICK;
-    if (!evaluate(h, h->game, h->frame, r, paused, err)) {
+    if (!take_turn(h, r, paused, &turn, err)) {
         set_error(h, err);
         return false;
     }
-    adopt(h,paused);
+    adopt(h, &turn);
     h->notify = true;
     return true;
 }
@@ -310,11 +331,10 @@ static bool prepare_assets(Host *h, const LoadCommand *load, char *err) {
     snprintf(assets.lake, REND_PATH, "%s.png", load->lake);
     snprintf(assets.atlas, REND_PATH, "%s.png", load->atlas);
     memcpy(assets.material, load->material, sizeof assets.material);
-    if (renderer_prepare(h->renderer, &assets, err)) return true;
-    renderer_abort(h->renderer);
-    return false;
+    return renderer_prepare(h->renderer, &assets, err);
 }
 
+// Nothing active changes until the candidate's frame is on screen.
 static bool load_revision(Host *h, const LoadCommand *load, char *err) {
     Game *game = h->game;
     bool replace = strcmp(load->game, h->module) != 0;
@@ -325,7 +345,16 @@ static bool load_revision(Host *h, const LoadCommand *load, char *err) {
         game = game_load(path, err);
         if (!game) return false;
     }
-    if (!restore(h, game, err) || !prepare_assets(h, load, err)) {
+    bool shown = false;
+    if (restore(h, game, err) && prepare_assets(h, load, err)) {
+        renderer_preview(h->renderer);
+        shown = present(h, h->next, NULL, err);
+        if (!shown) {
+            renderer_abort(h->renderer);
+            h->dirty = h->game != NULL; // Put the accepted frame back on screen.
+        }
+    }
+    if (!shown) {
         if (replace) game_destroy(game);
         return false;
     }
@@ -338,9 +367,9 @@ static bool load_revision(Host *h, const LoadCommand *load, char *err) {
     }
     memcpy(h->revision, load->revision, WIRE_TOKEN);
     h->error[0] = '\0';
-    adopt(h,h->paused);
+    adopt(h, &(Turn){.paused = h->paused, .activated = h->next[ACTIVATED], .command = h->next[COMMAND]});
     h->dirty = false;
-    return present(h, h->frame, NULL, err);
+    return true;
 }
 
 static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) {
@@ -352,12 +381,13 @@ static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) 
     bool paused = call->paused == 2 ? h->paused : call->paused == 1;
     char png[16];
     snprintf(png, sizeof png, "%u.png", id);
-    if (!evaluate(h, h->game, h->frame, r, paused, err)) return false;
+    Turn turn;
+    if (!take_turn(h, r, paused, &turn, err)) return false;
     if (!present(h, h->next, call->capture ? png : NULL, err)) {
         h->dirty = true; // Put the accepted frame back on screen.
         return false;
     }
-    adopt(h,paused);
+    adopt(h, &turn);
     h->dirty = false;
     return true;
 }
@@ -371,16 +401,18 @@ static void run_command(Host *h, const Command *command) {
 
     if (!done && load) set_error(h, err);
     update_title(h);
-    bool sent = done ? wire_frame(command->id, h->revision, h->paused, h->frame)
+    bool sent = done ? wire_frame(command->id, h->revision, h->paused, h->frame, h->activated, h->command)
                      : wire_rejected(command->id, h->revision, err);
     if (!sent) h->quit = true;
 }
 
 // Lifetime
 
+// Always sleeps unless a tick is due. A device event ends the wait early, but SDL cannot wait on
+// stdin, so an idle or paused host wakes about 200 times a second for one read and draws nothing.
 static void wait_for_work(const Host *h) {
     Uint64 wait = IDLE_NS;
-    if (h->game && !h->paused && !h->stalled) {
+    if (running(h)) {
         Uint64 now = SDL_GetTicksNS(), due = h->clock + TICK_NS;
         wait = due > now ? SDL_min(wait, due - now) : 0;
     }

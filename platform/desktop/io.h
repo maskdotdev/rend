@@ -2,7 +2,7 @@
 #define REND_IO_H
 #include "stage.h"
 
-// The line protocol in docs/desktop-wire.md: commands on stdin, receipts on stdout.
+// The line protocol in docs/preview-protocol.md: commands on stdin, receipts on stdout.
 
 #define WIRE_TOKEN 17 // 16 lowercase hex characters and a terminator.
 
@@ -38,7 +38,9 @@ WireStatus wire_read(Command *command, char *err); // Never blocks. Returns at m
 
 // Each sends one flushed line and returns false once the reader is gone.
 bool wire_ready(void);
-bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame);
+// The results are separate because a frame redrawn after a pause request no longer carries them.
+bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
+                uint32_t activated, uint32_t command);
 bool wire_rejected(uint32_t id, const char *revision, const char *error);
 
 #endif

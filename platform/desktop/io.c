@@ -184,12 +184,13 @@ bool wire_ready(void) {
     return finish_line();
 }
 
-bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame) {
+bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
+                uint32_t activated, uint32_t command) {
     printf("{\"type\":\"frame\",\"id\":%u,\"revision\":\"%s\",\"paused\":%s,\"state\":[",
            id, revision, paused ? "true" : "false");
     for (unsigned i = 0; i < REND_STATE; i++) printf(i ? ",%u" : "%u", frame[i]);
     printf("],\"hash\":%u,\"draws\":%u,\"activated\":%u,\"command\":%u}",
-           frame_hash(frame), frame[32], frame[33], frame[34]);
+           frame_hash(frame), frame[32], activated, command);
     return finish_line();
 }
 

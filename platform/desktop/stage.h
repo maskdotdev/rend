@@ -16,8 +16,9 @@ typedef struct {
 typedef struct Renderer Renderer;
 Renderer *renderer_create(char *err);
 bool renderer_prepare(Renderer *renderer, const Assets *assets, char *err); // stages only changed parts
-void renderer_commit(Renderer *renderer);
-void renderer_abort(Renderer *renderer);
+void renderer_preview(Renderer *renderer); // draws use the staged revision until commit or abort
+void renderer_commit(Renderer *renderer);  // makes staged active and frees what it replaced
+void renderer_abort(Renderer *renderer);   // drops staged, active draws exactly as before
 // Render to the drawable framebuffer. host swaps after draw. If png is non-null save actual framebuffer before swap.
 bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err);
 void renderer_destroy(Renderer *renderer);

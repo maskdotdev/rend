@@ -4,31 +4,35 @@ import { strict as assert } from "node:assert";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, SUSPEND = 6, RESUME = 7;
+const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, NEW_GAME = 4, SUSPEND = 6, RESUME = 7;
 const HELD = 4, POINTER = 5, SUSPENDED = 10; // checkpoint words
 const OFFSTAGE = 0xffffffff;
 const LEFT = [345, 290], RIGHT = [615, 290];
 
-// The host's game loader and renderer need WebAssembly and WebGL. Replace only those.
+// The host's game loader and renderer need WebAssembly and WebGL. Replace only those,
+// and keep the renderer's own viewport.
 let fakes;
 globalThis.previewFakes = () => fakes;
 const stub = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 const STUBS = {
   "./game.mjs": stub(`export const frameHash = () => "";
-    export const loadGame = async () => previewFakes().game;`),
-  "./renderer.mjs": stub("export const createRenderer = () => previewFakes().renderer;"),
+    export const loadGame = async () => previewFakes().load();`),
+  "./renderer.mjs": stub(`export { stageViewport } from "${new URL("../platform/web/renderer.mjs", import.meta.url)}";
+    export const createRenderer = () => ({ ...previewFakes().renderer });`),
 };
 registerHooks({
   resolve: (name, context, next) =>
     name in STUBS ? { url: STUBS[name], shortCircuit: true } : next(name, context),
 });
 const { start } = await import("../platform/web/host.mjs");
+const { stageViewport } = await import("../platform/web/renderer.mjs");
 
 /// The capture rules of docs/preview-protocol.md, with one control covering the stage.
 function fakeGame(calls) {
   return {
     destroy() {},
     frame(input) {
+      fakes.refuse();
       const [, ticks, op, x, y, pointer, , paused] = input;
       calls.push({ op, x, y, pointer, ticks, paused });
       const output = new Uint32Array(12328);
@@ -51,20 +55,28 @@ function fakeGame(calls) {
   };
 }
 
-/// A page with a running game. `box` is the canvas in CSS pixels.
-async function open(t, box = { left: 0, top: 0, width: 960, height: 540 }, density = 1) {
+/// A page with a running game. `box` is the canvas in CSS pixels, `cap` the browser's framebuffer limit.
+async function open(t, box = { left: 0, top: 0, width: 960, height: 540 }, density = 1, cap = Infinity) {
   const calls = [], errors = [], captured = [];
   let pending = null, now = 1000, state;
   fakes = {
-    game: fakeGame(calls),
+    load: () => fakeGame(calls),
+    refuse() {}, // throws to make the game reject a call
     renderer: {
       prepare: async () => ({ commit() {}, abort() {} }),
       draw: (output) => { state = output.slice(0, 32); },
       destroy() {},
     },
   };
+  const gl = {
+    lost: false,
+    isContextLost: () => gl.lost,
+    get drawingBufferWidth() { return gl.lost ? 0 : Math.min(canvas.width, cap); },
+    get drawingBufferHeight() { return gl.lost ? 0 : Math.min(canvas.height, cap); },
+  };
   const canvas = Object.assign(new EventTarget(), {
-    getContext: () => ({ isContextLost: () => false }),
+    getContext: () => gl,
+    toDataURL: () => "data:image/png;base64,",
     getBoundingClientRect: () => box,
     setPointerCapture: (id) => captured.push(id),
   });
@@ -97,7 +109,21 @@ async function open(t, box = { left: 0, top: 0, width: 960, height: 540 }, densi
     return event;
   };
   return {
-    app, canvas, captured, document, navigator,
+    app, canvas, captured, document, errors, fakes, navigator,
+    /// True when the host has asked for another display frame.
+    waiting: () => pending !== null,
+    call: (fields) => app.call({
+      id: 2, ticks: 0, op: RENDER, x: 0, y: 0, pointer: 0, expected: OFFSTAGE, paused: 2, capture: 0, ...fields,
+    }),
+    lose() {
+      gl.lost = true;
+      send(canvas, "webglcontextlost");
+    },
+    async restore() {
+      gl.lost = false;
+      send(canvas, "webglcontextrestored");
+      await settled();
+    },
     held: () => state[POINTER],
     suspended: () => state[SUSPENDED] === 1,
     /// Inputs the game received since the last look, without plain rendering.
@@ -128,6 +154,7 @@ async function open(t, box = { left: 0, top: 0, width: 960, height: 540 }, densi
   };
 }
 
+const settled = () => new Promise((resolve) => setImmediate(resolve));
 const ops = (inputs) => inputs.map(({ op }) => op);
 const places = (inputs, op = DOWN) => inputs.filter((i) => i.op === op).map(({ x, y }) => [x, y]);
 const pad = (...pressed) => ({
@@ -144,11 +171,15 @@ const BOXES = [
 for (const [name, box, density] of BOXES) {
   test(`a ${name} letterbox at density ${density} maps to stage pixels`, async (t) => {
     const page = await open(t, box, density);
-    const scale = Math.min(box.width / 960, box.height / 540);
-    const barX = (box.width - 960 * scale) / 2, barY = (box.height - 540 * scale) / 2;
+    // The stage covers whole framebuffer pixels, so it can end a fraction short of the ideal letterbox.
+    const { width, height } = page.canvas;
+    const scale = Math.min(width / 960, height / 540);
+    const stageWidth = Math.floor(960 * scale), stageHeight = Math.floor(540 * scale);
+    const barX = Math.floor((width - stageWidth) / 2), barY = Math.floor((height - stageHeight) / 2);
     // The middle of a stage pixel, in CSS pixels.
     const at = (x, y) => ({
-      clientX: box.left + barX + (x + 0.5) * scale, clientY: box.top + barY + (y + 0.5) * scale,
+      clientX: box.left + (barX + (x + 0.5) * stageWidth / 960) * box.width / width,
+      clientY: box.top + (barY + (y + 0.5) * stageHeight / 540) * box.height / height,
     });
     const click = (x, y) => {
       page.pointer("down", 1, at(x, y));
@@ -158,12 +189,68 @@ for (const [name, box, density] of BOXES) {
     for (const spot of [[0, 0], [959, 0], [0, 539], [959, 539], LEFT, RIGHT]) {
       assert.deepEqual(click(...spot), [spot, spot]);
     }
-    const bar = [OFFSTAGE, OFFSTAGE];
     for (const spot of [[-1, 270], [960, 270], [480, -1], [480, 540]]) {
-      assert.deepEqual(click(...spot), [bar, bar], `${spot} is in the bars`);
+      assert.deepEqual(click(...spot), [], `${spot} is in the bars`);
+    }
+    assert.equal(page.captured.length, 6); // the bars capture nothing either
+  });
+}
+
+// CSS width and height, density, framebuffer cap, then the stage in framebuffer pixels.
+const FITS = [
+  [412, 915, 1, Infinity, { left: 0, top: 342, width: 412, height: 231 }],
+  [412, 915, 2.625, Infinity, { left: 0, top: 897, width: 1082, height: 608 }],
+  [961, 541, 1, Infinity, { left: 0, top: 0, width: 961, height: 540 }], // spare row below
+  [964, 541, 1, Infinity, { left: 1, top: 0, width: 961, height: 541 }], // spare column right
+  [2000, 1000, 4, 4096, { left: 0, top: 848, width: 4096, height: 2304 }], // capped in width only
+];
+for (const [width, height, density, cap, stage] of FITS) {
+  test(`${width} x ${height} at density ${density} presses exactly the drawn pixels`, async (t) => {
+    const box = { left: 7.3, top: 11.7, width, height };
+    const page = await open(t, box, density, cap);
+    const bufferWidth = Math.min(page.canvas.width, cap), bufferHeight = Math.min(page.canvas.height, cap);
+    assert.deepEqual(stageViewport(bufferWidth, bufferHeight), stage);
+    const press = (column, row) => {
+      const at = {
+        clientX: box.left + column * width / bufferWidth, clientY: box.top + row * height / bufferHeight,
+      };
+      page.pointer("down", 1, at);
+      page.pointer("up", 1, at);
+      return places(page.inputs())[0];
+    };
+    const { left, top } = stage, right = left + stage.width, bottom = top + stage.height;
+    const stageSpot = (column, row) =>
+      [Math.floor(column * 960 / stage.width), Math.floor(row * 540 / stage.height)];
+    // The very corner of a pixel, then its middle.
+    for (const inset of [0, 0.5]) {
+      assert.deepEqual(press(left + inset, top + inset), stageSpot(inset, inset));
+      assert.deepEqual(press(right - 1 + inset, bottom - 1 + inset),
+        stageSpot(stage.width - 1 + inset, stage.height - 1 + inset));
+      for (const [column, row] of [[left - 1, top], [right, top], [left, top - 1], [left, bottom]]) {
+        assert.equal(press(column + inset, row + inset), undefined, `${column}, ${row} is in the bars`);
+      }
     }
   });
 }
+
+test("the left edge of a 412 pixel wide screen is on the stage", async (t) => {
+  for (const density of [1, 2.625]) {
+    const page = await open(t, { left: 0, top: 0, width: 412, height: 915 }, density);
+    for (const clientY of [350, 457.5, 560]) {
+      page.pointer("down", 1, { clientX: 0, clientY });
+      assert.equal(places(page.inputs())[0]?.[0], 0);
+      page.pointer("up", 1, { clientX: 0, clientY });
+      page.inputs();
+    }
+  }
+});
+
+test("a press on the bars cannot slide onto the stage", async (t) => {
+  const page = await open(t, { left: 0, top: 0, width: 412, height: 915 });
+  assert.ok(page.pointer("down", 1, { clientY: 10 }).defaultPrevented);
+  page.pointer("up", 1);
+  assert.deepEqual(page.inputs(), []);
+});
 
 test("a captured press is released even outside the canvas", async (t) => {
   const page = await open(t);
@@ -299,6 +386,167 @@ test("showing the page leaves a scripted suspend alone", async (t) => {
   page.show(true);
   page.frame();
   assert.ok(page.suspended());
+});
+
+test("a hidden page asks for no frames, even with a gamepad", async (t) => {
+  const page = await open(t);
+  page.connect();
+  page.navigator.pads = [pad()];
+  page.frame();
+  assert.ok(page.waiting());
+  page.show(false); // the document can still report focus
+  assert.ok(!page.waiting());
+  page.connect();
+  page.key("h");
+  page.call({ ticks: 1 });
+  assert.ok(!page.waiting());
+
+  page.navigator.pads = [pad(0)]; // pressed while hidden, so it must be released first
+  page.show(true);
+  page.inputs();
+  page.frame();
+  page.frame();
+  assert.deepEqual(ops(page.inputs()), [RESUME]);
+  assert.ok(page.waiting());
+});
+
+test("a suspend scripted while hidden stays when the page is shown", async (t) => {
+  const page = await open(t);
+  page.show(false);
+  page.call({ op: SUSPEND });
+  page.show(true);
+  page.frame();
+  assert.ok(page.suspended());
+});
+
+test("a refused suspend is not resumed, but still drops the press", async (t) => {
+  const page = await open(t);
+  page.pointer("down", 1);
+  const refuse = t.mock.method(page.fakes, "refuse", () => { throw new Error("refused"); });
+  page.show(false);
+  refuse.mock.restore();
+  assert.equal(page.errors.splice(0).length, 1);
+  assert.ok(!page.suspended());
+  assert.ok(!page.waiting());
+  page.inputs();
+  page.show(true);
+  page.frame();
+  assert.deepEqual(ops(page.inputs()), [CANCEL]);
+  assert.equal(page.held(), 0);
+});
+
+// Lost contexts
+
+test("hiding during a loss cancels the press and resumes nothing", async (t) => {
+  const page = await open(t);
+  page.pointer("down", 1);
+  page.lose();
+  page.show(false);
+  page.inputs();
+  await page.restore();
+  assert.ok(!page.waiting());
+  page.show(true);
+  page.frame();
+  assert.deepEqual(ops(page.inputs()), [CANCEL]);
+  assert.equal(page.held(), 0);
+  page.frame();
+  assert.equal(page.calls().at(-1).ticks, 1);
+});
+
+for (const [name, back] of [
+  ["before", async (page) => { await page.restore(); page.show(true); }],
+  ["after", async (page) => { page.show(true); assert.ok(!page.waiting()); await page.restore(); }],
+]) {
+  test(`a context restored ${name} the page is shown resumes the game once`, async (t) => {
+    const page = await open(t);
+    page.show(false);
+    page.lose();
+    page.inputs();
+    await back(page);
+    page.frame(60_000);
+    page.frame(0);
+    const calls = page.calls();
+    assert.deepEqual(ops(calls).filter((op) => op !== RENDER), [RESUME]);
+    assert.ok(calls.every(({ ticks }) => ticks === 0));
+    assert.ok(!page.suspended());
+  });
+}
+
+test("showing the page retries a restore that failed in the background", async (t) => {
+  const page = await open(t);
+  const prepare = t.mock.method(page.fakes.renderer, "prepare", async () => { throw new Error("offline"); });
+  page.show(false);
+  page.lose();
+  await page.restore();
+  assert.equal(page.errors.splice(0).length, 1);
+  assert.ok(page.suspended());
+
+  // The host copied the failing method, so make that copy work again.
+  prepare.mock.mockImplementation(async () => ({ commit() {}, abort() {} }));
+  page.show(true);
+  await settled();
+  page.frame();
+  assert.ok(!page.suspended());
+});
+
+// Clock
+
+const TICK = 1000 / 60;
+const ticked = (page) => page.calls().reduce((sum, { ticks }) => sum + ticks, 0);
+
+test("a new game starts its clock afresh", async (t) => {
+  const page = await open(t);
+  for (const restart of [() => page.key("r"), () => page.call({ op: NEW_GAME })]) {
+    restart();
+    page.frame();
+    page.calls();
+    page.frame(0.4 * TICK); // almost a whole tick, from the centred phase
+    restart();
+    page.frame(1000);
+    page.frame(0.4 * TICK);
+    assert.equal(ticked(page), 0);
+    page.frame(0.2 * TICK);
+    assert.equal(ticked(page), 1);
+  }
+});
+
+test("captures and exact steps are not caught up, other calls keep the clock", async (t) => {
+  const page = await open(t);
+  page.frame();
+  for (const [fields, own] of [[{ capture: 1 }, 0], [{ ticks: 3 }, 3]]) {
+    page.calls();
+    page.call(fields);
+    page.frame(500);
+    assert.equal(ticked(page), own);
+    page.frame();
+    assert.equal(ticked(page), 1);
+  }
+  page.call({ op: DOWN, pointer: 1 });
+  page.frame();
+  assert.equal(ticked(page), 1);
+});
+
+// Loading
+
+test("a stalled game download gives way to the next revision", async (t) => {
+  const page = await open(t);
+  const limit = new AbortController();
+  const timeout = t.mock.method(AbortSignal, "timeout", () => limit.signal);
+  const load = page.fakes.load;
+  let arrive, destroyed = 0;
+  page.fakes.load = () => new Promise((resolve) => { arrive = resolve; });
+  const refused = assert.rejects(page.app.load({ revision: "1111111111111111", game: "slow" }, 2), /timed out/);
+  await settled();
+  timeout.mock.restore();
+  page.fakes.load = load;
+  const next = page.app.load({ revision: "2222222222222222", game: "next" }, 3);
+  limit.abort();
+  await refused;
+  assert.equal((await next).revision, "2222222222222222");
+  arrive({ destroy: () => { destroyed++; } });
+  await settled();
+  assert.equal(destroyed, 1);
+  assert.equal(page.app.revision, "2222222222222222");
 });
 
 // Keys

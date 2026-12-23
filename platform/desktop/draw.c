@@ -35,6 +35,7 @@ typedef struct {
 // Between calls staged either equals active or holds a complete, validated revision.
 struct Renderer {
     Revision active, staged;
+    bool previewing; // Draws use staged. Active is intact, but not bound.
     GLuint vertex_array, buffer;
     Uint32 max_image;
 };
@@ -311,10 +312,9 @@ bool renderer_prepare(Renderer *renderer, const Assets *assets, char *err) {
 }
 
 // Binds everything a draw needs, so drawing only uploads packets and the time.
-void renderer_commit(Renderer *renderer) {
-    const Revision *next = &renderer->staged;
-    if (!next->program) return;
+static void bind(const Revision *next) {
     glUseProgram(next->program);
+    if (!next->program) return;
     glUniform1i(glGetUniformLocation(next->program, "uLake"), 0);
     glUniform1i(glGetUniformLocation(next->program, "uAtlas"), 1);
     glUniform4fv(next->material, 1, next->assets.material);
@@ -323,11 +323,24 @@ void renderer_commit(Renderer *renderer) {
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, next->atlas);
     glActiveTexture(GL_TEXTURE2);
-    release(&renderer->active, next);
-    renderer->active = *next;
+}
+
+void renderer_preview(Renderer *renderer) {
+    bind(&renderer->staged);
+    renderer->previewing = true;
+}
+
+void renderer_commit(Renderer *renderer) {
+    if (!renderer->previewing) bind(&renderer->staged);
+    renderer->previewing = false;
+    release(&renderer->active, &renderer->staged);
+    renderer->active = renderer->staged;
 }
 
 void renderer_abort(Renderer *renderer) {
+    // Revisions may share a program, so this also restores the material set in it.
+    if (renderer->previewing) bind(&renderer->active);
+    renderer->previewing = false;
     release(&renderer->staged, &renderer->active);
     renderer->staged = renderer->active;
 }
@@ -353,8 +366,9 @@ static bool save_framebuffer(int width, int height, const char *path, char *err)
 }
 
 bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err) {
+    const Revision *shown = renderer->previewing ? &renderer->staged : &renderer->active;
     uint32_t count = frame[COUNT_WORD];
-    if (!renderer->active.program) return fail(err, "no active revision to draw");
+    if (!shown->program) return fail(err, "no active revision to draw");
     if (count < 1 || count > MAX_PACKETS) return fail(err, "frame has %u packets, expected 1 to %d", count, MAX_PACKETS);
     if (width < 1 || height < 1 || width > MAX_DRAWABLE || height > MAX_DRAWABLE) {
         return fail(err, "cannot draw to a %dx%d framebuffer", width, height);
@@ -367,8 +381,12 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     glViewport(left, height - top - view_height, view_width, view_height);
     glClear(GL_COLOR_BUFFER_BIT);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
-    glUniform1f(renderer->active.time, (float)(frame[1] / 60.0));
+    glUniform1f(shown->time, (float)(frame[1] / 60.0));
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
+    if (renderer->previewing) { // Reading errors can stall, so ordinary frames do not.
+        GLenum error = glGetError();
+        if (error != GL_NO_ERROR) return fail(err, "OpenGL could not draw the revision (0x%04x)", error);
+    }
     return !png || save_framebuffer(width, height, png, err);
 }
 

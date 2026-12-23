@@ -1,5 +1,5 @@
 // Owns the clock, the canvas size, the checkpoint and the active revision.
-// The contracts are docs/preview-protocol.md and docs/web-wire.md.
+// The contract is docs/preview-protocol.md.
 
 import { frameHash, loadGame } from "./game.mjs"
 import { attachInput } from "./input.mjs"
@@ -21,16 +21,27 @@ const PAUSE_REQUEST = 35
 const ANY_TICK = 0xffffffff
 const MAX_TICKS = 8
 const TICKS_PER_MS = 60 / 1000
+const CENTRED = 0.5 // starting phase that keeps display jitter from alternating 0 and 2 ticks
 
 const TAP_POINTER = 0xffff
 const LEFT_X = 345, RIGHT_X = 615, TARGET_Y = 290
 
+const LOAD_TIMEOUT_MS = 10000
 const CONTEXT_LOST = "WebGL context lost"
 const REVISION = /^[0-9a-f]{16}$/
 const CALL_LIMITS = Object.entries({
   id: ANY_TICK, ticks: MAX_TICKS, op: RESUME, x: ANY_TICK, y: ANY_TICK,
   pointer: ANY_TICK, expected: ANY_TICK, paused: 2, capture: 1,
 })
+
+/// Gives up on a stalled download, which would otherwise hold up every later revision.
+function loadGameInTime(url) {
+  return new Promise((resolve, reject) => {
+    const signal = AbortSignal.timeout(LOAD_TIMEOUT_MS)
+    signal.addEventListener("abort", () => reject(new Error("game download timed out")), { once: true })
+    loadGame(url, signal).then((game) => signal.aborted ? game.destroy() : resolve(game), reject)
+  })
+}
 
 export function start(canvas, report) {
   let renderer = createRenderer(canvas)
@@ -47,12 +58,12 @@ export function start(canvas, report) {
   let ready = true // the renderer holds the active revision
   let halted = false // the clock hit an error, wait for a frame that works
   let owed = false // a release could not be delivered, cancel when possible
-  let away = false // suspended for a hidden page
+  let away = false // the game accepted a suspend for a hidden page, resume it when shown
   let destroyed = false
 
   let raf = 0
   let last = -1 // timestamp of the last clock frame, or -1 to start without elapsed time
-  let phase = 0.5 // fractional ticks, centred so display jitter does not alternate 0 and 2
+  let phase = CENTRED // fractional ticks
 
   let queue = Promise.resolve() // revisions change one at a time, in order
 
@@ -95,10 +106,11 @@ export function start(canvas, report) {
     keep(output)
     activated = hit
     command = emitted
+    if (op === NEW_GAME) restartClock()
     if (pause !== paused || halted) {
       paused = pause
       halted = false
-      last = -1
+      restartClock()
       retitle()
     }
     return output
@@ -137,11 +149,17 @@ export function start(canvas, report) {
   const running = () => !paused && !state[SUSPENDED]
 
   const active = () =>
-    game && ready && !halted && (owed || away || running() || devices.polling())
+    game && ready && !halted && !document.hidden && (owed || away || running() || devices.polling())
+
+  /// The next clock frame only records its time.
+  function restartClock() {
+    last = -1
+    phase = CENTRED
+  }
 
   function wake() {
     if (raf || !active()) return
-    last = -1
+    restartClock()
     raf = requestAnimationFrame(tick)
   }
 
@@ -154,7 +172,7 @@ export function start(canvas, report) {
           owed = false
           tell(output)
         }
-        if (away && !document.hidden) {
+        if (away) {
           const output = advance(0, RESUME)
           away = false
           tell(output)
@@ -164,7 +182,7 @@ export function start(canvas, report) {
       }
     } catch (error) {
       halted = ready // a lost context recovers by itself
-      last = -1
+      restartClock()
       retitle()
       fail(error)
     }
@@ -173,7 +191,7 @@ export function start(canvas, report) {
 
   function advanceClock(now) {
     if (!running()) {
-      last = -1
+      restartClock()
       return
     }
     if (last < 0) last = now
@@ -212,7 +230,7 @@ export function start(canvas, report) {
 
   const cancel = () => interact(() => advance(0, CANCEL), true)
 
-  const devices = attachInput(canvas, {
+  const devices = attachInput(canvas, gl, {
     left: () => tap(LEFT_X),
     right: () => tap(RIGHT_X),
     pause: () => interact(() => advance(0, RENDER, 0, 0, 0, paused ^ 1)),
@@ -235,11 +253,16 @@ export function start(canvas, report) {
 
   listen(document, "visibilitychange", () => {
     if (document.hidden) {
-      last = -1
+      cancelAnimationFrame(raf)
+      raf = 0
       if (!game || state[SUSPENDED]) return // leave a scripted suspend alone
-      away = true
-      interact(() => advance(0, SUSPEND), true)
+      interact(() => {
+        const output = advance(0, SUSPEND)
+        away = true
+        return output
+      }, true)
     } else {
+      if (!ready) enqueue(rebuild).catch(fail) // an attempt in the background may have failed
       wake() // the next frame resumes the game
     }
   })
@@ -247,7 +270,7 @@ export function start(canvas, report) {
   listen(canvas, "webglcontextlost", (event) => {
     event.preventDefault() // otherwise it is never restored
     ready = false
-    last = -1
+    restartClock()
     renderer?.destroy()
     renderer = null
   })
@@ -313,7 +336,7 @@ export function start(canvas, report) {
     const target = renderer
     const reuse = game && !halted && next.game === manifest.game
     const [art, code] = await Promise.allSettled([
-      target.prepare(next), reuse ? game : loadGame(next.game),
+      target.prepare(next), reuse ? game : loadGameInTime(next.game),
     ])
     const candidate = art.value
     const fresh = reuse ? null : code.value
@@ -365,7 +388,7 @@ export function start(canvas, report) {
 
   /// Puts the active revision back on a new or half-changed renderer.
   async function rebuild() {
-    if (destroyed || ready || !renderer) return
+    if (destroyed || ready || !renderer || gl.isContextLost()) return
     if (manifest) {
       const target = renderer
       const candidate = await target.prepare(manifest)
@@ -395,7 +418,9 @@ export function start(canvas, report) {
       if (!ready) throw new Error(CONTEXT_LOST)
       const { id, ticks, op, x, y, pointer, expected, capture } = message
       const pause = message.paused === 2 ? paused : message.paused
+      if (ticks || capture) restartClock() // exact steps and image encoding are not elapsed game time
       const frame = receipt(id, advance(ticks, op, x, y, pointer, pause, expected))
+      if (op === SUSPEND) away = false // now a scripted suspend, which showing the page leaves alone
       if (capture) frame.png = canvas.toDataURL("image/png") // the buffer lasts until this task ends
       wake()
       return frame

@@ -56,7 +56,9 @@ export function verifyFrame(bytes, before, call, after) {
 
     const paused = call.paused === KEEP_PAUSE ? Number(before.paused) : call.paused;
     const result = replay("after", game, before.state, { ...call, paused });
-    compare("after", { ...result, paused: paused !== result.pauseToggle }, after);
+    const mode = paused ^ result.pauseToggle;
+    const visible = result.pauseToggle ? replay("pause", game, result.state, { paused: mode }) : result;
+    compare("after", { ...visible, activated: result.activated, command: result.command, paused: Boolean(mode) }, after);
     return { ok: true, revision: after.revision, tick: after.state[at.tick], hash: after.hash, draws: after.draws };
   });
 }
