@@ -51,6 +51,7 @@ void renderer_abort(Renderer *renderer);   // drops staged, active draws exactly
 // Render to the drawable framebuffer. host swaps after draw. If png is non-null save actual framebuffer before swap.
 bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err);
 void renderer_destroy(Renderer *renderer);
+void renderer_forget(Renderer *renderer); // For a lost context only. Makes no GL calls.
 typedef struct Game Game;
 // A native cdylib. Opening is the slow part and may run on any thread. The rest is main thread only.
 void *game_open(const char *path, char *err);

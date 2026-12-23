@@ -69,5 +69,7 @@ target_compile_features(${app} PRIVATE c_std_11)
 target_compile_options(${app} PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(${app} PRIVATE REND_PLAYER=1 $<$<BOOL:${REND_SPRITES}>:REND_SPRITES=1>
                            $<$<OR:$<BOOL:${IOS}>,$<BOOL:${ANDROID}>>:REND_MOBILE=1>)
-target_include_directories(${app} PRIVATE ../desktop "${REND_BUNDLE}")
+# A fresh staging path must not force a rebuild of every translation unit.
+configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
+target_include_directories(${app} PRIVATE ../desktop "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(${app} PRIVATE rend_wamr)

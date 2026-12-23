@@ -284,13 +284,13 @@ static GLuint load_texture(const char *path, bool atlas, GLint filter, Uint32 ma
     return texture;
 }
 
-// Deletes what old holds unless keep shares it. GL ignores the name 0.
+// Delete only live names. Some ES drivers report INVALID_VALUE for a zero shader or program.
 static void release(const Revision *old, const Revision *keep) {
-    if (old->program != keep->program) glDeleteProgram(old->program);
-    if (old->vertex != keep->vertex) glDeleteShader(old->vertex);
-    if (old->fragment != keep->fragment) glDeleteShader(old->fragment);
-    if (old->lake != keep->lake) glDeleteTextures(1, &old->lake);
-    if (old->atlas != keep->atlas) glDeleteTextures(1, &old->atlas);
+    if (old->program && old->program != keep->program) glDeleteProgram(old->program);
+    if (old->vertex && old->vertex != keep->vertex) glDeleteShader(old->vertex);
+    if (old->fragment && old->fragment != keep->fragment) glDeleteShader(old->fragment);
+    if (old->lake && old->lake != keep->lake) glDeleteTextures(1, &old->lake);
+    if (old->atlas && old->atlas != keep->atlas) glDeleteTextures(1, &old->atlas);
 }
 
 static bool valid_path(const char *path) {
@@ -513,6 +513,11 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
 #else
     return !png || save_framebuffer(width, height, png, err);
 #endif
+}
+
+// After a context reset there are no GL objects to delete. A new context may even reuse the names.
+void renderer_forget(Renderer *renderer) {
+    SDL_free(renderer);
 }
 
 void renderer_destroy(Renderer *renderer) {

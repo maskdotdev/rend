@@ -66,6 +66,7 @@ bool renderer_prepare(Renderer *r, const Assets *a, char *err) { return (void)r,
 void renderer_preview(Renderer *r) { (void)r; }
 void renderer_commit(Renderer *r) { (void)r; }
 void renderer_destroy(Renderer *r) { (void)r; }
+void renderer_forget(Renderer *r) { (void)r; }
 bool renderer_draw(Renderer *r, const uint32_t *frame, int w, int h, const char *png, char *err) {
     return (void)r, (void)frame, (void)w, (void)h, (void)png, (void)err, true;
 }

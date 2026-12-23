@@ -242,8 +242,13 @@ static bool prepare_renderer(Player *p, char *err) {
 // Android made a new GL context, so everything in the old one is gone.
 static void rebuild_renderer(Player *p) {
     char err[REND_ERROR] = "";
-    renderer_destroy(p->renderer);
+    renderer_forget(p->renderer);
+    p->renderer = NULL;
     p->context = SDL_GL_GetCurrentContext();
+    if (!p->context) {
+        give_up(p, "Could not restore the graphics context.");
+        return;
+    }
     if (!prepare_renderer(p, err)) give_up(p, err);
 }
 
@@ -439,7 +444,10 @@ static bool SDLCALL watch_event(void *data, SDL_Event *e) {
     switch (e->type) {
     case SDL_EVENT_WILL_ENTER_BACKGROUND:
         suspend(p, true);
-        glFinish(); // iOS ends an app whose GL work runs on in the background.
+#ifdef SDL_PLATFORM_IOS
+        // iOS requires pending GL work to finish before the app enters the background.
+        if (SDL_GL_GetCurrentContext()) glFinish();
+#endif
         break;
     case SDL_EVENT_DID_ENTER_FOREGROUND: suspend(p, false); break;
     case SDL_EVENT_TERMINATING: p->quit = true; break;
@@ -466,7 +474,10 @@ static bool out_of_sight(const Player *p) {
 static void wait_for_work(const Player *p) {
 #ifdef REND_MOBILE
     if (p->suspended) {
-        SDL_Delay(16); // Android blocks in the next pump until the player returns.
+#ifdef SDL_PLATFORM_IOS
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, true); // Wake for a lifecycle event.
+#endif
+        // Android blocks in the next pump until the player returns.
         return;
     }
 #endif
@@ -510,6 +521,9 @@ static bool open_window(Player *p, char *err) {
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"); // A pen acts as the mouse.
     SDL_SetAppMetadata(REND_TITLE, NULL, REND_ID);
     if (!SDL_Init(SDL_INIT_VIDEO)) goto failed;
+    // Both bundled control schemes use edges only. Motion must not wake a paused game.
+    SDL_SetEventEnabled(SDL_EVENT_MOUSE_MOTION, false);
+    SDL_SetEventEnabled(SDL_EVENT_FINGER_MOTION, false);
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) SDL_Log("rend: no gamepads: %s", SDL_GetError());
 
     int width = STAGE_W, height = STAGE_H;
@@ -594,7 +608,10 @@ int main(int argc, char **argv) {
     if (failed) show_message(p, SDL_MESSAGEBOX_ERROR, "The game has to close.", p->fatal);
 
     if (p->game) game_destroy(p->game);
-    if (p->renderer && !p->suspended) renderer_destroy(p->renderer);
+    if (p->renderer) {
+        if (p->suspended || SDL_GL_GetCurrentContext() != p->context) renderer_forget(p->renderer);
+        else renderer_destroy(p->renderer);
+    }
     if (p->context) SDL_GL_DestroyContext(p->context);
     if (p->window) SDL_DestroyWindow(p->window);
     SDL_Quit();
