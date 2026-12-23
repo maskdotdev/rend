@@ -63,8 +63,12 @@ export async function publish(directory, files, {
   return exclusively(directory, async root => {
     const state = await load(root)
     return commit(root, state, release, async () => {
-      // Rewriting content that is already there also repairs a damaged object.
-      for (const role of ROLES) await place(root, join('public', 'objects', descriptors[role].sha256), contents[role])
+      for (const role of ROLES) {
+        const name = join('public', 'objects', descriptors[role].sha256)
+        if (!await holds(root, name, contents[role])) await place(root, name, contents[role])
+      }
+      // A writer that died after a rename may have left an object whose folder was never synced.
+      await syncDirectory(join(root, 'public', 'objects'))
     })
   })
 }
@@ -199,6 +203,16 @@ async function read(root, name, limit) {
     return new Uint8Array(await handle.readFile())
   } finally {
     await handle.close()
+  }
+}
+
+// Whether a regular file already has exactly these bytes. One that is missing, linked or
+// unreadable does not, so the caller replaces it, and that reports any lasting problem.
+async function holds(root, name, bytes) {
+  try {
+    return same(await read(root, name, bytes.length), bytes)
+  } catch {
+    return false
   }
 }
 

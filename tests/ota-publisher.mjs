@@ -5,11 +5,13 @@ import { spawn } from 'node:child_process'
 import { createPublicKey, verify } from 'node:crypto'
 import { once } from 'node:events'
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
-  symlinkSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { test } from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
 import { current, initPublisher, publish, withdraw } from '../tools/ota/publisher.mjs'
@@ -42,6 +44,14 @@ const files = n => ({
   lake: png(8, 8, 1),
   atlas: png(1024, 512, 2),
   material: text(JSON.stringify({ water: 1, glow: 1, exposure: 1, hue: 0 })),
+})
+
+// Shares no file with `files`, so publishing it after them writes every object.
+const otherFiles = n => ({
+  game: files(n).game,
+  lake: png(8, 8, 3),
+  atlas: png(1024, 512, 4),
+  material: text(JSON.stringify({ water: 2, glow: 1, exposure: 1, hue: 0 })),
 })
 
 async function publisher(t) {
@@ -192,6 +202,94 @@ test('a withdrawal refuses damaged content, and publishing it again repairs it',
   assert.equal((await withdraw(dir, 1)).manifest.sequence, 4)
 })
 
+// The inode and times change if a file is replaced or written again, even with the same bytes.
+function identity(path) {
+  const { ino, mtimeNs, ctimeNs } = lstatSync(path, { bigint: true })
+  return { ino, mtimeNs, ctimeNs }
+}
+
+// Lists each sync and rename that `work` makes, by path within `dir`.
+async function traced(t, dir, work) {
+  const steps = []
+  const { open, rename } = fs
+  const short = path => relative(dir, path)
+  const mocks = [
+    t.mock.method(fs, 'open', async (path, ...rest) => {
+      const handle = await open(path, ...rest)
+      const sync = handle.sync.bind(handle)
+      handle.sync = async () => {
+        await sync()
+        steps.push(`sync ${short(path)}`)
+      }
+      return handle
+    }),
+    t.mock.method(fs, 'rename', async (from, to) => {
+      await rename(from, to)
+      steps.push(`rename ${short(to)}`)
+    }),
+  ]
+  syncBuiltinESMExports()
+  try {
+    await work()
+  } finally {
+    for (const mock of mocks) mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+  return steps
+}
+
+test('only changed content is written, and all of it is durable before the history and head', async t => {
+  const { dir } = await publisher(t)
+  const { manifest } = await publish(dir, files(1))
+  const before = ROLES.map(role => identity(object(dir, manifest, role)))
+  const placed = (name, folder) => ['sync draft', `rename ${name}`, `sync ${folder}`]
+  const recorded = sequence => [
+    'sync public/objects', ...placed(`history/${sequence}.json`, 'history'), ...placed('public/head.json', 'public'),
+  ]
+
+  let second
+  const code = await traced(t, dir, async () => { second = await publish(dir, files(2)) })
+  const game = `public/objects/${second.manifest.files.game.sha256}`
+  assert.deepEqual(code, [...placed(game, 'public/objects'), ...recorded(2)])
+  const same = await traced(t, dir, () => publish(dir, files(1)))
+  assert.deepEqual(same, recorded(3))
+  assert.deepEqual(ROLES.map(role => identity(object(dir, manifest, role))), before)
+})
+
+test('publishing repairs a damaged object and leaves the others alone', async t => {
+  const { parent, dir } = await publisher(t)
+  const { manifest } = await publish(dir, files(1))
+  const { lake } = files(1)
+  const path = object(dir, manifest, 'lake')
+  const flipped = lake.slice()
+  flipped[flipped.length >> 1] ^= 1
+  const copy = join(parent, 'copy.png')
+  writeFileSync(copy, lake)
+  const replaceWith = make => () => {
+    unlinkSync(path)
+    make()
+  }
+  const damage = {
+    'one flipped bit': () => writeFileSync(path, flipped),
+    'a short file': () => writeFileSync(path, lake.subarray(0, -1)),
+    'an empty file': () => writeFileSync(path, ''),
+    'extra bytes': () => appendFileSync(path, 'x'),
+    'a missing file': () => unlinkSync(path),
+    'a link to the same bytes': replaceWith(() => symlinkSync(copy, path)),
+    'a link to nothing': replaceWith(() => symlinkSync(join(parent, 'nowhere'), path)),
+  }
+  const others = ROLES.filter(role => role !== 'lake').map(role => object(dir, manifest, role))
+  const before = [copy, ...others].map(identity)
+  for (const [name, harm] of Object.entries(damage)) {
+    harm()
+    await publish(dir, files(1))
+    assert.ok(lstatSync(path).isFile(), name)
+    assert.deepEqual(new Uint8Array(readFileSync(path)), lake, name)
+    assert.deepEqual([copy, ...others].map(identity), before, name)
+  }
+  assert.ok(!existsSync(join(parent, 'nowhere')))
+})
+
 test('a damaged record stops the publisher before it signs', async t => {
   const damage = {
     'a changed history entry': [dir => appendFileSync(join(dir, 'history', '1.json'), ' '), /history\/1\.json: /],
@@ -241,9 +339,9 @@ test('overlapping publications in one process are refused or ordered', async t =
   assert.equal(history(dir).length, done.length)
 })
 
-// Publishes `files(n)` in another process that stops for good at its `stop`th rename.
-async function stoppedWriter(t, dir, n, stop) {
-  const content = Object.entries(files(n)).map(([role, bytes]) => [role, Buffer.from(bytes).toString('base64')])
+// Publishes `given` in another process that stops for good at its `stop`th rename.
+async function stoppedWriter(t, dir, given, stop) {
+  const content = Object.entries(given).map(([role, bytes]) => [role, Buffer.from(bytes).toString('base64')])
   const source = `
     import fs from 'node:fs/promises'
     import { syncBuiltinESMExports } from 'node:module'
@@ -278,7 +376,7 @@ test('a killed writer keeps the served head and never frees its sequence', async
     await t.test(`rename ${stop}`, async t => {
       const { dir } = await publisher(t)
       const first = await publish(dir, files(1))
-      const kill = await stoppedWriter(t, dir, 2, stop)
+      const kill = await stoppedWriter(t, dir, otherFiles(2), stop)
       await assert.rejects(publish(dir, files(3)), /is being published to/)
       await assert.rejects(withdraw(dir, 1), /is being published to/)
       assert.deepEqual(await current(dir), { manifest: first.manifest, head: first.head })
@@ -286,10 +384,16 @@ test('a killed writer keeps the served head and never frees its sequence', async
 
       const spent = stop > HISTORY ? 2 : 1
       assert.equal(history(dir).length, spent)
+      // Every object needed its own rename, so the stops cover all six.
+      const written = Math.min(stop - 1, ROLES.length)
+      assert.equal(readdirSync(join(dir, 'public', 'objects')).length, ROLES.length + written)
       assert.deepEqual(await current(dir), { manifest: first.manifest, head: first.head })
-      const next = await publish(dir, files(3))
+      const next = await publish(dir, otherFiles(2))
       assert.equal(next.manifest.sequence, spent + 1)
       assert.deepEqual(next.previous, first.manifest)
+      for (const role of ROLES) {
+        assert.deepEqual(new Uint8Array(readFileSync(object(dir, next.manifest, role))), otherFiles(2)[role], role)
+      }
       assert.ok(!existsSync(join(dir, 'draft')))
     })
   }
