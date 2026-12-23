@@ -82,6 +82,20 @@ static void check_viewport(NSWindow *window, Screen *view) {
     CHECK(!picture.animationKeys.count && !view.layer.animationKeys.count);
 }
 
+// Push frames as quickly as the compositor will take them. If all three are held,
+// pump AppKit as rp_event does. Sleeping here can strand the first transaction.
+static int present_when_ready(void) {
+    CFTimeInterval deadline = CACurrentMediaTime() + 2;
+    for (;;) @autoreleasepool {
+        int result = light_present(frame, err);
+        if (result != RP_BUSY) return result;
+        CHECK(CACurrentMediaTime() < deadline);
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.002];
+        NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+        if (event) [NSApp sendEvent:event];
+    }
+}
+
 static void check_present(void) {
     frame[0] = 1;
     refuse = true;
@@ -97,13 +111,12 @@ static void check_present(void) {
             CHECK(picture.contents == showing && surface_count == count);
             no_memory = false;
         }
-        CHECK(light_present(frame, err) == RP_SHOWN);
+        CHECK(present_when_ready() == RP_SHOWN);
         IOSurfaceRef surface = (__bridge IOSurfaceRef)picture.contents;
         CHECK(surface == surfaces[0] && target == IOSurfaceGetBaseAddress(surface));
         CHECK(frame[0] == 1 || (surface != before[0] && surface != before[1]));
         CHECK(target[0] == (0xff000000 | frame[0]) && target[57599] == (0xff000000 | (frame[0] + 57599)));
         CHECK(IOSurfaceGetPixelFormat(surface) == 'BGRA' && IOSurfaceGetBytesPerRow(surface) == 1280);
-        [NSThread sleepForTimeInterval:0.017]; // The pace of play. The compositor needs time to let go.
     }
     CHECK(light_surface_count() == 3);
     CHECK(light_surface_bytes() <= light_surface_count() * (size_t)245760);
@@ -111,12 +124,12 @@ static void check_present(void) {
     // A failed frame leaves the picture alone, and its surface is not leaked.
     id showing = picture.contents;
     refuse = true;
-    for (int i = 0; i < 10; i++) CHECK(!light_present(frame, err) && picture.contents == showing);
+    for (int i = 0; i < 10; i++) CHECK(present_when_ready() == RP_NOT_SHOWN && picture.contents == showing);
     refuse = false;
     trap = true;
-    CHECK(!light_present(frame, err) && strstr(err, "test trap") && picture.contents == showing);
+    CHECK(present_when_ready() == RP_NOT_SHOWN && strstr(err, "test trap") && picture.contents == showing);
     trap = false;
-    CHECK(light_present(frame, err) == RP_SHOWN);
+    CHECK(present_when_ready() == RP_SHOWN);
 }
 
 // Hold surfaces the way the compositor does, for as long as a shared screen might.
@@ -156,8 +169,7 @@ static void check_exhaustion(void) {
     for (unsigned i = 0; i < 2; i++) IOSurfaceDecrementUseCount(held[i]);
     CHECK(light_present(frame, err) == RP_BUSY && !target);
     IOSurfaceDecrementUseCount(oldest);
-    for (int i = 0; i < 200 && IOSurfaceIsInUse(oldest); i++) [NSThread sleepForTimeInterval:0.005];
-    CHECK(light_present(frame, err) == RP_SHOWN && surfaces[0] == oldest && surface_count == SURFACES);
+    CHECK(present_when_ready() == RP_SHOWN && surfaces[0] == oldest && surface_count == SURFACES);
     CHECK(picture.contents == (__bridge id)oldest && target[0] == (0xff000000 | frame[0])); // The latest frame.
 }
 
