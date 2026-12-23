@@ -226,7 +226,8 @@ test("rejects bad assets before compiling", async (t) => {
   await p.build()
 })
 
-test("compiles and caches the desktop host", async (t) => {
+// Puts a fake cc and pkg-config on PATH. libpng is absent until a test writes its files.
+async function desktop(t) {
   const p = await project(t)
   const tools = join(p.base, "bin")
   const cc = `#!/bin/sh
@@ -237,7 +238,14 @@ while [ "$1" != -o ]; do shift; done
 echo host >"$2"
 `
   const pkgConfig = `#!/bin/sh
-if [ "$1" = --modversion ]; then cat "${p.base}/sdl"; else echo '-I/sdl\\ 3/include -lSDL3'; fi
+for package; do :; done
+case "$1 $package" in
+  '--modversion sdl3') cat "${p.base}/sdl" ;;
+  '--cflags sdl3') echo '-I/sdl\\ 3/include -lSDL3' ;;
+  '--modversion libpng16') cat "${p.base}/png" ;;
+  '--cflags libpng16') cat "${p.base}/png-flags" ;;
+  *) exit 1 ;;
+esac
 `
   await mkdir(tools)
   await writeFile(join(tools, "cc"), cc, { mode: 0o755 })
@@ -248,11 +256,15 @@ if [ "$1" = --modversion ]; then cat "${p.base}/sdl"; else echo '-I/sdl\\ 3/incl
   const path = process.env.PATH
   t.after(() => (process.env.PATH = path))
   process.env.PATH = tools + delimiter + path
+  return { ...p, args: async () => (await readFile(join(p.base, "args"), "utf8")).split("\n") }
+}
 
+test("compiles and caches the desktop host", async (t) => {
+  const p = await desktop(t)
   const first = await buildDesktop(p)
   assert.equal(dirname(first), p.dir)
   assert.equal(await readFile(first, "utf8"), "host\n")
-  const args = (await readFile(join(p.base, "args"), "utf8")).split("\n")
+  const args = await p.args()
   assert.ok(args.includes("-I/sdl 3/include"))
   assert.ok(args.includes(join(p.root, "platform/desktop/main.c")))
   assert.equal(await buildDesktop(p), first)
@@ -264,6 +276,37 @@ if [ "$1" = --modversion ]; then cat "${p.base}/sdl"; else echo '-I/sdl\\ 3/incl
   await writeFile(join(p.base, "sdl"), "3.4.1")
   assert.notEqual(await buildDesktop(p), second)
   assert.deepEqual(await p.runs(), ["cc", "cc"])
+})
+
+test("uses libpng only when pkg-config has its version and flags", async (t) => {
+  const p = await desktop(t)
+  const version = join(p.base, "png")
+  const flags = join(p.base, "png-flags")
+  const plain = await buildDesktop(p)
+  const plainArgs = await p.args()
+  assert.ok(!plainArgs.includes("-DREND_LIBPNG"))
+  await writeFile(version, "1.6.58")
+  assert.equal(await buildDesktop(p), plain, "no flags")
+  assert.deepEqual(await p.runs(), ["cc"])
+
+  await writeFile(flags, "-I/png\\ 16/include -L/png\\ 16/lib -lpng16\n")
+  const fast = await buildDesktop(p)
+  assert.notEqual(fast, plain)
+  const added = (await p.args()).filter((arg) => !plainArgs.includes(arg) && !arg.startsWith(p.dir))
+  assert.deepEqual(added, ["-DREND_LIBPNG", "-I/png 16/include", "-L/png 16/lib", "-lpng16"])
+  assert.equal(await buildDesktop(p), fast)
+  assert.deepEqual(await p.runs(), ["cc"])
+
+  await writeFile(version, "1.6.59")
+  const updated = await buildDesktop(p)
+  assert.notEqual(updated, fast)
+  await writeFile(flags, "-I/other/include -lpng16\n")
+  assert.notEqual(await buildDesktop(p), updated)
+  assert.deepEqual(await p.runs(), ["cc", "cc"])
+
+  await rm(version)
+  assert.equal(await buildDesktop(p), plain, "removed")
+  assert.deepEqual(await p.runs(), [])
 })
 
 test("builds this checkout with Blood", { skip: !process.env.REND_REAL_BUILD }, async (t) => {

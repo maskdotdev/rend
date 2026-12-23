@@ -64,8 +64,15 @@ void main() {
 }
 EOF
 
-# shellcheck disable=SC2046,SC2086
-cc $flags -DGL_SILENCE_DEPRECATION -DSDL_GL_GetCurrentContext=probe_context -I"$desktop" \
-    "$root/tests/native-stage-gl.c" "$desktop/game.c" "$desktop/frame.c" "$desktop/draw.c" "$desktop/io.c" \
-    -o "$dir/native-stage-gl" $(pkg-config --cflags --libs sdl3) -framework OpenGL
-(cd "$dir" && ./native-stage-gl)
+check_stage_capture() {
+    # shellcheck disable=SC2046,SC2086
+    cc $flags -DGL_SILENCE_DEPRECATION -DSDL_GL_GetCurrentContext=probe_context -I"$desktop" \
+        "$root/tests/native-stage-gl.c" "$desktop/game.c" "$desktop/frame.c" "$desktop/draw.c" "$desktop/io.c" \
+        -o "$dir/native-stage-gl" $(pkg-config --cflags --libs sdl3) -framework OpenGL "$@"
+    (cd "$dir" && ./native-stage-gl)
+}
+check_stage_capture
+if pkg-config --exists libpng16; then
+    # shellcheck disable=SC2046
+    check_stage_capture -DREND_LIBPNG $(pkg-config --cflags --libs libpng16)
+fi

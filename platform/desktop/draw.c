@@ -17,6 +17,16 @@ static PFNGLUNIFORM2FPROC glUniform2f; // Not in that header's list, so renderer
 #define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
 #endif
+#if defined(REND_LIBPNG) && !defined(REND_MOBILE) && !defined(_WIN32)
+#include <png.h>
+#if defined(PNG_WRITE_SUPPORTED) && defined(PNG_STDIO_SUPPORTED) && defined(PNG_SETJMP_SUPPORTED) && \
+    defined(PNG_WRITE_FILTER_SUPPORTED) && defined(PNG_WRITE_CUSTOMIZE_COMPRESSION_SUPPORTED)
+#define REND_FAST_PNG
+#include <errno.h>
+#include <stdio.h>
+#include <zlib.h>
+#endif
+#endif
 
 #ifdef REND_MOBILE
 #define GL_NAME "OpenGL ES 3.0"
@@ -397,6 +407,46 @@ void renderer_abort(Renderer *renderer) {
     renderer->staged = renderer->active;
 }
 
+#ifdef REND_FAST_PNG
+// The caller is waiting on the render thread. Filter adjacent colors and skip
+// zlib's match search. Stream bottom-up GL rows in display order without a copy.
+static bool save_pixels(int width, int height, int pitch, Uint8 *pixels, const char *path, char *err) {
+    FILE *file = fopen(path, "wb");
+    if (!file) return fail(err, "%s: %s", path, strerror(errno));
+    png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
+    png_infop info = png ? png_create_info_struct(png) : NULL;
+    bool saved = false;
+    if (!info) {
+        fail(err, "%s: could not create PNG writer", path);
+    } else if (setjmp(png_jmpbuf(png))) {
+        fail(err, "%s: could not write PNG", path);
+    } else {
+        png_init_io(png, file);
+        png_set_IHDR(png, info, width, height, 8, PNG_COLOR_TYPE_RGB, PNG_INTERLACE_NONE,
+                     PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+        png_set_filter(png, PNG_FILTER_TYPE_BASE, PNG_FILTER_SUB);
+        png_set_compression_level(png, 1);
+        png_set_compression_strategy(png, Z_HUFFMAN_ONLY);
+        png_write_info(png, info);
+        for (int y = height - 1; y >= 0; --y) png_write_row(png, pixels + (size_t)y * pitch);
+        png_write_end(png, info);
+        saved = true;
+    }
+    png_destroy_write_struct(&png, &info);
+    if (fclose(file) != 0) return fail(err, "%s: %s", path, strerror(errno));
+    return saved;
+}
+#else
+static bool save_pixels(int width, int height, int pitch, Uint8 *pixels, const char *path, char *err) {
+    SDL_Surface *image = SDL_CreateSurfaceFrom(width, height, PIXEL_FORMAT, pixels, pitch);
+    SDL_IOStream *io = image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) ? open_file(path, "wb") : NULL;
+    bool saved = io && SDL_SavePNG_IO(image, io, true);
+    if (!saved) fail(err, "%s: %s", path, SDL_GetError());
+    SDL_DestroySurface(image);
+    return saved;
+}
+#endif
+
 static bool save_framebuffer(int width, int height, const char *path, char *err) {
     int pitch = (width * PIXEL_BYTES + 3) & ~3; // default GL_PACK_ALIGNMENT is 4
     void *pixels = SDL_malloc((size_t)pitch * (size_t)height);
@@ -408,11 +458,7 @@ static bool save_framebuffer(int width, int height, const char *path, char *err)
     if (error != GL_NO_ERROR) {
         fail(err, "%s: could not read the framebuffer (0x%04x)", path, error);
     } else {
-        SDL_Surface *image = SDL_CreateSurfaceFrom(width, height, PIXEL_FORMAT, pixels, pitch);
-        SDL_IOStream *io = image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) ? open_file(path, "wb") : NULL;
-        saved = io && SDL_SavePNG_IO(image, io, true);
-        if (!saved) fail(err, "%s: %s", path, SDL_GetError());
-        SDL_DestroySurface(image);
+        saved = save_pixels(width, height, pitch, pixels, path, err);
     }
     SDL_free(pixels);
     return saved;

@@ -13,6 +13,8 @@ static bool fake_title(SDL_Window *window, const char *title) { (void)window, (v
 #undef main
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl3.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 enum { SIDE = 1000 }; // The framebuffer is square. The host is told about a part of it.
 static int width = STAGE_W, height = STAGE_H;
@@ -126,10 +128,25 @@ int main(void) {
     present(&host, host.frame, NULL, err);
     covers(0, 0, 390, 844);
 
-    CHECK(call(OP_RENDER, 0, 0, true));
+    // A blocked destination must reject the capture and allow the next attempt.
+    CHECK(mkdir("1.png", 0700) == 0);
+    err[0] = '\0';
+    CHECK(!call(OP_RENDER, 0, 0, true) && strstr(err, "1.png") && host.dirty);
+    CHECK(rmdir("1.png") == 0);
+    CHECK(call(OP_RENDER, 0, 0, true) && !host.dirty);
     SDL_Surface *capture = SDL_LoadPNG("1.png");
     CHECK(capture && capture->w == 390 && capture->h == 844);
+    // The RGB readback has two padding bytes per row at this width. Check every
+    // decoded pixel against the actual swap, including the green bottom corner.
+    SDL_Surface *rgba = SDL_ConvertSurface(capture, SDL_PIXELFORMAT_RGBA32);
+    CHECK(rgba);
+    for (int y = 0; y < height; ++y) {
+        const Uint8 *row = (const Uint8 *)rgba->pixels + (size_t)y * rgba->pitch;
+        CHECK(!memcmp(row, shown + (height - 1 - y) * width, (size_t)width * sizeof *shown));
+    }
+    SDL_DestroySurface(rgba);
     SDL_DestroySurface(capture);
+    CHECK(remove("1.png") == 0);
 
     // The fixed stage still draws with the shared shaders.
     game_destroy(host.game);

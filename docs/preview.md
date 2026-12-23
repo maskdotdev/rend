@@ -122,6 +122,8 @@ The launcher selects Blood 0.0.19. See [compiler setup](../README.md) to use a l
 
 For a native window use `pkg-config`, SDL 3.4 with its development headers, and an OpenGL driver. On Apple Silicon install Xcode Command Line Tools. On Ubuntu 24.04 arm64 the tested combination was SDL 3.4.20, Clang 20 and LLD 20. Clang 18 rejected compiler output in that setup.
 
+For faster screenshots on macOS and Linux, install the optional libpng 1.6 development package. The desktop preview checks for `libpng16` with `pkg-config` at build time. Without it, SDL saves the same pixels. Neither encoder runs during ordinary play.
+
 ```sh
 # On Linux with versioned tool names
 export BLOOD_CLANG=clang-20 BLOOD_WASM_LD=wasm-ld-20

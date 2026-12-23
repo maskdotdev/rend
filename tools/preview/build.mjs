@@ -147,25 +147,39 @@ async function syncSources(cwd, profile, sources) {
 export async function buildDesktop({ root, dir }) {
   const gl = { darwin: ["-framework", "OpenGL"], linux: ["-lGL", "-ldl"] }[process.platform]
   if (!gl) throw new Error(`The desktop preview does not support ${process.platform}`)
-  const [compiler, sdl, sdlFlags] = await Promise.all([
+  const [compiler, sdl, sdlFlags, png] = await Promise.all([
     run("cc", ["--version"]),
     run("pkg-config", ["--modversion", "sdl3"]),
     run("pkg-config", ["--cflags", "--libs", "sdl3"]),
+    findPNG(),
   ])
-  const options = ["-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DGL_SILENCE_DEPRECATION"]
-  const libraries = [...splitFlags(sdlFlags), ...gl]
+  const options = ["-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-DGL_SILENCE_DEPRECATION", ...png.options]
+  const libraries = [...splitFlags(sdlFlags), ...png.libraries, ...gl]
 
   const name = await publishing(root, dir, desktopInputs, async (inputs, stage) => {
     const units = inputs.filter(({ path }) => path.endsWith(".c")).map(({ path }) => join(root, path))
     if (!units.length) throw new Error("platform/desktop has no C sources")
     const sources = await readSources(root, inputs)
     const target = `${process.platform}-${process.arch}`
-    const name = `desktop-${digest(target, compiler, sdl, ...options, ...libraries, ...sources)}`
+    const name = `desktop-${digest(target, compiler, sdl, png.version, ...options, ...libraries, ...sources)}`
     if (await isFile(join(dir, name))) return { files: [], result: name }
     await run("cc", [...options, ...units, "-o", join(stage, name), ...libraries])
     return { files: [name], result: name }
   })
   return join(dir, name)
+}
+
+// libpng 1.6 only makes large screenshots faster, so without it SDL saves them.
+async function findPNG() {
+  try {
+    const [version, flags] = await Promise.all([
+      run("pkg-config", ["--modversion", "libpng16"]),
+      run("pkg-config", ["--cflags", "--libs", "libpng16"]),
+    ])
+    return { version, options: ["-DREND_LIBPNG"], libraries: splitFlags(flags) }
+  } catch {
+    return { version: "", options: [], libraries: [] }
+  }
 }
 
 // Runs work in a private stage, then publishes its files only if no input changed
