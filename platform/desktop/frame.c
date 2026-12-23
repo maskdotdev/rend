@@ -112,9 +112,19 @@ bool accept_frame(uint32_t status, const uint32_t *input, const uint32_t *frame,
     return true;
 }
 
+static size_t used_words(const uint32_t *frame) {
+    return PACKETS + STRIDE * (size_t)frame[COUNT];
+}
+
+#ifdef REND_OTA
+bool same_frame(const uint32_t *a, const uint32_t *b) {
+    return a[COUNT] == b[COUNT] && !memcmp(a, b, used_words(a) * sizeof *a);
+}
+#endif
+
 uint32_t frame_hash(const uint32_t *frame) {
     uint32_t hash = 2166136261u;
-    size_t end = PACKETS + STRIDE * (size_t)frame[COUNT];
+    size_t end = used_words(frame);
     for (size_t i = 0; i < end; i++) hash = (hash ^ frame[i]) * 16777619u;
     return hash;
 }

@@ -482,6 +482,12 @@ static bool restore(Host *h, Game *game, char *err) {
         snprintf(err, REND_ERROR, "restart required: the new module changes the running state");
         return false;
     }
+#ifdef REND_OTA
+    if (h->next[ACTIVATED] || h->next[COMMAND] || h->next[PAUSE_REQUEST]) {
+        snprintf(err, REND_ERROR, "the installed game acted on a plain render");
+        return false;
+    }
+#endif
     return true;
 }
 
@@ -598,7 +604,14 @@ static bool hold_game(Host *h, const HoldCommand *hold, char *err) {
         snprintf(err, REND_ERROR, "no revision is loaded");
         return false;
     }
-    if (!render_state(h, h->frame, h->paused, err) || !show_state(h, h->paused, err)) return false;
+    if (!render_state(h, h->frame, h->paused, err)) return false;
+    bool draw = true;
+#ifdef REND_OTA
+    // LOAD and the independent health check still present. A hold around those frames can
+    // acknowledge the last presentation when every word, including every draw, matches.
+    draw = h->dirty || h->error[0] || h->activated || h->command || !same_frame(h->frame, h->next);
+#endif
+    if (draw && !show_state(h, h->paused, err)) return false;
     if (h->held && !hold->held) drain_events(h);
     h->held = hold->held;
     return true;

@@ -60,4 +60,7 @@ void game_destroy(Game *game);
 bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err); // validates result incl frame packets
 bool accept_frame(uint32_t status, const uint32_t *input, const uint32_t *frame, uint32_t *output, char *err);
 uint32_t frame_hash(const uint32_t *frame);
+#ifdef REND_OTA
+bool same_frame(const uint32_t *a, const uint32_t *b); // both frames already validated
+#endif
 #endif

@@ -36,6 +36,7 @@ static unsigned checks, draws;
 // Wispwake's checkpoint and presses without its rules. Any file will do as its module.
 struct Game { int unused; };
 static bool opened_elsewhere;
+static unsigned bad_word;
 
 void *game_open(const char *path, char *err) {
     size_t length = strlen(path);
@@ -77,6 +78,7 @@ bool game_frame(Game *game, const uint32_t *in, uint32_t *output, char *err) {
     if (in[2] == OP_HELP) out[HELP] = !out[HELP];
     const uint32_t packet[12] = {0, 4096, 4096, STAGE_W, STAGE_H, 0, 0, 0, 0, UINT32_MAX, 0, 0};
     out[32] = 1;
+    if (bad_word) out[bad_word] = 1;
     memcpy(out + 40, packet, sizeof packet);
     return accept_frame(1, in, out, output, err);
 }
@@ -205,6 +207,23 @@ static void test_restore(void) {
     restore_state(15, LOADED, false, saved);
     accepted(15, LOADED, IDLE);
     CHECK(draws > drawn && !memcmp(host.frame, saved, sizeof saved) && !host.paused && host.held);
+    drawn = draws;
+    command("HOLD 16 1");
+    accepted(16, LOADED, IDLE);
+    CHECK(draws == drawn);
+#ifdef STAND_IN
+    const unsigned invalid[] = {ACTIVATED, COMMAND, PAUSE_REQUEST};
+    for (size_t i = 0; i < SDL_arraysize(invalid); i++) {
+        bad_word = invalid[i];
+        load(17, "2222222222222222", "bbbbbbbbbbbbbbbb");
+        rejected(17, "acted on a plain render");
+        CHECK(draws == drawn && host.held && !strcmp(host.revision, LOADED));
+    }
+    bad_word = 0;
+#endif
+    command("CALL 18 0 0 0 0 0 4294967295 2 0");
+    accepted(18, LOADED, IDLE);
+    CHECK(draws > drawn); // the independent probe is never elided
     command("HOLD 16 0");
     accepted(16, LOADED, IDLE);
     CHECK(!host.held);
