@@ -149,6 +149,7 @@ priv fn request(line: str, summary: str) -> HelpRequest {
 pub fn shared_notes() -> Vec<str> {
     [
         "Run ./rend dev for a native window and a browser. Use ./rend live --help for controls and frame checks.",
+        "Use ./rend help export for standalone desktop, web and mobile builds.",
         "N counts events, so 0 is the state before the first one.",
         "Use --json for a single JSON response. Play always uses one JSON object per line.",
         "For repeated calls, ./rend build prints the release binary path. Run it again after editing Blood.",
@@ -223,6 +224,7 @@ pub fn help_text(topic: Verb) -> str {
     if topic != .Help { return topic_text(topic) }
     let out = "Rend runs Blood games and records bugs you can replay.\n\n"
     out.push("Play Wispwake with hot reload\n  ./rend dev\n  ./rend live verify\n  ./rend dev --stop\n\n")
+    out.push("Make an offline game and test the download\n  ./rend export sunskip\n  ./rend export check sunskip --runs 100\n\n")
     out.push("Try signed updates and rollback\n  ./rend ota start\n  ./rend ota publish --example bonus\n  ./rend ota rollback 1\n  ./rend ota stop\n\n")
     out.push("Try a headless replay\n  ./rend demo\n\n")
     out.push("Work through a bug\n")

@@ -115,6 +115,7 @@ test "help succeeds as text and JSON" {
     provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
         assert run_cli(["--help"]) == 0
         assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend demo")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend export check sunskip --runs 100")
         std.sys.Stdio.Capture.clear_stdout()
         assert run_cli(["--help", "--json"]) == 0
         let help = std.json.decode<HelpOutput>(std.sys.Stdio.Capture.stdout_text()?.trim())?
