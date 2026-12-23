@@ -5,7 +5,8 @@ namespace driver
 @derive(std.Json)
 @std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
 priv enum PlayRequest {
-    Observe,
+    /// `failure_offset` is how many failures to skip, from 0 (the default) to `failure_count`.
+    Observe { failure_offset:Option<u32> },
     Tap { target:u32, frame:Option<u32>, tick:Option<u32> },
     Down { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
     Up { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
@@ -40,7 +41,8 @@ priv struct PlayUnits { view:str = "logical", regions:str = "logical", input:str
 @derive(Copy, std.Json)
 priv struct PlayRegion { id:u32, bounds:rend.Rect, blocks:bool, blocked:bool }
 
-/// `code` is `ok`, or the reason a tap on `target` would be refused now.
+/// One control, however many regions share its ID. A tap on `target` lands exactly at `x` and `y`.
+/// `code` is `ok`, or the reason that tap would be refused now.
 @derive(std.Json)
 priv struct PlayAction {
     op:str, target:u32, enabled:bool, code:str,
@@ -57,7 +59,10 @@ priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expec
 /// other than the expected one.
 ///
 /// `assertion_passed` says whether every event up to `cursor` met its expectation. `first_failure` is the
-/// cursor of the first that did not, or 0. `observe` lists them all in `failures`.
+/// cursor of the first that did not, or 0, and `failure_count` is how many did not. `observe` lists
+/// up to 8 of them in `failures`, in order.
+///
+/// `rule` is `working` or `faulty`. `pointer` is the pointer pressing the `held` control, or 0.
 ///
 /// `run` is the result of `replay` or `retry`. A retry that misses an expectation has
 /// `run.ok:false` in an accepted request. `run.next` is a request line to send next.
@@ -65,8 +70,8 @@ priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expec
 priv struct PlayResponse {
     version:u32, ok:bool, code:str,
     @std.Json(omit_empty) message:str,
-    assertion_passed:bool, first_failure:u32,
-    cursor:u32, history:u32, tick:u32, frame:u32, held:u32, suspended:bool,
+    assertion_passed:bool, first_failure:u32, failure_count:u32, rule:str,
+    cursor:u32, history:u32, tick:u32, frame:u32, held:u32, pointer:u32, suspended:bool,
     connected:bool, issued:u32, pending:u32, acknowledged:u32,
     @std.Json(omit_empty) event:Option<u32>,
     @std.Json(omit_empty) reason:Option<str>,

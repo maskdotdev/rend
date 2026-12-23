@@ -3,6 +3,7 @@ namespace driver
 priv const PLAY_LINE_LIMIT: u64 = 1048576
 priv const PLAY_EVENT_LIMIT: u64 = 65536
 priv const MARK_INTERVAL: u64 = 1024
+priv const FAILURE_PAGE: u64 = 8
 
 /// `cursor` events are applied to `world`. Later ones stay seekable until the next input.
 /// `failures` are the events in history that missed their expectation, in order.
@@ -39,7 +40,8 @@ fn Playtest.respond(p:Playtest) -> PlayResponse { p.describe(p.points()) }
 /// `points` holds a visible point for each region, as `Playtest.points` returns them.
 priv fn Playtest.describe(p:Playtest, points:[Option<PlayPoint>]) -> PlayResponse {
     let w = p.world
-    let failed = p.applied_failures() > 0
+    let failure_count = p.applied_failures()
+    let failed = failure_count > 0
     let regions = Vec.with_capacity<PlayRegion>(points.len())
     for i in 0..points.len() {
         let r = w.ui.regions[i]
@@ -48,8 +50,9 @@ priv fn Playtest.describe(p:Playtest, points:[Option<PlayPoint>]) -> PlayRespons
     PlayResponse {
         version:1, ok:true, code:"ok", message:"",
         assertion_passed:!failed, first_failure:if failed { p.failures[0].cursor } else { 0 },
+        failure_count:failure_count.to_u32(), rule:p.rule.label(),
         cursor:p.cursor.to_u32(), history:p.events.len().to_u32(),
-        tick:w.tick, frame:w.ui.frame, held:w.ui.held, suspended:w.ui.suspended,
+        tick:w.tick, frame:w.ui.frame, held:w.ui.held, pointer:w.ui.pointer, suspended:w.ui.suspended,
         connected:w.connected, issued:w.issued, pending:w.pending, acknowledged:w.acknowledged,
         event:.None, reason:.None, hit:.None, activated:.None,
         request:.None, target:.None, expected:.None, path:"",
@@ -163,51 +166,68 @@ priv fn after(n:u32, code:str) -> u32 fails { PlayRefusal } {
     n + 1
 }
 
-/// Returns `at`, the visible point of `r`, or why a tap there would send nothing now.
-priv fn Playtest.aim(p:Playtest, r:rend.Region, at:Option<PlayPoint>) -> PlayPoint fails { PlayRefusal } {
+/// Where a tap on `target` lands, the first of `points` among its regions, or why a tap would
+/// send nothing now. `points` matches the regions, but only those of `target` are read.
+priv fn Playtest.aim(p:Playtest, target:u32, points:[Option<PlayPoint>]) -> PlayPoint fails { PlayRefusal } {
     let w = p.world
-    if r.blocks { fail PlayRefusal { code:"disabled", message:"${r.id} is a panel, not a control" } }
+    let panel = false
+    let control = false
+    let at: Option<PlayPoint> = .None
+    for i in 0..points.len() {
+        let r = w.ui.regions[i]
+        if r.id != target { continue }
+        if r.blocks { panel = true } else { control = true }
+        if at.is_none() { at = points[i] }
+    }
+    if !control {
+        if panel { fail PlayRefusal { code:"disabled", message:"${target} is a panel, not a control" } }
+        fail PlayRefusal { code:"missing", message:"${target} is not in frame ${w.ui.frame}" }
+    }
     if w.ui.suspended { fail PlayRefusal { code:"suspended", message:"resume first" } }
     if w.ui.held > 0 { fail PlayRefusal { code:"busy", message:"${w.ui.held} is held; send up or cancel first" } }
     if !w.connected { fail PlayRefusal { code:"offline", message:"reconnect first" } }
     if w.pending > 0 { fail PlayRefusal { code:"pending", message:"request ${w.issued} needs a reply first" } }
     if at is .Some(point) { return point }
-    fail PlayRefusal { code:"blocked", message:"no part of ${r.id} can be hit in frame ${w.ui.frame}" }
+    fail PlayRefusal { code:"blocked", message:"no part of ${target} can be hit in frame ${w.ui.frame}" }
 }
 
-priv fn Playtest.observe(p:Playtest) -> PlayResponse {
+/// Lists each control once, in the order of its first region, and one page of failures.
+fn Playtest.observe(p:Playtest, failure_offset:u32) -> PlayResponse fails { PlayRefusal } {
+    let failure_count = p.applied_failures()
+    let start = failure_offset.to_u64()
+    if start > failure_count {
+        fail PlayRefusal { code:"out_of_range", message:"failure_offset must be 0 to ${failure_count}" }
+    }
     let points = p.points()
     let out = p.describe(points)
-    for i in 0..points.len() {
-        let r = p.world.ui.regions[i]
-        if r.blocks { continue }
+    for r in p.world.ui.regions {
+        if r.blocks || lists(out.actions, r.id) { continue }
         out.actions.push(try {
-            let at = p.aim(r, points[i])?
+            let at = p.aim(r.id, points)?
             PlayAction { op:"tap", target:r.id, enabled:true, code:"ok", x:.Some(at.x), y:.Some(at.y) }
         } catch {
             PlayRefusal { code, .. } => PlayAction { op:"tap", target:r.id, enabled:false, code, x:.None, y:.None }
         })
     }
-    for i in 0..p.applied_failures() { out.failures.push(p.failures[i].clone()) }
+    for i in start..std.num.min(start + FAILURE_PAGE, failure_count) { out.failures.push(p.failures[i].clone()) }
     out
 }
 
-priv fn Playtest.tap(mut p:Playtest, target:u32, frame:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
-    let shown = p.world.ui.frame
+priv fn lists(actions:[PlayAction], target:u32) -> bool {
+    for a in actions { if a.target == target { return true } }
+    false
+}
+
+fn Playtest.tap(mut p:Playtest, target:u32, frame:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
+    let ui = p.world.ui
+    let shown = ui.frame
     if (frame ?? shown) != shown { fail PlayRefusal { code:"stale", message:"the visible frame is ${shown}" } }
-    let at = p.locate(target)?
+    let points = [if r.id == target { visible_point(ui, r) } else { Option.None<PlayPoint> } for r in ui.regions]
+    let at = p.aim(target, points)?
     let first = p.next_tick(tick)?
     let down = targets.Event { tick:first, kind:.Down, frame:shown, pointer:1, x:at.x, y:at.y }
     let up = targets.Event { tick:after(first, "bad_time")?, kind:.Up, ..down }
     p.commit([down, up], [0, target])?
-}
-
-priv fn Playtest.locate(p:Playtest, target:u32) -> PlayPoint fails { PlayRefusal } {
-    let ui = p.world.ui
-    for r in ui.regions {
-        if r.id == target { return p.aim(r, visible_point(ui, r))? }
-    }
-    fail PlayRefusal { code:"missing", message:"${target} is not in frame ${ui.frame}" }
 }
 
 priv fn Playtest.contact(mut p:Playtest, kind:targets.Kind, x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
@@ -292,7 +312,7 @@ priv fn Playtest.save(p:Playtest, path:str) -> PlayResponse needs { std.sys.Fs }
 
 priv fn Playtest.handle(mut p:Playtest, move asked:PlayRequest) -> PlayResponse needs { std.sys.Fs } fails { PlayRefusal } {
     match move asked {
-        .Observe => p.observe(),
+        .Observe { failure_offset } => p.observe(failure_offset ?? 0)?,
         .Tap { target, frame, tick } => p.tap(target, frame, tick)?,
         .Down { x, y, frame, pointer, tick } => p.contact(.Down, x, y, frame, pointer, tick)?,
         .Up { x, y, frame, pointer, tick } => p.contact(.Up, x, y, frame, pointer, tick)?,

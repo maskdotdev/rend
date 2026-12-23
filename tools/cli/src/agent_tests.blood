@@ -246,6 +246,146 @@ test "failures follow the cursor and leave with a forked future" {
     }
 }
 
+test "observe pages through failures without changing the session" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        // Ten ticks that each miss an expected command, at cursors 2 to 11.
+        let input = std.bytes.Bytes.new()
+        input.push_str("{\"op\":\"batch\",\"events\":[{\"tick\":0,\"kind\":\"tick\"}")
+        for _ in 1..10 { input.push_str(",{\"tick\":0,\"kind\":\"tick\"}") }
+        input.push_str("],\"expected\":[1,1,1,1,1,1,1,1,1,1]}\n{\"op\":\"observe\"}\n")
+        for offset in ["0", "1", "8", "10", "11", "4294967295", "-1", "4294967296", "\"1\"", "1.5"] {
+            input.push_str("{\"op\":\"observe\",\"failure_offset\":$offset}\n")
+        }
+        input.push_str("{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":4}\n{\"op\":\"observe\",\"failure_offset\":3}\n{\"op\":\"observe\",\"failure_offset\":4}\n")
+        let out = play_lines(.Working, 1, input.to_str()?)?
+        assert out.len() == 16
+        for i in 0..13 {
+            assert out[i].failure_count == 10 && out[i].first_failure == 2 && !out[i].assertion_passed
+            assert out[i].cursor == 11 && out[i].history == 11
+        }
+        assert out[0].failures.is_empty()
+
+        let pages = [(1u64, 2u32, 8u64), (2, 2, 8), (3, 3, 8), (4, 10, 2), (5, 0, 0)]
+        for page in pages {
+            let seen = out[page.0]
+            assert seen.ok && seen.code == "ok" && seen.failures.len() == page.2
+            let cursor = page.1
+            for f in seen.failures {
+                assert f.cursor == cursor && f.expected == 1
+                cursor += 1
+            }
+        }
+        assert std.json.encode(out[2]) == std.json.encode(out[1])
+
+        for i in 6..8 {
+            assert !out[i].ok && out[i].code == "out_of_range" && out[i].message == "failure_offset must be 0 to 10"
+        }
+        for i in 8..12 { assert !out[i].ok && out[i].code == "bad_request" }
+        for i in 6..12 { assert out[i].failures.is_empty() && out[i].actions.is_empty() }
+        assert std.json.encode(out[12]) == std.json.encode(out[1])
+
+        // Only failures through the cursor count.
+        assert out[13].failure_count == 3
+        assert out[14].ok && out[14].failures.is_empty()
+        assert !out[15].ok && out[15].code == "out_of_range"
+    }
+}
+
+test "every reply names the rule, the pointer and the failure count" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Faulty, 1, "{\"op\":\"observe\"}\n{\"op\":\"down\",\"x\":140,\"y\":270,\"pointer\":7}\n{\"op\":\"observe\"}\nnope\n{\"op\":\"save\",\"path\":\"held.rendcase\"}\n{\"op\":\"replay\"}\n{\"op\":\"up\",\"x\":140,\"y\":270,\"pointer\":7}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"reset\"}\n{\"op\":\"quit\"}\n")?
+        let pointers = [0u32, 7, 7, 7, 7, 7, 0, 7, 0, 0]
+        assert out.len() == pointers.len()
+        for i in 0..out.len() {
+            assert out[i].rule == "faulty" && out[i].pointer == pointers[i]
+            assert (out[i].held == 0) == (out[i].pointer == 0)
+            assert out[i].failure_count == (if i == 6 { 1u32 } else { 0 })
+        }
+
+        // Opening a case brings its rule along.
+        let opened = play_lines(.Working, 1, "{\"op\":\"observe\"}\n{\"op\":\"open\",\"path\":\"held.rendcase\"}\n")?
+        assert opened[0].rule == "working" && opened[1].ok && opened[1].rule == "faulty" && opened[1].pointer == 7
+    }
+}
+
+/// A session showing `regions` as frame 2.
+priv fn play_regions(regions:[rend.Region], scale:u32) -> Playtest needs { std.test.Asserts } fails { PlayRefusal } {
+    let p = playtest(rend.View { width:100, height:100, scale }, .Working)?
+    assert p.world.ui.present(2, regions).reason == .Presented
+    p
+}
+
+priv fn refused_tap(mut p:Playtest, target:u32) -> PlayRefusal {
+    try {
+        let out = p.tap(target, .None, .None)?
+        PlayRefusal { code:out.code, message:"" }
+    } catch { PlayRefusal { code, message, event } => PlayRefusal { code, message, event } }
+}
+
+test "observe and tap share the first hittable region of a split control" {
+    // Control 1 has a covered part, a half covered part and an open part, in that order.
+    let parts = [
+        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 } },
+        rend.Region { id:2, bounds:rend.Rect { x:80, y:80, w:20, h:20 } },
+        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
+        rend.Region { id:1, bounds:rend.Rect { x:0, y:60, w:20, h:20 } },
+        rend.Region { id:9, bounds:rend.Rect { x:0, y:0, w:50, h:20 }, blocks:true },
+    ]
+    for scale in 1u32..=8u32 {
+        let p = play_regions(parts, scale)?
+        let seen = p.observe(0)?
+        assert [r.blocked for r in seen.regions] == [true, false, false, false, false]
+        assert [a.target for a in seen.actions] == [1u32, 2]
+        let a = seen.actions[0]
+        assert a.enabled && a.code == "ok"
+        assert a.x == Option.Some(55 * scale) && a.y == Option.Some(10 * scale)
+
+        let out = p.tap(1, .None, .None)?
+        assert out.code == "ok" && out.hit == Option.Some(1u32) && out.target == Option.Some(1u32)
+        let down = p.events[p.events.len() - 2]
+        let up = p.events[p.events.len() - 1]
+        assert down.kind == .Down && up.kind == .Up
+        assert Option.Some(down.x) == a.x && Option.Some(down.y) == a.y
+        assert up.x == down.x && up.y == down.y
+    }
+}
+
+test "a split control is blocked only when every part is covered" {
+    let parts = [
+        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 } },
+        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
+        rend.Region { id:9, bounds:rend.Rect { x:0, y:0, w:100, h:20 }, blocks:true },
+        rend.Region { id:9, bounds:rend.Rect { x:0, y:50, w:100, h:20 }, blocks:true },
+    ]
+    let p = play_regions(parts, 1)?
+    let seen = p.observe(0)?
+    assert seen.actions.len() == 1
+    let a = seen.actions[0]
+    assert a.target == 1 && !a.enabled && a.code == "blocked" && a.x.is_none() && a.y.is_none()
+    let before = p.world.digest()
+    let covered = refused_tap(mut p, 1)
+    assert covered.code == "blocked" && covered.message == "no part of 1 can be hit in frame 2"
+    let panel = refused_tap(mut p, 9)
+    assert panel.code == "disabled" && panel.message == "9 is a panel, not a control"
+    let absent = refused_tap(mut p, 5)
+    assert absent.code == "missing" && absent.message == "5 is not in frame 2"
+    assert p.world.digest() == before && p.events.len() == 1
+
+    // While a reply is due, a covered control says so, as any other does.
+    p.world.pending = 1
+    assert p.observe(0)?.actions[0].code == "pending" && refused_tap(mut p, 1).code == "pending"
+}
+
+test "a control that shares its ID with a panel can still be tapped" {
+    let p = play_regions([
+        rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:20, h:20 }, blocks:true },
+        rend.Region { id:1, bounds:rend.Rect { x:40, y:0, w:20, h:20 } },
+    ], 1)?
+    let seen = p.observe(0)?
+    assert seen.actions.len() == 1 && seen.actions[0].enabled && seen.actions[0].x == Option.Some(50u32)
+    assert p.tap(1, .None, .None)?.target == Option.Some(1u32)
+}
+
 test "seeking across marks matches a full replay" {
     let p = playtest(rend.View { width:390, height:844 }, .Working)?
     let twin = targets.open(p.world.ui.view)
