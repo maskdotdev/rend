@@ -51,11 +51,7 @@ if [ "$REND_TARGET" = macos ]; then
     set -- LSMinimumSystemVersion "$minimum"
 
     mkdir "$tmp/icon.iconset"
-    for size in 16 32 128 256 512; do
-        sips -z "$size" "$size" "$REND_BUNDLE/icon.png" --out "$tmp/icon.iconset/icon_${size}x$size.png" >/dev/null
-        double=$((size * 2))
-        sips -z "$double" "$double" "$REND_BUNDLE/icon.png" --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" >/dev/null
-    done
+    xcrun --sdk macosx swift tools/export/Icon.swift "$REND_BUNDLE/icon.png" "$tmp/icon.iconset"
     iconutil --convert icns --output "$resources/icon.icns" "$tmp/icon.iconset"
 else
     plist=$app/Info.plist
