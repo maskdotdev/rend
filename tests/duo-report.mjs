@@ -115,6 +115,17 @@ mark { padding: 0 .3em; color: inherit; background: #f6c4b1; font-weight: 650 }
 const table = (kind, heads, rows) => html`<div class="scroll"><table class="${kind}"><thead><tr>${heads.map(head => html`<th scope="col">${head}</th>`)}</tr></thead>
 <tbody>${rows.map(([label, ...cells]) => html`<tr><th scope="row">${label}</th>${cells.map(cell => html`<td>${cell}</td>`)}</tr>`)}</tbody></table></div>`
 
+function rendering(pace) {
+  if (!pace) return ''
+  return html`<h3>Rendering during the shared stun</h3>
+<p>Over ${number(pace.seconds)} seconds the native host counted buffer swaps and the browser counted WebGL draws. Display timing can differ.</p>
+${table('numbers', ['Host', 'Pixels', 'Per second', 'Median interval', '95th percentile', 'Longest interval'],
+    each((name, hero) => {
+      const { resolution, fps, medianMs, p95Ms, maxMs } = pace[name]
+      return [hero + ' · ' + SEATS[name].view, resolution.join(' × '), number(fps), time(medianMs), time(p95Ms), time(maxMs)]
+    }))}`
+}
+
 function resets(samples) {
   if (!samples) return ''
   const rows = [true, false].map(prepared => {
@@ -188,7 +199,10 @@ ${each(name => figure(id, name, moment))}</section>
 `)}<section id="matches"><h2>What was compared</h2>
 <p>Each frame hash covers the game state and drawing commands. The server’s covers its stored commands, kills, rewards, drops and pickups. Long ones are shortened here but were compared in full.</p>
 <div class="tables">${compared('The branch starts at the checkpoint', ['Checkpoint', 'Branch'], restored)}
-${compared('The original survives the branch', ['Before the branch', 'After the return'], back)}</div></section>
+${compared('The original survives the branch', ['Before the branch', 'After the return'], back)}</div>
+${summary.rejoin?.restored && summary.race ? html`<h3>Two more checks</h3>
+<p>In a second branch the browser rejoined after pickup. Both players returned to the original after a live game edit.</p>
+<p>In a new hunt both players attacked together. The server recorded ${number(summary.race.kills)} kill and only ${SEATS[summary.race.winner].hero} collected the ${number(summary.race.quantity)} Motes.</p>` : ''}</section>
 <section id="timing"><h2>How long it took</h2>
 <p>The first launch took ${time(summary.setupMs)}. With the server running, a fresh hunt was ready in ${time(summary.freshMs)} and the branch in ${time(restore.ms)}. Offline, even the slowest saved case ran ${brief(slowest)} times per second.</p>
 ${table('numbers', ['Live, with both players', 'Time'], [
@@ -196,7 +210,7 @@ ${table('numbers', ['Live, with both players', 'Time'], [
     ['Save the checkpoint', time(checkpoint.ms)], ['Move to the new branch', time(restore.ms)], ['Return to the original', time(returned.ms)],
     ['Reload the game', time(summary.reloadMs)], ['Shut down', time(summary.shutdownMs)]])}
 <p class="about">${summary.standby === 'ready' ? 'The server had a fresh world ready before the reset.' : 'The fresh hunt may have been partly prepared before it was requested.'} ${SERVERS[summary.serverBuild]}</p>
-${resets(summary.resets)}</section>
+${resets(summary.resets)}${rendering(summary.pace)}</section>
 <section id="replay"><h2>Replay it offline</h2>
 <p>Each case repeats one player’s recorded inputs and server replies. These runs skip drawing and need no server, so they time only the game’s own code.</p>
 ${table('numbers', ['Saved case', 'Steps', 'Runs', 'Total', 'Runs per second', '95% finished within'], replays.map(({ label, file, length, runs, totalMs, p95Ms, rate }) =>
