@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
+import { emulatorID, simulatorID } from '../tools/preview/devices.mjs'
 
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
@@ -249,17 +250,30 @@ async function devices() {
   await page.setViewportSize({ width: 960, height: 540 })
   await page.waitForFunction(() => document.querySelector('canvas').width === 960)
   await play('reset')
+  if (phones.includes('ios')) {
+    // XCTest drives the running simulator app. Keep Xcode's user and build
+    // files in the local cache, out of both the sources and game assets.
+    const project = join(root, '.rend/mobile/ios/touch')
+    await cp(join(root, 'tests/ios'), project, { recursive: true })
+    await exec('xcodebuild', ['test', '-quiet', '-project', join(project, 'RendChecks.xcodeproj'),
+      '-scheme', 'RendChecks', '-destination', 'platform=iOS Simulator,id=' + await simulatorID(),
+      '-derivedDataPath', join(project, 'DerivedData'), '-parallel-testing-enabled', 'NO'],
+    { timeout: 180000, maxBuffer: 8 << 20 })
+    await statusUntil(s => s.clients.find(f => f.name === 'ios')?.state[2] === 100, 'iOS tap')
+    await play('reset')
+    console.log('XCUITest touch reached the spirit through SDL')
+  }
   if (phones.includes('android')) {
     // Travel through Android's input stack and SDL, bypassing the Rend control channel.
-    const selected = env.ANDROID_SERIAL ? ['-s', env.ANDROID_SERIAL] : ['-e']
+    const selected = ['-s', await emulatorID()]
     const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT
     const adb = sdk ? join(sdk, 'platform-tools', 'adb') : 'adb'
-    const { stdout } = await exec(adb, [...selected, 'shell', 'dumpsys', 'window', 'windows'], { timeout: 15000 })
+    const { stdout } = await exec(adb, [...selected, 'shell', 'dumpsys', 'window'], { timeout: 15000, maxBuffer: 8 << 20 })
     const focus = stdout.match(/mCurrentFocus=.*$/m)?.[0]
     if (focus?.includes('ImmersiveModeConfirmation')) {
       assert.fail('Dismiss the Android first-run fullscreen tip in the emulator and repeat this check.')
     }
-    if (focus) assert.match(focus, /org\.rend\.preview/, 'Only tap when Rend Preview has focus')
+    assert.match(focus ?? '', /org\.rend\.preview/, 'Only tap when Rend Preview has focus')
     const { stdout: png } = await exec(adb, [...selected, 'exec-out', 'screencap', '-p'],
       { encoding: 'buffer', maxBuffer: 32 << 20, timeout: 15000 })
     const width = png.readUInt32BE(16), height = png.readUInt32BE(20)

@@ -1,0 +1,21 @@
+// !$*UTF8*$!
+{
+  archiveVersion = 1;
+  classes = {};
+  objectVersion = 56;
+  objects = {
+    E00000000000000000000001 = {isa = PBXProject; attributes = { LastUpgradeCheck = 1600; }; buildConfigurationList = E00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = E00000000000000000000003; productRefGroup = E00000000000000000000004; projectDirPath = ""; projectRoot = ""; targets = (E00000000000000000000005,);};
+    E00000000000000000000002 = {isa = XCConfigurationList;buildConfigurations = (E00000000000000000000006,);defaultConfigurationName = Debug;};
+    E00000000000000000000003 = {isa = PBXGroup; children = (E00000000000000000000007,E00000000000000000000004,); sourceTree = "<group>";};
+    E00000000000000000000004 = {isa = PBXGroup; children = (E00000000000000000000008,);name = Products; sourceTree = "<group>";};
+    E00000000000000000000005 = {isa = PBXNativeTarget; buildConfigurationList = E00000000000000000000009; buildPhases = (E00000000000000000000010,); buildRules = (); dependencies = (); name = RendChecks; productName = RendChecks; productReference = E00000000000000000000008; productType = "com.apple.product-type.bundle.ui-testing";};
+    E00000000000000000000006 = {isa = XCBuildConfiguration;buildSettings = {IPHONEOS_DEPLOYMENT_TARGET = 17.0;SDKROOT = iphoneos;SWIFT_VERSION = 5.0;CLANG_ENABLE_MODULES = YES;};name = Debug;};
+    E00000000000000000000007 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Touch.swift; sourceTree = "<group>";};
+    E00000000000000000000008 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = RendChecks.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
+    E00000000000000000000009 = {isa = XCConfigurationList; buildConfigurations = (E00000000000000000000011,);defaultConfigurationName = Debug;};
+    E00000000000000000000010 = {isa = PBXSourcesBuildPhase;buildActionMask = 2147483647;files = (E00000000000000000000012,);runOnlyForDeploymentPostprocessing = 0;};
+    E00000000000000000000011 = {isa = XCBuildConfiguration;buildSettings = {PRODUCT_NAME = RendChecks; PRODUCT_BUNDLE_IDENTIFIER = org.rend.preview.check; GENERATE_INFOPLIST_FILE = YES; TARGETED_DEVICE_FAMILY = "1,2"; SWIFT_OPTIMIZATION_LEVEL = "-Onone";};name = Debug;};
+    E00000000000000000000012 = {isa = PBXBuildFile;fileRef = E00000000000000000000007;};
+  };
+  rootObject = E00000000000000000000001;
+}

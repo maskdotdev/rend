@@ -26,12 +26,17 @@ export function choose(devices, variable, requested, kind) {
   return matching[0]
 }
 
-async function iphone(root) {
-  const sim = (...args) => run('xcrun', ['simctl', ...args])
+const sim = (...args) => run('xcrun', ['simctl', ...args])
+
+export async function simulatorID() {
   const { devices } = JSON.parse(await sim('list', 'devices', 'booted', '-j'))
   const list = Object.entries(devices).filter(([name]) => name.includes('.iOS-'))
     .flatMap(([, sims]) => sims.map(s => s.udid))
-  const id = choose(list, 'REND_IOS_UDID', process.env.REND_IOS_UDID, 'iOS simulator')
+  return choose(list, 'REND_IOS_UDID', process.env.REND_IOS_UDID, 'iOS simulator')
+}
+
+async function iphone(root) {
+  const id = await simulatorID()
   let folder
   return {
     async install(port) {
@@ -56,10 +61,14 @@ async function iphone(root) {
   }
 }
 
-async function android(root) {
+export async function emulatorID() {
   const list = (await run(adb, ['devices'])).split('\n')
     .map(s => /^(emulator-\d+)\s+device\b/.exec(s)?.[1]).filter(Boolean)
-  const id = choose(list, 'ANDROID_SERIAL', process.env.ANDROID_SERIAL, 'Android arm64 emulator')
+  return choose(list, 'ANDROID_SERIAL', process.env.ANDROID_SERIAL, 'Android arm64 emulator')
+}
+
+async function android(root) {
+  const id = await emulatorID()
   const command = (...args) => run(adb, ['-s', id, ...args])
   // Only validated artifact names, numeric request IDs and fixed commands reach this shell.
   const files = (line, input, binary) => run(adb, ['-s', id, 'shell', '-T',
