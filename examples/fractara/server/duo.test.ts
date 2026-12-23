@@ -47,6 +47,9 @@ function proofOf({ stunUntil, killer, collected, bolas, log }: Hunt): Proof {
 class Room {
   open = true;
   showStun = true;
+  /** Seen on the gateway only, so the stored proof still matches. */
+  mobHealth = HP;
+  readonly hurt: Record<Player, number> = { native: 0, web: 0 };
   /** Commands wait for this. */
   gate: Promise<void> = Promise.resolve();
   readonly links = new Set<(event: object) => void>();
@@ -89,8 +92,8 @@ class Room {
     const { killer, collected, stunUntil, bolas } = this.hunt;
     const position = { lat: 0, lng: 0 };
     return {
-      character: { characterId: ID[player], position, health: this.hunt.life, maxHealth: 100, level: 20, gold: 7 },
-      mob: killer ? null : { mobId: MOB, level: 20, health: HP, maxHealth: HP, position, inView: true },
+      character: { characterId: ID[player], position, health: this.hunt.life - this.hurt[player], maxHealth: 100, level: 20, gold: 7 },
+      mob: killer ? null : { mobId: MOB, level: 20, health: this.mobHealth, maxHealth: HP, position, inView: true },
       stun: this.showStun && stunUntil && !killer ? { effectId: "e", sourceId: "bolas", startedAtMs: 0, expiresAtMs: stunUntil } : null,
       kill: killer && !late ? { mobId: MOB, attackerId: ID[killer], eventId: "k" } : null,
       riftMotes: killer && !collected
@@ -154,6 +157,8 @@ class Table {
   spoil: (hunt: Hunt) => void = () => {};
   /** Changes a new world before anyone can join it. */
   arrange: (room: Room) => void = () => {};
+  /** Runs once a checkpoint's image is taken, before Duo receives it. */
+  duringSave: () => void = () => {};
   clients: Views = { native: blank("", 0), web: blank("", 0) };
   private saved = this.clients;
   private held = this.clients;
@@ -193,6 +198,7 @@ class Table {
     const checkpoint = async () => {
       const [image, id] = [structuredClone(hunt), `checkpoint-of-${room.id}-at-${hunt.log.length}`];
       this.open.add(id);
+      this.duringSave();
       const fork = async () => {
         const copy = structuredClone(image);
         this.spoil(copy);
@@ -419,6 +425,40 @@ test("both views must match an idle server", async () => {
   gate.resolve();
   await attack;
   expect(await table.save()).toMatchObject({ checkpoint: { phase: "dropped", owner: "web" } });
+  await table.finish(original);
+});
+
+test("a change during a save is named by seat and kind, and the last checkpoint survives", async () => {
+  const table = await Table.start();
+  const { duo, rooms: [original], open } = table;
+  const kept = (await table.save()).checkpoint!;
+  // Move on, so a refused image differs from the kept one.
+  await table.act("native", THROW, MOB_HANDLE);
+  const drifts: [string, () => void][] = [
+    ["web health", () => void original.hurt.web++],
+    ["native foe, web foe", () => void original.mobHealth--],
+    ["native health and foe, web foe", () => { original.hurt.native++; original.mobHealth--; }],
+  ];
+  for (const [changed, drift] of drifts) {
+    table.duringSave = () => {
+      drift();
+      for (const deliver of original.links) deliver({ topic: "t", event: "state_update", payload: {} });
+    };
+    const refusal = await table.prepare("checkpoint").then(() => "saved", (error) => error.message);
+    // The whole text, so no id or value can slip in.
+    expect(refusal).toBe(`The hunt changed while saving (${changed}). Let both players settle, then retry.`);
+    expect([...open]).toEqual([original.id, kept.id]);
+    expect((await duo.control("worlds")).checkpoint).toEqual(kept);
+  }
+
+  // The kept checkpoint still branches, and a settled retry replaces it.
+  table.duringSave = () => {};
+  expect(await table.branch()).toMatchObject({ branch: proofOf(freshHunt()), prefixMatched: true });
+  await table.back();
+  const next = (await table.save()).checkpoint!;
+  await nextTurn();
+  expect(next.id).not.toBe(kept.id);
+  expect([...open]).toEqual([original.id, next.id]);
   await table.finish(original);
 });
 

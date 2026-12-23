@@ -25,7 +25,9 @@ export type Views = Record<Player, {
 }>;
 
 export type Control = "worlds" | "checkpoint" | "branch" | "return" | "commit" | "abort";
-type Saved = { image: Checkpoint; prefix: PairPrefix; seen: ReturnType<Pair["observations"]> };
+type Seen = ReturnType<Pair["observations"]>;
+type Moment = { prefix: PairPrefix; seen: Seen };
+type Saved = Moment & { image: Checkpoint };
 type Alternate = { pair: Pair; parked: Proof; prefixMatched: boolean };
 type Switch = { action: "branch" | "return"; alternate: Alternate };
 type Emit = (player: Player, world: string, notice: Notice) => void;
@@ -46,6 +48,25 @@ function checkViews(pair: Pair, views: Views, proof: Proof): PairPrefix {
     throw Error("The server and the players disagree about the reward.");
   }
   return prefix;
+}
+
+/** What a refused save calls each observed field. A new field must be named here. */
+const KINDS = {
+  player: "character", level: "level", health: "health", maxHealth: "health", gold: "gold",
+  bolas: "items", bag: "items", ground: "drop", foe: "foe",
+} satisfies Record<keyof Seen[Player], string>;
+const FIELDS = Object.keys(KINDS) as (keyof typeof KINDS)[];
+
+/** Names the seats and kinds that differ, never an id or a value. */
+function describeChanges(before: Moment, after: Moment): string {
+  const seats = PLAYERS.flatMap((p) => {
+    const changed = FIELDS.filter((field) => !isDeepStrictEqual(before.seen[p][field], after.seen[p][field]));
+    const kinds = new Set<string>(changed.map((field) => KINDS[field]));
+    if (!isDeepStrictEqual(before.prefix.seats[p], after.prefix.seats[p])) kinds.add("request history");
+    return kinds.size ? [`${p} ${[...kinds].join(" and ")}`] : [];
+  });
+  // Outside the seats, a prefix holds only who won and whether it was collected.
+  return seats.join(", ") || "shared reward";
 }
 
 function checkRestore(saved: Saved, pair: Pair, proof: Proof) {
@@ -233,18 +254,19 @@ export class Duo {
     if (this.alternate) throw Error("Return to the original world before saving another checkpoint.");
     const pair = this.original;
     const prefix = checkViews(pair, views, await pair.world.proof());
-    const seen = pair.observations();
+    const before: Moment = { prefix, seen: pair.observations() };
     const image = await pair.world.checkpoint();
     try {
-      if (!isDeepStrictEqual(prefix, checkViews(pair, views, image.proof)) || !isDeepStrictEqual(seen, pair.observations())) {
-        throw Error("The hunt changed while saving.");
+      const after: Moment = { prefix: checkViews(pair, views, image.proof), seen: pair.observations() };
+      if (!isDeepStrictEqual(before, after)) {
+        throw Error(`The hunt changed while saving (${describeChanges(before, after)}). Let both players settle, then retry.`);
       }
     } catch (error) {
       await image.close();
       throw error;
     }
     const old = this.saved;
-    this.saved = { image, prefix, seen };
+    this.saved = { image, ...before };
     await old?.image.close();
     return this.describe();
   }
