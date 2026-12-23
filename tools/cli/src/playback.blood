@@ -23,11 +23,18 @@ priv struct Mark { expected:u32, step:targets.Step, state:u64 }
 @derive(Copy, Eq)
 priv struct Change { field:Field = .Same, before:u32 = 0, after:u32 = 0 }
 
+// What a candidate did at one event, and the state it left.
 @derive(Copy, Eq)
+priv struct Moment { withheld:bool, step:targets.Step, state:u64 }
+
+// `trace` has one entry per candidate event, so repeats that differ anywhere
+// compare unequal. It stays empty for the original, whose every step and state
+// is checked against the recording instead.
+@derive(Eq)
 priv struct Pass {
     first_failure:u32 = 0, expected:u32 = 0, actual:u32 = 0,
     first_change:u32 = 0, change:Change = Change {},
-    withheld:u32 = 0, commands:u32 = 0, trace:u64 = 1, digest:u64 = 0
+    withheld:u32 = 0, commands:u32 = 0, digest:u64 = 0, trace:Vec<Moment> = []
 }
 
 // Returns the recorded state after `cursor` events, re-verifying every event
@@ -57,9 +64,7 @@ pub fn seek(t:Tape, cursor:u32) -> targets.World fails { Problem } {
 pub fn run(t:Tape, rule:targets.Rule, cursor:u32, repeats:u32) -> Report fails { Problem } {
     check_range(t, cursor)?
     if repeats == 0 || repeats > MAX_REPEATS { fail Problem { code:"out_of_range" } }
-    let marks = Vec.with_capacity<Mark>(cursor.to_u64())
-    for i in 0..cursor { marks.push(parse_row(t.data.rows[i.to_u64()], i + 1)?) }
-
+    let marks = read_marks(t, cursor)?
     let original = rule == t.rule
     let first = run_original(t, marks)?
     if !original { first = run_candidate(t, marks, rule)? }
@@ -83,6 +88,13 @@ priv fn check_range(t:Tape, cursor:u32) -> () fails { Problem } {
     if cursor > t.data.count { fail Problem { code:"out_of_range", cursor } }
 }
 
+// Read again on every run, because the tape's rows can change between runs.
+priv fn read_marks(t:Tape, cursor:u32) -> Vec<Mark> fails { Problem } {
+    let marks = Vec.with_capacity<Mark>(cursor.to_u64())
+    for i in 0..cursor { marks.push(parse_row(t.data.rows[i.to_u64()], i + 1)?) }
+    marks
+}
+
 priv fn run_original(t:Tape, marks:[Mark]) -> Pass fails { Problem } {
     let world = targets.open(t.data.view)
     let pass = Pass {}
@@ -97,9 +109,11 @@ priv fn run_original(t:Tape, marks:[Mark]) -> Pass fails { Problem } {
     pass
 }
 
+// Call only after the original has reproduced, which proves every recorded reply
+// was well formed and in time order.
 priv fn run_candidate(t:Tape, marks:[Mark], rule:targets.Rule) -> Pass fails { Problem } {
     let world = targets.open(t.data.view)
-    let pass = Pass {}
+    let pass = Pass { trace:Vec.with_capacity<Moment>(marks.len()) }
     let cursor = 0u32
     // Whether the latest command was sent at the same event, with the same id
     // and target, as the recorded one. Only then does its reply belong to it.
@@ -107,25 +121,27 @@ priv fn run_candidate(t:Tape, marks:[Mark], rule:targets.Rule) -> Pass fails { P
     for mark in marks {
         let event = t.events[cursor.to_u64()]
         cursor += 1
-        if event.kind == .Reply && !(same_command && awaits(world, event)) {
-            pass.withheld += 1
-            pass.observe(cursor, mark.expected, targets.Step {})
-            continue
-        }
-        let step = world.step(event, rule)
+        // At a withheld reply only time passes, so the clock stays with the
+        // recording's and the command stays unanswered.
+        let withheld = event.kind == .Reply && !same_command
+        let applied = if withheld { targets.Event { tick:event.tick, kind:.Tick } } else { event }
+        let step = world.step(applied, rule)
         if event.kind == .Reply && step.status != .Ok { fail Problem { code:"bad_reply", cursor } }
+        if withheld { pass.withheld += 1 }
         if step.target != 0 || mark.step.target != 0 {
             same_command = step.target == mark.step.target && step.request == mark.step.request
         }
+        let state = world.digest()
         // A withheld reply follows a changed command, so it never comes first.
         if pass.first_change == 0 {
-            let change = compare(mark, step, world.digest())
+            let change = compare(mark, step, state)
             if change.field != .Same {
                 pass.first_change = cursor
                 pass.change = change
             }
         }
         pass.observe(cursor, mark.expected, step)
+        pass.trace.push(Moment { withheld, step, state })
     }
     pass.digest = world.digest()
     pass
@@ -137,11 +153,6 @@ priv fn reproduce(mut world:targets.World, event:targets.Event, mark:Mark, rule:
     if event.kind == .Reply && step.status != .Ok { fail Problem { code:"bad_reply", cursor } }
 }
 
-priv fn awaits(world:targets.World, reply:targets.Event) -> bool {
-    world.connected && world.pending != 0 && world.pending == reply.target && world.issued == reply.request
-}
-
-@overflow(wrap)
 priv fn Pass.observe(mut p:Pass, cursor:u32, expected:u32, step:targets.Step) {
     if step.target != 0 { p.commands += 1 }
     if p.first_failure == 0 && step.target != expected {
@@ -149,11 +160,6 @@ priv fn Pass.observe(mut p:Pass, cursor:u32, expected:u32, step:targets.Step) {
         p.expected = expected
         p.actual = step.target
     }
-    // Exposes repeats that differ after the first change yet end alike.
-    p.trace = (p.trace ^ step.hit.to_u64()) * 1099511628211
-    p.trace = (p.trace ^ step.activated.to_u64()) * 1099511628211
-    p.trace = (p.trace ^ step.request.to_u64()) * 1099511628211
-    p.trace = (p.trace ^ step.target.to_u64()) * 1099511628211
 }
 
 priv fn compare(mark:Mark, step:targets.Step, state:u64) -> Change {

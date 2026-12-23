@@ -118,7 +118,10 @@ test "playback of the fix passes up to the changed command and leaves it pending
     assert fixed.withheld == 1
     let world = targets.open(PHONE)
     for i in 0u64..3 { let _ = world.step(t.events[i], .Working) }
+    // Only time passes at the withheld reply.
+    let _ = world.step(idle(4), .Working)
     assert world.pending == 2
+    assert world.acknowledged == 0
     assert fixed.digest == world.digest()
 }
 
@@ -306,16 +309,100 @@ test "changed fields follow the documented priority" {
     assert field_label(.State) == "state"
 }
 
-test "replies need the same outstanding request and a connection" {
+test "a candidate trace holds every step, state and withheld reply" {
+    let t = two_taps(.Faulty)
+    let pass = run_candidate(t, read_marks(t, 9)?, .Working)?
     let world = targets.open(PHONE)
-    assert !awaits(world, reply(1, 0, 0))
-    world.issued = 2
-    world.pending = 1
-    assert awaits(world, reply(1, 2, 1))
-    assert !awaits(world, reply(1, 1, 1))
-    assert !awaits(world, reply(1, 2, 2))
-    world.connected = false
-    assert !awaits(world, reply(1, 2, 1))
+    let expected = Vec.new<Moment>()
+    for i in 0u64..9 {
+        let e = t.events[i]
+        // Both replies answer commands the working rule did not send.
+        let withheld = i == 3 || i == 7
+        let step = world.step(if withheld { idle(e.tick) } else { e }, .Working)
+        expected.push(Moment { withheld, step, state:world.digest() })
+    }
+    assert pass.trace == expected
+    assert pass.digest == world.digest()
+    assert pass.trace[6].step.status == .Pending
+    assert pass.trace[6].step.reason == .Activated
+}
+
+test "candidate passes that differ in one part of one event are unequal" {
+    let t = two_taps(.Faulty)
+    let marks = read_marks(t, 9)?
+    let pass = run_candidate(t, marks, .Working)?
+    assert run_candidate(t, marks, .Working)? == pass
+    for part in 0u32..8 {
+        // Everything a report shows still matches. Only the withheld reply's entry differs.
+        let other = run_candidate(t, marks, .Working)?
+        match part {
+            0 => { other.trace[3].withheld = false },
+            1 => { other.trace[3].state += 1 },
+            2 => { other.trace[3].step.status = .Offline },
+            3 => { other.trace[3].step.reason = .Busy },
+            4 => { other.trace[3].step.hit = 1 },
+            5 => { other.trace[3].step.activated = 1 },
+            6 => { other.trace[3].step.request = 1 },
+            _ => { other.trace[3].step.target = 1 },
+        }
+        assert other.digest == pass.digest
+        assert other != pass
+    }
+}
+
+test "a candidate reuses replies until its command changes" {
+    let t = record([
+        present(1, 1), down(2, 90), up(3, 90), reply(4, 1, 1), down(5, 140), up(6, 140), reply(7, 2, 1)
+    ], [0, 0, 1, 0, 0, 2, 0], .Faulty)
+    let r = run(t, .Working, 7, 3)?
+    assert r.first_failure == 0
+    assert r.first_change == 6
+    assert r.commands == 2
+    assert r.withheld == 1
+    let pass = run_candidate(t, read_marks(t, 7)?, .Working)?
+    assert !pass.trace[3].withheld
+    assert pass.trace[6].withheld
+}
+
+test "a candidate's clock follows the recording through a withheld reply" {
+    // Tick 5 is late only if the reply at tick 8 moved the clock.
+    let t = record(
+        [present(1, 1), down(2, 140), up(3, 140), reply(8, 1, 1), idle(5), idle(9)], [0, 0, 2, 0, 0, 0], .Faulty
+    )
+    assert t.data.rows[4].status == "bad_time"
+    let pass = run_candidate(t, read_marks(t, 6)?, .Working)?
+    assert pass.trace[3].withheld
+    assert pass.trace[4].step.status == .BadTime
+    assert pass.trace[4].state == pass.trace[3].state
+    assert pass.trace[5].step.status == .Ok
+}
+
+test "a malformed reply fails even where a candidate would withhold it" {
+    let malformed = [
+        reply(5, 1, 2), reply(5, 2, 1), reply(5, 0, 0), reply(2, 1, 1),
+        targets.Event { pointer:1, ..reply(5, 1, 1) }
+    ]
+    for bad in malformed {
+        let t = record([present(1, 1), down(2, 140), up(3, 140), bad], [0, 0, 2, 0], .Faulty)
+        assert run_problem(t, .Working, 3, 2).code == "none"
+        let p = run_problem(t, .Working, 4, 2)
+        assert p.code == "bad_reply"
+        assert p.cursor == 4
+    }
+    let twice = record(
+        [present(1, 1), down(2, 140), up(3, 140), reply(4, 1, 1), reply(5, 1, 1)], [0, 0, 2, 0, 0], .Faulty
+    )
+    let p = run_problem(twice, .Working, 5, 1)
+    assert p.code == "bad_reply"
+    assert p.cursor == 5
+}
+
+test "a candidate that sent the same command must accept its reply" {
+    // Skips the original pass, which would reject this reply first.
+    let t = record([present(1, 1), down(2, 90), up(3, 90), reply(4, 1, 2)], [0, 0, 1, 0], .Working)
+    let p = try { let _ = run_candidate(t, read_marks(t, 4)?, .Faulty)?; Problem { code:"none" } } catch { Problem { code, cursor } => Problem { code, cursor } }
+    assert p.code == "bad_reply"
+    assert p.cursor == 4
 }
 
 test "1800 ticks repeat 100 times without allocating per tick" {
