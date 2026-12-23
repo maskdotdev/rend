@@ -45,7 +45,8 @@ static bool find(void *library, const char *name, void *function, char *err) {
     return true;
 }
 
-Game *game_load(const char *path, char *err) {
+// Runs on a worker too, so it must not touch the games list or the Blood runtime.
+void *game_open(const char *path, char *err) {
     // A bare name would search the system library paths instead of the working directory.
     char local[REND_PATH + 2];
     int length = snprintf(local, sizeof local, "%s%s", strchr(path, '/') ? "" : "./", path);
@@ -53,18 +54,22 @@ Game *game_load(const char *path, char *err) {
         fail(err, "game module path is too long");
         return NULL;
     }
+    void *library = dlopen(local, RTLD_NOW | RTLD_LOCAL);
+    if (!library) {
+        const char *reason = dlerror(); // Kept per thread, so it must be read here.
+        fail(err, "cannot load game module: %s", reason ? reason : local);
+    }
+    return library;
+}
+
+Game *game_activate(void *library, char *err) {
     Game *game = calloc(1, sizeof *game);
     if (!game) {
         fail(err, "out of memory loading the game module");
+        dlclose(library);
         return NULL;
     }
-    game->library = dlopen(local, RTLD_NOW | RTLD_LOCAL);
-    if (!game->library) {
-        const char *reason = dlerror();
-        fail(err, "cannot load game module: %s", reason ? reason : local);
-        free(game);
-        return NULL;
-    }
+    game->library = library;
     if (!find(game->library, "rend_frame", &game->frame, err) ||
         !find(game->library, "blood_thread_enter", &game->enter, err) ||
         !find(game->library, "blood_thread_leave", &game->leave, err) ||
@@ -80,6 +85,11 @@ Game *game_load(const char *path, char *err) {
     game->next = games;
     games = game;
     return game;
+}
+
+Game *game_load(const char *path, char *err) {
+    void *library = game_open(path, err);
+    return library ? game_activate(library, err) : NULL;
 }
 
 void game_destroy(Game *game) {

@@ -36,7 +36,10 @@ void renderer_abort(Renderer *renderer);   // drops staged, active draws exactly
 bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err);
 void renderer_destroy(Renderer *renderer);
 typedef struct Game Game;
-Game *game_load(const char *path, char *err); // native cdylib, on the main thread
+// A native cdylib. Opening is the slow part and may run on any thread. The rest is main thread only.
+void *game_open(const char *path, char *err);
+Game *game_activate(void *library, char *err); // takes the opened library, even on failure
+Game *game_load(const char *path, char *err);  // both at once
 void game_destroy(Game *game);
 bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err); // validates result incl frame packets
 uint32_t frame_hash(const uint32_t *frame);

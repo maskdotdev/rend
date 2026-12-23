@@ -9,7 +9,8 @@
 #define TITLE "Wispwake | Rend"
 #define TICK_NS (SDL_NS_PER_SECOND / 60)
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
-#define IDLE_NS SDL_MS_TO_NS(5) // Longest wait before looking at stdin again.
+#define IDLE_NS SDL_MS_TO_NS(5) // Longest wait before looking at stdin or a pending load again.
+#define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
 
 #ifdef __APPLE__
 #define MODULE_SUFFIX ".dylib"
@@ -42,12 +43,22 @@ typedef struct {
     bool down;
 } Finger;
 
+// A LOAD whose module is new. macOS checks each new library, which can take most of a second, so a
+// worker opens it. The worker reads path and writes library and err, all its own until it is joined.
+typedef struct {
+    SDL_Thread *thread; // Null when no load is pending.
+    Command command;
+    void *library;
+    char path[REND_PATH], err[REND_ERROR];
+} Opening;
+
 typedef struct {
     SDL_Window *window;
     SDL_GLContext context;
     Renderer *renderer;
     Game *game; // Null until the first LOAD succeeds.
     char revision[WIRE_TOKEN], module[WIRE_TOKEN];
+    Opening opening;
 
     uint32_t *frame, *next; // The accepted frame, and space for a candidate.
     uint32_t activated, command; // Results of the request behind the accepted frame.
@@ -333,15 +344,13 @@ static bool prepare_assets(Host *h, const LoadCommand *load, char *err) {
     return renderer_prepare(h->renderer, &assets, err);
 }
 
-// Nothing active changes until the candidate's frame is on screen.
-static bool load_revision(Host *h, const LoadCommand *load, char *err) {
+// Nothing active changes until the candidate's frame is on screen. A new module comes already
+// opened, or null with the reason in err.
+static bool load_revision(Host *h, const LoadCommand *load, void *library, char *err) {
     Game *game = h->game;
     bool replace = strcmp(load->game, h->module) != 0;
     if (replace) {
-        char path[REND_PATH];
-        // Without the slash, dlopen searches system directories instead.
-        snprintf(path, sizeof path, "./%s%s", load->game, MODULE_SUFFIX);
-        game = game_load(path, err);
+        game = library ? game_activate(library, err) : NULL;
         if (!game) return false;
     }
     bool shown = false;
@@ -391,10 +400,10 @@ static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) 
     return true;
 }
 
-static void run_command(Host *h, const Command *command) {
-    char err[REND_ERROR] = "";
+static void execute(Host *h, const Command *command, void *library, char *err) {
     bool load = command->kind == COMMAND_LOAD;
-    bool done = load ? load_revision(h, &command->load, err) : call_game(h, command->id, &command->call, err);
+    bool done = load ? load_revision(h, &command->load, library, err)
+                     : call_game(h, command->id, &command->call, err);
     // Exact steps, loading and image encoding must not turn into elapsed game time.
     if (load || command->call.ticks || command->call.capture) h->clock = SDL_GetTicksNS();
 
@@ -403,6 +412,58 @@ static void run_command(Host *h, const Command *command) {
     bool sent = done ? wire_frame(command->id, h->revision, h->paused, h->frame, h->activated, h->command)
                      : wire_rejected(command->id, h->revision, err);
     if (!sent) h->quit = true;
+}
+
+static int SDLCALL open_module(void *data) {
+    Opening *o = data;
+    o->library = game_open(o->path, o->err);
+    return 0;
+}
+
+// A new module opens on a worker while the old one keeps playing. Everything else runs at once.
+static void run_command(Host *h, const Command *command) {
+    if (command->kind != COMMAND_LOAD || !strcmp(command->load.game, h->module)) {
+        char err[REND_ERROR] = "";
+        execute(h, command, NULL, err);
+        return;
+    }
+    Opening *o = &h->opening;
+    *o = (Opening){.command = *command};
+    // Without the slash, dlopen searches system directories instead.
+    snprintf(o->path, sizeof o->path, "./%s%s", command->load.game, MODULE_SUFFIX);
+    // Before the first load there is nothing to keep playing.
+    if (h->game && (o->thread = SDL_CreateThread(open_module, "rend-open", o))) return;
+    open_module(o);
+    execute(h, command, o->library, o->err);
+}
+
+// Once the module is open, answers the pending load from the state the game has reached by now.
+static bool finish_load(Host *h) {
+    Opening *o = &h->opening;
+    if (SDL_GetThreadState(o->thread) != SDL_THREAD_COMPLETE) return false;
+    SDL_WaitThread(o->thread, NULL);
+    o->thread = NULL;
+    execute(h, &o->command, o->library, o->err);
+    return true;
+}
+
+// Answers a load that quitting cut short. dlopen cannot be cancelled and SDL must outlive its
+// thread, so if it is stuck the process ends here. Otherwise process exit closes the library.
+static void abandon_load(Host *h) {
+    Opening *o = &h->opening;
+    if (!o->thread) return;
+    wire_rejected(o->command.id, h->revision, "the preview closed while loading");
+    SDL_HideWindow(h->window);
+    Uint64 deadline = SDL_GetTicksNS() + ABANDON_NS;
+    while (SDL_GetThreadState(o->thread) != SDL_THREAD_COMPLETE) {
+        if (SDL_GetTicksNS() >= deadline) {
+            wire_close();
+            _Exit(0);
+        }
+        SDL_Delay(5);
+    }
+    SDL_WaitThread(o->thread, NULL);
+    o->thread = NULL;
 }
 
 // Lifetime
@@ -418,30 +479,32 @@ static void wait_for_work(const Host *h) {
     SDL_WaitEventTimeout(NULL, (Sint32)((wait + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS));
 }
 
-static void run(Host *h) {
-    while (!h->quit) {
-        SDL_Event event;
-        Command command;
-        char err[REND_ERROR] = "";
+static void cycle(Host *h) {
+    SDL_Event event;
+    Command command;
+    char err[REND_ERROR] = "";
 
-        advance_clock(h);
-        // Stop at an accepted input so that each one is shown and reported.
-        while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
-        if (h->quit) break;
-        if (h->notify) {
-            present_active(h);
-            continue;
-        }
+    advance_clock(h);
+    // Stop at an accepted input so that each one is shown and reported.
+    while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
+    if (h->quit) return;
+    if (h->notify) {
+        present_active(h);
+        return;
+    }
+    // Commands are serial. Later lines stay in the pipe until the pending load is answered.
+    if (h->opening.thread) {
+        if (finish_load(h)) return;
+    } else {
         switch (wire_read(&command, err)) {
-        case WIRE_COMMAND: run_command(h, &command); break;
-        case WIRE_INVALID: h->quit = !wire_rejected(command.id, h->revision, err); break;
-        case WIRE_END: h->quit = true; break;
-        case WIRE_IDLE:
-            if (h->dirty) present_active(h);
-            else wait_for_work(h);
-            break;
+        case WIRE_COMMAND: run_command(h, &command); return;
+        case WIRE_INVALID: h->quit = !wire_rejected(command.id, h->revision, err); return;
+        case WIRE_END: h->quit = true; return;
+        case WIRE_IDLE: break;
         }
     }
+    if (h->dirty) present_active(h);
+    else wait_for_work(h);
 }
 
 static bool open_window(Host *h, char *err) {
@@ -489,7 +552,9 @@ int main(void) {
     if (started) {
         update_title(&h);
         SDL_AddEventWatch(on_exposed, &h);
-        if (wire_ready()) run(&h);
+        if (wire_ready())
+            while (!h.quit) cycle(&h);
+        abandon_load(&h);
         SDL_RemoveEventWatch(on_exposed, &h);
     } else {
         fprintf(stderr, "rend: %s\n", err);

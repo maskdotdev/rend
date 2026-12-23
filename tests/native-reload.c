@@ -50,6 +50,16 @@ static LoadCommand load_of(const char *rev, const char *game, const char *frag, 
 static CallCommand call_of(uint32_t op, uint32_t x, uint32_t y, uint32_t pointer) {
     return (CallCommand){.op = op, .x = x, .y = y, .pointer = pointer, .expected = ANY_TICK, .paused = 2};
 }
+static bool load_for_test(Host *h, const LoadCommand *load, char *err) {
+    void *library = NULL;
+    if (strcmp(load->game, h->module)) {
+        char path[REND_PATH];
+        snprintf(path, sizeof path, "./%s%s", load->game, MODULE_SUFFIX);
+        library = game_open(path, err);
+    }
+    return load_revision(h, load, library, err);
+}
+
 int main(void) {
     CGLPixelFormatAttribute want[] = {kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_GL4_Core, 0};
     CGLPixelFormatObj format; GLint n; CGLContextObj context;
@@ -69,9 +79,9 @@ int main(void) {
     // A first load that cannot be shown leaves nothing loaded.
     LoadCommand a = load_of("aaaaaaaaaaaaaaaa", GAME, "3333333333333333", "4444444444444444", 1);
     swap_fails = true;
-    CHECK(!load_revision(h, &a, err) && !h->game && !h->revision[0] && !h->dirty && strstr(err, "injected"));
+    CHECK(!load_for_test(h, &a, err) && !h->game && !h->revision[0] && !h->dirty && strstr(err, "injected"));
     swap_fails = false;
-    CHECK(load_revision(h, &a, err) && h->game && !strcmp(h->revision, a.revision) && h->paused);
+    CHECK(load_for_test(h, &a, err) && h->game && !strcmp(h->revision, a.revision) && h->paused);
 
     // Failed loads: material only, then lake and shader and module as well.
     LoadCommand bad[] = {load_of("bbbbbbbbbbbbbbbb", GAME, "3333333333333333", "4444444444444444", 0.2f),
@@ -85,7 +95,7 @@ int main(void) {
         Game *game = h->game;
         swap_fails = i & 1; gl_fails = !(i & 1);
         err[0] = 0;
-        CHECK(!load_revision(h, &bad[i / 2], err) && strstr(err, i & 1 ? "injected" : "could not draw"));
+        CHECK(!load_for_test(h, &bad[i / 2], err) && strstr(err, i & 1 ? "injected" : "could not draw"));
         swap_fails = gl_fails = false;
         while (glGetError()) {}
         CHECK(h->game == game && !strcmp(h->revision, a.revision) && !strcmp(h->module, GAME) && h->dirty);
@@ -95,10 +105,10 @@ int main(void) {
         CHECK(swaps == count + 1 && pixels == before && !glGetError());
     }
     for (int i = 0; i < 2; i++) {
-        CHECK(load_revision(h, &bad[i], err) && !strcmp(h->revision, bad[i].revision));
+        CHECK(load_for_test(h, &bad[i], err) && !strcmp(h->revision, bad[i].revision));
         CHECK(pixels != before && !glGetError());
     }
-    CHECK(load_revision(h, &a, err) && pixels == before);
+    CHECK(load_for_test(h, &a, err) && pixels == before);
 
     // The pause button through CALL, both ways, from a running and a paused host.
     uint32_t hashes[2] = {0, 0}, shots[2] = {0, 0};

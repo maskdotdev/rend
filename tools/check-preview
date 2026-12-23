@@ -31,6 +31,17 @@ cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags sdl3) -Iplatform/desktop
     tests/native-module.c platform/desktop/game.c $ldflags -o "$out/module"
 "$out/module" "$out/stub.$ext" "$lib"
 ./tests/native-input.sh "$lib"
+# Run the same loader the live window uses, with a deliberately slow constructor.
+# shellcheck disable=SC2086
+cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o "$out/slow.$ext" $ldflags
+# shellcheck disable=SC2046,SC2086
+cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c \
+    platform/desktop/io.c -o "$out/loading" $(pkg-config --cflags --libs sdl3) $ldflags
+if ! "$out/loading" "$out/slow.$ext" "$lib" 2>"$out/loading.log"; then
+    cat "$out/loading.log" >&2
+    exit 1
+fi
+grep -E '^(ok:|real module:)' "$out/loading.log"
 if [ "$(uname -s)" = Darwin ]; then
     # Exercise GL rollback without opening a window. Each logical resource is
     # addressed with the same 16-digit name used by the live development service.
