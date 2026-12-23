@@ -28,7 +28,7 @@ async function open({
 } = {}) {
   const calls = [], draws = [], options = [], errors = [], warnings = []
   const store = new Map(saved === undefined ? [] : [[KEY, saved]])
-  const page = { calls, draws, options, errors, warnings, store, trap: null, prepares: 0 }
+  const page = { calls, draws, options, errors, warnings, store, trap: null, prepares: 0, pads: [], polls: 0, focused: true }
   let pending = null, now = 100_000
 
   function frame(input) {
@@ -97,10 +97,10 @@ async function open({
   const status = { hidden: false, textContent: "Loading" }
   const window = new EventTarget()
   const document = Object.assign(new EventTarget(), {
-    hidden, hasFocus: () => true, querySelector: (name) => name === "#status" ? status : null,
+    hidden, hasFocus: () => page.focused, querySelector: (name) => name === "#status" ? status : null,
   })
   const globals = {
-    window, document, devicePixelRatio: density, navigator: { getGamepads: () => [] },
+    window, document, devicePixelRatio: density, navigator: { getGamepads: () => { page.polls++; return page.pads } },
     localStorage: storage ?? { getItem: (key) => store.get(key) ?? null, setItem: (key, text) => store.set(key, text) },
     requestAnimationFrame: (callback) => { pending = callback; return 7 },
     cancelAnimationFrame: () => { pending = null },
@@ -198,6 +198,109 @@ test("losing focus or the pointer cancels a press", async () => {
   page.pointer("pointercancel", 1)
   assert.deepEqual(page.ops(), [DOWN, CANCEL])
   assert.equal(page.state()[5], 0)
+})
+
+const pad = (...pressed) => ({ buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: pressed.includes(i) })) })
+
+/// Opens an arcade game with a gamepad. `poll` shows it these gamepads for one frame and returns the operations.
+async function openWithPad() {
+  const page = await open()
+  page.window("gamepadconnected")
+  page.poll = (...pads) => {
+    page.pads = pads
+    page.frame()
+    return page.ops()
+  }
+  page.poll(pad())
+  return page
+}
+
+test("a gamepad's bottom button is held like a key, and only polled while there is one", async () => {
+  const page = await open()
+  page.frame()
+  assert.equal(page.polls, 0)
+  page.window("gamepadconnected")
+  page.pads = [pad(0)]
+  page.ops()
+  page.frame()
+  assert.deepEqual(page.calls.filter(({ op }) => op === DOWN).map(({ x, y }) => [x, y]), [[480, 270]])
+  assert.deepEqual(page.ops(), [DOWN])
+  for (let i = 0; i < 3; i++) page.frame()
+  assert.deepEqual(page.ops(), [])
+  assert.ok(page.state()[5] > 0)
+  page.pads = [pad(1, 9)]
+  page.frame()
+  assert.deepEqual(page.ops(), [UP])
+  assert.equal(page.save()[2], 1)
+  page.pads = [null]
+  page.frame()
+  const { polls } = page
+  page.frame()
+  assert.equal(page.polls, polls)
+  assert.ok(page.waiting())
+})
+
+for (const [name, left] of [["an empty slot", [null]], ["a shorter list", []]]) {
+  test(`a gamepad that leaves ${name} cancels its press`, async () => {
+    const page = await openWithPad()
+    assert.deepEqual(page.poll(pad(0)), [DOWN])
+    assert.deepEqual(page.poll(...left), [CANCEL])
+    assert.deepEqual([page.state()[5], page.state()[2]], [0, 0])
+    page.window("gamepadconnected")
+    assert.deepEqual(page.poll(pad(0)), [DOWN])
+  })
+}
+
+test("no key or gamepad ends a press that another one holds", async () => {
+  const page = await openWithPad()
+  page.poll(pad(0), pad())
+  const holder = page.state()[5]
+  page.poll(pad(0), pad(0))
+  page.poll(pad(0), pad())
+  page.poll(pad(0), pad(0))
+  page.poll(pad(0), null)
+  for (const key of [" ", "ArrowUp"]) {
+    page.key(key)
+    page.keyup(key)
+  }
+  assert.equal(page.state()[5], holder)
+  page.poll(pad())
+  assert.equal(page.state()[5], 0)
+
+  page.key(" ")
+  page.key("ArrowUp")
+  page.keyup("ArrowUp")
+  page.poll(pad(0))
+  page.poll(null)
+  assert.ok(page.state()[5] > 0)
+  page.keyup(" ")
+  assert.equal(page.state()[5], 0)
+})
+
+test("a gamepad button held while the page was away must be released first", async () => {
+  const page = await openWithPad()
+  assert.deepEqual(page.poll(pad(0)), [DOWN])
+  page.focused = false
+  page.window("blur")
+  assert.deepEqual(page.poll(pad(0)), [CANCEL])
+  page.focused = true
+  assert.deepEqual(page.poll(pad(0)), [])
+  page.poll(pad())
+
+  page.focused = false
+  page.window("blur")
+  page.poll(pad(0)) // meant for another window
+  page.focused = true
+  assert.deepEqual(page.poll(pad(0)), [])
+  page.poll(pad())
+
+  assert.deepEqual(page.poll(pad(0)), [DOWN])
+  page.show(false)
+  page.show(true)
+  assert.deepEqual(page.poll(pad(0)), [SUSPEND, RESUME])
+  assert.equal(page.state()[5], 0)
+  page.poll(pad())
+  assert.deepEqual(page.poll(pad(0)), [DOWN])
 })
 
 test("a hidden or abandoned page suspends, saves and resumes without the lost time", async () => {

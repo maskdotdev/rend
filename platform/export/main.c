@@ -27,8 +27,9 @@ enum { OP_RENDER, OP_DOWN, OP_UP, OP_CANCEL, OP_NEW_GAME, OP_HELP, OP_SUSPEND, O
 #define OFFSTAGE UINT32_MAX
 #define ANY_TICK UINT32_MAX
 
-// Contact ids. BUTTON is a held key or gamepad button. Fingers take FIRST_FINGER and up.
-enum { MOUSE = 1, TAP = 2, BUTTON = 3, FIRST_FINGER = 4 };
+// Contact ids. Whatever can hold a press has its own, so nothing else can end it.
+enum { MOUSE = 1, TAP = 2, SPACE_KEY = 3, UP_KEY = 4, FIRST_FINGER = 5 };
+#define FIRST_PAD 0x80000000u // Fingers stay below.
 
 typedef struct {
     uint32_t ticks, op, x, y, pointer;
@@ -315,9 +316,11 @@ static void contact(Player *p, uint32_t op, uint32_t pointer, uint32_t x, uint32
         interact(p, (Request){.op = op, .x = x, .y = y, .pointer = pointer}, p->paused);
 }
 
-// Takes window coordinates, not pixels. Leaves OFFSTAGE in place over the black bars.
+// Takes window coordinates, not pixels. The black bars are OFFSTAGE, except in an arcade game. There
+// the whole window is the button, and they count as the middle of the stage.
 static void window_contact(Player *p, uint32_t op, uint32_t pointer, float x, float y) {
-    uint32_t stage_x = OFFSTAGE, stage_y = OFFSTAGE;
+    uint32_t stage_x = REND_ARCADE ? STAGE_W / 2 : OFFSTAGE;
+    uint32_t stage_y = REND_ARCADE ? STAGE_H / 2 : OFFSTAGE;
     int width, height, pixels_w, pixels_h;
     if (SDL_GetWindowSize(p->window, &width, &height) && width > 0 && height > 0 &&
         SDL_GetWindowSizeInPixels(p->window, &pixels_w, &pixels_h) && pixels_w > 0 && pixels_h > 0) {
@@ -344,13 +347,13 @@ static void on_finger(Player *p, const SDL_TouchFingerEvent *e, uint32_t op) {
     int width, height;
     if (!SDL_GetWindowSize(p->window, &width, &height)) return;
     // Some systems number fingers with 64-bit addresses. The remainder keeps those apart.
-    uint32_t pointer = FIRST_FINGER + (uint32_t)(e->fingerID % (UINT32_MAX - FIRST_FINGER));
+    uint32_t pointer = FIRST_FINGER + (uint32_t)(e->fingerID % (FIRST_PAD - FIRST_FINGER));
     window_contact(p, op, pointer, e->x * (float)width, e->y * (float)height);
 }
 
-// The one button of an arcade game, held for as long as its key is.
-static void hold_button(Player *p, bool down) {
-    contact(p, down ? OP_DOWN : OP_UP, BUTTON, STAGE_W / 2, STAGE_H / 2);
+// The one button of an arcade game, held for as long as this key or gamepad button is.
+static void hold_button(Player *p, uint32_t pointer, bool down) {
+    contact(p, down ? OP_DOWN : OP_UP, pointer, STAGE_W / 2, STAGE_H / 2);
 }
 
 static void tap(Player *p, uint32_t x, uint32_t y) {
@@ -365,14 +368,15 @@ static void tap_right(Player *p) { tap(p, 615, 290); }
 static void toggle_pause(Player *p) { interact(p, (Request){.op = OP_RENDER}, !p->paused); }
 
 static void on_key(Player *p, const SDL_KeyboardEvent *e) {
-    bool button = REND_ARCADE && (e->key == SDLK_SPACE || e->key == SDLK_UP);
+    uint32_t button = 0;
+    if (REND_ARCADE) button = e->key == SDLK_SPACE ? SPACE_KEY : e->key == SDLK_UP ? UP_KEY : 0;
     if (!e->down) {
-        if (button) hold_button(p, false);
+        if (button) hold_button(p, button, false);
         return;
     }
     // Leave system shortcuts such as Command-H alone.
     if (e->repeat || (e->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return;
-    if (button) hold_button(p, true);
+    if (button) hold_button(p, button, true);
     else if (e->key == SDLK_R) interact(p, (Request){.op = OP_NEW_GAME}, p->paused);
     if (REND_ARCADE) return;
     switch (e->key) {
@@ -386,12 +390,20 @@ static void on_key(Player *p, const SDL_KeyboardEvent *e) {
 
 static void on_pad(Player *p, const SDL_GamepadButtonEvent *e) {
     if (REND_ARCADE) {
-        if (e->button == SDL_GAMEPAD_BUTTON_SOUTH) hold_button(p, e->down);
+        if (e->button != SDL_GAMEPAD_BUTTON_SOUTH) return;
+        // SDL also releases the buttons of an unplugged gamepad. Nobody let go, so off_pad() cancels instead.
+        if (!e->down && !SDL_GamepadConnected(SDL_GetGamepadFromID(e->which))) return;
+        hold_button(p, FIRST_PAD + e->which, e->down);
     } else if (e->down) {
         if (e->button == SDL_GAMEPAD_BUTTON_SOUTH) tap_left(p);
         else if (e->button == SDL_GAMEPAD_BUTTON_EAST) tap_right(p);
         else if (e->button == SDL_GAMEPAD_BUTTON_START) toggle_pause(p);
     }
+}
+
+static void off_pad(Player *p, SDL_JoystickID id) {
+    contact(p, OP_CANCEL, FIRST_PAD + id, OFFSTAGE, OFFSTAGE);
+    SDL_CloseGamepad(SDL_GetGamepadFromID(id));
 }
 
 static void on_event(Player *p, const SDL_Event *e) {
@@ -416,7 +428,7 @@ static void on_event(Player *p, const SDL_Event *e) {
     case SDL_EVENT_FINGER_UP: on_finger(p, &e->tfinger, OP_UP); break;
     case SDL_EVENT_FINGER_CANCELED: on_finger(p, &e->tfinger, OP_CANCEL); break;
     case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
-    case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which)); break;
+    case SDL_EVENT_GAMEPAD_REMOVED: off_pad(p, e->gdevice.which); break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
     case SDL_EVENT_GAMEPAD_BUTTON_UP: on_pad(p, &e->gbutton); break;
     default: break;

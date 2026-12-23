@@ -281,12 +281,15 @@ function readSave(key) {
   return words
 }
 
-/// One button: a press anywhere, black bars included, or Space or the up arrow. R restarts.
-/// The game sees every press at the middle of the stage, for as long as it is held.
+/// One button: a press anywhere, black bars included, Space, the up arrow, or the bottom face button of
+/// a gamepad. R restarts. The game sees every press at the middle of the stage, for as long as it is held.
+/// Whatever can hold a press has its own pointer, so nothing else can end it.
 function attachButton(canvas, { down, up, cancel, blur, restart }) {
   const x = STAGE.width / 2, y = STAGE.height / 2
   const pointerOf = (event) => TOUCH_POINTERS + (event.pointerId & 0xffffff)
-  const isButton = (event) => event.key === " " || event.key === "ArrowUp"
+  const keys = new Map([[" ", KEY_POINTER], ["ArrowUp", KEY_POINTER - 1]])
+  const pads = [] // whether the button was down, by gamepad index
+  let connected = false
 
   canvas.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return
@@ -307,15 +310,42 @@ function attachButton(canvas, { down, up, cancel, blur, restart }) {
 
   window.addEventListener("keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-    const button = isButton(event)
-    if (!button && event.key.toLowerCase() !== "r") return
+    const pointer = keys.get(event.key)
+    if (!pointer && event.key.toLowerCase() !== "r") return
     event.preventDefault()
     if (event.repeat) return
-    if (button) down(KEY_POINTER, x, y)
+    if (pointer) down(pointer, x, y)
     else restart()
   })
-  window.addEventListener("keyup", (event) => { if (isButton(event)) up(KEY_POINTER, x, y) })
-  window.addEventListener("blur", blur)
+  window.addEventListener("keyup", (event) => {
+    const pointer = keys.get(event.key)
+    if (pointer) up(pointer, x, y)
+  })
 
-  return { polling: () => false }
+  const forget = () => pads.fill(true) // a button held on return must be released before it counts
+  window.addEventListener("blur", () => { forget(); blur() })
+  document.addEventListener("visibilitychange", () => { if (document.hidden) forget() })
+  window.addEventListener("gamepadconnected", () => { connected = true })
+
+  return {
+    /// Gamepads have no button events, so they need a poll per frame while there are any.
+    polling: () => connected && document.hasFocus(),
+
+    poll() {
+      const found = navigator.getGamepads()
+      connected = false
+      // The list may shrink when a gamepad goes.
+      for (let i = 0; i < Math.max(found.length, pads.length); i++) {
+        const pad = found[i], pointer = 1 + i // below the keys
+        if (pad) connected = true
+        const pressed = pad?.buttons[0]?.pressed ?? false
+        const before = pads[i] ?? false
+        pads[i] = pressed
+        if (pressed === before) continue
+        if (pressed) down(pointer, x, y)
+        else if (pad) up(pointer, x, y)
+        else cancel(pointer)
+      }
+    },
+  }
 }

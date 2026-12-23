@@ -194,7 +194,8 @@ static void test_input(void) {
     SENT("");
     mouse(true, 345, 290);
     mouse(false, -20, 290);
-    SENT("down 345,290 #1 up off #1");
+    // Off the stage is still on the one button of an arcade game.
+    SENT(REND_ARCADE ? "down 345,290 #1 up 480,270 #1" : "down 345,290 #1 up off #1");
     mouse(true, 345, 290);
     push((SDL_Event){.window = {.type = SDL_EVENT_WINDOW_FOCUS_LOST}});
     mouse(false, 345, 290);
@@ -209,7 +210,7 @@ static void test_input(void) {
     finger(SDL_EVENT_FINGER_UP, SCREEN, 0x7f0000001000, 615, 290);
     SENT("");
     finger(SDL_EVENT_FINGER_CANCELED, SCREEN, 0, 345, 290);
-    SENT("cancel 345,290 #4");
+    SENT("cancel 345,290 #5");
 
     uint32_t taps = player.frame[TAPS];
     key(SDLK_R, true);
@@ -221,7 +222,7 @@ static void test_input(void) {
     key(SDLK_UP, true);
     push((SDL_Event){.key = {.type = SDL_EVENT_KEY_DOWN, .key = SDLK_UP, .down = true, .repeat = true}});
     key(SDLK_UP, false);
-    SENT("down 480,270 #3 up 480,270 #3 down 480,270 #3 up 480,270 #3");
+    SENT("down 480,270 #3 up 480,270 #3 down 480,270 #4 up 480,270 #4");
     key(SDLK_LEFT, true);
     key(SDLK_H, true);
     key(SDLK_ESCAPE, true);
@@ -253,6 +254,100 @@ static void test_input(void) {
         SENT("down 5,5 #1 up 5,5 #1 draw");
         CHECK(player.paused == !i);
     }
+}
+
+static void test_bars(void) {
+    boot();
+    sent[0] = '\0';
+    CHECK(SDL_SetWindowSize(player.window, STAGE_W, STAGE_H * 2)); // Bars above and below.
+    mouse(true, 480, 5);
+    mouse(false, 480, 5);
+    finger(SDL_EVENT_FINGER_DOWN, SCREEN, 0, 480, 5);
+    finger(SDL_EVENT_FINGER_UP, SCREEN, 0, 480, 5);
+    SENT(REND_ARCADE ? "down 480,270 #1 up 480,270 #1 down 480,270 #5 up 480,270 #5" : "");
+    mouse(true, 345, STAGE_H / 2 + 290);
+    mouse(false, 345, STAGE_H / 2 + 290);
+    SENT("down 345,290 #1 up 345,290 #1");
+    CHECK(SDL_SetWindowSize(player.window, STAGE_W, STAGE_H));
+}
+
+// Gamepads are SDL virtual devices, so SDL makes their events, including those of an unplugged one.
+static void pump(void) {
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) on_event(&player, &event);
+}
+
+static SDL_JoystickID attach(void) {
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.name = "Rend test pad";
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+    SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+    CHECK(id);
+    pump();
+    CHECK(SDL_GetGamepadFromID(id)); // Only the player opens gamepads.
+    return id;
+}
+
+static void unplug(SDL_JoystickID id) {
+    CHECK(SDL_DetachVirtualJoystick(id));
+    pump();
+    CHECK(!SDL_GetGamepadFromID(id));
+}
+
+static void south(SDL_JoystickID id, bool down) {
+    SDL_Joystick *joystick = SDL_GetGamepadJoystick(SDL_GetGamepadFromID(id));
+    CHECK(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, down));
+    pump();
+}
+
+static void test_gamepads(void) {
+    boot();
+    SDL_JoystickID first = attach(), second = attach();
+    sent[0] = '\0';
+#if REND_ARCADE
+    char expected[128];
+    south(first, true);
+    pump();
+    south(first, false);
+    snprintf(expected, sizeof expected, "down 480,270 #%u up 480,270 #%u", FIRST_PAD + first, FIRST_PAD + first);
+    SENT(expected); // Holding does not repeat.
+
+    // Nothing else ends the press, and unplugging its own gamepad cancels it.
+    south(first, true);
+    key(SDLK_SPACE, true);
+    key(SDLK_SPACE, false);
+    south(second, true);
+    south(second, false);
+    south(second, true);
+    unplug(second);
+    CHECK(player.frame[HELD_POINTER] == FIRST_PAD + first);
+    sent[0] = '\0';
+    unplug(first);
+    snprintf(expected, sizeof expected, "cancel off #%u", FIRST_PAD + first);
+    SENT(expected);
+    CHECK(!player.frame[HELD_POINTER]);
+
+    // Nor does a gamepad, or the other key, end the press of a key.
+    first = attach();
+    key(SDLK_SPACE, true);
+    key(SDLK_UP, true);
+    key(SDLK_UP, false);
+    south(first, true);
+    unplug(first);
+    CHECK(player.frame[HELD_POINTER] == SPACE_KEY);
+    key(SDLK_SPACE, false);
+    CHECK(!player.frame[HELD_POINTER]);
+#else
+    south(first, true);
+    SENT("down 345,290 #2 up 345,290 #2");
+    unplug(first);
+    unplug(second);
+    SENT("");
+#endif
 }
 
 static void test_clock(void) {
@@ -415,11 +510,18 @@ int main(int argc, char **argv) {
     saves = argv[1];
     SDL_SetHintWithPriority(SDL_HINT_VIDEO_DRIVER, "dummy", SDL_HINT_OVERRIDE);
     SDL_SetLogPriorities(SDL_LOG_PRIORITY_CRITICAL); // The refusals here are deliberate.
-    if (!SDL_Init(SDL_INIT_VIDEO)) return fprintf(stderr, "native-player: %s\n", SDL_GetError()), 1;
+    // Virtual gamepads only, and SDL drops their presses without focus, which this process never has.
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_HIDAPI, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_IOKIT, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_MFI, "0", SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1", SDL_HINT_OVERRIDE);
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) return fprintf(stderr, "native-player: %s\n", SDL_GetError()), 1;
     player.window = SDL_CreateWindow("native-player", STAGE_W, STAGE_H, SDL_WINDOW_RESIZABLE);
     CHECK(player.window);
 
     test_input();
+    test_bars();
+    test_gamepads();
     test_clock();
     test_saves();
     test_broken_saves();
