@@ -1,0 +1,66 @@
+{
+  "long_events": 2400,
+  "record_process": {
+    "samples": 20,
+    "p50_ms": 8.842,
+    "p95_ms": 9.82,
+    "max_ms": 10.089
+  },
+  "replay_process": {
+    "samples": 20,
+    "p50_ms": 9.118,
+    "p95_ms": 9.873,
+    "max_ms": 10.36
+  },
+  "replay_100_process": {
+    "samples": 5,
+    "p50_ms": 34.886,
+    "p95_ms": 35.248,
+    "max_ms": 35.248
+  },
+  "warm_observe": {
+    "samples": 1000,
+    "p50_ms": 0.028,
+    "p95_ms": 0.075,
+    "max_ms": 0.226
+  },
+  "warm_tap": {
+    "samples": 1000,
+    "p50_ms": 0.03,
+    "p95_ms": 0.083,
+    "max_ms": 0.215
+  },
+  "warm_reply": {
+    "samples": 1000,
+    "p50_ms": 0.027,
+    "p95_ms": 0.074,
+    "max_ms": 0.484
+  },
+  "warm_observe_tap_reply": {
+    "samples": 1000,
+    "p50_ms": 0.09,
+    "p95_ms": 0.217,
+    "max_ms": 0.615
+  },
+  "open_ms": 3.463,
+  "warm_replay_1": {
+    "samples": 100,
+    "p50_ms": 0.401,
+    "p95_ms": 0.492,
+    "max_ms": 1.252
+  },
+  "warm_replay_100": {
+    "samples": 20,
+    "p50_ms": 24.138,
+    "p95_ms": 26.149,
+    "max_ms": 27.341
+  },
+  "explore_process": {
+    "seed": 42,
+    "trials": 1000000,
+    "events": 22847604,
+    "commands": 2020903,
+    "elapsed_ms": 632.746,
+    "trials_per_second": 1580412
+  }
+}

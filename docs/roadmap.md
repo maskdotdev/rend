@@ -2,7 +2,7 @@
 
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)
 
-**First deliverable.** A developer can change a targeting rule in Blood, see it reload in the actual game, replay a reported tap, and show why the fix works. Keep the first world small enough to rerun constantly.
+**Milestone 1 works headlessly.** [Play, discover, replay, and retry](playtesting.md) using a single Blood sample. [Evidence and limits](milestone-1.md) cover the native build, portable paths, and a separate agent checking a fix. Milestone 0 has open platform questions. The next visible deliverable is the same game running in a real window with hot reload.
 
 The stages below depend on evidence. Several can overlap. Estimates should follow measurements of the first working session, the toolchain, and the target devices.
 
@@ -39,6 +39,8 @@ Those are rules for this fixture. A game can choose different gesture policies a
 
 ### 0. Establish the toolchain
 
+**Partially verified.** The compiler and test dependency are pinned. The native sample, WebAssembly comparisons, and desktop interpreter workload run locally. Mobile budgets, platform packaging, controlled module replacement, and private console support remain open.
+
 The [isolated Blood probe](blood-feasibility.md) covers a single pure rule. Reproduce it in a clean environment. Lock Blood, libraries, target profiles, and tools. Keep a known working compiler, track upstream defects with small reproductions, and rerun the corpus before upgrading.
 
 - Check the compiler's support for the actual libraries, effects, generation, debugging, and target exports the session needs. Verify interop with explicit buffers, traps, missing exports, denied imports, memory limits, and failure recovery.
@@ -48,6 +50,8 @@ The [isolated Blood probe](blood-feasibility.md) covers a single pure rule. Repr
 **Exit** when a second developer can reproduce the small case and the team knows which execution path to try on each public target. If the interpreted game layer misses budget, measure batching, data layout, compilation settings, and reusable native operations. Preserve Blood game sources and retain a fully bundled route where required. Revisit a missing compiler target before investing in an unsupported export.
 
 ### 1. Make an incident runnable
+
+**Verified for Targets.** Run `./tools/check --full` and `./tools/check-wasm --all-cursors` to repeat the checks. The game and the two rules are linked into the CLI. Portable comparison uses the same source. A packaged historical build loader comes later.
 
 Implement the [session interface](architecture.md#choose-a-small-session-interface) without a window. Run the two-target case, apply a covering panel between press and release, disconnect and reconnect, and inject a delayed response. Record complete events and interaction geometry. Expose inspect, step, seek, explain, and retry through a versioned command protocol.
 

@@ -4,7 +4,7 @@
 
 **Recommendation.** Start with a native Blood host and one Blood game source. Test both a linked game and a replaceable WebAssembly build of that source. Use Blood's verification tools to find failures and Rend's session to preserve them as playable regressions. Keep the portable execution path provisional until it handles real state, UI, and the frame budget on a modest phone.
 
-These are local observations from December 23, 2026. The experiment used a synthetic two-button control, no Fractara code or player data, and no network update. The commands on this page were run with Blood. The proposed `rend` commands elsewhere still need implementation.
+These are local observations from December 23, 2026. The experiment used a synthetic two-button control, no Fractara code or player data, and no network update. The commands on this page were run with Blood. This page records the early probe. The [working CLI](playtesting.md) and [milestone report](milestone-1.md) now cover a stateful sample and larger workloads.
 
 ## Why a Blood token and a game case both matter
 

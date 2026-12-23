@@ -2,7 +2,7 @@
 
 [Plan](../README.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Roadmap](roadmap.md)
 
-The game author should be able to make a new enemy, change an input rule, and test both without touching a platform project. The same sources must run with a window, in the browser, on mobile, and with no display. This is the proposed design. The [Blood experiment](blood-feasibility.md) tests one piece of it.
+The game author should be able to make a new enemy, change an input rule, and test both without touching a platform project. The same sources must run with a window, in the browser, on mobile, and with no display. This page describes the intended runtime. Today the [interaction core](../engine/src/interaction.blood) owns presentation and contact routing, the [sample](../examples/targets/src/world.blood) owns state and commands, and the [driver](playtesting.md) owns time, inputs, and history. The [portable check](milestone-1.md) calls the same game through a bounded buffer.
 
 ## What ships and what stays on the development machine
 

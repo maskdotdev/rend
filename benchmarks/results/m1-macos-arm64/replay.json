@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "ok": true,
+  "correct": true,
+  "within_budget": true,
+  "ticks": 1800,
+  "events": 2400,
+  "commands": 240,
+  "digest": "6351015843883356278",
+  "encoded_bytes": 597215,
+  "capture": {
+    "ns": 1939625,
+    "heap_allocs": 52,
+    "heap_bytes": 1341940
+  },
+  "encode": {
+    "ns": 516250,
+    "heap_allocs": 1,
+    "heap_bytes": 597223
+  },
+  "decode": {
+    "ns": 2328667,
+    "heap_allocs": 115,
+    "heap_bytes": 2405630
+  },
+  "warmups": 3,
+  "samples_ns": [
+    318666,
+    318791,
+    318792,
+    323166,
+    318708,
+    318625,
+    333625,
+    334416,
+    315500,
+    314417,
+    314041,
+    314000,
+    314167,
+    379750,
+    319375,
+    314208,
+    314542,
+    314041,
+    313958,
+    314333,
+    313708,
+    313958,
+    313875,
+    313875,
+    314042,
+    314125,
+    313834,
+    313959,
+    314625,
+    312417
+  ],
+  "single": {
+    "p50_ns": 314208,
+    "p95_ns": 334416,
+    "p99_ns": 379750,
+    "max_ns": 379750
+  },
+  "single_total": {
+    "ns": 9566541,
+    "heap_allocs": 60,
+    "heap_bytes": 2307360
+  },
+  "repeats": 100,
+  "batch": {
+    "ns": 24847125,
+    "heap_allocs": 2,
+    "heap_bytes": 76912
+  },
+  "batch_events_per_second": 9659065,
+  "single_p95_limit_ns": 1000000000,
+  "batch_limit_ns": 15000000000,
+  "control_failure": 3
+}

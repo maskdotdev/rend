@@ -1,0 +1,3 @@
+ok: built guest.run -> .rend/targets.wasm
+rejected 20 bad batches: empty input=1, partial checkpoint=1, missing last word=1, extra last word=1, short output=1, version=2, zero scale=3, rule=3, count past the buffer=1, count past the limit=1, event kind=5, event boolean=5, stray event field=5, time going backwards=6, unexpected reply=7, checkpoint boolean=4, hold without a frame=4, hold while suspended=4, pending without a request=4, exhausted request ids=4
+ok: 27 cases and 7332 events match native, 7359 restores (2190 held, 4005 pending)

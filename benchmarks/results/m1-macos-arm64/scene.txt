@@ -1,0 +1,39 @@
+static Blood against WAMR 2.4.6 interpreter: 768 actors, 64 combat events per tick, seed 1234
+Each call plays a whole batch without a display: it creates and spawns a new world, runs every tick,
+hashes the final state and, with draw on, writes packets for the final frame only.
+Times are wall-clock microseconds per call, not per tick, on one machine with other load and CPU
+frequency uncontrolled. Differences between rows within their spread are noise.
+
+first use, 50 new processes per engine                      native                  wasm
+  microseconds                                      p50        p95        p50        p95  p50 ratio
+  read .wasm file, usually from OS cache              -          -     70.583    144.084          -
+  start WAMR, load module, get buffers                -          -   1612.125   2122.458          -
+  first call, 1 tick, draw on, no copies         72.667    140.750    221.334    333.708       3.0x
+  The first call includes fresh world setup and the final digest. It excludes process startup, file
+  reads and WAMR startup.
+
+exact output comparison
+1 tick: 0 busy HUD activations, 10 glyphs, state 99458388a3dff803, output checksum 68cf8bd0a63ce4f8
+30 ticks: 12 busy HUD activations, 382 glyphs, state 0fe822f1172ae406, output checksum f9dfdcd3759cea65
+1800 ticks: 640 busy HUD activations, 30638 glyphs, state 40c1215fbaecb514, output checksum d11be065db6e0912
+6 malformed requests: same nonzero codes, output untouched
+
+warm, 1 tick per call, 100 samples                          native                  wasm
+  microseconds                                      p50        p95        p50        p95  p50 ratio
+  whole call, draw off                           10.542     12.375    165.708    229.750      15.7x
+  whole call, draw on                            12.125     13.541    201.542    294.958      16.6x
+  draw on, plus wasm copies in and out           12.125     13.541    201.583    250.625      16.6x
+
+warm, 30 ticks per call, 100 samples                        native                  wasm
+  microseconds                                      p50        p95        p50        p95  p50 ratio
+  whole call, draw off                           78.792    121.750   2033.708   2566.500      25.8x
+  whole call, draw on                            79.791    135.167   2100.958   2564.042      26.3x
+  draw on, plus wasm copies in and out           79.791    135.167   2089.750   2591.834      26.2x
+
+one buffer copy, 100 means of 256                           native                  wasm
+  microseconds                                      p50        p95        p50        p95  p50 ratio
+  request in, 272 bytes                               -          -      0.007      0.007          -
+  final read, summary only, 32 bytes                  -          -      0.002      0.003          -
+  final read, with packets, 12320 bytes               -          -      0.223      0.233          -
+
+ok: every native and wasm output matched

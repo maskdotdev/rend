@@ -4,6 +4,10 @@
 
 **Every failure should leave something another agent can run.** The game defines what must be true. Blood searches for violations. Rend supplies real game sessions, records concrete events, and explains the first difference. Replaying an incident and checking a fix answer different questions.
 
+## Run the checks today
+
+Use `./rend test` while editing, `./rend explore --seed 42 --trials 10000` to vary the play, and `./rend play` for an agent that chooses its next input based on the response. `./tools/check --full` adds uncached Blood tests, generated schedules in the VM, guarded release tests, and an external command-line player. The [playtesting guide](playtesting.md) gives exact commands and verdicts. The [milestone report](milestone-1.md) separates the current sample from the production design below.
+
 ## One bug through four lenses
 
 Suppose a player presses the second of two overlapping targets. The UI closes normally, but the outgoing command names the first target.
