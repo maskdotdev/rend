@@ -7,9 +7,12 @@ export const MAX_MODULE_BYTES = 8 * 1024 * 1024;
 
 const STATE_WORDS = 32;
 const STATE_IN_INPUT = 8;
-const SCHEMA = 1;
-const [HELP, SUSPENDED] = [6, 10];
-const [COUNT, COMMAND, PAUSE, RESERVED, DRAWS] = [32, 34, 35, 36, 40];
+const FIXED_STAGE = 1; // schema of games on the 960 x 540 stage
+const DYNAMIC_STAGE = 3; // schema of games that report their own stage size
+const [TICK, HELD, HELD_POINTER, HELP, SUSPENDED] = [1, 4, 5, 6, 10];
+const [COUNT, ACTIVATED, COMMAND, PAUSE, STAGE, DRAWS] = [32, 33, 34, 35, 36, 40];
+const MAX_STAGE_SIDE = 4096;
+const RESIZE = 9;
 const DRAW_WORDS = 12;
 const MAX_DRAWS = 1024;
 const [SPRITE, RING, LAST_KIND] = [1, 4, 5];
@@ -221,14 +224,24 @@ export function checkOutput(output) {
 /** Checks the words before the draws, except the draw count. */
 function checkHeader(output) {
   if (output[0] === 0) throw new Error("game reported success without a checkpoint");
-  if (output[0] !== SCHEMA) {
-    throw refusal(RESTART, `restart required: checkpoint schema is ${output[0]}, expected ${SCHEMA}`);
+  const dynamic = output[0] === DYNAMIC_STAGE;
+  if (!dynamic && output[0] !== FIXED_STAGE) {
+    throw refusal(RESTART,
+      `restart required: checkpoint schema is ${output[0]}, expected ${FIXED_STAGE} or ${DYNAMIC_STAGE}`);
   }
-  if (output[HELP] > 1) throw new Error(`help flag is ${output[HELP]}, expected 0 or 1`);
+  // With a dynamic stage, the help word belongs to the game.
+  if (!dynamic && output[HELP] > 1) throw new Error(`help flag is ${output[HELP]}, expected 0 or 1`);
   if (output[SUSPENDED] > 1) throw new Error(`suspended flag is ${output[SUSPENDED]}, expected 0 or 1`);
-  if (output[COMMAND] > 2) throw new Error(`unknown game command ${output[COMMAND]}`);
+  if (output[COMMAND] > (dynamic ? 0xffff : 2)) throw new Error(`unknown game command ${output[COMMAND]}`);
   if (output[PAUSE] > 1) throw new Error(`pause request is ${output[PAUSE]}, expected 0 or 1`);
-  for (let i = RESERVED; i < DRAWS; i += 1) {
+  if (dynamic) {
+    const width = output[STAGE];
+    const height = output[STAGE + 1];
+    if (width < 1 || width > MAX_STAGE_SIDE || height < 1 || height > MAX_STAGE_SIDE) {
+      throw new Error(`stage ${width} x ${height} is outside 1 to ${MAX_STAGE_SIDE}`);
+    }
+  }
+  for (let i = dynamic ? STAGE + 2 : STAGE; i < DRAWS; i += 1) {
     if (output[i] !== 0) throw new Error(`reserved word ${i} is ${output[i]}, expected 0`);
   }
 }
@@ -266,11 +279,37 @@ function checkDraw(output, index) {
   }
 }
 
-/** A render without ticks or an operation must return the supplied state. A zero schema asks for a new game. */
+/**
+ * A render without ticks or an operation must return the supplied state. A resize may only change
+ * game-owned words and cancel a press. A zero schema asks for a new game.
+ */
 export function checkRender(input, output) {
-  if (input[1] !== 0 || input[2] !== 0 || input[STATE_IN_INPUT] === 0) return;
+  const schema = input[STATE_IN_INPUT];
+  if (schema === 0) return;
+  if (output[0] !== schema) {
+    throw refusal(RESTART, `restart required: checkpoint schema changed from ${schema} to ${output[0]}`);
+  }
+  if (input[1] !== 0) return;
+  if (input[2] === RESIZE) checkResize(input, output);
+  if (input[2] !== 0) return;
   for (let i = 0; i < STATE_WORDS; i += 1) {
     const before = input[STATE_IN_INPUT + i];
     if (output[i] !== before) throw new Error(`render changed state word ${i} from ${before} to ${output[i]}`);
+  }
+}
+
+function checkResize(input, output) {
+  const kept = (word) => output[word] === input[STATE_IN_INPUT + word];
+  for (const word of [TICK, SUSPENDED]) {
+    if (!kept(word)) {
+      throw new Error(`resize changed state word ${word} from ${input[STATE_IN_INPUT + word]} to ${output[word]}`);
+    }
+  }
+  const cancelled = output[HELD] === 0 && output[HELD_POINTER] === 0;
+  if (!cancelled && !(kept(HELD) && kept(HELD_POINTER))) {
+    throw new Error("resize changed the held press without cancelling it");
+  }
+  if (output[ACTIVATED] !== 0 || output[COMMAND] !== 0 || output[PAUSE] !== 0) {
+    throw new Error("resize activated a control, issued a command or requested a pause");
   }
 }

@@ -2,8 +2,6 @@
 
 import { stageViewport } from "./renderer.mjs"
 
-const STAGE_WIDTH = 960
-const STAGE_HEIGHT = 540
 const OFFSTAGE = 0xffffffff
 const EDGE_SLACK = 1 / 1024 // framebuffer pixels, absorbs rounding of positions exactly on an edge
 
@@ -24,9 +22,17 @@ const KEYS = new Map([
   ["r", "restart"],
 ])
 
+// Games with a dynamic stage get most keys as uppercase ASCII codes and decide what they mean.
+const DYNAMIC_KEYS = new Map([
+  ...Array.from("bapict12", (key) => [key, key.toUpperCase().charCodeAt(0)]),
+  ["escape", 27], ["enter", 13],
+  [" ", "pause"], [".", "step"], ["h", "help"], ["r", "restart"],
+])
+
 /// `gl` is the canvas's context, which knows the real framebuffer size.
-/// `controls` has left, right, pause, step, help, restart, down, up, cancel, blur and wake.
-export function attachInput(canvas, gl, controls) {
+/// `stage` is live. It has the logical size on screen, and `dynamic` when the game chose it.
+/// `controls` has left, right, pause, step, help, restart, shortcut, down, up, cancel, blur and wake.
+export function attachInput(canvas, gl, stage, controls) {
   const listeners = new AbortController()
   const contacts = new Set() // browser pointer IDs currently pressed on the canvas
   const pads = [] // last seen button bits by gamepad index
@@ -39,12 +45,12 @@ export function attachInput(canvas, gl, controls) {
   const locate = (event) => {
     const box = canvas.getBoundingClientRect()
     const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight
-    const stage = stageViewport(width, height)
+    const view = stageViewport(width, height, stage.width, stage.height)
     // From here in framebuffer pixels, inside the area the renderer fills.
-    const x = (event.clientX - box.left) * width / box.width - stage.left + EDGE_SLACK
-    const y = (event.clientY - box.top) * height / box.height - stage.top + EDGE_SLACK
-    if (!(x >= 0 && x < stage.width && y >= 0 && y < stage.height)) return null
-    return { x: Math.floor(x * STAGE_WIDTH / stage.width), y: Math.floor(y * STAGE_HEIGHT / stage.height) }
+    const x = (event.clientX - box.left) * width / box.width - view.left + EDGE_SLACK
+    const y = (event.clientY - box.top) * height / box.height - view.top + EDGE_SLACK
+    if (!(x >= 0 && x < view.width && y >= 0 && y < view.height)) return null
+    return { x: Math.floor(x * stage.width / view.width), y: Math.floor(y * stage.height / view.height) }
   }
 
   listen(canvas, "pointerdown", (event) => {
@@ -75,11 +81,14 @@ export function attachInput(canvas, gl, controls) {
 
   listen(window, "keydown", (event) => {
     if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return
-    const control = KEYS.get(event.key.toLowerCase())
+    const key = event.key.toLowerCase()
+    const control = (stage.dynamic ? DYNAMIC_KEYS : KEYS).get(key)
     if (!control) return
-    if (control === "pause" && event.target.closest?.("button, a")) return // Space presses it
+    if ((key === " " || key === "enter") && event.target.closest?.("button, a")) return // the key presses it
     event.preventDefault()
-    if (!event.repeat) controls[control]()
+    if (event.repeat) return
+    if (typeof control === "number") controls.shortcut(control)
+    else controls[control]()
   })
 
   const forget = () => {
@@ -110,8 +119,9 @@ export function attachInput(canvas, gl, controls) {
         const pressed = now & ~(pads[i] ?? 0)
         pads[i] = now
         if (pad) connected = true
-        if (pressed & LEFT) controls.left()
-        if (pressed & RIGHT) controls.right()
+        // These tap fixed positions, which mean nothing on a dynamic stage.
+        if (pressed & LEFT && !stage.dynamic) controls.left()
+        if (pressed & RIGHT && !stage.dynamic) controls.right()
         if (pressed & START) controls.pause()
       }
     },

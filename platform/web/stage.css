@@ -15,15 +15,12 @@ body { margin: 0; overflow: hidden; }
   inset: 0;
   display: grid;
   place-content: center;
-  justify-items: center;
-  gap: 12px;
   background: #090e29;
   color: #fce6bc;
   font: 700 14px/1.4 ui-monospace, monospace;
   letter-spacing: .28em;
   pointer-events: none;
 }
-#loading img { width: 46px; }
 #notice {
   position: fixed;
   inset: auto max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));

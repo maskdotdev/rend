@@ -7,6 +7,7 @@ import { createRenderer } from "./renderer.mjs"
 
 const ABI = 2
 const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, NEW_GAME = 4, HELP = 5, SUSPEND = 6, RESUME = 7
+const RESIZE = 9, SHORTCUT = 10 // only for a dynamic stage, like 8, which only scripts send
 
 const INPUT_WORDS = 40
 const HEADER_WORDS = 8
@@ -17,6 +18,12 @@ const DRAWS = 32
 const ACTIVATED = 33
 const COMMAND = 34
 const PAUSE_REQUEST = 35
+const STAGE_WIDTH = 36
+const STAGE_HEIGHT = 37
+
+const DYNAMIC_STAGE = 3 // schema of games that report their own stage size
+const WIDE = [960, 540] // also the fixed stage of every other game
+const TALL = [390, 844]
 
 const ANY_TICK = 0xffffffff
 const MAX_TICKS = 8
@@ -31,8 +38,11 @@ const LEFT_X = 345, RIGHT_X = 615, TARGET_Y = 290
 const LOAD_TIMEOUT_MS = 10000
 const CONTEXT_LOST = "WebGL context lost"
 const REVISION = /^[0-9a-f]{16}$/
+const WISPWAKE_LABEL = "Wispwake. Repeat the lights by tapping the spirits. A and D play, H opens help, Space pauses."
+const FRACTARA_LABEL = "Fractara. T selects a foe, B throws Bolas, A attacks, P picks up, I opens Items, " +
+  "1 and 2 choose, H opens help, Space pauses."
 const CALL_LIMITS = Object.entries({
-  id: ANY_TICK, ticks: MAX_TICKS, op: RESUME, x: ANY_TICK, y: ANY_TICK,
+  id: ANY_TICK, ticks: MAX_TICKS, op: SHORTCUT, x: ANY_TICK, y: ANY_TICK,
   pointer: ANY_TICK, expected: ANY_TICK, paused: 2, capture: 1,
 })
 
@@ -51,6 +61,7 @@ export function start(canvas, report, startPaused = false) {
 
   const input = new Uint32Array(INPUT_WORDS)
   const state = new Uint32Array(STATE_WORDS) // the last presented checkpoint, zeros to boot
+  const stage = { dynamic: false, width: WIDE[0], height: WIDE[1] } // of the last presented frame
   let game = null
   let manifest = null
   let paused = startPaused || new URLSearchParams(location.search).get("paused") === "1" ? 1 : 0
@@ -61,6 +72,7 @@ export function start(canvas, report, startPaused = false) {
   let halted = false // the clock hit an error, wait for a frame that works
   let owed = false // a release could not be delivered, cancel when possible
   let away = false // the game accepted a suspend for a hidden page, resume it when shown
+  let turned = false // the stage does not suit the window's orientation, fit it before the next paint
   let destroyed = false
 
   let raf = 0
@@ -109,6 +121,8 @@ export function start(canvas, report, startPaused = false) {
     activated = hit
     command = emitted
     if (op === NEW_GAME) restartClock()
+    // A new game may start wide, and a suspended one may have refused to turn.
+    if (op === NEW_GAME || op === RESUME) turned = misfit()
     if (pause !== paused || halted) {
       paused = pause
       halted = false
@@ -120,6 +134,9 @@ export function start(canvas, report, startPaused = false) {
 
   function keep(output) {
     for (let i = 0; i < STATE_WORDS; i++) state[i] = output[i]
+    stage.dynamic = output[0] === DYNAMIC_STAGE
+    stage.width = stage.dynamic ? output[STAGE_WIDTH] : WIDE[0]
+    stage.height = stage.dynamic ? output[STAGE_HEIGHT] : WIDE[1]
   }
 
   function receipt(id, output) {
@@ -141,7 +158,7 @@ export function start(canvas, report, startPaused = false) {
   function retitle() {
     if (!manifest) return
     const mode = halted ? " error" : paused ? " paused" : ""
-    document.title = `Wispwake ${manifest.revision}${mode}`
+    document.title = `${stage.dynamic ? "Fractara | Rend |" : "Wispwake"} ${manifest.revision}${mode}`
   }
 
   const fail = (error) => console.error("rend:", error)
@@ -151,7 +168,7 @@ export function start(canvas, report, startPaused = false) {
   const running = () => !paused && !state[SUSPENDED]
 
   const active = () =>
-    game && ready && !halted && !document.hidden && (owed || away || running() || devices.polling())
+    game && ready && !halted && !document.hidden && (owed || away || turned || running() || devices.polling())
 
   /// The next clock frame only records its time.
   function restartClock() {
@@ -179,6 +196,7 @@ export function start(canvas, report, startPaused = false) {
           away = false
           tell(output)
         }
+        if (turned) fit()
         if (devices.polling()) devices.poll()
         if (game && ready) advanceClock(now)
       }
@@ -208,19 +226,36 @@ export function start(canvas, report, startPaused = false) {
   // Local input
 
   /// `perform` returns the frame to report. A failed input never leaves a contact held.
+  /// Returns whether the game accepted it.
   function interact(perform, releases = false) {
-    if (!game) return
+    if (!game) return false
     if (!ready) {
       owed ||= releases
-      return
+      return false
     }
+    let accepted = false
     try {
       tell(perform())
+      accepted = true
     } catch (error) {
       owed = true
       fail(error)
     }
     wake()
+    return accepted
+  }
+
+  // The browser may cap the framebuffer, so its actual size decides.
+  const isTall = () => gl.drawingBufferWidth < gl.drawingBufferHeight
+  const misfit = () => stage.dynamic && isTall() !== (stage.width < stage.height)
+
+  /// Offers the game the stage for the window's orientation. Returns whether that drew a frame.
+  /// A game that refuses keeps its old stage, letterboxed.
+  function fit() {
+    turned = false
+    if (!misfit()) return false
+    const [width, height] = isTall() ? TALL : WIDE
+    return interact(() => advance(0, RESIZE, width, height))
   }
 
   function tap(x) {
@@ -232,13 +267,14 @@ export function start(canvas, report, startPaused = false) {
 
   const cancel = () => interact(() => advance(0, CANCEL), true)
 
-  const devices = attachInput(canvas, gl, {
+  const devices = attachInput(canvas, gl, stage, {
     left: () => tap(LEFT_X),
     right: () => tap(RIGHT_X),
     pause: () => interact(() => advance(0, RENDER, 0, 0, 0, paused ^ 1)),
     step: () => { if (paused) interact(() => advance(1, RENDER)) },
     help: () => interact(() => advance(0, HELP)),
     restart: () => interact(() => advance(0, NEW_GAME)),
+    shortcut: (code) => interact(() => advance(0, SHORTCUT, code)),
     down: (pointer, x, y) => interact(() => advance(0, DOWN, x, y, pointer)),
     up: (pointer, x, y) => interact(() => advance(0, UP, x, y, pointer), true),
     // Another finger's cancellation must not drop the held one.
@@ -292,6 +328,7 @@ export function start(canvas, report, startPaused = false) {
     canvas.width = width // this clears the canvas, so draw again before it is shown
     canvas.height = height
     if (!game || !ready) return
+    if (fit() || !ready) return
     try {
       advance(0, RENDER)
     } catch (error) {
@@ -354,6 +391,7 @@ export function start(canvas, report, startPaused = false) {
       began = performance.now()
       output = code.value.frame(request(0, RENDER, 0, 0, 0, ANY_TICK, paused))
       if (manifest && !preserves(output)) throw new Error("restart required")
+      checkStage(candidate, output)
       committing = true
       candidate.commit()
       paint(output)
@@ -375,12 +413,21 @@ export function start(canvas, report, startPaused = false) {
     command = output[COMMAND]
     ready = true
     halted = false
+    turned = misfit() // the resize reports itself, after this receipt
     retitle()
+    canvas.ariaLabel = stage.dynamic ? FRACTARA_LABEL : WISPWAKE_LABEL
     const frame = receipt(id, output)
     retired?.destroy()
     if (last >= 0) last += performance.now() - began // the swap itself is not game time
     wake()
     return frame
+  }
+
+  /// The shaders and the game must agree on who sizes the stage.
+  function checkStage(candidate, output) {
+    const dynamic = output[0] === DYNAMIC_STAGE
+    if (dynamic && !candidate.dynamicStage) throw new Error("uniform uStage is missing or unused")
+    if (!dynamic && candidate.dynamicStage) throw new Error("unexpected uniform uStage, the host cannot supply it")
   }
 
   function preserves(output) {
@@ -403,6 +450,7 @@ export function start(canvas, report, startPaused = false) {
     ready = true
     if (!game) return
     advance(0, RENDER)
+    turned = misfit() // the window may have turned meanwhile
     wake()
   }
 
@@ -416,10 +464,12 @@ export function start(canvas, report, startPaused = false) {
         const value = message[name]
         if (!Number.isInteger(value) || value < 0 || value > limit) throw new Error(`invalid ${name}`)
       }
+      if (message.op > RESUME && !stage.dynamic) throw new Error("invalid op")
       if (!game) throw new Error("no revision loaded")
       // The browser fires contextrestored before our textures are ready. Wait
       // for that rebuild so the next command sees the restored checkpoint.
       if (!ready && renderer) await queue
+      if (ready && turned) fit() // a hidden page has no next paint
       if (!ready) throw new Error(CONTEXT_LOST)
       const { id, ticks, op, x, y, pointer, expected, capture } = message
       const pause = message.paused === 2 ? paused : message.paused

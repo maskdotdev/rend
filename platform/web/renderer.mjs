@@ -5,6 +5,7 @@ const STAGE_WIDTH = 960;
 const STAGE_HEIGHT = 540;
 const TICK_WORD = 1;
 const COUNT_WORD = 32;
+const STAGE_WORD = 36; // Width, then height. Read only for shaders with uStage.
 const PACKET_START = 40;
 const PACKET_WORDS = 12;
 const PACKET_BYTES = PACKET_WORDS * 4;
@@ -21,15 +22,16 @@ const SHADER_PREFIX = "#version 300 es\nprecision highp float;\nprecision highp 
 const PREFIX_LINES = 3;
 const ATTRIBUTES = ["aRect", "aSource", "aStyle"]; // Index is the bound location.
 const UNIFORMS = ["uLake", "uAtlas", "uTime", "uMaterial"];
+const STAGE_UNIFORM = "uStage"; // Optional. Shaders without it draw the 960 x 540 stage.
 
 const LAKE_UNIT = 0;
 const ATLAS_UNIT = 1;
 const UPLOAD_UNIT = 2; // Staging never disturbs the textures bound for drawing.
 
 // The stage inside a framebuffer, in pixels from the top left. An odd spare pixel goes right or below.
-export function stageViewport(bufferWidth, bufferHeight) {
-  const width = Math.max(1, Math.min(bufferWidth, Math.floor(bufferHeight * STAGE_WIDTH / STAGE_HEIGHT)));
-  const height = Math.max(1, Math.min(bufferHeight, Math.floor(bufferWidth * STAGE_HEIGHT / STAGE_WIDTH)));
+export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDTH, stageHeight = STAGE_HEIGHT) {
+  const width = Math.max(1, Math.min(bufferWidth, Math.floor(bufferHeight * stageWidth / stageHeight)));
+  const height = Math.max(1, Math.min(bufferHeight, Math.floor(bufferWidth * stageHeight / stageWidth)));
   return { left: (bufferWidth - width) >> 1, top: (bufferHeight - height) >> 1, width, height };
 }
 
@@ -145,11 +147,14 @@ export function createRenderer(canvas) {
 
     const uniforms = activeInputs(gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS),
       (index) => gl.getActiveUniform(program, index));
-    const types = { uLake: gl.SAMPLER_2D, uAtlas: gl.SAMPLER_2D, uTime: gl.FLOAT, uMaterial: gl.FLOAT_VEC4 };
-    requireInputs("uniform", uniforms, UNIFORMS, (name) => types[name],
-      "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial");
+    const types = {
+      uLake: gl.SAMPLER_2D, uAtlas: gl.SAMPLER_2D, uTime: gl.FLOAT, uMaterial: gl.FLOAT_VEC4, uStage: gl.FLOAT_VEC2,
+    };
+    const names = uniforms.has(STAGE_UNIFORM) ? [...UNIFORMS, STAGE_UNIFORM] : UNIFORMS;
+    requireInputs("uniform", uniforms, names, (name) => types[name],
+      "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial, optional vec2 uStage");
     piece.uniforms = {};
-    for (const name of UNIFORMS) {
+    for (const name of names) {
       const location = gl.getUniformLocation(program, name);
       if (location === null) throw new Error(`uniform ${name} has no location`);
       piece.uniforms[name] = location;
@@ -219,6 +224,7 @@ export function createRenderer(canvas) {
 
     let open = true;
     return {
+      dynamicStage: pieces.program.uniforms.uStage !== undefined, // The host checks that the game agrees.
       commit() {
         if (!open) throw new Error("renderer revision was already committed or aborted");
         open = false;
@@ -264,12 +270,16 @@ export function createRenderer(canvas) {
       throw new RangeError("invalid draw packet count");
     }
     const bufferHeight = gl.drawingBufferHeight; // The browser may cap it below canvas.height.
-    const { left, top, width, height } = stageViewport(gl.drawingBufferWidth, bufferHeight);
+    const { uTime, uStage } = current.program.uniforms;
+    const stageWidth = uStage ? output[STAGE_WORD] : STAGE_WIDTH;
+    const stageHeight = uStage ? output[STAGE_WORD + 1] : STAGE_HEIGHT;
+    const { left, top, width, height } = stageViewport(gl.drawingBufferWidth, bufferHeight, stageWidth, stageHeight);
 
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(left, bufferHeight - top - height, width, height); // GL counts from the bottom.
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
-    gl.uniform1f(current.program.uniforms.uTime, output[TICK_WORD] / 60);
+    gl.uniform1f(uTime, output[TICK_WORD] / 60);
+    if (uStage) gl.uniform2f(uStage, stageWidth, stageHeight);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
 
