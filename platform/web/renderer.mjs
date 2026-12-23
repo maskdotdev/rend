@@ -64,6 +64,7 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
   let packets = null;
   let parallelCompile = null;
   let current = null; // Committed { vert, frag, program, atlas }, plus lake in the full profile.
+  let bufferW = -1, bufferH = -1, stageW = -1, stageH = -1;
   let prepareOrder = 0;
   let committedOrder = 0;
   let destroyed = false;
@@ -265,6 +266,7 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
   function activate(pieces, material) {
     const { object: program, uniforms } = pieces.program;
     gl.useProgram(program);
+    stageW = -1; // A new program (including a restored context) needs its own stage uniform.
     if (!sprites) {
       gl.uniform1i(uniforms.uLake, LAKE_UNIT);
       gl.uniform4fv(uniforms.uMaterial, material);
@@ -287,17 +289,25 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
     if (!(count >= 1 && count <= MAX_PACKETS && PACKET_START + count * PACKET_WORDS <= output.length)) {
       throw new RangeError("invalid draw packet count");
     }
-    const bufferHeight = gl.drawingBufferHeight; // The browser may cap it below canvas.height.
+    // The browser may cap this below the canvas size. Only a resize needs a new viewport.
+    const bufferWidth = gl.drawingBufferWidth, bufferHeight = gl.drawingBufferHeight;
     const { uTime, uStage } = current.program.uniforms;
     const stageWidth = uStage ? output[STAGE_WORD] : STAGE_WIDTH;
     const stageHeight = uStage ? output[STAGE_WORD + 1] : STAGE_HEIGHT;
-    const { left, top, width, height } = stageViewport(gl.drawingBufferWidth, bufferHeight, stageWidth, stageHeight);
+    const stageChanged = stageWidth !== stageW || stageHeight !== stageH;
+    if (stageChanged || bufferWidth !== bufferW || bufferHeight !== bufferH) {
+      const { left, top, width, height } = stageViewport(bufferWidth, bufferHeight, stageWidth, stageHeight);
+      gl.viewport(left, bufferHeight - top - height, width, height); // GL counts from the bottom.
+      if (uStage && stageChanged) gl.uniform2f(uStage, stageWidth, stageHeight);
+      bufferW = bufferWidth;
+      bufferH = bufferHeight;
+      stageW = stageWidth;
+      stageH = stageHeight;
+    }
 
     gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.viewport(left, bufferHeight - top - height, width, height); // GL counts from the bottom.
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
     if (uTime) gl.uniform1f(uTime, output[TICK_WORD] / 60);
-    if (uStage) gl.uniform2f(uStage, stageWidth, stageHeight);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
   }
 

@@ -188,6 +188,31 @@ test("the sprite-only renderer loads three files, sets two uniforms and draws", 
   assert.equal(page.gl.live.size, 0);
 });
 
+test("a stable frame reuses the viewport until the buffer, stage or program changes", async () => {
+  const page = browser({ ...FILES, next: SMALL });
+  const { gl } = page;
+  const calls = [];
+  gl.viewport = (...bounds) => calls.push(bounds);
+  gl.uniform2f = (location, ...size) => calls.push([location.name, ...size]);
+  const renderer = createRenderer(page.canvas, EXPORTED);
+  (await renderer.prepare(MANIFEST)).commit();
+  const frame = output(SPRITE);
+  renderer.draw(frame);
+  assert.deepEqual(calls.splice(0), [[0, 0, 1920, 1080], ["uStage", 960, 540]]);
+  renderer.draw(frame);
+  assert.deepEqual(calls, []);
+  gl.drawingBufferWidth = 2000;
+  renderer.draw(frame);
+  assert.deepEqual(calls.splice(0), [[40, 0, 1920, 1080]]);
+  frame.set([540, 540], 36);
+  renderer.draw(frame);
+  assert.deepEqual(calls.splice(0), [[460, 0, 1080, 1080], ["uStage", 540, 540]]);
+  (await renderer.prepare({ ...MANIFEST, ...blobs({ frag: "next" }) })).commit();
+  renderer.draw(frame);
+  assert.deepEqual(calls, [[460, 0, 1080, 1080], ["uStage", 540, 540]]);
+  renderer.destroy();
+});
+
 test("a Wispwake manifest works too, and its lake and material stay unused", async () => {
   const page = browser(FILES);
   const renderer = createRenderer(page.canvas, EXPORTED);
