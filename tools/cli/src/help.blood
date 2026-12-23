@@ -148,6 +148,7 @@ priv fn request(line: str, summary: str) -> HelpRequest {
 
 pub fn shared_notes() -> Vec<str> {
     [
+        "Run ./rend dev for a native window and a browser. Use ./rend live --help for controls and frame checks.",
         "N counts events, so 0 is the state before the first one.",
         "Use --json for a single JSON response. Play always uses one JSON object per line.",
         "For repeated calls, ./rend build prints the release binary path. Run it again after editing Blood.",
@@ -220,15 +221,16 @@ pub fn help_output() -> HelpOutput {
 
 pub fn help_text(topic: Verb) -> str {
     if topic != .Help { return topic_text(topic) }
-    let out = "Rend turns a game bug into a file you can replay, explain and retest.\n\n"
-    out.push("Start here\n  ./rend demo\n\n")
+    let out = "Rend runs Blood games and records bugs you can replay.\n\n"
+    out.push("Play Wispwake with hot reload\n  ./rend dev\n  ./rend live verify\n  ./rend dev --stop\n\n")
+    out.push("Try a headless replay\n  ./rend demo\n\n")
     out.push("Work through a bug\n")
     out.push("  ./rend record wrong-target bug.rendcase\n")
     out.push("  ./rend replay bug.rendcase --explain\n")
     out.push("  ./rend retry bug.rendcase --candidate working --repeat 100\n\n")
-    out.push("Play it yourself\n  ./rend play --help\n\n")
+    out.push("Drive the headless game with JSON\n  ./rend play --help\n\n")
     out.push("Look for new bugs\n  ./rend explore --save found.rendcase\n\n")
-    out.push("Commands\n")
+    out.push("Headless commands\n")
     for verb in all_verbs() { push_field(mut out, verb.label(), verb.summary()) }
     out.push("\nAvailable fixtures\n  ${std.text.join(fixture_names(), ", ")}\n\n")
     for note in shared_notes() { out.push("$note\n") }

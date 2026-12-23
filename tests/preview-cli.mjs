@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const project = fileURLToPath(new URL("../", import.meta.url));
 const TOKEN = "fake-secret-token";
 
-// Speaks the protocol in docs/service.md. It builds and draws nothing.
+// Speaks the protocol in docs/preview-protocol.md. It builds and draws nothing.
 const FAKE_SERVICE = `
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";

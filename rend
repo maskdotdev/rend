@@ -28,6 +28,9 @@ die() {
     exit 1
 }
 
+case ${1:-}/${2:-} in
+    help/dev|help/live) shift; set -- "$1" --help ;;
+esac
 case ${1:-} in
     dev|live)
         command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
