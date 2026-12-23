@@ -1,0 +1,353 @@
+namespace driver
+
+@derive(std.Json)
+pub struct ErrorOutput {
+    version:u32 = 1, ok:bool = false, code:str, cursor:u32 = 0, message:str, next:str
+}
+@derive(std.Json)
+pub struct HelpEntry { name:str, usage:str, summary:str }
+@derive(std.Json)
+pub struct HelpOutput {
+    version:u32 = 1, ok:bool = true, code:str = "help", commands:Vec<HelpEntry>, fixtures:Vec<str>
+}
+@derive(std.Json)
+pub struct RecordOutput {
+    version:u32 = 1, ok:bool = true, code:str = "recorded", command:str = "record",
+    game:str, rule:str, fixture:str, file:str, count:u32, view:rend.View, checksum:str, next:str
+}
+/// Evidence for the first wrong command. All event fields are zero when nothing failed.
+@derive(std.Json)
+pub struct ExplainOutput {
+    version:u32 = 1, ok:bool = true, code:str, command:str = "explain", game:str, rule:str,
+    count:u32, cursor:u32, assertion_passed:bool, first_failure:u32 = 0,
+    kind:str = "", tick:u32 = 0, frame:u32 = 0, pointer:u32 = 0, x:u32 = 0, y:u32 = 0,
+    held_before:u32 = 0, hit:u32 = 0, activated:u32 = 0, request:u32 = 0,
+    expected:u32 = 0, actual:u32 = 0, reason:str = "", status:str = "",
+    held_at_end:u32 = 0, pending_at_end:u32 = 0, digest:str, detail:str, next:str
+}
+@derive(std.Json)
+pub struct RunOutput {
+    version:u32 = 1, ok:bool, code:str, command:str, game:str, recorded_rule:str, rule:str,
+    count:u32, cursor:u32, repeats:u32, assertion_passed:bool,
+    first_failure:u32, expected:u32, actual:u32,
+    first_change:u32, changed_field:str, before:u32, after:u32,
+    withheld:u32, commands:u32, digest:str, server_result:str, detail:str, next:str,
+    explanation:Option<ExplainOutput> = .None
+}
+@derive(std.Json)
+pub struct SnapshotOutput {
+    version:u32 = 1, ok:bool = true, code:str = "ok", command:str, game:str, rule:str,
+    count:u32, cursor:u32, row:Option<Row>, world:targets.World, digest:str, next:str
+}
+@derive(std.Json)
+pub struct CheckOutput {
+    name:str, ok:bool, code:str, cursor:u32 = 0, commands:u32 = 0,
+    first_failure:u32 = 0, expected:u32 = 0, actual:u32 = 0
+}
+@derive(std.Json)
+pub struct TestOutput {
+    version:u32 = 1, ok:bool, code:str, command:str = "test", game:str = "targets-v1",
+    passed:u32, failed:u32, checks:Vec<CheckOutput>, next:str
+}
+@derive(std.Json)
+pub struct DemoOutput {
+    version:u32 = 1, ok:bool, code:str, command:str = "demo", game:str,
+    replay:RunOutput, retry:RunOutput, detail:str, next:str
+}
+
+pub fn control_label(id:u32) -> str {
+    match id { 0 => "nothing", 1 => "A (1)", 2 => "B (2)", 3 => "panel (3)", _ => "control $id" }
+}
+
+/// Quotes a path so a suggested command can be pasted into a shell.
+pub fn shell_path(path:str) -> str {
+    let plain = !path.is_empty()
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !word && c != 45 && c != 46 && c != 47 && c != 95 { plain = false }
+    }
+    if plain { return path.clone() }
+    let inner = path.replace("'", "'\\''")
+    "'$inner'"
+}
+
+pub fn problem_message(p:Problem) -> str {
+    let at = if p.cursor == 0 { "" } else { " (event ${p.cursor})" }
+    let reason = match p.code {
+        "bad_case" => "This isn't a valid case file",
+        "unsupported_version" => "This case was made for a different version of Rend",
+        "missing_event" => "An event is missing or out of order",
+        "bad_checksum" => "The case has been edited or damaged",
+        "bad_checkpoint" => "A saved checkpoint doesn't match the events before it",
+        "bad_reply" => "A server reply doesn't match the request it answers",
+        "bad_event" => "An event has values that can't happen",
+        "bad_time" => "An event goes back in time",
+        "diverged" => "This build doesn't behave the way the recording did",
+        "invalid_view" => "Width and height must be 1 to 16384, and scale 1 to 8",
+        "out_of_range" => "That event number is outside the case",
+        "invalid_rule" => "The rule must be `working` or `faulty`",
+        _ => "Rend couldn't use this case: ${p.code}",
+    }
+    "$reason$at."
+}
+
+pub fn help_output() -> HelpOutput {
+    let commands = [
+        HelpEntry { name:verb.label(), usage:verb.usage(), summary:verb.summary() } for verb in all_verbs()
+    ]
+    HelpOutput { commands, fixtures:fixture_names() }
+}
+
+pub fn help_text(topic:Verb) -> str {
+    if topic != .Help { return "${topic.summary()}.\n\n  ${topic.usage()}\n" }
+    let out = "Rend turns a game bug into a file you can replay, explain and retest.\n\n"
+    out.push("Start here\n  ./rend demo\n\n")
+    out.push("Work through a bug\n")
+    out.push("  ./rend record wrong-target bug.rendcase\n")
+    out.push("  ./rend replay bug.rendcase --explain\n")
+    out.push("  ./rend retry bug.rendcase --candidate working --repeat 100\n\n")
+    out.push("Commands\n")
+    for verb in all_verbs() { push_field(mut out, verb.label(), verb.summary()) }
+    out.push("\nAvailable fixtures\n  ${std.text.join(fixture_names(), ", ")}\n\n")
+    out.push("N counts events, so 0 is the state before the first one.\n")
+    out.push("Use --json for a single JSON response. Play always uses one JSON object per line.\n")
+    out.push("A successful run exits 0, a failed check exits 1, and an invalid request exits 2.\n")
+    out.push("See a command’s options with ./rend replay --help\n")
+    out
+}
+
+pub fn record_text(r:RecordOutput) -> str {
+    let out = "Saved ${r.file}.\n\n"
+    push_field(mut out, "fixture", "${r.fixture}, recorded with the ${r.rule} rule")
+    push_field(mut out, "events", "${r.count}")
+    push_field(mut out, "view", "${r.view.width} x ${r.view.height} at scale ${r.view.scale}")
+    push_next(mut out, r.next)
+    out
+}
+
+/// Describes a finished run. `verb` is `.Retry` when a failed expectation should fail the command.
+pub fn run_output(t:Tape, verb:Verb, rule:targets.Rule, r:Report, next:str) -> RunOutput {
+    let passed = r.first_failure == 0
+    let changed = r.first_change != 0 || r.withheld != 0
+    let code = if verb != .Retry { "reproduced" } else if passed { "passed" } else { "assertion_failed" }
+    let detail = if passed {
+        "Every command went to the expected target."
+    } else {
+        "Event ${r.first_failure} ${wrong_command(r.expected, r.actual)}."
+    }
+    RunOutput {
+        ok:passed || verb != .Retry, code, command:verb.label(),
+        game:t.data.game.clone(), recorded_rule:t.rule.label(), rule:rule.label(),
+        count:t.data.count, cursor:r.cursor, repeats:r.repeats, assertion_passed:passed,
+        first_failure:r.first_failure, expected:r.expected, actual:r.actual,
+        first_change:r.first_change, changed_field:r.changed_field.clone(), before:r.before, after:r.after,
+        withheld:r.withheld, commands:r.commands, digest:"${r.digest}",
+        server_result:if changed { "unverified" } else { "recorded" }, detail, next:next.clone()
+    }
+}
+
+pub fn run_text(r:RunOutput) -> str {
+    let out = if r.code == "passed" {
+        "Passed. ${r.detail}\n\n"
+    } else if r.code == "assertion_failed" {
+        "Failed. ${r.detail}\n\n"
+    } else if r.assertion_passed {
+        "Reproduced the recording exactly. ${r.detail}\n\n"
+    } else {
+        "Reproduced the bug. ${r.detail}\n\n"
+    }
+    push_run_fields(mut out, r)
+    if r.explanation is .Some(why) {
+        out.push("\n")
+        push_explanation(mut out, why)
+    }
+    push_next(mut out, r.next)
+    out
+}
+
+priv fn push_run_fields(mut out:str, r:RunOutput) {
+    let times = if r.repeats == 1 { "once" } else { "${r.repeats} times, with the same result every time" }
+    push_field(mut out, "ran", "${r.cursor} of ${r.count} events, $times")
+    let recorded = if r.rule == r.recorded_rule { "same as the recording" } else { "recorded with ${r.recorded_rule}" }
+    push_field(mut out, "rule", "${r.rule} ($recorded)")
+    push_field(mut out, "commands", "${r.commands}")
+    if r.first_change != 0 { push_field(mut out, "change", change_text(r)) }
+    if r.withheld != 0 {
+        let replies = if r.withheld == 1 { "1 recorded reply" } else { "${r.withheld} recorded replies" }
+        push_field(mut out, "withheld", "$replies, because the request changed")
+    }
+    if r.server_result == "unverified" {
+        push_field(mut out, "server", "unverified. No request left this machine.")
+    }
+    push_field(mut out, "digest", r.digest)
+}
+
+priv fn change_text(r:RunOutput) -> str {
+    match r.changed_field {
+        "command.target" | "activated" | "hit" =>
+            "event ${r.first_change}, ${r.changed_field}: ${control_label(r.before)} -> ${control_label(r.after)}",
+        "command.request" =>
+            "event ${r.first_change}, ${r.changed_field}: ${r.before} -> ${r.after}",
+        _ => "event ${r.first_change}, ${r.changed_field}",
+    }
+}
+
+/// `first_failure` comes from a run through `cursor`; zero means every command matched.
+pub fn explain_output(t:Tape, first_failure:u32, cursor:u32, next:str) -> ExplainOutput fails { Problem } {
+    let end = seek(t, cursor)?
+    let base = ExplainOutput {
+        code:"no_failure", game:t.data.game.clone(), rule:t.rule.label(), count:t.data.count, cursor,
+        assertion_passed:true, held_at_end:end.ui.held, pending_at_end:end.pending,
+        digest:"${end.digest()}", detail:"Every command went to the expected target.", next:next.clone()
+    }
+    if first_failure == 0 { return base }
+    let before = seek(t, first_failure - 1)?
+    let row = t.data.rows[(first_failure - 1).to_u64()]
+    ExplainOutput {
+        code:"failure_found", assertion_passed:false, first_failure,
+        kind:row.event.kind.clone(), tick:row.event.tick, frame:row.event.frame, pointer:row.event.pointer,
+        x:row.event.x, y:row.event.y, held_before:before.ui.held, hit:row.hit, activated:row.activated,
+        request:row.request, expected:row.expected, actual:row.target,
+        reason:row.reason.clone(), status:row.status.clone(), detail:failure_detail(row), ..base
+    }
+}
+
+pub fn explain_text(e:ExplainOutput) -> str {
+    let out = ""
+    push_explanation(mut out, e)
+    push_next(mut out, e.next)
+    out
+}
+
+priv fn push_explanation(mut out:str, e:ExplainOutput) {
+    if e.first_failure == 0 {
+        out.push("No wrong command in ${e.cursor} events.\n\n")
+    } else {
+        out.push("First wrong command: event ${e.first_failure} of ${e.count}. ${e.detail}\n\n")
+        push_field(mut out, "input", "${e.kind} at ${e.x},${e.y}, tick ${e.tick}, frame ${e.frame}, pointer ${e.pointer}")
+        push_field(mut out, "held", "${control_label(e.held_before)} before this event")
+        push_field(mut out, "hit", control_label(e.hit))
+        push_field(mut out, "activated", "${control_label(e.activated)} (reason ${e.reason}, status ${e.status})")
+        push_field(mut out, "expected", control_label(e.expected))
+        push_field(mut out, "actual", sent_text(e.actual, e.request))
+    }
+    push_field(mut out, "at end", "holding ${control_label(e.held_at_end)}, ${waiting_text(e.pending_at_end)}")
+}
+
+priv fn failure_detail(row:Row) -> str {
+    let wrong = wrong_command(row.expected, row.target)
+    if row.activated != row.expected {
+        return "It $wrong. The UI activated ${control_label(row.activated)}, so look at input and hit testing first."
+    }
+    if row.target == 0 {
+        return "It $wrong. The UI activated the right control, but the command was denied with status ${row.status}."
+    }
+    "It $wrong. The UI activated the right control, so look at the game rule that picks the target."
+}
+
+priv fn wrong_command(expected:u32, actual:u32) -> str {
+    if expected == 0 { return "sent a command for ${control_label(actual)}, but should have sent nothing" }
+    if actual == 0 { return "sent nothing, but should have sent a command for ${control_label(expected)}" }
+    "sent a command for ${control_label(actual)} instead of ${control_label(expected)}"
+}
+
+pub fn snapshot_output(t:Tape, verb:Verb, cursor:u32, move world:targets.World, next:str) -> SnapshotOutput {
+    let row: Option<Row> = if cursor == 0 { .None } else { .Some(t.data.rows[(cursor - 1).to_u64()].clone()) }
+    let digest = "${world.digest()}"
+    SnapshotOutput {
+        command:verb.label(), game:t.data.game.clone(), rule:t.rule.label(), count:t.data.count, cursor,
+        row:move row, world:move world, digest, next:next.clone()
+    }
+}
+
+pub fn snapshot_text(s:SnapshotOutput) -> str {
+    let out = "After event ${s.cursor} of ${s.count}, recorded with the ${s.rule} rule.\n"
+    if s.row is .Some(row) {
+        out.push("\nEvent ${row.seq}\n")
+        push_field(mut out, "input", input_text(row.event))
+        push_field(mut out, "hit", control_label(row.hit))
+        push_field(mut out, "activated", control_label(row.activated))
+        push_field(mut out, "expected", control_label(row.expected))
+        push_field(mut out, "actual", sent_text(row.target, row.request))
+        push_field(mut out, "reason", "${row.reason}, status ${row.status}")
+    }
+    let w = s.world
+    let ui = w.ui
+    out.push("\nState\n")
+    push_field(mut out, "tick", "${w.tick}")
+    push_field(mut out, "view", "${ui.view.width} x ${ui.view.height} at scale ${ui.view.scale}, frame ${ui.frame}")
+    push_field(mut out, "holding", if ui.held == 0 { "nothing" } else { "${control_label(ui.held)} with pointer ${ui.pointer}" })
+    push_field(mut out, "input", if ui.suspended { "suspended" } else { "active" })
+    push_field(mut out, "network", if w.connected { "connected" } else { "disconnected" })
+    push_field(mut out, "requests", "${w.issued} sent, ${waiting_text(w.pending)}, last answered ${control_label(w.acknowledged)}")
+    push_field(mut out, "digest", s.digest)
+    out.push("\nRegions, in published order\n")
+    if ui.regions.is_empty() { out.push("  none\n") }
+    for area in ui.regions {
+        let b = area.bounds
+        let blocks = if area.blocks { ", blocks input" } else { "" }
+        push_field(mut out, control_label(area.id), "${b.w} x ${b.h} at ${b.x},${b.y}$blocks")
+    }
+    push_next(mut out, s.next)
+    out
+}
+
+priv fn input_text(a:Action) -> str {
+    match a.kind {
+        "down" | "up" => "${a.kind} at ${a.x},${a.y}, tick ${a.tick}, frame ${a.frame}, pointer ${a.pointer}",
+        "present" | "drop" => {
+            let panel = if a.modal { " with the panel" } else { "" }
+            "${a.kind} frame ${a.frame}$panel, tick ${a.tick}"
+        },
+        "reply" => "reply to request ${a.request} for ${control_label(a.target)}, tick ${a.tick}",
+        _ => "${a.kind}, tick ${a.tick}",
+    }
+}
+
+pub fn test_text(t:TestOutput) -> str {
+    let out = ""
+    for check in t.checks {
+        let result = if !check.ok {
+            "FAILED  ${check.code}"
+        } else if check.first_failure != 0 {
+            "ok  caught the planted bug at event ${check.first_failure}"
+        } else {
+            "ok"
+        }
+        push_field(mut out, check.name, result)
+    }
+    out.push("\n${t.passed} passed, ${t.failed} failed.\n")
+    push_next(mut out, t.next)
+    out
+}
+
+pub fn demo_text(d:DemoOutput) -> str {
+    let out = "A player presses B, but the game sends a command for A.\n\n"
+    out.push("1. Replay the recording with the faulty rule. ${d.replay.detail}\n\n")
+    push_run_fields(mut out, d.replay)
+    out.push("\n2. Retry the same input with the working rule. ${d.retry.detail}\n\n")
+    push_run_fields(mut out, d.retry)
+    out.push("\n${d.detail}\n")
+    push_next(mut out, d.next)
+    out
+}
+
+priv fn sent_text(target:u32, request:u32) -> str {
+    if target == 0 { "nothing sent" } else { "${control_label(target)}, request $request" }
+}
+
+priv fn waiting_text(pending:u32) -> str {
+    if pending == 0 { "no reply pending" } else { "waiting for a reply about ${control_label(pending)}" }
+}
+
+priv fn push_field(mut out:str, name:str, value:str) {
+    out.push("  $name")
+    for _ in name.len()..13 { out.push(" ") }
+    out.push(" $value")
+    out.push("\n")
+}
+
+priv fn push_next(mut out:str, next:str) {
+    out.push("\nTry $next\n")
+}

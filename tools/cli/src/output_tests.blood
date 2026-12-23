@@ -1,0 +1,136 @@
+namespace driver
+
+priv fn sample_tape() -> Tape {
+    let view = rend.View { width:390, height:844 }
+    let up = Action { tick:2, kind:"up", frame:1, pointer:1, x:140, y:260 }
+    let row = Row {
+        seq:1, event:up, expected:2, hit:2, activated:2, request:1, target:1,
+        reason:"activated", status:"ok", state:"18446744073709551615"
+    }
+    let events: Vec<targets.Event> = []
+    let checkpoints: Vec<Checkpoint> = []
+    Tape {
+        data:Case {
+            version:1, game:"targets-v1", rule:"faulty", view, count:1,
+            rows:[row], checkpoints, checksum:"1"
+        },
+        events, rule:.Faulty
+    }
+}
+
+priv fn failed_report() -> Report {
+    Report {
+        cursor:1, repeats:1, first_failure:1, expected:2, actual:1,
+        changed_field:"", commands:1, digest:18446744073709551615
+    }
+}
+
+priv fn fixed_report() -> Report {
+    Report {
+        cursor:1, repeats:100, first_change:1, changed_field:"command.target", before:1, after:2,
+        withheld:1, commands:1, digest:7
+    }
+}
+
+test "a reproduced bug is a successful replay" {
+    let out = run_output(sample_tape(), .Replay, .Faulty, failed_report(), "next")
+    assert out.ok && !out.assertion_passed
+    assert out.code == "reproduced"
+    assert out.server_result == "recorded"
+    assert out.digest == "18446744073709551615"
+    assert run_text(out).contains("sent a command for A (1) instead of B (2)")
+}
+
+test "a retry fails when its commands are wrong" {
+    let out = run_output(sample_tape(), .Retry, .Faulty, failed_report(), "next")
+    assert !out.ok && !out.assertion_passed
+    assert out.code == "assertion_failed"
+}
+
+test "a fixed retry shows old A, new B and an unverified server" {
+    let out = run_output(sample_tape(), .Retry, .Working, fixed_report(), "next")
+    assert out.ok && out.assertion_passed
+    assert out.code == "passed"
+    assert out.server_result == "unverified"
+    let text = run_text(out)
+    assert text.contains("command.target: A (1) -> B (2)")
+    assert text.contains("1 recorded reply")
+    assert text.contains("unverified")
+}
+
+test "run JSON keeps its public fields" {
+    let text = std.json.encode(run_output(sample_tape(), .Retry, .Working, fixed_report(), "next"))
+    for part in [
+        "\"version\":1", "\"ok\":true", "\"code\":\"passed\"", "\"cursor\":1", "\"repeats\":100",
+        "\"first_failure\":0", "\"expected\":0", "\"actual\":0", "\"first_change\":1",
+        "\"changed_field\":\"command.target\"", "\"before\":1", "\"after\":2", "\"withheld\":1",
+        "\"commands\":1", "\"digest\":\"7\"", "\"game\":\"targets-v1\"", "\"rule\":\"working\"",
+        "\"assertion_passed\":true"
+    ] {
+        assert text.contains(part)
+    }
+}
+
+test "a snapshot shows the event and every region" {
+    let world = targets.open(rend.View { width:390, height:844 })
+    world.ui.regions.push(rend.Region { id:1, bounds:rend.Rect { x:80, y:240, w:80, h:80 } })
+    world.ui.regions.push(rend.Region { id:3, bounds:rend.Rect { x:0, y:200, w:390, h:300 }, blocks:true })
+    let out = snapshot_output(sample_tape(), .Seek, 1, world.clone(), "next")
+    let text = snapshot_text(out)
+    assert text.contains("up at 140,260, tick 2, frame 1, pointer 1")
+    assert text.contains("80 x 80 at 80,240")
+    assert text.contains("390 x 300 at 0,200, blocks input")
+    let start = snapshot_output(sample_tape(), .Seek, 0, move world, "next")
+    assert start.row.is_none()
+}
+
+test "suggested paths are safe to paste" {
+    assert shell_path("cases/bug-1.rendcase") == "cases/bug-1.rendcase"
+    assert shell_path("my bug.rendcase") == "'my bug.rendcase'"
+    assert shell_path("it's $$x") == "'it'\\''s $$x'"
+    assert shell_path("") == "''"
+}
+
+test "JSON errors are one object on stdout" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["replay", "none.rendcase", "--json"]) == 2
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        let error = std.json.decode<ErrorOutput>(text.trim())?
+        assert !error.ok && error.version == 1
+        assert error.code == "missing_file"
+        assert text.lines().len() == 1
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "human errors go to stderr with a next step" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["replay", "--wat"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Try ./rend replay --help")
+    }
+}
+
+test "help succeeds as text and JSON" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["--help"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("./rend demo")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["--help", "--json"]) == 0
+        let help = std.json.decode<HelpOutput>(std.sys.Stdio.Capture.stdout_text()?.trim())?
+        assert help.commands.len() == all_verbs().len()
+        assert help.fixtures.len() == 9
+    }
+}
+
+test "saving never replaces a file" {
+    provide { std.sys.MemFs } {
+        save_case("a.rendcase", "first")?
+        let code = try {
+            save_case("a.rendcase", "second")?
+            "saved"
+        } catch { Refusal { code, .. } => code }
+        assert code == "file_exists"
+        assert std.sys.Fs.read_text("a.rendcase")? == "first"
+    }
+}

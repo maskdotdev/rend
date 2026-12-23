@@ -1,0 +1,224 @@
+namespace driver
+
+priv fn play_lines(rule:targets.Rule, scale:u32, input:str) -> Vec<PlayResponse>
+    needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.test.Asserts }
+    fails { std.Malformed, std.json.Bad } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.feed_text(input)
+    assert play(rend.View { width:390, height:844, scale }, rule) == 0
+    let text = std.sys.Stdio.Capture.stdout_text()?
+    assert text.is_empty() || text.ends_with("\n")
+    let out: Vec<PlayResponse> = []
+    for line in text.lines() { out.push(std.json.decode<PlayResponse>(line)?) }
+    out
+}
+
+test "play observes the opening frame" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Working, 1, r#"{"op":"observe"}"#)?
+        assert out.len() == 1
+        assert out[0].ok && out[0].version == 1 && out[0].cursor == 1
+        assert out[0].tick == 0 && out[0].frame == 1 && out[0].connected
+        assert out[0].regions.len() == 2 && out[0].regions[1].id == 2 && !out[0].regions[0].blocked
+        assert out[0].actions.len() == 2 && out[0].actions[0].enabled && out[0].actions[1].enabled
+    }
+}
+
+test "play taps partly covered controls at each scale" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        for scale in 1u32..=8u32 {
+            for id in 1u32..=2u32 {
+                let out = play_lines(.Working, scale, "{\"op\":\"tap\",\"target\":${id},\"frame\":1}")?
+                assert out[0].ok && out[0].code == "ok" && out[0].cursor == 3
+                assert out[0].target == Option.Some(id) && out[0].expected == Option.Some(id)
+                assert out[0].hit == Option.Some(id) && out[0].request == Option.Some(1u32)
+                assert out[0].pending == id && out[0].held == 0
+            }
+        }
+    }
+}
+
+test "play reports a wrong command as diverged" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Faulty, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reply\"}\n{\"op\":\"down\",\"x\":140,\"y\":270}\n{\"op\":\"up\",\"x\":140,\"y\":270}\n")?
+        assert out.len() == 4
+        assert out[0].ok && out[0].code == "diverged"
+        assert out[0].expected == Option.Some(2u32) && out[0].target == Option.Some(1u32)
+        assert out[1].ok && out[1].acknowledged == 1 && out[1].pending == 0
+        assert out[3].code == "diverged" && out[3].activated == Option.Some(2u32) && out[3].issued == 2
+    }
+}
+
+test "play refuses unusable taps without side effects" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let cases = [
+            ("", "{\"op\":\"tap\",\"target\":2,\"frame\":9}", "stale"),
+            ("", "{\"op\":\"tap\",\"target\":7}", "missing"),
+            ("{\"op\":\"present\",\"modal\":true}\n", "{\"op\":\"tap\",\"target\":2}", "blocked"),
+            ("{\"op\":\"present\",\"modal\":true}\n", "{\"op\":\"tap\",\"target\":3}", "disabled"),
+            ("{\"op\":\"disconnect\"}\n", "{\"op\":\"tap\",\"target\":2}", "offline"),
+            ("{\"op\":\"tap\",\"target\":1}\n", "{\"op\":\"tap\",\"target\":2}", "pending"),
+            ("{\"op\":\"suspend\"}\n", "{\"op\":\"tap\",\"target\":2}", "suspended"),
+            ("{\"op\":\"down\",\"x\":140,\"y\":270}\n", "{\"op\":\"tap\",\"target\":2}", "busy"),
+        ]
+        for c in cases {
+            let out = play_lines(.Working, 1, "{\"op\":\"observe\"}\n${c.0}${c.1}\n{\"op\":\"observe\"}\n")?
+            let refused = out.len() - 2
+            assert !out[refused].ok && out[refused].code == c.2 && !out[refused].message.is_empty()
+            assert out[refused].cursor == out[refused - 1].cursor && out[refused].tick == out[refused - 1].tick
+            assert out[refused + 1].cursor == out[refused].cursor && out[refused + 1].held == out[refused].held
+        }
+    }
+}
+
+test "play denies direct input while offline or pending" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let press = "{\"op\":\"down\",\"x\":140,\"y\":270}\n{\"op\":\"up\",\"x\":140,\"y\":270}\n"
+        let out = play_lines(.Working, 1, "{\"op\":\"disconnect\"}\n${press}{\"op\":\"reconnect\"}\n${press}${press}")?
+        assert out.len() == 8
+        assert out[2].ok && out[2].code == "offline" && out[2].target == Option.Some(0u32) && out[2].expected == Option.Some(0u32)
+        assert out[3].issued == 0
+        assert out[5].code == "ok" && out[5].pending == 2
+        assert out[7].ok && out[7].code == "pending" && out[7].issued == 1
+    }
+}
+
+test "play batches are all or nothing" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let press = "{\"tick\":4,\"kind\":\"down\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270},{\"tick\":4,\"kind\":\"up\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270}"
+        let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${press},{\"tick\":3,\"kind\":\"tick\"}]}\n{\"op\":\"batch\",\"events\":[${press},{\"tick\":5,\"kind\":\"nope\"}]}\n{\"op\":\"batch\",\"events\":[]}\n{\"op\":\"batch\",\"events\":[${press},{\"tick\":9,\"kind\":\"tick\"}]}\n")?
+        assert out.len() == 4
+        assert !out[0].ok && out[0].code == "bad_time" && out[0].event == Option.Some(3u32) && out[0].cursor == 1 && out[0].issued == 0
+        assert !out[1].ok && out[1].event == Option.Some(3u32) && out[1].tick == 0
+        assert !out[2].ok && out[2].code == "bad_request"
+        assert out[3].ok && out[3].cursor == 4 && out[3].tick == 9
+        assert out[3].commands.len() == 1 && out[3].commands[0].cursor == 3 && out[3].commands[0].target == 2
+    }
+}
+
+test "play seeks both ways and forks on the next input" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Working, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"seek\",\"cursor\":3}\n{\"op\":\"seek\",\"cursor\":1}\n{\"op\":\"seek\",\"cursor\":4}\n{\"op\":\"tap\",\"target\":99}\n{\"op\":\"tick\"}\n{\"op\":\"seek\",\"cursor\":0}\n{\"op\":\"reset\"}\n")?
+        assert out.len() == 9
+        assert out[1].held == 2 && out[1].pending == 0 && out[1].history == 3
+        assert out[2].held == 0 && out[2].pending == 2 && out[2].tick == 2
+        assert out[3].cursor == 1 && out[3].tick == 0 && out[3].issued == 0
+        assert !out[4].ok && out[4].code == "out_of_range"
+        assert !out[5].ok && out[5].history == 3
+        assert out[6].ok && out[6].cursor == 2 && out[6].history == 2
+        assert out[7].cursor == 0 && out[7].frame == 0 && out[7].regions.is_empty()
+        assert out[8].cursor == 1 && out[8].history == 1 && out[8].frame == 1
+    }
+}
+
+test "play saves only new rendcase files" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Faulty, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"save\",\"path\":\"a.rendcase\"}\n{\"op\":\"save\",\"path\":\"a.rendcase\"}\n{\"op\":\"save\",\"path\":\"a.json\"}\n{\"op\":\"save\",\"path\":\"b\\u0000.rendcase\"}\n{\"op\":\"observe\"}\n")?
+        assert out.len() == 6
+        assert out[1].ok && out[1].path == "a.rendcase" && out[1].cursor == 3
+        assert !out[2].ok && out[2].code == "exists"
+        assert !out[3].ok && out[3].code == "bad_path"
+        assert !out[4].ok && out[4].code == "bad_path"
+        assert out[5].ok
+        let saved = std.json.decode<Case>(std.sys.Fs.read_text("a.rendcase")?)?
+        assert saved.count == 3 && saved.rule == "faulty"
+        assert saved.rows[2].expected == 2 && saved.rows[2].target == 1
+        assert !std.sys.Fs.exists("a.json")?
+    }
+}
+
+test "play answers malformed and oversized lines and recovers" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let long = std.bytes.Bytes.new()
+        long.resize(PLAY_LINE_LIMIT * 2, 'x')
+        let out = play_lines(.Working, 1, "nope\n\n{\"op\":\"fly\"}\n{\"op\":\"tap\"}\n{\"op\":\"cancel\",\"x\":4}\n{\"op\":\"tap\",\"target\":-1}\n${long.to_str()?}\n{\"op\":\"observe\"}\r\n{\"op\":\"quit\"}\n{\"op\":\"observe\"}\n")?
+        assert out.len() == 9
+        for i in 0..6 { assert !out[i].ok && out[i].code == "bad_request" && !out[i].message.is_empty() }
+        assert !out[6].ok && out[6].code == "line_too_long"
+        assert out[7].ok && out[7].cursor == 1
+        assert out[8].ok
+    }
+}
+
+/// Delivers one byte per read and marks each read with `#` on standard output.
+priv layer DripStdio: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        std.sys.Stdio.write_out("#")?
+        std.sys.Stdio.read_in_max(mut into, 1)?
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_out(bytes)? }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+}
+
+test "play answers each split line before reading more" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let first = "{\"op\":\"tick\"}\n"
+        let last = "{\"op\":\"observe\"}"
+        std.sys.Stdio.Capture.feed_text("${first}${last}")
+        provide { DripStdio } {
+            assert play(rend.View { width:390, height:844, scale:1 }, .Working) == 0
+        }
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2
+        let reads = [first.len(), last.len() + 1]
+        for i in 0..2 {
+            let start = lines[i].find("{")?
+            assert start == reads[i]
+            let r = std.json.decode<PlayResponse>(lines[i][start..lines[i].len()])?
+            assert r.ok && r.cursor == 2
+        }
+    }
+}
+
+test "play stops cleanly when the reader is gone" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Stdio.Capture.feed_text("{\"op\":\"observe\"}\n{\"op\":\"observe\"}\n")
+        provide { ClosedStdout } {
+            assert play(rend.View { width:390, height:844, scale:1 }, .Working) == 0
+        }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}
+
+priv layer ClosedStdout: std.sys.Stdio needs { std.sys.Stdio } {
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } { std.sys.Stdio.read_in(mut into)? }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let _ = bytes
+        fail std.sys.IoError { kind:.BrokenPipe, path:"<stdout>" }
+    }
+    fn write_err_bytes(bytes: [u8]) fails { std.sys.IoError } { std.sys.Stdio.write_err_bytes(bytes)? }
+    fn eprintln(s: str) { std.sys.Stdio.eprintln(s) }
+    fn is_tty(fd: i32) -> bool { std.sys.Stdio.is_tty(fd) }
+}
+
+test "play bounds history and seeks across all of it" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let input = std.bytes.Bytes.new()
+        for size in [16384u64, 16384, 16384, 16383] {
+            input.push_str("{\"op\":\"batch\",\"events\":[")
+            for i in 0..size {
+                if i > 0 { input.push_str(",") }
+                input.push_str("{\"tick\":7,\"kind\":\"tick\"}")
+            }
+            input.push_str("]}\n")
+        }
+        input.push_str("{\"op\":\"tick\"}\n{\"op\":\"seek\",\"cursor\":65535}\n{\"op\":\"tap\",\"target\":2}\n{\"op\":\"tick\"}\n")
+        let out = play_lines(.Working, 1, input.to_str()?)?
+        assert out.len() == 8
+        assert out[3].ok && out[3].cursor == 65536
+        assert !out[4].ok && out[4].code == "history_full" && out[4].cursor == 65536
+        assert out[5].ok && out[5].cursor == 65535
+        assert !out[6].ok && out[6].code == "history_full" && out[6].history == 65536
+        assert out[7].ok && out[7].cursor == 65536 && out[7].tick == 8
+    }
+}
+
+test "play refuses an invalid view on stderr" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        assert play(rend.View { width:0, height:844, scale:1 }, .Working) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        assert !std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}

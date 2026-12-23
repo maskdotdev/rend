@@ -1,1 +1,1 @@
-Package { name: "driver", caps: [.Stdio, .Fs, .Clock, .Env], deps: [Dep { name: "rend" }, Dep { name: "targets" }] }
+Package { name: "driver", caps: [.Stdio, .Fs, .Clock, .Env], entry: "driver.main", deps: [Dep { name: "rend" }, Dep { name: "targets" }] }

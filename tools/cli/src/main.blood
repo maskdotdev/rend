@@ -1,0 +1,249 @@
+namespace driver
+
+priv struct Answer { text:str, exit:u8 = 0 }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run_cli(std.os.args()) }
+}
+
+/// Exit status: 0 worked, 1 a check failed, 2 the request couldn't run.
+pub fn run_cli(args:[str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    try {
+        let call = parse_args(args)?
+        if call.verb == .Bench { return benchmark(call.json) }
+        if call.verb == .Play { return play(call.view, call.rule) }
+        let answer = answer_call(call)?
+        std.sys.Stdio.write_out(answer.text)?
+        answer.exit
+    } catch {
+        Refusal { code, message, next } =>
+            report_error(asks_for_json(args), ErrorOutput { code, message, next }),
+        Problem { code, cursor } => {
+            let p = Problem { code, cursor }
+            let next = if p.code == "out_of_range" { "./rend --help" } else { "./rend record matching new.rendcase" }
+            report_error(asks_for_json(args), ErrorOutput {
+                code:p.code.clone(), cursor, message:problem_message(p), next:next.clone()
+            })
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Rend couldn't write its output.")
+            2
+        },
+    }
+}
+
+priv fn report_error(json:bool, e:ErrorOutput) -> u8 needs { std.sys.Stdio } {
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(e)}\n") ?? std.sys.Stdio.eprintln("Rend couldn't write its output.")
+    } else {
+        std.sys.Stdio.eprintln("${e.message}\n\nTry ${e.next}")
+    }
+    2
+}
+
+priv fn answer_call(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+    match call.verb {
+        .Help | .Play | .Bench => {
+            let text = if call.json { json_line(help_output()) } else { help_text(call.topic) }
+            Answer { text }
+        },
+        .Demo => answer_demo(call)?,
+        .Test => answer_test(call),
+        .Record => answer_record(call)?,
+        .Replay | .Retry => answer_run(call)?,
+        .Explain => answer_explain(call)?,
+        .Inspect | .Step | .Seek => answer_snapshot(call)?,
+    }
+}
+
+priv fn json_line<T:std.Json>(value:T) -> str { "${std.json.encode(value)}\n" }
+
+priv fn answer_record(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+    let tape = fixture(call.fixture, call.view)?
+    save_case(call.file, encode(tape))?
+    let out = RecordOutput {
+        game:tape.data.game.clone(), rule:tape.rule.label(), fixture:call.fixture.clone(),
+        file:call.file.clone(), count:tape.data.count, view:tape.data.view,
+        checksum:tape.data.checksum.clone(), next:"./rend replay ${shell_path(call.file)} --explain"
+    }
+    Answer { text:if call.json { json_line(out) } else { record_text(out) } }
+}
+
+priv fn answer_run(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+    let tape = load_case(call.file)?
+    let cursor = pick_cursor(call, tape.data.count, tape.data.count)?
+    let rule = if call.verb == .Retry { call.rule } else { tape.rule }
+    let report = run(tape, rule, cursor, call.repeats)?
+    let path = shell_path(call.file)
+    let next = if report.first_failure == 0 {
+        "./rend inspect $path"
+    } else if call.explain || (call.verb == .Retry && rule == .Faulty) {
+        "./rend retry $path --candidate working"
+    } else {
+        "./rend explain $path"
+    }
+    let out = run_output(tape, call.verb, rule, report, next)
+    if call.explain { out.explanation = .Some(explain_output(tape, report.first_failure, cursor, next)?) }
+    let exit = if out.ok { 0u8 } else { 1u8 }
+    Answer { text:if call.json { json_line(out) } else { run_text(out) }, exit }
+}
+
+priv fn answer_explain(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+    let tape = load_case(call.file)?
+    let report = run(tape, tape.rule, tape.data.count, 1)?
+    let path = shell_path(call.file)
+    let next = if report.first_failure == 0 { "./rend inspect $path" } else { "./rend retry $path --candidate working" }
+    let out = explain_output(tape, report.first_failure, tape.data.count, next)?
+    Answer { text:if call.json { json_line(out) } else { explain_text(out) } }
+}
+
+priv fn answer_snapshot(call:Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+    let tape = load_case(call.file)?
+    let count = tape.data.count
+    let cursor = pick_cursor(call, count, if call.verb == .Step { 0 } else { count })?
+    if call.verb == .Step {
+        if cursor == count {
+            fail Refusal {
+                code:"out_of_range", message:"There is no event after $cursor. This case has $count events.",
+                next:"./rend inspect ${shell_path(call.file)}"
+            }
+        }
+        cursor = cursor + 1
+    }
+    let path = shell_path(call.file)
+    let next = if cursor < count { "./rend step $path --from $cursor" } else { "./rend explain $path" }
+    let out = snapshot_output(tape, call.verb, cursor, seek(tape, cursor)?, next)
+    Answer { text:if call.json { json_line(out) } else { snapshot_text(out) } }
+}
+
+priv fn pick_cursor(call:Invocation, count:u32, fallback:u32) -> u32 fails { Refusal } {
+    let cursor = call.cursor ?? fallback
+    if cursor > count {
+        fail Refusal {
+            code:"out_of_range", message:"This case has $count events, so choose a number from 0 to $count.",
+            next:"./rend inspect ${shell_path(call.file)}"
+        }
+    }
+    cursor
+}
+
+priv fn answer_demo(call:Invocation) -> Answer fails { Problem } {
+    let tape = fixture("wrong-target", call.view)?
+    let next = "./rend record wrong-target bug.rendcase"
+    let count = tape.data.count
+    let broken = run(tape, tape.rule, count, 1)?
+    let fixed = run(tape, .Working, count, 1)?
+    let ok = is_planted_failure(broken) && is_planted_recovery(fixed)
+    let detail = if ok {
+        "The same input fails with the faulty rule and passes with the working one. This proves the client now sends the right command. It doesn't prove what a server would answer."
+    } else {
+        "The demo didn't behave as expected, so this build of Rend isn't proving anything yet."
+    }
+    let out = DemoOutput {
+        ok, code:if ok { "passed" } else { "assertion_failed" }, game:tape.data.game.clone(),
+        replay:run_output(tape, .Replay, tape.rule, broken, next),
+        retry:run_output(tape, .Retry, .Working, fixed, next), detail, next
+    }
+    Answer { text:if call.json { json_line(out) } else { demo_text(out) }, exit:if ok { 0 } else { 1 } }
+}
+
+priv fn is_planted_failure(r:Report) -> bool {
+    r.first_failure == 3 && r.expected == 2 && r.actual == 1
+}
+
+priv fn is_planted_recovery(r:Report) -> bool {
+    r.first_failure == 0 && r.first_change == 3 && r.changed_field == "command.target" &&
+        r.before == 1 && r.after == 2 && r.withheld == 1
+}
+
+priv fn answer_test(call:Invocation) -> Answer {
+    let checks: Vec<CheckOutput> = []
+    for name in fixture_names() { checks.push(check_scenario(name, call.view, false)) }
+    checks.push(check_scenario("wrong-target", call.view, true))
+    let failed = 0u32
+    for check in checks { if !check.ok { failed = failed + 1 } }
+    let ok = failed == 0
+    let out = TestOutput {
+        ok, code:if ok { "passed" } else { "assertion_failed" },
+        passed:checks.len().to_u32() - failed, failed, checks:move checks,
+        next:if ok { "./rend demo" } else { "./rend test --json" }
+    }
+    Answer { text:if call.json { json_line(out) } else { test_text(out) }, exit:if ok { 0 } else { 1 } }
+}
+
+/// `wrong-target` must fail as recorded and recover with the working rule. The rest must pass.
+priv fn check_scenario(name:str, view:rend.View, fixed:bool) -> CheckOutput {
+    let label = if fixed { "$name-fixed" } else { name.clone() }
+    try {
+        let tape = fixture(name, view)?
+        let rule: targets.Rule = if fixed { .Working } else { tape.rule }
+        let r = run(tape, rule, tape.data.count, 1)?
+        let ok = if fixed {
+            is_planted_recovery(r)
+        } else if name == "wrong-target" {
+            is_planted_failure(r)
+        } else {
+            r.first_failure == 0
+        }
+        CheckOutput {
+            name:label.clone(), ok, code:if ok { "passed" } else { "assertion_failed" }, cursor:r.cursor,
+            commands:r.commands, first_failure:r.first_failure, expected:r.expected, actual:r.actual
+        }
+    } catch {
+        Problem { code, cursor } => CheckOutput { name:label.clone(), ok:false, code, cursor }
+    }
+}
+
+priv fn load_case(path:str) -> Tape needs { std.sys.Fs } fails { Refusal, Problem } {
+    let source = try {
+        std.sys.Fs.read_regular_bounded(path, 16777216)?.to_str()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail read_refusal(path, kind),
+        std.Malformed { .. } => fail Problem { code:"bad_case" },
+    }
+    decode(source)?
+}
+
+priv fn read_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
+    let (code, reason) = match kind {
+        .NotFound | .NotDir => ("missing_file", "There is no file at `$path`."),
+        .Denied => ("file_denied", "Rend isn't allowed to read `$path`."),
+        .IsDir => ("not_a_file", "`$path` is a folder, not a case file."),
+        .Invalid => ("unreadable_file", "`$path` isn't a regular file of 16 MiB or less."),
+        _ => ("unreadable_file", "Rend couldn't read `$path`."),
+    }
+    Refusal { code, message:reason, next:"./rend record matching new.rendcase" }
+}
+
+/// Never replaces a file, and removes its own if the write doesn't finish.
+priv fn save_case(path:str, text:str) needs { std.sys.Fs } fails { Refusal } {
+    try { write_new(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail write_refusal(path, kind)
+    }
+}
+
+fn write_new(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    let written = try {
+        std.sys.Fs.write_all(fd, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    let closed = try {
+        std.sys.Fs.close(move fd)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !written || !closed {
+        std.sys.Fs.remove(path) ?? ()
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+}
+
+priv fn write_refusal(path:str, kind:std.sys.IoKind) -> Refusal {
+    let (code, reason) = match kind {
+        .Exists => ("file_exists", "`$path` already exists, and Rend won't replace it."),
+        .NotFound | .NotDir => ("missing_folder", "The folder for `$path` doesn't exist."),
+        .Denied => ("file_denied", "Rend isn't allowed to write `$path`."),
+        _ => ("unwritable_file", "Rend couldn't save `$path`."),
+    }
+    Refusal { code, message:reason, next:"./rend record --help" }
+}

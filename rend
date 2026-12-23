@@ -1,0 +1,122 @@
+#!/bin/sh
+# Builds the Rend CLI when its sources change, then runs it with your arguments.
+#
+#   ./rend ARGS...         run the CLI
+#   ./rend build           build the CLI without running it
+#   ./rend blood ARGS...   run the pinned Blood compiler in the project root
+#
+# Set BLOOD to use a specific compiler. Build messages go to stderr.
+set -eu
+
+blood_version=0.0.19
+root=$(dirname "$(readlink -f "$0")")
+state=$root/.rend
+
+die() {
+    printf 'rend: %s\n' "$*" >&2
+    exit 1
+}
+
+is_pinned() {
+    case $("$1" --version 2>/dev/null </dev/null) in
+        "blood $blood_version" | "blood $blood_version "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+find_blood() {
+    if [ -n "${BLOOD:-}" ]; then
+        blood=$(command -v "$BLOOD") || die "BLOOD is not an executable: $BLOOD"
+        is_pinned "$blood" || die "BLOOD must be version $blood_version: $BLOOD"
+    elif is_pinned "$state/toolchain/blood"; then
+        blood=$state/toolchain/blood
+    elif blood=$(command -v blood) && is_pinned "$blood"; then
+        :
+    else
+        "$root/tools/bootstrap" </dev/null >&2 || exit 1
+        blood=$state/toolchain/blood
+        is_pinned "$blood" || die "tools/bootstrap did not install Blood $blood_version"
+    fi
+    case $blood in
+        /*) ;;
+        *) blood=$PWD/$blood ;;
+    esac
+}
+
+# Hashes names and contents, so additions, deletions and same-second edits all count.
+fingerprint() (
+    cd "$root" || exit 1
+    if command -v sha256sum >/dev/null 2>&1; then
+        set -- sha256sum
+    else
+        set -- shasum -a 256
+    fi
+    sources=$(find workspace.blood package.lock engine examples/targets tools/cli \
+        -type f \( -name '*.blood' -o -name package.lock -o -name '*.[chm]' \) \
+        -exec "$@" {} +) || exit 1
+    toolchain=$("$blood" --version </dev/null) || exit 1
+    key=$({
+        printf '%s\n' "$toolchain"
+        uname -sm
+        printf '%s\n' "$sources" | LC_ALL=C sort
+    } | "$@") || exit 1
+    printf '%s\n' "${key%% *}"
+)
+
+# Sets cli to a binary built from the current sources, or exits.
+build() {
+    key=$(fingerprint) || die 'could not read the sources. Try again.'
+    cli=$state/bin/$key/rend
+    [ ! -x "$cli" ] || return 0
+
+    mkdir -p "$state/bin" "$state/tmp"
+    stage=$(mktemp -d "$state/tmp/build.XXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
+
+    tries=0
+    while [ ! -x "$cli" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -le 5 ] || die 'sources kept changing during the build. Try again.'
+        (cd "$root" && "$blood" build driver.main --release -o "$stage/rend") </dev/null >&2 ||
+            die 'build failed'
+
+        # An edit during the build means the binary may not match either version.
+        built=$key
+        key=$(fingerprint) || die 'could not read the sources. Try again.'
+        cli=$state/bin/$key/rend
+        if [ "$key" = "$built" ]; then
+            mkdir -p "$state/bin/$key"
+            mv -f "$stage/rend" "$cli"
+        fi
+    done
+
+    # Only prune binaries we built. Other files in the cache belong to the caller.
+    (cd "$state/bin" && ls -1t | LC_ALL=C grep -E '^[a-f0-9]{64}$' | tail -n +9 |
+        while IFS= read -r old; do
+            if [ "$old" != "$key" ] && [ ! -L "$old" ]; then
+                rm -f "$old/rend"
+                rmdir "$old" 2>/dev/null || :
+            fi
+        done)
+    rm -rf "$stage"
+    trap - EXIT INT TERM HUP
+}
+
+find_blood
+case ${1:-} in
+    blood)
+        shift
+        cd "$root"
+        exec "$blood" "$@"
+        ;;
+    build)
+        [ "$#" -eq 1 ] || die 'build takes no arguments'
+        build
+        ;;
+    *)
+        build
+        exec "$cli" "$@"
+        ;;
+esac

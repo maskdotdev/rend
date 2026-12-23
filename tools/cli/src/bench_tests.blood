@@ -1,0 +1,15 @@
+namespace driver
+
+test "latency uses nearest rank on unsorted samples" {
+    let thirty = Vec.new<u64>()
+    for i in 0u64..30u64 { thirty.push(30 - i) }
+    assert latency(thirty) == Latency { p50_ns: 15, p95_ns: 29, p99_ns: 30, max_ns: 30 }
+    assert thirty[0] == 30
+
+    let twenty = Vec.new<u64>()
+    for i in 0u64..20u64 { twenty.push((20 - i) * 10) }
+    assert latency(twenty) == Latency { p50_ns: 100, p95_ns: 190, p99_ns: 200, max_ns: 200 }
+
+    let one: Vec<u64> = [7]
+    assert latency(one) == Latency { p50_ns: 7, p95_ns: 7, p99_ns: 7, max_ns: 7 }
+}

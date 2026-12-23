@@ -1,0 +1,197 @@
+namespace driver
+
+const BENCH_TICKS: u32 = 1800
+const BENCH_WARMUPS: u32 = 3
+const BENCH_SAMPLES: u32 = 30
+const BENCH_REPEATS: u32 = 100
+const CONTROL_CURSOR: u32 = 3
+const SINGLE_P95_LIMIT_NS: u64 = 1000000000
+const BATCH_LIMIT_NS: u64 = 15000000000
+
+/// Time and heap use of one stage. Heap figures are cumulative allocations, not live memory.
+@derive(Copy, std.Json)
+pub struct BenchCost { ns: u64, heap_allocs: u64, heap_bytes: u64 }
+
+/// Nearest-rank percentiles of the raw samples.
+@derive(Copy, Eq, std.Json)
+pub struct Latency { p50_ns: u64, p95_ns: u64, p99_ns: u64, max_ns: u64 }
+
+/// Written only after every replay and the control behaved. `ok` also requires both budgets.
+/// `events` and `commands` count one replay. `single_total` includes the loop's own checks.
+@derive(std.Json)
+pub struct BenchReport {
+    version: u32, ok: bool, correct: bool, within_budget: bool,
+    ticks: u32, events: u32, commands: u32, digest: str,
+    encoded_bytes: u64, capture: BenchCost, encode: BenchCost, decode: BenchCost,
+    warmups: u32, samples_ns: Vec<u64>, single: Latency, single_total: BenchCost,
+    repeats: u32, batch: BenchCost, batch_events_per_second: u64,
+    single_p95_limit_ns: u64, batch_limit_ns: u64, control_failure: u32
+}
+
+@derive(std.Json)
+pub struct BenchFailure { version: u32, ok: bool, correct: bool, problem: str, cursor: u32 }
+
+/// Replays the long fixture and prints timings. Returns 0 only if the replays are correct
+/// and within budget.
+pub fn benchmark(json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    let ok = false
+    let text = try {
+        let report = measure()?
+        ok = report.ok
+        if json { std.json.encode(report) } else { report.summary() }
+    } catch {
+        Problem { code, cursor } => if json {
+            std.json.encode(BenchFailure { version: 1, ok: false, correct: false, problem: code, cursor })
+        } else {
+            "bench: FAIL $code at event $cursor"
+        },
+    }
+    let written = try { std.sys.Stdio.write_out("$text\n")?; true } catch { std.sys.IoError { .. } => false }
+    if ok && written { 0 } else { 1 }
+}
+
+priv fn measure() -> BenchReport needs { std.sys.Clock } fails { Problem } {
+    let start = BenchCost.start()
+    let built = fixture("long", rend.View { width: 390, height: 844 })?
+    let capture = start.spent()
+
+    start = BenchCost.start()
+    let text = encode(built)
+    let encode = start.spent()
+
+    start = BenchCost.start()
+    let t = decode(text)?
+    let decode = start.spent()
+
+    if t.data.count != built.data.count || t.data.checksum != built.data.checksum {
+        fail Problem { code: "bench_decode_changed" }
+    }
+    let ticks = tick_span(t.events)
+    if ticks < BENCH_TICKS { fail Problem { code: "bench_too_short", cursor: t.data.count } }
+    let commands = recorded_commands(t)
+    if commands == 0 { fail Problem { code: "bench_no_commands" } }
+
+    let digest = 0u64
+    for i in 0..BENCH_WARMUPS {
+        let r = run(t, t.rule, t.data.count, 1)?
+        if i == 0 { digest = r.digest }
+        check_replay(r, t.data.count, 1, commands, digest)?
+    }
+
+    let samples = Vec.with_capacity<u64>(BENCH_SAMPLES.to_u64())
+    start = BenchCost.start()
+    for _ in 0..BENCH_SAMPLES {
+        let before = std.sys.Clock.now()
+        let r = run(t, t.rule, t.data.count, 1)?
+        samples.push(std.sys.Clock.now() - before)
+        check_replay(r, t.data.count, 1, commands, digest)?
+    }
+    let single_total = start.spent()
+
+    start = BenchCost.start()
+    let r = run(t, t.rule, t.data.count, BENCH_REPEATS)?
+    let batch = start.spent()
+    check_replay(r, t.data.count, BENCH_REPEATS, commands, digest)?
+
+    let control_failure = check_control()?
+    let single = latency(samples)
+    let within_budget = single.p95_ns < SINGLE_P95_LIMIT_NS && batch.ns < BATCH_LIMIT_NS
+    BenchReport {
+        version: 1, ok: within_budget, correct: true, within_budget,
+        ticks, events: t.data.count, commands, digest: "$digest",
+        encoded_bytes: text.len(), capture, encode, decode,
+        warmups: BENCH_WARMUPS, samples_ns: samples, single, single_total,
+        repeats: BENCH_REPEATS, batch,
+        batch_events_per_second: per_second(t.data.count.to_u64() * BENCH_REPEATS.to_u64(), batch.ns),
+        single_p95_limit_ns: SINGLE_P95_LIMIT_NS, batch_limit_ns: BATCH_LIMIT_NS, control_failure
+    }
+}
+
+priv fn BenchCost.start() -> BenchCost needs { std.sys.Clock } {
+    let heap_allocs = std.perf.heap_allocs()
+    let heap_bytes = std.perf.heap_bytes()
+    BenchCost { ns: std.sys.Clock.now(), heap_allocs, heap_bytes }
+}
+
+priv fn BenchCost.spent(start: BenchCost) -> BenchCost needs { std.sys.Clock } {
+    let ns = std.sys.Clock.now() - start.ns
+    BenchCost {
+        ns, heap_allocs: std.perf.heap_allocs() - start.heap_allocs,
+        heap_bytes: std.perf.heap_bytes() - start.heap_bytes
+    }
+}
+
+priv fn tick_span(events: [targets.Event]) -> u32 {
+    if events.len() == 0 { return 0 }
+    events[events.len() - 1].tick - events[0].tick + 1
+}
+
+priv fn recorded_commands(t: Tape) -> u32 {
+    let n = 0u32
+    for row in t.data.rows { if row.request != 0 { n += 1 } }
+    n
+}
+
+/// `Report.cursor` and `Report.commands` describe one repeat, however many ran.
+priv fn check_replay(r: Report, count: u32, repeats: u32, commands: u32, digest: u64) fails { Problem } {
+    if r.first_failure != 0 { fail Problem { code: "bench_wrong_command", cursor: r.first_failure } }
+    if r.first_change != 0 { fail Problem { code: "bench_replay_changed", cursor: r.first_change } }
+    if r.cursor != count { fail Problem { code: "bench_incomplete_replay", cursor: r.cursor } }
+    if r.repeats != repeats { fail Problem { code: "bench_wrong_repeats", cursor: r.cursor } }
+    if r.withheld != 0 { fail Problem { code: "bench_withheld_reply", cursor: r.cursor } }
+    if r.commands != commands { fail Problem { code: "bench_wrong_command_count", cursor: r.cursor } }
+    if r.digest != digest { fail Problem { code: "bench_digest_changed", cursor: r.cursor } }
+}
+
+/// A case whose command is known to be wrong must be caught, or the checks above mean little.
+priv fn check_control() -> u32 fails { Problem } {
+    let t = fixture("wrong-target", rend.View { width: 390, height: 844 })?
+    let r = run(t, t.rule, t.data.count, 1)?
+    if r.first_failure != CONTROL_CURSOR || r.expected == r.actual {
+        fail Problem { code: "bench_control_missed", cursor: r.first_failure }
+    }
+    r.first_failure
+}
+
+fn latency(samples: Vec<u64>) -> Latency {
+    let sorted = samples.clone()
+    sorted.sort()
+    Latency {
+        p50_ns: nearest_rank(sorted, 50), p95_ns: nearest_rank(sorted, 95),
+        p99_ns: nearest_rank(sorted, 99), max_ns: nearest_rank(sorted, 100)
+    }
+}
+
+/// The smallest sample with at least `percent` of all samples at or below it.
+fn nearest_rank(sorted: [u64], percent: u64) -> u64 requires sorted.len() > 0 && percent >= 1 && percent <= 100 {
+    sorted[(sorted.len() * percent + 99) / 100 - 1]
+}
+
+priv fn per_second(events: u64, ns: u64) -> u64 {
+    if ns == 0 { 0 } else { events * 1000000000 / ns }
+}
+
+priv fn BenchReport.summary(r: BenchReport) -> str {
+    let verdict = if r.ok { "PASS" } else { "OVER BUDGET" }
+    let single = if r.single.p95_ns < r.single_p95_limit_ns { "ok" } else { "OVER" }
+    let batch = if r.batch.ns < r.batch_limit_ns { "ok" } else { "OVER" }
+    let samples = r.samples_ns.len()
+    let lines: Vec<str> = [
+        "bench: $verdict, replays correct (${r.ticks} ticks, ${r.events} events, ${r.commands} commands)",
+        "  prepare  capture ${millis(r.capture.ns)}, encode ${millis(r.encode.ns)}, decode ${millis(r.decode.ns)}, ${r.encoded_bytes} bytes",
+        "  single   p50 ${millis(r.single.p50_ns)}, p95 ${millis(r.single.p95_ns)}, p99 ${millis(r.single.p99_ns)}, max ${millis(r.single.max_ns)} ($samples samples)",
+        "           p95 budget ${millis(r.single_p95_limit_ns)}: $single; ${r.single_total.heap_allocs} heap allocations in all samples",
+        "  batch    ${r.repeats} replays in ${millis(r.batch.ns)}, ${r.batch_events_per_second} events/s",
+        "           budget ${millis(r.batch_limit_ns)}: $batch; ${r.batch.heap_allocs} heap allocations",
+        "  control  wrong target caught at event ${r.control_failure}",
+    ]
+    std.text.join(lines, "\n")
+}
+
+priv fn millis(ns: u64) -> str {
+    let micros = ns / 1000
+    let whole = micros / 1000
+    let part = micros % 1000
+    let zeros = if part < 10 { "00" } else if part < 100 { "0" } else { "" }
+    "$whole.$zeros$part ms"
+}

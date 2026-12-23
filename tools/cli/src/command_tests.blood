@@ -1,0 +1,80 @@
+namespace driver
+
+priv fn refused_code(args:[str]) -> str {
+    try {
+        parse_args(args)?
+        "accepted"
+    } catch { Refusal { code, .. } => code }
+}
+
+test "no arguments show help" {
+    let none: Vec<str> = []
+    assert parse_args(none)?.verb == .Help
+    assert parse_args(["--json"])?.json
+    assert parse_args(["play", "--json"])?.json
+    assert parse_args(["--json", "play"])?.json
+    assert parse_args(["replay", "--help"])?.topic == .Replay
+    assert parse_args(["help", "seek"])?.topic == .Seek
+}
+
+test "replay options work in any order" {
+    let call = parse_args(["replay", "--until", "3", "a b.rendcase", "--json", "--repeat", "100", "--explain"])?
+    assert call.verb == .Replay
+    assert call.file == "a b.rendcase"
+    assert call.cursor == .Some(3)
+    assert call.repeats == 100
+    assert call.json && call.explain
+}
+
+test "defaults are a phone view, one run and the working rule" {
+    let record = parse_args(["record", "wrong-target", "bug.rendcase"])?
+    assert record.fixture == "wrong-target" && record.file == "bug.rendcase"
+    assert record.view == rend.View { width:390, height:844, scale:1 }
+    let retry = parse_args(["--json", "retry", "bug.rendcase"])?
+    assert retry.json && retry.repeats == 1
+    assert retry.rule == .Working
+    assert retry.cursor.is_none()
+}
+
+test "cursor zero is valid" {
+    assert parse_args(["seek", "a.rendcase", "0"])?.cursor == .Some(0)
+    assert parse_args(["step", "a.rendcase", "--from", "0"])?.cursor == .Some(0)
+}
+
+test "malformed commands are refused with a code" {
+    assert refused_code(["fly"]) == "unknown_command"
+    assert refused_code(["replay"]) == "missing_argument"
+    assert refused_code(["seek", "a"]) == "missing_argument"
+    assert refused_code(["demo", "a"]) == "extra_argument"
+    assert refused_code(["record", "nope", "a"]) == "unknown_fixture"
+    assert refused_code(["replay", "a", "--candidate", "working"]) == "unknown_flag"
+    assert refused_code(["replay", "a", "--until=3"]) == "unknown_flag"
+    assert refused_code(["replay", "a", "--until"]) == "missing_value"
+    assert refused_code(["replay", "a", "--until", "--json"]) == "missing_value"
+    assert refused_code(["replay", "a", "--json", "--json"]) == "duplicate_flag"
+    assert refused_code(["--json", "replay", "a", "--json"]) == "duplicate_flag"
+    assert refused_code(["retry", "a", "--candidate", "maybe"]) == "invalid_rule"
+    assert refused_code(["play", "--width", "0"]) == "invalid_view"
+}
+
+test "numbers are strict and bounded" {
+    for bad in ["+1", "-1", "1_0", " 1", "1.0", "0x1", "three", ""] {
+        assert refused_code(["seek", "a", "--json", bad.clone()]) != "accepted"
+        assert refused_code(["replay", "a", "--repeat", bad.clone()]) == "invalid_number"
+    }
+    assert refused_code(["replay", "a", "--repeat", "0"]) == "out_of_range"
+    assert refused_code(["replay", "a", "--repeat", "10000"]) == "accepted"
+    assert refused_code(["replay", "a", "--repeat", "10001"]) == "out_of_range"
+    assert refused_code(["seek", "a", "65536"]) == "accepted"
+    assert refused_code(["seek", "a", "65537"]) == "out_of_range"
+    assert refused_code(["seek", "a", "99999999999999999999999999"]) == "out_of_range"
+    assert refused_code(["play", "--width", "4294967296"]) == "out_of_range"
+}
+
+test "every command explains itself" {
+    for verb in all_verbs() {
+        assert verb.usage().starts_with("./rend ${verb.label()}")
+        assert !verb.summary().is_empty()
+        assert parse_args([verb.label(), "--help"])?.topic == verb
+    }
+}

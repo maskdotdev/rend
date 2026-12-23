@@ -1,0 +1,211 @@
+namespace driver
+
+@derive(Copy, Eq)
+pub enum Verb { Help, Demo, Test, Bench, Record, Replay, Retry, Explain, Inspect, Step, Seek, Play }
+
+pub struct Invocation {
+    verb:Verb = .Help, topic:Verb = .Help, json:bool = false, explain:bool = false,
+    fixture:str = "", file:str = "", cursor:Option<u32> = .None, repeats:u32 = 1,
+    rule:targets.Rule = .Working, view:rend.View = rend.View { width:390, height:844 }
+}
+
+/// A request Rend turned down before running anything.
+pub struct Refusal { code:str, message:str, next:str }
+
+pub fn all_verbs() -> Vec<Verb> {
+    [.Demo, .Record, .Replay, .Explain, .Retry, .Inspect, .Step, .Seek, .Play, .Test, .Bench, .Help]
+}
+
+pub fn fixture_names() -> Vec<str> {
+    ["matching", "covered", "dropped", "resume", "wrong-target", "reconnect", "delayed", "stale", "long"]
+}
+
+pub fn Verb.label(v:Verb) -> str {
+    match v {
+        .Help => "help", .Demo => "demo", .Test => "test", .Bench => "bench", .Record => "record", .Replay => "replay",
+        .Retry => "retry", .Explain => "explain", .Inspect => "inspect", .Step => "step",
+        .Seek => "seek", .Play => "play",
+    }
+}
+
+pub fn Verb.usage(v:Verb) -> str {
+    match v {
+        .Help => "./rend help [COMMAND] [--json]",
+        .Demo => "./rend demo [--json]",
+        .Test => "./rend test [--json]",
+        .Bench => "./rend bench [--json]",
+        .Record => "./rend record FIXTURE FILE [--width 390] [--height 844] [--scale 1] [--json]",
+        .Replay => "./rend replay FILE [--until N] [--explain] [--repeat N] [--json]",
+        .Retry => "./rend retry FILE [--candidate working|faulty] [--repeat N] [--json]",
+        .Explain => "./rend explain FILE [--json]",
+        .Inspect => "./rend inspect FILE [--at N] [--json]",
+        .Step => "./rend step FILE [--from N] [--json]",
+        .Seek => "./rend seek FILE N [--json]",
+        .Play => "./rend play [--rule working|faulty] [--width 390] [--height 844] [--scale 1]",
+    }
+}
+
+pub fn Verb.summary(v:Verb) -> str {
+    match v {
+        .Help => "Show every command, or the options for one",
+        .Demo => "See a bug reproduced and a fix checked, with no files",
+        .Test => "Run the built-in cases and prove the checks catch a known bug",
+        .Bench => "Measure 30 seconds of play, then repeat it 100 times",
+        .Record => "Save a built-in fixture as a case file",
+        .Replay => "Run a case with the rule it was recorded with",
+        .Retry => "Run the same input with a candidate rule",
+        .Explain => "Show the first wrong command and what led to it",
+        .Inspect => "Show the state after N events (default: the end)",
+        .Step => "Advance one event from N (default: 0) and show the result",
+        .Seek => "Jump to the state after N events",
+        .Play => "Drive a live session from this terminal",
+    }
+}
+
+pub fn parse_args(args:[str]) -> Invocation fails { Refusal } {
+    let start = if args.len() > 0 && args[0] == "--json" { 1u64 } else { 0u64 }
+    if start >= args.len() { return Invocation { json:start == 1 } }
+    let verb = parse_verb(args[start])?
+    let out = Invocation { verb, json:start == 1 }
+    let words: Vec<str> = []
+    let seen: Vec<str> = []
+    if start == 1 { seen.push("--json") }
+    let i = start + 1
+    while i < args.len() {
+        let word = args[i].clone()
+        i = i + 1
+        if !word.starts_with("-") {
+            words.push(move word)
+            continue
+        }
+        if word == "--help" || word == "-h" {
+            return Invocation { topic:verb, json:asks_for_json(args) }
+        }
+        if !verb.accepts(word) {
+            fail refusal(verb, "unknown_flag", "`${verb.label()}` has no option `$word`.")
+        }
+        if seen.contains(word) {
+            fail refusal(verb, "duplicate_flag", "`$word` was given twice.")
+        }
+        seen.push(word.clone())
+        if word == "--json" {
+            out.json = true
+        } else if word == "--explain" {
+            out.explain = true
+        } else {
+            if i >= args.len() || args[i].starts_with("--") {
+                fail refusal(verb, "missing_value", "`$word` needs a value.")
+            }
+            set_option(mut out, word, args[i])?
+            i = i + 1
+        }
+    }
+    if !out.view.valid() {
+        fail refusal(verb, "invalid_view", "Width and height must be 1 to 16384, and scale 1 to 8.")
+    }
+    set_words(mut out, words)?
+    out
+}
+
+pub fn asks_for_json(args:[str]) -> bool {
+    for arg in args {
+        if arg == "--json" { return true }
+    }
+    false
+}
+
+priv fn parse_verb(word:str) -> Verb fails { Refusal } {
+    if word == "--help" || word == "-h" { return .Help }
+    for verb in all_verbs() {
+        if verb.label() == word { return verb }
+    }
+    fail Refusal {
+        code:"unknown_command", message:"Rend has no command `$word`.", next:"./rend --help"
+    }
+}
+
+priv fn Verb.accepts(v:Verb, flag:str) -> bool {
+    match flag {
+        "--json" => true,
+        "--width" => v is .Record | .Play,
+        "--height" => v is .Record | .Play,
+        "--scale" => v is .Record | .Play,
+        "--rule" => v == .Play,
+        "--candidate" => v == .Retry,
+        "--repeat" => v is .Replay | .Retry,
+        "--until" => v == .Replay,
+        "--explain" => v == .Replay,
+        "--at" => v == .Inspect,
+        "--from" => v == .Step,
+        _ => false,
+    }
+}
+
+priv fn set_option(mut out:Invocation, flag:str, value:str) fails { Refusal } {
+    let verb = out.verb
+    if flag == "--rule" || flag == "--candidate" {
+        let .Some(rule) = targets.parse_rule(value) else {
+            fail refusal(verb, "invalid_rule", "`$flag` must be `working` or `faulty`, not `$value`.")
+        }
+        out.rule = rule
+    } else if flag == "--repeat" {
+        out.repeats = parse_count(verb, flag, value, 1, 10000)?
+    } else if flag == "--width" {
+        out.view.width = parse_count(verb, flag, value, 0, 4294967295)?
+    } else if flag == "--height" {
+        out.view.height = parse_count(verb, flag, value, 0, 4294967295)?
+    } else if flag == "--scale" {
+        out.view.scale = parse_count(verb, flag, value, 0, 4294967295)?
+    } else {
+        out.cursor = .Some(parse_count(verb, flag, value, 0, 65536)?)
+    }
+}
+
+priv fn set_words(mut out:Invocation, words:[str]) fails { Refusal } {
+    let verb = out.verb
+    let (least, most) = match verb {
+        .Help => (0u64, 1u64),
+        .Record | .Seek => (2u64, 2u64),
+        .Replay | .Retry | .Explain | .Inspect | .Step => (1u64, 1u64),
+        .Demo | .Test | .Bench | .Play => (0u64, 0u64),
+    }
+    if words.len() < least {
+        fail refusal(verb, "missing_argument", "`${verb.label()}` needs more information.")
+    }
+    if words.len() > most {
+        fail refusal(verb, "extra_argument", "`${verb.label()}` doesn't take `${words[most]}`.")
+    }
+    if words.is_empty() { return }
+    if verb == .Help {
+        out.topic = parse_verb(words[0])?
+    } else if verb == .Record {
+        if !fixture_names().contains(words[0]) {
+            let names = std.text.join(fixture_names(), ", ")
+            fail refusal(verb, "unknown_fixture", "There is no fixture `${words[0]}`. Choose from $names.")
+        }
+        out.fixture = words[0].clone()
+        out.file = words[1].clone()
+    } else {
+        out.file = words[0].clone()
+        if verb == .Seek { out.cursor = .Some(parse_count(verb, "N", words[1], 0, 65536)?) }
+    }
+}
+
+priv fn parse_count(verb:Verb, name:str, value:str, least:u64, most:u64) -> u32 fails { Refusal } {
+    let digits = !value.is_empty()
+    for i in 0..value.len() {
+        if value.byte(i) < 48 || value.byte(i) > 57 { digits = false }
+    }
+    if !digits {
+        fail refusal(verb, "invalid_number", "`$name` must be a whole number, not `$value`.")
+    }
+    let count = std.num.parse_u64(value) ?? 18446744073709551615u64
+    if count < least || count > most {
+        fail refusal(verb, "out_of_range", "`$name` must be from $least to $most.")
+    }
+    count.to_u32()
+}
+
+priv fn refusal(verb:Verb, code:str, message:str) -> Refusal {
+    Refusal { code:code.clone(), message:message.clone(), next:"./rend ${verb.label()} --help" }
+}
