@@ -1,0 +1,7 @@
+.blood/
+.rend/
+.DS_Store
+*.dSYM/
+*.profraw
+*.swp
+*~

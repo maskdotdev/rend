@@ -1,0 +1,236 @@
+namespace rend.interaction_tests
+
+const MAX: u32 = 4294967295
+
+priv fn area(id: u32, x: u32, y: u32, w: u32, h: u32) -> rend.Region {
+    rend.Region { id, bounds: rend.Rect { x, y, w, h } }
+}
+
+priv fn modal(id: u32) -> rend.Region {
+    rend.Region { id, bounds: rend.Rect { x: 0, y: 0, w: 100, h: 100 }, blocks: true }
+}
+
+priv fn press(frame: u32, pointer: u32, x: u32, y: u32) -> rend.Input {
+    .Press { at: rend.Contact { frame, pointer, x, y } }
+}
+
+priv fn release(frame: u32, pointer: u32, x: u32, y: u32) -> rend.Input {
+    .Release { at: rend.Contact { frame, pointer, x, y } }
+}
+
+priv fn only(reason: rend.Reason) -> rend.Outcome { rend.Outcome { reason } }
+
+// Region 1 covers x 0..60 and region 2 covers x 40..100, so 2 wins from 40 to 60.
+priv fn overlapping() -> rend.Session {
+    let s = rend.open(rend.View { width: 100, height: 100 })
+    assert s.present(1, [area(1, 0, 0, 60, 100), area(2, 40, 0, 60, 100)]) == only(.Presented)
+    s
+}
+
+test "the command names the region that was pressed" {
+    let s = overlapping()
+    assert s.step(press(1, 1, 50, 5)) == rend.Outcome { reason: .Pressed, hit: 2 }
+    assert s.held == 2 && s.pointer == 1
+    assert s.step(release(1, 1, 50, 5)) == rend.Outcome { reason: .Activated, hit: 2, activated: 2 }
+    assert s.step(release(1, 1, 50, 5)) == only(.Idle)
+
+    assert s.step(press(1, 1, 5, 5)) == rend.Outcome { reason: .Pressed, hit: 1 }
+    assert s.step(release(1, 1, 5, 5)) == rend.Outcome { reason: .Activated, hit: 1, activated: 1 }
+}
+
+test "releasing on another region runs neither command" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.step(release(1, 1, 50, 5)) == rend.Outcome { reason: .Cancelled, hit: 2 }
+    assert s.held == 0 && s.pointer == 0
+    s.step(press(1, 1, 5, 5))
+    assert s.step(release(1, 1, 5, 100)) == only(.Cancelled)
+}
+
+test "a second pointer cannot take or clear the capture" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.step(press(1, 2, 50, 5)) == only(.Busy)
+    assert s.step(release(1, 2, 5, 5)) == only(.Busy)
+    assert s.held == 1 && s.pointer == 1
+    assert s.step(release(1, 1, 5, 5)).activated == 1
+}
+
+test "contacts must name the presented frame and a pointer" {
+    let s = overlapping()
+    assert s.step(press(0, 1, 5, 5)) == only(.Stale)
+    assert s.step(press(2, 1, 5, 5)) == only(.Stale)
+    assert s.step(press(1, 0, 5, 5)) == only(.Invalid)
+    s.step(press(1, 1, 5, 5))
+    s.present(2, [area(1, 0, 0, 60, 100)])
+    assert s.step(release(1, 1, 5, 5)) == only(.Stale)
+    assert s.held == 1
+    assert s.step(release(2, 1, 5, 5)).activated == 1
+
+    let unpresented = rend.open(rend.View { width: 100, height: 100 })
+    assert unpresented.step(press(0, 1, 5, 5)) == only(.Stale)
+}
+
+test "a refused map keeps the last one and its capture" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.present(0, []) == only(.Stale)
+    assert s.present(1, []) == only(.Stale)
+    assert s.present(2, [area(3, 0, 0, 100, 100), area(0, 0, 0, 1, 1)]) == only(.Invalid)
+    assert s.present(2, [area(3, 0, 0, 0, 1)]) == only(.Invalid)
+    assert s.present(2, [area(3, 0, 0, 1, 0)]) == only(.Invalid)
+    assert s.frame == 1 && s.held == 1 && s.regions.len() == 2
+    assert s.step(release(1, 1, 5, 5)).activated == 1
+}
+
+test "an empty frame is valid and cancels the capture" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.present(2, []) == only(.Presented)
+    assert s.held == 0 && s.pointer == 0 && s.regions.is_empty()
+    assert s.step(release(2, 1, 5, 5)) == only(.Idle)
+    assert s.step(press(2, 1, 5, 5)) == only(.Miss)
+}
+
+test "a held region that leaves the view cancels" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    s.present(2, [area(1, 100, 0, 60, 100)])
+    assert s.held == 0
+}
+
+test "a held region can move under the finger" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    s.present(2, [area(1, 50, 50, 10, 10)])
+    assert s.held == 1
+    assert s.step(release(2, 1, 5, 5)) == only(.Cancelled)
+    s.step(press(2, 1, 55, 55))
+    s.present(MAX, [area(1, 0, 0, 10, 10)])
+    assert s.step(release(MAX, 1, 5, 5)).activated == 1
+}
+
+test "an arriving modal cancels the capture and blocks what is under it" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.present(2, [area(1, 0, 0, 60, 100), modal(9)]) == only(.Presented)
+    assert s.held == 0
+    assert s.step(release(2, 1, 5, 5)) == only(.Idle)
+    assert s.step(press(2, 1, 5, 5)) == only(.Blocked)
+    assert s.hit(5, 5) == 0
+}
+
+test "a modal's own button survives redraws until another modal arrives" {
+    let s = rend.open(rend.View { width: 100, height: 100 })
+    s.present(1, [area(1, 0, 0, 100, 100), modal(9), area(3, 10, 10, 20, 20)])
+    assert s.hit(5, 5) == 0 && s.hit(10, 10) == 3
+    s.step(press(1, 1, 10, 10))
+    s.present(2, [area(1, 0, 0, 100, 100), modal(9), area(3, 10, 10, 20, 20)])
+    assert s.step(release(2, 1, 10, 10)).activated == 3
+    s.step(press(2, 1, 10, 10))
+    s.present(3, [modal(9), modal(8), area(3, 10, 10, 20, 20)])
+    assert s.held == 0
+}
+
+test "a held region that turns into a modal cancels" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    s.present(2, [modal(1)])
+    assert s.held == 0
+}
+
+test "suspension drops the capture and refuses touches until resume" {
+    let s = overlapping()
+    s.step(press(1, 1, 5, 5))
+    assert s.step(.Suspend) == only(.Suspended)
+    assert s.held == 0 && s.pointer == 0
+    assert s.step(press(1, 1, 5, 5)) == only(.Suspended)
+    assert s.step(release(1, 1, 5, 5)) == only(.Suspended)
+    assert s.present(2, [area(1, 0, 0, 60, 100)]) == only(.Presented)
+    assert s.step(press(2, 1, 5, 5)) == only(.Suspended)
+    assert s.step(.Resume) == only(.Resumed)
+    assert s.step(.Resume) == only(.Idle)
+    assert s.step(release(2, 1, 5, 5)) == only(.Idle)
+    assert s.step(press(2, 1, 5, 5)).reason == .Pressed
+}
+
+test "cancel ends the capture once" {
+    let s = overlapping()
+    assert s.step(.Cancel) == only(.Idle)
+    s.step(press(1, 1, 5, 5))
+    assert s.step(.Cancel) == only(.Cancelled)
+    assert s.step(.Cancel) == only(.Idle)
+    assert s.step(release(1, 1, 5, 5)) == only(.Idle)
+}
+
+test "regions clip to the view and u32 extremes stay in range" {
+    let s = rend.open(rend.View { width: 100, height: 50 })
+    s.present(1, [area(1, 90, 40, MAX, MAX), area(2, MAX, MAX, MAX, MAX), area(3, 100, 0, 1, 1), area(4, 0, 50, 1, 1)])
+    assert s.regions.len() == 1
+    assert s.regions[0] == area(1, 90, 40, 10, 10)
+    assert s.hit(99, 49) == 1
+    assert s.hit(89, 40) == 0 && s.hit(90, 39) == 0
+    assert s.hit(100, 49) == 0 && s.hit(99, 50) == 0
+    assert s.step(press(1, MAX, MAX, MAX)) == only(.Miss)
+}
+
+test "a restored map with overflowing bounds does not trap" {
+    let s = rend.open(rend.View { width: 100, height: 100 })
+    s.regions.push(area(1, MAX, MAX, MAX, MAX))
+    assert s.hit(MAX, MAX) == 1
+    assert s.hit(5, 5) == 0
+}
+
+test "physical contacts divide by scale" {
+    let s = rend.open(rend.View { width: 100, height: 100, scale: 3 })
+    s.present(1, [area(1, 10, 10, 10, 10)])
+    assert s.hit(29, 30) == 0 && s.hit(30, 30) == 1
+    assert s.hit(59, 59) == 1 && s.hit(60, 59) == 0
+    s.step(press(1, 1, 30, 30))
+    assert s.step(release(1, 1, 59, 59)).activated == 1
+}
+
+test "view limits" {
+    assert rend.View { width: 1, height: 1 }.valid()
+    assert rend.View { width: 16384, height: 16384, scale: 8 }.valid()
+    for view in [
+        rend.View { width: 0, height: 1 },
+        rend.View { width: 1, height: 0 },
+        rend.View { width: 16385, height: 1 },
+        rend.View { width: 1, height: 16385 },
+        rend.View { width: 1, height: 1, scale: 0 },
+        rend.View { width: 1, height: 1, scale: 9 },
+    ] {
+        assert !view.valid()
+        let s = rend.open(view)
+        assert s.present(1, [area(1, 0, 0, 1, 1)]) == only(.Invalid)
+        assert s.step(press(1, 1, 0, 0)) == only(.Invalid)
+        assert s.step(.Suspend) == only(.Invalid)
+        assert s.hit(0, 0) == 0
+    }
+}
+
+test "pointer events and same-size maps do not allocate" {
+    let cold = std.perf.heap_allocs()
+    let s = overlapping()
+    let next = [area(1, 0, 0, 60, 100), area(2, 40, 0, 60, 100)]
+    let before = std.perf.heap_allocs()
+    assert before > cold
+    let activated = 0u32
+    for frame in 2u32..100u32 {
+        s.present(frame, next)
+        s.step(press(frame, 1, 50, 5))
+        activated = activated + s.step(release(frame, 1, 50, 5)).activated
+    }
+    let after = std.perf.heap_allocs()
+    assert after == before
+    assert activated == 196
+}
+
+test "a session survives a JSON round trip mid-press" {
+    let s = overlapping()
+    s.step(press(1, 7, 50, 5))
+    let restored = std.json.decode<rend.Session>(std.json.encode(s))?
+    assert restored.held == 2 && restored.pointer == 7
+    assert restored.step(release(1, 7, 50, 5)).activated == 2
+}

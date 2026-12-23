@@ -1,0 +1,188 @@
+namespace rend
+
+const MAX_EDGE: u32 = 16384
+const MAX_SCALE: u32 = 8
+
+/// Logical size, and how many physical pixels one logical unit covers.
+@derive(Copy, Eq, std.Json)
+pub struct View { width: u32, height: u32, scale: u32 = 1 }
+
+/// Logical, half-open bounds.
+@derive(Copy, Eq, std.Json)
+pub struct Rect { x: u32, y: u32, w: u32, h: u32 }
+
+/// `blocks` marks a modal layer: it hides earlier regions and cannot be activated.
+@derive(Copy, Eq, std.Json)
+pub struct Region { id: u32, bounds: Rect, blocks: bool = false }
+
+/// A touch in physical pixels, bound to the frame that was on screen.
+@derive(Copy, Eq, std.Json)
+pub struct Contact { frame: u32, pointer: u32, x: u32, y: u32 }
+
+@derive(Copy, Eq)
+pub enum Input { Press { at: Contact }, Release { at: Contact }, Cancel, Suspend, Resume }
+
+@derive(Copy, Eq)
+pub enum Reason { Idle, Presented, Dropped, Pressed, Activated, Cancelled, Miss, Blocked, Stale, Busy, Suspended, Resumed, Invalid }
+
+/// `hit` is the actionable region under the contact. `activated` is the command to run.
+@derive(Copy, Eq)
+pub struct Outcome { reason: Reason, hit: u32 = 0, activated: u32 = 0 }
+
+/// `regions` is the presented map, clipped to the view, topmost last.
+@derive(std.Json)
+pub struct Session { view: View, frame: u32 = 0, held: u32 = 0, pointer: u32 = 0, suspended: bool = false, regions: Vec<Region> }
+
+/// With an invalid view, `present` and `step` answer `.Invalid` and `hit` answers 0.
+pub fn open(view: View) -> Session { Session { view, regions: Vec.new<Region>() } }
+
+pub fn View.valid(v: View) -> bool {
+    v.width >= 1 && v.width <= MAX_EDGE &&
+        v.height >= 1 && v.height <= MAX_EDGE &&
+        v.scale >= 1 && v.scale <= MAX_SCALE
+}
+
+/// Replaces the map after a frame reaches the screen. A refused map changes nothing.
+/// Losing the held region, or gaining a modal, cancels the capture.
+pub fn Session.present(mut s: Session, frame: u32, regions: [Region]) -> Outcome {
+    if !s.view.valid() { return Outcome { reason: .Invalid } }
+    if frame <= s.frame { return Outcome { reason: .Stale } }
+    for r in regions {
+        if r.id == 0 || r.bounds.w == 0 || r.bounds.h == 0 { return Outcome { reason: .Invalid } }
+    }
+    if s.held != 0 && !keeps_capture(s, regions) { clear_capture(mut s) }
+    s.frame = frame
+    s.regions.clear()
+    for r in regions {
+        if visible(s.view, r.bounds) {
+            s.regions.push(Region { id: r.id, bounds: clip(s.view, r.bounds), blocks: r.blocks })
+        }
+    }
+    Outcome { reason: .Presented }
+}
+
+/// A refused contact leaves the capture as it was.
+pub fn Session.step(mut s: Session, event: Input) -> Outcome {
+    if !s.view.valid() { return Outcome { reason: .Invalid } }
+    match event {
+        .Press { at } => press(mut s, at),
+        .Release { at } => release(mut s, at),
+        .Cancel => {
+            if s.held == 0 { return Outcome { reason: .Idle } }
+            clear_capture(mut s)
+            Outcome { reason: .Cancelled }
+        },
+        .Suspend => {
+            clear_capture(mut s)
+            s.suspended = true
+            Outcome { reason: .Suspended }
+        },
+        .Resume => {
+            if !s.suspended { return Outcome { reason: .Idle } }
+            s.suspended = false
+            Outcome { reason: .Resumed }
+        },
+    }
+}
+
+/// Top actionable region at a physical point, or 0 for a miss or a blocking region.
+pub fn Session.hit(s: Session, x: u32, y: u32) -> u32 {
+    if !s.view.valid() { return 0 }
+    match topmost(s, x, y) {
+        .Some(r) => if r.blocks { 0 } else { r.id },
+        .None => 0,
+    }
+}
+
+pub fn Reason.label(r: Reason) -> str {
+    match r {
+        .Idle => "idle",
+        .Presented => "presented",
+        .Dropped => "dropped",
+        .Pressed => "pressed",
+        .Activated => "activated",
+        .Cancelled => "cancelled",
+        .Miss => "miss",
+        .Blocked => "blocked",
+        .Stale => "stale",
+        .Busy => "busy",
+        .Suspended => "suspended",
+        .Resumed => "resumed",
+        .Invalid => "invalid",
+    }
+}
+
+priv fn press(mut s: Session, at: Contact) -> Outcome {
+    if refusal(s, at) is .Some(reason) { return Outcome { reason } }
+    if s.held != 0 { return Outcome { reason: .Busy } }
+    let .Some(r) = topmost(s, at.x, at.y) else { return Outcome { reason: .Miss } }
+    if r.blocks { return Outcome { reason: .Blocked } }
+    s.held = r.id
+    s.pointer = at.pointer
+    Outcome { reason: .Pressed, hit: r.id }
+}
+
+priv fn release(mut s: Session, at: Contact) -> Outcome {
+    if refusal(s, at) is .Some(reason) { return Outcome { reason } }
+    if s.held == 0 { return Outcome { reason: .Idle } }
+    if at.pointer != s.pointer { return Outcome { reason: .Busy } }
+    let held = s.held
+    let hit = s.hit(at.x, at.y)
+    clear_capture(mut s)
+    if hit != held { return Outcome { reason: .Cancelled, hit } }
+    Outcome { reason: .Activated, hit, activated: held }
+}
+
+priv fn refusal(s: Session, at: Contact) -> Option<Reason> {
+    if s.suspended { return .Some(.Suspended) }
+    if at.pointer == 0 { return .Some(.Invalid) }
+    if at.frame == 0 || at.frame != s.frame { return .Some(.Stale) }
+    .None
+}
+
+priv fn clear_capture(mut s: Session) {
+    s.held = 0
+    s.pointer = 0
+}
+
+// Compares against the outgoing map, so it must run before the new one replaces it.
+priv fn keeps_capture(s: Session, next: [Region]) -> bool {
+    let found = false
+    for r in next {
+        if visible(s.view, r.bounds) {
+            if r.blocks && !has_modal(s, r.id) { return false }
+            if !r.blocks && r.id == s.held { found = true }
+        }
+    }
+    found
+}
+
+priv fn has_modal(s: Session, id: u32) -> bool {
+    for r in s.regions {
+        if r.blocks && r.id == id { return true }
+    }
+    false
+}
+
+// Callers check the view first: a zero scale would divide by zero.
+priv fn topmost(s: Session, x: u32, y: u32) -> Option<Region> {
+    let px = x / s.view.scale
+    let py = y / s.view.scale
+    let i = s.regions.len()
+    while i > 0 {
+        i = i - 1
+        if contains(s.regions[i].bounds, px, py) { return .Some(s.regions[i]) }
+    }
+    .None
+}
+
+// `x + w` could overflow, so compare the offset with the width instead.
+priv fn contains(b: Rect, x: u32, y: u32) -> bool {
+    x >= b.x && x - b.x < b.w && y >= b.y && y - b.y < b.h
+}
+
+priv fn visible(v: View, b: Rect) -> bool { b.x < v.width && b.y < v.height }
+
+priv fn clip(v: View, b: Rect) -> Rect {
+    Rect { x: b.x, y: b.y, w: std.num.min(b.w, v.width - b.x), h: std.num.min(b.h, v.height - b.y) }
+}
