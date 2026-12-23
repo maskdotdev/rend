@@ -44,7 +44,10 @@ export class Target {
       if (message.serial === undefined || (Number.isSafeInteger(message.serial) && message.serial > this.#lastSerial)) {
         if (message.serial !== undefined) this.#lastSerial = message.serial
         this.latest = frame
-        this.onFrame?.(frame)
+        if (this.onFrame) {
+          const inputs = message.inputs ?? (message.input && [message.input])
+          this.onFrame(frame, solicited ? pending.call : null, solicited ? null : inputs)
+        }
       }
       if (solicited) {
         pending.resolve({ ...frame, id: message.id, png: message.png })
@@ -61,7 +64,8 @@ export class Target {
     let timer
     try {
       return await new Promise((resolve, reject) => {
-        this.#pending = { id, resolve, reject, revision: body.revision ?? this.latest?.revision }
+        this.#pending = { id, resolve, reject, revision: body.revision ?? this.latest?.revision,
+                          call: type === 'call' ? body : null }
         timer = setTimeout(() => {
           this.#pending.done = true
           reject(new Error(this.name + ' took too long to present.'))

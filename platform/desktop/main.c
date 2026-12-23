@@ -94,6 +94,8 @@ typedef struct {
     bool stalled; // A tick failed. Wait for new code or an accepted input.
     bool dirty;  // The accepted frame is not on screen.
     bool notify;  // The accepted frame came from a device and needs a receipt.
+    uint32_t input[WIRE_INPUT]; // The device request behind that receipt.
+    bool gap; // An accepted input never got its receipt. The next one leaves out its own to say so.
     bool quit;
     bool background; // The app may not draw. Only ever set on mobile.
 #ifdef REND_MOBILE
@@ -217,11 +219,20 @@ static bool present(Host *h, const uint32_t *frame, const char *png, char *err) 
     return true;
 }
 
+// Only a dynamic stage includes the request, for replay.
+static bool send_input_receipt(Host *h) {
+    bool complete = dynamic_stage(h->frame) && !h->gap;
+    h->gap = false;
+    if (!complete) return wire_frame(0, h->revision, h->paused, h->frame, h->activated, h->command);
+    return wire_input_frame(h->revision, h->paused, h->frame, h->activated, h->command, h->input);
+}
+
 static void present_active(Host *h) {
     char err[REND_ERROR] = "";
     bool notify = h->notify;
     h->dirty = h->notify = false;
     if (!present(h, h->frame, NULL, err)) {
+        if (notify) h->gap = true;
         set_error(h, err);
         return;
     }
@@ -229,7 +240,7 @@ static void present_active(Host *h) {
     if (h->at_120hz) h->swapped = SDL_GetTicksNS();
 #endif
     update_title(h);
-    if (notify && !wire_frame(0, h->revision, h->paused, h->frame, h->activated, h->command)) h->quit = true;
+    if (notify && !send_input_receipt(h)) h->quit = true;
 }
 
 // Nanoseconds until the next automatic tick may run, or 0 if it may run now. Times are compared as
@@ -282,6 +293,9 @@ static bool interact(Host *h, Request r, bool paused) {
     }
     adopt(h, &turn);
     h->notify = true;
+    // The mode as sent. The receipt's own also reflects a pause the game asked for.
+    const uint32_t input[WIRE_INPUT] = {r.ticks, r.op, r.x, r.y, r.pointer, paused};
+    memcpy(h->input, input, sizeof input);
     return true;
 }
 
@@ -674,8 +688,12 @@ static void cycle(Host *h) {
     Command command;
     char err[REND_ERROR] = "";
 
-    advance_clock(h);
-    fit_stage(h); // After a load or a new game. A resize does this itself.
+    // In the background a receipt waits for the screen. On a dynamic stage it must still describe one
+    // input when it goes out, so no tick or resize may run before it.
+    if (!h->notify || !dynamic_stage(h->frame)) {
+        advance_clock(h);
+        fit_stage(h); // After a load or a new game. A resize does this itself.
+    }
     // Stop at an accepted input so that each one is shown and reported.
     while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
     if (h->quit) return;

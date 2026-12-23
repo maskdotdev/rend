@@ -6,6 +6,7 @@
 
 #define WIRE_TOKEN 17 // 16 lowercase hex characters and a terminator.
 #define WIRE_MAX_OP 10
+#define WIRE_INPUT 6 // Words of a reported input: ticks, op, x, y, pointer, paused.
 
 typedef enum { COMMAND_LOAD, COMMAND_CALL } CommandKind;
 
@@ -47,6 +48,9 @@ bool wire_ready(void);
 // The results are separate because a frame redrawn after a pause request no longer carries them.
 bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
                 uint32_t activated, uint32_t command);
+// The same line with id 0, plus the one device request that made the frame.
+bool wire_input_frame(const char *revision, bool paused, const uint32_t *frame, uint32_t activated,
+                      uint32_t command, const uint32_t input[WIRE_INPUT]);
 bool wire_rejected(uint32_t id, const char *revision, const char *error);
 
 #endif

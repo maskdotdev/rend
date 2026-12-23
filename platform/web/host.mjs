@@ -12,6 +12,7 @@ const RESIZE = 9, SHORTCUT = 10 // only for a dynamic stage, like 8, which only 
 const INPUT_WORDS = 40
 const HEADER_WORDS = 8
 const STATE_WORDS = 32
+const REQUEST_WORDS = 6 // ticks, op, x, y, pointer, paused
 const HELD_POINTER = 5
 const SUSPENDED = 10
 const DRAWS = 32
@@ -62,6 +63,7 @@ export function start(canvas, report, startPaused = false) {
   const input = new Uint32Array(INPUT_WORDS)
   const state = new Uint32Array(STATE_WORDS) // the last presented checkpoint, zeros to boot
   const stage = { dynamic: false, width: WIDE[0], height: WIDE[1] } // of the last presented frame
+  const asked = new Uint32Array(REQUEST_WORDS) // the last request, without any redraw that followed
   let game = null
   let manifest = null
   let paused = startPaused || new URLSearchParams(location.search).get("paused") === "1" ? 1 : 0
@@ -109,6 +111,8 @@ export function start(canvas, report, startPaused = false) {
     let output = game.frame(request(ticks, op, x, y, pointer, expected, pause))
     const hit = output[ACTIVATED]
     const emitted = output[COMMAND]
+    for (let i = 0; i < REQUEST_WORDS - 1; i++) asked[i] = input[i + 1]
+    asked[REQUEST_WORDS - 1] = pause
     if (output[PAUSE_REQUEST]) {
       // Show the frame that belongs to the new mode.
       pause ^= 1
@@ -146,8 +150,11 @@ export function start(canvas, report, startPaused = false) {
     }
   }
 
+  /// Reports the device input that `advance` just accepted. A dynamic stage includes the request for
+  /// replay. Only a fixed stage has taps, which put two requests behind one receipt.
   function tell(output) {
     const frame = receipt(0, output)
+    if (stage.dynamic) frame.input = Array.from(asked)
     try {
       report(frame)
     } catch (error) {

@@ -310,14 +310,32 @@ bool wire_ready(void) {
     return finish_line();
 }
 
-bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
-                uint32_t activated, uint32_t command) {
-    printf("{\"type\":\"frame\",\"id\":%u,\"revision\":\"%s\",\"paused\":%s,\"state\":[",
+static void put_words(const char *name, const uint32_t *words, unsigned count) {
+    printf(",\"%s\":[", name);
+    for (unsigned i = 0; i < count; i++) printf(i ? ",%u" : "%u", words[i]);
+    putchar(']');
+}
+
+// A null input is left out.
+static bool send_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
+                       uint32_t activated, uint32_t command, const uint32_t *input) {
+    printf("{\"type\":\"frame\",\"id\":%u,\"revision\":\"%s\",\"paused\":%s",
            id, revision, paused ? "true" : "false");
-    for (unsigned i = 0; i < REND_STATE; i++) printf(i ? ",%u" : "%u", frame[i]);
-    printf("],\"hash\":%u,\"draws\":%u,\"activated\":%u,\"command\":%u}",
+    put_words("state", frame, REND_STATE);
+    if (input) put_words("input", input, WIRE_INPUT);
+    printf(",\"hash\":%u,\"draws\":%u,\"activated\":%u,\"command\":%u}",
            frame_hash(frame), frame[32], activated, command);
     return finish_line();
+}
+
+bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame,
+                uint32_t activated, uint32_t command) {
+    return send_frame(id, revision, paused, frame, activated, command, NULL);
+}
+
+bool wire_input_frame(const char *revision, bool paused, const uint32_t *frame, uint32_t activated,
+                      uint32_t command, const uint32_t input[WIRE_INPUT]) {
+    return send_frame(0, revision, paused, frame, activated, command, input);
 }
 
 bool wire_rejected(uint32_t id, const char *revision, const char *error) {
