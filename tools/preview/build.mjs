@@ -38,6 +38,19 @@ export function createBuilder({ root, dir, native }) {
   const rend = join(root, "rend")
   const suffix = native ? librarySuffix() : null
   let toolchain, compiler
+  const textures = new Map()
+
+  // A rule or shader edit needn't reread megabytes of scenery. This cache is
+  // bounded to the two most recent images, including during a failed build.
+  async function texture(input, width, height) {
+    const last = textures.get(input.path)
+    if (last?.stamp === input.stamp) return last
+    const bytes = await read(root, input, IMAGE_LIMIT)
+    checkImage(input.path, bytes, width, height)
+    const image = { stamp: input.stamp, bytes, name: digest(bytes) }
+    textures.set(input.path, image)
+    return image
+  }
 
   return async function build(timing = {}) {
     compiler ??= (await run(rend, ["blood-path"])).trim()
@@ -48,13 +61,11 @@ export function createBuilder({ root, dir, native }) {
       const [vert, frag, lake, atlas, materialText, sources] = await Promise.all([
         load(VERT, SHADER_LIMIT),
         load(FRAG, SHADER_LIMIT),
-        load(LAKE, IMAGE_LIMIT),
-        load(ATLAS, IMAGE_LIMIT),
+        texture(assets.get(LAKE)),
+        texture(assets.get(ATLAS), 1024, 512),
         load(MATERIAL, SHADER_LIMIT),
         readSources(root, inputs.slice(ASSETS.length)),
       ])
-      checkImage(LAKE, lake)
-      checkImage(ATLAS, atlas, 1024, 512)
       const material = parseMaterial(materialText)
 
       const target = `${process.platform}-${process.arch} wasm32-unknown-unknown`
@@ -62,8 +73,8 @@ export function createBuilder({ root, dir, native }) {
         game: digest("game", toolchain, target, WORKSPACE, ...NATIVE, ...PORTABLE, ...sources),
         vert: digest(vert),
         frag: digest(frag),
-        lake: digest(lake),
-        atlas: digest(atlas),
+        lake: lake.name,
+        atlas: atlas.name,
       }
 
       const files = []
@@ -74,8 +85,8 @@ export function createBuilder({ root, dir, native }) {
       }
       await add(`${names.vert}.vert`, (file) => writeFile(file, vert))
       await add(`${names.frag}.frag`, (file) => writeFile(file, frag))
-      await add(`${names.lake}.png`, (file) => writeFile(file, lake))
-      await add(`${names.atlas}.png`, (file) => writeFile(file, atlas))
+      await add(`${names.lake}.png`, (file) => writeFile(file, lake.bytes))
+      await add(`${names.atlas}.png`, (file) => writeFile(file, atlas.bytes))
 
       async function compile(target, flags, extension) {
         await add(names.game + extension, async file => {

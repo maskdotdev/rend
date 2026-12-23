@@ -508,9 +508,9 @@ test('edits are debounced and an edit during a build is not lost', async t => {
   const gate = deferred()
   s.build = () => gate.promise
   edit(source, 'frame.blood')
-  t.mock.timers.tick(20)
+  t.mock.timers.tick(8)
   edit('/root/engine/shaders', 'stage.frag')
-  t.mock.timers.tick(44)
+  t.mock.timers.tick(15)
   await settle()
   assert.equal(s.builds, 1)
   t.mock.timers.tick(1)
@@ -518,7 +518,7 @@ test('edits are debounced and an edit during a build is not lost', async t => {
   assert.equal(s.builds, 2)
 
   edit(source, 'frame.blood')
-  t.mock.timers.tick(45)
+  t.mock.timers.tick(16)
   s.build = async () => C
   gate.reject(Object.assign(new Error('changed'), { code: 'STALE_BUILD' }))
   await settle()

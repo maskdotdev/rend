@@ -7,6 +7,7 @@ import { openBrowser, openDesktop } from './targets.mjs'
 
 const elapsed = start => Math.round(performance.now() - start)
 const detail = error => String(error?.message ?? error).slice(0, 4096)
+const SAVE_DELAY = 16
 
 // A manifest is ready only once the connected hosts have actually drawn it.
 // Calls, file changes and joining clients all use the same queue. HTTP fetches
@@ -109,7 +110,7 @@ export function preview({ root, dir, targets, paused, url }) {
       if (queued || closed) return
       queued = true
       enqueue(() => { queued = false; return reload() }).catch(e => console.error(detail(e)))
-    }, 45)
+    }, SAVE_DELAY)
   }
 
   function observe(path, pattern, recursive = false) {
