@@ -11,8 +11,6 @@
 #endif
 
 enum {
-    STAGE_WIDTH = 960,
-    STAGE_HEIGHT = 540,
     ATLAS_WIDTH = 1024,
     ATLAS_HEIGHT = 512,
     MAX_IMAGE = 4096,
@@ -373,12 +371,8 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     if (width < 1 || height < 1 || width > MAX_DRAWABLE || height > MAX_DRAWABLE) {
         return fail(err, "cannot draw to a %dx%d framebuffer", width, height);
     }
-    // Largest whole-pixel 16:9 rectangle, centered. The top margin rounds down like the left one.
-    int view_width = width, view_height = height;
-    if (width * STAGE_HEIGHT > height * STAGE_WIDTH) view_width = SDL_max(1, height * STAGE_WIDTH / STAGE_HEIGHT);
-    else view_height = SDL_max(1, width * STAGE_HEIGHT / STAGE_WIDTH);
-    int left = (width - view_width) / 2, top = (height - view_height) / 2;
-    glViewport(left, height - top - view_height, view_width, view_height);
+    SDL_Rect view = stage_viewport(width, height);
+    glViewport(view.x, height - view.y - view.h, view.w, view.h);
     glClear(GL_COLOR_BUFFER_BIT);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
     glUniform1f(shown->time, (float)(frame[1] / 60.0));

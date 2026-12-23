@@ -6,8 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STAGE_W 960
-#define STAGE_H 540
 #define TITLE "Wispwake | Rend"
 #define TICK_NS (SDL_NS_PER_SECOND / 60)
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
@@ -208,14 +206,15 @@ static void toggle_pause(Host *h) { interact(h, (Request){.op = OP_RENDER}, !h->
 
 // Takes window coordinates, not pixels. Leaves OFFSTAGE in place over the black bars.
 static bool stage_point(Host *h, float x, float y, Request *r) {
-    int width, height;
+    int width, height, pixels_w, pixels_h;
     if (!SDL_GetWindowSize(h->window, &width, &height) || width <= 0 || height <= 0) return false;
-    float scale = SDL_min((float)width / STAGE_W, (float)height / STAGE_H);
-    x = (x - ((float)width - STAGE_W * scale) / 2) / scale;
-    y = (y - ((float)height - STAGE_H * scale) / 2) / scale;
-    if (!(x >= 0 && x < STAGE_W && y >= 0 && y < STAGE_H)) return false;
-    r->x = (uint32_t)x;
-    r->y = (uint32_t)y;
+    if (!SDL_GetWindowSizeInPixels(h->window, &pixels_w, &pixels_h) || pixels_w <= 0 || pixels_h <= 0) return false;
+    SDL_Rect view = stage_viewport(pixels_w, pixels_h);
+    double px = (double)x * pixels_w / width - view.x;
+    double py = (double)y * pixels_h / height - view.y;
+    if (!(px >= 0 && px < view.w && py >= 0 && py < view.h)) return false;
+    r->x = (uint32_t)(px * STAGE_W / view.w);
+    r->y = (uint32_t)(py * STAGE_H / view.h);
     return true;
 }
 

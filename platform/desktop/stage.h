@@ -8,7 +8,20 @@
 #define REND_STATE 32u
 #define REND_ERROR 512
 #define REND_PATH 512
-// All one-based counts/word offsets match docs/preview-protocol.md. Paths are UTF8 relative to working directory.
+#define STAGE_W 960
+#define STAGE_H 540
+
+// The top and left margins round down on both input and output. Coordinates
+// are framebuffer pixels, even when SDL reports mouse locations in points.
+static inline SDL_Rect stage_viewport(int width, int height) {
+    int w = width, h = height;
+    if ((int64_t)width * STAGE_H > (int64_t)height * STAGE_W)
+        w = SDL_max(1, (int)((int64_t)height * STAGE_W / STAGE_H));
+    else h = SDL_max(1, (int)((int64_t)width * STAGE_H / STAGE_W));
+    return (SDL_Rect){(width - w) / 2, (height - h) / 2, w, h};
+}
+
+// Paths are UTF-8 relative to the working directory.
 typedef struct {
     char vertex[REND_PATH], fragment[REND_PATH], lake[REND_PATH], atlas[REND_PATH];
     float material[4];
