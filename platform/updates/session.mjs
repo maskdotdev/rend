@@ -1,0 +1,296 @@
+// Runs an installed game: boots it, polls for updates, saves progress and closes it.
+// Shared by the browser and the native supervisor, which own the window and the messages.
+//
+// Two queues keep everything in order. `work` runs boots, updates and saves one at a time. `play` hands
+// out the game. A scripted call takes one turn. An update takes its turn only when it holds the game,
+// so a slow download never delays play. Nothing in `play` waits for `work`, except that an update's turn
+// lasts until that update ends.
+
+import { updater } from './updater.mjs'
+
+const HELD_CONTROL = 4, HELD_POINTER = 5, SUSPENDED = 10 // checkpoint words
+const KEEP_MODE = 2
+const MAX_BACKOFF = 60_000
+const MAX_INTERVAL = 0x7fffffff // a longer timer fires at once
+
+/// `interval` is the pause between polls in milliseconds, or 0 to update only on request.
+///
+/// `onResult(result)` gets every boot and requested update. A poll reports only news: a result that
+/// repeats the last one, such as `current`, stays silent until something changes or fails.
+/// `onError(error)` gets failures that no caller sees, once until that kind of work succeeds again.
+export function session({
+  store, host, key, profile, base, source, transition, now,
+  interval = 2000, onResult = () => {}, onError = () => {},
+}) {
+  if (!Number.isInteger(interval) || interval < 0 || interval > MAX_INTERVAL) throw new Error('invalid update interval')
+
+  const work = serial()
+  const play = serial()
+  const downloads = new Set() // how to give up each download under way
+  const reported = new Map() // the last error message of each kind of background work
+
+  let starting = false
+  let booted = false
+  let closing = null // what close() returns
+  let finished = false // the host has closed, so no more progress can arrive
+
+  let turn = null // the running boot or update's claim on the game
+  let held = false // the update holds the game, so a device frame arriving now is an old one
+  let live = '' // the revision on screen, which may still be on trial
+
+  let pending = null // the newest progress that is not saved yet
+  let noted = 0 // counts changes of `pending`
+  let saving = false // a save is queued
+
+  let timer
+  let failures = 0 // updates failed in a row
+  let told = '' // the last result reported
+
+  const core = updater({
+    store, key, profile, base, transition, now,
+    host: {
+      async hold() {
+        await turn.take()
+        const frame = await host.hold()
+        held = true
+        note(frame) // newer than any input, and what a failed update goes back to
+        return frame
+      },
+      async install(bundle, save) {
+        await turn.take()
+        held = true
+        const frame = await host.install(bundle, save)
+        live = bundle.revision
+        return frame
+      },
+      async release() {
+        held = false // input may arrive before the host answers
+        await host.release()
+      },
+      call: request => host.call(request),
+    },
+    source: {
+      head: () => download(() => source.head()),
+      object: (hash, size) => download(() => source.object(hash, size)),
+    },
+  })
+
+  /// Queues a boot or update. Once it has the game it keeps it to the end, however that comes.
+  function run(job, takeNow = false) {
+    const over = Promise.withResolvers()
+    let taken
+    const claim = {
+      take: () => taken ??= new Promise(resolve => {
+        play(() => {
+          resolve()
+          return over.promise
+        })
+      }),
+    }
+    if (takeNow) claim.take()
+    return work(async () => {
+      turn = claim
+      try {
+        return await job()
+      } finally {
+        over.resolve()
+      }
+    })
+  }
+
+  /// Lets `close` end a stalled download. Whatever still arrives is ignored.
+  async function download(get) {
+    checkOpen()
+    const stop = Promise.withResolvers()
+    downloads.add(stop.reject)
+    try {
+      return await Promise.race([get(), stop.promise])
+    } finally {
+      downloads.delete(stop.reject)
+    }
+  }
+
+  function checkOpen() {
+    if (closing) throw new Error('session is closed')
+  }
+
+  function checkBooted() {
+    checkOpen()
+    if (!booted) throw new Error('session has not started')
+  }
+
+  // Updates
+
+  function check(requested) {
+    return run(async () => {
+      checkBooted()
+      clearTimeout(timer)
+      try {
+        const result = await core.update()
+        failures = 0
+        reported.delete('update')
+        tell(result, requested)
+        return result
+      } catch (error) {
+        failures++
+        told = '' // the next success is news
+        throw error
+      } finally {
+        schedule()
+        saveSoon() // an earlier save may have failed
+      }
+    })
+  }
+
+  /// Only one timer or one check exists at a time, so polls cannot pile up.
+  function schedule() {
+    clearTimeout(timer)
+    if (!interval || !booted || closing) return
+    const delay = Math.max(interval, Math.min(interval * 2 ** failures, MAX_BACKOFF))
+    timer = setTimeout(() => {
+      check(false).catch(error => {
+        if (!closing) report('update', error)
+      })
+    }, delay)
+  }
+
+  function tell(result, always) {
+    const news = [result.outcome, result.sequence, result.highWater].join(' ')
+    if (!always && news === told) return
+    told = news
+    try {
+      onResult(result)
+    } catch (error) {
+      complain(error) // the result stands
+    }
+  }
+
+  function report(kind, error) {
+    const message = String(error?.message ?? error)
+    if (reported.get(kind) === message) return
+    reported.set(kind, message)
+    complain(error)
+  }
+
+  function complain(error) {
+    try {
+      onError(error)
+    } catch {
+      // Nobody is left to tell, and the game must go on.
+    }
+  }
+
+  // Progress
+
+  /// Keeps `frame` for the next save if the game could be restored from it. The command word does not
+  /// matter: Wispwake reports the answer just given there, not a request in flight.
+  function note(frame) {
+    if (finished || frame.revision !== live) return
+    if ([HELD_CONTROL, HELD_POINTER, SUSPENDED].some(word => frame.state[word])) return
+    pending = frame
+    noted++
+    saveSoon()
+  }
+
+  function saveSoon() {
+    if (saving || !pending) return
+    saving = true
+    work(() => {
+      saving = false // from here on, newer progress needs another save
+      return save()
+    }).catch(error => report('save', error))
+  }
+
+  /// Runs in `work`, so the active revision cannot change meanwhile. After a failure the frame waits
+  /// for the next attempt, unless newer progress replaces it.
+  async function save() {
+    const frame = pending
+    if (!frame) return
+    if (frame.revision === core.status().revision) await core.save(frame)
+    if (pending === frame) pending = null
+    reported.delete('save')
+  }
+
+  async function shut() {
+    clearTimeout(timer)
+    for (const giveUp of downloads) giveUp(new Error('session is closed'))
+    await play(() => {})
+    await work(() => {})
+    try {
+      await host.close()
+    } finally {
+      finished = true
+      await work(save).catch(error => report('save', error))
+      await store.close()
+    }
+  }
+
+  return {
+    /// Boots the installed game. After a failure it may be called again.
+    async start() {
+      checkOpen()
+      if (starting || booted) throw new Error('session has already started')
+      starting = true
+      try {
+        // Taking the game now makes calls wait for the boot.
+        return await run(async () => {
+          checkOpen()
+          const result = await core.boot()
+          booted = true
+          tell(result, true)
+          return result
+        }, true)
+      } finally {
+        starting = false
+        schedule()
+      }
+    },
+
+    /// Checks the source now, after any work already queued. Failures go to the caller.
+    async update() {
+      return check(true)
+    },
+
+    /// Plays for a script. Waits while an update holds the game, but not while it downloads.
+    async call(request) {
+      return play(async () => {
+        checkBooted()
+        const before = noted
+        const frame = await host.call(request)
+        // Input that arrived during the call may be newer than this reply.
+        const played = request.ticks || request.op || request.paused !== KEEP_MODE
+        if (played && noted === before) note(frame)
+        return frame
+      })
+    },
+
+    /// Takes a frame that the host reported for device input. It is saved soon, never awaited here.
+    input(frame) {
+      if (!held) note(frame)
+    },
+
+    status: () => ({ ...core.status(), unsaved: pending !== null }),
+
+    /// Waits for everything requested so far. Rejects if the latest progress cannot be saved.
+    async flush() {
+      checkOpen()
+      await play(() => {})
+      await work(save)
+    },
+
+    /// Abandons downloads, finishes an activation under way, saves, then closes the host and the store.
+    async close() {
+      return closing ??= shut()
+    },
+  }
+}
+
+/// Returns a function that runs jobs one at a time, in order. A failed job does not stop the next.
+function serial() {
+  let last = Promise.resolve()
+  return job => {
+    const result = last.then(job)
+    last = result.catch(() => {})
+    return result
+  }
+}
