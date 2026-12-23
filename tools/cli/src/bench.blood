@@ -147,8 +147,14 @@ priv fn check_replay(r: Report, count: u32, repeats: u32, commands: u32, digest:
 priv fn check_control() -> u32 fails { Problem } {
     let t = fixture("wrong-target", rend.View { width: 390, height: 844 })?
     let r = run(t, t.rule, t.data.count, 1)?
-    if r.first_failure != CONTROL_CURSOR || r.expected == r.actual {
+    if r.first_failure != CONTROL_CURSOR || r.expected != targets.B || r.actual != targets.A {
         fail Problem { code: "bench_control_missed", cursor: r.first_failure }
+    }
+    let fixed = run(t, .Working, t.data.count, BENCH_REPEATS)?
+    if fixed.first_failure != 0 || fixed.first_change != CONTROL_CURSOR ||
+        fixed.changed_field != "command.target" || fixed.before != targets.A || fixed.after != targets.B ||
+        fixed.withheld != 1 || fixed.repeats != BENCH_REPEATS || fixed.cursor != t.data.count {
+        fail Problem { code: "bench_fix_missed", cursor: fixed.first_change }
     }
     r.first_failure
 }
@@ -177,13 +183,13 @@ priv fn BenchReport.summary(r: BenchReport) -> str {
     let batch = if r.batch.ns < r.batch_limit_ns { "ok" } else { "OVER" }
     let samples = r.samples_ns.len()
     let lines: Vec<str> = [
-        "bench: $verdict, replays correct (${r.ticks} ticks, ${r.events} events, ${r.commands} commands)",
+        "$verdict  Replays matched (${r.ticks} ticks, ${r.events} events, ${r.commands} commands)",
         "  prepare  capture ${millis(r.capture.ns)}, encode ${millis(r.encode.ns)}, decode ${millis(r.decode.ns)}, ${r.encoded_bytes} bytes",
         "  single   p50 ${millis(r.single.p50_ns)}, p95 ${millis(r.single.p95_ns)}, p99 ${millis(r.single.p99_ns)}, max ${millis(r.single.max_ns)} ($samples samples)",
-        "           p95 budget ${millis(r.single_p95_limit_ns)}: $single; ${r.single_total.heap_allocs} heap allocations in all samples",
+        "           p95 budget ${millis(r.single_p95_limit_ns)} ($single), ${r.single_total.heap_allocs} heap allocations in all samples",
         "  batch    ${r.repeats} replays in ${millis(r.batch.ns)}, ${r.batch_events_per_second} events/s",
-        "           budget ${millis(r.batch_limit_ns)}: $batch; ${r.batch.heap_allocs} heap allocations",
-        "  control  wrong target caught at event ${r.control_failure}",
+        "           budget ${millis(r.batch_limit_ns)} ($batch), ${r.batch.heap_allocs} heap allocations",
+        "  control  wrong target caught at event ${r.control_failure}, fix passed ${r.repeats} times",
     ]
     std.text.join(lines, "\n")
 }

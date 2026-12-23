@@ -435,6 +435,20 @@ def bench_round_trips(rend, cycles=1000, warmups=50):
     return {f"warm_{name}": spread(spent) for name, spent in times.items()}
 
 
+def bench_exploration(rend):
+    """One process, from launch through parsing the result of a million distinct seeds."""
+    trials = 1_000_000
+    start = time.monotonic_ns()
+    result = rend.cli("explore", "--seed", "42", "--trials", str(trials))
+    elapsed = time.monotonic_ns() - start
+    expect(result, ok=True, code="passed", first_failure=0, rule="working")
+    stats = expect(result["stats"], seed=42, trials=trials, completed=trials)
+    check(stats["commands"] > 0 and stats["events"] > trials, "exploration skipped the workload")
+    return {"explore_process": {"seed": stats["seed"], "trials": trials, "events": stats["events"],
+                                "commands": stats["commands"], "elapsed_ms": round(elapsed / 1e6, 3),
+                                "trials_per_second": trials * 1_000_000_000 // elapsed}}
+
+
 def bench_warm_replays(rend):
     """Measure request through parsed verdict, with one resident case."""
     case = "resident.rendcase"
@@ -504,7 +518,8 @@ def main():
                 run(check_full_history, rend)
             print(f"{passed} checks passed", flush=True)
             if options.bench:
-                times = {**bench_processes(rend), **bench_round_trips(rend), **bench_warm_replays(rend)}
+                times = {**bench_processes(rend), **bench_round_trips(rend),
+                         **bench_warm_replays(rend), **bench_exploration(rend)}
                 print(json.dumps(times))
                 check(times["warm_replay_1"]["p95_ms"] < 1000, "warm replay exceeded 1 second at p95")
                 check(times["warm_replay_100"]["max_ms"] < 15000, "a batch exceeded 15 seconds")
