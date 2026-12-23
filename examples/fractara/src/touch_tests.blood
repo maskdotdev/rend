@@ -92,7 +92,7 @@ test "every touch agrees with a session in every kind of state" {
                                     // The middle of the held control, then a point away from every body and button.
                                     for (x, y) in [((own.x + own.w / 2).to_u32(), (own.y + own.h / 2).to_u32()), (5u32, 100u32)] {
                                         let input = touch_input(operation, x, y, pointer)
-                                        let to = from
+                                        let to = from.clone()
                                         let control = to.touch(input)
                                         let (expected, expected_control) = touch_by_session(from, input)
                                         assert to == expected
@@ -129,7 +129,7 @@ test "generated touches agree with a session" (seed: u64, mut t: std.Tape) {
         let x = near.x.to_u32() + t.pick(near.w.to_u64() + 4).to_u32()
         let y = near.y.to_u32() + t.pick(near.h.to_u64() + 4).to_u32()
         let input = touch_input(operations[t.pick(6)], x, y, 6 + t.pick(3).to_u32())
-        let to = s
+        let to = s.clone()
         let control = to.touch(input)
         let (expected, expected_control) = touch_by_session(s, input)
         assert to == expected
@@ -139,7 +139,7 @@ test "generated touches agree with a session" (seed: u64, mut t: std.Tape) {
 
 /// Presses and releases one control `samples` times, and returns how often that activated it.
 priv fn touch_taps(from: State, control: u32, samples: u32) -> u32 {
-    let s = from
+    let s = from.clone()
     let area = bounds(s, control)
     let x = (area.x + area.w / 2).to_u32()
     let y = (area.y + area.h / 2).to_u32()

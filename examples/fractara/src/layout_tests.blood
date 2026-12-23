@@ -39,7 +39,7 @@ priv fn layout_up(mut s: State, x: i32, y: i32) -> u32 { layout_send(mut s, 2, x
 
 /// Taps a copy, so one state can take many independent taps.
 priv fn layout_tap(s: State, x: i32, y: i32) -> u32 {
-    let copy = s
+    let copy = s.clone()
     layout_down(mut copy, x, y)
     layout_up(mut copy, x, y)
 }
@@ -164,7 +164,7 @@ test "every offered control is large, separate and activates from its center" {
                             assert layout_contains(area, bounds(s, a))
                             assert layout_tap(s, area.x + area.w / 2, area.y + area.h / 2) == a
                             // The rules must agree, or the button would do nothing.
-                            let used = s
+                            let used = s.clone()
                             assert used.perform(a) == a
                             assert !State { suspended: true, ..s }.offers(a)
                             if panel != MAP {
@@ -211,7 +211,7 @@ test "reconnect and reset recover from a lost link but never repeat a request" {
     assert bag.offers(RECONNECT) && !bag.offers(RESET)
     assert done.offers(RECONNECT) && done.offers(RESET)
     assert !guide.offers(RECONNECT) && guide.offers(RESET)
-    for s in [bag, done, guide] {
+    for s in [bag.clone(), done, guide.clone()] {
         assert !State { pending: 1, ..s }.offers(RECONNECT) && !State { pending: 1, ..s }.offers(RESET)
         assert !State { status: CONNECTING, ..s }.offers(RECONNECT)
         assert !State { status: CONNECTING, ..s }.offers(RESET)
@@ -221,7 +221,8 @@ test "reconnect and reset recover from a lost link but never repeat a request" {
         assert State { status, pending: 1, ..bag }.offers(RECONNECT)
         assert State { status, pending: 1, ..guide }.offers(RESET)
         // The link stays lost until the gateway answers, but the request is already out.
-        for s in [map, bag] { assert !State { status, pending: ASK_RECONNECT, ..s }.offers(RECONNECT) }
+        assert !State { status, pending: ASK_RECONNECT, ..map }.offers(RECONNECT)
+        assert !State { status, pending: ASK_RECONNECT, ..bag }.offers(RECONNECT)
         assert !State { status, pending: ASK_RESET, ..guide }.offers(RESET)
     }
 }

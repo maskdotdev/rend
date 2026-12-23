@@ -32,7 +32,7 @@ pub const ERROR: u32 = 3
 /// Only the local gateway adapter can assign object handles. Zero means absent.
 /// Keep this order in the checkpoint. Word 0 is the schema. The tick and
 /// feedback age are local, while the quantities come from absolute server totals.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct State {
     tick: u32 = 0, bag: u32 = 0, ground: u32 = 0, held: u32 = 0, pointer: u32 = 0,
     panel: u32 = 0, selected: u32 = 0, pending: u32 = 0, target: u32 = 0,

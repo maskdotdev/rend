@@ -161,7 +161,7 @@ test "scenery swaps foe for loot and loot for nothing" {
 test "scenery rings an actor only while a tap is undecided" {
     let s = world_sample()
     // The HUD brackets a selected actor, so the ground stays plain.
-    for calm in [s, State { panel: TARGET, selected: 9, ..s }, State { panel: PROFILE, selected: 7, ..s }] {
+    for calm in [s.clone(), State { panel: TARGET, selected: 9, ..s }, State { panel: PROFILE, selected: 7, ..s }] {
         assert world_rings(calm) == 0
     }
     assert world_rings(State { held: FOE, ..s }) == 1

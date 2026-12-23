@@ -10,7 +10,7 @@ esac
 
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
-./rend blood lint engine examples/targets examples/wispwake tools/cli platform/guest benchmarks/scene
+./rend blood lint engine examples/targets examples/wispwake examples/fractara tools/cli platform/guest benchmarks/scene
 ./rend blood test --format=compact
 cli=$(./rend build)
 "$cli" test

@@ -35,7 +35,7 @@ priv enum Move {
 @derive(Copy, Eq, Hash)
 priv enum Broken { Nothing, Crash, Echo, Request }
 
-@derive(Copy, Eq, Hash)
+@derive(Eq, Hash)
 priv struct Meeting {
     saved: [u32; 32], mail: [Mail; 32], sent: u32 = 0, read: u32 = 0,
     phase: u32 = 0, online: bool = true, cut: bool = false, served: u32 = 0, paid: u32 = 0,
@@ -226,7 +226,7 @@ impl verify.Model<Meeting, Move> for Encounter {
         for fact in 0..m.read { out.push(Move.Repeat { fact }) }
     }
     fn step(e: Self, m: Meeting, act: Move) -> Option<Meeting> {
-        let next = m
+        let next = m.clone()
         let s = m.client()
         match act {
             .Key { key } => next.call(0, OP_KEY, key),

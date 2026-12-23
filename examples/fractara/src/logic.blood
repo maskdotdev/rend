@@ -60,10 +60,16 @@ priv const FACT_CONNECTING: u32 = 13
 priv const KEY_ENTER: u32 = 13
 priv const KEY_ESCAPE: u32 = 27
 
+/// Either change can make the same point on the screen do something else.
+@derive(Copy)
+priv struct Focus { panel: u32, status: u32 }
+
+priv fn State.focus(s: State) -> Focus { Focus { panel: s.panel, status: s.status } }
+
 /// Passes local time. A stun that runs out here allows another throw; the server still decides.
 pub fn State.advance(mut s: State, ticks: u32) {
     if s.suspended || ticks == 0 { return }
-    let before = s
+    let before = s.focus()
     s.tick = count_up(s.tick, ticks, COUNT_LIMIT)
     if s.feedback != 0 { s.age = count_up(s.age, ticks, FEEDBACK_AGE_MAX) }
     if s.phase == FOE_STUNNED {
@@ -75,7 +81,7 @@ pub fn State.advance(mut s: State, ticks: u32) {
 
 /// Applies one request and returns the control that took effect, or 0. `input` is all 40 words.
 pub fn State.operate(mut s: State, input: [u32]) -> u32 {
-    let before = s
+    let before = s.focus()
     let x = input[X_AT]
     let y = input[Y_AT]
     let control: u32 = 0
@@ -346,7 +352,7 @@ priv fn State.resolve(mut s: State) {
 }
 
 /// Closes a panel whose subject is gone, and drops a press whose control may have gone with it.
-priv fn State.settle(mut s: State, before: State) {
+priv fn State.settle(mut s: State, before: Focus) {
     let stands = match s.panel {
         CHOOSER => s.hero != 0 && s.other() != 0,
         TARGET => s.foe_lives() && s.selected == s.mob,

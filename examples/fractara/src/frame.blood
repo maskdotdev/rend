@@ -42,7 +42,7 @@ pub fn Fault.code(f: Fault) -> u32 {
 }
 
 /// The game after one request, and the control that request activated, or 0.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct Turn { state: State, control: u32 }
 
 /// The C and WebAssembly entry. Blood callers use `play`: an export cannot be called from Blood.

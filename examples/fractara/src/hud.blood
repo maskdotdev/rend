@@ -80,7 +80,7 @@ priv fn hud_press(s: State, key: u32) -> u32 {
     let input: [u32; 40] = [0; 40]
     input[OP_AT] = match key { 'R' => OP_RESET, 'H' => OP_HELP, _ => OP_KEY }
     input[X_AT] = key
-    let trial = s
+    let trial = s.clone()
     trial.operate(input)
 }
 
