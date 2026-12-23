@@ -31,9 +31,11 @@ function newSeat(name) {
 
 /**
  * A server that shows a request as pending for one poll, reports it accepted while the
- * client still waits, and only then lets the client settle. Hooks bend one step of that.
+ * client still waits, and only then lets the client settle. Hooks bend one step of that,
+ * and `ready` can hold the next one back.
  */
-function fake(names = ["native", "web"], { activated = () => 7, answer = () => "accepted", onCall = () => {} } = {}) {
+function fake(names = ["native", "web"],
+  { activated = () => 7, answer = () => "accepted", onCall = () => {}, ready = () => true } = {}) {
   const seats = names.map(newSeat);
   const calls = [];
   const work = new Map();
@@ -69,7 +71,7 @@ function fake(names = ["native", "web"], { activated = () => 7, answer = () => "
       return { ok: true, game: "fractara", targets: names, clients: seats.map(({ name }) => ({ name })) };
     }
     if (body.op === "encounter") {
-      for (const seat of chosen) work.get(seat)?.shift()?.();
+      for (const seat of chosen.filter(ready)) work.get(seat)?.shift()?.();
       return { ok: true, encounters: structuredClone(chosen) };
     }
     if (body.op === "save") {
@@ -80,6 +82,7 @@ function fake(names = ["native", "web"], { activated = () => 7, answer = () => "
   return { call, calls, seats };
 }
 
+// A null limit keeps the real deadlines.
 const run = (service, options, limit = 5000) =>
   play({ target: "all", keys: ["T"], fresh: false, save: false, ...options }, service.call, Failure, limit);
 const keysOf = ({ calls }) => calls.filter(({ op }) => op === "key").map(({ key }) => key);
@@ -200,6 +203,90 @@ test("fresh resets once, even from an offline world", async () => {
 
   const ignored = fake(["native"], { activated: (_, key) => (key === "reset" ? 0 : 7) });
   await assert.rejects(run(ignored, { fresh: true }), /native ignored the reset/);
+});
+
+// Finishes `start()` on a fake clock. Returns its outcome and the seconds that passed on it.
+async function onFakeClock(t, start) {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 0 });
+  try {
+    let outcome;
+    start().then((result) => (outcome = { result }), (error) => (outcome = { error }));
+    for (;;) {
+      await new Promise(setImmediate); // Everything except the clock has now run.
+      if (outcome) return { ...outcome, seconds: Date.now() / 1000 };
+      t.mock.timers.tick(20);
+    }
+  } finally {
+    t.mock.timers.reset();
+  }
+}
+
+const KEYS = ["T", "B", "A", "P", "C", "I"];
+const closedWorld = { status: 0, online: false, stored: null };
+const openWorld = { status: 1, online: true, stored: { bag: 0, ground: 0, kills: 0 } };
+const failedWorld = { status: 2, online: false, stored: null, error: "The gateway exited early" };
+
+test("a cold world may take minutes to open", async (t) => {
+  const service = fake(["native"], {
+    onCall({ op }, [seat]) {
+      if (op === "encounter" && !seat.serial) Object.assign(seat, Date.now() < 200_000 ? closedWorld : openWorld);
+    },
+  });
+  const { result, error, seconds } = await onFakeClock(t, () => run(service, { keys: KEYS, save: true }, null));
+  assert.ifError(error);
+  assert.ok(seconds >= 200 && seconds < 210, `${seconds} s`);
+  assert.equal(result.actions.length, KEYS.length);
+  assert.ok(!service.calls.some(({ op }) => op === "reset"));
+});
+
+test("a reset sent before the first world opens waits for the second", async (t) => {
+  const firstEnds = 200_000;
+  const secondOpens = 400_000;
+  for (const first of [openWorld, failedWorld]) {
+    const service = fake(["native"], {
+      // The server takes up the reset only once the first world has opened or failed.
+      ready: ({ requests }) => Date.now() >= (requests.length ? secondOpens : firstEnds),
+      onCall({ op }, [seat]) {
+        const [reset] = seat.requests;
+        if (op !== "encounter" || reset?.status === "accepted") return;
+        // The first world has already cleared the client's pending reset.
+        Object.assign(seat, !reset && Date.now() >= firstEnds ? first : closedWorld, { pending: 0 });
+        if (Date.now() >= secondOpens) Object.assign(seat, openWorld, { status: 0 });
+      },
+    });
+    const options = { keys: KEYS, fresh: true, save: true };
+    const { result, error, seconds } = await onFakeClock(t, () => run(service, options, null));
+    assert.ifError(error);
+    assert.ok(seconds >= 400 && seconds < 410, `${seconds} s`);
+    assert.deepEqual(keysOf(service), KEYS);
+    assert.equal(service.calls.filter(({ op }) => op === "reset").length, 1);
+    assert.deepEqual(service.calls.at(-1).fromReset, { native: 1 });
+    assert.equal(result.encounters[0].ids.hero, "native-hero-1");
+  }
+});
+
+test("each wait has its own deadline unless the caller sets one", async (t) => {
+  const absent = () => {
+    const service = fake();
+    service.seats.pop();
+    return service;
+  };
+  const closed = () => fake(["native"], { onCall: (_, [seat]) => Object.assign(seat, closedWorld) });
+  const unanswered = () => fake(["native"], { answer: () => "pending" });
+  const cases = [
+    [absent, {}, "native and web to connect", 60],
+    [closed, {}, "the encounter to start", 240],
+    [unanswered, { fresh: true }, "the reset", 480],
+    [unanswered, { keys: ["B"] }, "B (key 1 of 1)", 60],
+  ];
+  for (const [service, options, what, usual] of cases) {
+    for (const [limit, deadline] of [[null, usual], [5000, 5]]) {
+      const { error, seconds } = await onFakeClock(t, () => run(service(), options, limit));
+      assert.ok(error?.message.startsWith(`Timed out waiting for ${what}`), String(error));
+      // It stops early if the next poll, at most half a second away, would be too late.
+      assert.ok(Math.abs(seconds - deadline) < 1, `${what} took ${seconds} s, not ${deadline}`);
+    }
+  }
 });
 
 test("a changed client, world or input stops the run", async () => {
