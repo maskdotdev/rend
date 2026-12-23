@@ -2,8 +2,8 @@
 // an offline template that the real seeder prepared in a private cluster.
 import { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
-import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { copyFile, rename } from "node:fs/promises";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { buildLocal, previewFlags } from "./local-build";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -603,21 +603,6 @@ export function managePool<T extends Closable & { freshUntil: number }, W extend
   };
 }
 
-/**
- * Builds a private copy of one command. It starts from the last binary built for
- * this checkout, which Go keeps if it is current and relinks if not. Pools never
- * share a file being written, so they can start together without a lock.
- */
-async function build(command: string[], output: string, saved: string, options: Execution): Promise<string> {
-  // A copy, never a hard link. Go may rewrite its output in place.
-  if (existsSync(saved)) await copyFile(saved, output, constants.COPYFILE_FICLONE);
-  await execute(["go", "build", "-o", output, ...command], { ...options, env: localEnvironment(GO_PATHS) });
-  const next = `${output}.next`;
-  await copyFile(output, next, constants.COPYFILE_FICLONE);
-  await rename(next, saved);
-  return output;
-}
-
 interface PoolOptions {
   root: string;
   postgresBin: string;
@@ -653,8 +638,10 @@ async function launch<W extends Closable>(
     const work = new AbortController();
     const stopWork = () => work.abort(Error("The world pool is closed"));
     options.signal?.addEventListener("abort", stopWork, { once: true });
+    const flags = previewFlags(server, bin, process.env.REND_FRACTARA_STOCK === "1");
     const command = (name: string, args: string[]) =>
-      build(args, join(bin, name), join(saved, name), { cwd: server, signal: work.signal });
+      buildLocal([...flags, ...args], join(bin, name), join(saved, name), cmd =>
+        execute(cmd, { cwd: server, env: localEnvironment(GO_PATHS), signal: work.signal }));
     const tools: Tools = {
       server,
       postgresBin,
