@@ -5,6 +5,7 @@
 // The line protocol in docs/preview-protocol.md: commands on stdin, receipts on stdout.
 
 #define WIRE_TOKEN 17 // 16 lowercase hex characters and a terminator.
+#define WIRE_MAX_OP 10
 
 typedef enum { COMMAND_LOAD, COMMAND_CALL } CommandKind;
 

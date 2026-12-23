@@ -9,16 +9,31 @@
 #define REND_STATE 32u
 #define REND_ERROR 512
 #define REND_PATH 512
-#define STAGE_W 960
+#define STAGE_W 960 // The wide stage. Games with a fixed stage always have this one.
 #define STAGE_H 540
+#define TALL_W 390 // Offered to dynamic games in a window that is taller than wide.
+#define TALL_H 844
+#define STAGE_MAX 4096
+#define STAGE_W_WORD 36
+#define STAGE_H_WORD 37
+#define FIXED_SCHEMA 1   // Checkpoint word 0 of a game with a fixed stage.
+#define DYNAMIC_SCHEMA 3 // The same for a game that reports its stage in every frame.
+
+static inline bool dynamic_stage(const uint32_t *frame) { return frame[0] == DYNAMIC_SCHEMA; }
+
+// The logical size of an accepted frame, as width and height.
+static inline SDL_Point frame_stage(const uint32_t *frame) {
+    if (!dynamic_stage(frame)) return (SDL_Point){STAGE_W, STAGE_H};
+    return (SDL_Point){(int)frame[STAGE_W_WORD], (int)frame[STAGE_H_WORD]};
+}
 
 // The top and left margins round down on both input and output. Coordinates
 // are framebuffer pixels, even when SDL reports mouse locations in points.
-static inline SDL_Rect stage_viewport(int width, int height) {
+static inline SDL_Rect stage_viewport(SDL_Point stage, int width, int height) {
     int w = width, h = height;
-    if ((int64_t)width * STAGE_H > (int64_t)height * STAGE_W)
-        w = SDL_max(1, (int)((int64_t)height * STAGE_W / STAGE_H));
-    else h = SDL_max(1, (int)((int64_t)width * STAGE_H / STAGE_W));
+    if ((int64_t)width * stage.y > (int64_t)height * stage.x)
+        w = SDL_max(1, (int)((int64_t)height * stage.x / stage.y));
+    else h = SDL_max(1, (int)((int64_t)width * stage.y / stage.x));
     return (SDL_Rect){(width - w) / 2, (height - h) / 2, w, h};
 }
 

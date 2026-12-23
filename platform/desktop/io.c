@@ -206,7 +206,7 @@ static bool parse_load(char **field, LoadCommand *load, char *err) {
 
 static bool parse_call(char **field, CallCommand *call, char *err) {
     struct { uint32_t *value, max; } rules[] = {
-        {&call->ticks, 8}, {&call->op, 7}, {&call->x, UINT32_MAX}, {&call->y, UINT32_MAX},
+        {&call->ticks, 8}, {&call->op, WIRE_MAX_OP}, {&call->x, UINT32_MAX}, {&call->y, UINT32_MAX},
         {&call->pointer, UINT32_MAX}, {&call->expected, UINT32_MAX}, {&call->paused, 2}, {&call->capture, 1},
     };
     for (int i = 0; i < 8; i++) {

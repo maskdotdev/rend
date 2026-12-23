@@ -16,7 +16,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #endif
 
-#define TITLE "Wispwake | Rend"
+#define MAX_NAME 64 // Bytes of REND_GAME_TITLE.
 #define TICK_NS (SDL_NS_PER_SECOND / 60)
 #define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
 #define ABANDON_NS SDL_SECONDS_TO_NS(2) // Longest an unfinished load may hold up quitting.
@@ -38,6 +38,7 @@
 // From docs/preview-protocol.md.
 enum { ABI = 2, HEADER = 8, HELD_POINTER = 5, SUSPENDED = 10, ACTIVATED = 33, COMMAND = 34, PAUSE_REQUEST = 35 };
 enum { OP_RENDER, OP_DOWN, OP_UP, OP_CANCEL, OP_NEW_GAME, OP_HELP };
+enum { OP_RESUME = 7, OP_STAGE = 9, OP_KEY = 10 }; // Those after OP_RESUME are for dynamic games only.
 #define OFFSTAGE UINT32_MAX
 #define ANY_TICK UINT32_MAX
 
@@ -59,6 +60,9 @@ typedef struct {
     SDL_FingerID id;
     bool down;
 } Finger;
+
+// Whether the game knows the window's shape. Only games with a dynamic stage are told.
+typedef enum { FIT_DONE, FIT_DUE, FIT_REFUSED } Fit;
 
 // A LOAD whose module is new. macOS checks each new library, which can take most of a second, so a
 // worker opens it. The worker reads path and writes library and err, all its own until it sets opened.
@@ -85,6 +89,7 @@ typedef struct {
     Uint64 swapped;         // When present_active() last finished a swap at 120 Hz.
     bool at_120hz;          // The window's display mode, cached because tick_wait() needs it.
 #endif
+    Fit fit;
     bool paused;
     bool stalled; // A tick failed. Wait for new code or an accepted input.
     bool dirty;  // The accepted frame is not on screen.
@@ -96,6 +101,7 @@ typedef struct {
 #endif
 
     Finger fingers[MAX_FINGERS];
+    const char *name; // From the launcher, or null.
     char error[REND_ERROR], title[REND_ERROR];
 } Host;
 
@@ -103,9 +109,23 @@ static uint32_t frames[2][REND_WORDS];
 
 // Title and errors
 
+// A name that is too long or has control characters is ignored, not cut.
+static const char *launcher_name(void) {
+    const char *name = getenv("REND_GAME_TITLE");
+    if (!name || !name[0] || strlen(name) > MAX_NAME) return NULL;
+    for (const char *c = name; *c; c++)
+        if ((unsigned char)*c < ' ' || *c == 0x7f) return NULL;
+    return name;
+}
+
+static const char *game_name(const Host *h) {
+    if (h->name) return h->name;
+    return dynamic_stage(h->frame) ? "Fractara" : "Wispwake";
+}
+
 static void update_title(Host *h) {
     char title[REND_ERROR];
-    int used = snprintf(title, sizeof title, "%s%s%s%s", TITLE, h->revision[0] ? " | " : "", h->revision,
+    int used = snprintf(title, sizeof title, "%s | Rend%s%s%s", game_name(h), h->revision[0] ? " | " : "", h->revision,
                         h->paused ? " | Paused" : "");
     if (h->error[0]) {
         used += snprintf(title + used, sizeof title - (size_t)used, " | Error: ");
@@ -158,6 +178,8 @@ static bool take_turn(Host *h, Request r, bool paused, Turn *turn, char *err) {
     return evaluate(h, h->game, h->next, (Request){.expected = ANY_TICK}, turn->paused, err);
 }
 
+static bool is_tall(SDL_Point size) { return size.x < size.y; }
+
 static bool running(const Host *h) {
     return h->game && !h->paused && !h->stalled && !h->background && !h->frame[SUSPENDED];
 }
@@ -166,6 +188,8 @@ static bool running(const Host *h) {
 static void adopt(Host *h, const Turn *turn) {
     // Time before a new game or a resume belongs to neither.
     if (turn->new_game || !running(h)) h->clock = SDL_GetTicksNS();
+    // A new game that fell back to its default stage has forgotten the window's shape.
+    if (turn->new_game && is_tall(frame_stage(h->frame)) != is_tall(frame_stage(h->next))) h->fit = FIT_DUE;
     uint32_t *old = h->frame;
     h->frame = h->next;
     h->next = old;
@@ -261,12 +285,25 @@ static bool interact(Host *h, Request r, bool paused) {
     return true;
 }
 
+// Tells the game when the window's shape stops matching its stage. The answer is up to the game, so
+// one accepted request settles it. A refused one is tried again with new code or a new size.
+static void fit_stage(Host *h) {
+    SDL_Point window;
+    if (!h->game || h->fit != FIT_DUE) return;
+    if (!SDL_GetWindowSizeInPixels(h->window, &window.x, &window.y) || window.x <= 0 || window.y <= 0) return;
+    h->fit = FIT_DONE;
+    bool tall = is_tall(window);
+    if (!dynamic_stage(h->frame) || tall == is_tall(frame_stage(h->frame))) return;
+    Request r = {.op = OP_STAGE, .x = tall ? TALL_W : STAGE_W, .y = tall ? TALL_H : STAGE_H};
+    if (!interact(h, r, h->paused)) h->fit = FIT_REFUSED;
+}
+
 static void tap(Host *h, uint32_t x, uint32_t y) {
     if (interact(h, (Request){.op = OP_DOWN, .x = x, .y = y, .pointer = TAP}, h->paused))
         interact(h, (Request){.op = OP_UP, .x = x, .y = y, .pointer = TAP}, h->paused);
 }
 
-// The two taps and their positions are part of the control contract.
+// The two taps and their positions are part of the control contract for the fixed stage.
 static void tap_left(Host *h) { tap(h, 345, 290); }
 static void tap_right(Host *h) { tap(h, 615, 290); }
 
@@ -277,12 +314,13 @@ static bool stage_point(Host *h, float x, float y, Request *r) {
     int width, height, pixels_w, pixels_h;
     if (!SDL_GetWindowSize(h->window, &width, &height) || width <= 0 || height <= 0) return false;
     if (!SDL_GetWindowSizeInPixels(h->window, &pixels_w, &pixels_h) || pixels_w <= 0 || pixels_h <= 0) return false;
-    SDL_Rect view = stage_viewport(pixels_w, pixels_h);
+    SDL_Point stage = frame_stage(h->frame);
+    SDL_Rect view = stage_viewport(stage, pixels_w, pixels_h);
     double px = (double)x * pixels_w / width - view.x;
     double py = (double)y * pixels_h / height - view.y;
     if (!(px >= 0 && px < view.w && py >= 0 && py < view.h)) return false;
-    r->x = (uint32_t)(px * STAGE_W / view.w);
-    r->y = (uint32_t)(py * STAGE_H / view.h);
+    r->x = (uint32_t)(px * stage.x / view.w);
+    r->y = (uint32_t)(py * stage.y / view.h);
     return true;
 }
 
@@ -316,16 +354,36 @@ static void on_finger(Host *h, const SDL_TouchFingerEvent *e, uint32_t op) {
     contact(h, op, FIRST_FINGER + (uint32_t)slot, e->x * (float)width, e->y * (float)height);
 }
 
+// The ASCII code a dynamic game gets for a key, or 0. What each key means is up to the game.
+static uint32_t shortcut(SDL_Keycode key) {
+    switch (key) {
+    case SDLK_A: case SDLK_B: case SDLK_C: case SDLK_I: case SDLK_P: case SDLK_T:
+        return key - SDLK_A + 'A';
+    case SDLK_1: case SDLK_2: case SDLK_ESCAPE: case SDLK_RETURN: return key; // Already ASCII.
+    case SDLK_KP_ENTER: return SDLK_RETURN;
+    default: return 0;
+    }
+}
+
 static void on_key(Host *h, const SDL_KeyboardEvent *e) {
     // Leave system shortcuts such as Command-H alone.
     if (e->repeat || (e->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return;
     switch (e->key) {
+    case SDLK_SPACE: toggle_pause(h); return;
+    case SDLK_PERIOD: if (h->paused) interact(h, (Request){.ticks = 1}, true); return;
+    case SDLK_H: interact(h, (Request){.op = OP_HELP}, h->paused); return;
+    case SDLK_R: interact(h, (Request){.op = OP_NEW_GAME}, h->paused); return;
+    default: break;
+    }
+    if (dynamic_stage(h->frame)) {
+        uint32_t key = shortcut(e->key);
+        if (key) interact(h, (Request){.op = OP_KEY, .x = key}, h->paused);
+        return;
+    }
+    switch (e->key) {
     case SDLK_A: case SDLK_LEFT: tap_left(h); break;
     case SDLK_D: case SDLK_RIGHT: tap_right(h); break;
-    case SDLK_SPACE: toggle_pause(h); break;
-    case SDLK_PERIOD: if (h->paused) interact(h, (Request){.ticks = 1}, true); break;
-    case SDLK_H: case SDLK_ESCAPE: interact(h, (Request){.op = OP_HELP}, h->paused); break;
-    case SDLK_R: interact(h, (Request){.op = OP_NEW_GAME}, h->paused); break;
+    case SDLK_ESCAPE: interact(h, (Request){.op = OP_HELP}, h->paused); break;
     default: break;
     }
 }
@@ -345,9 +403,13 @@ static void on_event(Host *h, const SDL_Event *e) {
 
     switch (e->type) {
 #ifdef REND_MOBILE
-    case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_EXPOSED: h->dirty = true; break;
 #endif
-    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: h->dirty = true; break;
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        h->dirty = true;
+        h->fit = FIT_DUE;
+        fit_stage(h);
+        break;
     case SDL_EVENT_WINDOW_FOCUS_LOST: cancel_press(h); break;
     case SDL_EVENT_KEY_DOWN: on_key(h, &e->key); break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -359,9 +421,10 @@ static void on_event(Host *h, const SDL_Event *e) {
     case SDL_EVENT_FINGER_UP: on_finger(h, &e->tfinger, OP_UP); break;
     case SDL_EVENT_FINGER_CANCELED: on_finger(h, &e->tfinger, OP_CANCEL); break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) tap_left(h);
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) toggle_pause(h);
+        else if (dynamic_stage(h->frame)) break; // The two taps mean nothing on another stage.
+        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) tap_left(h);
         else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_EAST) tap_right(h);
-        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) toggle_pause(h);
         break;
     default: break;
     }
@@ -414,6 +477,7 @@ static bool prepare_assets(Host *h, const LoadCommand *load, char *err) {
 // opened, or null with the reason in err.
 static bool load_revision(Host *h, const LoadCommand *load, void *library, char *err) {
     Game *game = h->game;
+    bool first = !game;
     bool replace = strcmp(load->game, h->module) != 0;
     if (replace) {
         game = library ? game_activate(library, err) : NULL;
@@ -440,8 +504,11 @@ static bool load_revision(Host *h, const LoadCommand *load, void *library, char 
         memcpy(h->module, load->game, WIRE_TOKEN);
     }
     memcpy(h->revision, load->revision, WIRE_TOKEN);
+    if (first || h->fit == FIT_REFUSED) h->fit = FIT_DUE; // cycle() sees to it after this receipt.
 #ifdef REND_MOBILE
     h->loaded = *load;
+#else
+    if (first && dynamic_stage(h->next)) SDL_SetWindowMinimumSize(h->window, TALL_W / 2, STAGE_H / 2);
 #endif
     h->error[0] = '\0';
     adopt(h, &(Turn){.paused = h->paused, .activated = h->next[ACTIVATED], .command = h->next[COMMAND]});
@@ -455,6 +522,10 @@ static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) 
         return false;
     }
     Request r = {call->ticks, call->op, call->x, call->y, call->pointer, call->expected};
+    if (r.op > OP_RESUME && !dynamic_stage(h->frame)) {
+        snprintf(err, REND_ERROR, "this game does not support operation %u", r.op);
+        return false;
+    }
     bool paused = call->paused == 2 ? h->paused : call->paused == 1;
     char png[32];
 #ifdef _WIN32
@@ -604,6 +675,7 @@ static void cycle(Host *h) {
     char err[REND_ERROR] = "";
 
     advance_clock(h);
+    fit_stage(h); // After a load or a new game. A resize does this itself.
     // Stop at an accepted input so that each one is shown and reported.
     while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
     if (h->quit) return;
@@ -636,7 +708,8 @@ static bool open_window(Host *h, char *err) {
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
     SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"); // A pen acts as the mouse.
-    SDL_SetAppMetadata(TITLE, NULL, NULL);
+    snprintf(h->title, sizeof h->title, "%s | Rend", game_name(h));
+    SDL_SetAppMetadata(h->title, NULL, NULL);
     if (!SDL_Init(SDL_INIT_VIDEO)) goto failed;
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) complain("rend: no gamepads: %s\n", SDL_GetError());
 
@@ -668,7 +741,7 @@ static bool open_window(Host *h, char *err) {
         height = 648;
     }
 #endif
-    h->window = SDL_CreateWindow(TITLE, width, height, flags);
+    h->window = SDL_CreateWindow(h->title, width, height, flags);
     if (!h->window) goto failed;
 #ifndef REND_MOBILE
     SDL_SetWindowMinimumSize(h->window, STAGE_W / 2, STAGE_H / 2);
@@ -692,7 +765,7 @@ int main(int argc, char **argv) {
 #else
 int main(void) {
 #endif
-    Host h = {.frame = frames[0], .next = frames[1]};
+    Host h = {.frame = frames[0], .next = frames[1], .name = launcher_name()};
     char err[REND_ERROR] = "";
     const char *start_paused = getenv("REND_START_PAUSED");
     h.paused = start_paused && !strcmp(start_paused, "1");

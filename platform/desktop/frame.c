@@ -26,13 +26,15 @@ static bool reject(uint32_t status, const uint32_t *input, char *err) {
     }
 }
 
-// The words before the packets that docs/preview-protocol.md bounds. Everything else there is opaque.
-static const struct {
+typedef struct {
     uint32_t word, low, high;
     const char *name;
-} bounds[] = {
+} Bound;
+
+// The words before the packets that docs/preview-protocol.md bounds. Everything else there is opaque.
+static const Bound fixed_bounds[] = {
     {COUNT, 1, DRAWS, "draw count"},
-    {0, 1, 1, "state schema"},
+    {0, FIXED_SCHEMA, FIXED_SCHEMA, "state schema"},
     {6, 0, 1, "help open"},
     {8, 0, 4, "progress"},
     {9, 1, 2, "next target"},
@@ -41,6 +43,18 @@ static const struct {
     {35, 0, 1, "pause request"},
     {36, 0, 0, "reserved"},
     {37, 0, 0, "reserved"},
+    {38, 0, 0, "reserved"},
+    {39, 0, 0, "reserved"},
+};
+
+// The same for games with a dynamic stage, which own more of their checkpoint.
+static const Bound dynamic_bounds[] = {
+    {COUNT, 1, DRAWS, "draw count"},
+    {10, 0, 1, "suspended"},
+    {34, 0, 65535, "command"},
+    {35, 0, 1, "pause request"},
+    {STAGE_W_WORD, 1, STAGE_MAX, "stage width"},
+    {STAGE_H_WORD, 1, STAGE_MAX, "stage height"},
     {38, 0, 0, "reserved"},
     {39, 0, 0, "reserved"},
 };
@@ -63,12 +77,17 @@ static const char *packet_fault(const uint32_t *p) {
 }
 
 static bool validate(const uint32_t *input, const uint32_t *frame, char *err) {
-    for (size_t i = 0; i < sizeof bounds / sizeof *bounds; i++) {
+    bool dynamic = dynamic_stage(frame);
+    const Bound *bounds = dynamic ? dynamic_bounds : fixed_bounds;
+    size_t count = dynamic ? SDL_arraysize(dynamic_bounds) : SDL_arraysize(fixed_bounds);
+    for (size_t i = 0; i < count; i++) {
         uint32_t value = frame[bounds[i].word];
         if (value < bounds[i].low || value > bounds[i].high)
             return fail(err, "invalid frame: %s (word %u) is %u, expected %u to %u", bounds[i].name,
                         bounds[i].word, value, bounds[i].low, bounds[i].high);
     }
+    if (input[STATE_IN] && frame[0] != input[STATE_IN])
+        return fail(err, "invalid frame: the state schema changed from %u to %u", input[STATE_IN], frame[0]);
     // A render with no input and no ticks must return an existing state unchanged.
     if (!input[1] && !input[2] && !input[5] && input[STATE_IN])
         for (uint32_t i = 0; i < REND_STATE; i++)

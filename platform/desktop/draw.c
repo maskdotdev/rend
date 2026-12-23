@@ -12,6 +12,7 @@
 #include <OpenGL/gl3.h>
 #elif defined(_WIN32)
 #include "../windows/gl.h"
+static PFNGLUNIFORM2FPROC glUniform2f; // Not in that header's list, so renderer_create finds it.
 #else
 #define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
@@ -45,7 +46,7 @@ _Static_assert(FIRST_PACKET + MAX_PACKETS * PACKET_WORDS == REND_WORDS, "frame l
 
 typedef struct {
     GLuint vertex, fragment, program, lake, atlas;
-    GLint time, material;
+    GLint time, material, stage; // stage is -1 in a shader for the fixed stage.
     Assets assets;
 } Revision;
 
@@ -60,12 +61,19 @@ struct Renderer {
 typedef struct {
     const char *name;
     GLenum type;
+    bool required;
 } Input;
 
 static const Input attributes[] = {
-    {"aRect", GL_UNSIGNED_INT_VEC4}, {"aSource", GL_UNSIGNED_INT_VEC4}, {"aStyle", GL_UNSIGNED_INT_VEC4}};
+    {"aRect", GL_UNSIGNED_INT_VEC4, true},
+    {"aSource", GL_UNSIGNED_INT_VEC4, true},
+    {"aStyle", GL_UNSIGNED_INT_VEC4, true}};
 static const Input uniforms[] = {
-    {"uLake", GL_SAMPLER_2D}, {"uAtlas", GL_SAMPLER_2D}, {"uTime", GL_FLOAT}, {"uMaterial", GL_FLOAT_VEC4}};
+    {"uLake", GL_SAMPLER_2D, true},
+    {"uAtlas", GL_SAMPLER_2D, true},
+    {"uTime", GL_FLOAT, true},
+    {"uMaterial", GL_FLOAT_VEC4, true},
+    {"uStage", GL_FLOAT_VEC2, false}}; // Whether it belongs depends on the game. See renderer_draw.
 
 static bool SDL_PRINTF_VARARG_FUNC(2) fail(char *err, const char *format, ...) {
     if (err) {
@@ -140,7 +148,7 @@ static GLuint compile_shader(GLenum stage, const char *path, char *err) {
 
 typedef void ReadInput(GLuint, GLuint, GLsizei, GLsizei *, GLint *, GLenum *, GLchar *);
 
-// The program must use every wanted input with its exact type, and nothing else.
+// The program must use every required input, and nothing outside the list, each with its exact type.
 static bool check_inputs(GLuint program, const char *kind, GLenum count_name, ReadInput *read,
                          const Input *wanted, int wanted_count, char *err) {
     GLint count = 0;
@@ -159,7 +167,7 @@ static bool check_inputs(GLuint program, const char *kind, GLenum count_name, Re
         found |= 1u << at;
     }
     for (int i = 0; i < wanted_count; i++) {
-        if (!(found & 1u << i)) return fail(err, "shader %s %s is missing or unused", kind, wanted[i].name);
+        if (wanted[i].required && !(found & 1u << i)) return fail(err, "shader %s %s is missing or unused", kind, wanted[i].name);
     }
     return true;
 }
@@ -191,6 +199,7 @@ static bool link_program(Revision *next, char *err) {
     }
     next->time = glGetUniformLocation(program, "uTime");
     next->material = glGetUniformLocation(program, "uMaterial");
+    next->stage = glGetUniformLocation(program, "uStage");
     return true;
 }
 
@@ -310,6 +319,8 @@ Renderer *renderer_create(char *err) {
     }
 #if defined(_WIN32) && !defined(REND_MOBILE)
     const char *missing = load_gl();
+    glUniform2f = (PFNGLUNIFORM2FPROC)SDL_GL_GetProcAddress("glUniform2f");
+    if (!missing && (uintptr_t)glUniform2f + 1 <= 4) missing = "glUniform2f"; // As in load_gl.
     if (missing) {
         fail(err, "the OpenGL driver has no %s", missing);
         return NULL;
@@ -352,7 +363,7 @@ bool renderer_prepare(Renderer *renderer, const Assets *assets, char *err) {
     return false;
 }
 
-// Binds everything a draw needs, so drawing only uploads packets and the time.
+// Binds everything a draw needs, so drawing only uploads packets, the time and the stage.
 static void bind(const Revision *next) {
     glUseProgram(next->program);
     if (!next->program) return;
@@ -415,11 +426,20 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     if (width < 1 || height < 1 || width > MAX_DRAWABLE || height > MAX_DRAWABLE) {
         return fail(err, "cannot draw to a %dx%d framebuffer", width, height);
     }
-    SDL_Rect view = stage_viewport(width, height);
+    // The game and its shader have to agree about who sets the stage size.
+    bool dynamic = dynamic_stage(frame);
+    if (dynamic && shown->stage < 0) return fail(err, "shader uniform uStage is missing or unused");
+    if (!dynamic && shown->stage >= 0) return fail(err, "unexpected shader uniform uStage, this game's stage is fixed");
+    SDL_Point stage = frame_stage(frame);
+    if (stage.x < 1 || stage.y < 1 || stage.x > STAGE_MAX || stage.y > STAGE_MAX) {
+        return fail(err, "cannot draw a %dx%d stage", stage.x, stage.y);
+    }
+    SDL_Rect view = stage_viewport(stage, width, height);
     glViewport(view.x, height - view.y - view.h, view.w, view.h);
     glClear(GL_COLOR_BUFFER_BIT);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
     glUniform1f(shown->time, (float)(frame[1] / 60.0));
+    if (dynamic) glUniform2f(shown->stage, (float)stage.x, (float)stage.y);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
     if (renderer->previewing) { // Reading errors can stall, so ordinary frames do not.
         GLenum error = glGetError();
