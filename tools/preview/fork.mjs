@@ -4,6 +4,7 @@ import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads'
 import { INPUT_WORDS, createGameSync } from '../../platform/web/game.mjs'
+import { release, translate } from './actions.mjs'
 import { STATE, advance, verifyGame } from './verify.mjs'
 
 const LIMIT_MS = 10_000
@@ -27,11 +28,21 @@ function play({ bytes, frame }) {
   let current = saved
   const input = new Uint32Array(INPUT_WORDS)
   // Each step holds the host calls of one action. Only a complete request replaces the frame.
-  parentPort.on('message', ({ steps, draw }) => {
+  // Parse in the worker. Copying one JSON line is much cheaper than cloning
+  // thousands of planned actions, each with its own array of host calls.
+  parentPort.on('message', line => {
+    let request, steps
+    try {
+      request = JSON.parse(line)
+      steps = request?.op === 'batch' ? planBatch(request) : [plan(request)]
+    } catch (error) {
+      parentPort.postMessage({ ok: false, error: error.message })
+      return
+    }
     let next = current
     let index = 0
     // The last action always draws, so it returns the same frame either way.
-    const undrawn = draw === 'last' && game.canStep ? steps.length - 1 : 0
+    const undrawn = request.draw === 'last' && game.canStep ? steps.length - 1 : 0
     try {
       if (undrawn > 0) {
         load(input, next)
@@ -44,7 +55,9 @@ function play({ bytes, frame }) {
         for (const call of steps[index]) next = call ? advance(game, next, call) : saved
       }
     } catch (error) {
-      parentPort.postMessage({ ok: false, error: error.message, tick: current.state[1], index })
+      // Step 0 of a batch is its own guard.
+      const message = index > 0 ? `actions[${index - 1}]: ${error.message}` : error.message
+      parentPort.postMessage({ ok: false, error: message, tick: current.state[1] })
       return
     }
     current = next
@@ -82,7 +95,7 @@ function checkFields(request, allowed) {
 }
 
 // Returns the host calls of one action. Null stands for the saved frame.
-function plan(request, { translate, release }) {
+function plan(request) {
   if (!Object.hasOwn(FIELDS, request?.op)) {
     throw new Error(`op must be ${Object.keys(FIELDS).join(', ')}, or batch outside a batch`)
   }
@@ -92,17 +105,17 @@ function plan(request, { translate, release }) {
   return request.op === 'tap' ? [call, release(call)] : [call]
 }
 
-function planBatch(request, commands) {
+function planBatch(request) {
   const { actions, expected, draw = 'all' } = request
   checkFields(request, ['actions', 'draw'])
   if (draw !== 'all' && draw !== 'last') throw new Error('draw must be all or last')
   if (!Array.isArray(actions) || actions.length < 1 || actions.length > MAX_ACTIONS) {
     throw new Error(`actions must be a list of 1 to ${MAX_ACTIONS} requests`)
   }
-  const guard = plan({ op: 'inspect', expected }, commands)
+  const guard = plan({ op: 'inspect', expected })
   return [guard, ...actions.map((action, i) => {
     try {
-      return plan(action, commands)
+      return plan(action)
     } catch (error) {
       throw new Error(`actions[${i}]: ${error.message}`)
     }
@@ -123,25 +136,9 @@ async function inTime(work) {
 
 /** Answers requests from stdin until it ends. A game that hangs or crashes ends the fork. */
 export async function playtest(path) {
-  // These load replay.mjs, which would take over our worker if it were imported above.
-  const [commands, { replayEvidence }] = await Promise.all([import('./commands.mjs'), import('./evidence.mjs')])
+  const { replayEvidence } = await import('./evidence.mjs')
   let worker
   const reply = async () => (await once(worker, 'message'))[0]
-
-  async function answer(line) {
-    let request, steps
-    try {
-      request = JSON.parse(line)
-      steps = request?.op === 'batch' ? planBatch(request, commands) : [plan(request, commands)]
-    } catch (error) {
-      return { ok: false, error: error.message }
-    }
-    worker.postMessage({ steps, draw: request.draw })
-    const { index, ...result } = await inTime(reply())
-    // Step 0 of a batch is its own guard.
-    if (index > 0) result.error = `actions[${index - 1}]: ${result.error}`
-    return result
-  }
 
   try {
     await inTime(replayEvidence(path, (bytes, frame) => {
@@ -149,7 +146,8 @@ export async function playtest(path) {
       return reply()
     }))
     for await (const line of createInterface({ input: process.stdin })) {
-      const result = await answer(line)
+      worker.postMessage(line)
+      const result = await inTime(reply())
       if (!result.ok) process.exitCode = 1
       process.stdout.write(JSON.stringify(result) + '\n')
     }
