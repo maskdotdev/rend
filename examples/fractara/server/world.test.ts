@@ -171,6 +171,26 @@ describe("managePool", () => {
     await pool.close();
   });
 
+  test("closing during a refresh releases both templates before the binaries", async () => {
+    const log: string[] = [];
+    const ready = Promise.withResolvers<void>();
+    const pool = managePool(template("old", log, 0), async () => {
+      await ready.promise;
+      return template("new", log);
+    }, async (_, alive) => {
+      alive();
+      throw Error("opened after shutdown");
+    }, async () => void log.push("release"));
+    const opening = pool.open();
+    const closing = pool.close();
+    await Bun.sleep(1);
+    expect(log).toEqual([]);
+    ready.resolve();
+    await expect(opening).rejects.toThrow("closed");
+    await closing;
+    expect(log).toEqual(["template old", "template new", "release"]);
+  });
+
   test("closing waits for a world that is still opening and refuses new ones", async () => {
     const log: string[] = [];
     const ready = Promise.withResolvers<void>();
@@ -202,14 +222,29 @@ describe("managePool", () => {
 });
 
 describe("startPool failures leave nothing behind", () => {
+  // A busy host can take seconds to start the stubs. The limit stays below
+  // STUCK_BUILD_S, so a start that waits for a stuck build still fails.
+  const PROCESS_TEST_MS = 30_000;
+  const STUCK_BUILD_S = 60;
+  const processTest = (name: string, run: () => Promise<void>) => test(name, run, PROCESS_TEST_MS);
   const { PATH, TMPDIR, GOPATH, GOCACHE, GOMODCACHE } = process.env;
   const saved = { PATH, TMPDIR, GOPATH, GOCACHE, GOMODCACHE };
   let dir = "";
   const at = (path: string) => join(dir, path);
   const script = (path: string, body: string) => writeFileSync(at(path), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  const calls = () => (existsSync(at("calls")) ? readFileSync(at("calls"), "utf8").trim().split("\n") : []);
+  const lines = (file: string) => (existsSync(at(file)) ? readFileSync(at(file), "utf8").trim().split("\n") : []);
+  const calls = () => lines("calls");
   const start = (root = "root", signal?: AbortSignal) =>
     startPool({ root: at(root), postgresBin: at("pg"), cache: at("cache"), signal });
+  /** Polls for a stub's progress. Fails at once if the start ends without it. */
+  const until = async (starting: Promise<unknown>, reached: () => boolean) => {
+    let outcome: string | undefined;
+    starting.then(() => (outcome = "success"), (error) => (outcome = String(error)));
+    while (!reached()) {
+      if (outcome !== undefined) throw Error(`The start ended too early: ${outcome}`);
+      await Bun.sleep(5);
+    }
+  };
   // Each checkout has a directory here. This lists the files inside them.
   const savedBinaries = () =>
     readdirSync(at("cache/fractara-builds"), { recursive: true }).map(String).filter((path) => path.includes("/"));
@@ -252,21 +287,21 @@ describe("startPool failures leave nothing behind", () => {
     expect(calls().at(-1)).toBe("geodata stop");
   };
 
-  test("a failed Go build", async () => {
+  processTest("a failed Go build", async () => {
     script("bin/go", 'echo partial > "$3"; echo broken build >&2; exit 1');
     await expect(start()).rejects.toThrow("broken build");
     expectClean();
     expect(savedBinaries()).toEqual([]);
   });
 
-  test("another PostgreSQL version, without waiting for the builds", async () => {
-    script("bin/go", "exec sleep 60");
+  processTest("another PostgreSQL version, without waiting for the builds", async () => {
+    script("bin/go", `exec sleep ${STUCK_BUILD_S}`);
     script("pg/initdb", 'echo "initdb (PostgreSQL) 15.2"');
     await expect(start()).rejects.toThrow("PostgreSQL 16");
     expectClean();
   });
 
-  test("a cluster that started while the binaries were building", async () => {
+  processTest("a cluster that started while the binaries were building", async () => {
     // Stops waiting if the test ends first.
     script("bin/go", `while [ -e "$0" ] && ! grep -qs "pg_ctl start" ${JSON.stringify(at("calls"))}; do sleep 0.01; done
       echo broken build >&2; exit 1`);
@@ -275,7 +310,7 @@ describe("startPool failures leave nothing behind", () => {
     expectClean();
   });
 
-  test("saved binaries seed later builds of the same checkout only", async () => {
+  processTest("saved binaries seed later builds of the same checkout only", async () => {
     const seeder = "./tools/cmd/browserjourneyseed";
     const seederBuilds = () => readFileSync(at("builds"), "utf8").split("\n").filter((line) => line.endsWith(seeder));
     // Each start fails at the database, which is after its seeder was saved.
@@ -291,19 +326,19 @@ describe("startPool failures leave nothing behind", () => {
     expect(readdirSync(at("cache"))).toEqual(["fractara-builds"]);
   });
 
-  test("a cluster that cannot start", async () => {
+  processTest("a cluster that cannot start", async () => {
     script("pg/pg_ctl", "echo no shared memory >&2; exit 1");
     await expect(start()).rejects.toThrow("no shared memory");
     expectClean();
   });
 
-  test("a database error after the cluster starts", async () => {
+  processTest("a database error after the cluster starts", async () => {
     await expect(start()).rejects.toThrow();
     expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
     expectClean();
   });
 
-  test("a cluster that exits although pg_ctl reports a failed stop", async () => {
+  processTest("a cluster that exits although pg_ctl reports a failed stop", async () => {
     script("pg/pg_ctl", `for last; do :; done; echo "pg_ctl $last" >> ${JSON.stringify(at("calls"))}
       case "$last" in start) touch "$2/postmaster.pid";; stop) rm "$2/postmaster.pid"; exit 1;; esac`);
     await expect(start()).rejects.toThrow();
@@ -311,25 +346,34 @@ describe("startPool failures leave nothing behind", () => {
     expectClean();
   });
 
-  test("cancelling while the binaries build", async () => {
-    script("bin/go", "exec sleep 60");
+  processTest("cancelling while the binaries build", async () => {
+    // Records SIGINT, so falling back to SIGKILL fails here however slow the host is.
+    const builds = JSON.stringify(at("builds"));
+    script("bin/go", `trap 'echo interrupted >> ${builds}; kill $!; exit 130' INT
+      sleep ${STUCK_BUILD_S} > /dev/null 2>&1 &
+      echo waiting >> ${builds}
+      wait`);
     const cancel = new AbortController();
     const starting = start("root", cancel.signal);
-    while (!calls().includes("pg_ctl start")) await Bun.sleep(5);
+    await until(starting, () => calls().includes("pg_ctl start") && lines("builds").length === 2);
     cancel.abort();
     await expect(starting).rejects.toThrow("closed");
+    expect(lines("builds")).toEqual(["waiting", "waiting", "interrupted", "interrupted"]);
     expect(calls().slice(1)).toEqual(["pg_ctl start", "pg_ctl stop", "geodata stop"]);
     expectClean();
   });
 
-  test("cancelling during initdb, which never starts the server", async () => {
-    script("bin/go", "exec sleep 60");
+  processTest("cancelling during initdb, which never starts the server", async () => {
+    script("bin/go", `exec sleep ${STUCK_BUILD_S}`);
+    // Finishes only after the cancel, or if the test ends first.
     script("pg/initdb", `case "$1" in --version) echo "initdb (PostgreSQL) 16.8";;
-      *) mkdir "$2"; echo initdb >> ${JSON.stringify(at("calls"))}; sleep 0.2;; esac`);
+      *) mkdir "$2"; echo initdb >> ${JSON.stringify(at("calls"))}
+        while [ -e "$0" ] && [ ! -e ${JSON.stringify(at("cancelled"))} ]; do sleep 0.01; done;; esac`);
     const cancel = new AbortController();
     const starting = start("root", cancel.signal);
-    while (!calls().includes("initdb")) await Bun.sleep(5);
+    await until(starting, () => calls().includes("initdb"));
     cancel.abort();
+    writeFileSync(at("cancelled"), "");
     await expect(starting).rejects.toThrow("closed");
     expect(calls().slice(1)).toEqual(["initdb", "geodata stop"]);
     expectClean();
@@ -341,7 +385,7 @@ describe("startPool failures leave nothing behind", () => {
     expect(existsSync(at("cache"))).toBe(false);
   });
 
-  test("only builds see the Go directories", async () => {
+  processTest("only builds see the Go directories", async () => {
     const record = (file: string) => `echo "$GOPATH $GOCACHE $GOMODCACHE" >> ${JSON.stringify(at(file))}`;
     script("bin/go", `${record("build-env")}; echo built > "$3"; chmod +x "$3"`);
     script("pg/initdb", `${record("other-env")}
