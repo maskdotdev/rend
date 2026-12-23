@@ -148,8 +148,10 @@ export async function prepare({ root, enqueue }) {
       return Promise.all(frames.map(async frame => {
         const seat = [...seats.values()].find(s => s.client.name === frame.name)
         if (!seat || !seat.client.latest) throw Error(frame.name + " closed before the case was saved.")
-        const { boundary, tape } = seat.history.save(frame)
         const report = await inspect(seat)
+        // The device may have acted while we read the database. Compare the
+        // entire presentation again before associating a total with the PNG.
+        const { boundary, tape } = seat.history.save(frame)
         if (report.stored && !frame.state[8] && frame.state[11] === 1) {
           tape.expect = { bag: report.stored.bag, ground: report.stored.ground }
         }

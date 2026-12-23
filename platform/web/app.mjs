@@ -4,18 +4,28 @@ const notice = document.querySelector('#notice')
 const loading = document.querySelector('#loading')
 let key, app
 let serial = 0
+let receipts = Promise.resolve()
 
 function warn(message = '') {
   notice.textContent = message
   notice.hidden = !message
 }
 
-async function acknowledge(message, session = key) {
+// A tap can finish before the press has crossed the loopback socket. Send
+// receipts in presentation order, without ever blocking input or drawing.
+function acknowledge(message, session = key) {
   if (!session) return
+  const body = JSON.stringify({ ...message, serial: ++serial })
+  receipts = receipts.then(() => post(session, body))
+  return receipts
+}
+
+async function post(session, body) {
+  if (session !== key) return
   try {
     const response = await fetch('/ack/' + session, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...message, serial: ++serial }), redirect: 'error',
+      body, redirect: 'error', signal: AbortSignal.timeout(10000),
     })
     await response.arrayBuffer()
   } catch {

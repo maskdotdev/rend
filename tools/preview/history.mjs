@@ -3,9 +3,16 @@
 const MAX_STEPS = 2048
 const MAX_TICKS = 72000
 const MAX_IDLE = 7200
+const SUSPEND = 6, RESUME = 7
+const SUSPENDED = 10
 
 const checkpoint = ({ state, paused, hash, draws, command, activated }) =>
-  ({ state, paused, hash, draws, command, activated })
+  ({ state: state.slice(), paused, hash, draws, command, activated })
+
+const same = (a, b) => a.paused === b.paused && a.hash === b.hash && a.draws === b.draws &&
+  a.command === b.command && a.activated === b.activated && a.state.every((word, i) => word === b.state[i])
+
+const duration = ({ idle, calls }) => calls.reduce((sum, call) => sum + call[0], idle)
 
 const word = x => Number.isInteger(x) && x >= 0 && x <= 0xffffffff
 function valid(call) {
@@ -17,12 +24,14 @@ export class History {
   #revision
   #initial
   #steps = []
+  #ticks = 0
   #boundary
 
   #start(frame, boundary) {
     this.#initial = checkpoint(frame)
     this.#revision = frame.revision
     this.#steps = []
+    this.#ticks = 0
     this.#boundary = boundary
   }
 
@@ -37,22 +46,32 @@ export class History {
     if (!Array.isArray(calls) || !calls.length || calls.length > 16 || !calls.every(valid)) {
       return this.#start(frame, "unknown input")
     }
-    // A suspended game can refuse elapsed ticks. Only animate the clock
-    // for ticks that the checkpoint actually consumed.
-    const elapsed = frame.state[1] - before.state[1]
-    const ticks = calls.reduce((sum, words) => sum + words[0], 0)
-    const idle = elapsed - (before.state[10] ? 0 : ticks)
+    // A waiting agent can poll hundreds of times while a world starts. Keep
+    // every input and server receipt but only one copy of a still observation.
+    if (this.#steps.length && call?.op === 0 && !call.ticks && same(before, frame)) return
+    // The game consumes ticks before applying each operation. A single
+    // presentation can span both suspend and resume.
+    let idle = frame.state[1] - before.state[1]
+    let suspended = before.state[SUSPENDED]
+    for (const [ticks, op] of calls) {
+      if (!suspended) idle -= ticks
+      if (op === SUSPEND || op === RESUME) suspended = op === SUSPEND
+    }
     if (idle < 0 || idle > MAX_IDLE) return this.#start(frame, "clock gap")
-    this.#steps.push({ idle, calls, after: checkpoint(frame) })
-    while (this.#steps.length > MAX_STEPS || frame.state[1] - this.#initial.state[1] > MAX_TICKS) {
-      this.#initial = this.#steps.shift().after
+    const step = { idle, calls: calls.map(words => words.slice()), after: checkpoint(frame) }
+    this.#steps.push(step)
+    this.#ticks += duration(step)
+    while (this.#steps.length > MAX_STEPS || this.#ticks > MAX_TICKS) {
+      const dropped = this.#steps.shift()
+      this.#initial = dropped.after
+      this.#ticks -= duration(dropped)
       this.#boundary = "retention limit"
     }
   }
 
   save(frame, expect = {}) {
     const last = this.#steps.at(-1)?.after
-    if (!last || last.hash !== frame.hash || frame.revision !== this.#revision) {
+    if (!last || !same(last, frame) || frame.revision !== this.#revision) {
       throw Error("Game changed while saving the case. Pause and save again.")
     }
     return {

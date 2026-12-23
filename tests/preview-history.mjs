@@ -21,8 +21,8 @@ test('history keeps timer gaps, actual touches and scripted steps in presentatio
   assert.equal(boundary, 'join')
   assert.equal(tape.initial.state[1], 77)
   assert.deepEqual(tape.steps.map(s => [s.idle, s.calls]), [[16, [touch]], [0, [[2, 0, 0, 0, 0, 1]]]])
-  history.accept(end, IDLE)
-  assert.deepEqual(history.save(end).tape.steps.at(-1).calls, [[0, 0, 0, 0, 0, 1]])
+  history.accept(end, { ...IDLE, op: 3 })
+  assert.deepEqual(history.save(end).tape.steps.at(-1).calls, [[0, 3, 0, 0, 0, 1]])
   assert.equal(tape.steps.length, 2)
 })
 
@@ -66,4 +66,48 @@ test('the oldest retained step always has a complete checkpoint', () => {
   history.accept(shown(20000), IDLE)
   history.accept(shown(20001), IDLE)
   assert.equal(history.save(shown(20001)).boundary, 'clock gap')
+})
+
+test('polling a still scene preserves input, repeated facts and pause changes', () => {
+  const history = new History()
+  const frame = shown(0)
+  history.accept(frame)
+  for (let i = 0; i < 500; i++) history.accept(frame, IDLE)
+  history.accept(frame, null, [[0, 2, 123, 456, 1, 0]])
+  const fact = { ...IDLE, op: 8, x: 266, y: 24 }
+  history.accept(frame, fact)
+  history.accept(frame, fact)
+  const paused = { ...frame, paused: true }
+  history.accept(paused, { ...IDLE, paused: 1 })
+  assert.deepEqual(history.save(paused).tape.steps.map(s => s.calls[0][1]), [0, 2, 8, 8, 0])
+  assert.throws(() => history.save(frame), /changed/)
+  assert.throws(() => history.save({ ...paused, command: 1 }), /changed/)
+  const changed = { ...paused, state: paused.state.with(2, 24) }
+  assert.throws(() => history.save(changed), /changed/)
+})
+
+test('ticks are consumed before suspend and after resume within one presentation', () => {
+  const history = new History()
+  const before = shown(1)
+  history.accept(before)
+  before.state[1] = 900
+  const calls = [[2, 6], [4, 0], [2, 7], [1, 0]].map(start => [...start, 0, 0, 0, 0])
+  history.accept(shown(7), null, calls)
+  calls[0][1] = 8
+  const { tape } = history.save(shown(7))
+  assert.equal(tape.initial.state[1], 1)
+  assert.equal(tape.steps[0].idle, 3)
+  assert.equal(tape.steps[0].calls[0][1], 6)
+})
+
+test('retention also counts ticks the suspended guest declined', () => {
+  const history = new History()
+  const sleeping = shown(5)
+  sleeping.state[10] = 1
+  history.accept(sleeping)
+  const batch = Array(16).fill([8, 0, 0, 0, 0, 1])
+  for (let i = 0; i < 1000; i++) history.accept(sleeping, null, batch)
+  const { tape, boundary } = history.save(sleeping)
+  assert.equal(boundary, 'retention limit')
+  assert.equal(tape.steps.length, Math.floor(72000 / 128))
 })

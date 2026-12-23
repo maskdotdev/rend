@@ -42,11 +42,14 @@ export class Target {
       // A browser posts receipts over independent HTTP connections. An older
       // press must never supersede its release, even on the same paused tick.
       if (message.serial === undefined || (Number.isSafeInteger(message.serial) && message.serial > this.#lastSerial)) {
+        const gap = message.serial !== undefined && this.#lastSerial && message.serial !== this.#lastSerial + 1
         if (message.serial !== undefined) this.#lastSerial = message.serial
         this.latest = frame
         if (this.onFrame) {
           const inputs = message.inputs ?? (message.input && [message.input])
-          this.onFrame(frame, solicited ? pending.call : null, solicited ? null : inputs)
+          // If the browser lost a receipt, start at this known checkpoint.
+          // The final state alone cannot tell us how it was reached.
+          this.onFrame(frame, !gap && solicited ? pending.call : null, gap || solicited ? null : inputs)
         }
       }
       if (solicited) {
