@@ -330,6 +330,7 @@ export class Encounter {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.wake();
     await this.leaveWorld();
   }
 
@@ -400,7 +401,9 @@ export class Encounter {
     const onLost = (error: Error) => {
       if (this.projection === projection) this.lose(offline(Code.CONNECTION, sanitize(error, world.token)));
     };
-    this.gateway = await this.parts.connect(world, onEvent, onLost);
+    const gateway = await this.parts.connect(world, onEvent, onLost);
+    if (this.closed) return gateway.close();
+    this.gateway = gateway;
     await this.until((view) => isSettled(view, this.duo), "the world to load");
     this.connections += 1;
     this.joined = true;
@@ -477,8 +480,15 @@ export class Encounter {
     );
     this.wake = () => {
       if (this.lost) return abandon(this.lost);
-      const view = this.projection!.snapshot();
-      if (done(view)) resolve(view);
+      if (this.closed || !this.projection) return abandon(offline(Code.CONNECTION, "Encounter closed"));
+      try {
+        const view = this.projection.snapshot();
+        if (done(view)) resolve(view);
+      } catch (error) {
+        // The first check runs synchronously. Reject through the same promise
+        // as later events so even a broken projection cleans up its timer.
+        abandon(error);
+      }
     };
     this.wake();
     return promise.finally(() => {

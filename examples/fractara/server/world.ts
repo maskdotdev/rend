@@ -8,6 +8,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import type { Host, Image, Proof, SeatLogin, SharedPool } from "./shared";
+import { copySnapshot } from "./snapshot";
 
 const LOOPBACK = "127.0.0.1";
 const INHERITED = ["PATH", "HOME", "USER", "TMPDIR", "LANG", "SHELL", "SYSTEMROOT"];
@@ -54,11 +56,25 @@ interface Template extends Closable {
   freshUntil: number;
   admin: SQL;
   db: string;
-  token: string;
-  character: Character;
+  /** One per player, in the seeder's order. */
+  logins: SeatLogin[];
   mob: Mob;
   ownerUrl(db: string): string;
   runtimeUrl(db: string): string;
+}
+/** How to seed a template. `read` may still change the database at `ownerUrl`. */
+interface Fixture {
+  players: number;
+  flags: string[];
+  read(manifest: string, db: string, ownerUrl: string): Promise<{ characters: Character[]; mob: Mob }>;
+}
+/** What a new gateway starts from. */
+interface Origin {
+  /** A sealed database, either the template or a checkpoint. */
+  image: string;
+  rollSecret: string;
+  /** Throws once the world is no longer wanted. */
+  alive(): void;
 }
 interface Tools {
   server: string;
@@ -125,7 +141,7 @@ async function guarded<T>(work: (cleanup: Cleanup) => Promise<T>): Promise<T> {
 }
 
 /** Waits for everything, then reports all failures together. */
-async function finishAll(work: Iterable<unknown>) {
+export async function finishAll(work: Iterable<unknown>) {
   const results = await Promise.allSettled(work);
   const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
   if (errors.length) throw new AggregateError(errors, errors.map(messageOf).join("; "));
@@ -232,7 +248,7 @@ async function startCluster(bin: string, password: string, cleanup: Cleanup, sig
     rmSync(dir, { recursive: true, force: true });
   });
   writeFileSync(passwordFile, password + "\n", { mode: 0o600 });
-  await execute([initdb, "-D", data, "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
+  await execute([initdb, "-D", data, "--no-sync", "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
     "--pwfile", passwordFile, "-U", "postgres"], { env });
   rmSync(passwordFile);
   signal.throwIfAborted();
@@ -259,11 +275,33 @@ export function readManifest(text: string, db: string): { character: Character; 
   return { character, mob };
 }
 
-function prepareTemplate(tools: Tools): Promise<Template> {
+const SOLO: Fixture = {
+  players: 1,
+  flags: ["--loot-bonus"],
+  async read(manifest, db) {
+    const { character, mob } = readManifest(manifest, db);
+    return { characters: [character], mob };
+  },
+};
+
+/** One connection, closed when `work` ends. */
+async function withDatabase<T>(url: string, work: (sql: SQL) => Promise<T>): Promise<T> {
+  const sql = new SQL(url, { max: 1 });
+  try {
+    return await work(sql);
+  } finally {
+    await sql.close();
+  }
+}
+
+/** PostgreSQL refuses to clone a database that is in use. Keeps everyone out. */
+const seal = (admin: SQL, db: string) => admin.unsafe(`ALTER DATABASE ${db} WITH ALLOW_CONNECTIONS false`);
+
+function prepareTemplate(tools: Tools, fixture: Fixture): Promise<Template> {
   return guarded(async (cleanup) => {
     const ownerPassword = secret();
     const runtimePassword = secret();
-    const token = randomBytes(32).toString("base64url");
+    const tokens = Array.from({ length: fixture.players }, () => randomBytes(32).toString("base64url"));
     const db = databaseName();
     const host = await startCluster(tools.postgresBin, ownerPassword, cleanup, tools.signal);
     // Only now, so a failed build never tears down a cluster that is mid-start.
@@ -276,24 +314,24 @@ function prepareTemplate(tools: Tools): Promise<Template> {
     await admin.unsafe(`CREATE DATABASE ${db}`);
     const freshUntil = Date.now() + TEMPLATE_MAX_AGE_MS;
     const manifest = await execute(
-      [seeder, "--new-playtest", "--confirm-database", db, "--players", "1", "--loot-bonus"],
+      [seeder, "--new-playtest", "--confirm-database", db, "--players", String(fixture.players), ...fixture.flags],
       {
         cwd: tools.server,
         env: { ...tools.geodata, FRACTARA_DATABASE_URL: ownerUrl(db), FRACTARA_DEV_FIXTURES: "browser_journey_v1" },
-        input: token,
-        secrets: [ownerPassword, token],
+        input: tokens.join("\n"),
+        secrets: [ownerPassword, ...tokens],
         signal: tools.signal,
       },
     );
-    const { character, mob } = readManifest(manifest, db);
+    const { characters, mob } = await fixture.read(manifest, db, ownerUrl(db));
+    const logins = characters.map((character, i) => ({ token: tokens[i], character }));
     await tools.provision(ownerUrl(db), runtimePassword);
-    // PostgreSQL refuses to clone a database that is in use. Keep everyone out.
-    await admin.unsafe(`ALTER DATABASE ${db} WITH ALLOW_CONNECTIONS false`);
-    return { freshUntil, admin, db, token, character, mob, ownerUrl, runtimeUrl, close: cleanup.run };
+    await seal(admin, db);
+    return { freshUntil, admin, db, logins, mob, ownerUrl, runtimeUrl, close: cleanup.run };
   });
 }
 
-/** Clones the template, including the grants and settings CREATE DATABASE omits. */
+/** Clones a sealed database, including the grants and settings CREATE DATABASE omits. */
 async function cloneDatabase(admin: SQL, template: string, db: string) {
   await admin.unsafe(`CREATE DATABASE ${db} TEMPLATE ${template}`);
   await admin.begin(async (tx) => {
@@ -317,9 +355,9 @@ async function cloneDatabase(admin: SQL, template: string, db: string) {
 }
 
 /** Starts one gateway and returns once it is healthy. Stops it on any failure. */
-async function startGateway(tools: Tools, databaseUrl: string, port: number, alive: () => void) {
+async function startGateway(tools: Tools, databaseUrl: string, { rollSecret, alive }: Origin, port: number) {
   const url = `http://${LOOPBACK}:${port}`;
-  const secrets = { FRACTARA_OPS_BEARER_TOKEN: secret(), FRACTARA_SECRET: secret(), FRACTARA_ROLL_SECRET: secret() };
+  const secrets = { FRACTARA_OPS_BEARER_TOKEN: secret(), FRACTARA_SECRET: secret(), FRACTARA_ROLL_SECRET: rollSecret };
   const child = Bun.spawn([await tools.gateway], {
     cwd: tools.server,
     env: {
@@ -382,37 +420,106 @@ async function startGateway(tools: Tools, databaseUrl: string, port: number, ali
   }
 }
 
+/** Clones the sealed database `image` under a new name. `cleanup` drops the clone. */
+async function cloneFresh({ admin }: Template, image: string, cleanup: Cleanup): Promise<string> {
+  const db = databaseName();
+  cleanup.add(() => admin.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`));
+  await cloneDatabase(admin, image, db);
+  return db;
+}
+
+/** Serves a clone of the origin from a new gateway. `cleanup` removes both. */
+async function serve(tools: Tools, template: Template, origin: Origin, cleanup: Cleanup) {
+  origin.alive();
+  const db = await cloneFresh(template, origin.image, cleanup);
+  const database = new SQL(template.ownerUrl(db), { max: 1 });
+  cleanup.add(() => database.close());
+  const gateway = await onFreePort((port) => startGateway(tools, template.runtimeUrl(db), origin, port));
+  cleanup.add(gateway.stop);
+  return { url: gateway.url, database };
+}
+
+/** An unplayed world, whose rolls are its own. */
+const freshOrigin = (template: Template, alive: () => void): Origin =>
+  ({ image: template.db, rollSecret: secret(), alive });
+
+// Polling a player only needs these three totals. Ledger verification runs
+// at a cut, after the server has finished processing both players' requests.
+async function lootState(sql: SQL, player: string): Promise<LootState> {
+  const [row] = await sql`SELECT
+    (SELECT coalesce(sum(quantity),0)::int FROM character_inventory_items
+      WHERE character_id=${player} AND base_item_id='rift_mote') AS bag,
+    (SELECT coalesce(sum(quantity),0)::int FROM world_items
+      WHERE dropped_by_character_id=${player} AND base_item_id='rift_mote') AS ground,
+    (SELECT count(*)::int FROM combat_kill_events) AS kills`;
+  return { kills: Number(row.kills), ground: Number(row.ground), bag: Number(row.bag) };
+}
+
 function openWorld(tools: Tools, template: Template, alive: () => void): Promise<World> {
   return guarded(async (cleanup) => {
-    alive();
-    const { admin, token } = template;
-    const character = structuredClone(template.character);
-    const mob = structuredClone(template.mob);
-    const db = databaseName();
-    cleanup.add(() => admin.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`));
-    await cloneDatabase(admin, template.db, db);
-    const database = new SQL(template.ownerUrl(db), { max: 1 });
-    cleanup.add(() => database.close());
-    const gateway = await onFreePort((port) => startGateway(tools, template.runtimeUrl(db), port, alive));
-    cleanup.add(gateway.stop);
+    const [{ token, character }] = structuredClone(template.logins);
+    const { url, database } = await serve(tools, template, freshOrigin(template, alive), cleanup);
     return {
-      url: gateway.url,
-      origin: gateway.url,
+      url,
+      origin: url,
       token,
       character,
-      mob,
-      // Reads what the server stored. Nothing here writes game state.
-      async lootState() {
-        const [row] = await database`SELECT
-          (SELECT coalesce(sum(quantity),0)::int FROM character_inventory_items
-            WHERE character_id=${character.id} AND base_item_id='rift_mote') AS bag,
-          (SELECT coalesce(sum(quantity),0)::int FROM world_items WHERE base_item_id='rift_mote') AS ground,
-          (SELECT count(*)::int FROM combat_kill_events) AS kills`;
-        return { kills: Number(row.kills), ground: Number(row.ground), bag: Number(row.bag) };
-      },
+      mob: structuredClone(template.mob),
+      lootState: () => lootState(database, character.id),
       close: cleanup.run,
     };
   });
+}
+
+/** What a duo pool takes from modules that import this one. */
+interface DuoParts {
+  readProof(sql: SQL, characters: [Character, Character], mob: Mob): Promise<Proof>;
+  sameProgress(a: Proof, b: Proof): boolean;
+  settledCopy: typeof import("./shared").settledCopy;
+}
+
+/** Starts a gateway for two players. */
+function openHost(tools: Tools, template: Template, parts: DuoParts, origin: Origin): Promise<Host> {
+  return guarded(async (cleanup) => {
+    const { url, database } = await serve(tools, template, origin, cleanup);
+    const { mob } = template;
+    const logins = template.logins as Host["logins"];
+    const readProof = (sql: SQL) => parts.readProof(sql, [logins[0].character, logins[1].character], mob);
+    const proof = () => readProof(database);
+    const copyTo = async (copy: SQL) => {
+      const counts = await copySnapshot(database, copy);
+      const stored = await readProof(copy);
+      await releaseCopiedLease(copy);
+      return { ...counts, proof: stored };
+    };
+    const capture = (alive: () => void) => guarded<Image>(async (undo) => {
+      alive();
+      const image = await cloneFresh(template, template.db, undo);
+      alive();
+      const copied = await parts.settledCopy(
+        proof, () => withDatabase(template.ownerUrl(image), copyTo), parts.sameProgress);
+      await seal(template.admin, image);
+      return {
+        ...copied,
+        // Keep the same roll secret. A new action can still receive a new id.
+        start: (alive) => openHost(tools, template, parts, { image, rollSecret: origin.rollSecret, alive }),
+        close: undo.run,
+      };
+    });
+    return { url, logins, mob, proof, capture, loot: id => lootState(database, id), close: cleanup.run };
+  });
+}
+
+/**
+ * A copy still names the source's gateway as its owner, which would lock out
+ * a branch's gateway. This is what that gateway writes when it stops cleanly.
+ */
+async function releaseCopiedLease(copy: SQL) {
+  const released = await copy`UPDATE gateway_authority
+    SET owner_id=NULL, owner_host=NULL, owner_revision=NULL, lease_until=NULL,
+      handover_requested_by=NULL, handover_requested_at=NULL, released_by=owner_id, released_at=clock_timestamp()
+    WHERE id=1 RETURNING id`;
+  if (released.length !== 1) throw Error("The copied world has no gateway authority row");
 }
 
 /**
@@ -511,10 +618,19 @@ async function build(command: string[], output: string, saved: string, options: 
   return output;
 }
 
-/** Aborting `signal` cancels the start, which rejects once everything is removed. */
-export async function startPool(
-  options: { root: string; postgresBin: string; cache: string; signal?: AbortSignal },
-): Promise<Pool> {
+interface PoolOptions {
+  root: string;
+  postgresBin: string;
+  cache: string;
+  /** Aborting it cancels the start, which rejects once everything is removed. */
+  signal?: AbortSignal;
+}
+
+async function launch<W extends Closable>(
+  options: PoolOptions,
+  fixture: Fixture,
+  start: (tools: Tools, template: Template, alive: () => void) => Promise<W>,
+): Promise<{ open(): Promise<W>; close(): Promise<void> }> {
   const root = resolve(options.root);
   const cache = resolve(options.cache);
   const postgresBin = resolve(options.postgresBin);
@@ -548,7 +664,7 @@ export async function startPool(
       geodata: publications.env,
       provision: provisionLocalRuntimeLogin,
     };
-    const prepare = () => prepareTemplate(tools);
+    const prepare = () => prepareTemplate(tools, fixture);
     // The cluster starts during the builds, and seeding waits only for the seeder.
     const first = await guarded(async (startup) => {
       const starting = [prepare(), tools.seeder, tools.gateway] as const;
@@ -561,7 +677,7 @@ export async function startPool(
       work.signal.throwIfAborted();
       return template;
     });
-    const pool = managePool(first, prepare, (template, alive) => openWorld(tools, template, alive), cleanup.run);
+    const pool = managePool(first, prepare, (template, alive) => start(tools, template, alive), cleanup.run);
     return {
       open: pool.open,
       close() {
@@ -571,4 +687,23 @@ export async function startPool(
       },
     };
   });
+}
+
+/** One player per world. */
+export const startPool = (options: PoolOptions): Promise<Pool> => launch(options, SOLO, openWorld);
+
+/** Two players per world, with checkpoints and branches. */
+export async function startDuoPool(options: PoolOptions): Promise<SharedPool> {
+  // Loaded here because these modules import this one.
+  const [{ prepareDuo }, { readProof, sameProgress }, { settledCopy, shareWorld }] = await Promise.all([
+    import("./duo-fixture"), import("./proof"), import("./shared"),
+  ]);
+  const parts: DuoParts = { readProof, sameProgress, settledCopy };
+  const duo: Fixture = {
+    players: 2,
+    flags: [],
+    read: (manifest, db, ownerUrl) => withDatabase(ownerUrl, (sql) => prepareDuo(sql, manifest, db)),
+  };
+  return launch(options, duo, async (tools, template, alive) =>
+    shareWorld(await openHost(tools, template, parts, freshOrigin(template, alive)), alive));
 }
