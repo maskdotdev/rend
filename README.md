@@ -1,8 +1,29 @@
 # Rend
 
-**A game engine in Blood for people and agents who build with code, files, and commands.** The first milestone works headlessly. You can play a small game, discover a bug, save the shortest example Rend finds, and retry a fix against the same input.
+**A game engine in Blood for people and agents who build with code, files, and commands.** Play the same scene in a native window and a browser. Save a rule or shader while the game is running. Pause it, capture a frame and let an agent try thousands of different actions from that point.
 
-## Try it
+## Run the game
+
+```sh
+./rend dev
+```
+
+In **Wispwake**, tap the spirits in the order shown above the lake. Try **A D D A D**. Press **Space** to pause, **.** to step, **H** for help or **R** to reset. Edit [the score rule](examples/wispwake/src/rules.blood) or [the water and light](examples/wispwake/assets/material.json) and save. Each app keeps its own state.
+
+```sh
+./rend live status
+./rend live verify
+./rend live resume
+./rend dev --stop
+```
+
+The [preview guide](docs/preview.md) walks through a rule change between a press and a release, replaying a capture offline, fast agent batches and adding iOS Simulator or Android emulator windows. The [frame contract](docs/preview-protocol.md) explains how a host loads a game.
+
+**Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
+
+## Find and replay a bug without a display
+
+The **Targets** sample tests input routing, delayed replies and replay. It needs only the native toolchain.
 
 ```sh
 ./rend demo
@@ -22,7 +43,7 @@ casefile=examples/targets/cases/wrong-target.rendcase
 
 **Setup** requires a native compiler. Use Xcode Command Line Tools on Apple Silicon with macOS 15+, or Clang 16+ on Linux x86-64 or arm64. The launcher uses Blood 0.0.19. If needed, it downloads the pinned release, verifies its SHA-256, and installs it inside `.rend/`. The development compiler download is about 116–120 MiB. An existing compiler can be selected with `BLOOD=/path/to/blood`, or its official release archive with `BLOOD_ARCHIVE=/path/to/archive.tar.gz`. The first build takes longer than later runs.
 
-## Let an agent play
+## Let an agent play Targets
 
 Keep one process open. Each request gets one JSON line back. No display, server, account, or real-time waits are needed.
 
@@ -74,7 +95,7 @@ The [engine](engine/src/interaction.blood) resolves the touch against the last p
 
 ## Where this is going
 
-Today the CLI runs the two-target sample. The portable checks run the same Blood game logic in WebAssembly. The next milestone adds a real display, shaders, and hot reload. A [Fractara encounter](docs/roadmap.md#3-the-first-playable-encounter), disposable server worlds, production updates, and platform exports follow.
+[Wispwake](examples/wispwake/src) exercises the local preview, shader pipeline, hot reload, frame verification and offline playtesting. The next game milestone is a [thin Fractara encounter](docs/roadmap.md#3-the-first-playable-encounter). Disposable server worlds, signed production updates and platform exports have separate acceptance tests.
 
 ## Decisions
 
