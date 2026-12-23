@@ -39,7 +39,7 @@ export function createBuilder({ root, dir, native }) {
   const suffix = native ? librarySuffix() : null
   let toolchain, compiler
 
-  return async function build() {
+  return async function build(timing = {}) {
     compiler ??= (await run(rend, ["blood-path"])).trim()
     toolchain ??= await run(compiler, ["--version"])
     return publishing(root, dir, gameInputs, async (inputs, stage) => {
@@ -79,6 +79,7 @@ export function createBuilder({ root, dir, native }) {
 
       async function compile(target, flags, extension) {
         await add(names.game + extension, async file => {
+          const start = performance.now()
           const cwd = join(dir, "." + target)
           await syncSources(cwd, sources)
           const env = { ...process.env }
@@ -86,6 +87,7 @@ export function createBuilder({ root, dir, native }) {
           if (target === "wasm" && !env.BLOOD_WASM_LD && await isFile(linker)) env.BLOOD_WASM_LD = linker
           await run(compiler, ["build", "wispwake.frame", ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
           await checkModule(file, target === "wasm" ? WASM_START : undefined)
+          timing[target + 'CompileMs'] = Math.round(performance.now() - start)
         })
       }
       // Wait for both writers before removing the stage, including on a bad edit.

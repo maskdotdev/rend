@@ -23,17 +23,21 @@ export class Target {
   receive(message) {
     if (this.#closed) return
     const pending = this.#pending
-    const solicited = pending && pending.id === message.id
+    const solicited = pending && !pending.done && pending.id === message.id
     if (message.id !== 0 && !solicited) return
+    // Browser input replies can arrive out of order. Only a load may change
+    // the active revision, and only the first matching reply settles it.
+    if (message.id === 0 && message.revision !== this.latest?.revision) return
+    if (solicited) pending.done = true
     if (message.type === 'frame' && validReceipt(message)) {
       const { state, revision, paused, hash, draws, activated, command } = message
+      if (solicited && pending.revision && revision !== pending.revision) {
+        pending.reject(new Error('The presented revision did not match the requested build.'))
+        return
+      }
       this.latest = { type: 'frame', name: this.name, state, revision, paused, hash, draws, activated, command }
       if (solicited) {
-        if (pending.revision && revision !== pending.revision) {
-          pending.reject(new Error('The presented revision did not match the requested build.'))
-        } else {
-          pending.resolve({ ...this.latest, id: message.id, png: message.png })
-        }
+        pending.resolve({ ...this.latest, id: message.id, png: message.png })
       }
     } else if (solicited) {
       pending.reject(new Error(String(message.error || 'Invalid frame receipt').slice(0, 2048)))
@@ -47,8 +51,11 @@ export class Target {
     let timer
     try {
       return await new Promise((resolve, reject) => {
-        this.#pending = { id, resolve, reject, revision: body.revision }
-        timer = setTimeout(() => reject(new Error(this.name + ' took too long to present.')), 15000)
+        this.#pending = { id, resolve, reject, revision: body.revision ?? this.latest?.revision }
+        timer = setTimeout(() => {
+          this.#pending.done = true
+          reject(new Error(this.name + ' took too long to present.'))
+        }, 15000)
         this.send({ type, id, ...body })
       })
     } finally {

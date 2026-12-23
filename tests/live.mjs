@@ -1,0 +1,278 @@
+// A real preview, with a disposable source tree. Never edits the caller's game.
+// NODE_PATH may locate an existing Playwright installation.
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { parseArgs, promisify } from 'node:util'
+
+const { values: options } = parseArgs({ options: {
+  browser: { type: 'string', default: 'chromium' },
+  samples: { type: 'string', default: '0' },
+  'web-only': { type: 'boolean' },
+} })
+const samples = Number(options.samples)
+assert.ok(Number.isSafeInteger(samples) && samples >= 0 && samples <= 100)
+assert.ok(['chromium', 'webkit'].includes(options.browser))
+const driver = createRequire(import.meta.url)('playwright')[options.browser]
+const root = fileURLToPath(new URL('..', import.meta.url))
+const exec = promisify(execFile)
+const native = !options['web-only']
+const names = native ? ['native', 'web'] : ['web']
+const env = { ...process.env, BLOOD: (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim() }
+const linker = join(root, '.rend/llvm/bin/wasm-ld')
+if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+const scratch = await mkdtemp(join(tmpdir(), 'rend-play-'))
+const here = name => join(scratch, name)
+const cli = async (...args) => JSON.parse((await exec(here('rend'), [...args, '--json'], { env, cwd: scratch })).stdout)
+const rules = 'examples/wispwake/src/rules.blood'
+const frame = 'examples/wispwake/src/frame.blood'
+const shader = 'engine/shaders/stage.frag'
+const assets = 'examples/wispwake/assets/'
+const material = assets + 'material.json'
+const lake = assets + 'lake.png'
+const originals = new Map()
+let browser, page, url, token
+const errors = [], assetsFetched = []
+const read = file => readFile(here(file), 'utf8')
+
+async function api(op, fields = {}) {
+  const response = await fetch(url + '/api', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ op, target: 'all', ...fields }), signal: AbortSignal.timeout(30000),
+  })
+  return response.json()
+}
+
+async function statusUntil(condition, label) {
+  const limit = performance.now() + 18000
+  let last
+  do {
+    last = await api('status')
+    if (condition(last)) return last
+    await delay(10)
+  } while (performance.now() < limit)
+  assert.fail(label + ' timed out. ' + JSON.stringify(last))
+}
+
+function aligned(frames) {
+  assert.deepEqual(frames.map(f => f.name).sort(), names)
+  for (const current of frames.slice(1)) {
+    for (const field of ['revision', 'paused', 'state', 'hash', 'activated', 'command', 'draws']) {
+      assert.deepEqual(current[field], frames[0][field], current.name + ' disagrees on ' + field)
+    }
+  }
+  return frames[0]
+}
+
+async function play(op, fields) {
+  const result = await api(op, fields)
+  assert.ok(result.ok, op + ' — ' + result.error)
+  return aligned(result.frames)
+}
+
+function replace(file, from, to) {
+  const original = originals.get(file)
+  assert.ok(original.includes(from), 'edit no longer matches ' + file)
+  return original.replace(from, to)
+}
+
+async function edit(file, bytes, { rejection, unchanged = false, quiet = false } = {}) {
+  const old = await api('status')
+  const state = aligned(old.clients).state
+  assetsFetched.length = 0
+  const start = performance.now()
+  await writeFile(here(file), bytes)
+  const current = await statusUntil(s => {
+    if (rejection) return s.error && s.error !== old.error
+    return !s.error && (unchanged ? s.revision === old.revision : s.revision !== old.revision)
+  }, file + ' edit')
+  const ms = Math.round(performance.now() - start)
+  if (rejection) {
+    assert.match(current.error, rejection)
+    assert.equal(current.revision, old.revision)
+  }
+  const visible = await play('inspect')
+  assert.equal(visible.revision, current.revision)
+  assert.deepEqual(visible.state, state, file + ' changed a paused game')
+  assert.equal(visible.paused, true)
+  assert.ok((await page.title()).includes(visible.revision))
+  if (!quiet) console.log(rejection ? 'refused' : 'presented', file, ms + ' ms', current.error?.split('\n')[0] ?? current.revision)
+  return { ms, build: current.buildMs, present: current.presentMs, revision: current.revision, ...current.timing }
+}
+
+async function pixels() {
+  const { frames } = await api('capture')
+  aligned(frames)
+  return Promise.all(frames.map(async f => {
+    const data = await readFile(f.file)
+    assert.equal(data.toString('hex', 0, 8), '89504e470d0a1a0a')
+    assert.ok(data.length > 10000)
+    return data
+  }))
+}
+
+function changed(before, after) {
+  for (const i in names) assert.ok(!before[i].equals(after[i]), names[i] + ' screenshot did not change')
+}
+
+async function launch() {
+  for (const path of ['rend', 'workspace.blood', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', 'examples/wispwake']) {
+    await cp(join(root, path), here(path), { recursive: true })
+  }
+  for (const file of [frame, rules, shader, material]) originals.set(file, await read(file))
+  for (const file of [lake, assets + 'atlas.png']) originals.set(file, await readFile(here(file)))
+  const up = await cli('dev', '--no-open', '--paused', '--targets', names.join(','))
+  assert.ok(up.ok)
+  url = up.url
+  ;({ token } = JSON.parse(await read('.rend/preview/session.json')))
+  assert.equal((await fetch(url + '/api', { method: 'POST' })).status, 401)
+  for (const path of ['/.rend/preview/session.json', '/art/0000000000000000.dylib', '/../../package.lock']) {
+    assert.equal((await fetch(url + path)).status, 404)
+  }
+  browser = await driver.launch(options.browser === 'chromium' ? { args: ['--enable-unsafe-swiftshader'] } : {})
+  page = await browser.newPage({ viewport: { width: 960, height: 540 }, hasTouch: true })
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('request', req => { if (req.url().includes('/art/')) assetsFetched.push(req.url().split('.').pop()) })
+  await page.goto(url + '/?paused=1')
+  const ready = await statusUntil(s => s.clients.length === names.length || s.error, 'startup')
+  assert.equal(ready.error, null)
+  assert.equal(aligned(ready.clients).state[1], 0)
+  await page.evaluate(() => { window.originalCanvas = document.querySelector('canvas') })
+  console.log(options.browser, browser.version(), names.join(' + '), 'ready', ready.revision)
+}
+
+async function playtest() {
+  const start = await play('reset')
+  const stale = await api('step', { ticks: 1, expected: 1 })
+  assert.equal(stale.ok, false)
+  assert.match(stale.error, /stale/i)
+  assert.deepEqual((await play('inspect')).state, start.state)
+  await play('tap', { spirit: 1 })
+  const held = await play('down', { x: 615, y: 290, pointer: 17, expected: 0 })
+  assert.deepEqual(held.state.slice(1, 6), [0, 100, 1, 2, 17])
+  await edit(rules, replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = 250'))
+  assert.deepEqual(assetsFetched, ['wasm'])
+  const released = await play('up', { x: 615, y: 290, pointer: 17 })
+  assert.deepEqual(released.state.slice(1, 6), [0, 350, 2, 0, 0])
+  const verified = await cli('live', 'verify')
+  assert.equal(aligned(verified.frames).state[1], 1)
+  for (const result of verified.frames) {
+    assert.ok(result.proof.ok)
+    assert.equal(result.proof.hash, result.hash)
+    assert.equal(JSON.parse(await readFile(result.file + '.json', 'utf8')).before.state[1], 0)
+  }
+  console.log('held contact survived a rule edit, scored 350, verified tick 1')
+  await edit(rules, originals.get(rules))
+  const first = await pixels()
+  await edit(material, replace(material, '"hue": 0', '"hue": 1.3'))
+  assert.deepEqual(assetsFetched, [])
+  const second = await pixels()
+  changed(first, second)
+  await edit(shader, replace(shader, 'color * uMaterial.z', 'color * (uMaterial.z * 0.45)'))
+  assert.deepEqual(assetsFetched, ['frag'])
+  const third = await pixels()
+  changed(second, third)
+  await edit(lake, originals.get(assets + 'atlas.png'))
+  assert.deepEqual(assetsFetched, ['png'])
+  changed(third, await pixels())
+  await edit(lake, originals.get(lake))
+  await edit(shader, originals.get(shader))
+  await edit(material, originals.get(material))
+  assert.deepEqual(await pixels(), first)
+  const invalid = [
+    [shader, 'not valid GLSL', /shader|ERROR|syntax|compile/i],
+    [rules, 'not valid Blood', /failed|error/i],
+    [rules, replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = 0'), /did not raise the score/i],
+    [frame, replace(frame, 'SCHEMA: u32 = 1', 'SCHEMA: u32 = 2'), /schema|restart/i],
+    [frame, replace(frame, 'output[32] = count', 'output[32] = count + 1024'), /packet|count|draw/i],
+    [material, '{"hue":3}', /water/i],
+  ]
+  for (const [file, bytes, rejection] of invalid) {
+    await edit(file, bytes, { rejection })
+    await play('step', { ticks: 1 })
+    await edit(file, originals.get(file), { unchanged: true, quiet: true })
+  }
+  // Exercise a rollback across APIs. The desktop accepts the change but the browser refuses it.
+  await edit(shader, '#ifdef GL_ES\n#error deliberate web failure\n#endif\n' + originals.get(shader), { rejection: /web/i })
+  await edit(shader, originals.get(shader), { unchanged: true })
+  await play('reset')
+  await play('down', { x: 345, y: 290, pointer: 7 })
+  await play('help-panel')
+  assert.equal((await play('up', { x: 345, y: 290, pointer: 7 })).state[2], 0)
+  await play('help-panel')
+  assert.ok(await page.evaluate(() => window.originalCanvas === document.querySelector('canvas')))
+  assert.equal(await page.locator('#notice').isVisible(), false)
+}
+
+async function devices() {
+  const score = async expected => statusUntil(s => s.clients.find(c => c.name === 'web')?.state[2] === expected, 'browser score ' + expected)
+  await page.keyboard.press('KeyA')
+  await score(100)
+  await page.touchscreen.tap(615, 290)
+  await score(200)
+  await page.setViewportSize({ width: 413, height: 845 })
+  await page.waitForFunction(() => document.querySelector('canvas').width === 413)
+  await page.mouse.click(264, 10)
+  await page.mouse.click(264, 431)
+  await score(300)
+  await page.keyboard.press('h')
+  await statusUntil(s => s.clients.find(c => c.name === 'web')?.state[6] === 1, 'open help')
+  await page.touchscreen.tap(148, 431)
+  await statusUntil(s => s.clients.find(c => c.name === 'web')?.state[6] === 0, 'dismiss help')
+  await score(300)
+  await page.setViewportSize({ width: 960, height: 540 })
+  await page.waitForFunction(() => document.querySelector('canvas').width === 960)
+  await play('reset')
+  await play('resume')
+  await delay(450)
+  const frozen = await api('pause')
+  assert.ok(frozen.frames.every(f => f.state[1] > 0), 'every host should animate')
+  await play('reset')
+  console.log('keyboard, touch, pointer, help, resize, animation and pause passed')
+}
+
+async function benchmark() {
+  const summary = {}
+  for (const [file, change] of [
+    [material, i => replace(material, '"hue": 0', '"hue": ' + (0.01 * i).toFixed(3))],
+    [shader, i => replace(shader, 'color * uMaterial.z', 'color * (uMaterial.z * ' + (0.9 - 0.001 * i).toFixed(4) + ')')],
+    [rules, i => replace(rules, 'POINTS: u32 = 100', 'POINTS: u32 = ' + (300 + i))],
+  ]) {
+    const times = []
+    for (let i = 1; i <= samples + 3; i++) {
+      const sample = await edit(file, change(i), { quiet: true })
+      if (i > 3) times.push(sample)
+    }
+    const percentile = (key, q) => times.map(t => t[key]).sort((a, b) => a - b)[Math.ceil(samples * q) - 1]
+    if (process.env.REND_TIMINGS) console.table(times)
+    summary[file] = { samples, median: percentile('ms', .5), p95: percentile('ms', .95), max: percentile('ms', 1),
+      buildP95: percentile('build', .95), presentP95: percentile('present', .95) }
+    console.log(file, summary[file])
+    await edit(file, originals.get(file), { quiet: true })
+  }
+  console.log('save to presentation (ms)', JSON.stringify(summary))
+}
+
+try {
+  await launch()
+  await playtest()
+  await devices()
+  if (samples) await benchmark()
+  assert.deepEqual(errors, [])
+  console.log('PASS — native and web preview checks for', names.join(', '))
+} catch (error) {
+  console.error('browser diagnostics', errors)
+  console.error((await read('.rend/preview/server.log').catch(() => '')).slice(-1400))
+  throw error
+} finally {
+  await browser?.close()
+  await cli('dev', '--stop').catch(() => {})
+  await rm(scratch, { recursive: true, force: true })
+}

@@ -15,13 +15,14 @@ export function preview({ root, dir, targets, paused, url }) {
   const native = targets.includes('native')
   const build = createBuilder({ root, dir, native })
   const clients = new Map()
+  const uncertain = new WeakSet()
   const watchers = []
-  let active, buildMs, presentMs, error = null
+  let active, buildMs, presentMs, timing, error = null
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
     ok: true, url, targets, paused, revision: active?.revision,
-    clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, error,
+    clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, timing, error,
   })
 
   function enqueue(work) {
@@ -41,9 +42,14 @@ export function preview({ root, dir, targets, paused, url }) {
     }
   }
 
-  async function present(next) {
-    const hosts = connected().filter(t => t.latest?.revision !== next.revision)
-    const outcomes = await Promise.allSettled(hosts.map(t => t.request('load', next)))
+  async function present(next, sample) {
+    const hosts = connected().filter(t => uncertain.has(t) || t.latest?.revision !== next.revision)
+    const outcomes = await Promise.allSettled(hosts.map(async t => {
+      const start = performance.now()
+      await t.request('load', next)
+      uncertain.delete(t)
+      sample[t.name + 'PresentMs'] = elapsed(start)
+    }))
     const failures = []
     outcomes.forEach((result, i) => {
       if (result.status === 'rejected' && !hosts[i].closed) failures.push(hosts[i].name + ' — ' + detail(result.reason))
@@ -53,9 +59,14 @@ export function preview({ root, dir, targets, paused, url }) {
     // host which already switched, including a late or missing acknowledgement.
     if (active) {
       await Promise.all(hosts.map(async t => {
-        if (t.closed || t.latest?.revision === active.revision) return
-        try { await t.request('load', active) }
-        catch (e) { failures.push(t.name + ' could not restore the previous version — ' + detail(e)) }
+        if (t.closed) return
+        try {
+          await t.request('load', active)
+          uncertain.delete(t)
+        } catch (e) {
+          uncertain.add(t)
+          failures.push(t.name + ' could not restore the previous version — ' + detail(e))
+        }
       }))
     }
     throw new Error(failures.join('\n'))
@@ -63,18 +74,26 @@ export function preview({ root, dir, targets, paused, url }) {
 
   async function reload() {
     const began = performance.now()
+    const sample = {}
     try {
       let next
       while (!closed) {
-        try { next = await build(); break }
+        try { next = await build(sample); break }
         catch (e) { if (e.code !== 'STALE_BUILD') throw e }
       }
       if (closed) return
-      if (next.game !== active?.game) await replay(join(dir, next.game + '.wasm'))
-      buildMs = elapsed(began)
+      if (next.game !== active?.game) {
+        const check = performance.now()
+        await replay(join(dir, next.game + '.wasm'))
+        sample.checkMs = elapsed(check)
+      }
       const built = performance.now()
-      await present(next)
-      presentMs = elapsed(built)
+      await present(next, sample)
+      if (active?.revision !== next.revision) {
+        buildMs = Math.round(built - began)
+        presentMs = elapsed(built)
+        timing = sample
+      }
       active = next
       if (error) notice(null)
     } catch (e) {
@@ -103,7 +122,7 @@ export function preview({ root, dir, targets, paused, url }) {
 
   return {
     status,
-    async start() {
+    start: () => enqueue(async () => {
       if (native) {
         const binary = await buildDesktop({ root, dir })
         const desktop = await openDesktop(binary, dir, paused)
@@ -117,18 +136,18 @@ export function preview({ root, dir, targets, paused, url }) {
       observe('.', /^(workspace\.blood|package\.lock)$/)
       observe('engine/shaders', /^stage\.(frag|vert)$/)
       observe('examples/wispwake/assets', /^(lake\.png|atlas\.png|material\.json)$/)
-      const result = await enqueue(reload)
+      const result = await reload()
       if (native && !result?.clients.some(t => t.name === 'native')) throw new Error('Native window closed during startup.')
       return result
-    },
+    }),
 
     join(response) {
       const tab = openBrowser(response)
-      const names = new Set(connected().map(t => t.name))
-      for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
       response.once('close', () => clients.delete(tab.key))
       enqueue(async () => {
         if (tab.closed) return
+        const names = new Set(connected().map(t => t.name))
+        for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
         await tab.request('load', active)
         if (error) tab.send({ type: 'notice', error })
