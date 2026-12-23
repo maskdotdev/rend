@@ -5,19 +5,23 @@ const MAX_SCALE: u32 = 8
 
 /// Logical size, and how many physical pixels one logical unit covers.
 @derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct View { width: u32, height: u32, scale: u32 = 1 }
 
 /// Logical, half-open bounds.
 @derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Rect { x: u32, y: u32, w: u32, h: u32 }
 
 /// A blocking region intercepts contacts inside its bounds. Regions sharing an
 /// ID act as parts of one control, even when their rectangles are disjoint.
 @derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Region { id: u32, bounds: Rect, blocks: bool = false }
 
 /// A touch in physical pixels, bound to the frame that was on screen.
 @derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Contact { frame: u32, pointer: u32, x: u32, y: u32 }
 
 @derive(Copy, Eq)
@@ -32,6 +36,7 @@ pub struct Outcome { reason: Reason, hit: u32 = 0, activated: u32 = 0 }
 
 /// `regions` is the presented map, clipped to the view, topmost last.
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Session { view: View, frame: u32 = 0, held: u32 = 0, pointer: u32 = 0, suspended: bool = false, regions: Vec<Region> }
 
 /// With an invalid view, `present` and `step` answer `.Invalid` and `hit` answers 0.

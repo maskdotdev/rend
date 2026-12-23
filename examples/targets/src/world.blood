@@ -17,6 +17,7 @@ pub struct Event {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 pub struct World {
     ui: rend.Session, tick: u32 = 0, connected: bool = true,
     issued: u32 = 0, pending: u32 = 0, acknowledged: u32 = 0
