@@ -1,0 +1,92 @@
+#!/bin/sh
+# Plays the exported iOS Simulator games, then updates both and checks that their saves carry over.
+#   tests/ios/export UDID ROOT EVIDENCE
+# UDID is a new, booted simulator named "Rend M6...". ROOT is the --out folder of ./rend export with
+# versions 1 and 2 of sunskip and wispwake. EVIDENCE, new or empty, gets screenshots, saves and results.
+set -eu
+
+fail() { echo "tests/ios/export: $*" >&2; exit 1; }
+[ "$#" -eq 3 ] || { echo 'Usage  tests/ios/export UDID ROOT EVIDENCE' >&2; exit 2; }
+udid=$1
+case $udid in ''|*[!0-9A-Fa-f-]*) fail "'$udid' is not a simulator UDID" ;; esac
+xcrun simctl list devices booted | grep -Eq "^ +Rend M6.* \($udid\) \(Booted\)" ||
+    fail "$udid is not a booted simulator whose name begins with 'Rend M6'"
+root=$(cd "$2" && pwd)
+mkdir -p "$3"
+evidence=$(cd "$3" && pwd)
+[ -z "$(ls -A "$evidence")" ] || fail "$evidence is not empty"
+here=$(cd "$(dirname "$0")" && pwd)
+
+games='sunskip wispwake'
+for game in $games; do
+    ! xcrun simctl get_app_container "$udid" "org.rend.$game" >/dev/null 2>&1 ||
+        fail "org.rend.$game is already installed. Create a new simulator for each run."
+done
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/rend-ios.XXXXXX")
+trap 'rm -rf "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+mkdir "$scratch/saves"
+# xcodebuild passes these to the tests without the TEST_RUNNER_ prefix.
+export TEST_RUNNER_REND_SAVES="$scratch/saves" TEST_RUNNER_REND_EVIDENCE="$evidence"
+
+title() { case $1 in sunskip) echo Sunskip ;; wispwake) echo Wispwake ;; esac; }
+field() { plutil -extract "$2" raw -o - "$1/Info.plist"; }
+
+unpack() { # GAME VERSION
+    zip=$root/$1/v$2/ios-simulator-arm64/$(title "$1").zip
+    [ -f "$zip" ] || fail "there is no $zip"
+    mkdir -p "$scratch/$1/v$2"
+    ditto -x -k "$zip" "$scratch/$1/v$2"
+    app=$scratch/$1/v$2/$(title "$1").app
+    found="$(field "$app" CFBundleIdentifier) $(field "$app" CFBundleVersion)"
+    [ "$found" = "org.rend.$1 $2" ] || fail "$zip holds '$found', not 'org.rend.$1 $2'"
+}
+
+install() { # GAME VERSION. Points saves/GAME at the app's save folder, which an update may move.
+    xcrun simctl install "$udid" "$scratch/$1/v$2/$(title "$1").app"
+    app=$(xcrun simctl get_app_container "$udid" "org.rend.$1" app)
+    version=$(field "$app" CFBundleVersion)
+    [ "$version" = "$2" ] || fail "the simulator has version $version of $1 after installing $2"
+    data=$(xcrun simctl get_app_container "$udid" "org.rend.$1" data)
+    ln -sfn "$data/Library/Application Support/Rend/org.rend.$1" "$scratch/saves/$1"
+}
+
+xcode() { # ACTION [OPTION...]
+    xcodebuild "$@" -quiet -project "$scratch/ios/RendChecks.xcodeproj" -scheme RendChecks \
+        -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$scratch/DerivedData" \
+        -parallel-testing-enabled NO
+}
+
+play() { # VERSION SUFFIX
+    xcode test-without-building -resultBundlePath "$evidence/v$1.xcresult" \
+        "-only-testing:RendChecks/Offline/testSunskip$2" "-only-testing:RendChecks/Offline/testWispwake$2" ||
+        fail "version $1 failed. See $evidence/v$1.xcresult"
+    for game in $games; do cp "$scratch/saves/$game/checkpoint.bin" "$evidence/$game-v$1.bin"; done
+}
+
+for game in $games; do
+    unpack "$game" 1
+    unpack "$game" 2
+done
+
+# Xcode writes user files beside the project, so build a copy.
+cp -R "$here" "$scratch/ios"
+xcode build-for-testing
+
+for game in $games; do install "$game" 1; done
+play 1 ''
+for game in $games; do
+    install "$game" 2
+    cmp "$evidence/$game-v1.bin" "$scratch/saves/$game/checkpoint.bin" ||
+        fail "installing version 2 of $game changed its save"
+done
+play 2 Update
+
+word() { od -An -tu4 -j "$(($2 * 4))" -N 4 "$evidence/$1-v2.bin" | tr -d ' '; }
+best=$(word sunskip 3)
+echo 'Both games played, resumed, reopened and kept their saves through the update.'
+echo "Wispwake score $(word wispwake 2). Sunskip best $best."
+[ "$best" -gt 0 ] || echo 'No timed jump cleared a crab. The finished run survived, but no best score above 0 was tested.'
+echo "Evidence: $evidence"
