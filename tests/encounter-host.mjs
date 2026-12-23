@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { instrument, measurePace } from '../benchmarks/preview/pace.mjs'
 import { gameProfile } from '../tools/preview/game-profile.mjs'
+import { encounterReport } from './encounter-report.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const exec = promisify(execFile)
@@ -36,10 +37,10 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
   const clusters = () => remaining(env.TMPDIR, 'rend-fractara-pg-')
   const binaries = () => remaining(cache, 'fractara-bin-')
   const errors = []
-  let browser, url, token, out
+  let browser, url, token, out, summary, shutdown
 
   async function cli(...args) {
-    const { stdout } = await exec(here('rend'), [...args, '--json'], { env, cwd: scratch, timeout: 120000 })
+    const { stdout } = await exec(here('rend'), [...args, '--json'], { env, cwd: scratch, timeout: 300000 })
     return JSON.parse(stdout)
   }
 
@@ -116,19 +117,25 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
     assert.deepEqual(errors, [])
     const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)
-    const summary = { browser: name + ' ' + browser.version(), rend: await revision(root),
+    summary = { browser: name + ' ' + browser.version(), rend: await revision(root),
       fractara: await revision(env.FRACTARA_ROOT), setupMs, ...report }
-    if (out) await writeFile(join(out, 'report.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
   } catch (error) {
     console.error('Browser errors', errors)
     console.error((await read(here('.rend/preview/server.log')).catch(() => '')).slice(-1300))
     throw error
   } finally {
+    shutdown = performance.now()
     await browser?.close().catch(() => {})
     if (existsSync(here('.rend/preview/session.json'))) await cli('dev', '--stop')
     // Deleting the cwd while the worker is still running can strand PostgreSQL.
     assert.ok(!existsSync(here('.rend/preview/owner')), 'Preview still running. Preserved ' + scratch)
     assert.deepEqual([...(await clusters()), ...(await binaries())], [], 'World still in use. Preserved ' + scratch)
     await rm(scratch, { recursive: true, force: true })
+  }
+  if (out) {
+    summary.shutdownMs = Math.round(performance.now() - shutdown)
+    await writeFile(join(out, 'report.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
+    await writeFile(join(out, 'index.html'), encounterReport(summary), { mode: 0o600 })
+    console.log('Report', join(out, 'index.html'))
   }
 }

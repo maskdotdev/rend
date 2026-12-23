@@ -87,7 +87,9 @@ A one-step `live verify` capture with a `.png.json` sidecar has a different use.
 ./tools/check-fractara --live --browser webkit --pace 8 --evidence .rend/qa/runs
 ```
 
-The first command needs the Rend toolchain, Node 22.15+ and Bun. It runs without a Fractara checkout, a display or a prepared world. The other two need the live dependencies and [Playwright browsers](preview.md#repeat-the-checks). Each live pass uses a scratch copy of Rend, a new native window and one 390 × 844 browser. The existing developer preview stays separate. Each evidence directory includes `report.json`, PNGs and offline cases.
+The first command needs the Rend toolchain, Node 22.15+ and Bun. It runs without a Fractara checkout, a display or a prepared world. The other two need the live dependencies and [Playwright browsers](preview.md#repeat-the-checks). Each live pass uses a scratch copy of Rend, a new native window and one 390 × 844 browser. The existing developer preview stays separate.
+
+After the temporary worlds close, open the printed `index.html` path to compare captures, stored quantities and replay results. Select a frame to see the full PNG. Each run also keeps a machine-readable `report.json` and offline cases beside the images. Keep the folder private.
 
 1. Start with the level 20 loot fixture and check an empty bag. Select the enemy directly, dismiss it, then make a choice in the overlap.
 2. Compare the selected ID, sent ID and returned ID for `combat.throw_bolas`, `combat.attack_mob` and `inventory.pickup_world_item`. Require a real stun, a kill and a drop of 20–30 Motes.
