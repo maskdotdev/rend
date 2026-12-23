@@ -129,13 +129,14 @@ export async function windowsCommand(root) {
   return { binary: runner.includes('/') ? resolvePath(root, runner) : runner, args: [host] }
 }
 
-export async function openDesktop(binary, dir, paused, { name = 'native', args = [] } = {}) {
+export async function openDesktop(binary, dir, paused, { name = 'native', args = [], onSpawn } = {}) {
   const windows = name === 'windows'
   const label = windows ? 'Windows' : 'Native'
   const env = { ...process.env, REND_START_PAUSED: paused ? '1' : '0' }
   // WSL only passes the variables listed here to a Windows program.
   if (windows) env.WSLENV = [env.WSLENV, 'REND_START_PAUSED'].filter(Boolean).join(':')
   const child = spawn(binary, args, { cwd: dir, env, stdio: ['pipe', 'pipe', 'inherit'] })
+  onSpawn?.(child)
   const lines = createInterface({ input: child.stdout })
   const target = new Target(name, message => {
     child.stdin.write(desktopLine(message) + '\n')
