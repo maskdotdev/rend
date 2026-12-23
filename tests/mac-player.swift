@@ -11,7 +11,8 @@ let keySpace: CGKeyCode = 49, keyUp: CGKeyCode = 126
 let restartKey = (0..<128).map(CGKeyCode.init).first { code in
     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true) else { return false }
     event.flags = []
-    return NSEvent(cgEvent: event)?.charactersIgnoringModifiers?.lowercased() == "r"
+    guard let key = NSEvent(cgEvent: event), key.type == .keyDown else { return false }
+    return key.charactersIgnoringModifiers?.lowercased() == "r"
 }
 var interrupted = false // Set by a signal.
 var answer: (app: NSRunningApplication?, error: Error?)? // From macOS, to the last launch.

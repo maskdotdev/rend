@@ -18,9 +18,14 @@ static size_t cues, cue;
 static uint64_t now, frames, shows, waits, writes, rejects, ticks;
 static uint32_t output[REND_INPUT], file[REND_STATE], file_status, reports[8], report_count;
 static int screen = 1;
+static unsigned refreshes;
+static bool moving;
 
 uint64_t rp_now(void) { return now; }
-uint32_t rp_refresh(void) { return 60000; }
+uint32_t rp_refresh(void) {
+    refreshes++;
+    return moving && now >= 51 * S && now < 53 * S ? 119880 : 60000;
+}
 uint32_t rp_event(uint64_t wait_ns) {
     waits++;
     CHECK(cue < cues && waits <= 100000); // Reject a spin instead of hanging the suite.
@@ -41,7 +46,16 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
     if (publish) memcpy(output, candidate, sizeof output);
     return 1;
 }
-uint32_t rp_show(void) { CHECK(output[32] > 0); shows++; return screen; }
+uint32_t rp_show(void) {
+    CHECK(output[32] > 0);
+    shows++;
+    if (moving && now >= 51 * S && now < 53 * S) {
+        // A 119.88 Hz display. Swap returns between 0 and 0.4 ms after refresh.
+        uint64_t period = 1000 * S / 119880;
+        now += period - now % period + shows % 5 * 100000;
+    }
+    return screen;
+}
 uint32_t rp_read(uint32_t *state, size_t count) { CHECK(count == REND_STATE); memcpy(state, file, sizeof file); return file_status; }
 uint32_t rp_write(const uint32_t *state, size_t count) {
     CHECK(count == REND_STATE);
@@ -56,7 +70,7 @@ void rp_report(uint32_t code) { if (report_count < 8) reports[report_count++] = 
 static int32_t play(const Cue *cues_in, size_t count) {
     script = cues_in, cues = count, cue = 0;
     now = 50 * S;
-    frames = shows = waits = writes = rejects = ticks = report_count = 0;
+    frames = shows = waits = writes = rejects = ticks = report_count = refreshes = 0;
     int32_t status = rp_run();
     CHECK(blood_last_trap_code() == 0);
     return status;
@@ -83,7 +97,8 @@ int main(int argc, char **argv) {
     clock_gettime(CLOCK_MONOTONIC, &a);
     for (int i = 0; i < ROUNDS; i++) {
         CHECK(play(jump, REND_COUNT(jump)) == 0);
-        CHECK(ticks == 300 && file[1] == 300 && file[2] == 1 && file[3] == 1 && file[6] == 2);
+        CHECK(ticks == 300 && frames == 306); // Restore, five input edges and one frame per tick.
+        CHECK(file[1] == 300 && file[2] == 1 && file[3] == 1 && file[6] == 2);
         CHECK(!report_count && !rejects && writes && !memcmp(output, file, sizeof file));
     }
     clock_gettime(CLOCK_MONOTONIC, &b);
@@ -102,6 +117,16 @@ int main(int argc, char **argv) {
                {901 * S, RP_QUIT}) == 0);
     CHECK(rejects == 0 && file[1] >= before + 178 && file[1] <= before + 180 && file[5] == 0 && file[10] == 0);
     CHECK(waits < 220 && ticks < 182);
+
+    // Change screens while playing and jump between two refreshes. The real bridge must query
+    // both new rates, keep time through jitter and leave the contact released.
+    moving = true;
+    CHECK(PLAY({50 * S, RP_RESTART}, {50 * S, RP_SPACE_DOWN}, {50 * S, RP_SPACE_UP},
+               {51 * S, RP_DISPLAY}, {52 * S + 84000000, RP_UP_DOWN}, {52 * S + 93000000, RP_UP_UP},
+               {53 * S, RP_DISPLAY}, {54 * S + 1000000, RP_QUIT}) == 0);
+    CHECK(refreshes == 3 && ticks >= 239 && ticks <= 241 && shows >= 235 && shows < 250);
+    CHECK(!report_count && !rejects && file[2] == 1 && file[5] == 0);
+    moving = false;
 
     // Every event has its number.
     for (uint32_t e = RP_MOUSE_DOWN; e <= RP_UP_DOWN; e += 2) {
