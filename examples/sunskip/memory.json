@@ -1,0 +1,7 @@
+{
+  "namedLimitBytes": 1572864,
+  "headlessLimitBytes": 1363148,
+  "activeLimitBytes": 10485760,
+  "peakLimitBytes": 10485760,
+  "poolLimitBytes": 114688
+}

@@ -39,7 +39,8 @@ python3 tests/export_footprint.py
 python3 tests/export_memory.py
 python3 benchmarks/export/footprint.py "$out"
 SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
-    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-corpus.mjs tests/export-cli.mjs tests/export-pace.mjs
+    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-corpus.mjs tests/export-cli.mjs tests/export-pace.mjs \
+        tests/export-budget.mjs
 
 if "$live"; then
     for game in sunskip wispwake; do ./rend export "$game" --version 2 --out "$out"; done
