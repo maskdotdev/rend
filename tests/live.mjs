@@ -16,6 +16,7 @@ import { PREVIEW_WORKSPACE } from '../tools/preview/build.mjs'
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string', default: 'chromium' },
   samples: { type: 'string', default: '0' },
+  evidence: { type: 'string' },
   'web-only': { type: 'boolean' },
   mobile: { type: 'string' },
   windows: { type: 'boolean' },
@@ -187,24 +188,39 @@ async function playtest() {
   assert.match(stale.error, /stale/i)
   assert.deepEqual((await play('inspect')).state, start.state)
   await play('tap', { spirit: 1 })
-  const held = await play('down', { x: 615, y: 290, pointer: 17, expected: 0 })
-  assert.deepEqual(held.state.slice(1, 6), [0, 100, 1, 2, 17])
+  // Let the first hit settle. Capture the second in mid-animation, with the
+  // edited reward on screen. The tick is identical across independent runs.
+  for (let i = 0; i < 8; i++) await play('step', { ticks: 8 })
+  const held = await play('down', { x: 615, y: 290, pointer: 17, expected: 64 })
+  assert.deepEqual(held.state.slice(1, 6), [64, 100, 1, 2, 17])
   await edit(rules, replace(rules, 'points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { 250 }'))
   assert.deepEqual(assetsFetched, ['wasm'])
   const released = await play('up', { x: 615, y: 290, pointer: 17 })
-  assert.deepEqual(released.state.slice(1, 6), [0, 350, 2, 0, 0])
+  assert.deepEqual(released.state.slice(1, 6), [64, 350, 2, 0, 0])
+  await play('step', { ticks: 5 })
   const verified = await cli('live', 'verify')
-  assert.equal(aligned(verified.frames).state[1], 1)
+  assert.deepEqual(aligned(verified.frames).state.slice(1, 3), [70, 350])
   for (const result of verified.frames) {
     assert.ok(result.proof.ok)
     assert.equal(result.proof.hash, result.hash)
-    assert.equal(JSON.parse(await readFile(result.file + '.json', 'utf8')).before.state[1], 0)
+    assert.equal(JSON.parse(await readFile(result.file + '.json', 'utf8')).before.state[1], 69)
   }
-  console.log('held contact survived a rule edit, scored 350, verified tick 1')
+  console.log('held contact survived a rule edit, scored 350, verified tick 70, hash', verified.frames[0].hash)
   await edit(rules, originals.get(rules))
   // Replay the edited module after the clients have moved on to a different one.
+  let folder
+  if (options.evidence) {
+    await mkdir(options.evidence, { recursive: true })
+    folder = await mkdtemp(join(resolve(options.evidence), 'wispwake-'))
+    console.log('Captures and replays in', folder)
+  }
   for (const result of verified.frames) {
-    const replayed = await cli('live', 'replay', result.file)
+    let file = result.file
+    if (folder) {
+      file = join(folder, (result.name === 'web' ? options.browser : result.name) + '.png')
+      for (const suffix of ['', '.json']) await cp(result.file + suffix, file + suffix)
+    }
+    const replayed = await cli('live', 'replay', file)
     assert.deepEqual(replayed.frames[0].proof, result.proof)
     assert.deepEqual(replayed.frames[0].state, result.state)
   }
