@@ -16,7 +16,7 @@ const SAVE_DELAY = 16
 // and acknowledgements run independently so they can finish a pending request.
 export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) {
   const profile = gameProfile(game)
-  let driver
+  let driver, opening, closing
   const native = targets.includes('native')
   const windows = targets.includes('windows')
   const phones = targets.filter(name => name === 'ios' || name === 'android')
@@ -166,14 +166,28 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
     return status()
   }
 
+  // Clients and watchers close at once. The result settles after the driver has
+  // cleaned up, even if it was still being prepared.
+  async function shutdown() {
+    closed = true
+    const cleanup = driver?.close() ?? opening?.then(late => late.close(), () => {})
+    clearTimeout(debounce)
+    for (const w of watchers) w.close()
+    for (const t of connected()) {
+      if (t.name.startsWith('web')) t.send({ type: 'stop' })
+      t.close()
+    }
+    await cleanup
+  }
+
   return {
     status,
     start: () => enqueue(async () => {
       if (game === 'fractara') {
         if (phones.length || windows) throw new Error('Fractara currently runs on native and web.')
-        const { prepare } = await import('../../examples/fractara/preview.mjs')
-        driver = await prepare({ root, enqueue })
-        if (closed) { driver.close(); return }
+        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue }))
+        driver = await opening
+        if (closed) return
       }
       if (windows) await windowsCommand(root) // Fail before slower builds and device setup.
       if (phones.length) {
@@ -251,15 +265,6 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
       })
     },
 
-    close() {
-      closed = true
-      driver?.close()
-      clearTimeout(debounce)
-      for (const w of watchers) w.close()
-      for (const t of connected()) {
-        if (t.name.startsWith('web')) t.send({ type: 'stop' })
-        t.close()
-      }
-    },
+    close: () => closing ??= shutdown(),
   }
 }

@@ -6,24 +6,30 @@ import { strict as assert } from 'node:assert'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { registerHooks } from 'node:module'
+import { basename } from 'node:path'
 import { test } from 'node:test'
 import { PassThrough, Writable } from 'node:stream'
 
 const tools = new URL('../tools/preview/', import.meta.url).href
+const fractara = new URL('../examples/fractara/', import.meta.url).href
 const fakes = globalThis.previewFakes = {}
 const fake = (...names) => 'data:text/javascript,' + encodeURIComponent(
   names.map(name => `export const ${name} = (...args) => previewFakes.${name}(...args)`).join('\n'))
 const replaced = {
   './objects.mjs': 'data:text/javascript,export const createPruner = () => () => {}',
   'node:child_process': fake('spawn'),
-  'node:fs': fake('watch'),
-  'node:fs/promises': fake('mkdir', 'readFile', 'rename', 'stat', 'writeFile'),
+  'node:fs': fake('watch', 'mkdirSync', 'readFileSync', 'renameSync', 'rmSync', 'unlinkSync', 'writeFileSync'),
+  'node:fs/promises': fake('access', 'mkdir', 'readFile', 'rename', 'stat', 'writeFile'),
+  'node:http': fake('createServer'),
+  './art.mjs': fake('pack'),
   './build.mjs': fake('createBuilder', 'buildDesktop'),
+  './preview.mjs': fake('preview'), // Only serve.mjs imports it by this name.
   './replay.mjs': fake('replay'),
 }
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.startsWith(tools) && Object.hasOwn(replaced, specifier)) {
+    const ours = [tools, fractara].some(path => context.parentURL?.startsWith(path))
+    if (ours && Object.hasOwn(replaced, specifier)) {
       return { url: replaced[specifier], format: 'module', shortCircuit: true }
     }
     return next(specifier, context)
@@ -126,7 +132,7 @@ function desktopProcess(host) {
 }
 
 // `service.build` stands in for the sources on disk.
-function service(t, { native = false, windows = false } = {}) {
+function service(t, { native = false, windows = false, game } = {}) {
   useTimers(t)
   const s = { build: async () => A, builds: 0, replayed: [], watchers: [], spawned: [], native: new Host(), windows: new Host() }
   s.log = t.mock.method(console, 'error', () => {})
@@ -148,10 +154,10 @@ function service(t, { native = false, windows = false } = {}) {
     },
   })
   s.app = preview({
-    root: '/root', dir: '/run/objects', paused: false, url: 'http://x',
+    root: '/root', dir: '/run/objects', paused: false, url: 'http://x', game,
     targets: [...(native ? ['native'] : []), 'web', ...(windows ? ['windows'] : [])],
   })
-  t.after(() => s.app.close())
+  t.after(() => { s.app.close().catch(() => {}) })
   s.join = () => {
     const tab = new Host()
     tab.response = eventStream(tab)
@@ -645,6 +651,181 @@ test('closing stops hosts, watchers and queued work', async t => {
   assert.equal(s.builds, 1)
 })
 
+// Stands in for the fixture's process. It ends only when a test says so.
+function fixtureProcess() {
+  const child = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough() })
+  child.stdin = new Writable({ write(chunk, _, done) { done() } })
+  child.finish = (code, signal = null) => {
+    child.emit('exit', code, signal)
+    child.emit('close', code, signal)
+  }
+  return child
+}
+
+function fractaraService(t) {
+  const s = service(t, { game: 'fractara' })
+  s.fixture = fixtureProcess()
+  Object.assign(fakes, { access: async () => {}, pack: async () => {}, spawn: () => s.fixture })
+  return s
+}
+
+test('closing waits for a slow fixture but releases clients at once', async t => {
+  const s = fractaraService(t)
+  await s.app.start()
+  const web = s.join()
+  await settle()
+  const done = t.mock.fn()
+  const closing = s.app.close()
+  closing.then(done)
+  assert.equal(s.app.close(), closing, 'a second stop started another cleanup')
+  assert.equal(web.received.at(-1).type, 'stop')
+  assert.ok(s.watchers.length && s.watchers.every(w => w.closed))
+  await settle()
+  assert.equal(s.fixture.stdin.writableEnded, true)
+  assert.equal(done.mock.callCount(), 0)
+  s.fixture.finish(0)
+  await closing
+})
+
+test('closing reports a fixture that failed during or before cleanup', async t => {
+  await t.test('during', async t => {
+    const s = fractaraService(t)
+    await s.app.start()
+    const closed = assert.rejects(s.app.close(), /stopped with status 1/)
+    s.fixture.finish(1)
+    await closed
+  })
+  await t.test('before', async t => {
+    const s = fractaraService(t)
+    await s.app.start()
+    s.fixture.finish(null, 'SIGKILL')
+    await settle()
+    await assert.rejects(s.app.close(), /stopped with SIGKILL/)
+  })
+})
+
+test('a fixture that could not be spawned has nothing to clean up', async t => {
+  const s = fractaraService(t)
+  s.fixture.pid = undefined
+  await s.app.start()
+  s.fixture.emit('error', new Error('spawn bun ENOENT'))
+  await s.app.close()
+})
+
+test('closing during preparation stops the fixture that follows', async t => {
+  const s = fractaraService(t)
+  const art = deferred(), done = t.mock.fn()
+  fakes.pack = () => art.promise
+  const starting = s.app.start()
+  await settle()
+  const closing = s.app.close()
+  closing.then(done)
+  art.resolve()
+  await starting
+  await settle()
+  assert.equal(s.fixture.stdin.writableEnded, true)
+  assert.deepEqual([done.mock.callCount(), s.builds], [0, 0])
+  s.fixture.finish(0)
+  await closing
+})
+
+// Runs serve.mjs against an in-memory disk, HTTP server and preview.
+let served = 0
+function serve(t, app) {
+  const files = new Map(), signals = {}, sent = [], server = new EventEmitter()
+  Object.assign(server, {
+    listen() { process.nextTick(() => server.emit('listening')) },
+    address: () => ({ port: 1 }),
+    close() { server.closed = true },
+    closeAllConnections() {},
+  })
+  const remove = path => { files.delete(basename(path)) }
+  Object.assign(fakes, {
+    mkdirSync() {},
+    readFileSync(path) {
+      if (!files.has(basename(path))) throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      return files.get(basename(path))
+    },
+    writeFileSync: (path, data) => { files.set(basename(path), data) },
+    renameSync: (from, to) => { files.set(basename(to), files.get(basename(from))); remove(from) },
+    rmSync: remove,
+    unlinkSync: remove,
+    createServer: handler => { server.handler = handler; return server },
+    preview: () => app,
+  })
+  useTimers(t)
+  t.mock.method(console, 'error', () => {})
+  t.mock.method(process, 'on', (signal, handler) => { signals[signal] = handler })
+  const { argv, exitCode, send, connected } = process
+  t.after(() => Object.assign(process, { argv, exitCode, send, connected }))
+  Object.assign(process, {
+    argv: [...argv.slice(0, 2), JSON.stringify({ targets: ['web'], port: 0 })],
+    connected: true, send: message => { sent.push(message) },
+  })
+  const loaded = import(tools + 'serve.mjs?' + ++served)
+  const post = op => {
+    const reply = {}
+    const request = Object.assign(new PassThrough(), {
+      method: 'POST', url: '/api',
+      headers: {
+        host: '127.0.0.1:1', 'content-type': 'application/json',
+        authorization: 'Bearer ' + JSON.parse(files.get('session.json')).token,
+      },
+    })
+    request.end(JSON.stringify({ op }))
+    server.handler(request, {
+      setHeader() {}, writeHead(code) { reply.code = code }, end(text) { reply.body = JSON.parse(text) },
+    })
+    return reply
+  }
+  return { files, signals, sent, server, loaded, post }
+}
+
+test('a stop is acknowledged only after cleanup', async t => {
+  const outcomes = {
+    clean: [gate => gate.resolve(), { ok: true }, undefined],
+    failed: [gate => gate.reject(new Error('cleanup failed')), { ok: false, error: 'cleanup failed' }, 1],
+  }
+  for (const [name, [finish, expected, exitCode]] of Object.entries(outcomes)) {
+    await t.test(name, async t => {
+      const gate = deferred()
+      const close = t.mock.fn(() => gate.promise)
+      const s = serve(t, { start: async () => ({ ok: true }), close })
+      await s.loaded
+      const first = s.post('stop'), second = s.post('stop')
+      await settle()
+      s.signals.SIGTERM()
+      const status = s.post('status')
+      await settle()
+      assert.deepEqual([first, second], [{}, {}])
+      assert.deepEqual(status, { code: 503, body: { ok: false, error: 'Preview is stopping.' } })
+      assert.deepEqual([...s.files.keys()].sort(), ['owner', 'session.json'])
+      assert.equal(s.server.closed, undefined, 'a later stop could not connect')
+
+      finish(gate)
+      await settle()
+      assert.deepEqual([first.body, second.body], [expected, expected])
+      assert.deepEqual([...s.files.keys()], [])
+      assert.equal(s.server.closed, true)
+      assert.equal(close.mock.callCount(), 1)
+      assert.equal(process.exitCode, exitCode)
+    })
+  }
+})
+
+test('a failed start is reported only after cleanup', async t => {
+  const gate = deferred(), cleaning = deferred()
+  const s = serve(t, {
+    start: async () => { throw new Error('build failed') },
+    close: () => { cleaning.resolve(); return gate.promise },
+  })
+  await cleaning.promise
+  await settle()
+  assert.deepEqual([[...s.files.keys()], s.sent], [['owner'], []])
+  gate.resolve()
+  await s.loaded
+  assert.deepEqual([[...s.files.keys()], s.sent], [[], [{ ok: false, error: 'build failed' }]])
+})
 
 test('a host whose acknowledgement was lost is rolled back', async t => {
   const lost = { missing: () => {}, malformed: m => frame(m.id, B.revision, { draws: 0 }) }

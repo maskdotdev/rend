@@ -221,9 +221,10 @@ async function startCluster(bin: string, password: string, cleanup: Cleanup, sig
   const passwordFile = join(dir, "password");
   cleanup.add(async () => {
     const running = () => existsSync(join(data, "postmaster.pid"));
+    // The original working directory can disappear with a temporary checkout.
     // Ctrl-C reaches our children too. pg_ctl can fail although the server stopped.
     const stop = (mode: string) =>
-      execute([control, "-D", data, "-w", "-m", mode, "stop"], { env }).catch((error) => {
+      execute([control, "-D", data, "-w", "-m", mode, "stop"], { env, cwd: dir }).catch((error) => {
         if (running()) throw error;
       });
     if (running()) await stop("fast").catch(() => stop("immediate"));

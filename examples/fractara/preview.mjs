@@ -28,6 +28,15 @@ export async function prepare({ root, enqueue }) {
     env: Object.fromEntries(["PATH", "HOME", "TMPDIR", "USER", "LANG", "GOPATH", "GOCACHE", "GOMODCACHE"]
       .filter(k => process.env[k]).map(k => [k, process.env[k]])),
   })
+  // Resolves to an error message, or null after a clean exit. It never rejects,
+  // because the fixture may end long before anyone waits for it.
+  const stopped = new Promise(resolve => {
+    driver.once("close", (code, signal) => {
+      resolve(code === 0 ? null : `Fractara fixture stopped with ${signal || "status " + code}. Check the preview log.`)
+    })
+    // Without a process there is nothing to clean up, and "close" may not follow.
+    driver.once("error", () => { if (driver.pid === undefined) resolve(null) })
+  })
   const seats = new Map()
   const pending = new Map()
   let next = 0, closing = false, failure = null
@@ -187,10 +196,15 @@ export async function prepare({ root, enqueue }) {
       return { ok: true, encounters: await Promise.all(selected.map(inspect)) }
     },
 
-    close() {
-      closing = true
-      for (const finish of pending.values()) finish(null)
-      driver.stdin.end()
+    // The fixture removes its database after stdin ends. Wait for it to exit.
+    async close() {
+      if (!closing) {
+        closing = true
+        for (const finish of pending.values()) finish(null)
+        driver.stdin.end()
+      }
+      const error = await stopped
+      if (error) throw Error(error)
     },
   }
 }

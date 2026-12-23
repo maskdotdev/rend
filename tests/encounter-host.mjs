@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -17,20 +17,24 @@ const exec = promisify(execFile)
 const game = 'examples/fractara'
 const require = createRequire(import.meta.url)
 const read = file => readFile(file, 'utf8')
-const env = { ...process.env }
 const linker = join(root, '.rend/llvm/bin/wasm-ld')
-if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
-env.FRACTARA_ROOT = resolve(env.FRACTARA_ROOT || join(homedir(), 'code/games/fractara'))
-env.FRACTARA_PLAYTEST_POSTGRES_BIN = resolve(env.FRACTARA_PLAYTEST_POSTGRES_BIN || join(root, '.rend/deps/pg16/bin'))
 
 export async function withEncounter({ browser: name, pace, evidence }, run) {
   const start = performance.now()
   const playwright = require(require.resolve('playwright', { paths: [join(root, '.rend/qa'), root] }))
   const dependencies = join(root, game, 'node_modules')
   assert.ok(existsSync(dependencies), 'Run npm ci --prefix examples/fractara')
-  env.BLOOD = (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim()
+  const env = { ...process.env, BLOOD: (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim() }
+  if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+  env.FRACTARA_ROOT = resolve(env.FRACTARA_ROOT || join(homedir(), 'code/games/fractara'))
+  env.FRACTARA_PLAYTEST_POSTGRES_BIN = resolve(env.FRACTARA_PLAYTEST_POSTGRES_BIN || join(root, '.rend/deps/pg16/bin'))
   const scratch = await mkdtemp(join(tmpdir(), 'rend-encounter-'))
   const here = path => join(scratch, path)
+  env.TMPDIR = here('tmp')
+  const cache = here('.rend/fractara/cache')
+  const remaining = async (dir, prefix) => existsSync(dir) ? (await readdir(dir)).filter(f => f.startsWith(prefix)) : []
+  const clusters = () => remaining(env.TMPDIR, 'rend-fractara-pg-')
+  const binaries = () => remaining(cache, 'fractara-bin-')
   const errors = []
   let browser, url, token, out
 
@@ -76,6 +80,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
   }
 
   try {
+    await mkdir(env.TMPDIR)
     if (evidence) {
       await mkdir(resolve(evidence), { recursive: true })
       out = await mkdtemp(join(resolve(evidence), 'fractara-'))
@@ -103,6 +108,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || c.status === 1)
     const { encounters } = await until('encounter', bothOnline, 'fresh fixture', 240000)
     for (const c of encounters) assert.equal(c.error, null)
+    assert.ok((await clusters()).length && (await binaries()).length, 'Expected a private world under ' + scratch)
     const setupMs = Math.round(performance.now() - start)
     console.log('Two clients ready in', setupMs, 'ms')
     const measure = () => measurePace({ page, seconds: pace, log: here('.rend/preview/objects/pace.log'), pause: () => api('pause') })
@@ -120,6 +126,9 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
   } finally {
     await browser?.close().catch(() => {})
     if (existsSync(here('.rend/preview/session.json'))) await cli('dev', '--stop')
+    // Deleting the cwd while the worker is still running can strand PostgreSQL.
+    assert.ok(!existsSync(here('.rend/preview/owner')), 'Preview still running. Preserved ' + scratch)
+    assert.deepEqual([...(await clusters()), ...(await binaries())], [], 'World still in use. Preserved ' + scratch)
     await rm(scratch, { recursive: true, force: true })
   }
 }

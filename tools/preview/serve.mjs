@@ -2,7 +2,7 @@
 // A random bearer token in the private session file authorizes control.
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { readFileSync, renameSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, resolve } from 'node:path'
@@ -23,7 +23,7 @@ const types = {
   '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.wasm': 'application/wasm', '.vert': 'text/plain', '.frag': 'text/plain',
 }
-let app, url, owner = false, stopping = false
+let app, url, owner = false, stopping
 
 function claim() {
   mkdirSync(dir, { mode: 0o700, recursive: true })
@@ -46,20 +46,32 @@ function claim() {
   }
 }
 
+// Every caller shares one shutdown and its result.
 function stop() {
-  if (stopping) return
-  stopping = true
-  app?.close()
+  return stopping ??= shutdown()
+}
+
+// The session, lock and port stay until cleanup ends. A second stop can then
+// wait for it, and a new preview cannot start in the meantime.
+async function shutdown() {
+  let result = { ok: true }
+  try { await app?.close() }
+  catch (e) {
+    console.error(e.message)
+    process.exitCode = 1
+    result = { ok: false, error: e.message }
+  }
   server.close()
   if (owner) {
     try {
       if (JSON.parse(readFileSync(session, 'utf8')).token === token) unlinkSync(session)
     } catch (e) { if (e.code !== 'ENOENT') console.error(e.message) }
-    unlinkSync(lock)
+    rmSync(lock, { force: true })
     owner = false
   }
   const timer = setTimeout(() => server.closeAllConnections(), 500)
   timer.unref()
+  return result
 }
 
 async function body(req, limit) {
@@ -87,16 +99,14 @@ async function route(req, res) {
   if (url !== 'http://' + req.headers.host || (req.headers.origin && req.headers.origin !== url)) {
     return json(res, { ok: false, error: 'Origin refused.' }, 403)
   }
-  if (!app || stopping) return json(res, { ok: false, error: 'Preview unavailable.' }, 503)
   const path = req.url.split('?')[0]
-  if (req.method === 'POST' && path === '/api') {
+  const control = req.method === 'POST' && path === '/api'
+  if (!app || (stopping && !control)) return json(res, { ok: false, error: 'Preview unavailable.' }, 503)
+  if (control) {
     if (req.headers.authorization !== 'Bearer ' + token) return json(res, { ok: false, error: 'Unauthorized.' }, 401)
     const request = await body(req, 4096)
-    if (request.op === 'stop') {
-      json(res, { ok: true })
-      stop()
-      return
-    }
+    if (request.op === 'stop') return json(res, await stop())
+    if (stopping) return json(res, { ok: false, error: 'Preview is stopping.' }, 503)
     return json(res, await app.request(request))
   }
   if (web && req.method === 'POST' && /^\/ack\/[a-f0-9]{32}$/.test(path)) {
@@ -145,7 +155,8 @@ try {
   }
 } catch (e) {
   console.error(e.message)
-  if (process.connected) process.send({ ok: false, error: e.message })
-  stop()
   process.exitCode = 1
+  // The launcher may remove this checkout as soon as it hears of the failure.
+  await stop()
+  if (process.connected) process.send({ ok: false, error: e.message })
 }
