@@ -87,7 +87,7 @@ export function buildGame(project, bundle, run) {
   const game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
   const module = join(game, "game.wasm")
-  run("./tools/build-wasm", [name + ".frame", module], { BLOOD_CPU: "-mno-simd128" })
+  run("./tools/build-wasm", [name + ".frame", module], { env: { BLOOD_CPU: "-mno-simd128" } })
   const wasm = readFileSync(module)
   smoke(wasm, sprites)
   const art = join(home, "assets")

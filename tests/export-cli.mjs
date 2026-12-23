@@ -193,6 +193,8 @@ test("check refuses a changed page and a receipt for anything else", () => {
   // Even when an incorrect download is hashed again, its embedded identity must agree.
   edited(artifact, rule("org.rend.sunskip", "org.rend.someone"), () =>
     edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/web player .* does not match/)))
+  edited(artifact, bytes => String(bytes).replace(/<script id="game" .*?<\/script>/s, "$&$&"), () =>
+    edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/one .*game|duplicate .*game|web player .* does not match/i)))
 })
 
 test("an export replaces only its own untouched output", () => {

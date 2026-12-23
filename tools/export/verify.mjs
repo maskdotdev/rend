@@ -3,51 +3,62 @@ import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { playCorpus } from "./corpus.mjs"
-import { sha256, smoke } from "./project.mjs"
+import { smoke } from "./project.mjs"
 
-// Use the same checks before saving a local build and when reopening it later.
-// A valid game.wasm can be embedded in an application made for the wrong processor.
-export function inspect(project, { target, arch, version, sha256: expected }, artifact, run) {
-  const bytes = readFileSync(artifact)
-  const hash = sha256(bytes)
-  if (expected && hash !== expected) throw Error(`Download changed after export at ${artifact}`)
-  const args = ["tools/export/measure.py", target, artifact]
-  if (target === "web") {
-    const html = bytes.toString("utf8")
-    const config = html.match(/<script id="game" type="application\/json">(.*?)<\/script>/s)?.[1]
-    const game = config && JSON.parse(config)
-    if (arch !== "wasm32" || !html.includes(`<title>${project.title}</title>`) || game?.id !== project.id ||
-        game.version !== version || game.arcade !== project.arcade || game.sprites !== project.sprites) {
-      throw Error(`The web player in ${artifact} does not match the project or version`)
+const MiB = 1 << 20
+
+// Both pack and check verify the actual player. When reopening a release, one
+// Python process also returns the modules so we can play the exact bytes it read.
+export function* inspect(project, packages, run) {
+  const jobs = packages.map(({ target, arch, artifact, sha256 }) => ({
+    target, artifact, sha256, wasm: Boolean(sha256), player: target === "web" ? undefined : [arch, project.title],
+  }))
+  const output = run("python3", ["tools/export/measure.py", "--batch"], {
+    input: JSON.stringify(jobs), maxBuffer: (16 * jobs.length + 1) * MiB, // every game.wasm, then the rest
+  })
+  const lines = output.trimEnd().split("\n")
+  if (lines.length !== jobs.length) throw Error(`measure.py answered ${lines.length} of ${jobs.length} packages`)
+  for (const [i, info] of packages.entries()) {
+    const { target, arch, version, artifact, sha256 } = info
+    const { error, page, ...sizes } = JSON.parse(lines[i])
+    if (error) throw Error(`${artifact}: ${error}`)
+    if (sha256 && sizes.sha256 !== sha256) throw Error(`Download changed after export at ${artifact}`)
+    if (target === "web") {
+      const game = JSON.parse(page.game)
+      if (arch !== "wasm32" || page.title !== project.title || game?.id !== project.id || game.version !== version ||
+          game.arcade !== project.arcade || game.sprites !== project.sprites) {
+        throw Error(`The web player in ${artifact} does not match the project or version`)
+      }
     }
-  } else {
-    args.push("--player", arch, project.title)
+    const shellLimit = (target === "web" ? 1 : 8) * MiB
+    if (sizes.shellBytes > shellLimit) throw Error(`${target} shell exceeds its ${shellLimit} byte budget`)
+    if (sizes.contentBytes > 8 * MiB) throw Error(`${target} content exceeds its 8 MiB budget`)
+    yield { info, sizes }
   }
-  if (expected) args.push("--with-wasm")
-  const sizes = JSON.parse(run("python3", args))
-  const shellLimit = (target === "web" ? 1 : 8) * (1 << 20)
-  if (sizes.shellBytes > shellLimit) throw Error(`${target} shell exceeds its ${shellLimit} byte budget`)
-  if (sizes.contentBytes > 8 * (1 << 20)) throw Error(`${target} content exceeds its 8 MiB budget`)
-  return { sha256: hash, ...sizes }
 }
 
 export function verify(project, { out, version, runs, json }, run) {
   const folder = join(out, project.name, "v" + version)
   if (!existsSync(folder)) throw Error(`No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
-  const results = []
-  let reference, assets
-  for (const entry of readdirSync(folder, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name.startsWith(".")) continue
-    const dir = join(folder, entry.name)
+  const names = readdirSync(folder, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort()
+  if (!names.length) throw Error(`No exports in ${folder}`)
+  const packages = names.map(name => {
+    const dir = join(folder, name)
     const info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
     const key = info.target === "web" ? "web" : info.target + "-" + info.arch
     const filename = info.target === "web" ? "index.html" : project.title + (info.target === "android" ? ".apk" : ".zip")
-    if (info.format !== "rend.export.1" || key !== entry.name || info.file !== filename || info.id !== project.id || !info.sha256 ||
+    if (info.format !== "rend.export.1" || key !== name || info.file !== filename || info.id !== project.id || !info.sha256 ||
         info.renderer !== project.renderer || info.controls !== project.controls || info.version !== version) {
       throw Error(`Unexpected receipt in ${dir}`)
     }
-    const artifact = join(dir, filename)
-    const { wasm, ...measured } = inspect(project, info, artifact, run)
+    return { ...info, key, artifact: join(dir, filename) }
+  })
+  const results = []
+  let reference, assets
+  for (const { info, sizes } of inspect(project, packages, run)) {
+    const { key, artifact } = info
+    const { wasm, ...measured } = sizes
     for (const [field, value] of Object.entries(measured)) {
       if (!isDeepStrictEqual(info[field], value)) throw Error(`${key} ${field} differs from the receipt`)
     }
@@ -67,7 +78,6 @@ export function verify(project, { out, version, runs, json }, run) {
       compressedBytes: info.compressedBytes, playMs: ms })
     if (!json) console.log(`${key} passed in ${ms} ms of play`)
   }
-  if (!results.length) throw Error(`No exports in ${folder}`)
   if (json) console.log(JSON.stringify({ game: project.name, version, results, play: reference }))
   else if (reference) console.log(`${reference.actions} actions × ${runs} per package. Score ${reference.score}. Frame hash ${reference.hash}.`)
 }

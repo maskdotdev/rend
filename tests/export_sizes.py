@@ -61,8 +61,22 @@ class Measure(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.artifact = pathlib.Path(folder.name) / "artifact"
 
-    def run_measure(self, *args):
-        return subprocess.run([sys.executable, "-I", MEASURE, *args], capture_output=True, text=True)
+    def run_measure(self, *args, **options):
+        return subprocess.run([sys.executable, "-I", MEASURE, *args], capture_output=True, text=True, **options)
+
+    def batch(self, *jobs):
+        """Save the bytes of each (target, bytes or None, options) as its artifact and return the answers."""
+        requests = []
+        for number, (target, data, options) in enumerate(jobs):
+            path = self.artifact.with_name(f"package {number}")
+            if data is not None:
+                path.write_bytes(data)
+            requests.append({"target": target, "artifact": str(path), **options})
+        done = self.run_measure("--batch", input=json.dumps(requests))
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        answers = [json.loads(line) for line in done.stdout.splitlines()]
+        self.assertEqual(len(answers), len(jobs))
+        return answers
 
     def measure(self, target, artifact):
         self.artifact.write_bytes(artifact)
@@ -192,6 +206,40 @@ class Measure(unittest.TestCase):
         for html, reason in cases:
             with self.subTest(reason=reason):
                 self.refuse("web", html, reason)
+
+    def test_a_batch_measures_like_single_runs(self):
+        settings = '{"id": "org.rend.sunskip"}'
+        web = page(cartridge(SUNSKIP)) + f'<script id="game" type="application/json">{settings}</script>'.encode()
+        apk = self.export("android", WISPWAKE)
+        answers = self.batch(("web", web, {"wasm": True}), ("android", apk, {}))
+        self.assertEqual(base64.b64decode(answers[0].pop("wasm")), SUNSKIP["game.wasm"])
+        self.assertEqual(answers[0].pop("page"), {"title": "Sunskip", "game": settings})
+        for target, data, answer in ("web", web, answers[0]), ("android", apk, answers[1]):
+            self.assertEqual(answer.pop("sha256"), hashlib.sha256(data).hexdigest())
+            self.assertEqual(answer, self.measure(target, data))
+
+    def test_a_batch_answers_every_job_in_order(self):
+        good, bad, web = self.export("linux"), b"not a zip", page(cartridge(SUNSKIP))
+        digest = hashlib.sha256(good).hexdigest()
+        config = b'<script id="game" type="application/json">{}</script>'
+        large = self.export("linux", {**SUNSKIP, "game.wasm": bytes((12 << 20) + 1)})
+        cases = [
+            ("linux", None, {}, "No such file"),
+            ("linux", bad, {}, "not a zip file"),
+            ("linux", good, {"player": ["x64", "Sunskip"]}, "there is no 'Sunskip'"),
+            ("console", good, {}, "unknown target 'console'"),
+            ("web", web, {}, "no other game id, found 0"),
+            ("web", web + config * 2, {}, "no other game id, found 2"),
+            ("linux", large, {"wasm": True}, "12 MiB replay limit"),
+        ]
+        *refused, changed, last = self.batch(
+            *(case[:3] for case in cases), ("linux", bad, {"sha256": digest}), ("linux", good, {"sha256": digest}))
+        for answer, (*_, reason) in zip(refused, cases):
+            with self.subTest(reason=reason):
+                self.assertEqual(list(answer), ["error"])
+                self.assertIn(reason, answer["error"])
+        self.assertEqual(changed, {"sha256": hashlib.sha256(bad).hexdigest()})
+        self.assertEqual((last["sha256"], last["files"]), (digest, identities(SUNSKIP)))
 
     def test_usage(self):
         for args in [], ["web"], ["console", self.artifact]:

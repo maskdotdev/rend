@@ -77,14 +77,14 @@ function options() {
   return { ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), targets, out }
 }
 
-function run(command, args, env, cwd = root) {
+function run(command, args, { cwd = root, env, input, maxBuffer = 16 * MiB } = {}) {
   const result = spawnSync(command, args, {
-    cwd, env: { ...process.env, ...env }, encoding: "utf8", maxBuffer: 16 * MiB,
+    cwd, env: { ...process.env, ...env }, encoding: "utf8", input, maxBuffer,
   })
   if (result.error?.code === "ENOENT") throw Error(`Install ${command} to use this exporter`)
   if (result.error) throw result.error
   if (run.verbose || result.status !== 0) {
-    if (result.stdout) process.stderr.write(result.stdout)
+    if (result.stdout && !input) process.stderr.write(result.stdout)
     if (result.stderr) process.stderr.write(result.stderr)
   }
   if (result.status !== 0) throw Error(`${command} failed (${result.signal || result.status})`)
@@ -96,14 +96,15 @@ function native(game, { name, key, arch }, version, stage, artifact) {
   const out = join(stage, "app")
   mkdirSync(out)
   mkdirSync(build, { recursive: true })
-  run("./tools/export/native", [], {
+  const env = {
     REND_ID: game.id, REND_TITLE: game.title, REND_ARCH: arch, REND_TARGET: name,
     REND_VERSION: String(version), REND_SPRITES: game.sprites ? "ON" : "OFF",
     REND_BUNDLE: game.bundle, REND_BUILD: build, REND_OUT: out,
     REND_JOBS: String(Math.min(8, availableParallelism())),
-  })
+  }
+  run("./tools/export/native", [], { env })
   if (name === "android") renameSync(join(out, game.title + ".apk"), artifact)
-  else run("zip", ["-q", "-9", "-X", "-r", artifact, "."], { ZIPOPT: "", COPYFILE_DISABLE: "1" }, out)
+  else run("zip", ["-q", "-9", "-X", "-r", artifact, "."], { cwd: out, env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
 }
 
 function pack(game, platform, { out, version }) {
@@ -125,7 +126,7 @@ function pack(game, platform, { out, version }) {
     const temp = join(stage, filename)
     if (name === "web") web(game, version, temp, run)
     else native(game, platform, version, stage, temp)
-    const sizes = inspect(game, { target: name, arch, version }, temp, run)
+    const [{ sizes }] = inspect(game, [{ target: name, arch, version, artifact: temp }], run)
     if (sizes.files.length !== Object.keys(game.files).length ||
         sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
       throw Error(`${name} changed the game files during packaging`)

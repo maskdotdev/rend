@@ -14,7 +14,7 @@ const destination = resolve(process.argv[2] ?? join(root, ".rend/perspective"))
 process.chdir(root)
 mkdirSync(destination, { recursive: true })
 const bundle = mkdtempSync(join(tmpdir(), "rend-depth-"))
-const run = (command, args, env) => execFileSync(command, args, { env: { ...process.env, ...env } })
+const run = (command, args, { env } = {}) => execFileSync(command, args, { env: { ...process.env, ...env } })
 try {
   const game = buildGame(readProject("sunskip"), bundle, run)
   const page = join(destination, "Sunskip.html")

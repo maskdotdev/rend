@@ -2,6 +2,7 @@
 """Measure one exported game and identify the game files inside it.
 
   python3 tools/export/measure.py TARGET ARTIFACT [--player ARCH TITLE]
+  python3 tools/export/measure.py --batch < JOBS
 
 ARTIFACT is index.html for web, an APK for android, and otherwise a ZIP of the .app or of the
 executable beside its game/ folder. Prints one JSON object:
@@ -13,6 +14,11 @@ executable beside its game/ folder. Prints one JSON object:
   shellBytes       the rest of compressedBytes: player, icons, notices, signatures, ZIP headers
   expandedBytes    android only, sum of the unpacked entry sizes
   files            name, bytes and sha256 of each game file as the player reads it
+
+--batch serves ./rend export. JOBS is a JSON array of {target, artifact, player: [ARCH, TITLE],
+sha256, wasm}, and each job gets one line of JSON, in order. It adds the artifact's sha256, the title
+and game settings of a page, and with wasm the module as base64. A bad artifact gets only an error,
+and one whose hash differs from the job's gets only its actual sha256.
 
 Exit status: 0 measured, 1 the artifact is malformed or unreadable, 2 bad usage.
 Needs Python 3.9+. Only reads ARTIFACT, and unpacks nothing to disk.
@@ -43,7 +49,7 @@ LAYOUTS = {
     "ios": r"[^/]+\.app/(Resources/)?game",
     "ios-simulator": r"[^/]+\.app/(Resources/)?game",
 }
-CARTRIDGE = b'<script id="cartridge" type="application/json">'
+BAD_ARTIFACT = (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error)
 
 
 def require(passed, message):
@@ -77,13 +83,20 @@ def decode(name, value):
     return data
 
 
-def measure_web(html, payload_out=None):
-    count = html.count(CARTRIDGE)
-    require(count == 1 and html.count(b'id="cartridge"') == 1,
-            f"expected one {CARTRIDGE.decode()} and no other cartridge id, found {count}")
-    head, rest = html.split(CARTRIDGE)
+def split_page(html, name):
+    """Return the text of the page's only script with this id, then the page before and after it."""
+    opening = f'<script id="{name}" type="application/json">'
+    count = html.count(opening.encode())
+    require(count == 1 and html.count(f'id="{name}"'.encode()) == 1,
+            f"expected one {opening} and no other {name} id, found {count}")
+    head, found, rest = html.partition(opening.encode())
     payload, closing, tail = rest.partition(b"</script>")
-    require(closing, "cartridge script is not closed")
+    require(closing, f"{name} script is not closed")
+    return payload, head + found, closing + tail
+
+
+def measure_web(html, payload_out=None):
+    payload, before, after = split_page(html, "cartridge")
     try:
         cartridge = json.loads(payload.decode(), object_pairs_hook=unique_object)
     except (json.JSONDecodeError, UnicodeDecodeError) as error:
@@ -95,7 +108,7 @@ def measure_web(html, payload_out=None):
         payload_out.update(contents)
 
     whole = len(gzip.compress(html, 9, mtime=0))
-    shell = len(gzip.compress(head + CARTRIDGE + b"{}" + closing + tail, 9, mtime=0))
+    shell = len(gzip.compress(before + b"{}" + after, 9, mtime=0))
     return {"downloadBytes": len(html), "installedBytes": len(html), "compressedBytes": whole,
             "shellBytes": shell, "contentBytes": whole - shell, "files": files}
 
@@ -156,7 +169,42 @@ def measure_archive(target, data, payload_out=None, player=None):
     return {**sizes, "files": files}
 
 
+def measure(target, data, player=None, with_wasm=False):
+    contents = {}
+    if target == "web":
+        require(not player, "the web export has no native player")
+        result = measure_web(data, contents)
+    else:
+        require(target in LAYOUTS, f"unknown target {target!r}")
+        result = measure_archive(target, data, contents, player)
+    if with_wasm:
+        result["wasm"] = base64.b64encode(contents["game.wasm"]).decode("ascii")
+    return result
+
+
+def answer(job):
+    target, result = job["target"], {}
+    try:
+        data = pathlib.Path(job["artifact"]).read_bytes()
+        result["sha256"] = hashlib.sha256(data).hexdigest()
+        if job.get("sha256") not in (None, result["sha256"]):
+            return result
+        if target == "web":
+            title = re.search(rb"<title>(.*?)</title>", data, re.DOTALL)
+            result["page"] = {"title": title and title[1].decode(), "game": split_page(data, "game")[0].decode()}
+        result.update(measure(target, data, job.get("player"), job.get("wasm")))
+        # verify.mjs reserves this much output for each job.
+        require(len(result.get("wasm", "")) <= 16 << 20, "game.wasm is over the 12 MiB replay limit")
+    except BAD_ARTIFACT as error:
+        return {"error": str(error)}
+    return result
+
+
 def main():
+    if sys.argv[1:] == ["--batch"]:
+        for job in json.load(sys.stdin.buffer):
+            print(json.dumps(answer(job)))
+        return
     parser = argparse.ArgumentParser(description="Measure one exported game and identify its game files.")
     parser.add_argument("target", choices=("web", *LAYOUTS))
     parser.add_argument("artifact", type=pathlib.Path)
@@ -165,16 +213,8 @@ def main():
     parser.add_argument("--with-wasm", action="store_true", help="Include the packed game module as base64")
     options = parser.parse_args()
     try:
-        data = options.artifact.read_bytes()
-        files = {} if options.with_wasm else None
-        if options.target == "web":
-            require(not options.player, "the web export has no native player")
-            result = measure_web(data, files)
-        else:
-            result = measure_archive(options.target, data, files, options.player)
-        if files is not None:
-            result["wasm"] = base64.b64encode(files["game.wasm"]).decode("ascii")
-    except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
+        result = measure(options.target, options.artifact.read_bytes(), options.player, options.with_wasm)
+    except BAD_ARTIFACT as error:
         sys.exit(f"measure.py: {options.artifact}: {error}")
     print(json.dumps(result, indent=2))
 
