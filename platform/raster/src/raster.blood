@@ -135,25 +135,62 @@ fn Source.paint(s: Source, across: Span, down: Span, colors: [u32; 256], texels:
             let first = row + across.skip
             copy(texels[first..first + across.len], colors, mut dst[at..at + across.len])
         } else {
-            for j in 0..across.len {
-                let texel = texels[row + (across.skip + j) / s.across]
-                dst[at + j] = over(colors[texel.to_u64()], dst[at + j])
-            }
+            let first = row + across.skip / s.across
+            let last = row + (across.skip + across.len - 1) / s.across
+            let hidden = across.skip % s.across
+            stretch(texels[first..last + 1], hidden, s.across, colors, mut dst[at..at + across.len])
         }
     }
 }
 
 /// One row at one texel per pixel, which is nearly every row of a pixel-art game.
 fn copy(row: [u8], colors: [u32; 256], mut dst: [u32]) {
-    for i in 0..row.len() {
-        let color = colors[row[i].to_u64()]
-        let alpha = color >> 24
-        if alpha == 255 { dst[i] = color } else if alpha != 0 { dst[i] = over(color, dst[i]) }
+    let blocks = row.len() / 4
+    for i in 0..blocks {
+        copy_block(row[i * 4..i * 4 + 4], colors, mut dst[i * 4..i * 4 + 4])
+    }
+    for i in blocks * 4..row.len() { dst[i] = over(colors[row[i].to_u64()], dst[i]) }
+}
+
+/// Most blocks are opaque. The others blend all four pixels, which costs less than a branch each.
+@inline
+fn copy_block(row: [u8], colors: [u32; 256], mut dst: [u32]) {
+    let a = colors[row[0].to_u64()]
+    let b = colors[row[1].to_u64()]
+    let c = colors[row[2].to_u64()]
+    let d = colors[row[3].to_u64()]
+    if a & b & c & d >= BLACK {
+        dst[0] = a
+        dst[1] = b
+        dst[2] = c
+        dst[3] = d
+    } else {
+        dst[0] = over(a, dst[0])
+        dst[1] = over(b, dst[1])
+        dst[2] = over(c, dst[2])
+        dst[3] = over(d, dst[3])
+    }
+}
+
+/// One row where each texel is `across` pixels wide, less the `hidden` ones of the first.
+fn stretch(row: [u8], hidden: u64, across: u64, colors: [u32; 256], mut dst: [u32]) {
+    let at: u64 = 0
+    let width = across - hidden
+    for texel in row {
+        let to = std.num.min(at + width, dst.len())
+        fill(colors[texel.to_u64()], mut dst[at..to])
+        at = to
+        width = across
     }
 }
 
 fn fill(color: u32, mut dst: [u32]) {
-    for pixel in mut dst { pixel = over(color, pixel) }
+    let alpha = color >> 24
+    if alpha == 255 {
+        for pixel in mut dst { pixel = color }
+    } else if alpha != 0 {
+        for pixel in mut dst { pixel = over(color, pixel) }
+    }
 }
 
 /// Multiplies every palette color by the packet's: (color * by + 127) / 255 for each channel.

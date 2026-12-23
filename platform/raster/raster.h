@@ -1,5 +1,5 @@
 // The CPU sprite renderer, written in Blood. Build it with
-// blood build raster.draw --release --opt z --emit staticlib -o .rend/libraster.a
+// blood build raster.draw --release --opt 3 --emit staticlib -o .rend/libraster.a
 #ifndef REND_RASTER_H
 #define REND_RASTER_H
 #include <stddef.h>

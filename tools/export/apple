@@ -44,7 +44,7 @@ case $REND_PLAYER_KIND in
         # Always say which, or CMake would remember the last answer.
         if [ "$REND_PLAYER_KIND" = light ]; then
             # Each library carries a Blood runtime. The prefix keeps their symbols, and their traps, apart.
-            blood_library libraster.a raster.draw --rt-prefix raster
+            blood_library libraster.a raster.draw --opt 3 --rt-prefix raster
             set -- "$@" -DREND_LIGHT=ON -DREND_LIGHT_POOL_BYTES="$REND_LIGHT_POOL_BYTES" \
                 -DREND_RASTER_LIBRARY="$REND_BUILD/libraster.a"
         else

@@ -121,6 +121,26 @@ test "any valid frame matches the shaders" {
     }
 }
 
+test "rows of any length, and texels cut by either edge, match the shaders" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let packets: Vec<[u32; 12]> = [backdrop()]
+    for i in 1..10u32 {
+        let y = 4096 + i * 30
+        // `i` texels of one pixel, then nine of `i` pixels with the first five pixels off stage, then
+        // nine of five pixels with only the first `i` pixels on it.
+        packets.push([1, 4096 + 300, y, i * 3, 9, i, i, i, 3, WHITE, 0, 0])
+        packets.push([1, 4096 - 15, y, i * 27, 9, i * 9, i, 9, 3, WHITE, 0, 0])
+        packets.push([1, 4096 + 960 - i * 3, y, 135, 9, i * 9, i, 9, 3, WHITE, 0, 0])
+        // Six alphas from clear to opaque.
+        packets.push([0, 4096 + 600, y, i * 3, 9, 0, 0, 0, 0, 0x33669900 | (i % 6 * 51), 0, 0])
+    }
+    let frame = frame_of(packets)
+    let dst = filled(PIXELS, UNTOUCHED)
+    assert render(frame, palette, texels, mut dst)
+    assert dst == model(frame, palette, texels)
+}
+
 test "blending is exact for every alpha, color and pixel" {
     let wrong: u64 = 0
     for a in 0..256u32 {

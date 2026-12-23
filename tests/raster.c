@@ -1,6 +1,6 @@
 // Calls the release Blood renderer through its C header and compares it with a plain C version.
 //
-//   blood build raster.draw --release --opt z --emit staticlib -o .rend/libraster.a
+//   blood build raster.draw --release --opt 3 --emit staticlib -o .rend/libraster.a
 //   cc -std=c11 -O2 -Wall -Wextra -Werror tests/raster.c .rend/libraster.a -o .rend/raster && .rend/raster
 #include "../platform/raster/raster.h"
 #include <stdbool.h>
