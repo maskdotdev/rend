@@ -62,3 +62,35 @@ The [live test](../tests/mac-player.swift) launches unmodified, signed apps in t
 4. [Replay](../benchmarks/platform/replay.mjs) the recorded inputs and tick deltas in an independent Wasm host. Compare the checkpoint and draw packet hash for every gameplay swap. [Verify](../benchmarks/platform/verify.py) the downloads, assets, traces, matching pixels and summary without opening a window. This needs Python and Node, and no native build.
 
 Keep windows visible during the benchmark. If another app covers one, run `./tools/check-platform --resume DIR` with the printed evidence folder. Completed trials are replayed. An interrupted trial is recorded as `.partial` and starts again. The tool checks both signed builds, probe executables and experiment settings before combining results. For a short smoke test use `--benchmark --trials 1 --rounds 1 --idle 2`.
+
+## Results on Apple silicon
+
+**The signed download shrank by 558,384 bytes (77.0%).** Both players ran the same 9,952-byte Wasm module. The executable accounted for 558,031 bytes of the difference. The desktop icon alone accounts for 59.0 KiB in either ZIP.
+
+| Size | Blood | SDL |
+| --- | ---: | ---: |
+| Executable inside ZIP | 78.3 KiB | 623.3 KiB |
+| Game files inside ZIP | 17.7 KiB | 17.7 KiB |
+| Whole ZIP | 162.9 KiB | 708.2 KiB |
+| Extracted file bytes | 360.9 KiB | 1,681.6 KiB |
+
+Apple M5 Pro, macOS 26.7.2, Apple Clang 21.0.0, 2,304 × 1,296 backing pixels, 120 Hz maximum. Short runs on a shared machine. The table reports the first four complete launch orders, with four runs per variant. A covered window interrupted the fifth order. The first four orders never launch the SDL control first. Treat the launch and CPU differences as directional. Each entry is a median except for the two totals. Each timing percentile is calculated within a run before taking the median.
+
+| Measurement | Blood | SDL | SDL without gamepad startup |
+| --- | ---: | ---: | ---: |
+| Warm process launch to first swap | 179.6 ms | 215.9 ms | 200.8 ms |
+| Gameplay swaps per second | 60.37 | 60.09 | 60.18 |
+| Swap interval, p95 | 17.60 ms | 17.56 ms | 17.44 ms |
+| Swap interval, p99 | 20.32 ms | 18.93 ms | 17.72 ms |
+| Process CPU during play | 5.14% | 5.63% | 5.15% |
+| Physical footprint during play | 164.9 MiB | 163.1 MiB | 162.8 MiB |
+| CPU while hidden | 0.012% | 0.195% | 0.176% |
+| Interrupt wakeups per second while hidden | 1.0 | 122.2 | 122.2 |
+| Total gameplay intervals above 25 ms | 15 | 27 | 2 |
+| Total gameplay swaps verified | 3,620 | 3,585 | 3,621 |
+
+CPU uses 100% for one fully occupied core. The physical footprint is the median of process samples during play. Swap intervals measure time between returns from the host swap operation within a round. Pressing a button can produce an extra swap between ticks. The launch clock starts just before spawning the instrumented process. Caches were warm. No cold boot, display scanout, input-to-photon latency or battery measurement was attempted.
+
+The strongest differences were the smaller package and fewer background wakeups. Blood used 1.8 MiB more during play and its p99 swap interval was 1.39 ms longer than SDL’s. The first order had several long stalls in both players. Every hidden sample recorded zero swaps. An independent Wasm host matched all 10,826 timed gameplay swaps. The separate visual passes matched all 8 shared RGBA samples. Every jump started at tick 125. Real keyboard play on the uninstrumented apps cleared the first crab and transferred the high score in both directions.
+
+The linked headless test took a median **62.9 ms for 120 five-second games** in seven consecutive standalone runs (61.5–63.0 ms). The first pass during other build and test activity took 411.7 ms. Use the batch timing to estimate local playtest throughput after setup. The native desktop game still runs in real time.
