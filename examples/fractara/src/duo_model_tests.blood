@@ -1,0 +1,319 @@
+namespace fractara
+
+// Every order in which two racing seats can meet one shared checkpoint and its branch.
+//
+// Each client is the live game: a tap or a fact is a real `simulate` call on checkpoint words.
+// The server, the wire and the agent that cuts are modelled. The agent saves each seat at its
+// own time, fences the real players' input, then asks for the cut. The cut puts a copy of the
+// server's ledger beside the saved clients. It cannot copy a message that is on the wire.
+//
+// Play starts with both seats online beside a stunned foe. No time passes, no link drops and
+// nobody resets, so a seat sends at most one attack and one pickup. World 0 is the original and
+// world 1 its only branch.
+
+priv const FORK_KEYS: [u32; 3] = ['T', 'A', 'P']
+/// Far above the real space. A change that outgrows it fails instead of running on.
+priv const FORK_STATES_MAX: u64 = 100000
+
+/// One seat's checkpoint words. All zeros means none was saved.
+@derive(Eq, Hash)
+priv struct ForkClient { words: [u32; 32] = [0; 32] }
+
+@derive(Copy, Eq, Hash)
+priv struct ForkAsk { serial: u32 = 0, kind: u32 = 0, target: u32 = 0 }
+
+/// What the server stores. `handled` is the last request it answered for each seat.
+@derive(Copy, Eq, Hash)
+priv struct ForkLedger {
+    phase: u32 = FOE_STUNNED, winner: u64 = DUO_NOBODY, kills: u32 = 0,
+    grants: [u32; 2] = [0; 2], handled: [u32; 2] = [0; 2]
+}
+
+/// `asks` is each seat's newest request, and `mail` the facts it has yet to hear.
+@derive(Eq, Hash)
+priv struct ForkWorld {
+    clients: Vec<ForkClient> = [ForkClient {}, ForkClient {}], ledger: ForkLedger = ForkLedger {},
+    asks: Vec<ForkAsk> = [ForkAsk {}, ForkAsk {}], mail: Vec<Vec<Mail>> = [[], []], sound: bool = true
+}
+
+/// `saved` is each seat as the agent last saw it, and `cut` the ledger at the cut.
+@derive(Eq, Hash)
+priv struct Fork {
+    worlds: Vec<ForkWorld>, saved: Vec<ForkClient> = [ForkClient {}, ForkClient {}],
+    fenced: bool = false, cut: ForkLedger = ForkLedger {}, moved: bool = false
+}
+
+/// `Serve` answers the newest request, or hears a repeat of one already answered.
+@derive(Copy, Eq)
+priv enum ForkMove {
+    Tap { world: u64, seat: u64, key: u32 }, Serve { world: u64, seat: u64 },
+    Hear { world: u64, seat: u64 }, Save { seat: u64 }, Fence, Cut,
+}
+
+@derive(Copy, Eq)
+priv enum ForkRefusal { Nothing, InFlight, Revision, Target }
+
+/// Planted bugs in the cut, in the branch's isolation, and in the server.
+@derive(Copy, Eq)
+priv enum ForkSlip {
+    None, CutsInFlight, SkipsRevision, SkipsTarget, OpensFence, SharesLedger,
+    KillsTwice, PaysRepeats, TellsPartner,
+}
+
+@derive(Copy)
+priv struct ForkRules { slip: ForkSlip }
+
+priv fn ForkClient.state(c: ForkClient) -> State {
+    let loaded = try load_state(c.words)
+    match loaded { .Ok(s) => s, .Err(_) => State {} }
+}
+
+/// One real frame without drawing. Notes any request the client sends.
+priv fn ForkWorld.call(mut w: ForkWorld, seat: u64, op: u32, x: u32, y: u32 = 0, aux: u32 = 0) {
+    let old = w.clients[seat].state()
+    let input = logic_request(op, x, y, aux)
+    for i in 0..32u64 { input[i + 8] = w.clients[seat].words[i] }
+    let output: [u32; 40] = [0; 40]
+    if simulate(input, mut output) != 1 { w.sound = false }
+    for i in 0..32u64 { w.clients[seat].words[i] = output[i] }
+    let s = w.clients[seat].state()
+    if !coherent(s) { w.sound = false }
+    if s.serial != old.serial { w.asks[seat] = ForkAsk { serial: s.serial, kind: s.pending, target: s.target } }
+}
+
+priv fn ForkWorld.hear(mut w: ForkWorld, seat: u64) {
+    let fact = w.mail[seat].remove(0) ?? Mail {}
+    let number = w.clients[seat].state().receipt + 1
+    w.call(seat, OP_FACT, number * FACT_TAGS + fact.tag, fact.value, fact.aux)
+}
+
+priv fn ForkWorld.say(mut w: ForkWorld, seat: u64, tag: u32, value: u32 = 0, aux: u32 = 0) {
+    w.mail[seat].push(Mail { tag, value, aux })
+}
+
+/// The server alone decides the kill and the payout, and answers each request once.
+priv fn ForkWorld.serve(mut w: ForkWorld, seat: u64, slip: ForkSlip) {
+    let ask = w.asks[seat]
+    if ask.serial == w.ledger.handled[seat] {
+        if slip == ForkSlip.PaysRepeats && ask.kind == ASK_PICKUP { w.ledger.grants[seat] += 1 }
+        return
+    }
+    w.ledger.handled[seat] = ask.serial
+    let mate = 1 - seat
+    let alive = w.ledger.phase == FOE_STUNNED || slip == ForkSlip.KillsTwice
+    if ask.kind == ASK_ATTACK && ask.target == DUO_FOE && alive {
+        w.ledger.phase = FOE_DEFEATED
+        w.ledger.winner = seat
+        w.ledger.kills += 1
+        w.say(seat, FACT_DROP, DUO_LOOT, DUO_MOTES[seat])
+        if slip == ForkSlip.TellsPartner { w.say(mate, FACT_DROP, DUO_LOOT, DUO_MOTES[seat]) }
+        w.say(mate, FACT_PARTNER_WIN, PARTNER_CLAIMED)
+    } else if ask.kind == ASK_PICKUP && w.ledger.phase == FOE_DEFEATED && w.ledger.winner == seat {
+        w.ledger.phase = FOE_COLLECTED
+        w.ledger.grants[seat] += 1
+        w.say(seat, FACT_BAG, DUO_MOTES[seat])
+        w.say(mate, FACT_PARTNER_WIN, PARTNER_COLLECTED)
+    } else {
+        w.say(seat, FACT_REJECT, DUO_REFUSAL)
+    }
+}
+
+/// No request or fact is still on its way.
+priv fn ForkWorld.quiet(w: ForkWorld) -> bool {
+    let answered = w.asks[0].serial == w.ledger.handled[0] && w.asks[1].serial == w.ledger.handled[1]
+    answered && w.mail[0].len() == 0 && w.mail[1].len() == 0
+}
+
+/// The agent may ask for a cut.
+priv fn Fork.ready(f: Fork) -> bool {
+    f.worlds.len() == 1 && f.fenced && f.saved[0] != ForkClient {} && f.saved[1] != ForkClient {}
+}
+
+/// Why the original cannot be cut now.
+priv fn Fork.refusal(f: Fork, slip: ForkSlip) -> ForkRefusal {
+    if !f.worlds[0].quiet() && slip != ForkSlip.CutsInFlight { return ForkRefusal.InFlight }
+    for seat in 0..2u64 {
+        let now = f.worlds[0].clients[seat].state()
+        let old = f.saved[seat].state()
+        let revised = now.serial != old.serial || now.receipt != old.receipt
+        let aimed = now.selected != old.selected || now.target != old.target
+        if revised && slip != ForkSlip.SkipsRevision { return ForkRefusal.Revision }
+        if aimed && slip != ForkSlip.SkipsTarget { return ForkRefusal.Target }
+    }
+    ForkRefusal.Nothing
+}
+
+/// A refused cut lifts the fence and drops the saved seats. After a cut the fence stays.
+priv fn Fork.try_cut(mut f: Fork, slip: ForkSlip) {
+    if f.refusal(slip) != ForkRefusal.Nothing {
+        f = Fork { worlds: f.worlds.clone() }
+        return
+    }
+    f.cut = f.worlds[0].ledger
+    f.worlds.push(ForkWorld { clients: f.saved.clone(), ledger: f.cut, asks: f.worlds[0].asks.clone() })
+}
+
+priv fn fork_law(name: str, holds: bool, mut broken: Vec<verify.FailureId>) {
+    if !holds { broken.push(verify.FailureId.invariant(name, verify.FailureKind.Custom("law"))) }
+}
+
+impl verify.Model<Fork, ForkMove> for ForkRules {
+    fn init(_r: Self, mut out: Vec<Fork>) {
+        let w = ForkWorld {}
+        for seat in 0..2u64 {
+            w.say(seat, FACT_HERO, if seat == 0 { DUO_ROWAN } else { DUO_BRIAR }, 12)
+            w.say(seat, FACT_MOB, DUO_FOE, 8)
+            w.say(seat, FACT_HEALTH, 40, 40)
+            w.say(seat, FACT_READY, 6)
+            w.say(seat, FACT_STUNNED, DUO_FOE, DUO_STUN)
+            while w.mail[seat].len() != 0 { w.hear(seat) }
+        }
+        out.push(Fork { worlds: [w] })
+    }
+    fn actions(_r: Self, f: Fork, mut out: Vec<ForkMove>) {
+        for world in 0..f.worlds.len() {
+            for seat in 0..2u64 {
+                for key in FORK_KEYS { out.push(ForkMove.Tap { world, seat, key }) }
+                if f.worlds[world].asks[seat].serial != 0 { out.push(ForkMove.Serve { world, seat }) }
+                if f.worlds[world].mail[seat].len() != 0 { out.push(ForkMove.Hear { world, seat }) }
+            }
+        }
+        if f.worlds.len() == 2 { return }
+        for seat in 0..2u64 { out.push(ForkMove.Save { seat }) }
+        if !f.fenced { out.push(ForkMove.Fence) }
+        if f.ready() { out.push(ForkMove.Cut) }
+    }
+    fn step(r: Self, f: Fork, act: ForkMove) -> Option<Fork> {
+        let next = f.clone()
+        match act {
+            .Tap { world, seat, key } => {
+                // The fence stops the real players. Only the agent plays the branch.
+                let stopped = world == 0 && f.fenced && r.slip != ForkSlip.OpensFence
+                if !stopped { next.worlds[world].call(seat, OP_KEY, key) }
+            },
+            .Serve { world, seat } => next.worlds[world].serve(seat, r.slip),
+            .Hear { world, seat } => next.worlds[world].hear(seat),
+            .Save { seat } => { next.saved[seat] = f.worlds[0].clients[seat].clone() },
+            .Fence => { next.fenced = true },
+            .Cut => next.try_cut(r.slip),
+        }
+        if f.worlds.len() == 2 {
+            if next.worlds[1] != f.worlds[1] { next.moved = true }
+            if r.slip == ForkSlip.SharesLedger { next.worlds[0].ledger = next.worlds[1].ledger }
+        }
+        .Some(next)
+    }
+    fn check(_r: Self, f: Fork, mut broken: Vec<verify.FailureId>) {
+        for w in f.worlds {
+            let l = w.ledger
+            fork_law("every call succeeds", w.sound, mut broken)
+            fork_law("the foe dies once", l.kills == (if l.phase >= FOE_DEFEATED { 1 } else { 0 }), mut broken)
+            for seat in 0..2u64 {
+                let s = w.clients[seat].state()
+                let won = l.winner == seat
+                let due: u32 = if won && l.phase == FOE_COLLECTED { 1 } else { 0 }
+                let ground: u32 = if won && l.phase == FOE_DEFEATED { DUO_MOTES[seat] } else { 0 }
+                let shown = s.phase == l.phase && s.ground == ground && s.bag == due * DUO_MOTES[seat]
+                fork_law("only the winner is paid, once", l.grants[seat] == due, mut broken)
+                fork_law("loot stays with its winner", won || (s.loot | s.ground | s.bag) == 0, mut broken)
+                fork_law("a quiet world matches its clients", !w.quiet() || (s.pending == 0 && shown), mut broken)
+            }
+        }
+        if f.worlds.len() == 1 { return }
+        fork_law("an unplayed branch is the original", f.moved || f.worlds[1] == f.worlds[0], mut broken)
+        let still = f.worlds[0].ledger == f.cut && f.worlds[0].clients == f.saved
+        fork_law("the original holds still", still, mut broken)
+    }
+}
+
+test "every racing order cuts a stable checkpoint and plays one private branch" {
+    let rules = ForkRules { slip: ForkSlip.None }
+    let spec = verify.spec<ForkRules, Fork, ForkMove>(rules)
+    let space = spec.explore(.{ name: "fork", max_states: .Some(FORK_STATES_MAX) })
+    assert space.is_exhausted()
+
+    // The laws would also hold if nothing ever happened, so count the hard cases.
+    let cuts: [u64; 4] = [0; 4]
+    let wins: [u64; 2] = [0; 2]
+    for i in 0..space.states_len() {
+        let .Some(f) = space.get_cloned(i) else { return assert false }
+        if f.ready() {
+            let why = f.refusal(ForkSlip.None)
+            cuts[match why { .Nothing => 0u64, .InFlight => 1, .Revision => 2, .Target => 3 }] += 1
+            let .Some(next) = rules.step(f, ForkMove.Cut) else { return assert false }
+            assert next.worlds[0] == f.worlds[0]
+            assert next.worlds.len() == if why == ForkRefusal.Nothing { 2 } else { 1 }
+        }
+        // Paid in the branch while the original still holds the live foe.
+        if f.worlds.len() == 2 && f.cut.kills == 0 && f.worlds[1].ledger.phase == FOE_COLLECTED {
+            wins[f.worlds[1].ledger.winner] += 1
+        }
+    }
+    // A dropped action can silently remove paths even when all surviving states pass.
+    assert space.states_len() == 6075 && space.generated_edges() == 71767
+    // Before the kill each seat aims or not. After it the winner and whether the loser also
+    // struck vary, with the drop waiting or collected. That makes 4 + 4 + 4 stable cuts.
+    assert cuts[0] == 12 && cuts[1] == 1597 && cuts[2] == 188 && cuts[3] == 5
+    assert wins[0] == 108 && wins[1] == 108
+}
+
+/// Each seat plays one key, seat 0 is answered first, then both try to pick up.
+priv fn ForkWorld.finish(mut w: ForkWorld, keys: [u32; 2]) {
+    for turn in [keys, ['P', 'P']] {
+        for seat in 0..2u64 { w.call(seat, OP_KEY, turn[seat]) }
+        for seat in 0..2u64 { w.serve(seat, ForkSlip.None) }
+        for seat in 0..2u64 { while w.mail[seat].len() != 0 { w.hear(seat) } }
+    }
+}
+
+test "the same actions repeat the original, and one seat's other action pays its partner" {
+    let starts: Vec<Fork> = []
+    let rules = ForkRules { slip: ForkSlip.None }
+    rules.init(mut starts)
+    let f = starts[0].clone()
+    for seat in 0..2u64 { f.worlds[0].call(seat, OP_KEY, 'T') }
+    f.saved = f.worlds[0].clients.clone()
+    f.try_cut(ForkSlip.None)
+    let original = f.worlds[0].clone()
+    let same = f.worlds[1].clone()
+    let other = f.worlds[1].clone()
+
+    // Seat 1 attacks every time. Only seat 0's action differs.
+    original.finish(['A', 'A'])
+    same.finish(['A', 'A'])
+    other.finish(['T', 'A'])
+    assert same == original && original != f.worlds[0]
+    let bags = [same.clients[0].state().bag, same.clients[1].state().bag]
+    let swapped = [other.clients[0].state().bag, other.clients[1].state().bag]
+    assert bags == [DUO_MOTES[0], 0] && same.ledger.grants == [1, 0]
+    assert swapped == [0, DUO_MOTES[1]] && other.ledger.grants == [0, 1]
+}
+
+/// The law a planted bug breaks, and the length of the shortest play that shows it.
+priv fn fork_caught(slip: ForkSlip) -> (str, u64) {
+    let spec = verify.spec<ForkRules, Fork, ForkMove>(ForkRules { slip })
+    match spec.try_explore(.{ name: "fork", max_states: .Some(FORK_STATES_MAX) }).verdict {
+        verify.Proof.Violated { id, witness: verify.Witness.Trace { steps, .. }, .. } => (id.op, steps.len()),
+        _ => ("", 0),
+    }
+}
+
+test "planted branch bugs each break a law within a few moves" {
+    for bug in [
+        // The kill's news dies with the wire, or a seat was saved before it heard.
+        (ForkSlip.CutsInFlight, "a quiet world matches its clients", 7u64),
+        (ForkSlip.SkipsRevision, "a quiet world matches its clients", 9u64),
+        // A seat aims after it was saved, or after the cut.
+        (ForkSlip.SkipsTarget, "an unplayed branch is the original", 5u64),
+        (ForkSlip.OpensFence, "an unplayed branch is the original", 5u64),
+        // The branch's kill is written to the original too.
+        (ForkSlip.SharesLedger, "the original holds still", 7u64),
+        // Both seats strike, a pickup is sent twice, and the loser hears of the drop.
+        (ForkSlip.KillsTwice, "the foe dies once", 6u64),
+        (ForkSlip.PaysRepeats, "only the winner is paid, once", 7u64),
+        (ForkSlip.TellsPartner, "loot stays with its winner", 4u64),
+    ] {
+        let found = fork_caught(bug.0)
+        assert found.0 == bug.1 && found.1 == bug.2
+    }
+}
