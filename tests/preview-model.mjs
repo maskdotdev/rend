@@ -17,6 +17,7 @@ globalThis.previewWorld = () => world;
 const real = (name) => new URL(`../tools/preview/${name}`, import.meta.url).href;
 const stub = (from, source) => `data:text/javascript,${encodeURIComponent(`export * from "${from}";${source}`)}`;
 const STUBS = {
+  "./objects.mjs": "data:text/javascript,export const createPruner = () => () => {}",
   "node:fs": stub("node:fs", "export const watch = () => ({ on() {}, close() {} });"),
   "./build.mjs": stub(real("build.mjs"), `export const buildDesktop = async () => "desktop";
     export const createBuilder = () => async () => previewWorld().build();`),

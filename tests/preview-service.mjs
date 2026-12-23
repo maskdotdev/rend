@@ -14,6 +14,7 @@ const fakes = globalThis.previewFakes = {}
 const fake = (...names) => 'data:text/javascript,' + encodeURIComponent(
   names.map(name => `export const ${name} = (...args) => previewFakes.${name}(...args)`).join('\n'))
 const replaced = {
+  './objects.mjs': 'data:text/javascript,export const createPruner = () => () => {}',
   'node:child_process': fake('spawn'),
   'node:fs': fake('watch'),
   'node:fs/promises': fake('mkdir', 'readFile', 'rename', 'stat', 'writeFile'),

@@ -2,6 +2,7 @@ import { watch } from 'node:fs'
 import { join } from 'node:path'
 import { createBuilder, buildDesktop } from './build.mjs'
 import { drive } from './commands.mjs'
+import { createPruner } from './objects.mjs'
 import { replay } from './replay.mjs'
 import { openBrowser, openDesktop } from './targets.mjs'
 
@@ -17,11 +18,12 @@ export function preview({ root, dir, targets, paused, url }) {
   const phones = targets.filter(name => name === 'ios' || name === 'android')
   const apps = targets.filter(name => name !== 'web')
   const build = createBuilder({ root, dir, native, mobile: phones.length > 0 })
+  const prune = createPruner(dir)
   let devices, reloadSeq = 0
   const clients = new Map()
   const uncertain = new WeakSet()
   const watchers = []
-  let active, buildMs, presentMs, timing, error = null
+  let active, submitted, buildMs, presentMs, timing, error = null
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
@@ -86,6 +88,7 @@ export function preview({ root, dir, targets, paused, url }) {
         catch (e) { if (e.code !== 'STALE_BUILD') throw e }
       }
       if (closed) return
+      submitted = next
       if (next.game !== active?.game) {
         const check = performance.now()
         await replay(join(dir, next.game + '.wasm'))
@@ -104,6 +107,9 @@ export function preview({ root, dir, targets, paused, url }) {
       if (!active) throw e
       notice(detail(e))
     }
+    // A host that never confirmed the active revision may still need an older one.
+    const settled = connected().every(t => !uncertain.has(t) && t.latest?.revision === active.revision)
+    if (settled && !closed) prune([active, submitted])
     reloadSeq++
     return status()
   }
