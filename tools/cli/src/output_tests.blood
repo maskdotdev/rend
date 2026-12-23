@@ -247,6 +247,102 @@ test "point evidence is left out when the event isn't a touch" {
     assert text.contains("tick, tick 2\n") && !text.contains("at point")
 }
 
+priv fn found_failure() -> SearchResult fails { Problem } {
+    SearchResult {
+        stats:Exploration {
+            seed:4, trials:1000, completed:6, events:240, commands:31, failing_seed:9, original:57, reduced:3
+        },
+        failure:.Some(fixture("wrong-target", rend.View { width:390, height:844 })?)
+    }
+}
+
+test "explore reports the reduced failure apart from the search" {
+    let out = explore_output(.Faulty, found_failure()?, "")?
+    assert !out.ok && out.code == "assertion_failed" && out.file == ""
+    assert out.first_failure == 3 && out.expected == 2 && out.actual == 1
+    assert out.next == "./rend explore --seed 9 --trials 1 --rule faulty --save seed-9.rendcase"
+    let text = explore_text(out)
+    for part in [
+        "Event 3 of the reduced case sent a command for A (1) instead of B (2)",
+        "6 different seeds, each played once, starting at 4\n", "240 events, 31 commands\n",
+        "seed 9, 57 events\n", "reduced       3 events\n"
+    ] {
+        assert text.contains(part)
+    }
+    assert !text.contains("saved")
+    let saved = explore_output(.Faulty, found_failure()?, "my bug.rendcase")?
+    assert saved.file == "my bug.rendcase"
+    assert saved.next == "./rend replay 'my bug.rendcase' --explain"
+    assert explore_text(saved).contains("saved         my bug.rendcase\n")
+}
+
+test "a passing explore suggests seeds it hasn't played" {
+    let stats = Exploration { seed:4294967290, trials:10, completed:10, events:400, commands:52 }
+    let out = explore_output(.Working, SearchResult { stats }, "unused.rendcase")?
+    assert out.ok && out.code == "passed" && out.file == "" && out.first_failure == 0
+    assert out.next == "./rend explore --seed 4 --trials 10 --rule working"
+    assert explore_text(out).contains("10 different seeds, each played once, starting at 4294967290\n")
+}
+
+test "explore JSON keeps its public fields" {
+    let text = std.json.encode(explore_output(.Faulty, found_failure()?, "bug.rendcase")?)
+    for part in [
+        "\"version\":1", "\"ok\":false", "\"code\":\"assertion_failed\"", "\"command\":\"explore\"",
+        "\"game\":\"targets-v1\"", "\"rule\":\"faulty\"", "\"stats\":{\"seed\":4,\"trials\":1000,\"completed\":6",
+        "\"failing_seed\":9", "\"first_failure\":3", "\"expected\":2", "\"actual\":1",
+        "\"file\":\"bug.rendcase\"", "\"next\":\"./rend replay bug.rendcase --explain\""
+    ] {
+        assert text.contains(part)
+    }
+}
+
+test "a passing explore writes nothing but its answer" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["explore", "--trials", "5", "--save", "bug.rendcase", "--json"]) == 0
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.lines().len() == 1
+        let out = std.json.decode<ExploreOutput>(text.trim())?
+        assert out.ok && out.file == "" && out.stats.completed == 5
+        assert !std.sys.Fs.exists("bug.rendcase")?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+test "a failure explore finds is saved once and replays" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        let args = ["explore", "--rule", "faulty", "--save", "bug.rendcase", "--json"]
+        assert run_cli(args) == 1
+        let out = std.json.decode<ExploreOutput>(std.sys.Stdio.Capture.stdout_text()?.trim())?
+        assert !out.ok && out.file == "bug.rendcase"
+        let source = std.sys.Fs.read_text("bug.rendcase")?
+        let tape = decode(source)?
+        let r = run(tape, tape.rule, tape.data.count, 1)?
+        assert r.first_failure != 0 && out.first_failure == r.first_failure
+        assert out.expected == r.expected && out.actual == r.actual
+
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(args) == 2
+        let error = std.json.decode<ErrorOutput>(std.sys.Stdio.Capture.stdout_text()?.trim())?
+        assert error.code == "file_exists"
+        assert error.message.contains("Seed ${out.stats.failing_seed} failed")
+        assert error.next == "./rend explore --seed ${out.stats.failing_seed} --trials 1 --rule faulty"
+        assert std.sys.Fs.read_text("bug.rendcase")? == source
+    }
+}
+
+test "a passing retry suggests the built-in tests" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert run_cli(["record", "wrong-target", "bug.rendcase"]) == 0
+        assert run_cli(["record", "matching", "good.rendcase"]) == 0
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["retry", "bug.rendcase"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("Try ./rend test\n")
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_cli(["replay", "good.rendcase"]) == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("Try ./rend inspect good.rendcase\n")
+    }
+}
+
 test "saving never replaces a file" {
     provide { std.sys.MemFs } {
         save_case("a.rendcase", "first")?

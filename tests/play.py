@@ -291,6 +291,32 @@ def check_injected_failure(rend):
            changed_field="command.target", before=A, after=B, withheld=1, server_result="unverified")
 
 
+def check_explore(rend):
+    """Discover an incident from scratch and replay its reduced case in a separate process."""
+    good = expect(rend.cli("explore", "--seed", "4294967293", "--trials", "2500", "--save", "clean.rendcase"),
+                  ok=True, code="passed", first_failure=0, file="")
+    expect(good["stats"], completed=2500, trials=2500, seed=4294967293)
+    check(good["stats"]["commands"] > 0, "no trial sent a command")
+    check(not (rend.folder / "clean.rendcase").exists(), "a passing run wrote a case")
+
+    case = "found.rendcase"
+    options = ("explore", "--rule", "faulty", "--seed", "42")
+    failed = expect(rend.cli(*options, "--save", case, status=1), ok=False, code="assertion_failed",
+                    first_failure=3, expected=B, actual=A, file=case)
+    expect(failed["stats"], completed=1, failing_seed=42, original=8, reduced=3)
+    original = (rend.folder / case).read_bytes()
+    expect(rend.cli(*options, "--trials", "1", "--save", "again.rendcase", status=1), code="assertion_failed")
+    check(original == (rend.folder / "again.rendcase").read_bytes(), "same seed wrote a different incident")
+    expect(rend.cli(*options, "--save", case, status=2), code="file_exists", ok=False)
+    check(original == (rend.folder / case).read_bytes(), "replaced the original incident")
+    expect(rend.cli("explain", case), code="failure_found", count=3, kind="up",
+           first_failure=3, top_at_point=B, activated=B, expected=B, actual=A)
+    expect(rend.cli("replay", case), ok=True, code="reproduced", assertion_passed=False)
+    expect(rend.cli("retry", case, "--candidate", "faulty", status=1), ok=False, code="assertion_failed")
+    expect(rend.cli("retry", case, "--repeat", "100"), ok=True, assertion_passed=True, repeats=100,
+           first_change=3, changed_field="command.target", before=A, after=B, server_result="unverified")
+
+
 def check_corruption(rend):
     rend.cli("record", "wrong-target", "original.rendcase")
     text = (rend.folder / "original.rendcase").read_text()
@@ -470,6 +496,7 @@ def main():
                     run(step, game)
                 run(check_save_and_replay, game, rend)
             run(check_injected_failure, rend)
+            run(check_explore, rend)
             run(check_corruption, rend)
             run(check_warm_retries, rend)
             run(check_parallel_agents, rend)

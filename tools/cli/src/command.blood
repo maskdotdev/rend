@@ -1,15 +1,16 @@
 namespace driver
 
 @derive(Copy, Eq)
-pub enum Verb { Help, Demo, Test, Bench, Record, Replay, Retry, Explain, Inspect, Step, Seek, Play }
+pub enum Verb { Help, Demo, Test, Bench, Record, Replay, Retry, Explain, Inspect, Step, Seek, Play, Explore }
 
 pub struct Invocation {
     verb:Verb = .Help, topic:Verb = .Help, json:bool = false, explain:bool = false,
     fixture:str = "", file:str = "", cursor:Option<u32> = .None, repeats:u32 = 1,
+    seed:u32 = 0, trials:u32 = 1000,
     rule:targets.Rule = .Working, view:rend.View = rend.View { width:390, height:844 }
 }
 
-/// `default` is empty for a switch that is off until you pass it.
+/// `default` is empty for an option that is off until you pass it.
 @derive(std.Json)
 pub struct HelpOption { flag:str, @std.Json(omit_empty) default:str, summary:str }
 
@@ -21,7 +22,7 @@ pub struct HelpRequest { line:str, summary:str }
 pub struct Refusal { code:str, message:str, next:str }
 
 pub fn all_verbs() -> Vec<Verb> {
-    [.Demo, .Record, .Replay, .Explain, .Retry, .Inspect, .Step, .Seek, .Play, .Test, .Bench, .Help]
+    [.Demo, .Record, .Replay, .Explain, .Retry, .Inspect, .Step, .Seek, .Play, .Explore, .Test, .Bench, .Help]
 }
 
 pub fn fixture_names() -> Vec<str> {
@@ -32,7 +33,7 @@ pub fn Verb.label(v:Verb) -> str {
     match v {
         .Help => "help", .Demo => "demo", .Test => "test", .Bench => "bench", .Record => "record", .Replay => "replay",
         .Retry => "retry", .Explain => "explain", .Inspect => "inspect", .Step => "step",
-        .Seek => "seek", .Play => "play",
+        .Seek => "seek", .Play => "play", .Explore => "explore",
     }
 }
 
@@ -50,6 +51,7 @@ pub fn Verb.usage(v:Verb) -> str {
         .Step => "./rend step FILE [--from N] [--json]",
         .Seek => "./rend seek FILE N [--json]",
         .Play => "./rend play [--rule working|faulty] [--width 390] [--height 844] [--scale 1]",
+        .Explore => "./rend explore [--seed N] [--trials N] [--rule working|faulty] [--save FILE] [--json]",
     }
 }
 
@@ -67,12 +69,18 @@ pub fn Verb.summary(v:Verb) -> str {
         .Step => "Advance one event from N (default: 0) and show the result",
         .Seek => "Jump to the state after N events",
         .Play => "Drive a live session from this terminal",
+        .Explore => "Play many different games and shrink the first failure",
     }
 }
 
 pub fn Verb.options(v:Verb) -> Vec<HelpOption> {
     let out: Vec<HelpOption> = []
-    if v == .Play {
+    if v == .Explore {
+        out.push(option("--seed", "0", "First seed, 0 to 4294967295. Each trial uses the next one"))
+        out.push(option("--trials", "1000", "Number of games to play, 1 to 1000000"))
+        out.push(option("--save", "", "Save a failure to a new file ending in .rendcase"))
+    }
+    if v is .Play | .Explore {
         out.push(option("--rule", "working", "Game rule, working or faulty. Faulty sends A when you tap B"))
     }
     if v is .Record | .Play {
@@ -109,6 +117,7 @@ pub fn Verb.examples(v:Verb) -> Vec<str> {
             r#"printf '%s\n' '{"op":"observe"}' '{"op":"tap","target":2}' | ./rend play"#,
             "./rend play --rule faulty",
         ],
+        .Explore => ["./rend explore", "./rend explore --rule faulty --save found.rendcase"],
         _ => [],
     }
 }
@@ -192,6 +201,14 @@ pub fn Verb.notes(v:Verb) -> Vec<str> {
             "A recorded reply is used only if your candidate sent the same command at the same event.",
             "Any other reply is withheld and server_result says unverified, because no server has seen the new command.",
         ],
+        .Explore => [
+            "Each trial plays its own seed from a new world. The same seed always plays the same game.",
+            "Trials try different input. Use retry with --repeat to check that one case never varies.",
+            "Explore stops at the first failure and shrinks it to a shorter case that still fails.",
+            "It exits 0 with code passed when no trial fails, and 1 with code assertion_failed when one does.",
+            "In JSON, stats describes the search. The first_failure, expected and actual describe the reduced case.",
+            "Nothing is saved unless you pass --save and a trial fails. Rend never replaces a file.",
+        ],
         .Explain => [
             "For a touch, at point shows what was under it in the last frame that reached the screen.",
             "In JSON, under_point lists those regions with the topmost last. It's empty for a miss.",
@@ -269,7 +286,10 @@ priv fn Verb.accepts(v:Verb, flag:str) -> bool {
         "--width" => v is .Record | .Play,
         "--height" => v is .Record | .Play,
         "--scale" => v is .Record | .Play,
-        "--rule" => v == .Play,
+        "--rule" => v is .Play | .Explore,
+        "--seed" => v == .Explore,
+        "--trials" => v == .Explore,
+        "--save" => v == .Explore,
         "--candidate" => v == .Retry,
         "--repeat" => v is .Replay | .Retry,
         "--until" => v == .Replay,
@@ -289,6 +309,15 @@ priv fn set_option(mut out:Invocation, flag:str, value:str) fails { Refusal } {
         out.rule = rule
     } else if flag == "--repeat" {
         out.repeats = parse_count(verb, flag, value, 1, 10000)?
+    } else if flag == "--seed" {
+        out.seed = parse_count(verb, flag, value, 0, 4294967295)?
+    } else if flag == "--trials" {
+        out.trials = parse_count(verb, flag, value, 1, 1000000)?
+    } else if flag == "--save" {
+        if !is_case_path(value) {
+            fail refusal(verb, "invalid_path", "`--save` needs a file name that ends in `.rendcase` and doesn't start with `-`, not `$value`.")
+        }
+        out.file = value.clone()
     } else if flag == "--width" {
         out.view.width = parse_count(verb, flag, value, 0, 4294967295)?
     } else if flag == "--height" {
@@ -306,7 +335,7 @@ priv fn set_words(mut out:Invocation, words:[str]) fails { Refusal } {
         .Help => (0u64, 1u64),
         .Record | .Seek => (2u64, 2u64),
         .Replay | .Retry | .Explain | .Inspect | .Step => (1u64, 1u64),
-        .Demo | .Test | .Bench | .Play => (0u64, 0u64),
+        .Demo | .Test | .Bench | .Play | .Explore => (0u64, 0u64),
     }
     if words.len() < least {
         fail refusal(verb, "missing_argument", "`${verb.label()}` needs more information.")
@@ -328,6 +357,11 @@ priv fn set_words(mut out:Invocation, words:[str]) fails { Refusal } {
         out.file = words[0].clone()
         if verb == .Seek { out.cursor = .Some(parse_count(verb, "N", words[1], 0, MAX_CASE_EVENTS)?) }
     }
+}
+
+/// Replay would read a path with a leading `-` as an option.
+priv fn is_case_path(path:str) -> bool {
+    path.ends_with(".rendcase") && path != ".rendcase" && !path.ends_with("/.rendcase") && !path.starts_with("-")
 }
 
 priv fn parse_count(verb:Verb, name:str, value:str, least:u64, most:u64) -> u32 fails { Refusal } {

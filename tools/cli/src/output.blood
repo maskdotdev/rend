@@ -65,6 +65,14 @@ pub struct DemoOutput {
     version:u32 = 1, ok:bool, code:str, command:str = "demo", game:str,
     replay:RunOutput, retry:RunOutput, detail:str, next:str
 }
+/// `stats` describes the search. `first_failure`, `expected` and `actual` come from running
+/// the reduced case. `file` is empty unless that case was saved.
+@derive(std.Json)
+pub struct ExploreOutput {
+    version:u32 = 1, ok:bool = true, code:str = "passed", command:str = "explore",
+    game:str = "targets-v1", rule:str, stats:Exploration,
+    first_failure:u32 = 0, expected:u32 = 0, actual:u32 = 0, file:str = "", next:str
+}
 
 pub fn control_label(id:u32) -> str {
     match id { 0 => "nothing", 1 => "A (1)", 2 => "B (2)", 3 => "panel (3)", _ => "control $id" }
@@ -122,6 +130,7 @@ pub fn help_text(topic:Verb) -> str {
     out.push("  ./rend replay bug.rendcase --explain\n")
     out.push("  ./rend retry bug.rendcase --candidate working --repeat 100\n\n")
     out.push("Play it yourself\n  ./rend play --help\n\n")
+    out.push("Look for new bugs\n  ./rend explore --save found.rendcase\n\n")
     out.push("Commands\n")
     for verb in all_verbs() { push_field(mut out, verb.label(), verb.summary()) }
     out.push("\nAvailable fixtures\n  ${std.text.join(fixture_names(), ", ")}\n\n")
@@ -384,6 +393,50 @@ priv fn input_text(a:Action) -> str {
         "reply" => "reply to request ${a.request} for ${control_label(a.target)}, tick ${a.tick}",
         _ => "${a.kind}, tick ${a.tick}",
     }
+}
+
+/// `file` is where a failure will be saved, or empty to leave it unsaved.
+pub fn explore_output(rule:targets.Rule, found:SearchResult, file:str) -> ExploreOutput fails { Problem } {
+    let stats = found.stats
+    if found.failure is .Some(tape) {
+        let r = run(tape, rule, tape.data.count, 1)?
+        if r.first_failure == 0 { fail Problem { code:"diverged" } }
+        let seed = stats.failing_seed
+        let next = if file.is_empty() {
+            "./rend explore --seed $seed --trials 1 --rule ${rule.label()} --save seed-$seed.rendcase"
+        } else {
+            "./rend replay ${shell_path(file)} --explain"
+        }
+        return ExploreOutput {
+            ok:false, code:"assertion_failed", game:tape.data.game.clone(), rule:rule.label(), stats,
+            first_failure:r.first_failure, expected:r.expected, actual:r.actual, file:file.clone(), next
+        }
+    }
+    let unplayed = stats.seed.wrapping_add(stats.trials)
+    ExploreOutput {
+        rule:rule.label(), stats,
+        next:"./rend explore --seed $unplayed --trials ${stats.trials} --rule ${rule.label()}"
+    }
+}
+
+pub fn explore_text(e:ExploreOutput) -> str {
+    let s = e.stats
+    let out = if e.ok {
+        "Passed. Every command went to the expected target.\n\n"
+    } else {
+        "Failed. Event ${e.first_failure} of the reduced case ${wrong_command(e.expected, e.actual)}.\n\n"
+    }
+    push_field(mut out, "rule", e.rule)
+    let seeds = if s.completed == 1 { "1 seed, played once" } else { "${s.completed} different seeds, each played once" }
+    push_field(mut out, "coverage", "$seeds, starting at ${s.seed}")
+    push_field(mut out, "played", "${s.events} events, ${s.commands} commands")
+    if !e.ok {
+        push_field(mut out, "found", "seed ${s.failing_seed}, ${s.original} events")
+        push_field(mut out, "reduced", "${s.reduced} events")
+        if !e.file.is_empty() { push_field(mut out, "saved", e.file) }
+    }
+    push_next(mut out, e.next)
+    out
 }
 
 pub fn test_text(t:TestOutput) -> str {

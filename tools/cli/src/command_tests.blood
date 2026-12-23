@@ -75,6 +75,7 @@ test "help lists exactly the options each command accepts" {
     let flags: Vec<str> = [
         "--json", "--width", "--height", "--scale", "--rule", "--candidate",
         "--repeat", "--until", "--explain", "--at", "--from",
+        "--seed", "--trials", "--save",
     ]
     for verb in all_verbs() {
         let listed = [option.flag.clone() for option in verb.options()]
@@ -101,6 +102,39 @@ test "documented defaults match the parser" {
     for option in Verb.Retry.options() {
         if option.flag == "--candidate" { assert option.default == retry.rule.label() }
         if option.flag == "--repeat" { assert option.default == "${retry.repeats}" }
+    }
+    let search = parse_args(["explore"])?
+    assert search.seed == 0 && search.trials == 1000 && search.rule == .Working && search.file == ""
+    for option in Verb.Explore.options() {
+        if option.flag == "--seed" { assert option.default == "${search.seed}" }
+        if option.flag == "--trials" { assert option.default == "${search.trials}" }
+        if option.flag == "--rule" { assert option.default == search.rule.label() }
+    }
+}
+
+test "explore options are bounded" {
+    let call = parse_args([
+        "explore", "--save", "my bugs/a.rendcase", "--rule", "faulty", "--trials", "1000000", "--json",
+        "--seed", "4294967295"
+    ])?
+    assert call.verb == .Explore && call.seed == 4294967295 && call.trials == 1000000
+    assert call.rule == .Faulty && call.json && call.file == "my bugs/a.rendcase"
+    assert refused_code(["explore", "--trials", "1"]) == "accepted"
+    assert refused_code(["explore", "--trials", "0"]) == "out_of_range"
+    assert refused_code(["explore", "--trials", "1000001"]) == "out_of_range"
+    assert refused_code(["explore", "--seed", "4294967296"]) == "out_of_range"
+    assert refused_code(["explore", "--seed", "-1"]) == "invalid_number"
+    assert refused_code(["explore", "--rule", "maybe"]) == "invalid_rule"
+    assert refused_code(["explore", "--save"]) == "missing_value"
+    assert refused_code(["explore", "a.rendcase"]) == "extra_argument"
+}
+
+test "explore saves only to a named case file" {
+    for bad in ["", "bug", "bug.json", "bug.rendcase/", "bug.RENDCASE", ".rendcase", "bugs/.rendcase", "-bug.rendcase"] {
+        assert refused_code(["explore", "--save", bad.clone()]) == "invalid_path"
+    }
+    for good in ["bug.rendcase", "./-bug.rendcase", "/tmp/a b.rendcase"] {
+        assert refused_code(["explore", "--save", good.clone()]) == "accepted"
     }
 }
 

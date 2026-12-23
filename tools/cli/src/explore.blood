@@ -1,0 +1,289 @@
+namespace driver
+
+/// A trial plays the game from a new world. Count every attempted trial through the first failure.
+/// `events` counts actual events stepped during exploration before shrinking, `commands` counts requests emitted.
+/// Each seed starts a new deterministic trial. `failing_seed` is meaningful only when there is a failure.
+/// Original and reduced lengths count events, including presentation.
+@derive(Copy, std.Json)
+pub struct Exploration {
+    seed: u32, trials: u32, completed: u32 = 0, events: u64 = 0, commands: u64 = 0,
+    failing_seed: u32 = 0, original: u32 = 0, reduced: u32 = 0
+}
+
+pub struct SearchResult { stats: Exploration, failure: Option<Tape> = .None }
+
+const MAX_TRIALS: u32 = 1000000
+
+// Every size shows both controls whole. The third fits them exactly.
+const TRIAL_SIZES: [rend.View; 4] = [
+    rend.View { width: 390, height: 844 }, rend.View { width: 844, height: 390 },
+    rend.View { width: 200, height: 320 }, rend.View { width: 1280, height: 720 },
+]
+
+/// What happens during a tap. `Twist.completes` says which ones still count.
+@derive(Copy, Eq)
+priv enum Twist { Plain, Dropped, StaleUp, OtherFinger, Slip, Covered, Suspended, Cancelled, StaleDown }
+
+const TWISTS: [Twist; 9] = [
+    .Plain, .Dropped, .StaleUp, .OtherFinger, .Slip, .Covered, .Suspended, .Cancelled, .StaleDown
+]
+
+/// The connection during a tap. `Blip` is lost and restored mid-press. `Waiting` still owes
+/// a reply to an earlier tap, and `Rejoined` also reconnects before this one.
+@derive(Copy, Eq)
+priv enum Link { Online, Blip, Offline, Waiting, Rejoined }
+
+const LINKS: [Link; 5] = [.Online, .Blip, .Offline, .Waiting, .Rejoined]
+
+/// A physical pixel.
+@derive(Copy, Eq)
+priv struct Spot { x: u32, y: u32 }
+
+/// One tap on `target`. `press` and `release` are on it, `other` is on the other control.
+/// A gesture starts and ends online, uncovered and with no reply due, so removing one
+/// never changes what the rest should send.
+@derive(Copy, Eq)
+priv struct Gesture {
+    target: u32, twist: Twist, link: Link, finger: u32, delay: u32,
+    press: Spot, release: Spot, other: Spot
+}
+
+priv struct Trial { view: rend.View, gestures: Vec<Gesture> }
+
+/// A trial written out as events, each with the command it should send.
+struct TrialScript {
+    view: rend.View, events: Vec<targets.Event>, expected: Vec<u32>,
+    frame: u32 = 0, shown: u32 = 0, tick: u32 = 0, requests: u32 = 0
+}
+
+/// `expected` and `actual` are the commands at the last event played. They differ on a failure.
+@derive(Copy, Eq)
+priv struct Attempt { played: u32 = 0, commands: u32 = 0, expected: u32 = 0, actual: u32 = 0 }
+
+/// `trials` ranges from 1 to 1,000,000, start seed supports all u32 values with wrapping successors.
+pub fn explore(rule: targets.Rule, seed: u32, trials: u32) -> SearchResult fails { Problem } {
+    if trials == 0 || trials > MAX_TRIALS { fail Problem { code: "out_of_range" } }
+    let stats = Exploration { seed, trials }
+    let script = TrialScript.new()
+    for i in 0..trials {
+        let trial_seed = seed.wrapping_add(i)
+        let trial = deal(trial_seed)
+        let found = script.attempt(trial, rule)?
+        stats.completed += 1
+        stats.events += found.played.to_u64()
+        stats.commands += found.commands.to_u64()
+        if found.expected != found.actual {
+            let smallest = reduce(mut script, move trial, found, rule)?
+            stats.failing_seed = trial_seed
+            stats.original = found.played
+            stats.reduced = script.attempt(smallest, rule)?.played
+            let count = stats.reduced.to_u64()
+            let tape = capture(script.view, script.events[0..count], script.expected[0..count], rule)?
+            return SearchResult { stats, failure: .Some(move tape) }
+        }
+    }
+    SearchResult { stats }
+}
+
+/// Keeps any simpler trial that reaches the same wrong command in fewer events.
+priv fn reduce(mut script: TrialScript, move trial: Trial, found: Attempt, rule: targets.Rule) -> Trial fails { Problem } {
+    let best = move trial
+    let shortest = found.played
+    let searching = true
+    while searching {
+        searching = false
+        for simpler in move best.simpler() {
+            let again = script.attempt(simpler, rule)?
+            if again.played < shortest && again.expected == found.expected && again.actual == found.actual {
+                best = move simpler
+                shortest = again.played
+                searching = true
+                break
+            }
+        }
+    }
+    best
+}
+
+/// Trials with one gesture removed, or with one gesture's complication removed.
+priv fn Trial.simpler(t: Trial) -> Vec<Trial> {
+    let all = Vec.new<Trial>()
+    for i in 0..t.gestures.len() {
+        let fewer = Vec.new<Gesture>()
+        for j in 0..t.gestures.len() { if j != i { fewer.push(t.gestures[j]) } }
+        all.push(Trial { view: t.view, gestures: move fewer })
+    }
+    for i in 0..t.gestures.len() {
+        let g = t.gestures[i]
+        for plainer in [
+            Gesture { twist: .Plain, ..g }, Gesture { link: .Online, ..g }, Gesture { link: .Waiting, ..g }
+        ] {
+            let gestures = t.gestures.clone()
+            gestures[i] = plainer
+            all.push(Trial { view: t.view, gestures: move gestures })
+        }
+    }
+    all
+}
+
+/// Whether the player meant this tap to go through, as far as touch is concerned.
+priv fn Twist.completes(t: Twist) -> bool { t is .Plain | .Dropped | .StaleUp | .OtherFinger }
+
+fn TrialScript.new() -> TrialScript {
+    TrialScript { view: TRIAL_SIZES[0], events: Vec.new<targets.Event>(), expected: Vec.new<u32>() }
+}
+
+fn TrialScript.attempt(mut p: TrialScript, trial: Trial, rule: targets.Rule) -> Attempt fails { Problem } {
+    p.write(trial)
+    p.run(rule)?
+}
+
+/// Plays from a new world and stops at the first wrong command.
+fn TrialScript.run(p: TrialScript, rule: targets.Rule) -> Attempt fails { Problem } {
+    let world = targets.open(p.view)
+    let seen = Attempt {}
+    for i in 0..p.events.len() {
+        let step = world.step(p.events[i], rule)
+        seen.played += 1
+        // Every written event is legal, so a refusal is a broken game and not a passing trial.
+        match step.status {
+            .BadTime => fail Problem { code: "bad_time", cursor: seen.played },
+            .BadEvent => fail Problem { code: "bad_event", cursor: seen.played },
+            .BadReply => fail Problem { code: "bad_reply", cursor: seen.played },
+            .Ok | .Offline | .Pending => {}
+        }
+        if step.request != 0 { seen.commands += 1 }
+        if step.target != p.expected[i] {
+            seen.expected = p.expected[i]
+            seen.actual = step.target
+            break
+        }
+    }
+    seen
+}
+
+fn TrialScript.write(mut p: TrialScript, trial: Trial) {
+    p.view = trial.view
+    p.events.clear()
+    p.expected.clear()
+    p.frame = 0
+    p.tick = 0
+    p.requests = 0
+    p.present(false)
+    for g in trial.gestures { p.gesture(g) }
+}
+
+priv fn TrialScript.gesture(mut p: TrialScript, g: Gesture) {
+    let other = targets.A + targets.B - g.target
+    let owed = g.link is .Waiting | .Rejoined
+    if owed {
+        p.touch(.Down, g.finger, g.other, p.shown)
+        p.touch(.Up, g.finger, g.other, p.shown, other)
+    }
+    if g.link is .Offline | .Rejoined { p.signal(.Disconnect) }
+    if g.link == .Rejoined { p.signal(.Reconnect) }
+
+    let old = p.shown
+    if g.twist == .StaleDown { p.present(false) }
+    p.touch(.Down, g.finger, g.press, old)
+    if g.link == .Blip {
+        p.signal(.Disconnect)
+        p.signal(.Reconnect)
+    }
+    match g.twist {
+        .Plain | .Slip | .StaleDown => {},
+        .Dropped => p.drop_modal(),
+        .StaleUp => {
+            p.present(false)
+            p.touch(.Up, g.finger, g.release, old)
+        },
+        .OtherFinger => p.touch(.Up, g.finger + 1, g.release, old),
+        .Covered => p.present(true),
+        .Suspended => {
+            p.signal(.Suspend)
+            p.signal(.Resume)
+        },
+        .Cancelled => p.signal(.Cancel),
+    }
+    let sends = g.twist.completes() && g.link is .Online | .Blip
+    let lifted = if g.twist == .Slip { g.other } else { g.release }
+    p.touch(.Up, g.finger, lifted, p.shown, if sends { g.target } else { 0 })
+
+    if g.twist == .Covered {
+        // A whole tap on the panel sends nothing either.
+        p.touch(.Down, g.finger, g.press, p.shown)
+        p.touch(.Up, g.finger, g.release, p.shown)
+        p.present(false)
+    }
+    if g.link == .Offline { p.signal(.Reconnect) }
+    if owed { p.reply(other, g.delay) } else if sends { p.reply(g.target, g.delay) }
+}
+
+priv fn TrialScript.add(mut p: TrialScript, event: targets.Event, target: u32 = 0) {
+    p.tick += 1
+    p.events.push(targets.Event { tick: p.tick, ..event })
+    p.expected.push(target)
+}
+
+priv fn TrialScript.signal(mut p: TrialScript, kind: targets.Kind) { p.add(targets.Event { tick: 0, kind }) }
+
+priv fn TrialScript.present(mut p: TrialScript, modal: bool) {
+    p.frame += 1
+    p.shown = p.frame
+    p.add(targets.Event { tick: 0, kind: .Present, frame: p.frame, modal })
+}
+
+/// The dropped frame uses up its number, but the old one stays on screen.
+priv fn TrialScript.drop_modal(mut p: TrialScript) {
+    p.frame += 1
+    p.add(targets.Event { tick: 0, kind: .Drop, frame: p.frame, modal: true })
+}
+
+priv fn TrialScript.touch(mut p: TrialScript, kind: targets.Kind, finger: u32, at: Spot, frame: u32, target: u32 = 0) {
+    p.add(targets.Event { tick: 0, kind, frame, pointer: finger, x: at.x, y: at.y }, target)
+}
+
+priv fn TrialScript.reply(mut p: TrialScript, target: u32, delay: u32) {
+    p.tick += delay
+    p.requests += 1
+    p.add(targets.Event { tick: 0, kind: .Reply, request: p.requests, target })
+}
+
+priv fn deal(seed: u32) -> Trial {
+    let dice = Dice { state: seed.to_u64() }
+    let size = TRIAL_SIZES[dice.below(4).to_u64()]
+    let view = rend.View { scale: 1 + dice.below(8), ..size }
+    let count = 2 + dice.below(4)
+    let gestures = Vec.with_capacity<Gesture>(count.to_u64())
+    for _ in 0..count {
+        let target = if dice.below(2) == 0 { targets.A } else { targets.B }
+        let other = targets.A + targets.B - target
+        gestures.push(Gesture {
+            target, twist: TWISTS[dice.below(9).to_u64()], link: LINKS[dice.below(5).to_u64()],
+            finger: 1 + dice.below(10), delay: dice.below(120),
+            press: dice.spot(target, view.scale), release: dice.spot(target, view.scale),
+            other: dice.spot(other, view.scale)
+        })
+    }
+    Trial { view, gestures: move gestures }
+}
+
+/// SplitMix64, which gives unrelated trials for neighbouring seeds.
+priv struct Dice { state: u64 }
+
+@overflow(wrap)
+priv fn Dice.below(mut d: Dice, limit: u32) -> u32 {
+    d.state += 0x9e3779b97f4a7c15
+    let z = d.state
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+    ((z ^ (z >> 31)) % limit.to_u64()).to_u32()
+}
+
+/// Any physical pixel where a touch means `target`. A shows only left of the overlap, so
+/// about half of B's pixels lie over A.
+priv fn Dice.spot(mut d: Dice, target: u32, scale: u32) -> Spot {
+    let left = if target == targets.A { 80u32 } else { 120 }
+    let width = if target == targets.A { 40u32 } else { 80 }
+    Spot { x: left * scale + d.below(width * scale), y: 240 * scale + d.below(80 * scale) }
+}

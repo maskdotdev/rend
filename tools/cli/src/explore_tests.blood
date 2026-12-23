@@ -1,0 +1,228 @@
+namespace driver
+
+priv fn explore_problem(rule: targets.Rule, seed: u32, trials: u32) -> str {
+    try { let _ = explore(rule, seed, trials)?; "none" } catch { Problem { code, .. } => code }
+}
+
+priv fn gesture_on(target: u32, twist: Twist, link: Link) -> Gesture {
+    let a = Spot { x: 199, y: 480 }
+    let b = Spot { x: 240, y: 639 }
+    let own = if target == targets.A { a } else { b }
+    let other = if target == targets.A { b } else { a }
+    Gesture { target, twist, link, finger: 3, delay: 50, press: own, release: own, other }
+}
+
+priv fn trial_of(gestures: [Gesture]) -> Trial {
+    Trial { view: rend.View { width: 200, height: 320, scale: 2 }, gestures: gestures.to_vec() }
+}
+
+test "the working game passes every trial" {
+    let r = explore(.Working, 1, 3000)?
+    assert r.failure.is_none()
+    assert r.stats.completed == 3000
+    assert r.stats.events > 3000 * 10
+    assert r.stats.commands > 3000
+    assert r.stats.failing_seed == 0
+    assert r.stats.original == 0
+    assert r.stats.reduced == 0
+}
+
+test "every twist and link does to a tap what a player would expect" {
+    let script = TrialScript.new()
+    for target in [targets.A, targets.B] {
+        for twist in TWISTS {
+            for link in LINKS {
+                let trial = trial_of([gesture_on(target, twist, link)])
+                let seen = script.attempt(trial, .Working)?
+                assert seen.expected == seen.actual
+                assert seen.played.to_u64() == script.events.len()
+
+                let tape = capture(script.view, script.events, script.expected, .Working)?
+                let own = 0u32
+                let earlier = 0u32
+                for row in tape.data.rows {
+                    if row.target == target { own += 1 } else if row.target != 0 { earlier += 1 }
+                }
+                let kept = twist is .Plain | .Dropped | .StaleUp | .OtherFinger
+                assert own == (if kept && link is .Online | .Blip { 1u32 } else { 0 })
+                assert earlier == (if link is .Waiting | .Rejoined { 1u32 } else { 0 })
+
+                // Each twist must really reach the behaviour it is named for.
+                let reason = match twist {
+                    .Plain => "activated", .Dropped => "dropped", .StaleUp | .StaleDown => "stale",
+                    .OtherFinger => "busy", .Covered => "blocked", .Slip | .Cancelled => "cancelled",
+                    .Suspended => "suspended",
+                }
+                let status = match link {
+                    .Online | .Blip => "ok", .Offline => "offline", .Waiting | .Rejoined => "pending",
+                }
+                let reason_seen = false
+                let status_seen = false
+                for row in tape.data.rows {
+                    if row.reason == reason { reason_seen = true }
+                    if row.status == status { status_seen = true }
+                }
+                assert reason_seen
+                assert status_seen == (kept || status == "ok")
+
+                let world = tape.data.checkpoints[tape.data.checkpoints.len() - 1].world.clone()
+                assert world.connected
+                assert !world.ui.suspended
+                assert world.ui.held == 0
+                assert world.pending == 0
+                assert world.ui.regions.len() == 2
+            }
+        }
+    }
+}
+
+test "seeds cover every combination, scale and size with touches on the right control" {
+    let combinations = Set.new<u32>()
+    let views = Set.new<u32>()
+    let overlaps = 0u32
+    let bare = 0u32
+    for seed in 0u32..1500 {
+        let trial = deal(seed)
+        assert trial.gestures.len() >= 2
+        assert trial.gestures.len() <= 5
+        let _ = views.insert(trial.view.width * 10 + trial.view.scale)
+        let world = targets.open(trial.view)
+        let _ = world.step(targets.Event { tick: 1, kind: .Present, frame: 1 }, .Working)
+        for g in trial.gestures {
+            let twist = 0u32
+            for t in TWISTS { if t == g.twist { break }; twist += 1 }
+            let link = 0u32
+            for l in LINKS { if l == g.link { break }; link += 1 }
+            let _ = combinations.insert(g.target * 100 + twist * 10 + link)
+            assert world.ui.hit(g.press.x, g.press.y) == g.target
+            assert world.ui.hit(g.release.x, g.release.y) == g.target
+            assert world.ui.hit(g.other.x, g.other.y) == targets.A + targets.B - g.target
+            if g.target == targets.B {
+                if g.press.x / trial.view.scale < 160 { overlaps += 1 } else { bare += 1 }
+            }
+        }
+    }
+    assert combinations.len() == 2 * 9 * 5
+    assert views.len() == 4 * 8
+    assert overlaps > 500
+    assert bare > 500
+}
+
+test "a wrong target becomes a three event case that a fix passes 100 times" {
+    for seed in [0u32, 1, 77, 0xfffffffe, 0xffffffff] {
+        let r = explore(.Faulty, seed, 200)?
+        let .Some(tape) = r.failure else { assert false; return }
+        assert r.stats.reduced == 3
+        assert r.stats.original >= 3
+        assert r.stats.events >= r.stats.original.to_u64()
+        assert tape.data.count == 3
+        assert tape.events[0].kind == .Present
+        assert tape.events[1].kind == .Down
+        assert tape.events[2].kind == .Up
+
+        let saved = decode(encode(tape))?
+        let red = run(saved, .Faulty, 3, 1)?
+        assert red.first_failure == 3
+        assert red.expected == targets.B
+        assert red.actual == targets.A
+        assert red.first_change == 0
+        let fixed = run(saved, .Working, 3, 100)?
+        assert fixed.repeats == 100
+        assert fixed.first_failure == 0
+        assert fixed.first_change == 3
+        assert fixed.commands == 1
+    }
+}
+
+test "the failing seed alone finds the same case" {
+    // Start on a seed that passes, so the search has to move on to a different one.
+    let start = 0u32
+    while explore(.Faulty, start, 1)?.failure.is_some() { start += 1 }
+    let found = explore(.Faulty, start, 200)?
+    assert found.stats.completed > 1
+    assert found.stats.failing_seed == start + found.stats.completed - 1
+    let again = explore(.Faulty, found.stats.failing_seed, 1)?
+    assert again.stats.completed == 1
+    assert again.stats.failing_seed == found.stats.failing_seed
+    assert again.stats.original == found.stats.original
+    assert again.stats.reduced == found.stats.reduced
+    let .Some(first) = found.failure else { assert false; return }
+    let .Some(second) = again.failure else { assert false; return }
+    assert encode(first) == encode(second)
+}
+
+test "the faulty game fails exactly the trials that send B" {
+    let script = TrialScript.new()
+    let failures = 0u32
+    for seed in 0u32..100 {
+        script.write(deal(seed))
+        let sends_b = script.expected.contains(targets.B)
+        let r = explore(.Faulty, seed, 1)?
+        assert r.failure.is_some() == sends_b
+        assert r.stats.completed == 1
+        if sends_b { failures += 1 }
+    }
+    assert failures > 0
+    assert failures < 100
+}
+
+test "searches repeat and seeds wrap" {
+    let whole = explore(.Working, 0xffffffff, 3)?
+    assert std.json.encode(whole.stats) == std.json.encode(explore(.Working, 0xffffffff, 3)?.stats)
+    assert whole.stats.completed == 3
+    let events = 0u64
+    let commands = 0u64
+    for seed in [0xffffffffu32, 0, 1] {
+        let one = explore(.Working, seed, 1)?
+        events += one.stats.events
+        commands += one.stats.commands
+    }
+    assert whole.stats.events == events
+    assert whole.stats.commands == commands
+    assert deal(0xffffffff).gestures != deal(0).gestures
+}
+
+test "reduction drops unrelated gestures and complications" {
+    let trial = trial_of([
+        gesture_on(targets.A, .Covered, .Online), gesture_on(targets.A, .Plain, .Online),
+        gesture_on(targets.B, .Suspended, .Offline), gesture_on(targets.B, .StaleUp, .Blip),
+        gesture_on(targets.A, .Slip, .Waiting),
+    ])
+    let script = TrialScript.new()
+    let found = script.attempt(trial, .Faulty)?
+    assert found.expected == targets.B
+    assert found.actual == targets.A
+    assert found.played > 15
+    let smallest = reduce(mut script, move trial, found, .Faulty)?
+    let least = script.attempt(smallest, .Faulty)?
+    assert least.played == 3
+    assert least.expected == found.expected
+    assert least.actual == found.actual
+}
+
+test "a wrong expectation is caught and a refused event is an error" {
+    let script = TrialScript.new()
+    script.write(trial_of([gesture_on(targets.A, .Covered, .Online)]))
+    assert script.run(.Working)?.played.to_u64() == script.events.len()
+    script.expected[3] = targets.A
+    let seen = script.run(.Working)?
+    assert seen.played == 4
+    assert seen.expected == targets.A
+    assert seen.actual == 0
+
+    script.write(trial_of([gesture_on(targets.A, .Plain, .Online)]))
+    script.events[3].request = 9
+    let refused = try { let _ = script.run(.Working)?; Problem { code: "none" } } catch {
+        Problem { code, cursor } => Problem { code, cursor }
+    }
+    assert refused.code == "bad_reply"
+    assert refused.cursor == 4
+}
+
+test "explore checks its trial range" {
+    assert explore_problem(.Working, 0, 0) == "out_of_range"
+    assert explore_problem(.Working, 0, 1000001) == "out_of_range"
+    assert explore_problem(.Faulty, 0, 0xffffffff) == "out_of_range"
+    // Stops at the first failure, so the largest search is quick here.
+    assert explore_problem(.Faulty, 0, 1000000) == "none"
+}
