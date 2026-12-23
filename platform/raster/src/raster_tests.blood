@@ -1,0 +1,260 @@
+namespace raster
+
+// `model` works out each pixel from the shaders in engine/shaders/sprites.* instead of from
+// `Shape`, one 960 by 540 fragment at a time.
+
+const UNTOUCHED: u32 = 0x12345678
+
+priv fn filled(size: u64, value: u32) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(size)
+    for _ in 0..size { words.push(value) }
+    words
+}
+
+@overflow(wrap)
+priv fn noise(seed: u64) -> u32 {
+    let x = (seed + 1) * 0x9e3779b97f4a7c15
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    ((x ^ (x >> 27)) >> 32).to_u32()
+}
+
+/// A third clear, a third opaque, and a third with any alpha.
+priv fn some_palette() -> Vec<u32> {
+    [match i % 3 { 0 => noise(i) & 0xffffff, 1 => noise(i) | BLACK, _ => noise(i) } for i in 0..COLORS]
+}
+
+priv fn some_texels() -> Vec<u8> { [(noise(i + 1000) & 255).to_u8() for i in 0..TEXELS] }
+
+priv fn frame_of(packets: [[u32; 12]]) -> Vec<u32> {
+    let words = filled(HEADER_WORDS, 0)
+    words[COUNT] = packets.len().to_u32()
+    words[STAGE] = 960
+    words[STAGE + 1] = 540
+    for p in packets {
+        for word in p { words.push(word) }
+    }
+    words
+}
+
+/// The whole stage at one texel per pixel, untinted.
+priv fn backdrop() -> [u32; 12] { [1, 4096, 4096, 960, 540, 0, 0, 320, 180, WHITE, 0, 0] }
+
+priv fn channel(color: u32, shift: u32) -> u64 { ((color >> shift) & 255).to_u64() }
+
+/// The packet's color at a stage position in 960 by 540, or `.None` outside it.
+priv fn fragment(p: [u32], x: i64, y: i64, palette: [u32], texels: [u8]) -> Option<u32> {
+    let dx = x + 4096 - p[1].to_i64()
+    let dy = y + 4096 - p[2].to_i64()
+    if dx < 0 || dy < 0 || dx >= p[3].to_i64() || dy >= p[4].to_i64() { return .None }
+    let tint = ((p[9] & 255) << 24) | (p[9] >> 8)
+    if p[0] == 0 { return .Some(tint) }
+    // The center of the fragment, in texels.
+    let column = p[5].to_u64() + (2 * dx.to_u64() + 1) * p[7].to_u64() / (2 * p[3].to_u64())
+    let row = p[6].to_u64() + (2 * dy.to_u64() + 1) * p[8].to_u64() / (2 * p[4].to_u64())
+    let texel = palette[texels[row * 512 + column].to_u64()]
+    let color: u32 = 0
+    for shift in 0..4u32 {
+        let product = (channel(texel, shift * 8) * channel(tint, shift * 8) + 127) / 255
+        color = color | (product.to_u32() << (shift * 8))
+    }
+    .Some(color)
+}
+
+priv fn model_over(color: u32, under: u32) -> u32 {
+    let a = channel(color, 24)
+    let out = BLACK
+    for i in 0..3u32 {
+        let sum = channel(color, i * 8) * a + channel(under, i * 8) * (255 - a) + 127
+        out = out | ((sum / 255).to_u32() << (i * 8))
+    }
+    out
+}
+
+/// Also checks that every 3 by 3 block has one color, or a third of the size would lose something.
+priv fn model(frame: [u32], palette: [u32], texels: [u8]) -> Vec<u32> {
+    let out = filled(PIXELS, BLACK)
+    for i in 0..frame[COUNT].to_u64() {
+        let p = packet(frame, i)
+        for y in 0..180i64 {
+            let below = y * 3 + 4096 - p[2].to_i64()
+            if below < 0 || below >= p[4].to_i64() { continue }
+            for x in 0..320i64 {
+                let color = fragment(p, x * 3, y * 3, palette, texels)
+                assert color == fragment(p, x * 3 + 2, y * 3 + 2, palette, texels)
+                if color is .Some(c) {
+                    let at = (y * 320 + x).to_u64()
+                    out[at] = model_over(c, out[at])
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A valid packet, often across an edge of the stage.
+priv fn some_packet(mut t: std.Tape) -> [u32; 12] {
+    let across: u64 = if t.bool() { 1 } else { t.uint_span(1, 4) }
+    let down: u64 = if t.bool() { 1 } else { t.uint_span(1, 4) }
+    let w = t.uint_span(1, 512 / across)
+    let h = t.uint_span(1, 256 / down)
+    let x = (t.int_span(-100, 330) * 3 + 4096).to_u32()
+    let y = (t.int_span(-100, 190) * 3 + 4096).to_u32()
+    let color = if t.bool() { WHITE } else { noise(t.uint_span(0, 1000000)) }
+    if t.pick(4) == 0 {
+        return [0, x, y, (w * 3).to_u32(), (h * 3).to_u32(), 0, 0, 0, 0, color, 0, 0]
+    }
+    let column = t.uint_span(0, 512 - w).to_u32()
+    let row = t.uint_span(0, 256 - h).to_u32()
+    [1, x, y, (w * across * 3).to_u32(), (h * down * 3).to_u32(), column, row, w.to_u32(), h.to_u32(), color, 0, 0]
+}
+
+test "any valid frame matches the shaders" {
+    let palette = some_palette()
+    let texels = some_texels()
+    verify.property(seed: 8, trials: 60) { mut t =>
+        let packets: Vec<[u32; 12]> = []
+        if t.bool() { packets.push(backdrop()) }
+        for _ in 0..t.uint_span(1, 4) { packets.push(some_packet(mut t)) }
+        let frame = frame_of(packets)
+        let dst = filled(PIXELS, UNTOUCHED)
+        render(frame, palette, texels, mut dst) && dst == model(frame, palette, texels)
+    }
+}
+
+test "blending is exact for every alpha, color and pixel" {
+    let wrong: u64 = 0
+    for a in 0..256u32 {
+        for c in 0..256u32 {
+            for u in 0..256u32 {
+                // Green runs the other way, so a carry between channels would show.
+                let color = (a << 24) | (c << 16) | ((255 - c) << 8) | c
+                let under = BLACK | (u << 16) | ((255 - u) << 8) | u
+                let same = (c * a + u * (255 - a) + 127) / 255
+                let other = ((255 - c) * a + (255 - u) * (255 - a) + 127) / 255
+                if over(color, under) != BLACK | (same << 16) | (other << 8) | same { wrong += 1 }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+test "real Sunskip frames draw from the whole output buffer without allocating" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let input = filled(40, 0)
+    input[0] = 2
+    input[6] = 0xffffffff
+    let frame = filled(12328, UNTOUCHED)
+    let dst = filled(PIXELS, UNTOUCHED)
+    for turn in 0..60u64 {
+        // Let time pass, tapping every fourth turn.
+        input[1] = 8
+        input[2] = match turn % 4 { 0 => 1, 1 => 2, _ => 0 }
+        input[5] = if turn % 4 < 2 { 7 } else { 0 }
+        assert rend.frame<sunskip.Run>(input, mut frame) == 1
+        let before = std.perf.heap_allocs()
+        let drawn = render(frame, palette, texels, mut dst)
+        assert std.perf.heap_allocs() == before
+        assert drawn
+        if turn % 10 == 5 { assert dst == model(frame, palette, texels) }
+        for i in 0..32 { input[8 + i] = frame[i] }
+    }
+}
+
+test "only the stage is written, and what is off it is skipped" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let dst = filled(PIXELS + 9, UNTOUCHED)
+    // Beyond each edge, just touching it, and as far away as a packet can be.
+    let away: [[u32; 12]; 5] = [
+        [0, 4096 - 3, 4096, 3, 540, 0, 0, 0, 0, WHITE, 0, 0],
+        [0, 4096 + 960, 4096, 3, 540, 0, 0, 0, 0, WHITE, 0, 0],
+        [1, 4096, 4096 - 30, 960, 30, 0, 0, 320, 10, WHITE, 0, 0],
+        [1, 1, 1, 1536, 768, 0, 0, 512, 256, WHITE, 0, 0],
+        [1, 8191, 8191, 1536, 768, 0, 0, 512, 256, WHITE, 0, 0],
+    ]
+    assert render(frame_of(away), palette, texels, mut dst)
+    assert dst[..PIXELS] == filled(PIXELS, BLACK)
+    assert dst[PIXELS..] == filled(9, UNTOUCHED)
+}
+
+/// Whether `render` accepts the frame. A refusal must leave the output alone.
+priv fn accepts(frame: [u32], palette: [u32], texels: [u8]) -> bool {
+    let dst = filled(PIXELS, UNTOUCHED)
+    let drawn = render(frame, palette, texels, mut dst)
+    assert drawn || dst == filled(PIXELS, UNTOUCHED)
+    drawn
+}
+
+@derive(Copy)
+priv struct Edit { word: u64, value: u32, ok: bool = false }
+
+/// Changes one word of a frame whose second packet is `p`.
+priv fn check_edits(p: [u32; 12], edits: [Edit]) {
+    let palette = some_palette()
+    let texels = some_texels()
+    for e in edits {
+        let frame = frame_of([backdrop(), p])
+        assert accepts(frame, palette, texels)
+        frame[e.word] = e.value
+        assert accepts(frame, palette, texels) == e.ok
+    }
+}
+
+test "a sprite that is malformed or would need part of a pixel refuses the frame" {
+    let at = HEADER_WORDS + PACKET_WORDS
+    check_edits([1, 4096, 4096, 48, 24, 496, 248, 16, 8, WHITE, 0, 0], [
+        Edit { word: at, value: 2 }, Edit { word: at, value: 0 },
+        Edit { word: at + 1, value: 4097 }, Edit { word: at + 1, value: 4094 }, Edit { word: at + 1, value: 4093, ok: true },
+        Edit { word: at + 1, value: 8194 }, Edit { word: at + 1, value: WHITE },
+        Edit { word: at + 2, value: 4098 }, Edit { word: at + 2, value: 1, ok: true }, Edit { word: at + 2, value: 8194 },
+        Edit { word: at + 3, value: 0 }, Edit { word: at + 3, value: 49 }, Edit { word: at + 3, value: 51 },
+        Edit { word: at + 3, value: 96, ok: true }, Edit { word: at + 3, value: 24 }, Edit { word: at + 3, value: 4128 },
+        Edit { word: at + 4, value: 0 }, Edit { word: at + 4, value: 25 }, Edit { word: at + 4, value: 27 },
+        Edit { word: at + 4, value: 72, ok: true }, Edit { word: at + 4, value: WHITE },
+        Edit { word: at + 5, value: 497 }, Edit { word: at + 5, value: WHITE },
+        Edit { word: at + 6, value: 249 }, Edit { word: at + 6, value: WHITE },
+        Edit { word: at + 7, value: 0 }, Edit { word: at + 7, value: 8, ok: true }, Edit { word: at + 7, value: 513 },
+        Edit { word: at + 8, value: 0 }, Edit { word: at + 8, value: WHITE },
+        Edit { word: at + 9, value: 0, ok: true },
+        Edit { word: at + 10, value: 1 }, Edit { word: at + 11, value: 1 },
+    ])
+}
+
+test "a rectangle has no source" {
+    let at = HEADER_WORDS + PACKET_WORDS
+    check_edits([0, 4096, 4096, 30, 30, 0, 0, 0, 0, 0x11223344, 0, 0], [
+        Edit { word: at + 5, value: 1 }, Edit { word: at + 6, value: 1 }, Edit { word: at + 7, value: 1 },
+        Edit { word: at + 8, value: 1 }, Edit { word: at + 3, value: 33, ok: true }, Edit { word: at + 4, value: 32 },
+    ])
+}
+
+test "the header is checked" {
+    check_edits(backdrop(), [
+        Edit { word: COUNT, value: 0 }, Edit { word: COUNT, value: 1, ok: true }, Edit { word: COUNT, value: 3 },
+        Edit { word: COUNT, value: WHITE }, Edit { word: STAGE, value: 320 }, Edit { word: STAGE + 1, value: 541 },
+    ])
+    let palette = some_palette()
+    let texels = some_texels()
+    let clear: [u32; 12] = [0, 4096, 4096, 3, 3, 0, 0, 0, 0, 0, 0, 0]
+    let packets: Vec<[u32; 12]> = []
+    for _ in 0..1024 { packets.push(clear) }
+    assert accepts(frame_of(packets), palette, texels)
+    packets.push(clear)
+    assert !accepts(frame_of(packets), palette, texels)
+}
+
+test "every buffer length is checked" {
+    let palette = some_palette()
+    let texels = some_texels()
+    let frame = frame_of([backdrop()])
+    for words in [0u64, 32, 33, 39, 40, 51] { assert !accepts(frame[..words], palette, texels) }
+    assert !accepts(frame, palette[..255], texels)
+    assert !accepts(frame, filled(257, WHITE), texels)
+    assert !accepts(frame, palette, texels[..TEXELS - 1])
+    texels.push(0)
+    assert !accepts(frame, palette, texels)
+    let short = filled(PIXELS - 1, UNTOUCHED)
+    assert !render(frame, palette, texels[..TEXELS], mut short)
+    assert short == filled(PIXELS - 1, UNTOUCHED)
+}

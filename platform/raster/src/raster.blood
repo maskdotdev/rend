@@ -1,0 +1,185 @@
+namespace raster
+
+// Draws a sprite game's frame on the CPU, one output pixel for each 3 by 3 block of the 960 by 540
+// stage. It accepts only frames that lose nothing that way. `raster.h` is the C side.
+
+// From docs/preview-protocol.md, with the limits in platform/desktop/frame.c.
+const COUNT: u64 = 32
+const STAGE: u64 = 36
+const HEADER_WORDS: u64 = 40
+const PACKET_WORDS: u64 = 12
+const MAX_PACKETS: u32 = 1024
+const BIAS: i32 = 4096
+const MAX_BIASED: u32 = 8191
+const MAX_SIZE: u32 = 4096
+
+const WIDTH: u64 = 320
+const HEIGHT: u64 = 180
+const PIXELS: u64 = 57600
+const SCALE: u32 = 3
+const ATLAS_W: u32 = 512
+const ATLAS_H: u32 = 256
+const TEXELS: u64 = 131072
+const COLORS: u64 = 256
+
+const BLACK: u32 = 0xff000000
+const WHITE: u32 = 0xffffffff
+
+/// Returns 1, or 0 with `dst` untouched.
+@export("rp_raster")
+pub fn draw(frame: [u32], palette: [u32], texels: [u8], mut dst: [u32]) -> u32 {
+    if render(frame, palette, texels, mut dst) { 1 } else { 0 }
+}
+
+/// Blood cannot call an export, so the tests start here.
+fn render(frame: [u32], palette: [u32], texels: [u8], mut dst: [u32]) -> bool {
+    if palette.len() != COLORS || texels.len() != TEXELS || dst.len() < PIXELS || !valid(frame) { return false }
+    // A `u8` always indexes an array of 256, so the pixel loops need no check for it.
+    let colors: [u32; 256] = [0; 256]
+    for i in 0..COLORS { colors[i] = palette[i] }
+    for i in 0..PIXELS { dst[i] = BLACK }
+    for i in 0..frame[COUNT].to_u64() {
+        if read(packet(frame, i)) is .Some(shape) { shape.paint(colors, texels, mut dst) }
+    }
+    true
+}
+
+fn valid(frame: [u32]) -> bool {
+    if frame.len() < HEADER_WORDS { return false }
+    let count = frame[COUNT]
+    if count == 0 || count > MAX_PACKETS { return false }
+    if frame.len() < HEADER_WORDS + count.to_u64() * PACKET_WORDS { return false }
+    if frame[STAGE] != 960 || frame[STAGE + 1] != 540 { return false }
+    for i in 0..count.to_u64() {
+        if read(packet(frame, i)).is_none() { return false }
+    }
+    true
+}
+
+fn packet(frame: [u32], index: u64) -> [u32] {
+    let at = HEADER_WORDS + index * PACKET_WORDS
+    frame[at..at + PACKET_WORDS]
+}
+
+/// The atlas corner, and how many output pixels show each texel.
+@derive(Copy)
+struct Source { x: u64, y: u64, across: u64, down: u64 }
+
+/// A packet in output pixels. Without a source it is a solid rectangle.
+@derive(Copy)
+struct Shape { x: i32, y: i32, w: u32, h: u32, color: u32, source: Option<Source> }
+
+/// `.None` for a malformed packet, or one that would need part of an output pixel.
+fn read(p: [u32]) -> Option<Shape> {
+    if p[0] > 1 || p[1] > MAX_BIASED || p[2] > MAX_BIASED || p[10] != 0 || p[11] != 0 { return .None }
+    if p[3] == 0 || p[3] > MAX_SIZE || p[4] == 0 || p[4] > MAX_SIZE { return .None }
+    let x = p[1].to_i32() - BIAS
+    let y = p[2].to_i32() - BIAS
+    let pixel = SCALE.to_i32()
+    if x % pixel != 0 || y % pixel != 0 || p[3] % SCALE != 0 || p[4] % SCALE != 0 { return .None }
+    let w = p[3] / SCALE
+    let h = p[4] / SCALE
+    // The wire has 0xRRGGBBAA.
+    let color = (p[9] >> 8) | (p[9] << 24)
+    let shape = Shape { x: x / pixel, y: y / pixel, w, h, color, source: .None }
+    if p[0] == 1 {
+        let .Some(source) = read_source(p, w, h) else { return .None }
+        shape.source = .Some(source)
+    } else if p[5] != 0 || p[6] != 0 || p[7] != 0 || p[8] != 0 {
+        return .None
+    }
+    .Some(shape)
+}
+
+fn read_source(p: [u32], w: u32, h: u32) -> Option<Source> {
+    if p[7] == 0 || p[7] > ATLAS_W || p[5] > ATLAS_W - p[7] { return .None }
+    if p[8] == 0 || p[8] > ATLAS_H || p[6] > ATLAS_H - p[8] { return .None }
+    if w % p[7] != 0 || h % p[8] != 0 { return .None }
+    .Some(Source { x: p[5].to_u64(), y: p[6].to_u64(), across: (w / p[7]).to_u64(), down: (h / p[8]).to_u64() })
+}
+
+/// The part of one axis that is on stage: `len` output pixels from `at`, after `skip` hidden ones.
+@derive(Copy)
+struct Span { at: u64 = 0, len: u64 = 0, skip: u64 = 0 }
+
+fn clip(start: i32, size: u32, limit: u64) -> Span {
+    let from = std.num.max(start, 0)
+    let to = std.num.min(start + size.to_i32(), limit.to_i32())
+    if to <= from { return Span {} }
+    Span { at: from.to_u64(), len: (to - from).to_u64(), skip: (from - start).to_u64() }
+}
+
+fn Shape.paint(s: Shape, colors: [u32; 256], texels: [u8], mut dst: [u32]) {
+    let across = clip(s.x, s.w, WIDTH)
+    let down = clip(s.y, s.h, HEIGHT)
+    if across.len == 0 || down.len == 0 { return }
+    if s.source is .Some(source) {
+        if s.color == WHITE {
+            source.paint(across, down, colors, texels, mut dst)
+        } else {
+            source.paint(across, down, tint(colors, s.color), texels, mut dst)
+        }
+        return
+    }
+    for y in down.at..down.at + down.len {
+        let at = y * WIDTH + across.at
+        fill(s.color, mut dst[at..at + across.len])
+    }
+}
+
+fn Source.paint(s: Source, across: Span, down: Span, colors: [u32; 256], texels: [u8], mut dst: [u32]) {
+    for i in 0..down.len {
+        let at = (down.at + i) * WIDTH + across.at
+        let row = (s.y + (down.skip + i) / s.down) * ATLAS_W.to_u64() + s.x
+        if s.across == 1 {
+            let first = row + across.skip
+            copy(texels[first..first + across.len], colors, mut dst[at..at + across.len])
+        } else {
+            for j in 0..across.len {
+                let texel = texels[row + (across.skip + j) / s.across]
+                dst[at + j] = over(colors[texel.to_u64()], dst[at + j])
+            }
+        }
+    }
+}
+
+/// One row at one texel per pixel, which is nearly every row of a pixel-art game.
+fn copy(row: [u8], colors: [u32; 256], mut dst: [u32]) {
+    for i in 0..row.len() {
+        let color = colors[row[i].to_u64()]
+        let alpha = color >> 24
+        if alpha == 255 { dst[i] = color } else if alpha != 0 { dst[i] = over(color, dst[i]) }
+    }
+}
+
+fn fill(color: u32, mut dst: [u32]) {
+    for pixel in mut dst { pixel = over(color, pixel) }
+}
+
+/// Multiplies every palette color by the packet's: (color * by + 127) / 255 for each channel.
+fn tint(colors: [u32; 256], by: u32) -> [u32; 256] {
+    let out: [u32; 256] = [0; 256]
+    for i in 0..COLORS {
+        for channel in 0..4u32 {
+            let shift = channel * 8
+            let product = ((colors[i] >> shift) & 255) * ((by >> shift) & 255)
+            out[i] = out[i] | (((product + 127) / 255) << shift)
+        }
+    }
+    out
+}
+
+/// Straight alpha over an opaque pixel: (color * alpha + under * (255 - alpha) + 127) / 255 for
+/// each channel. Red and blue share a word, 16 bits each. No sum passes 65407, so nothing carries.
+@inline
+@overflow(wrap)
+fn over(color: u32, under: u32) -> u32 {
+    let a = color >> 24
+    let b = 255 - a
+    let rb = (color & 0xff00ff) * a + (under & 0xff00ff) * b + 0x7f007f
+    let g = ((color >> 8) & 0xff) * a + ((under >> 8) & 0xff) * b + 0x7f
+    // For x below 65535, x / 255 is (x + 1 + x / 256) / 256.
+    let red_blue = ((rb + 0x10001 + ((rb >> 8) & 0xff00ff)) >> 8) & 0xff00ff
+    let green = (g + 1 + (g >> 8)) & 0xff00
+    BLACK | red_blue | green
+}
