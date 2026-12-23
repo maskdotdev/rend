@@ -1,0 +1,43 @@
+#!/bin/sh
+# All generated games go into a scratch folder. Existing downloads and saves stay untouched.
+set -eu
+usage() {
+    echo 'Usage: ./tools/check-export [--live [--browser chromium|webkit] [--evidence DIR]]'
+}
+
+live=false
+case ${1:-} in
+    --live) live=true; shift ;;
+    -h|--help) usage; exit 0 ;;
+    '') ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+pkg-config --exists sdl3 || { echo 'Install SDL3 development headers and pkg-config.' >&2; exit 1; }
+mkdir -p .rend
+out=$(mktemp -d "$PWD/.rend/check-export.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+for project in engine examples/sunskip examples/wispwake; do
+    BLOOD_NO_VERDICT_CACHE=1 ./rend blood test "$project" --format=compact
+done
+for game in sunskip wispwake; do
+    ./rend export "$game" --out "$out"
+    ./rend export check "$game" --out "$out" --runs 100
+    # The fault tests exercise the module extracted from this page, with no second build.
+    python3 tools/export/measure.py web "$out/$game/v1/web/index.html" --with-wasm > "$out/page.json"
+    python3 -c 'import sys, base64, json; sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["wasm"]))' \
+        < "$out/page.json" > "$out/$game.wasm"
+done
+sh tests/native-player.sh
+python3 tests/export_sizes.py
+SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
+    node --test tests/sprite-renderer.mjs tests/export-player.mjs tests/export-corpus.mjs tests/export-cli.mjs
+
+if "$live"; then
+    for game in sunskip wispwake; do ./rend export "$game" --version 2 --out "$out"; done
+    node tests/export-web.mjs --root "$out" "$@"
+fi
