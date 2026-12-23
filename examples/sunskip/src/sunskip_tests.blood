@@ -193,26 +193,32 @@ test "a round that could not be played is refused" {
     }
 }
 
-@tag("tape")
-test "any play stays valid, draws, and repeats exactly" {
-    verify.property(seed: 6, trials: 40) { mut t =>
-        let r = rig()
-        for _ in 0..300 {
-            let before = r.input[8..40].to_vec()
-            let operation: u32 = if t.pick(3) != 0 { 0 } else { [1u32, 1, 2, 2, 3, 4, 6, 7][t.pick(8)] }
-            let ticks = t.pick(9).to_u32()
-            let pointer = 7 + t.pick(2).to_u32()
-            assert r.send(ticks, operation, pointer) == 1
-            assert r.drawable()
-            let after = r.output[..32].to_vec()
-            assert after[3] >= before[3] && after[3] >= after[2]
-            // The same request from the same checkpoint gives the same answer, and a render changes nothing.
-            for i in 0..32 { r.input[8 + i] = before[i] }
-            assert r.send(ticks, operation, pointer) == 1
-            assert r.output[..32] == after
-            assert r.send(0, 0, 0) == 1
-            assert r.output[..32] == after
-        }
-        true
+priv fn play_tape(mut t: std.Tape, actions: u64) -> bool {
+    let r = rig()
+    for _ in 0..actions {
+        let before = r.input[8..40].to_vec()
+        let operation: u32 = if t.pick(3) != 0 { 0 } else { [1u32, 1, 2, 2, 3, 4, 6, 7][t.pick(8)] }
+        let ticks = t.pick(9).to_u32()
+        let pointer = 7 + t.pick(2).to_u32()
+        assert r.send(ticks, operation, pointer) == 1
+        assert r.drawable()
+        let after = r.output[..32].to_vec()
+        assert after[3] >= before[3] && after[3] >= after[2]
+        // The same request from the same checkpoint gives the same answer, and a render changes nothing.
+        for i in 0..32 { r.input[8 + i] = before[i] }
+        assert r.send(ticks, operation, pointer) == 1
+        assert r.output[..32] == after
+        assert r.send(0, 0, 0) == 1
+        assert r.output[..32] == after
     }
+    true
+}
+
+test "any play stays valid, draws, and repeats exactly" {
+    verify.property(seed: 6, trials: 40) { mut t => play_tape(mut t, 300) }
+}
+
+@tag("tape")
+test "generated rounds restore at every action" (seed: u64, mut t: std.Tape) {
+    assert play_tape(mut t, 48)
 }
