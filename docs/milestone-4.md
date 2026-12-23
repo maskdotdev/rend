@@ -90,26 +90,38 @@ A private PostgreSQL cluster hosts a seeded template. New opens refresh it after
 
 ## Local measurements
 
-On December 23, 2026 an Apple M5 Pro ran the macOS window and a touch browser against Fractara `6c87c3875564` with warm build caches. The launch column includes getting both clients into one world. Each checkpoint copied 618 tables. Each row is one run. Other builds were running on the same machine during the last five runs.
+On December 23, 2026 an Apple M5 Pro ran Rend `b58aee6` against Fractara `6c87c3875564` with warm build caches. Each row is one session on a shared machine. Other projects were building during these runs. The stock run checks that the same encounter works with unmodified Go code. These sessions had different loads, so the difference in launch times cannot be attributed to the overlay alone.
 
-| Browser and Go build | Launch | Checkpoint | Branch | Return |
-| --- | ---: | ---: | ---: | ---: |
-| Chromium, stock | 23.59 s | 845 ms | 7.30 s | 24 ms |
-| Chromium, preview | 9.33 s | 782 ms | 2.49 s | 17 ms |
-| Chromium, preview under load | 21.90 s | 3.76 s | 7.70 s | 64 ms |
-| WebKit, preview under load | 16.87 s | 1.57 s | 3.76 s | 50 ms |
-| Chromium, stock at `971f98f` | 31.01 s | 2.77 s | 13.74 s | 57 ms |
-| Chromium, preview at `971f98f` | 19.86 s | 2.49 s | 4.74 s | 42 ms |
-| WebKit, preview at `971f98f` | 28.78 s | 2.45 s | 4.43 s | 35 ms |
+### Fresh hunts
 
-For agents, the useful question is how often a new hunt can start. The table gives medians within each preview run. The whole command starts a new hunt, selects, stuns, attacks and collects. Time spent waiting for a spare **before** launching the command is excluded.
+Reset measures the time from requesting the hunt to both players being ready. The whole command also includes CLI startup, target selection, a stun, the attack and pickup. The table gives medians for each half of a pair. The prepared column excludes the time spent waiting for a spare before invoking `play`. For continuous playtesting, budget for the immediate second reset.
 
-| Browser | Pairs | Ready spare, reset | Ready spare, whole command | Immediate second reset | Immediate second command |
+| Session | Pairs | Prepared reset | Whole command | Immediate second reset | Whole second command |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Chromium | 5 | 95 ms | 391 ms | 2.21 s | 2.53 s |
-| Chromium under load | 5 | 159 ms | 594 ms | 3.62 s | 4.02 s |
-| WebKit under load | 3 | 109 ms | 611 ms | 3.45 s | 3.85 s |
-| Chromium at `971f98f` | 5 | 529 ms | 1.36 s | 4.39 s | 5.27 s |
-| WebKit at `971f98f` | 3 | 329 ms | 908 ms | 3.99 s | 4.65 s |
+| Chromium | 5 | 187 ms | 824 ms | 3.56 s | 4.18 s |
+| WebKit | 3 | 155 ms | 559 ms | 3.79 s | 4.21 s |
+| Chromium, heavy load | 3 | 1.05 s | 3.07 s | 5.21 s | 7.57 s |
 
-The five preview runs each measured eight seconds of shared combat. They recorded 51.28 to 59.69 native swaps per second, 60 WebGL draws per second in Chromium and about 30 in WebKit. A separate busy run fell to 4.08 native swaps per second. Another sample failed the timing check because the native log missed part of the interval. The cause of the low outlier is unresolved. These are host submission rates. They cannot establish what a physical display presented.
+An earlier, quieter preview run with an injured enemy and the previous database copy routine measured 95 ms for a prepared reset and 2.21 s for the next reset across five pairs. Re-run the paired check on your machine to set a budget.
+
+### Launch and forks
+
+Launch includes getting both players into the same world. Each checkpoint copies 618 tables. The first save is before either player throws. Rend then replaces that save during the stun and uses it for the fork.
+
+| Session | Launch | Before throw | During stun | Branch | Return |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Chromium | 18.69 s | 1.94 s | 2.07 s | 4.08 s | 47 ms |
+| WebKit | 18.49 s | 1.94 s | 1.93 s | 3.80 s | 46 ms |
+| Chromium, stock | 49.94 s | 3.29 s | 3.07 s | 19.67 s | 135 ms |
+| Chromium, heavy load | 19.48 s | 2.28 s | 2.27 s | 3.44 s | 50 ms |
+
+In a separate test, the injured fixture healed during seven of ten pre-fight saves. Starting at the server's maximum health (236 HP) kept both clients and storage in agreement for 20 consecutive saves across two runs. Eight of those saves were also used to change the winner in a fork and return to the original.
+
+### Copy cost and replay throughput
+
+- **Database copy.** The [snapshot code](../examples/fractara/server/snapshot.ts) groups up to 64 PostgreSQL statements per round trip and checks each reply. Across three interleaved trials per method using the same seed (618 tables and 1,014 rows), the median copy fell from 1.73 s to 841 ms. This excludes cloning the database and starting a gateway. A separate comparison matched rows in 705 tables and all 51 sequence states. A forced constraint failure in a batch rolled back the table changes. Failed clones are always discarded because sequence changes can survive a rollback.
+- **Client replay.** Four recordings of the two outcomes ran 100,000 times each in sequence. The 10.3 million steps took 7.16 s in simulation and 9.03 s including command startup and image verification. This measures headless clients reading recorded replies. Use a live branch to exercise a different server decision.
+
+### Rendering under load
+
+Eight seconds of shared combat yielded 47.68 native swaps and 60 Chromium WebGL draws per second in the first session. The WebKit session recorded 59 and 30 respectively. Under heavy load the native rate fell to 14.87 while Chromium recorded 60. An earlier busy run fell to 4.08 native swaps per second. Two other samples failed the timing check because the native log missed part of the interval. The cause of the lowest rate is unresolved. These are host submission rates. They cannot establish what a physical display presented.
