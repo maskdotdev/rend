@@ -43,7 +43,7 @@ function loadGameInTime(url) {
   })
 }
 
-export function start(canvas, report) {
+export function start(canvas, report, startPaused = false) {
   let renderer = createRenderer(canvas)
   const gl = canvas.getContext("webgl2") // the renderer's own context
 
@@ -51,7 +51,7 @@ export function start(canvas, report) {
   const state = new Uint32Array(STATE_WORDS) // the last presented checkpoint, zeros to boot
   let game = null
   let manifest = null
-  let paused = new URLSearchParams(location.search).get("paused") === "1" ? 1 : 0
+  let paused = startPaused || new URLSearchParams(location.search).get("paused") === "1" ? 1 : 0
   let activated = 0
   let command = 0
 

@@ -121,15 +121,31 @@ export function preview({ root, dir, targets, paused, url }) {
     watchers.push(watcher)
   }
 
+  async function openNative() {
+    if (!native) throw new Error('This preview was started without a native window.')
+    for (const target of clients.values()) {
+      if (target.name !== 'native') continue
+      if (!target.closed) return status()
+      clients.delete(target.key)
+    }
+    const binary = await buildDesktop({ root, dir })
+    if (closed) return
+    const desktop = await openDesktop(binary, dir, paused)
+    if (closed) { desktop.close(); return }
+    clients.set(desktop.key, desktop)
+    // Reopening a closed window must not rebuild the game or reset other clients.
+    if (active) {
+      try { await desktop.request('load', active) }
+      catch (error) { desktop.close(); throw error }
+    }
+    return status()
+  }
+
   return {
     status,
     start: () => enqueue(async () => {
-      if (native) {
-        const binary = await buildDesktop({ root, dir })
-        const desktop = await openDesktop(binary, dir, paused)
-        if (closed) { desktop.close(); return }
-        clients.set(desktop.key, desktop)
-      }
+      if (native) await openNative()
+      if (closed) return
       for (const tree of ['engine', 'examples/wispwake']) {
         observe(tree, /^package\.blood$/)
         observe(tree + '/src', /^(?!.*_tests\.blood$).*\.(blood|c|h|m)$/, true)
@@ -150,7 +166,7 @@ export function preview({ root, dir, targets, paused, url }) {
         const names = new Set(connected().map(t => t.name))
         for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
-        await tab.request('load', active)
+        await tab.request('load', { ...active, paused })
         if (error) tab.send({ type: 'notice', error })
       }).catch(e => { if (!tab.closed) notice(tab.name + ' — ' + detail(e)) })
     },
@@ -165,9 +181,15 @@ export function preview({ root, dir, targets, paused, url }) {
     request(body) {
       if (body.op === 'status') return status()
       if (body.op === 'reload') return enqueue(reload)
+      if (body.op === 'reopen') return enqueue(openNative)
       if (!['all', 'native', 'web'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {
-        const result = await drive(body, connected(), dir, active)
+        const hosts = connected()
+        if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {
+          paused = true
+          return { ok: true, frames: [] }
+        }
+        const result = await drive(body, hosts, dir, active)
         if (result.ok && body.target === 'all') paused = result.frames.every(frame => frame.paused)
         return result
       })

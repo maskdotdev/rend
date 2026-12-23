@@ -446,6 +446,32 @@ test('a failed edit leaves the last valid game playable', async t => {
   assert.deepEqual(s.web.received.at(-1), { type: 'notice', error: null })
 })
 
+test('reopening the window presents the active game without disturbing the tab', async t => {
+  const s = await running(t, { native: true })
+  await s.reload(B)
+  s.native.exit()
+  await settle()
+  assert.deepEqual(s.app.status().clients.map(c => c.name), ['web'])
+  s.native = new Host()
+  const reopen = () => s.app.request({ op: 'reopen', target: 'native' })
+  const [first, second] = await Promise.all([reopen(), reopen()])
+  assert.deepEqual(first.clients.map(c => c.name).sort(), ['native', 'web'])
+  assert.deepEqual(second.clients, first.clients)
+  assert.deepEqual(loads(s.native), [B.revision])
+  assert.deepEqual(loads(s.web), [A.revision, B.revision])
+  assert.equal(s.builds, 2)
+})
+
+test('a web-only preview can pause before the first tab connects', async t => {
+  const s = service(t)
+  await s.app.start()
+  await assert.rejects(s.app.request({ op: 'reopen', target: 'native' }), /without a native window/)
+  await s.app.request({ op: 'pause', target: 'all' })
+  const tab = s.join()
+  await settle()
+  assert.equal(tab.received.find(m => m.type === 'load').paused, true)
+})
+
 test('a revision refused by one host is rolled back on the others', async t => {
   const s = await running(t, { native: true })
   s.native.reply = m => m.revision === B.revision ? rejected(m.id, 'shader failed') : s.native.present(m)

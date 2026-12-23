@@ -140,10 +140,11 @@ async function launch() {
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   page.on('pageerror', error => errors.push(error.message))
   page.on('request', req => { if (req.url().includes('/art/')) assetsFetched.push(req.url().split('.').pop()) })
-  await page.goto(url + '/?paused=1')
+  await page.goto(url)
   const ready = await statusUntil(s => s.clients.length === names.length || s.error, 'startup')
   assert.equal(ready.error, null)
   assert.equal(aligned(ready.clients).state[1], 0)
+  assert.ok(ready.clients.every(f => f.paused))
   await page.evaluate(() => { window.originalCanvas = document.querySelector('canvas') })
   console.log(options.browser, browser.version(), names.join(' + '), 'ready', ready.revision)
 }

@@ -40,7 +40,7 @@ async function handle(message) {
   }
   const session = key
   try {
-    if (!app) app = start(document.querySelector('#stage'), acknowledge)
+    if (!app) app = start(document.querySelector('#stage'), acknowledge, message.paused)
     let receipt
     if (message.type === 'load') {
       receipt = await app.load(message, message.id)

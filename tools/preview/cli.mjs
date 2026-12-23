@@ -396,7 +396,11 @@ async function reuse(options, argv) {
         `To replace it, run ./rend ${argv.join(" ")} --restart`,
     );
   }
-  if (options.paused && !status.paused) {
+  if (options.targets.includes("native") && status.targets.includes("native") &&
+      !status.clients.some((client) => client.name === "native")) {
+    status = await call(session, { op: "reopen", target: "native" });
+  }
+  if (options.paused && (!status.paused || status.clients.some((client) => !client.paused))) {
     await call(session, { op: "pause", target: "all" });
     status = await call(session, { op: "status", target: "all" });
   }
@@ -416,7 +420,8 @@ async function dev(options, argv) {
   if (wantsWeb && !options["no-open"] && !status.clients?.some((client) => isTarget(client, "web"))) {
     await openBrowser(status);
   }
-  print(options.json, status, statusText(status));
+  const controls = "Play with A / D or tap a spirit. Space pauses, period steps, H shows help.";
+  print(options.json, status, [statusText(status), controls, "Check a frame with ./rend live verify   •   Stop with ./rend dev --stop"].join("\n"));
 }
 
 // Loaded on demand, since every other command only talks to the service.
