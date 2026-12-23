@@ -1,0 +1,384 @@
+// Draws packet frames from docs/preview-protocol.md with one instanced triangle strip.
+// Every call needs the same current OpenGL context. The renderer owns all state in it.
+#include "stage.h"
+#include <math.h>
+#include <string.h>
+#ifdef __APPLE__
+#include <OpenGL/gl3.h>
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <SDL3/SDL_opengl.h>
+#endif
+
+enum {
+    STAGE_WIDTH = 960,
+    STAGE_HEIGHT = 540,
+    ATLAS_WIDTH = 1024,
+    ATLAS_HEIGHT = 512,
+    MAX_IMAGE = 4096,
+    MAX_SHADER_BYTES = 256 * 1024,
+    MAX_DRAWABLE = 16384,
+    COUNT_WORD = 32,
+    FIRST_PACKET = 40,
+    PACKET_WORDS = 12,
+    MAX_PACKETS = 1024
+};
+#define PACKET_BYTES (PACKET_WORDS * sizeof(uint32_t))
+_Static_assert(FIRST_PACKET + MAX_PACKETS * PACKET_WORDS == REND_WORDS, "frame layout");
+
+typedef struct {
+    GLuint vertex, fragment, program, lake, atlas;
+    GLint time, material;
+    Assets assets;
+} Revision;
+
+// Between calls staged either equals active or holds a complete, validated revision.
+struct Renderer {
+    Revision active, staged;
+    GLuint vertex_array, buffer;
+    Uint32 max_image;
+};
+
+typedef struct {
+    const char *name;
+    GLenum type;
+} Input;
+
+static const Input attributes[] = {
+    {"aRect", GL_UNSIGNED_INT_VEC4}, {"aSource", GL_UNSIGNED_INT_VEC4}, {"aStyle", GL_UNSIGNED_INT_VEC4}};
+static const Input uniforms[] = {
+    {"uLake", GL_SAMPLER_2D}, {"uAtlas", GL_SAMPLER_2D}, {"uTime", GL_FLOAT}, {"uMaterial", GL_FLOAT_VEC4}};
+
+static bool SDL_PRINTF_VARARG_FUNC(2) fail(char *err, const char *format, ...) {
+    if (err) {
+        va_list args;
+        va_start(args, format);
+        SDL_vsnprintf(err, REND_ERROR, format, args);
+        va_end(args);
+    }
+    return false;
+}
+
+// Bounded because a lost context can report errors forever.
+static void clear_gl_errors(void) {
+    for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
+}
+
+static char *read_shader(const char *path, GLint *length, char *err) {
+    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    if (!io) {
+        fail(err, "%s: %s", path, SDL_GetError());
+        return NULL;
+    }
+    Sint64 size = SDL_GetIOSize(io);
+    char *source = NULL;
+    if (size < 1 || size > MAX_SHADER_BYTES) {
+        fail(err, "%s: shader must be 1 to %d bytes", path, MAX_SHADER_BYTES);
+    } else if (!(source = SDL_malloc((size_t)size))) {
+        fail(err, "%s: out of memory", path);
+    } else if (SDL_ReadIO(io, source, (size_t)size) != (size_t)size) {
+        fail(err, "%s: could not read the whole shader", path);
+        SDL_free(source);
+        source = NULL;
+    }
+    SDL_CloseIO(io);
+    *length = (GLint)size;
+    return source;
+}
+
+static GLuint compile_shader(GLenum stage, const char *path, char *err) {
+    GLint length;
+    char *source = read_shader(path, &length, err);
+    if (!source) return 0;
+    const GLchar *parts[] = {"#version 150\n", source};
+    const GLint lengths[] = {-1, length};
+    GLuint shader = glCreateShader(stage);
+    glShaderSource(shader, 2, parts, lengths);
+    SDL_free(source);
+    glCompileShader(shader);
+    GLint compiled = GL_FALSE;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+    if (compiled) return shader;
+    char log[REND_ERROR] = "";
+    glGetShaderInfoLog(shader, sizeof log, NULL, log);
+    fail(err, "%s: %s", path, log[0] ? log : "shader did not compile");
+    glDeleteShader(shader);
+    return 0;
+}
+
+typedef void ReadInput(GLuint, GLuint, GLsizei, GLsizei *, GLint *, GLenum *, GLchar *);
+
+// The program must use every wanted input with its exact type, and nothing else.
+static bool check_inputs(GLuint program, const char *kind, GLenum count_name, ReadInput *read,
+                         const Input *wanted, int wanted_count, char *err) {
+    GLint count = 0;
+    unsigned found = 0;
+    glGetProgramiv(program, count_name, &count);
+    for (GLint i = 0; i < count; i++) {
+        char name[64] = "";
+        GLint size = 0;
+        GLenum type = 0;
+        read(program, (GLuint)i, sizeof name, NULL, &size, &type, name);
+        if (strncmp(name, "gl_", 3) == 0) continue;
+        int at = 0;
+        while (at < wanted_count && strcmp(name, wanted[at].name) != 0) at++;
+        if (at == wanted_count) return fail(err, "unexpected shader %s %s", kind, name);
+        if (type != wanted[at].type || size != 1) return fail(err, "shader %s %s has the wrong type", kind, name);
+        found |= 1u << at;
+    }
+    for (int i = 0; i < wanted_count; i++) {
+        if (!(found & 1u << i)) return fail(err, "shader %s %s is missing or unused", kind, wanted[i].name);
+    }
+    return true;
+}
+
+static bool link_program(Revision *next, char *err) {
+    GLuint program = next->program = glCreateProgram();
+    glAttachShader(program, next->vertex);
+    glAttachShader(program, next->fragment);
+    for (GLuint i = 0; i < SDL_arraysize(attributes); i++) glBindAttribLocation(program, i, attributes[i].name);
+    glLinkProgram(program);
+    GLint linked = GL_FALSE;
+    glGetProgramiv(program, GL_LINK_STATUS, &linked);
+    if (!linked) {
+        char log[REND_ERROR] = "";
+        glGetProgramInfoLog(program, sizeof log, NULL, log);
+        return fail(err, "shader link: %s", log[0] ? log : "failed");
+    }
+    if (!check_inputs(program, "attribute", GL_ACTIVE_ATTRIBUTES, glGetActiveAttrib, attributes,
+                      SDL_arraysize(attributes), err) ||
+        !check_inputs(program, "uniform", GL_ACTIVE_UNIFORMS, glGetActiveUniform, uniforms,
+                      SDL_arraysize(uniforms), err)) {
+        return false;
+    }
+    // A layout qualifier in the source would override the bound location.
+    for (GLint i = 0; i < (GLint)SDL_arraysize(attributes); i++) {
+        if (glGetAttribLocation(program, attributes[i].name) != i) {
+            return fail(err, "shader attribute %s must use location %d", attributes[i].name, i);
+        }
+    }
+    next->time = glGetUniformLocation(program, "uTime");
+    next->material = glGetUniformLocation(program, "uMaterial");
+    return true;
+}
+
+static Uint32 big_endian(const Uint8 *bytes) {
+    return (Uint32)bytes[0] << 24 | (Uint32)bytes[1] << 16 | (Uint32)bytes[2] << 8 | bytes[3];
+}
+
+// Reads the size from the PNG header first, so a bad file cannot cause a huge decode.
+static SDL_Surface *read_image(const char *path, bool atlas, Uint32 max_image, char *err) {
+    static const char signature[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    Uint8 header[24];
+    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    if (!io) {
+        fail(err, "%s: %s", path, SDL_GetError());
+        return NULL;
+    }
+    if (SDL_ReadIO(io, header, sizeof header) != sizeof header || memcmp(header, signature, 16) != 0) {
+        fail(err, "%s: not a PNG image", path);
+        SDL_CloseIO(io);
+        return NULL;
+    }
+    Uint32 width = big_endian(header + 16), height = big_endian(header + 20);
+    if (atlas ? width != ATLAS_WIDTH || height != ATLAS_HEIGHT
+              : width < 1 || height < 1 || width > max_image || height > max_image) {
+        if (atlas) fail(err, "%s: atlas is %ux%u, expected %dx%d", path, width, height, ATLAS_WIDTH, ATLAS_HEIGHT);
+        else fail(err, "%s: lake is %ux%u, limit is %ux%u", path, width, height, max_image, max_image);
+        SDL_CloseIO(io);
+        return NULL;
+    }
+    SDL_Surface *decoded = SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) == 0 ? SDL_LoadPNG_IO(io, false) : NULL;
+    SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
+    if (!image) fail(err, "%s: %s", path, SDL_GetError());
+    SDL_DestroySurface(decoded);
+    SDL_CloseIO(io);
+    if (image && ((Uint32)image->w != width || (Uint32)image->h != height)) {
+        fail(err, "%s: decoded size does not match its header", path);
+        SDL_DestroySurface(image);
+        return NULL;
+    }
+    return image;
+}
+
+static GLuint load_texture(const char *path, bool atlas, Uint32 max_image, char *err) {
+    SDL_Surface *image = read_image(path, atlas, max_image, err);
+    if (!image) return 0;
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture); // unit 2, which drawing never samples
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->w, image->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->pixels);
+    SDL_DestroySurface(image);
+    return texture;
+}
+
+// Deletes what old holds unless keep shares it. GL ignores the name 0.
+static void release(const Revision *old, const Revision *keep) {
+    if (old->program != keep->program) glDeleteProgram(old->program);
+    if (old->vertex != keep->vertex) glDeleteShader(old->vertex);
+    if (old->fragment != keep->fragment) glDeleteShader(old->fragment);
+    if (old->lake != keep->lake) glDeleteTextures(1, &old->lake);
+    if (old->atlas != keep->atlas) glDeleteTextures(1, &old->atlas);
+}
+
+static bool valid_path(const char *path) {
+    return path[0] && memchr(path, 0, REND_PATH);
+}
+
+static bool stage_revision(Renderer *renderer, const Assets *assets, char *err) {
+    const Revision *active = &renderer->active;
+    Revision *next = &renderer->staged;
+    if (!valid_path(assets->vertex) || !valid_path(assets->fragment) || !valid_path(assets->lake) ||
+        !valid_path(assets->atlas)) {
+        return fail(err, "an asset path is empty or too long");
+    }
+    for (int i = 0; i < 4; i++) {
+        if (!isfinite(assets->material[i])) return fail(err, "material values must be finite");
+    }
+    next->assets = *assets;
+    bool first = !active->program;
+    bool vertex = first || strcmp(assets->vertex, active->assets.vertex) != 0;
+    bool fragment = first || strcmp(assets->fragment, active->assets.fragment) != 0;
+    clear_gl_errors();
+    if (vertex && !(next->vertex = compile_shader(GL_VERTEX_SHADER, assets->vertex, err))) return false;
+    if (fragment && !(next->fragment = compile_shader(GL_FRAGMENT_SHADER, assets->fragment, err))) return false;
+    if ((vertex || fragment) && !link_program(next, err)) return false;
+    if ((first || strcmp(assets->lake, active->assets.lake) != 0) &&
+        !(next->lake = load_texture(assets->lake, false, renderer->max_image, err))) {
+        return false;
+    }
+    if ((first || strcmp(assets->atlas, active->assets.atlas) != 0) &&
+        !(next->atlas = load_texture(assets->atlas, true, renderer->max_image, err))) {
+        return false;
+    }
+    GLenum error = glGetError();
+    return error == GL_NO_ERROR || fail(err, "OpenGL could not prepare the revision (0x%04x)", error);
+}
+
+Renderer *renderer_create(char *err) {
+    if (!SDL_GL_GetCurrentContext()) {
+        fail(err, "no current OpenGL context");
+        return NULL;
+    }
+    GLint major = 0, minor = 0, max_texture = 0;
+    clear_gl_errors();
+    glGetIntegerv(GL_MAJOR_VERSION, &major);
+    glGetIntegerv(GL_MINOR_VERSION, &minor);
+    if (major < 3 || (major == 3 && minor < 3)) { // glVertexAttribDivisor
+        fail(err, "OpenGL 3.3 or newer is required, found %d.%d", major, minor);
+        return NULL;
+    }
+    Renderer *renderer = SDL_calloc(1, sizeof *renderer);
+    if (!renderer) {
+        fail(err, "out of memory");
+        return NULL;
+    }
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
+    renderer->max_image = (Uint32)SDL_min(max_texture, MAX_IMAGE);
+    glGenVertexArrays(1, &renderer->vertex_array);
+    glBindVertexArray(renderer->vertex_array);
+    glGenBuffers(1, &renderer->buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, renderer->buffer);
+    for (GLuint i = 0; i < SDL_arraysize(attributes); i++) {
+        glEnableVertexAttribArray(i);
+        glVertexAttribIPointer(i, 4, GL_UNSIGNED_INT, PACKET_BYTES, (const void *)(i * 4 * sizeof(uint32_t)));
+        glVertexAttribDivisor(i, 1);
+    }
+    glDisable(GL_DITHER);
+    glEnable(GL_BLEND);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(0, 0, 0, 1);
+    glActiveTexture(GL_TEXTURE2);
+    GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        fail(err, "OpenGL setup failed (0x%04x)", error);
+        renderer_destroy(renderer);
+        return NULL;
+    }
+    return renderer;
+}
+
+bool renderer_prepare(Renderer *renderer, const Assets *assets, char *err) {
+    renderer_abort(renderer);
+    if (stage_revision(renderer, assets, err)) return true;
+    renderer_abort(renderer);
+    return false;
+}
+
+// Binds everything a draw needs, so drawing only uploads packets and the time.
+void renderer_commit(Renderer *renderer) {
+    const Revision *next = &renderer->staged;
+    if (!next->program) return;
+    glUseProgram(next->program);
+    glUniform1i(glGetUniformLocation(next->program, "uLake"), 0);
+    glUniform1i(glGetUniformLocation(next->program, "uAtlas"), 1);
+    glUniform4fv(next->material, 1, next->assets.material);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, next->lake);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, next->atlas);
+    glActiveTexture(GL_TEXTURE2);
+    release(&renderer->active, next);
+    renderer->active = *next;
+}
+
+void renderer_abort(Renderer *renderer) {
+    release(&renderer->staged, &renderer->active);
+    renderer->staged = renderer->active;
+}
+
+static bool save_framebuffer(int width, int height, const char *path, char *err) {
+    int pitch = (width * 3 + 3) & ~3; // default GL_PACK_ALIGNMENT is 4
+    void *pixels = SDL_malloc((size_t)pitch * (size_t)height);
+    if (!pixels) return fail(err, "%s: out of memory", path);
+    clear_gl_errors();
+    glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels);
+    GLenum error = glGetError();
+    bool saved = false;
+    if (error != GL_NO_ERROR) {
+        fail(err, "%s: could not read the framebuffer (0x%04x)", path, error);
+    } else {
+        SDL_Surface *image = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGB24, pixels, pitch);
+        saved = image && SDL_FlipSurface(image, SDL_FLIP_VERTICAL) && SDL_SavePNG(image, path);
+        if (!saved) fail(err, "%s: %s", path, SDL_GetError());
+        SDL_DestroySurface(image);
+    }
+    SDL_free(pixels);
+    return saved;
+}
+
+bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err) {
+    uint32_t count = frame[COUNT_WORD];
+    if (!renderer->active.program) return fail(err, "no active revision to draw");
+    if (count < 1 || count > MAX_PACKETS) return fail(err, "frame has %u packets, expected 1 to %d", count, MAX_PACKETS);
+    if (width < 1 || height < 1 || width > MAX_DRAWABLE || height > MAX_DRAWABLE) {
+        return fail(err, "cannot draw to a %dx%d framebuffer", width, height);
+    }
+    // Largest whole-pixel 16:9 rectangle, centered. The top margin rounds down like the left one.
+    int view_width = width, view_height = height;
+    if (width * STAGE_HEIGHT > height * STAGE_WIDTH) view_width = SDL_max(1, height * STAGE_WIDTH / STAGE_HEIGHT);
+    else view_height = SDL_max(1, width * STAGE_HEIGHT / STAGE_WIDTH);
+    int left = (width - view_width) / 2, top = (height - view_height) / 2;
+    glViewport(left, height - top - view_height, view_width, view_height);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
+    glUniform1f(renderer->active.time, (float)(frame[1] / 60.0));
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
+    return !png || save_framebuffer(width, height, png, err);
+}
+
+void renderer_destroy(Renderer *renderer) {
+    if (!renderer) return;
+    static const Revision none;
+    renderer_abort(renderer);
+    glUseProgram(0);
+    release(&renderer->active, &none);
+    glDeleteBuffers(1, &renderer->buffer);
+    glDeleteVertexArrays(1, &renderer->vertex_array);
+    SDL_free(renderer);
+}

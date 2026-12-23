@@ -1,0 +1,474 @@
+// Desktop development host. It owns the window, clock, devices and active revision.
+// The game module owns everything it draws and every rule.
+#include "io.h"
+#include "stage.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define STAGE_W 960
+#define STAGE_H 540
+#define TITLE "Wispwake | Rend"
+#define TICK_NS (SDL_NS_PER_SECOND / 60)
+#define MAX_TICKS 8      // Per call. Any longer backlog is dropped.
+#define IDLE_NS SDL_MS_TO_NS(5) // Longest wait before looking at stdin again.
+
+#ifdef __APPLE__
+#define MODULE_SUFFIX ".dylib"
+#else
+#define MODULE_SUFFIX ".so"
+#endif
+
+// From docs/preview-protocol.md.
+enum { ABI = 2, HEADER = 8, HELD_POINTER = 5, PAUSE_REQUEST = 35 };
+enum { OP_RENDER, OP_DOWN, OP_UP, OP_CANCEL, OP_NEW_GAME, OP_HELP };
+#define OFFSTAGE UINT32_MAX
+#define ANY_TICK UINT32_MAX
+
+// Contact ids. Fingers take FIRST_FINGER and up.
+enum { MOUSE = 1, TAP = 2, FIRST_FINGER = 3, MAX_FINGERS = 10 };
+
+typedef struct {
+    uint32_t ticks, op, x, y, pointer, expected;
+} Request;
+
+typedef struct {
+    SDL_TouchID touch;
+    SDL_FingerID id;
+    bool down;
+} Finger;
+
+typedef struct {
+    SDL_Window *window;
+    SDL_GLContext context;
+    Renderer *renderer;
+    Game *game; // Null until the first LOAD succeeds.
+    char revision[WIRE_TOKEN], module[WIRE_TOKEN];
+
+    uint32_t *frame, *next; // The accepted frame, and space for a candidate.
+    Uint64 clock;           // Time already simulated.
+    bool paused;
+    bool stalled; // A tick failed. Wait for new code or an accepted input.
+    bool refresh; // The accepted frame was drawn with the previous pause mode.
+    bool dirty;   // The accepted frame is not on screen.
+    bool notify;  // The accepted frame came from a device and needs a receipt.
+    bool quit;
+
+    Finger fingers[MAX_FINGERS];
+    char error[REND_ERROR], title[REND_ERROR];
+} Host;
+
+static uint32_t frames[2][REND_WORDS];
+
+// Title and errors
+
+static void update_title(Host *h) {
+    char title[REND_ERROR];
+    int used = snprintf(title, sizeof title, "%s%s%s%s", TITLE, h->revision[0] ? " | " : "", h->revision,
+                        h->paused ? " | Paused" : "");
+    if (h->error[0]) {
+        used += snprintf(title + used, sizeof title - (size_t)used, " | Error: ");
+        // Window systems want one line of valid UTF-8, which a cut diagnostic may not be.
+        for (const char *c = h->error; *c && *c != '\n' && used < 240; c++)
+            title[used++] = *c >= ' ' && *c <= '~' ? *c : '?';
+        title[used] = '\0';
+    }
+    if (!strcmp(title, h->title)) return;
+    memcpy(h->title, title, sizeof title);
+    SDL_SetWindowTitle(h->window, title);
+}
+
+static void set_error(Host *h, const char *error) {
+    if (strcmp(h->error, error)) {
+        snprintf(h->error, sizeof h->error, "%s", error);
+        if (error[0]) fprintf(stderr, "rend: %s\n", error);
+    }
+    update_title(h);
+}
+
+// Frames
+
+// Runs a module into h->next. Nothing active changes. A null state boots a new game.
+static bool evaluate(Host *h, Game *game, const uint32_t *state, Request r, bool paused, char *err) {
+    uint32_t input[HEADER + REND_STATE] = {ABI, r.ticks, r.op, r.x, r.y, r.pointer, r.expected, paused};
+    if (state) memcpy(input + HEADER, state, REND_STATE * sizeof *state);
+    return game_frame(game, input, h->next, err);
+}
+
+// Makes the candidate in h->next the active frame and applies any pause it asks for.
+static void adopt(Host *h, bool paused) {
+    uint32_t *old = h->frame;
+    h->frame = h->next;
+    h->next = old;
+    h->refresh = h->frame[PAUSE_REQUEST] != 0;
+    h->paused = paused != h->refresh;
+    h->dirty = true;
+    if (h->stalled) {
+        h->stalled = false;
+        h->error[0] = '\0';
+    }
+}
+
+static bool present(Host *h, const uint32_t *frame, const char *png, char *err) {
+    int width, height;
+    if (!SDL_GetWindowSizeInPixels(h->window, &width, &height)) {
+        snprintf(err, REND_ERROR, "window size: %s", SDL_GetError());
+        return false;
+    }
+    if (!renderer_draw(h->renderer, frame, width, height, png, err)) return false;
+    if (!SDL_GL_SwapWindow(h->window)) {
+        snprintf(err, REND_ERROR, "window swap: %s", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+
+static void present_active(Host *h) {
+    char err[REND_ERROR] = "";
+    bool notify = h->notify;
+    h->dirty = h->notify = false;
+    if (!present(h, h->frame, NULL, err)) {
+        set_error(h, err);
+        return;
+    }
+    update_title(h);
+    if (notify && !wire_frame(0, h->revision, h->paused, h->frame)) h->quit = true;
+}
+
+static void advance_clock(Host *h) {
+    Uint64 now = SDL_GetTicksNS(), ticks = 0;
+    if (!h->game || h->paused || h->stalled) {
+        h->clock = now;
+    } else {
+        ticks = (now - h->clock) / TICK_NS;
+        h->clock += ticks * TICK_NS;
+        if (ticks > MAX_TICKS) {
+            ticks = MAX_TICKS;
+            h->clock = now;
+        }
+    }
+    if (!ticks && !h->refresh) return;
+
+    char err[REND_ERROR] = "";
+    h->refresh = false;
+    if (evaluate(h, h->game, h->frame, (Request){.ticks = (uint32_t)ticks, .expected = ANY_TICK}, h->paused, err)) {
+        adopt(h,h->paused);
+    } else {
+        h->stalled = true;
+        set_error(h, err);
+    }
+}
+
+// Device input
+
+static bool interact(Host *h, Request r, bool paused) {
+    char err[REND_ERROR] = "";
+    if (!h->game) return false;
+    r.expected = ANY_TICK;
+    if (!evaluate(h, h->game, h->frame, r, paused, err)) {
+        set_error(h, err);
+        return false;
+    }
+    adopt(h,paused);
+    h->notify = true;
+    return true;
+}
+
+static void tap(Host *h, uint32_t x, uint32_t y) {
+    if (interact(h, (Request){.op = OP_DOWN, .x = x, .y = y, .pointer = TAP}, h->paused))
+        interact(h, (Request){.op = OP_UP, .x = x, .y = y, .pointer = TAP}, h->paused);
+}
+
+// The two taps and their positions are part of the control contract.
+static void tap_left(Host *h) { tap(h, 345, 290); }
+static void tap_right(Host *h) { tap(h, 615, 290); }
+
+static void toggle_pause(Host *h) { interact(h, (Request){.op = OP_RENDER}, !h->paused); }
+
+// Takes window coordinates, not pixels. Leaves OFFSTAGE in place over the black bars.
+static bool stage_point(Host *h, float x, float y, Request *r) {
+    int width, height;
+    if (!SDL_GetWindowSize(h->window, &width, &height) || width <= 0 || height <= 0) return false;
+    float scale = SDL_min((float)width / STAGE_W, (float)height / STAGE_H);
+    x = (x - ((float)width - STAGE_W * scale) / 2) / scale;
+    y = (y - ((float)height - STAGE_H * scale) / 2) / scale;
+    if (!(x >= 0 && x < STAGE_W && y >= 0 && y < STAGE_H)) return false;
+    r->x = (uint32_t)x;
+    r->y = (uint32_t)y;
+    return true;
+}
+
+static void contact(Host *h, uint32_t op, uint32_t pointer, float x, float y) {
+    Request r = {.op = op, .x = OFFSTAGE, .y = OFFSTAGE, .pointer = pointer};
+    bool onstage = stage_point(h, x, y, &r);
+    // A release offstage still has to end the press it belongs to.
+    if (op == OP_DOWN ? onstage : h->frame[HELD_POINTER] == pointer) interact(h, r, h->paused);
+}
+
+static void cancel_press(Host *h) {
+    memset(h->fingers, 0, sizeof h->fingers);
+    uint32_t pointer = h->frame[HELD_POINTER];
+    if (pointer) interact(h, (Request){.op = OP_CANCEL, .x = OFFSTAGE, .y = OFFSTAGE, .pointer = pointer}, h->paused);
+}
+
+static void on_finger(Host *h, const SDL_TouchFingerEvent *e, uint32_t op) {
+    // Trackpads report fingers too, but those already move the mouse.
+    if (SDL_GetTouchDeviceType(e->touchID) != SDL_TOUCH_DEVICE_DIRECT) return;
+    int slot = -1;
+    for (int i = 0; i < MAX_FINGERS; i++) {
+        Finger *f = &h->fingers[i];
+        if (op == OP_DOWN ? !f->down : f->down && f->touch == e->touchID && f->id == e->fingerID) {
+            slot = i;
+            break;
+        }
+    }
+    int width, height;
+    if (slot < 0 || !SDL_GetWindowSize(h->window, &width, &height)) return;
+    h->fingers[slot] = (Finger){e->touchID, e->fingerID, op == OP_DOWN};
+    contact(h, op, FIRST_FINGER + (uint32_t)slot, e->x * (float)width, e->y * (float)height);
+}
+
+static void on_key(Host *h, const SDL_KeyboardEvent *e) {
+    // Leave system shortcuts such as Command-H alone.
+    if (e->repeat || (e->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) return;
+    switch (e->key) {
+    case SDLK_A: case SDLK_LEFT: tap_left(h); break;
+    case SDLK_D: case SDLK_RIGHT: tap_right(h); break;
+    case SDLK_SPACE: toggle_pause(h); break;
+    case SDLK_PERIOD: if (h->paused) interact(h, (Request){.ticks = 1}, true); break;
+    case SDLK_H: case SDLK_ESCAPE: interact(h, (Request){.op = OP_HELP}, h->paused); break;
+    case SDLK_R: interact(h, (Request){.op = OP_NEW_GAME}, h->paused); break;
+    default: break;
+    }
+}
+
+static void on_event(Host *h, const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_QUIT: h->quit = true; break;
+    case SDL_EVENT_GAMEPAD_ADDED: SDL_OpenGamepad(e->gdevice.which); break;
+    case SDL_EVENT_GAMEPAD_REMOVED: SDL_CloseGamepad(SDL_GetGamepadFromID(e->gdevice.which)); break;
+    default: break;
+    }
+    if (!h->game) return;
+
+    switch (e->type) {
+    case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: h->dirty = true; break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST: cancel_press(h); break;
+    case SDL_EVENT_KEY_DOWN: on_key(h, &e->key); break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        if (e->button.button == SDL_BUTTON_LEFT)
+            contact(h, e->button.down ? OP_DOWN : OP_UP, MOUSE, e->button.x, e->button.y);
+        break;
+    case SDL_EVENT_FINGER_DOWN: on_finger(h, &e->tfinger, OP_DOWN); break;
+    case SDL_EVENT_FINGER_UP: on_finger(h, &e->tfinger, OP_UP); break;
+    case SDL_EVENT_FINGER_CANCELED: on_finger(h, &e->tfinger, OP_CANCEL); break;
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) tap_left(h);
+        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_EAST) tap_right(h);
+        else if (e->gbutton.button == SDL_GAMEPAD_BUTTON_START) toggle_pause(h);
+        break;
+    default: break;
+    }
+}
+
+// Redraws exposed windows at once. macOS holds the event loop during a live resize,
+// so waiting for the queue would leave the picture stretched.
+static bool SDLCALL on_exposed(void *data, SDL_Event *e) {
+    Host *h = data;
+    if (e->type == SDL_EVENT_WINDOW_EXPOSED && h->game) {
+        char err[REND_ERROR] = "";
+        if (!present(h, h->frame, NULL, err)) set_error(h, err);
+    }
+    return true;
+}
+
+// Commands
+
+// Renders the active state on a candidate, which must reproduce that state exactly.
+static bool restore(Host *h, Game *game, char *err) {
+    const Request render = {.expected = ANY_TICK};
+    const uint32_t *state = h->game ? h->frame : NULL;
+    char reason[REND_ERROR] = "", ignored[REND_ERROR];
+    if (!evaluate(h, game, state, render, h->paused, reason)) {
+        // Code that can start fresh but not from here is refusing this state.
+        bool boots = state && evaluate(h, game, NULL, render, h->paused, ignored);
+        snprintf(err, REND_ERROR, "%s%.480s", boots ? "restart required: " : "", reason);
+        return false;
+    }
+    if (state && memcmp(h->next, state, REND_STATE * sizeof *state)) {
+        snprintf(err, REND_ERROR, "restart required: the new module changes the running state");
+        return false;
+    }
+    return true;
+}
+
+static bool prepare_assets(Host *h, const LoadCommand *load, char *err) {
+    Assets assets = {0};
+    snprintf(assets.vertex, REND_PATH, "%s.vert", load->vertex);
+    snprintf(assets.fragment, REND_PATH, "%s.frag", load->fragment);
+    snprintf(assets.lake, REND_PATH, "%s.png", load->lake);
+    snprintf(assets.atlas, REND_PATH, "%s.png", load->atlas);
+    memcpy(assets.material, load->material, sizeof assets.material);
+    if (renderer_prepare(h->renderer, &assets, err)) return true;
+    renderer_abort(h->renderer);
+    return false;
+}
+
+static bool load_revision(Host *h, const LoadCommand *load, char *err) {
+    Game *game = h->game;
+    bool replace = strcmp(load->game, h->module) != 0;
+    if (replace) {
+        char path[REND_PATH];
+        // Without the slash, dlopen searches system directories instead.
+        snprintf(path, sizeof path, "./%s%s", load->game, MODULE_SUFFIX);
+        game = game_load(path, err);
+        if (!game) return false;
+    }
+    if (!restore(h, game, err) || !prepare_assets(h, load, err)) {
+        if (replace) game_destroy(game);
+        return false;
+    }
+
+    renderer_commit(h->renderer);
+    if (replace) {
+        if (h->game) game_destroy(h->game);
+        h->game = game;
+        memcpy(h->module, load->game, WIRE_TOKEN);
+    }
+    memcpy(h->revision, load->revision, WIRE_TOKEN);
+    h->error[0] = '\0';
+    adopt(h,h->paused);
+    h->dirty = false;
+    return present(h, h->frame, NULL, err);
+}
+
+static bool call_game(Host *h, uint32_t id, const CallCommand *call, char *err) {
+    if (!h->game) {
+        snprintf(err, REND_ERROR, "no revision is loaded");
+        return false;
+    }
+    Request r = {call->ticks, call->op, call->x, call->y, call->pointer, call->expected};
+    bool paused = call->paused == 2 ? h->paused : call->paused == 1;
+    char png[16];
+    snprintf(png, sizeof png, "%u.png", id);
+    if (!evaluate(h, h->game, h->frame, r, paused, err)) return false;
+    if (!present(h, h->next, call->capture ? png : NULL, err)) {
+        h->dirty = true; // Put the accepted frame back on screen.
+        return false;
+    }
+    adopt(h,paused);
+    h->dirty = false;
+    return true;
+}
+
+static void run_command(Host *h, const Command *command) {
+    char err[REND_ERROR] = "";
+    bool load = command->kind == COMMAND_LOAD;
+    bool done = load ? load_revision(h, &command->load, err) : call_game(h, command->id, &command->call, err);
+    // Exact steps, loading and image encoding must not turn into elapsed game time.
+    if (load || command->call.ticks || command->call.capture) h->clock = SDL_GetTicksNS();
+
+    if (!done && load) set_error(h, err);
+    update_title(h);
+    bool sent = done ? wire_frame(command->id, h->revision, h->paused, h->frame)
+                     : wire_rejected(command->id, h->revision, err);
+    if (!sent) h->quit = true;
+}
+
+// Lifetime
+
+static void wait_for_work(const Host *h) {
+    Uint64 wait = IDLE_NS;
+    if (h->game && !h->paused && !h->stalled) {
+        Uint64 now = SDL_GetTicksNS(), due = h->clock + TICK_NS;
+        wait = due > now ? SDL_min(wait, due - now) : 0;
+    }
+    SDL_WaitEventTimeout(NULL, (Sint32)((wait + SDL_NS_PER_MS - 1) / SDL_NS_PER_MS));
+}
+
+static void run(Host *h) {
+    while (!h->quit) {
+        SDL_Event event;
+        Command command;
+        char err[REND_ERROR] = "";
+
+        advance_clock(h);
+        // Stop at an accepted input so that each one is shown and reported.
+        while (!h->notify && !h->quit && SDL_PollEvent(&event)) on_event(h, &event);
+        if (h->quit) break;
+        if (h->notify) {
+            present_active(h);
+            continue;
+        }
+        switch (wire_read(&command, err)) {
+        case WIRE_COMMAND: run_command(h, &command); break;
+        case WIRE_INVALID: h->quit = !wire_rejected(command.id, h->revision, err); break;
+        case WIRE_END: h->quit = true; break;
+        case WIRE_IDLE:
+            if (h->dirty) present_active(h);
+            else wait_for_work(h);
+            break;
+        }
+    }
+}
+
+static bool open_window(Host *h, char *err) {
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0"); // A pen acts as the mouse.
+    SDL_SetAppMetadata(TITLE, NULL, NULL);
+    if (!SDL_Init(SDL_INIT_VIDEO)) goto failed;
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) fprintf(stderr, "rend: no gamepads: %s\n", SDL_GetError());
+
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+
+    int width = STAGE_W, height = STAGE_H;
+    SDL_Rect area;
+    // Leave room for the title bar.
+    if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &area) && area.w >= 1152 && area.h >= 648 + 40) {
+        width = 1152;
+        height = 648;
+    }
+    h->window = SDL_CreateWindow(TITLE, width, height,
+                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!h->window) goto failed;
+    SDL_SetWindowMinimumSize(h->window, STAGE_W / 2, STAGE_H / 2);
+    h->context = SDL_GL_CreateContext(h->window);
+    if (!h->context) goto failed;
+    if (!SDL_GL_SetSwapInterval(1)) fprintf(stderr, "rend: no vertical sync: %s\n", SDL_GetError());
+    return true;
+
+failed:
+    snprintf(err, REND_ERROR, "window: %s", SDL_GetError());
+    return false;
+}
+
+int main(void) {
+    Host h = {.frame = frames[0], .next = frames[1]};
+    char err[REND_ERROR] = "";
+    const char *start_paused = getenv("REND_START_PAUSED");
+    h.paused = start_paused && !strcmp(start_paused, "1");
+
+    bool started = wire_open(err) && open_window(&h, err) && (h.renderer = renderer_create(err));
+    if (started) {
+        update_title(&h);
+        SDL_AddEventWatch(on_exposed, &h);
+        if (wire_ready()) run(&h);
+        SDL_RemoveEventWatch(on_exposed, &h);
+    } else {
+        fprintf(stderr, "rend: %s\n", err);
+    }
+
+    if (h.game) game_destroy(h.game);
+    if (h.renderer) renderer_destroy(h.renderer);
+    if (h.context) SDL_GL_DestroyContext(h.context);
+    if (h.window) SDL_DestroyWindow(h.window);
+    SDL_Quit();
+    wire_close();
+    return started ? 0 : 1;
+}

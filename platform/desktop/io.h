@@ -1,0 +1,44 @@
+#ifndef REND_IO_H
+#define REND_IO_H
+#include "stage.h"
+
+// The line protocol in docs/desktop-wire.md: commands on stdin, receipts on stdout.
+
+#define WIRE_TOKEN 17 // 16 lowercase hex characters and a terminator.
+
+typedef enum { COMMAND_LOAD, COMMAND_CALL } CommandKind;
+
+typedef struct {
+    char revision[WIRE_TOKEN], game[WIRE_TOKEN], vertex[WIRE_TOKEN];
+    char fragment[WIRE_TOKEN], lake[WIRE_TOKEN], atlas[WIRE_TOKEN];
+    float material[4];
+} LoadCommand;
+
+typedef struct {
+    uint32_t ticks, op, x, y, pointer, expected;
+    uint32_t paused; // 0 run, 1 pause, 2 keep the current mode.
+    uint32_t capture;
+} CallCommand;
+
+typedef struct {
+    CommandKind kind;
+    uint32_t id; // 0 when an invalid line had no readable id.
+    union {
+        LoadCommand load;
+        CallCommand call;
+    };
+} Command;
+
+// WIRE_END covers both STOP and a closed pipe.
+typedef enum { WIRE_IDLE, WIRE_COMMAND, WIRE_INVALID, WIRE_END } WireStatus;
+
+bool wire_open(char *err);
+void wire_close(void);
+WireStatus wire_read(Command *command, char *err); // Never blocks. Returns at most one command.
+
+// Each sends one flushed line and returns false once the reader is gone.
+bool wire_ready(void);
+bool wire_frame(uint32_t id, const char *revision, bool paused, const uint32_t *frame);
+bool wire_rejected(uint32_t id, const char *revision, const char *error);
+
+#endif
