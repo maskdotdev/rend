@@ -294,6 +294,9 @@ test('a cold desktop launch has a separate deadline from presenting a frame', as
   t.mock.timers.tick(TIMEOUT + 1)
   host.send({ type: 'ready' })
   const target = await slow
+  const first = target.request('load', A)
+  t.mock.timers.tick(TIMEOUT + 1)
+  await first
   host.reply = () => {}
   const late = assert.rejects(target.request('call', {}), /took too long to present/)
   t.mock.timers.tick(TIMEOUT)

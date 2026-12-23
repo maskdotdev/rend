@@ -5,6 +5,9 @@ import { resolve as resolvePath } from 'node:path'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 
+const DESKTOP_START_MS = 60_000
+const PRESENT_MS = 15_000
+
 // Each host receives one request at a time. Spontaneous input uses id 0 and
 // can never acknowledge a pending reload or an agent's step.
 export class Target {
@@ -69,10 +72,12 @@ export class Target {
       return await new Promise((resolve, reject) => {
         this.#pending = { id, resolve, reject, revision: body.revision ?? this.latest?.revision,
                           call: type === 'call' ? body : null }
+        // Starting the native game also loads a new dynamic library for the first time.
+        const firstLoad = this.name === 'native' && type === 'load' && !this.latest
         timer = setTimeout(() => {
           this.#pending.done = true
           reject(new Error(this.name + ' took too long to present.'))
-        }, 15000)
+        }, firstLoad ? DESKTOP_START_MS : PRESENT_MS)
         this.send({ type, id, ...body })
       })
     } finally {
@@ -155,7 +160,7 @@ export async function openDesktop(binary, dir, paused, { name = 'native', args =
       })
       // A first launch of a new binary can take longer than a frame request.
       // Wine may also need to create its prefix. A process exit still fails at once.
-      timer = setTimeout(() => resolve(label + ' window did not report ready within 60 seconds.'), 60_000)
+      timer = setTimeout(() => resolve(label + ' window did not report ready within ' + DESKTOP_START_MS / 1000 + ' seconds.'), DESKTOP_START_MS)
     }), exited])
     if (result) throw new Error(result)
     return target
