@@ -19,10 +19,19 @@ export interface Notice {
 export const Tag = {
   FRESH: 1, HERO: 2, LIFE: 3, INVENTORY: 4, MOB: 5, HEALTH: 6, READY: 7,
   STUNNED: 8, DROP: 9, BAG: 10, OFFLINE: 11, REJECT: 12, CONNECTING: 13,
+  PARTNER_WIN: 14,
 } as const;
 
 /** The game never sees server ids, only these handles. Zero means absent. */
 export const Handle = { HERO: 1, MOB: 2, LOOT: 3 } as const;
+
+/** What a shared hunt adds to one player's view. The worker keeps it current for both seats. */
+export interface DuoView {
+  /** Replaces `Handle.HERO`. It says which player this is and whether the teammate is present. */
+  hero(): number;
+  /** 1 once the teammate's kill left a drop, 2 once they picked it up. Never how much. */
+  partnerWin(): 0 | 1 | 2;
+}
 
 /** OFFLINE codes mean the view cannot be trusted until a reconnect. REJECT codes leave it valid. */
 export const Code = {
@@ -52,8 +61,10 @@ const REQUEST_HISTORY = 32;
 const ID = /^[\w.:|-]{1,200}$/;
 /** Facts that may change between joins. The others are sent only when joining. */
 const LIVE_TAGS: ReadonlySet<number> = new Set([
-  Tag.LIFE, Tag.INVENTORY, Tag.HEALTH, Tag.STUNNED, Tag.DROP, Tag.BAG,
+  Tag.LIFE, Tag.INVENTORY, Tag.HEALTH, Tag.STUNNED, Tag.DROP, Tag.BAG, Tag.PARTNER_WIN,
 ]);
+/** In a shared hunt the hero's handle also carries the teammate's presence. */
+const DUO_LIVE_TAGS: ReadonlySet<number> = new Set([...LIVE_TAGS, Tag.HERO]);
 
 export interface RequestRecord {
   serial: number;
@@ -67,6 +78,13 @@ export interface RequestRecord {
   killed?: boolean;
   quantity?: number;
   error?: string;
+}
+
+/** What a branch needs to continue a session's request history in another world. */
+export interface EncounterCheckpoint {
+  requests: RequestRecord[];
+  connections: number;
+  lastSerial: number;
 }
 
 export interface Inspection {
@@ -118,43 +136,50 @@ function metersBetween(a: Geo | null | undefined, b: Geo | null | undefined): nu
 const dropOf = (view: Snapshot) =>
   view.riftMotes.find((mote) => mote.droppedByCharacterId === view.character.characterId && whole(mote.quantity) > 0);
 
-/** The mob can respawn, so evidence of the kill outranks its row. */
-const isDefeated = (view: Snapshot) =>
-  view.kill !== null || dropOf(view) !== undefined || whole(view.inventory.riftMotes) > 0;
+const hasReward = (view: Snapshot) => dropOf(view) !== undefined || whole(view.inventory.riftMotes) > 0;
+
+/** The mob can respawn, so evidence of the kill, by either player, outranks its row. */
+const isDefeated = (view: Snapshot, duo?: DuoView) =>
+  view.kill !== null || hasReward(view) || (duo?.partnerWin() ?? 0) > 0;
 
 /** True once a new session shows the player, the bag and some stage of the encounter. */
-function isSettled(view: Snapshot): boolean {
+function isSettled(view: Snapshot, duo?: DuoView): boolean {
   const { character, inventory, mob } = view;
   const known = [character.level, character.gold, character.health, character.maxHealth, inventory.bolas, inventory.riftMotes];
   const mobShown = Boolean(mob?.inView) && mob!.health !== null && mob!.maxHealth !== null;
   return view.view.synced && view.view.catalogMatched && inventory.synced && !known.includes(null) &&
-    (mobShown || isDefeated(view));
+    (mobShown || isDefeated(view, duo));
 }
 
-function resolveHandle(handle: number, view: Snapshot): string | null {
-  if (handle === Handle.HERO) return view.character.characterId;
+function resolveHandle(handle: number, view: Snapshot, duo?: DuoView): string | null {
+  if (handle === (duo?.hero() ?? Handle.HERO)) return view.character.characterId;
   if (handle === Handle.LOOT) return dropOf(view)?.worldItemId ?? null;
-  const alive = handle === Handle.MOB && view.mob?.inView && whole(view.mob.health) > 0 && !isDefeated(view);
+  const alive = handle === Handle.MOB && view.mob?.inView && whole(view.mob.health) > 0 && !isDefeated(view, duo);
   return alive ? view.mob!.mobId : null;
 }
 
 /**
  * Everything the game may know, in tag order. A stun's `aux` is its deadline in
  * ms, or 0 once it has ended or run out. The gateway shares this machine's clock.
+ * A teammate's reward appears only as a stage, never as a quantity or an id.
  */
-export function factsOf(view: Snapshot, nowMs = Date.now()): Notice[] {
+export function factsOf(view: Snapshot, nowMs = Date.now(), duo?: DuoView): Notice[] {
   const { character, inventory, mob } = view;
   const drop = dropOf(view);
-  const defeated = isDefeated(view);
+  const defeated = isDefeated(view, duo);
+  const partnerWin = hasReward(view) ? 0 : (duo?.partnerWin() ?? 0);
+  // After the teammate's win, a mob in view is a respawn outside this hunt.
+  const foe = partnerWin === 0 && mob?.inView ? mob : null;
+  const goal = partnerWin > 0 ? null : defeated && drop ? drop.position : mob?.position;
   const facts: Notice[] = [
-    { tag: Tag.HERO, value: Handle.HERO, aux: whole(character.level) },
+    { tag: Tag.HERO, value: duo?.hero() ?? Handle.HERO, aux: whole(character.level) },
     { tag: Tag.LIFE, value: whole(character.health), aux: whole(character.maxHealth) },
   ];
   if (inventory.synced) facts.push({ tag: Tag.INVENTORY, value: whole(inventory.bolas), aux: whole(character.gold) });
   facts.push(
-    mob?.inView ? { tag: Tag.MOB, value: Handle.MOB, aux: whole(mob.level) } : { tag: Tag.MOB, value: 0, aux: 0 },
+    foe ? { tag: Tag.MOB, value: Handle.MOB, aux: whole(foe.level) } : { tag: Tag.MOB, value: 0, aux: 0 },
     { tag: Tag.HEALTH, value: defeated ? 0 : whole(mob?.health), aux: whole(mob?.maxHealth) },
-    { tag: Tag.READY, value: metersBetween(character.position, defeated && drop ? drop.position : mob?.position), aux: 0 },
+    { tag: Tag.READY, value: metersBetween(character.position, goal), aux: 0 },
   );
   if (!defeated) {
     const deadline = view.stun?.expiresAtMs ?? 0;
@@ -165,6 +190,7 @@ export function factsOf(view: Snapshot, nowMs = Date.now()): Notice[] {
   } else if (drop) facts.push({ tag: Tag.DROP, value: Handle.LOOT, aux: whole(drop.quantity) });
   // The server removes expired loot. Its row, not our clock, says it is gone.
   else if (view.view.synced) facts.push({ tag: Tag.DROP, value: 0, aux: 0 });
+  if (partnerWin > 0) facts.push({ tag: Tag.PARTNER_WIN, value: partnerWin, aux: 0 });
   return facts;
 }
 
@@ -205,6 +231,8 @@ export class Encounter {
   private joined = false;
   private error: string | null = null;
   private started = false;
+  /** A start or an action has not finished yet. */
+  private busy = false;
   private closed = false;
 
   constructor(
@@ -212,16 +240,43 @@ export class Encounter {
     private readonly catalog: FractaraCatalog,
     private readonly emit: (notice: Notice) => void,
     private readonly parts = LIVE,
+    /** Present only in a shared hunt. */
+    private readonly duo?: DuoView,
   ) {}
 
-  async start(): Promise<void> {
+  /**
+   * With a `prefix`, a session that joins continues that history, and its own
+   * join stands for the ones already counted. A failed join restores nothing.
+   */
+  async start(prefix?: EncounterCheckpoint): Promise<void> {
     if (this.started || this.closed) throw new Error("An encounter starts once");
     this.started = true;
+    this.busy = true;
     try {
       await this.openFresh();
+      if (prefix && this.live) this.restore(prefix);
     } catch (error) {
       await this.fail(error);
+    } finally {
+      this.busy = false;
     }
+  }
+
+  /** A detached copy. Throws unless the session is online with nothing in progress. */
+  checkpoint(): EncounterCheckpoint {
+    if (this.busy || !this.live) throw new Error("A checkpoint needs an idle, online encounter");
+    const { requests, connections, lastSerial } = this;
+    return structuredClone({ requests, connections, lastSerial });
+  }
+
+  /**
+   * Call after anything in the `DuoView` changes. While a request is judged or
+   * the session is offline nothing is sent, and the next publish catches up.
+   */
+  refreshPartner(): void {
+    // The teammate's win can be what a join or a throw is waiting for.
+    this.wake();
+    if (this.live) this.publish();
   }
 
   /** Handles each serial once. A repeated or older one is ignored. */
@@ -234,6 +289,7 @@ export class Encounter {
     };
     this.requests.push(request);
     if (this.requests.length > REQUEST_HISTORY) this.requests.shift();
+    this.busy = true;
     try {
       if (pending === Pending.RECONNECT) await this.reconnect();
       else if (pending === Pending.RESET) await this.openFresh();
@@ -242,6 +298,8 @@ export class Encounter {
     } catch (error) {
       request.error = await this.fail(error);
       request.status = error instanceof Problem && error.tag === Tag.REJECT ? "rejected" : "failed";
+    } finally {
+      this.busy = false;
     }
   }
 
@@ -273,6 +331,13 @@ export class Encounter {
   async close(): Promise<void> {
     this.closed = true;
     await this.leaveWorld();
+  }
+
+  private restore(prefix: EncounterCheckpoint): void {
+    const { requests, connections, lastSerial } = structuredClone(prefix);
+    this.requests.splice(0, this.requests.length, ...requests);
+    this.connections = connections;
+    this.lastSerial = lastSerial;
   }
 
   private send(tag: number, value = 0, aux = 0): void {
@@ -336,7 +401,7 @@ export class Encounter {
       if (this.projection === projection) this.lose(offline(Code.CONNECTION, sanitize(error, world.token)));
     };
     this.gateway = await this.parts.connect(world, onEvent, onLost);
-    await this.until(isSettled, "the world to load");
+    await this.until((view) => isSettled(view, this.duo), "the world to load");
     this.connections += 1;
     this.joined = true;
     this.resume(true);
@@ -366,9 +431,10 @@ export class Encounter {
 
   /** Sends every fact when joining, and afterwards only the ones that changed. */
   private publish(joining = false): void {
-    const facts = factsOf(this.projection!.snapshot());
+    const facts = factsOf(this.projection!.snapshot(), Date.now(), this.duo);
+    const liveTags = this.duo ? DUO_LIVE_TAGS : LIVE_TAGS;
     for (const fact of facts) {
-      const changed = LIVE_TAGS.has(fact.tag) && this.shown.get(fact.tag) !== factKey(fact);
+      const changed = liveTags.has(fact.tag) && this.shown.get(fact.tag) !== factKey(fact);
       if (changed || (joining && !isAbsent(fact))) this.show(fact);
     }
     this.watchStun(stunIn(facts)?.aux ?? 0);
@@ -398,7 +464,7 @@ export class Encounter {
     if (Date.now() < deadline) return this.watchStun(deadline);
     if (this.lost || !this.projection) return;
     // A kill or a newer stun that is still held back replaces this one.
-    const stun = stunIn(factsOf(this.projection.snapshot()));
+    const stun = stunIn(factsOf(this.projection.snapshot(), Date.now(), this.duo));
     if (stun?.aux === 0) this.show(stun);
   }
 
@@ -428,7 +494,7 @@ export class Encounter {
     const { gateway, projection } = this;
     if (!gateway || !projection) throw offline(Code.CONNECTION, "Not connected");
     const before = projection.snapshot();
-    request.selectedId = resolveHandle(target, before);
+    request.selectedId = resolveHandle(target, before, this.duo);
     if (target !== action.handle || !request.selectedId) {
       throw reject(Code.TARGET, `Handle ${target} is not a target for ${request.command}`);
     }
@@ -452,9 +518,12 @@ export class Encounter {
     if (pending === Pending.THROW) {
       if (result.resisted === true) throw reject(Code.RESISTED, "The mob resisted the bolas");
       request.stunMs = whole(result.immobilize_duration_ms);
-      const stunnedUntil = before.stun?.expiresAtMs ?? 0;
-      // Only an active stun answers the game's throw.
-      await this.until((view) => (view.stun?.expiresAtMs ?? 0) > Math.max(stunnedUntil, Date.now()), "the stun");
+      // Only an active stun answers the game's throw. In a shared hunt it may be the
+      // teammate's longer one, or their kill may end it before it is seen here.
+      const { duo } = this;
+      const stunnedUntil = duo ? 0 : (before.stun?.expiresAtMs ?? 0);
+      const stunned = (view: Snapshot) => (view.stun?.expiresAtMs ?? 0) > Math.max(stunnedUntil, Date.now());
+      await this.until((view) => stunned(view) || (duo !== undefined && isDefeated(view, duo)), "the stun");
     } else if (pending === Pending.ATTACK) {
       expect(result.requested_mob_id === request.sentId);
       request.killed = result.killed === true;

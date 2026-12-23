@@ -22,7 +22,7 @@ const BAD_DRAW_TICK = 7
 
 // The checkpoint words, read from the game's own source.
 const source = readFileSync(join(project, 'examples/fractara/src/state.blood'), 'utf8')
-const fields = source.slice(source.indexOf('pub struct State')).matchAll(/(\w+): (?:u32|bool) =/g)
+const fields = source.match(/pub struct State\s*\{([^}]*)\}/)[1].matchAll(/(\w+): (?:u32|bool) =/g)
 const NAMES = ['schema', ...Array.from(fields, match => match[1])]
 const word = Object.fromEntries(NAMES.map((name, i) => [name, i]))
 

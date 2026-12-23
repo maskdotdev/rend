@@ -104,7 +104,7 @@ async function serve(reply) {
 // Builds a checkpoint from the field order in the game's own source.
 function checkpoint(values) {
   const source = readFileSync(join(project, "examples/fractara/src/state.blood"), "utf8");
-  const struct = source.slice(source.indexOf("pub struct State"));
+  const struct = source.match(/pub struct State\s*\{([^}]*)\}/)[1];
   const names = ["schema", ...[...struct.matchAll(/(\w+): (?:u32|bool) =/g)].map((match) => match[1])];
   assert.equal(names.length, 32);
   for (const name of Object.keys(values)) assert.ok(names.includes(name), name);
