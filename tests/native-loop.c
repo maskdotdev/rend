@@ -1,10 +1,16 @@
 // Links the release player with the real Sunskip module through bridge.h, in simulated time.
+// With REND_LIGHT it prints one line of JSON instead, for the memory budget.
 #include "../platform/native/bridge.h"
 #include "stage.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef REND_LIGHT
+#include "light.h"
+#include <libproc.h>
+#include <unistd.h>
+#endif
 
 static Game *game;
 extern int32_t blood_last_trap_code(void);
@@ -102,9 +108,11 @@ int main(int argc, char **argv) {
         CHECK(!report_count && !rejects && writes && !memcmp(output, file, sizeof file));
     }
     clock_gettime(CLOCK_MONOTONIC, &b);
-    double seconds = (b.tv_sec - a.tv_sec) + (b.tv_nsec - a.tv_nsec) / 1e9;
+    long long elapsed = (b.tv_sec - a.tv_sec) * 1000000000ll + b.tv_nsec - a.tv_nsec;
+#ifndef REND_LIGHT
     printf("%d five-second games, %d ticks in %.1f ms (packaged Wasm, simulated clock, no graphics or disk)\n",
-           ROUNDS, ROUNDS * 300, 1000 * seconds);
+           ROUNDS, ROUNDS * 300, elapsed / 1e6);
+#endif
 
     // Quit during a run, after the first point and before the second crab.
     jump[REND_COUNT(jump) - 1].at = 53 * S;
@@ -151,5 +159,14 @@ int main(int argc, char **argv) {
     CHECK(PLAY({99 * S, RP_QUIT}) == 1 && report_count == 1 && reports[0] == RP_SCREEN_FAILED && writes > 0);
     CHECK(now > 52 * S && now < 53 * S);
     game_destroy(game);
+#ifdef REND_LIGHT
+    // The arena is fully charged. Read the process peak before stdout allocates a buffer.
+    struct rusage_info_v4 usage;
+    size_t pool = LIGHT_POOL_BYTES;
+    CHECK(proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage) == 0);
+    printf("{\"headlessBytes\":%llu,\"poolBytes\":%zu,\"rounds\":%d,\"ticks\":%d,\"elapsedNs\":%lld}\n",
+           usage.ri_lifetime_max_phys_footprint, pool, ROUNDS, ROUNDS * 300, elapsed);
+#else
     puts("Blood platform bridge passed");
+#endif
 }

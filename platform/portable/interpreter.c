@@ -11,10 +11,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wasm_export.h"
+#ifdef REND_LIGHT
+#include "light.h"
+#endif
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "game buffers are little endian");
 
+#ifdef REND_LIGHT
+enum { MAX_MODULE_BYTES = LIGHT_MODULE_LIMIT, STACK_BYTES = 64 * 1024 };
+#else
 enum { MAX_MODULE_BYTES = 8 * 1024 * 1024, STACK_BYTES = 256 * 1024 };
+#endif
 enum { INPUT_BYTES = REND_INPUT * 4, OUTPUT_BYTES = REND_WORDS * 4, COUNT = 32 };
 
 struct Game {
@@ -34,6 +41,53 @@ static bool fail(char *err, const char *format, ...) {
     va_end(args);
     return false;
 }
+
+#ifdef REND_LIGHT
+// Everything WAMR allocates for itself, including the stack. It maps guest memory separately.
+// The array itself is the limit. WAMR's usage counters drift when a block grows in place.
+static _Alignas(16384) uint8_t pool[LIGHT_POOL_BYTES];
+
+static bool init_wamr(void) {
+    RuntimeInitArgs args = {.mem_alloc_type = Alloc_With_Pool};
+    args.mem_alloc_option.pool.heap_buf = pool;
+    args.mem_alloc_option.pool.heap_size = sizeof pool;
+    return wasm_runtime_full_init(&args);
+}
+
+// Reads the length of a section, which must fit in 32 bits and in the rest of the file.
+static bool read_length(const Game *game, uint32_t *at, uint32_t *length) {
+    *length = 0;
+    for (uint32_t shift = 0; *at < game->size; shift += 7) {
+        uint32_t byte = game->bytes[(*at)++];
+        if (shift == 28 && byte > 15) return false; // Too large, or longer than five bytes.
+        *length |= (byte & 127) << shift;
+        if (byte < 128) return *length <= game->size - *at;
+    }
+    return false;
+}
+
+// Reads the declared limits from the file, before anything is allocated for them. The loaded module
+// cannot tell: without a memory.grow, WAMR reports any memory as a single page that cannot grow.
+static bool check_memory(const Game *game, char *err) {
+    enum { MEMORY_SECTION = 5, HAS_MAXIMUM = 1, PAGES = LIGHT_GUEST_BYTES / 65536 };
+    static const uint8_t expected[] = {1, HAS_MAXIMUM, PAGES, PAGES}; // One memory, its minimum and maximum.
+    uint32_t at = 8; // Skips the magic number and version.
+    while (at < game->size) {
+        uint8_t id = game->bytes[at++];
+        uint32_t length;
+        if (!read_length(game, &at, &length)) break;
+        if (id == MEMORY_SECTION) {
+            if (length == sizeof expected && !memcmp(game->bytes + at, expected, sizeof expected)) return true;
+            break;
+        }
+        at += length;
+    }
+    return fail(err, "game module must declare one memory with a minimum and maximum of %d pages", PAGES);
+}
+#else
+static bool init_wamr(void) { return wasm_runtime_init(); }
+static bool check_memory(const Game *game, char *err) { (void)game, (void)err; return true; }
+#endif
 
 // Only reads the file, so it can run on a worker. WAMR ties its trap handling to the thread that
 // starts it, and stays on the main thread.
@@ -66,7 +120,7 @@ void *game_open(const char *path, char *err) {
 static bool start_runtime(void) {
     static bool started;
     if (!started) {
-        if (!wasm_runtime_init()) return false;
+        if (!init_wamr()) return false;
         wasm_runtime_set_log_level(WASM_LOG_LEVEL_FATAL); // It logs to stdout. Errors go through err.
         started = true;
     }
@@ -157,6 +211,10 @@ Game *game_activate(void *library, char *err) {
     Game *game = library;
     if (!start_runtime()) {
         fail(err, "cannot start the WebAssembly interpreter");
+        free(game);
+        return NULL;
+    }
+    if (!check_memory(game, err)) {
         free(game);
         return NULL;
     }
