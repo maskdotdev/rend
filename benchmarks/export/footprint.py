@@ -45,13 +45,16 @@ def read_package(game, version, folder):
     project = json.loads((ROOT / "examples" / game / "export.json").read_bytes())
     title = project.pop("title")
     web = folder.name == "web"
-    target, arch = ("web", "wasm32") if web else folder.name.rpartition("-")[::2]
+    blood = folder.name == "macos-arm64-blood"
+    key = "macos-arm64" if blood else folder.name
+    target, arch = ("web", "wasm32") if web else key.rpartition("-")[::2]
     require(web or target in LAYOUTS and arch in ("arm64", "x64"), "not an export target")
     artifact = folder / ("index.html" if web else title + (".apk" if target == "android" else ".zip"))
     data, contents = artifact.read_bytes(), {}
     sizes = measure_web(data, contents) if web else measure_archive(target, data, contents)
     receipt = json.loads((folder / "receipt.json").read_bytes())
     require(isinstance(receipt, dict), "receipt.json is not a JSON object")
+    require(receipt.get("player") == ("blood" if blood else None), "receipt.json disagrees with the player")
     actual = {"format": "rend.export.1", **project, "version": version, "target": target, "arch": arch,
               "file": artifact.name, "sha256": hashlib.sha256(data).hexdigest(), **sizes}
     wrong = [field for field, value in actual.items() if receipt.get(field) != value]

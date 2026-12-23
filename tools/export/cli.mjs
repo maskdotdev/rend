@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { buildGame, readProject, sha256 } from "./project.mjs"
-import { inspect, verify } from "./verify.mjs"
+import { inspect, packageKey, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
 const help = `Usage  ./rend export GAME [options]
@@ -15,12 +15,14 @@ const help = `Usage  ./rend export GAME [options]
   ./rend export wispwake --targets macos,web,android
   ./rend export check wispwake --runs 100
   ./rend export sunskip --target windows --arch x64 --version 2 --json
+  ./rend export sunskip --target macos --player both
 
 Create standalone, offline games. The default is a single playable web page.
 
   --target NAME     web, macos, linux, windows, android, ios-simulator or ios
   --targets LIST    export several, separated by commas
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
+  --player KIND     sdl (default), blood or both, for macOS
   --version N       positive build number, default 1
   --out DIR         output root, default .rend/exports
   --runs N          with check, replay every packaged sample game N times
@@ -28,6 +30,7 @@ Create standalone, offline games. The default is a single playable web page.
   --verbose         show compiler and packaging output
 
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
+The Blood player needs an Apple silicon Mac and a one-button sprite game.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -47,7 +50,24 @@ function target(name, requested) {
     throw Error(`Build ${name} on macOS with Xcode`)
   }
   if (name === "linux" && process.platform !== "linux") throw Error("Build Linux exports on a Linux host")
-  return { name, arch, key: name === "web" ? name : `${name}-${arch}` }
+  return { name, arch, key: packageKey(name, arch) }
+}
+
+/** Adds the Blood player beside the SDL one for macOS, or replaces it. Every other target is always SDL or web. */
+function withPlayers(targets, choice) {
+  if (choice === undefined) return targets
+  if (!["sdl", "blood", "both"].includes(choice)) throw Error("--player accepts sdl, blood or both")
+  if (choice === "sdl") {
+    if (targets.every(t => t.name === "web")) throw Error("--player sdl needs a native target, such as --target macos")
+    return targets
+  }
+  const mac = targets.find(t => t.name === "macos")
+  if (!mac) throw Error(`--player ${choice} needs the macos target`)
+  if (mac.arch !== "arm64" || process.arch !== "arm64") {
+    throw Error(`--player ${choice} needs --arch arm64 on an Apple silicon Mac`)
+  }
+  const blood = { ...mac, player: "blood", key: packageKey(mac.name, mac.arch, "blood") }
+  return targets.flatMap(t => t !== mac ? t : choice === "both" ? [mac, blood] : blood)
 }
 
 function options() {
@@ -56,15 +76,15 @@ function options() {
     options: {
       help: { type: "boolean", short: "h" }, json: { type: "boolean" }, verbose: { type: "boolean" },
       target: { type: "string" }, targets: { type: "string" }, arch: { type: "string" },
-      runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
+      player: { type: "string" }, runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
     },
   })
   if (values.help || positionals[0] === "help") return
   const check = positionals[0] === "check"
   if (check) positionals.shift()
   if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
-  if (check && (values.target !== undefined || values.targets !== undefined || values.arch !== undefined)) {
-    throw Error("export check reads every target in the game’s version folder")
+  if (check && ["target", "targets", "arch", "player"].some(key => values[key] !== undefined)) {
+    throw Error("export check reads every target and player in the game’s version folder")
   }
   if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
   if (positionals.length !== 1) throw Error("Choose one game. Try ./rend export sunskip")
@@ -74,7 +94,10 @@ function options() {
   const targets = (values.targets ?? values.target ?? "web").split(",").map(s => target(s.trim(), values.arch))
   if (new Set(targets.map(t => t.key)).size !== targets.length) throw Error("Remove the repeated target")
   const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
-  return { ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), targets, out }
+  return {
+    ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), out,
+    targets: withPlayers(targets, values.player),
+  }
 }
 
 function run(command, args, { cwd = root, env, input, maxBuffer = 16 * MiB } = {}) {
@@ -91,13 +114,13 @@ function run(command, args, { cwd = root, env, input, maxBuffer = 16 * MiB } = {
   return result.stdout
 }
 
-function native(game, { name, key, arch }, version, stage, artifact) {
+function native(game, { name, key, arch, player = "sdl" }, version, stage, artifact) {
   const build = join(state, "build", key)
   const out = join(stage, "app")
   mkdirSync(out)
   mkdirSync(build, { recursive: true })
   const env = {
-    REND_ID: game.id, REND_TITLE: game.title, REND_ARCH: arch, REND_TARGET: name,
+    REND_ID: game.id, REND_TITLE: game.title, REND_ARCH: arch, REND_TARGET: name, REND_PLAYER_KIND: player,
     REND_VERSION: String(version), REND_SPRITES: game.sprites ? "ON" : "OFF",
     REND_BUNDLE: game.bundle, REND_BUILD: build, REND_OUT: out,
     REND_JOBS: String(Math.min(8, availableParallelism())),
@@ -108,12 +131,13 @@ function native(game, { name, key, arch }, version, stage, artifact) {
 }
 
 function pack(game, platform, { out, version }) {
-  const { name, arch, key } = platform
-  const folder = join(out, game.name, "v" + version, key)
+  const { name, arch, player, key } = platform
+  const release = join(out, game.name, "v" + version)
+  const folder = join(release, key)
   const filename = name === "web" ? "index.html" : game.title + (name === "android" ? ".apk" : ".zip")
   const artifact = join(folder, filename)
   const receipt = join(folder, "receipt.json")
-  mkdirSync(folder, { recursive: true })
+  mkdirSync(release, { recursive: true })
   if (existsSync(artifact) || existsSync(receipt)) {
     const previous = existsSync(receipt) && JSON.parse(readFileSync(receipt, "utf8"))
     if (previous?.format !== "rend.export.1" || previous.id !== game.id ||
@@ -121,21 +145,23 @@ function pack(game, platform, { out, version }) {
       throw Error(`Refusing to overwrite unrelated files in ${folder}. Pick another --out or --version.`)
     }
   }
-  const stage = mkdtempSync(join(folder, ".stage-"))
+  // A failed first build must leave the other players in this release checkable.
+  const stage = mkdtempSync(join(release, ".stage-"))
   try {
     const temp = join(stage, filename)
     if (name === "web") web(game, version, temp, run)
     else native(game, platform, version, stage, temp)
-    const [{ sizes }] = inspect(game, [{ target: name, arch, version, artifact: temp }], run)
+    const [{ sizes }] = inspect(game, [{ target: name, arch, player, version, artifact: temp }], run)
     if (sizes.files.length !== Object.keys(game.files).length ||
         sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
       throw Error(`${name} changed the game files during packaging`)
     }
     const result = {
-      format: "rend.export.1", id: game.id, version, target: name, arch, renderer: game.renderer,
-      controls: game.controls, file: filename, ...sizes,
+      format: "rend.export.1", id: game.id, version, target: name, arch, player,
+      renderer: game.renderer, controls: game.controls, file: filename, ...sizes,
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
+    mkdirSync(folder, { recursive: true })
     renameSync(temp, artifact)
     renameSync(join(stage, "receipt.json"), receipt)
     return { artifact, receipt, ...result }
@@ -151,10 +177,18 @@ function main() {
   run.verbose = opts.verbose
   const project = readProject(opts.name)
   if (opts.check) return verify(project, opts, run)
+  const blood = opts.targets.some(t => t.player === "blood")
+  if (blood && !(project.sprites && project.arcade)) {
+    throw Error(`The Blood player needs a one-button sprite game, and ${project.title} is not one`)
+  }
   mkdirSync(state, { recursive: true })
   const bundle = mkdtempSync(join(state, "game-"))
   try {
     const game = buildGame(project, bundle, run)
+    const atlas = game.files["atlas.png"]
+    if (blood && (atlas[24] !== 8 || atlas[25] !== 6)) {
+      throw Error("The Blood player needs an 8-bit RGBA atlas.png to preserve the original pixels")
+    }
     const exports = []
     for (const platform of opts.targets) {
       console.error(`Exporting ${game.title} for ${platform.key}…`)

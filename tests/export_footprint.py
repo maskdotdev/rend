@@ -83,6 +83,15 @@ class Footprint(unittest.TestCase):
         self.assertIn(reason, done.stderr)
         self.assertEqual(done.stderr.count("\n"), 1, done.stderr)
 
+    def test_blood_and_sdl_report_separately(self):
+        folder = self.root / "sunskip/v1"
+        self.export("sunskip", 1, "macos-arm64", SUNSKIP, changes={"player": "blood"})
+        self.refuse("player")
+        (folder / "macos-arm64").rename(folder / "macos-arm64-blood")
+        self.export("sunskip", 1, "macos-arm64", SUNSKIP)
+        _, found = self.report()
+        self.assertEqual(set(found), {("sunskip", "macos-arm64"), ("sunskip", "macos-arm64-blood")})
+
     def test_measures_every_target(self):
         keys = "web", "macos-arm64", "linux-x64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"
         sent = {(game, key): self.export(game, 1, key, files)

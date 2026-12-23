@@ -18,7 +18,8 @@ executable beside its game/ folder. Prints one JSON object:
 --batch serves ./rend export. JOBS is a JSON array of {target, artifact, player: [ARCH, TITLE],
 sha256, wasm}, and each job gets one line of JSON, in order. It adds the artifact's sha256, the title
 and game settings of a page, and with wasm the module as base64. A bad artifact gets only an error,
-and one whose hash differs from the job's gets only its actual sha256.
+and one whose hash differs from the job's gets only its actual sha256. The Blood player for macOS is
+[ARCH, TITLE, "blood"].
 
 Exit status: 0 measured, 1 the artifact is malformed or unreadable, 2 bad usage.
 Needs Python 3.9+. Only reads ARTIFACT, and unpacks nothing to disk.

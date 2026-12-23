@@ -61,7 +61,7 @@ def check_pe(archive, name, arch):
     require(flags & 0x2002 == 2, f"{name!r} is a DLL or was not fully linked")
 
 
-def check_apple(archive, target, arch, title):
+def check_apple(archive, target, arch, title, player):
     contents = f"{title}.app/" + ("Contents/" if target == "macos" else "")
     name = contents + ("MacOS/" if target == "macos" else "") + title
     header = read(archive, name, 32)
@@ -79,17 +79,24 @@ def check_apple(archive, target, arch, title):
     except (ExpatError, ValueError) as error:
         raise ValueError(f"{plist!r} is not a property list: {error}") from None
     require(isinstance(info, dict), f"{plist!r} is not a dictionary")
-    for key, expected in ("CFBundleExecutable", title), ("CFBundleSupportedPlatforms", [APPLE[target]]):
+    # Only the Blood player names itself. An SDL app has no RendPlayer.
+    for key, expected in (("CFBundleExecutable", title), ("CFBundleSupportedPlatforms", [APPLE[target]]),
+                          ("RendPlayer", player)):
         require(info.get(key) == expected, f"{plist!r} has {key} {info.get(key)!r}, expected {expected!r}")
 
 
-def check_player(archive, target, arch, title):
-    """Raise ValueError unless the open ZipFile holds the player ./rend export builds for target and arch."""
+def check_player(archive, target, arch, title, player=None):
+    """Raise ValueError unless the open ZipFile holds the player ./rend export builds for target and arch.
+
+    player is "blood" for the Blood player and None for SDL.
+    """
     require(arch in ("arm64", "x64"), f"unknown architecture {arch!r}, expected arm64 or x64")
+    require(player is None or (target, arch, player) == ("macos", "arm64", "blood"),
+            f"there is no {player!r} player for {target} {arch}")
     if target in ("ios", "ios-simulator", "android"):
         require(arch == "arm64", f"{target} exports require arm64")
     if target in APPLE:
-        check_apple(archive, target, arch, title)
+        check_apple(archive, target, arch, title, player)
     elif target == "linux":
         check_elf(archive, title, arch, shared=False)
         check_mode(archive, title)

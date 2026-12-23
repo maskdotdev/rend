@@ -8,11 +8,16 @@ import { smoke } from "./project.mjs"
 
 const MiB = 1 << 20
 
+/** The folder of one package. SDL is the usual player, so only another one adds its name. */
+export const packageKey = (target, arch, player) =>
+  (target === "web" ? target : `${target}-${arch}`) + (player === undefined ? "" : `-${player}`)
+
 // Both pack and check verify the actual player. When reopening a release, one
 // Python process also returns the modules so we can play the exact bytes it read.
 export function* inspect(project, packages, run) {
-  const jobs = packages.map(({ target, arch, artifact, sha256 }) => ({
-    target, artifact, sha256, wasm: Boolean(sha256), player: target === "web" ? undefined : [arch, project.title],
+  const jobs = packages.map(({ target, arch, player, artifact, sha256 }) => ({
+    target, artifact, sha256, wasm: Boolean(sha256),
+    player: target === "web" ? undefined : player ? [arch, project.title, player] : [arch, project.title],
   }))
   // Leave room for receipt fields plus each player's module in base64.
   const maxBuffer = MiB + jobs.length * 4 * Math.ceil(MAX_MODULE_BYTES / 3)
@@ -47,9 +52,11 @@ export function verify(project, { out, version, runs, json }, run) {
   const packages = names.map(name => {
     const dir = join(folder, name)
     const info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
-    const key = info.target === "web" ? "web" : info.target + "-" + info.arch
+    const key = packageKey(info.target, info.arch, info.player)
     const filename = info.target === "web" ? "index.html" : project.title + (info.target === "android" ? ".apk" : ".zip")
     if (info.format !== "rend.export.1" || key !== name || info.file !== filename || info.id !== project.id || !info.sha256 ||
+        (info.player !== undefined && (info.player !== "blood" || info.target !== "macos" ||
+          info.arch !== "arm64" || !project.sprites || !project.arcade)) ||
         info.renderer !== project.renderer || info.controls !== project.controls || info.version !== version) {
       throw Error(`Unexpected receipt in ${dir}`)
     }

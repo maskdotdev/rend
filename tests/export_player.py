@@ -33,8 +33,8 @@ def mach_o(number, kind=2):
     return struct.pack("<8I", 0xFEEDFACF, number, 0, kind, 9, 0, 0, 0) + bytes(200)
 
 
-def plist(platform, title="Sunskip", form=plistlib.FMT_XML):
-    return plistlib.dumps({"CFBundleExecutable": title, "CFBundleSupportedPlatforms": [platform]}, fmt=form)
+def plist(platform, title="Sunskip", form=plistlib.FMT_XML, **extra):
+    return plistlib.dumps({"CFBundleExecutable": title, "CFBundleSupportedPlatforms": [platform], **extra}, fmt=form)
 
 
 ELF_ARM, ELF_X64, PE_ARM, PE_X64 = elf(183), elf(62), pe(0xAA64), pe(0x8664)
@@ -55,7 +55,7 @@ PLAYERS = {
 
 
 class Player(unittest.TestCase):
-    def check(self, target, arch, changes={}, mode=0o755, title="Sunskip"):
+    def check(self, target, arch, changes={}, mode=0o755, title="Sunskip", **player):
         """Check a good player after replacing some of its files, or removing those changed to None."""
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w") as archive:
@@ -65,7 +65,7 @@ class Player(unittest.TestCase):
                     entry.external_attr = (0o100000 | mode) << 16
                     archive.writestr(entry, data, zipfile.ZIP_DEFLATED)
         with zipfile.ZipFile(packed) as archive:
-            check_player(archive, target, arch, title)
+            check_player(archive, target, arch, title, **player)
 
     def refuse(self, reason, *args, **options):
         with self.subTest(reason=reason, args=args[:2]):
@@ -138,6 +138,25 @@ class Player(unittest.TestCase):
         self.refuse("not a dictionary", "macos", "x64", {MAC_PLIST: plistlib.dumps([])})
         for data in b"", b"bplist00", b"<plist><dict>":
             self.refuse("not a property list", "macos", "x64", {MAC_PLIST: data})
+
+    def test_only_the_blood_player_names_itself(self):
+        blood = {MAC_PLIST: plist("MacOSX", RendPlayer="blood")}
+        self.check("macos", "arm64", blood, player="blood")
+        self.refuse("RendPlayer 'blood', expected None", "macos", "arm64", blood)
+        self.refuse("RendPlayer None, expected 'blood'", "macos", "arm64", player="blood")
+        for label in "sdl", "Blood", "", ["blood"]:
+            changes = {MAC_PLIST: plist("MacOSX", RendPlayer=label)}
+            self.refuse(f"RendPlayer {label!r}, expected None", "macos", "arm64", changes)
+            self.refuse(f"RendPlayer {label!r}, expected 'blood'", "macos", "arm64", changes, player="blood")
+        self.refuse("RendPlayer 'blood', expected None", "ios", "arm64",
+                    {PHONE_PLIST: plist("iPhoneOS", RendPlayer="blood")})
+
+    def test_a_player_no_target_has_is_refused(self):
+        for target, arch in PLAYERS:
+            if (target, arch) != ("macos", "arm64"):
+                self.refuse(f"no 'blood' player for {target} {arch}", target, arch, player="blood")
+        for player in "sdl", "both", "", ["blood"]:
+            self.refuse(f"no {player!r} player for macos arm64", "macos", "arm64", player=player)
 
     def test_unknown_requests_are_refused(self):
         with zipfile.ZipFile(io.BytesIO(), "w") as archive:

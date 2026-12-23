@@ -75,7 +75,15 @@ test("help and refused options need no compiler and write nothing", () => {
     ["sunskip --target web --targets web", /once/], ["sunskip --targets web,web", /repeated target/],
     ["sunskip --target android --arch x64", /Cannot build android for x64/], ["sunskip --version 0", /--version must be/],
     ["sunskip --runs 2", /only available with export check/], ["check sunskip --runs 1e3", /--runs must be/],
-    ["check sunskip --target web", /reads every target/],
+    ["check sunskip --target web", /reads every target/], ["check sunskip --player blood", /reads every target and player/],
+    ["sunskip --player metal", /--player accepts sdl, blood or both/], ["sunskip --player toString", /--player accepts/],
+    ["sunskip --player sdl", /--player sdl needs a native target/], ["sunskip --player blood", /--player blood needs the macos target/],
+    ["sunskip --targets web,windows --player both", /--player both needs the macos target/],
+    ...(process.platform !== "darwin" ? [] : [
+      ["sunskip --target macos --arch x64 --player blood", /--player blood needs --arch arm64 on an Apple silicon Mac/],
+      ["sunskip --targets macos,web --arch x64 --player both", /--player both needs --arch arm64/],
+      ["sunskip --targets macos,macos --player both", /repeated target/],
+    ]),
   ]) fails(["export", ...line.split(" ").filter(Boolean), "--out", "refused"], message, noCompiler)
   assert.equal(existsSync(join(cwd, "refused")), false)
 })
@@ -195,6 +203,87 @@ test("check refuses a changed page and a receipt for anything else", () => {
     edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/web player .* does not match/)))
   edited(artifact, bytes => String(bytes).replace(/<script id="game" .*?<\/script>/s, "$&$&"), () =>
     edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/one .*game|duplicate .*game|web player .* does not match/i)))
+})
+
+// Stands in for tools/export/native, which needs Xcode and SDL. It packs the staged game as a tiny app,
+// notes what it was asked for, and labels the app LABEL if that is set.
+const packager = `#!/bin/sh
+set -eu
+echo "$REND_PLAYER_KIND $REND_TARGET-$REND_ARCH $REND_ID $REND_TITLE $REND_VERSION $REND_BUNDLE" >> "$PACKED"
+contents=$REND_OUT/$REND_TITLE.app/Contents
+mkdir -p "$contents/MacOS" "$contents/Resources"
+cp -R "$REND_BUNDLE/game" "$contents/Resources/game"
+printf '\\317\\372\\355\\376\\014\\000\\000\\001\\000\\000\\000\\000\\002\\000\\000\\000%064d' 0 > "$contents/MacOS/$REND_TITLE"
+chmod +x "$contents/MacOS/$REND_TITLE"
+label=
+[ "\${LABEL:-$REND_PLAYER_KIND}" = sdl ] || label="<key>RendPlayer</key><string>\${LABEL:-$REND_PLAYER_KIND}</string>"
+cat > "$contents/Info.plist" <<END
+<plist version="1.0"><dict><key>CFBundleExecutable</key><string>$REND_TITLE</string>
+<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>$label</dict></plist>
+END
+`
+const silicon = process.platform === "darwin" && process.arch === "arm64"
+
+test("--player packages the same game for SDL, Blood or both, and check tells them apart", { skip: !silicon }, () => {
+  const packed = join(scratch, "packed.log")
+  const fake = { ...env, PACKED: packed }
+  const out = join(cwd, "players")
+  fails(["export", "wispwake", "--target", "macos", "--player", "both"],
+    /needs a one-button sprite game, and Wispwake is not one/, noCompiler)
+  for (const fields of [{ renderer: "stage" }, { controls: "pair" }]) {
+    edited(join(game, "export.json"), set(fields), () =>
+      fails(["export", "sunskip", "--target", "macos", "--player", "blood"], /needs a one-button sprite game/, noCompiler))
+  }
+  edited(join(game, "assets/atlas.png"), bytes => {
+    const png = Buffer.from(bytes)
+    png[25] = 2 // RGB, unsupported by the direct RGBA decoder
+    return png
+  }, () => fails(["export", "sunskip", "--target", "macos", "--player", "blood"], /8-bit RGBA/))
+  edited(join(root, "tools/export/native"), () => packager, () => {
+    const { exports } = JSON.parse(passes(["export", "sunskip", "--targets", "macos,web", "--player", "both", "--out", out, "--json"], fake))
+    const [sdl, blood, page] = exports
+    assert.deepEqual(exports.map(e => [e.target, e.arch, e.player]),
+      [["macos", "arm64", undefined], ["macos", "arm64", "blood"], ["web", "wasm32", undefined]])
+    assert.deepEqual(exports.map(e => e.receipt), ["macos-arm64", "macos-arm64-blood", "web"]
+      .map(key => join(out, "sunskip/v1", key, "receipt.json")))
+    assert.equal("player" in json(sdl.receipt), false) // receipts from before --player stay valid
+    assert.equal(json(blood.receipt).player, "blood")
+    assert.deepEqual([blood.files, page.files], [sdl.files, sdl.files])
+    // Both players get one staged game, title, save namespace and version.
+    const requests = readFileSync(packed, "utf8").trimEnd().split("\n").map(line => line.split(" "))
+    assert.deepEqual(requests.map(([kind]) => kind), ["sdl", "blood"])
+    assert.deepEqual(requests[0].slice(1), requests[1].slice(1))
+    assert.deepEqual(requests[0].slice(1, 5), ["macos-arm64", "org.rend.sunskip", "Sunskip", "1"])
+
+    const check = ["export", "check", "sunskip", "--out", out, "--json"]
+    const report = JSON.parse(passes(check, noCompiler))
+    assert.deepEqual(report.results.map(r => r.target), ["macos-arm64", "macos-arm64-blood", "web"])
+    const refuses = message => () => fails(check, message, noCompiler)
+    for (const [receipt, player] of [
+      [sdl.receipt, "sdl"], [sdl.receipt, "blood"], [sdl.receipt, null], [sdl.receipt, ""], [page.receipt, "blood"],
+      [blood.receipt, undefined], [blood.receipt, "sdl"], [blood.receipt, "both"],
+    ]) edited(receipt, set({ player }), refuses(/Unexpected receipt/))
+    // Matching hashes cannot pass one player off as the other.
+    for (const [to, from, player, message] of [
+      [blood, sdl, "blood", /RendPlayer None, expected 'blood'/], [sdl, blood, undefined, /RendPlayer 'blood', expected None/],
+    ]) edited(to.artifact, () => readFileSync(from.artifact), () =>
+      edited(to.receipt, () => set({ player })(readFileSync(from.receipt)), refuses(message)))
+
+    // A packager that ignores the requested player cannot replace a good export.
+    const kept = files(out)
+    fails(["export", "sunskip", "--target", "macos", "--player", "blood", "--out", out],
+      /RendPlayer None, expected 'blood'/, { ...fake, LABEL: "sdl" })
+    assert.deepEqual(files(out), kept)
+
+    const single = player => JSON.parse(passes(
+      ["export", "sunskip", "--target", "macos", "--player", player, "--out", out, "--version", "2", "--json"], fake)).exports
+    assert.deepEqual(single("blood").map(e => e.player), ["blood"])
+    fails(["export", "sunskip", "--target", "macos", "--out", out, "--version", "2"],
+      /RendPlayer 'blood'/, { ...fake, LABEL: "blood" })
+    assert.deepEqual(readdirSync(join(out, "sunskip/v2")), ["macos-arm64-blood"])
+    assert.deepEqual(single("sdl").map(e => e.player), [undefined])
+    assert.deepEqual(readdirSync(join(out, "sunskip/v2")).sort(), ["macos-arm64", "macos-arm64-blood"])
+  })
 })
 
 test("an export replaces only its own untouched output", () => {
