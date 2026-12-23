@@ -1,0 +1,73 @@
+# The offline player for one exported game. ./rend export supplies every setting.
+cmake_minimum_required(VERSION 3.21)
+project(RendPlayer LANGUAGES C CXX ASM)
+option(REND_SPRITES "Leave out everything but solids and sprites" OFF)
+if(NOT IS_ABSOLUTE "${REND_BUNDLE}" OR NOT EXISTS "${REND_BUNDLE}/cartridge.h")
+    message(FATAL_ERROR "REND_BUNDLE must be an absolute folder with a cartridge.h, got '${REND_BUNDLE}'.")
+endif()
+if(WIN32 AND NOT MINGW)
+    message(FATAL_ERROR "Build the Windows player with LLVM-MinGW.")
+endif()
+
+set(CMAKE_SKIP_RPATH ON) # Build paths do not belong in a shipped game.
+if(NOT WIN32)
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+if(APPLE)
+    enable_language(OBJC) # Static SDL needs it at link time.
+else()
+    # SDL and WAMR inherit this, so the linker can drop what no game calls. Mach-O needs no flag.
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-ffunction-sections>
+                        $<$<COMPILE_LANGUAGE:C,CXX>:-fdata-sections>)
+endif()
+if(ANDROID)
+    set(SDL_SHARED ON)
+    set(SDL_STATIC OFF)
+else()
+    set(SDL_SHARED OFF)
+    set(SDL_STATIC ON)
+endif()
+set(SDL_HAPTIC OFF)
+set(SDL_POWER OFF)
+set(SDL_SENSOR OFF)
+set(SDL_TRAY OFF)
+if(IOS)
+    set(SDL_HIDAPI OFF)
+endif()
+include(../portable/host.cmake)
+
+set(sources main.c ../desktop/frame.c ../desktop/draw.c ../portable/interpreter.c)
+if(ANDROID)
+    set(app main) # SDLActivity loads libmain.so.
+    add_library(${app} SHARED ${sources})
+    target_link_libraries(${app} PRIVATE SDL3::SDL3-shared GLESv3 log android)
+    # Otherwise WAMR's exported API keeps unused code alive.
+    target_link_options(${app} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,librend_wamr.a)
+else()
+    set(app Player)
+    add_executable(${app} WIN32 ${sources}) # Only Windows reads WIN32. It opens no console.
+    target_link_libraries(${app} PRIVATE SDL3::SDL3-static)
+endif()
+if(IOS)
+    set_target_properties(${app} PROPERTIES MACOSX_BUNDLE FALSE) # Packaging makes the bundle.
+    target_link_libraries(${app} PRIVATE "-framework OpenGLES" "-framework UIKit" "-framework CoreFoundation")
+elseif(APPLE)
+    target_link_libraries(${app} PRIVATE "-framework OpenGL")
+    target_compile_definitions(${app} PRIVATE GL_SILENCE_DEPRECATION)
+elseif(WIN32)
+    target_link_libraries(${app} PRIVATE opengl32)
+    target_link_options(${app} PRIVATE -static -s -Wl,--gc-sections)
+elseif(NOT ANDROID)
+    target_link_libraries(${app} PRIVATE GL)
+    target_link_options(${app} PRIVATE -s -Wl,--gc-sections -Wl,-z,noexecstack)
+endif()
+if(APPLE)
+    target_link_options(${app} PRIVATE -ObjC -Wl,-dead_strip -Wl,-x)
+endif()
+
+target_compile_features(${app} PRIVATE c_std_11)
+target_compile_options(${app} PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(${app} PRIVATE REND_PLAYER=1 $<$<BOOL:${REND_SPRITES}>:REND_SPRITES=1>
+                           $<$<OR:$<BOOL:${IOS}>,$<BOOL:${ANDROID}>>:REND_MOBILE=1>)
+target_include_directories(${app} PRIVATE ../desktop "${REND_BUNDLE}")
+target_link_libraries(${app} PRIVATE rend_wamr)

@@ -1,5 +1,7 @@
 // Draws packet frames from docs/preview-protocol.md with one instanced triangle strip.
 // Every call needs the same current OpenGL context. The renderer owns all state in it.
+// REND_PLAYER builds an exported game, which takes no captures. REND_SPRITES also leaves out the lake,
+// the time and the material, for games that draw only with engine/shaders/sprites.vert and sprites.frag.
 #include "stage.h"
 #include <math.h>
 #include <string.h>
@@ -17,7 +19,7 @@ static PFNGLUNIFORM2FPROC glUniform2f; // Not in that header's list, so renderer
 #define GL_GLEXT_PROTOTYPES
 #include <SDL3/SDL_opengl.h>
 #endif
-#if defined(REND_LIBPNG) && !defined(REND_MOBILE) && !defined(_WIN32)
+#if defined(REND_LIBPNG) && !defined(REND_PLAYER) && !defined(REND_MOBILE) && !defined(_WIN32)
 #include <png.h>
 #if defined(PNG_WRITE_SUPPORTED) && defined(PNG_STDIO_SUPPORTED) && defined(PNG_SETJMP_SUPPORTED) && \
     defined(PNG_WRITE_FILTER_SUPPORTED) && defined(PNG_WRITE_CUSTOMIZE_COMPRESSION_SUPPORTED)
@@ -40,9 +42,13 @@ enum { GL_MINOR = 0, READ_FORMAT = GL_RGBA, PIXEL_BYTES = 4 }; // ES need not su
 enum { GL_MINOR = 3, READ_FORMAT = GL_RGB, PIXEL_BYTES = 3 }; // 3.3 added glVertexAttribDivisor.
 #endif
 
+#ifdef REND_SPRITES
+enum { SPRITES = 1, ATLAS_WIDTH = 512, ATLAS_HEIGHT = 256 }; // As in frame.c.
+#else
+enum { SPRITES = 0, ATLAS_WIDTH = 1024, ATLAS_HEIGHT = 512 };
+#endif
+
 enum {
-    ATLAS_WIDTH = 1024,
-    ATLAS_HEIGHT = 512,
     MAX_IMAGE = 4096,
     MAX_SHADER_BYTES = 256 * 1024,
     MAX_DRAWABLE = 16384,
@@ -58,7 +64,7 @@ typedef struct {
     GLuint vertex, fragment, program, lake, atlas;
     GLint time, material, stage; // stage is -1 in a shader for the fixed stage.
     Assets assets;
-} Revision;
+} Revision; // With SPRITES, lake, time and material stay zero and unused.
 
 // Between calls staged either equals active or holds a complete, validated revision.
 struct Renderer {
@@ -79,11 +85,16 @@ static const Input attributes[] = {
     {"aSource", GL_UNSIGNED_INT_VEC4, true},
     {"aStyle", GL_UNSIGNED_INT_VEC4, true}};
 static const Input uniforms[] = {
+#ifdef REND_SPRITES
+    {"uAtlas", GL_SAMPLER_2D, true},
+    {"uStage", GL_FLOAT_VEC2, true}};
+#else
     {"uLake", GL_SAMPLER_2D, true},
     {"uAtlas", GL_SAMPLER_2D, true},
     {"uTime", GL_FLOAT, true},
     {"uMaterial", GL_FLOAT_VEC4, true},
     {"uStage", GL_FLOAT_VEC2, false}}; // Whether it belongs depends on the game. See renderer_draw.
+#endif
 
 static bool SDL_PRINTF_VARARG_FUNC(2) fail(char *err, const char *format, ...) {
     if (err) {
@@ -101,7 +112,7 @@ static void clear_gl_errors(void) {
 }
 
 static SDL_IOStream *open_file(const char *path, const char *mode) {
-#ifdef REND_MOBILE
+#if defined(REND_MOBILE) && !defined(REND_PLAYER)
     // SDL may redirect relative paths to platform-specific directories.
     char *directory = SDL_GetCurrentDirectory(), *full = NULL; // Ends in a slash.
     if (directory) SDL_asprintf(&full, "%s%s", directory, path);
@@ -110,7 +121,7 @@ static SDL_IOStream *open_file(const char *path, const char *mode) {
     SDL_free(directory);
     return io;
 #else
-    return SDL_IOFromFile(path, mode);
+    return SDL_IOFromFile(path, mode); // An Android player's relative paths name packaged assets.
 #endif
 }
 
@@ -207,9 +218,11 @@ static bool link_program(Revision *next, char *err) {
             return fail(err, "shader attribute %s must use location %d", attributes[i].name, i);
         }
     }
-    next->time = glGetUniformLocation(program, "uTime");
-    next->material = glGetUniformLocation(program, "uMaterial");
     next->stage = glGetUniformLocation(program, "uStage");
+    if (!SPRITES) {
+        next->time = glGetUniformLocation(program, "uTime");
+        next->material = glGetUniformLocation(program, "uMaterial");
+    }
     return true;
 }
 
@@ -287,8 +300,8 @@ static bool valid_path(const char *path) {
 static bool stage_revision(Renderer *renderer, const Assets *assets, char *err) {
     const Revision *active = &renderer->active;
     Revision *next = &renderer->staged;
-    if (!valid_path(assets->vertex) || !valid_path(assets->fragment) || !valid_path(assets->lake) ||
-        !valid_path(assets->atlas)) {
+    if (!valid_path(assets->vertex) || !valid_path(assets->fragment) || !valid_path(assets->atlas) ||
+        (!SPRITES && !valid_path(assets->lake))) {
         return fail(err, "an asset path is empty or too long");
     }
     for (int i = 0; i < 4; i++) {
@@ -302,7 +315,7 @@ static bool stage_revision(Renderer *renderer, const Assets *assets, char *err) 
     if (vertex && !(next->vertex = compile_shader(GL_VERTEX_SHADER, assets->vertex, err))) return false;
     if (fragment && !(next->fragment = compile_shader(GL_FRAGMENT_SHADER, assets->fragment, err))) return false;
     if ((vertex || fragment) && !link_program(next, err)) return false;
-    if ((first || strcmp(assets->lake, active->assets.lake) != 0) &&
+    if (!SPRITES && (first || strcmp(assets->lake, active->assets.lake) != 0) &&
         !(next->lake = load_texture(assets->lake, false, next->stage >= 0 ? GL_LINEAR : GL_NEAREST, renderer->max_image, err))) {
         return false;
     }
@@ -377,11 +390,13 @@ bool renderer_prepare(Renderer *renderer, const Assets *assets, char *err) {
 static void bind(const Revision *next) {
     glUseProgram(next->program);
     if (!next->program) return;
-    glUniform1i(glGetUniformLocation(next->program, "uLake"), 0);
+    if (!SPRITES) {
+        glUniform1i(glGetUniformLocation(next->program, "uLake"), 0);
+        glUniform4fv(next->material, 1, next->assets.material);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, next->lake);
+    }
     glUniform1i(glGetUniformLocation(next->program, "uAtlas"), 1);
-    glUniform4fv(next->material, 1, next->assets.material);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, next->lake);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, next->atlas);
     glActiveTexture(GL_TEXTURE2);
@@ -407,6 +422,7 @@ void renderer_abort(Renderer *renderer) {
     renderer->staged = renderer->active;
 }
 
+#ifndef REND_PLAYER
 #ifdef REND_FAST_PNG
 // The caller is waiting on the render thread. Filter adjacent colors and skip
 // zlib's match search. Stream bottom-up GL rows in display order without a copy.
@@ -463,6 +479,7 @@ static bool save_framebuffer(int width, int height, const char *path, char *err)
     SDL_free(pixels);
     return saved;
 }
+#endif
 
 bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int height, const char *png, char *err) {
     const Revision *shown = renderer->previewing ? &renderer->staged : &renderer->active;
@@ -484,14 +501,18 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     glViewport(view.x, height - view.y - view.h, view.w, view.h);
     glClear(GL_COLOR_BUFFER_BIT);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
-    glUniform1f(shown->time, (float)(frame[1] / 60.0));
+    if (!SPRITES) glUniform1f(shown->time, (float)(frame[1] / 60.0));
     if (dynamic) glUniform2f(shown->stage, (float)stage.x, (float)stage.y);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
     if (renderer->previewing) { // Reading errors can stall, so ordinary frames do not.
         GLenum error = glGetError();
         if (error != GL_NO_ERROR) return fail(err, "OpenGL could not draw the revision (0x%04x)", error);
     }
+#ifdef REND_PLAYER
+    return !png || fail(err, "%s: an exported game takes no captures", png);
+#else
     return !png || save_framebuffer(width, height, png, err);
+#endif
 }
 
 void renderer_destroy(Renderer *renderer) {

@@ -32,15 +32,37 @@ static bool fail(char *err, const char *format, ...) {
     return false;
 }
 
+#ifdef REND_PLAYER
+// An exported game may sit under any UTF-8 path or inside an Android package. SDL opens both.
+typedef SDL_IOStream File;
+static File *open_file(const char *path) { return SDL_IOFromFile(path, "rb"); }
+static const char *open_error(void) { return SDL_GetError(); }
+static int64_t file_size(File *file) { return SDL_GetIOSize(file); }
+static bool read_file(File *file, void *bytes, size_t size) { return SDL_ReadIO(file, bytes, size) == size; }
+static void close_file(File *file) { SDL_CloseIO(file); }
+#else
+// Other hosts name modules in their working directory. Their tests do not all link SDL.
+typedef FILE File;
+static File *open_file(const char *path) { return fopen(path, "rb"); }
+static const char *open_error(void) { return strerror(errno); }
+static int64_t file_size(File *file) {
+    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+    rewind(file);
+    return size;
+}
+static bool read_file(File *file, void *bytes, size_t size) { return fread(bytes, 1, size, file) == size; }
+static void close_file(File *file) { fclose(file); }
+#endif
+
 // Only reads the file, so it can run on a worker. WAMR ties its trap handling to the thread that
 // starts it, and stays on the main thread.
 void *game_open(const char *path, char *err) {
-    FILE *file = fopen(path, "rb");
+    File *file = open_file(path);
     if (!file) {
-        fail(err, "cannot load game module: %s: %s", path, strerror(errno));
+        fail(err, "cannot load game module: %s: %s", path, open_error());
         return NULL;
     }
-    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
+    int64_t size = file_size(file);
     Game *game = NULL;
     if (size <= 0 || size > MAX_MODULE_BYTES) {
         fail(err, "cannot load game module: %s is not a file of 1 to %d bytes", path, MAX_MODULE_BYTES);
@@ -48,14 +70,13 @@ void *game_open(const char *path, char *err) {
         fail(err, "out of memory loading the game module");
     } else {
         game->size = (uint32_t)size;
-        rewind(file);
-        if (fread(game->bytes, 1, game->size, file) != game->size) {
+        if (!read_file(file, game->bytes, game->size)) {
             fail(err, "cannot load game module: %s could not be read completely", path);
             free(game);
             game = NULL;
         }
     }
-    fclose(file);
+    close_file(file);
     return game;
 }
 
