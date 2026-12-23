@@ -4,6 +4,8 @@
 
 Wispwake is a small game written in Blood. Match the five notes above the lake by tapping the two spirits. Every preview runs its own copy of the game. Your source files drive all of them.
 
+For a networked game, see [the Fractara encounter](milestone-3.md). Rend remembers the active game. To switch back to the lake, run `./rend dev --game wispwake --restart`.
+
 ```sh
 ./rend dev
 ```

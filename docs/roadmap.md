@@ -67,6 +67,8 @@ Show the same scene on macOS and web first, then iOS and Android. Get Windows an
 
 ### 3. The first playable encounter
 
+**Working on macOS, Chromium and WebKit.** [Play the encounter and reproduce the checks](milestone-3.md). Each client has a separate disposable world. The server can start a fresh hunt or reconnect to the current one. Restoring a shared world at an arbitrary tick remains in the next milestone.
+
 Build a narrow Fractara test client using real assets and protocol in the game's authorized workspace. Keep the current clients intact.
 
 1. Start a prepared character inside a disposable world. Show the relevant map area and HUD. Exercise a single target and an overlap that requires a choice under the selected control mode.

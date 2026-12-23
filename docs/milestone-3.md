@@ -1,0 +1,119 @@
+# Fractara in Rend
+
+[Quickstart](../README.md) · [Frame contract](preview-protocol.md#fractara-checkpoint-and-requests) · [Verification](verification.md) · [Roadmap](roadmap.md#3-the-first-playable-encounter)
+
+Hunt a Phase Skitterer in a native window or browser. The Blood game draws the world, handles a crowded tap, lets you throw Bolas and shows the actual drop in Items. Each window or tab plays against its own disposable copy of the Fractara server. Two clients can roll different loot.
+
+## Start a hunt
+
+Follow [Rend's workstation setup](preview.md#set-up-a-workstation). For the live game you also need a trusted, prepared Fractara checkout with its game art, Bun, Go and the PostgreSQL 16 tools. The tested Mac used Blood 0.0.19, Node 26.15.1, Bun 1.3.9, Go 1.24.5 and PostgreSQL 16.8. PostgreSQL runs under your user in a temporary directory. An existing database or account is unnecessary.
+
+Run these commands from the Rend checkout. Set either path only if its default differs on your machine.
+
+```sh
+export FRACTARA_ROOT="$HOME/code/games/fractara"
+export FRACTARA_PLAYTEST_POSTGRES_BIN="$PWD/.rend/deps/pg16/bin"
+npm ci --prefix examples/fractara
+./rend dev --game fractara --restart
+```
+
+For a Homebrew installation use `export FRACTARA_PLAYTEST_POSTGRES_BIN="$(brew --prefix postgresql@16)/bin"`. The directory must contain matching `initdb`, `pg_ctl` and `postgres` programs. The first launch can need network access to populate the upstream public geodata and Go caches. Use `--targets native` or `--targets web` to run just one host. The preview is local to this machine.
+
+Wait for **Select the Skitterer**. The window can render the clearing while the fixture is still starting. If it looks stuck, `./rend live encounter --json` shows connection state and any server error. A healthy client has `status: 1`, `online: true` and `pending: 0`. Use `./rend dev --stop` to shut down the clients, gateways and temporary databases.
+
+| To do this | Tap or click | Key |
+| --- | --- | --- |
+| Select the enemy directly | Skitterer | T |
+| Resolve an overlap | Between the two actors, then choose a portrait | 1 for hero or 2 for enemy |
+| Immobilize the Skitterer | Throw Bolas | B |
+| Strike during the stun | Attack | A |
+| Collect the actual drop | Glowing Motes, then Pick up | P |
+| Check the bag | Items | I |
+| Rejoin the same hunt | Reconnect in Items | C |
+| Start a new disposable hunt | New hunt after collecting | R |
+| Follow the current objective | Highlighted action | Enter |
+| Get help or dismiss a panel | ? or × | H or Esc |
+
+Space pauses the client and period steps it. The server keeps time. A stun can expire while the client is paused. If a fixture session expires, press R to create a fresh world. Reloading the browser opens a new client. Use Reconnect to check persistence in the existing one.
+
+## Let an agent play
+
+```sh
+./rend live play T B A P C I --target native --save
+./rend live encounter --target native --json
+./rend live redeliver --target native
+```
+
+`play` accepts up to 64 keys. It waits for the chosen clients to come online and for each issued request to settle. It stops on a disabled key, server refusal, connection failure or a conflicting request. At the end, it compares bag and ground counts with storage. `--save` keeps the case if those totals disagree. The JSON result separates setup from play, reports the actions per client and gives the file paths. `--target web` addresses every connected browser tab. Without a target, all requested host types must be connected.
+
+For a new hunt on both hosts, including when the last one is finished, use the following command. A fresh save starts at this reset. Ordinary `live save` retains the longer history.
+
+```sh
+./rend live play T B A P C I --fresh --save --json
+```
+
+For individual inputs, `./rend live key T` selects the foe. Follow server commands with `./rend live encounter --json` to check their results. On a 390 × 844 touch stage, press and release (188, 355) to open the chooser, then choose the enemy at (279, 718). On the 960 × 540 stage use (423, 242) and (849, 328). The live integration test uses real browser touch events and sends logical press and release coordinates to the native app.
+
+```sh
+./rend live down 423 242 --target native
+./rend live up 423 242 --target native
+./rend live key 2 --target native
+./rend live inspect --target native
+```
+
+## Replay a failure
+
+```sh
+./rend live save --target native
+casefile="/path/from/save.png.rendcase"
+./rend live replay "$casefile" --runs 10000
+./tools/build-wasm fractara.frame .rend/candidate.wasm
+./rend live retry "$casefile" --module .rend/candidate.wasm --json
+```
+
+The recording embeds the Wasm build that corresponds to the native or browser game. Offline replay works after the preview closes. It checks the screenshot checksum when the adjacent PNG is present. A fresh game instance checks every recorded presentation, including the ordered draw hash. Additional runs simulate without rendering and check state, activation and command after every step. Keep trusted cases private. These files include executable game code and test identifiers.
+
+Read `matched` and `passed` separately. An exact reproduction of a broken inventory has `matched: true` and `passed: false`. A repaired module can have `matched: false` and `passed: true`. A recording taken while a request is pending may lack a storage assertion. If needed, supply an explicit expectation with `live save --bag N`. A failed or absent assertion returns a nonzero exit code.
+
+To change an action, find its zero-based step under **Recorded steps** or in `case.requests` in the JSON output. For example, if step 20 issued the throw, run `./rend live retry "$casefile" --change 20:C`. A different outgoing command, serial or target stops the retry before its recorded replies. `needsServer: true` means a fresh server must answer. Use `./rend live play T C --fresh --target native` to try that alternative. Check its own result. Here the mob survives, there is no stun and the bag is empty.
+
+A one-step `live verify` capture with a `.png.json` sidecar has a different use. [Fork that frame](preview.md#replay-offline-and-try-a-different-next-action) to try local inputs, inspect the proposed request, then rewind. It cannot decide whether an attack killed the mob. This milestone supports a fresh hunt and a reconnect. It does not restore arbitrary historical server ticks.
+
+## Repeat the checks
+
+```sh
+./tools/check-fractara
+./tools/check-fractara --live --pace 8 --evidence .rend/qa/runs
+./tools/check-fractara --live --browser webkit --pace 8 --evidence .rend/qa/runs
+```
+
+The first command needs the Rend toolchain, Node 22.15+ and Bun. It runs without a Fractara checkout, a display or a prepared world. The other two need the live dependencies and [Playwright browsers](preview.md#repeat-the-checks). Each live pass uses a scratch copy of Rend, a new native window and one 390 × 844 browser. The existing developer preview stays separate. Each evidence directory includes `report.json`, PNGs and offline cases.
+
+1. Start with the level 20 loot fixture and check an empty bag. Select the enemy directly, dismiss it, then make a choice in the overlap.
+2. Compare the selected ID, sent ID and returned ID for `combat.throw_bolas`, `combat.attack_mob` and `inventory.pickup_world_item`. Require a real stun, a kill and a drop of 20–30 Motes.
+3. Read PostgreSQL separately. Require one kill, the whole drop on the ground and zero in the bag. After pickup require one kill, zero on the ground and the whole drop in the bag.
+4. [Read the digits in each PNG](../tests/encounter-digits.mjs) against the packed font. Repeat after delivering the same pickup receipt again, then reconnect and reopen Items. Verify the server saw only one pickup.
+5. Hot-load a deliberately faulty inventory rule in the scratch copy. The fault adds an absolute total on rejoin for a level 20 character. Save the failure, reproduce it offline, restore the original Blood file, rerun the saved inputs and reconnect in the live app.
+6. Replace a throw with a reconnect. Require every later server input to be withheld. Repeat the new action in a fresh world. Finish with an independent six-key agent run on each client.
+
+The five Fractara property tests generate contacts, delays, commands, facts and checkpoint round trips. The [Blood model](../examples/fractara/src/encounter_model_tests.blood) exhausts 65,059 reachable states and 1,402,212 transitions up to three requests and one lost link. It starts either beside the foe or beside a drop. Four planted errors must produce witnesses. This bounds the modeled protocol. The live test covers the actual game server, rendered numbers, reload and reconnect.
+
+## What we measured
+
+The original Fractara phone scenario and the Rend browser both ran at 390 × 844 on December 23, 2026. Both used Fractara `6c87c3875564` and the boosted level 20 character. The reference took 82.3 seconds to set up and 22.9 seconds to play. Its 21 Motes moved from ground to bag and survived a page reload. Rend keeps both actors visible above the action sheet and uses the gateway's reconnect path. In each test we checked that the bag held exactly that world's drop. The timings cover different actions and checks.
+
+Two local samples on an Apple M5 Pro paired a 2304 × 1296 macOS window with a headless browser. Each sample started in a new scratch checkout with existing machine caches. The last column measures the same six actions across both clients, excluding setup and saving the case.
+
+| Browser | Initial setup | Native / web Motes | Native swaps/s | Web draws/s | New worlds | T B A P C I |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chromium 151 | 43.5 s | 28 / 30 | 60.1 | 60.1 | 9.7 s | 508 ms |
+| WebKit 26.5 | 48.1 s | 27 / 24 | 60.0 | 30.0 | 9.2 s | 542 ms |
+
+The eight-second stun samples count buffer swaps and WebGL draws. WebKit also supplied 30 animation callbacks per second. A busy repeat took 60.5 seconds to set up and 771 ms to play. For fast iteration use the saved case. The four 556–557 tick recordings above took 216–223 ms each for 10,000 warm simulation runs. These repeats check the client offline. They skip drawing, world startup and server work.
+
+## What runs where
+
+- [Blood](../examples/fractara/src) owns input, targeting, command decisions, the two layouts, animation, text and render packets. [The stun shader](../examples/fractara/shaders/stage.frag) runs in OpenGL and WebGL 2. Edit gameplay, shaders or `examples/fractara/assets/material.json` and save to reload in place.
+- [The art packer](../examples/fractara/art.mjs) reads the authorized character rig, weapon, enemy, vegetation and item sprites. It packs those with Cinzel and Fira Sans into a local 1024 × 512 atlas. The original painted backdrop stages the Mediterranean Scrub encounter. Actor spacing favors clear taps. The distance label comes from server positions. This is one clearing, without the full geographic renderer. Repack with `npm run art --prefix examples/fractara` after source art changes.
+- [The Bun adapter](../examples/fractara/server) builds the real Go seeder and gateway from the configured checkout. It uses the generated AOI v3 catalog, a local Phoenix connection and one database per client. A private PostgreSQL cluster hosts a prepared template. Cloning saves seeding work between hunts. New opens refresh the template after ten minutes. All gameplay decisions about stun, kill, loot and inventory come from the server.
+- Generated assets, toolchains, cached local server binaries and QA output live under `.rend/`. These are development tools. The tested release Wasm module is about 92 KiB before compression, excluding textures, the browser host and tools. Production distribution, physical device budgets, a shared multiplayer world and balance are separate work.

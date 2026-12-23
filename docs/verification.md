@@ -15,9 +15,12 @@ Run these focused checks from the repository root. Disabling the Blood verdict c
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test engine/src/verification_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/wispwake/src/reload_model_tests.blood --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/fractara/src/encounter_model_tests.blood --format=compact
 BLOOD_NO_VERDICT_CACHE=1 ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
 node --test tests/preview-model.mjs
 ```
+
+The [Fractara model](../examples/fractara/src/encounter_model_tests.blood) runs the Blood simulation over saved checkpoints. It can repeat earlier server messages and lose a connection. Starting beside the enemy or its drop, it explores 65,059 reachable states and 1,402,212 transitions with up to three requests and one lost link. It must find short counterexamples for four deliberately broken versions. Five property tests vary contacts, requests, snapshots and restoration. The [live encounter check](milestone-3.md#repeat-the-checks) uses the real gateway and compares rendered digits with PostgreSQL.
 
 `./tools/check --full` runs generated Blood tapes on 256 seeds per property. [Wispwake's properties](../examples/wispwake/src/frame_tests.blood) compare play with an independently maintained player model and compare the headless path with the drawn one, including damaged requests. [The paused reload model](../examples/wispwake/src/reload_model_tests.blood) exhausts 22 states and 482 transitions using Blood's `verify` package. Five deliberate errors must each yield a two-action witness. The model bounds the number of taps and checks restoration into fresh buffers for the same rules.
 

@@ -2,7 +2,7 @@
 
 **A game engine in Blood for people and agents who build with code, files, and commands.** Play the same scene in a native window and a browser. Save a rule or shader while the game is running. Pause it, capture a frame and let an agent try thousands of different actions from that point.
 
-## Run the game
+## Run a game
 
 ```sh
 ./rend dev
@@ -20,6 +20,27 @@ In **Wispwake**, tap the spirits in the order shown above the lake. Try **A D D 
 The [preview guide](docs/preview.md) walks through a rule change between a press and a release, replaying a capture offline, fast agent batches and adding mobile or Windows previews. The [milestone report](docs/milestone-2.md) lists tested platforms, timings and gaps. The [frame contract](docs/preview-protocol.md) explains how a host loads a game.
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
+
+## Hunt a Phase Skitterer in Fractara
+
+With an [authorized Fractara checkout and PostgreSQL 16](docs/milestone-3.md#start-a-hunt), play against the real Go gateway in a disposable world. Each app gets its own hunt. To switch games, `--restart` closes the current preview.
+
+```sh
+npm ci --prefix examples/fractara
+./rend dev --game fractara --restart
+```
+
+Tap the Skitterer, **Throw Bolas**, then **Attack** while it is stunned. Pick up the glowing Rift Motes. Try **Reconnect** and reopen **Items**. The keyboard sequence is **T B A P C I**. Use **R** for a fresh hunt.
+
+An agent can play the same sequence and save the result. `--fresh` replaces the hunt on the selected client. Use `./rend live save --target native` to keep a hunt you played yourself.
+
+```sh
+./rend live play T B A P C I --fresh --target native --save
+./rend live encounter --target native
+./rend live replay PATH.png.rendcase --runs 10000
+```
+
+The [encounter guide](docs/milestone-3.md) covers touch controls, recording and retrying a failure, and what to do when a change needs a fresh server. Run `./tools/check-fractara` for the fast checks without a Fractara checkout.
 
 ## Find and replay a bug without a display
 
@@ -97,7 +118,7 @@ The [engine](engine/src/interaction.blood) resolves the touch against the last p
 
 ## Where this is going
 
-[Wispwake](examples/wispwake/src) exercises the local preview, shader pipeline, hot reload, frame verification and offline playtesting. The next game milestone is a [thin Fractara encounter](docs/roadmap.md#3-the-first-playable-encounter). Disposable server worlds, signed production updates and platform exports have separate acceptance tests.
+[Wispwake](examples/wispwake/src) exercises the preview and portable runtime. The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds and alternate outcomes](docs/roadmap.md#4-test-two-players-and-alternate-outcomes) come next. Signed production updates and platform exports have separate acceptance tests.
 
 ## Decisions
 
