@@ -26,6 +26,7 @@ lib="$out/game.$ext"
 wasm="$out/game.wasm"
 ./rend blood build wispwake.frame --release --emit cdylib --emit-header "$out/game.h" -o "$lib"
 ./tools/build-wasm wispwake.frame "$wasm"
+./tools/build-wasm fractara.frame "$out/fractara.wasm"
 cc -std=c11 -O2 -Wall -Wextra -Werror -I"$out" tests/native-step.c "$lib" -Wl,-rpath,"$out" -o "$out/step"
 "$out/step"
 cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-module.c -o "$out/stub.$ext"
@@ -34,6 +35,8 @@ cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags sdl3) -Iplatform/desktop
     tests/native-module.c platform/desktop/game.c platform/desktop/frame.c $ldflags -o "$out/module"
 "$out/module" "$out/stub.$ext" "$lib"
 ./tests/native-input.sh "$lib"
+sh tests/native-stage.sh "$lib"
+sh tests/native-trail.sh
 # Run the same loader the live window uses, with a deliberately slow constructor.
 # shellcheck disable=SC2086
 cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o "$out/slow.$ext" $ldflags
@@ -62,7 +65,7 @@ if [ "$(uname -s)" = Darwin ]; then
         platform/desktop/io.c $(pkg-config --cflags --libs sdl3) -framework OpenGL -o "$out/reload"
     (cd "$out" && ./reload)
 fi
-REND_GAME_WASM="$wasm" REND_WASM="$wasm" REND_REAL_BUILD=1 \
+REND_GAME_WASM="$wasm" REND_WASM="$wasm" REND_FRACTARA_WASM="$out/fractara.wasm" REND_REAL_BUILD=1 \
     node --test --test-timeout=60000 tests/preview-*.mjs
 
 case ${1:-} in

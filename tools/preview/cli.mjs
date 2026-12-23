@@ -3,6 +3,7 @@
 import { fork, spawn } from "node:child_process";
 import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import http from "node:http";
+import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -84,7 +85,12 @@ Inspect and control the preview started by ./rend dev.
 
   redeliver        send the last pickup receipt to the client again, then
                    compare its bag with storage without sending another pickup
-  key, encounter and redeliver work on native and web only.
+  save             save a Fractara history, screenshot and module for offline
+                   replay. Use --bag N to assert an expected inventory total.
+  replay CASE      reproduce a .rendcase offline, optionally with --runs N
+                   to measure repeated simulation without drawing
+  retry CASE       try --module BUILD.wasm or change a key with --change N:KEY
+                   at zero-based step N. A changed request needs a new server.
 
   --target NAME    native, web, ios, android, windows or all (default: all)
   --tick N         refuse the command unless the game is at tick N
@@ -132,6 +138,10 @@ const devOptions = {
 };
 
 const liveOptions = {
+  bag: { type: "string" },
+  runs: { type: "string" },
+  change: { type: "string" },
+  module: { type: "string" },
   target: { type: "string" },
   tick: { type: "string" },
   pointer: { type: "string" },
@@ -144,7 +154,9 @@ const liveCommands = {
   inspect: ["target", "tick"],
   capture: ["target", "tick"],
   verify: ["target", "tick"],
-  replay: [],
+  save: ["target", "bag"],
+  replay: ["runs"],
+  retry: ["module", "change"],
   fork: [],
   reload: [],
   pause: ["target", "tick"],
@@ -160,7 +172,7 @@ const liveCommands = {
   encounter: ["target"],
   redeliver: ["target"],
 };
-const fractaraCommands = ["key", "encounter", "redeliver"];
+const fractaraCommands = ["key", "encounter", "redeliver", "save"];
 const namedKeys = { ENTER: "Enter", ESC: "Esc" };
 // Every game has these two, so they are commands of their own.
 const commandKeys = { R: "reset", H: "help-panel" };
@@ -265,6 +277,7 @@ function parseLive(args) {
   // The largest word means "any tick" in the frame protocol.
   if (values.tick !== undefined) body.expected = integer(values.tick, "--tick", 0, maxWord - 1);
   if (values.pointer !== undefined) body.pointer = integer(values.pointer, "--pointer", 1, maxWord);
+  if (values.bag !== undefined) body.bag = integer(values.bag, "--bag", 0, maxWord);
 
   if (op === "step") {
     if (rest.length > 1) throw new UsageError("step takes one count, for example ./rend live step 4");
@@ -281,6 +294,21 @@ function parseLive(args) {
   } else if (op === "key") {
     if (rest.length !== 1) throw new UsageError("key needs one key, for example ./rend live key B");
     body.key = parseKey(rest[0]);
+  } else if (op === "retry" || (op === "replay" && (rest[0]?.endsWith(".rendcase") || values.runs))) {
+    if (rest.length !== 1 || !rest[0].endsWith(".rendcase")) {
+      throw new UsageError("Use one .rendcase file from ./rend live save");
+    }
+    body.file = rest[0];
+    if (values.runs !== undefined) body.runs = integer(values.runs, "--runs", 1, 100000);
+    if (op === "retry" && !values.module && !values.change) throw new UsageError("Retry requires --module or --change");
+    if (values.module) body.retryModule = resolve(values.module);
+    if (values.change) {
+      const match = /^(\d+):([a-z12]+)$/i.exec(values.change);
+      if (!match) throw new UsageError("Use --change N:KEY, for example --change 5:B");
+      const key = parseKey(match[2]);
+      const code = key === "Enter" ? 13 : key === "Esc" ? 27 : key.charCodeAt(0);
+      body.change = { step: integer(match[1], "step", 0, 2047), key: code };
+    }
   } else if (op === "replay" || op === "fork") {
     if (rest.length !== 1 || !/\.png(\.json)?$/.test(rest[0])) {
       throw new UsageError(`${op} needs one .png or .png.json file saved by ./rend live verify`);
@@ -542,6 +570,19 @@ async function replay(file, json) {
 }
 
 async function live(body, json) {
+  if (body.file?.endsWith(".rendcase")) {
+    const { replayCase } = await import("./case-file.mjs");
+    const result = await replayCase(body.file, { runs: body.runs, retryModule: body.retryModule, change: body.change });
+    const verdict = !result.checks?.length ? "no assertions" : result.passed ? "assertions passed" : "assertions failed";
+    const summary = result.needsServer
+      ? `Request changed at step ${result.step}. Withheld ${result.withheld} recorded server inputs. Run a fresh world.`
+      : `${result.mode}  ${result.steps} steps  bag ${result.bag}  ground ${result.ground}  ${verdict}`;
+    const speed = result.benchmark;
+    const timing = speed ? `\n${speed.runs} simulations in ${speed.totalMs.toFixed(2)} ms  p50 ${(speed.p50Ms * 1000).toFixed(1)} µs  p95 ${(speed.p95Ms * 1000).toFixed(1)} µs` : "";
+    print(json, result, summary + timing);
+    if (!result.ok || !result.passed) process.exitCode = 1;
+    return;
+  }
   if (body.op === "replay") return replay(body.file, json);
   if (body.op === "fork") return (await import("./fork.mjs")).playtest(body.file);
   const session = readSession();
@@ -561,6 +602,10 @@ async function live(body, json) {
     return;
   }
   const target = body.target === "all" ? "" : `${body.target} `;
+  if (body.op === "save") {
+    print(json, reply, reply.cases.map(c => `${c.name}  ${c.steps} steps since ${c.boundary}  ${c.file}`).join("\n"));
+    return;
+  }
   if (body.op === "encounter" || body.op === "redeliver") {
     if (!reply.encounters?.length) {
       throw new ServiceError(`No ${target}client has an encounter. Check ./rend live status`, { reply });
