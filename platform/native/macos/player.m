@@ -6,7 +6,10 @@
 #include "window.h"
 #include "cartridge.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "saves are little endian");
 
@@ -108,6 +111,7 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
 
 uint32_t rp_show(void) {
     int width, height;
+    if (!shown[0]) return 0; // An early resize can precede the first frame.
     if (!window_size(&width, &height)) {
         snprintf(error, sizeof error, "the window has no size");
         return 0;
@@ -136,31 +140,37 @@ static void open_saves(void) {
         snprintf(save_error, sizeof save_error, "no folder for saves: %s", failure.localizedDescription.UTF8String ?: "none found");
 }
 
+// Do not overwrite a file we could not read or move. Allow play for the rest of this session.
+static uint32_t preserve_save(const char *operation, int reason) {
+    snprintf(save_error, sizeof save_error, "could not %s the save: %s", operation, strerror(reason));
+    save_file = nil;
+    return RP_UNAVAILABLE;
+}
+
 uint32_t rp_read(uint32_t *state, size_t count) {
-    @autoreleasepool {
-        error[0] = '\0';
-        if (!save_file || count != REND_STATE) return RP_UNAVAILABLE;
-        NSError *failure;
-        NSData *bytes = [NSData dataWithContentsOfFile:save_file options:0 error:&failure];
-        if (!bytes) {
-            if ([failure.domain isEqual:NSCocoaErrorDomain] && failure.code == NSFileReadNoSuchFileError) return RP_NO_SAVE;
-            // The save may be fine, so nothing may replace it.
-            snprintf(save_error, sizeof save_error, "the save could not be read: %s", failure.localizedDescription.UTF8String);
-            save_file = nil;
-            return RP_UNAVAILABLE;
-        }
-        if (bytes.length != SAVE_BYTES) {
-            snprintf(error, sizeof error, "the save has %zu bytes, expected %zu", (size_t)bytes.length, (size_t)SAVE_BYTES);
-            return RP_BAD_SAVE;
-        }
-        memcpy(saved, bytes.bytes, SAVE_BYTES);
-        if (!saved[0]) { // All zeros would silently ask for a new game.
-            snprintf(error, sizeof error, "the save has no schema");
-            return RP_BAD_SAVE;
-        }
-        memcpy(state, saved, SAVE_BYTES);
-        return RP_FOUND;
+    error[0] = '\0';
+    if (!save_file || count != REND_STATE) return RP_UNAVAILABLE;
+    int fd = open(save_file.fileSystemRepresentation, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? RP_NO_SAVE : preserve_save("open", errno);
+    struct stat info;
+    int failure = fstat(fd, &info) ? errno : !S_ISREG(info.st_mode) ? EINVAL : 0;
+    if (!failure && info.st_size == SAVE_BYTES) {
+        // Bound the read even if a damaged file is huge. A short read may be transient.
+        ssize_t bytes = read(fd, saved, SAVE_BYTES);
+        if (bytes != SAVE_BYTES) failure = bytes < 0 ? errno : EIO;
     }
+    close(fd);
+    if (failure) return preserve_save("read", failure);
+    if (info.st_size != SAVE_BYTES) {
+        snprintf(error, sizeof error, "the save has %lld bytes, expected %d", info.st_size, SAVE_BYTES);
+        return RP_BAD_SAVE;
+    }
+    if (!saved[0]) { // All zeros would silently ask for a new game.
+        snprintf(error, sizeof error, "the save has no schema");
+        return RP_BAD_SAVE;
+    }
+    memcpy(state, saved, SAVE_BYTES);
+    return RP_FOUND;
 }
 
 // Replaces the file in one step, so a player killed at any point leaves the old save or the new one.
@@ -186,8 +196,10 @@ void rp_reject(void) {
     memset(saved, 0, sizeof saved);
     @autoreleasepool {
         NSString *aside = [save_file.stringByDeletingPathExtension stringByAppendingPathExtension:@"rejected"];
-        if (save_file && rename(save_file.fileSystemRepresentation, aside.fileSystemRepresentation) && errno != ENOENT)
-            note("could not set the save aside", strerror(errno));
+        if (save_file && rename(save_file.fileSystemRepresentation, aside.fileSystemRepresentation) && errno != ENOENT) {
+            preserve_save("move", errno);
+            snprintf(rejected, sizeof rejected, "The original save is untouched. Progress cannot be saved this session.");
+        }
     }
 }
 
