@@ -49,6 +49,9 @@ Inspect and control the preview started by ./rend dev.
                    and save a screenshot
   replay FILE      repeat a saved verify from its .png or .png.json. Needs no
                    running preview. Checks the screenshot's checksum only
+  fork FILE        playtest a copy of a saved verify. Needs no running preview.
+                   Reads JSON requests from stdin, one per line, and prints one
+                   JSON result for each
   reload           rebuild now
   pause, resume    stop or start the clock
   step [1..8]      advance by a number of ticks (default: 1)
@@ -65,6 +68,16 @@ Inspect and control the preview started by ./rend dev.
   --json           print one JSON object on stdout
   -h, --help       show this help
 
+Fork requests. Time moves only with step:
+  {"op":"inspect"}  {"op":"tap","spirit":1}  {"op":"step","ticks":8}
+  {"op":"down","x":345,"y":290}  {"op":"up","x":345,"y":290}  {"op":"cancel"}
+  {"op":"help-panel"}
+  {"op":"reset"}                   start a new game
+  {"op":"rewind"}                  return to the saved frame
+  {"op":"batch","actions":[...]}   run 1 to 10000 requests, print the last frame
+  Any request can add "expected":TICK, and contacts can add "pointer":N.
+  A refused request or batch changes nothing.
+
 Examples:
   ./rend live status
   ./rend live pause && ./rend live step 4
@@ -72,8 +85,10 @@ Examples:
   ./rend live down 345 290 --pointer 2
   ./rend live verify --json
   ./rend live replay path/to/verify.png
+  echo '{"op":"tap","spirit":1}' | ./rend live fork path/to/verify.png
 
-Exit status: 0 success, 1 failed command, reload or proof, 2 invalid usage.
+Exit status: 0 success, 1 failed command, reload or proof, or a refused fork
+request, 2 invalid usage.
 `,
 };
 
@@ -101,6 +116,7 @@ const liveCommands = {
   capture: ["target", "tick"],
   verify: ["target", "tick"],
   replay: [],
+  fork: [],
   reload: [],
   pause: ["target", "tick"],
   resume: ["target", "tick"],
@@ -162,7 +178,7 @@ function parseDev(args) {
   };
 }
 
-// Returns the request body for the service. Only replay is handled here instead.
+// Returns the request body for the service. Only replay and fork are handled here instead.
 function parseLive(args) {
   const { values, positionals } = parse(args, liveOptions, true);
   const [op, ...rest] = positionals;
@@ -197,9 +213,9 @@ function parseLive(args) {
     }
     body.x = integer(rest[0], "X", 0, maxWord);
     body.y = integer(rest[1], "Y", 0, maxWord);
-  } else if (op === "replay") {
+  } else if (op === "replay" || op === "fork") {
     if (rest.length !== 1 || !/\.png(\.json)?$/.test(rest[0])) {
-      throw new UsageError("replay needs one .png or .png.json file saved by ./rend live verify");
+      throw new UsageError(`${op} needs one .png or .png.json file saved by ./rend live verify`);
     }
     body.file = rest[0];
   } else if (rest.length > 0) {
@@ -434,6 +450,7 @@ async function replay(file, json) {
 
 async function live(body, json) {
   if (body.op === "replay") return replay(body.file, json);
+  if (body.op === "fork") return (await import("./fork.mjs")).playtest(body.file);
   const session = readSession();
   const none = "No preview is running for this checkout. Start one with ./rend dev";
   if (!session) throw new ServiceError(none);
@@ -516,7 +533,8 @@ async function main(argv) {
   } catch (error) {
     const usage = error instanceof UsageError;
     process.exitCode = usage ? 2 : 1;
-    if (args.includes("--json")) print(true, { ...error.reply, ok: false, error: error.message });
+    // A fork's output is always JSON, including the reason it ended.
+    if (args.includes("--json") || args.includes("fork")) print(true, { ...error.reply, ok: false, error: error.message });
     process.stderr.write(`rend: ${error.message}\n`);
     if (usage) process.stderr.write(`Run ./rend ${known ? verb : "dev"} --help for usage.\n`);
   }

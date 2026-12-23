@@ -13,7 +13,8 @@ const KEEP_PAUSE = 2;
 
 const [DOWN, UP, CANCEL, HELP, SUSPEND, RESUME] = [1, 2, 3, 5, 6, 7];
 const CALL = ["ticks", "op", "x", "y", "pointer", "expected", "paused"];
-const STATE = [
+/** Names of the first checkpoint words, in order. */
+export const STATE = [
   "schema", "tick", "score", "streak", "held", "pointer", "help", "rounds", "progress", "next", "suspended",
 ];
 const at = Object.fromEntries(STATE.map((name, i) => [name, i]));
@@ -38,6 +39,11 @@ export function checkModule(bytes) {
 
 /** Replays `call` from the `before` receipt and compares the result with the `after` receipt. */
 export function verifyFrame(bytes, before, call, after) {
+  return withGame(bytes, (game) => verifyGame(game, before, call, after));
+}
+
+/** The same check on a game that stays open. */
+export function verifyGame(game, before, call, after) {
   checkReceipt("before", before);
   checkReceipt("after", after);
   if (before.revision !== after.revision) {
@@ -50,17 +56,19 @@ export function verifyFrame(bytes, before, call, after) {
   if (before.activated !== 0 || before.command !== 0) {
     throw new Error("before contains an activation, use the receipt of a zero-tick render instead");
   }
-  return withGame(bytes, (game) => {
-    const redraw = replay("before", game, before.state, { paused: Number(before.paused) });
-    compare("before", { ...redraw, paused: before.paused }, before);
+  const redraw = replay("before", () => render(game, request(before.state, { paused: Number(before.paused) })));
+  compare("before", { ...redraw, paused: before.paused }, before);
+  compare("after", replay("after", () => advance(game, before, call)), after);
+  return { ok: true, revision: after.revision, tick: after.state[at.tick], hash: after.hash, draws: after.draws };
+}
 
-    const paused = call.paused === KEEP_PAUSE ? Number(before.paused) : call.paused;
-    const result = replay("after", game, before.state, { ...call, paused });
-    const mode = paused ^ result.pauseToggle;
-    const visible = result.pauseToggle ? replay("pause", game, result.state, { paused: mode }) : result;
-    compare("after", { ...visible, activated: result.activated, command: result.command, paused: Boolean(mode) }, after);
-    return { ok: true, revision: after.revision, tick: after.state[at.tick], hash: after.hash, draws: after.draws };
-  });
+/** Runs one host call. After a pause request, returns the frame drawn in the new mode. */
+export function advance(game, { state, paused }, call) {
+  const mode = call.paused === KEEP_PAUSE ? Number(paused) : call.paused;
+  const result = render(game, request(state, { ...call, paused: mode }));
+  const next = mode ^ result.pauseToggle;
+  const visible = result.pauseToggle ? render(game, request(result.state, { paused: next })) : result;
+  return { ...visible, activated: result.activated, command: result.command, paused: Boolean(next) };
 }
 
 function withGame(bytes, use) {
@@ -87,9 +95,9 @@ function render(game, input) {
   return { state: Array.from(output.subarray(0, STATE_WORDS)), draws, activated, command, pauseToggle, hash: frameHash(output) };
 }
 
-function replay(what, game, state, call) {
+function replay(what, run) {
   try {
-    return render(game, request(state, call));
+    return run();
   } catch (error) {
     throw new Error(`${what} replay was refused: ${error.message}`, { cause: error });
   }

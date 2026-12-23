@@ -13,7 +13,8 @@ function integer(value, min, max, field) {
   return value
 }
 
-function translate(request) {
+/** Checks a request and returns its host call. A tap also needs its `release`. */
+export function translate(request) {
   const call = { ...IDLE }
   if (request.expected !== undefined) call.expected = integer(request.expected, 0, ANY - 1, 'tick')
   switch (request.op) {
@@ -50,6 +51,12 @@ function translate(request) {
   return call
 }
 
+/**
+ * A tap's tick guards the press. The paired release still has to arrive even
+ * if a running clock advanced.
+ */
+export const release = call => ({ ...call, op: 2, expected: ANY })
+
 async function saveFrame(dir, receipt) {
   const folder = join(dir, '..', 'captures')
   await mkdir(folder, { recursive: true, mode: 0o700 })
@@ -69,12 +76,11 @@ async function saveFrame(dir, receipt) {
   receipt.file = file
 }
 
-// All requests to a host run in order. A tap's tick guards the press. The
-// paired release still has to arrive even if a running clock advanced.
+// All requests to a host run in order.
 async function run(target, op, call, dir, manifest) {
   const send = body => target.request('call', body)
   let frame = await send(call)
-  if (op === 'tap') frame = await send({ ...call, op: 2, expected: ANY })
+  if (op === 'tap') frame = await send(release(call))
   if (op === 'capture') await saveFrame(dir, frame)
   if (op === 'verify') {
     const before = frame

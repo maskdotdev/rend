@@ -35,11 +35,14 @@ export async function saveEvidence(image, wasm, recorded) {
   await writeFile(image + '.json', JSON.stringify(recording) + '\n', { flag: 'wx' })
 }
 
-/** Accepts either file of a pair. Only the given path locates the other one. */
-export async function replayEvidence(path) {
+/**
+ * Accepts either file of a pair. Only the given path locates the other one.
+ * `verify` gets the checked module and its receipts, and returns the proof.
+ */
+export async function replayEvidence(path, verify = replay) {
   const image = resolve(path.replace(/\.json$/, ''))
   try {
-    return await check(image)
+    return await check(image, verify)
   } catch (error) {
     // A recording can come from anywhere, so its text must not control a terminal.
     const message = String(error.message).replace(/\p{C}/gu, '?').slice(0, 1000)
@@ -47,7 +50,7 @@ export async function replayEvidence(path) {
   }
 }
 
-async function check(image) {
+async function check(image, verify) {
   const recording = JSON.parse(await read(image + '.json', RECORDING_LIMIT))
   if (recording?.version !== VERSION) {
     throw new Error(`the recording is not version ${VERSION}. Save a new one with ./rend live verify`)
@@ -64,7 +67,7 @@ async function check(image) {
   if (sha256(bytes) !== module.sha256) throw new Error('the module does not match its checksum')
   if (!/^[a-z0-9-]{1,32}$/.test(after?.name)) throw new Error('the recording has a bad target name')
 
-  const result = await replay(bytes, { before, call, after })
+  const result = await verify(bytes, { before, call, after })
   for (const field of PROOF) {
     if (proof?.[field] !== result[field]) throw new Error(`the stored proof has a different ${field}, replay ${result[field]}`)
   }
