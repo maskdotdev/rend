@@ -17,9 +17,15 @@ const supported = ["native", "web", "ios", "android", "windows"];
 // Each game and the targets it runs on. A service that reports no game runs the default.
 const games = { wispwake: supported, fractara: ["native", "web"] };
 const defaultGame = "wispwake";
+// A two-player preview is one Fractara world with one client on each seat.
+const duoGame = "fractara";
+const seats = ["native", "web"];
 const stopLimit = 15_000;
 const maxWord = 0xffffffff;
 const maxKeys = 64;
+// Commands on a two-player world. Each may copy a world and reconnect both clients.
+const worldCommands = ["checkpoint", "branch", "return", "worlds"];
+const worldLimit = 240_000;
 
 const help = {
   dev: `Usage: ./rend dev [options]
@@ -29,6 +35,9 @@ It stays in the background and reloads when you edit the source.
 
   --game NAME      wispwake or fractara (default: the game already running, or
                    wispwake). fractara runs on native and web only
+  --duo            put two players in one fractara world, one on native and one
+                   on web. Implies --game fractara and needs both targets.
+                   A later ./rend dev without --game keeps this mode
   --targets LIST   comma-separated native, web, ios, android, windows
                    (default: native,web)
                    ios and android use booted arm64 simulators or emulators
@@ -46,6 +55,7 @@ Examples:
   ./rend dev --targets web --paused --no-open --json
   ./rend dev --restart
   ./rend dev --game fractara --restart
+  ./rend dev --duo --restart
   ./rend dev --stop
 
 Environment for the windows target:
@@ -77,8 +87,8 @@ Inspect and control the preview started by ./rend dev.
   up X Y           release at a point
   cancel           cancel the current press
   help-panel       toggle the help panel inside the game
-  reset            start a new game
-  key KEY          press a Fractara key: one letter, 1, 2, Esc or Enter.
+  reset            start a new game. With two players this always resets both
+  key KEY         press a Fractara key: one letter, 1, 2, Esc or Enter.
                    B bolas, A attack, P pick up, I items, T select the foe,
                    C reconnect, 1 or 2 choose
   encounter        show what each Fractara client displays and what its server
@@ -87,8 +97,10 @@ Inspect and control the preview started by ./rend dev.
                    ready. Wait for the server to accept each request. Stop at
                    the first key that is ignored or refused.
                    --fresh starts a new world first. --save ends by saving a
-                   screenshot and .rendcase of each client
-  redeliver        send the last pickup receipt to the client again, then
+                   screenshot and .rendcase of each client.
+                   With two players, native:KEY or web:KEY goes to that player
+                   only and a plain KEY goes to both
+  redeliver       send the last pickup receipt to the client again, then
                    compare its bag with storage without sending another pickup
   save             save a Fractara history, screenshot and module for offline
                    replay. Use --bag N to assert an expected inventory total.
@@ -96,6 +108,13 @@ Inspect and control the preview started by ./rend dev.
                    Add --runs N to measure repeated simulation without drawing
   retry CASE       try --module BUILD.wasm or change a key with --change N:KEY
                    at zero-based step N. A changed request needs a new server.
+
+Two players in one world, started by ./rend dev --duo:
+  checkpoint       save the shared world as the one reusable checkpoint
+  branch           start a new branch from the checkpoint and move both clients
+                   to it. The original world is kept
+  return           move both clients back to the original world
+  worlds           show which world is live and compare their records
 
   --target NAME    native, web, ios, android, windows or all (default: all)
   --tick N         refuse the command unless the game is at tick N
@@ -123,17 +142,20 @@ Examples:
   ./rend live key B --target web
   ./rend live encounter --json
   ./rend live play T B A P C I --target native --save --json
+  ./rend live play T native:B web:A web:P --save --json
+  ./rend live checkpoint && ./rend live branch
   ./rend live verify --json
   ./rend live replay path/to/verify.png
   echo '{"op":"tap","spirit":1}' | ./rend live fork path/to/verify.png
 
-Exit status: 0 success, 1 failed command, reload or proof, or a refused fork
-request, 2 invalid usage.
+Exit status: 0 success, 1 failed command, reload or proof, a refused fork
+request, or a branch or return that fails its record check, 2 invalid usage.
 `,
 };
 
 const devOptions = {
   game: { type: "string" },
+  duo: { type: "boolean" },
   targets: { type: "string" },
   paused: { type: "boolean" },
   "no-open": { type: "boolean" },
@@ -180,6 +202,10 @@ const liveCommands = {
   encounter: ["target"],
   redeliver: ["target"],
   play: ["target", "fresh", "save"],
+  checkpoint: [],
+  branch: [],
+  return: [],
+  worlds: [],
 };
 const fractaraCommands = ["key", "play", "encounter", "redeliver", "save"];
 const namedKeys = { ENTER: "Enter", ESC: "Esc" };
@@ -222,6 +248,15 @@ function checkTargets(game, targets) {
   if (extra) throw new UsageError(`${game} runs on ${allowed.join(" and ")} only, not on ${extra}`);
 }
 
+function checkDuo(game, targets) {
+  if (game !== duoGame) throw new UsageError(`--duo runs ${duoGame} only, not ${game}`);
+  if (targets.length !== seats.length || !seats.every((name) => targets.includes(name))) {
+    throw new UsageError(
+      `Two players need exactly ${seats.join(" and ")}. For one player use --game ${duoGame} without --duo`,
+    );
+  }
+}
+
 function parseDev(args) {
   const { values } = parse(args, devOptions, false);
   if (values.stop) {
@@ -238,8 +273,13 @@ function parseDev(args) {
     }
     checkTargets(values.game, targets);
   }
+  const duo = values.duo ?? false;
+  const game = values.game ?? (duo ? duoGame : undefined);
+  if (duo) checkDuo(game, targets);
   return {
     ...values,
+    game,
+    duo,
     targets,
     // Without --targets, any running preview will do.
     required: values.targets === undefined ? [] : targets,
@@ -259,6 +299,17 @@ function parseKey(text) {
     throw new UsageError(`The key must be one letter, 1, 2, Esc or Enter, not '${text}'`);
   }
   return key;
+}
+
+// Reads a key for play, which can name the one player to send it to.
+function parseMove(text) {
+  const colon = text.indexOf(":");
+  if (colon < 0) return parseKey(text);
+  const seat = text.slice(0, colon);
+  if (!seats.includes(seat)) {
+    throw new UsageError(`A key can start with ${seats.join(": or ")}: only, not '${text}'`);
+  }
+  return `${seat}:${parseKey(text.slice(colon + 1))}`;
 }
 
 // Returns the request body for the service. Only replay and fork are handled here instead.
@@ -307,7 +358,11 @@ function parseLive(args) {
     if (rest.length < 1 || rest.length > maxKeys) {
       throw new UsageError(`play needs 1 to ${maxKeys} keys, for example ./rend live play T B A`);
     }
-    body.keys = rest.map((text) => parseKey(text));
+    body.keys = rest.map((text) => parseMove(text));
+    const qualified = body.keys.find((key) => key.includes(":"));
+    if (qualified && values.target !== undefined) {
+      throw new UsageError(`--target cannot be combined with ${qualified}, which already names its player`);
+    }
     body.fresh = values.fresh ?? false;
     body.save = values.save ?? false;
   } else if (op === "retry" || (op === "replay" && (rest[0]?.endsWith(".rendcase") || values.runs))) {
@@ -444,7 +499,7 @@ function launchError(reason, targets) {
   return new ServiceError(lines.join("\n"));
 }
 
-async function launch({ game, targets, paused, port }) {
+async function launch({ game, duo, targets, paused, port }) {
   const startup = targets.some((t) => t === "ios" || t === "android") ? 600_000 : launchLimit;
   process.stderr.write("Starting the preview. The first build can take a few minutes.\n");
   mkdirSync(stateDir, { recursive: true });
@@ -452,7 +507,7 @@ async function launch({ game, targets, paused, port }) {
   ftruncateSync(log);
   const child = fork(
     fileURLToPath(new URL("serve.mjs", import.meta.url)),
-    [JSON.stringify({ game, targets, paused, port })],
+    [JSON.stringify({ game, targets, paused, port, ...(duo && { duo }) })],
     { cwd: root, detached: true, stdio: ["ignore", log, log, "ipc"] },
   );
   closeSync(log);
@@ -511,6 +566,8 @@ const isTarget = (client, target) => target === "all" || client.name.startsWith(
 
 const gameOf = (status) => status?.game ?? defaultGame;
 
+const isDuo = (status) => status?.duo === true;
+
 // Returns null if no preview is running.
 async function runningStatus(session) {
   if (!session) return null;
@@ -530,12 +587,14 @@ async function reuse(options, argv) {
   const game = gameOf(status);
   // Suggesting --restart would not help here, since it keeps the game.
   if (options.game === undefined) checkTargets(game, options.required);
-  const hasGame = options.game === undefined || options.game === game;
+  const duo = isDuo(status);
+  // Without --game or --duo, join whichever mode is running.
+  const hasGame = options.game === undefined || (options.game === game && options.duo === duo);
   const hasTargets = options.required.every((name) => status.targets.includes(name));
   const hasPort = options.port === 0 || options.port === Number(new URL(session.url).port);
   if (!hasGame || !hasTargets || !hasPort) {
     throw new ServiceError(
-      `A ${game} preview is already running at ${session.url} with ${status.targets.join(", ")}.\n` +
+      `A ${duo ? "two-player " : ""}${game} preview is already running at ${session.url} with ${status.targets.join(", ")}.\n` +
         `To replace it, run ./rend ${argv.join(" ")} --restart`,
     );
   }
@@ -558,14 +617,19 @@ async function dev(options, argv) {
     print(options.json, { ok: true, stopped }, text);
     return;
   }
-  let game = options.game ?? defaultGame;
+  let { game = defaultGame, duo } = options;
   if (options.restart) {
-    // Only --game switches games. Check before stopping a preview that works.
-    if (options.game === undefined) game = gameOf(await runningStatus(readSession()));
+    // Only --game or --duo switches modes. Check before stopping a preview that works.
+    if (options.game === undefined) {
+      const running = await runningStatus(readSession());
+      game = gameOf(running);
+      duo = isDuo(running);
+    }
     checkTargets(game, options.targets);
+    if (duo) checkDuo(game, options.targets);
     await stop();
   }
-  const status = (!options.restart && (await reuse(options, argv))) || (await launch({ ...options, game }));
+  const status = (!options.restart && (await reuse(options, argv))) || (await launch({ ...options, game, duo }));
   const wantsWeb = options.targets.includes("web") && status.targets.includes("web");
   if (wantsWeb && !options["no-open"] && !status.clients?.some((client) => isTarget(client, "web"))) {
     await openBrowser(status);
@@ -574,7 +638,12 @@ async function dev(options, argv) {
     ? "Tap to select. B throws bolas, A attacks, P picks up, I opens items."
     : "Play with A / D or tap a spirit.";
   const controls = `${play} Space pauses, period steps, H shows help.`;
-  print(options.json, status, [statusText(status), controls, "Check a frame with ./rend live verify   •   Stop with ./rend dev --stop"].join("\n"));
+  const lines = [statusText(status), controls];
+  if (isDuo(status)) {
+    lines.push("Play both seats with ./rend live play T native:B web:A   •   Save a restore point with ./rend live checkpoint");
+  }
+  lines.push("Check a frame with ./rend live verify   •   Stop with ./rend dev --stop");
+  print(options.json, status, lines.join("\n"));
 }
 
 // Loaded on demand, since every other command only talks to the service.
@@ -617,22 +686,29 @@ async function live(body, json) {
   const session = readSession();
   const none = "No preview is running for this checkout. Start one with ./rend dev";
   if (!session) throw new ServiceError(none);
+  const isWorld = worldCommands.includes(body.op);
   let reply;
   try {
     if (body.op === "play") {
       const { play } = await import("./play.mjs");
       reply = await play(body, (request) => call(session, request), ServiceError);
     } else {
-      reply = await call(session, body, body.op === "reload" ? launchLimit : undefined);
+      const limit = isWorld ? worldLimit : body.op === "reload" ? launchLimit : undefined;
+      reply = await call(session, body, limit);
     }
   } catch (error) {
     throw error.gone ? new ServiceError(none, { reply: error.reply }) : error;
   }
 
   if (body.op === "status" || body.op === "reload") {
-    reply.clients = reply.clients.filter((client) => isTarget(client, body.target));
+    reply.clients = (reply.clients ?? []).filter((client) => isTarget(client, body.target));
     print(json, reply, statusText(reply));
     if (body.op === "reload" && reply.error) process.exitCode = 1;
+    return;
+  }
+  if (isWorld) {
+    print(json, reply, worldText(body.op, reply));
+    if (!passesWorldCheck(body.op, reply.worlds)) process.exitCode = 1;
     return;
   }
   const target = body.target === "all" ? "" : `${body.target} `;
@@ -659,19 +735,54 @@ async function live(body, json) {
 }
 
 function statusText(status) {
-  const revision = [`Revision ${status.revision}`];
+  const revision = [`Revision ${status.revision ?? "unknown"}`];
   if (status.buildMs != null) revision.push(`build ${status.buildMs} ms`);
   if (status.presentMs != null) revision.push(`present ${status.presentMs} ms`);
   const lines = [
     `Preview  ${status.url}${status.paused ? "  paused" : ""}`,
     `Game     ${gameOf(status)}`,
-    `Targets  ${status.targets.join(", ")}`,
+    ...(isDuo(status) ? ["Players  2 in one world"] : []),
+    `Targets  ${status.targets?.join(", ") ?? "unknown"}`,
     revision.join("  "),
     ...(status.clients?.length ? status.clients.map(frameText) : ["No client is connected yet."]),
   ];
   if (status.error) {
     lines.push(`Last edit failed. Revision ${status.revision} is still running.`, status.error);
   }
+  return lines.join("\n");
+}
+
+// A new branch must match, and playing one must not change the original. Either world
+// can differ once it is played on, so `worlds` reports differences without failing.
+function passesWorldCheck(op, worlds) {
+  if (op !== "branch" && op !== "return") return true;
+  const { matched, originalUnchanged } = worlds ?? {};
+  return originalUnchanged !== false && (op === "return" || matched !== false);
+}
+
+function worldText(op, { worlds, ms }) {
+  const { active, checkpoint, original, branch, matched, originalUnchanged } = worlds ?? {};
+  const done = {
+    checkpoint: "Checkpoint saved",
+    branch: "Both clients moved to a new branch",
+    return: "Both clients returned to the original world",
+  }[op];
+  // The service sends null for something that does not exist yet.
+  const row = (name, item, ...notes) => {
+    const id = item === null ? "none" : (item?.id ?? "unknown");
+    return [name.padEnd(10), id, ...notes.filter(Boolean)].join("  ");
+  };
+  const verdict = (value, yes, no) => typeof value === "boolean" && (value ? yes : no);
+  const phase = checkpoint?.phase;
+  const lines = done ? [`${done}${ms === undefined ? "" : ` in ${ms} ms`}.`] : [];
+  lines.push(
+    row("Original", original, active === "original" && "live", verdict(originalUnchanged, "unchanged", "CHANGED")),
+    row("Branch", branch, active === "branch" && "live", verdict(matched, "records match", "records differ")),
+    row("Checkpoint", checkpoint, phase !== undefined && `phase ${nameOf(fractaraPhases, phase)}`),
+  );
+  if (active === "branch") lines.push("Go back with ./rend live return");
+  else if (checkpoint === null) lines.push("Save a checkpoint with ./rend live checkpoint");
+  else if (checkpoint) lines.push("Try another outcome with ./rend live branch");
   return lines.join("\n");
 }
 
@@ -730,9 +841,10 @@ function encounterText({ name, status, selected, phase, bag, ground, stored }) {
 function playText({ targets, actions, encounters, setupMs, ms, cases = [] }) {
   const count = actions.length === 1 ? "1 key" : `${actions.length} keys`;
   const lines = [`Played ${count} on ${targets.join(", ")} in ${ms} ms. Ready after ${setupMs} ms.`];
+  const width = Math.max(5, ...actions.map(({ key }) => key.length));
   for (const { key, ms: keyMs, clients } of actions) {
     const accepted = clients.filter(({ command }) => command).map(({ name, command }) => `${name} ${command} accepted`);
-    lines.push(`  ${[key.padEnd(5), `${keyMs} ms`, ...accepted].join("  ")}`);
+    lines.push(`  ${[key.padEnd(width), `${keyMs} ms`, ...accepted].join("  ")}`);
   }
   lines.push(...encounters.map(encounterText));
   for (const { name, file, image } of cases) lines.push(`${name.padEnd(8)}  case ${file}`, `  screenshot ${image}`);
