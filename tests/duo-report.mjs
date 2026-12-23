@@ -65,7 +65,7 @@ function examine({ checkpoint, restore, changed, returned }) {
 
 const STYLE = new Markup(`
 :root { --ink: #1a2224; --soft: #536064; --line: #d3dad7; --paper: #f7f9f7; --original: #0b675e; --branch: #a33f19;
-  color: var(--ink); background: var(--paper); color-scheme: light }
+  color: var(--ink); background: var(--paper); color-scheme: light; overflow-wrap: anywhere }
 * { box-sizing: border-box }
 body { max-width: 74rem; margin: auto; padding: 2.5rem 2rem 4rem; font: 1rem/1.55 system-ui, sans-serif }
 h1 { margin: 0 0 .7rem; font-size: 2.7rem; line-height: 1.08; letter-spacing: -.025em; text-wrap: balance }
@@ -80,8 +80,16 @@ a:focus-visible { outline: 2px solid var(--original); outline-offset: 3px }
 .path li { position: relative; padding: .8rem .8rem 0 0; border-top: 3px solid var(--world) }
 .path li::before { content: ''; position: absolute; top: -8px; left: 0; width: 13px; height: 13px; border-radius: 50%; background: var(--world) }
 .path a { display: block; max-width: 10rem; text-decoration: none } .path a:hover { text-decoration: underline }
-.path .original { grid-row: 1 } .path .kept { grid-column: 3 / 6 } .path .branch { grid-row: 2 } .path .restored { grid-column: 4 } .path .rowan { grid-column: 5 }
-.path .back { grid-column: 6 }
+.path .branch a { color: var(--branch) }
+.path .back { border-color: transparent }
+header { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr); gap: 5%; align-items: center }
+header #bags { padding: 0; border: none } #bags .scroll { margin: 0 }
+.bags { width: 100% } .bags tr td:nth-child(3) { color: var(--branch) }
+.tables > div { max-width: 100% }
+@media screen and (max-width: 960px) {
+  header { display: block } header #bags { margin-top: 1.7rem }
+  .bags { max-width: 31rem }
+}
 section { padding: 2.2rem 0; border-top: 1px solid var(--line) }
 .step { display: grid; grid-template-columns: minmax(0, 2.45fr) minmax(0, 1fr); grid-template-rows: auto 1fr; column-gap: 2.5rem; align-items: start }
 .step .web { grid-area: 1 / 2 / 3 / 3 } figure { margin: 0 } figcaption { padding-top: .45rem } figcaption strong { color: var(--ink) }
@@ -90,12 +98,14 @@ img { display: block; width: 100%; height: auto; background: #e4e9e6 }
 table { border-collapse: collapse; font-variant-numeric: tabular-nums } th { font-weight: 500; text-align: left }
 th, td { padding: .42rem 1.6rem .42rem 0; border-bottom: 1px solid var(--line); vertical-align: baseline } th:last-child, td:last-child { padding-right: 0 }
 thead th { color: var(--soft); font-size: .85rem } .numbers td, .numbers thead th + th { text-align: right } .bags td { font-size: 1.35rem; font-weight: 650 }
-code { font: .85rem/1.7 ui-monospace, Menlo, monospace } pre { overflow-x: auto; margin: 0 0 1.2rem;padding: .8rem 1rem; background: #e9eeeb }
+code { font: .85rem/1.7 ui-monospace, Menlo, monospace } pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 1.2rem;padding: .8rem 1rem; background: #e9eeeb }
 mark { padding: 0 .3em; color: inherit; background: #f6c4b1; font-weight: 650 }
 @media screen and (max-width: 720px) {
   body { padding: 1.4rem 1rem 3rem } h1 { font-size: 2.1rem } .lede { font-size: 1.08rem } .step { display: block } figure { margin-top: 1rem } .step .web { max-width: 20rem }
-  .path { display: block } .path li { padding: .1rem 0 .8rem 1.4rem; border: 0; border-left: 3px solid var(--world) }
-  .path li::before { top: .3rem; left: -8px } .path .branch { margin-left: 1.6rem } .path a { max-width: none } th, td { padding-right: 1rem }
+  .path { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem .75rem; margin: 1.4rem 0 }
+  .path li { padding: 0 0 0 .6rem; border: 0; border-left: 3px solid var(--world) }
+  .path li::before { display: none } .path li.back { border-color: var(--world) }
+  .path a { max-width: none } th, td { padding-right: .7rem } .bags th { min-width: 3.5rem }
 }
 @media print {
   @page { margin: 1.3cm } :root { background: none } body { padding: 0; font-size: 10pt } section { padding: .6cm 0 }
@@ -126,7 +136,7 @@ export function duoReport(summary) {
     { id: 'branch', world: 'branch', place: 'rowan', link: 'Rowan strikes and collects', title: 'This time Rowan strikes and collects', moment: 'after Rowan’s turn',
       text: held(played.branch) },
     { id: 'returned', world: 'original', place: 'back', link: 'Return to the original', title: 'Return to the original', moment: 'after the return',
-      text: `${held(played.returned)} ${unchanged ? 'Nothing in the original changed while the branch was played.' : 'The original is not as they left it.'}` },
+      text: `${held(played.returned)} ${unchanged ? 'The original bags and receipts stayed intact.' : 'The original is not as they left it.'}` },
   ]
 
   const table = (kind, heads, rows) => html`<div class="scroll"><table class="${kind}"><thead><tr>${heads.map(head => html`<th scope="col">${head}</th>`)}</tr></thead>
@@ -146,18 +156,19 @@ export function duoReport(summary) {
   return html`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>One stun, two endings</title>
 <style>${STYLE}</style></head><body>
-<header><h1>${faults.length ? 'This run did not prove the branch' : 'One stun, two endings'}</h1>
-${faults.length ? html`<ul class="faults">${faults.map(fault => html`<li>${fault}</li>`)}</ul>` : html`<p class="lede">Rowan stuns a Phase Skitterer and the server saves the moment. Briar takes the drop in the original hunt. In a new branch from the same moment, Rowan takes it instead. The original stays as it was.</p>`}
-<p class="about">Fractara playtest in Rend with a native window and ${browser}. ${revisions.map(([name, hash]) => `${name} ${String(hash).slice(0, SHORT)}`).join(', ')}</p></header>
-<nav aria-label="Order of play"><ol class="path">${steps.map(({ id, world, place, link }) => html`<li class="${world} ${place}"><a href="#${id}">${link}</a></li>`)}</ol></nav>
-<main><section id="bags"><h2>Motes in each bag</h2>
+<header><div><h1>${faults.length ? 'This run did not prove the branch' : 'One stun, two endings'}</h1>
+${faults.length ? html`<ul class="faults">${faults.map(fault => html`<li>${fault}</li>`)}</ul>` : html`<p class="lede">Rowan stuns the Skitterer. Briar lands the final hit. Both players rewind to the stun, then Rowan strikes. The original stays as it was.</p>`}
+<p class="about">Fractara playtest in Rend with a native window and ${browser}. ${revisions.map(([name, hash]) => `${name} ${String(hash).slice(0, SHORT)}`).join(', ')}</p></div>
+<section id="bags"><h2>Motes in each bag</h2>
 <p>These totals come from the server’s own storage.</p>
 ${table('numbers bags', ['', 'Original hunt', 'New branch', 'Original after the return'],
     each((name, hero) => [hero, ...['original', 'branch', 'returned'].map(world => number(played[world][name]))]))}</section>
-${steps.map(({ id, world, title, text, moment }) => html`<section id="${id}" class="step ${world}"><div><p class="world">${WORLDS[world]}</p><h2>${title}</h2><p>${text}</p></div>
+</header>
+<nav aria-label="Order of play"><ol class="path">${steps.map(({ id, world, place, link }) => html`<li class="${world} ${place}"><a href="#${id}">${link}</a></li>`)}</ol></nav>
+<main>${steps.map(({ id, world, title, text, moment }) => html`<section id="${id}" class="step ${world}"><div><p class="world">${WORLDS[world]}</p><h2>${title}</h2><p>${text}</p></div>
 ${each(name => figure(id, name, moment))}</section>
 `)}<section id="matches"><h2>What was compared</h2>
-<p>A screen’s fingerprint covers everything the game asked to draw. The server’s covers its stored commands, kills, rewards, drops and pickups. Long ones are shortened here but were compared in full.</p>
+<p>Each frame hash covers the game state and drawing commands. The server’s covers its stored commands, kills, rewards, drops and pickups. Long ones are shortened here but were compared in full.</p>
 <div class="tables">${compared('The branch starts at the checkpoint', ['Checkpoint', 'Branch'], restored)}
 ${compared('The original survives the branch', ['Before the branch', 'After the return'], back)}</div></section>
 <section id="timing"><h2>How long it took</h2>
@@ -166,7 +177,7 @@ ${table('numbers', ['Live, with both players', 'Time'], [
     ['First launch', time(summary.setupMs)], ['Fresh hunt on the running server', time(summary.freshMs)], ['Moves in that fresh hunt', time(summary.playMs)],
     ['Save the checkpoint', time(checkpoint.ms)], ['Move to the new branch', time(restore.ms)], ['Return to the original', time(returned.ms)],
     ['Reload the game', time(summary.reloadMs)], ['Shut down', time(summary.shutdownMs)]])}
-<p class="about">The fresh hunt may have been partly prepared before it was requested. ${SERVERS[summary.serverBuild]}</p></section>
+<p class="about">${summary.standby === 'ready' ? 'The server had a fresh world ready before the reset.' : 'The fresh hunt may have been partly prepared before it was requested.'} ${SERVERS[summary.serverBuild]}</p></section>
 <section id="replay"><h2>Replay it offline</h2>
 <p>Each case repeats one player’s recorded inputs and server replies. These runs skip drawing and need no server, so they time only the game’s own code.</p>
 ${table('numbers', ['Saved case', 'Steps', 'Runs', 'Total', 'Runs per second', '95% finished within'], replays.map(({ label, file, length, runs, totalMs, p95Ms, rate }) =>
