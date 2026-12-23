@@ -2,12 +2,11 @@ namespace scene
 
 // A headless CPU workload, built from one source for native code and WebAssembly.
 // Each tick resolves 64 combat events, moves 768 actors, lays out the HUD and drives one
-// `rend.Session`. With `draw` it also writes a packet for every actor.
+// `rend.Session`. With `draw` it writes one packet per actor for the final tick.
 //
-// It measures those costs together on one thread. It has no GPU work, culling, collision,
-// assets, networking or clock, and it calls the host once per run, not once per frame. The caller
-// does the timing. Call it with draw 0 and 1 to separate the cost of building packets. The HUD
-// has at most three controls, so it says little about large interfaces.
+// Each call creates a fresh world, runs a batch and computes the final digest.
+// The host times those operations together. No GPU work, assets, networking,
+// culling or collision. The HUD has at most three controls.
 //
 // Every value is one little-endian u32. All state lives inside one call.
 // Input:  version, seed, ticks, draw, then 64 event words. Any event word is valid.
@@ -45,8 +44,8 @@ pub fn simulate(input: [u32], mut output: [u32]) -> u32 {
         battle.burst(events, tick)
         battle.move_actors()
         hud.update(battle, tick)
-        if draw { write_packets(battle.actors, mut output) }
     }
+    if draw { write_packets(battle.actors, mut output) }
 
     let digest = battle.digest(hud.trace)
     let summary: [u32; 8] = [
