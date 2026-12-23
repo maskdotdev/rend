@@ -1,14 +1,15 @@
 // The native update host against a stand-in for the installed executable. No window opens.
 // Usage: node --test tests/ota-native.mjs
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { setImmediate as turn } from 'node:timers/promises'
-import { nativeHost } from '../platform/updates/native.mjs'
+import { nativeHost, reclaimWindows } from '../platform/updates/native.mjs'
 import { IDLE } from '../tools/preview/actions.mjs'
 
 const TOKEN = /^[0-9a-f]{16}$/
@@ -382,4 +383,70 @@ test('a window that cannot open is a plain error with nothing left behind', asyn
   await assert.rejects(nativeHost({ ...options, binary: join(temp, 'missing') }), /Could not open the game window.*ENOENT/)
   await assert.rejects(nativeHost({ ...options, binary: '/usr/bin/false' }), /Could not open the game window.*\(1\)/)
   assert.deepEqual(readdirSync(temp), [])
+})
+
+test('a killed shell leaves one private directory at most, and the next start removes it', async () => {
+  const data = await mkdtemp(join(scratch, 'killed-'))
+  const binary = join(data, 'game')
+  await writeFile(binary, executable)
+  await chmod(binary, 0o755)
+  const shell = `
+    import { nativeHost, reclaimWindows } from ${JSON.stringify(new URL('../platform/updates/native.mjs', import.meta.url))}
+    const [binary, data] = process.argv.slice(1)
+    const bytes = new Uint8Array(1)
+    await nativeHost({ binary, temp: await reclaimWindows(data), vert: bytes, frag: bytes })
+    process.kill(process.pid, 'SIGKILL')`
+  const windows = join(data, 'windows')
+  const orphans = [1, 2].map(() => {
+    // The window shares stderr, so this also waits for the window to go.
+    const { signal, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', shell, binary, data], { encoding: 'utf8' })
+    assert.equal(signal, 'SIGKILL', stderr)
+    const names = readdirSync(windows)
+    assert.equal(names.length, 1)
+    assert.equal(readdirSync(join(windows, names[0])).length, 2) // the shaders
+    return names[0]
+  })
+  assert.notEqual(orphans[0], orphans[1])
+  assert.equal(await reclaimWindows(data), windows)
+  assert.deepEqual(readdirSync(windows), [])
+  assert.equal((await stat(windows)).mode & 0o777, 0o700)
+})
+
+test('reclaiming removes only generated files and follows no link', async t => {
+  const data = await mkdtemp(join(scratch, 'foreign-'))
+  const windows = join(data, 'windows'), outside = join(data, 'outside')
+  const token = 'a'.repeat(16)
+  const generated = ['wasm', 'png', 'vert', 'frag', 'wasm.part'].map(extension => token + '.' + extension).concat('12.png')
+  const foreign = ['notes.txt', 'shot.png', token + '.txt', 'f'.repeat(17) + '.png']
+  const mixed = join(windows, 'rend-ota-Mixed1'), clean = join(windows, 'rend-ota-clean2')
+  const others = ['rend-ota-longer1', 'rend-ota-a.b.c1', 'other'].map(name => join(windows, name))
+  for (const dir of [outside, mixed, clean, ...others]) {
+    await mkdir(dir, { recursive: true })
+    for (const name of generated) await writeFile(join(dir, name), 'x')
+  }
+  for (const name of foreign) await writeFile(join(mixed, name), 'x')
+  await mkdir(join(mixed, '7.png'))
+  await symlink(join(outside, '12.png'), join(mixed, '8.png'))
+  await symlink(outside, join(windows, 'rend-ota-linked'))
+  await writeFile(join(windows, 'rend-ota-a1file'), 'x')
+
+  const complaints = t.mock.method(console, 'error', () => {})
+  await reclaimWindows(data)
+  assert.deepEqual(readdirSync(windows).sort(),
+    ['other', 'rend-ota-Mixed1', 'rend-ota-a.b.c1', 'rend-ota-a1file', 'rend-ota-linked', 'rend-ota-longer1'])
+  assert.deepEqual(readdirSync(mixed).sort(), [...foreign, '7.png', '8.png'].sort())
+  for (const dir of [outside, ...others]) assert.deepEqual(readdirSync(dir).sort(), [...generated].sort())
+  assert.equal(complaints.mock.callCount(), 1)
+  assert.match(complaints.mock.calls[0].arguments[0], /abandoned window directory\. ENOTEMPTY.*rend-ota-Mixed1/)
+})
+
+test('a linked or occupied windows path is refused', async () => {
+  const outside = await mkdtemp(join(scratch, 'outside-'))
+  await mkdir(join(outside, 'rend-ota-abc123'))
+  for (const plant of [path => symlink(outside, path), path => writeFile(path, 'x')]) {
+    const data = await mkdtemp(join(scratch, 'planted-'))
+    await plant(join(data, 'windows'))
+    await assert.rejects(reclaimWindows(data), /windows must be a directory, not a file or a link/)
+  }
+  assert.deepEqual(readdirSync(outside), ['rend-ota-abc123'])
 })

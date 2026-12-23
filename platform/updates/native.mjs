@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto'
 import { rmSync } from 'node:fs'
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { IDLE } from '../../tools/preview/actions.mjs'
@@ -16,6 +16,9 @@ const HELD_POINTER = 5
 const CANCEL = 3
 const TOKEN = 16 // hex characters
 const STOP_MS = 3500 // after openDesktop's own SIGTERM
+const PREFIX = 'rend-ota-'
+const PRIVATE = /^rend-ota-[0-9A-Za-z]{6}$/ // as mkdtemp completes the prefix
+const GENERATED = /^(?:[0-9a-f]{16}\.(?:wasm|png|vert|frag)(?:\.part)?|[0-9]+\.png)$/ // the last is a capture
 
 const isWord = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff
 const sameState = (a, b) => a.every((word, i) => word === b[i])
@@ -67,6 +70,32 @@ function createStore(dir) {
   }
 }
 
+/**
+ * Removes what killed shells left in `data`/windows and returns that path, for use as `temp`.
+ * Call it only while holding the store lock of `data`, which proves that no other shell uses it.
+ */
+export async function reclaimWindows(data) {
+  const parent = join(resolve(data), 'windows')
+  await mkdir(parent, { mode: 0o700 }).catch(error => { if (error.code !== 'EEXIST') throw error })
+  if (!(await lstat(parent)).isDirectory()) throw new Error(`${parent} must be a directory, not a file or a link.`)
+  for (const entry of await readdir(parent, { withFileTypes: true })) {
+    if (entry.isDirectory() && PRIVATE.test(entry.name)) await reclaim(join(parent, entry.name))
+  }
+  return parent
+}
+
+/** Deletes only files that a window's directory can hold. Anything else stays, and so does the directory. */
+async function reclaim(dir) {
+  try {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isFile() && GENERATED.test(entry.name)) await unlink(join(dir, entry.name))
+    }
+    await rmdir(dir)
+  } catch (error) {
+    console.error('Could not remove an abandoned window directory. ' + error.message)
+  }
+}
+
 /** Starts the window. `opened` settles once it is ready, `exited` gives the reason it ended. */
 function startWindow(binary, dir, onExit) {
   const app = { child: null, target: null, reason: null, expected: false, stuck: false, playable: false }
@@ -101,7 +130,7 @@ async function ended(app) {
 export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused = false, onInput, onClose }) {
   if (typeof binary !== 'string' || !isAbsolute(binary)) throw new Error('The game executable needs an absolute path.')
   if (!(vert instanceof Uint8Array && frag instanceof Uint8Array)) throw new Error('The built-in shaders are missing.')
-  const dir = await mkdtemp(join(resolve(temp), 'rend-ota-'))
+  const dir = await mkdtemp(join(resolve(temp), PREFIX))
   const erase = () => rmSync(dir, { recursive: true, force: true })
   process.once('exit', erase)
 

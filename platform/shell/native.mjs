@@ -8,7 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { openFiles } from './platform/updates/files.mjs'
-import { nativeHost } from './platform/updates/native.mjs'
+import { nativeHost, reclaimWindows } from './platform/updates/native.mjs'
 import { launch, parseSettings } from './platform/updates/settings.mjs'
 
 const installed = name => new URL(name, import.meta.url)
@@ -20,11 +20,15 @@ export async function play({ data, paused = false, interval, onResult, onError, 
   const [config, vert, frag] = await Promise.all([
     read('config.json').then(parseSettings), read('shaders/stage.vert'), read('shaders/stage.frag'),
   ])
+  const folder = data ?? userData(config.key)
   return launch({
     config, interval, onResult, onError, onClose, onFatal, transition,
     base: { head: () => read('base/head.json'), object: hash => read('base/objects/' + hash) },
-    openStore: () => openFiles(data ?? userData(config.key)),
-    openHost: handlers => nativeHost({ binary: fileURLToPath(installed('host')), vert, frag, paused, ...handlers }),
+    openStore: () => openFiles(folder),
+    // The store is open by now, so its lock keeps every other shell out of this folder.
+    openHost: async handlers => nativeHost({
+      binary: fileURLToPath(installed('host')), temp: await reclaimWindows(folder), vert, frag, paused, ...handlers,
+    }),
   })
 }
 

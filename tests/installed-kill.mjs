@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -40,8 +40,9 @@ const EXPECTED = {
 }
 const STEPS = Object.keys(EXPECTED)
 
-/// One launch of an installed game. With `at` it scores, updates and halts at that step. Without, it
-/// updates, taps and closes. The page gets this function as source text, so it can use nothing above.
+/// One launch of an installed game. With `at` it scores, updates and halts at that step, or for
+/// 'booted' halts as soon as the game is on screen. Without, it updates, taps and closes. The page gets
+/// this function as source text, so it can use nothing above.
 async function visit({ shell, data, at }) {
   const report = { reached: [] }
   const saveOf = ({ state, paused }) => ({ state, paused })
@@ -57,6 +58,8 @@ async function visit({ shell, data, at }) {
       if (name === at) await globalThis.halt(report)
     },
   })
+
+  if (at === 'booted') await globalThis.halt(report)
 
   /// Taps the spirit that the tune asks for and waits until that is saved.
   async function tap() {
@@ -101,7 +104,7 @@ async function launchNative(temp, running, plan) {
   const child = fork(SELF, [CHILD, JSON.stringify(plan)], {
     detached: true, // a group of its own, which includes the window
     execArgv: [...process.execArgv, '--disable-warning=ExperimentalWarning'], // node:sqlite
-    env: { ...process.env, TMPDIR: temp }, // a killed shell cannot remove its window's files
+    env: { ...process.env, TMPDIR: temp }, // where checkWindows looks for strays
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   })
   const end = () => {
@@ -124,6 +127,16 @@ async function launchNative(temp, running, plan) {
   } finally {
     running.delete(end)
   }
+}
+
+/// A closed shell leaves no window files. A killed one leaves its own, but none from the kill before it.
+async function checkWindows(temp, data, killed) {
+  const windows = join(data, 'windows')
+  const left = await readdir(windows)
+  assert.equal(left.length, killed ? 1 : 0, `window directories left behind: ${left.join(', ') || 'none'}`)
+  for (const name of left) assert.notEqual((await readdir(join(windows, name))).length, 0, 'the killed window had no files')
+  const strays = (await readdir(temp)).filter(name => name.startsWith('rend-ota-'))
+  assert.deepEqual(strays, [], 'window files outside the data directory')
 }
 
 /// Each launch is a new page. The context keeps the database, as a browser profile would.
@@ -224,9 +237,17 @@ async function run(evidence, defer, signal) {
   defer(() => browser.close())
 
   const shells = {
-    native(at) {
+    async native(at) {
       const plan = { shell: pathToFileURL(join(lab, 'installed', 'native', 'native.mjs')).href, data: join(temp, 'data-' + at) }
-      return check(step => launchNative(temp, running, { ...plan, ...step }), at, changes)
+      const launch = async step => {
+        const report = await launchNative(temp, running, { ...plan, ...step })
+        await checkWindows(temp, plan.data, Boolean(step.at))
+        return report
+      }
+      const found = await check(launch, at, changes)
+      // One case is enough to show that kills in a row, with no normal close between, do not add up.
+      if (at === STEPS.at(-1)) for (const step of [{ at: 'booted' }, { at: 'booted' }, {}]) await launch(step)
+      return found
     },
     async chromium(at) {
       const context = await browser.newContext({ viewport: { width: 960, height: 540 } })
