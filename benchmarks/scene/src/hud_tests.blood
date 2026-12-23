@@ -1,0 +1,94 @@
+namespace scene
+
+priv fn scored(damage: u32, defeats: u32) -> Battle {
+    Battle { actors: Vec.new<Actor>(), damage, defeats, health: 768000 }
+}
+
+/// Lays out and shows one frame without touching it.
+priv fn shown(b: Battle, paused: bool) -> Hud {
+    let hud = Hud.open()
+    hud.lay_out(b, paused)
+    let outcome = hud.ui.present(1, hud.regions)
+    assert outcome.reason == rend.Reason.Presented
+    hud
+}
+
+/// The control under the center of a glyph.
+priv fn under(hud: Hud, glyph: u64) -> u32 {
+    let g = hud.line[glyph]
+    hud.ui.hit((g.x + CELL_W / 2) * VIEW.scale, (g.y + CELL_H / 2) * VIEW.scale)
+}
+
+test "text is laid out in fixed cells" {
+    let line = Vec.new<Glyph>()
+    let end = write_text(mut line, 20, 5, "HP", 107)
+    assert line == [
+        Glyph { ink: letter(72), x: 20, y: 5 }, Glyph { ink: letter(80), x: 28, y: 5 },
+        Glyph { ink: DIGITS[1], x: 44, y: 5 }, Glyph { ink: DIGITS[0], x: 52, y: 5 },
+        Glyph { ink: DIGITS[7], x: 60, y: 5 },
+    ]
+    assert end == 68
+}
+
+test "numbers keep all their digits from zero to the largest" {
+    let line = Vec.new<Glyph>()
+    write_text(mut line, 0, 0, "", 0)
+    assert line.len() == 1
+    assert line[0].ink == DIGITS[0]
+    line.clear()
+    write_text(mut line, 0, 0, "", 4294967295)
+    let digits: [u64; 10] = [4, 2, 9, 4, 9, 6, 7, 2, 9, 5]
+    assert line.len() == 10
+    for i in 0..10u64 { assert line[i].ink == DIGITS[digits[i]] }
+}
+
+test "the font has a distinct bitmap for each character" {
+    let inks = Set.new<u32>()
+    for ink in DIGITS { inks.insert(ink) }
+    for code in std.bytes.of_str("HITKOP") { inks.insert(letter(code)) }
+    assert inks.len() == 16
+}
+
+test "the knockout button covers the last digit and moves as damage grows" {
+    let hud = shown(scored(99, 5), false)
+    assert hud.regions.len() == 2
+    assert under(hud, 0) == HITS
+    assert under(hud, 3) == HITS
+    assert under(hud, 4) == KNOCKOUTS
+    assert under(hud, 5) == KNOCKOUTS
+
+    let wider = shown(scored(100, 5), false)
+    assert wider.regions[1].bounds.x == hud.regions[1].bounds.x + CELL_W
+    assert under(wider, 4) == HITS
+    assert under(wider, 5) == KNOCKOUTS
+}
+
+test "the pause modal blocks every glyph" {
+    let hud = shown(scored(123456, 78), true)
+    assert hud.regions.len() == 3
+    for i in 0..hud.line.len() { assert under(hud, i) == 0 }
+}
+
+test "the busiest frame fits the reserved line" {
+    let hud = shown(Battle { health: 0xffffffff, ..scored(0xffffffff, 0xffffffff) }, true)
+    assert hud.line.len() == MAX_GLYPHS
+    for i in 0..hud.line.len() {
+        assert hud.line[i].x + CELL_W <= VIEW.width
+        assert under(hud, i) == 0
+    }
+}
+
+test "a pause cancels the press and an open HUD activates" {
+    let battle = scored(1234, 5)
+    let hud = Hud.open()
+    for tick in 1..PAUSE_FROM { hud.update(battle, tick) }
+    assert hud.activations > 0
+    assert hud.ui.held != 0
+    let before = hud.activations
+    for tick in PAUSE_FROM..=PAUSE_CYCLE {
+        hud.update(battle, tick)
+        if tick < PAUSE_CYCLE { assert hud.ui.held == 0 }
+    }
+    assert hud.activations == before
+    assert hud.ui.held != 0
+}

@@ -1,0 +1,1 @@
+Package { name: "scene", caps: [], entry: "scene.run", deps: [Dep { name: "rend" }], ffi: Ffi { symbols: ["rend_scene"] } }

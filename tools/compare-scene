@@ -1,0 +1,48 @@
+#!/bin/sh
+# Optional desktop benchmark. No dependency on WAMR in the engine or CLI.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case $(uname -s) in
+    Darwin) host=darwin; set -- "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-15.0}" ;;
+    Linux) host=linux; set -- ;;
+    *) echo 'compare-scene requires a macOS or Linux development host.' >&2; exit 2 ;;
+esac
+for tool in cmake git cc; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "Install $tool to run this benchmark." >&2; exit 2; }
+done
+
+# Fetch only the interpreter source. Keep build products outside the checkout.
+pin=0fa421193212b3fb45c7f59ec53662cc2851fcc7
+build=$PWD/.rend/scene
+mkdir -p "$build"
+runtime=${WAMR_SOURCE:-"$build/WAMR-2.4.6"}
+if [ -z "${WAMR_SOURCE:-}" ] && [ ! -e "$runtime" ]; then
+    git clone --quiet --depth 1 --branch WAMR-2.4.6 \
+        https://github.com/wasm-micro-runtime/wasm-micro-runtime.git "$runtime"
+fi
+if [ "$(git -C "$runtime" rev-parse HEAD)" != "$pin" ]; then
+    echo "Expected WAMR 2.4.6 at $pin. Set WAMR_SOURCE to a local checkout at that revision." >&2
+    exit 2
+fi
+
+cmake -S "$runtime/product-mini/platforms/$host" -B "$build/wamr" "$@" \
+    -DCMAKE_BUILD_TYPE=Release -DWAMR_BUILD_INTERP=1 -DWAMR_BUILD_FAST_INTERP=1 \
+    -DWAMR_BUILD_AOT=0 -DWAMR_BUILD_JIT=0 -DWAMR_BUILD_FAST_JIT=0 \
+    -DWAMR_BUILD_LIBC_BUILTIN=0 -DWAMR_BUILD_LIBC_WASI=0 -DWAMR_BUILD_SIMD=0 \
+    -DWAMR_BUILD_LIB_PTHREAD=0 -DWAMR_BUILD_MULTI_MODULE=0 \
+    -DWAMR_BUILD_REF_TYPES=1 -DWAMR_BUILD_BULK_MEMORY=1 >&2
+cmake --build "$build/wamr" --target vmlib --parallel 4 >&2
+
+# LLVM used for Wasm may be a cross-compiler that cannot produce a native object.
+(
+    unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU
+    ./rend blood build scene.run --release --emit staticlib \
+        --emit-header "$build/scene.h" -o "$build/scene.a"
+)
+BLOOD_CPU=-mno-simd128 ./rend blood build scene.run --release \
+    --target wasm32-unknown-unknown --emit cdylib -o "$build/scene.wasm"
+
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$runtime/core/iwasm/include" -I"$build" \
+    benchmarks/scene/compare.c "$build/scene.a" "$build/wamr/libiwasm.a" \
+    -lm -lpthread -ldl -o "$build/compare"
+exec "$build/compare" "$build/scene.wasm"

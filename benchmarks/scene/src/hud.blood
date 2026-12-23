@@ -1,0 +1,94 @@
+namespace scene
+
+const VIEW: rend.View = rend.View { width: 960, height: 540, scale: 2 }
+
+const HITS: u32 = 1
+const KNOCKOUTS: u32 = 2
+const PAUSE: u32 = 3
+
+const MARGIN: u32 = 16
+const PAD: u32 = 4
+
+/// Seven letters across three labels, and three numbers of at most ten digits.
+const MAX_GLYPHS: u64 = 37
+
+/// The pause modal is up for the last 4 of every 16 ticks.
+const PAUSE_CYCLE: u32 = 16
+const PAUSE_FROM: u32 = 12
+
+/// `trace` mixes every glyph and interaction outcome in order.
+struct Hud {
+    ui: rend.Session, line: Vec<Glyph>, regions: Vec<rend.Region>,
+    glyphs: u32 = 0, activations: u32 = 0, trace: u64 = DIGEST_START
+}
+
+fn Hud.open() -> Hud {
+    Hud {
+        ui: rend.open(VIEW),
+        line: Vec.with_capacity<Glyph>(MAX_GLYPHS),
+        regions: Vec.with_capacity<rend.Region>(3)
+    }
+}
+
+/// Presents one frame, drags last tick's finger to a new glyph, lifts it there and presses again.
+/// Landing on glyphs means the width of each number decides which control the finger reaches.
+fn Hud.update(mut h: Hud, b: Battle, tick: u32) {
+    h.lay_out(b, tick % PAUSE_CYCLE >= PAUSE_FROM)
+    let shown = h.ui.present(tick, h.regions)
+    h.record(shown)
+
+    let pick = scramble(tick).to_u64() % h.line.len()
+    let glyph = h.line[pick]
+    let x = (glyph.x + CELL_W / 2) * VIEW.scale
+    let y = (glyph.y + CELL_H / 2) * VIEW.scale
+    let at = rend.Contact { frame: tick, pointer: 1, x, y }
+    let under = h.ui.hit(x, y)
+    let up = h.ui.step(.Release { at })
+    let down = h.ui.step(.Press { at })
+    h.trace = mix(h.trace, under.to_u64())
+    h.record(up)
+    h.record(down)
+}
+
+/// The knockout button covers the last digit of the hit button, and moves as that number grows.
+fn Hud.lay_out(mut h: Hud, b: Battle, paused: bool) {
+    h.line.clear()
+    h.regions.clear()
+    let hits = h.add_label(HITS, MARGIN, MARGIN, "HIT", b.damage)
+    let knockouts = h.add_label(KNOCKOUTS, hits.x + hits.w - CELL_W - PAD, MARGIN, "KO", b.defeats)
+    if paused {
+        let text = h.add_label(PAUSE, MARGIN, MARGIN + CELL_H + PAD * 2, "HP", b.health)
+        let last = h.regions.len() - 1
+        h.regions[last] = rend.Region {
+            id: PAUSE, blocks: true,
+            bounds: rend.Rect {
+                x: MARGIN, y: MARGIN,
+                w: std.num.max(text.w, knockouts.x + knockouts.w - MARGIN), h: text.y + text.h - MARGIN
+            }
+        }
+    }
+    for g in h.line { h.trace = mix(h.trace, pair(g.ink, g.x | (g.y << 16))) }
+    h.glyphs += h.line.len().to_u32()
+}
+
+/// Adds the text and a control that fits it. Returns the control's bounds.
+priv fn Hud.add_label(mut h: Hud, id: u32, x: u32, y: u32, name: str, value: u32) -> rend.Rect {
+    let end = write_text(mut h.line, x + PAD, y + PAD, name, value)
+    let bounds = rend.Rect { x, y, w: end + PAD - x, h: CELL_H + PAD * 2 }
+    h.regions.push(rend.Region { id, bounds })
+    bounds
+}
+
+priv fn Hud.record(mut h: Hud, o: rend.Outcome) {
+    if o.reason is .Activated { h.activations += 1 }
+    h.trace = mix(h.trace, pair(reason_code(o.reason), o.hit | (o.activated << 16)))
+}
+
+/// Fixed here so that reordering the engine's enum cannot change a digest.
+priv fn reason_code(r: rend.Reason) -> u32 {
+    match r {
+        .Idle => 0, .Presented => 1, .Dropped => 2, .Pressed => 3, .Activated => 4,
+        .Cancelled => 5, .Miss => 6, .Blocked => 7, .Stale => 8, .Busy => 9,
+        .Suspended => 10, .Resumed => 11, .Invalid => 12,
+    }
+}

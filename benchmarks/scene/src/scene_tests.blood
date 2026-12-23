@@ -1,0 +1,179 @@
+namespace scene
+
+priv const UNTOUCHED: u32 = 0xabababab
+
+priv struct Played { code: u32, output: Vec<u32> }
+
+priv fn filled(n: u64, word: u32) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(n)
+    for _ in 0..n { words.push(word) }
+    words
+}
+
+/// The event words are the index times a large odd number, so they cover the whole range.
+@overflow(wrap)
+priv fn request(seed: u32, ticks: u32, draw: u32) -> Vec<u32> {
+    let words = Vec.new<u32>()
+    for w in [VERSION, seed, ticks, draw] { words.push(w) }
+    for i in 0..EVENTS { words.push((i + 1) * 0x9e3779b9) }
+    words
+}
+
+priv fn send(input: [u32], output_len: u64) -> Played {
+    let output = filled(output_len, UNTOUCHED)
+    let code = simulate(input, mut output)
+    Played { code, output }
+}
+
+priv fn play(seed: u32, ticks: u32, draw: u32) -> Played {
+    send(request(seed, ticks, draw), OUTPUT_WORDS)
+}
+
+priv fn refused(input: [u32], output_len: u64, code: u32) -> bool {
+    let played = send(input, output_len)
+    played.code == code && played.output == filled(output_len, UNTOUCHED)
+}
+
+priv fn with_word(at: u64, word: u32) -> Vec<u32> {
+    let input = request(1234, 1, 1)
+    input[at] = word
+    input
+}
+
+/// Heap allocations made by one call that reuses the caller's buffers.
+priv fn allocations(ticks: u32) -> u64 {
+    let input = request(1234, ticks, 1)
+    let output = filled(OUTPUT_WORDS, 0)
+    let before = std.perf.heap_allocs()
+    let code = simulate(input, mut output)
+    let made = std.perf.heap_allocs() - before
+    assert code == 0
+    made
+}
+
+test "malformed requests are refused and leave the output alone" {
+    let good = request(1234, 1, 1)
+    let long = request(1234, 1, 1)
+    long.push(0)
+    assert refused([], OUTPUT_WORDS, 1)
+    assert refused(good[0..67], OUTPUT_WORDS, 1)
+    assert refused(long, OUTPUT_WORDS, 1)
+    assert refused(good, 0, 1)
+    assert refused(good, OUTPUT_WORDS - 1, 1)
+    assert refused(good, OUTPUT_WORDS + 1, 1)
+    assert refused(with_word(0, 0), OUTPUT_WORDS, 2)
+    assert refused(with_word(0, 2), OUTPUT_WORDS, 2)
+    assert refused(with_word(2, 0), OUTPUT_WORDS, 3)
+    assert refused(with_word(2, MAX_TICKS + 1), OUTPUT_WORDS, 3)
+    assert refused(with_word(2, 0xffffffff), OUTPUT_WORDS, 3)
+    assert refused(with_word(3, 2), OUTPUT_WORDS, 4)
+}
+
+test "the longest run accepts extreme words and stays busy" {
+    for word in [0u32, 0x80000000, 0xffffffff] {
+        let input = filled(INPUT_WORDS, word)
+        input[0] = VERSION
+        input[2] = MAX_TICKS
+        input[3] = 1
+        let played = send(input, OUTPUT_WORDS)
+        assert played.code == 0
+        assert played.output[0..4] == [VERSION, MAX_TICKS, ACTORS, EVENTS * MAX_TICKS]
+        assert played.output[4] > MAX_TICKS / 10
+        assert played.output[4] < MAX_TICKS
+        assert played.output[5] > MAX_TICKS * 8
+        assert played.output[5] <= MAX_TICKS * MAX_GLYPHS.to_u32()
+    }
+}
+
+test "repeated runs agree and drawing changes only the packets" {
+    for ticks in [1u32, 13, 600] {
+        let drawn = play(1234, ticks, 1)
+        let plain = play(1234, ticks, 0)
+        assert drawn.code == 0
+        assert plain.code == 0
+        assert drawn.output == play(1234, ticks, 1).output
+        assert drawn.output[0..SUMMARY_WORDS] == plain.output[0..SUMMARY_WORDS]
+        assert plain.output[SUMMARY_WORDS..OUTPUT_WORDS] ==
+            filled(OUTPUT_WORDS - SUMMARY_WORDS, UNTOUCHED)
+    }
+}
+
+/// Compare this row with the WebAssembly build to check that both ran the same scene.
+test "the reference run is pinned" {
+    assert play(1234, 1800, 0).output[0..SUMMARY_WORDS] ==
+        [1, 1800, 768, 115200, 639, 30644, 3124720854, 3907664237]
+}
+
+test "the digest notices the seed and every bit of the last event" {
+    let base = play(1234, 1, 0).output
+    assert play(1235, 1, 0).output[6..8] != base[6..8]
+    for bit in 0..32u32 {
+        let input = request(1234, 1, 0)
+        input[INPUT_WORDS - 1] = input[INPUT_WORDS - 1] ^ (1u32 << bit)
+        let changed = send(input, OUTPUT_WORDS)
+        assert changed.code == 0
+        assert changed.output[6..8] != base[6..8]
+    }
+}
+
+test "allocations do not grow with the tick count" {
+    let short = allocations(PAUSE_CYCLE)
+    assert short > 0
+    assert short <= 8
+    assert allocations(MAX_TICKS) == short
+}
+
+test "a warm tick allocates nothing" {
+    let input = request(1234, 1, 1)
+    let output = filled(OUTPUT_WORDS, 0)
+    let battle = Battle.open(1234)
+    let hud = Hud.open()
+    let warm: u64 = 0
+    for tick in 1..=PAUSE_CYCLE * 4 {
+        if tick == PAUSE_CYCLE + 1 { warm = std.perf.heap_allocs() }
+        battle.burst(input[HEADER_WORDS..INPUT_WORDS], tick)
+        battle.move_actors()
+        hud.update(battle, tick)
+        write_packets(battle.actors, mut output)
+    }
+    let after = std.perf.heap_allocs()
+    assert warm > 0
+    assert after == warm
+}
+
+test "every actor moves, stays on the field and keeps its books" {
+    let input = request(1234, 1, 0)
+    let battle = Battle.open(1234)
+    let start = battle.actors.clone()
+    for tick in 1..=600u32 {
+        battle.burst(input[HEADER_WORDS..INPUT_WORDS], tick)
+        battle.move_actors()
+    }
+    let dealt: u32 = 0
+    let health: u32 = 0
+    for i in 0..battle.actors.len() {
+        let a = battle.actors[i]
+        assert a.x != start[i].x || a.y != start[i].y
+        assert a.x >= 0 && a.x < FIELD_W && a.y >= 0 && a.y < FIELD_H
+        assert a.vx >= 0 - MAX_SPEED && a.vx <= MAX_SPEED
+        assert a.vy >= 0 - MAX_SPEED && a.vy <= MAX_SPEED
+        assert a.hp >= 1 && a.hp <= MAX_HP
+        assert a.dealt > 0
+        dealt += a.dealt
+        health += a.hp
+    }
+    assert dealt == battle.damage
+    assert health == battle.health
+    assert battle.defeats > 0
+}
+
+test "packets describe the actors" {
+    let actors: [Actor; 2] = [
+        Actor { x: 256, y: 512, vx: 3, vy: 0 },
+        Actor { x: 7, y: 9, vx: 0 - 3, vy: 0, hp: MAX_HP / 2 },
+    ]
+    let output = filled(SUMMARY_WORDS + 8, 0)
+    write_packets(actors, mut output)
+    assert output[8..12] == [256, 512, 0, 0xff00ff00]
+    assert output[12..16] == [7, 9, 17, 0xff807f00]
+}

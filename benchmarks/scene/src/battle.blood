@@ -1,0 +1,83 @@
+namespace scene
+
+const ACTORS: u32 = 768
+const MAX_HP: u32 = 1000
+
+/// Positions and velocities are in 1/256 of a logical pixel.
+const FIELD_W: i32 = 245760
+const FIELD_H: i32 = 138240
+const MAX_SPEED: i32 = 1024
+const SHOVE: i32 = 96
+
+@derive(Copy, Eq)
+struct Actor { x: i32, y: i32, vx: i32, vy: i32, hp: u32 = MAX_HP, dealt: u32 = 0 }
+
+/// `health` is the sum over all actors as of the last `move_actors`.
+struct Battle { actors: Vec<Actor>, damage: u32 = 0, defeats: u32 = 0, health: u32 = 0 }
+
+fn Battle.open(seed: u32) -> Battle {
+    let actors = Vec.with_capacity<Actor>(ACTORS.to_u64())
+    let base = scramble(seed)
+    for i in 0..ACTORS { actors.push(spawn(scramble(base ^ i))) }
+    Battle { actors }
+}
+
+/// Each word picks a source, a different target, and 1 to 64 damage. The tick varies the picks.
+/// A defeated target respawns at once, so every event always has work to do.
+fn Battle.burst(mut b: Battle, events: [u32], tick: u32) {
+    for word in events {
+        let roll = scramble(word ^ tick)
+        let source = roll % ACTORS
+        let target = (source + 1 + (roll >> 10) % (ACTORS - 1)) % ACTORS
+        let damage = 1 + (roll >> 26)
+        b.damage += damage
+        b.actors[source].dealt += damage
+
+        let from = b.actors[source]
+        let hurt = b.actors[target]
+        if hurt.hp > damage {
+            hurt.hp -= damage
+            hurt.vx = shove(hurt.vx, hurt.x >= from.x)
+            hurt.vy = shove(hurt.vy, hurt.y >= from.y)
+        } else {
+            b.defeats += 1
+            hurt = Actor { dealt: hurt.dealt, ..spawn(roll) }
+        }
+        b.actors[target] = hurt
+    }
+}
+
+fn Battle.move_actors(mut b: Battle) {
+    let health: u32 = 0
+    for a in mut b.actors {
+        let (x, vx) = bounce(a.x + a.vx, a.vx, FIELD_W)
+        let (y, vy) = bounce(a.y + a.vy, a.vy, FIELD_H)
+        a.x = x
+        a.y = y
+        a.vx = vx
+        a.vy = vy
+        health += a.hp
+    }
+    b.health = health
+}
+
+priv fn spawn(roll: u32) -> Actor {
+    let place = scramble(roll)
+    let motion = scramble(place)
+    Actor {
+        x: ((place & 0xffff).to_i32() * (FIELD_W / 1024)) / 64,
+        y: ((place >> 16).to_i32() * (FIELD_H / 1024)) / 64,
+        vx: (motion & 0x3ff).to_i32() - 512,
+        vy: ((motion >> 16) & 0x3ff).to_i32() - 512
+    }
+}
+
+priv fn bounce(at: i32, speed: i32, limit: i32) -> (i32, i32) {
+    if at < 0 { return (0, 0 - speed) }
+    if at >= limit { return (limit - 1, 0 - speed) }
+    (at, speed)
+}
+
+priv fn shove(speed: i32, forward: bool) -> i32 {
+    std.num.clamp(if forward { speed + SHOVE } else { speed - SHOVE }, 0 - MAX_SPEED, MAX_SPEED)
+}

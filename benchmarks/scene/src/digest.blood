@@ -1,0 +1,34 @@
+namespace scene
+
+const DIGEST_START: u64 = 0xcbf29ce484222325
+
+/// One multiply per value. Neither function is cryptographic.
+@overflow(wrap)
+fn mix(hash: u64, value: u64) -> u64 {
+    let h = (hash ^ value) * 0x9e3779b97f4a7c15
+    h ^ (h >> 32)
+}
+
+/// The MurmurHash3 finalizer: different inputs always give different outputs.
+@overflow(wrap)
+fn scramble(word: u32) -> u32 {
+    let h = word
+    h = (h ^ (h >> 16)) * 0x85ebca6b
+    h = (h ^ (h >> 13)) * 0xc2b2ae35
+    h ^ (h >> 16)
+}
+
+fn Battle.digest(b: Battle, start: u64) -> u64 {
+    let h = mix(start, pair(b.damage, b.defeats))
+    for a in b.actors {
+        h = mix(h, pair(bits(a.x), bits(a.y)))
+        h = mix(h, pair(bits(a.vx), bits(a.vy)))
+        h = mix(h, pair(a.hp, a.dealt))
+    }
+    h
+}
+
+fn pair(low: u32, high: u32) -> u64 { low.to_u64() | (high.to_u64() << 32) }
+
+/// Biased so that negative values stay in range. Every value here is far below the bias.
+priv fn bits(value: i32) -> u32 { (value + 0x40000000).to_u32() }

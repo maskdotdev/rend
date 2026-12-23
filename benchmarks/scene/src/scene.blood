@@ -1,0 +1,73 @@
+namespace scene
+
+// A headless CPU workload, built from one source for native code and WebAssembly.
+// Each tick resolves 64 combat events, moves 768 actors, lays out the HUD and drives one
+// `rend.Session`. With `draw` it also writes a packet for every actor.
+//
+// It measures those costs together on one thread. It has no GPU work, culling, collision,
+// assets, networking or clock, and it calls the host once per run, not once per frame. The caller
+// does the timing. Call it with draw 0 and 1 to separate the cost of building packets. The HUD
+// has at most three controls, so it says little about large interfaces.
+//
+// Every value is one little-endian u32. All state lives inside one call.
+// Input:  version, seed, ticks, draw, then 64 event words. Any event word is valid.
+// Output: version, ticks, actors, combat events, activations, glyphs, digest low, digest high,
+//         then x, y, sprite and tint for each actor. Without `draw` the packets are left alone.
+
+const VERSION: u32 = 1
+const MAX_TICKS: u32 = 1800
+const EVENTS: u32 = 64
+
+const HEADER_WORDS: u64 = 4
+const INPUT_WORDS: u64 = 68
+const SUMMARY_WORDS: u64 = 8
+const PACKET_WORDS: u64 = 4
+const OUTPUT_WORDS: u64 = 3080
+
+/// The C and WebAssembly entry. Blood callers use `simulate`: an export cannot be called from Blood.
+@export("rend_scene")
+pub fn run(input: [u32], mut output: [u32]) -> u32 { simulate(input, mut output) }
+
+/// Returns 0, or 1 for a wrong length, 2 for version, 3 for ticks and 4 for draw.
+/// A refused request leaves the output untouched.
+pub fn simulate(input: [u32], mut output: [u32]) -> u32 {
+    if input.len() != INPUT_WORDS || output.len() != OUTPUT_WORDS { return 1 }
+    if input[0] != VERSION { return 2 }
+    let ticks = input[2]
+    if ticks == 0 || ticks > MAX_TICKS { return 3 }
+    if input[3] > 1 { return 4 }
+    let draw = input[3] == 1
+    let events = input[HEADER_WORDS..INPUT_WORDS]
+
+    let battle = Battle.open(input[1])
+    let hud = Hud.open()
+    for tick in 1..=ticks {
+        battle.burst(events, tick)
+        battle.move_actors()
+        hud.update(battle, tick)
+        if draw { write_packets(battle.actors, mut output) }
+    }
+
+    let digest = battle.digest(hud.trace)
+    let summary: [u32; 8] = [
+        VERSION, ticks, ACTORS, EVENTS * ticks, hud.activations, hud.glyphs,
+        (digest & 0xffffffff).to_u32(), (digest >> 32).to_u32(),
+    ]
+    for i in 0..SUMMARY_WORDS { output[i] = summary[i] }
+    0
+}
+
+/// `sprite` is one of 16 images, plus 16 when the actor faces left. `tint` is 0xAARRGGBB and
+/// fades from green to red with health.
+priv fn write_packets(actors: [Actor], mut output: [u32]) {
+    let at = SUMMARY_WORDS
+    for i in 0..actors.len() {
+        let a = actors[i]
+        let green = a.hp * 255 / MAX_HP
+        output[at] = a.x.to_u32()
+        output[at + 1] = a.y.to_u32()
+        output[at + 2] = (i % 16).to_u32() + if a.vx < 0 { 16 } else { 0 }
+        output[at + 3] = 0xff000000 | ((255 - green) << 16) | (green << 8)
+        at += PACKET_WORDS
+    }
+}

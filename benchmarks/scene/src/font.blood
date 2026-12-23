@@ -1,0 +1,46 @@
+namespace scene
+
+/// One cell of the fixed-width font, in logical pixels. Ink is 3 by 5 dots drawn at twice the size.
+const CELL_W: u32 = 8
+const CELL_H: u32 = 12
+
+/// Digit bitmaps, one bit per dot, top row first and the left dot highest.
+const DIGITS: [u32; 10] = [
+    0b111_101_101_101_111, 0b010_110_010_010_111, 0b111_001_111_100_111, 0b111_001_111_001_111,
+    0b101_101_111_001_001, 0b111_100_111_001_111, 0b111_100_111_101_111, 0b111_001_001_001_001,
+    0b111_101_111_101_111, 0b111_101_111_001_111,
+]
+
+@derive(Copy, Eq)
+struct Glyph { ink: u32, x: u32, y: u32 }
+
+/// Appends `name`, a blank cell and `value` in decimal. Returns the x just past the text.
+fn write_text(mut line: Vec<Glyph>, x: u32, y: u32, name: str, value: u32) -> u32 {
+    let at = x
+    for i in 0..name.len() {
+        line.push(Glyph { ink: letter(name.byte(i)), x: at, y })
+        at += CELL_W
+    }
+    at += CELL_W
+    let unit: u32 = 1
+    while value / unit >= 10 { unit *= 10 }
+    while unit > 0 {
+        line.push(Glyph { ink: DIGITS[(value / unit % 10).to_u64()], x: at, y })
+        at += CELL_W
+        unit = unit / 10
+    }
+    at
+}
+
+/// Only the letters the HUD uses. Anything else is a solid block.
+fn letter(code: u8) -> u32 {
+    match code {
+        72 => 0b101_101_111_101_101, // H
+        73 => 0b111_010_010_010_111, // I
+        75 => 0b101_110_100_110_101, // K
+        79 => 0b010_101_101_101_010, // O
+        80 => 0b111_101_111_100_100, // P
+        84 => 0b111_010_010_010_010, // T
+        _ => 0b111_111_111_111_111,
+    }
+}
