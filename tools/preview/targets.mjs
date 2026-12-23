@@ -1,3 +1,4 @@
+import { IDLE } from './actions.mjs'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
@@ -71,7 +72,7 @@ export class Target {
     try {
       return await new Promise((resolve, reject) => {
         this.#pending = { id, resolve, reject, revision: body.revision ?? this.latest?.revision,
-                          call: type === 'call' ? body : null }
+                          call: type === 'call' ? body : type === 'hold' ? IDLE : null }
         // Starting the native game also loads a new dynamic library for the first time.
         const firstLoad = this.name === 'native' && type === 'load' && !this.latest
         timer = setTimeout(() => {

@@ -69,6 +69,18 @@ export class History {
     }
   }
 
+  // Appending and evicting entries only changes the array. The checkpoints
+  // and recorded inputs themselves are immutable once accepted.
+  copy() {
+    const fork = new History()
+    fork.#initial = this.#initial
+    fork.#revision = this.#revision
+    fork.#steps = this.#steps.slice()
+    fork.#ticks = this.#ticks
+    fork.#boundary = this.#boundary
+    return fork
+  }
+
   save(frame, expect = {}) {
     const last = this.#steps.at(-1)?.after
     if (!last || !same(last, frame) || frame.revision !== this.#revision) {
