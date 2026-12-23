@@ -35,6 +35,9 @@ priv struct World {
     no_ticks: Span = Span {},
     no_game: Span = Span {},
     no_disk: Span = Span {},
+    /// When every buffer is in use, on each try or only on every other one.
+    busy: Span = Span {},
+    flicker: bool = false,
 
     published: [u32; 40] = [0; 40],
     probed: [u32; 40] = [0; 40],
@@ -42,6 +45,7 @@ priv struct World {
     visible: u64 = 0,
     ticks: u64 = 0,
     wakes: u64 = 0,
+    tries: u64 = 0,
     shows: u64 = 0,
     last_show: u64 = 0,
     /// Frames that did not stay for two refreshes.
@@ -91,16 +95,19 @@ priv fn World.evaluate(mut w: World, publish: bool, request: [u32]) -> Option<[u
     .Some(header)
 }
 
-priv fn World.show(mut w: World) -> bool {
+priv fn World.show(mut w: World) -> Screen {
     w.expect(!w.hidden, "nothing draws while hidden")
     w.expect(w.published[0] != 0, "only a published frame is shown")
-    if w.no_screen.has(w.now) { return false }
+    w.tries += 1
+    // Without a picture there is nothing to be busy with.
+    if w.shows > 0 && w.busy.has(w.now) && (!w.flicker || w.tries % 2 == 0) { return .Busy }
+    if w.no_screen.has(w.now) { return .Failed }
     w.pass(if w.vsync != 0 { w.vsync - w.now % w.vsync } else { w.swap })
     w.shows += 1
     // Skip the frames in which the pace settles.
     if w.shows > 5 && w.vsync != 0 && (w.now - w.last_show) / w.vsync != 2 { w.uneven += 1 }
     w.last_show = w.now
-    true
+    .Shown
 }
 
 priv fn World.write(mut w: World, state: [u32]) -> bool {
@@ -126,7 +133,7 @@ priv layer Scripted(m: view std.sync.Mutex<World>): Host {
         for i in 0..words.len() { header[i] = words[i] }
         true
     }
-    fn show() -> bool { m.with { mut w => w.show() } }
+    fn show() -> Screen { m.with { mut w => w.show() } }
     fn read(mut state: [u32]) -> Save {
         let file = m.with { mut w => w.file }
         for i in 0..file.len() { state[i] = file[i] }
@@ -175,6 +182,8 @@ test "the numbers are those of bridge.h" {
     for i in 0..15u32 { assert event_from(i) == events[i.to_u64()] }
     let saves: [Save; 4] = [.Missing, .Found, .Broken, .Unavailable]
     for i in 0..4u32 { assert save_from(i) == saves[i.to_u64()] }
+    let screens: [Screen; 4] = [.Failed, .Shown, .Busy, .Failed]
+    for i in 0..4u32 { assert screen_from(i) == screens[i.to_u64()] }
     let news: [News; 5] = [.SaveFailed, .SaveWorks, .SaveRejected, .GameFailed, .ScreenFailed]
     for i in 0..5u32 { assert news[i.to_u64()].code() == i + 1 }
 }
@@ -339,6 +348,46 @@ test "a screen that stays black ends the game, and a short refusal does not" {
     assert back.fault == "" && kept == 0 && back.news.is_empty()
 }
 
+test "a busy screen keeps the game going for as long as it takes" {
+    let busy = Span { from: 6 * SECOND, to: 66 * SECOND }
+    let (status, w) = run_world(World { busy, script: [cue(30 * SECOND, TAP), cue(62 * SECOND + MS, .Quit)] })
+    assert w.fault == "" && status == 0 && w.news.is_empty()
+    // The minute went on unseen, input and saves included.
+    assert w.ticks == 62 * 60 && w.published[6] != 0 && w.writes >= 12
+    // One try to open, one for the input and one for each tick. Only two seconds of them are seen.
+    assert w.tries == w.ticks + 2 && w.wakes <= w.ticks + 3
+    assert w.shows >= 119 && w.shows <= 122 && w.now - w.last_show < TICK_NS
+    assert w.allocs == 0
+}
+
+test "a busy frame is still owed, and is not a swap" {
+    let busy = Span { from: OPENING + 5 * MS, to: OPENING + 12 * MS }
+    // The second event changes nothing, so the redraw it brings is the one still owed.
+    let (_, owed) = run_world(World { busy, script: [cue(10 * MS, .Damage), cue(13 * MS, .Display), cue(14 * MS, .Quit)] })
+    assert owed.fault == "" && owed.ticks == 0 && owed.tries == 3 && owed.shows == 2
+    // At 120 Hz, a swap at 10 ms would put the tick off until 19.
+    let (_, paced) = run_world(World { busy, millihertz: 119880, script: [cue(10 * MS, .Damage), cue(17 * MS, .Quit)] })
+    assert paced.fault == "" && paced.ticks == 1 && paced.shows == 2
+}
+
+test "being busy neither hides a broken screen nor counts as one" {
+    let broken = Span { from: 6 * SECOND }
+    let (status, w) = run_world(World { no_screen: broken, busy: broken, flicker: true, script: [cue(60 * SECOND, .Quit)] })
+    assert w.fault == "" && status == 1 && w.news == [News.ScreenFailed] && w.save == Save.Found
+    assert w.now > 8 * SECOND && w.now < 8 * SECOND + 100 * MS
+    // The two seconds start at the first failure, not when it got busy.
+    let busy = Span { from: 6 * SECOND, to: 16 * SECOND }
+    let (closed, late) = run_world(World { no_screen: broken, busy, script: [cue(60 * SECOND, .Quit)] })
+    assert late.fault == "" && closed == 1 && late.news == [News.ScreenFailed]
+    assert late.now > 18 * SECOND && late.now < 18 * SECOND + 100 * MS
+    // A failure with only a long wait after it is not a broken screen.
+    let once = Span { from: 6 * SECOND, to: 6 * SECOND + TICK_NS }
+    let (kept, back) = run_world(
+        World { no_screen: once, busy: Span { from: once.to, to: 16 * SECOND }, script: [cue(12 * SECOND, .Quit)] }
+    )
+    assert back.fault == "" && kept == 0 && back.news.is_empty() && back.now - back.last_show < 2 * TICK_NS
+}
+
 // Who holds the button. The model says so by hand, and the loop is compared after every edge.
 
 @derive(Copy, Eq, Hash)
@@ -401,7 +450,7 @@ test "only its own contact holds and releases the button" {
     spec.conform(space, mut desk, .{ name: "one button" })
 }
 
-/// Any session, with swaps of up to 40 ms and a spell without a disk or a screen.
+/// Any session, with swaps of up to 40 ms and a spell without a disk or a screen, busy during or after it.
 priv fn session(mut t: std.Tape) -> bool {
     let events: [Event; 14] = [
         TAP, LIFT, TAP, LIFT, .Down { contact: SPACE_KEY }, .Up { contact: SPACE_KEY }, .Down { contact: UP_KEY },
@@ -417,9 +466,11 @@ priv fn session(mut t: std.Tape) -> bool {
         script.push(cue(at, event))
     }
     let from = 5 * SECOND + t.pick(20) * SECOND
+    let busy_from = from + t.pick(2) * SECOND
     let world = World {
         script: move script, millihertz: [0u32, 60000, 120000][t.pick(3)], swap: t.pick(41) * MS,
-        no_disk: Span { from, to: from + 6 * SECOND }, no_screen: Span { from, to: from + SECOND }
+        no_disk: Span { from, to: from + 6 * SECOND }, no_screen: Span { from, to: from + SECOND },
+        busy: Span { from: busy_from, to: busy_from + t.pick(6) * SECOND }, flicker: t.pick(2) == 1
     }
     let (status, w) = run_world(move world)
     if w.fault != "" || status != 0 || w.rejects != 0 { return false }

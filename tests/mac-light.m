@@ -1,5 +1,12 @@
 // Exercise the light presenter in a window that is never shown. Pass a scratch folder.
+#import <IOSurface/IOSurface.h>
+static IOSurfaceRef create_or_fail(CFDictionaryRef layout);
+#define IOSurfaceCreate create_or_fail
 #include "../platform/native/macos/light.m"
+#undef IOSurfaceCreate
+
+static bool no_memory;
+static IOSurfaceRef create_or_fail(CFDictionaryRef layout) { return no_memory ? NULL : IOSurfaceCreate(layout); }
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "mac-light.m:%d: %s (%s)\n", __LINE__, #x, err); exit(1); } } while (0)
 
@@ -82,7 +89,15 @@ static void check_present(void) {
     refuse = false;
     for (; frame[0] <= 40; frame[0]++) {
         IOSurfaceRef before[2] = {surfaces[0], surfaces[1]};
-        CHECK(light_present(frame, err));
+        if (surface_count < SURFACES) { // A failure with or without a picture, never busy.
+            id showing = picture.contents;
+            unsigned count = surface_count;
+            no_memory = true;
+            CHECK(light_present(frame, err) == RP_NOT_SHOWN && strstr(err, "memory limit"));
+            CHECK(picture.contents == showing && surface_count == count);
+            no_memory = false;
+        }
+        CHECK(light_present(frame, err) == RP_SHOWN);
         IOSurfaceRef surface = (__bridge IOSurfaceRef)picture.contents;
         CHECK(surface == surfaces[0] && target == IOSurfaceGetBaseAddress(surface));
         CHECK(frame[0] == 1 || (surface != before[0] && surface != before[1]));
@@ -101,23 +116,48 @@ static void check_present(void) {
     trap = true;
     CHECK(!light_present(frame, err) && strstr(err, "test trap") && picture.contents == showing);
     trap = false;
-    CHECK(light_present(frame, err));
+    CHECK(light_present(frame, err) == RP_SHOWN);
 }
 
-// Hold surfaces the way the compositor does.
+// Hold surfaces the way the compositor does, for as long as a shared screen might.
 static void check_exhaustion(void) {
     IOSurfaceRef held[SURFACES];
+    CFIndex owners[SURFACES];
+    uint32_t pixels[SURFACES];
     unsigned count = 0;
     while (count < surface_count) IOSurfaceIncrementUseCount(held[count] = surfaces[count]), count++;
     CHECK(count == SURFACES);
-    id showing = picture.contents;
+    id showing = picture.contents; // Before counting owners, as it is one.
+    for (unsigned i = 0; i < count; i++) {
+        owners[i] = CFGetRetainCount(held[i]);
+        pixels[i] = *(uint32_t *)IOSurfaceGetBaseAddress(held[i]);
+    }
+    size_t bytes = light_surface_bytes();
     target = NULL;
-    CHECK(!light_present(frame, err) && strstr(err, "still in use"));
-    CHECK(!target && picture.contents == showing && surface_count == SURFACES);
+    for (int i = 0; i < 1000; i++) @autoreleasepool {
+        frame[0]++; // The game goes on.
+        CHECK(light_present(frame, err) == RP_BUSY && strstr(err, "still in use"));
+        CHECK(!target && picture.contents == showing && surface_count == SURFACES);
+    }
+    CHECK(light_surface_bytes() == bytes && !memcmp(held, surfaces, sizeof held));
+    for (unsigned i = 0; i < count; i++) {
+        CHECK(CFGetRetainCount(held[i]) <= owners[i]); // Core Animation may still let go of one.
+        CHECK(*(uint32_t *)IOSurfaceGetBaseAddress(held[i]) == pixels[i]);
+    }
+
+    // With nothing on screen, waiting is a failure.
+    picture.contents = nil;
+    CHECK(light_present(frame, err) == RP_NOT_SHOWN && strstr(err, "still in use") && !target);
+    picture.contents = showing;
+
+    // The two most recent are out of bounds even when nobody holds them.
     IOSurfaceRef oldest = surfaces[SURFACES - 1];
-    for (unsigned i = 0; i < count; i++) IOSurfaceDecrementUseCount(held[i]);
+    for (unsigned i = 0; i < 2; i++) IOSurfaceDecrementUseCount(held[i]);
+    CHECK(light_present(frame, err) == RP_BUSY && !target);
+    IOSurfaceDecrementUseCount(oldest);
     for (int i = 0; i < 200 && IOSurfaceIsInUse(oldest); i++) [NSThread sleepForTimeInterval:0.005];
-    CHECK(light_present(frame, err) && surfaces[0] == oldest && surface_count == SURFACES);
+    CHECK(light_present(frame, err) == RP_SHOWN && surfaces[0] == oldest && surface_count == SURFACES);
+    CHECK(picture.contents == (__bridge id)oldest && target[0] == (0xff000000 | frame[0])); // The latest frame.
 }
 
 int main(int count, char **args) {

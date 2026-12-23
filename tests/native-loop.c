@@ -23,7 +23,8 @@ static const Cue *script;
 static size_t cues, cue;
 static uint64_t now, frames, shows, waits, writes, rejects, ticks;
 static uint32_t output[REND_INPUT], file[REND_STATE], file_status, reports[8], report_count;
-static int screen = 1;
+static uint32_t screen = RP_SHOWN, seen; // What the screen does outside of busy_from to busy_to, and the tick it shows.
+static uint64_t busy_from, busy_to;
 static unsigned refreshes;
 static bool moving;
 
@@ -60,6 +61,8 @@ uint32_t rp_show(void) {
         uint64_t period = 1000 * S / 119880;
         now += period - now % period + shows % 5 * 100000;
     }
+    if (now >= busy_from && now < busy_to) return RP_BUSY;
+    if (screen == RP_SHOWN) seen = output[1];
     return screen;
 }
 uint32_t rp_read(uint32_t *state, size_t count) { CHECK(count == REND_STATE); memcpy(state, file, sizeof file); return file_status; }
@@ -154,10 +157,21 @@ int main(int argc, char **argv) {
     file_status = RP_UNAVAILABLE;
     CHECK(PLAY({51 * S, RP_QUIT}) == 0 && rejects == 0 && reports[0] == RP_SAVE_FAILED && reports[1] == RP_SAVE_OK);
 
-    // A black screen closes the player with its progress saved.
-    screen = 0;
+    // A screen that is busy for half a minute holds up nothing but the picture, which then catches up.
+    busy_from = 51 * S, busy_to = 81 * S, seen = 0;
+    CHECK(PLAY({50 * S, RP_RESTART}, {70 * S, RP_SPACE_DOWN}, {70 * S, RP_SPACE_UP}, {81 * S, RP_QUIT}) == 0);
+    CHECK(!report_count && !rejects && writes >= 6 && seen < 62 && output[1] > seen);
+    CHECK(ticks == 1860 && shows == ticks + 3 && waits <= ticks + 10); // One try a tick.
+    CHECK(PLAY({82 * S + 1000000, RP_QUIT}) == 0 && !report_count && seen == output[1]);
+
+    // A black screen closes the player with its progress saved. The time it was busy before does not count.
+    screen = RP_NOT_SHOWN;
+    busy_from = busy_to = 0;
     CHECK(PLAY({99 * S, RP_QUIT}) == 1 && report_count == 1 && reports[0] == RP_SCREEN_FAILED && writes > 0);
     CHECK(now > 52 * S && now < 53 * S);
+    busy_from = 50 * S, busy_to = 60 * S;
+    CHECK(PLAY({99 * S, RP_QUIT}) == 1 && report_count == 1 && reports[0] == RP_SCREEN_FAILED);
+    CHECK(now > 62 * S && now < 63 * S);
     game_destroy(game);
 #ifdef REND_LIGHT
     // The arena is fully charged. Read the process peak before stdout allocates a buffer.

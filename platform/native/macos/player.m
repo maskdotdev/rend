@@ -25,6 +25,9 @@ extern const char *blood_last_trap_msg(void);
 static Game *game;
 
 static uint32_t frames[2][REND_WORDS];
+#ifdef REND_LIGHT
+_Static_assert(sizeof frames == 98624, "update the frame budget in tools/export/budget.mjs");
+#endif
 static uint32_t *shown = frames[0], *next = frames[1]; // The published frame, and space for a candidate.
 static bool paused; // The mode the published frame was drawn in.
 
@@ -104,7 +107,7 @@ static bool open_screen(void) {
     return bundle_path(atlas, @"atlas.r8") && light_open(atlas, error);
 }
 
-static bool present(void) {
+static uint32_t present(void) {
     @autoreleasepool { return light_present(shown, error); }
 }
 #else
@@ -162,9 +165,9 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
 }
 
 uint32_t rp_show(void) {
-    if (!shown[0] || !present()) return 0; // An early resize can precede the first frame.
-    update_title();
-    return 1;
+    uint32_t result = shown[0] ? present() : RP_NOT_SHOWN; // An early resize can precede the first frame.
+    if (result == RP_SHOWN) update_title(); // Until then the title goes with the old picture.
+    return result;
 }
 
 // Saves: exactly REND_STATE little-endian words in the folder the SDL players use. Blood owns what they mean.

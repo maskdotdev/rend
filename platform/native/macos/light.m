@@ -1,5 +1,6 @@
 // Blood draws straight into a small shared surface. The compositor scales it, so nothing here is window sized.
 #include "light.h"
+#include "../bridge.h"
 #include "../../desktop/stage.h"
 #include "../../raster/raster.h"
 #import <IOSurface/IOSurface.h>
@@ -26,6 +27,7 @@ typedef struct {
     uint8_t texels[TEXELS];
 } Atlas;
 _Static_assert(sizeof(Atlas) == 132096, "atlas layout");
+_Static_assert(SURFACES * MAX_SURFACE_BYTES == 737280, "update the display budget in tools/export/budget.mjs");
 
 static NSView *stage;
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
@@ -123,8 +125,11 @@ int light_present(const uint32_t *frame, char *err) {
     if (!picture || !atlas) return fail(err, "screen", "not open");
     @autoreleasepool {
         unsigned index = free_surface();
-        if (index == SURFACES)
-            return fail(err, "screen", surface_count == SURFACES ? "every surface is still in use" : "could not create a surface within the memory limit");
+        if (index == SURFACES) {
+            if (surface_count < SURFACES) return fail(err, "screen", "could not create a surface within the memory limit");
+            fail(err, "screen", "every surface is still in use");
+            return picture.contents ? RP_BUSY : RP_NOT_SHOWN;
+        }
         IOSurfaceRef surface = surfaces[index];
         if (IOSurfaceLock(surface, 0, NULL)) return fail(err, "screen", "could not lock a surface");
         bool drawn = rp_raster(frame, REND_WORDS, atlas->palette, COLORS, atlas->texels, TEXELS,
@@ -138,7 +143,7 @@ int light_present(const uint32_t *frame, char *err) {
         picture.contents = (__bridge id)surface;
         // Blood may not return to the run loop soon. During a live resize AppKit commits this along with the window.
         if (!stage.inLiveResize) [CATransaction flush];
-        return 1;
+        return RP_SHOWN;
     }
 }
 

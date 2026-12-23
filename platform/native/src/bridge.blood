@@ -8,6 +8,10 @@ pub enum Event { Down { contact: u32 }, Up { contact: u32 }, Restart, Blur, Hide
 @derive(Copy, Eq)
 pub enum Save { Missing, Found, Broken, Unavailable }
 
+/// `Busy` leaves an earlier picture up. `Failed` may leave nothing.
+@derive(Copy, Eq)
+pub enum Screen { Failed, Shown, Busy }
+
 @derive(Copy, Eq)
 pub enum News { SaveFailed, SaveWorks, SaveRejected, GameFailed, ScreenFailed }
 
@@ -27,7 +31,7 @@ service Host {
     /// Runs the game once. Only success fills `header`, and only a published frame can be shown.
     fn evaluate(publish: bool, request: [u32], mut header: [u32]) -> bool
     /// Puts the published frame on screen. It may fail while the window changes.
-    fn show() -> bool
+    fn show() -> Screen
     fn read(mut state: [u32]) -> Save
     fn write(state: [u32]) -> bool
     /// Sets the save aside.
@@ -54,7 +58,7 @@ layer Bridge: Host needs { Native } {
     fn evaluate(publish: bool, request: [u32], mut header: [u32]) -> bool {
         Native.evaluate(if publish { 1 } else { 0 }, request, mut header) == 1
     }
-    fn show() -> bool { Native.show() == 1 }
+    fn show() -> Screen { screen_from(Native.show()) }
     fn read(mut state: [u32]) -> Save { save_from(Native.read(mut state)) }
     fn write(state: [u32]) -> bool { Native.write(state) == 1 }
     fn reject() { Native.reject() }
@@ -77,6 +81,10 @@ fn event_from(code: u32) -> Option<Event> {
 
 fn save_from(code: u32) -> Save {
     match code { 0 => .Missing, 1 => .Found, 2 => .Broken, _ => .Unavailable }
+}
+
+fn screen_from(code: u32) -> Screen {
+    match code { 1 => .Shown, 2 => .Busy, _ => .Failed }
 }
 
 fn News.code(n: News) -> u32 {

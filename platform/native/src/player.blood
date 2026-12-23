@@ -36,7 +36,7 @@ struct Player {
     hidden: bool = false,
     /// The accepted frame is not on screen.
     dirty: bool = false,
-    /// Start of the unbroken run of frames that failed to show.
+    /// When a frame first failed to show since the last one that did.
     blank_since: Option<u64> = Option.None,
     saved_at: u64 = 0,
     /// Input was accepted since then.
@@ -180,12 +180,14 @@ fn Player.reveal(mut p: Player) needs { Host } {
 }
 
 /// Draws at most once per cycle, however much changed. A window can refuse a frame while it
-/// changes, so that frame is tried again. One that keeps refusing would stay black.
+/// changes, so that frame is tried again. One that keeps refusing would stay black. A busy screen
+/// still has a picture, so it can take any time. It neither starts nor clears a run of failures.
 fn Player.present(mut p: Player) needs { Host } {
     if !p.dirty { return }
-    let shown = Host.show()
+    let screen = Host.show()
+    if screen == Screen.Busy { return }
     let now = Host.now()
-    if !shown {
+    if screen == Screen.Failed {
         let since = p.blank_since ?? now
         p.blank_since = .Some(since)
         if now - since > BLANK_NS { p.end(.Failed { news: .ScreenFailed }) }
