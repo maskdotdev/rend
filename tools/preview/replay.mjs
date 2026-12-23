@@ -5,14 +5,15 @@ import { Worker, isMainThread, parentPort, workerData } from 'node:worker_thread
 import { checkModule, verifyFrame } from './verify.mjs'
 
 if (!isMainThread) {
-  const { source, frame } = workerData
+  const { source, frame, gameName } = workerData
   const bytes = typeof source === 'string' ? readFileSync(source) : source
-  parentPort.postMessage(frame ? verifyFrame(bytes, frame.before, frame.call, frame.after) : checkModule(bytes))
+  parentPort.postMessage(frame ? verifyFrame(bytes, frame.before, frame.call, frame.after) : checkModule(bytes, gameName))
 }
 
-export function replay(source, frame) {
+/** Verifies `frame`. Without one, plays the module as a new wispwake (the default) or fractara game. */
+export function replay(source, frame, gameName) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { source, frame }, execArgv: [] })
+    const worker = new Worker(new URL(import.meta.url), { workerData: { source, frame, gameName }, execArgv: [] })
     const timeout = setTimeout(() => {
       reject(new Error('Game did not finish the replay check in 5 seconds.'))
       worker.terminate()

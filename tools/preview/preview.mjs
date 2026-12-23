@@ -1,6 +1,7 @@
 import { watch } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { createBuilder, buildDesktop } from './build.mjs'
+import { gameProfile } from './game-profile.mjs'
 import { drive } from './commands.mjs'
 import { createPruner } from './objects.mjs'
 import { replay } from './replay.mjs'
@@ -13,12 +14,14 @@ const SAVE_DELAY = 16
 // A manifest is ready only once the connected hosts have actually drawn it.
 // Calls, file changes and joining clients all use the same queue. HTTP fetches
 // and acknowledgements run independently so they can finish a pending request.
-export function preview({ root, dir, targets, paused, url }) {
+export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) {
+  const profile = gameProfile(game)
+  let driver
   const native = targets.includes('native')
   const windows = targets.includes('windows')
   const phones = targets.filter(name => name === 'ios' || name === 'android')
   const apps = targets.filter(name => name !== 'web')
-  const build = createBuilder({ root, dir, native, interpreter: windows || phones.length > 0 })
+  const build = createBuilder({ root, dir, game, native, interpreter: windows || phones.length > 0 })
   const prune = createPruner(dir)
   let devices, reloadSeq = 0
   const clients = new Map()
@@ -28,7 +31,7 @@ export function preview({ root, dir, targets, paused, url }) {
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
-    ok: true, url, targets, paused, reloadSeq, revision: active?.revision,
+    ok: true, url, targets, game, paused, reloadSeq, revision: active?.revision,
     clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, timing, error,
   })
 
@@ -92,7 +95,7 @@ export function preview({ root, dir, targets, paused, url }) {
       submitted = next
       if (next.game !== active?.game) {
         const check = performance.now()
-        await replay(join(dir, next.game + '.wasm'))
+        await replay(join(dir, next.game + '.wasm'), undefined, game)
         sample.checkMs = elapsed(check)
       }
       const built = performance.now()
@@ -154,6 +157,7 @@ export function preview({ root, dir, targets, paused, url }) {
     }
     if (closed) { app.close(); return }
     clients.set(app.key, app)
+    driver?.attach(app)
     // Reopening a closed window must not rebuild the game or reset other clients.
     if (active) {
       try { await app.request('load', active) }
@@ -165,6 +169,12 @@ export function preview({ root, dir, targets, paused, url }) {
   return {
     status,
     start: () => enqueue(async () => {
+      if (game === 'fractara') {
+        if (phones.length || windows) throw new Error('Fractara currently runs on native and web.')
+        const { prepare } = await import('../../examples/fractara/preview.mjs')
+        driver = await prepare({ root, enqueue })
+        if (closed) { driver.close(); return }
+      }
       if (windows) await windowsCommand(root) // Fail before slower builds and device setup.
       if (phones.length) {
         const { prepareDevices } = await import('./devices.mjs')
@@ -175,13 +185,15 @@ export function preview({ root, dir, targets, paused, url }) {
         await openApp(name)
       }
       if (closed) return
-      for (const tree of ['engine', 'examples/wispwake']) {
-        observe(tree, /^package\.blood$/)
-        observe(tree + '/src', /^(?!.*_tests\.blood$).*\.(blood|c|h|m)$/, true)
+      for (const tree of profile.trees) {
+        observe(dirname(tree), /^package\.blood$/)
+        observe(tree, /^(?!.*_tests\.blood$).*\.(blood|c|h|m)$/, true)
       }
       observe('.', /^(workspace\.blood|package\.lock)$/)
-      observe('engine/shaders', /^stage\.(frag|vert)$/)
-      observe('examples/wispwake/assets', /^(lake\.png|atlas\.png|material\.json)$/)
+      observe(dirname(profile.vert), /^stage\.(frag|vert)$/)
+      for (const folder of new Set([dirname(profile.material), dirname(profile.atlas)])) {
+        observe(folder, /^(lake\.png|atlas\.png|material\.json)$/)
+      }
       const result = await reload()
       for (const name of apps) {
         if (!result?.clients.some(t => t.name === name)) throw new Error(name + ' window closed during startup.')
@@ -197,6 +209,7 @@ export function preview({ root, dir, targets, paused, url }) {
         const names = new Set(connected().map(t => t.name))
         for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
+        driver?.attach(tab)
         await tab.request('load', { ...active, paused })
         if (error) tab.send({ type: 'notice', error })
       }).catch(e => { if (!tab.closed) notice(tab.name + ' — ' + detail(e)) })
@@ -215,6 +228,10 @@ export function preview({ root, dir, targets, paused, url }) {
       if (body.op === 'reopen') return enqueue(() => openApp(body.target))
       if (!['all', 'native', 'web', 'ios', 'android', 'windows'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {
+        if (body.op === 'encounter' || body.op === 'redeliver') {
+          if (!driver) throw new Error('Start ./rend dev --game fractara --restart first.')
+          return driver.inspect(body.target, body.op === 'redeliver')
+        }
         const hosts = connected()
         if (!hosts.length && body.target === 'all' && body.op === 'pause' && body.expected === undefined) {
           paused = true
@@ -228,6 +245,7 @@ export function preview({ root, dir, targets, paused, url }) {
 
     close() {
       closed = true
+      driver?.close()
       clearTimeout(debounce)
       for (const w of watchers) w.close()
       for (const t of connected()) {

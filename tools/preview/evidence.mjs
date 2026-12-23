@@ -10,7 +10,7 @@ const MiB = 1024 * 1024
 const MODULE_LIMIT = 8 * MiB
 const IMAGE_LIMIT = 64 * MiB
 const RECORDING_LIMIT = 12 * MiB // a full module in base64, and the receipts
-const PROOF = ['ok', 'revision', 'tick', 'hash', 'draws']
+const PROOF = ['ok', 'revision', 'tick', 'hash', 'draws', 'width', 'height'] // schema 1 has no stage size
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 

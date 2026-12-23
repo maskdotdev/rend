@@ -7,6 +7,17 @@ function integer(value, min, max, field) {
   return value
 }
 
+const NAMED_KEYS = { Enter: 13, Esc: 27 }
+
+// The game decides what a key does. Reset and help have operations of their own.
+function keyCode(key) {
+  if (typeof key === 'string') {
+    if (/^[A-Z12]$/.test(key)) return key.charCodeAt(0)
+    if (Object.hasOwn(NAMED_KEYS, key)) return NAMED_KEYS[key]
+  }
+  throw new Error('Invalid key')
+}
+
 /** Checks a request and returns its host call. A tap also needs its `release`. */
 export function translate(request) {
   const call = { ...IDLE }
@@ -38,6 +49,10 @@ export function translate(request) {
       break
     case 'reset': call.op = 4; break
     case 'help-panel': call.op = 5; break
+    case 'key':
+      call.op = 10
+      call.x = keyCode(request.key)
+      break
     case 'capture': call.capture = 1; break
     case 'verify': call.paused = 1; break
     default: throw new Error('Unknown live command.')

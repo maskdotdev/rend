@@ -13,6 +13,9 @@ const sessionPath = `${stateDir}/session.json`;
 const logPath = `${stateDir}/server.log`;
 const launchLimit = 180_000;
 const supported = ["native", "web", "ios", "android", "windows"];
+// Each game and the targets it runs on. A service that reports no game runs the default.
+const games = { wispwake: supported, fractara: ["native", "web"] };
+const defaultGame = "wispwake";
 const stopLimit = 15_000;
 const maxWord = 0xffffffff;
 
@@ -22,6 +25,8 @@ const help = {
 Start the live preview for this checkout, or reuse the one already running.
 It stays in the background and reloads when you edit the source.
 
+  --game NAME      wispwake or fractara (default: the game already running, or
+                   wispwake). fractara runs on native and web only
   --targets LIST   comma-separated native, web, ios, android, windows
                    (default: native,web)
                    ios and android use booted arm64 simulators or emulators
@@ -38,6 +43,7 @@ Examples:
   ./rend dev
   ./rend dev --targets web --paused --no-open --json
   ./rend dev --restart
+  ./rend dev --game fractara --restart
   ./rend dev --stop
 
 Environment for the windows target:
@@ -63,12 +69,22 @@ Inspect and control the preview started by ./rend dev.
   reload           rebuild now
   pause, resume    stop or start the clock
   step [1..8]      advance by a number of ticks (default: 1)
-  tap 1|2          press and release target 1 (left) or 2 (right)
-  down X Y         press at a point on the 960 x 540 stage
+  tap 1|2          press and release Wispwake's target 1 (left) or 2 (right)
+  down X Y         press at a point on the 960 x 540 stage. Fractara's stage is
+                   390 x 844 when inspect says tall
   up X Y           release at a point
   cancel           cancel the current press
   help-panel       toggle the help panel inside the game
   reset            start a new game
+  key KEY          press a Fractara key: one letter, 1, 2, Esc or Enter.
+                   B bolas, A attack, P pick up, I items, T select the foe,
+                   C reconnect, 1 or 2 choose
+  encounter        show what each Fractara client displays and what its server
+                   stored
+
+  redeliver        send the last pickup receipt to the client again, then
+                   compare its bag with storage without sending another pickup
+  key, encounter and redeliver work on native and web only.
 
   --target NAME    native, web, ios, android, windows or all (default: all)
   --tick N         refuse the command unless the game is at tick N
@@ -93,6 +109,8 @@ Examples:
   ./rend live pause && ./rend live step 4
   ./rend live tap 1 --target web --tick 240
   ./rend live down 345 290 --pointer 2
+  ./rend live key B --target web
+  ./rend live encounter --json
   ./rend live verify --json
   ./rend live replay path/to/verify.png
   echo '{"op":"tap","spirit":1}' | ./rend live fork path/to/verify.png
@@ -103,6 +121,7 @@ request, 2 invalid usage.
 };
 
 const devOptions = {
+  game: { type: "string" },
   targets: { type: "string" },
   paused: { type: "boolean" },
   "no-open": { type: "boolean" },
@@ -137,7 +156,14 @@ const liveCommands = {
   cancel: ["target", "tick", "pointer"],
   "help-panel": ["target", "tick"],
   reset: ["target", "tick"],
+  key: ["target", "tick"],
+  encounter: ["target"],
+  redeliver: ["target"],
 };
+const fractaraCommands = ["key", "encounter", "redeliver"];
+const namedKeys = { ENTER: "Enter", ESC: "Esc" };
+// Every game has these two, so they are commands of their own.
+const commandKeys = { R: "reset", H: "help-panel" };
 
 class UsageError extends Error {}
 
@@ -168,6 +194,13 @@ function integer(text, name, min, max) {
   return value;
 }
 
+function checkTargets(game, targets) {
+  // The running service may come from a newer checkout with a game unknown here.
+  const allowed = games[game] ?? supported;
+  const extra = targets.find((name) => !allowed.includes(name));
+  if (extra) throw new UsageError(`${game} runs on ${allowed.join(" and ")} only, not on ${extra}`);
+}
+
 function parseDev(args) {
   const { values } = parse(args, devOptions, false);
   if (values.stop) {
@@ -178,6 +211,12 @@ function parseDev(args) {
   if (!targets.every((name) => supported.includes(name))) {
     throw new UsageError(`Choose --targets from ${supported.join(", ")}. Got '${values.targets}'`);
   }
+  if (values.game !== undefined) {
+    if (!Object.hasOwn(games, values.game)) {
+      throw new UsageError(`Choose --game from ${Object.keys(games).join(", ")}. Got '${values.game}'`);
+    }
+    checkTargets(values.game, targets);
+  }
   return {
     ...values,
     targets,
@@ -186,6 +225,19 @@ function parseDev(args) {
     paused: values.paused ?? false,
     port: integer(values.port ?? "0", "--port", 0, 65535),
   };
+}
+
+// Returns the spelling that actions.mjs accepts.
+function parseKey(text) {
+  const key = text.toUpperCase();
+  if (Object.hasOwn(commandKeys, key)) {
+    throw new UsageError(`Use ./rend live ${commandKeys[key]} instead of the ${key} key`);
+  }
+  if (Object.hasOwn(namedKeys, key)) return namedKeys[key];
+  if (!/^[A-Z12]$/.test(key)) {
+    throw new UsageError(`The key must be one letter, 1, 2, Esc or Enter, not '${text}'`);
+  }
+  return key;
 }
 
 // Returns the request body for the service. Only replay and fork are handled here instead.
@@ -207,6 +259,9 @@ function parseLive(args) {
   if (body.target !== "all" && !supported.includes(body.target)) {
     throw new UsageError(`Choose --target from ${supported.join(", ")}, all. Got '${body.target}'`);
   }
+  if (fractaraCommands.includes(op) && body.target !== "all" && !games.fractara.includes(body.target)) {
+    throw new UsageError(`${op} works on ${games.fractara.join(" and ")} only, not on ${body.target}`);
+  }
   // The largest word means "any tick" in the frame protocol.
   if (values.tick !== undefined) body.expected = integer(values.tick, "--tick", 0, maxWord - 1);
   if (values.pointer !== undefined) body.pointer = integer(values.pointer, "--pointer", 1, maxWord);
@@ -223,6 +278,9 @@ function parseLive(args) {
     }
     body.x = integer(rest[0], "X", 0, maxWord);
     body.y = integer(rest[1], "Y", 0, maxWord);
+  } else if (op === "key") {
+    if (rest.length !== 1) throw new UsageError("key needs one key, for example ./rend live key B");
+    body.key = parseKey(rest[0]);
   } else if (op === "replay" || op === "fork") {
     if (rest.length !== 1 || !/\.png(\.json)?$/.test(rest[0])) {
       throw new UsageError(`${op} needs one .png or .png.json file saved by ./rend live verify`);
@@ -342,7 +400,7 @@ function launchError(reason, targets) {
   return new ServiceError(lines.join("\n"));
 }
 
-async function launch({ targets, paused, port }) {
+async function launch({ game, targets, paused, port }) {
   const startup = targets.some((t) => t === "ios" || t === "android") ? 600_000 : launchLimit;
   process.stderr.write("Starting the preview. The first build can take a few minutes.\n");
   mkdirSync(stateDir, { recursive: true });
@@ -350,7 +408,7 @@ async function launch({ targets, paused, port }) {
   ftruncateSync(log);
   const child = fork(
     fileURLToPath(new URL("serve.mjs", import.meta.url)),
-    [JSON.stringify({ targets, paused, port })],
+    [JSON.stringify({ game, targets, paused, port })],
     { cwd: root, detached: true, stdio: ["ignore", log, log, "ipc"] },
   );
   closeSync(log);
@@ -407,22 +465,33 @@ async function openBrowser(status) {
 
 const isTarget = (client, target) => target === "all" || client.name.startsWith(target);
 
-// Returns the running preview's status, or null if a new one is needed.
-async function reuse(options, argv) {
-  const session = readSession();
+const gameOf = (status) => status?.game ?? defaultGame;
+
+// Returns null if no preview is running.
+async function runningStatus(session) {
   if (!session) return null;
-  let status;
   try {
-    status = await call(session, { op: "status", target: "all" });
+    return await call(session, { op: "status", target: "all" });
   } catch (error) {
     if (error.gone) return null;
     throw error;
   }
+}
+
+// Returns the running preview's status, or null if a new one is needed.
+async function reuse(options, argv) {
+  const session = readSession();
+  let status = await runningStatus(session);
+  if (!status) return null;
+  const game = gameOf(status);
+  // Suggesting --restart would not help here, since it keeps the game.
+  if (options.game === undefined) checkTargets(game, options.required);
+  const hasGame = options.game === undefined || options.game === game;
   const hasTargets = options.required.every((name) => status.targets.includes(name));
   const hasPort = options.port === 0 || options.port === Number(new URL(session.url).port);
-  if (!hasTargets || !hasPort) {
+  if (!hasGame || !hasTargets || !hasPort) {
     throw new ServiceError(
-      `A preview is already running at ${session.url} with ${status.targets.join(", ")}.\n` +
+      `A ${game} preview is already running at ${session.url} with ${status.targets.join(", ")}.\n` +
         `To replace it, run ./rend ${argv.join(" ")} --restart`,
     );
   }
@@ -445,13 +514,22 @@ async function dev(options, argv) {
     print(options.json, { ok: true, stopped }, text);
     return;
   }
-  if (options.restart) await stop();
-  const status = (!options.restart && (await reuse(options, argv))) || (await launch(options));
+  let game = options.game ?? defaultGame;
+  if (options.restart) {
+    // Only --game switches games. Check before stopping a preview that works.
+    if (options.game === undefined) game = gameOf(await runningStatus(readSession()));
+    checkTargets(game, options.targets);
+    await stop();
+  }
+  const status = (!options.restart && (await reuse(options, argv))) || (await launch({ ...options, game }));
   const wantsWeb = options.targets.includes("web") && status.targets.includes("web");
   if (wantsWeb && !options["no-open"] && !status.clients?.some((client) => isTarget(client, "web"))) {
     await openBrowser(status);
   }
-  const controls = "Play with A / D or tap a spirit. Space pauses, period steps, H shows help.";
+  const play = gameOf(status) === "fractara"
+    ? "Tap to select. B throws bolas, A attacks, P picks up, I opens items."
+    : "Play with A / D or tap a spirit.";
+  const controls = `${play} Space pauses, period steps, H shows help.`;
   print(options.json, status, [statusText(status), controls, "Check a frame with ./rend live verify   •   Stop with ./rend dev --stop"].join("\n"));
 }
 
@@ -482,8 +560,15 @@ async function live(body, json) {
     if (body.op === "reload" && reply.error) process.exitCode = 1;
     return;
   }
+  const target = body.target === "all" ? "" : `${body.target} `;
+  if (body.op === "encounter" || body.op === "redeliver") {
+    if (!reply.encounters?.length) {
+      throw new ServiceError(`No ${target}client has an encounter. Check ./rend live status`, { reply });
+    }
+    print(json, reply, reply.encounters.map(encounterText).join("\n"));
+    return;
+  }
   if (!reply.frames?.length) {
-    const target = body.target === "all" ? "" : `${body.target} `;
     throw new ServiceError(`No ${target}client answered. Check ./rend live status`, { reply });
   }
   print(json, reply, reply.frames.map(frameText).join("\n"));
@@ -496,6 +581,7 @@ function statusText(status) {
   if (status.presentMs != null) revision.push(`present ${status.presentMs} ms`);
   const lines = [
     `Preview  ${status.url}${status.paused ? "  paused" : ""}`,
+    `Game     ${gameOf(status)}`,
     `Targets  ${status.targets.join(", ")}`,
     revision.join("  "),
     ...(status.clients?.length ? status.clients.map(frameText) : ["No client is connected yet."]),
@@ -507,15 +593,60 @@ function statusText(status) {
 }
 
 // State word positions come from the checkpoint in docs/preview-protocol.md.
+function wispwakeFields([, tick, score, streak, held, , helpOpen, rounds, progress, next]) {
+  const fields = [`tick ${tick}`, `score ${score}`, `streak ${streak}`];
+  fields.push(`rounds ${rounds}`, `progress ${progress}`, `next ${next}`);
+  if (held) fields.push(`held ${held}`);
+  if (helpOpen) fields.push("help open");
+  return fields;
+}
+
+// Fractara is the only game with checkpoint schema 3. The word order and the codes
+// of the panels and statuses come from examples/fractara/src/state.blood.
+const fractaraSchema = 3;
+const fractaraStatuses = ["connecting", "online", "offline", "error"];
+const fractaraPanels = ["map", "chooser", "target", "drop", "bag", "profile", "guide"];
+const fractaraPhases = ["ready", "stunned", "defeated", "collected"];
+const fractaraRequests = ["none", "bolas", "attack", "pickup", "reconnect", "reset"];
+
+// Accepts a code, or a name that the service already looked up.
+const nameOf = (names, value) => names[value] ?? value ?? "unknown";
+
+function fractaraFields(state) {
+  const [
+    , tick, bag, ground, held, , panel, selected, pending, , suspended, status, mob, loot, hp, maxHp,
+    stun, life, maxLife, bolas, gold, , , hero, , , , , phase, error, , tall,
+  ] = state;
+  const fields = [`tick ${tick}`, nameOf(fractaraStatuses, status), `phase ${nameOf(fractaraPhases, phase)}`];
+  fields.push(`panel ${nameOf(fractaraPanels, panel)}`);
+  if (selected) {
+    const known = [["hero", hero], ["foe", mob], ["loot", loot]].find(([, handle]) => handle === selected);
+    fields.push(`selected ${known?.[0] ?? selected}`);
+  }
+  if (maxLife) fields.push(`life ${life}/${maxLife}`);
+  if (maxHp) fields.push(`foe ${hp}/${maxHp}`);
+  if (stun) fields.push(`stun ${stun} ticks`);
+  fields.push(`bag ${bag}`, `ground ${ground}`, `bolas ${bolas}`, `gold ${gold}`);
+  if (pending) fields.push(`waiting for ${nameOf(fractaraRequests, pending)}`);
+  if (error) fields.push(`error ${error}`);
+  if (held) fields.push(`held ${held}`);
+  if (suspended) fields.push("suspended");
+  if (tall) fields.push("tall");
+  return fields;
+}
+
+function encounterText({ name, status, selected, phase, bag, ground, stored }) {
+  const shown = [
+    name.padEnd(8), nameOf(fractaraStatuses, status), `phase ${nameOf(fractaraPhases, phase)}`,
+    `selected ${selected || "none"}`, `bag ${bag}`, `ground ${ground}`,
+  ];
+  const saved = stored ? `bag ${stored.bag}  ground ${stored.ground}  kills ${stored.kills}` : "unknown";
+  return `${shown.join("  ")}\n  stored  ${saved}`;
+}
+
 function frameText({ name, state, paused, revision, hash, file, proof }) {
   const fields = [name.padEnd(8)];
-  if (state) {
-    const [, tick, score, streak, held, , helpOpen, rounds, progress, next] = state;
-    fields.push(`tick ${tick}`, `score ${score}`, `streak ${streak}`);
-    fields.push(`rounds ${rounds}`, `progress ${progress}`, `next ${next}`);
-    if (held) fields.push(`held ${held}`);
-    if (helpOpen) fields.push("help open");
-  }
+  if (state) fields.push(...(state[0] === fractaraSchema ? fractaraFields(state) : wispwakeFields(state)));
   if (paused) fields.push("paused");
   if (revision !== undefined) fields.push(`revision ${revision}`);
   if (hash !== undefined) fields.push(`hash ${hash}`);

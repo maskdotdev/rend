@@ -44,6 +44,7 @@ export class Target {
       if (message.serial === undefined || (Number.isSafeInteger(message.serial) && message.serial > this.#lastSerial)) {
         if (message.serial !== undefined) this.#lastSerial = message.serial
         this.latest = frame
+        this.onFrame?.(frame)
       }
       if (solicited) {
         pending.resolve({ ...frame, id: message.id, png: message.png })
@@ -76,6 +77,7 @@ export class Target {
   close(reason = 'Preview closed') {
     if (this.#closed) return
     this.#closed = true
+    this.onClose?.()
     this.#pending?.reject(new Error(this.name + ' — ' + reason))
     this.dispose()
   }
