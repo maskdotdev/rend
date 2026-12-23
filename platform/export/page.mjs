@@ -23,7 +23,11 @@ async function load(createRenderer) {
     assets.lake = blob("lake.png")
     assets.material = config.material
   }
-  return play({ ...config, canvas: document.querySelector("canvas"), wasm: bytes("game.wasm"), assets },
+  // The input handler cancels the default press. Inside a portal the keyboard
+  // would otherwise stay on the last link or button in the surrounding page.
+  const canvas = document.querySelector("canvas")
+  canvas.addEventListener("pointerdown", () => canvas.focus({ preventScroll: true }))
+  return play({ ...config, canvas, wasm: bytes("game.wasm"), assets },
     { createGame, createRenderer })
 }
 

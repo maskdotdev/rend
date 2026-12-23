@@ -23,7 +23,7 @@ export function web(game, version, output, run, entry = "platform/export/boot.mj
   canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none}
   #status{position:fixed;inset:0;align-content:center;padding:3vw;white-space:pre-wrap;text-align:center;font:600 18px/1.6 system-ui}
 </style>
-<canvas aria-label="${title}"></canvas>
+<canvas tabindex="0" aria-label="${title}"></canvas>
 <div id="status" role="status">Opening ${title}…</div>
 <script id="game" type="application/json">${config}</script>
 <script id="cartridge" type="application/json">${JSON.stringify(data)}</script>

@@ -119,6 +119,31 @@ async function readExport(root, name, version) {
   return { file, version, config, game, sha256: createHash("sha256").update(html).digest("hex") }
 }
 
+// A web portal may keep focus on its own controls. A mouse press in the game
+// must move keyboard focus into the frame even when the game cancels the press.
+async function embeddedInput(browser, folder, key) {
+  const host = join(folder, "arcade.html")
+  await writeFile(host, '<button>Downloads</button><iframe src="index.html" width="960" height="540"></iframe>')
+  const page = await browser.newPage()
+  try {
+    await page.goto(pathToFileURL(host).href)
+    const game = page.frames().find(frame => frame.parentFrame())
+    await game.locator("canvas").waitFor()
+    await game.locator("#status").waitFor({ state: "hidden", timeout: WAIT })
+    await page.locator("button").focus()
+    const box = await game.locator("canvas").boundingBox()
+    await page.mouse.click(box.x + LEFT[0], box.y + LEFT[1])
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), "IFRAME",
+      "Clicking Wispwake left the keyboard on the surrounding page")
+    await page.keyboard.press("ArrowRight")
+    const saved = await game.evaluate(key => JSON.parse(localStorage.getItem(key)), key)
+    assert.equal(saved?.[SCORE], 200, "The click and the following key must play the first two notes")
+    return saved[SCORE]
+  } finally {
+    await page.close()
+  }
+}
+
 /// Plays one game in one browser and returns what was seen, ready for JSON.
 async function check({ browser, name, exports, folder, evidence }) {
   const { goals, next } = GAMES[name]
@@ -360,8 +385,9 @@ async function check({ browser, name, exports, folder, evidence }) {
 
     healthy("the end")
     assert.deepEqual(warnings, [], "The game warned about its save")
+    const embeddedScore = name === "wispwake" ? await embeddedInput(browser, folder, key) : undefined
     return {
-      ok: true, score, speed: speed(), inputs, context: webgl, exports: exports.map(({ sha256 }) => sha256),
+      ok: true, score, speed: speed(), inputs, embeddedScore, context: webgl, exports: exports.map(({ sha256 }) => sha256),
       ms: Math.round(performance.now() - started), screenshots,
     }
   } catch (error) {
