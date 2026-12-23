@@ -127,8 +127,9 @@ int light_present(const uint32_t *frame, char *err) {
         unsigned index = free_surface();
         if (index == SURFACES) {
             if (surface_count < SURFACES) return fail(err, "screen", "could not create a surface within the memory limit");
-            fail(err, "screen", "every surface is still in use");
-            return picture.contents ? RP_BUSY : RP_NOT_SHOWN;
+            // Holding the previous picture is normal. Preserve any earlier diagnostic.
+            if (picture.contents) return RP_BUSY;
+            return fail(err, "screen", "every surface is still in use");
         }
         IOSurfaceRef surface = surfaces[index];
         if (IOSurfaceLock(surface, 0, NULL)) return fail(err, "screen", "could not lock a surface");

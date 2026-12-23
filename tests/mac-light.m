@@ -134,9 +134,10 @@ static void check_exhaustion(void) {
     }
     size_t bytes = light_surface_bytes();
     target = NULL;
+    strcpy(err, "earlier drawing error");
     for (int i = 0; i < 1000; i++) @autoreleasepool {
         frame[0]++; // The game goes on.
-        CHECK(light_present(frame, err) == RP_BUSY && strstr(err, "still in use"));
+        CHECK(light_present(frame, err) == RP_BUSY && !strcmp(err, "earlier drawing error"));
         CHECK(!target && picture.contents == showing && surface_count == SURFACES);
     }
     CHECK(light_surface_bytes() == bytes && !memcmp(held, surfaces, sizeof held));
