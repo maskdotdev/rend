@@ -208,10 +208,27 @@ static void present_active(Host *h) {
     if (notify && !wire_frame(0, h->revision, h->paused, h->frame, h->activated, h->command)) h->quit = true;
 }
 
+// Nanoseconds until the next automatic tick may run, or 0 if it may run now. Times are compared as
+// distances from the clock, which stay right if one wraps.
+static Sint64 tick_wait(const Host *h, Uint64 now) {
+    Uint64 elapsed = now - h->clock, ready = TICK_NS;
+#ifdef SDL_PLATFORM_MACOS
+    // At 120 Hz a tick that starts too soon after a swap can alternate between refreshes, showing
+    // frames for 8 and 25 ms. Leaving half a tick after the swap keeps them near 16.7 ms. A second
+    // due tick ends that wait. Other rates are unmeasured and wait for the tick alone.
+    if (h->at_120hz && h->swapped) {
+        Sint64 settled = (Sint64)(h->swapped + TICK_NS / 2 - h->clock); // Negative for an old swap.
+        if (settled > (Sint64)TICK_NS) ready = SDL_min((Uint64)settled, 2 * TICK_NS);
+    }
+#endif
+    return elapsed < ready ? (Sint64)(ready - elapsed) : 0;
+}
+
 static void advance_clock(Host *h) {
     if (!running(h)) return; // adopt() restarts the clock.
-    Uint64 now = SDL_GetTicksNS(), ticks = (now - h->clock) / TICK_NS;
-    if (!ticks) return;
+    Uint64 now = SDL_GetTicksNS();
+    if (tick_wait(h, now)) return; // Any event can wake the host early.
+    Uint64 ticks = (now - h->clock) / TICK_NS;
     h->clock += ticks * TICK_NS;
     if (ticks > MAX_TICKS) {
         ticks = MAX_TICKS;
@@ -561,23 +578,7 @@ static bool SDLCALL watch_event(void *data, SDL_Event *e) {
 }
 #endif
 
-// Nanoseconds to sleep before the next tick, or 0 if it is due. Differences stay right if a time wraps.
-static Sint64 tick_wait(const Host *h, Uint64 now) {
-    Sint64 wait = (Sint64)(h->clock + TICK_NS - now);
-    if (wait <= 0) return 0;
-#ifdef SDL_PLATFORM_MACOS
-    // At 120 Hz a tick that starts too soon after a swap can alternate between refreshes, showing
-    // frames for 8 and 25 ms. Leaving half a tick after the swap keeps them near 16.7 ms.
-    // Other rates are unmeasured and wait for the tick alone.
-    if (h->at_120hz) {
-        Sint64 settled = (Sint64)(h->swapped + TICK_NS / 2 - now);
-        if (settled > wait) wait = settled;
-    }
-#endif
-    return wait;
-}
-
-// Sleeps until the next tick is due. An event, a command or an opened module ends the wait early.
+// Sleeps until the next tick may run. An event, a command or an opened module ends the wait early.
 // An idle or paused host has no tick to wait for, so only those wake it.
 static void wait_for_work(const Host *h) {
     if (!h->opening.thread) wire_arm(); // Commands behind a pending load are not wanted yet.

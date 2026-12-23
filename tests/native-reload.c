@@ -7,6 +7,9 @@ static bool fake_size(SDL_Window *w, int *x, int *y);
 static bool fake_title(SDL_Window *w, const char *t) { (void)w; (void)t; return true; }
 static SDL_DisplayID fake_display(SDL_Window *w) { (void)w; return 7; }
 static const SDL_DisplayMode *fake_mode(SDL_DisplayID id);
+static Uint64 fixed_now; // The time the host sees, or 0 for the real one.
+static Uint64 fake_ticks(void) { return fixed_now ? fixed_now : SDL_GetTicksNS(); }
+#define SDL_GetTicksNS fake_ticks
 #define SDL_GetDisplayForWindow fake_display
 #define SDL_GetCurrentDisplayMode fake_mode
 #define SDL_GL_SwapWindow fake_swap
@@ -198,24 +201,58 @@ int main(void) {
         }
     }
 
-    // Pacing at 120 Hz: a tick waits for its time and for half a tick after the last swap, unless already due.
-    const Uint64 ms = SDL_NS_PER_MS, start = 1000 * ms;
+    // Pacing at 120 Hz: a single tick waits for its time and for half a tick after the last swap.
+    const Uint64 ms = SDL_NS_PER_MS, start = 1000 * ms, half = TICK_NS / 2;
     Host pace = {.clock = start, .at_120hz = true};
     CHECK(tick_wait(&pace, start + 4 * ms) == (Sint64)(TICK_NS - 4 * ms)); // No swap yet.
+    CHECK(tick_wait(&pace, start + TICK_NS - 1) == 1 && !tick_wait(&pace, start + TICK_NS));
     pace.swapped = start + 3 * ms; // Early, so the tick decides.
     CHECK(tick_wait(&pace, start + 4 * ms) == (Sint64)(TICK_NS - 4 * ms));
-    pace.swapped = start + 15 * ms; // Late, so the swap decides.
-    CHECK(tick_wait(&pace, start + 15 * ms) == (Sint64)(TICK_NS / 2));
-    CHECK(tick_wait(&pace, start + 16 * ms) == (Sint64)(TICK_NS / 2 - ms));
-    CHECK(!tick_wait(&pace, start + TICK_NS) && !tick_wait(&pace, start + 40 * ms)); // Due and overdue.
-    pace.at_120hz = false; // Elsewhere the same late swap changes nothing.
+    CHECK(tick_wait(&pace, start + TICK_NS - 1) == 1 && !tick_wait(&pace, start + TICK_NS));
+    pace.swapped = start + 15 * ms; // Late, so the swap decides, even once the tick is due.
+    CHECK(tick_wait(&pace, start + 15 * ms) == (Sint64)half);
+    CHECK(tick_wait(&pace, start + 16 * ms) == (Sint64)(half - ms));
+    CHECK(tick_wait(&pace, start + TICK_NS) == (Sint64)(15 * ms + half - TICK_NS));
+    CHECK(tick_wait(&pace, start + TICK_NS + 1) == (Sint64)(15 * ms + half - TICK_NS - 1));
+    CHECK(tick_wait(&pace, pace.swapped + half - 1) == 1 && !tick_wait(&pace, pace.swapped + half));
+    pace.swapped = start + 30 * ms; // So late that the second tick comes due first.
+    CHECK(tick_wait(&pace, start + 30 * ms) == (Sint64)(2 * TICK_NS - 30 * ms));
+    CHECK(tick_wait(&pace, start + 2 * TICK_NS - 1) == 1 && !tick_wait(&pace, start + 2 * TICK_NS));
+    pace.swapped = start + 40 * ms; // Already behind.
+    CHECK(!tick_wait(&pace, start + 40 * ms));
+    pace.at_120hz = false; pace.swapped = start + 15 * ms; // Elsewhere a late swap changes nothing.
     CHECK(tick_wait(&pace, start + 15 * ms) == (Sint64)(TICK_NS - 15 * ms) && !tick_wait(&pace, start + TICK_NS));
     pace = (Host){.clock = 0 - 10 * ms, .swapped = 0 - 2 * ms, .at_120hz = true}; // Times just before a wrap.
     CHECK(tick_wait(&pace, 0) == (Sint64)(TICK_NS - 10 * ms) && !tick_wait(&pace, 7 * ms));
     pace.swapped = 0 - ms; // Late enough to decide, first across the wrap and then after it.
-    CHECK(tick_wait(&pace, 0) == (Sint64)(TICK_NS / 2 - ms));
+    CHECK(tick_wait(&pace, 0) == (Sint64)(half - ms));
+    CHECK(tick_wait(&pace, 7 * ms) == (Sint64)(half - 8 * ms) && !tick_wait(&pace, half - ms));
     pace.swapped = 2 * ms;
-    CHECK(tick_wait(&pace, 3 * ms) == (Sint64)(TICK_NS / 2 - ms) && !tick_wait(&pace, 7 * ms));
+    CHECK(tick_wait(&pace, 3 * ms) == (Sint64)(half - ms) && !tick_wait(&pace, 2 * ms + half));
+    pace.swapped = 20 * ms; // The second tick comes due after the wrap.
+    CHECK(tick_wait(&pace, 20 * ms) == (Sint64)(2 * TICK_NS - 30 * ms) && !tick_wait(&pace, 2 * TICK_NS - 10 * ms));
+
+    // An ignored event may wake the clock at any time. It keeps the same wait and loses no time.
+    toggle_pause(h);
+    CHECK(running(h));
+    tick = h->frame[1];
+    h->at_120hz = true; h->clock = start; h->swapped = start + 15 * ms;
+    const Uint64 early[] = {start + 16 * ms, start + TICK_NS, start + TICK_NS + 1, h->swapped + half - 1};
+    for (size_t i = 0; i < SDL_arraysize(early); i++) {
+        fixed_now = early[i]; advance_clock(h);
+        CHECK(h->frame[1] == tick && h->clock == start);
+    }
+    fixed_now = h->swapped + half; advance_clock(h);
+    CHECK(h->frame[1] == tick + 1 && h->clock == start + TICK_NS);
+    // Two due ticks run at once, however recent the swap.
+    fixed_now = h->swapped = start + 3 * TICK_NS; advance_clock(h);
+    CHECK(h->frame[1] == tick + 3 && h->clock == fixed_now);
+    // Without a recorded swap, or at another rate, a single tick runs as soon as it is due.
+    h->swapped = 0; fixed_now += TICK_NS; advance_clock(h);
+    CHECK(h->frame[1] == tick + 4 && h->clock == fixed_now);
+    h->at_120hz = false; fixed_now += TICK_NS; h->swapped = fixed_now; advance_clock(h);
+    CHECK(h->frame[1] == tick + 5 && h->clock == fixed_now);
+    fixed_now = 0;
     printf("ok: %d checks\n", checks);
 
     game_destroy(h->game);
