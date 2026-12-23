@@ -1,0 +1,150 @@
+#!/bin/sh
+# Build the ordinary macOS downloads first. Only disposable copies ever get a measurement probe.
+set -eu
+usage() {
+    cat <<'HELP'
+Usage: ./tools/check-platform [--live] [--benchmark] [--evidence DIR] [--trials N] [--rounds N] [--idle N]
+       ./tools/check-platform --verify DIR
+       ./tools/check-platform --resume DIR
+
+Build, verify and replay both Sunskip players on Apple silicon.
+  --live         Play the signed downloads and move saves both ways (Accessibility for key presses).
+  --benchmark    Compare real windows, including a control with SDL gamepad startup disabled.
+  --trials N     Runs per variant, default 6. Six covers every launch order.
+  --rounds N     Five-second rounds per run, default 3.
+  --idle N       Seconds to measure while hidden, default 4.
+  --evidence DIR Keep a new folder with downloads, traces, results and available screenshots.
+  --verify DIR   Replay a saved comparison with Python and Node on any platform. No build or display.
+  --resume DIR   Continue in the same evidence folder after a window was covered. Requires identical builds.
+
+Leave the display unlocked and the games visible for the live checks. All saves are temporary.
+HELP
+}
+
+if [ "${1:-}" = --verify ]; then
+    [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+    exec python3 -B "$(dirname -- "$0")/../benchmarks/platform/verify.py" "$2"
+fi
+
+live=false benchmark=false evidence= resume= trials=6 rounds=3 idle=4
+if [ "${1:-}" = --resume ]; then
+    [ "$#" -eq 2 ] && [ -f "$2/experiment.json" ] || { echo 'Pass the folder containing experiment.json.' >&2; exit 2; }
+    resume=$(CDPATH='' cd -- "$2" && pwd)
+    benchmark=true
+    shift 2
+fi
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --live) live=true ;;
+        --benchmark) benchmark=true ;;
+        --trials|--rounds|--idle|--evidence)
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }
+            case $1 in
+                --trials) trials=$2 ;;
+                --rounds) rounds=$2 ;;
+                --idle) idle=$2 ;;
+                --evidence) evidence=$2 ;;
+            esac
+            shift ;;
+        *) usage >&2; exit 2 ;;
+    esac
+    shift
+done
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo 'Run this comparison on an Apple silicon Mac.' >&2; exit 1; }
+case $evidence in ""|/*) ;; *) evidence=$PWD/$evidence ;; esac
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+mkdir -p .rend/qa
+tmp=$(mktemp -d "$PWD/.rend/qa/check-platform.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+out=$tmp
+if [ -n "$evidence" ]; then
+    mkdir -p "$evidence"
+    out=$(mktemp -d "$evidence/platform.XXXXXX")
+    echo "Saving results in $out"
+fi
+
+python3 -B tests/platform_metrics.py
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test platform/native --format=compact
+./rend export sunskip --target macos --player both --out "$out"
+if [ -n "$resume" ]; then
+    # ZIP timestamps change across builds. Compare the signed applications instead.
+    for key in macos-arm64 macos-arm64-blood; do
+        for origin in previous fresh; do
+            root=$resume
+            [ "$origin" != fresh ] || root=$out
+            unzip -q "$root/sunskip/v1/$key/Sunskip.zip" -d "$tmp/$origin-$key"
+        done
+        diff -qr "$tmp/previous-$key" "$tmp/fresh-$key" || { echo 'Build changed. Start a new comparison.' >&2; exit 1; }
+    done
+    out=$resume
+fi
+./rend export check sunskip --runs 100 --out "$out"
+python3 benchmarks/export/footprint.py "$out"
+base="$PWD/.rend/export/build/macos-arm64-blood"
+# A statically linked SDL would be invisible to otool -L on the stripped executable.
+xcrun nm "$base/Player" > "$tmp/symbols"
+grep -Eq ' T _rp_run$' "$tmp/symbols" || { echo 'Missing the Blood entry point.' >&2; exit 1; }
+if grep -Eq ' _SDL_| _watch_(draw|swap)' "$tmp/symbols"; then
+    echo 'Unexpected SDL or benchmark code in the Blood player.' >&2
+    exit 1
+fi
+
+for kind in sdl blood; do
+    key=macos-arm64
+    if [ "$kind" = blood ]; then key=$key-blood; fi
+    unzip -q "$out/sunskip/v1/$key/Sunskip.zip" -d "$tmp/$kind"
+    codesign --verify --strict "$tmp/$kind/Sunskip.app"
+done
+for file in game.wasm atlas.png stage.vert stage.frag; do
+    path="Sunskip.app/Contents/Resources/game/$file"
+    cmp "$tmp/sdl/$path" "$tmp/blood/$path"
+done
+
+# Drive the release ABI and the packaged Wasm together in virtual time. No AppKit or graphics.
+. ./tools/lib/portable.sh
+wamr=$(rend_wamr_source)
+cc -std=c11 -O2 -Wall -Wextra -Werror -DREND_PLAYER -DREND_NATIVE -DREND_SPRITES \
+    -Iplatform/desktop -I"$wamr/core/iwasm/include" tests/native-loop.c platform/desktop/frame.c \
+    platform/portable/interpreter.c "$base/libplayer.a" "$base/wamr/librend_wamr.a" -o "$tmp/loop"
+"$tmp/loop" "$tmp/blood/Sunskip.app/Contents/Resources/game/game.wasm"
+cc -O2 -Wall -Wextra -Werror -fobjc-arc -DREND_PLAYER -DREND_NATIVE -DREND_SPRITES \
+    -I"$base" tests/mac-save.m -framework Cocoa -Wl,-dead_strip -o "$tmp/check-save"
+"$tmp/check-save" "$tmp/saves"
+cc -O2 -Wall -Wextra -Werror -fobjc-arc -DREND_NATIVE -DGL_SILENCE_DEPRECATION \
+    tests/mac-window.m -framework Cocoa -framework OpenGL -framework QuartzCore -o "$tmp/check-window"
+"$tmp/check-window"
+if "$live"; then
+    xcrun swiftc tests/mac-player.swift -o "$tmp/driver"
+    "$tmp/driver" "$tmp/sdl/Sunskip.app" "$tmp/blood/Sunskip.app" "$tmp/live"
+    if [ "$out" != "$tmp" ]; then
+        for shot in "$tmp/live/"*.png; do [ ! -f "$shot" ] || cp "$shot" "$out/"; done
+    fi
+fi
+"$benchmark" || exit 0
+
+sdl=$(rend_sdl_source)
+for kind in sdl blood; do
+    build=$PWD/.rend/qa/platform-build/$kind
+    set -- -DREND_PLAYER_LIBRARY="$base/libplayer.a"
+    if [ "$kind" = sdl ]; then set -- -DSDL_SOURCE="$sdl"; fi
+    echo "Building the $kind measurement copy"
+    if ! (cmake -S benchmarks/platform -B "$build" -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE=MinSizeRel \
+           -DCMAKE_OSX_SYSROOT=macosx -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+           -DPLAYER="$kind" -DREND_BUNDLE="$base" -DWAMR_SOURCE="$wamr" "$@" &&
+          cmake --build "$build" --target Player --parallel 6) >"$tmp/build.log" 2>&1; then
+        tail -50 "$tmp/build.log" >&2
+        exit 1
+    fi
+    app=$tmp/$kind/Sunskip.app
+    cp -f "$build/host/Player" "$app/Contents/MacOS/Sunskip"
+    xcrun strip "$app/Contents/MacOS/Sunskip"
+    codesign --force --sign - --timestamp=none "$app"
+    codesign --verify --strict "$app"
+done
+set -- --trials "$trials" --rounds "$rounds" --idle "$idle"
+if [ -n "$resume" ]; then set -- --resume; fi
+python3 benchmarks/platform/compare.py "$tmp" "$out" "$@"
+python3 -B benchmarks/platform/verify.py "$out"
