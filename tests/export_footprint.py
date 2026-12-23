@@ -19,6 +19,7 @@ import zlib
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "tools/export")]
+import export_light as light  # noqa: E402
 import export_sizes as samples  # noqa: E402
 import measure  # noqa: E402
 
@@ -32,11 +33,15 @@ def png(width, height):
 
 SUNSKIP = {**samples.SUNSKIP, "atlas.png": png(512, 256)}
 WISPWAKE = {**samples.WISPWAKE, "atlas.png": png(1024, 512), "lake.png": png(300, 200)}
+BUFFERS = {"module": len(light.LIGHT["game.wasm"]), "atlas": light.ATLAS, "display": 737_280}
+MEMORY = {"namedBytes": sum(BUFFERS.values()), "namedLimitBytes": sum(BUFFERS.values()), "buffers": BUFFERS}
 
 
-def package(target, files, padding=b""):
+def package(target, files, padding=b"", player=None):
     if target == "web":
         return samples.page(samples.cartridge(files)) + padding
+    if player == "light":
+        return light.app(files, extra=[(light.APP + "padding", padding)])
     shell, folder = samples.SHELLS[target]
     packed = io.BytesIO()
     with zipfile.ZipFile(packed, "w") as archive:  # Stored, so padding adds exactly its own size.
@@ -53,14 +58,17 @@ class Footprint(unittest.TestCase):
 
     def export(self, game, version, key, files, padding=b"", changes={}):
         """Write one package as ./rend export would, with any changes to its receipt. Returns its bytes."""
-        target, arch = (key, "wasm32") if key == "web" else key.rsplit("-", 1)
+        usual, _, player = key.partition("macos-arm64-")
+        target, arch = ("macos", "arm64") if player else (usual, "wasm32") if key == "web" else usual.rsplit("-", 1)
         project = json.loads((ROOT / "examples" / game / "export.json").read_text())
         title = project.pop("title")
-        data = package(target, files, padding)
+        data = package(target, files, padding, player)
         name = "index.html" if target == "web" else title + (".apk" if target == "android" else ".zip")
-        sizes = measure.measure_web(data) if target == "web" else measure.measure_archive(target, data)
+        checked = (arch, title, player) if player == "light" else None
+        sizes = measure.measure_web(data) if target == "web" else measure.measure_archive(target, data, player=checked)
         receipt = {"format": "rend.export.1", **project, "version": version, "target": target, "arch": arch,
-                   "file": name, "sha256": hashlib.sha256(data).hexdigest(), **sizes, **changes}
+                   "file": name, "sha256": hashlib.sha256(data).hexdigest(), **sizes,
+                   **({"player": player} if player else {}), **({"memory": MEMORY} if checked else {}), **changes}
         folder = self.root / game / f"v{version}" / key
         folder.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(data)
@@ -91,6 +99,61 @@ class Footprint(unittest.TestCase):
         self.export("sunskip", 1, "macos-arm64", SUNSKIP)
         _, found = self.report()
         self.assertEqual(set(found), {("sunskip", "macos-arm64"), ("sunskip", "macos-arm64-blood")})
+
+    def test_mac_players_report_alone_and_together(self):
+        players = {"macos-arm64": SUNSKIP, "macos-arm64-blood": SUNSKIP, "macos-arm64-light": light.LIGHT}
+        alone = {}
+        for version, (key, files) in enumerate(players.items(), 1):
+            self.export("sunskip", version, key, files)
+            alone[key] = self.report("--version", str(version))[1]["sunskip", key]
+            self.assertEqual("light player" in self.run_report("--version", str(version)).stdout, files is light.LIGHT)
+        for key, files in players.items():
+            self.export("sunskip", 9, key, files)
+        _, found = self.report("--version", "9")
+        self.assertEqual({target for _, target in found}, set(players))
+        for key, files in players.items():
+            item = found["sunskip", key]
+            self.assertEqual(item.keys(), alone["macos-arm64"].keys())
+            self.assertEqual(item["files"], samples.identities(files))
+            for size in "downloadBytes", "installedBytes", "shellBytes", "contentBytes", "textureBytes":
+                self.assertEqual(item[size], alone[key][size])
+
+    def test_light_counts_no_texture_and_stages_like_other_macs(self):
+        key = "macos-arm64-light"
+        self.export("sunskip", 1, "macos-arm64", SUNSKIP)  # Another player's install is not the previous one.
+        self.export("sunskip", 2, key, light.LIGHT, b"old" * 50)
+        self.assertIsNone(self.report("--version", "2")[1]["sunskip", key]["previous"])
+        new = self.export("sunskip", 3, key, light.LIGHT, b"new" * 90)
+        item = self.report("--version", "3")[1]["sunskip", key]
+        self.assertEqual((item["textures"], item["textureBytes"], item["over"]), ([], 0, []))
+        self.assertGreater(item["installedBytes"], light.ATLAS)
+        self.assertEqual(item["previous"], {"version": 2, "installedBytes": item["installedBytes"] - 120})
+        self.assertEqual(item["stagingBytes"], item["installedBytes"] * 2 - 120 + len(new))
+        self.assertIn("atlas.r8, 129.0 KiB already counted as installed", self.run_report("--version", "3").stdout)
+
+    def test_light_refuses_the_wrong_player_or_memory(self):
+        key = "macos-arm64-light"
+        folder = self.root / "sunskip/v1"
+        for changes, reason in (
+                ({"player": "blood"}, "disagrees with the player"),
+                ({"files": []}, "disagrees with Sunskip.zip on files"),
+                ({"memory": None}, "no valid memory budget"),
+                ({"memory": {**MEMORY, "namedLimitBytes": "1"}}, "no valid memory budget"),
+                ({"memory": {**MEMORY, "buffers": {**BUFFERS, "module": 1}}}, "memory disagrees with the game files"),
+                ({"memory": {**MEMORY, "namedBytes": 1}}, "does not add up"),
+                ({"memory": {**MEMORY, "namedLimitBytes": MEMORY["namedBytes"] - 1}}, "does not add up")):
+            with self.subTest(changes=changes):
+                self.export("sunskip", 1, key, light.LIGHT, changes=changes)
+                self.refuse(reason)
+        (folder / key / "Sunskip.zip").write_bytes(light.app(light.LIGHT, label="blood"))
+        self.refuse("RendPlayer 'blood', expected 'light'")
+        (folder / key / "Sunskip.zip").write_bytes(light.app(light.USUAL))
+        self.refuse("unexpected")
+        self.export("sunskip", 1, key, light.LIGHT)
+        (folder / key).rename(folder / "macos-arm64")
+        self.refuse("unexpected")
+        (folder / "macos-arm64").rename(folder / "macos-x64-light")
+        self.refuse("macos-x64-light: not an export target")
 
     def test_measures_every_target(self):
         keys = "web", "macos-arm64", "linux-x64", "windows-x64", "android-arm64", "ios-arm64", "ios-simulator-arm64"

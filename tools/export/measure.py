@@ -150,7 +150,7 @@ def check_entry(entry, seen):
 
 def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
-    light = bool(player) and player[2:] == ["light"]
+    light = bool(player) and len(player) == 3 and player[2] == "light"
     required, names = (LIGHT_FILES, LIGHT_FILES) if light else (REQUIRED, GAME_FILES)
     seen, folders, contents = set(), set(), {}
     expanded = content = 0
