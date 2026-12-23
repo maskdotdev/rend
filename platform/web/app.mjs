@@ -3,6 +3,7 @@ import { start } from './host.mjs'
 const notice = document.querySelector('#notice')
 const loading = document.querySelector('#loading')
 let key, app
+let serial = 0
 
 function warn(message = '') {
   notice.textContent = message
@@ -14,7 +15,7 @@ async function acknowledge(message, session = key) {
   try {
     const response = await fetch('/ack/' + session, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(message), redirect: 'error',
+      body: JSON.stringify({ ...message, serial: ++serial }), redirect: 'error',
     })
     await response.arrayBuffer()
   } catch {

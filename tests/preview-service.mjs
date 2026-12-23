@@ -196,6 +196,19 @@ test('only the pending request can be acknowledged', async t => {
   assert.deepEqual(sent.map(m => m.id), [1, 2])
 })
 
+test('out-of-order browser posts preserve both current state and the exact requested frame', async () => {
+  const target = new Target('web', () => {}, () => {})
+  const load = target.request('load', A)
+  target.receive(frame(1, A.revision, { serial: 1 }))
+  await load
+  const capture = target.request('call', {})
+  target.receive(frame(0, A.revision, { serial: 4, hash: 40 }))
+  target.receive(frame(0, A.revision, { serial: 3, hash: 30 }))
+  target.receive(frame(2, A.revision, { serial: 2, hash: 20 }))
+  assert.equal((await capture).hash, 20)
+  assert.equal(target.latest.hash, 40)
+})
+
 test('a load rejects other revisions, host errors and malformed receipts', async t => {
   useTimers(t)
   const host = attach('web')

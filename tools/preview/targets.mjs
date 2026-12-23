@@ -8,6 +8,7 @@ import { once } from 'node:events'
 export class Target {
   #pending
   #sequence = 0
+  #lastSerial = 0
   #closed = false
 
   constructor(name, send, dispose) {
@@ -35,9 +36,15 @@ export class Target {
         pending.reject(new Error('The presented revision did not match the requested build.'))
         return
       }
-      this.latest = { type: 'frame', name: this.name, state, revision, paused, hash, draws, activated, command }
+      const frame = { type: 'frame', name: this.name, state, revision, paused, hash, draws, activated, command }
+      // A browser posts receipts over independent HTTP connections. An older
+      // press must never supersede its release, even on the same paused tick.
+      if (message.serial === undefined || (Number.isSafeInteger(message.serial) && message.serial > this.#lastSerial)) {
+        if (message.serial !== undefined) this.#lastSerial = message.serial
+        this.latest = frame
+      }
       if (solicited) {
-        pending.resolve({ ...this.latest, id: message.id, png: message.png })
+        pending.resolve({ ...frame, id: message.id, png: message.png })
       }
     } else if (solicited) {
       pending.reject(new Error(String(message.error || 'Invalid frame receipt').slice(0, 2048)))
