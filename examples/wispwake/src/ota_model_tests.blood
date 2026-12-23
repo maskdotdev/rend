@@ -1,0 +1,403 @@
+namespace wispwake
+
+// Every order in which offers, downloads, an install and a crash can meet one saved game.
+//
+// The game is live: each start, trial and touch is a real `simulate` call on checkpoint words.
+// The installer, its disk and the signed offers are modelled. Each disk action is one atomic
+// write, and a crash may follow any of them. A signature is taken as already checked.
+//
+// Release 1 ships with the app. Even releases carry new content that saves under schema 2. Odd
+// ones authorize the first content again, so release 3 withdraws release 2 under a higher number.
+
+/// Far above the real space. A change that outgrows it fails instead of running on.
+priv const OTA_STATES_MAX: u64 = 50000
+priv const OTA_NEWEST: u32 = 3
+/// A press, then its release. An update may arrive between the two.
+priv const OTA_TOUCHES: u32 = 2
+
+/// A whole package and the save that belongs to it.
+@derive(Eq, Hash)
+priv struct OtaPack { seq: u32 = 0, parts: [u32; 2] = [0; 2], save: [u32; 32] = [0; 32] }
+
+/// What a crash leaves. `open` means the newest offer may still be tried, and it is tried once.
+/// A start loads the candidate if `installed` is set, unless `trial` tells it to undo that.
+@derive(Eq, Hash)
+priv struct OtaDisk {
+    high: u32 = 1, open: bool = false, staged: [u32; 2] = [0; 2], confirmed: OtaPack,
+    candidate: OtaPack = OtaPack {}, installed: bool = false, trial: u32 = 0, receipt: u32 = 0
+}
+
+@derive(Copy, Eq, Hash)
+priv enum OtaPhase { Off, Playing, Begun, Installed, Trying }
+
+/// The same game on a device that never updates, and what really happened. The installer never reads it.
+@derive(Eq, Hash)
+priv struct OtaTruth {
+    game: [u32; 32], saved: [u32; 32], touches: u32 = 0, top: u32 = 1, shown: u32 = 1,
+    accepted: bool = true, receipted: bool = true, newest: bool = true
+}
+
+/// `seq` and `game` are in memory: the release that is running, and its unsaved play.
+@derive(Eq, Hash)
+priv struct OtaDevice {
+    disk: OtaDisk, phase: OtaPhase = OtaPhase.Playing, seq: u32 = 1, game: [u32; 32], truth: OtaTruth
+}
+
+@derive(Copy, Eq)
+priv enum OtaAct {
+    Offer { seq: u32 },
+    /// A download of one part, which a confused mirror may take from another release.
+    Fetch { part: u64, seq: u32 },
+    Begin, Install, FailMigration, Launch, Receipt, Confirm, RollBack,
+    Touch { ticks: u32, operation: u32, x: u32, pointer: u32 },
+    Save, Crash, Start,
+}
+
+/// Planted bugs in the installer.
+@derive(Copy, Eq)
+priv enum OtaSlip {
+    None, ForgetsOffers, TakesAnyPart, InstallsBeforeRecord, SkipsRecovery, MigratesInPlace,
+    SkipsMigration, DropsUnsavedPlay, PlaysDuringTrial, ConfirmsUnseen, ConfirmsWithdrawn,
+}
+
+@derive(Copy)
+priv struct OtaRules { slip: OtaSlip }
+
+/// The content a release authorizes. It is also the schema that content saves under.
+priv fn ota_content(seq: u32) -> u32 { if seq % 2 == 1 { 1 } else { 2 } }
+
+priv fn ota_save_as(words: [u32; 32], schema: u32) -> [u32; 32] {
+    let out = words
+    out[0] = schema
+    out
+}
+
+/// One real call. The new content swaps the two schema numbers, so the real game refuses either
+/// content the other one's save.
+priv fn ota_run(content: u32, words: [u32; 32], request: [u32; 8]) -> (u32, [u32; 32]) {
+    let input: [u32; 40] = [0; 40]
+    for i in 0..8 { input[i] = request[i] }
+    for i in 0..32 { input[i + 8] = words[i] }
+    if content == 2 { input[8] = 3 - words[0] }
+    let output: [u32; 40] = [0; 40]
+    let code = simulate(input, mut output)
+    if code != 1 { return (code, words) }
+    let next: [u32; 32] = [0; 32]
+    for i in 0..32 { next[i] = output[i] }
+    if content == 2 { next[0] = 3 - next[0] }
+    (code, next)
+}
+
+priv fn ota_device() -> OtaDevice {
+    let game = ota_run(1, [0; 32], [ABI, 0, 0, 0, 0, 0, ANY_TICK, 0]).1
+    let confirmed = OtaPack { seq: 1, parts: [1, 1], save: game }
+    OtaDevice { disk: OtaDisk { confirmed }, game, truth: OtaTruth { game, saved: game } }
+}
+
+/// Runs a package from its save. Nothing is drawn and no time passes.
+priv fn OtaDevice.open(mut d: OtaDevice, pack: OtaPack, phase: OtaPhase) {
+    let shown = ota_run(pack.parts[0], pack.save, [ABI, 0, 0, 0, 0, 0, ANY_TICK, 0])
+    if shown.0 != 1 { d.truth.accepted = false }
+    d.phase = phase
+    d.seq = pack.seq
+    d.game = shown.1
+}
+
+/// Forgets the trial and returns to the confirmed package. Its release stays closed.
+priv fn OtaDevice.roll_back(mut d: OtaDevice) {
+    d.disk.candidate = OtaPack {}
+    d.disk.installed = false
+    d.disk.trial = 0
+    d.disk.receipt = 0
+    let confirmed = d.disk.confirmed.clone()
+    d.open(confirmed, OtaPhase.Playing)
+}
+
+priv fn OtaDevice.save(mut d: OtaDevice) {
+    d.disk.confirmed.save = d.game
+    d.truth.saved = d.truth.game
+}
+
+/// One action. An action that does not apply now changes nothing.
+priv fn OtaDevice.apply(mut d: OtaDevice, act: OtaAct, slip: OtaSlip) {
+    let wanted = ota_content(d.disk.high)
+    match act {
+        .Offer { seq } => {
+            let floor = if slip == OtaSlip.ForgetsOffers { d.disk.confirmed.seq } else { d.disk.high }
+            if d.phase == OtaPhase.Off || seq <= floor { return }
+            d.disk.high = seq
+            d.disk.open = true
+            d.disk.staged = [0; 2]
+            d.truth.top = std.num.max(d.truth.top, seq)
+        },
+        .Fetch { part, seq } => {
+            let fits = ota_content(seq) == wanted || slip == OtaSlip.TakesAnyPart
+            if d.phase != OtaPhase.Off && d.disk.open && fits { d.disk.staged[part] = ota_content(seq) }
+        },
+        // The save and the trial record are one write, before anything a start could load.
+        .Begin => {
+            let whole = d.disk.staged[0] != 0 && d.disk.staged[1] != 0
+            if d.phase != OtaPhase.Playing || !d.disk.open || !whole { return }
+            if slip == OtaSlip.DropsUnsavedPlay { d.truth.saved = d.truth.game } else { d.save() }
+            d.disk.candidate = OtaPack { seq: d.disk.high, parts: d.disk.staged }
+            d.disk.staged = [0; 2]
+            d.disk.open = false
+            if slip != OtaSlip.InstallsBeforeRecord { d.disk.trial = d.disk.high }
+            d.phase = OtaPhase.Begun
+        },
+        // The migration works on a copy.
+        .Install => {
+            if d.phase != OtaPhase.Begun { return }
+            let save = d.disk.confirmed.save
+            let schema = if slip == OtaSlip.SkipsMigration { save[0] } else { d.disk.candidate.parts[0] }
+            d.disk.candidate.save = ota_save_as(save, schema)
+            if slip == OtaSlip.MigratesInPlace { d.disk.confirmed.save = d.disk.candidate.save }
+            d.disk.installed = true
+            d.phase = OtaPhase.Installed
+        },
+        .FailMigration => { if d.phase == OtaPhase.Begun { d.roll_back() } },
+        .Launch => {
+            if d.phase != OtaPhase.Installed { return }
+            d.disk.trial = d.disk.candidate.seq
+            let candidate = d.disk.candidate.clone()
+            d.open(candidate, OtaPhase.Trying)
+        },
+        .Receipt => {
+            if d.phase != OtaPhase.Trying { return }
+            d.disk.receipt = d.seq
+            d.truth.shown = d.seq
+        },
+        .Confirm => {
+            let seen = d.disk.receipt == d.disk.trial || slip == OtaSlip.ConfirmsUnseen
+            let current = d.disk.trial == d.disk.high || slip == OtaSlip.ConfirmsWithdrawn
+            if d.phase != OtaPhase.Trying || !seen || !current { return }
+            d.truth.receipted = d.truth.receipted && d.truth.shown == d.seq
+            d.truth.newest = d.truth.newest && d.truth.top == d.seq
+            d.disk.confirmed = d.disk.candidate.clone()
+            d.disk.candidate = OtaPack {}
+            d.disk.installed = false
+            d.disk.trial = 0
+            d.disk.receipt = 0
+            d.phase = OtaPhase.Playing
+        },
+        .RollBack => { if d.phase == OtaPhase.Installed || d.phase == OtaPhase.Trying { d.roll_back() } },
+        // Touches wait while an update is tried, so undoing it can lose none.
+        .Touch { ticks, operation, x, pointer } => {
+            let trying = d.phase == OtaPhase.Trying && slip == OtaSlip.PlaysDuringTrial
+            if d.phase != OtaPhase.Playing && !trying { return }
+            let request: [u32; 8] = [ABI, ticks, operation, x, 290, pointer, ANY_TICK, 0]
+            let played = ota_run(ota_content(d.seq), d.game, request)
+            let expected = ota_run(1, d.truth.game, request)
+            if played.0 != expected.0 { d.truth.accepted = false }
+            d.game = played.1
+            d.truth.game = expected.1
+            d.truth.touches += 1
+        },
+        .Save => { if d.phase == OtaPhase.Playing { d.save() } },
+        .Crash => {
+            d.phase = OtaPhase.Off
+            d.seq = 0
+            d.game = [0; 32]
+            d.truth.game = d.truth.saved
+        },
+        .Start => {
+            if d.phase != OtaPhase.Off { return }
+            if d.disk.trial != 0 && slip != OtaSlip.SkipsRecovery {
+                d.roll_back()
+                return
+            }
+            let pack = if d.disk.installed { d.disk.candidate.clone() } else { d.disk.confirmed.clone() }
+            d.open(pack, OtaPhase.Playing)
+        },
+    }
+}
+
+/// What must hold after every action.
+priv fn OtaDevice.laws(d: OtaDevice) -> [(str, bool); 8] {
+    let home = d.disk.confirmed.clone()
+    let next = d.disk.candidate.clone()
+    let content = ota_content(home.seq)
+    let whole = home.parts == [content; 2] && (next.seq == 0 || next.parts == [ota_content(next.seq); 2])
+    let running = d.phase != OtaPhase.Off
+    [
+        ("an accepted offer is never forgotten", d.disk.high == d.truth.top),
+        ("a package is one whole release", whole),
+        ("only a trial runs an unconfirmed release", !running || d.phase == OtaPhase.Trying || d.seq == home.seq),
+        ("the confirmed save fits its package", home.save[0] == content),
+        ("the game accepts every save it is given", d.truth.accepted),
+        ("no update or crash changes the game", ota_save_as(home.save, 1) == d.truth.saved &&
+            (!running || ota_save_as(d.game, 1) == d.truth.game)),
+        ("a release is confirmed after its own receipt", d.truth.receipted),
+        ("a withdrawn release is never confirmed", d.truth.newest),
+    ]
+}
+
+impl verify.Model<OtaDevice, OtaAct> for OtaRules {
+    fn init(_r: Self, mut out: Vec<OtaDevice>) { out.push(ota_device()) }
+    fn actions(_r: Self, d: OtaDevice, mut out: Vec<OtaAct>) {
+        if d.phase == OtaPhase.Off {
+            out.push(OtaAct.Start)
+            return
+        }
+        for seq in 1..=OTA_NEWEST { out.push(OtaAct.Offer { seq }) }
+        for part in 0..2u64 {
+            for seq in 1u32..=2 { out.push(OtaAct.Fetch { part, seq }) }
+        }
+        for act in [
+            OtaAct.Begin, OtaAct.Install, OtaAct.FailMigration, OtaAct.Launch, OtaAct.Receipt,
+            OtaAct.Confirm, OtaAct.RollBack, OtaAct.Save, OtaAct.Crash,
+        ] { out.push(act) }
+        if d.truth.touches < OTA_TOUCHES {
+            out.push(OtaAct.Touch { ticks: 1, operation: d.truth.touches + 1, x: TEAL_X, pointer: 7 })
+        }
+    }
+    fn step(r: Self, d: OtaDevice, act: OtaAct) -> Option<OtaDevice> {
+        let next = d.clone()
+        next.apply(act, r.slip)
+        .Some(next)
+    }
+    fn check(_r: Self, d: OtaDevice, mut broken: Vec<verify.FailureId>) {
+        for law in d.laws() {
+            if !law.1 { broken.push(verify.FailureId.invariant(law.0, verify.FailureKind.Custom("law"))) }
+        }
+    }
+}
+
+test "no order of offers, downloads and crashes breaks an install or its save" {
+    let spec = verify.spec<OtaRules, OtaDevice, OtaAct>(OtaRules { slip: OtaSlip.None })
+    let space = spec.explore(.{ name: "ota", max_states: .Some(OTA_STATES_MAX) })
+    assert space.is_exhausted()
+
+    // The laws would also hold if nothing ever happened, so look for the hard cases.
+    let seen: [bool; 7] = [false; 7]
+    for i in 0..space.states_len() {
+        let .Some(d) = space.get_cloned(i) else { return assert false }
+        let home = d.disk.confirmed.clone()
+        let off = d.phase == OtaPhase.Off
+        let cases: [bool; 7] = [
+            // A crash after the record, after the install, and after the receipt.
+            off && d.disk.trial == 2 && !d.disk.installed,
+            off && d.disk.installed && d.disk.receipt == 0,
+            off && d.disk.receipt == 2,
+            // Release 2 is withdrawn while it is on trial.
+            d.phase == OtaPhase.Trying && d.seq == 2 && d.disk.high == 3,
+            // Release 2 failed, and stays closed.
+            d.phase == OtaPhase.Playing && home.seq == 1 && d.disk.high == 2 && !d.disk.open,
+            // A press that began before release 2 is still held in it.
+            home.seq == 2 && home.save[4] == 1,
+            // Release 3 runs the first content with the point scored before it.
+            home.seq == 3 && home.parts == [1, 1] && home.save[2] == 100,
+        ]
+        for c in 0..7 { if cases[c] { seen[c] = true } }
+    }
+    for c in 0..7 { assert seen[c] }
+    // A dropped action can silently remove paths even when all surviving states pass.
+    assert space.states_len() == 846 && space.generated_edges() == 8588
+}
+
+/// The law a planted bug breaks, and the shortest play that shows it.
+priv fn ota_caught(slip: OtaSlip) -> (str, Vec<OtaAct>) {
+    let spec = verify.spec<OtaRules, OtaDevice, OtaAct>(OtaRules { slip })
+    match spec.try_explore(.{ name: "ota", max_states: .Some(OTA_STATES_MAX) }).verdict {
+        verify.Proof.Violated { id, witness: verify.Witness.Trace { steps, .. }, .. } => (id.op, steps),
+        _ => ("", []),
+    }
+}
+
+/// Offers release 2, fetches it and begins its trial, then plays the rest.
+priv fn ota_after_begin(rest: [OtaAct]) -> Vec<OtaAct> {
+    let acts = [
+        OtaAct.Offer { seq: 2 }, OtaAct.Fetch { part: 0, seq: 2 }, OtaAct.Fetch { part: 1, seq: 2 }, OtaAct.Begin,
+    ]
+    for act in rest { acts.push(act) }
+    acts
+}
+
+test "planted installer bugs are caught by their shortest play" {
+    let press = OtaAct.Touch { ticks: 1, operation: 1, x: TEAL_X, pointer: 7 }
+    assert ota_caught(OtaSlip.ForgetsOffers) ==
+        ("an accepted offer is never forgotten", [OtaAct.Offer { seq: 3 }, OtaAct.Offer { seq: 2 }])
+    assert ota_caught(OtaSlip.TakesAnyPart) == ("a package is one whole release", [
+        OtaAct.Offer { seq: 2 }, OtaAct.Fetch { part: 0, seq: 1 }, OtaAct.Fetch { part: 1, seq: 1 }, OtaAct.Begin,
+    ])
+    // Nothing on disk says that the installed release was only a trial.
+    assert ota_caught(OtaSlip.InstallsBeforeRecord) == ("only a trial runs an unconfirmed release",
+        ota_after_begin([OtaAct.Install, OtaAct.Crash, OtaAct.Start]))
+    assert ota_caught(OtaSlip.SkipsRecovery) == ("only a trial runs an unconfirmed release",
+        ota_after_begin([OtaAct.Install, OtaAct.Crash, OtaAct.Start]))
+    assert ota_caught(OtaSlip.MigratesInPlace) ==
+        ("the confirmed save fits its package", ota_after_begin([OtaAct.Install]))
+    // The real game refuses the old schema.
+    assert ota_caught(OtaSlip.SkipsMigration) ==
+        ("the game accepts every save it is given", ota_after_begin([OtaAct.Install, OtaAct.Launch]))
+    assert ota_caught(OtaSlip.DropsUnsavedPlay) == ("no update or crash changes the game", [
+        OtaAct.Offer { seq: 2 }, OtaAct.Fetch { part: 0, seq: 2 }, OtaAct.Fetch { part: 1, seq: 2 },
+        press, OtaAct.Begin,
+    ])
+    assert ota_caught(OtaSlip.PlaysDuringTrial) == ("no update or crash changes the game",
+        ota_after_begin([OtaAct.Install, OtaAct.Launch, press, OtaAct.RollBack]))
+    assert ota_caught(OtaSlip.ConfirmsUnseen) == ("a release is confirmed after its own receipt",
+        ota_after_begin([OtaAct.Install, OtaAct.Launch, OtaAct.Confirm]))
+    assert ota_caught(OtaSlip.ConfirmsWithdrawn) == ("a withdrawn release is never confirmed",
+        ota_after_begin([OtaAct.Offer { seq: 3 }, OtaAct.Install, OtaAct.Launch, OtaAct.Receipt, OtaAct.Confirm]))
+}
+
+/// Applies one action, checks every law, and draws a trial's first screen for real.
+priv fn OtaDevice.check_apply(mut d: OtaDevice, act: OtaAct) needs { std.test.Asserts } {
+    d.apply(act, OtaSlip.None)
+    for law in d.laws() { assert law.1 }
+    if act != OtaAct.Launch || d.phase != OtaPhase.Trying { return }
+    let input = Vec.with_capacity<u32>(REQUEST_WORDS)
+    for w in [ABI, 0, 0, 0, 0, 0, ANY_TICK, 0] { input.push(w) }
+    for w in ota_save_as(d.game, SCHEMA) { input.push(w) }
+    let output = Vec.with_capacity<u32>(OUTPUT_WORDS)
+    for _ in 0..OUTPUT_WORDS { output.push(0) }
+    assert play(input, mut output) == 1
+    assert output[32] >= 1
+    assert output[0..32] == d.truth.game[0..32]
+}
+
+@tag("tape")
+test "generated play through updates and crashes matches a device that never updates" (seed: u64, mut t: std.Tape) {
+    let d = ota_device()
+    let home: u32 = 1
+    for seq in 2u32..=7 {
+        for _ in 0..16 {
+            // Mostly whole taps on the wanted spirit, with help, new games and strays among them.
+            let wanted = if d.game[9] == 1 { TEAL_X } else { CORAL_X }
+            let operation: u32 = if t.pick(8) == 0 {
+                t.pick(8).to_u32()
+            } else if d.game[10] == 1 {
+                7
+            } else if d.game[4] == 0 {
+                1
+            } else {
+                2
+            }
+            let x = if t.pick(8) == 0 { 480 } else { wanted }
+            d.check_apply(OtaAct.Touch { ticks: t.pick(9).to_u32(), operation, x, pointer: 7 })
+            if t.pick(8) == 0 { d.check_apply(OtaAct.Save) }
+        }
+        let first = t.pick(2)
+        let install = [
+            OtaAct.Offer { seq }, OtaAct.Fetch { part: first, seq }, OtaAct.Fetch { part: 1 - first, seq },
+            OtaAct.Begin, OtaAct.Install, OtaAct.Launch, OtaAct.Receipt, OtaAct.Confirm,
+        ]
+        // Half of the installs finish. The others stop after any number of steps.
+        let steps = if t.pick(2) == 0 { install.len() } else { t.pick(install.len()) }
+        for i in 0..steps {
+            // An old offer, or a part of the other content, must change nothing.
+            let before = d.clone()
+            d.check_apply(OtaAct.Offer { seq: 1 + t.pick(d.disk.high.to_u64()).to_u32() })
+            d.check_apply(OtaAct.Fetch { part: t.pick(2), seq: d.disk.high + 1 })
+            assert d == before
+            d.check_apply(install[i])
+        }
+        if steps == install.len() { home = seq }
+        if steps < install.len() || t.pick(2) == 0 {
+            d.check_apply(OtaAct.Crash)
+            d.check_apply(OtaAct.Start)
+        }
+        assert d.phase == OtaPhase.Playing && d.disk.confirmed.seq == home && d.disk.high >= home
+    }
+}
