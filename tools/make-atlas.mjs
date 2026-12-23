@@ -1,8 +1,8 @@
 // Draws the Wispwake sprite atlas (RGBA8 PNG) and app icon (opaque RGB8 PNG).
 //
-//   node tools/make-atlas.mjs [atlas.png [icon.png]]
+//   node tools/make-atlas.mjs [atlas.png [icon.png [favicon.png]]]
 //
-// Without paths it writes both files in examples/wispwake/assets. With paths it
+// Without paths it writes all three files in examples/wispwake/assets. With paths it
 // writes only the files named.
 //
 // Foxes are painted on a 64 x 64 grid and icons on a 16 x 16 grid, then every
@@ -1065,7 +1065,7 @@ function banded(bands) {
   };
 }
 
-function drawAppIcon() {
+function drawAppIcon(scale = APP_ICON_SCALE) {
   const icon = createSprite(APP_ICON_SIZE);
   paint(icon, () => true, banded(DUSK));
   paint(icon, polygon([0, 42], [4, 41], [12, 44], [24, 44], [24, 47], [0, 47]), HILLS);
@@ -1088,8 +1088,9 @@ function drawAppIcon() {
   inkSilhouette(face, WATER.line);
   blit(icon, face, -8, 7, 1);
 
-  const enlarged = createSprite(APP_ICON_SIZE * APP_ICON_SCALE);
-  blit(enlarged, icon, 0, 0, APP_ICON_SCALE);
+  if (scale === 1) return icon;
+  const enlarged = createSprite(APP_ICON_SIZE * scale);
+  blit(enlarged, icon, 0, 0, scale);
   return enlarged;
 }
 
@@ -1151,6 +1152,7 @@ function writePng(path, sprite) {
 
 const asset = (name) => fileURLToPath(new URL(`../examples/wispwake/assets/${name}`, import.meta.url));
 const paths = process.argv.slice(2);
-const [atlasPath, iconPath] = paths.length > 0 ? paths : [asset("atlas.png"), asset("icon.png")];
+const [atlasPath, iconPath, faviconPath] = paths.length ? paths : ["atlas.png", "icon.png", "favicon.png"].map(asset);
 writePng(atlasPath, drawAtlas());
 if (iconPath) writePng(iconPath, drawAppIcon());
+if (faviconPath) writePng(faviconPath, drawAppIcon(1));

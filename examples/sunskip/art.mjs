@@ -46,7 +46,11 @@ for (const [x, y, width, height, sprite] of CELLS) {
 
 const assets = new URL("./assets/", import.meta.url);
 mkdirSync(assets, { recursive: true });
-for (const [name, png] of [["atlas.png", encodePng(atlas)], ["icon.png", encodePng(drawIcon(), { opaque: true })]]) {
+for (const [name, png] of [
+  ["atlas.png", encodePng(atlas)],
+  ["icon.png", encodePng(drawIcon(), { opaque: true })],
+  ["favicon.png", encodePng(drawIcon(1), { opaque: true })],
+]) {
   const file = fileURLToPath(new URL(name, assets));
   writeFileSync(file, png);
   console.log(`${file} ${png.length} bytes`);

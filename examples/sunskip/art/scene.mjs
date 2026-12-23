@@ -243,7 +243,7 @@ export function drawSand() {
 
 // 128 x 128 pixels, enlarged eightfold. The bird stays inside the central
 // circle, so a round crop only trims scenery.
-export function drawIcon() {
+export function drawIcon(scale = 8) {
   const view = createCanvas(128, 128);
   const sun = { x: 74, y: 52, r: 36 };
   const horizon = 84;
@@ -278,7 +278,8 @@ export function drawIcon() {
   paint(view, ellipse(63, 112, 27, 3.2), 0xb06a72);
   blit(view, drawBird("stride", 3), 15, 16);
 
-  const icon = createCanvas(1024, 1024);
-  blit(icon, view, 0, 0, 8);
+  if (scale === 1) return view;
+  const icon = createCanvas(view.width * scale, view.height * scale);
+  blit(icon, view, 0, 0, scale);
   return icon;
 }

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 export function web(game, version, output, run) {
@@ -7,7 +7,8 @@ export function web(game, version, output, run) {
   run("bun", ["--no-env-file", "build", "platform/export/boot.mjs", "--target=browser", "--format=iife",
     "--minify", "--outfile", script])
   const code = readFileSync(script, "utf8").replace(/<\/script/gi, "<\\/script")
-  const icon = readFileSync(join(bundle, "icon.png"), "base64")
+  const favicon = join(game.home, "assets/favicon.png")
+  const icon = readFileSync(existsSync(favicon) ? favicon : join(bundle, "icon.png"), "base64")
   const config = JSON.stringify({ id, version, arcade, sprites, material })
   const data = Object.fromEntries(Object.entries(files).map(([key, bytes]) => [key, bytes.toString("base64")]))
   writeFileSync(output, `<!doctype html>
