@@ -91,6 +91,12 @@ class Measure(unittest.TestCase):
         shell, folder = SHELLS[target]
         return self.pack([*shell.items(), *((folder + name, data) for name, data in game.items()), *extra])
 
+    def test_an_intact_game_folder_alone_cannot_pass_as_a_player(self):
+        self.artifact.write_bytes(self.pack([("game/" + key, data) for key, data in SUNSKIP.items()]))
+        done = self.run_measure("linux", self.artifact, "--player", "x64", "Sunskip")
+        self.assertEqual((done.returncode, done.stdout), (1, ""))
+        self.assertIn("there is no 'Sunskip'", done.stderr)
+
     def test_archives_report_the_same_game_on_every_target(self):
         for target, (shell, _) in SHELLS.items():
             for game in SUNSKIP, WISPWAKE:

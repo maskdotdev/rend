@@ -1,0 +1,103 @@
+"""Check that a finished export holds a player its target can start, built for the right processor.
+
+Reads only headers and Info.plist, straight from the archive. Does not check signatures, minimum OS
+versions or linked libraries.
+"""
+import plistlib
+import re
+import struct
+from xml.parsers.expat import ExpatError
+
+# How each executable format numbers its processors.
+ELF = {183: "arm64", 62: "x64"}
+PE = {0xAA64: "arm64", 0x8664: "x64"}
+MACH_O = {0x0100000C: "arm64", 0x01000007: "x64"}
+APPLE = {"macos": "MacOSX", "ios": "iPhoneOS", "ios-simulator": "iPhoneSimulator"}
+
+
+def require(passed, message):
+    if not passed:
+        raise ValueError(message)
+
+
+def read(archive, name, size=-1):
+    try:
+        with archive.open(name) as file:
+            return file.read(size)
+    except KeyError:
+        raise ValueError(f"the player is incomplete, there is no {name!r}") from None
+
+
+def check_cpu(name, numbers, number, arch):
+    found = numbers.get(number, f"processor {number:#x}")
+    require(found == arch, f"{name!r} is built for {found}, expected {arch}")
+
+
+def check_mode(archive, name):
+    # Unpacking restores the Unix mode, which ZIP keeps in the high half of the attributes.
+    require(archive.getinfo(name).external_attr >> 16 & 0o100, f"{name!r} has no executable permission")
+
+
+def check_elf(archive, name, arch, shared):
+    header = read(archive, name, 64)
+    require(len(header) == 64 and header[:6] == b"\x7fELF\2\1", f"{name!r} is not a 64-bit ELF file")
+    kind, number, entry = struct.unpack_from("<HH4xQ", header, 16)
+    check_cpu(name, ELF, number, arch)
+    # A position independent program has the type of a shared library, but also an entry point.
+    if shared:
+        require(kind == 3, f"{name!r} is not a shared library")
+    else:
+        require(kind in (2, 3) and entry, f"{name!r} is not an executable")
+
+
+def check_pe(archive, name, arch):
+    header = read(archive, name, 4096)
+    start = int.from_bytes(header[60:64], "little")
+    pe = header[start:start + 26]
+    require(header[:2] == b"MZ" and len(pe) == 26 and pe[:4] == b"PE\0\0", f"{name!r} is not a Windows executable")
+    number, flags, magic = struct.unpack_from("<H16xHH", pe, 4)
+    check_cpu(name, PE, number, arch)
+    require(magic == 0x20B, f"{name!r} is not PE32+")
+    require(flags & 0x2002 == 2, f"{name!r} is a DLL or was not fully linked")
+
+
+def check_apple(archive, target, arch, title):
+    contents = f"{title}.app/" + ("Contents/" if target == "macos" else "")
+    name = contents + ("MacOS/" if target == "macos" else "") + title
+    header = read(archive, name, 32)
+    require(len(header) == 32 and header[:4] == b"\xcf\xfa\xed\xfe",
+            f"{name!r} is not a 64-bit Mach-O file for one processor")
+    number, kind = struct.unpack_from("<I4xI", header, 4)
+    check_cpu(name, MACH_O, number, arch)
+    require(kind == 2, f"{name!r} is not an executable")
+    check_mode(archive, name)
+
+    plist = contents + "Info.plist"
+    data = read(archive, plist)
+    try:
+        info = plistlib.loads(data)
+    except (ExpatError, ValueError) as error:
+        raise ValueError(f"{plist!r} is not a property list: {error}") from None
+    require(isinstance(info, dict), f"{plist!r} is not a dictionary")
+    for key, expected in ("CFBundleExecutable", title), ("CFBundleSupportedPlatforms", [APPLE[target]]):
+        require(info.get(key) == expected, f"{plist!r} has {key} {info.get(key)!r}, expected {expected!r}")
+
+
+def check_player(archive, target, arch, title):
+    """Raise ValueError unless the open ZipFile holds the player ./rend export builds for target and arch."""
+    require(arch in ("arm64", "x64"), f"unknown architecture {arch!r}, expected arm64 or x64")
+    if target in ("ios", "ios-simulator", "android"):
+        require(arch == "arm64", f"{target} exports require arm64")
+    if target in APPLE:
+        check_apple(archive, target, arch, title)
+    elif target == "linux":
+        check_elf(archive, title, arch, shared=False)
+        check_mode(archive, title)
+    elif target == "windows":
+        check_pe(archive, title + ".exe", arch)
+    elif target == "android":
+        for name in "libmain.so", "libSDL3.so":
+            check_elf(archive, "lib/arm64-v8a/" + name, arch, shared=True)
+        require(re.fullmatch(rb"dex\n\d{3}\0", read(archive, "classes.dex", 8)), "'classes.dex' is not Android bytecode")
+    else:
+        raise ValueError(f"{target!r} has no native player")

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure one exported game and identify the game files inside it.
 
-  python3 tools/export/measure.py TARGET ARTIFACT
+  python3 tools/export/measure.py TARGET ARTIFACT [--player ARCH TITLE]
 
 ARTIFACT is index.html for web, an APK for android, and otherwise a ZIP of the .app or of the
 executable beside its game/ folder. Prints one JSON object:
@@ -116,7 +116,7 @@ def check_entry(entry, seen):
             f"{name!r} uses compression method {entry.compress_type}, expected stored or deflate")
 
 
-def measure_archive(target, data, payload_out=None):
+def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
     seen, folders, contents = set(), set(), {}
     expanded = content = 0
@@ -137,6 +137,9 @@ def measure_archive(target, data, payload_out=None):
             if file in GAME_FILES:
                 contents[file] = unpacked
                 content += entry.compress_size
+        if player:
+            from player import check_player
+            check_player(archive, target, *player)
     require(android == ("androidmanifest.xml" in seen),
             "no AndroidManifest.xml, so this is not an APK" if android else f"this is an APK, not a {target} export")
     require(len(folders) == 1, f"expected one game folder, found {', '.join(sorted(folders)) or 'none'}")
@@ -157,12 +160,18 @@ def main():
     parser = argparse.ArgumentParser(description="Measure one exported game and identify its game files.")
     parser.add_argument("target", choices=("web", *LAYOUTS))
     parser.add_argument("artifact", type=pathlib.Path)
+    parser.add_argument("--player", nargs=2, metavar=("ARCH", "TITLE"),
+                        help="Also check the packaged native player and processor.")
     parser.add_argument("--with-wasm", action="store_true", help="Include the packed game module as base64")
     options = parser.parse_args()
     try:
         data = options.artifact.read_bytes()
         files = {} if options.with_wasm else None
-        result = measure_web(data, files) if options.target == "web" else measure_archive(options.target, data, files)
+        if options.target == "web":
+            require(not options.player, "the web export has no native player")
+            result = measure_web(data, files)
+        else:
+            result = measure_archive(options.target, data, files, options.player)
         if files is not None:
             result["wasm"] = base64.b64encode(files["game.wasm"]).decode("ascii")
     except (OSError, EOFError, RuntimeError, ValueError, zipfile.BadZipFile, zlib.error) as error:
@@ -171,4 +180,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
     main()

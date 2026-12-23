@@ -174,6 +174,9 @@ test("check replays the delivered page without a compiler", () => {
   const report = JSON.parse(passes(["export", "check", "sunskip", "--runs", "3", "--json"], noCompiler))
   assert.partialDeepStrictEqual(report, { game: "sunskip", version: 1, play: { runs: 3, score: 2, best: 2 } })
   assert.deepEqual(report.results.map(r => [r.target, r.sha256]), [["web", shipped.exports[0].sha256]])
+  const { downloadBytes, compressedBytes } = shipped.exports[0]
+  assert.partialDeepStrictEqual(report.results[0], { downloadBytes, compressedBytes })
+  assert.ok(downloadBytes > compressedBytes)
   fails(["export", "check", "sunskip", "--version", "9"], /No exports in .+v9/)
 })
 
@@ -184,8 +187,12 @@ test("check refuses a changed page and a receipt for anything else", () => {
   edited(join(game, "export.json"), set({ id: "org.rend.other" }), refuses(/Unexpected receipt/))
   for (const [fields, message] of [
     [{ id: "org.rend.wispwake" }, /Unexpected receipt/], [{ version: 2 }, /Unexpected receipt/],
-    [{ target: "linux" }, /Unexpected receipt/], [{ shellBytes: 1 }, /web shellBytes differs/], [{ files: [] }, /web files differs/],
+    [{ target: "linux" }, /Unexpected receipt/], [{ arch: "x64" }, /web player .* does not match/],
+    [{ shellBytes: 1 }, /web shellBytes differs/], [{ files: [] }, /web files differs/],
   ]) edited(receipt, set(fields), refuses(message))
+  // Even when an incorrect download is hashed again, its embedded identity must agree.
+  edited(artifact, rule("org.rend.sunskip", "org.rend.someone"), () =>
+    edited(receipt, set({ sha256: sha256(readFileSync(artifact)) }), refuses(/web player .* does not match/)))
 })
 
 test("an export replaces only its own untouched output", () => {

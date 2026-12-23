@@ -6,7 +6,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { buildGame, readProject, sha256 } from "./project.mjs"
-import { verify } from "./verify.mjs"
+import { inspect, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
 const help = `Usage  ./rend export GAME [options]
@@ -106,18 +106,6 @@ function native(game, { name, key, arch }, version, stage, artifact) {
   else run("zip", ["-q", "-9", "-X", "-r", artifact, "."], { ZIPOPT: "", COPYFILE_DISABLE: "1" }, out)
 }
 
-function measure(game, name, artifact) {
-  const sizes = JSON.parse(run("python3", ["tools/export/measure.py", name, artifact]))
-  if (sizes.files.length !== Object.keys(game.files).length ||
-      sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
-    throw Error(`${name} changed the game files during packaging`)
-  }
-  const shellLimit = (name === "web" ? 1 : 8) * MiB
-  if (sizes.shellBytes > shellLimit) throw Error(`${name} shell exceeds its ${shellLimit} byte budget`)
-  if (sizes.contentBytes > 8 * MiB) throw Error(`${name} content exceeds its 8 MiB budget`)
-  return sizes
-}
-
 function pack(game, platform, { out, version }) {
   const { name, arch, key } = platform
   const folder = join(out, game.name, "v" + version, key)
@@ -137,10 +125,14 @@ function pack(game, platform, { out, version }) {
     const temp = join(stage, filename)
     if (name === "web") web(game, version, temp, run)
     else native(game, platform, version, stage, temp)
-    const sizes = measure(game, name, temp)
+    const sizes = inspect(game, { target: name, arch, version }, temp, run)
+    if (sizes.files.length !== Object.keys(game.files).length ||
+        sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
+      throw Error(`${name} changed the game files during packaging`)
+    }
     const result = {
       format: "rend.export.1", id: game.id, version, target: name, arch, renderer: game.renderer,
-      controls: game.controls, file: filename, sha256: sha256(readFileSync(temp)), ...sizes,
+      controls: game.controls, file: filename, ...sizes,
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     renameSync(temp, artifact)
@@ -169,7 +161,9 @@ function main() {
       exports.push(result)
       if (!opts.json) {
         console.log(result.artifact)
-        console.log(`  ${result.compressedBytes.toLocaleString("en-US")} bytes compressed, including ${result.shellBytes.toLocaleString("en-US")} for the player`)
+        const bytes = n => n.toLocaleString("en-US")
+        const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
+        console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
         if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
       }
     }
