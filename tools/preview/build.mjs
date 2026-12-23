@@ -53,7 +53,7 @@ export function createBuilder({ root, dir, native, mobile = false }) {
   }
 
   return async function build(timing = {}) {
-    compiler ??= (await run(rend, ["blood-path"])).trim()
+    compiler ??= (await run(rend, ["blood-path", "--prepare"])).trim()
     toolchain ??= await run(compiler, ["--version"])
     return publishing(root, dir, gameInputs, async (inputs, stage) => {
       const assets = new Map(inputs.slice(0, ASSETS.length).map((input) => [input.path, input]))

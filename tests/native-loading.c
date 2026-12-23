@@ -2,11 +2,7 @@
 // do, and wakes for every command. It runs the host's own loop over real pipes. Drawing is a stub and
 // the dummy video driver opens no window. On macOS, adding -DSDL_PLATFORM_IOS=1 -framework
 // CoreFoundation to the second build runs the same checks on the iOS wait.
-// This file builds twice, from the repository root:
-//   cc -std=c11 -Wall -Wextra -Werror -DSTAND_IN -shared -fPIC tests/native-loading.c -o slow.dylib
-//   cc -std=c11 -Wall -Wextra -Werror -Iplatform/desktop tests/native-loading.c platform/desktop/game.c platform/desktop/frame.c \
-//      platform/desktop/io.c -o native-loading $(pkg-config --cflags --libs sdl3)   (Linux: add -ldl)
-//   ./native-loading slow.dylib [real-game.dylib]
+// Run ./tools/check-preview to build and exercise both versions.
 #define _GNU_SOURCE
 #include <stdbool.h>
 #include <stddef.h>

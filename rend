@@ -6,7 +6,7 @@
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
-#   ./rend blood-path      locate the pinned compiler for isolated workspaces
+#   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
 #
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
@@ -81,6 +81,24 @@ find_blood() {
     esac
 }
 
+# Blood validates official test dependencies even on a production build.
+# Prepare them under the same lock as the compiler. Never fetch on a request
+# for offline or frozen operation, or when launching an already built game.
+prepare_packages() (
+    [ -s "$root/package.lock" ] || exit 0
+    cd "$root"
+    "$blood" pkg fetch --frozen --offline >/dev/null 2>&1 && exit 0
+    "$blood" pkg fetch >/dev/null
+)
+
+run_blood_compiler() {
+    case " $* " in
+        *" --offline "*|*" --frozen "*|*" --help "*) ;;
+        *) prepare_packages ;;
+    esac
+    "$blood" "$@"
+}
+
 # Hashes names and contents, so additions, deletions and same-second edits all count.
 fingerprint() (
     cd "$root" || exit 1
@@ -115,6 +133,7 @@ build_if_needed() {
     # Another writer may have built this revision or edited it while we waited.
     select_cli
     [ ! -x "$cli" ] || return 0
+    prepare_packages
 
     mkdir -p "$state/bin" "$state/tmp"
     stage=$(mktemp -d "$state/tmp/build.XXXXXX")
@@ -153,14 +172,19 @@ build_if_needed() {
 find_blood
 case ${1:-} in
     blood-path)
-        [ "$#" -eq 1 ] || die 'blood-path takes no arguments'
+        case "$#:${2:-}" in
+            1:) ;;
+            2:--prepare) with_build_lock prepare_packages ;;
+            *) die 'Usage: ./rend blood-path [--prepare]' ;;
+        esac
         printf '%s\n' "$blood"
         ;;
     blood)
         shift
         cd "$root"
         case ${1:-} in
-            build|test|check|lint|bench|pkg) with_build_lock "$blood" "$@" ;;
+            build|test|check|lint|bench) with_build_lock run_blood_compiler "$@" ;;
+            pkg) with_build_lock "$blood" "$@" ;;
             *) exec "$blood" "$@" ;;
         esac
         ;;
