@@ -2,7 +2,10 @@
 // Build WAMR with the fast interpreter, bulk memory and reference types. No JIT, AOT, SIMD, libc or WASI.
 // Blood uses SIMD on wasm32 by default, so build the game with BLOOD_CPU=-mno-simd128.
 #include "stage.h"
-#include <errno.h>
+#ifndef REND_PLAYER
+#define REND_STDIO
+#endif
+#include "../desktop/files.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,34 +35,12 @@ static bool fail(char *err, const char *format, ...) {
     return false;
 }
 
-#ifdef REND_PLAYER
-// An exported game may sit under any UTF-8 path or inside an Android package. SDL opens both.
-typedef SDL_IOStream File;
-static File *open_file(const char *path) { return SDL_IOFromFile(path, "rb"); }
-static const char *open_error(void) { return SDL_GetError(); }
-static int64_t file_size(File *file) { return SDL_GetIOSize(file); }
-static bool read_file(File *file, void *bytes, size_t size) { return SDL_ReadIO(file, bytes, size) == size; }
-static void close_file(File *file) { SDL_CloseIO(file); }
-#else
-// Other hosts name modules in their working directory. Their tests do not all link SDL.
-typedef FILE File;
-static File *open_file(const char *path) { return fopen(path, "rb"); }
-static const char *open_error(void) { return strerror(errno); }
-static int64_t file_size(File *file) {
-    long size = fseek(file, 0, SEEK_END) ? -1 : ftell(file);
-    rewind(file);
-    return size;
-}
-static bool read_file(File *file, void *bytes, size_t size) { return fread(bytes, 1, size, file) == size; }
-static void close_file(File *file) { fclose(file); }
-#endif
-
 // Only reads the file, so it can run on a worker. WAMR ties its trap handling to the thread that
 // starts it, and stays on the main thread.
 void *game_open(const char *path, char *err) {
-    File *file = open_file(path);
+    File *file = open_file(path, "rb");
     if (!file) {
-        fail(err, "cannot load game module: %s: %s", path, open_error());
+        fail(err, "cannot load game module: %s: %s", path, file_error());
         return NULL;
     }
     int64_t size = file_size(file);

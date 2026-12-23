@@ -102,11 +102,11 @@ static const char *packet_fault(const uint32_t *p) {
 static bool validate(const uint32_t *input, const uint32_t *frame, char *err) {
 #ifdef REND_SPRITES
     const Bound *bounds = sprite_bounds;
-    size_t count = SDL_arraysize(sprite_bounds);
+    size_t count = REND_COUNT(sprite_bounds);
 #else
     bool dynamic = dynamic_stage(frame);
     const Bound *bounds = dynamic ? dynamic_bounds : fixed_bounds;
-    size_t count = dynamic ? SDL_arraysize(dynamic_bounds) : SDL_arraysize(fixed_bounds);
+    size_t count = dynamic ? REND_COUNT(dynamic_bounds) : REND_COUNT(fixed_bounds);
 #endif
     for (size_t i = 0; i < count; i++) {
         uint32_t value = frame[bounds[i].word];

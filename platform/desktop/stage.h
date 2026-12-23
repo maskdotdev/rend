@@ -3,7 +3,15 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#ifdef REND_NATIVE // The native player has no SDL.
+typedef struct { int x, y; } StagePoint;
+typedef struct { int x, y, w, h; } StageRect;
+#else
 #include <SDL3/SDL.h>
+typedef SDL_Point StagePoint;
+typedef SDL_Rect StageRect;
+#endif
+#define REND_COUNT(array) (sizeof(array) / sizeof *(array))
 #define REND_INPUT 40u
 #define REND_WORDS 12328u
 #define REND_STATE 32u
@@ -22,19 +30,20 @@
 static inline bool dynamic_stage(const uint32_t *frame) { return frame[0] == DYNAMIC_SCHEMA; }
 
 // The logical size of an accepted frame, as width and height.
-static inline SDL_Point frame_stage(const uint32_t *frame) {
-    if (!dynamic_stage(frame)) return (SDL_Point){STAGE_W, STAGE_H};
-    return (SDL_Point){(int)frame[STAGE_W_WORD], (int)frame[STAGE_H_WORD]};
+static inline StagePoint frame_stage(const uint32_t *frame) {
+    if (!dynamic_stage(frame)) return (StagePoint){STAGE_W, STAGE_H};
+    return (StagePoint){(int)frame[STAGE_W_WORD], (int)frame[STAGE_H_WORD]};
 }
 
 // The top and left margins round down on both input and output. Coordinates
 // are framebuffer pixels, even when SDL reports mouse locations in points.
-static inline SDL_Rect stage_viewport(SDL_Point stage, int width, int height) {
+static inline StageRect stage_viewport(StagePoint stage, int width, int height) {
     int w = width, h = height;
-    if ((int64_t)width * stage.y > (int64_t)height * stage.x)
-        w = SDL_max(1, (int)((int64_t)height * stage.x / stage.y));
-    else h = SDL_max(1, (int)((int64_t)width * stage.y / stage.x));
-    return (SDL_Rect){(width - w) / 2, (height - h) / 2, w, h};
+    bool wide = (int64_t)width * stage.y > (int64_t)height * stage.x;
+    int *fit = wide ? &w : &h;
+    *fit = (int)(wide ? (int64_t)height * stage.x / stage.y : (int64_t)width * stage.y / stage.x);
+    if (*fit < 1) *fit = 1;
+    return (StageRect){(width - w) / 2, (height - h) / 2, w, h};
 }
 
 // Paths are UTF-8 relative to the working directory.

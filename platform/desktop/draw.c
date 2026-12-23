@@ -3,8 +3,16 @@
 // REND_PLAYER builds an exported game, which takes no captures. REND_SPRITES also leaves out the lake,
 // the time and the material, for games that draw only with engine/shaders/sprites.vert and sprites.frag.
 #include "stage.h"
+#include "files.h"
 #include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#ifdef REND_NATIVE
+#include "../native/macos/image.h"
+#include <OpenGL/OpenGL.h>
+#endif
 #if defined(REND_MOBILE) && defined(__APPLE__)
 #define GLES_SILENCE_DEPRECATION
 #include <OpenGLES/ES3/gl.h>
@@ -25,7 +33,6 @@ static PFNGLUNIFORM2FPROC glUniform2f; // Not in that header's list, so renderer
     defined(PNG_WRITE_FILTER_SUPPORTED) && defined(PNG_WRITE_CUSTOMIZE_COMPRESSION_SUPPORTED)
 #define REND_FAST_PNG
 #include <errno.h>
-#include <stdio.h>
 #include <zlib.h>
 #endif
 #endif
@@ -71,7 +78,7 @@ struct Renderer {
     Revision active, staged;
     bool previewing; // Draws use staged. Active is intact, but not bound.
     GLuint vertex_array, buffer;
-    Uint32 max_image;
+    uint32_t max_image;
 };
 
 typedef struct {
@@ -96,11 +103,11 @@ static const Input uniforms[] = {
     {"uStage", GL_FLOAT_VEC2, false}}; // Whether it belongs depends on the game. See renderer_draw.
 #endif
 
-static bool SDL_PRINTF_VARARG_FUNC(2) fail(char *err, const char *format, ...) {
+__attribute__((format(printf, 2, 3))) static bool fail(char *err, const char *format, ...) {
     if (err) {
         va_list args;
         va_start(args, format);
-        SDL_vsnprintf(err, REND_ERROR, format, args);
+        vsnprintf(err, REND_ERROR, format, args);
         va_end(args);
     }
     return false;
@@ -111,38 +118,51 @@ static void clear_gl_errors(void) {
     for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; i++) {}
 }
 
-static SDL_IOStream *open_file(const char *path, const char *mode) {
-#if defined(REND_MOBILE) && !defined(REND_PLAYER)
-    // SDL may redirect relative paths to platform-specific directories.
-    char *directory = SDL_GetCurrentDirectory(), *full = NULL; // Ends in a slash.
-    if (directory) SDL_asprintf(&full, "%s%s", directory, path);
-    SDL_IOStream *io = full ? SDL_IOFromFile(full, mode) : NULL;
-    SDL_free(full);
-    SDL_free(directory);
-    return io;
-#else
-    return SDL_IOFromFile(path, mode); // An Android player's relative paths name packaged assets.
-#endif
+// Files, images and the current context come from macOS in the native player and from SDL elsewhere.
+#ifdef REND_NATIVE
+static Image *decode_image(File *file, const char *path, char *err) {
+    (void)file; // Only its header was needed.
+    Image *image = image_load(path);
+    if (!image) fail(err, "%s: could not decode it as an 8-bit RGBA PNG", path);
+    return image;
 }
 
+static bool has_context(void) { return CGLGetCurrentContext(); }
+#else
+typedef SDL_Surface Image;
+static Image *decode_image(File *file, const char *path, char *err) {
+    SDL_Surface *image = SDL_SeekIO(file, 0, SDL_IO_SEEK_SET) == 0 ? SDL_LoadPNG_IO(file, false) : NULL;
+    if (image && image->format != SDL_PIXELFORMAT_RGBA32) {
+        SDL_Surface *decoded = image;
+        image = SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32);
+        SDL_DestroySurface(decoded);
+    }
+    if (!image) fail(err, "%s: %s", path, SDL_GetError());
+    return image;
+}
+static void image_free(Image *image) { SDL_DestroySurface(image); }
+
+static bool has_context(void) { return SDL_GL_GetCurrentContext(); }
+#endif
+
 static char *read_shader(const char *path, GLint *length, char *err) {
-    SDL_IOStream *io = open_file(path, "rb");
-    if (!io) {
-        fail(err, "%s: %s", path, SDL_GetError());
+    File *file = open_file(path, "rb");
+    if (!file) {
+        fail(err, "%s: %s", path, file_error());
         return NULL;
     }
-    Sint64 size = SDL_GetIOSize(io);
+    int64_t size = file_size(file);
     char *source = NULL;
     if (size < 1 || size > MAX_SHADER_BYTES) {
         fail(err, "%s: shader must be 1 to %d bytes", path, MAX_SHADER_BYTES);
-    } else if (!(source = SDL_malloc((size_t)size))) {
+    } else if (!(source = malloc((size_t)size))) {
         fail(err, "%s: out of memory", path);
-    } else if (SDL_ReadIO(io, source, (size_t)size) != (size_t)size) {
+    } else if (!read_file(file, source, (size_t)size)) {
         fail(err, "%s: could not read the whole shader", path);
-        SDL_free(source);
+        free(source);
         source = NULL;
     }
-    SDL_CloseIO(io);
+    close_file(file);
     *length = (GLint)size;
     return source;
 }
@@ -155,7 +175,7 @@ static GLuint compile_shader(GLenum stage, const char *path, char *err) {
     const GLint lengths[] = {-1, length};
     GLuint shader = glCreateShader(stage);
     glShaderSource(shader, 2, parts, lengths);
-    SDL_free(source);
+    free(source);
     glCompileShader(shader);
     GLint compiled = GL_FALSE;
     glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
@@ -197,7 +217,7 @@ static bool link_program(Revision *next, char *err) {
     GLuint program = next->program = glCreateProgram();
     glAttachShader(program, next->vertex);
     glAttachShader(program, next->fragment);
-    for (GLuint i = 0; i < SDL_arraysize(attributes); i++) glBindAttribLocation(program, i, attributes[i].name);
+    for (GLuint i = 0; i < REND_COUNT(attributes); i++) glBindAttribLocation(program, i, attributes[i].name);
     glLinkProgram(program);
     GLint linked = GL_FALSE;
     glGetProgramiv(program, GL_LINK_STATUS, &linked);
@@ -207,13 +227,13 @@ static bool link_program(Revision *next, char *err) {
         return fail(err, "shader link: %s", log[0] ? log : "failed");
     }
     if (!check_inputs(program, "attribute", GL_ACTIVE_ATTRIBUTES, glGetActiveAttrib, attributes,
-                      SDL_arraysize(attributes), err) ||
+                      REND_COUNT(attributes), err) ||
         !check_inputs(program, "uniform", GL_ACTIVE_UNIFORMS, glGetActiveUniform, uniforms,
-                      SDL_arraysize(uniforms), err)) {
+                      REND_COUNT(uniforms), err)) {
         return false;
     }
     // A layout qualifier in the source would override the bound location.
-    for (GLint i = 0; i < (GLint)SDL_arraysize(attributes); i++) {
+    for (GLint i = 0; i < (GLint)REND_COUNT(attributes); i++) {
         if (glGetAttribLocation(program, attributes[i].name) != i) {
             return fail(err, "shader attribute %s must use location %d", attributes[i].name, i);
         }
@@ -226,50 +246,44 @@ static bool link_program(Revision *next, char *err) {
     return true;
 }
 
-static Uint32 big_endian(const Uint8 *bytes) {
-    return (Uint32)bytes[0] << 24 | (Uint32)bytes[1] << 16 | (Uint32)bytes[2] << 8 | bytes[3];
+static uint32_t big_endian(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 | bytes[3];
 }
 
 // Reads the size from the PNG header first, so a bad file cannot cause a huge decode.
-static SDL_Surface *read_image(const char *path, bool atlas, Uint32 max_image, char *err) {
+static Image *read_image(const char *path, bool atlas, uint32_t max_image, char *err) {
     static const char signature[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
-    Uint8 header[24];
-    SDL_IOStream *io = open_file(path, "rb");
-    if (!io) {
-        fail(err, "%s: %s", path, SDL_GetError());
+    uint8_t header[24];
+    File *file = open_file(path, "rb");
+    if (!file) {
+        fail(err, "%s: %s", path, file_error());
         return NULL;
     }
-    if (SDL_ReadIO(io, header, sizeof header) != sizeof header || memcmp(header, signature, 16) != 0) {
+    if (!read_file(file, header, sizeof header) || memcmp(header, signature, 16) != 0) {
         fail(err, "%s: not a PNG image", path);
-        SDL_CloseIO(io);
+        close_file(file);
         return NULL;
     }
-    Uint32 width = big_endian(header + 16), height = big_endian(header + 20);
+    uint32_t width = big_endian(header + 16), height = big_endian(header + 20);
     if (atlas ? width != ATLAS_WIDTH || height != ATLAS_HEIGHT
               : width < 1 || height < 1 || width > max_image || height > max_image) {
         if (atlas) fail(err, "%s: atlas is %ux%u, expected %dx%d", path, width, height, ATLAS_WIDTH, ATLAS_HEIGHT);
         else fail(err, "%s: lake is %ux%u, limit is %ux%u", path, width, height, max_image, max_image);
-        SDL_CloseIO(io);
+        close_file(file);
         return NULL;
     }
-    SDL_Surface *image = SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) == 0 ? SDL_LoadPNG_IO(io, false) : NULL;
-    if (image && image->format != SDL_PIXELFORMAT_RGBA32) {
-        SDL_Surface *decoded = image;
-        image = SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32);
-        SDL_DestroySurface(decoded);
-    }
-    if (!image) fail(err, "%s: %s", path, SDL_GetError());
-    SDL_CloseIO(io);
-    if (image && ((Uint32)image->w != width || (Uint32)image->h != height)) {
+    Image *image = decode_image(file, path, err);
+    close_file(file);
+    if (image && ((uint32_t)image->w != width || (uint32_t)image->h != height)) {
         fail(err, "%s: decoded size does not match its header", path);
-        SDL_DestroySurface(image);
+        image_free(image);
         return NULL;
     }
     return image;
 }
 
-static GLuint load_texture(const char *path, bool atlas, GLint filter, Uint32 max_image, char *err) {
-    SDL_Surface *image = read_image(path, atlas, max_image, err);
+static GLuint load_texture(const char *path, bool atlas, GLint filter, uint32_t max_image, char *err) {
+    Image *image = read_image(path, atlas, max_image, err);
     if (!image) return 0;
     GLuint texture = 0;
     glGenTextures(1, &texture);
@@ -280,7 +294,7 @@ static GLuint load_texture(const char *path, bool atlas, GLint filter, Uint32 ma
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->w, image->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->pixels);
-    SDL_DestroySurface(image);
+    image_free(image);
     return texture;
 }
 
@@ -328,7 +342,7 @@ static bool stage_revision(Renderer *renderer, const Assets *assets, char *err) 
 }
 
 Renderer *renderer_create(char *err) {
-    if (!SDL_GL_GetCurrentContext()) {
+    if (!has_context()) {
         fail(err, "no current OpenGL context");
         return NULL;
     }
@@ -349,18 +363,18 @@ Renderer *renderer_create(char *err) {
         return NULL;
     }
 #endif
-    Renderer *renderer = SDL_calloc(1, sizeof *renderer);
+    Renderer *renderer = calloc(1, sizeof *renderer);
     if (!renderer) {
         fail(err, "out of memory");
         return NULL;
     }
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
-    renderer->max_image = (Uint32)SDL_min(max_texture, MAX_IMAGE);
+    renderer->max_image = (uint32_t)(max_texture < MAX_IMAGE ? max_texture : MAX_IMAGE);
     glGenVertexArrays(1, &renderer->vertex_array);
     glBindVertexArray(renderer->vertex_array);
     glGenBuffers(1, &renderer->buffer);
     glBindBuffer(GL_ARRAY_BUFFER, renderer->buffer);
-    for (GLuint i = 0; i < SDL_arraysize(attributes); i++) {
+    for (GLuint i = 0; i < REND_COUNT(attributes); i++) {
         glEnableVertexAttribArray(i);
         glVertexAttribIPointer(i, 4, GL_UNSIGNED_INT, PACKET_BYTES, (const void *)(i * 4 * sizeof(uint32_t)));
         glVertexAttribDivisor(i, 1);
@@ -493,11 +507,11 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     bool dynamic = dynamic_stage(frame);
     if (dynamic && shown->stage < 0) return fail(err, "shader uniform uStage is missing or unused");
     if (!dynamic && shown->stage >= 0) return fail(err, "unexpected shader uniform uStage, this game's stage is fixed");
-    SDL_Point stage = frame_stage(frame);
+    StagePoint stage = frame_stage(frame);
     if (stage.x < 1 || stage.y < 1 || stage.x > STAGE_MAX || stage.y > STAGE_MAX) {
         return fail(err, "cannot draw a %dx%d stage", stage.x, stage.y);
     }
-    SDL_Rect view = stage_viewport(stage, width, height);
+    StageRect view = stage_viewport(stage, width, height);
     glViewport(view.x, height - view.y - view.h, view.w, view.h);
     glClear(GL_COLOR_BUFFER_BIT);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * PACKET_BYTES), frame + FIRST_PACKET, GL_STREAM_DRAW);
@@ -517,7 +531,7 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
 
 // After a context reset there are no GL objects to delete. A new context may even reuse the names.
 void renderer_forget(Renderer *renderer) {
-    SDL_free(renderer);
+    free(renderer);
 }
 
 void renderer_destroy(Renderer *renderer) {
@@ -528,5 +542,5 @@ void renderer_destroy(Renderer *renderer) {
     release(&renderer->active, &none);
     glDeleteBuffers(1, &renderer->buffer);
     glDeleteVertexArrays(1, &renderer->vertex_array);
-    SDL_free(renderer);
+    free(renderer);
 }
