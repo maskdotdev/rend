@@ -330,6 +330,7 @@ priv fn walk(mut t: std.Tape, mut seen: Seen) needs { std.test.Asserts } {
     }
 }
 
+@tag("tape")
 test "generated touches activate only the pressed target" (seed: u64, mut t: std.Tape) {
     let seen = Seen {}
     walk(mut t, mut seen)

@@ -311,6 +311,7 @@ priv fn draw(mut t: std.Tape, w: targets.World) -> targets.Event {
     }
 }
 
+@tag("tape")
 test "generated sessions match the engine and split anywhere" (seed: u64, mut t: std.Tape) {
     let faulty = t.pick(2) == 1
     let rule: targets.Rule = if faulty { .Faulty } else { .Working }

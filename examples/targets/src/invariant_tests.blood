@@ -122,6 +122,7 @@ test "every five-event session keeps the rules" {
     assert seen.refused > 0
 }
 
+@tag("tape")
 test "arbitrary events never break the rules" (seed: u64, mut t: std.Tape) {
     let scale = 1 + t.pick(8).to_u32()
     let w = open(rend.View { scale, ..PHONE })
