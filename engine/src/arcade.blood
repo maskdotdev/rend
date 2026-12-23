@@ -34,7 +34,8 @@ const ARCADE_RETRY_AFTER: u32 = 20
 
 const ARCADE_SCALE: u32 = 3
 const ARCADE_REACH: i32 = 1024
-const ARCADE_SPRITE_MAX: u32 = 512
+const ATLAS_W: u32 = 512
+const ATLAS_H: u32 = 256
 const ARCADE_SPRITES: u64 = 64
 
 @derive(Copy, Eq)
@@ -72,7 +73,7 @@ pub struct Screen { priv sprites: [Packet; 64], priv count: u64 = 0, priv valid:
 /// Draws atlas pixels `x`, `y`, `w`, `h` with their top left at `dx`, `dy` on the 320 by 180 stage.
 pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy: i32) {
     let near = dx >= -ARCADE_REACH && dx <= ARCADE_REACH && dy >= -ARCADE_REACH && dy <= ARCADE_REACH
-    let sized = w >= 1 && w <= ARCADE_SPRITE_MAX && h >= 1 && h <= ARCADE_SPRITE_MAX
+    let sized = w > 0 && w <= ATLAS_W && h > 0 && h <= ATLAS_H && x <= ATLAS_W - w && y <= ATLAS_H - h
     if s.count >= ARCADE_SPRITES || !near || !sized {
         s.valid = false
         return
@@ -215,7 +216,7 @@ priv fn Arcade.enter<G>(mut a: Arcade<G>, phase: Phase) {
 }
 
 priv fn Arcade.tally<G>(mut a: Arcade<G>) {
-    a.score = std.num.min(a.score, ARCADE_SCORE_MAX)
+    a.score = if a.phase == Phase.Title { 0 } else { std.num.min(a.score, ARCADE_SCORE_MAX) }
     a.best = std.num.max(a.best, a.score)
 }
 

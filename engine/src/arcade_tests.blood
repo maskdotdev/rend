@@ -27,7 +27,10 @@ impl rend.Game for Counter {
             903 => { to.sprite(0, 0, 0, 8, 0, 0) },
             904 => { to.sprite(0, 0, 8, 8, 1025, 0) },
             905 => { to.sprite(0, 0, 8, 8, 0, -2147483647) },
-            906 => { for _ in 0..64 { to.sprite(0, 0, 8, 8, 0, 0) } },
+            906 => { for _ in 0..64 { to.sprite(504, 248, 8, 8, 0, 0) } },
+            907 => { to.sprite(505, 248, 8, 8, 0, 0) },
+            908 => { to.sprite(504, 249, 8, 8, 0, 0) },
+            909 => { to.sprite(0xffffffff, 0, 1, 1, 0, 0) },
             _ => {
                 to.sprite(10, 20, 30, 40, -5, 7)
                 to.sprite(0, 0, 320, 180, 0, 0)
@@ -107,7 +110,7 @@ test "each fault has its own code and leaves the output alone" {
 }
 
 test "a bad drawing refuses the frame, and only the frame" {
-    for ticks in 901..907u32 {
+    for ticks in 901..910u32 {
         let words = sample()
         words[12] = ticks
         let input = request(0, 0, 0, words)

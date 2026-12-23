@@ -38,7 +38,10 @@ impl rend.Game for Run {
             }
             g.crab -= speed
             if ahead && g.crab <= PASSED { a.score += 1 }
-            if g.crab > PASSED && g.crab < REACHED && lift(g) < 14 { a.finish() }
+            if g.crab > PASSED && g.crab < REACHED && lift(g) < 14 {
+                g.jump = 0
+                a.finish()
+            }
         }
         a.game = g
     }

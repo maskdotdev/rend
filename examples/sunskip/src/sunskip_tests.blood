@@ -130,6 +130,17 @@ test "standing still meets the first crab, and a tap retries" {
     assert r.output[11..15] == [0, 0, START, 3840]
 }
 
+test "a jump a tick too late cannot send the crashed bird into the air" {
+    let r = rig()
+    r.tap(0)
+    r.wait(135)
+    r.tap(0)
+    r.wait(1)
+    assert r.output[6] == 2 && r.output[11] == 0
+    r.wait(15)
+    assert r.output[6] == 2 && r.output[11] == 0 && r.shows(416, 0) == 1
+}
+
 test "the best score outlives the run and a restart" {
     let r = rig()
     r.tap(0)
