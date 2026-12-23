@@ -3,9 +3,15 @@ namespace driver
 priv fn play_lines(rule:targets.Rule, scale:u32, input:str) -> Vec<PlayResponse>
     needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.test.Asserts }
     fails { std.Malformed, std.json.Bad } {
+    play_view(rend.View { width:390, height:844, scale }, rule, input)?
+}
+
+priv fn play_view(view:rend.View, rule:targets.Rule, input:str) -> Vec<PlayResponse>
+    needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.test.Asserts }
+    fails { std.Malformed, std.json.Bad } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.feed_text(input)
-    assert play(rend.View { width:390, height:844, scale }, rule) == 0
+    assert play(view, rule) == 0
     let text = std.sys.Stdio.Capture.stdout_text()?
     assert text.is_empty() || text.ends_with("\n")
     let out: Vec<PlayResponse> = []
@@ -35,6 +41,73 @@ test "play taps partly covered controls at each scale" {
                 assert out[0].pending == id && out[0].held == 0
             }
         }
+    }
+}
+
+test "advertised coordinates are physical and press their own control" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        // The width decides what is clipped: nothing, most of B, or B entirely.
+        for width in [390u32, 121, 100] {
+            for scale in 1u32..=8u32 {
+                let view = rend.View { width, height:250, scale }
+                let seen = play_view(view, .Working, r#"{"op":"observe"}"#)?
+                assert seen[0].view == view && seen[0].units.input == "physical" && seen[0].units.regions == "logical"
+                assert seen[0].regions[0].bounds == rend.Rect { x:80, y:240, w:std.num.min(80u32, width - 80), h:10 }
+                assert seen[0].actions.len() == (if width == 100 { 1u64 } else { 2 })
+                for a in seen[0].actions {
+                    assert a.enabled
+                    let x = a.x ?? 0
+                    let y = a.y ?? 0
+                    assert x < width * scale && y >= 240 * scale && y < 250 * scale
+                    let out = play_view(view, .Working, "{\"op\":\"down\",\"x\":${x},\"y\":${y}}\n{\"op\":\"up\",\"x\":${x},\"y\":${y}}\n")?
+                    assert out[1].activated == Option.Some(a.target) && out[1].target == Option.Some(a.target)
+                }
+            }
+        }
+    }
+}
+
+test "input coordinates are physical up to each region edge" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        for scale in 1u32..=8u32 {
+            let y = 240 * scale
+            let cases = [(80 * scale - 1, 0u32), (80 * scale, 1), (120 * scale - 1, 1), (120 * scale, 2), (200 * scale - 1, 2), (200 * scale, 0)]
+            for c in cases {
+                let out = play_lines(.Working, scale, "{\"op\":\"down\",\"x\":${c.0},\"y\":${y}}\n")?
+                assert out[0].held == c.1
+            }
+        }
+    }
+}
+
+test "a modal blocks every control at each scale" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        for scale in 1u32..=8u32 {
+            let at = "\"x\":${140 * scale},\"y\":${270 * scale}"
+            let out = play_lines(.Working, scale, "{\"op\":\"present\",\"modal\":true}\n{\"op\":\"observe\"}\n{\"op\":\"down\",$at}\n{\"op\":\"present\"}\n{\"op\":\"observe\"}\n")?
+            assert out[1].regions[0].blocked && out[1].regions[1].blocked && !out[1].regions[2].blocked
+            assert out[1].actions.len() == 2
+            for a in out[1].actions { assert !a.enabled && a.code == "blocked" && a.x.is_none() && a.y.is_none() }
+            assert out[2].reason == Option.Some("blocked") && out[2].held == 0
+            for a in out[4].actions { assert a.enabled }
+        }
+    }
+}
+
+test "visible points find the only gap between covers" {
+    for scale in 1u32..=8u32 {
+        let ui = rend.open(rend.View { width:100, height:100, scale })
+        let under = rend.Region { id:1, bounds:rend.Rect { x:0, y:0, w:100, h:100 } }
+        ui.present(1, [
+            under,
+            rend.Region { id:2, bounds:rend.Rect { x:0, y:0, w:60, h:100 } },
+            rend.Region { id:3, bounds:rend.Rect { x:61, y:0, w:39, h:100 } },
+            rend.Region { id:4, bounds:rend.Rect { x:0, y:0, w:100, h:99 }, blocks:true },
+        ])
+        let at = visible_point(ui, under) ?? PlayPoint { x:0, y:0 }
+        assert at == PlayPoint { x:60 * scale + scale / 2, y:99 * scale + scale / 2 }
+        assert ui.hit(at.x, at.y) == 1
+        assert visible_point(ui, ui.regions[3]).is_none()
     }
 }
 
@@ -94,6 +167,130 @@ test "play batches are all or nothing" {
         assert out[3].ok && out[3].cursor == 4 && out[3].tick == 9
         assert out[3].commands.len() == 1 && out[3].commands[0].cursor == 3 && out[3].commands[0].target == 2
     }
+}
+
+/// Presses B, answers it, then ticks.
+priv const PLAY_ROUND: str = "{\"tick\":1,\"kind\":\"down\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270},{\"tick\":1,\"kind\":\"up\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270},{\"tick\":2,\"kind\":\"reply\",\"request\":1,\"target\":2},{\"tick\":3,\"kind\":\"tick\"}"
+
+test "batch expectations do not depend on what the UI activates" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let met = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,0]}\n")?
+        assert met[0].ok && met[0].code == "ok" && met[0].pass && met[0].first_failure == 0
+
+        // The working game sends B, so asking for A or for nothing must fail.
+        for want in [0u32, 1] {
+            let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,${want},0,0]}\n")?
+            assert out[0].ok && out[0].code == "diverged" && !out[0].pass && out[0].first_failure == 3
+            assert out[0].commands.len() == 1 && out[0].commands[0].target == 2 && out[0].commands[0].expected == want
+        }
+    }
+}
+
+test "a missing command stays visible to observe, save and replay" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Working, 1, "{\"op\":\"batch\",\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,1]}\n{\"op\":\"tick\"}\n{\"op\":\"observe\"}\n{\"op\":\"save\",\"path\":\"m.rendcase\"}\n")?
+        assert out[0].code == "diverged" && out[0].commands.len() == 2
+        assert out[1].ok && out[1].code == "ok" && !out[1].pass && out[1].first_failure == 5
+        assert out[2].failures.len() == 1
+        let f = out[2].failures[0]
+        assert f.cursor == 5 && f.status == "ok" && f.request == 0 && f.target == 0 && f.expected == 1
+        assert out[3].ok && !out[3].pass && out[3].first_failure == 5
+
+        let tape = decode(std.sys.Fs.read_text("m.rendcase")?)?
+        let report = run(tape, .Working, tape.data.count, 2)?
+        assert report.first_failure == 5 && report.expected == 1 && report.actual == 0
+    }
+}
+
+test "refused batches change nothing" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let late_reply = "{\"tick\":1,\"kind\":\"down\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270},{\"tick\":1,\"kind\":\"up\",\"frame\":1,\"pointer\":1,\"x\":140,\"y\":270},{\"tick\":2,\"kind\":\"reply\",\"request\":1,\"target\":1}"
+        let cases = [
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0]", "bad_request", 0u32),
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,0,0]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[0,2,0,3]", "bad_request", 4),
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[0,-1,0,0]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND}],\"expected\":[0,\"2\",0,0]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND}],\"wanted\":[0,2,0,0]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND},{\"tick\":4,\"kind\":\"tick\",\"z\":1}]", "bad_request", 0),
+            ("\"events\":[${PLAY_ROUND},{\"tick\":4,\"kind\":\"tick\",\"x\":1}]", "bad_event", 5),
+            ("\"events\":[${late_reply}],\"expected\":[0,2,0]", "bad_reply", 3),
+            ("\"events\":[${late_reply}]", "bad_reply", 3),
+        ]
+        // The refusal lands on a session that has a failure and a seekable future.
+        let setup = "{\"op\":\"batch\",\"events\":[{\"tick\":0,\"kind\":\"tick\"},{\"tick\":0,\"kind\":\"tick\"}],\"expected\":[1,0]}\n{\"op\":\"seek\",\"cursor\":2}\n"
+        for c in cases {
+            let out = play_lines(.Working, 1, "${setup}{\"op\":\"observe\"}\n{\"op\":\"batch\",${c.0}}\n{\"op\":\"observe\"}\n")?
+            assert !out[3].ok && out[3].code == c.1 && !out[3].message.is_empty()
+            assert out[3].event == (if c.2 == 0 { Option.None<u32> } else { Option.Some(c.2) })
+            assert out[3].cursor == 2 && out[3].history == 3 && !out[3].pass && out[3].first_failure == 2
+            assert std.json.encode(out[4]) == std.json.encode(out[2])
+        }
+    }
+}
+
+test "failures follow the cursor and leave with a forked future" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let out = play_lines(.Faulty, 1, "{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reply\"}\n{\"op\":\"tap\",\"target\":2}\n{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"seek\",\"cursor\":3}\n{\"op\":\"observe\"}\n{\"op\":\"seek\",\"cursor\":6}\n{\"op\":\"seek\",\"cursor\":2}\n{\"op\":\"cancel\"}\n{\"op\":\"observe\"}\n{\"op\":\"tap\",\"target\":2}\n{\"op\":\"reset\"}\n")?
+        assert out[0].ok && !out[0].pass && out[0].first_failure == 3
+        assert out[1].code == "ok" && out[1].pending == 0 && !out[1].pass && out[1].first_failure == 3
+        assert out[3].failures.len() == 2 && out[3].failures[0].cursor == 3 && out[3].failures[1].cursor == 6
+        assert out[4].pass && out[4].first_failure == 0
+        assert !out[5].pass && out[5].first_failure == 3
+        assert out[6].failures.len() == 1
+        assert !out[7].pass && out[7].first_failure == 3 && out[7].cursor == 6
+        assert out[9].pass && out[9].history == 3 && out[10].failures.is_empty()
+        assert !out[11].pass && out[11].first_failure == 5
+        assert out[12].pass && out[12].first_failure == 0
+    }
+}
+
+test "seeking across marks matches a full replay" {
+    let p = playtest(rend.View { width:390, height:844 }, .Working)?
+    let twin = targets.open(p.world.ui.view)
+    let states: Vec<u64> = [twin.digest()]
+    twin.step(p.events[0], .Working)
+    states.push(twin.digest())
+    for i in 1u32..=1100u32 {
+        let e = targets.Event { tick:i, kind:.Down, frame:1, pointer:1, x:140, y:270 }
+        let round = [e, targets.Event { kind:.Up, ..e }, targets.Event { tick:i, kind:.Reply, request:i, target:2 }]
+        let _ = p.commit(round, [])?
+        for step in round {
+            twin.step(step, .Working)
+            states.push(twin.digest())
+        }
+    }
+    let end = p.events.len().to_u32()
+    assert p.marks.len() == end.to_u64() / MARK_INTERVAL
+    for cursor in [end, 1024, 1023, 1025, 0, end, 2048, 3000, 2047, 1, 3072, end - 1] {
+        assert p.seek_to(cursor)?.cursor == cursor
+        assert p.world.digest() == states[cursor.to_u64()]
+    }
+
+    // A fork at a mark keeps that mark, and one just before it does not.
+    let _ = p.seek_to(2048)?
+    let _ = p.signal(.Cancel, .None)?
+    assert p.marks.len() == 2
+    let _ = p.seek_to(2047)?
+    let _ = p.signal(.Cancel, .None)?
+    let changed = p.world.digest()
+    assert p.marks.len() == 2 && p.marks[1].digest() == changed
+    let _ = p.seek_to(5)?
+    let _ = p.seek_to(2048)?
+    assert p.world.digest() == changed && changed != states[2048]
+}
+
+test "a warm reset keeps its history buffers" {
+    let p = playtest(rend.View { width:390, height:844 }, .Working)?
+    let ticks = Vec.with_capacity<targets.Event>(4096)
+    for i in 1u32..=4096u32 { ticks.push(targets.Event { tick:i, kind:.Tick }) }
+    let _ = p.commit(ticks, [])?
+    let room = p.events.cap()
+    p.restart()?
+    assert p.cursor == 1 && p.events.len() == 1 && p.expected.len() == 1
+    assert p.marks.is_empty() && p.failures.is_empty() && p.world.tick == 0
+    assert p.events.cap() == room
 }
 
 test "play seeks both ways and forks on the next input" {

@@ -2,103 +2,57 @@ namespace driver
 
 priv const PLAY_LINE_LIMIT: u64 = 1048576
 priv const PLAY_EVENT_LIMIT: u64 = 65536
-
-/// One input line. `op` names the variant. Unlisted fields are refused.
-@derive(std.Json)
-@std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
-priv enum PlayRequest {
-    Observe,
-    Tap { target:u32, frame:Option<u32>, tick:Option<u32> },
-    Down { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
-    Up { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
-    Present { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
-    Drop { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
-    Cancel { tick:Option<u32> },
-    Suspend { tick:Option<u32> },
-    Resume { tick:Option<u32> },
-    Tick { tick:Option<u32> },
-    Disconnect { tick:Option<u32> },
-    Reconnect { tick:Option<u32> },
-    Reply { request:Option<u32>, target:Option<u32>, tick:Option<u32> },
-    Batch { events:Vec<Action> },
-    Seek { cursor:u32 },
-    Reset,
-    Save { path:str },
-    Quit,
-}
-
-@derive(Copy, std.Json)
-priv struct PlayRegion { id:u32, bounds:rend.Rect, blocks:bool, blocked:bool }
-
-/// `code` is `ok`, or the reason a tap on `target` would be refused now.
-@derive(std.Json)
-priv struct PlayAction {
-    op:str, target:u32, enabled:bool, code:str,
-    @std.Json(omit_empty) x:Option<u32>,
-    @std.Json(omit_empty) y:Option<u32>,
-}
-
-/// One activation. `request` and `target` are 0 when `status` denied the command.
-@derive(std.Json)
-priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expected:u32 }
-
-/// `ok:false` means nothing changed. With `ok:true`, `code` is `ok`, `offline` or `pending`
-/// for a denied command, or `diverged` when the emitted target is not the expected one.
-@derive(std.Json)
-priv struct PlayResponse {
-    version:u32, ok:bool, code:str,
-    @std.Json(omit_empty) message:str,
-    cursor:u32, history:u32, tick:u32, frame:u32, held:u32, suspended:bool,
-    connected:bool, issued:u32, pending:u32, acknowledged:u32,
-    @std.Json(omit_empty) event:Option<u32>,
-    @std.Json(omit_empty) reason:Option<str>,
-    @std.Json(omit_empty) hit:Option<u32>,
-    @std.Json(omit_empty) activated:Option<u32>,
-    @std.Json(omit_empty) request:Option<u32>,
-    @std.Json(omit_empty) target:Option<u32>,
-    @std.Json(omit_empty) expected:Option<u32>,
-    @std.Json(omit_empty) path:str,
-    @std.Json(omit_empty) commands:Vec<PlayCommand>,
-    @std.Json(omit_empty) actions:Vec<PlayAction>,
-    regions:Vec<PlayRegion>,
-}
-
-/// `event` is the 1-based position of the refused event within its request, or 0.
-priv struct PlayRefusal { code:str, message:str, event:u32 = 0 }
-
-@derive(Copy)
-priv struct PlayPoint { x:u32, y:u32 }
+priv const MARK_INTERVAL: u64 = 1024
 
 /// `cursor` events are applied to `world`. Later ones stay seekable until the next input.
-priv struct Playtest {
-    view:rend.View, rule:targets.Rule, world:targets.World, cursor:u64 = 0,
-    events:Vec<targets.Event>, expected:Vec<u32>
+/// `failures` are the events in history that missed their expectation, in order.
+/// `marks[i]` is the world after `(i + 1) * MARK_INTERVAL` events.
+struct Playtest {
+    rule:targets.Rule, world:targets.World, cursor:u64 = 0,
+    events:Vec<targets.Event>, expected:Vec<u32>, failures:Vec<PlayCommand>, marks:Vec<targets.World>
 }
 
 priv fn playtest(view:rend.View, rule:targets.Rule) -> Playtest fails { PlayRefusal } {
     let p = Playtest {
-        view, rule, world:targets.open(view),
-        events:Vec.new<targets.Event>(), expected:Vec.new<u32>()
+        rule, world:targets.open(view), events:Vec.new<targets.Event>(), expected:Vec.new<u32>(),
+        failures:Vec.new<PlayCommand>(), marks:Vec.new<targets.World>()
     }
-    let opening = targets.Event { tick:0, kind:.Present, frame:1 }
-    p.apply([opening], 0)?
+    p.restart()?
     p
 }
 
-priv fn Playtest.respond(p:Playtest) -> PlayResponse {
+/// Starts over in the same view, reusing the history buffers.
+fn Playtest.restart(mut p:Playtest) fails { PlayRefusal } {
+    p.world = targets.open(p.world.ui.view)
+    p.cursor = 0
+    let _ = p.commit([targets.Event { tick:0, kind:.Present, frame:1 }], [])?
+}
+
+priv fn Playtest.points(p:Playtest) -> Vec<Option<PlayPoint>> {
+    [visible_point(p.world.ui, r) for r in p.world.ui.regions]
+}
+
+fn Playtest.respond(p:Playtest) -> PlayResponse { p.describe(p.points()) }
+
+/// `points` holds a visible point for each region, as `Playtest.points` returns them.
+priv fn Playtest.describe(p:Playtest, points:[Option<PlayPoint>]) -> PlayResponse {
     let w = p.world
+    let failed = p.applied_failures() > 0
+    let regions = Vec.with_capacity<PlayRegion>(points.len())
+    for i in 0..points.len() {
+        let r = w.ui.regions[i]
+        regions.push(PlayRegion { id:r.id, bounds:r.bounds, blocks:r.blocks, blocked:!r.blocks && points[i].is_none() })
+    }
     PlayResponse {
         version:1, ok:true, code:"ok", message:"",
+        pass:!failed, first_failure:if failed { p.failures[0].cursor } else { 0 },
         cursor:p.cursor.to_u32(), history:p.events.len().to_u32(),
         tick:w.tick, frame:w.ui.frame, held:w.ui.held, suspended:w.ui.suspended,
         connected:w.connected, issued:w.issued, pending:w.pending, acknowledged:w.acknowledged,
         event:.None, reason:.None, hit:.None, activated:.None,
         request:.None, target:.None, expected:.None, path:"",
-        commands:[], actions:[],
-        regions:[PlayRegion {
-            id:r.id, bounds:r.bounds, blocks:r.blocks,
-            blocked:!r.blocks && visible_pixel(w.ui, r).is_none()
-        } for r in w.ui.regions]
+        commands:[], failures:[], actions:[],
+        view:w.ui.view, units:PlayUnits {}, regions
     }
 }
 
@@ -111,9 +65,9 @@ priv fn Playtest.refuse(p:Playtest, r:PlayRefusal) -> PlayResponse {
     out
 }
 
-/// Runs every event or none. `wanted` is the target the last event must emit, or 0 to
-/// expect whatever the UI activates.
-priv fn Playtest.apply(mut p:Playtest, events:[targets.Event], wanted:u32) -> PlayResponse fails { PlayRefusal } {
+/// Runs every event or none. `wanted` holds the target each event must emit, or 0 for no
+/// command. Leave it empty to expect whatever the UI activates while a command can be sent.
+fn Playtest.commit(mut p:Playtest, events:[targets.Event], wanted:[u32]) -> PlayResponse fails { PlayRefusal } {
     let count = events.len()
     if p.cursor + count > PLAY_EVENT_LIMIT {
         fail PlayRefusal { code:"history_full", message:"a session holds ${PLAY_EVENT_LIMIT} events; save, then reset or seek back" }
@@ -121,44 +75,70 @@ priv fn Playtest.apply(mut p:Playtest, events:[targets.Event], wanted:u32) -> Pl
     let world = p.world.clone()
     let expected = Vec.with_capacity<u32>(count)
     let commands: Vec<PlayCommand> = []
+    let failures: Vec<PlayCommand> = []
+    let marks: Vec<targets.World> = []
     let last = targets.Step {}
     let code = "ok"
-    let diverged = false
     for i in 0..count {
+        let cursor = p.cursor + i + 1
         let open = world.connected && world.pending == 0
         let s = world.step(events[i], p.rule)
         if s.status is .BadTime | .BadEvent | .BadReply {
             fail PlayRefusal { code:s.status.label(), message:explain(s.status, world), event:(i + 1).to_u32() }
         }
-        let want = if wanted > 0 && i + 1 == count { wanted } else if open { s.activated } else { 0 }
-        if s.target != want { diverged = true }
+        let want = if !wanted.is_empty() { wanted[i] } else if open { s.activated } else { 0 }
         if s.status != .Ok && code == "ok" { code = s.status.label() }
         if s.activated > 0 || s.target != want {
-            commands.push(PlayCommand {
-                cursor:(p.cursor + i + 1).to_u32(), status:s.status.label(),
-                request:s.request, target:s.target, expected:want
-            })
+            let command = PlayCommand {
+                cursor:cursor.to_u32(), status:s.status.label(), request:s.request, target:s.target, expected:want
+            }
+            if s.target != want { failures.push(command.clone()) }
+            commands.push(move command)
         }
+        if cursor % MARK_INTERVAL == 0 { marks.push(world.clone()) }
         expected.push(want)
         last = s
     }
-    p.events.truncate(p.cursor)
-    p.expected.truncate(p.cursor)
+    if !failures.is_empty() { code = "diverged" }
+    let last_wanted = expected[count - 1]
+
+    p.drop_future()
     for e in events { p.events.push(e) }
-    for id in expected { p.expected.push(id) }
+    p.expected.append_move(move expected)
+    p.failures.append_move(move failures)
+    p.marks.append_move(move marks)
     p.cursor = p.cursor + count
     p.world = move world
 
     let out = p.respond()
-    out.code = if diverged { "diverged" } else { code }
+    out.code = code
     out.reason = .Some(last.reason.label())
     out.hit = .Some(last.hit)
     out.activated = .Some(last.activated)
     out.request = .Some(last.request)
     out.target = .Some(last.target)
-    out.expected = .Some(expected[count - 1])
+    out.expected = .Some(last_wanted)
     out.commands = move commands
     out
+}
+
+/// Forgets the events after the cursor.
+priv fn Playtest.drop_future(mut p:Playtest) {
+    p.failures.truncate(p.applied_failures())
+    p.events.truncate(p.cursor)
+    p.expected.truncate(p.cursor)
+    p.marks.truncate(p.cursor / MARK_INTERVAL)
+}
+
+/// How many of `failures` are at or before the cursor.
+priv fn Playtest.applied_failures(p:Playtest) -> u64 {
+    let low: u64 = 0
+    let high = p.failures.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if p.failures[middle].cursor.to_u64() <= p.cursor { low = middle + 1 } else { high = middle }
+    }
+    low
 }
 
 priv fn explain(status:targets.Status, w:targets.World) -> str {
@@ -180,98 +160,84 @@ priv fn after(n:u32, code:str) -> u32 fails { PlayRefusal } {
     n + 1
 }
 
-/// Find a visible cell in logical coordinates and return a physical point in it.
-/// If any part of `r` shows, one showing cell starts at its left
-/// or a cover's right edge, and at its top or a cover's bottom edge.
-priv fn visible_pixel(ui:rend.Session, r:rend.Region) -> Option<PlayPoint> {
-    let b = r.bounds
-    let scale = ui.view.scale
-    for i in 0..=ui.regions.len() {
-        let x = if i == 0 { b.x } else { ui.regions[i - 1].bounds.x + ui.regions[i - 1].bounds.w }
-        if x < b.x || x >= b.x + b.w { continue }
-        for j in 0..=ui.regions.len() {
-            let y = if j == 0 { b.y } else { ui.regions[j - 1].bounds.y + ui.regions[j - 1].bounds.h }
-            if y < b.y || y >= b.y + b.h || ui.hit(x * scale, y * scale) != r.id { continue }
-            let right = b.x + b.w
-            let bottom = b.y + b.h
-            for o in ui.regions {
-                right = nearer(right, x, o.bounds.x, o.bounds.w)
-                bottom = nearer(bottom, y, o.bounds.y, o.bounds.h)
-            }
-            right = nearer(right, x, ui.view.width, 0)
-            bottom = nearer(bottom, y, ui.view.height, 0)
-            return .Some(PlayPoint { x:(x + (right - x) / 2) * scale, y:(y + (bottom - y) / 2) * scale })
-        }
-    }
-    .None
-}
-
-/// The closest edge of `start..start + size` past `from`, or `limit`.
-priv fn nearer(limit:u32, from:u32, start:u32, size:u32) -> u32 {
-    if start > from { return std.num.min(limit, start) }
-    if start + size > from { return std.num.min(limit, start + size) }
-    limit
-}
-
-priv fn Playtest.aim(p:Playtest, target:u32) -> PlayPoint fails { PlayRefusal } {
+/// Returns `at`, the visible point of `r`, or why a tap there would send nothing now.
+priv fn Playtest.aim(p:Playtest, r:rend.Region, at:Option<PlayPoint>) -> PlayPoint fails { PlayRefusal } {
     let w = p.world
-    for r in w.ui.regions {
-        if r.id != target { continue }
-        if r.blocks { fail PlayRefusal { code:"disabled", message:"${target} is a panel, not a control" } }
-        if w.ui.suspended { fail PlayRefusal { code:"suspended", message:"resume first" } }
-        if w.ui.held > 0 { fail PlayRefusal { code:"busy", message:"${w.ui.held} is held; send up or cancel first" } }
-        if !w.connected { fail PlayRefusal { code:"offline", message:"reconnect first" } }
-        if w.pending > 0 { fail PlayRefusal { code:"pending", message:"request ${w.issued} needs a reply first" } }
-        if visible_pixel(w.ui, r) is .Some(at) && w.ui.hit(at.x, at.y) == target { return at }
-        fail PlayRefusal { code:"blocked", message:"no part of ${target} can be hit in frame ${w.ui.frame}" }
-    }
-    fail PlayRefusal { code:"missing", message:"${target} is not in frame ${w.ui.frame}" }
+    if r.blocks { fail PlayRefusal { code:"disabled", message:"${r.id} is a panel, not a control" } }
+    if w.ui.suspended { fail PlayRefusal { code:"suspended", message:"resume first" } }
+    if w.ui.held > 0 { fail PlayRefusal { code:"busy", message:"${w.ui.held} is held; send up or cancel first" } }
+    if !w.connected { fail PlayRefusal { code:"offline", message:"reconnect first" } }
+    if w.pending > 0 { fail PlayRefusal { code:"pending", message:"request ${w.issued} needs a reply first" } }
+    if at is .Some(point) { return point }
+    fail PlayRefusal { code:"blocked", message:"no part of ${r.id} can be hit in frame ${w.ui.frame}" }
 }
 
 priv fn Playtest.observe(p:Playtest) -> PlayResponse {
-    let out = p.respond()
-    for r in p.world.ui.regions {
+    let points = p.points()
+    let out = p.describe(points)
+    for i in 0..points.len() {
+        let r = p.world.ui.regions[i]
         if r.blocks { continue }
         out.actions.push(try {
-            let at = p.aim(r.id)?
+            let at = p.aim(r, points[i])?
             PlayAction { op:"tap", target:r.id, enabled:true, code:"ok", x:.Some(at.x), y:.Some(at.y) }
         } catch {
             PlayRefusal { code, .. } => PlayAction { op:"tap", target:r.id, enabled:false, code, x:.None, y:.None }
         })
     }
+    for i in 0..p.applied_failures() { out.failures.push(p.failures[i].clone()) }
     out
 }
 
 priv fn Playtest.tap(mut p:Playtest, target:u32, frame:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
     let shown = p.world.ui.frame
     if (frame ?? shown) != shown { fail PlayRefusal { code:"stale", message:"the visible frame is ${shown}" } }
-    let at = p.aim(target)?
+    let at = p.locate(target)?
     let first = p.next_tick(tick)?
     let down = targets.Event { tick:first, kind:.Down, frame:shown, pointer:1, x:at.x, y:at.y }
     let up = targets.Event { tick:after(first, "bad_time")?, kind:.Up, ..down }
-    p.apply([down, up], target)?
+    p.commit([down, up], [0, target])?
+}
+
+priv fn Playtest.locate(p:Playtest, target:u32) -> PlayPoint fails { PlayRefusal } {
+    let ui = p.world.ui
+    for r in ui.regions {
+        if r.id == target { return p.aim(r, visible_point(ui, r))? }
+    }
+    fail PlayRefusal { code:"missing", message:"${target} is not in frame ${ui.frame}" }
 }
 
 priv fn Playtest.contact(mut p:Playtest, kind:targets.Kind, x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
     let e = targets.Event {
         tick:p.next_tick(tick)?, kind, frame:frame ?? p.world.ui.frame, pointer:pointer ?? 1, x, y
     }
-    p.apply([e], 0)?
+    p.commit([e], [])?
 }
 
 priv fn Playtest.show(mut p:Playtest, kind:targets.Kind, modal:Option<bool>, frame:Option<u32>, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
     let shown = if frame is .Some(f) { f } else { after(p.world.ui.frame, "bad_event")? }
     let e = targets.Event { tick:p.next_tick(tick)?, kind, frame:shown, modal:modal ?? false }
-    p.apply([e], 0)?
+    p.commit([e], [])?
 }
 
-priv fn Playtest.signal(mut p:Playtest, kind:targets.Kind, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
+fn Playtest.signal(mut p:Playtest, kind:targets.Kind, tick:Option<u32>) -> PlayResponse fails { PlayRefusal } {
     let e = targets.Event { tick:p.next_tick(tick)?, kind }
-    p.apply([e], 0)?
+    p.commit([e], [])?
 }
 
-priv fn Playtest.batch(mut p:Playtest, actions:Vec<Action>) -> PlayResponse fails { PlayRefusal } {
+priv fn Playtest.batch(mut p:Playtest, actions:Vec<Action>, expected:Option<Vec<u32>>) -> PlayResponse fails { PlayRefusal } {
     if actions.is_empty() { fail PlayRefusal { code:"bad_request", message:"events is empty" } }
+    let wanted = expected ?? []
+    if expected.is_some() && wanted.len() != actions.len() {
+        fail PlayRefusal { code:"bad_request", message:"expected has ${wanted.len()} entries for ${actions.len()} events" }
+    }
+    for i in 0..wanted.len() {
+        if wanted[i] > targets.B {
+            fail PlayRefusal {
+                code:"bad_request", message:"expected must be 0 for no command, or target 1 or 2", event:(i + 1).to_u32()
+            }
+        }
+    }
     let events = Vec.with_capacity<targets.Event>(actions.len())
     for a in actions {
         events.push(try { unpack(a)? } catch {
@@ -280,17 +246,18 @@ priv fn Playtest.batch(mut p:Playtest, actions:Vec<Action>) -> PlayResponse fail
             }
         })
     }
-    p.apply(events, 0)?
+    p.commit(events, wanted)?
 }
 
-priv fn Playtest.seek_to(mut p:Playtest, cursor:u32) -> PlayResponse fails { PlayRefusal } {
+fn Playtest.seek_to(mut p:Playtest, cursor:u32) -> PlayResponse fails { PlayRefusal } {
     let goal = cursor.to_u64()
     if goal > p.events.len() {
         fail PlayRefusal { code:"out_of_range", message:"cursor must be 0 to ${p.events.len()}" }
     }
-    if goal < p.cursor {
-        p.world = targets.open(p.view)
-        p.cursor = 0
+    let mark = goal / MARK_INTERVAL
+    if goal < p.cursor || mark > p.cursor / MARK_INTERVAL {
+        p.world = if mark == 0 { targets.open(p.world.ui.view) } else { p.marks[mark - 1].clone() }
+        p.cursor = mark * MARK_INTERVAL
     }
     while p.cursor < goal {
         p.world.step(p.events[p.cursor], p.rule)
@@ -305,7 +272,7 @@ priv fn Playtest.save(p:Playtest, path:str) -> PlayResponse needs { std.sys.Fs }
         fail PlayRefusal { code:"bad_path", message:"path must end in .rendcase" }
     }
     let text = try {
-        encode(capture(p.view, p.events.view_of()[..p.cursor], p.expected.view_of()[..p.cursor], p.rule)?)
+        encode(capture(p.world.ui.view, p.events.view_of()[..p.cursor], p.expected.view_of()[..p.cursor], p.rule)?)
     } catch {
         Problem { code, cursor } => { fail PlayRefusal { code, message:"cannot capture this session at cursor ${cursor}" } }
     }
@@ -339,12 +306,12 @@ priv fn Playtest.handle(mut p:Playtest, move asked:PlayRequest) -> PlayResponse 
                 tick:p.next_tick(tick)?, kind:.Reply,
                 request:request ?? p.world.issued, target:target ?? p.world.pending
             }
-            p.apply([e], 0)?
+            p.commit([e], [])?
         }
-        .Batch { events } => p.batch(events)?,
+        .Batch { events, expected } => p.batch(events, expected)?,
         .Seek { cursor } => p.seek_to(cursor)?,
         .Reset => {
-            p = playtest(p.view, p.rule)?
+            p.restart()?
             p.respond()
         }
         .Save { path } => p.save(path)?,

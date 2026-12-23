@@ -1,0 +1,77 @@
+namespace driver
+
+/// One input line. `op` names the variant. Unlisted fields are refused.
+/// `x` and `y` are physical pixels.
+@derive(std.Json)
+@std.Json(tag: "op", rename_all: "snake_case", deny_unknown_fields)
+priv enum PlayRequest {
+    Observe,
+    Tap { target:u32, frame:Option<u32>, tick:Option<u32> },
+    Down { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
+    Up { x:u32, y:u32, frame:Option<u32>, pointer:Option<u32>, tick:Option<u32> },
+    Present { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
+    Drop { modal:Option<bool>, frame:Option<u32>, tick:Option<u32> },
+    Cancel { tick:Option<u32> },
+    Suspend { tick:Option<u32> },
+    Resume { tick:Option<u32> },
+    Tick { tick:Option<u32> },
+    Disconnect { tick:Option<u32> },
+    Reconnect { tick:Option<u32> },
+    Reply { request:Option<u32>, target:Option<u32>, tick:Option<u32> },
+    /// `expected` holds the target each event must emit, or 0 for no command. Without it,
+    /// each event must emit what the UI activates while a command can be sent.
+    Batch { events:Vec<Action>, expected:Option<Vec<u32>> },
+    Seek { cursor:u32 },
+    Reset,
+    Save { path:str },
+    Quit,
+}
+
+/// Which pixels each group of coordinates counts. `view.scale` physical pixels make a logical one.
+@derive(std.Json)
+priv struct PlayUnits { view:str = "logical", regions:str = "logical", input:str = "physical", actions:str = "physical" }
+
+@derive(Copy, std.Json)
+priv struct PlayRegion { id:u32, bounds:rend.Rect, blocks:bool, blocked:bool }
+
+/// `code` is `ok`, or the reason a tap on `target` would be refused now.
+@derive(std.Json)
+priv struct PlayAction {
+    op:str, target:u32, enabled:bool, code:str,
+    @std.Json(omit_empty) x:Option<u32>,
+    @std.Json(omit_empty) y:Option<u32>,
+}
+
+/// An activation or a failed expectation. `request` and `target` are 0 when no command was sent.
+@derive(std.Json)
+priv struct PlayCommand { cursor:u32, status:str, request:u32, target:u32, expected:u32 }
+
+/// `ok:false` means the request was refused and nothing changed. With `ok:true`, `code` is `ok`,
+/// `offline` or `pending` for a denied command, or `diverged` when this request emitted a target
+/// other than the expected one.
+///
+/// `pass` says whether every event up to `cursor` met its expectation. `first_failure` is the
+/// cursor of the first that did not, or 0. `observe` lists them all in `failures`.
+@derive(std.Json)
+priv struct PlayResponse {
+    version:u32, ok:bool, code:str,
+    @std.Json(omit_empty) message:str,
+    pass:bool, first_failure:u32,
+    cursor:u32, history:u32, tick:u32, frame:u32, held:u32, suspended:bool,
+    connected:bool, issued:u32, pending:u32, acknowledged:u32,
+    @std.Json(omit_empty) event:Option<u32>,
+    @std.Json(omit_empty) reason:Option<str>,
+    @std.Json(omit_empty) hit:Option<u32>,
+    @std.Json(omit_empty) activated:Option<u32>,
+    @std.Json(omit_empty) request:Option<u32>,
+    @std.Json(omit_empty) target:Option<u32>,
+    @std.Json(omit_empty) expected:Option<u32>,
+    @std.Json(omit_empty) path:str,
+    @std.Json(omit_empty) commands:Vec<PlayCommand>,
+    @std.Json(omit_empty) failures:Vec<PlayCommand>,
+    @std.Json(omit_empty) actions:Vec<PlayAction>,
+    view:rend.View, units:PlayUnits, regions:Vec<PlayRegion>,
+}
+
+/// `event` is the 1-based position of the refused event within its request, or 0.
+priv struct PlayRefusal { code:str, message:str, event:u32 = 0 }
