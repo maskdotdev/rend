@@ -147,6 +147,29 @@ test("Sunskip needs neither networking, maps, stage effects nor another game in 
   assert.deepEqual(run("check", "sunskip").play, JSON.parse(passes(["export", "check", "sunskip", "--json"])).play)
 })
 
+test("a new project gets its own cartridge and smoke test without registering it in the exporter", () => {
+  const project = join(root, "examples/cove")
+  cpSync(join(game, "assets"), join(project, "assets"), { recursive: true })
+  mkdirSync(join(project, "src"))
+  writeFileSync(join(project, "package.blood"), readFileSync(join(game, "package.blood"), "utf8").replaceAll("sunskip", "cove"))
+  writeFileSync(join(project, "src/cove.blood"), readFileSync(join(game, "src/sunskip.blood"), "utf8")
+    .replace("namespace sunskip", "namespace cove").replace("a.score += 1", "a.score += 7"))
+  writeFileSync(join(project, "export.json"), JSON.stringify({
+    title: "Cove", id: "org.example.cove", renderer: "sprites", controls: "button",
+  }))
+  edited(join(root, "workspace.blood"), rule('"examples/sunskip"', '"examples/sunskip", "examples/cove"'), () => {
+    const build = JSON.parse(passes(["export", "cove", "--json"])).exports[0]
+    assert.equal(build.id, "org.example.cove")
+    assert.match(readFileSync(build.artifact, "utf8"), /<title>Cove<\/title>/)
+    const wasm = item => item.files.find(file => file.name === "game.wasm").sha256
+    assert.notEqual(wasm(build), wasm(shipped.exports[0]))
+    const result = JSON.parse(passes(["export", "check", "cove", "--json"], noCompiler))
+    assert.equal(result.results[0].sha256, build.sha256)
+    assert.equal(result.play, null)
+    fails(["export", "check", "cove", "--runs", "2"], /No repeatable corpus registered for cove/, noCompiler)
+  })
+})
+
 test("check replays the delivered page without a compiler", () => {
   const report = JSON.parse(passes(["export", "check", "sunskip", "--runs", "3", "--json"], noCompiler))
   assert.partialDeepStrictEqual(report, { game: "sunskip", version: 1, play: { runs: 3, score: 2, best: 2 } })
