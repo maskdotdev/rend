@@ -186,7 +186,9 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
     for (const [kind, object] of objects.owned) gl[`delete${kind}`](object);
   }
 
-  function link(program, name, vertex, attributes) {
+  function link(objects, name, vertex, attributes) {
+    const program = gl.createProgram();
+    objects.owned.push(["Program", program]);
     const sources = [[`${name}.vert`, gl.VERTEX_SHADER, vertex], ["diorama.frag", gl.FRAGMENT_SHADER, dioramaFrag]];
     const shaders = sources.map(([file, type, source]) => {
       const shader = gl.createShader(type);
@@ -198,6 +200,10 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
     });
     attributes.forEach((attribute, location) => gl.bindAttribLocation(program, location, attribute));
     gl.linkProgram(program);
+    return { program, name, shaders };
+  }
+
+  function linked({ program, name, shaders }) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const broken = shaders.find(([, shader]) => !gl.getShaderParameter(shader, gl.COMPILE_STATUS));
       throw new Error(broken ? `${broken[0]} failed to compile: ${gl.getShaderInfoLog(broken[1])}`
@@ -214,9 +220,6 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
       objects.owned.push([kind, object]);
       return object;
     }
-    objects.meshProgram = link(make("Program"), "mesh", meshVert, ["aPosition", "aTexel", "aColor", "aTraits"]);
-    objects.packetProgram = link(make("Program"), "packet", packetVert, ["aRect", "aSource", "aStyle"]);
-
     const mesh = buildDiorama();
     objects.vertexCount = mesh.length / VERTEX_FLOATS;
     gl.bindVertexArray(objects.mesh = make("VertexArray"));
@@ -249,16 +252,22 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
   async function prepare(manifest) {
     const epoch = generation;
     assertUsable(epoch);
-    const image = await loadAtlas(manifest.atlas, installed);
     const objects = { owned: [] };
+    let image;
     try {
+      // Let the driver link both programs while the browser decodes the atlas.
+      const mesh = link(objects, "mesh", meshVert, ["aPosition", "aTexel", "aColor", "aTraits"]);
+      const sprites = link(objects, "packet", packetVert, ["aRect", "aSource", "aStyle"]);
+      image = await loadAtlas(manifest.atlas, installed);
       assertUsable(epoch);
+      objects.meshProgram = linked(mesh);
+      objects.packetProgram = linked(sprites);
       build(objects, image);
     } catch (error) {
       release(objects);
       throw gl.isContextLost() ? new Error("WebGL context is lost") : error;
     } finally {
-      image.close();
+      image?.close();
     }
     return {
       commit() {
@@ -270,9 +279,11 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
         }
         if (current) release(current);
         current = objects;
+        gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, objects.scene);
+        gl.bindBuffer(gl.ARRAY_BUFFER, objects.packetBuffer);
+        gl.bindTexture(gl.TEXTURE_2D, objects.atlas);
         gl.enable(gl.DEPTH_TEST);
         gl.depthFunc(gl.LEQUAL);
-        gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
         bufferWidth = -1; // a restored context has forgotten its viewport
       },
@@ -331,15 +342,17 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
     }
     if (gl.drawingBufferWidth !== bufferWidth || gl.drawingBufferHeight !== bufferHeight) fit();
     aim(output[TICK_WORD]);
-    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, current.scene);
     gl.bufferSubData(gl.UNIFORM_BUFFER, 0, scene);
-    gl.bindBuffer(gl.ARRAY_BUFFER, current.packetBuffer);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, output, PACKET_START, count * PACKET_WORDS);
-    gl.bindTexture(gl.TEXTURE_2D, current.atlas);
+    // Opaque triangles write depth. The translucent sprites test against them in Blood's draw order.
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(current.meshProgram);
     gl.bindVertexArray(current.mesh);
     gl.drawArrays(gl.TRIANGLES, 0, current.vertexCount);
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
     gl.useProgram(current.packetProgram);
     gl.bindVertexArray(current.packets);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);

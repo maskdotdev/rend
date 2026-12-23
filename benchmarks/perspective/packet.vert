@@ -47,8 +47,8 @@ void main() {
         float k = 1.0 - BIRDS_Z / EYE_Z;
         vWorld = vec3(p.x * k, EYE_Y + (p.y - BIRDS_DROP - EYE_Y) * k, BIRDS_Z);
     } else {
-        // Crabs walk behind the sandpiper and sparks fly in front, as in the packet order.
-        vWorld = vec3(p, cell.y == 0.0 ? 0.0 : cell.x < 368.0 ? -3.0 : 3.0);
+        // Both runners stand on the same line. Packet order puts the bird ahead of the crabs.
+        vWorld = vec3(p, cell.y == 32.0 && cell.x == 368.0 ? 3.0 : 0.0);
     }
     gl_Position = onStage(uView * vec4(vWorld, 1.0));
 }

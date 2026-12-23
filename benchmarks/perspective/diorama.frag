@@ -32,22 +32,24 @@ vec3 sea() {
 }
 
 void main() {
-    vec4 texel = art();
-    vec3 facet = cross(dFdx(vWorld), dFdy(vWorld));
-    float warmth = exp(-distance(vWorld, SUN) / 80.0);
-
     if (vKind == HUD) {
-        oColor = texel;
-    } else if (vKind == ART || vKind == CAST) {
-        // Sprites stop at the box's own walls.
-        if (vKind == CAST && abs(vWorld.x) > 160.0 * (1.0 - vWorld.z / EYE_Z)) discard;
-        oColor = vec4(texel.rgb * vColor * (1.0 + 0.35 * WARM * warmth), texel.a);
-    } else if (vKind == SEA) {
+        oColor = art();
+        return;
+    }
+    if (vKind == SEA) {
         oColor = vec4(sea(), 1.0);
+        return;
+    }
+    float warmth = exp(-distance(vWorld, SUN) / 80.0);
+    if (vKind == ART || vKind == CAST) {
+        vec4 texel = art();
+        // Sprites stop at the box's own walls.
+        if (vKind == CAST && abs(vWorld.x) > 160.0 * (1.0 - vWorld.z / EYE_Z)) texel = vec4(0.0);
+        oColor = vec4(texel.rgb * vColor * (1.0 + 0.35 * WARM * warmth), texel.a);
     } else if (vKind == LIGHT) {
         oColor = vec4(vColor + WARM * warmth * 0.5, 1.0);
     } else {
-        facet = normalize(facet);
+        vec3 facet = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
         vec3 color = vColor * (0.42 + 0.68 * max(dot(facet, KEY), 0.0) + 1.4 * WARM * warmth);
         if (vKind == GOLD) {
             float shine = max(dot(reflect(-KEY, facet), normalize(uCamera.xyz - vWorld)), 0.0);
@@ -55,5 +57,4 @@ void main() {
         }
         oColor = vec4(color, 1.0);
     }
-    if (oColor.a < 0.02) discard; // clear pixels must not reach the depth buffer
 }
