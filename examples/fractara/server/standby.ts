@@ -13,7 +13,10 @@ export interface Source<T> {
 /** What the next take() would find. */
 export type StandbyStatus = "idle" | "starting" | "ready";
 export interface Standby<T> {
-  /** Starts a spare unless a good one exists or the last one is still closing. */
+  /**
+   * Starts a spare unless a good one exists. While the last one is closing,
+   * any number of calls start one spare as soon as it has closed.
+   */
   prime(): void;
   /** Waits for a spare that is still starting. Without a good one, the caller opens its own. */
   take(): Promise<T | undefined>;
@@ -40,6 +43,8 @@ export function standby<T extends object>(source: Source<T>, lifetimeMs = LIFETI
   // The last dropped spare until it has closed. A failure stays here, which
   // stops further priming and leaves the error for close() to report.
   let discarding: Promise<void> | undefined;
+  // prime() was called while discarding. Nothing else asks for a replacement.
+  let wanted = false;
   let closing: Promise<void> | undefined;
 
   const discard = (opening: Promise<T>) => {
@@ -47,15 +52,25 @@ export function standby<T extends object>(source: Source<T>, lifetimeMs = LIFETI
       if (error instanceof AggregateError) throw error;
     });
     discarding = done;
-    done.then(() => (discarding = undefined), () => {});
+    done.then(() => {
+      discarding = undefined;
+      if (!wanted) return;
+      wanted = false;
+      prime();
+    }, () => {});
   };
 
   // The clock is checked too, because a busy or sleeping host runs timers late.
   const isGood = ({ item, expiresAt }: Spare<T>) => Date.now() < expiresAt && (!item || source.usable(item));
 
   const prime = () => {
+    if (closing) return;
     if (spare && !isGood(spare)) spare.drop();
-    if (spare || discarding || closing) return;
+    if (spare) return;
+    if (discarding) {
+      wanted = true;
+      return;
+    }
     const { promise: dropped, resolve } = Promise.withResolvers<void>();
     const opening = source.open();
     const mine: Spare<T> = {

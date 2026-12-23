@@ -1,5 +1,6 @@
 // Runs spares and the real pool bookkeeping over fake worlds that open when a test says so.
 // An unhandled rejection anywhere here fails the run.
+import { peek } from "bun";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { standby } from "./standby";
 import { finishAll, managePool } from "./world";
@@ -9,7 +10,13 @@ const SHORT_MS = 150;
 const SETTLE_MS = 5;
 const WAIT_MS = 2_000;
 
-afterEach(() => void setSystemTime());
+/** Every start in the current test. None may be left hanging. */
+const attempts: Promise<void>[] = [];
+
+afterEach(() => {
+  setSystemTime();
+  expect(attempts.splice(0).map((start) => peek.status(start))).not.toContain("pending");
+});
 
 const settle = () => Bun.sleep(SETTLE_MS);
 async function until(done: () => boolean) {
@@ -26,6 +33,8 @@ function setup(lifetimeMs?: number) {
   const closed: string[] = [];
   /** Ids of worlds that cannot close, and of worlds that are no longer usable. */
   const faults = { close: new Set<string>(), bad: new Set<string>() };
+  /** Closing worlds wait for this. */
+  const slow = { close: Promise.resolve() };
   const base = managePool(
     { freshUntil: Infinity, close: async () => {} },
     async () => { throw Error("The template never goes stale"); },
@@ -33,10 +42,12 @@ function setup(lifetimeMs?: number) {
       const id = String(starts.length);
       const gate = Promise.withResolvers<void>();
       starts.push(gate);
+      attempts.push(gate.promise);
       await gate.promise;
       alive();
       const close = async () => {
         closed.push(id);
+        await slow.close;
         if (faults.close.has(id)) throw Error(`drop ${id} failed`);
       };
       return { id, close };
@@ -53,7 +64,7 @@ function setup(lifetimeMs?: number) {
     open: async () => (await spares.take()) ?? base.open(),
     close: () => (closing ??= finishAll([base.close(), spares.close()])),
   };
-  return { spares, pool, starts, closed, faults };
+  return { spares, pool, starts, closed, faults, slow };
 }
 
 /** A setup whose first spare is ready. */
@@ -64,6 +75,17 @@ async function primed(lifetimeMs?: number) {
   all.starts[0].resolve();
   await until(() => all.pool.status() === "ready");
   return all;
+}
+
+/** A setup whose first spare went bad. A prime() noticed, and it closes when `shut` settles. */
+async function replacing() {
+  const all = await primed();
+  const shut = Promise.withResolvers<void>();
+  all.slow.close = shut.promise;
+  all.faults.bad.add("0");
+  all.pool.prime();
+  await until(() => all.closed.length === 1);
+  return { ...all, shut };
 }
 
 test("an unprimed pool opens normally and never starts a spare", async () => {
@@ -155,13 +177,14 @@ test("a claim stops waiting at the deadline and the late spare is closed", async
   await until(() => starts.length === 2);
   starts[1].resolve();
   expect((await opening).id).toBe("1");
-  // The expired one is still starting, so another would make two.
+  // The expired one is still starting, so another has to wait for it.
   pool.prime();
   await settle();
   expect(starts).toHaveLength(2);
   starts[0].resolve();
-  await until(() => closed.length === 1);
+  await until(() => starts.length === 3);
   expect(closed).toEqual(["0"]);
+  starts[2].resolve();
   await pool.close();
 });
 
@@ -183,23 +206,81 @@ test("a failed prime is silent, can be retried, and falls back for a waiting ope
   await pool.close();
 });
 
-test("a spare that went bad is never handed out, and the next prime drops it", async () => {
+test("a spare that went bad is never handed out, and only a prime replaces it", async () => {
   for (const next of ["take", "prime"] as const) {
     const { spares, pool, starts, closed, faults } = await primed();
     faults.bad.add("0");
     expect(pool.status()).toBe("idle");
-    if (next === "take") expect(await spares.take()).toBeUndefined();
-    else spares.prime();
-    await until(() => closed.length === 1);
-    await settle();
-    expect(starts).toHaveLength(1);
-    pool.prime();
+    if (next === "take") {
+      expect(await spares.take()).toBeUndefined();
+      await until(() => closed.length === 1);
+      await settle();
+      expect(starts).toHaveLength(1);
+    }
+    spares.prime();
     await until(() => starts.length === 2);
+    expect(closed).toEqual(["0"]);
     starts[1].resolve();
     expect((await spares.take())?.id).toBe("1");
     await pool.close();
     expect(closed).toEqual(["0", "1"]);
   }
+});
+
+test("primes during a close start one spare after it, and are then used up", async () => {
+  const { spares, pool, starts, closed, faults, shut } = await replacing();
+  pool.prime();
+  pool.prime();
+  await settle();
+  expect([starts.length, pool.status()]).toEqual([1, "idle"]);
+  expect(await spares.take()).toBeUndefined();
+  shut.resolve();
+  await until(() => starts.length === 2);
+  expect(pool.status()).toBe("starting");
+  starts[1].resolve();
+  await until(() => pool.status() === "ready");
+
+  faults.bad.add("1");
+  expect(await spares.take()).toBeUndefined();
+  await until(() => closed.length === 2);
+  await settle();
+  expect([starts.length, pool.status()]).toEqual([2, "idle"]);
+  await pool.close();
+});
+
+test("a replacement that fails to start is not retried", async () => {
+  const { pool, starts, shut } = await replacing();
+  shut.resolve();
+  await until(() => starts.length === 2);
+  starts[1].reject(Error("port taken"));
+  await until(() => pool.status() === "idle");
+  await settle();
+  expect(starts).toHaveLength(2);
+  await pool.close();
+});
+
+test("closing cancels a replacement, even as the old spare finishes closing", async () => {
+  for (const order of ["close first", "shut first"]) {
+    const { pool, starts, closed, shut } = await replacing();
+    if (order === "shut first") shut.resolve();
+    const closing = pool.close();
+    pool.prime();
+    shut.resolve();
+    await closing;
+    await settle();
+    expect([order, starts.length, pool.status(), closed]).toEqual([order, 1, "idle", ["0"]]);
+  }
+});
+
+test("a replacement never starts if the old spare fails to close", async () => {
+  const { pool, starts, faults, shut } = await replacing();
+  faults.close.add("0");
+  shut.resolve();
+  await settle();
+  pool.prime();
+  await settle();
+  expect([starts.length, pool.status()]).toEqual([1, "idle"]);
+  await expect(pool.close()).rejects.toThrow("drop 0 failed");
 });
 
 test("closing interrupts a starting spare and the open that waits for it", async () => {
@@ -260,5 +341,8 @@ test("a failed prime that could not undo its work is reported by close", async (
   await until(() => starts.length === 1);
   starts[0].reject(new AggregateError([Error("drop failed")], "Cleanup failed: drop failed"));
   await until(() => pool.status() === "idle");
+  pool.prime();
+  await settle();
+  expect(starts).toHaveLength(1);
   await expect(pool.close()).rejects.toThrow("drop failed");
 });
