@@ -3,6 +3,8 @@
 #
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
+#   ./rend dev             run the native and web previews with hot reload
+#   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
@@ -24,6 +26,13 @@ die() {
     printf 'rend: %s\n' "$*" >&2
     exit 1
 }
+
+case ${1:-} in
+    dev|live)
+        command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
+        exec node "$root/tools/preview/cli.mjs" "$@"
+        ;;
+esac
 
 # Blood has one writer per workspace. Keep the lock in the shell, never in
 # an agent's game process or in a background compiler service.
