@@ -135,8 +135,26 @@ async function replay(file, options) {
   // A retry can pass on another module, so name both the recorded one and the one that ran.
   return {
     ...result,
-    case: { file, revision: manifest.revision, image: imageStatus, recordedModule: sha256(module), ranModule: sha256(bytes) },
+    case: { file, revision: manifest.revision, image: imageStatus, recordedModule: sha256(module),
+      ranModule: sha256(bytes), requests: recordedRequests(tape) },
   }
+}
+
+// Index the original requests by the step an agent can change. A request may
+// stay pending through hundreds of frames, and a case may open halfway through one.
+function recordedRequests({ initial, steps }) {
+  const names = ['none', 'throw', 'attack', 'pickup', 'reconnect', 'reset']
+  const requests = []
+  let serial = initial.state[21]
+  for (const [step, { after: { state }, calls }] of steps.entries()) {
+    const pending = state[8]
+    if (state[21] > serial && pending) {
+      requests.push({ step, tick: state[1], serial: state[21], command: names[pending] ?? 'unknown',
+        target: state[9], editable: calls.filter(call => call[1] !== 8).length === 1 })
+    }
+    serial = state[21]
+  }
+  return requests
 }
 
 // Parses and checks everything a replay uses, before any recorded code runs.

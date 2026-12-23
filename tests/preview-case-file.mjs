@@ -153,7 +153,7 @@ test('a case alone hands the runner the exact module and tape', async () => {
     ok: true, mode: 'replay', matched: true, passed: false,
     case: {
       file: alone, revision: manifest.revision, image: 'missing',
-      recordedModule: sha256(MODULE), ranModule: sha256(MODULE),
+      recordedModule: sha256(MODULE), ranModule: sha256(MODULE), requests: [],
     },
   })
 })
@@ -348,5 +348,6 @@ test('the real runner replays a recording of the real module', { skip }, async (
     const result = await real.replayCase(file, options)
     assert.ok(result.ok && result.matched && result.passed, JSON.stringify(result))
     assert.deepEqual([result.steps, result.requests, result.tick], [4, 1, 23])
+    assert.deepEqual(result.case.requests, [{ step: 2, tick: 20, serial: 1, command: 'throw', target: 2, editable: true }])
   }
 })

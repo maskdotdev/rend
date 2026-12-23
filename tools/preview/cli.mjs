@@ -82,13 +82,12 @@ Inspect and control the preview started by ./rend dev.
                    C reconnect, 1 or 2 choose
   encounter        show what each Fractara client displays and what its server
                    stored
-
   redeliver        send the last pickup receipt to the client again, then
                    compare its bag with storage without sending another pickup
   save             save a Fractara history, screenshot and module for offline
                    replay. Use --bag N to assert an expected inventory total.
-  replay CASE      reproduce a .rendcase offline, optionally with --runs N
-                   to measure repeated simulation without drawing
+  replay CASE      reproduce a .rendcase offline and list request steps.
+                   Add --runs N to measure repeated simulation without drawing
   retry CASE       try --module BUILD.wasm or change a key with --change N:KEY
                    at zero-based step N. A changed request needs a new server.
 
@@ -579,7 +578,20 @@ async function live(body, json) {
       : `${result.mode}  ${result.steps} steps  bag ${result.bag}  ground ${result.ground}  ${verdict}`;
     const speed = result.benchmark;
     const timing = speed ? `\n${speed.runs} simulations in ${speed.totalMs.toFixed(2)} ms  p50 ${(speed.p50Ms * 1000).toFixed(1)} µs  p95 ${(speed.p95Ms * 1000).toFixed(1)} µs` : "";
-    print(json, result, summary + timing);
+    const actions = result.case.requests;
+    const lines = [summary];
+    if (actions.length) {
+      const recent = actions.slice(-8).map(r => `${r.step} ${r.command}`);
+      lines.push(`Recorded steps  ${actions.length > 8 ? "…  " : ""}${recent.join("  ")}`);
+    }
+    if (result.divergence) {
+      const { step, field, recorded, proposed } = result.divergence;
+      lines.push(`First change at step ${step}  ${field}  recorded ${recorded}  retry ${proposed}`);
+    }
+    for (const check of result.checks ?? []) {
+      if (check.expected !== check.actual) lines.push(`Expected ${check.name} ${check.expected}  saw ${check.actual}`);
+    }
+    print(json, result, lines.join("\n") + timing);
     if (!result.ok || !result.passed) process.exitCode = 1;
     return;
   }
