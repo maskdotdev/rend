@@ -4,6 +4,7 @@
 #include "../../desktop/stage.h"
 #import <Carbon/Carbon.h> // Key codes and the quit event. Nothing here links Carbon.
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/CADisplayLink.h>
 #include <stdio.h>
 #include <time.h>
 
@@ -17,11 +18,15 @@ static Host *host; // AppKit's delegate references are weak.
 static NSWindow *window;
 static Stage *stage;
 static NSOpenGLContext *context;
+static CADisplayLink *display_link API_AVAILABLE(macos(14.0));
+static NSRunLoopMode const present_mode = @"RendPresent";
+static bool ready;
 
 static uint32_t pending[RP_DISPLAY]; // Oldest first, each fact at most once, so it cannot overflow.
 static size_t pending_count;
 static bool dispatching;  // Inside sendEvent:, which AppKit holds while it tracks a menu or a resize.
 static bool out_of_sight; // As last told.
+static void sync_display(void);
 
 // Facts
 
@@ -51,6 +56,7 @@ static void update_sight(void) {
     bool hidden = NSApp.hidden || window.miniaturized || !(window.occlusionState & NSWindowOcclusionStateVisible);
     if (hidden == out_of_sight) return;
     out_of_sight = hidden;
+    if (@available(macOS 14.0, *)) display_link.paused = hidden;
     tell(hidden ? RP_HIDE : RP_SHOW);
 }
 
@@ -104,6 +110,7 @@ static void dispatch(NSEvent *event) {
 @end
 
 @implementation Host
+- (void)refresh:(id)sender { (void)sender; ready = true; }
 // Blood saves and then returns from rp_run(), so AppKit must never exit the process itself.
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
     (void)app;
@@ -132,8 +139,8 @@ static void dispatch(NSEvent *event) {
 
 - (void)windowDidResize:(NSNotification *)note { (void)note; resized(); }
 - (void)windowDidChangeBackingProperties:(NSNotification *)note { (void)note; resized(); }
-- (void)windowDidChangeScreen:(NSNotification *)note { (void)note; resized(); tell(RP_DISPLAY); }
-- (void)applicationDidChangeScreenParameters:(NSNotification *)note { (void)note; resized(); tell(RP_DISPLAY); }
+- (void)windowDidChangeScreen:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
+- (void)applicationDidChangeScreenParameters:(NSNotification *)note { (void)note; sync_display(); resized(); tell(RP_DISPLAY); }
 @end
 
 // Bridge
@@ -166,6 +173,25 @@ uint32_t rp_refresh(void) {
 }
 
 // Window
+
+// On ProMotion, waiting in flushBuffer can alternate short and long frames. Let the view tell
+// us when to swap. Blood still chooses when to draw. Standard displays keep the GL interval.
+static void sync_display(void) {
+    GLint interval = 1;
+    if (@available(macOS 14.0, *)) {
+        [display_link invalidate];
+        display_link = nil;
+        NSInteger rate = window.screen.maximumFramesPerSecond;
+        if (rate >= 120) {
+            display_link = [stage displayLinkWithTarget:host selector:@selector(refresh:)];
+            display_link.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
+            display_link.paused = out_of_sight;
+            [display_link addToRunLoop:NSRunLoop.mainRunLoop forMode:present_mode];
+            if (display_link) interval = 0;
+        }
+    }
+    [context setValues:&interval forParameter:NSOpenGLContextParameterSwapInterval];
+}
 
 static NSMenu *add_menu(NSMenu *bar, NSString *title) {
     NSMenuItem *item = [bar addItemWithTitle:title action:nil keyEquivalent:@""];
@@ -239,7 +265,7 @@ static void open_stage(NSString *title) {
     context.view = stage;
 #pragma clang diagnostic pop
     [context makeCurrentContext];
-    [context setValues:&(GLint){1} forParameter:NSOpenGLContextParameterSwapInterval];
+    sync_display();
 
     window.delegate = host;
     [window makeKeyAndOrderFront:nil];
@@ -262,6 +288,10 @@ int window_open(const char *title, char *err) {
 
 void window_close(void) {
     @autoreleasepool {
+        if (@available(macOS 14.0, *)) {
+            [display_link invalidate];
+            display_link = nil;
+        }
         window.delegate = nil;
         [NSOpenGLContext clearCurrentContext];
         [context clearDrawable];
@@ -283,6 +313,16 @@ int window_size(int *width, int *height) {
 
 int window_swap(void) {
     @autoreleasepool {
+        if (@available(macOS 14.0, *)) {
+            if (display_link && !out_of_sight && !dispatching) {
+                // Keep input and resizing out of a swap. A missing display pulse must not hang quit.
+                NSDate *until = [NSDate dateWithTimeIntervalSinceNow:0.035];
+                ready = false;
+                while (!ready && until.timeIntervalSinceNow > 0) {
+                    if (![NSRunLoop.mainRunLoop runMode:present_mode beforeDate:until]) break;
+                }
+            }
+        }
         [context flushBuffer];
         return context != nil;
     }

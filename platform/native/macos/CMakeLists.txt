@@ -18,6 +18,6 @@ target_compile_definitions(Player PRIVATE REND_NATIVE=1 REND_PLAYER=1 REND_SPRIT
 configure_file("${REND_BUNDLE}/cartridge.h" cartridge.h COPYONLY)
 target_include_directories(Player PRIVATE .. ../../desktop "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(Player PRIVATE "${REND_PLAYER_LIBRARY}" rend_wamr "-framework Cocoa" "-framework OpenGL"
-                      "-framework CoreFoundation" "-framework CoreGraphics")
+                      "-framework CoreFoundation" "-framework CoreGraphics" "-framework QuartzCore")
 # The linker only warns about a library built for a newer macOS. The finished program would hide it.
 target_link_options(Player PRIVATE -Wl,-dead_strip -Wl,-x -Wl,-fatal_warnings)
