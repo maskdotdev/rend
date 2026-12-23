@@ -3,6 +3,7 @@
 // then give the same turn to the other player and inspect both databases.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { replayCase } from '../tools/preview/case-file.mjs'
 import { readBag } from './encounter-digits.mjs'
 
@@ -32,7 +33,7 @@ function checkHunt({ native, web }, phase) {
   }
 }
 
-export async function playDuo({ api, cli, page, until, here, edit, refresh, measure, keep }, resets = 0) {
+export async function playDuo({ api, cli, page, until, here, edit, refresh, measure, keep, evidence }, resets = 0) {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
   const live = (...args) => cli('live', ...args)
@@ -87,8 +88,9 @@ export async function playDuo({ api, cli, page, until, here, edit, refresh, meas
       assert.deepEqual(recorded.report.requests, pair[name].requests)
       assert.equal(recorded.report.boundary, 'join', 'kept the input prefix')
       assert.ok(recorded.tape.steps.some(s => s.calls.some(([, op]) => op === 1)), 'missing original touch')
-      const file = await keep(item.file, label + '-' + name + '.rendcase')
-      report.cases[label][name] = { file, path: item.file }
+      // Replay the exported copy and verify the screenshot the reader sees.
+      const file = await keep(item.file, report.screenshots[label][name] + '.rendcase')
+      report.cases[label][name] = { file, path: evidence ? join(evidence, file) : item.file }
     }
   }
 
@@ -298,6 +300,7 @@ export async function playDuo({ api, cli, page, until, here, edit, refresh, meas
   for (const group of Object.values(report.cases)) for (const entry of Object.values(group)) {
     const result = await replayCase(entry.path, { runs: 10000 })
     assert.ok(result.ok && result.matched && result.passed, entry.file)
+    assert.equal(result.case.image, 'verified', entry.file)
     delete entry.path
     Object.assign(entry, { steps: result.steps, ...result.benchmark })
     console.log(entry.file, result.steps, 'steps ×', entry.runs, 'in', entry.totalMs.toFixed(1), 'ms')

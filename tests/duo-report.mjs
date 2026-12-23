@@ -176,7 +176,9 @@ export function duoReport(summary) {
 
   const replays = Object.keys(WORLDS).flatMap(world => each((name, hero) => {
     const { file, steps: length, runs, totalMs, p95Ms } = cases[world][name]
-    return { label: `${WORLDS[world]}, ${hero}`, file: local(file, '.rendcase'), length, runs, totalMs, p95Ms, rate: runs * 1000 / totalMs }
+    const replay = local(file, '.rendcase')
+    assert.equal(replay, screenshots[world][name] + '.rendcase', 'Case does not name its screenshot')
+    return { label: `${WORLDS[world]}, ${hero}`, file: replay, length, runs, totalMs, p95Ms, rate: runs * 1000 / totalMs }
   }))
   const slowest = Math.min(...replays.map(({ rate }) => rate))
   const browser = String(summary.browser).replace(/^[a-z]/, c => c.toUpperCase())

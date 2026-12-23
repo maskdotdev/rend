@@ -15,7 +15,7 @@ function sample({ native = 21, web = 27 } = {}) {
   const original = () => world('world-private', FINISHED, 0, web)
   const seats = (hashes, previous = hashes) => both(name => ({ world: 'world-private', hash: hashes[name], previousHash: previous[name] }))
   const stunned = { native: 1111, web: 2222 }, finished = { native: 3333, web: 4444 }, branched = { native: 5555, web: 6666 }
-  const replay = (name, totalMs) => ({ file: name + '.rendcase', steps: 31, runs: 4000, totalMs, p95Ms: 0.0624 })
+  const replay = (name, totalMs) => ({ file: name + '.png.rendcase', steps: 31, runs: 4000, totalMs, p95Ms: 0.0624 })
   return {
     browser: 'chromium 143.0', rend: null, fractara: null, serverBuild: 'stock',
     setupMs: 41200, shutdownMs: 730, freshMs: 2140, playMs: 1870, reloadMs: 415,
@@ -133,10 +133,16 @@ test('a measured run includes the two real hosts and a separate contested attack
 })
 
 test('links every case, its replay command and the raw report', () => {
-  const page = duoReport(sample()), files = ['original-native', 'original-web', 'branch-native', 'branch-web'].map(name => name + '.rendcase')
+  const page = duoReport(sample()), files = ['original-native', 'original-web', 'branch-native', 'branch-web'].map(name => name + '.png.rendcase')
   assert.deepEqual([...page.matchAll(/href="([^"]+)" download/g)].map(m => m[1]), files)
   assert.equal(page.match(/<pre><code>(.*?)<\/code>/s)[1], files.map(file => `./rend live replay ${file} --runs 10000`).join('\n'))
   assert.ok(page.includes('href="report.json"'))
+})
+
+test('keeps the exact image next to each case for offline verification', () => {
+  for (const file of ['original-web.rendcase', 'branch-web.png.rendcase', 'original-native.png.rendcase']) {
+    assert.throws(() => duoReport(edited(s => (s.cases.original.web.file = file))), /does not name its screenshot/)
+  }
 })
 
 test('escapes text and refuses anything but a plain filename', () => {
