@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { cp, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
@@ -20,7 +20,7 @@ const require = createRequire(import.meta.url)
 const read = file => readFile(file, 'utf8')
 const linker = join(root, '.rend/llvm/bin/wasm-ld')
 
-export async function withEncounter({ browser: name, pace, evidence }, run) {
+export async function withEncounter({ browser: name, pace, evidence, duo = false }, run) {
   const start = performance.now()
   const playwright = require(require.resolve('playwright', { paths: [join(root, '.rend/qa'), root] }))
   const dependencies = join(root, game, 'node_modules')
@@ -84,7 +84,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     await mkdir(env.TMPDIR)
     if (evidence) {
       await mkdir(resolve(evidence), { recursive: true })
-      out = await mkdtemp(join(resolve(evidence), 'fractara-'))
+      out = await mkdtemp(join(resolve(evidence), duo ? 'duo-' : 'fractara-'))
       console.log('Evidence', out)
     }
     for (const path of ['rend', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', game]) {
@@ -93,8 +93,16 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     await symlink(dependencies, here(game + '/node_modules'))
     await writeFile(here('workspace.blood'), gameProfile('fractara').workspace)
     if (pace) await instrument(scratch)
-    const up = await cli('dev', '--game', 'fractara', '--no-open', '--paused')
+    // Only share validated compiler outputs, never a running process, a session
+    // or a database. The cache publishes by atomic rename on one filesystem.
+    const built = join(root, '.rend/qa/fractara-builds')
+    await Promise.all([mkdir(built, { recursive: true }), mkdir(cache, { recursive: true })])
+    if ((await stat(built)).dev === (await stat(cache)).dev) {
+      await symlink(built, join(cache, 'fractara-builds'))
+    }
+    const up = await cli('dev', '--game', 'fractara', '--no-open', '--paused', ...(duo ? ['--duo'] : []))
     assert.equal(up.game, 'fractara')
+    assert.equal(!!up.duo, duo)
     url = up.url
     token = JSON.parse(await read(here('.rend/preview/session.json'))).token
     const args = name === 'chromium' && process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : []
@@ -106,7 +114,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     await page.evaluate(() => { window.originalCanvas = document.querySelector('canvas') })
     const ready = await until('status', s => s.error || s.clients.length === 2, 'native and web connection')
     assert.equal(ready.error, null)
-    const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || c.status === 1)
+    const bothOnline = ({ encounters }) => encounters.length === 2 && encounters.every(c => c.error || (c.status === 1 && (!duo || c.partner === true)))
     const { encounters } = await until('encounter', bothOnline, 'fresh fixture', 240000)
     for (const c of encounters) assert.equal(c.error, null)
     assert.ok((await clusters()).length && (await binaries()).length, 'Expected a private world under ' + scratch)
@@ -117,7 +125,7 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
     assert.ok(await page.evaluate(() => originalCanvas && originalCanvas === document.querySelector('canvas')))
     assert.deepEqual(errors, [])
     const revision = cwd => exec('git', ['rev-parse', 'HEAD'], { cwd }).then(r => r.stdout.trim(), () => null)
-    summary = { browser: name + ' ' + browser.version(), rend: await revision(root),
+    summary = { serverBuild: env.REND_FRACTARA_STOCK === '1' ? 'stock' : 'preview', browser: name + ' ' + browser.version(), rend: await revision(root),
       fractara: await revision(env.FRACTARA_ROOT), setupMs, ...report }
   } catch (error) {
     console.error('Browser errors', errors)
@@ -135,7 +143,8 @@ export async function withEncounter({ browser: name, pace, evidence }, run) {
   if (out) {
     summary.shutdownMs = Math.round(performance.now() - shutdown)
     await writeFile(join(out, 'report.json'), JSON.stringify(summary, null, 2) + '\n', { mode: 0o600 })
-    await writeFile(join(out, 'index.html'), encounterReport(summary), { mode: 0o600 })
+    const render = duo ? (await import('./duo-report.mjs')).duoReport : encounterReport
+    await writeFile(join(out, 'index.html'), render(summary), { mode: 0o600 })
     console.log('Report', join(out, 'index.html'))
   }
 }

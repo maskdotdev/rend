@@ -1,0 +1,225 @@
+// Drive the real desktop window and browser against a shared local gateway.
+// Capture the checkpoint *before* the kill. Prove the unplayed prefix first,
+// then give the same turn to the other player and inspect both databases.
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { replayCase } from '../tools/preview/case-file.mjs'
+import { readBag } from './encounter-digits.mjs'
+
+const players = ['native', 'web']
+const byName = list => Object.fromEntries(list.map(entry => [entry.name, entry]))
+const read = file => readFile(file, 'utf8')
+const sameRecords = ({ receipts, digest, kills, owner, seats }) => ({ receipts, digest, kills, owner, seats })
+
+function accepted(seat, command, expected) {
+  const action = seat.requests.at(-1)
+  assert.equal(action.command, command)
+  assert.equal(action.status, 'accepted')
+  assert.ok(expected?.length > 10)
+  for (const field of ['selectedId', 'sentId', 'serverId']) assert.equal(action[field], expected, field)
+  return action
+}
+
+function checkHunt({ native, web }, phase) {
+  assert.ok(native.world && native.world === web.world)
+  assert.notEqual(native.ids.hero, web.ids.hero)
+  assert.ok(native.ids.mob && native.ids.mob === web.ids.mob)
+  for (const c of [native, web]) {
+    assert.ok(c.partner && c.online && !c.pending)
+    assert.equal(c.error, null)
+    assert.equal(c.phase, phase)
+    assert.deepEqual(c.stored, { kills: +(phase >= 2), ground: c.ground, bag: c.bag })
+  }
+}
+
+export async function playDuo({ api, cli, page, until, here, edit, measure, keep }) {
+  const report = { screenshots: {}, cases: {}, counts: {} }
+  const atlas = here('.rend/fractara/assets/atlas.png')
+  const live = (...args) => cli('live', ...args)
+  const touches = async (x, y) => {
+    await api('down', { target: 'native', x, y })
+    await api('up', { target: 'native', x, y })
+  }
+
+  async function see(phase, isReady = () => true) {
+    const result = await until('encounter', ({ encounters }) => {
+      assert.deepEqual(encounters.map(c => c.name).sort(), players)
+      for (const c of encounters) if (c.status === 2) assert.fail(c.name + ' lost its connection. ' + c.error)
+      return encounters.every(c => c.phase === phase && c.partner && c.online && !c.pending &&
+        c.stored?.bag === c.bag && c.stored?.ground === c.ground && c.stored?.kills === +(phase >= 2)) &&
+        isReady(byName(encounters))
+    }, 'both clients in phase ' + phase)
+    const pair = byName(result.encounters)
+    checkHunt(pair, phase)
+    return pair
+  }
+
+  async function capture(label, owner) {
+    const { frames } = await api('capture')
+    const pair = byName(frames)
+    report.screenshots[label] = {}
+    for (const name of players) {
+      const { file, state } = pair[name]
+      assert.equal(state[23], name === 'native' ? 4 : 5)
+      assert.equal(!!state[31], name === 'web')
+      report.screenshots[label][name] = await keep(file, label + '-' + name + '.png')
+      if (name === owner) {
+        const count = await readBag(file, atlas, name === 'web')
+        assert.equal(count, state[2], name + ' visible Rift Motes')
+        report.counts[label] = count
+      } else if (owner) {
+        assert.deepEqual([state[2], state[3], state[13]], [0, 0, 0])
+      }
+    }
+    return pair
+  }
+
+  async function save(label, pair) {
+    const { cases } = await live('save')
+    assert.equal(cases.length, 2)
+    report.cases[label] = {}
+    for (const item of cases) {
+      const { name } = item
+      const recorded = JSON.parse(await read(item.file))
+      assert.equal(recorded.report.world, pair[name].world)
+      const teammate = pair[name === 'native' ? 'web' : 'native']
+      assert.ok(!JSON.stringify(recorded.report).includes(teammate.ids.hero), 'leaked partner id')
+      assert.deepEqual(recorded.report.requests, pair[name].requests)
+      assert.equal(recorded.report.boundary, 'join', 'kept the input prefix')
+      assert.ok(recorded.tape.steps.some(s => s.calls.some(([, op]) => op === 1)), 'missing original touch')
+      const file = await keep(item.file, label + '-' + name + '.rendcase')
+      report.cases[label][name] = { file, path: item.file }
+    }
+  }
+
+  const initial = await see(0)
+  await capture('opening')
+  await touches(495, 242)
+  await page.touchscreen.tap(247, 355)
+  await see(0, pair => players.every(p => pair[p].selected === pair[p].ids.mob))
+  await live('play', 'native:B')
+  const prefix = await see(1)
+  assert.deepEqual([prefix.native.bolas, prefix.web.bolas], [2, 3])
+  assert.ok(accepted(prefix.native, 'throw', prefix.native.ids.mob).stunMs > 0)
+  assert.deepEqual(prefix.web.requests, [])
+  for (let i = 0; i < 3; i++) await api('step', { ticks: 8 })
+  const cut = await capture('stun')
+  const saved = report.checkpoint = await live('checkpoint')
+  const image = saved.worlds.checkpoint
+  assert.equal(image.phase, 'stunned')
+  assert.ok(image.rows > 0 && image.tables > 0 && image.receipts > 0)
+  assert.deepEqual(sameRecords(image), sameRecords(saved.worlds.original))
+  for (const name of players) assert.equal(cut[name].hash, saved.seats[name].hash)
+
+  async function win(label, owner) {
+    const partner = owner === 'native' ? 'web' : 'native'
+    if (owner === 'web') await page.touchscreen.tap(279, 718)
+    else await touches(849, 328)
+    const defeat = await see(2, pair => pair[owner].ground > 0)
+    const hit = accepted(defeat[owner], 'attack', defeat[owner].ids.mob)
+    assert.ok(hit.killed && hit.quantity >= 20 && hit.quantity <= 30)
+    assert.equal(defeat[owner].ground, hit.quantity)
+    assert.equal(defeat[partner].ids.loot, null)
+    assert.equal(defeat[partner].ground, 0)
+    assert.deepEqual(defeat[partner].requests, prefix[partner].requests)
+    const loot = defeat[owner].ids.loot
+    if (owner === 'web') {
+      await page.touchscreen.tap(247, 355)
+      await see(2, pair => pair.web.selected === loot)
+      await page.touchscreen.tap(195, 718)
+    } else await live('play', 'native:P')
+    const result = await see(3)
+    assert.equal(accepted(result[owner], 'pickup', loot).quantity, hit.quantity)
+    assert.equal(result[owner].bag, hit.quantity)
+    assert.equal(result[partner].bag, 0)
+    const active = (await api('worlds')).worlds[label]
+    assert.equal(active.owner, owner)
+    for (const name of players) assert.equal(active.seats[name].bag, result[name].bag)
+    return { active, result }
+  }
+
+  const original = await win('original', 'web')
+  // Do the minimum work on Fractara's real stun clock. The original
+  // client histories are still available for export when we return.
+  const originalScreen = await capture('original', 'web')
+  const restore = report.restore = await live('branch')
+  assert.ok(restore.worlds.matched && restore.worlds.originalUnchanged)
+  assert.notEqual(restore.worlds.branch.id, initial.web.world)
+  assert.deepEqual(sameRecords(restore.worlds.branch), sameRecords(image))
+  const before = await see(1)
+  const restored = byName((await api('inspect')).frames)
+  for (const name of players) {
+    assert.deepEqual(before[name].requests, prefix[name].requests)
+    assert.deepEqual(before[name].ids, prefix[name].ids)
+    assert.equal(before[name].world, restore.worlds.branch.id)
+    assert.equal(restore.seats[name].hash, saved.seats[name].hash)
+    assert.deepEqual(restored[name].state, cut[name].state)
+  }
+  console.log('Both clients restored a matching prefix across', image.tables, 'tables in', restore.ms, 'ms')
+
+  await capture('restored')
+  const branch = await win('branch', 'native')
+  await api('redeliver', { target: 'native' })
+  await capture('branch', 'native')
+  await save('branch', branch.result)
+  const changed = report.changed = await live('worlds')
+  assert.ok(changed.worlds.prefixMatched && !changed.worlds.matched && changed.worlds.originalUnchanged)
+  assert.deepEqual(sameRecords(changed.worlds.original), sameRecords(original.active))
+  assert.deepEqual(sameRecords(changed.worlds.branch), sameRecords(branch.active))
+  assert.deepEqual(sameRecords(changed.worlds.checkpoint), sameRecords(image))
+  assert.notEqual(changed.worlds.branch.digest, changed.worlds.original.digest)
+  const returned = report.returned = await live('return')
+  assert.ok(returned.worlds.originalUnchanged && !returned.worlds.branch)
+  assert.deepEqual(sameRecords(returned.worlds.original), sameRecords(original.active))
+  const back = await capture('returned', 'web')
+  await api('redeliver', { target: 'web' })
+  assert.deepEqual(sameRecords((await api('worlds')).worlds.original), sameRecords(original.active))
+  await save('original', original.result)
+  for (const name of players) {
+    assert.deepEqual(back[name].state, originalScreen[name].state)
+    assert.equal(returned.seats[name].hash, originalScreen[name].hash)
+  }
+  console.log('Rift Motes read from the screenshots', report.counts)
+
+  // Repeat after returning to the original. Every seat must get a new
+  // connection, the same two actors and a new world with unspent inventory.
+  const fresh = await live('play', 'T', 'web:B', 'native:A', 'native:P', '--fresh')
+  const next = byName(fresh.encounters)
+  checkHunt(next, 3)
+  assert.notEqual(next.web.world, initial.web.world)
+  assert.equal(next.native.bolas, 3)
+  assert.equal(next.web.bolas, 2)
+  assert.ok(next.native.bag > 0 && next.web.bag === 0)
+  assert.equal((await live('worlds')).worlds.checkpoint, null)
+  report.standby = returned.worlds.standby
+  report.freshMs = fresh.setupMs
+  report.playMs = fresh.ms
+  console.log('Fresh shared hunt ready in', fresh.setupMs, 'ms and played in', fresh.ms, 'ms')
+  const hud = 'examples/fractara/src/hud.blood'
+  const source = await read(here(hud))
+  const changedText = source.replace('Rift Motes collected', 'Rift Motes secured')
+  assert.notEqual(changedText, source)
+  report.reloadMs = await edit(hud, changedText)
+  const reloaded = await see(3)
+  for (const name of players) {
+    assert.equal(reloaded[name].world, next[name].world)
+    assert.deepEqual(reloaded[name].requests, next[name].requests)
+  }
+  if (measure) {
+    await live('play', 'T', 'native:B', '--fresh')
+    await see(1)
+    await api('resume')
+    report.pace = await measure()
+    console.log('Shared stun', report.pace.native.fps, 'native swaps/s,', report.pace.web.fps, 'WebGL draws/s')
+  }
+
+  // Do CPU-heavy offline replays last so server wall time cannot expire the saved stun.
+  for (const group of Object.values(report.cases)) for (const entry of Object.values(group)) {
+    const result = await replayCase(entry.path, { runs: 10000 })
+    assert.ok(result.ok && result.matched && result.passed, entry.file)
+    delete entry.path
+    Object.assign(entry, { steps: result.steps, ...result.benchmark })
+    console.log(entry.file, result.steps, 'steps ×', entry.runs, 'in', entry.totalMs.toFixed(1), 'ms')
+  }
+  return report
+}

@@ -8,7 +8,7 @@ import { withEncounter } from './encounter-host.mjs'
 import { readBag } from './encounter-digits.mjs'
 
 const { values: options } = parseArgs({ options: {
-  browser: { type: 'string', default: 'chromium' }, pace: { type: 'string' }, evidence: { type: 'string' },
+  duo: { type: 'boolean' }, browser: { type: 'string', default: 'chromium' }, pace: { type: 'string' }, evidence: { type: 'string' },
 } })
 assert.ok(['chromium', 'webkit'].includes(options.browser))
 if (options.pace !== undefined) {
@@ -38,7 +38,9 @@ function inventory(c, kills, ground, bag) {
   assert.deepEqual([c.ground, c.bag], [ground, bag], c.name + ' checkpoint')
 }
 
-await withEncounter(options, async ({ api, cli, page, until, here, edit, measure, keep }) => {
+await withEncounter(options, options.duo ? (await import('./duo-live.mjs')).playDuo : playSolo)
+
+async function playSolo({ api, cli, page, until, here, edit, measure, keep }) {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
   const quantities = new Map(), loot = new Map()
@@ -246,5 +248,5 @@ await withEncounter(options, async ({ api, cli, page, until, here, edit, measure
   report.agent = { ms: session.ms, setupMs: session.setupMs, actions: session.actions, hunts }
   console.log('Six keys on both clients in', session.ms, 'ms after', session.setupMs, 'ms of setup')
   return report
-})
+}
 console.log('PASS — Fractara on native and web')
