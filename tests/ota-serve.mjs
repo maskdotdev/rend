@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { serveFeed, serveShell } from '../tools/ota/serve.mjs'
+import { MAX_HEAD } from '../platform/updates/manifest.mjs'
+import { MAX_OBJECT } from '../platform/updates/store.mjs'
 
 const FEED = 'http://127.0.0.1:61923'
 const HASH = 'a1'.repeat(32), OTHER = 'b2'.repeat(32)
@@ -222,6 +224,21 @@ test('HEAD matches GET without a body and every other method is refused', async 
   assert.equal((await ask(url, '/head.json')).body.toString(), 'head.json')
 })
 
+test('both origins refuse oversized files before reading the body', async t => {
+  for (const open of [feed, shell]) {
+    const { url, put } = await open(t)
+    const base = open === shell ? 'base/' : ''
+    for (const [name, limit] of [['head.json', MAX_HEAD], ['objects/' + HASH, MAX_OBJECT]]) {
+      put(base + name, Buffer.alloc(limit + 1))
+      for (const method of ['GET', 'HEAD']) {
+        const { status, body } = await ask(url, '/' + base + name, { method })
+        assert.equal(status, 500)
+        assert.ok(body.length < 100)
+      }
+    }
+  }
+})
+
 test('a large object arrives whole and a replaced head appears at once', async t => {
   const { url, dir, put } = await feed(t)
   const large = Buffer.alloc(8 << 20, BINARY)
@@ -249,7 +266,7 @@ test('an unreadable file is a server error that names no path', {
 
 test('close cuts a stalled download, can repeat, and frees the port', async t => {
   const { url, dir, put, close } = await feed(t)
-  put('objects/' + OTHER, Buffer.alloc(32 << 20))
+  put('objects/' + OTHER, Buffer.alloc(MAX_OBJECT))
   const { host, port } = new URL(url)
   const stalled = connect(port, '127.0.0.1')
   const silent = connect(port, '127.0.0.1')
@@ -261,7 +278,7 @@ test('close cuts a stalled download, can repeat, and frees the port', async t =>
   await Promise.all([close(), close()])
   for (const socket of [stalled, silent]) socket.resume()
   await Promise.all(gone)
-  assert.ok(stalled.bytesRead < 32 << 20)
+  assert.ok(stalled.bytesRead < MAX_OBJECT)
   await assert.rejects(ask(url, '/head.json'), { code: 'ECONNREFUSED' })
   const again = await start(t, serveFeed, dir, { port: Number(port) })
   assert.equal(again.url, url)

@@ -6,6 +6,8 @@ import { constants } from 'node:fs'
 import { open, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
+import { MAX_HEAD } from '../../platform/updates/manifest.mjs'
+import { MAX_OBJECT } from '../../platform/updates/store.mjs'
 
 const HOST = '127.0.0.1'
 const FEED = /^\/(head\.json|objects\/[0-9a-f]{64})$/
@@ -67,9 +69,10 @@ async function serve(dir, port, find, headers) {
       return refuse(res, 405, 'Only GET and HEAD are allowed.')
     }
     const path = find(req.url) // Never decoded, so an encoded name matches nothing.
-    const bytes = path && await load(join(root, path))
-    if (!bytes) return refuse(res, 404, 'Not found.')
-    send(res, 200, TYPES[extname(path)] ?? 'application/octet-stream', bytes)
+    const file = path && await load(join(root, path), req.method)
+    if (!file) return refuse(res, 404, 'Not found.')
+    if (file.oversize) return refuse(res, 500, 'File exceeds the installed game limit.')
+    send(res, 200, TYPES[extname(path)] ?? 'application/octet-stream', file.bytes, file.size)
   }
 
   const server = createServer((req, res) => {
@@ -97,14 +100,25 @@ async function serve(dir, port, find, headers) {
   }
 }
 
-// Returns undefined unless `file` is a regular file reached without any symlink. Reading it whole from
-// one handle keeps the length and the bytes consistent when the publisher replaces a file by rename.
-async function load(file) {
+// Check the open file before allocating its buffer. Keeping the same handle across the read
+// makes the length and bytes agree even if the publisher switches the head in the meantime.
+async function load(file, method) {
   let handle
   try {
     // Nonblocking, or a pipe would hang here. Windows has neither flag.
     handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
-    if ((await handle.stat()).isFile() && await realpath(file) === file) return await handle.readFile()
+    const info = await handle.stat()
+    if (!info.isFile() || await realpath(file) !== file) return
+    const { size } = info
+    if (size > (file.endsWith('/head.json') ? MAX_HEAD : MAX_OBJECT)) return { oversize: true }
+    if (method === 'HEAD') return { size }
+    const bytes = Buffer.allocUnsafe(size)
+    for (let at = 0; at < size;) {
+      const { bytesRead } = await handle.read(bytes, at, size - at, at)
+      if (!bytesRead) throw new Error('File ended before its stated length.')
+      at += bytesRead
+    }
+    return { bytes, size }
   } catch (error) {
     if (!['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) throw error
   } finally {
@@ -116,7 +130,7 @@ function refuse(res, status, message) {
   send(res, status, 'text/plain; charset=utf-8', Buffer.from(message + '\n'))
 }
 
-function send(res, status, type, bytes) {
-  res.writeHead(status, { 'Content-Type': type, 'Content-Length': bytes.length })
+function send(res, status, type, bytes, size = bytes.length) {
+  res.writeHead(status, { 'Content-Type': type, 'Content-Length': size })
   res.end(bytes) // Node leaves out the body for HEAD.
 }
