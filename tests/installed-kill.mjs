@@ -49,6 +49,20 @@ async function visit({ shell, data, at }) {
   const brief = ({ outcome, sequence, highWater, downloaded, frame }) =>
     ({ outcome, sequence, highWater, downloaded, save: frame ? saveOf(frame) : null })
 
+  // One extra case suspends the first real object response before the updater reads its body.
+  // Score and flush inside this interval, then die with the update still waiting for the feed.
+  if (at === 'download') {
+    const fetch = globalThis.fetch.bind(globalThis)
+    globalThis.fetch = async (url, options) => {
+      const response = await fetch(url, options)
+      if (response.ok && new URL(response.url).pathname.startsWith('/objects/')) {
+        report.saved = await tap()
+        await globalThis.halt(report)
+      }
+      return response
+    }
+  }
+
   const { play } = await import(shell)
   const session = await play({
     data, canvas: globalThis.document?.querySelector('#qa'), paused: true, interval: 0,
@@ -72,7 +86,7 @@ async function visit({ shell, data, at }) {
     return saveOf(frame)
   }
 
-  if (at) report.saved = await tap()
+  if (at && at !== 'download') report.saved = await tap()
   report.update = brief(await session.update())
   report.tapped = await tap()
   await session.close()
@@ -175,12 +189,13 @@ async function crash(context, page) {
 /// Kills one new installation at `at` and checks what the next launch makes of it.
 async function check(launch, at, changes) {
   const first = await launch({ at })
-  assert.deepEqual(first.reached, STEPS.slice(0, STEPS.indexOf(at) + 1), 'the update took other steps')
+  const last = at === 'download' ? 'verified' : at
+  assert.deepEqual(first.reached, STEPS.slice(0, STEPS.indexOf(last) + 1), 'the update took other steps')
   assert.deepEqual(outcomeOf(first.boot), ['installed', 1, 1], 'first boot')
   assert.deepEqual([first.boot.save.state[SCORE], first.saved.state[SCORE]], [0, 100], 'first tap')
 
   const { boot, update, tapped } = await launch({})
-  const expected = EXPECTED[at]
+  const expected = EXPECTED[last]
   assert.deepEqual(outcomeOf(boot), expected.boot, 'boot after the kill')
   assert.deepEqual(boot.save, first.saved, 'the kill changed the save')
   assert.deepEqual(outcomeOf(update), expected.update, 'update after the kill')
@@ -261,7 +276,7 @@ async function run(evidence, defer, signal) {
 
   const cases = []
   for (const [shell, play] of Object.entries(shells)) {
-    for (const at of STEPS) {
+    for (const at of [...STEPS, 'download']) {
       try {
         const found = await play(at)
         cases.push({ shell, at, ok: true, ...found })
