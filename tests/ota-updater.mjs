@@ -650,6 +650,27 @@ test('a kill at any transition recovers the save and finishes or blocks the upda
   }
 })
 
+test('cleaning up an interrupted trial keeps the files selected for recovery', async () => {
+  let crash
+  const device = await played({
+    source: TWO,
+    transition: async (name, { sequence }) => {
+      if (sequence === 4 && name === 'trial') crash = copy(device.disk)
+    },
+  })
+  await device.app.update()
+  device.feed.published = THREE
+  await device.app.update()
+  device.feed.published = await publish(4, {}, { action: 'withdraw' })
+  await device.app.update()
+  // Neither installed game can open. The bundled game can use the staged copy of its module.
+  for (const build of [TWO, THREE]) crash.objects.delete(build.hash('game'))
+  const next = launch({ disk: crash, source: await publish(5, { lake: lake('five') }) })
+  assert.equal((await next.app.boot()).sequence, 1)
+  assert.equal((await next.app.update()).sequence, 5)
+  for (const hash of next.feed.published.objects.keys()) assert.ok(crash.objects.has(hash))
+})
+
 test('any single storage fault leaves a playable game, now and after a restart', async () => {
   const writes = await (async () => {
     const device = await played({ source: TWO })

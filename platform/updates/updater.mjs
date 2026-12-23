@@ -35,7 +35,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
   const buildsIn = ({ active, previous }) => previous ? [active.build, previous.build] : [active.build]
 
   /// Leftovers only cost space, and the next update tries again.
-  const tidy = record => store.prune(hashesOf(buildsIn(record))).catch(() => {})
+  const tidy = builds => store.prune(hashesOf(builds)).catch(() => {})
 
   /// Shows a build, held, and proves that it kept the save and can draw it again.
   async function present({ build, files }, save) {
@@ -109,7 +109,9 @@ export function updater({ store, host, key, profile, base, source, transition = 
     if (interrupted) {
       problems.unshift(`update ${highest.sequence} was interrupted`)
       highest = highestFrom(highest, 'failed')
-      await tidy(known) // the write below may need the space
+      // The write below may need the space. Keep the files just read for the fallback as
+      // well as both builds named on disk until the new record is durable.
+      await tidy([build, ...buildsIn(known)])
     }
     if (bundled.sequence > highest.sequence) highest = highestFrom(bundled)
 
@@ -159,7 +161,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     checkExpiry(next) // the download may have taken long
 
     const { frame, fault } = await activate({ build: next, files }, step)
-    await tidy(state)
+    await tidy(buildsIn(state))
     if (fault) return result('rolled-back', { downloaded, bytes, frame, reason: fault })
     return result(manifest.action === 'withdraw' ? 'withdrawn' : 'updated', { downloaded, bytes, frame })
   }
