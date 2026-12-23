@@ -1,0 +1,461 @@
+// Runs the real Duo, Pair and Encounter against scripted worlds and two small
+// clients, which know only what they were told. The gateway, projection and
+// database are faked here and covered by the live run.
+import { expect, test } from "bun:test";
+import { Duo, PLAYERS, type Views } from "./duo";
+import { Code, Tag, type Notice } from "./encounter";
+import type { FractaraCatalog, Snapshot } from "./projection";
+import type { Player, Proof, SharedPool, SharedWorld } from "./shared";
+
+const MOB = "geomob|14ae73ebc55ceca3";
+const LOOT = "item-1";
+const ID = { native: "character-rowan", web: "character-briar" } as const;
+const QUANTITY = 23;
+const HP = 236;
+const [MOB_HANDLE, LOOT_HANDLE] = [2, 3];
+const [THROW, ATTACK, PICKUP] = [1, 2, 3];
+const [READY, STUNNED, DROPPED, COLLECTED] = [0, 1, 2, 3];
+const LONG_STUN_MS = 30_000;
+/** Long enough to branch during it, short enough to wait for. */
+const SHORT_STUN_MS = 150;
+const TIMER_SLACK_MS = 30;
+
+/** What one server stored. */
+interface Hunt { stunUntil: number; killer: Player | null; collected: boolean; bolas: Record<Player, number>; log: string[] }
+const freshHunt = (): Hunt => ({ stunUntil: 0, killer: null, collected: false, bolas: { native: 3, web: 3 }, log: [] });
+
+function proofOf({ stunUntil, killer, collected, bolas, log }: Hunt): Proof {
+  const stunned = !killer && stunUntil > Date.now();
+  const kills = killer ? 1 : 0;
+  const seat = (player: Player) => {
+    const motes = killer === player ? QUANTITY : 0;
+    return { kills, ground: collected ? 0 : motes, bag: collected ? motes : 0, bolas: bolas[player] };
+  };
+  return {
+    phase: killer ? (collected ? "collected" : "dropped") : stunned ? "stunned" : "ready",
+    seats: { native: seat("native"), web: seat("web") },
+    kills, owner: killer, receipts: log.length, digest: log.join(),
+    stunUntil: stunned ? stunUntil : 0, hp: killer ? 0 : HP,
+  };
+}
+
+class Room {
+  open = true;
+  life = 90;
+  /** Commands wait for this. */
+  gate: Promise<void> = Promise.resolve();
+  readonly links = new Set<(event: object) => void>();
+  constructor(readonly id: string, readonly hunt: Hunt, private readonly stunMs: number) {}
+
+  /** Always accepts, since what a server refuses is not Duo's concern. */
+  serve(player: Player, command: string) {
+    const { hunt } = this;
+    hunt.log.push(`${player} ${command}`);
+    let result: object;
+    if (command === "combat.throw_bolas") {
+      hunt.bolas[player]--;
+      hunt.stunUntil = Date.now() + this.stunMs;
+      result = { result_type: "combat.bolas.thrown", mob_id: MOB, immobilize_duration_ms: this.stunMs, resisted: false };
+    } else if (command === "inventory.pickup_world_item") {
+      hunt.collected = true;
+      result = {
+        result_type: "inventory.world_item.picked_up", character_id: ID[player], item_id: "rift_mote",
+        quantity: QUANTITY, remaining_quantity: 0, world_item_id: LOOT,
+      };
+    } else {
+      hunt.killer = player;
+      result = { result_type: "combat.mob.attacked", mob_id: MOB, requested_mob_id: MOB, killed: true };
+    }
+    for (const tell of this.links) tell({ topic: "t", event: "state_update", payload: {} });
+    return { status: "accepted", result };
+  }
+
+  /** A session that joined after the kill never sees its event. */
+  view(player: Player, late: boolean): Snapshot {
+    const { killer, collected, stunUntil, bolas } = this.hunt;
+    const position = { lat: 0, lng: 0 };
+    return {
+      character: { characterId: ID[player], position, health: this.life, maxHealth: 100, level: 20, gold: 7 },
+      mob: killer ? null : { mobId: MOB, level: 20, health: HP, maxHealth: HP, position, inView: true },
+      stun: stunUntil && !killer ? { effectId: "e", sourceId: "bolas", startedAtMs: 0, expiresAtMs: stunUntil } : null,
+      kill: killer && !late ? { mobId: MOB, attackerId: ID[killer], eventId: "k" } : null,
+      riftMotes: killer && !collected
+        ? [{ worldItemId: LOOT, quantity: QUANTITY, position: null, expiresAtMs: null, droppedByCharacterId: ID[killer] }]
+        : [],
+      inventory: { riftMotes: collected && killer === player ? QUANTITY : 0, bolas: bolas[player], synced: true },
+      view: { synced: true, catalogMatched: true },
+    } as unknown as Snapshot;
+  }
+}
+
+/** Each fake seat world carries its room, so one set of parts serves every world. */
+type SeatWorld = { room: Room; player: Player };
+const PARTS = {
+  project({ room, player }: SeatWorld) {
+    const late = room.hunt.killer !== null;
+    return { receive() {}, snapshot: () => room.view(player, late) };
+  },
+  async connect({ room, player }: SeatWorld, deliver: (event: object) => void) {
+    room.links.add(deliver);
+    return {
+      async send(command: string) {
+        await room.gate;
+        return { ack: room.serve(player, command) };
+      },
+      close: async () => void room.links.delete(deliver),
+    };
+  },
+} as unknown as ConstructorParameters<typeof Duo>[4];
+
+type Client = Views[Player];
+const blank = (world: string, serial: number): Client =>
+  ({ world, serial, hero: 0, phase: READY, bag: 0, ground: 0, bolas: 0 });
+
+function learn(client: Client, world: string, { tag, value, aux }: Notice) {
+  if (tag === Tag.FRESH) Object.assign(client, blank(world, client.serial));
+  else if (tag === Tag.HERO) client.hero = value;
+  else if (tag === Tag.INVENTORY) client.bolas = value;
+  else if (tag === Tag.STUNNED) client.phase = aux > 0 ? STUNNED : READY;
+  else if (tag === Tag.PARTNER_WIN) client.phase = value === 2 ? COLLECTED : DROPPED;
+  else if (tag === Tag.DROP && value) Object.assign(client, { phase: DROPPED, ground: aux });
+  else if (tag === Tag.BAG) Object.assign(client, { phase: COLLECTED, ground: 0, bag: value });
+}
+
+/** Two joined clients. It swaps their histories as the preview does. */
+class Table {
+  readonly rooms: Room[] = [];
+  /** Worlds and checkpoints that nobody closed. */
+  readonly open = new Set<string>();
+  readonly notices: { player: Player; world: string; tag: number; value: number }[] = [];
+  /** Facts that reached a client showing another world. */
+  readonly strays: Notice[] = [];
+  /** Changes the next forks, as a faulty restore would. */
+  spoil: (hunt: Hunt) => void = () => {};
+  clients: Views = { native: blank("", 0), web: blank("", 0) };
+  private saved = this.clients;
+  private held = this.clients;
+  private constructor(private readonly stunMs: number) {}
+  duo!: Duo;
+
+  static async start(stunMs = LONG_STUN_MS) {
+    const table = new Table(stunMs);
+    const pool: SharedPool = { open: async () => table.world(freshHunt()), close: async () => {} };
+    table.duo = new Duo(pool, await pool.open(), {} as FractaraCatalog, (player, world, notice) => {
+      const client = table.clients[player];
+      table.notices.push({ player, world, tag: notice.tag, value: notice.value });
+      if (notice.tag !== Tag.FRESH && world !== client.world) table.strays.push(notice);
+      else learn(client, world, notice);
+    }, PARTS);
+    await Promise.all(PLAYERS.map((player) => table.duo.join(player, 0)));
+    return table;
+  }
+
+  private world(hunt: Hunt): SharedWorld {
+    const room = new Room(`world-${this.rooms.length}`, hunt, this.stunMs);
+    this.rooms.push(room);
+    this.open.add(room.id);
+    const seat = (player: Player) => ({
+      room, player, token: "", character: { id: ID[player] }, mob: { id: MOB }, close: async () => {},
+      lootState: async () => proofOf(hunt).seats[player],
+    });
+    const proof = async () => {
+      if (!room.open) throw Error("The shared world is closed");
+      return proofOf(hunt);
+    };
+    const close = async () => {
+      room.open = false;
+      this.open.delete(room.id);
+    };
+    const checkpoint = async () => {
+      const [image, id] = [structuredClone(hunt), `checkpoint-of-${room.id}-at-${hunt.log.length}`];
+      this.open.add(id);
+      const fork = async () => {
+        const copy = structuredClone(image);
+        this.spoil(copy);
+        return this.world(copy);
+      };
+      return { id, proof: proofOf(image), tables: 1, rows: 1, atMs: 0, fork, close: async () => void this.open.delete(id) };
+    };
+    return { id: room.id, seats: { native: seat("native"), web: seat("web") }, proof, checkpoint, close } as unknown as SharedWorld;
+  }
+
+  act(player: Player, pending: number, target: number) {
+    const client = this.clients[player];
+    return this.duo.act(player, client.world, pending, target, ++client.serial);
+  }
+
+  prepare(action: "checkpoint" | "branch" | "return") { return this.duo.control(action, this.clients); }
+
+  async save() {
+    const report = await this.prepare("checkpoint");
+    this.saved = structuredClone(this.clients);
+    return report;
+  }
+
+  async branch() {
+    await this.prepare("branch");
+    this.held = this.clients;
+    const report = await this.duo.control("commit");
+    this.clients = structuredClone(this.saved);
+    for (const player of PLAYERS) this.clients[player].world = report.branch!.id;
+    return report;
+  }
+
+  async back() {
+    await this.prepare("return");
+    const report = await this.duo.control("commit");
+    this.clients = this.held;
+    return report;
+  }
+
+  /** Closes Duo with `live` active. No session may outlive it. */
+  async finish(live: Room) {
+    const report = await this.duo.control("worlds");
+    expect(report.active === "original" ? report.original.id : report.branch?.id).toBe(live.id);
+    await this.duo.close();
+    expect(this.strays).toEqual([]);
+    expect(this.rooms.flatMap(({ links }) => [...links])).toEqual([]);
+  }
+}
+/** Parked facts and closed worlds follow a switch in the background. */
+const nextTurn = () => new Promise<void>((done) => setImmediate(done));
+
+test("a checkpoint can be branched again after the original plays on", async () => {
+  const table = await Table.start();
+  const { duo, rooms, open } = table;
+  const [original] = rooms;
+  await table.act("native", THROW, MOB_HANDLE);
+  const image = proofOf(original.hunt);
+  expect(await table.save()).toMatchObject({ active: "original", checkpoint: image, branch: null });
+
+  // The original moves past the checkpoint. A fork must match the checkpoint, not this.
+  await table.act("web", ATTACK, MOB_HANDLE);
+  const parked = proofOf(original.hunt);
+  expect(await table.prepare("branch")).toMatchObject({ branch: image, original: parked, originalUnchanged: true });
+  await expect(table.prepare("branch")).rejects.toThrow("already in progress");
+  expect(await duo.control("abort")).toMatchObject({ active: "original", branch: null });
+  await expect(duo.control("commit")).rejects.toThrow("no prepared");
+  await nextTurn();
+  expect(open.has(rooms[1].id)).toBe(false);
+
+  expect(await table.branch()).toMatchObject({ active: "branch", branch: image, original: parked, originalUnchanged: true });
+  await expect(table.prepare("checkpoint")).rejects.toThrow("Return to the original");
+  await table.act("native", ATTACK, MOB_HANDLE);
+  await table.act("native", PICKUP, LOOT_HANDLE);
+  expect(table.clients).toMatchObject({ native: { phase: COLLECTED, bag: QUANTITY }, web: { phase: COLLECTED, bag: 0 } });
+  expect(proofOf(original.hunt)).toEqual(parked);
+  expect(await duo.control("worlds")).toMatchObject({ prefixMatched: true, matched: false, originalUnchanged: true });
+
+  await table.prepare("return");
+  expect(await duo.control("abort")).toMatchObject({ active: "branch", branch: { owner: "native" }, originalUnchanged: true });
+  expect(await table.back()).toMatchObject({ active: "original", original: parked, originalUnchanged: true, branch: null });
+  await nextTurn();
+  await table.act("web", PICKUP, LOOT_HANDLE);
+  expect(table.clients).toMatchObject({ native: { phase: COLLECTED, bag: 0 }, web: { phase: COLLECTED, bag: QUANTITY } });
+  expect(open.has(rooms[2].id)).toBe(false);
+
+  expect(await table.branch()).toMatchObject({ branch: image, original: { phase: "collected", owner: "web" } });
+  await table.finish(rooms[3]);
+});
+
+test("a fork that differs from its checkpoint never becomes active", async () => {
+  const table = await Table.start();
+  const { duo, rooms, open } = table;
+  await table.act("native", THROW, MOB_HANDLE);
+  await table.save();
+  const faults: [string, (hunt: Hunt) => void][] = [
+    ["did not restore", (hunt) => void hunt.bolas.web--],
+    ["did not restore", (hunt) => void hunt.log.push("unknown receipt")],
+    ["did not restore", (hunt) => void hunt.stunUntil++],
+    ["different win", (hunt) => void (hunt.killer = "web")],
+  ];
+  for (const [problem, spoil] of faults) {
+    table.spoil = spoil;
+    await expect(table.prepare("branch")).rejects.toThrow(problem);
+    await expect(duo.control("commit")).rejects.toThrow("no prepared");
+  }
+
+  // One that matched when it was prepared is checked again before it is used.
+  table.spoil = () => {};
+  await table.prepare("branch");
+  rooms.at(-1)!.hunt.bolas.native--;
+  await expect(duo.control("commit")).rejects.toThrow("did not restore");
+  expect(await duo.control("abort")).toMatchObject({ active: "original" });
+  await nextTurn();
+  expect(rooms.slice(1).filter(({ id }) => open.has(id))).toEqual([]);
+  await table.act("web", ATTACK, MOB_HANDLE);
+  expect(table.clients.web).toMatchObject({ phase: DROPPED, ground: QUANTITY });
+  await table.finish(rooms[0]);
+});
+
+test("both views must match an idle server", async () => {
+  const table = await Table.start();
+  const { duo, clients, rooms: [original] } = table;
+  await table.act("native", THROW, MOB_HANDLE);
+  const wrong: Partial<Client>[] = [
+    { world: "world-x" }, { serial: 9 }, { hero: 9 }, { phase: 9 }, { bag: 9 }, { ground: 9 }, { bolas: 9 },
+  ];
+  for (const player of PLAYERS) {
+    for (const change of wrong) {
+      const views = { ...clients, [player]: { ...clients[player], ...change } };
+      await expect(duo.control("checkpoint", views)).rejects.toThrow(`The ${player} view`);
+    }
+  }
+  await expect(duo.control("checkpoint")).rejects.toThrow("Missing client views");
+  await expect(table.prepare("branch")).rejects.toThrow("Save a checkpoint");
+  await expect(table.prepare("return")).rejects.toThrow("already live");
+
+  const gate = Promise.withResolvers<void>();
+  original.gate = gate.promise;
+  const attack = table.act("web", ATTACK, MOB_HANDLE);
+  await expect(table.prepare("checkpoint")).rejects.toThrow("idle, online");
+  gate.resolve();
+  await attack;
+  expect(await table.save()).toMatchObject({ checkpoint: { phase: "dropped", owner: "web" } });
+  await table.finish(original);
+});
+
+test("a request for the parked world reaches neither world", async () => {
+  const table = await Table.start();
+  const { duo, rooms } = table;
+  await table.save();
+  await table.branch();
+  const before = structuredClone(table.clients);
+  table.notices.length = 0;
+  await duo.act("web", rooms[0].id, THROW, MOB_HANDLE, 1);
+  await duo.reset(rooms[0].id, new Map([["web", 1]]));
+  expect(rooms.map(({ hunt }) => hunt.log)).toEqual([[], []]);
+  expect(table.notices).toEqual([]);
+  expect(table.clients).toEqual(before);
+
+  // Its serial was not used up either.
+  await table.act("web", THROW, MOB_HANDLE);
+  expect(rooms.map(({ hunt }) => hunt.log.length)).toEqual([0, 1]);
+  await table.finish(rooms[1]);
+});
+
+test("a changed original stops the switch and leaves the current world live", async () => {
+  const table = await Table.start();
+  const { duo, rooms } = table;
+  const [original] = rooms;
+  await table.save();
+  await table.prepare("branch");
+  await expect(duo.act("native", original.id, THROW, MOB_HANDLE, 1)).rejects.toThrow("in progress");
+  original.hunt.log.push("late receipt");
+  await expect(duo.control("commit")).rejects.toThrow("changed before activation");
+  await duo.control("abort");
+
+  await table.branch();
+  await table.prepare("return");
+  original.hunt.log.push("unknown receipt");
+  await expect(duo.control("commit")).rejects.toThrow("changed before activation");
+  expect(await duo.control("abort")).toMatchObject({ active: "branch", originalUnchanged: false });
+  await expect(table.prepare("return")).rejects.toThrow("changed while parked");
+  await table.act("web", THROW, MOB_HANDLE);
+  expect(table.clients.web).toMatchObject({ world: rooms[2].id, phase: STUNNED, bolas: 2 });
+  await table.finish(rooms[2]);
+});
+
+test("a reset starts both players over with their serials", async () => {
+  const table = await Table.start();
+  const { duo, clients, rooms, open } = table;
+  await table.act("native", THROW, MOB_HANDLE);
+  await table.act("web", ATTACK, MOB_HANDLE);
+  await table.save();
+  await duo.reset(clients.web.world, new Map([["web", ++clients.web.serial]]));
+  await nextTurn();
+  expect([...open]).not.toContain(rooms[0].id);
+  expect(clients).toEqual({
+    native: { ...blank(rooms[1].id, 1), hero: 4, bolas: 3 },
+    web: { ...blank(rooms[1].id, 2), hero: 5, bolas: 3 },
+  });
+  expect((await duo.inspect("native"))!.requests).toEqual([]);
+  expect((await duo.inspect("web"))!.requests).toMatchObject([{ serial: 2, command: "reset", status: "accepted" }]);
+  await expect(table.prepare("branch")).rejects.toThrow("Save a checkpoint");
+
+  // Both serials count as handled, so the new hunt can be saved at once.
+  expect(await table.save()).toMatchObject({ original: { id: rooms[1].id }, checkpoint: { phase: "ready" } });
+  await duo.close();
+  expect(table.strays).toEqual([]);
+});
+
+test("a branch refuses a reset and tells only the player who asked", async () => {
+  const table = await Table.start();
+  const { duo, rooms } = table;
+  await table.save();
+  await table.branch();
+  table.notices.length = 0;
+  const { web } = table.clients;
+  await duo.reset(web.world, new Map([["web", ++web.serial]]));
+  expect(table.notices).toEqual([{ player: "web", world: rooms[1].id, tag: Tag.REJECT, value: Code.REFUSED }]);
+  expect(rooms).toHaveLength(2);
+  expect((await duo.inspect("web"))?.requests).toMatchObject([{ command: "reset", status: "rejected", serial: 1 }]);
+  await table.back();
+  await table.branch();
+  await table.act("web", THROW, MOB_HANDLE);
+  expect(table.clients).toMatchObject({ native: { phase: STUNNED }, web: { phase: STUNNED } });
+  await table.finish(rooms[2]);
+});
+
+test("a stun that ends while parked is told once, after the return", async () => {
+  const table = await Table.start(SHORT_STUN_MS);
+  const { rooms, notices } = table;
+  const [original] = rooms;
+  await table.act("native", THROW, MOB_HANDLE);
+  await table.save();
+  await table.branch();
+  notices.length = 0;
+  await Bun.sleep(original.hunt.stunUntil - Date.now() + TIMER_SLACK_MS);
+  const expectEnded = (world: string) => {
+    expect(notices).toHaveLength(PLAYERS.length);
+    for (const player of PLAYERS) expect(notices).toContainEqual({ player, world, tag: Tag.STUNNED, value: MOB_HANDLE });
+  };
+  expectEnded(rooms[1].id);
+
+  notices.length = 0;
+  await table.back();
+  expect(notices).toEqual([]);
+  expect(table.clients).toMatchObject({ native: { phase: STUNNED }, web: { phase: STUNNED } });
+  await nextTurn();
+  expectEnded(original.id);
+  expect(table.clients).toMatchObject({ native: { phase: READY }, web: { phase: READY } });
+
+  // The saved stun is over too, so that checkpoint is refused before it is forked.
+  await expect(table.prepare("branch")).rejects.toThrow("stun expired");
+  expect(rooms).toHaveLength(2);
+  await table.finish(original);
+});
+
+test("old serials never rewind the next hunt and a staged switch cannot be reset", async () => {
+  const table = await Table.start();
+  const { duo, rooms, clients } = table;
+  const origin = clients.web.world;
+  await table.act("web", THROW, MOB_HANDLE);
+  await duo.act("web", origin, THROW, MOB_HANDLE, 0);
+  await duo.reset(origin, new Map([["native", ++clients.native.serial]]));
+  await duo.act("web", clients.web.world, THROW, MOB_HANDLE, clients.web.serial);
+  expect(rooms[1].hunt.log).toEqual([]);
+  await table.save();
+  await table.prepare("branch");
+  await expect(duo.reset(clients.web.world, new Map([["web", 2]]))).rejects.toThrow("in progress");
+  await duo.control("abort");
+  await table.finish(rooms[1]);
+});
+
+test("a fact between rejoin and commit waits for the matching world to be active", async () => {
+  const table = await Table.start();
+  await table.save();
+  await table.prepare("branch");
+  const alternate = table.rooms[1];
+  table.notices.length = 0;
+  alternate.life--;
+  for (const deliver of alternate.links) deliver({ topic: "t", event: "state_update", payload: {} });
+  expect(table.notices).toHaveLength(0);
+  await table.duo.control("commit");
+  for (const player of PLAYERS) table.clients[player].world = alternate.id;
+  await nextTurn();
+  for (const player of PLAYERS) {
+    expect(table.notices).toContainEqual({ player, world: alternate.id, tag: Tag.LIFE, value: alternate.life });
+  }
+  await table.finish(alternate);
+});

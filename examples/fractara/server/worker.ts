@@ -4,9 +4,11 @@ import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Encounter, Seat, type Notice } from "./encounter";
-import { startPool } from "./world";
+import { Duo, PLAYERS, type Control, type Views } from "./duo";
+import type { Player } from "./shared";
+import { startPool, startDuoPool } from "./world";
 
-const [root, postgresBin, cache] = process.argv.slice(2);
+const [root, postgresBin, cache, mode] = process.argv.slice(2);
 const stopping = new AbortController();
 const { signal } = stopping;
 const send = (reply: object) => {
@@ -17,7 +19,11 @@ const message = (e: unknown) => e instanceof Error ? e.message.slice(0, 700) : "
 type Request = {
   key: string;
   id: number;
-  op: "start" | "act" | "inspect" | "close";
+  op: "start" | "act" | "inspect" | "close" | "world";
+  name: Player;
+  world: string;
+  action: Control;
+  views?: Views;
   pending: number;
   target: number;
   serial: number;
@@ -27,15 +33,95 @@ const seats = new Map<string, Seat>();
 const input = createInterface({ input: process.stdin });
 async function prepare() {
   const catalog = await import(pathToFileURL(join(root, "packages/shared/src/aoi-v3/index.ts")).href);
-  const pool = await startPool({ root, postgresBin, cache, signal });
-  return { pool, catalog };
+  const options = { root, postgresBin, cache, signal };
+  if (mode !== "duo") return { pool: await startPool(options), catalog, room: undefined };
+  const pool = await startDuoPool(options);
+  // Start one gateway during native compilation and browser launch.
+  const cancel = () => { pool.close().catch(() => {}); };
+  signal.addEventListener("abort", cancel);
+  try {
+    const first = await pool.open();
+    duo = new Duo(pool, first, catalog, (seat, world, notice) => {
+      for (const [key, player] of players) if (player === seat) send({ key, world, notice });
+    });
+    return { pool, catalog, room: duo };
+  } catch (error) {
+    await pool.close();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
 }
+// Unlike solo sessions, these two seats share a turn order. The queue also
+// fences a checkpoint behind every action already submitted by either client.
+// Inspection stays independent so it can show startup and pending actions.
+let turns: Promise<unknown> = Promise.resolve();
+const players = new Map<string, Player>();
+const resets = new Map<string, Map<Player, number>>();
+let duo: Duo | undefined;
+
+async function sharedTurn(req: Request, reset?: Map<Player, number>) {
+  const { key, op, id } = req;
+  const { room } = await ready;
+  if (!room || signal.aborted) return;
+  if (op === "world") {
+    const result = await room.control(req.action, req.views);
+    send({ key, id, result });
+    return;
+  }
+  if (op === "start") {
+    if (!PLAYERS.includes(req.name) || [...players.values()].includes(req.name)) throw Error("Seat already occupied");
+    players.set(key, req.name);
+    try {
+      await room.join(req.name, req.serial);
+    } catch (error) {
+      players.delete(key);
+      throw error;
+    }
+    return;
+  }
+  const player = players.get(key);
+  if (!player) return;
+  if (op === "close") {
+    players.delete(key);
+    await room.leave(player);
+  } else if (reset) {
+    try { await room.reset(req.world, reset); }
+    finally { resets.delete(req.world); }
+  } else if (op === "act") {
+    await room.act(player, req.world, req.pending, req.target, req.serial);
+  }
+}
+
+async function group(req: Request) {
+  const { key, id } = req;
+  const player = players.get(key);
+  if (req.op === "inspect") {
+    send({ key, id, result: player && duo ? await duo.inspect(player) : null });
+    return;
+  }
+  let reset: Map<Player, number> | undefined;
+  if (req.op === "act" && req.pending === 5 && player) {
+    const batch = resets.get(req.world);
+    if (batch) {
+      batch.set(player, req.serial);
+      return;
+    }
+    reset = new Map([[player, req.serial]]);
+    resets.set(req.world, reset);
+  }
+  const work = turns.then(() => sharedTurn(req, reset));
+  turns = work.catch(() => {});
+  await work;
+}
+
 const ready = prepare();
 ready.then(() => send({ ready: true }), error => send({ fatal: message(error) }));
 
 // An independent queue per seat lets the desktop and web start in parallel.
 // Inspection never waits for the pool, the gateway or a command to resolve.
 async function run(req: Request) {
+  if (mode === "duo") return group(req);
   const { key, op, id } = req;
   const seat = seats.get(key);
   if (op === "inspect") {
@@ -76,7 +162,7 @@ async function stop(status = 0) {
     // stops the gateways, which ends whatever a busy seat is waiting for.
     const closed = resources?.pool.close();
     for (const seat of seats.values()) seat.close().catch(() => {});
-    await closed;
+    await Promise.all([closed, resources?.room?.close()]);
   } catch (error) {
     status = 1;
     console.error("Fractara cleanup failed:", message(error));

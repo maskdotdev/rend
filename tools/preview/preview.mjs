@@ -14,7 +14,7 @@ const SAVE_DELAY = 16
 // A manifest is ready only once the connected hosts have actually drawn it.
 // Calls, file changes and joining clients all use the same queue. HTTP fetches
 // and acknowledgements run independently so they can finish a pending request.
-export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) {
+export function preview({ root, dir, targets, paused, url, game = 'wispwake', duo = false }) {
   const profile = gameProfile(game)
   let driver, opening, closing
   const native = targets.includes('native')
@@ -31,7 +31,7 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
   let serial = Promise.resolve(), queued = false, closed = false, debounce
   const connected = () => [...clients.values()].filter(t => !t.closed)
   const status = () => ({
-    ok: true, url, targets, game, paused, reloadSeq, revision: active?.revision,
+    ok: true, url, targets, game, ...(duo && { duo }), paused, reloadSeq, revision: active?.revision,
     clients: connected().map(t => t.latest).filter(Boolean), buildMs, presentMs, timing, error,
   })
 
@@ -183,9 +183,12 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
   return {
     status,
     start: () => enqueue(async () => {
+      if (duo && (game !== 'fractara' || !native || !targets.includes('web') || targets.length !== 2)) {
+        throw new Error('A two-player hunt needs Fractara on native and web.')
+      }
       if (game === 'fractara') {
         if (phones.length || windows) throw new Error('Fractara currently runs on native and web.')
-        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue }))
+        opening = import('../../examples/fractara/preview.mjs').then(({ prepare }) => prepare({ root, enqueue, duo }))
         driver = await opening
         if (closed) return
       }
@@ -220,6 +223,15 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
       response.once('close', () => clients.delete(tab.key))
       enqueue(async () => {
         if (tab.closed) return
+        // Reopening the duo link transfers the one web seat to that tab.
+        if (duo) {
+          const prior = connected().find(t => t.name === 'web')
+          if (prior) {
+            prior.send({ type: 'stop' })
+            prior.close()
+            clients.delete(prior.key)
+          }
+        }
         const names = new Set(connected().map(t => t.name))
         for (let i = 2; names.has(tab.name); i++) tab.name = 'web-' + i
         clients.set(tab.key, tab)
@@ -239,6 +251,10 @@ export function preview({ root, dir, targets, paused, url, game = 'wispwake' }) 
     request(body) {
       if (body.op === 'status') return status()
       if (body.op === 'reload') return enqueue(reload)
+      if (['worlds', 'checkpoint', 'branch', 'return'].includes(body.op)) {
+        if (!driver?.world) throw new Error('Start ./rend dev --duo --restart first.')
+        return enqueue(() => driver.world(body.op, active.revision))
+      }
       if (body.op === 'reopen') return enqueue(() => openApp(body.target))
       if (!['all', 'native', 'web', 'ios', 'android', 'windows'].includes(body.target)) throw new Error('Unknown target.')
       return enqueue(async () => {

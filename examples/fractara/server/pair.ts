@@ -89,6 +89,12 @@ export class Pair {
     await this.track(session, session.game.act(pending, target, serial));
   }
 
+  /** A refused reset still consumes the player's serial. */
+  async refuseReset(seat: Player, serial: number, reason: string): Promise<void> {
+    const session = this.sessions[seat];
+    if (session) await this.track(session, session.game.act(RESET, 0, serial, reason));
+  }
+
   /** Null while nobody is attached to the seat. */
   async inspect(seat: Player): Promise<(Inspection & { partner: boolean; world: string }) | null> {
     const session = this.sessions[seat];

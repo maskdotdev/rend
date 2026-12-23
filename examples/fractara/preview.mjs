@@ -12,7 +12,7 @@ async function requireFile(path, advice) {
   try { await access(path) } catch { throw Error(advice + " Missing " + path) }
 }
 
-export async function prepare({ root, enqueue }) {
+export async function prepare({ root, enqueue, duo = false }) {
   const game = join(root, "examples/fractara")
   const work = join(root, ".rend/fractara")
   const source = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
@@ -21,11 +21,12 @@ export async function prepare({ root, enqueue }) {
   await requireFile(join(bin, "initdb"), "Set FRACTARA_PLAYTEST_POSTGRES_BIN to the PostgreSQL 16 bin directory.")
   await requireFile(join(game, "node_modules/@napi-rs/canvas/package.json"), "Run npm ci --prefix examples/fractara.")
   const { pack } = await import("./art.mjs")
+  const branches = duo && (await import("./branches.mjs")).branches
   await pack(source)
-  const driver = spawn("bun", ["--no-env-file", join(game, "server/worker.ts"), source, bin, join(work, "cache")], {
+  const driver = spawn("bun", ["--no-env-file", join(game, "server/worker.ts"), source, bin, join(work, "cache"), ...(duo ? ["duo"] : [])], {
     cwd: root, stdio: ["pipe", "pipe", "inherit"],
     // The upstream fixture uses a whitelist too. Never pass live account or DB settings.
-    env: Object.fromEntries(["PATH", "HOME", "TMPDIR", "USER", "LANG", "GOPATH", "GOCACHE", "GOMODCACHE"]
+    env: Object.fromEntries(["PATH", "HOME", "TMPDIR", "USER", "LANG", "GOPATH", "GOCACHE", "GOMODCACHE", "REND_FRACTARA_STOCK"]
       .filter(k => process.env[k]).map(k => [k, process.env[k]])),
   })
   // Resolves to an error message, or null after a clean exit. It never rejects,
@@ -46,18 +47,19 @@ export async function prepare({ root, enqueue }) {
   }
 
   function fact(seat, { tag, value, aux, expiresAtMs }) {
+    const lane = seat.lane
     const x = ++seat.receipt * 256 + tag
     const call = { ...IDLE, op: 8, x, y: value, pointer: aux }
     if (tag === 10 && value > 0) seat.pickup = call
     if (tag === 1) seat.pickup = null
     enqueue(async () => {
-      if (seat.client.closed || seat.stalled) return
+      if (seat.client.closed || seat.stalled || seat.lane !== lane) return
       if (tag === 8 && Number.isFinite(expiresAtMs)) {
         call.pointer = Math.max(0, Math.ceil((expiresAtMs - Date.now()) * 0.06))
       }
       await seat.client.request("call", call)
     }).catch(error => {
-      if (!seat.client.closed && !closing) {
+      if (!seat.client.closed && !closing && seat.lane === lane) {
         seat.error = error.message
         seat.stalled = true
         console.error(seat.client.name, "could not apply gateway update", error.message)
@@ -70,7 +72,7 @@ export async function prepare({ root, enqueue }) {
     console.error("Fractara fixture:", error)
     failure = error
     for (const seat of seats.values()) fact(seat, { tag: 11, value: 1, aux: 0 })
-    for (const finish of pending.values()) finish(null)
+    for (const finish of pending.values()) finish(null, failure || "Preview closed.")
   }
 
   driver.on("error", e => fail(e.message))
@@ -81,47 +83,63 @@ export async function prepare({ root, enqueue }) {
     try { reply = JSON.parse(line) } catch { return fail("Unexpected fixture output") }
     if (reply.fatal) return fail(reply.fatal)
     const seat = seats.get(reply.key)
-    if (reply.id) pending.get(reply.id)?.(reply.result)
+    if (reply.id) pending.get(reply.id)?.(reply.result, reply.error)
     if (!seat) return
     if (reply.error) {
       seat.error = reply.error
       if (!reply.id) fact(seat, { tag: 11, value: 1, aux: 0 })
     }
-    if (reply.notice) fact(seat, reply.notice)
+    if (reply.notice) {
+      if (reply.world) seat.world = reply.world
+      if (reply.notice.tag === 1) seat.error = null
+      fact(seat, reply.notice)
+    }
   })
 
-  function ask(key) {
-    if (failure || closing) return null
-    return new Promise(resolve => {
+  function ask(message) {
+    const world = message.op === "world"
+    return new Promise((resolve, reject) => {
+      if (failure || closing) {
+        if (world) reject(Error(failure || "Preview closed."))
+        else resolve(null)
+        return
+      }
       const id = ++next
-      const finish = result => {
+      const finish = (result, error) => {
         clearTimeout(timer)
         pending.delete(id)
-        resolve(result)
+        if (world && error) reject(Error(error))
+        else resolve(result)
       }
-      const timer = setTimeout(() => finish(null), 3000)
+      const timer = setTimeout(() => finish(null, "Local fixture timed out."), world ? 180000 : 3000)
       pending.set(id, finish)
-      post({ key, op: "inspect", id })
+      post({ ...message, id })
     })
   }
 
   async function inspect(seat) {
     const { client } = seat
-    const report = await ask(client.key)
+    const report = await ask({ op: "inspect", key: client.key })
     const s = client.latest.state
     const names = [null, report?.ids?.hero, report?.ids?.mob, report?.ids?.loot]
     return {
       ...report, name: client.name, status: s[11], phase: s[28], panel: s[6],
-      selected: names[s[7]] ?? null, pending: s[8], bag: s[2], ground: s[3],
+      selected: s[7] && s[7] === s[23] ? report?.ids.hero ?? null : names[s[7]] ?? null, pending: s[8], bag: s[2], ground: s[3],
       tick: s[1], hp: s[14], stun: s[16], bolas: s[19], tall: !!s[31],
       error: failure || seat.error || report?.error || null,
     }
   }
 
   return {
+    world: branches && branches({
+      seats,
+      request: (action, views) => ask({ op: "world", action, views }),
+    }),
+
     attach(client) {
       const { key } = client
-      const seat = { client, receipt: 0, serial: 0, error: null, history: new History() }
+      const seat = { client, receipt: 0, serial: 0, error: null, history: new History(),
+                     world: null, lane: 0, restoring: false, stalled: false }
       seats.set(key, seat)
       client.onClose = () => {
         seats.delete(key)
@@ -131,7 +149,7 @@ export async function prepare({ root, enqueue }) {
       // survives animation, a lost input receipt, or reloading the same game.
       client.onFrame = (frame, call, inputs) => {
         const { state } = frame
-        if (state[0] !== 3) return
+        if (state[0] !== 3 || seat.restoring) return
         seat.history.accept(frame, call, inputs)
         if (!seat.started) {
           seat.started = true
@@ -140,7 +158,7 @@ export async function prepare({ root, enqueue }) {
           seat.receipt = state[22]
           seat.serial = state[21]
           if (failure) fact(seat, { tag: 11, value: 1, aux: 0 })
-          else post({ key, op: "start" })
+          else post({ key, op: "start", name: client.name, serial: seat.serial })
         }
         const pending = state[8], serial = state[21]
         if (!pending || serial <= seat.serial) return
@@ -148,7 +166,7 @@ export async function prepare({ root, enqueue }) {
         seat.error = null
         if (pending >= 4) seat.stalled = false
         if (failure) fact(seat, { tag: 11, value: 1, aux: 0 })
-        else post({ key, op: "act", pending, target: state[9], serial })
+        else post({ key, op: "act", pending, target: state[9], serial, world: seat.world })
       }
     },
 
@@ -200,7 +218,7 @@ export async function prepare({ root, enqueue }) {
     async close() {
       if (!closing) {
         closing = true
-        for (const finish of pending.values()) finish(null)
+        for (const finish of pending.values()) finish(null, failure || "Preview closed.")
         driver.stdin.end()
       }
       const error = await stopped

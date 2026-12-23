@@ -280,7 +280,7 @@ export class Encounter {
   }
 
   /** Handles each serial once. A repeated or older one is ignored. */
-  async act(pending: number, target: number, serial: number): Promise<void> {
+  async act(pending: number, target: number, serial: number, refusal?: string): Promise<void> {
     if (this.closed || !Number.isSafeInteger(serial) || serial <= this.lastSerial) return;
     this.lastSerial = serial;
     this.error = null;
@@ -291,6 +291,7 @@ export class Encounter {
     if (this.requests.length > REQUEST_HISTORY) this.requests.shift();
     this.busy = true;
     try {
+      if (refusal) throw reject(Code.REFUSED, refusal);
       if (pending === Pending.RECONNECT) await this.reconnect();
       else if (pending === Pending.RESET) await this.openFresh();
       else await this.play(request, pending, target);
