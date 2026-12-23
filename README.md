@@ -21,6 +21,25 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
+## Export an offline game
+
+```sh
+./rend export sunskip
+./rend export check sunskip --runs 100
+```
+
+Open the printed `index.html` directly. Tap, click or press **Space** to start. Jump just before each crab. After a collision, press again to try for a better score. The [whole game](examples/sunskip/src/sunskip.blood) is 100 lines of Blood. Its art, shaders and rules travel inside the file.
+
+For web exports add Bun, Python 3.9+ and Node.js 22.16+ to the Blood and Wasm tools above. Use `./rend export wispwake` to play the two-button game with water and lighting. To make native builds, see [desktop and mobile setup](docs/milestone-6.md#build-for-a-platform).
+
+```sh
+./rend export sunskip --targets macos,web,android
+./rend export wispwake --target windows
+./rend help export
+```
+
+Every build includes a receipt. The [export guide](docs/milestone-6.md) covers creating another game, playing the packaged code, measuring size, testing an upgrade and switching on the perspective demo.
+
 ## Update an installed game
 
 Run `./rend ota start` on a Mac to open **Wispwake** in a native window and a browser. This uses the preview tools above plus Node.js 22.16 or newer, CMake and Git. The first build fetches the pinned Wasm interpreter. The two installed games get signed releases from a local feed.
@@ -135,6 +154,8 @@ The first tap issues a request for B. After the rewind, the panel cancels the pr
 | Add generated schedules, guarded release tests, a full history, and agent timings | `./tools/check --full` |
 | Test hot reload in a temporary copy and keep the replay files | `./tools/check-preview --live --evidence .rend/qa/runs` |
 | Measure save times and 30 seconds of rendering on both clients | `./tools/check-preview --live --samples 30 --pace 30` |
+| Play offline exports, replace them and restore their graphics in Chromium and WebKit | `./tools/check-export --live --evidence .rend/qa/runs` |
+| Measure the exported files, texture memory and replacement costs | `python3 benchmarks/export/footprint.py .rend/exports` |
 
 The headless checks use Python 3.10+. For live checks, [install the browser driver](docs/preview.md#repeat-the-checks). Run individual [Blood properties and model checks](docs/verification.md#check-a-live-game) while editing.
 
@@ -160,7 +181,7 @@ The [engine](engine/src/interaction.blood) resolves the touch against the last p
 
 ## Where this is going
 
-[Wispwake](examples/wispwake/src) exercises the preview, portable runtime and [signed package updates](docs/milestone-5.md). The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds](docs/milestone-4.md) let two players try alternate outcomes. [Portability and reuse](docs/roadmap.md#6-prove-portability-and-reuse) come next.
+[Wispwake](examples/wispwake/src) exercises the preview, portable runtime and [signed package updates](docs/milestone-5.md). The [Fractara encounter](docs/milestone-3.md) adds a live gateway, a touch layout, inventory checks and replay across a reconnect. [Shared worlds](docs/milestone-4.md) let two players try alternate outcomes. [Sunskip and Wispwake](docs/milestone-6.md) exercise offline exports. Physical phone budgets, Windows hardware and console work remain open.
 
 ## Decisions
 

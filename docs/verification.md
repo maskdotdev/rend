@@ -8,6 +8,10 @@
 
 Use `./rend test` while editing, `./rend explore --seed 42 --trials 10000` to vary the play, and `./rend play` for an agent that chooses its next input based on the response. `./tools/check --full` adds uncached Blood tests, generated schedules in the VM, guarded release tests, and an external command-line player. The [playtesting guide](playtesting.md) gives exact commands and verdicts. See the [headless results](milestone-1.md) and [live preview results](milestone-2.md) for the scope of each check.
 
+## Check an exported game
+
+Run `./rend export check sunskip --runs 100` against a finished build. The checker reopens the downloads, verifies their receipts, runs both Blood entry points and compares checkpoints across platforms. This needs no compiler or display. A game with no scripted playthrough still gets a smoke test. The [export guide](milestone-6.md#repeat-the-checks) covers fault tests, real browser play and mobile upgrades. Keep package verdicts separate from input, frame pacing and device results.
+
 ## Check a live game
 
 Run these focused checks from the repository root. Disabling the Blood verdict cache makes the compiler execute each selected test again.

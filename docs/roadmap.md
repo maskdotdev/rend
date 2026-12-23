@@ -2,7 +2,7 @@
 
 [Plan](../README.md) · [Runtime](architecture.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Evidence](blood-feasibility.md)
 
-**Milestone 1 works headlessly.** [Play, discover, replay, and retry](playtesting.md) using a single Blood sample. [Evidence and limits](milestone-1.md) cover the native build, portable paths, and a separate agent checking a fix. Milestone 0 has open platform questions. [Milestone 2](preview.md) runs a second Blood game in real windows with live updates. See the platform limits below.
+**[Milestone 6](milestone-6.md) builds standalone games for desktop, web and mobile.** Start with [headless playtesting](playtesting.md) or a [live preview](preview.md). The [Fractara encounter](milestone-3.md), [shared worlds](milestone-4.md) and [internal updates](milestone-5.md) have separate runners. Each stage records the checks still needed for release.
 
 The stages below depend on evidence. Several can overlap. Estimates should follow measurements of the first working session, the toolchain, and the target devices.
 
@@ -39,7 +39,7 @@ Those are rules for this fixture. A game can choose different gesture policies a
 
 ### 0. Establish the toolchain
 
-**Partially verified.** The compiler and test dependency are pinned. The native sample, WebAssembly comparisons, and desktop interpreter workload run locally. Mobile budgets, platform packaging, controlled module replacement, and private console support remain open.
+**Partially verified.** The compiler and test dependency are pinned. The native sample, WebAssembly comparisons, desktop interpreter, internal updates and standalone game builds run locally. Physical mobile budgets, public distribution and private console support remain open.
 
 The [isolated Blood probe](blood-feasibility.md) covers a single pure rule. Reproduce it in a clean environment. Lock Blood, libraries, target profiles, and tools. Keep a known working compiler, track upstream defects with small reproductions, and rerun the corpus before upgrading.
 
@@ -98,6 +98,8 @@ Use two compatible shells and one deliberately incompatible shell. Test a data-o
 **Exit** when a change report explains the eligible delivery route for every target. Prove local recovery and an authorized withdrawal. Require release-profile review before permitting a real downloadable logic update. No public distribution is part of this plan.
 
 ### 6. Prove portability and reuse
+
+**[Offline exports and measurements](milestone-6.md) are working.** Sunskip and Wispwake build for desktop, web and mobile. Their package tests run inside the downloaded game modules. The guide lists separate results for actual app launches, simulator upgrades, the optional perspective scene and the remaining device checks. Physical phones, native Windows hardware and licensed consoles still need their own evidence.
 
 Produce actual desktop, web, and mobile game exports from a clean checkout. Run the same corpus on those artifacts and on physical devices. Add console builds as each licensed route becomes available. Build a tiny offline game with different controls and no Fractara dependencies. Check the size difference when networking, maps, and extra effects are omitted.
 

@@ -12,7 +12,9 @@ The launcher's session token controls local commands. Content hashes identify bu
 
 The [installed Wispwake demo](milestone-5.md) has its own signed feed, independent of the development preview. Native and browser shells pin the publisher key and a playable base, verify downloaded Blood modules and assets, and keep a local record of the trial and the confirmed game. A publisher can withdraw a release under a newer sequence. Run `./rend ota report` for the route by target. This proves local behavior on an internal channel. The production requirements below still apply.
 
-## What an export promises
+[Offline exports](milestone-6.md) are a third route. `./rend export sunskip` makes a self-contained page. A native target packages the same Blood module in a platform application with a local save. A version replaces the whole game. There is no service, signing key or OTA client inside. A local receipt lists the artifact, packed files and byte counts. Use `./rend export check sunskip` to exercise the code from the actual download.
+
+## Production export goals
 
 An export builds from a locked source revision, asset inventory, Blood toolchain, selected modules, shader toolchain, target SDK, and distribution profile. It reports per-module size, shared dependencies, required permissions, unresolved features, compatible shell versions, and the exact output IDs. Keep platform signing separate from compiling and testing.
 
@@ -22,14 +24,14 @@ Use explicit evidence labels for each target. **Compiled** means the toolchain p
 
 The [Blood target table](https://github.com/anomalyco/blood/blob/dev/docs/targets.md) describes the development branch. Check it against the [pinned compiler source](https://github.com/anomalyco/blood/blob/v0.0.19/compiler/codegen/target_profile.blood) before changing tools. The [local evidence](blood-feasibility.md) is for a tiny rule. **No Rend app has shipped on any target.**
 
-| Target | Proposed path | Proof still required for a game export |
+| Target | Available build or planned route | Release checks still needed |
 | --- | --- | --- |
-| macOS | Arm64 native Blood shell, Metal rendering. Test x64 separately if included. | Windowed app, gamepad, file permissions, signed bundle, clean install, update and recovery |
-| Linux | Start with x86-64 and Vulkan, test arm64 separately | Native build and execution, supported distributions, dependencies, controller and driver matrix |
-| Windows | x64 native shell and Direct3D 12 first. Blood marks Windows experimental. | Real Windows build, link, installer, DPI, gamepad, graphics, dependency and update tests |
-| Web | Blood Wasm, a thin browser adapter, WebGL 2 baseline, optional WebGPU later | Real page boot and input, mobile browsers, audio unlock, cache atomicity, storage eviction, suspend, reconnect and offline behavior |
-| iPhone and iPad | Blood arm64 static library in an Apple app, Metal, platform lifecycle and store adapters. The tested toolchain uses an iOS 17 floor. | Install on real phone and tablet, touch and keyboard, safe areas, thermal behavior, backgrounding, review of the update mechanism |
-| Android | Blood arm64 shared library with minimal Android glue. The tested toolchain uses API 28 as the native minimum. | App bundle, target SDK compliance, page sizes and ABI support, GPU coverage, lifecycle, battery, and real-device recovery |
+| macOS | SDL and OpenGL, ad hoc signed app for arm64 and x64. Both ran on Apple silicon, x64 via Rosetta. | Intel hardware, controller coverage, distribution signing, notarization and recovery |
+| Linux | GNU/Linux arm64 and x64 ZIPs, SDL and OpenGL 3.3. Ran in an Ubuntu VM with software graphics and x64 translation. | Distribution and physical GPU coverage, controllers and a native x64 host |
+| Windows | LLVM-MinGW x64 and arm64 ZIPs with SDL and OpenGL 3.3. The x64 app ran under Wine. | Native Windows on both processors, driver and DPI coverage, controllers and signing |
+| Web | Single offline HTML file with Blood Wasm and WebGL 2. Tested with Chromium and WebKit. | Physical mobile browsers, longer storage eviction and GPU coverage |
+| iPhone and iPad | iOS 17+ arm64, SDL and OpenGL ES 3. Separate Simulator and unsigned device apps. | Provisioning, real phones and tablets, safe areas, thermal behavior and distribution |
+| Android | API 28+ arm64 APK with a local test signature, SDL and OpenGL ES 3. Tested on an emulator. | Physical GPUs, battery and thermal checks, store bundle and production signing |
 | Xbox | Licensed toolchain and private platform adapter. Confirm console generations and execution options with the program. | Partner access, native code generation or approved host, kit, graphics and shader compiler, users, saves, suspend, commerce, certification |
 | PlayStation 4 | Confirm current PS4 title eligibility and obtain the appropriate Sony tools. Keep a private adapter. | PS4-specific toolchain, kit and publishing path, controller and account handling, shaders, saves, certification |
 | Nintendo Switch | Request Switch access separately. Plan a licensed toolchain and private adapter. | Approved hardware, memory limits, docked and handheld transitions, input, suspend, graphics and certification |
@@ -38,7 +40,7 @@ There is no verified public Blood console target in the profiles reviewed. Try a
 
 Start platform discovery alongside the first desktop experiments. Keep private SDK code and documentation in access-controlled projects. Use public conformance cases for common behavior and restricted runners for vendor checks. [Xbox program and resources](https://learn.microsoft.com/en-us/xbox/gdk/docs/gdk-dev/development-downloads/access-resources?view=gdk-2604) · [PlayStation registration](https://sonyinteractive.com/en/news/blog/showing-your-game-to-playstation/) · [Nintendo process](https://developer.nintendo.com/the-process)
 
-SDL is a candidate for low-level input, windows, and graphics. Its [PS4 port](https://wiki.libsdl.org/SDL3/README-ps4) and [Switch port](https://wiki.libsdl.org/SDL3/README-switch) require private access. The [Xbox path](https://wiki.libsdl.org/SDL3/README-gdk) requires the licensed GDKX. Validate each graphics path and shader toolchain separately.
+SDL handles input, windows and graphics contexts in the offline native players. Its [PS4 port](https://wiki.libsdl.org/SDL3/README-ps4) and [Switch port](https://wiki.libsdl.org/SDL3/README-switch) require private access. The [Xbox path](https://wiki.libsdl.org/SDL3/README-gdk) requires the licensed GDKX. Validate each graphics path and shader toolchain separately.
 
 ## Select headroom per game
 
