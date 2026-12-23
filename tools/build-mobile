@@ -11,21 +11,10 @@ for tool in cmake git; do
 done
 export REND_MOBILE_DIR="$PWD/.rend/mobile"
 mkdir -p "$REND_MOBILE_DIR" .rend/scene
-source_tree() {
-    directory=$1
-    if [ ! -e "$directory" ]; then
-        git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$2" "$3" "$directory"
-    fi
-    if [ "$(git -C "$directory" rev-parse HEAD)" != "$4" ]; then
-        echo "Expected $2 at $4 in $directory." >&2
-        exit 1
-    fi
-    (CDPATH='' cd -- "$directory" && pwd -P)
-}
-SDL_SOURCE=$(source_tree "${SDL_SOURCE:-$REND_MOBILE_DIR/SDL-3.4.20}" release-3.4.20 \
+. ./tools/lib/wamr.sh
+SDL_SOURCE=$(rend_pinned_source "${SDL_SOURCE:-$REND_MOBILE_DIR/SDL-3.4.20}" release-3.4.20 \
     https://github.com/libsdl-org/SDL.git f00dc919ca35b9756316e86c4777392de442f9b2)
-WAMR_SOURCE=$(source_tree "${WAMR_SOURCE:-$PWD/.rend/scene/WAMR-2.4.6}" WAMR-2.4.6 \
-    https://github.com/wasm-micro-runtime/wasm-micro-runtime.git 0fa421193212b3fb45c7f59ec53662cc2851fcc7)
+WAMR_SOURCE=$(rend_wamr_source)
 export SDL_SOURCE WAMR_SOURCE
 for target do
     "./tools/mobile/$target"

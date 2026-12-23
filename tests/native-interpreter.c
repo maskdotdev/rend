@@ -1,9 +1,5 @@
 // Tests platform/mobile/interpreter.c without a window, on a real game and on small modules built here.
-// From the repository root, with WAMR's include directory and its static library:
-//   cc -std=c11 -O2 -Wall -Wextra -Werror -Iplatform/desktop -I$WAMR/core/iwasm/include $(pkg-config --cflags sdl3)
-//      tests/native-interpreter.c platform/mobile/interpreter.c platform/desktop/frame.c libiwasm.a -o native-interpreter
-//   ./native-interpreter game.wasm      (a game built with BLOOD_CPU=-mno-simd128)
-// Writes one temporary module to the working directory.
+// Run ./tools/check-preview --interpreter from the repository root.
 #define _DEFAULT_SOURCE
 #include "stage.h"
 #include <pthread.h>
