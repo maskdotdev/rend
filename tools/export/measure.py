@@ -149,6 +149,9 @@ def measure_archive(target, data, payload_out=None, player=None):
             folders.add(inside[1])
             file = name[inside.end():]
             require(file in ("", NOTICES, *GAME_FILES), f"unexpected {name!r} in the game folder")
+            if file == "game.wasm":
+                # MAX_MODULE_BYTES in platform/portable/interpreter.c applies after extraction.
+                require(0 < entry.file_size <= 8 << 20, "native game.wasm must be 1 byte to 8 MiB unpacked")
             unpacked = archive.read(entry)
             expanded += len(unpacked)
             if file in GAME_FILES:
@@ -198,8 +201,6 @@ def answer(job):
             start, end = script_span(data, "game")
             result["page"] = {"title": title and title[1].decode(), "game": data[start:end].decode()}
         result.update(measure(target, data, job.get("player"), job.get("wasm")))
-        # verify.mjs reserves this much output for each job.
-        require(len(result.get("wasm", "")) <= 16 << 20, "game.wasm is over the 12 MiB replay limit")
     except BAD_ARTIFACT as error:
         return {"error": str(error)}
     return result

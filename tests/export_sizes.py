@@ -171,6 +171,15 @@ class Measure(unittest.TestCase):
             with self.subTest(name=name):
                 self.refuse("linux", self.export("linux", extra=[(name, b"sunskip")]), reason)
 
+    def test_native_module_must_fit_the_interpreter_even_when_it_compresses_well(self):
+        limit = 8 << 20
+        for n in (0, limit + 1):
+            data = self.export("linux", {**SUNSKIP, "game.wasm": bytes(n)})
+            self.assertLess(len(data), 16 * 1024)
+            self.refuse("linux", data, "native game.wasm")
+        accepted = self.export("linux", {**SUNSKIP, "game.wasm": bytes(limit)})
+        self.assertEqual(self.measure("linux", accepted)["files"][0]["bytes"], limit)
+
     def test_archives_refuse_damage_and_foreign_formats(self):
         self.refuse("linux", b"not a zip", "not a zip file")
         self.refuse("linux", self.pack([("sunskip", b"elf")], zipfile.ZIP_LZMA), "compression method 14")
@@ -223,7 +232,7 @@ class Measure(unittest.TestCase):
         good, bad, web = self.export("linux"), b"not a zip", page(cartridge(SUNSKIP))
         digest = hashlib.sha256(good).hexdigest()
         config = b'<script id="game" type="application/json">{}</script>'
-        large = self.export("linux", {**SUNSKIP, "game.wasm": bytes((12 << 20) + 1)})
+        large = self.export("linux", {**SUNSKIP, "game.wasm": bytes((8 << 20) + 1)})
         cases = [
             ("linux", None, {}, "No such file"),
             ("linux", bad, {}, "not a zip file"),
@@ -231,7 +240,7 @@ class Measure(unittest.TestCase):
             ("console", good, {}, "unknown target 'console'"),
             ("web", web, {}, "no other game id, found 0"),
             ("web", web + config * 2, {}, "no other game id, found 2"),
-            ("linux", large, {"wasm": True}, "12 MiB replay limit"),
+            ("linux", large, {"wasm": True}, "8 MiB unpacked"),
         ]
         *refused, changed, last = self.batch(
             *(case[:3] for case in cases), ("linux", bad, {"sha256": digest}), ("linux", good, {"sha256": digest}))
