@@ -15,20 +15,22 @@ export function httpSource(url, { timeout = 10000, fetcher = globalThis.fetch } 
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT) throw new Error('invalid update timeout')
   if (typeof fetcher !== 'function') throw new Error('invalid update fetcher')
 
-  /// The timer also covers a fetcher that never settles.
-  async function get(name, path, limit, exact) {
+  /// The timer and the caller's `signal` also end a fetcher that never settles.
+  async function get(name, path, limit, exact, signal) {
+    signal?.throwIfAborted()
     const controller = new AbortController()
-    let timer
-    const expired = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${name} timed out after ${timeout} ms`)), timeout)
-    })
+    const stop = Promise.withResolvers()
+    const cancel = () => stop.reject(signal.reason)
+    const timer = setTimeout(() => stop.reject(new Error(`${name} timed out after ${timeout} ms`)), timeout)
+    signal?.addEventListener('abort', cancel)
     try {
-      return await Promise.race([download(name, new URL(path, base).href, limit, exact, controller.signal), expired])
+      return await Promise.race([download(name, new URL(path, base).href, limit, exact, controller.signal), stop.promise])
     } catch (error) {
       controller.abort() // closes the connection, whatever was still on its way
       throw error
     } finally {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', cancel)
     }
   }
 
@@ -47,14 +49,15 @@ export function httpSource(url, { timeout = 10000, fetcher = globalThis.fetch } 
     return readBody(name, response.body, limit, exact)
   }
 
+  /// Aborting the optional `signal` closes the connection and rejects with the signal's reason.
   return {
-    head: () => get('head.json', 'head.json', MAX_HEAD, false),
+    head: ({ signal } = {}) => get('head.json', 'head.json', MAX_HEAD, false, signal),
 
     /// `size` comes from the signed manifest. Any other length is refused.
-    async object(hash, size) {
+    async object(hash, size, { signal } = {}) {
       if (typeof hash !== 'string' || !HASH.test(hash)) throw new Error('invalid object hash')
       if (!Number.isInteger(size) || size < 1 || size > MAX_OBJECT) throw new Error('invalid object size')
-      return get(`object ${hash.slice(0, 12)}`, `objects/${hash}`, size, true)
+      return get(`object ${hash.slice(0, 12)}`, `objects/${hash}`, size, true, signal)
     },
   }
 }

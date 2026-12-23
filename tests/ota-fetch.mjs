@@ -1,7 +1,7 @@
 // Checks update downloads against real loopback servers that misbehave.
 // Usage: node --test --test-timeout=20000 tests/ota-fetch.mjs
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { getEventListeners, once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { gzipSync } from 'node:zlib'
@@ -196,6 +196,71 @@ test('the deadline holds for a fetcher that ignores its signal', async () => {
   }
   await refuses(httpSource('https://example.test', { timeout: 20, fetcher }).head(), 'head.json timed out after 20 ms')
   assert.ok(signal.aborted)
+})
+
+test('a caller can cancel before the headers or during the body, which hangs up', async t => {
+  const downloads = [
+    (source, options) => source.head(options),
+    (source, options) => source.object(HASH, 100, options),
+  ]
+  for (const download of downloads) {
+    for (const partial of [false, true]) {
+      const waiting = Promise.withResolvers()
+      const feed = await serve(t, (_, response) => {
+        if (partial) response.writeHead(200, { 'content-length': 100 }).write('partial')
+        else waiting.resolve()
+      })
+      const fetcher = async (...args) => {
+        const response = await fetch(...args)
+        setImmediate(waiting.resolve) // by then the body is being read
+        return response
+      }
+      const controller = new AbortController()
+      const { signal } = controller
+      const leaving = new Error('leaving')
+      const source = httpSource(feed.url, { timeout: 60_000, fetcher })
+      const result = assert.rejects(download(source, { signal }), error => error === leaving)
+      await waiting.promise
+      controller.abort(leaving)
+      await result
+      assert.deepEqual(await feed.closed, { finished: false })
+      assert.equal(getEventListeners(signal, 'abort').length, 0)
+    }
+  }
+})
+
+test('cancelling ends a fetcher that ignores its signal, and later downloads send nothing', async () => {
+  const signals = []
+  const fetcher = (_, options) => {
+    signals.push(options.signal)
+    return new Promise(() => {})
+  }
+  const source = httpSource('https://example.test', { timeout: 60_000, fetcher })
+  const controller = new AbortController()
+  const { signal } = controller
+  const result = refuses(source.head({ signal }), 'leaving')
+  controller.abort(new Error('leaving'))
+  await result
+  await refuses(source.head({ signal }), 'leaving')
+  await refuses(source.object(HASH, 1, { signal }), 'leaving')
+  assert.deepEqual(signals.map(({ aborted }) => aborted), [true])
+})
+
+test('leaves no listener on the signal, however a download ends', async t => {
+  let status = 200
+  const feed = await serve(t, (_, response) => { if (status) response.writeHead(status).end('x') })
+  const source = httpSource(feed.url, { timeout: 200 })
+  const { signal } = new AbortController()
+  const listeners = () => getEventListeners(signal, 'abort').length
+  const first = source.head({ signal })
+  assert.equal(listeners(), 1)
+  await first
+  assert.equal(listeners(), 0)
+  for (const [next, message] of [[503, 'head.json failed with HTTP 503'], [0, 'head.json timed out after 200 ms']]) {
+    status = next
+    await refuses(source.head({ signal }), message)
+    assert.equal(listeners(), 0)
+  }
 })
 
 test('reports a lost or refused connection', async t => {

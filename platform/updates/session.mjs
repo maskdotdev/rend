@@ -80,8 +80,8 @@ export function session({
       call: request => host.call(request),
     },
     source: {
-      head: () => download(() => source.head()),
-      object: (hash, size) => download(() => source.object(hash, size)),
+      head: () => download(options => source.head(options)),
+      object: (hash, size) => download(options => source.object(hash, size, options)),
     },
   })
 
@@ -135,15 +135,20 @@ export function session({
   /// Lets saves in while the update waits for the feed. However the download ends, the update goes on
   /// only once it has the updater back, after every save queued before that. The updater must download
   /// one thing at a time.
-  /// `close` can end a stalled download. Whatever still arrives is ignored.
+  /// `close` can end a stalled download. It aborts the signal given to the source, but does not wait for
+  /// the source to honor it. Whatever still arrives is ignored.
   async function download(get) {
     checkOpen()
     if (interrupt) throw new Error('an update must finish one download before starting another')
+    const controller = new AbortController()
     const stop = Promise.withResolvers()
-    interrupt = stop.reject
+    interrupt = error => {
+      stop.reject(error) // first, so the source's own error cannot replace it
+      controller.abort(error)
+    }
     leave()
     try {
-      return await Promise.race([get(), stop.promise])
+      return await Promise.race([get({ signal: controller.signal }), stop.promise])
     } finally {
       leave = await enter()
       interrupt = null
@@ -225,8 +230,9 @@ export function session({
   /// Keeps `frame` for the next save if the game could be restored from it. The command word does not
   /// matter: Wispwake reports the answer just given there, not a request in flight.
   function note(frame) {
-    if (finished || frame.revision !== live) return
-    if ([HELD_CONTROL, HELD_POINTER, SUSPENDED].some(word => frame.state[word])) return
+    const { revision, state } = frame
+    if (finished || revision !== live) return
+    if (state[HELD_CONTROL] || state[HELD_POINTER] || state[SUSPENDED]) return
     pending = frame
     noted++
     saveSoon()

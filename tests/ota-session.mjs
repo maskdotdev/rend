@@ -2,6 +2,8 @@
 // The session is real. The update core, host, store and feed are fakes that refuse overlapping use.
 // Usage: node --test --test-timeout=20000 tests/ota-session.mjs
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 
@@ -17,6 +19,7 @@ registerHooks({
 })
 const { session } = await import('../platform/updates/session.mjs')
 const { launch } = await import('../platform/updates/settings.mjs')
+const { httpSource } = await import('../platform/updates/fetch.mjs')
 
 const revisionOf = sequence => sequence.toString(16).padStart(16, '0')
 /// Every fake answers in microtasks, so one turn of the event loop finishes all that can finish.
@@ -167,7 +170,7 @@ function open(t, options = {}) {
 
   const app = session({
     store, host, interval: 0,
-    source: { head: () => world.head(), object: () => world.object() },
+    source: { head: (...args) => world.head(...args), object: (...args) => world.object(...args) },
     onResult: result => results.push(`${result.outcome} ${result.sequence}`),
     onError: error => errors.push(error.message),
     ...options,
@@ -660,6 +663,85 @@ test('close gives up a stalled download, saves, and closes each part once', asyn
   await world.app.close()
   assert.equal(world.log.length, 4)
   assert.deepEqual(world.errors, [])
+})
+
+/// Starts an update against a real feed that stalls before the headers or, if `partial`, during the body.
+async function stalledFeed(t, part, partial) {
+  const waiting = Promise.withResolvers()
+  const cut = Promise.withResolvers()
+  const server = createServer((_, response) => {
+    response.on('close', () => cut.resolve(!response.writableFinished))
+    if (partial) response.writeHead(200, { 'content-length': 100 }).write('partial')
+    else waiting.resolve()
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const fetcher = async (...args) => {
+    const response = await fetch(...args)
+    setImmediate(waiting.resolve) // by then the body is being read
+    return response
+  }
+  const source = httpSource(`http://127.0.0.1:${server.address().port}`, { timeout: 60_000, fetcher })
+  const world = open(t)
+  await world.app.start()
+  world.head = part === 'head' ? source.head : async () => ({ sequence: 2 })
+  world.object = (hash, size, options) => source.object('ab'.repeat(32), 100, options)
+  const update = refuses(world.app.update(), 'session is closed')
+  await waiting.promise
+  return { world, update, cut: cut.promise }
+}
+
+test('close hangs up on a stalled feed at once', async t => {
+  for (const part of ['head', 'object']) {
+    for (const partial of [false, true]) {
+      await t.test(`${part}, ${partial ? 'during the body' : 'before the headers'}`, async t => {
+        const { world, update, cut } = await stalledFeed(t, part, partial)
+        await world.app.close()
+        await update
+        assert.equal(await cut, true)
+        assert.deepEqual([world.log, world.errors], [['host closed', 'store closed'], []])
+      })
+    }
+  }
+})
+
+test('close needs nothing from the source, whatever it does with the signal', async t => {
+  const answers = {
+    'ignores it': () => {},
+    'fails at once': ({ reject }) => reject(new Error('aborted')),
+    'fails late': ({ reject }) => setImmediate(reject, new Error('aborted')),
+    'arrives late': ({ resolve }) => setImmediate(resolve, { sequence: 2 }),
+  }
+  for (const [name, answer] of Object.entries(answers)) {
+    await t.test(name, async t => {
+      const world = open(t)
+      await world.app.start()
+      let given
+      world.head = ({ signal }) => {
+        given = signal
+        const network = Promise.withResolvers()
+        signal.addEventListener('abort', () => answer(network), { once: true })
+        return network.promise
+      }
+      world.object = () => assert.fail('the update went on')
+      const update = refuses(world.app.update(), 'session is closed')
+      await settle()
+      assert.equal(given.aborted, false)
+      world.press(4)
+      await world.app.close()
+      await update
+      assert.equal(given.reason.message, 'session is closed')
+      const log = ['commit 4', 'host closed', 'store closed']
+      assert.deepEqual(world.log, log)
+      await settle()
+      await settle()
+      assert.deepEqual([world.log, world.errors], [log, []])
+    })
+  }
 })
 
 test('close lets an activation under way finish', async t => {
