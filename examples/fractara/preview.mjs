@@ -1,5 +1,6 @@
 // Run the optional game driver out of process. The clients know only the
 // handles and absolute values their Blood game records in a checkpoint.
+import { delivery } from "./delivery.mjs"
 import { sharedResets } from "./resets.mjs"
 import { spawn } from "node:child_process"
 import { access } from "node:fs/promises"
@@ -49,33 +50,7 @@ export async function prepare({ root, enqueue, load, duo = false }) {
 
   const reset = duo && sharedResets(enqueue, post)
 
-  function fact(seat, { tag, value, aux, expiresAtMs }) {
-    const lane = seat.lane
-    const x = ++seat.receipt * 256 + tag
-    const call = { ...IDLE, op: 8, x, y: value, pointer: aux }
-    if (tag === 10 && value > 0) seat.pickup = call
-    if (tag === 1) seat.pickup = null
-    enqueue(async () => {
-      if (seat.client.closed || seat.lane !== lane) return
-      // Either player can start a fresh hunt. The first complete snapshot
-      // also recovers a partner who missed an earlier fact.
-      if (tag === 1) {
-        seat.stalled = false
-        seat.error = null
-      }
-      if (seat.stalled) return
-      if (tag === 8 && Number.isFinite(expiresAtMs)) {
-        call.pointer = Math.max(0, Math.ceil((expiresAtMs - Date.now()) * 0.06))
-      }
-      await seat.client.request("call", call)
-    }).catch(error => {
-      if (!seat.client.closed && !closing && seat.lane === lane) {
-        seat.error = error.message
-        seat.stalled = true
-        console.error(seat.client.name, "could not apply gateway update", error.message)
-      }
-    })
-  }
+  const fact = delivery(enqueue, () => closing)
 
   function fail(error) {
     if (failure || closing) return
@@ -99,10 +74,7 @@ export async function prepare({ root, enqueue, load, duo = false }) {
       seat.error = reply.error
       if (!reply.id) fact(seat, { tag: 11, value: 1, aux: 0 })
     }
-    if (reply.notice) {
-      if (reply.world) seat.world = reply.world
-      fact(seat, reply.notice)
-    }
+    if (reply.notice) fact(seat, reply.notice, reply.world)
   })
 
   function ask(message) {

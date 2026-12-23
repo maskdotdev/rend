@@ -87,7 +87,10 @@ async function sharedTurn(req: Request) {
       const player = players.get(input.key);
       if (player) batch.set(player, input.serial);
     }
-    if (batch.size) await room.reset(req.world, batch);
+    if (batch.size) {
+      await room.reset(req.world, batch);
+      if (players.size === 2) room.prime();
+    }
     return;
   }
   const player = players.get(key);
