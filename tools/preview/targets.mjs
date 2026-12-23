@@ -109,7 +109,8 @@ export function desktopLine(msg) {
   if (msg.type === 'load') {
     return ['LOAD', msg.id, msg.revision, msg.game, msg.vert, msg.frag, msg.lake, msg.atlas, ...msg.material].join(' ')
   }
-  if (msg.type === 'hold') return ['HOLD', msg.id, Number(msg.held)].join(' ')
+  // Only platform/updates/native.mjs sends a sequence, and only its host accepts one.
+  if (msg.type === 'hold') return ['HOLD', msg.id, Number(msg.held)].concat(msg.sequence ?? []).join(' ')
   if (msg.type === 'restore') {
     return ['RESTORE', msg.id, msg.revision, Number(msg.paused), ...msg.state].join(' ')
   }

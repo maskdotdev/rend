@@ -1,5 +1,5 @@
 // Checks what REND_OTA changes in the desktop host: it loads .wasm files, keeps the game on the main
-// thread and restores a fixed stage. It runs the host's own loop over real pipes. Drawing is a stub
+// thread, restores a fixed stage and names the confirmed release in its title. It runs the host's own loop over real pipes. Drawing is a stub
 // and the dummy video driver opens no window. From the repository root, with a stand-in game:
 //   cc -std=c11 -Wall -Wextra -Werror -DREND_OTA -DSTAND_IN -Iplatform/desktop tests/native-ota.c \
 //       platform/desktop/frame.c platform/desktop/io.c $(pkg-config --cflags --libs sdl3) -o native-ota
@@ -229,6 +229,63 @@ static void test_restore(void) {
     CHECK(!host.held);
 }
 
+#define TITLE(text) CHECK(!strcmp(host.title, "Package Test | Rend | " text))
+
+static void test_release(void) {
+    static const char *const bad[] = {"", "0", "-3", "+3", "3.0", "3x", "9007199254740992", "18446744073709551617"};
+    const char *next = "2222222222222222";
+    load(19, LOADED, "aaaaaaaaaaaaaaaa"); // Clear the preceding test's deliberate load failure.
+    accepted(19, LOADED, IDLE);
+    command("CALL 20 0 0 0 0 0 4294967295 1 0");
+    TITLE(LOADED " | Paused"); // The HOLD before this named no release.
+    command("HOLD 21 0 2");
+    accepted(21, LOADED, IDLE);
+    TITLE("Release 2 | Paused");
+
+    // A trial keeps the confirmed title, whether it is refused or shown and then replaced.
+    command("HOLD 22 1");
+    TITLE("Release 2 | Paused");
+    load(23, next, "dddddddddddddddd");
+    rejected(23, "dddddddddddddddd.wasm");
+    CHECK(strstr(host.title, "Package Test | Rend | Release 2 | Paused | Error: "));
+    load(24, next, "bbbbbbbbbbbbbbbb");
+    accepted(24, next, IDLE);
+    TITLE("Release 2 | Paused");
+    load(25, LOADED, "aaaaaaaaaaaaaaaa");
+    command("HOLD 26 0 2");
+    accepted(26, LOADED, IDLE);
+    TITLE("Release 2 | Paused");
+
+    // Only an accepted HOLD that lets go may name another.
+    command("HOLD 27 1");
+    load(28, next, "bbbbbbbbbbbbbbbb");
+    accepted(28, next, IDLE);
+    for (size_t i = 0; i < SDL_arraysize(bad); i++) {
+        char line[64];
+        snprintf(line, sizeof line, "HOLD 29 0 %s", bad[i]);
+        command(line);
+        rejected(29, "HOLD field 3 is not an integer from 1 to 9007199254740991");
+    }
+    command("HOLD 30 1 3");
+    rejected(30, "HOLD takes a release only when it lets go");
+    command("HOLD 31 0 3 4");
+    rejected(31, "HOLD needs 3 fields");
+    host.dirty = broken = true; // A dirty frame makes the HOLD draw.
+    command("HOLD 32 0 3");
+    rejected(32, "no screen");
+    broken = false;
+    CHECK(host.held);
+    TITLE("Release 2 | Paused");
+
+    command("HOLD 33 0 9007199254740991");
+    accepted(33, next, IDLE);
+    CHECK(!host.held);
+    TITLE("Release 9007199254740991 | Paused");
+    command("HOLD 34 0"); // The unextended line never keeps a stale release.
+    accepted(34, next, IDLE);
+    TITLE("2222222222222222 | Paused");
+}
+
 static char directory[] = "/tmp/native-ota.XXXXXX";
 static const char *const modules[] = {"aaaaaaaaaaaaaaaa.wasm", "bbbbbbbbbbbbbbbb.wasm"};
 
@@ -269,6 +326,7 @@ int main(int argc, char **argv) {
     test_load();
     test_results();
     test_restore();
+    test_release();
     wire_close();
     game_destroy(host.game);
     fprintf(stderr, "ok: %u checks\n", checks);

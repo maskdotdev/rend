@@ -81,6 +81,9 @@ typedef struct {
     Renderer *renderer;
     Game *game; // Null until the first LOAD succeeds.
     char revision[WIRE_TOKEN], module[WIRE_TOKEN];
+#ifdef REND_OTA
+    char release[32]; // The confirmed release label, empty until the first confirmation.
+#endif
     Opening opening;
 
     uint32_t *frame, *next; // The accepted frame, and space for a candidate.
@@ -130,7 +133,11 @@ static const char *game_name(const Host *h) {
 
 static void update_title(Host *h) {
     char title[REND_ERROR];
-    int used = snprintf(title, sizeof title, "%s | Rend%s%s%s", game_name(h), h->revision[0] ? " | " : "", h->revision,
+    const char *build = h->revision;
+#ifdef REND_OTA
+    if (h->release[0]) build = h->release;
+#endif
+    int used = snprintf(title, sizeof title, "%s | Rend%s%s%s", game_name(h), build[0] ? " | " : "", build,
                         h->paused ? " | Paused" : "");
     if (h->error[0]) {
         used += snprintf(title + used, sizeof title - (size_t)used, " | Error: ");
@@ -614,6 +621,12 @@ static bool hold_game(Host *h, const HoldCommand *hold, char *err) {
     if (draw && !show_state(h, h->paused, err)) return false;
     if (h->held && !hold->held) drain_events(h);
     h->held = hold->held;
+#ifdef REND_OTA
+    if (!h->held) {
+        if (hold->sequence) snprintf(h->release, sizeof h->release, "Release %" SDL_PRIu64, hold->sequence);
+        else h->release[0] = '\0';
+    }
+#endif
     return true;
 }
 

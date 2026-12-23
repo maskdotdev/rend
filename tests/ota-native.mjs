@@ -52,7 +52,8 @@ const perform = {
     frame(Number(id))
     if (code.pressAtBoot) press()
   },
-  HOLD(id, wanted) {
+  HOLD(id, wanted, sequence) {
+    need(wanted === '0' || !sequence, 'HOLD takes a release only when it lets go')
     need(game, 'no revision is loaded')
     if (game.crash === 'hold') process.exit(3)
     held = wanted === '1'
@@ -73,6 +74,7 @@ const perform = {
     if (game.crash === 'call') process.exit(3)
     if (capture === '1') writeFileSync(id + '.png', 'pixels')
     need(op !== '6', 'no suspend')
+    need(op !== '3' || !game.clings, 'no cancel')
     state[1] += Number(ticks)
     if (op === '3') state[4] = state[5] = 0
     if (pause !== '2') paused = pause === '1'
@@ -82,7 +84,7 @@ const perform = {
 say({ type: 'ready' })
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const [kind, id, ...fields] = line.split(' ')
-  log({ line: kind + (kind === 'HOLD' ? ' ' + fields[0] : '') })
+  log({ line: kind + (kind === 'HOLD' ? ' ' + fields.join(' ') : '') })
   if (kind === 'STOP') process.exit(0)
   try { perform[kind](id, ...fields) } catch (error) { say({ type: 'rejected', id: Number(id), revision, error: error.message }) }
 }).on('close', () => process.exit(0))
@@ -92,11 +94,12 @@ const bytes = value => new TextEncoder().encode(typeof value === 'string' ? valu
 const material = glow => ({ hue: 0, exposure: 1.5, glow, water: 2 }) // not in the order of a load
 let revisions = 0
 
-function bundle(game = {}, { lake = 'lake', atlas = 'atlas', glow = 1 } = {}) {
+function bundle(game = {}, { lake = 'lake', atlas = 'atlas', glow = 1, sequence = 1 } = {}) {
   const files = { game: bytes(game), lake: bytes(lake), atlas: bytes(atlas), material: bytes(material(glow)) }
   const described = Object.entries(files).map(([role, content]) =>
     [role, { sha256: createHash('sha256').update(content).digest('hex'), size: content.length }])
-  return { revision: (++revisions).toString(16).padStart(16, 'a'), files, manifest: { files: Object.fromEntries(described) } }
+  const manifest = { sequence, files: Object.fromEntries(described) }
+  return { revision: (++revisions).toString(16).padStart(16, 'a'), files, manifest }
 }
 
 function save(tick, paused = false) {
@@ -154,7 +157,36 @@ test('the first install loads paused, holds, then shows the exact save', async t
   assert.deepEqual(app.lines(), ['LOAD', 'HOLD 1', 'RESTORE'])
   assert.deepEqual(app.loads()[0].material, [2, 0.5, 1.5, 0])
   await app.host.release()
-  assert.equal(app.lines().at(-1), 'HOLD 0')
+  assert.equal(app.lines().at(-1), 'HOLD 0 1')
+})
+
+test('only letting go names a release, and never one that failed', async t => {
+  const app = await open(t)
+  const named = () => app.lines().filter(line => line.startsWith('HOLD 0')).map(line => line.slice(7))
+  const old = bundle({}, { sequence: 7 })
+  await app.host.install(old, save(1))
+  assert.deepEqual(named(), [], 'the first game is not confirmed yet')
+  await app.host.release()
+
+  const refused = saved(await app.host.hold())
+  await assert.rejects(app.host.install(bundle({ broken: true }, { sequence: 8 }), refused), /game module is invalid/)
+  await app.host.install(old, refused)
+  await app.host.release()
+
+  const shown = saved(await app.host.hold())
+  await app.host.install(bundle({ name: 'shown' }, { sequence: 9 }), shown)
+  await app.host.install(old, shown)
+  await app.host.release()
+  assert.deepEqual(named(), ['7', '7', '7'])
+
+  const latest = Number.MAX_SAFE_INTEGER
+  const next = bundle({ clings: true }, { sequence: latest })
+  await app.host.install(next, saved(await app.host.hold()))
+  await app.host.release()
+  app.signal('SIGUSR2')
+  await until(() => app.inputs.length)
+  await assert.rejects(app.host.hold(), /no cancel/)
+  assert.deepEqual(named().slice(3), [String(latest), String(latest)], 'a failed hold lets the same release go')
 })
 
 test('without a save the newborn game takes the requested pause and no early input', async t => {
@@ -339,6 +371,10 @@ test('bad requests and bundles never reach the window', async t => {
   await assert.rejects(app.host.install(swapped, save(2)), /lake bytes do not match/)
   await assert.rejects(app.host.install(bundle({}, { glow: 9 }), save(2)), /material glow must be a number from 0 to 4/)
   await assert.rejects(app.host.install({ ...good, revision: '../../../../evil' }, save(2)), /Invalid bundle revision/)
+  for (const sequence of [undefined, null, 0, -1, 1.5, '3', '3\nSTOP', 2 ** 53]) {
+    const numbered = { ...good, manifest: { ...good.manifest, sequence } }
+    await assert.rejects(app.host.install(numbered, save(2)), /Invalid release sequence/)
+  }
   await assert.rejects(app.host.install(good, { state: ['0\nSTOP', ...Array(31).fill(0)], paused: true }), /Invalid save/)
   await assert.rejects(app.host.install(good, { state: Array(32), paused: true }), /Invalid save/)
   await assert.rejects(app.host.install(good, undefined), /Invalid save/)

@@ -25,6 +25,9 @@ typedef struct {
 // Private to the preview service. While held, only commands may change the game.
 typedef struct {
     uint32_t held; // 0 or 1.
+#ifdef REND_OTA
+    uint64_t sequence; // Set the window title on release. Zero uses the revision.
+#endif
 } HoldCommand;
 
 typedef struct {

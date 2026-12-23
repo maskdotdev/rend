@@ -11,6 +11,7 @@
 #endif
 
 #define LINE_BYTES 1024
+#define MAX_SEQUENCE UINT64_C(9007199254740991) // The largest integer that JavaScript counts exactly.
 #define RESTORE_STATE 4 // The field with state word 0.
 #define MAX_FIELDS (RESTORE_STATE + (int)REND_STATE)
 
@@ -167,15 +168,23 @@ bool wire_watch(char *err) {
     return watcher != NULL;
 }
 
-static bool parse_u32(const char *text, uint32_t *value) {
+// No max here is near UINT64_MAX, so the total cannot wrap.
+static bool parse_decimal(const char *text, uint64_t max, uint64_t *value) {
     uint64_t total = 0;
     if (!*text) return false;
     for (; *text; text++) {
         if (*text < '0' || *text > '9') return false;
         total = total * 10 + (uint64_t)(*text - '0');
-        if (total > UINT32_MAX) return false;
+        if (total > max) return false;
     }
-    *value = (uint32_t)total;
+    *value = total;
+    return true;
+}
+
+static bool parse_u32(const char *text, uint32_t *value) {
+    uint64_t wide;
+    if (!parse_decimal(text, UINT32_MAX, &wide)) return false;
+    *value = (uint32_t)wide;
     return true;
 }
 
@@ -227,6 +236,22 @@ static bool parse_call(char **field, CallCommand *call, char *err) {
     return true;
 }
 
+static bool parse_hold(char **field, HoldCommand *hold, char *err) {
+    if (!parse_word(field, 2, 1, &hold->held, err)) return false;
+#ifdef REND_OTA
+    if (!field[3]) return true;
+    if (hold->held) {
+        snprintf(err, REND_ERROR, "HOLD takes a release only when it lets go");
+        return false;
+    }
+    if (parse_decimal(field[3], MAX_SEQUENCE, &hold->sequence) && hold->sequence) return true;
+    snprintf(err, REND_ERROR, "HOLD field 3 is not an integer from 1 to %" SDL_PRIu64, MAX_SEQUENCE);
+    return false;
+#else
+    return true;
+#endif
+}
+
 static bool parse_restore(char **field, RestoreCommand *restore, char *err) {
     if (!parse_token(field[2], restore->revision)) {
         snprintf(err, REND_ERROR, "RESTORE field 2 is not 16 lowercase hex characters");
@@ -242,7 +267,7 @@ static bool parse_fields(char **field, Command *command, char *err) {
     switch (command->kind) {
     case COMMAND_LOAD: return parse_load(field, &command->load, err);
     case COMMAND_CALL: return parse_call(field, &command->call, err);
-    case COMMAND_HOLD: return parse_word(field, 2, 1, &command->hold.held, err);
+    case COMMAND_HOLD: return parse_hold(field, &command->hold, err);
     case COMMAND_RESTORE: return parse_restore(field, &command->restore, err);
     }
     return false;
@@ -251,7 +276,7 @@ static bool parse_fields(char **field, Command *command, char *err) {
 static WireStatus parse_line(char *line, Command *command, char *err) {
     if (!strcmp(line, "STOP")) return WIRE_END;
 
-    char *field[MAX_FIELDS];
+    char *field[MAX_FIELDS] = {NULL};
     int count = 0;
     for (char *next = line; next; count++) {
         char *start = next;
@@ -272,6 +297,9 @@ static WireStatus parse_line(char *line, Command *command, char *err) {
         return WIRE_INVALID;
     }
     int wanted = forms[kind].fields;
+#ifdef REND_OTA
+    if (kind == COMMAND_HOLD && count == wanted + 1) wanted = count; // With the release.
+#endif
     if (count != wanted) {
         snprintf(err, REND_ERROR, "%s needs %d fields separated by single spaces, got %d", field[0], wanted, count);
         return WIRE_INVALID;

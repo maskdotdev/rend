@@ -28,6 +28,8 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 /** Throws before anything is written or sent. */
 function checkInstall(bundle, save) {
   if (!/^[0-9a-f]{16}$/.test(bundle.revision)) throw new Error('Invalid bundle revision.')
+  const { sequence } = bundle.manifest
+  if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid release sequence.')
   for (const role of [...Object.keys(EXTENSIONS), 'material']) {
     const bytes = bundle.files[role]
     if (!(bytes instanceof Uint8Array)) throw new Error(`The bundle has no ${role} bytes.`)
@@ -141,6 +143,7 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
   let closing = null
   let held = true // from the start of an update until release() succeeds
   let active = [] // files of the loaded revision
+  let sequence // its signed release number, which the title shows once the game is let go
   let released = [] // files of the last released revision, kept for a rollback
   let queue = Promise.resolve()
 
@@ -202,6 +205,8 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
     return frame
   }
 
+  const letGo = () => request('hold', { held: false, sequence })
+
   /** A load carries the running state over, so that must be the save already, or nothing at all. */
   async function prepare(save) {
     const { target, reason, stuck } = app
@@ -244,6 +249,7 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
         revision, game, lake, atlas, vert: vertex, frag: fragment, material: [water, glow, exposure, hue],
       })
       active = Object.values(names)
+      sequence = bundle.manifest.sequence
       if (carry) {
         if (!matches(loaded, save)) throw new Error('The game did not restore the exact save.')
         return loaded
@@ -268,13 +274,13 @@ export async function nativeHost({ binary, temp = tmpdir(), vert, frag, paused =
       held = true
       return frame
     } catch (error) {
-      if (!already) await request('hold', { held: false }).catch(() => {}) // Never leave a game frozen.
+      if (!already) await letGo().catch(() => {}) // Never leave a game frozen.
       throw error
     }
   }
 
   async function release() {
-    const frame = await request('hold', { held: false })
+    const frame = await letGo()
     held = false
     released = active
     await sweep()
