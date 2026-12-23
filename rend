@@ -5,6 +5,7 @@
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend live ARGS...    drive the running previews and verify their frames
+#   ./rend export GAME     build a standalone game for web, desktop or mobile
 #   ./rend ota ARGS...     install two shells and test signed local updates
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
@@ -30,7 +31,7 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export) shift; set -- "$1" --help ;;
 esac
 case ${1:-} in
     ota)
@@ -46,7 +47,9 @@ esac
 
 # Blood has one writer per workspace. Keep the lock in the shell, never in
 # an agent's game process or in a background compiler service.
-with_build_lock() {
+with_lock() {
+    lock=$1
+    shift
     mkdir -p "$state"
     {
         if command -v flock >/dev/null 2>&1; then
@@ -57,8 +60,20 @@ with_build_lock() {
             die 'Building requires flock on Linux or lockf on macOS.'
         fi
         "$@" 9>&-
-    } 9>>"$state/build.lock"
+    } 9>>"$state/$lock.lock"
 }
+
+with_build_lock() {
+    with_lock build "$@"
+}
+
+# Serialize access to the platform build caches. Blood still takes its own short build lock.
+if [ "${1:-}" = export ]; then
+    command -v node >/dev/null 2>&1 || die 'Exports require Node.js 22.16 or newer.'
+    shift
+    with_lock export node "$root/tools/export/cli.mjs" "$@"
+    exit
+fi
 
 is_pinned() {
     toolchain=$("$1" --version 2>/dev/null </dev/null) || return 1

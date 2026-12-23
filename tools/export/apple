@@ -1,0 +1,116 @@
+#!/bin/sh
+# Called by ./rend export from the workspace root, which sets every REND_ variable used here.
+# Leaves $REND_OUT/$REND_TITLE.app for macOS, the iOS Simulator or an iOS device. The first two are
+# signed ad hoc. The device app is left unsigned for its developer to sign, and cannot be installed until then.
+set -eu
+exec >&2 # The app is the result. Everything printed is progress.
+
+case $REND_TARGET-$REND_ARCH in
+    macos-arm64) arch=arm64 ;;
+    macos-x64) arch=x86_64 ;;
+    ios-arm64|ios-simulator-arm64) arch=arm64 ;;
+    *) echo "Apple exports are macos (arm64 or x64), ios (arm64) and ios-simulator (arm64), not $REND_TARGET $REND_ARCH."
+       exit 2 ;;
+esac
+# platform and minimum are also what the finished executable must report about itself.
+case $REND_TARGET in
+    macos) sdk=macosx platform=MACOS minimum=12.0 bundle_platform=MacOSX ;;
+    ios) sdk=iphoneos platform=IOS minimum=17.0 bundle_platform=iPhoneOS ;;
+    ios-simulator) sdk=iphonesimulator platform=IOSSIMULATOR minimum=17.0 bundle_platform=iPhoneSimulator ;;
+esac
+
+[ "$(uname -s)" = Darwin ] || { echo 'Apple exports require a Mac with Xcode.'; exit 1; }
+command -v cmake >/dev/null || { echo 'Install cmake to export an Apple app.'; exit 1; }
+xcrun --sdk "$sdk" --show-sdk-path >/dev/null || { echo "Install Xcode with the $sdk SDK."; exit 1; }
+
+# The generator fixes where Player lands. A device build must not get the linker's own ad hoc signature.
+set -- -G 'Unix Makefiles'
+[ "$REND_TARGET" = macos ] || set -- "$@" -DCMAKE_SYSTEM_NAME=iOS
+[ "$REND_TARGET" != ios ] || set -- "$@" -DCMAKE_EXE_LINKER_FLAGS=-Wl,-no_adhoc_codesign
+cmake -S platform/export -B "$REND_BUILD" "$@" -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
+    -DREND_BUNDLE="$REND_BUNDLE" -DREND_SPRITES="$REND_SPRITES" \
+    -DSDL_SOURCE="$SDL_SOURCE" -DWAMR_SOURCE="$WAMR_SOURCE"
+cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS"
+player=$REND_BUILD/Player
+[ -f "$player" ] || { echo "The build left no $player. Player must have MACOSX_BUNDLE FALSE."; exit 1; }
+
+tmp=$(mktemp -d "$REND_BUILD/package.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+app=$REND_OUT/$REND_TITLE.app
+mkdir "$app"
+if [ "$REND_TARGET" = macos ]; then
+    plist=$app/Contents/Info.plist
+    program=$app/Contents/MacOS/$REND_TITLE
+    resources=$app/Contents/Resources
+    mkdir -p "$app/Contents/MacOS" "$resources"
+    cp platform/export/apple/macos.plist "$plist"
+    set -- LSMinimumSystemVersion "$minimum"
+
+    mkdir "$tmp/icon.iconset"
+    for size in 16 32 128 256 512; do
+        sips -z "$size" "$size" "$REND_BUNDLE/icon.png" --out "$tmp/icon.iconset/icon_${size}x$size.png" >/dev/null
+        double=$((size * 2))
+        sips -z "$double" "$double" "$REND_BUNDLE/icon.png" --out "$tmp/icon.iconset/icon_${size}x$size@2x.png" >/dev/null
+    done
+    iconutil --convert icns --output "$resources/icon.icns" "$tmp/icon.iconset"
+else
+    plist=$app/Info.plist
+    program=$app/$REND_TITLE
+    resources=$app
+    cp platform/export/apple/ios.plist "$plist"
+    set -- MinimumOSVersion "$minimum"
+
+    # Xcode derives every size from one 1024 pixel image and names the results in a partial Info.plist.
+    icons=$tmp/Assets.xcassets/AppIcon.appiconset
+    mkdir -p "$icons"
+    cp "$REND_BUNDLE/icon.png" "$icons/icon.png"
+    printf '%s\n' '{"images":[{"filename":"icon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],' \
+        '"info":{"author":"xcode","version":1}}' >"$icons/Contents.json"
+    xcrun actool --compile "$app" --platform "$sdk" --minimum-deployment-target "$minimum" \
+        --target-device iphone --target-device ipad --app-icon AppIcon \
+        --output-partial-info-plist "$tmp/icons.plist" --errors --warnings \
+        --output-format human-readable-text "$tmp/Assets.xcassets"
+    (cd "$tmp" && /usr/libexec/PlistBuddy -c 'Merge icons.plist' "$plist") # Its commands split paths at spaces.
+    # actool can succeed without producing an icon.
+    [ -f "$app/Assets.car" ] && plutil -extract CFBundleIcons xml1 -o /dev/null "$plist" ||
+        { echo "actool made no app icon from $REND_BUNDLE/icon.png."; exit 1; }
+fi
+
+set -- "$@" CFBundleExecutable "$REND_TITLE" CFBundleName "$REND_TITLE" CFBundleDisplayName "$REND_TITLE" \
+    CFBundleIdentifier "$REND_ID" CFBundleVersion "$REND_VERSION" CFBundleShortVersionString "1.0.$REND_VERSION"
+while [ "$#" -gt 0 ]; do
+    plutil -replace "$1" -string "$2" "$plist"
+    shift 2
+done
+plutil -replace CFBundleSupportedPlatforms -json "[\"$bundle_platform\"]" "$plist"
+plutil -lint "$plist"
+
+# Follow links so the app is complete, and leave behind attributes that codesign refuses.
+cp -RLX "$REND_BUNDLE/game" "$resources/game"
+cp -X "$player" "$program"
+xcrun strip "$program"
+chmod -R u=rwX,go=rX "$app"
+
+# Catch a stale build directory or a library that exists only on this Mac.
+# Unquoted because lipo may end its list with a space.
+set -- $(xcrun lipo -archs "$program") $(xcrun vtool -show-build "$program" |
+    awk '$1 == "platform" { p = $2 } $1 == "minos" { m = $2 } END { print p, m }')
+[ "$*" = "$arch $platform $minimum" ] ||
+    { echo "The executable is for $*. Expected $arch $platform $minimum."; exit 1; }
+foreign=$(xcrun otool -L "$program" | awk 'NR > 1 && $1 !~ "^(/usr/lib|/System/Library)/" { print $1 }')
+[ -z "$foreign" ] || { echo "The executable needs libraries outside the system: $foreign"; exit 1; }
+
+if [ "$REND_TARGET" = ios ]; then
+    if xcrun otool -l "$program" | grep -q LC_CODE_SIGNATURE; then
+        echo 'The device executable is signed. It must be left for its developer to sign.'
+        exit 1
+    fi
+else
+    codesign --force --sign - --timestamp=none "$app"
+    codesign --verify --strict --verbose=2 "$app"
+fi
+echo "$REND_TITLE for $REND_TARGET $REND_ARCH is ready at $app"

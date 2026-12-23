@@ -1,0 +1,6 @@
+{
+  "title": "Sunskip",
+  "id": "org.rend.sunskip",
+  "renderer": "sprites",
+  "controls": "button"
+}

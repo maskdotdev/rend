@@ -1,0 +1,117 @@
+// The allowlist is shared by every target. Source trees, playtest fixtures and private
+// preview files never enter the packaging directory.
+import { createHash } from "node:crypto"
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { createGameSync } from "../../platform/web/game.mjs"
+
+const MiB = 1 << 20
+export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
+
+export function readProject(name) {
+  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error("Use the name of a game under examples/")
+  const home = join("examples", name)
+  const config = join(home, "export.json")
+  let project
+  try {
+    project = JSON.parse(readFileSync(config, "utf8"))
+  } catch (error) {
+    if (error.code !== "ENOENT") throw Error(`${config} — ${error.message}`)
+    throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
+  }
+  const { title, id, renderer, controls } = project
+  const fields = ["title", "id", "renderer", "controls"]
+  for (const key of Object.keys(project)) {
+    if (!fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
+  }
+  // Titles also become executable names. A bundle id is a permanent save namespace.
+  if (typeof title !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(title)) {
+    throw Error(`${config} needs an alphanumeric title beginning with a letter`)
+  }
+  if (typeof id !== "string" || id.length > 120 || !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/.test(id)) {
+    throw Error(`${config} needs a lowercase app id such as org.rend.sunskip`)
+  }
+  if (!["sprites", "stage"].includes(renderer) || !["button", "pair"].includes(controls)) {
+    throw Error(`${config} needs a renderer (sprites or stage) and controls (button or pair)`)
+  }
+  return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
+}
+
+function material(home) {
+  const file = join(home, "assets/material.json")
+  const { water, glow, exposure, hue } = JSON.parse(readFileSync(file, "utf8"))
+  const values = [water, glow, exposure, hue]
+  if (!values.every(Number.isFinite) || water < 0 || water > 4 || glow < 0 || glow > 4 ||
+      exposure < 0.2 || exposure > 2 || Math.abs(hue) > 3.142) throw Error(`Invalid stage material in ${file}`)
+  return values
+}
+
+function image(path, width, height) {
+  const png = readFileSync(path)
+  if (png.length < 33 || png.length > 16 * MiB || png.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452") {
+    throw Error(`Expected a PNG of at most 16 MiB at ${path}`)
+  }
+  const w = png.readUInt32BE(16), h = png.readUInt32BE(20)
+  if (width ? w !== width || h !== height : !w || !h || w > 4096 || h > 4096) {
+    throw Error(`${path} is ${w}×${h}. Expected ${width ? width + "×" + height : "at most 4096×4096"}.`)
+  }
+  return png
+}
+
+// Exercise the actual release module, including restore and the fast simulation path.
+export function smoke(bytes, sprites) {
+  const game = createGameSync(bytes, { sprites })
+  const input = new Uint32Array(40)
+  input[0] = 2
+  input[6] = 0xffffffff
+  try {
+    if (!game.canStep) throw Error("Export rend_step to test this game headlessly")
+    for (const [ticks, op] of [[0, 0], [1, 1], [0, 2], [8, 0], [0, 6], [0, 7], [0, 0]]) {
+      input.set([ticks, op, 345, 290, op === 1 || op === 2 ? 1 : 0], 1)
+      const frame = game.frame(input).slice(0, 40)
+      if (sprites ? frame[36] !== 960 || frame[37] !== 540 : frame[0] !== 1) {
+        throw Error("The game and renderer disagree about the 960×540 stage")
+      }
+      frame[32] = 0
+      const fast = game.step(input)
+      if (frame.some((word, i) => word !== fast[i])) throw Error(`rend_step disagrees with rend_frame on operation ${op}`)
+      input.set(frame.subarray(0, 32), 8)
+    }
+  } finally {
+    game.destroy()
+  }
+}
+
+export function buildGame(project, bundle, run) {
+  const { name, title, id, home, renderer, arcade, sprites } = project
+  const game = join(bundle, "game")
+  mkdirSync(game, { recursive: true })
+  const module = join(game, "game.wasm")
+  run("./tools/build-wasm", [name + ".frame", module], { BLOOD_CPU: "-mno-simd128" })
+  const wasm = readFileSync(module)
+  smoke(wasm, sprites)
+  const art = join(home, "assets")
+  const files = {
+    "game.wasm": wasm,
+    "atlas.png": image(join(art, "atlas.png"), sprites ? 512 : 1024, sprites ? 256 : 512),
+  }
+  for (const ext of ["vert", "frag"]) {
+    const path = `engine/shaders/${renderer}.${ext}`
+    const shader = readFileSync(path)
+    if (!shader.length || shader.length > 256 * 1024) throw Error(`Invalid shader size at ${path}`)
+    files["stage." + ext] = shader
+  }
+  if (!sprites) files["lake.png"] = image(join(art, "lake.png"))
+  for (const [key, bytes] of Object.entries(files)) {
+    if (key !== "game.wasm") writeFileSync(join(game, key), bytes)
+  }
+  const values = sprites ? [0, 0, 0, 0] : material(home)
+  writeFileSync(join(bundle, "cartridge.h"), [
+    `#define REND_TITLE "${title}"`,
+    `#define REND_ID "${id}"`,
+    `#define REND_ARCADE ${Number(arcade)}`,
+    `#define REND_MATERIAL {${values.join(", ")}}`, "",
+  ].join("\n"))
+  copyFileSync(join(art, "icon.png"), join(bundle, "icon.png"))
+  return { ...project, bundle, files, material: values }
+}

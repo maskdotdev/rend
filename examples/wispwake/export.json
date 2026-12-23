@@ -1,0 +1,6 @@
+{
+  "title": "Wispwake",
+  "id": "org.rend.wispwake",
+  "renderer": "stage",
+  "controls": "pair"
+}

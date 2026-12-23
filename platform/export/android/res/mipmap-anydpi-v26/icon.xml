@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launchers show the middle 72 of 108 dp. The inset fits the whole picture there. The copy behind it
+     fills the edges that appear while a launcher moves the layers. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/art" />
+    <foreground>
+        <inset android:drawable="@drawable/art" android:inset="16.67%" />
+    </foreground>
+</adaptive-icon>

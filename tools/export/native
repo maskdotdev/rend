@@ -1,0 +1,20 @@
+#!/bin/sh
+# Resolve the exact same SDL and interpreter sources for every packaged player.
+set -eu
+. ./tools/lib/portable.sh
+SDL_SOURCE=$(rend_sdl_source)
+WAMR_SOURCE=$(rend_wamr_source)
+export SDL_SOURCE WAMR_SOURCE
+{
+    printf 'SDL 3.4.20\n\n'
+    cat "$SDL_SOURCE/LICENSE.txt"
+    printf '\n\nWebAssembly Micro Runtime 2.4.6\n\n'
+    cat "$WAMR_SOURCE/LICENSE"
+} > "$REND_BUNDLE/game/Notices.txt"
+
+case "$REND_TARGET" in
+    macos|ios|ios-simulator) exec ./tools/export/apple ;;
+    linux|windows) exec ./tools/export/desktop ;;
+    android) exec ./tools/export/android ;;
+    *) echo "Unknown native platform $REND_TARGET" >&2; exit 2 ;;
+esac

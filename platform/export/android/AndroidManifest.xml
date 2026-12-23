@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Standalone game with no permissions. tools/export/android sets the application ID, title and versions. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.rend.game">
+
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+    <!-- Android 16 ignores orientation on large screens except in games. -->
+    <application
+        android:label="@string/title"
+        android:icon="@mipmap/icon"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+        android:appCategory="game"
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="false">
+
+        <!-- SDL cannot survive a recreated activity, so it handles configuration changes itself. -->
+        <activity
+            android:name="org.rend.game.MainActivity"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:alwaysRetainTaskState="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

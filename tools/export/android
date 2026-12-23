@@ -1,0 +1,164 @@
+#!/bin/sh
+# Builds and signs the standalone arm64 game at $REND_OUT/$REND_TITLE.apk.
+#
+# ./rend export supplies the REND_* variables, SDL_SOURCE and WAMR_SOURCE. Uses only installed tools.
+# ANDROID_HOME, ANDROID_NDK_HOME and JAVA_HOME override the ones found here.
+set -eu
+
+abi=arm64-v8a
+min_api=28
+
+die() {
+    printf 'android: %s\n' "$*" >&2
+    exit 1
+}
+
+# Prints the highest stable version among the entries of $1 named $2VERSION.
+newest() {
+    ls "$1" 2>/dev/null | LC_ALL=C grep -E "^$2[0-9]+(\.[0-9]+)*$" | sed "s/^$2//" |
+        sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+}
+
+for name in REND_TITLE REND_ID REND_VERSION REND_BUNDLE REND_SPRITES REND_BUILD REND_OUT REND_JOBS \
+    SDL_SOURCE WAMR_SOURCE; do
+    eval "value=\${$name:-}"
+    [ -n "$value" ] || die "$name is not set. Run ./rend export."
+done
+[ "${REND_TARGET:-}-${REND_ARCH:-}" = android-arm64 ] || die 'only android arm64 is supported'
+for file in game/game.wasm cartridge.h icon.png; do
+    [ -f "$REND_BUNDLE/$file" ] || die "missing $REND_BUNDLE/$file"
+done
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+app=$root/platform/export/android
+sdl_java=$SDL_SOURCE/android-project/app/src/main/java/org/libsdl/app
+[ -f "$sdl_java/SDLActivity.java" ] || die "SDL_SOURCE has no Android sources: $SDL_SOURCE"
+
+# Installed tools
+
+sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
+if [ -z "$sdk" ]; then
+    for sdk in "$HOME/Library/Android/sdk" "$HOME/Android/Sdk" \
+        /opt/homebrew/share/android-commandlinetools /usr/local/share/android-commandlinetools; do
+        [ ! -d "$sdk/platforms" ] || break
+    done
+fi
+[ -d "$sdk/platforms" ] || die 'no Android SDK with a platform found. Set ANDROID_HOME.'
+
+platform=$(newest "$sdk/platforms" android-)
+target_api=${platform%%.*}
+[ "${target_api:-0}" -ge 35 ] || die "Android platform 35 or newer is required in $sdk"
+android_jar=$sdk/platforms/android-$platform/android.jar
+[ -f "$android_jar" ] || die "missing $android_jar"
+
+version=$(newest "$sdk/build-tools" '')
+# Older zipalign cannot align libraries for 16 KB pages.
+[ "${version%%.*}" -ge 35 ] 2>/dev/null || die "Android build-tools 35 or newer are required in $sdk"
+tools=$sdk/build-tools/$version
+
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}
+[ -n "$ndk" ] || ndk=$sdk/ndk/$(newest "$sdk/ndk" '')
+toolchain=$ndk/build/cmake/android.toolchain.cmake
+[ -f "$toolchain" ] || die 'no Android NDK found. Set ANDROID_NDK_HOME.'
+for llvm in "$ndk"/toolchains/llvm/prebuilt/*/bin; do :; done
+[ -x "$llvm/llvm-strip" ] && [ -x "$llvm/llvm-readelf" ] || die "no llvm-strip and llvm-readelf in $ndk"
+
+if [ -z "${JAVA_HOME:-}" ]; then
+    JAVA_HOME='/Applications/Android Studio.app/Contents/jbr/Contents/Home'
+fi
+[ -x "$JAVA_HOME/bin/javac" ] || die "no JDK in $JAVA_HOME. Set JAVA_HOME."
+# d8 and apksigner are scripts that look for java.
+export JAVA_HOME PATH="$JAVA_HOME/bin:$PATH"
+
+for tool in cmake zip; do
+    command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+generator='Unix Makefiles'
+if command -v ninja >/dev/null 2>&1; then generator=Ninja; fi
+
+mkdir -p "$REND_BUILD" "$REND_OUT"
+stage=$(mktemp -d "$REND_BUILD/stage.XXXXXX")
+new_key=
+trap 'rm -rf "$stage" ${new_key:+"$new_key"}' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+# Signing key. Android accepts an upgrade, and keeps the player's progress, only if the key is the same.
+# So every export shares one key, and a key that cannot be used is an error, never replaced.
+
+keys=$root/.rend/export/keys
+key=$keys/android.keystore
+mkdir -p "$keys"
+chmod 700 "$keys"
+if [ ! -e "$key" ]; then
+    new_key=$(mktemp -d "$keys/new.XXXXXX")
+    keytool -genkeypair -keystore "$new_key/key" -storetype PKCS12 -storepass android -alias rend \
+        -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Rend Local Export' >&2
+    # Linking never overwrites. When two exports race, both go on with the first key.
+    ln "$new_key/key" "$key" 2>/dev/null || [ -f "$key" ] || die "could not create $key"
+fi
+chmod 600 "$key"
+problem=$(keytool -list -keystore "$key" -storepass android -alias rend 2>&1) || die "cannot use the signing key $key
+$problem
+Restore it from a backup. If you delete it, the next export makes a new key, and installed games
+must be uninstalled, losing their progress, before they accept that export."
+
+# Native libraries
+
+# CMake cannot switch sources, toolchains or generators in place. It tracks every other change itself.
+config=$(printf '%s\n' "$root" "$SDL_SOURCE" "$WAMR_SOURCE" "$ndk" "$generator" "$abi" "$min_api")
+if [ "$(cat "$REND_BUILD/rend-config" 2>/dev/null)" != "$config" ]; then
+    rm -rf "$REND_BUILD/CMakeCache.txt" "$REND_BUILD/CMakeFiles" "$REND_BUILD/libraries"
+fi
+cmake -S "$root/platform/export" -B "$REND_BUILD" -G "$generator" \
+    -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DREND_BUNDLE="$REND_BUNDLE" \
+    -DREND_SPRITES="$REND_SPRITES" \
+    -DSDL_SOURCE="$SDL_SOURCE" \
+    -DWAMR_SOURCE="$WAMR_SOURCE" \
+    -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$REND_BUILD/libraries" \
+    -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
+    -DANDROID_ABI="$abi" \
+    -DANDROID_PLATFORM="$min_api" \
+    -DANDROID_STL=c++_static \
+    -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON >&2
+printf '%s\n' "$config" > "$REND_BUILD/rend-config"
+cmake --build "$REND_BUILD" --parallel "$REND_JOBS" >&2
+
+mkdir -p "$stage/apk/lib/$abi" "$stage/assets" "$stage/classes"
+for lib in SDL3 main; do
+    built=$REND_BUILD/libraries/lib$lib.so
+    [ -f "$built" ] || die "the native build did not produce lib$lib.so"
+    "$llvm/llvm-readelf" -lW "$built" |
+        awk '$1 == "LOAD" { n++; if ($NF !~ /^0x(4|10)000$/) bad = 1 } END { exit (bad || !n) }' ||
+        die "lib$lib.so is not aligned for 16 KB pages. Use NDK 27 or newer."
+    "$llvm/llvm-strip" --strip-unneeded -o "$stage/apk/lib/$abi/lib$lib.so" "$built"
+done
+
+# Launcher
+
+javac --release 11 -encoding UTF-8 -classpath "$android_jar" -d "$stage/classes" \
+    "$sdl_java"/*.java "$app/MainActivity.java" >&2
+jar cf "$stage/classes.jar" -C "$stage/classes" .
+"$tools/d8" --release --min-api "$min_api" --lib "$android_jar" --output "$stage/apk" "$stage/classes.jar" >&2
+
+# Package
+
+cp -R "$REND_BUNDLE/game" "$stage/assets/game"
+cp -R "$app/res" "$stage/res"
+mkdir -p "$stage/res/values" "$stage/res/drawable-xxxhdpi"
+printf '<resources><string name="title">%s</string></resources>\n' "$REND_TITLE" > "$stage/res/values/title.xml"
+# An adaptive icon is 108 dp wide, which is 432 pixels at the highest density.
+java -Djava.awt.headless=true "$app/Icon.java" "$REND_BUNDLE/icon.png" "$stage/res/drawable-xxxhdpi/art.png" 432 >&2
+"$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip" >&2
+"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$app/AndroidManifest.xml" \
+    -A "$stage/assets" --rename-manifest-package "$REND_ID" \
+    --version-code "$REND_VERSION" --version-name "1.0.$REND_VERSION" \
+    --min-sdk-version "$min_api" --target-sdk-version "$target_api" "$stage/res.zip" >&2
+# Android maps uncompressed libraries straight from the APK.
+(cd "$stage/apk" && zip -q -9 -X -D ../unaligned.apk classes.dex && zip -q -0 -X -D -r ../unaligned.apk lib) >&2
+"$tools/zipalign" -P 16 4 "$stage/unaligned.apk" "$stage/aligned.apk" >&2
+"$tools/apksigner" sign --ks "$key" --ks-key-alias rend --ks-pass pass:android \
+    --v4-signing-enabled false --out "$stage/signed.apk" "$stage/aligned.apk" >&2
+"$tools/zipalign" -c -P 16 4 "$stage/signed.apk" >&2 || die 'the signed APK is not aligned'
+"$tools/apksigner" verify "$stage/signed.apk" >&2 || die 'the signed APK does not verify'
+mv -f "$stage/signed.apk" "$REND_OUT/$REND_TITLE.apk"

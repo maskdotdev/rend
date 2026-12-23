@@ -1,0 +1,54 @@
+#!/bin/sh
+# Packages one game for Linux or Windows: a stripped executable beside its game folder.
+# Linux builds natively. Windows cross-builds with the preview's pinned toolchain.
+# Called by ./rend export, which supplies REND_*, SDL_SOURCE and WAMR_SOURCE.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/../.."
+
+die() {
+    printf 'export: %s\n' "$*" >&2
+    exit 1
+}
+
+case $REND_ARCH in
+    arm64) cpu=aarch64 ;;
+    x64) cpu=x86_64 ;;
+    *) die "unknown architecture $REND_ARCH, expected arm64 or x64" ;;
+esac
+command -v cmake >/dev/null || die 'install CMake 3.21 or newer'
+generator='Unix Makefiles'
+if command -v ninja >/dev/null; then generator=Ninja; fi
+
+case $REND_TARGET in
+    linux)
+        host="$(uname -s) $(uname -m)"
+        [ "$host" = "Linux $cpu" ] || die "Linux $REND_ARCH builds need a Linux $cpu host, not $host"
+        prefix='' suffix=''
+        set -- -DCMAKE_EXE_LINKER_FLAGS_MINSIZEREL=-s
+        ;;
+    windows)
+        . ./tools/lib/mingw.sh
+        prefix=$(rend_mingw_prefix "$cpu")
+        suffix=.exe
+        # Link the compiler's runtime DLLs statically, and open no console behind the game.
+        set -- -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR="$cpu" \
+            -DCMAKE_C_COMPILER="$prefix-clang" -DCMAKE_CXX_COMPILER="$prefix-clang++" \
+            -DCMAKE_RC_COMPILER="$prefix-windres" -DCMAKE_WIN32_EXECUTABLE=ON \
+            '-DCMAKE_EXE_LINKER_FLAGS_MINSIZEREL=-static -s'
+        ;;
+    *) die "unknown target $REND_TARGET, expected linux or windows" ;;
+esac
+
+# CMake cannot switch checkouts, generators or compilers in place. It tracks every other change itself.
+config=$(printf '%s\n' "$PWD" "$generator" "$prefix")
+if [ "$(cat "$REND_BUILD/rend-config" 2>/dev/null)" != "$config" ]; then
+    rm -rf "$REND_BUILD/CMakeCache.txt" "$REND_BUILD/CMakeFiles"
+fi
+cmake -S platform/export -B "$REND_BUILD" -G "$generator" -DCMAKE_BUILD_TYPE=MinSizeRel \
+    -DREND_BUNDLE="$REND_BUNDLE" -DREND_SPRITES="$REND_SPRITES" \
+    -DSDL_SOURCE="$SDL_SOURCE" -DWAMR_SOURCE="$WAMR_SOURCE" "$@" >&2
+printf '%s\n' "$config" > "$REND_BUILD/rend-config"
+cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS" >&2
+
+cp "$REND_BUILD/Player$suffix" "$REND_OUT/$REND_TITLE$suffix"
+cp -R "$REND_BUNDLE/game" "$REND_OUT/game"
