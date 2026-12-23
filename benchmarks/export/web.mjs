@@ -2,7 +2,8 @@
 // Usage: node benchmarks/export/web.mjs [GAME.html ...] [options] > pace.json
 //   --browser LIST    chromium, webkit or both (default chromium,webkit)
 //   --seconds N       play time for each game and browser, 1 to 600 (default 30)
-//   --viewport WxH@S  CSS pixels and device scale (default 960x540@2)
+//   --viewport WxH@S  CSS pixels and device scale (default 1920x1080@1)
+//   --control         sample animation callbacks on an empty page for five seconds after each run
 //   --cpu             also read the renderer process's CPU time, Chromium only
 //   --headless        run without a visible window. Check the renderer in the report.
 // Plays both games from ./rend export by default. JSON goes to stdout, a summary to stderr. Slow frames are
@@ -91,12 +92,32 @@ async function waitForFrame(page) {
   throw Error(`no frame in ${START_LIMIT_MS / 1000} s, the page says: ${status}`)
 }
 
-async function play(driver, game, { seconds, viewport: [width, height, deviceScaleFactor], headless, cpu }, problems) {
+// A browser or its host can cap requestAnimationFrame even without a single draw.
+// A new page in the same context has the same viewport and no game or probe scripts.
+async function controlPacing(page) {
+  const context = page.context()
+  await page.close()
+  const blank = await context.newPage()
+  const { times, start, stop } = await blank.evaluate(async () => {
+    const times = [], start = performance.now()
+    let id = requestAnimationFrame(function sample(now) {
+      times.push(now)
+      id = requestAnimationFrame(sample)
+    })
+    await new Promise(resolve => setTimeout(resolve, 5000))
+    cancelAnimationFrame(id)
+    return { times, start, stop: performance.now() }
+  })
+  return pacing(times, start, stop)
+}
+
+async function play(driver, game, { seconds, viewport: [width, height, deviceScaleFactor], headless, cpu, control }, problems) {
   const chromium = driver.name() === 'chromium', loadBefore = loadavg()[0]
   const gpu = process.platform === 'darwin' ? { channel: 'chromium' } : { args: ['--enable-unsafe-swiftshader'] }
   const browser = await driver.launch(headless && chromium ? { headless, ...gpu } : { headless })
   try {
-    const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor })
+    const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor })
+    const page = await context.newPage()
     page.on('pageerror', error => problems.push(error.message))
     page.on('console', message => { if (message.type() === 'error') problems.push(message.text()) })
     await page.addInitScript(probe)
@@ -119,22 +140,27 @@ async function play(driver, game, { seconds, viewport: [width, height, deviceSca
     if (pace.lost) problems.push('the WebGL context was lost')
     if (pace.failure) problems.push(pace.failure)
     if (inputs.length !== presses) problems.push(`${inputs.length} of ${presses} key presses reached the page`)
+    const raf = pacing(pace.raf, start, stop), draws = pacing(pace.loop, start, stop)
+    if (!draws.count) problems.push('no draws from the game loop during play')
+    const load = [loadBefore, loadavg()[0]].map(round)
+    const emptyPage = control ? await controlPacing(page) : undefined
+    if (emptyPage?.count === 0) problems.push('no animation callbacks on the empty page')
     // A figure this browser lacks is NaN here and null in the JSON.
     const share = name => round(100 * (after[name] - before[name]) / (after.Timestamp - before.Timestamp))
     return { version: browser.version(), headless, webgl: pace.webgl, viewport: pace.viewport, playedMs: round(stop - start),
       startup: { firstDrawMs: round(pace.firstDrawMs), visibleMs: round(pace.visibleMs) }, // since navigation, in a new browser
-      raf: pacing(pace.raf, start, stop), draws: pacing(pace.loop, start, stop), // draws by the game's frame loop
+      raf, draws, emptyPage,
       extraDraws: pace.other.filter(time => time >= start && time <= stop).length, // key presses redraw at once
       input: { keys: game.keys, everyMs: PRESS_EVERY_MS, holdMs: PRESS_MS, sent: presses, atMs: inputs.map(time => round(time - start)) },
       cpu: session && { mainThreadPercent: share('ThreadTime'), rendererProcessPercent: share('ProcessTime') },
-      load: [loadBefore, loadavg()[0]].map(round) }
+      load }
   } finally { await browser.close() }
 }
 
 function readOptions() {
   const text = value => ({ type: 'string', default: value }), flag = { type: 'boolean', default: false }
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    browser: text('chromium,webkit'), seconds: text('30'), viewport: text('960x540@2'), cpu: flag, headless: flag } })
+    browser: text('chromium,webkit'), seconds: text('30'), viewport: text('1920x1080@1'), cpu: flag, headless: flag, control: flag } })
   const browsers = [...new Set(values.browser.split(','))], seconds = Number(values.seconds)
   if (!browsers.every(name => ['chromium', 'webkit'].includes(name))) throw Error('--browser takes chromium, webkit or both with a comma')
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) throw Error('--seconds takes 1 to 600 whole seconds')
@@ -159,6 +185,7 @@ async function main() {
     const show = p => `${p.perSecond}/s, p50 ${p.p50Ms}, p95 ${p.p95Ms}, p99 ${p.p99Ms}, max ${p.maxMs} ms, ${p.over25Percent}% over ${LATE_MS} ms`
     if (run) console.error(`  ${run.webgl.renderer}, ${run.viewport.framebuffer.join('x')}, first frame about ${run.startup.visibleMs} ms\n` +
       `  RAF   ${show(run.raf)}\n  draws ${show(run.draws)}`)
+    if (run?.emptyPage) console.error(`  empty ${show(run.emptyPage)}`)
     for (const problem of problems) console.error('  INVALID: ' + problem)
   }
   const host = { os: `${process.platform} ${release()} ${process.arch}`, cpu: cpus()[0]?.model, node: process.version }
