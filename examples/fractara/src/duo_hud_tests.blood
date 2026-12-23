@@ -1,0 +1,243 @@
+namespace fractara
+
+priv const DUO_SEATS: [u32; 4] = [DUO_ROWAN, DUO_BRIAR, DUO_ROWAN_WAITING, DUO_BRIAR_WAITING]
+
+/// The smallest a hint title may shrink to on the phone and still read easily.
+priv const DUO_HINT_LEAST: i32 = 16
+
+/// An online game as one of the two players sees it. Handles match `hud_test_open`.
+priv fn duo_open(hero: u32, tall: bool, panel: u32, phase: u32) -> State {
+    let s = hud_test_open(tall, panel, phase)
+    let selected = if panel == PROFILE { hero } else { s.selected }
+    State { hero, selected, bag: if phase == FOE_COLLECTED { 24 } else { 0 }, ..s }
+}
+
+/// The same hunt from the other side: the teammate struck last.
+priv fn duo_peer(hero: u32, tall: bool, panel: u32, phase: u32) -> State {
+    State { loot: 0, ground: 0, bag: 0, ..duo_open(hero, tall, panel, phase) }
+}
+
+priv fn duo_seat_of(hero: u32) -> HudSeat { hud_seat(State { hero, ..hud_test_state() }) }
+
+/// How often the frame spells `text` in one typeface, glyph after glyph.
+priv fn duo_says(p: HudShot, text: str, serif: bool = false) -> u32 {
+    let top = if serif { TYPE_SERIF_Y } else { TYPE_SANS_Y }
+    let found: u32 = 0
+    for start in 0..p.count.to_u64() {
+        let at = start
+        let same = true
+        for i in 0..text.len() {
+            let code = text.byte(i).to_u32()
+            if code == TYPE_SPACE || !same { continue }
+            let cell = code - TYPE_SPACE
+            let word = at * rend.PACKET_WORDS
+            same = at < p.count.to_u64() && p.words[word] == 1 &&
+                p.words[word + 5] == cell % TYPE_COLUMNS * TYPE_CELL_W &&
+                p.words[word + 6] == top + cell / TYPE_COLUMNS * TYPE_CELL_H
+            at += 1
+        }
+        if same { found += 1 }
+    }
+    found
+}
+
+/// How often the frame shows this piece of the atlas.
+priv fn duo_shows(p: HudShot, art: rend.Rect) -> u32 {
+    let found: u32 = 0
+    for i in 0..p.count.to_u64() {
+        let w = p.words[i * 12..i * 12 + 12]
+        if w[0] == 1 && w[5] == art.x && w[6] == art.y && w[7] == art.w && w[8] == art.h { found += 1 }
+    }
+    found
+}
+
+test "each player sees their own name and face, and the teammate by name" {
+    for tall in [false, true] {
+        for hero in DUO_SEATS {
+            let p = hud_shot(duo_open(hero, tall, MAP, FOE_READY))
+            let briar = hero == DUO_BRIAR || hero == DUO_BRIAR_WAITING
+            let seat = duo_seat_of(hero)
+            assert seat.name == if briar { "Briar" } else { "Rowan" }
+            assert seat.ally == if briar { "Rowan" } else { "Briar" }
+            // Once in the corner plate and once over the hero, where "You" settles any doubt.
+            assert duo_says(p, seat.name, true) >= 1 && duo_says(p, seat.name) == 1
+            assert duo_says(p, "You") == 1
+            assert duo_shows(p, HUD_BRIAR_PORTRAIT) == if briar { 1 } else { 0 }
+            assert duo_shows(p, HUD_PORTRAIT) == if briar { 0 } else { 1 }
+            assert duo_says(p, "Playtester", true) == 0 && duo_says(p, "Playtester") == 0
+        }
+    }
+}
+
+test "the teammate is named over their art only while they are here" {
+    for tall in [false, true] {
+        for (here, away) in [(DUO_ROWAN, DUO_ROWAN_WAITING), (DUO_BRIAR, DUO_BRIAR_WAITING)] {
+            let seat = duo_seat_of(here)
+            let with = hud_shot(duo_open(here, tall, MAP, FOE_READY))
+            let without = hud_shot(duo_open(away, tall, MAP, FOE_READY))
+            assert duo_says(with, seat.ally) == 1 && duo_says(without, seat.ally) == 0
+            assert duo_says(with, seat.team, true) == 1 && duo_says(with, seat.waiting, true) == 0
+            assert duo_says(without, seat.waiting, true) == 1 && duo_says(without, seat.team, true) == 0
+            // Offline, the last word about the teammate may be stale.
+            let lost = hud_shot(State { status: OFFLINE, ..duo_open(here, tall, MAP, FOE_READY) })
+            assert duo_says(lost, seat.team, true) == 0 && duo_says(lost, HUD_BIOME, true) == 1
+        }
+    }
+}
+
+test "the teammate's label is centered on them and touches nothing else" {
+    for tall in [false, true] {
+        for hero in [DUO_ROWAN, DUO_BRIAR] {
+            for phase in FOE_READY..=FOE_COLLECTED {
+                let s = duo_open(hero, tall, MAP, phase)
+                let c = rend.Canvas.open()
+                hud_ally_tag(s, mut c)
+                let tag = hud_shot_of(c)
+                let body = companion(s)
+                let w = measure(duo_seat_of(hero).ally, HUD_BODY) + 16 + HUD_ALLY_JEWEL_W
+                let plate = rend.Area { x: hud_inside(s, body.x + (body.w - w) / 2, w), y: body.y - HUD_TAG_H - 4, w, h: HUD_TAG_H }
+                assert tag.count > 0 && hud_outside(tag, plate) == 0
+                let off = plate.x * 2 + plate.w - body.x * 2 - body.w
+                assert off >= -1 && off <= 1
+                // Everything else, drawn alone, keeps out of the plate.
+                let rest = rend.Canvas.open()
+                hud_tags(State { hero: hero + 2, ..s }, mut rest)
+                hud_caption(s, false, mut rest)
+                hud_hero(s, mut rest)
+                hud_bottom_left(s, mut rest)
+                assert hud_overlapping(hud_shot_of(rest), plate) == 0
+                assert hud_overlapping(tag, bounds(s, HERO)) == 0
+            }
+        }
+    }
+}
+
+test "both players share the victory but only the striker hears about the loot" {
+    for tall in [false, true] {
+        for hero in [DUO_ROWAN, DUO_BRIAR] {
+            let seat = duo_seat_of(hero)
+            let mine = duo_open(hero, tall, MAP, FOE_DEFEATED)
+            let theirs = duo_peer(hero, tall, MAP, FOE_DEFEATED)
+            assert hud_hint(mine).title == "Select the Rift Motes" && hud_hint(mine).next == LOOT
+            assert hud_hint(theirs).title == seat.won && hud_hint(theirs).next == 0
+            assert hud_hint(mine).note == "Shared victory" && hud_hint(theirs).note == "Shared victory"
+            let p = hud_shot(theirs)
+            assert duo_says(p, seat.won) == 1 && duo_says(p, "Shared victory") == 1
+            // Nothing is left of the foe, and nothing gives away the loot.
+            assert duo_says(p, HUD_LOOT_NAME) == 0 && duo_says(p, HUD_FOE_NAME) == 0
+            assert duo_shows(p, HUD_MOTES) == 0 && duo_shows(p, HUD_FOE) == 0
+            assert duo_says(hud_shot(mine), HUD_LOOT_NAME) > 0
+        }
+    }
+}
+
+test "when the drop is taken both are asked to hunt again" {
+    for tall in [false, true] {
+        for hero in [DUO_ROWAN, DUO_BRIAR] {
+            let mine = hud_hint(duo_open(hero, tall, MAP, FOE_COLLECTED))
+            let theirs = hud_hint(duo_peer(hero, tall, MAP, FOE_COLLECTED))
+            assert mine.note == "Rift Motes collected" && theirs.note == duo_seat_of(hero).took
+            assert mine.title == theirs.title && mine.next == theirs.next
+            // The teammate's own bag stays empty, and opening it offers the new hunt.
+            let bag = duo_peer(hero, tall, BAG, FOE_COLLECTED)
+            assert bag.offers(RESET) && hud_hint(bag).title == "Start a new hunt together"
+            assert duo_says(hud_shot(bag), "Resets for both") == 1
+        }
+        let step = hud_hint(duo_peer(DUO_ROWAN, tall, MAP, FOE_COLLECTED))
+        assert step.next == if tall { ITEMS } else { RESET }
+    }
+    // The key beside the hint does what the hint says.
+    let wide = duo_peer(DUO_BRIAR, false, MAP, FOE_COLLECTED)
+    assert hud_hint(wide).key == "R" && hud_press(wide, hud_hint(wide).code) == RESET
+}
+
+test "a refusal points at what works now" {
+    for hero in [DUO_ROWAN, DUO_BRIAR] {
+        // The teammate stunned it first, so another throw would be refused again.
+        let raced = State { feedback: TOLD_REJECTED, age: 0, ..duo_open(hero, false, TARGET, FOE_STUNNED) }
+        let hint = hud_hint(raced)
+        assert hint.title == "Attack while it is dazed" && hint.note == "Not this time" && hint.next == ATTACK
+        // The teammate struck first.
+        let beaten = State { feedback: TOLD_REJECTED, age: 0, ..duo_peer(hero, false, MAP, FOE_DEFEATED) }
+        assert hud_hint(beaten).title == duo_seat_of(hero).won && hud_hint(beaten).note == "Shared victory"
+        let refused = State { feedback: TOLD_REJECTED, age: 0, ..duo_open(hero, false, MAP, FOE_READY) }
+        assert hud_hint(refused).next == FOE
+        assert hud_hint(State { age: HUD_NOTICE_TICKS, ..refused }).note == "Objective"
+    }
+}
+
+test "an empty pouch leaves the stun to a teammate who is here" {
+    let s = State { bolas: 0, ..duo_open(DUO_ROWAN, false, TARGET, FOE_READY) }
+    assert hud_hint(s).title == "Attack if Briar stuns it" && hud_hint(s).next == 0
+    assert hud_hint(State { hero: DUO_ROWAN_WAITING, ..s }).title == "You have no Bolas left"
+    let stunned = State { bolas: 0, ..duo_open(DUO_ROWAN, false, TARGET, FOE_STUNNED) }
+    assert hud_hint(stunned).next == ATTACK
+}
+
+test "every hint names a step that works or none at all" {
+    for tall in [false, true] {
+        for hero in DUO_SEATS {
+            for phase in FOE_READY..=FOE_COLLECTED {
+                for panel in [MAP, TARGET, DROP, BAG] {
+                    for s in [duo_open(hero, tall, panel, phase), duo_peer(hero, tall, panel, phase)] {
+                        // A panel whose subject is gone closes before it is drawn.
+                        let gone = (panel == TARGET && !s.foe_lives()) || (panel == DROP && !s.loot_waits())
+                        if gone { continue }
+                        let next = hud_hint(s).next
+                        // From Items, the foe and the loot are one tap further away.
+                        let map = State { panel: MAP, selected: 0, ..s }
+                        assert next == 0 || s.offers(next) || map.offers(next) || s.allows(next)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "two-player words stay readable on the phone" {
+    let room = bounds(State { tall: true }, ITEMS).x - HUD_ROW_GAP - HUD_MARGIN
+    for hero in DUO_SEATS {
+        for phase in FOE_READY..=FOE_COLLECTED {
+            for panel in [MAP, BAG] {
+                for bolas in [0u32, 5] {
+                    for s in [duo_open(hero, true, panel, phase), duo_peer(hero, true, panel, phase)] {
+                        let hint = hud_hint(State { bolas, ..s })
+                        assert hud_fit(hint.title, 18, room - 58, false) >= DUO_HINT_LEAST
+                        assert measure(hint.note, HUD_META) <= room - 56
+                    }
+                }
+            }
+        }
+    }
+    // The guide's steps end before their keys on the wide stage.
+    let keys = hud_key_width("A") + hud_key_width("B") + 4
+    let guide = sheet(State {})
+    assert measure("Either throws Bolas, either attacks", HUD_BODY) + 4 <= guide.w - 42 - 18 - keys
+    assert measure("Only the striker gets the drop", HUD_BODY) + 4 <= guide.w - 42 - 18 - hud_key_width("P")
+}
+
+test "every two-player state fits the stage, the budget and its neighbours" {
+    for tall in [false, true] {
+        for hero in DUO_SEATS {
+            for panel in MAP..=GUIDE {
+                for phase in FOE_READY..=FOE_COLLECTED {
+                    for s in [duo_open(hero, tall, panel, phase), duo_peer(hero, tall, panel, phase)] {
+                        check_hud_frame(s)
+                        check_hud_frame(hud_test_extreme(s))
+                        check_hud_frame(State { status: OFFLINE, ..s })
+                        if !tall { assert hud_keys_over_words(hud_shot(s)) == 0 }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "drawing for two allocates nothing" {
+    let c = rend.Canvas.open()
+    let before = std.perf.heap_allocs()
+    hud(duo_open(DUO_BRIAR, false, GUIDE, FOE_STUNNED), false, mut c)
+    hud(duo_peer(DUO_ROWAN, true, MAP, FOE_COLLECTED), false, mut c)
+    let made = std.perf.heap_allocs() - before
+    assert made == 0
+}

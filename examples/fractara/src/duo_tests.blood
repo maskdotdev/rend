@@ -1,0 +1,490 @@
+namespace fractara
+
+// Two real clients share one modelled hunt. Seat 0 is Rowan and seat 1 is Briar. The server
+// alone picks the winner. Each seat has its own numbered facts, its own Bolas and its own drop
+// size, so a drop that reached the wrong player would show.
+
+priv const DUO_FOE: u32 = 72
+priv const DUO_LOOT: u32 = 73
+priv const DUO_MOTES: [u32; 2] = [24, 29]
+priv const DUO_BOLAS: u32 = 3
+priv const DUO_STUN: u32 = 180
+priv const DUO_REFUSAL: u32 = 9
+priv const DUO_NOBODY: u64 = 2
+/// The keys that play a whole hunt.
+priv const DUO_PLAY: [u32; 4] = ['T', 'B', 'A', 'P']
+
+priv struct DuoSeat {
+    client: State = State {}, facts: Vec<RiftFact> = [], sent: u64 = 0, online: bool = true,
+    /// The newest request as it left the client. A shared reset can clear the client's own copy.
+    asked: u32 = 0, aim: u32 = 0, handled: u32 = 0,
+    /// Another player's reset happened while this seat was away.
+    stale: bool = false, bolas: u32 = DUO_BOLAS
+}
+
+/// `fair` turns false at the first step that breaks a rule.
+priv struct Duo { seats: Vec<DuoSeat>, phase: u32 = 0, winner: u64 = DUO_NOBODY, fair: bool = true }
+
+priv fn Duo.say(mut d: Duo, seat: u64, tag: u32, value: u32 = 0, aux: u32 = 0) {
+    d.seats[seat].facts.push(RiftFact { tag, value, aux })
+}
+
+priv fn Duo.hero(d: Duo, seat: u64) -> u32 {
+    let here = d.seats[1 - seat].online
+    if seat == 0 {
+        if here { DUO_ROWAN } else { DUO_ROWAN_WAITING }
+    } else {
+        if here { DUO_BRIAR } else { DUO_BRIAR_WAITING }
+    }
+}
+
+priv fn Duo.snapshot(mut d: Duo, seat: u64) {
+    let hero = d.hero(seat)
+    let bolas = d.seats[seat].bolas
+    let phase = d.phase
+    let won = d.winner == seat
+    d.say(seat, FACT_HERO, hero, 12)
+    d.say(seat, FACT_INVENTORY, bolas, 250)
+    if phase < FOE_DEFEATED {
+        d.say(seat, FACT_MOB, DUO_FOE, 8)
+        d.say(seat, FACT_HEALTH, 40, 40)
+    }
+    d.say(seat, FACT_READY, 6)
+    if phase == FOE_STUNNED { d.say(seat, FACT_STUNNED, DUO_FOE, DUO_STUN) }
+    if phase == FOE_DEFEATED && won { d.say(seat, FACT_DROP, DUO_LOOT, DUO_MOTES[seat]) }
+    d.say(seat, FACT_BAG, if phase == FOE_COLLECTED && won { DUO_MOTES[seat] } else { 0 })
+    if phase >= FOE_DEFEATED && !won { d.say(seat, FACT_PARTNER_WIN, phase - 1) }
+}
+
+/// Joins or rejoins `seat`, after a reset of the shared hunt if it asked for one.
+priv fn Duo.join(mut d: Duo, seat: u64, reset: bool) {
+    let mate = 1 - seat
+    d.seats[seat].online = true
+    if reset {
+        d.phase = FOE_READY
+        d.winner = DUO_NOBODY
+        for i in 0..2u64 {
+            d.seats[i].bolas = DUO_BOLAS
+            d.seats[i].stale = true
+        }
+    }
+    for i in [seat, mate] {
+        if !d.seats[i].online { continue }
+        if i == mate && !reset {
+            let hero = d.hero(mate)
+            d.say(mate, FACT_HERO, hero, 12)
+            continue
+        }
+        d.say(i, FACT_CONNECTING)
+        if d.seats[i].stale { d.say(i, FACT_CLEAR) }
+        d.seats[i].stale = false
+        d.snapshot(i)
+    }
+}
+
+/// Answers the newest request of `seat` once.
+priv fn Duo.serve(mut d: Duo, seat: u64) {
+    let serial = d.seats[seat].client.serial
+    if serial == d.seats[seat].handled { return }
+    d.seats[seat].handled = serial
+    let asked = d.seats[seat].asked
+    let aim = d.seats[seat].aim
+    let mate = 1 - seat
+    if asked >= ASK_RECONNECT { return d.join(seat, asked == ASK_RESET) }
+    if !d.seats[seat].online { return }
+    if asked == ASK_THROW && aim == DUO_FOE && d.phase < FOE_DEFEATED && d.seats[seat].bolas > 0 {
+        d.phase = FOE_STUNNED
+        d.seats[seat].bolas -= 1
+        let left = d.seats[seat].bolas
+        d.say(seat, FACT_INVENTORY, left, 250)
+        d.say(seat, FACT_STUNNED, DUO_FOE, DUO_STUN)
+        if d.seats[mate].online { d.say(mate, FACT_STUNNED, DUO_FOE, DUO_STUN) }
+    } else if asked == ASK_ATTACK && aim == DUO_FOE && d.phase == FOE_STUNNED {
+        d.phase = FOE_DEFEATED
+        d.winner = seat
+        d.say(seat, FACT_DROP, DUO_LOOT, DUO_MOTES[seat])
+        if d.seats[mate].online {
+            d.say(mate, FACT_PARTNER_WIN, PARTNER_CLAIMED)
+            // Shared news that was already on its way.
+            d.say(mate, FACT_MOB, DUO_FOE, 8)
+            d.say(mate, FACT_HEALTH, 11, 40)
+            d.say(mate, FACT_STUNNED, DUO_FOE, DUO_STUN)
+        }
+    } else if asked == ASK_PICKUP && aim == DUO_LOOT && d.phase == FOE_DEFEATED && d.winner == seat {
+        d.phase = FOE_COLLECTED
+        d.say(seat, FACT_BAG, DUO_MOTES[seat])
+        if d.seats[mate].online {
+            d.say(mate, FACT_PARTNER_WIN, PARTNER_COLLECTED)
+            d.say(mate, FACT_PARTNER_WIN, PARTNER_CLAIMED)
+        }
+    } else {
+        d.say(seat, FACT_REJECT, DUO_REFUSAL)
+    }
+}
+
+/// Runs one request on the real client and notes anything it asks for.
+priv fn Duo.call(mut d: Duo, seat: u64, op: u32, x: u32 = 0, y: u32 = 0, aux: u32 = 0) {
+    let serial = d.seats[seat].client.serial
+    d.seats[seat].client.operate(logic_request(op, x, y, aux))
+    if d.seats[seat].client.serial != serial {
+        d.seats[seat].asked = d.seats[seat].client.pending
+        d.seats[seat].aim = d.seats[seat].client.target
+    }
+    if !coherent(d.seats[seat].client) { d.fair = false }
+}
+
+/// Delivers fact `i`, which may be one this seat has already had.
+priv fn Duo.deliver(mut d: Duo, seat: u64, i: u64) {
+    let old = d.seats[seat].client
+    let fact = d.seats[seat].facts[i]
+    let number = i.to_u32() + 1
+    d.call(seat, OP_FACT, number * FACT_TAGS + fact.tag, fact.value, fact.aux)
+    let s = d.seats[seat].client
+    if number <= old.receipt && s != old { d.fair = false }
+    if s.serial != old.serial { d.fair = false }
+    // Only a fresh world brings the foe back or puts a collected drop on the ground.
+    if fact.tag != FACT_CLEAR && old.phase >= FOE_DEFEATED && s.phase < old.phase { d.fair = false }
+    if fact.tag == FACT_PARTNER_WIN {
+        let kept = s.bag == old.bag && s.bolas == old.bolas && s.gold == old.gold && s.feedback == old.feedback
+        if !kept || (old.loot_waits() && s != State { receipt: s.receipt, ..old }) { d.fair = false }
+    }
+}
+
+priv fn Duo.next(mut d: Duo, seat: u64) {
+    let i = d.seats[seat].sent
+    if i == d.seats[seat].facts.len() { return }
+    d.deliver(seat, i)
+    d.seats[seat].sent += 1
+}
+
+priv fn Duo.drop_link(mut d: Duo, seat: u64) {
+    if !d.seats[seat].online { return }
+    d.seats[seat].online = false
+    d.say(seat, FACT_OFFLINE, 3)
+    let mate = 1 - seat
+    if d.seats[mate].online {
+        let hero = d.hero(mate)
+        d.say(mate, FACT_HERO, hero, 12)
+    }
+}
+
+/// Lets every request and fact land.
+priv fn Duo.land(mut d: Duo) {
+    for seat in 0..2u64 { d.serve(seat) }
+    for seat in 0..2u64 {
+        while d.seats[seat].sent < d.seats[seat].facts.len() { d.next(seat) }
+    }
+}
+
+/// Whether each connected client now shows the shared hunt, and only its own drop.
+priv fn Duo.agrees(d: Duo) -> bool {
+    if !d.fair { return false }
+    for seat in 0..2u64 {
+        let s = d.seats[seat].client
+        if s.pending != 0 || (s.status == ONLINE) != d.seats[seat].online { return false }
+        if !d.seats[seat].online { continue }
+        let won = d.winner == seat
+        let ground: u32 = if won && d.phase == FOE_DEFEATED { DUO_MOTES[seat] } else { 0 }
+        let bag: u32 = if won && d.phase == FOE_COLLECTED { DUO_MOTES[seat] } else { 0 }
+        // A stun may also wear off on the local clock.
+        let phase_fits = s.phase == d.phase || (s.phase == FOE_READY && d.phase == FOE_STUNNED)
+        if !phase_fits || s.ground != ground || s.bag != bag { return false }
+        if s.bolas != d.seats[seat].bolas || s.hero != d.hero(seat) { return false }
+        if s.peer_drop() != (d.phase == FOE_DEFEATED && !won) { return false }
+        if s.peer_collected() != (d.phase == FOE_COLLECTED && !won) { return false }
+    }
+    true
+}
+
+priv fn Duo.key(mut d: Duo, seat: u64, key: u32) { d.call(seat, OP_KEY, key) }
+
+/// Both seats online beside the live foe.
+priv fn duo_start() -> Duo {
+    let d = Duo { seats: [DuoSeat {}, DuoSeat {}] }
+    d.snapshot(0)
+    d.snapshot(1)
+    d.land()
+    d
+}
+
+/// `thrower` stuns the foe, then both have it selected.
+priv fn duo_stunned(thrower: u64) -> Duo {
+    let d = duo_start()
+    d.key(0, 'T')
+    d.key(1, 'T')
+    d.key(thrower, 'B')
+    d.land()
+    d
+}
+
+/// `winner` has killed the foe, and its drop waits.
+priv fn duo_won(winner: u64) -> Duo {
+    let d = duo_stunned(winner)
+    d.key(winner, 'A')
+    d.land()
+    d
+}
+
+/// Sends one new fact that the modelled server did not decide.
+priv fn duo_tell(mut s: State, tag: u32, value: u32 = 0, aux: u32 = 0) {
+    let _ = s.operate(logic_request(OP_FACT, (s.receipt + 1) * FACT_TAGS + tag, value, aux))
+}
+
+test "a hero value names the seat and the teammate's presence" {
+    // Hero, duo, Rowan, partner online.
+    for row in [
+        (0u32, false, false, false), (1u32, false, false, false), (2u32, false, false, false),
+        (3u32, false, false, false), (4u32, true, true, true), (5u32, true, false, true),
+        (6u32, true, true, false), (7u32, true, false, false), (8u32, false, false, false),
+    ] {
+        let s = State { hero: row.0 }
+        assert s.duo() == row.1 && s.rowan() == row.2 && s.partner_online() == row.3
+        for phase in FOE_READY..=FOE_COLLECTED {
+            let bare = State { phase, ..s }
+            assert bare.peer_drop() == (row.1 && phase == FOE_DEFEATED)
+            assert bare.peer_collected() == (row.1 && phase == FOE_COLLECTED)
+            assert !State { bag: 24, ..bare }.peer_drop() && !State { bag: 24, ..bare }.peer_collected()
+            assert !State { loot: 73, ground: 24, ..bare }.peer_drop()
+        }
+    }
+}
+
+test "either player can stun, either can strike, and only the striker is paid" {
+    for thrower in 0..2u64 {
+        for striker in 0..2u64 {
+            let d = duo_stunned(thrower)
+            assert d.agrees()
+            assert d.seats[thrower].client.bolas == DUO_BOLAS - 1
+            assert d.seats[1 - thrower].client.bolas == DUO_BOLAS
+
+            d.key(striker, 'A')
+            d.land()
+            assert d.agrees() && d.winner == striker
+            assert d.seats[striker].client.ground == DUO_MOTES[striker]
+            assert d.seats[striker].client.feedback == TOLD_KILLED
+            let mate = d.seats[1 - striker].client
+            assert mate.peer_drop() && mate.panel == MAP && mate.selected == 0
+            assert mate.loot == 0 && mate.feedback != TOLD_KILLED
+            for key in DUO_PLAY { d.key(1 - striker, key) }
+            assert d.seats[1 - striker].client == mate
+
+            d.key(striker, 'P')
+            d.land()
+            assert d.agrees() && d.phase == FOE_COLLECTED
+            assert d.seats[striker].client.bag == DUO_MOTES[striker]
+            assert d.seats[1 - striker].client.peer_collected()
+        }
+    }
+}
+
+test "two attacks at once pay one player and leave nobody waiting" {
+    for first in 0..2u64 {
+        let d = duo_stunned(0)
+        d.key(0, 'A')
+        d.key(1, 'A')
+        d.serve(first)
+        d.next(1 - first)
+        assert d.seats[1 - first].client.peer_drop()
+        assert d.seats[1 - first].client.pending == 0 && d.seats[1 - first].client.target == 0
+        d.land()
+        assert d.agrees() && d.winner == first
+    }
+}
+
+test "a teammate's win closes only the panel it makes stale" {
+    let fight = duo_stunned(0).seats[1].client
+    for stage in [PARTNER_CLAIMED, PARTNER_COLLECTED] {
+        for panel in [MAP, CHOOSER, TARGET, BAG, PROFILE, GUIDE] {
+            let selected: u32 = if panel == TARGET { DUO_FOE } else if panel == PROFILE { DUO_BRIAR } else { 0 }
+            let s = State { panel, selected, ..fight }
+            duo_tell(mut s, FACT_PARTNER_WIN, stage)
+            let stale = panel == TARGET || panel == CHOOSER
+            assert s.panel == if stale { MAP } else { panel }
+            assert s.selected == if stale { 0 } else { selected }
+            assert s == State {
+                panel: s.panel, selected: s.selected, receipt: fight.receipt + 1, phase: stage + 1, hp: 0, stun: 0,
+                ..fight
+            }
+        }
+    }
+}
+
+test "a teammate's win ends an attack or a throw but not a recovery" {
+    let fight = duo_stunned(0).seats[1].client
+    for pending in ASK_THROW..=ASK_RESET {
+        if pending == ASK_PICKUP { continue }
+        let recovery = pending >= ASK_RECONNECT
+        let s = State { pending, serial: 9, target: if recovery { 0 } else { DUO_FOE }, ..fight }
+        duo_tell(mut s, FACT_PARTNER_WIN, PARTNER_CLAIMED)
+        assert s.pending == if recovery { pending } else { 0 }
+        assert s.target == 0 && s.serial == 9 && s.peer_drop()
+    }
+}
+
+test "a teammate's win cannot undo our own or step back" {
+    let won = duo_won(1)
+    let mine = won.seats[1].client
+    let theirs = won.seats[0].client
+    won.key(1, 'P')
+    let waiting = won.seats[1].client
+    assert waiting.pending == ASK_PICKUP
+    won.land()
+    let paid = won.seats[1].client
+    let shared = won.seats[0].client
+    assert mine.loot_waits() && paid.bag == DUO_MOTES[1] && shared.peer_collected()
+    for old in [mine, waiting, paid, shared] {
+        for stage in 0..4u32 {
+            let s = old.clone()
+            duo_tell(mut s, FACT_PARTNER_WIN, stage)
+            assert s == State { receipt: old.receipt + 1, ..old }
+        }
+    }
+    // The same news under a new number.
+    let again = theirs.clone()
+    duo_tell(mut again, FACT_PARTNER_WIN, PARTNER_CLAIMED)
+    assert again == State { receipt: theirs.receipt + 1, ..theirs }
+}
+
+test "solo play and unknown stages ignore a teammate's win" {
+    let fight = duo_stunned(0).seats[1].client
+    for hero in [0u32, 1] {
+        for stage in 0..4u32 {
+            let solo = State { hero, ..fight }
+            duo_tell(mut solo, FACT_PARTNER_WIN, stage)
+            assert solo == State { hero, receipt: fight.receipt + 1, ..fight }
+        }
+    }
+    for stage in [0u32, 3, 0xffffffff] {
+        let s = fight.clone()
+        duo_tell(mut s, FACT_PARTNER_WIN, stage)
+        assert s == State { receipt: fight.receipt + 1, ..fight }
+    }
+}
+
+test "a teammate coming or going leaves the fight, the profile and a press alone" {
+    let d = duo_start()
+    d.seats[0].client.perform(HERO)
+    d.seats[0].client.held = CLOSE
+    d.seats[0].client.pointer = 7
+    d.drop_link(1)
+    d.land()
+    let s = d.seats[0].client
+    assert d.agrees() && !s.partner_online() && s.rowan()
+    assert s.panel == PROFILE && s.selected == DUO_ROWAN_WAITING && s.held == CLOSE
+    d.key(1, 'C')
+    d.land()
+    assert d.agrees() && d.seats[0].client.partner_online()
+    assert d.seats[0].client.panel == PROFILE && d.seats[0].client.selected == DUO_ROWAN
+
+    // Another hero is another subject.
+    duo_tell(mut s, FACT_HERO, DUO_BRIAR, 12)
+    assert s.panel == MAP && s.selected == 0
+}
+
+test "a win missed while offline arrives with the reconnect" {
+    for collected in [false, true] {
+        let d = duo_stunned(0)
+        d.drop_link(1)
+        d.key(0, 'A')
+        d.land()
+        if collected {
+            d.key(0, 'P')
+            d.land()
+        }
+        assert d.seats[1].client.phase == FOE_STUNNED && d.seats[1].client.status == OFFLINE
+        d.key(1, 'C')
+        d.land()
+        assert d.agrees()
+        assert d.seats[1].client.peer_collected() == collected
+        assert d.seats[1].client.feedback == TOLD_RECONNECTED
+    }
+}
+
+test "a reset by either player starts a fresh hunt for both, and old receipts stay old" {
+    for seat in 0..2u64 {
+        let d = duo_won(0)
+        d.key(0, 'P')
+        d.land()
+        let before = [d.seats[0].facts.len(), d.seats[1].facts.len()]
+        d.call(seat, OP_RESET)
+        d.land()
+        assert d.agrees() && d.phase == FOE_READY
+        for i in 0..2u64 {
+            let s = d.seats[i].client
+            assert s.foe_lives() && s.bag == 0 && s.bolas == DUO_BOLAS && s.status == ONLINE
+            for fact in 0..before[i] { d.deliver(i, fact) }
+            assert d.seats[i].client == s
+        }
+        // The other player can win the next one.
+        for key in DUO_PLAY {
+            d.key(1, key)
+            d.land()
+        }
+        assert d.agrees() && d.winner == 1 && d.seats[1].client.bag == DUO_MOTES[1]
+        assert d.seats[0].client.peer_collected()
+    }
+}
+
+test "every order of two racing attacks, answers, lost links and resets ends in agreement" {
+    let choices: u64 = 8
+    let wins: [u32; 2] = [0, 0]
+    let resets: u32 = 0
+    for code in 0..choices * choices * choices * choices * choices {
+        let d = duo_stunned(0)
+        d.key(0, 'A')
+        d.key(1, 'A')
+        let rest = code
+        for _ in 0..5 {
+            match rest % choices {
+                0 => d.serve(0),
+                1 => d.serve(1),
+                2 => d.next(0),
+                3 => d.next(1),
+                4 => d.drop_link(1),
+                5 => d.key(1, 'C'),
+                6 => d.call(0, OP_RESET),
+                _ => d.key(0, 'P'),
+            }
+            rest = rest / choices
+        }
+        d.land()
+        assert d.agrees()
+        if d.winner == DUO_NOBODY { resets += 1 } else { wins[d.winner] += 1 }
+    }
+    assert wins[0] > 0 && wins[1] > 0 && resets > 0
+}
+
+/// One session of any keys, answers, repeats, lost links and local time on both seats.
+priv fn duo_session(mut t: std.Tape) -> bool {
+    let d = duo_start()
+    let keys: [u32; 9] = ['T', 'B', 'A', 'P', 'I', 'C', '1', '2', KEY_ESCAPE]
+    for _ in 0..80 {
+        let seat = t.pick(2)
+        match t.pick(12) {
+            0 | 1 | 2 => { d.key(seat, KEY_ENTER) },
+            3 => { d.key(seat, keys[t.pick(keys.len())]) },
+            4 | 5 => { d.serve(seat) },
+            6 | 7 | 8 => { d.next(seat) },
+            9 => {
+                let sent = d.seats[seat].sent
+                if sent > 0 { d.deliver(seat, t.pick(sent)) }
+            },
+            10 => {
+                match t.pick(4) {
+                    0 => { d.call(seat, OP_RESET) },
+                    1 => { d.drop_link(seat) },
+                    _ => { d.land() },
+                }
+            },
+            _ => { d.seats[seat].client.advance(1 + t.pick(200).to_u32()) },
+        }
+        if !d.fair { return false }
+    }
+    d.land()
+    d.agrees()
+}
+
+@tag("tape")
+test "any shared session stays private, moves forward and ends in agreement" {
+    verify.property(seed: 4, trials: 400) { mut t => duo_session(mut t) }
+}

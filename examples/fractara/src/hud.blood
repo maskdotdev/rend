@@ -32,12 +32,14 @@ priv const HUD_SWORD: rend.Rect = rend.Rect { x: 544, y: 0, w: 112, h: 112 }
 priv const HUD_COIN: rend.Rect = rend.Rect { x: 656, y: 0, w: 80, h: 80 }
 priv const HUD_BAG: rend.Rect = rend.Rect { x: 736, y: 0, w: 80, h: 80 }
 priv const HUD_PORTRAIT: rend.Rect = rend.Rect { x: 816, y: 0, w: 96, h: 96 }
+priv const HUD_BRIAR_PORTRAIT: rend.Rect = rend.Rect { x: 200, y: 166, w: 80, h: 80 }
 priv const HUD_DAZE: rend.Rect = rend.Rect { x: 912, y: 0, w: 80, h: 80 }
 
-priv const HUD_HERO_NAME: str = "Playtester"
 priv const HUD_FOE_NAME: str = "Phase Skitterer"
 priv const HUD_LOOT_NAME: str = "Rift Motes"
 priv const HUD_BIOME: str = "Mediterranean Scrub"
+/// Follows the name of the hero this player controls, when there are two.
+priv const HUD_YOU: str = "You"
 
 // How long an answer stays on screen.
 priv const HUD_NOTICE_TICKS: u32 = 240
@@ -55,6 +57,9 @@ priv const HUD_META: i32 = 15
 priv const HUD_SMALLEST: i32 = 11
 /// The letter on a key cap in the corner of an icon.
 priv const HUD_CORNER_KEY: i32 = 13
+priv const HUD_YOU_GAP: i32 = 6
+/// Extra room in a teammate's name plate for the jewel after the name.
+priv const HUD_ALLY_JEWEL_W: i32 = 14
 priv const HUD_TICKS_PER_SECOND: u32 = 60
 
 /// Draws the whole interface over a finished world.
@@ -66,6 +71,31 @@ pub fn hud(s: State, paused: bool, mut c: rend.Canvas) {
     hud_corner_buttons(s, mut c)
     hud_bottom_left(s, mut c)
     if s.panel >= CHOOSER && s.panel <= GUIDE { hud_sheet(s, mut c) }
+}
+
+// ---- Who is playing ----
+
+/// The local hero and what to say about the teammate. The phrases are whole because drawing
+/// builds no strings. They never name what the teammate found: that is private to them.
+priv struct HudSeat {
+    name: str, portrait: rend.Rect, ally: str = "", team: str = "", waiting: str = "",
+    won: str = "", took: str = "", stuns: str = ""
+}
+
+priv fn hud_seat(s: State) -> HudSeat {
+    if !s.duo() { return HudSeat { name: "Playtester", portrait: HUD_PORTRAIT } }
+    if s.rowan() {
+        return HudSeat {
+            name: "Rowan", portrait: HUD_PORTRAIT, ally: "Briar", team: "Rowan & Briar",
+            waiting: "Waiting for Briar", won: "Briar gets this drop", took: "Briar collected the drop",
+            stuns: "Attack if Briar stuns it"
+        }
+    }
+    HudSeat {
+        name: "Briar", portrait: HUD_BRIAR_PORTRAIT, ally: "Rowan", team: "Briar & Rowan",
+        waiting: "Waiting for Rowan", won: "Rowan gets this drop", took: "Rowan collected the drop",
+        stuns: "Attack if Rowan stuns it"
+    }
 }
 
 // ---- What the state allows ----
@@ -308,6 +338,9 @@ priv fn hud_selection(s: State, mut c: rend.Canvas) {
 
 /// Names float over each actor unless the open sheet already carries the name.
 priv fn hud_tags(s: State, mut c: rend.Canvas) {
+    hud_ally_tag(s, mut c)
+    let name = hud_seat(s).name
+    let you_w = if s.duo() { HUD_YOU_GAP + measure(HUD_YOU, HUD_META) } else { 0 }
     let hero = bounds(s, HERO)
     let loot = s.loot_waits()
     let other = if loot { bounds(s, LOOT) } else { bounds(s, FOE) }
@@ -317,7 +350,7 @@ priv fn hud_tags(s: State, mut c: rend.Canvas) {
     let show_other = present && s.panel != if loot { DROP } else { TARGET }
 
     // Neighbours on a phone stand closer than their names are wide, so the names step apart.
-    let hero_w = measure(HUD_HERO_NAME, HUD_BODY) + 16
+    let hero_w = measure(name, HUD_BODY) + you_w + 16
     let other_w = measure(other_name, HUD_BODY) + 16
     let hero_x = hero.x + (hero.w - hero_w) / 2
     let other_x = other.x + (other.w - other_w) / 2
@@ -326,7 +359,12 @@ priv fn hud_tags(s: State, mut c: rend.Canvas) {
         hero_x -= (overlap + 1) / 2
         other_x += (overlap + 1) / 2
     }
-    if show_hero { hud_name(mut c, HUD_HERO_NAME, hud_inside(s, hero_x, hero_w), hero.y - HUD_TAG_H - 4, hero_w) }
+    if show_hero {
+        let x = hud_inside(s, hero_x, hero_w)
+        let y = hero.y - HUD_TAG_H - 4
+        hud_name(mut c, name, x, y, hero_w)
+        if you_w > 0 { label(mut c, HUD_YOU, x + hero_w - 8 - you_w + HUD_YOU_GAP, y + 5, HUD_META, HUD_GOLD) }
+    }
     if !present { return }
 
     let top = other.y - HUD_TAG_H - 4
@@ -344,6 +382,19 @@ priv fn hud_tags(s: State, mut c: rend.Canvas) {
         top -= HUD_TAG_H + 4
     }
     if hud_idle(s) && s.offers(if loot { LOOT } else { FOE }) { hud_pointer(s, center, top + 10, mut c) }
+}
+
+/// The teammate's name, with a jade jewel and underline so it never reads as the player's own.
+priv fn hud_ally_tag(s: State, mut c: rend.Canvas) {
+    if !s.partner_online() { return }
+    let name = hud_seat(s).ally
+    let body = companion(s)
+    let w = measure(name, HUD_BODY) + 16 + HUD_ALLY_JEWEL_W
+    let x = hud_inside(s, body.x + (body.w - w) / 2, w)
+    let y = body.y - HUD_TAG_H - 4
+    hud_name(mut c, name, x, y, w)
+    hud_diamond(mut c, x + w - 13, y + HUD_TAG_H / 2, 4, HUD_JADE)
+    hud_block(mut c, x + 2, y + HUD_TAG_H - 3, w - 4, 1, rend.fade(HUD_JADE, 600))
 }
 
 priv fn hud_width(s: State) -> i32 { layout_of(s).w }
@@ -383,9 +434,14 @@ priv fn hud_pointer(s: State, x: i32, y: i32, mut c: rend.Canvas) {
 
 // ---- Always on screen ----
 
-/// The place name. It gives way to the paused notice, so neither ever covers the field.
+/// The place name, or the team when there is one. Both give way to the paused notice, so
+/// nothing here ever covers the field.
 priv fn hud_caption(s: State, paused: bool, mut c: rend.Canvas) {
-    let text = if paused { "Paused" } else { HUD_BIOME }
+    // Without a connection nobody knows whether the teammate is still there.
+    let team = s.duo() && s.status == ONLINE && !paused
+    let together = s.partner_online()
+    let seat = hud_seat(s)
+    let text = if paused { "Paused" } else if !team { HUD_BIOME } else if together { seat.team } else { seat.waiting }
     let size = if s.tall { 18 } else { 20 }
     let h = 30
     let w = measure(text, size, true) + 64
@@ -398,6 +454,12 @@ priv fn hud_caption(s: State, paused: bool, mut c: rend.Canvas) {
     hud_diamond(mut c, x + w - 1, y + h / 2, 3, HUD_GOLD)
     if paused {
         for bar in [x + 15, x + 20, x + w - 23, x + w - 18] { hud_block(mut c, bar, y + 9, 3, 12, HUD_PALE) }
+    } else if team {
+        // Gold is this player and jade the teammate, in the order of the names.
+        let ally_x = x + w - 19
+        hud_diamond(mut c, x + 18, y + h / 2, 5, HUD_GOLD)
+        hud_diamond(mut c, ally_x, y + h / 2, 5, if together { HUD_JADE } else { HUD_SLATE })
+        if !together { hud_diamond(mut c, ally_x, y + h / 2, 3, rend.fade(HUD_JADE, hud_pulse(s.tick, 90))) }
     } else {
         hud_rune(mut c, x + 14, y + 9, 0, HUD_GOLD)
         hud_rune(mut c, x + w - 21, y + 9, 1, HUD_GOLD)
@@ -407,13 +469,14 @@ priv fn hud_caption(s: State, paused: bool, mut c: rend.Canvas) {
 
 priv fn hud_hero(s: State, mut c: rend.Canvas) {
     let a = rend.Area { x: HUD_MARGIN, y: HUD_MARGIN, w: HUD_PLATE_W, h: HUD_PLATE_H }
+    let seat = hud_seat(s)
     hud_panel(mut c, a)
-    hud_medal(mut c, HUD_PORTRAIT, a.x + 8, a.y + 8, HUD_PLATE_H - 16, HUD_WHITE)
+    hud_medal(mut c, seat.portrait, a.x + 8, a.y + 8, HUD_PLATE_H - 16, HUD_WHITE)
     let x = a.x + HUD_PLATE_H + 2
     let w = a.x + a.w - 12 - x
     let level_w = if s.level == 0 { 0 } else { measure("Lv ", HUD_BODY) + hud_count_width(s.level, HUD_BODY) }
-    let name_size = hud_fit(HUD_HERO_NAME, 20, w - level_w - 8, true)
-    label(mut c, HUD_HERO_NAME, x, a.y + 9 + (20 - name_size) / 2, name_size, HUD_IVORY, true)
+    let name_size = hud_fit(seat.name, 20, w - level_w - 8, true)
+    label(mut c, seat.name, x, a.y + 9 + (20 - name_size) / 2, name_size, HUD_IVORY, true)
     if s.level > 0 {
         let at = label(mut c, "Lv ", x + w - level_w, a.y + 11, HUD_BODY, HUD_GOLD)
         hud_count(mut c, s.level, at, a.y + 11, HUD_BODY, HUD_PALE)
@@ -533,7 +596,11 @@ priv fn hud_corner_buttons(s: State, mut c: rend.Canvas) {
 }
 
 /// `next` is the control that takes the step, or 0 when there is nothing to press.
-priv struct HudHint { title: str, note: str, ink: u32 = HUD_GOLD, busy: bool = false, next: u32 = 0 }
+/// `key` is the cap to show for it and `code` is what that key sends.
+priv struct HudHint {
+    title: str, note: str, ink: u32 = HUD_GOLD, busy: bool = false, next: u32 = 0,
+    key: str = "Enter", code: u32 = KEY_ENTER
+}
 
 /// The one thing worth knowing now: a request, a lost connection, the last answer, then the next step.
 priv fn hud_hint(s: State) -> HudHint {
@@ -544,28 +611,55 @@ priv fn hud_hint(s: State) -> HudHint {
     }
     if s.age < HUD_NOTICE_TICKS {
         if s.feedback == TOLD_REJECTED {
+            if s.duo() { return hud_refused(s) }
             return HudHint { title: "Not this time. Try again.", note: "Request refused", ink: HUD_ROSE }
         }
         if s.feedback == TOLD_RECONNECTED {
             return HudHint { title: "Welcome back", note: "Reconnected", ink: HUD_JADE }
         }
     }
+    hud_step(s)
+}
+
+/// A teammate often gets there first, and then trying again is wrong. This names what works now.
+priv fn hud_refused(s: State) -> HudHint {
+    let step = hud_step(s)
+    if s.phase >= FOE_DEFEATED { step } else { HudHint { note: "Not this time", ink: HUD_ROSE, ..step } }
+}
+
+/// The next step of the hunt itself.
+priv fn hud_step(s: State) -> HudHint {
     if s.phase >= FOE_COLLECTED {
+        if s.duo() { return hud_rematch(s) }
         return HudHint { title: "Rift Motes collected", note: "Hunt complete", ink: HUD_JADE }
     }
+    if s.peer_drop() { return HudHint { title: hud_seat(s).won, note: "Shared victory", ink: HUD_JADE } }
     if s.phase == FOE_DEFEATED {
         let near = s.panel == DROP
         let title = if near { "Pick up the Rift Motes" } else { "Select the Rift Motes" }
-        return HudHint { title, note: "Skitterer defeated", ink: HUD_JADE, next: if near { PICKUP } else { LOOT } }
+        let note = if s.duo() { "Shared victory" } else { "Skitterer defeated" }
+        return HudHint { title, note, ink: HUD_JADE, next: if near { PICKUP } else { LOOT } }
     }
     let near = s.panel == TARGET
     if hud_stunned(s) {
         let title = if near { "Attack while it is dazed" } else { "Select it and attack" }
         return HudHint { title, note: "Skitterer stunned", ink: HUD_AMBER, next: if near { ATTACK } else { FOE } }
     }
+    if s.bolas == 0 && s.mob != 0 && s.partner_online() {
+        return HudHint { title: hud_seat(s).stuns, note: "You have no Bolas" }
+    }
     if s.bolas == 0 && s.mob != 0 { return HudHint { title: "You have no Bolas left", note: "Objective" } }
     let title = if near { "Throw Bolas to stun it" } else { "Select the Skitterer" }
     HudHint { title, note: "Objective", next: if near { BOLAS } else { FOE } }
+}
+
+/// The hunt is over for both, whoever has the drop. A phone finds the reset in Items.
+priv fn hud_rematch(s: State) -> HudHint {
+    let note = if s.peer_collected() { hud_seat(s).took } else { "Rift Motes collected" }
+    if hud_shows_keys(s) || s.offers(RESET) {
+        return HudHint { title: "Start a new hunt together", note, ink: HUD_JADE, next: RESET, key: "R", code: 'R' }
+    }
+    HudHint { title: "Open Items to hunt again", note, ink: HUD_JADE, next: ITEMS }
 }
 
 priv fn hud_request(pending: u32) -> str {
@@ -585,9 +679,9 @@ priv fn hud_bottom_left(s: State, mut c: rend.Canvas) {
         return
     }
     let hint = hud_hint(s)
-    // Enter is named only while it takes the very step the hint describes.
-    let keyed = hud_shows_keys(s) && hint.next != 0 && hud_press(s, KEY_ENTER) == hint.next
-    let key_w = if keyed { hud_key_width("Enter") + 14 } else { 0 }
+    // A key is named only while it takes the very step the hint describes.
+    let keyed = hud_shows_keys(s) && hint.next != 0 && hud_press(s, hint.code) == hint.next
+    let key_w = if keyed { hud_key_width(hint.key) + 14 } else { 0 }
     let items = bounds(s, ITEMS)
     let room = items.x - HUD_ROW_GAP - HUD_MARGIN
     let size = hud_fit(hint.title, 18, room - 58 - key_w, false)
@@ -600,7 +694,7 @@ priv fn hud_bottom_left(s: State, mut c: rend.Canvas) {
     hud_stone(mut c, a.x + 24, a.y + a.h / 2, 12, stone)
     label(mut c, hint.note, a.x + 46, a.y + 7, HUD_META, hint.ink)
     label(mut c, hint.title, a.x + 46, a.y + 25 + (18 - size) / 2, size, HUD_IVORY)
-    if keyed { hud_key(mut c, "Enter", a.x + a.w - key_w, a.y + (a.h - 20) / 2, true) }
+    if keyed { hud_key(mut c, hint.key, a.x + a.w - key_w, a.y + (a.h - 20) / 2, true) }
 }
 
 // ---- Sheets ----
@@ -664,12 +758,12 @@ priv fn hud_chooser(s: State, a: rend.Area, mut c: rend.Canvas) {
     let loot = s.loot_waits()
     hud_title(mut c, a, "Who do you mean?", a.x + 18, a.y + 16)
     hud_subtitle(mut c, a, "They are standing close together", a.x + 18, a.y + 43)
-    let hero = HudButton { control: CHOOSE_HERO, title: HUD_HERO_NAME, note: "You", key: "1" }
+    let hero = HudButton { control: CHOOSE_HERO, title: hud_seat(s).name, note: HUD_YOU, key: "1" }
     let other = HudButton {
         control: CHOOSE_OTHER, title: if loot { HUD_LOOT_NAME } else { HUD_FOE_NAME },
         note: if loot { " on the ground" } else { "Hostile" }, count: if loot { s.ground } else { 0 }, key: "2"
     }
-    hud_choice_art(s, CHOOSE_HERO, HUD_PORTRAIT, a, mut c)
+    hud_choice_art(s, CHOOSE_HERO, hud_seat(s).portrait, a, mut c)
     if loot || s.foe_lives() { hud_choice_art(s, CHOOSE_OTHER, if loot { HUD_MOTES } else { HUD_FOE }, a, mut c) }
     hud_button(s, hero, mut c)
     hud_button(s, other, mut c)
@@ -720,7 +814,7 @@ priv fn hud_drop(s: State, a: rend.Area, mut c: rend.Canvas) {
     hud_medal(mut c, HUD_MOTES, a.x + 16, a.y + 20, 96, HUD_WHITE)
     let x = a.x + 126
     hud_title(mut c, a, HUD_LOOT_NAME, x, a.y + 18)
-    hud_subtitle(mut c, a, "Left by the Skitterer", x, a.y + 46)
+    hud_subtitle(mut c, a, if s.duo() { "Only you can see it" } else { "Left by the Skitterer" }, x, a.y + 46)
     let end = hud_count(mut c, s.ground, x, a.y + 76, 36, HUD_PALE)
     label(mut c, "on the ground", end + 8, a.y + 90, HUD_BODY, HUD_SOFT)
     hud_button(s, HudButton {
@@ -770,7 +864,8 @@ priv fn hud_stack(mut c: rend.Canvas, art: rend.Rect, name: str, count: u32, x: 
 }
 
 priv fn hud_reset(s: State, mut c: rend.Canvas) {
-    let note = if s.pending == ASK_RESET { "Starting" } else if s.offers(RESET) { "Start afresh" }
+    let fresh = if s.duo() { "Resets for both" } else { "Start afresh" }
+    let note = if s.pending == ASK_RESET { "Starting" } else if s.offers(RESET) { fresh }
         else if s.suspended { "Paused" } else if s.status != ONLINE { "Reconnect first" }
         else if s.pending != 0 { "One moment" } else { "After this hunt" }
     hud_button(s, HudButton {
@@ -779,10 +874,11 @@ priv fn hud_reset(s: State, mut c: rend.Canvas) {
 }
 
 priv fn hud_profile(s: State, a: rend.Area, mut c: rend.Canvas) {
-    hud_medal(mut c, HUD_PORTRAIT, a.x + 16, a.y + 38, 128, HUD_WHITE)
+    let seat = hud_seat(s)
+    hud_medal(mut c, seat.portrait, a.x + 16, a.y + 38, 128, HUD_WHITE)
     let x = a.x + 160
     let w = a.x + a.w - 18 - x
-    hud_title(mut c, a, HUD_HERO_NAME, x, a.y + 26)
+    hud_title(mut c, a, seat.name, x, a.y + 26)
     hud_level(mut c, s.level, x, a.y + 56, HUD_BODY, HUD_SOFT)
     hud_health(mut c, s, x, a.y + 86, w, s.life, s.max_life)
     hud_stack(mut c, HUD_COIN, "Gold", s.gold, x, a.y + 134, w / 2)
@@ -790,8 +886,13 @@ priv fn hud_profile(s: State, a: rend.Area, mut c: rend.Canvas) {
 }
 
 priv fn hud_guide(s: State, a: rend.Area, mut c: rend.Canvas) {
-    hud_title(mut c, a, "The hunt", a.x + 18, a.y + 16)
-    let steps = ["Select the Phase Skitterer", "Throw Bolas, attack while stunned", "Pick up the Rift Motes"]
+    let duo = s.duo()
+    hud_title(mut c, a, if duo { "Hunt together" } else { "The hunt" }, a.x + 18, a.y + 16)
+    let steps = [
+        "Select the Phase Skitterer",
+        if duo { "Either throws Bolas, either attacks" } else { "Throw Bolas, attack while stunned" },
+        if duo { "Only the striker gets the drop" } else { "Pick up the Rift Motes" },
+    ]
     let now = if s.phase >= FOE_COLLECTED { 3 } else if s.phase == FOE_DEFEATED { 2 }
         else if s.phase == FOE_STUNNED || (s.mob != 0 && s.selected == s.mob) { 1 } else { 0u64 }
     // Beside their keys the steps sit lower, so the first key clears the close button.

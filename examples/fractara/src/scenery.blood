@@ -35,6 +35,8 @@ priv const WORLD_REWARD: u32 = 64
 priv const WORLD_STUN_ENDS: u32 = 90
 
 priv const WORLD_HERO_ART: rend.Rect = rend.Rect { x: 0, y: 0, w: 160, h: 192 }
+/// Briar. The art above is Rowan's. Both are packed as tightly, from the same rig.
+priv const WORLD_BRIAR_ART: rend.Rect = rend.Rect { x: 928, y: 112, w: 96, h: 144 }
 priv const WORLD_FOE_ART: rend.Rect = rend.Rect { x: 160, y: 0, w: 160, h: 160 }
 priv const WORLD_LOOT_ART: rend.Rect = rend.Rect { x: 320, y: 0, w: 112, h: 112 }
 priv const WORLD_BOLAS_ART: rend.Rect = rend.Rect { x: 432, y: 0, w: 112, h: 112 }
@@ -57,6 +59,13 @@ priv const WORLD_HERO_FIT: WorldFigure = WorldFigure { x: -13, y: 0, ground: 73 
 /// The foe's art floats in its square. Lowered this far, the front claws reach the hero's ground.
 priv const WORLD_FOE_FIT: WorldFigure = WorldFigure { x: 0, y: 35, ground: 62 }
 priv const WORLD_LOOT_FIT: WorldFigure = WorldFigure { x: 0, y: 20, ground: 72 }
+
+// The teammate's feet, behind the local hero and to the left, and their height. They are a little
+// smaller for the distance, and smaller again on a phone, which has less room beside the hero.
+priv const WORLD_ALLY_WIDE: WorldSpot = WorldSpot { x: 219, y: 270 }
+priv const WORLD_ALLY_TALL: WorldSpot = WorldSpot { x: 54, y: 367 }
+priv const WORLD_ALLY_WIDE_H: i32 = 136
+priv const WORLD_ALLY_TALL_H: i32 = 120
 
 /// Where the claws touch the ground, from the middle of the foe.
 priv const WORLD_CLAWS: [WorldSpot; 5] = [
@@ -101,10 +110,18 @@ pub fn scenery(s: State, mut c: rend.Canvas) {
     let loot = world_figure(bounds(s, LOOT), WORLD_LOOT_FIT)
 
     world_backdrop(mut c, stage)
-    for p in if s.tall { WORLD_TALL_PROPS } else { WORLD_WIDE_PROPS } { world_prop(mut c, s.tick, p) }
+    for p in if s.tall { WORLD_TALL_PROPS } else { WORLD_WIDE_PROPS } {
+        // The teammate's place is clear before they arrive, so nothing vanishes when they do.
+        if !s.duo() || !world_meets(world_prop_area(p), companion(s)) { world_prop(mut c, s.tick, p) }
+    }
     // A pale pool under the pair lifts two dark figures off the path.
     c.glow(world_at((hero.x + foe.x) / 2, hero.ground - 8, 380, 150), rend.fade(WORLD_MOON, 190))
 
+    // The teammate goes first, so they never cover another actor.
+    if s.partner_online() {
+        world_companion(mut c, s)
+        world_team(mut c, WorldSpot { x: hero.x, y: hero.ground }, HERO_BODY_H)
+    }
     if s.hero != 0 { world_mark(mut c, hero, 112, WORLD_TEAL, world_emphasis(s, HERO, CHOOSE_HERO)) }
     if s.loot_waits() {
         world_mark(mut c, loot, 112, WORLD_GOLD, world_emphasis(s, LOOT, CHOOSE_OTHER))
@@ -123,8 +140,21 @@ pub fn scenery(s: State, mut c: rend.Canvas) {
     if s.status != ONLINE { c.solid(stage, rend.fade(WORLD_NIGHT, 450)) }
 }
 
+/// The teammate's art rectangle at this tick, breath included. They have a place whether or not
+/// they are here, so ask `partner_online` before drawing anything by it.
+pub fn companion(s: State) -> rend.Area {
+    world_hero_area(world_ally_art(s), world_ally_foot(s), world_ally_height(s), world_wave(s.tick, 95, 210, 2) + 2)
+}
+
+/// The answer to act out. Once the teammate has won, an older answer about our own throw, strike
+/// or pickup must not bring back the foe or its loot.
+priv fn world_told(s: State) -> u32 {
+    let fight = s.feedback == TOLD_THROWN || s.feedback == TOLD_KILLED || s.feedback == TOLD_COLLECTED
+    if fight && (s.peer_drop() || s.peer_collected()) { 0 } else { s.feedback }
+}
+
 /// The latest server answer was `kind`, less than `life` ticks ago.
-priv fn world_recent(s: State, kind: u32, life: u32) -> bool { s.feedback == kind && s.age < life }
+priv fn world_recent(s: State, kind: u32, life: u32) -> bool { world_told(s) == kind && s.age < life }
 
 /// How strongly to ring an actor. Only a press or the chooser needs it, to show whom a tap means.
 priv fn world_emphasis(s: State, control: u32, choice: u32) -> u32 {
@@ -199,28 +229,70 @@ priv fn world_hero(mut c: rend.Canvas, s: State, at: WorldFigure, foe: WorldFigu
     world_shadow(mut c, x, at.ground, 74)
     if throwing { world_whirl(mut c, s.tick, at, false) }
 
-    let high = 160 + if striking { -5 } else { world_wave(s.tick, 0, 190, 2) + 2 }
-    let to = rend.Area { x: x - WORLD_HERO_FIT.x - 64, y: at.y + 80 - high, w: 128, h: high }
+    let breath = if striking { -5 } else { world_wave(s.tick, 0, 190, 2) + 2 }
+    let art = world_hero_art(s)
+    let to = world_hero_area(art, WorldSpot { x, y: at.ground }, HERO_BODY_H, breath)
     let tint: u32 = if s.life == 0 && s.max_life != 0 { 0x77809cff } else { WORLD_WHITE }
     let flash = if world_recent(s, TOLD_COLLECTED, WORLD_REWARD) && s.age >= WORLD_GATHER {
         world_fall(s.age - WORLD_GATHER, 16) / 3
     } else {
         0
     }
-    // Moonlight catches the edge of the black tunic: a pale copy towards the moon, cooled by a glow.
-    c.sprite(rend.Area { x: to.x - 2, y: to.y - 1, ..to }, WORLD_HERO_ART, rend.fade(WORLD_WHITE, 620), 1000)
-    c.glow(world_at(x, at.y + 12, 140, 200), rend.fade(WORLD_MOON, 480))
-    c.sprite(to, WORLD_HERO_ART, tint, flash)
+    world_moonlit(mut c, to, art, world_at(x, at.y + 12, 140, 200), tint, flash)
 
     if throwing { world_whirl(mut c, s.tick, at, true) }
     // Light gathers along the blade already in hand.
     if striking { c.glow(world_at(x + 50, at.y - 34, 84, 100), rend.fade(WORLD_GOLD, 380 + world_swell(s.tick, 0, 24) / 3)) }
 }
 
+/// Moonlight catches the edge of the black tunic: a pale copy towards the moon, cooled by a glow.
+priv fn world_moonlit(mut c: rend.Canvas, to: rend.Area, art: rend.Rect, cool: rend.Area, tint: u32, flash: u32) {
+    c.sprite(rend.Area { x: to.x - 2, y: to.y - 1, ..to }, art, rend.fade(WORLD_WHITE, 620), 1000)
+    c.glow(cool, rend.fade(WORLD_MOON, 480))
+    c.sprite(to, art, tint, flash)
+}
+
+/// The teammate only stands and breathes. Their requests are not ours to show.
+priv fn world_companion(mut c: rend.Canvas, s: State) {
+    let foot = world_ally_foot(s)
+    let h = world_ally_height(s)
+    world_team(mut c, foot, h)
+    world_shadow(mut c, foot.x, foot.y, 74 * h / HERO_BODY_H)
+    // The same light as on the local hero, scaled down.
+    let cool = world_at(foot.x, foot.y - 61 * h / HERO_BODY_H, 140 * h / HERO_BODY_H, 200 * h / HERO_BODY_H)
+    world_moonlit(mut c, companion(s), world_ally_art(s), cool, WORLD_WHITE, 0)
+}
+
+/// The team's color under a hero `h` tall. Smaller and quieter than the ring of a held press.
+/// One packet, because the busiest moment of a kill leaves little of the world's budget.
+priv fn world_team(mut c: rend.Canvas, foot: WorldSpot, h: i32) {
+    let w = 88 * h / HERO_BODY_H
+    c.ring(world_at(foot.x, foot.y, w, w / 3), rend.fade(WORLD_TEAL, 700), 70)
+}
+
+/// A solo hero always has Rowan's art.
+priv fn world_hero_art(s: State) -> rend.Rect {
+    if s.duo() && !s.rowan() { WORLD_BRIAR_ART } else { WORLD_HERO_ART }
+}
+
+priv fn world_ally_art(s: State) -> rend.Rect { if s.rowan() { WORLD_BRIAR_ART } else { WORLD_HERO_ART } }
+
+priv fn world_ally_foot(s: State) -> WorldSpot { if s.tall { WORLD_ALLY_TALL } else { WORLD_ALLY_WIDE } }
+
+priv fn world_ally_height(s: State) -> i32 { if s.tall { WORLD_ALLY_TALL_H } else { WORLD_ALLY_WIDE_H } }
+
+/// Where to draw a hero `h` tall whose feet are at `foot`. A breath lifts only the crown.
+priv fn world_hero_area(art: rend.Rect, foot: WorldSpot, h: i32, breath: i32) -> rend.Area {
+    let w = if art == WORLD_BRIAR_ART { h * 2 / 3 } else { h * 4 / 5 }
+    let sole = (HERO_BODY_H / 2 - WORLD_HERO_FIT.ground) * h / HERO_BODY_H
+    let high = h + breath
+    rend.Area { x: foot.x - WORLD_HERO_FIT.x * h / HERO_BODY_H - w / 2, y: foot.y + sole - high, w, h: high }
+}
+
 /// How far the hero has moved towards the foe, `gap` away.
 priv fn world_step(s: State, gap: i32) -> i32 {
     if s.pending == ASK_ATTACK { return world_wave(s.tick, 0, 8, 1) - 7 }
-    match s.feedback {
+    match world_told(s) {
         TOLD_KILLED => world_lunge(s.age, gap / 3),
         TOLD_THROWN => world_fall(s.age, WORLD_FLIGHT).to_i32() / 100,
         TOLD_REJECTED => world_shiver(s.age, WORLD_SLASH),
@@ -346,7 +418,7 @@ priv fn world_bolas(mut c: rend.Canvas, at: WorldSpot, back: u32, size: i32) {
 // ---- Outcomes, once each per answer ----
 
 priv fn world_outcome(mut c: rend.Canvas, s: State, hero: WorldFigure, foe: WorldFigure, loot: WorldFigure) {
-    match s.feedback {
+    match world_told(s) {
         TOLD_THROWN => { world_throw(mut c, s.age, hero, foe) },
         TOLD_KILLED => { if s.age < WORLD_BURST { world_kill(mut c, s.age, hero, foe) } },
         TOLD_COLLECTED => { if s.age < WORLD_REWARD { world_collect(mut c, s.age, hero, loot) } },
@@ -473,6 +545,10 @@ priv fn world_mote(mut c: rend.Canvas, x: i32, y: i32, size: i32, ink: u32, leve
 priv fn world_shadow(mut c: rend.Canvas, x: i32, y: i32, w: i32) {
     c.glow(world_at(x, y, w * 8 / 5, w / 2), rend.fade(WORLD_NIGHT, 850))
     c.glow(world_at(x, y, w, w / 4), rend.fade(WORLD_NIGHT, 850))
+}
+
+priv fn world_meets(a: rend.Area, b: rend.Area) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 }
 
 /// Centered on `x`, `y`, and never empty.

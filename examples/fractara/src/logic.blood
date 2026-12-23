@@ -56,6 +56,11 @@ priv const FACT_BAG: u32 = 10
 priv const FACT_OFFLINE: u32 = 11
 priv const FACT_REJECT: u32 = 12
 priv const FACT_CONNECTING: u32 = 13
+/// How far the teammate's win has come. It never says what dropped or how much.
+priv const FACT_PARTNER_WIN: u32 = 14
+
+priv const PARTNER_CLAIMED: u32 = 1
+priv const PARTNER_COLLECTED: u32 = 2
 
 priv const KEY_ENTER: u32 = 13
 priv const KEY_ESCAPE: u32 = 27
@@ -229,10 +234,7 @@ priv fn State.learn(mut s: State, word: u32, value: u32, aux: u32) {
                 tick: s.tick, serial: s.serial, receipt: s.receipt, tall: s.tall, suspended: s.suspended
             }
         },
-        FACT_HERO => {
-            s.hero = value
-            s.level = aux
-        },
+        FACT_HERO => { s.learn_hero(value, aux) },
         FACT_LIFE => {
             s.life = std.num.min(value, aux)
             s.max_life = aux
@@ -274,8 +276,18 @@ priv fn State.learn(mut s: State, word: u32, value: u32, aux: u32) {
             s.status = CONNECTING
             s.show(MAP, 0)
         },
+        FACT_PARTNER_WIN => { s.learn_partner_win(value) },
         _ => {},
     }
+}
+
+/// A teammate coming or going renumbers the same hero, so an open profile follows it.
+priv fn State.learn_hero(mut s: State, hero: u32, level: u32) {
+    let old = State { hero: s.hero }
+    s.hero = hero
+    s.level = level
+    let same = old.duo() && s.duo() && old.rowan() == s.rowan()
+    if same && s.panel == PROFILE && s.selected == old.hero { s.selected = hero }
 }
 
 /// A defeated foe stays defeated until a fresh world, however late its movement arrives.
@@ -333,6 +345,18 @@ priv fn State.learn_bag(mut s: State, motes: u32) {
     }
     // Reconnect and reset still wait for the ready fact.
     if s.pending < ASK_RECONNECT { s.resolve() }
+}
+
+/// The teammate's win ends this fight too, but pays nothing here. Our own win stands, and a
+/// collected drop never goes back to the ground. `settle` closes a panel left on the foe.
+priv fn State.learn_partner_win(mut s: State, stage: u32) {
+    if !s.duo() || s.phase == FOE_COLLECTED || s.loot_waits() { return }
+    if stage != PARTNER_CLAIMED && stage != PARTNER_COLLECTED { return }
+    s.end_fight(if stage == PARTNER_CLAIMED { FOE_DEFEATED } else { FOE_COLLECTED })
+    s.loot = 0
+    s.ground = 0
+    // The foe is gone, so a throw or an attack has no other answer coming.
+    if s.pending == ASK_ATTACK || s.pending == ASK_THROW { s.resolve() }
 }
 
 priv fn State.end_fight(mut s: State, phase: u32) {

@@ -49,11 +49,12 @@ function cell(image, cols, rows, col, row) {
 async function sprites(atlas, checkout) {
   const art = path => loadImage(join(checkout, "assets/runtime-source", path))
   const sprite = path => loadImage(join(checkout, "packages/client/public/sprites", path + ".png"))
-  const headLayer = kind => art(`character-rig/otherglass-v1/${kind}/male-body-2.png`)
-  const [body, back, face, front, weapon, mob, motes, bolas, sword, coin, pouch, stun,
+  const head = id => Promise.all(["hair-back", "faces", "hair-front"].map(layer =>
+    art(`character-rig/otherglass-v1/${layer}/${id}.png`)))
+  const [body, rowan, briar, weapon, mob, motes, bolas, sword, coin, pouch, stun,
     olive, berry, brush, rock, herb] = await Promise.all([
     art("character-rig/modular-v1/body.png"),
-    headLayer("hair-back"), headLayer("faces"), headLayer("hair-front"),
+    head("male-body-2"), head("female-body-4"),
     art("equipment-layers/weapons/iron-sword-starter-v2.png"),
     art("mob-atlases/source/approved/mobs/phase_skitterer.png"),
     art("item-atlases/items/fracture-point/fracture-point-items-v1.webp"),
@@ -65,18 +66,23 @@ async function sprites(atlas, checkout) {
     sprite("environment/vegetation/sunsage"), sprite("environment/calibration/field-rock-v1"),
     sprite("items/common/sunsage-leaves-v1"),
   ])
-  const portrait = sheet(256, 256)
-  for (const layer of [back, face, front]) portrait.drawImage(layer, 0, 0, 256, 256)
-  const hero = sheet(256, 256)
-  for (const layer of [back, body, face, front, weapon]) hero.drawImage(layer, 0, 0, 256, 256)
-  fit(atlas, hero.canvas, 0, 0, 160, 192)
+  function composite(layers) {
+    const ctx = sheet(256, 256)
+    for (const image of layers) ctx.drawImage(image, 0, 0, 256, 256)
+    return ctx.canvas
+  }
+  const hero = ([back, face, front]) => composite([back, body, face, front, weapon])
+  fit(atlas, hero(rowan), 0, 0, 160, 192)
+  // Both fixture characters fit in the same texture. Keep the solo UVs intact.
+  fit(atlas, hero(briar), 928, 112, 96, 144, 2)
+  fit(atlas, composite(briar), 200, 166, 80, 80)
   fit(atlas, mob, 160, 0, 160, 160, 13)
   fit(atlas, cell(motes, 4, 2, 1, 1), 320, 0, 112, 112)
   fit(atlas, cell(bolas, 4, 4, 3, 0), 432, 0, 112, 112)
   fit(atlas, sword, 544, 0, 112, 112)
   fit(atlas, coin, 656, 0, 80, 80)
   fit(atlas, pouch, 736, 0, 80, 80)
-  fit(atlas, portrait.canvas, 816, 0, 96, 96)
+  fit(atlas, composite(rowan), 816, 0, 96, 96)
   fit(atlas, stun, 912, 0, 80, 80)
   fit(atlas, olive, 320, 112, 160, 144)
   fit(atlas, berry, 480, 112, 160, 144)

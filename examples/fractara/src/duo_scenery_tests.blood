@@ -1,0 +1,183 @@
+namespace fractara
+
+// The seats of the shared hunt, as the gateway sends them in `State.hero`.
+priv const PAIR_SOLO: u32 = 1
+priv const PAIR_ROWAN: u32 = 4
+priv const PAIR_BRIAR: u32 = 5
+priv const PAIR_ROWAN_ALONE: u32 = 6
+priv const PAIR_BRIAR_ALONE: u32 = 7
+
+priv fn pair_sample(hero: u32, tall: bool) -> State { State { hero, tall, ..world_sample() } }
+
+/// Where the last sprite of `art` is drawn, or an empty area. The last one is the figure itself,
+/// over its moonlit edge.
+priv fn pair_drawn(f: WorldFrame, art: rend.Rect) -> rend.Area {
+    let found = rend.Area { x: 0, y: 0, w: 0, h: 0 }
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        if p[0] == WORLD_SPRITE && p[5] == art.x && p[6] == art.y && p[7] == art.w && p[8] == art.h {
+            found = world_area(f, i)
+        }
+    }
+    found
+}
+
+/// The first or last packet that shows `art`. The caller knows that it is there.
+priv fn pair_order(f: WorldFrame, art: rend.Rect, last: bool) -> u64 {
+    let found: u64 = 0
+    let seen = false
+    for i in 0..f.count.to_u64() {
+        let p = f.words[i * 12..i * 12 + 12]
+        if p[0] == WORLD_SPRITE && p[5] == art.x && p[6] == art.y && (last || !seen) {
+            found = i
+            seen = true
+        }
+    }
+    found
+}
+
+/// Nothing of the foe, its drop or the bolas is on screen.
+priv fn pair_cleared(f: WorldFrame) -> bool {
+    pair_drawn(f, WORLD_FOE_ART).w == 0 && pair_drawn(f, WORLD_LOOT_ART).w == 0 && pair_drawn(f, WORLD_BOLAS_ART).w == 0
+}
+
+test "duo scenery shows each player their own hero in front and the other as the companion" {
+    for tall in [false, true] {
+        for hero in [PAIR_ROWAN, PAIR_BRIAR] {
+            let s = pair_sample(hero, tall)
+            let f = world_painted(s)
+            let own = if hero == PAIR_ROWAN { WORLD_HERO_ART } else { WORLD_BRIAR_ART }
+            let other = if hero == PAIR_ROWAN { WORLD_BRIAR_ART } else { WORLD_HERO_ART }
+            assert pair_drawn(f, other) == companion(s)
+            let local = pair_drawn(f, own)
+            let control = bounds(s, HERO)
+            assert local.x >= control.x && local.x + local.w <= control.x + control.w
+            assert local.y + local.h == control.y + control.h
+            // Whoever stands behind is painted before the local hero and the foe.
+            assert pair_order(f, other, true) < pair_order(f, own, false)
+            assert pair_order(f, other, true) < pair_order(f, WORLD_FOE_ART, false)
+        }
+    }
+}
+
+test "duo scenery keeps solo and waiting players alone" {
+    for tall in [false, true] {
+        let solo = world_painted(pair_sample(PAIR_SOLO, tall))
+        assert pair_drawn(solo, WORLD_HERO_ART).w == HERO_BODY_W && pair_drawn(solo, WORLD_BRIAR_ART).w == 0
+        let rowan = world_painted(pair_sample(PAIR_ROWAN_ALONE, tall))
+        assert pair_drawn(rowan, WORLD_HERO_ART).w == HERO_BODY_W && pair_drawn(rowan, WORLD_BRIAR_ART).w == 0
+        let briar = world_painted(pair_sample(PAIR_BRIAR_ALONE, tall))
+        assert pair_drawn(briar, WORLD_HERO_ART).w == 0 && pair_drawn(briar, WORLD_BRIAR_ART).w > 0
+        let nobody = world_painted(pair_sample(0, tall))
+        assert pair_drawn(nobody, WORLD_HERO_ART).w == 0 && pair_drawn(nobody, WORLD_BRIAR_ART).w == 0
+        for hero in [PAIR_SOLO, PAIR_ROWAN_ALONE, PAIR_BRIAR_ALONE] { assert world_rings(pair_sample(hero, tall)) == 0 }
+    }
+}
+
+test "duo scenery stands the companion on the agreed spot, behind the hero and clear of the foe and the edges" {
+    for tall in [false, true] {
+        for hero in [PAIR_ROWAN, PAIR_BRIAR] {
+            for tick in 0..210u32 {
+                let s = State { tick, ..pair_sample(hero, tall) }
+                let a = companion(s)
+                let control = bounds(s, HERO)
+                assert a.x >= 8 && a.y >= 0
+                assert a.y + a.h < control.y + control.h && a.x + a.w / 2 < control.x
+                assert a.h < control.h && a.h * 4 >= control.h * 3 - 4
+                for other in [FOE, LOOT] { assert !world_overlaps(a, bounds(s, other)) }
+                if !tall { assert !world_overlaps(a, control) }
+            }
+            let s = pair_sample(hero, tall)
+            let f = world_painted(s)
+            assert world_shaded(f, if tall { 54 } else { 219 }, if tall { 367 } else { 270 })
+            // One team ring under each hero.
+            assert world_rings(s) == 2
+        }
+    }
+}
+
+test "duo scenery breathes from the crown while the companion's feet stay put" {
+    let s = pair_sample(PAIR_ROWAN, false)
+    let rest = companion(s)
+    let moved = false
+    for tick in 0..210u32 {
+        let a = companion(State { tick, ..s })
+        assert a.y + a.h == rest.y + rest.h && a.x == rest.x && a.w == rest.w
+        if a.h != rest.h { moved = true }
+    }
+    assert moved
+}
+
+test "duo scenery clears the companion's place of props and leaves solo props alone" {
+    for tall in [false, true] {
+        for hero in [PAIR_ROWAN, PAIR_BRIAR, PAIR_ROWAN_ALONE, PAIR_BRIAR_ALONE] {
+            let s = pair_sample(hero, tall)
+            assert !world_overlaps(pair_drawn(world_painted(s), WORLD_ROCK_ART), companion(s))
+        }
+        assert world_shown(world_painted(pair_sample(PAIR_SOLO, tall)), WORLD_ROCK_ART, 0) == 2
+        assert world_shown(world_painted(pair_sample(PAIR_ROWAN, tall)), WORLD_ROCK_ART, 0) == 1
+    }
+}
+
+test "duo scenery never brings the foe or its loot back after the teammate wins" {
+    for tall in [false, true] {
+        for hero in [PAIR_ROWAN, PAIR_BRIAR, PAIR_ROWAN_ALONE, PAIR_BRIAR_ALONE] {
+            for phase in [FOE_DEFEATED, FOE_COLLECTED] {
+                let won = State { phase, hp: 0, loot: 0, ground: 0, bag: 0, ..pair_sample(hero, tall) }
+                assert won.peer_drop() || won.peer_collected()
+                let calm = world_painted(State { feedback: 0, ..won })
+                for feedback in 0..6u32 {
+                    for age in 0..70u32 {
+                        let f = world_painted(State { feedback, age, ..won })
+                        assert pair_cleared(f)
+                        // An older answer about our own fight replays nothing at all.
+                        if feedback == TOLD_THROWN || feedback == TOLD_KILLED || feedback == TOLD_COLLECTED {
+                            assert f.words == calm.words
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "duo scenery gives the winner their own drop beside both heroes" {
+    for hero in [PAIR_ROWAN, PAIR_BRIAR] {
+        let won = State {
+            phase: FOE_DEFEATED, hp: 0, loot: 11, ground: 24, feedback: TOLD_KILLED, age: 300, ..pair_sample(hero, true)
+        }
+        let f = world_painted(won)
+        assert pair_drawn(f, WORLD_FOE_ART).w == 0 && world_shown(f, WORLD_LOOT_ART, 0) == 1
+        assert pair_drawn(f, WORLD_HERO_ART).w > 0 && pair_drawn(f, WORLD_BRIAR_ART).w > 0
+        let taken = State { phase: FOE_COLLECTED, loot: 0, ground: 0, bag: 24, feedback: TOLD_COLLECTED, ..won }
+        assert pair_cleared(world_painted(taken))
+        // The strike and the pickup still play out for the player who made them.
+        assert pair_drawn(world_painted(State { age: 8, ..won }), WORLD_FOE_ART).w > 0
+        assert pair_drawn(world_painted(State { age: 5, ..taken }), WORLD_LOOT_ART).w > 0
+    }
+}
+
+test "duo scenery shows a stun from either player at once" {
+    for hero in [PAIR_ROWAN, PAIR_BRIAR] {
+        // The teammate's throw arrives as a fact, with no answer of our own to wait for.
+        let f = world_painted(State { phase: FOE_STUNNED, stun: 200, feedback: 0, age: 0, ..pair_sample(hero, false) })
+        assert world_shown(f, WORLD_FOE_ART, 1000) == 1 && world_shown(f, WORLD_BOLAS_ART, 0) == 0
+    }
+}
+
+test "duo scenery stays valid and inside its budget through every effect" {
+    for tall in [false, true] {
+        for hero in [PAIR_ROWAN, PAIR_BRIAR] {
+            for tick in [0u32, 413, 0xfffffffe] {
+                for age in 0..70u32 {
+                    let s = State { tick, age, ..pair_sample(hero, tall) }
+                    check_world(State { phase: FOE_STUNNED, stun: 200, pending: ASK_ATTACK, feedback: TOLD_THROWN, ..s })
+                    check_world(State { phase: FOE_DEFEATED, loot: 11, ground: 24, pending: ASK_PICKUP, feedback: TOLD_KILLED, ..s })
+                    check_world(State { phase: FOE_COLLECTED, bag: 24, feedback: TOLD_COLLECTED, ..s })
+                    check_world(State { pending: ASK_THROW, feedback: TOLD_RECONNECTED, ..s })
+                    check_world(State { panel: CHOOSER, feedback: TOLD_REJECTED, status: OFFLINE, ..s })
+                }
+            }
+        }
+    }
+}

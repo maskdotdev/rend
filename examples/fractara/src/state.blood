@@ -43,3 +43,25 @@ pub struct State {
     feedback: u32 = 0, age: u32 = 0, phase: u32 = 0, error: u32 = 0,
     distance: u32 = 0, tall: bool = false
 }
+
+/// `State.hero` in a shared hunt. It names the local hero and says whether the teammate is
+/// here. Solo uses 1, and 0 means nobody has joined yet.
+pub const DUO_ROWAN: u32 = 4
+pub const DUO_BRIAR: u32 = 5
+pub const DUO_ROWAN_WAITING: u32 = 6
+pub const DUO_BRIAR_WAITING: u32 = 7
+
+pub fn State.duo(s: State) -> bool { s.hero >= DUO_ROWAN && s.hero <= DUO_BRIAR_WAITING }
+
+/// The local hero is Rowan. In a shared hunt it is otherwise Briar.
+pub fn State.rowan(s: State) -> bool { s.hero == DUO_ROWAN || s.hero == DUO_ROWAN_WAITING }
+
+pub fn State.partner_online(s: State) -> bool { s.hero == DUO_ROWAN || s.hero == DUO_BRIAR }
+
+/// The teammate won and has yet to collect a drop that only they can see.
+pub fn State.peer_drop(s: State) -> bool {
+    s.duo() && s.phase == FOE_DEFEATED && s.loot == 0 && s.bag == 0
+}
+
+/// The teammate collected their drop.
+pub fn State.peer_collected(s: State) -> bool { s.duo() && s.phase == FOE_COLLECTED && s.bag == 0 }
