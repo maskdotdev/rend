@@ -79,7 +79,7 @@ pub fn problem_message(p: Problem) -> str {
         "invalid_view" => "Width and height must be 1 to 16384, and scale 1 to 8",
         "out_of_range" => "That event number is outside the case",
         "invalid_rule" => "The rule must be `working` or `faulty`",
-        _ => "Rend couldn't use this case: ${p.code}",
+        _ => "Rend couldn't use this case (${p.code})",
     }
     "$reason$at."
 }
@@ -153,9 +153,9 @@ priv fn push_run_fields(mut out: str, r: RunOutput) {
 priv fn change_text(r: RunOutput) -> str {
     match r.changed_field {
         "command.target" | "activated" | "hit" =>
-            "event ${r.first_change}, ${r.changed_field}: ${control_label(r.before)} -> ${control_label(r.after)}",
+            "event ${r.first_change}, ${r.changed_field} changed from ${control_label(r.before)} to ${control_label(r.after)}",
         "command.request" =>
-            "event ${r.first_change}, ${r.changed_field}: ${r.before} -> ${r.after}",
+            "event ${r.first_change}, ${r.changed_field} changed from ${r.before} to ${r.after}",
         _ => "event ${r.first_change}, ${r.changed_field}",
     }
 }

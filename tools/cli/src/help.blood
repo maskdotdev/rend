@@ -50,11 +50,11 @@ pub fn Verb.summary(v: Verb) -> str {
         .Replay => "Run a case with the rule it was recorded with",
         .Retry => "Run the same input with a candidate rule",
         .Explain => "Show the first wrong command and what led to it",
-        .Inspect => "Show the state after N events (default: the end)",
-        .Step => "Advance one event from N (default: 0) and show the result",
+        .Inspect => "Show the state after N events, or at the end by default",
+        .Step => "Advance one event from N, starting at 0 by default",
         .Seek => "Jump to the state after N events",
         .Play => "Drive a live session from this terminal",
-        .Explore => "Play many different games and shrink the first failure",
+        .Explore => "Try different gestures and connections, then shrink the first wrong command",
     }
 }
 
@@ -62,7 +62,7 @@ pub fn Verb.options(v: Verb) -> Vec<HelpOption> {
     let out: Vec<HelpOption> = []
     if v == .Explore {
         out.push(option("--seed", "0", "First seed, 0 to 4294967295. Each trial uses the next one"))
-        out.push(option("--trials", "1000", "Number of games to play, 1 to 1000000"))
+        out.push(option("--trials", "1000", "Number of trials, 1 to 1000000"))
         out.push(option("--save", "", "Save a failure to a new file ending in .rendcase"))
     }
     if v is .Play | .Explore {
@@ -136,7 +136,7 @@ pub fn play_requests() -> Vec<HelpRequest> {
         request(r#"{"op":"save","path":"play.rendcase"}"#, "Save the events up to here as a new case file"),
         request(r#"{"op":"open","path":"play.rendcase"}"#, "Load a case and jump to its last event"),
         request(r#"{"op":"replay"}"#, "Run through the cursor and compare every step with the recording"),
-        request(r#"{"op":"retry","repeat":100}"#, "Run the current rule 100 times. Set candidate to faulty to check the defect"),
+        request(r#"{"op":"retry","repeat":100}"#, "Try the working rule 100 times. Set candidate to faulty to check the defect"),
         request(r#"{"op":"reset"}"#, "Start again from frame 1"),
         request(r#"{"op":"quit"}"#, "Leave. Closing standard input works too"),
     ]
@@ -150,6 +150,7 @@ pub fn shared_notes() -> Vec<str> {
     [
         "N counts events, so 0 is the state before the first one.",
         "Use --json for a single JSON response. Play always uses one JSON object per line.",
+        "For repeated calls, ./rend build prints the release binary path. Run it again after editing Blood.",
         "A successful run exits 0, a failed check exits 1, and an invalid request exits 2.",
     ]
 }
@@ -167,7 +168,9 @@ pub fn Verb.notes(v: Verb) -> Vec<str> {
             "Code offline or pending with ok true means the control activated and no command was sent.",
             "Reply only while pending is above 0 and connected is true. Any other reply is refused as bad_reply.",
             "Batch accepts an expected array with one target per event. Use 0 for no command.",
-            "Read assertion_passed and first_failure for the history through this cursor.",
+            "Read assertion_passed, first_failure and failure_count for the history through this cursor.",
+            "Observe returns up to eight failures. Set failure_offset to the number you have read for the next page.",
+            "Open adopts the saved rule. Reset clears the history and keeps the current rule and view.",
             "Replay and retry leave the cursor alone. Check run.assertion_passed for their separate verdict.",
         ],
         .Replay => [
@@ -187,9 +190,11 @@ pub fn Verb.notes(v: Verb) -> Vec<str> {
             "Any other reply is withheld and server_result says unverified, because no server has seen the new command.",
         ],
         .Explore => [
-            "Each trial plays its own seed from a new world. The same seed always plays the same game.",
+            "Each seed starts a new world. The same build and seed produce the same input.",
+            "The check compares every outgoing target with the intended command, including no command.",
+            "When a trial fails, replay its original input with --seed set to stats.failing_seed and --trials 1.",
             "Trials try different input. Use retry with --repeat to check that one case never varies.",
-            "Explore stops at the first failure and shrinks it to a shorter case that still fails.",
+            "Explore stops at the first wrong command. It removes gestures and interruptions while the same error persists.",
             "It exits 0 with code passed when no trial fails, and 1 with code assertion_failed when one does.",
             "In JSON, stats describes the search. The first_failure, expected and actual describe the reduced case.",
             "Nothing is saved unless you pass --save and a trial fails. Rend never replaces a file.",

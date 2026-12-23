@@ -147,9 +147,13 @@ priv fn Playtest.applied_failures(p: Playtest) -> u64 {
 
 priv fn explain(status: targets.Status, w: targets.World) -> str {
     match status {
-        .BadTime => "tick must not go back; the current tick is ${w.tick}",
-        .BadReply => "reply must match the outstanding request while connected; issued ${w.issued}, pending ${w.pending}",
-        .BadEvent => "field values do not fit this event; the visible frame is ${w.ui.frame}",
+        .BadTime => "use tick ${w.tick} or later",
+        .BadReply => {
+            if w.pending == 0 { return "no request is waiting for a reply" }
+            let action = if w.connected { "reply" } else { "reconnect, then reply" }
+            "$action to request ${w.issued} for target ${w.pending}"
+        },
+        .BadEvent => "check the fields for this event. The visible frame is ${w.ui.frame}",
         .Ok | .Offline | .Pending => "",
     }
 }
@@ -178,11 +182,11 @@ priv fn Playtest.aim(p: Playtest, target: u32, points: [Option<PlayPoint>]) -> P
         if at.is_none() { at = points[i] }
     }
     if !control {
-        if panel { fail PlayRefusal { code: "disabled", message: "${target} is a panel, not a control" } }
+        if panel { fail PlayRefusal { code: "disabled", message: "${target} is a blocking panel" } }
         fail PlayRefusal { code: "missing", message: "${target} is not in frame ${w.ui.frame}" }
     }
     if w.ui.suspended { fail PlayRefusal { code: "suspended", message: "resume first" } }
-    if w.ui.held > 0 { fail PlayRefusal { code: "busy", message: "${w.ui.held} is held; send up or cancel first" } }
+    if w.ui.held > 0 { fail PlayRefusal { code: "busy", message: "send up or cancel to release ${w.ui.held} first" } }
     if !w.connected { fail PlayRefusal { code: "offline", message: "reconnect first" } }
     if w.pending > 0 { fail PlayRefusal { code: "pending", message: "request ${w.issued} needs a reply first" } }
     if at is .Some(point) { return point }

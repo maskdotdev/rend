@@ -53,7 +53,7 @@ test "a fixed retry shows old A, new B and an unverified server" {
     assert out.code == "passed"
     assert out.server_result == "unverified"
     let text = run_text(out)
-    assert text.contains("command.target: A (1) -> B (2)")
+    assert text.contains("command.target changed from A (1) to B (2)")
     assert text.contains("1 recorded reply")
     assert text.contains("unverified")
 }

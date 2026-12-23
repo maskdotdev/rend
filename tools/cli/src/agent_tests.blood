@@ -366,7 +366,7 @@ test "a split control is blocked only when every part is covered" {
     let covered = refused_tap(mut p, 1)
     assert covered.code == "blocked" && covered.message == "no part of 1 can be hit in frame 2"
     let panel = refused_tap(mut p, 9)
-    assert panel.code == "disabled" && panel.message == "9 is a panel, not a control"
+    assert panel.code == "disabled" && panel.message == "9 is a blocking panel"
     let absent = refused_tap(mut p, 5)
     assert absent.code == "missing" && absent.message == "5 is not in frame 2"
     assert p.world.digest() == before && p.events.len() == 1
@@ -557,5 +557,20 @@ test "play refuses an invalid view on stderr" {
         assert play(rend.View { width: 0, height: 844, scale: 1 }, .Working) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert !std.sys.Stdio.Capture.stderr_text()?.is_empty()
+    }
+}
+
+test "bad replies name the outstanding request only when one exists" {
+    provide { std.sys.Stdio.Capture, std.sys.MemFs } {
+        let lines: Vec<str> = [
+            r#"{"op":"reply"}"#, r#"{"op":"tap","target":2}"#,
+            r#"{"op":"reply","target":1}"#, r#"{"op":"disconnect"}"#,
+            r#"{"op":"reply"}"#, r#"{"op":"reconnect"}"#, r#"{"op":"reply"}"#,
+        ]
+        let out = play_lines(.Working, 1, std.text.join(lines, "\n"))?
+        assert !out[0].ok && out[0].message == "no request is waiting for a reply"
+        assert !out[2].ok && out[2].message == "reply to request 1 for target 2"
+        assert !out[4].ok && out[4].message == "reconnect, then reply to request 1 for target 2"
+        assert out[6].ok && out[6].acknowledged == 2 && out[6].pending == 0
     }
 }

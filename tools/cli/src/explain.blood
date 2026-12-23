@@ -64,7 +64,7 @@ priv fn push_explanation(mut out: str, e: ExplainOutput) {
     if e.first_failure == 0 {
         out.push("No wrong command in ${e.cursor} events.\n\n")
     } else {
-        out.push("First wrong command: event ${e.first_failure} of ${e.count}. ${e.detail}\n\n")
+        out.push("The first wrong command came at event ${e.first_failure} of ${e.count}. ${e.detail}\n\n")
         if is_touch(e.kind) {
             push_field(mut out, "input", "${e.kind} at ${e.x},${e.y}, tick ${e.tick}, frame ${e.frame}, pointer ${e.pointer}")
             push_field(mut out, "at point", point_text(e))
