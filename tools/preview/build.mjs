@@ -4,6 +4,7 @@ import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { link, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
+import { gameProfile } from "./game-profile.mjs"
 
 const KiB = 1024
 const MiB = 1024 * KiB
@@ -13,15 +14,7 @@ const IMAGE_LIMIT = 16 * MiB
 const SOURCE_LIMIT = 4 * MiB
 const IMAGE_SIDE = 4096
 
-const VERT = "engine/shaders/stage.vert"
-const FRAG = "engine/shaders/stage.frag"
-const LAKE = "examples/wispwake/assets/lake.png"
-const ATLAS = "examples/wispwake/assets/atlas.png"
-const MATERIAL = "examples/wispwake/assets/material.json"
-const ASSETS = [VERT, FRAG, LAKE, ATLAS, MATERIAL]
-const PACKAGES = ["workspace.blood", "package.lock", "engine/package.blood", "examples/wispwake/package.blood"]
-const TREES = ["engine/src", "examples/wispwake/src"]
-export const PREVIEW_WORKSPACE = 'Workspace { members: ["engine", "examples/wispwake"] }\n'
+export const PREVIEW_WORKSPACE = gameProfile("wispwake").workspace
 // Blood 0.0.19's unoptimized dev backend emits invalid Wasm for this scene.
 // Keep the two compiler stores separate and use the fast valid profile for each.
 const NATIVE = ["--dev", "--opt", "1"]
@@ -33,8 +26,11 @@ const PNG_END = Buffer.from("0000000049454e44ae426082", "hex")
 const WASM_START = Buffer.from("0061736d01000000", "hex")
 
 // Wasm is always built because native sessions replay through it. `web` therefore
-// needs no extra output.
-export function createBuilder({ root, dir, native, interpreter = false }) {
+// needs no extra output. Games may share `dir`. Each has its own compiler workspaces,
+// and its workspace manifest and source paths are part of the game hash.
+export function createBuilder({ root, dir, native, interpreter = false, game = "wispwake" }) {
+  const profile = gameProfile(game)
+  const assetPaths = [profile.vert, profile.frag, profile.lake, profile.atlas, profile.material]
   const rend = join(root, "rend")
   const suffix = native ? librarySuffix() : null
   let toolchain, compiler
@@ -52,21 +48,26 @@ export function createBuilder({ root, dir, native, interpreter = false }) {
     return image
   }
 
+  async function gameInputs() {
+    const trees = await Promise.all(profile.trees.map((tree) => listSources(root, tree, true)))
+    return [...assetPaths, ...profile.packages, ...trees.flat()]
+  }
+
   return async function build(timing = {}) {
     compiler ??= (await run(rend, ["blood-path", "--prepare"])).trim()
     toolchain ??= await run(compiler, ["--version"])
     return publishing(root, dir, gameInputs, async (inputs, stage) => {
-      const assets = new Map(inputs.slice(0, ASSETS.length).map((input) => [input.path, input]))
+      const assets = new Map(inputs.slice(0, assetPaths.length).map((input) => [input.path, input]))
       const load = (path, limit) => read(root, assets.get(path), limit)
       const [vert, frag, lake, atlas, materialText, sources] = await Promise.all([
-        load(VERT, SHADER_LIMIT),
-        load(FRAG, SHADER_LIMIT),
-        texture(assets.get(LAKE)),
-        texture(assets.get(ATLAS), 1024, 512),
-        load(MATERIAL, SHADER_LIMIT),
-        readSources(root, inputs.slice(ASSETS.length)),
+        load(profile.vert, SHADER_LIMIT),
+        load(profile.frag, SHADER_LIMIT),
+        texture(assets.get(profile.lake)),
+        texture(assets.get(profile.atlas), 1024, 512),
+        load(profile.material, SHADER_LIMIT),
+        readSources(root, inputs.slice(assetPaths.length)),
       ])
-      const material = parseMaterial(materialText)
+      const material = parseMaterial(profile.material, materialText)
 
       const target = `${process.platform}-${process.arch} wasm32-unknown-unknown`
       // Windows and phones use the scalar interpreter. All clients in that session
@@ -74,7 +75,7 @@ export function createBuilder({ root, dir, native, interpreter = false }) {
       const wasmCPU = interpreter ? "-mno-simd128" : process.env.BLOOD_CPU
       const cpu = wasmCPU ? [wasmCPU] : []
       const names = {
-        game: digest("game", toolchain, target, PREVIEW_WORKSPACE, ...NATIVE, ...PORTABLE, ...cpu, ...sources),
+        game: digest("game", toolchain, target, profile.workspace, ...NATIVE, ...PORTABLE, ...cpu, ...sources),
         vert: digest(vert),
         frag: digest(frag),
         lake: lake.name,
@@ -95,13 +96,13 @@ export function createBuilder({ root, dir, native, interpreter = false }) {
       async function compile(target, flags, extension) {
         await add(names.game + extension, async file => {
           const start = performance.now()
-          const cwd = join(dir, "." + target)
-          await syncSources(cwd, sources)
+          const cwd = join(dir, profile.store, "." + target)
+          await syncSources(cwd, profile, sources)
           const env = { ...process.env }
           if (target === "wasm" && wasmCPU) env.BLOOD_CPU = wasmCPU
           const linker = join(root, ".rend/llvm/bin/wasm-ld")
           if (target === "wasm" && !env.BLOOD_WASM_LD && await isFile(linker)) env.BLOOD_WASM_LD = linker
-          await run(compiler, ["build", "wispwake.frame", ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
+          await run(compiler, ["build", profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
           await checkModule(file, target === "wasm" ? WASM_START : undefined)
           timing[target + 'CompileMs'] = Math.round(performance.now() - start)
         })
@@ -120,11 +121,11 @@ export function createBuilder({ root, dir, native, interpreter = false }) {
 
 // Build the exact bytes that were hashed. Each persistent preview workspace has
 // one writer. Preserve unchanged mtimes so the compiler can reuse its work.
-async function syncSources(cwd, sources) {
+async function syncSources(cwd, profile, sources) {
   const wanted = new Map()
   for (let i = 0; i < sources.length; i += 2) wanted.set(sources[i], sources[i + 1])
-  wanted.set("workspace.blood", Buffer.from(PREVIEW_WORKSPACE))
-  for (const tree of TREES) {
+  wanted.set("workspace.blood", Buffer.from(profile.workspace))
+  for (const tree of profile.trees) {
     await mkdir(join(cwd, tree), { recursive: true })
     for (const name of await listSources(cwd, tree, true)) {
       if (!wanted.has(name)) await rm(join(cwd, name))
@@ -215,11 +216,6 @@ async function snapshot(root, listInputs) {
   )
 }
 
-async function gameInputs(root) {
-  const trees = await Promise.all(TREES.map((tree) => listSources(root, tree, true)))
-  return [...ASSETS, ...PACKAGES, ...trees.flat()]
-}
-
 function desktopInputs(root) {
   return listSources(root, "platform/desktop", false)
 }
@@ -275,22 +271,22 @@ function checkImage(path, data, width, height) {
   }
 }
 
-function parseMaterial(data) {
+function parseMaterial(path, data) {
   let material
   try {
     material = JSON.parse(data.toString("utf8"))
   } catch (error) {
-    throw new Error(`${MATERIAL}: ${error.message}`, { cause: error })
+    throw new Error(`${path}: ${error.message}`, { cause: error })
   }
   if (material === null || typeof material !== "object" || Array.isArray(material)) {
-    throw new Error(`${MATERIAL} must be an object`)
+    throw new Error(`${path} must be an object`)
   }
   const unknown = Object.keys(material).find((key) => !Object.hasOwn(MATERIAL_RANGES, key))
-  if (unknown !== undefined) throw new Error(`${MATERIAL}: unknown key ${JSON.stringify(unknown)}`)
+  if (unknown !== undefined) throw new Error(`${path}: unknown key ${JSON.stringify(unknown)}`)
   return Object.entries(MATERIAL_RANGES).map(([key, [low, high]]) => {
     const value = material[key]
     if (typeof value !== "number" || !(value >= low && value <= high)) {
-      throw new Error(`${MATERIAL}: ${key} must be a number from ${low} to ${high}`)
+      throw new Error(`${path}: ${key} must be a number from ${low} to ${high}`)
     }
     return value
   })
