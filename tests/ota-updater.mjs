@@ -841,6 +841,34 @@ test('a damaged record is an error, not a fresh install', async t => {
 
 // Saves and new shells
 
+test('a held frame already saved by rollback needs no third commit', async () => {
+  const source = await publish(2, { game: game('bad', { refusesSave: true }) })
+  const { app, host, store } = await played({ source })
+  const held = host.play(825)
+  assert.equal((await app.update()).outcome, 'rolled-back')
+  const before = store.writes
+  assert.equal(await app.save(held), true)
+  assert.equal(store.writes, before)
+  assert.equal(await app.save({ ...held, paused: !held.paused }), true)
+  assert.equal(store.writes, before + 1, 'a change in pause mode still needs a save')
+})
+
+test('an identical frame retries a failed commit even when the write may have landed', async () => {
+  for (const when of ['before', 'after']) {
+    let fault = null
+    const store = openStore(undefined, () => fault)
+    const { app, host } = await played({ store })
+    const held = host.play(825)
+    fault = when
+    await assert.rejects(app.save(held), /disk full/)
+    fault = null
+    const before = store.writes
+    assert.equal(await app.save(held), true)
+    assert.equal(store.writes, before + 1)
+    assert.equal(JSON.parse(store.disk.doc).active.save.state[SCORE], 825)
+  }
+})
+
 test('a save is refused quietly while pressed or suspended, and loudly when malformed', async () => {
   const { app, host, disk } = await played()
   const { doc } = disk

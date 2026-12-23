@@ -8,7 +8,7 @@
 //
 // An error with `fatal` set means that no game runs any more. Only a new host and a new boot can recover.
 import { createShelf, hashesOf, openHead, sameHead } from './bundles.mjs'
-import { RENDER, checkFrame, checkRender, isSettled, saveOf } from './checkpoint.mjs'
+import { RENDER, checkFrame, checkRender, isSettled, samePose, saveOf } from './checkpoint.mjs'
 import { checkTarget } from './manifest.mjs'
 import { encodeRecord, highestFrom, openRecord } from './record.mjs'
 
@@ -16,6 +16,7 @@ const fatal = (message, cause) => Object.assign(new Error(message, { cause }), {
 
 export function updater({ store, host, key, profile, base, source, transition = async () => {}, now = Date.now }) {
   let state = null // what the store holds, or should hold after a failed write
+  let dirty = false // even an identical save must retry a failed commit
   let playing = null // the confirmed build and its files, in memory so that a rollback needs no storage
   let shelf = null
 
@@ -31,7 +32,9 @@ export function updater({ store, host, key, profile, base, source, transition = 
   /// lower the highest sequence again.
   async function persist(next) {
     state = next
+    dirty = true
     await store.commit(encodeRecord(next))
+    dirty = false
   }
 
   const buildsIn = ({ active, previous }) => previous ? [active.build, previous.build] : [active.build]
@@ -121,7 +124,10 @@ export function updater({ store, host, key, profile, base, source, transition = 
     const next = { highest, active: { build, save: saveOf(frame) }, previous }
     // An ordinary boot writes nothing, so it also works on a full disk.
     if (!known || moved || highest !== known.highest) await persist(next)
-    else state = next
+    else {
+      state = next
+      dirty = false
+    }
     playing = { build, files }
     await release()
 
@@ -246,6 +252,7 @@ export function updater({ store, host, key, profile, base, source, transition = 
     if (!playing) throw new Error('start the game before saving it')
     checkFrame(frame)
     if (frame.revision !== playing.build.revision || !isSettled(frame)) return false
+    if (!dirty && samePose(frame, state.active.save)) return true
     await persist({ ...state, active: { ...state.active, save: saveOf(frame) } })
     return true
   }

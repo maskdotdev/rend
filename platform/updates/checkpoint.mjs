@@ -58,4 +58,4 @@ function checkPose({ state, paused }) {
 }
 
 const isWord = value => Number.isInteger(value) && value >= 0 && value <= MAX_WORD
-const samePose = (a, b) => a.paused === b.paused && a.state.every((word, i) => word === b.state[i])
+export const samePose = (a, b) => a.paused === b.paused && a.state.every((word, i) => word === b.state[i])
