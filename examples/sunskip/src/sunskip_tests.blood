@@ -1,0 +1,207 @@
+namespace sunskip
+
+const UNTOUCHED: u32 = 0xdeadbeef
+
+/// Plays like a host: only checkpoint words pass from one call to the next.
+/// Every request runs through both exports, which must agree.
+priv struct Rig { input: Vec<u32>, output: Vec<u32>, header: Vec<u32> }
+
+priv fn filled(size: u64, value: u32) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(size)
+    for _ in 0..size { words.push(value) }
+    words
+}
+
+priv fn rig() -> Rig {
+    let input = filled(40, 0)
+    input[0] = 2
+    input[6] = 0xffffffff
+    Rig { input, output: filled(12328, UNTOUCHED), header: filled(40, UNTOUCHED) }
+}
+
+priv fn Rig.send(mut r: Rig, ticks: u32, operation: u32, pointer: u32) -> u32 {
+    r.input[1] = ticks
+    r.input[2] = operation
+    r.input[5] = pointer
+    let code = rend.frame<Run>(r.input, mut r.output)
+    assert rend.step<Run>(r.input, mut r.header) == code
+    if code != 1 { return code }
+    assert r.header[..32] == r.output[..32] && r.header[33..] == r.output[33..40] && r.header[32] == 0
+    for i in 0..32 { r.input[8 + i] = r.output[i] }
+    code
+}
+
+/// Lets `ticks` pass, then taps.
+priv fn Rig.tap(mut r: Rig, ticks: u32) {
+    assert r.send(ticks, 1, 7) == 1
+    assert r.send(0, 2, 7) == 1
+}
+
+priv fn Rig.wait(mut r: Rig, ticks: u32) {
+    for _ in 0..ticks { assert r.send(1, 0, 0) == 1 }
+}
+
+/// How many packets show the atlas rectangle at `x`, `y`.
+priv fn Rig.shows(r: Rig, x: u32, y: u32) -> u64 {
+    let found: u64 = 0
+    for i in 0..r.output[32].to_u64() {
+        let p = r.output[40 + i * 12..52 + i * 12]
+        if p[0] == 1 && p[5] == x && p[6] == y { found += 1 }
+    }
+    found
+}
+
+/// Every packet has to be a whole sprite inside the 512 by 256 atlas, at three times its size.
+priv fn Rig.drawable(r: Rig) -> bool {
+    if r.output[32] < 1 || r.output[32] > 64 { return false }
+    for i in 0..r.output[32].to_u64() {
+        let p = r.output[40 + i * 12..52 + i * 12]
+        if p[0] != 1 || p[1] > 8191 || p[2] > 8191 || p[3] != p[7] * 3 || p[4] != p[8] * 3 { return false }
+        if p[7] == 0 || p[8] == 0 || p[5] + p[7] > 512 || p[6] + p[8] > 256 { return false }
+        if p[9] != 0xffffffff || p[10] != 0 || p[11] != 0 { return false }
+    }
+    true
+}
+
+/// Jumps when the nearest crab is `lead` ticks from the sandpiper's toes.
+priv fn Rig.pilot(mut r: Rig, lead: u32) {
+    let speed = 36 + std.num.min(r.output[2], 36)
+    let crab = r.output[13]
+    let near = crab > PASSED && crab < REACHED + lead * speed
+    if near && r.output[11] == 0 { r.tap(1) } else { assert r.send(1, 0, 0) == 1 }
+}
+
+test "the title moves, waits and starts on the way down" {
+    let r = rig()
+    assert r.send(0, 0, 0) == 1
+    assert r.output[0..19] == [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, START, 3840, 0, 0, 0, 0]
+    assert r.output[33..40] == [0, 0, 0, 960, 540, 0, 0]
+    assert r.drawable() && r.shows(0, 208) == 1 && r.shows(320, 56) == 1
+    let still = r.output[40..400].to_vec()
+    r.wait(55)
+    assert r.shows(320, 56) == 1
+    r.wait(245)
+    assert r.output[40..400] != still
+    assert r.output[6] == 0 && r.output[12] != 0 && r.output[13] == START
+    // The press itself starts the run, and the sand does not jump back.
+    let sand = r.output[12]
+    assert r.send(0, 1, 7) == 1
+    assert r.output[33] == 1 && r.output[6] == 1 && r.output[7] == 0 && r.output[12] == sand
+    assert r.shows(0, 208) == 0
+}
+
+test "a jump leaves the sand at once and lands after 36 ticks" {
+    let r = rig()
+    r.tap(0)
+    r.tap(0)
+    let top: u32 = 0
+    for t in 1..JUMP {
+        assert r.output[11] == t
+        assert r.shows(384, 0) == 1
+        top = std.num.max(top, lift(Run { jump: t, sand: 0, crab: 0, gap: 0 }))
+        // A press in the air does nothing.
+        r.tap(0)
+        r.wait(1)
+    }
+    assert top == 46
+    assert r.output[11] == 0 && r.shows(384, 0) == 0
+}
+
+test "standing still meets the first crab, and a tap retries" {
+    let r = rig()
+    r.tap(0)
+    let ticks: u32 = 0
+    while r.output[6] == 1 {
+        r.wait(1)
+        ticks += 1
+        assert ticks < 200
+    }
+    // About two seconds to read the hint.
+    assert ticks > 120
+    assert r.output[2] == 0 && r.shows(416, 0) == 1 && r.shows(320, 116) == 1 && r.shows(320, 76) == 0
+    // The late jump does not start another run.
+    r.tap(8)
+    assert r.output[6] == 2
+    let halted = r.output[12..15].to_vec()
+    r.wait(24)
+    assert r.output[12..15] == halted
+    r.tap(8)
+    assert r.output[6] == 1 && r.output[2] == 0
+    assert r.output[11..15] == [0, 0, START, 3840]
+}
+
+test "the best score outlives the run and a restart" {
+    let r = rig()
+    r.tap(0)
+    while r.output[2] < 12 { r.pilot(6) }
+    while r.output[6] == 1 { r.wait(1) }
+    assert r.output[2] == 12 && r.output[3] == 12
+    r.wait(30)
+    r.tap(0)
+    assert r.output[6] == 1 && r.output[2] == 0 && r.output[3] == 12
+    assert r.send(0, 4, 0) == 1
+    assert r.output[0..8] == [3, 0, 0, 12, 0, 0, 0, 0]
+}
+
+test "every tick of a long run is fair, drawable and faster than the last" {
+    // A jump timed anywhere in this range always clears the crab, from the first to the fastest.
+    for lead in [4u32, 8, 12] {
+        let r = rig()
+        r.tap(0)
+        for _ in 0..6000 {
+            r.pilot(lead)
+            assert r.output[6] == 1
+            assert r.drawable()
+        }
+        assert r.output[2] > 80
+    }
+}
+
+test "crabs walk on from the edge and never appear on stage" {
+    let r = rig()
+    r.tap(0)
+    let last = r.output[13] + r.output[14]
+    for _ in 0..4000 {
+        r.pilot(8)
+        let far = r.output[13] + r.output[14]
+        // The far crab either moved a little, or a new one took its place off stage.
+        assert far <= last && last - far <= 72 || far >= 344 * 16
+        last = far
+    }
+}
+
+test "a round that could not be played is refused" {
+    let edges: [(u64, u32); 5] = [(11, JUMP), (12, SAND), (13, START + 1), (14, 200 * 16 - 1), (14, 340 * 16)]
+    for edge in edges {
+        let r = rig()
+        r.tap(1)
+        r.input[8 + edge.0] = edge.1
+        r.output = filled(12328, UNTOUCHED)
+        assert r.send(1, 0, 0) == 4
+        assert r.output[..40] == filled(40, UNTOUCHED)
+    }
+}
+
+@tag("tape")
+test "any play stays valid, draws, and repeats exactly" {
+    verify.property(seed: 6, trials: 40) { mut t =>
+        let r = rig()
+        for _ in 0..300 {
+            let before = r.input[8..40].to_vec()
+            let operation: u32 = if t.pick(3) != 0 { 0 } else { [1u32, 1, 2, 2, 3, 4, 6, 7][t.pick(8)] }
+            let ticks = t.pick(9).to_u32()
+            let pointer = 7 + t.pick(2).to_u32()
+            assert r.send(ticks, operation, pointer) == 1
+            assert r.drawable()
+            let after = r.output[..32].to_vec()
+            assert after[3] >= before[3] && after[3] >= after[2]
+            // The same request from the same checkpoint gives the same answer, and a render changes nothing.
+            for i in 0..32 { r.input[8 + i] = before[i] }
+            assert r.send(ticks, operation, pointer) == 1
+            assert r.output[..32] == after
+            assert r.send(0, 0, 0) == 1
+            assert r.output[..32] == after
+        }
+        true
+    }
+}

@@ -1,0 +1,307 @@
+namespace rend.arcade_verification
+
+// A tiny game shows what the engine passes on. `Player` predicts the loop by hand, `Host` runs it
+// through checkpoints, and `verify` compares them after every reachable edge.
+
+const UNTOUCHED: u32 = 0xdeadbeef
+
+/// Presses score a point. The third press ends the round. `ticks` counts time spent playing.
+@derive(Copy, Eq)
+priv struct Counter { presses: u32, ticks: u32 }
+
+impl rend.Game for Counter {
+    fn start() -> Self { Counter { presses: 0, ticks: 0 } }
+    fn tick(mut a: rend.Arcade<Self>) {
+        if a.phase == rend.Phase.Playing { a.game.ticks = (a.game.ticks + 1) % 1000 }
+    }
+    fn press(mut a: rend.Arcade<Self>) {
+        a.game.presses += 1
+        a.score += 1
+        if a.game.presses == 3 { a.finish() }
+    }
+    fn draw(a: rend.Arcade<Self>, mut to: rend.Screen) {
+        // Rounds with a marked time draw badly, to show what a refused frame leaves behind.
+        match a.game.ticks {
+            901 => {},
+            902 => { for _ in 0..65 { to.sprite(0, 0, 8, 8, 0, 0) } },
+            903 => { to.sprite(0, 0, 0, 8, 0, 0) },
+            904 => { to.sprite(0, 0, 8, 8, 1025, 0) },
+            905 => { to.sprite(0, 0, 8, 8, 0, -2147483647) },
+            906 => { for _ in 0..64 { to.sprite(0, 0, 8, 8, 0, 0) } },
+            _ => {
+                to.sprite(10, 20, 30, 40, -5, 7)
+                to.sprite(0, 0, 320, 180, 0, 0)
+            },
+        }
+    }
+    fn save(g: Self) -> [u32; 8] { [g.presses, g.ticks, 0, 0, 0, 0, 0, 0] }
+    fn load(w: [u32]) -> Option<Self> {
+        if w[0] <= 3 && w[1] < 1000 { .Some(Counter { presses: w[0], ticks: w[1] }) } else { .None }
+    }
+}
+
+priv fn filled(size: u64) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(size)
+    for _ in 0..size { words.push(UNTOUCHED) }
+    words
+}
+
+priv fn request(ticks: u32, operation: u32, pointer: u32, words: [u32]) -> Vec<u32> {
+    let input: Vec<u32> = [2, ticks, operation, 0xffffffff, 0xffffffff, pointer, 0xffffffff, 0]
+    for i in 0..32 { input.push(if i < words.len() { words[i] } else { 0 }) }
+    input
+}
+
+priv fn stepped(input: [u32]) -> (u32, Vec<u32>) {
+    let output = filled(40)
+    let code = rend.step<Counter>(input, mut output)
+    (code, output)
+}
+
+priv fn code_of(input: [u32]) -> u32 {
+    let answer = stepped(input)
+    // A refusal writes nothing.
+    assert (answer.1 == filled(40)) == (answer.0 != 1)
+    answer.0
+}
+
+/// Playing with one point, best 2, 50 ticks in, 30 of them in this round.
+priv fn sample() -> [u32; 19] { [3, 50, 1, 2, 0, 0, 1, 30, 0, 0, 0, 1, 30, 0, 0, 0, 0, 0, 0] }
+
+test "an empty checkpoint opens on the title" {
+    let input = request(0, 0, 0, [])
+    let output = filled(12328)
+    assert rend.frame<Counter>(input, mut output) == 1
+    let expected = filled(40)
+    for i in 0..40 { expected[i] = 0 }
+    expected[0] = 3
+    expected[32] = 2
+    expected[36] = 960
+    expected[37] = 540
+    assert output[..40] == expected
+    // Three times the size, in draw order, and nothing after the last packet.
+    assert output[40..52] == [1, 4081, 4117, 90, 120, 10, 20, 30, 40, 0xffffffff, 0, 0]
+    assert output[52..64] == [1, 4096, 4096, 960, 540, 0, 0, 320, 180, 0xffffffff, 0, 0]
+    assert output[64] == UNTOUCHED
+}
+
+test "each fault has its own code and leaves the output alone" {
+    let good = request(0, 0, 0, sample())
+    assert code_of(good) == 1
+    assert code_of(good[..39]) == 2
+    // word, value, code
+    let faults: [(u64, u32, u32); 24] = [
+        (0, 1, 2), (1, 9, 6), (2, 5, 6), (2, 8, 6), (2, 1, 6), (2, 2, 6), (7, 2, 6), (6, 49, 5), (8, 1, 3),
+        (9, 0xffffffff, 4), (10, 3, 4), (11, 1000000, 4), (12, 1, 4), (12, 2, 4), (13, 7, 4), (14, 3, 4),
+        (14, 0, 4), (15, 51, 4), (16, 1, 4), (17, 1, 4), (18, 2, 4), (19, 4, 4), (21, 1, 4), (39, 1, 4),
+    ]
+    for fault in faults {
+        let input = good.clone()
+        input[fault.0] = fault.1
+        assert code_of(input) == fault.2
+    }
+    let small = filled(39)
+    assert rend.step<Counter>(good, mut small) == 2 && small == filled(39)
+    let short = filled(40)
+    assert rend.frame<Counter>(good, mut short) == 2 && short == filled(40)
+}
+
+test "a bad drawing refuses the frame, and only the frame" {
+    for ticks in 901..907u32 {
+        let words = sample()
+        words[12] = ticks
+        let input = request(0, 0, 0, words)
+        let output = filled(12328)
+        let full = ticks == 906
+        assert rend.frame<Counter>(input, mut output) == if full { 1 } else { 2 }
+        assert output[32] == if full { 64 } else { UNTOUCHED }
+        assert full || output[..40] == filled(40)
+        assert code_of(input) == 1
+    }
+}
+
+test "counters stop instead of overflowing" {
+    let words = sample()
+    words[1] = 0xfffffffd
+    words[2] = 999999
+    words[3] = 999999
+    words[7] = 599
+    let answer = stepped(request(8, 1, 7, words))
+    assert answer.0 == 1
+    assert answer.1[1..4] == [0xfffffffe, 999999, 999999] && answer.1[7] == 600
+    // The result still loads.
+    assert code_of(request(8, 0, 0, answer.1[..32])) == 1
+}
+
+/// The loop, without the clock. `ready` means enough time has passed since the round ended.
+@derive(Copy, Eq, Hash)
+priv struct Loop { phase: u32, score: u32, best: u32, finger: u32, away: bool, ready: bool }
+
+@derive(Copy, Eq)
+priv enum Act { Render, Settle, Down { finger: u32 }, Up { finger: u32 }, Cancel { finger: u32 }, Restart, Leave, Return }
+
+@derive(Copy)
+priv struct Player {}
+
+impl verify.Model<Loop, Act> for Player {
+    fn init(_m: Self, mut out: Vec<Loop>) {
+        out.push(Loop { phase: 0, score: 0, best: 0, finger: 0, away: false, ready: false })
+    }
+    fn actions(_m: Self, _s: Loop, mut out: Vec<Act>) {
+        out.push(Act.Render)
+        out.push(Act.Settle)
+        out.push(Act.Restart)
+        out.push(Act.Leave)
+        out.push(Act.Return)
+        out.push(Act.Cancel { finger: 0 })
+        for finger in [7u32, 8] {
+            out.push(Act.Down { finger })
+            out.push(Act.Up { finger })
+            out.push(Act.Cancel { finger })
+        }
+    }
+    fn step(_m: Self, s: Loop, act: Act) -> Option<Loop> {
+        let next = s
+        match act {
+            .Render => {},
+            .Settle => { next.ready = s.phase == 2 },
+            .Down { finger } => {
+                if !lands(s, act) { return .Some(s) }
+                next.finger = finger
+                if s.phase == 1 {
+                    next.score = s.score + 1
+                    next.best = std.num.max(s.best, next.score)
+                    if next.score == 3 { next.phase = 2 }
+                } else if s.phase == 0 || s.ready {
+                    next.phase = 1
+                    next.score = 0
+                    next.ready = false
+                }
+            },
+            .Up { finger } => { if finger == s.finger { next.finger = 0 } },
+            .Cancel { finger } => { if finger == 0 || finger == s.finger { next.finger = 0 } },
+            .Restart => { next = Loop { phase: 0, score: 0, finger: 0, ready: false, ..s } },
+            .Leave => {
+                next.away = true
+                next.finger = 0
+            },
+            .Return => { next.away = false },
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<Act> for Player {
+    fn action_name(_m: Self, act: Act) -> str {
+        match act {
+            .Render => "render",
+            .Settle => "settle",
+            .Down { finger } => "down by $finger",
+            .Up { finger } => "up by $finger",
+            .Cancel { finger } => "cancel $finger",
+            .Restart => "restart",
+            .Leave => "leave",
+            .Return => "return",
+        }
+    }
+}
+
+/// A press lands when the game is in front and no finger holds the button.
+priv fn lands(s: Loop, act: Act) -> bool { act is .Down { .. } && !s.away && s.finger == 0 }
+
+/// Planted bugs in the host. Each one still runs the real loop.
+@derive(Copy, Eq)
+priv enum Bug { None, ForgetsBest, DropsFinger }
+
+@derive(Eq)
+priv struct Saved { words: Vec<u32> }
+
+priv struct Host { game: Saved, pressed: u32, code: u32, bug: Bug }
+
+priv fn blank() -> Saved { Saved { words: stepped(request(0, 0, 0, [])).1[..32].to_vec() } }
+
+priv fn Host.send(mut h: Host, ticks: u32, operation: u32, finger: u32) {
+    let answer = stepped(request(ticks, operation, finger, h.game.words))
+    h.code = answer.0
+    h.pressed = answer.1[33]
+    if h.code != 1 { return }
+    h.game = Saved { words: answer.1[..32].to_vec() }
+    // The clock never repeats, so keep only what the loop can tell apart: time in the phase, up to the wait.
+    h.game.words[7] = std.num.min(h.game.words[7], 20)
+    h.game.words[1] = h.game.words[7]
+    h.game.words[12] = 0
+    if h.bug == Bug.ForgetsBest && operation == 4 { h.game.words[3] = 0 }
+    if h.bug == Bug.DropsFinger && ticks != 0 {
+        h.game.words[4] = 0
+        h.game.words[5] = 0
+    }
+}
+
+impl verify.Sut<Saved, Act> for Host {
+    fn reset(mut sut: Self) { sut.game = blank() }
+    fn apply(mut sut: Self, act: Act) fails { verify.Refused } {
+        match act {
+            .Render => sut.send(0, 0, 0),
+            .Settle => {
+                // One tick short of the wait is still too soon.
+                for ticks in [8u32, 8, 3] { sut.send(ticks, 0, 0) }
+                if sut.game.words[6] == 2 && sut.game.words[7] == 19 {
+                    let score = sut.game.words[2]
+                    let early = stepped(request(0, 1, 9, sut.game.words))
+                    assert early.1[6] == 2 && early.1[2] == score
+                }
+                sut.send(1, 0, 0)
+            },
+            .Down { finger } => sut.send(0, 1, finger),
+            .Up { finger } => sut.send(0, 2, finger),
+            .Cancel { finger } => sut.send(0, 3, finger),
+            .Restart => sut.send(0, 4, 0),
+            .Leave => sut.send(0, 6, 0),
+            .Return => sut.send(0, 7, 0),
+        }
+    }
+    fn observe(sut: Self) -> Saved { sut.game.clone() }
+}
+
+impl verify.Snapshot<Saved> for Host {
+    fn save(sut: Self) -> Saved { sut.game.clone() }
+    fn restore(mut sut: Self, move snap: Saved) { sut.game = snap }
+}
+
+priv fn project(saved: Saved) -> Loop {
+    let w = saved.words
+    Loop {
+        phase: w[6], score: w[2], best: w[3], finger: w[5], away: w[10] == 1, ready: w[6] == 2 && w[7] >= 20
+    }
+}
+
+priv fn answer_matches(s: Loop, act: Act, h: Host) -> bool {
+    h.code == 1 && h.pressed == (if lands(s, act) { 1 } else { 0 }) && h.game.words[4] == (if h.game.words[5] != 0 { 1 } else { 0 })
+}
+
+test "every way to tap, let go, leave and retry follows the loop" {
+    let spec = verify.spec<Player, Loop, Act>(Player {})
+    let space = spec.explore(.{ name: "arcade loop" })
+    assert space.is_exhausted()
+    let real = Host { game: blank(), pressed: 0, code: 0, bug: Bug.None }
+    spec.refine_out(space, mut real, .{ name: "arcade loop" }, project, answer_matches)
+}
+
+/// How many steps the shortest play needs to expose a planted bug, or 0 when none does.
+priv fn caught_in(bug: Bug) -> u64 {
+    let spec = verify.spec<Player, Loop, Act>(Player {})
+    let explored = spec.try_explore(.{ name: "arcade loop" })
+    let broken = Host { game: blank(), pressed: 0, code: 0, bug }
+    let proof = spec.try_refine_out(explored.space, mut broken, .{ name: "arcade loop" }, project, answer_matches)
+    match proof {
+        verify.Proof.Violated { witness: verify.Witness.Edge { steps, .. }, .. } => steps.len(),
+        _ => 0,
+    }
+}
+
+test "a host that forgets the best score or the finger is caught" {
+    // Start, let go, score, restart.
+    assert caught_in(Bug.ForgetsBest) == 4
+    // Hold, then let time pass.
+    assert caught_in(Bug.DropsFinger) == 2
+}

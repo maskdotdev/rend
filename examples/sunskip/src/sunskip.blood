@@ -1,0 +1,97 @@
+namespace sunskip
+
+// A sandpiper runs along the evening beach and hops over crabs. Distances are in 1/16 pixel.
+
+const START: u32 = 400 * 16
+const SAND: u32 = 320 * 16
+const JUMP: u32 = 36
+/// The sandpiper meets a crab between these places and has passed it at the first.
+const PASSED: u32 = 64 * 16
+const REACHED: u32 = 96 * 16
+
+/// `jump` counts ticks since takeoff, 0 on the ground. `crab` is how far the nearest crab has to
+/// go to leave the stage, and `gap` is how far behind it the next one walks.
+@derive(Copy, Eq)
+pub struct Run { jump: u32, sand: u32, crab: u32, gap: u32 }
+
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { rend.frame<Run>(input, mut output) }
+
+@export("rend_step")
+pub fn step(input: [u32], mut output: [u32]) -> u32 { rend.step<Run>(input, mut output) }
+
+impl rend.Game for Run {
+    fn start() -> Self { Run { jump: 0, sand: 0, crab: START, gap: 240 * 16 } }
+
+    fn press(mut a: rend.Arcade<Self>) { if a.game.jump == 0 { a.game.jump = 1 } }
+
+    fn tick(mut a: rend.Arcade<Self>) {
+        let g = a.game
+        let speed = if a.phase == rend.Phase.Over { 0 } else { 36 + std.num.min(a.score, 36) }
+        if g.jump > 0 { g.jump = (g.jump + 1) % JUMP }
+        g.sand = (g.sand + speed) % SAND
+        if a.phase == rend.Phase.Playing {
+            let ahead = g.crab > PASSED
+            if g.crab <= speed {
+                g.crab += g.gap
+                g.gap = (200 + a.tick % 140 * 37 % 140) * 16
+            }
+            g.crab -= speed
+            if ahead && g.crab <= PASSED { a.score += 1 }
+            if g.crab > PASSED && g.crab < REACHED && lift(g) < 14 { a.finish() }
+        }
+        a.game = g
+    }
+
+    fn draw(a: rend.Arcade<Self>, mut to: rend.Screen) {
+        let g = a.game
+        let sand = (g.sand / 16).to_i32()
+        let y = lift(g).to_i32()
+        let age = a.age.to_i32()
+        to.sprite(0, 0, 320, 180, 0, 0)
+        to.sprite(380, 32, 28, 12, 330 - (a.tick / 5 % 380).to_i32(), 26)
+        to.sprite(380, 32, 28, 12, 330 - ((a.tick / 7 + 190) % 380).to_i32(), 48)
+        for x in [-sand, 320 - sand] { to.sprite(0, 180, 320, 28, x, 150) }
+        for at in [g.crab, g.crab + g.gap] {
+            let x = (at / 16).to_i32() - 24
+            to.sprite(320, 164, 20, 6, x + 2, 144)
+            to.sprite(320 + a.tick / 8 % 2 * 24, 32, 24, 20, x, 127)
+        }
+        let over = a.phase == rend.Phase.Over
+        let pose = if over { 3 } else if g.jump > 0 { 2 } else { a.tick / 6 % 2 }
+        to.sprite(320, 164, 20, 6, 58, 144)
+        to.sprite(320 + pose * 32, 0, 32, 32, 52, 115 - y)
+        if g.crab <= PASSED && g.crab > PASSED - 400 { to.sprite(368, 32, 10, 10, 63, 101 - y) }
+
+        to.sprite(360, 140, 40, 12, 8, 6)
+        number(mut to, a.score, 52)
+        to.sprite(320, 140, 40, 12, 214, 6)
+        number(mut to, a.best, 258)
+        if a.phase == rend.Phase.Title { to.sprite(0, 208, 192, 40, 64, 23) }
+        if over { to.sprite(320, 116, 156, 24, 82, 46) }
+        let prompt = match a.phase { .Title => 56, .Playing => 96, .Over => 76 }
+        if over && age < 20 {
+            for x in [75 - age, 75, 75 + age] { to.sprite(368, 32, 10, 10, x, 118 - y - age) }
+        } else if over || a.score == 0 {
+            let bob = (a.tick / 28 % 2).to_i32()
+            to.sprite(320, prompt, 156, 20, 82, 74 + bob)
+        }
+    }
+
+    fn save(g: Self) -> [u32; 8] { [g.jump, g.sand, g.crab, g.gap, 0, 0, 0, 0] }
+
+    fn load(w: [u32]) -> Option<Self> {
+        let possible = w[0] < JUMP && w[1] < SAND && w[2] <= START && w[3] >= 200 * 16 && w[3] < 340 * 16
+        if possible { .Some(Run { jump: w[0], sand: w[1], crab: w[2], gap: w[3] }) } else { .None }
+    }
+}
+
+/// Height above the sand in pixels, 46 at the top of a jump.
+fn lift(g: Run) -> u32 { g.jump * (JUMP - g.jump) / 7 }
+
+/// Draws the digits of `n` from `x` and returns where they end.
+fn number(mut to: rend.Screen, n: u32, x: i32) -> i32 {
+    let last = if n < 10 { x } else { number(mut to, n / 10, x) }
+    to.sprite(320 + n % 10 * 9, 152, 9, 12, last, 6)
+    last + 9
+}

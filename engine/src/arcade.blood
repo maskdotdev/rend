@@ -1,0 +1,247 @@
+namespace rend
+
+// One-button games on a 320 by 180 pixel-art stage, shown at three times that size.
+//
+// A game implements `Game` and exports `frame` and `step`. This file owns the wire format, the
+// button, the loop from title to play to retry, and the scores.
+//
+// Input:  8 request words, then the previous checkpoint. All zeros is a new game.
+// Output: the next checkpoint, 8 result words, then draw packets.
+//
+// Checkpoint words, with 8, 9 and 19 to 31 always zero:
+//   0 schema, 1 tick, 2 score, 3 best score, 4 button held (0 or 1), 5 pointer holding it,
+//   6 phase (0 title, 1 playing, 2 over), 7 ticks in that phase, 10 suspended, 11 to 18 the game's own
+// Result words, with 34, 35, 38 and 39 always zero:
+//   32 packet count, 33 the button went down (0 or 1), 36 and 37 stage size
+
+const ARCADE_ABI: u32 = 2
+const ARCADE_SCHEMA: u32 = 3
+const ARCADE_REQUEST_WORDS: u64 = 40
+const ARCADE_CHECKPOINT_AT: u64 = 8
+const ARCADE_HEADER_WORDS: u64 = 40
+const ARCADE_OUTPUT_WORDS: u64 = 12328
+const ARCADE_GAME_AT: u64 = 11
+const ARCADE_GAME_END: u64 = 19
+
+const ARCADE_TICKS_MAX: u32 = 8
+const ARCADE_ANY_TICK: u32 = 0xffffffff
+const ARCADE_TICK_MAX: u32 = 0xfffffffe
+const ARCADE_AGE_MAX: u32 = 600
+const ARCADE_SCORE_MAX: u32 = 999999
+
+/// A tap this soon after a round ends was meant for that round, so it does not start another.
+const ARCADE_RETRY_AFTER: u32 = 20
+
+const ARCADE_SCALE: u32 = 3
+const ARCADE_REACH: i32 = 1024
+const ARCADE_SPRITE_MAX: u32 = 512
+const ARCADE_SPRITES: u64 = 64
+
+@derive(Copy, Eq)
+pub enum Phase { Title, Playing, Over }
+
+/// A game in progress. `game` holds the current round, `age` counts ticks in this phase up to 600,
+/// and `score` stops at 999999. `best` follows `score` and outlives the round.
+@derive(Copy, Eq)
+pub struct Arcade<G> {
+    game: G, tick: u32 = 0, score: u32 = 0, best: u32 = 0, phase: Phase = Phase.Title, age: u32 = 0,
+    pointer: u32 = 0, suspended: bool = false
+}
+
+/// The rules and the picture of one game. `Self` is a round, and each one begins at `start`.
+pub trait Game {
+    fn start() -> Self
+    /// A sixtieth of a second passed, in any phase.
+    fn tick(mut a: Arcade<Self>)
+    /// The button went down while playing. The tap that starts a round is not reported.
+    fn press(mut a: Arcade<Self>)
+    /// Draws back to front.
+    fn draw(a: Arcade<Self>, mut to: Screen)
+    fn save(g: Self) -> [u32; 8]
+    /// Reads what `save` wrote. `.None` refuses a round that `tick` could not continue.
+    fn load(words: [u32]) -> Option<Self>
+}
+
+/// Ends the round. The next tap starts another.
+pub fn Arcade.finish<G>(mut a: Arcade<G>) { a.enter(Phase.Over) }
+
+/// One frame's sprites, at most 64. One bad sprite, or one too many, refuses the whole frame.
+/// It is far smaller than a `Canvas`, which an interpreter would have to clear every frame.
+pub struct Screen { priv sprites: [Packet; 64], priv count: u64 = 0, priv valid: bool = true }
+
+/// Draws atlas pixels `x`, `y`, `w`, `h` with their top left at `dx`, `dy` on the 320 by 180 stage.
+pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy: i32) {
+    let near = dx >= -ARCADE_REACH && dx <= ARCADE_REACH && dy >= -ARCADE_REACH && dy <= ARCADE_REACH
+    let sized = w >= 1 && w <= ARCADE_SPRITE_MAX && h >= 1 && h <= ARCADE_SPRITE_MAX
+    if s.count >= ARCADE_SPRITES || !near || !sized {
+        s.valid = false
+        return
+    }
+    let scale = ARCADE_SCALE.to_i32()
+    s.sprites[s.count] = Packet {
+        kind: SPRITE, x: (dx * scale + BIAS).to_u32(), y: (dy * scale + BIAS).to_u32(),
+        w: w * ARCADE_SCALE, h: h * ARCADE_SCALE,
+        source_x: x, source_y: y, source_w: w, source_h: h, color: 0xffffffff
+    }
+    s.count += 1
+}
+
+/// The body of a game's `rend_frame` export. Returns 1, or the reason the request was refused:
+/// 2 buffer or ABI, 3 another schema, 4 checkpoint, 5 stale tick, 6 request.
+/// After a refusal, output words 0 to 39 are untouched and the packets are unspecified.
+pub fn frame<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+    let shown = try show_arcade<G>(input, mut output)
+    if shown is .Err(refusal) { refusal.code() } else { 1 }
+}
+
+/// The body of a game's `rend_step` export: `frame` without the drawing. Its output is words 0 to 39.
+pub fn step<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+    let stepped = try step_arcade<G>(input, mut output)
+    if stepped is .Err(refusal) { refusal.code() } else { 1 }
+}
+
+@derive(Copy, Eq)
+priv enum Refusal { Buffer, Incompatible, Checkpoint, Stale, Request }
+
+priv fn Refusal.code(r: Refusal) -> u32 {
+    match r { .Buffer => 2, .Incompatible => 3, .Checkpoint => 4, .Stale => 5, .Request => 6 }
+}
+
+priv fn show_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } {
+    if output.len() != ARCADE_OUTPUT_WORDS { fail .Buffer }
+    let a = restore_arcade<G>(input)?
+    let pressed = a.play(input)
+    let to = Screen { sprites: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
+    G.draw(a, mut to)
+    if !to.valid || to.count == 0 { fail .Buffer }
+    to.write(mut output[ARCADE_HEADER_WORDS..])
+    a.record(pressed, to.count.to_u32(), mut output)
+}
+
+priv fn step_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } {
+    if output.len() != ARCADE_HEADER_WORDS { fail .Buffer }
+    let a = restore_arcade<G>(input)?
+    let pressed = a.play(input)
+    a.record(pressed, 0, mut output)
+}
+
+/// Checks the whole request and reads its checkpoint.
+priv fn restore_arcade<G: Game>(input: [u32]) -> Arcade<G> fails { Refusal } {
+    if input.len() != ARCADE_REQUEST_WORDS || input[0] != ARCADE_ABI { fail .Buffer }
+    let known = input[2] <= 4 || input[2] == 6 || input[2] == 7
+    let touches = input[2] == 1 || input[2] == 2
+    if input[1] > ARCADE_TICKS_MAX || !known || input[7] > 1 || (touches && input[5] == 0) { fail .Request }
+    let a = load_arcade<G>(input[ARCADE_CHECKPOINT_AT..])?
+    if input[6] != ARCADE_ANY_TICK && input[6] != a.tick { fail .Stale }
+    a
+}
+
+priv fn load_arcade<G: Game>(words: [u32]) -> Arcade<G> fails { Refusal } {
+    let used = false
+    for w in words {
+        if w != 0 { used = true }
+    }
+    if !used { return Arcade { game: G.start() } }
+    if words[0] != ARCADE_SCHEMA { fail .Incompatible }
+    for i in ARCADE_GAME_END..words.len() {
+        if words[i] != 0 { fail .Checkpoint }
+    }
+    let phase = match words[6] { 0 => Phase.Title, 1 => Phase.Playing, 2 => Phase.Over, _ => fail .Checkpoint }
+    let counted = words[1] <= ARCADE_TICK_MAX && words[7] <= ARCADE_AGE_MAX && words[7] <= words[1]
+    let scored = words[2] <= words[3] && words[3] <= ARCADE_SCORE_MAX && (phase != Phase.Title || words[2] == 0)
+    let held = words[4] == 1 && words[5] != 0 && words[10] == 0
+    let free = words[4] == 0 && words[5] == 0 && words[10] <= 1
+    if !counted || !scored || !(held || free) || words[8] != 0 || words[9] != 0 { fail .Checkpoint }
+    let own = words[ARCADE_GAME_AT..ARCADE_GAME_END]
+    let .Some(game) = G.load(own) else { fail .Checkpoint }
+    // A word the game ignored would change on the next save.
+    let saved = G.save(game)
+    for i in 0..own.len() {
+        if saved[i] != own[i] { fail .Checkpoint }
+    }
+    Arcade {
+        game, tick: words[1], score: words[2], best: words[3], phase, age: words[7],
+        pointer: words[5], suspended: words[10] == 1
+    }
+}
+
+/// Passes the requested time, then applies the operation. True when the button went down.
+priv fn Arcade.play<G: Game>(mut a: Arcade<G>, input: [u32]) -> bool {
+    for _ in 0..input[1] {
+        a.tick = std.num.min(a.tick, ARCADE_TICK_MAX - 1) + 1
+        a.age = std.num.min(a.age, ARCADE_AGE_MAX - 1) + 1
+        G.tick(mut a)
+        a.tally()
+    }
+    let pointer = input[5]
+    match input[2] {
+        1 => {
+            // The whole window is the button, and the first finger holds it.
+            if a.suspended || a.pointer != 0 { return false }
+            a.pointer = pointer
+            a.push()
+            return true
+        },
+        2 => { if pointer == a.pointer { a.pointer = 0 } },
+        3 => { if pointer == 0 || pointer == a.pointer { a.pointer = 0 } },
+        4 => { a = Arcade { game: G.start(), best: a.best, suspended: a.suspended } },
+        6 => {
+            a.pointer = 0
+            a.suspended = true
+        },
+        7 => { a.suspended = false },
+        _ => {},
+    }
+    false
+}
+
+priv fn Arcade.push<G: Game>(mut a: Arcade<G>) {
+    if a.phase == Phase.Playing {
+        G.press(mut a)
+        a.tally()
+        return
+    }
+    if a.phase == Phase.Over {
+        if a.age < ARCADE_RETRY_AFTER { return }
+        a.game = G.start()
+        a.score = 0
+    }
+    a.enter(Phase.Playing)
+}
+
+priv fn Arcade.enter<G>(mut a: Arcade<G>, phase: Phase) {
+    a.phase = phase
+    a.age = 0
+}
+
+priv fn Arcade.tally<G>(mut a: Arcade<G>) {
+    a.score = std.num.min(a.score, ARCADE_SCORE_MAX)
+    a.best = std.num.max(a.best, a.score)
+}
+
+priv fn Screen.write(s: Screen, mut words: [u32]) {
+    let at: u64 = 0
+    for p in s.sprites[..s.count] {
+        let packet: [u32; 12] = [
+            p.kind, p.x, p.y, p.w, p.h, p.source_x, p.source_y, p.source_w, p.source_h, p.color, p.effect, p.extra,
+        ]
+        for i in 0..packet.len() { words[at + i] = packet[i] }
+        at += PACKET_WORDS
+    }
+}
+
+/// Writes words 0 to 39 last, so a refused drawing changes none of them.
+priv fn Arcade.record<G: Game>(a: Arcade<G>, pressed: bool, count: u32, mut output: [u32]) {
+    let phase: u32 = match a.phase { .Title => 0, .Playing => 1, .Over => 2 }
+    let g = G.save(a.game)
+    let words: [u32; 40] = [
+        ARCADE_SCHEMA, a.tick, a.score, a.best, flag(a.pointer != 0), a.pointer, phase, a.age,
+        0, 0, flag(a.suspended), g[0], g[1], g[2], g[3], g[4],
+        g[5], g[6], g[7], 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        count, flag(pressed), 0, 0, 320 * ARCADE_SCALE, 180 * ARCADE_SCALE, 0, 0,
+    ]
+    for i in 0..words.len() { output[i] = words[i] }
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
