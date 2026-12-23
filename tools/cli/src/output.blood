@@ -2,7 +2,8 @@ namespace driver
 
 @derive(std.Json)
 pub struct ErrorOutput {
-    version: u32 = 1, ok: bool = false, code: str, cursor: u32 = 0, message: str, next: str
+    version: u32 = 1, ok: bool = false, code: str, cursor: u32 = 0, message: str, next: str,
+    @std.Json(omit_empty) failing_seed: Option<u32> = .None
 }
 @derive(std.Json)
 pub struct RecordOutput {
@@ -82,6 +83,14 @@ pub fn problem_message(p: Problem) -> str {
         _ => "Rend couldn't use this case (${p.code})",
     }
     "$reason$at."
+}
+
+fn rejected_trial(seed: u32, rule: targets.Rule, p: Problem) -> ErrorOutput {
+    ErrorOutput {
+        code: p.code.clone(), cursor: p.cursor, failing_seed: .Some(seed),
+        message: "Seed $seed could not finish. ${problem_message(p)}",
+        next: "./rend explore --seed $seed --trials 1 --rule ${rule.label()}"
+    }
 }
 
 pub fn record_text(r: RecordOutput) -> str {

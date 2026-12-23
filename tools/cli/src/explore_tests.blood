@@ -1,7 +1,10 @@
 namespace driver
 
 priv fn explore_problem(rule: targets.Rule, seed: u32, trials: u32) -> str {
-    try { let _ = explore(rule, seed, trials)?; "none" } catch { Problem { code, .. } => code }
+    try { let _ = explore(rule, seed, trials)?; "none" } catch {
+        Problem { code, .. } => code,
+        TrialRefusal { problem, .. } => problem.code,
+    }
 }
 
 priv fn gesture_on(target: u32, twist: Twist, link: Link) -> Gesture {

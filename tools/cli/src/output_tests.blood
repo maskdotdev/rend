@@ -354,3 +354,12 @@ test "saving never replaces a file" {
         assert std.sys.Fs.read_text("a.rendcase")? == "first"
     }
 }
+
+test "a refused trial preserves even seed zero in a one-trial rerun" {
+    let err = rejected_trial(0, .Faulty, Problem { code: "bad_reply", cursor: 17 })
+    let out = std.json.decode<ErrorOutput>(std.json.encode(err))?
+    assert !out.ok && out.code == "bad_reply" && out.cursor == 17
+    assert out.failing_seed == .Some(0)
+    assert out.message.contains("Seed 0") && out.message.contains("17")
+    assert out.next == "./rend explore --seed 0 --trials 1 --rule faulty"
+}

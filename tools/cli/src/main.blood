@@ -18,6 +18,8 @@ pub fn run_cli(args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clo
     } catch {
         Refusal { code, message, next } =>
             report_error(asks_for_json(args), ErrorOutput { code, message, next }),
+        TrialRefusal { seed, rule, problem } =>
+            report_error(asks_for_json(args), rejected_trial(seed, rule, problem)),
         Problem { code, cursor } => {
             let p = Problem { code, cursor }
             let next = if p.code == "out_of_range" { "./rend --help" } else { "./rend record matching new.rendcase" }
@@ -41,7 +43,7 @@ priv fn report_error(json: bool, e: ErrorOutput) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-priv fn answer_call(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_call(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem, TrialRefusal } {
     match call.verb {
         .Help | .Play | .Bench => {
             let text = if call.json { json_line(help_output()) } else { help_text(call.topic) }
@@ -157,7 +159,7 @@ priv fn is_planted_recovery(r: Report) -> bool {
         r.before == 1 && r.after == 2 && r.withheld == 1
 }
 
-priv fn answer_explore(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem } {
+priv fn answer_explore(call: Invocation) -> Answer needs { std.sys.Fs } fails { Refusal, Problem, TrialRefusal } {
     let found = explore(call.rule, call.seed, call.trials)?
     let out = explore_output(call.rule, found, call.file)?
     if !out.file.is_empty() && found.failure is .Some(tape) {
