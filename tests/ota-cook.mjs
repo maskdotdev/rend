@@ -1,6 +1,7 @@
 // node --test tests/ota-cook.mjs
-// The real launcher and game sources run against a stub compiler, which returns the
-// rules it was given. Set REND_REAL_BUILD=1 to also build and play every example.
+// The real launcher and game sources run against a stub compiler. Its module holds the
+// rules it was given and, like a real one, a debug name that changes with every build.
+// Set REND_REAL_BUILD=1 to also build and play every example.
 import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createGame } from '../platform/web/game.mjs'
 import { cook } from '../tools/ota/cook.mjs'
+import { withoutNames } from '../tools/ota/wasm.mjs'
 
 const repo = fileURLToPath(new URL('..', import.meta.url))
 const home = 'examples/wispwake/'
@@ -26,7 +28,15 @@ esac
 echo "$PWD" >>"$home/builds"
 if [ -f "$home/hook" ]; then . "$home/hook"; fi
 for output; do :; done
-{ printf '\\0asm\\1\\0\\0\\0'; cat ${home}src/rules.blood ${home}src/frame.blood; } >"$output"
+set -- ${home}src/rules.blood ${home}src/frame.blood
+size=$(($(cat "$@" | wc -c) + 8))
+size=$(printf '\\\\%03o' $((size & 127 | 128)) $((size >> 7 & 127 | 128)) $((size >> 14)))
+{
+  printf '\\0asm\\1\\0\\0\\0'
+  printf "\\\\0$size\\\\7sources"
+  cat "$@"
+  printf '\\0\\40\\4name\\0\\31\\30.blood-link-%08d.tmp' $$
+} >"$output"
 `
 
 function png(width, height, tag) {
@@ -80,6 +90,8 @@ async function stamps(root) {
 
 const text = bytes => Buffer.from(bytes).toString('latin1')
 const same = (bytes, file) => assert.ok(Buffer.from(bytes).equals(file))
+const custom = (game, name) => WebAssembly.Module.customSections(new WebAssembly.Module(game), name).map(text)
+const sources = game => custom(game, 'sources')[0]
 
 test('cooks every example without touching the checkout', async t => {
   const p = await project(t)
@@ -103,13 +115,13 @@ test('cooks every example without touching the checkout', async t => {
     assert.deepEqual(JSON.parse(text(files.material)), { water: 1.05, glow: 1.3, exposure: 1, hue: 0 })
   }
 
-  const original = text(source.files.game)
+  const original = sources(source.files.game)
   const richer = original.replace('points_per_hit() -> u32 { 100 }', 'points_per_hit() -> u32 { 250 }')
   assert.notEqual(richer, original)
-  assert.equal(text(aurora.files.game), original)
-  assert.equal(text(bonus.files.game), richer)
-  assert.equal(text(broken.files.game), richer.replace('if words[0] != SCHEMA { fail', 'if used { fail'))
-  assert.notEqual(text(broken.files.game), richer)
+  assert.deepEqual(aurora.files.game, source.files.game)
+  assert.equal(sources(bonus.files.game), richer)
+  assert.equal(sources(broken.files.game), richer.replace('if words[0] != SCHEMA { fail', 'if used { fail'))
+  assert.notEqual(sources(broken.files.game), richer)
   assert.deepEqual(lights.files, bonus.files)
   for (const { capabilities } of [source, aurora, bonus, broken]) {
     assert.deepEqual(capabilities, ['material', 'sprites', 'wasm'])
@@ -124,6 +136,66 @@ test('cooks every example without touching the checkout', async t => {
   assert.deepEqual(await p.builds(), [], 'a later cook reuses compiled games')
 })
 
+test('a lost cache gives the same package', async t => {
+  const p = await project(t)
+  const objects = join(p.cache, 'objects')
+  const build = async () => {
+    const cooked = await p.cook()
+    const [file] = (await readdir(objects)).filter(name => /^[^.]+\.wasm$/.test(name))
+    return { cooked, object: await readFile(join(objects, file)) }
+  }
+  const first = await build()
+  await rm(p.cache, { recursive: true })
+  const second = await build()
+  assert.equal((await p.builds()).length, 2)
+  assert.notDeepEqual(first.object, second.object, 'the compiler output differs')
+  assert.deepEqual(first.cooked, second.cooked)
+  assert.equal(custom(second.object, 'name').length, 1, 'the cached object keeps its names')
+  assert.equal(custom(second.cooked.files.game, 'name').length, 0)
+})
+
+const header = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
+const section = (id, ...body) => [id, body.length, ...body]
+const named = (name, ...data) => section(0, name.length, ...Buffer.from(name), ...data)
+
+test('removes only the name sections', () => {
+  const debug = named('name', 0, 2, 1, 0x61)
+  const padded = [0, 0x85, 0x80, 0x80, 0x80, 0, 4, ...Buffer.from('name')]
+  const parts = [
+    header, debug,
+    named('names', 1), named('nam', 0x65), named('', ...debug),
+    section(1, 1, 0x60, 0, 1, 0x7f), padded,
+    [3, 0x82, 0x80, 0, 1, 0], // a padded size is kept as written
+    section(5, 1, 0, 1),
+    section(7, 1, 4, ...Buffer.from('name'), 0, 0),
+    section(10, 1, 4, 0, 0x41, 7, 0x0b),
+    section(11, 1, 0, 0x41, 0, 0x0b, debug.length, ...debug),
+    named('producers', 0), debug,
+  ]
+  const input = Uint8Array.from(parts.flat()), before = input.slice()
+  const output = withoutNames(input)
+  assert.deepEqual(output, Uint8Array.from(parts.filter(part => part !== debug && part !== padded).flat()))
+  assert.deepEqual(input, before)
+  assert.deepEqual(withoutNames(output), output)
+  assert.equal(new WebAssembly.Instance(new WebAssembly.Module(output)).exports.name(), 7)
+})
+
+test('refuses a damaged module', () => {
+  for (const [bytes, message] of [
+    [header.slice(0, 7), 'The game is not a WebAssembly 1 module'],
+    [[...header.slice(0, 4), 2, 0, 0, 0], 'The game is not a WebAssembly 1 module'],
+    [[...header, 0], 'The WebAssembly size at byte 9 is cut off'],
+    [[...header, 1, 0x80], 'The WebAssembly size at byte 9 is cut off'],
+    [[...header, 0, 0, 4], 'The WebAssembly size at byte 10 is cut off'],
+    [[...header, 0, 1, 0x80, 0], 'The WebAssembly size at byte 10 is cut off'],
+    [[...header, 1, 0xff, 0xff, 0xff, 0xff, 0x1f], 'The WebAssembly size at byte 9 does not fit in 32 bits'],
+    [[...header, 1, 0x80, 0x80, 0x80, 0x80, 0x80, 0], 'The WebAssembly size at byte 9 does not fit in 32 bits'],
+    [[...header, 1, 0xff, 0xff, 0xff, 0xff, 0x0f], 'The WebAssembly size at byte 9 is 4294967295, but only 0 bytes remain'],
+    [[...header, 0, 4, 4, ...Buffer.from('name')], 'The WebAssembly size at byte 10 is 4, but only 3 bytes remain'],
+    [[...header, ...section(99)], 'The game is not a valid WebAssembly module'],
+  ]) assert.throws(() => withoutNames(Uint8Array.from(bytes)), { message })
+})
+
 test('starts again after a save, then gives up', async t => {
   const p = await project(t)
   // A linked file, a copied one, and a copied one saved halfway.
@@ -133,7 +205,7 @@ test('starts again after a save, then gives up', async t => {
     const { files, shaders } = await p.cook('bonus')
     assert.equal((await p.builds()).length, 2, file)
     const current = text(await p.read(file)).replace('{ 100 }', '{ 250 }')
-    assert.ok(file === shader ? text(shaders.frag) === current : text(files.game).includes(current))
+    assert.ok(file === shader ? text(shaders.frag) === current : sources(files.game).includes(current))
   }
   await p.hook(`echo '// again' >>"$home/my checkout/${rules}"`)
   await assert.rejects(p.cook(), { code: 'STALE_BUILD', message: 'Could not cook source: Sources changed during the build' })
@@ -177,7 +249,8 @@ function request(state = [], [op, x, y, pointer] = [0, 0, 0, 0]) {
 
 test('builds and plays every example with Blood', { skip: !process.env.REND_REAL_BUILD }, async t => {
   const cache = await mkdtemp(join(tmpdir(), 'rend cook real '))
-  t.after(() => rm(cache, { recursive: true, force: true }))
+  const other = await mkdtemp(join(tmpdir(), 'rend cook again '))
+  t.after(() => Promise.all([cache, other].map(path => rm(path, { recursive: true, force: true }))))
   const cooked = {}
   for (const name of names) {
     const start = performance.now()
@@ -185,6 +258,8 @@ test('builds and plays every example with Blood', { skip: !process.env.REND_REAL
     t.diagnostic(`${name}: ${Math.round(performance.now() - start)} ms`)
   }
   assert.deepEqual(cooked.aurora.files.game, cooked.source.files.game)
+  assert.deepEqual(await cook(repo, other), cooked.source, 'a second cold build gives the same bytes')
+  assert.equal(custom(cooked.source.files.game, 'name').length, 0)
   assert.deepEqual(cooked.lights.files, cooked.bonus.files)
   same(cooked.aurora.files.lake, await readFile(join(repo, home, 'updates/aurora.png')))
 

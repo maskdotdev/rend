@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createBuilder } from '../preview/build.mjs'
 import { gameProfile } from '../preview/game-profile.mjs'
+import { withoutNames } from './wasm.mjs'
 
 const TRIES = 3
 const game = gameProfile('wispwake')
@@ -39,7 +40,8 @@ let last = Promise.resolve()
 /**
  * Builds one example. `root` is the checkout and is only read. `cache` is a private
  * directory that keeps compiled objects between calls. Give each process its own.
- * Returns the exact bytes of each file and the sorted capabilities the package needs.
+ * Returns the bytes of each file and the sorted capabilities the package needs. The game
+ * loses its debug names, which change with every build.
  */
 export async function cook(root, cache, example = 'source') {
   if (!Object.hasOwn(EXAMPLES, example)) {
@@ -95,7 +97,7 @@ async function build(root, cache, art, edits) {
       `${names.game}.wasm`, `${names.lake}.png`, `${names.atlas}.png`, `${names.vert}.vert`, `${names.frag}.frag`,
     ].map(object))
     return {
-      files: { game: wasm, lake, atlas, material: new Uint8Array(before.get(game.material)) },
+      files: { game: withoutNames(wasm), lake, atlas, material: new Uint8Array(before.get(game.material)) },
       shaders: { vert, frag },
     }
   } finally {
