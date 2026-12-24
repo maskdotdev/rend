@@ -1,0 +1,402 @@
+namespace riftfall
+
+// The rules a player can rely on, checked through `reset`, `tick` and `profile`.
+//
+// RouteState predicts which menu each key opens. Check every reachable edge against the game.
+
+/// A profile with 60 shards can pay for Glassfang (kit 1), but not Hearthguard (kit 2).
+priv const CONTRACT_BANK: u32 = 60
+
+priv fn contract_state(seed: u32, word: u32) -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(WORDS)
+    for _ in 0..WORDS { s.push(0) }
+    assert reset(seed, word, mut s) == 1
+    s
+}
+
+priv fn contract_begin(word: u32, mut s: [u32]) { assert reset(7, word, mut s) == 1 }
+
+priv fn contract_ticks(count: u32, keys: u32, mut s: [u32]) {
+    for _ in 0..count { assert tick(keys, 480, 300, mut s) == 1 }
+}
+
+/// Releases everything for one tick, then presses.
+priv fn contract_press(keys: u32, mut s: [u32]) {
+    contract_ticks(1, 0, mut s)
+    contract_ticks(1, keys, mut s)
+}
+
+priv fn contract_run(seed: u32, word: u32) -> Vec<u32> {
+    let s = contract_state(seed, word)
+    contract_ticks(1, ENTER, mut s)
+    assert s[MODE] == PLAY && s[ALIVE] > 0
+    s
+}
+
+priv fn contract_slay(from: u32, mut s: [u32]) {
+    for i in from..s[LIMIT] { wound(mut s, foe(i), 1000000, 0) }
+}
+
+/// Fells every wave as it arrives, until the chamber ends.
+priv fn contract_clear(mut s: [u32]) {
+    for _ in 0..1200u32 {
+        if s[MODE] != PLAY { return }
+        contract_slay(0, mut s)
+        contract_ticks(1, 0, mut s)
+    }
+    assert s[MODE] != PLAY
+}
+
+/// One tough, dazed foe east of the hero.
+priv fn contract_duel(gap: u32) -> Vec<u32> {
+    let s = contract_run(7, 0)
+    contract_slay(1, mut s)
+    let u = foe(0)
+    s[u + EX] = s[HX] + gap
+    s[u + EY] = s[HY]
+    s[u + KIND] = 0
+    s[u + LIFE] = 500
+    s[u + VITALS] = 500
+    s[u + WIND] = 0
+    s[u + CLOCK] = 600
+    s[u + STUN] = 90
+    s
+}
+
+@overflow(wrap)
+priv fn contract_noise(x: u32) -> u32 { x * 1664525 + 1013904223 }
+
+test "bad calls are refused and change nothing" {
+    let short: [u32; 8] = [7; 8]
+    assert reset(1, 0, mut short) == 0
+    assert short == [7; 8]
+    let s = contract_run(7, 0)
+    let before = s.clone()
+    assert tick(262144, 0, 0, mut s) == 0
+    assert tick(0, 960, 0, mut s) == 0
+    assert tick(0, 0, 540, mut s) == 0
+    assert s == before
+}
+
+test "running is steady, opposite keys cancel and walls hold" {
+    let s = contract_run(7, 0)
+    contract_slay(0, mut s)
+    contract_ticks(10, RIGHT, mut s)
+    assert s[HX] == 520 && s[HY] == 243 && s[FACING] == 0
+    contract_ticks(1, LEFT | RIGHT, mut s)
+    assert s[HX] == 520 && s[TRAVEL] == 0
+    contract_ticks(6, RIGHT | DOWN, mut s)
+    assert s[HX] == 537 && s[HY] == 260
+    s[HX] = 880
+    contract_ticks(3, RIGHT, mut s)
+    assert s[HX] == 884
+}
+
+test "a dash covers its distance unharmed and must recharge" {
+    let s = contract_run(7, 0)
+    contract_slay(0, mut s)
+    contract_ticks(1, EVADE | RIGHT, mut s)
+    assert s[DASH] == 7 && s[DASH_CD] == dash_wait(s)
+    hurt(mut s, 20)
+    assert s[HP] == s[MAX_HP]
+    contract_ticks(7, EVADE | RIGHT, mut s)
+    assert s[DASH] == 0 && s[HX] == 592
+    contract_press(EVADE | RIGHT, mut s)
+    assert s[DASH] == 0
+    s[DASH_CD] = 1
+    contract_press(EVADE | RIGHT, mut s)
+    assert s[DASH] == 7
+}
+
+test "a held blade waits for its cooldown and ends in a heavy third blow" {
+    let s = contract_duel(60)
+    let life = foe(0) + LIFE
+    contract_ticks(1, STRIKE, mut s)
+    assert s[life] == 480 && s[COMBO] == 1 && s[SLASH_CD] == blade_wait(s)
+    assert (s[CUES] & SWISH) != 0 && (s[CUES] & HIT) != 0
+    contract_ticks(17, STRIKE, mut s)
+    assert s[life] == 480
+    contract_ticks(1, STRIKE, mut s)
+    assert s[life] == 460 && s[COMBO] == 2
+    contract_ticks(18, STRIKE, mut s)
+    assert s[life] == 430 && s[COMBO] == 3
+}
+
+test "a nova spends all focus and an empty lantern refuses" {
+    let s = contract_duel(150)
+    contract_ticks(1, FLARE, mut s)
+    assert s[foe(0) + LIFE] == 440 && s[FOCUS] == 0 && s[NOVA] > 0
+    contract_press(FLARE, mut s)
+    assert (s[CUES] & DENY) != 0 && s[foe(0) + LIFE] == 440
+}
+
+test "enemies reach an idle hero, whose wound gives brief safety and wakes thorns" {
+    let s = contract_run(7, 0)
+    for _ in 0..1800u32 {
+        if s[HP] < s[MAX_HP] { break }
+        contract_ticks(1, 0, mut s)
+    }
+    assert s[HP] < s[MAX_HP] && s[HURT] > 0 && s[IFRAME] > 0 && (s[CUES] & DAMAGE) != 0
+    let duel = contract_duel(60)
+    duel[UP + THORN] = 1
+    hurt(mut duel, 20)
+    hurt(mut duel, 20)
+    assert duel[HP] == 80 && duel[foe(0) + LIFE] == 485
+}
+
+test "losing focus freezes the battle until the player resumes" {
+    let s = contract_run(7, 0)
+    contract_ticks(20, RIGHT, mut s)
+    contract_ticks(1, BLUR, mut s)
+    assert s[MODE] == PAUSE
+    let frozen = s.clone()
+    contract_ticks(30, BLUR | STORM, mut s)
+    assert s[MODE] == PAUSE && s[TIME] == frozen[TIME]
+    for i in HX..WORDS { assert s[i] == frozen[i] }
+    // Resuming while still blurred pauses again before any combat.
+    contract_ticks(2, ENTER | BLUR, mut s)
+    assert s[MODE] == PAUSE && s[TIME] == frozen[TIME]
+    contract_press(ENTER, mut s)
+    assert s[MODE] == PLAY && s[TIME] == frozen[TIME]
+    contract_ticks(1, 0, mut s)
+    assert s[TIME] == frozen[TIME] + 1
+}
+
+test "generated drafts offer three different boons with room to grow" {
+    let noise: u32 = 0x2f19
+    for seed in 1..13u32 {
+        noise = contract_noise(noise)
+        let s = contract_run(seed, 0)
+        for boon in 0..12u32 {
+            // Three boons always stay open.
+            let full = boon % 4 != seed % 4 && ((noise >> (8 + boon)) & 1) == 1
+            s[UP + boon.to_u64()] = if full { 3 } else { 0 }
+        }
+        contract_clear(mut s)
+        assert s[MODE] == DRAFT
+        for slot in 0..3u64 {
+            let boon = s[CHOICES + slot]
+            assert boon < 12 && s[UP + boon.to_u64()] < 3
+            for earlier in 0..slot { assert s[CHOICES + earlier] != boon }
+        }
+        let chosen = UP + s[CHOICES + 1].to_u64()
+        contract_ticks(1, STRIKE, mut s) // a last swing picks nothing
+        assert s[MODE] == DRAFT && s[chosen] == 0
+        contract_ticks(1, TWO, mut s)
+        assert s[MODE] == PLAY && s[ROOM] == 1 && s[chosen] == 1
+    }
+}
+
+test "five chambers lead to one payout that the next run keeps" {
+    let s = contract_run(11, CONTRACT_BANK)
+    let seen: [bool; 6] = [false; 6]
+    for room in 0..5u32 {
+        assert s[MODE] == PLAY && s[ROOM] == room && !seen[s[ARENA].to_u64()]
+        seen[s[ARENA].to_u64()] = true
+        contract_clear(mut s)
+        if room < 4 {
+            assert s[MODE] == DRAFT
+            contract_ticks(1, ONE, mut s)
+        }
+    }
+    let bank = CONTRACT_BANK + s[SHARDS]
+    contract_ticks(30, 0, mut s)
+    assert s[MODE] == WIN && s[WON] == 1 && s[BANK] == bank
+    contract_ticks(1, RESET, mut s)
+    assert s[MODE] == PLAY && s[ROOM] == 0 && s[SHARDS] == 0 && s[BANK] == bank
+    for boon in 0..12u64 { assert s[UP + boon] == 0 }
+}
+
+test "death pays the run, and retry and reload keep the profile" {
+    let s = contract_run(7, CONTRACT_BANK | (1 << 20))
+    assert s[KIT] == 1 && s[HP] == 85
+    s[SHARDS] = 9
+    s[UP + EDGE] = 2
+    s[HP] = 1
+    for _ in 0..1800u32 {
+        if s[MODE] != PLAY { break }
+        contract_ticks(1, 0, mut s)
+    }
+    assert s[MODE] == LOSS && s[BANK] == CONTRACT_BANK + 9
+    contract_ticks(1, RESET, mut s)
+    assert s[MODE] == PLAY && s[HP] == 85 && s[SHARDS] == 0 && s[UP + EDGE] == 0
+    let saved = profile(s)
+    assert saved == ((CONTRACT_BANK + 9) | (1 << 20))
+    assert profile(contract_state(99, saved)) == saved
+}
+
+test "a thousand foes arrive at once, take one nova and can all be beaten" {
+    let s = contract_state(5, 0)
+    contract_ticks(1, STORM, mut s)
+    assert s[BREACH] == 1 && s[ALIVE] == CAP && s[LIMIT] == CAP
+    for i in 0..CAP {
+        assert s[foe(i) + LIFE] > 0
+        s[foe(i) + EX] = s[HX] + 20
+        s[foe(i) + EY] = s[HY]
+    }
+    contract_ticks(1, FLARE, mut s)
+    assert s[TOTAL_HITS] == CAP && s[KILLS] + s[ALIVE] == CAP && s[HP] == s[MAX_HP]
+    contract_clear(mut s)
+    assert s[MODE] == WIN && s[KILLS] == CAP && s[BANK] == s[SHARDS]
+}
+
+test "generated profiles load safely and survive a round trip" {
+    let word: u32 = 0x9d31
+    let price: [u32; 3] = [0, 60, 160]
+    for case in 0..24u32 {
+        word = contract_noise(word)
+        // Every other case has a small bank, near the prices.
+        let s = contract_state(case, if case % 2 == 0 { word & 0xf000ff } else { word })
+        assert s[BANK] <= 999999 && s[KIT] < 3 && s[BANK] >= price[s[KIT].to_u64()]
+        let saved = profile(s)
+        assert reset(case, saved, mut s) == 1
+        assert profile(s) == saved
+    }
+}
+
+/// Plays generated keys and checks the rules of the arena after every tick.
+priv fn contract_script(seed: u32) -> Vec<u32> {
+    let s = contract_run(seed, 0)
+    let noise = seed
+    let keys: u32 = 0
+    for step in 0..300u32 {
+        if step % 5 == 0 {
+            noise = contract_noise(noise)
+            keys = (noise >> 8) & 127
+            if step >= 100 && (noise >> 20) % 16 == 0 { keys = keys | BACK }
+        }
+        contract_ticks(1, keys, mut s)
+        assert s[HP] <= s[MAX_HP] && s[FOCUS] <= 100 && s[COMBO] <= 3 && s[LIMIT] <= CAP
+        let living: u32 = 0
+        for i in 0..s[LIMIT] { if s[foe(i) + LIFE] > 0 { living += 1 } }
+        assert living == s[ALIVE]
+        if s[MODE] == PLAY {
+            assert s[HP] > 0 && s[HX] >= 76 && s[HX] <= 884 && s[HY] >= 24 && s[HY] <= 462
+        }
+    }
+    s
+}
+
+test "generated play keeps the arena rules and replays exactly" {
+    for seed in 1..5u32 { assert contract_script(seed * 7919) == contract_script(seed * 7919) }
+}
+
+// ---- Every route through the title, armory, guide, battle and pause ----
+
+@derive(Copy, Eq, Hash)
+priv struct RouteState { mode: u32, option: u32, kit: u32, breach: u32 }
+
+@derive(Copy, Eq)
+priv enum RouteKey { Previous, Next, Confirm, Back, Blur, Storm, Restart, Third }
+
+@derive(Copy)
+priv struct RouteRules {}
+
+priv fn RouteState.open(mut b: RouteState, mode: u32, breach: u32) {
+    b.mode = mode
+    b.breach = breach
+    b.option = if mode == ARMORY { b.kit } else { 0 }
+}
+
+priv fn RouteState.press(mut b: RouteState, key: RouteKey) {
+    let yes = key == RouteKey.Confirm
+    let back = key == RouteKey.Back
+    let size: u32 = if b.mode == HOME { 4 } else if b.mode == ARMORY { 3 } else if b.mode == PAUSE { 2 } else { 0 }
+    if size > 0 && key == RouteKey.Previous {
+        b.option = (b.option + size - 1) % size
+    } else if size > 0 && key == RouteKey.Next {
+        b.option = (b.option + 1) % size
+    } else if b.mode == HOME {
+        if key == RouteKey.Storm || (yes && b.option == 3) {
+            b.open(PLAY, 1)
+        } else if yes {
+            b.open(if b.option == 0 { PLAY } else if b.option == 1 { ARMORY } else { GUIDE }, 0)
+        }
+    } else if b.mode == ARMORY {
+        if key == RouteKey.Third { b.option = 2 }
+        if yes && b.option < 2 { b.kit = b.option }
+        if back { b.open(HOME, 0) }
+    } else if b.mode == GUIDE {
+        if yes || back { b.open(HOME, 0) }
+    } else if b.mode == PLAY {
+        if back || key == RouteKey.Blur { b.open(PAUSE, b.breach) }
+    } else if yes && b.option == 1 {
+        b.open(HOME, 0)
+    } else if yes || back || key == RouteKey.Restart {
+        b.open(PLAY, b.breach)
+    }
+}
+
+impl verify.Model<RouteState, RouteKey> for RouteRules {
+    fn init(_r: Self, mut out: Vec<RouteState>) { out.push(RouteState { mode: HOME, option: 0, kit: 0, breach: 0 }) }
+    fn actions(_r: Self, _b: RouteState, mut out: Vec<RouteKey>) {
+        for key in [RouteKey.Previous, RouteKey.Next, RouteKey.Confirm, RouteKey.Back,
+            RouteKey.Blur, RouteKey.Storm, RouteKey.Restart, RouteKey.Third] { out.push(key) }
+    }
+    fn step(_r: Self, b: RouteState, key: RouteKey) -> Option<RouteState> {
+        let next = b
+        next.press(key)
+        .Some(next)
+    }
+}
+
+priv fn route_bit(key: RouteKey) -> u32 {
+    match key {
+        .Previous => LEFT, .Next => RIGHT, .Confirm => ENTER, .Back => BACK,
+        .Blur => BLUR, .Storm => STORM, .Restart => RESET, .Third => THREE,
+    }
+}
+
+impl verify.Named<RouteKey> for RouteRules {
+    fn action_name(_r: Self, key: RouteKey) -> str { "press key ${route_bit(key)}" }
+}
+
+/// The battle is left out. A restored run starts afresh, which must not matter to navigation.
+@derive(Eq)
+priv struct RouteSave { mode: u32, option: u32, kit: u32, breach: u32 }
+
+priv struct RouteHost { state: Vec<u32>, code: u32, cues: u32 }
+
+impl verify.Sut<RouteSave, RouteKey> for RouteHost {
+    fn reset(mut sut: Self) { contract_begin(CONTRACT_BANK, mut sut.state) }
+    fn apply(mut sut: Self, key: RouteKey) fails { verify.Refused } {
+        sut.code = tick(route_bit(key), 480, 300, mut sut.state)
+        sut.cues = sut.state[CUES]
+        contract_ticks(1, 0, mut sut.state)
+    }
+    fn observe(sut: Self) -> RouteSave { verify.Snapshot.save(sut) }
+}
+
+impl verify.Snapshot<RouteSave> for RouteHost {
+    fn save(sut: Self) -> RouteSave {
+        RouteSave { mode: sut.state[MODE], option: sut.state[HIGHLIGHT], kit: sut.state[KIT], breach: sut.state[BREACH] }
+    }
+    fn restore(mut sut: Self, move snap: RouteSave) {
+        contract_begin(CONTRACT_BANK | (snap.kit << 20), mut sut.state)
+        if snap.mode == PLAY || snap.mode == PAUSE { launch(mut sut.state, snap.breach == 1) }
+        sut.state[MODE] = snap.mode
+        sut.state[HIGHLIGHT] = snap.option
+        sut.state[BREACH] = snap.breach
+    }
+}
+
+/// Outside a run, the kind of the last one means nothing.
+priv fn route_project(save: RouteSave) -> RouteState {
+    let running = save.mode == PLAY || save.mode == PAUSE
+    RouteState { mode: save.mode, option: save.option, kit: save.kit, breach: if running { save.breach } else { 0 } }
+}
+
+/// Only the locked kit is refused, and no route changes the bank.
+priv fn route_answered(b: RouteState, key: RouteKey, h: RouteHost) -> bool {
+    let locked = b.mode == ARMORY && (key == RouteKey.Third || (key == RouteKey.Confirm && b.option == 2))
+    h.code == 1 && ((h.cues & DENY) != 0) == locked && h.state[BANK] == CONTRACT_BANK
+}
+
+test "every reachable menu route matches the live game" {
+    let spec = verify.spec<RouteRules, RouteState, RouteKey>(RouteRules {})
+    let space = spec.explore(.{ name: "menu routes" })
+    // Two kits: 4 title, 3 armory, 1 guide, 2 battle and 4 pause states each.
+    assert space.is_exhausted() && space.states_len() == 28
+    let real = RouteHost { state: contract_state(7, CONTRACT_BANK), code: 1, cues: 0 }
+    spec.refine_out(space, mut real, .{ name: "menu routes" }, route_project, route_answered)
+}

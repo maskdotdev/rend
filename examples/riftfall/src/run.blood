@@ -46,7 +46,9 @@ priv const PICK_NONE: u32 = 99
 // ---- Host interface ----
 
 @export("rf_reset")
-pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+pub fn export_reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }
+
+fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
     if s.len() != WORDS { return 0 }
     for i in 0..WORDS { s[i] = 0 }
     s[SEED] = seed
@@ -58,7 +60,9 @@ pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
 }
 
 @export("rf_tick")
-pub fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+pub fn export_tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 { tick(keys, px, py, mut s) }
+
+fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
     if keys > KEYS_MAX || px >= SCREEN_W || py >= SCREEN_H || !state_valid(s) { return 0 }
     let pressed = keys & (keys ^ s[HELD])
     s[HELD] = keys
@@ -81,7 +85,9 @@ pub fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
 }
 
 @export("rf_profile")
-pub fn profile(s: [u32]) -> u32 {
+pub fn export_profile(s: [u32]) -> u32 { profile(s) }
+
+fn profile(s: [u32]) -> u32 {
     if s.len() != WORDS { return 0 }
     pack_profile(s)
 }
