@@ -1,0 +1,381 @@
+namespace riftfall
+
+// A headless player. It reads the same state a person sees and answers with one tick of ordinary keys.
+//
+// Each combat tick makes one pass over the foes. It scores nine moves, eight directions or standing
+// still, by whether every telegraphed impact can still be walked out of, then by how well the move
+// keeps the closest foe at sword range. A dodge is weighed only when walking is too slow or a dash pays.
+
+priv const SCOUT_WAIT: u32 = 0
+priv const SCOUT_MELEE: u32 = 2
+priv const SCOUT_KITER: u32 = 3
+priv const SCOUT_BREACH: u32 = 4
+
+/// Moves follow FACING, clockwise from east, and the last one stands still.
+priv const SCOUT_STAY: u64 = 8
+priv const SCOUT_MOVES: u64 = 9
+/// Direction vectors in eighths of a pixel.
+priv const SCOUT_UNIT_X: [i32; 9] = [8, 6, 0, -6, -8, -6, 0, 6, 0]
+priv const SCOUT_UNIT_Y: [i32; 9] = [0, 6, 8, 6, 0, -6, -8, -6, 0]
+
+priv const SCOUT_SPEED: u32 = 4 // walking pixels per tick
+priv const SCOUT_LOOK: u32 = 6 // ticks a move is imagined ahead
+priv const SCOUT_STRIDE: u32 = 24 // pixels walked in that time
+priv const SCOUT_LEAP: u32 = 112 // pixels in one dodge
+priv const SCOUT_LEAP_TICKS: u32 = 8
+priv const SCOUT_COVER: u32 = 6 // impacts this soon land during a dodge's iframes
+priv const SCOUT_LAST_CALL: u32 = 4 // dodge an inescapable impact at this many ticks
+priv const SCOUT_MARGIN: u32 = 10 // extra distance kept from an impact
+
+priv const SCOUT_BURST: u32 = 172 // just inside the lantern's radius
+priv const SCOUT_ELBOW: u32 = 70 // a landing this close to a foe is crowded
+priv const SCOUT_PACK: u32 = 4 // foes in sword range that count as a crowd
+priv const SCOUT_WALL: u32 = 36 // walls closer than this limit the next escape
+priv const SCOUT_RUSH: u32 = 190 // reckless players dodge across larger gaps
+priv const SCOUT_UNSEEN: u32 = 1000000 // squared distance beyond any foe
+priv const SCOUT_HUGE: i32 = 1000000000
+
+priv const SCOUT_WEST: u32 = 76
+priv const SCOUT_EAST: u32 = 884
+priv const SCOUT_NORTH: u32 = 24
+priv const SCOUT_SOUTH: u32 = 462
+priv const SCOUT_MIDDLE_X: u32 = 480
+priv const SCOUT_MIDDLE_Y: u32 = 243
+
+// Boon values by upgrade id, from IRON to THORN.
+priv const SCOUT_STEADY_BOONS: [u32; 12] = [90, 84, 88, 66, 48, 54, 62, 64, 86, 38, 76, 34]
+priv const SCOUT_MELEE_BOONS: [u32; 12] = [92, 70, 90, 72, 60, 30, 50, 58, 80, 66, 88, 74]
+priv const SCOUT_KITER_BOONS: [u32; 12] = [84, 94, 88, 68, 66, 74, 64, 62, 80, 58, 70, 20]
+
+/// How a policy likes to fight.
+@derive(Copy)
+priv struct ScoutStyle {
+    gap: u32, // preferred distance to the closest foe
+    slack: u32, // spare ticks wanted when leaving an impact
+    group: u32, // foes worth a lantern burst
+    shy: i32, // how strongly crowds push it away
+    rush: bool, // dodges toward distant foes
+}
+
+/// What one pass over the foes found.
+@derive(Copy)
+priv struct ScoutView {
+    found: bool,
+    x: u32, // closest foe, or the middle of an empty room
+    y: u32,
+    gap: u32,
+    near: u32, // foes inside a lantern burst
+    lord: bool, // the Phase Lord is one of them
+    pack: u32, // foes in sword range
+    pull_x: i32, // average offset to that pack
+    pull_y: i32,
+}
+
+/// Keys for the next tick, for a cursor at 0,0. Policies: 0 waits, 1 competent, 2 reckless,
+/// 3 kiter, 4 breach challenge. A finished run always gets no keys.
+@export("rf_agent")
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if s.len() < WORDS || policy > SCOUT_BREACH { return 0 }
+    let mode = s[MODE]
+    if mode == WIN || mode == LOSS { return 0 }
+    if mode == PLAY {
+        return if policy == SCOUT_WAIT { 0 } else { scout_fight(s, policy) }
+    }
+    // Menus act on fresh presses, so let go of everything first.
+    if s[HELD] != 0 { return 0 }
+    scout_menu(s, policy)
+}
+
+priv fn scout_menu(s: [u32], policy: u32) -> u32 {
+    let mode = s[MODE]
+    if mode == HOME {
+        if policy == SCOUT_BREACH { return STORM }
+        return if s[HIGHLIGHT] == 0 { ENTER } else { UPWARD }
+    }
+    if mode == DRAFT { return scout_draft(s, policy) }
+    // Resumes a paused run and leaves the armory or guide.
+    BACK
+}
+
+priv fn scout_draft(s: [u32], policy: u32) -> u32 {
+    let best: u64 = 0
+    let top: u32 = 0
+    for card in 0..3u64 {
+        let worth = scout_boon(s, s[CHOICES + card], policy)
+        if worth > top {
+            best = card
+            top = worth
+        }
+    }
+    if best == 0 { ONE } else if best == 1 { TWO } else { THREE }
+}
+
+/// Repeated boons are worth less. Healing is worth more to a wounded hero.
+priv fn scout_boon(s: [u32], id: u32, policy: u32) -> u32 {
+    let boon = id.to_u64()
+    if boon > THORN { return 0 }
+    let worth = if policy == SCOUT_MELEE {
+        SCOUT_MELEE_BOONS[boon]
+    } else if policy >= SCOUT_KITER {
+        SCOUT_KITER_BOONS[boon]
+    } else {
+        SCOUT_STEADY_BOONS[boon]
+    }
+    if s[HP] * 2 < s[MAX_HP] && (boon == VITAL || boon == FEAST) { worth += 30 }
+    worth * 4 / (4 + s[UP + boon])
+}
+
+priv fn scout_fight(s: [u32], policy: u32) -> u32 {
+    let style = scout_style(s, policy)
+    let cost: [i32; 9] = [0; 9]
+    // The first impact each move cannot walk clear of, in ticks. Zero if there is none.
+    let impact: [u32; 9] = [0; 9]
+    let view = scout_look(s, style, mut cost, mut impact)
+    scout_weigh(s, style, view, mut cost)
+    let dir = scout_least(cost)
+    let doom = impact[dir]
+
+    let leap = scout_dodge(s, style, view, doom)
+    if leap != SCOUT_STAY { return scout_steer(leap) | EVADE }
+
+    let keys = scout_steer(dir)
+    if view.found && view.gap <= reach(s) { keys |= STRIKE }
+    if scout_burst(s, style, view, doom) { keys |= FLARE }
+    keys
+}
+
+priv fn scout_style(s: [u32], policy: u32) -> ScoutStyle {
+    let blade = reach(s)
+    let swarm = s[BREACH] == 1
+    if policy == SCOUT_MELEE {
+        return ScoutStyle { gap: 36, slack: 1, group: if swarm { 8 } else { 2 }, shy: 0, rush: true }
+    }
+    let edge = scout_less(blade, 20)
+    let group: u32 = if swarm { 12 } else { 3 }
+    if policy >= SCOUT_KITER || scout_wounded(s) {
+        return ScoutStyle { gap: edge, slack: 10, group: group, shy: 2, rush: false }
+    }
+    ScoutStyle { gap: blade * 3 / 5, slack: 6, group: group, shy: 1, rush: false }
+}
+
+/// The one pass over all foes. Impacts add to the cost of every move they threaten.
+priv fn scout_look(s: [u32], style: ScoutStyle, mut cost: [i32], mut impact: [u32]) -> ScoutView {
+    let hx = s[HX]
+    let hy = s[HY]
+    let blade = reach(s)
+    let closest = SCOUT_UNSEEN
+    let target_x = SCOUT_MIDDLE_X
+    let target_y = SCOUT_MIDDLE_Y
+    let near: u32 = 0
+    let lord = false
+    let pack: u32 = 0
+    let pull_x: i32 = 0
+    let pull_y: i32 = 0
+    for i in 0..std.num.min(s[LIMIT], CAP) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let x = s[u + EX]
+        let y = s[u + EY]
+        let square = metric(hx, hy, x, y)
+        if square < closest {
+            closest = square
+            target_x = x
+            target_y = y
+        }
+        if square <= SCOUT_BURST * SCOUT_BURST {
+            near += 1
+            if s[u + KIND] == 3 { lord = true }
+        }
+        if square <= blade * blade {
+            pack += 1
+            pull_x += x.to_i32() - hx.to_i32()
+            pull_y += y.to_i32() - hy.to_i32()
+        }
+        if s[u + WIND] > 0 { scout_threat(s, u, style.slack, mut cost, mut impact) }
+    }
+    let share = std.num.max(pack, 1).to_i32()
+    ScoutView {
+        found: closest < SCOUT_UNSEEN,
+        x: target_x,
+        y: target_y,
+        gap: scout_root(closest),
+        near: near,
+        lord: lord,
+        pack: pack,
+        pull_x: pull_x / share,
+        pull_y: pull_y / share,
+    }
+}
+
+/// Charges each move for ending up too deep in this impact to walk out before it lands.
+priv fn scout_threat(s: [u32], u: u64, slack: u32, mut cost: [i32], mut impact: [u32]) {
+    let wind = s[u + WIND]
+    if wind + 1 < s[IFRAME] { return }
+    let ax = s[u + AX]
+    let ay = s[u + AY]
+    let edge = danger(s, u) + SCOUT_MARGIN
+    let span = edge + SCOUT_STRIDE + 2 // diagonal strides round up
+    if metric(s[HX], s[HY], ax, ay) >= span * span { return }
+
+    let ticks = std.num.min(wind, SCOUT_LOOK)
+    let left = wind - ticks
+    let hurried = scout_less(left, slack) * SCOUT_SPEED
+    for dir in 0..SCOUT_MOVES {
+        let (x, y) = scout_spot(s, dir, ticks * SCOUT_SPEED)
+        let square = metric(x, y, ax, ay)
+        if square >= edge * edge { continue }
+        let depth = edge - scout_root(square)
+        let late = scout_less(depth, hurried)
+        if late > 0 { cost[dir] += 400 + late.to_i32() * 40 }
+        if depth > left * SCOUT_SPEED && (impact[dir] == 0 || wind < impact[dir]) { impact[dir] = wind }
+    }
+}
+
+/// Adds what matters once the impacts are handled: sword range, open floor and crowds.
+priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, mut cost: [i32]) {
+    let crowded = view.pack >= SCOUT_PACK
+    let weight = std.num.min(view.pack, 12).to_i32() * style.shy
+    for dir in 0..SCOUT_MOVES {
+        let (x, y) = scout_spot(s, dir, SCOUT_STRIDE)
+        // Range outweighs walls, so a foe in a corner is still reached.
+        cost[dir] += (scout_misfit(style, view, x, y) * 2 + scout_cramped(x, y)).to_i32()
+        if crowded { cost[dir] += scout_toward(view, dir) * weight / 96 }
+    }
+}
+
+/// The direction to dodge in, or SCOUT_STAY to save it.
+priv fn scout_dodge(s: [u32], style: ScoutStyle, view: ScoutView, doom: u32) -> u64 {
+    if s[DASH_CD] != 0 || s[DASH] != 0 || !scout_fresh(s, EVADE) { return SCOUT_STAY }
+    // The Phase Lord's attacks need the dodge more than a burning trail does.
+    let through = doom == 0 && s[UP + TRAIL] > 0 && view.pack >= SCOUT_PACK && !view.lord
+    let rush = style.rush && view.found && view.gap > SCOUT_RUSH
+    if doom == 0 && !through && !rush { return SCOUT_STAY }
+
+    let cost: [i32; 9] = [0; 9]
+    let harm: [u32; 9] = [0; 9]
+    scout_landings(s, style, view, through, mut cost, mut harm)
+    cost[SCOUT_STAY] = SCOUT_HUGE
+    let dir = scout_least(cost)
+    // With no clean landing, wait until the iframes cover the impact itself.
+    if harm[dir] == 0 || (doom > 0 && doom <= SCOUT_LAST_CALL) { dir } else { SCOUT_STAY }
+}
+
+/// Scores the eight places a dodge can end and counts the impacts that would still hit there.
+priv fn scout_landings(s: [u32], style: ScoutStyle, view: ScoutView, through: bool, mut cost: [i32], mut harm: [u32]) {
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    for dir in 0..SCOUT_STAY {
+        let (x, y) = scout_spot(s, dir, SCOUT_LEAP)
+        xs[dir] = x
+        ys[dir] = y
+        // A wall that cuts the dodge short wastes it.
+        let travelled = scout_root(metric(s[HX], s[HY], x, y))
+        let wasted = scout_less(SCOUT_LEAP, travelled) * 2
+        cost[dir] = (wasted + scout_misfit(style, view, x, y) + scout_cramped(x, y)).to_i32()
+        if through { cost[dir] -= scout_toward(view, dir) / 4 }
+    }
+    for i in 0..std.num.min(s[LIMIT], CAP) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let wind = s[u + WIND]
+        let landing = wind > SCOUT_COVER
+        let edge = if landing { danger(s, u) + SCOUT_MARGIN } else { 0 }
+        let walk = scout_less(wind, SCOUT_LEAP_TICKS) * SCOUT_SPEED
+        for dir in 0..SCOUT_STAY {
+            if metric(xs[dir], ys[dir], s[u + EX], s[u + EY]) < SCOUT_ELBOW * SCOUT_ELBOW { cost[dir] += 8 }
+            if !landing { continue }
+            let square = metric(xs[dir], ys[dir], s[u + AX], s[u + AY])
+            if square >= edge * edge { continue }
+            let late = scout_less(edge - scout_root(square), walk)
+            if late > 0 {
+                harm[dir] += 1
+                cost[dir] += 200 + late.to_i32() * 10
+            }
+        }
+    }
+}
+
+/// Bursts on a group, the Phase Lord or the last few foes, and whenever it may save the hero.
+priv fn scout_burst(s: [u32], style: ScoutStyle, view: ScoutView, doom: u32) -> bool {
+    if s[FOCUS] < 100 || s[NOVA] != 0 || view.near == 0 || !scout_fresh(s, FLARE) { return false }
+    if view.lord || scout_wounded(s) { return true }
+    if doom > 0 && doom <= SCOUT_LAST_CALL { return true }
+    view.near >= std.num.min(style.group, s[ALIVE])
+}
+
+/// True if pressing this key now makes a new edge that hit stop will not swallow.
+@inline
+priv fn scout_fresh(s: [u32], key: u32) -> bool { (s[HELD] & key) == 0 && s[HOLD] == 0 }
+
+@inline
+priv fn scout_wounded(s: [u32]) -> bool { s[HP] * 3 <= s[MAX_HP] }
+
+/// Where the hero ends up after this many pixels in a direction, inside the walls.
+@inline
+priv fn scout_spot(s: [u32], dir: u64, pixels: u32) -> (u32, u32) {
+    let length = pixels.to_i32()
+    let x = clamp_x(s[HX].to_i32() + SCOUT_UNIT_X[dir] * length / 8)
+    let y = clamp_y(s[HY].to_i32() + SCOUT_UNIT_Y[dir] * length / 8)
+    (x, y)
+}
+
+/// How far a place is from the preferred range. An empty room is awaited in the middle.
+@inline
+priv fn scout_misfit(style: ScoutStyle, view: ScoutView, x: u32, y: u32) -> u32 {
+    let gap = scout_root(metric(x, y, view.x, view.y))
+    let want = if view.found { style.gap } else { 0 }
+    if gap > want { gap - want } else { want - gap }
+}
+
+/// Grows as a place gets closer to a wall. Places from scout_spot are always inside.
+@inline
+priv fn scout_cramped(x: u32, y: u32) -> u32 {
+    let across = std.num.min(x - SCOUT_WEST, SCOUT_EAST - x)
+    let along = std.num.min(y - SCOUT_NORTH, SCOUT_SOUTH - y)
+    scout_less(SCOUT_WALL, std.num.min(across, along))
+}
+
+/// Positive for directions into the pack and negative for directions away from it.
+@inline
+priv fn scout_toward(view: ScoutView, dir: u64) -> i32 {
+    SCOUT_UNIT_X[dir] * view.pull_x + SCOUT_UNIT_Y[dir] * view.pull_y
+}
+
+/// The cheapest move. Standing still wins ties, which keeps the hero from jittering.
+priv fn scout_least(cost: [i32]) -> u64 {
+    let best = SCOUT_STAY
+    for dir in 0..SCOUT_STAY {
+        if cost[dir] < cost[best] { best = dir }
+    }
+    best
+}
+
+/// The movement keys for a direction.
+priv fn scout_steer(dir: u64) -> u32 {
+    let x = SCOUT_UNIT_X[dir]
+    let y = SCOUT_UNIT_Y[dir]
+    let across = if x > 0 { RIGHT } else if x < 0 { LEFT } else { 0 }
+    let along = if y > 0 { DOWN } else if y < 0 { UPWARD } else { 0 }
+    across | along
+}
+
+/// Subtraction that stops at zero.
+@inline(always)
+priv fn scout_less(a: u32, b: u32) -> u32 { a - std.num.min(a, b) }
+
+/// Integer square root, rounded down, for values below 4194304. The room's diagonal is far smaller.
+priv fn scout_root(n: u32) -> u32 {
+    let rest = n
+    let result: u32 = 0
+    let bit: u32 = 1048576
+    while bit > 0 {
+        let trial = result + bit
+        result = result >> 1
+        if rest >= trial {
+            rest -= trial
+            result += bit
+        }
+        bit = bit >> 2
+    }
+    result
+}

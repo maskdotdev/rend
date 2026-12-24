@@ -1,0 +1,516 @@
+namespace riftfall
+
+// Everything the monsters do: arrivals, movement, telegraphs and impacts.
+//
+// A foe chases until its CLOCK runs out, then locks AX/AY and counts WIND down. Only the impact at
+// AX/AY hurts, so whoever leaves the marked circle in time is safe. A shared budget and beat keep
+// windups few and staggered. Each tick files the living into 32 pixel bins, and every foe looks at a
+// bounded number of neighbors, so a tick costs O(foes) even with 1000 insects.
+//
+// Velocities are in 1/16 pixel per tick. A repeating 16 tick beat rounds them to whole pixels.
+
+priv const SKITTERER: u32 = 0
+priv const MOTH: u32 = 1
+const SENTINEL: u32 = 2
+const PHASE_LORD: u32 = 3
+priv const INSECT: u32 = 4
+
+priv const SWIPE: u32 = 0
+priv const BURST: u32 = 1
+priv const CHARGE: u32 = 2
+priv const SHOCK: u32 = 3
+
+/// Indexed by KIND. The Phase Lord has his own tables where a 0 stands here.
+priv const FOE_LIFE: [u32; 5] = [34, 24, 100, 1350, 1]
+priv const FOE_POWER: [u32; 5] = [8, 9, 12, 0, 8]
+priv const FOE_RADIUS: [u32; 5] = [28, 38, 50, 0, 22]
+priv const FOE_WARNING: [u32; 5] = [32, 56, 58, 0, 40]
+priv const FOE_REST: [u32; 5] = [70, 130, 130, 0, 150]
+/// Ticks before the first attack after arriving.
+priv const FOE_FIRST: [u32; 5] = [50, 100, 110, 120, 90]
+/// A foe may start a windup when the hero is this close.
+priv const FOE_REACH: [i32; 5] = [40, 340, 280, 2000, 32]
+/// Room a foe wants around itself.
+priv const FOE_SPACING: [i32; 5] = [30, 36, 40, 30, 15]
+
+/// A sentinel stomps instead of charging when the hero is this close.
+priv const STOMP_REACH: i32 = 80
+priv const STOMP_RADIUS: u32 = 84
+priv const STOMP_WARNING: u32 = 54
+
+/// Indexed by PATTERN. Even the last phase leaves time to walk out of every circle.
+priv const BOSS_POWER: [u32; 4] = [10, 10, 13, 12]
+priv const BOSS_RADIUS: [u32; 4] = [66, 58, 74, 150]
+priv const BOSS_WARNING: [u32; 4] = [44, 54, 60, 78]
+/// Each phase shortens the warnings by this much.
+priv const BOSS_HASTE: u32 = 6
+/// Indexed by BOSS_PHASE.
+priv const BOSS_REST: [u32; 3] = [62, 50, 38]
+/// Four attacks per phase, repeated in order.
+priv const BOSS_CYCLE: u32 = 4
+priv const BOSS_SCRIPT: [u32; 12] = [1, 2, 1, 3, 2, 1, 3, 1, 2, 2, 3, 1]
+/// A burst at arm's length becomes a cleave.
+priv const CLEAVE_REACH: i32 = 90
+/// Pause when a phase breaks.
+priv const BOSS_STAGGER: u32 = 75
+/// Summons stop while this many foes live, the boss included.
+priv const SUMMON_LIMIT: u32 = 8
+/// The boss calls stragglers only when at most this many foes live.
+priv const LONELY: u32 = 4
+
+/// Rosters, three waves per room. Unused waves are 0.
+priv const BOSS_ROOM: u32 = 4
+priv const ROSTER_WAVES: u32 = 3
+priv const ROOM_WAVES: [u32; 4] = [2, 2, 3, 3]
+priv const ROSTER_SKITTERERS: [u32; 12] = [4, 5, 0, 5, 5, 0, 6, 6, 7, 8, 8, 9]
+priv const ROSTER_MOTHS: [u32; 12] = [0, 2, 0, 2, 3, 0, 3, 3, 3, 3, 4, 4]
+priv const ROSTER_SENTINELS: [u32; 12] = [0, 0, 0, 0, 1, 0, 0, 1, 2, 1, 2, 3]
+
+/// The swarm starts on a loose grid of 40 by 25, with a clearing around the hero.
+priv const SWARM_COLUMNS: u32 = 40
+priv const SWARM_STEP_X: u32 = 20
+priv const SWARM_STEP_Y: u32 = 18
+priv const SWARM_CLEARING: u32 = 130
+/// A tenth of the swarm joins the hunt every 3 seconds. The rest circle until the hero comes near.
+priv const SWARM_COHORTS: u32 = 10
+priv const COHORT_TICKS: u32 = 180
+priv const SWARM_SIGHT: i32 = 120
+
+/// Arrivals keep this far from the hero.
+priv const SAFE_DISTANCE: u32 = 220
+priv const SPOT_TRIES: u32 = 8
+
+priv const FOE_WORDS: u64 = 15
+priv const IMPACT_TICKS: u32 = 12
+/// A charge crosses its line in the last ticks of the windup.
+priv const LUNGE_TICKS: u32 = 9
+/// Only one lesser foe may start a windup, and only on every 12th tick.
+priv const ATTACK_BEAT: u32 = 12
+
+priv const BIN: i32 = 32
+priv const BIN_COLS: i32 = 28
+priv const BIN_ROWS: i32 = 15
+/// Longest walk down one bin. Spacing keeps about 5 insects in a bin.
+priv const BIN_WALK: u32 = 8
+priv const MAX_PUSH: i32 = 22
+
+@derive(Copy)
+priv struct Spot { x: u32, y: u32 }
+
+/// A velocity, or a push.
+@derive(Copy)
+priv struct Drift { x: i32, y: i32 }
+
+/// What a foe wants: speed toward the hero and speed around the hero.
+@derive(Copy)
+priv struct Intent { toward: i32, around: i32 }
+
+/// The living, filed by place as slot + 1 so that 0 ends a list, and who may attack this tick.
+priv struct Pack {
+    head: [u32; 420],
+    next: [u32; 1000],
+    threats: u32,
+    budget: u32,
+    open: bool,
+}
+
+// Arrivals
+
+/// How many waves this room has.
+fn waves(s: [u32]) -> u32 {
+    if s[BREACH] == 1 || s[ROOM] >= BOSS_ROOM { return 1 }
+    ROOM_WAVES[s[ROOM].to_u64()]
+}
+
+/// Deploys the current wave behind the slots already in use.
+fn wave(mut s: [u32]) {
+    if s[BREACH] == 1 {
+        deploy_swarm(mut s)
+        return
+    }
+    if s[ROOM] >= BOSS_ROOM {
+        deploy_boss(mut s)
+        return
+    }
+    let turn = std.num.min(s[WAVE], ROSTER_WAVES - 1)
+    let entry = (s[ROOM] * ROSTER_WAVES + turn).to_u64()
+    deploy_group(mut s, SKITTERER, ROSTER_SKITTERERS[entry])
+    deploy_group(mut s, MOTH, ROSTER_MOTHS[entry])
+    deploy_group(mut s, SENTINEL, ROSTER_SENTINELS[entry])
+}
+
+priv fn deploy_group(mut s: [u32], kind: u32, count: u32) {
+    for _ in 0..count { deploy_far(mut s, kind) }
+}
+
+/// The Phase Lord enters across the arena. The room is fresh, so he takes the first slot.
+priv fn deploy_boss(mut s: [u32]) {
+    let y: u32 = if s[HY] > 243 { 90 } else { 396 }
+    deploy(mut s, PHASE_LORD, 480, y)
+    s[BOSS_MAX] = FOE_LIFE[PHASE_LORD.to_u64()]
+    s[BOSS_PHASE] = 0
+}
+
+priv fn deploy_swarm(mut s: [u32]) {
+    for n in 0..CAP {
+        let x = 78 + n % SWARM_COLUMNS * SWARM_STEP_X + toss(mut s, 9)
+        let y = 26 + n / SWARM_COLUMNS * SWARM_STEP_Y + toss(mut s, 5)
+        if metric(x, y, s[HX], s[HY]) < SWARM_CLEARING * SWARM_CLEARING {
+            deploy_far(mut s, INSECT)
+        } else {
+            deploy(mut s, INSECT, x, y)
+        }
+    }
+}
+
+priv fn deploy_far(mut s: [u32], kind: u32) {
+    let spot = open_spot(mut s)
+    deploy(mut s, kind, spot.x, spot.y)
+}
+
+/// A random place well away from the hero, or the far corner after a few unlucky tries.
+priv fn open_spot(mut s: [u32]) -> Spot {
+    for _ in 0..SPOT_TRIES {
+        let x = 90 + toss(mut s, 781)
+        let y = 40 + toss(mut s, 409)
+        if metric(x, y, s[HX], s[HY]) >= SAFE_DISTANCE * SAFE_DISTANCE { return Spot { x, y } }
+    }
+    let far_x: u32 = if s[HX] < 480 { 850 } else { 110 }
+    let far_y: u32 = if s[HY] < 243 { 430 } else { 56 }
+    Spot { x: far_x, y: far_y }
+}
+
+/// Fills the next free slot. Does nothing when all slots are used.
+priv fn deploy(mut s: [u32], kind: u32, x: u32, y: u32) {
+    if s[LIMIT] >= CAP { return }
+    let u = foe(s[LIMIT])
+    let class = kind.to_u64()
+    let delay = FOE_FIRST[class] + toss(mut s, 60)
+    for field in 0..FOE_WORDS { s[u + field] = 0 }
+    s[u + EX] = x
+    s[u + EY] = y
+    s[u + KIND] = kind
+    s[u + LIFE] = FOE_LIFE[class]
+    s[u + VITALS] = FOE_LIFE[class]
+    s[u + CLOCK] = delay
+    s[LIMIT] += 1
+    s[ALIVE] += 1
+    s[CROWD] += 1
+    s[HIGH] = std.num.max(s[HIGH], s[ALIVE])
+}
+
+// Telegraphs, shared with the view
+
+/// Radius of the impact around AX/AY.
+fn danger(s: [u32], u: u64) -> u32 {
+    let kind = s[u + KIND]
+    if kind == PHASE_LORD { return BOSS_RADIUS[s[u + PATTERN].to_u64()] }
+    if kind == SENTINEL && s[u + PATTERN] == SHOCK { return STOMP_RADIUS }
+    FOE_RADIUS[kind.to_u64()]
+}
+
+/// Full length of the windup. A new boss phase cancels his windup, so this holds while one runs.
+fn warning(s: [u32], u: u64) -> u32 {
+    let kind = s[u + KIND]
+    if kind == PHASE_LORD { return BOSS_WARNING[s[u + PATTERN].to_u64()] - s[BOSS_PHASE] * BOSS_HASTE }
+    if kind == SENTINEL && s[u + PATTERN] == SHOCK { return STOMP_WARNING }
+    FOE_WARNING[kind.to_u64()]
+}
+
+// The combat tick
+
+fn monsters(mut s: [u32]) {
+    let pack = survey(s)
+    // Foes summoned during this tick first act in the next one.
+    let last = std.num.min(s[LIMIT], CAP)
+    for n in 0..last {
+        let u = foe(n)
+        foe_decay(mut s, u)
+        if s[u + LIFE] == 0 {
+            s[u + WIND] = 0
+            continue
+        }
+        foe_act(mut s, mut pack, n)
+    }
+}
+
+/// Files the living into bins and counts the windups in progress.
+priv fn survey(s: [u32]) -> Pack {
+    let pack = Pack {
+        head: [0; 420], next: [0; 1000], threats: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
+    }
+    let last = std.num.min(s[LIMIT], CAP)
+    for n in 0..last {
+        let u = foe(n)
+        if s[u + LIFE] == 0 { continue }
+        let col = bin_line(s[u + EX].to_i32(), BIN_COLS)
+        let row = bin_line(s[u + EY].to_i32(), BIN_ROWS)
+        let bin = bin_index(col, row)
+        pack.next[n.to_u64()] = pack.head[bin]
+        pack.head[bin] = n + 1
+        if s[u + WIND] > 0 { pack.threats += 1 }
+    }
+    pack
+}
+
+/// Most windups at once. Only the Phase Lord ignores it.
+priv fn attack_budget(s: [u32]) -> u32 {
+    if s[BREACH] == 1 { return 5 }
+    if s[ROOM] >= BOSS_ROOM { return 2 }
+    2 + s[ROOM] / 2
+}
+
+priv fn foe_decay(mut s: [u32], u: u64) {
+    run_down(mut s, u + STUN)
+    run_down(mut s, u + RED)
+    run_down(mut s, u + FADE)
+    run_down(mut s, u + EXPLODE)
+}
+
+priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32) {
+    let u = foe(n)
+    let kind = s[u + KIND]
+    if kind == PHASE_LORD && boss_shift(mut s, u) { return }
+
+    // The boss shrugs off stuns, and so does a sentinel once it commits to an attack.
+    let steady = kind == PHASE_LORD || (kind == SENTINEL && s[u + WIND] > 0)
+    if s[u + STUN] > 0 && !steady { return }
+    if s[u + WIND] > 0 {
+        foe_windup(mut s, u)
+        return
+    }
+
+    run_down(mut s, u + CLOCK)
+    let gap = hero_gap(s, u)
+    if s[u + CLOCK] == 0 && may_attack(s, pack, u, gap) {
+        foe_aim(mut s, u, gap)
+        pack.threats += 1
+        pack.open = false
+        return
+    }
+    foe_move(mut s, pack, n, gap)
+}
+
+// Attacks
+
+priv fn may_attack(s: [u32], pack: Pack, u: u64, gap: i32) -> bool {
+    let kind = s[u + KIND]
+    if gap > FOE_REACH[kind.to_u64()] { return false }
+    kind == PHASE_LORD || (pack.open && pack.threats < pack.budget)
+}
+
+/// Locks the target and starts the windup.
+priv fn foe_aim(mut s: [u32], u: u64, gap: i32) {
+    let kind = s[u + KIND]
+    let pattern = pick_pattern(s, u, gap)
+    // A shockwave spreads from the foe itself. Everything else lands where the hero stands now.
+    let own_ground = pattern == SHOCK
+    s[u + PATTERN] = pattern
+    s[u + AX] = if own_ground { s[u + EX] } else { s[HX] }
+    s[u + AY] = if own_ground { s[u + EY] } else { s[HY] }
+    s[u + WIND] = warning(s, u)
+    s[u + UNIQUE] += 1
+    if kind == SENTINEL || kind == PHASE_LORD { s[CUES] = s[CUES] | WARN }
+}
+
+priv fn pick_pattern(s: [u32], u: u64, gap: i32) -> u32 {
+    let kind = s[u + KIND]
+    if kind == MOTH { return BURST }
+    if kind == SENTINEL { return if gap < STOMP_REACH { SHOCK } else { CHARGE } }
+    if kind != PHASE_LORD { return SWIPE }
+    let turn = s[BOSS_PHASE] * BOSS_CYCLE + s[u + UNIQUE] % BOSS_CYCLE
+    let pattern = BOSS_SCRIPT[turn.to_u64()]
+    if pattern == BURST && gap < CLEAVE_REACH { SWIPE } else { pattern }
+}
+
+priv fn foe_windup(mut s: [u32], u: u64) {
+    s[u + WIND] -= 1
+    let left = s[u + WIND]
+    if s[u + PATTERN] == CHARGE && left < LUNGE_TICKS {
+        // Equal strides that end exactly on the target as the slam lands.
+        s[u + EX] = stride_to(s[u + EX], s[u + AX], left + 1)
+        s[u + EY] = stride_to(s[u + EY], s[u + AY], left + 1)
+    }
+    if left == 0 { foe_impact(mut s, u) }
+}
+
+/// One of `strides` equal steps from `from` to `to`.
+priv fn stride_to(from: u32, to: u32, strides: u32) -> u32 {
+    let start = from.to_i32()
+    (start + (to.to_i32() - start) / strides.to_i32()).to_u32()
+}
+
+priv fn foe_impact(mut s: [u32], u: u64) {
+    let kind = s[u + KIND]
+    let pattern = s[u + PATTERN]
+    let radius = danger(s, u)
+    let rest = if kind == PHASE_LORD { BOSS_REST[s[BOSS_PHASE].to_u64()] } else { FOE_REST[kind.to_u64()] + toss(mut s, 50) }
+    s[u + EXPLODE] = IMPACT_TICKS
+    s[u + CLOCK] = rest
+    if pattern != SWIPE { s[CUES] = s[CUES] | BOOM }
+    if s[HP] > 0 && metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius {
+        let power = if kind == PHASE_LORD { BOSS_POWER[pattern.to_u64()] } else { FOE_POWER[kind.to_u64()] }
+        hurt(mut s, power)
+    }
+    if kind == PHASE_LORD { boss_rally(mut s, u) }
+}
+
+// The Phase Lord
+
+/// Breaks into the next phase at two thirds and one third of his life. Returns whether he did.
+/// The break cancels his windup and calls help, which gives the hero a moment to breathe.
+priv fn boss_shift(mut s: [u32], u: u64) -> bool {
+    let thirds = s[u + LIFE] * 3
+    let phase: u32 = if thirds <= s[BOSS_MAX] { 2 } else if thirds <= s[BOSS_MAX] * 2 { 1 } else { 0 }
+    if phase <= s[BOSS_PHASE] { return false }
+    s[BOSS_PHASE] = phase
+    s[u + WIND] = 0
+    s[u + UNIQUE] = 0
+    s[u + CLOCK] = BOSS_STAGGER
+    s[CUES] = s[CUES] | WARN
+    summon(mut s, SKITTERER, 2 + phase)
+    summon(mut s, MOTH, phase)
+    true
+}
+
+/// From the second phase on, each full cycle of attacks ends with a call for help if few are left.
+priv fn boss_rally(mut s: [u32], u: u64) {
+    if s[u + LIFE] == 0 || s[BOSS_PHASE] == 0 { return }
+    if s[u + UNIQUE] % BOSS_CYCLE != 0 || s[ALIVE] > LONELY { return }
+    summon(mut s, SKITTERER, 2)
+}
+
+/// Summons arrive at once, so nothing is left pending when the boss falls.
+priv fn summon(mut s: [u32], kind: u32, count: u32) {
+    for _ in 0..count {
+        if s[ALIVE] >= SUMMON_LIMIT { return }
+        deploy_far(mut s, kind)
+    }
+}
+
+// Movement
+
+priv fn foe_move(mut s: [u32], pack: Pack, n: u32, gap: i32) {
+    let u = foe(n)
+    let x = s[u + EX].to_i32()
+    let y = s[u + EY].to_i32()
+    let dx = s[HX].to_i32() - x
+    let dy = s[HY].to_i32() - y
+    let want = foe_intent(s, n, gap)
+    let push = elbow_room(s, pack, n)
+    let length = std.num.max(gap, 1)
+    let vx = (dx * want.toward - dy * want.around) / length + push.x
+    let vy = (dy * want.toward + dx * want.around) / length + push.y
+    let beat = ((s[TIME] % 16 * 7 + n % 16 * 5) % 16).to_i32()
+    s[u + EX] = clamp_x(x + whole_pixels(vx, beat))
+    s[u + EY] = clamp_y(y + whole_pixels(vy, beat))
+}
+
+/// Rounds a velocity down after adding the beat, which visits 0..15 once in 16 ticks. The steps of
+/// those ticks add up to exactly `v` pixels. The bias keeps the division away from negative numbers.
+@inline
+priv fn whole_pixels(v: i32, beat: i32) -> i32 { (v + 1024 + beat) / 16 - 64 }
+
+priv fn foe_intent(s: [u32], n: u32, gap: i32) -> Intent {
+    let kind = s[foe(n) + KIND]
+    if kind == INSECT { return insect_intent(s, n, gap) }
+    if kind == SKITTERER { return skitterer_intent(s, n, gap) }
+    if kind == MOTH { return moth_intent(s, n, gap) }
+    if kind == SENTINEL {
+        return Intent { toward: if gap < 60 { 0 } else { 16 }, around: 0 }
+    }
+    let side = sway(s, n, 150)
+    if gap < 70 { return Intent { toward: 0, around: 10 * side } }
+    Intent { toward: 17 + s[BOSS_PHASE].to_i32() * 4, around: 6 * side }
+}
+
+/// Zigzags in, waits at biting distance, and circles away after a bite.
+priv fn skitterer_intent(s: [u32], n: u32, gap: i32) -> Intent {
+    let side = sway(s, n, 48)
+    if s[foe(n) + CLOCK] > 40 && gap < 90 { return Intent { toward: -14, around: 18 * side } }
+    if gap < 28 { return Intent { toward: 0, around: 0 } }
+    Intent { toward: 26, around: if gap > 70 { 12 * side } else { 0 } }
+}
+
+/// Keeps its distance and strafes.
+priv fn moth_intent(s: [u32], n: u32, gap: i32) -> Intent {
+    let side = sway(s, n, 120)
+    if gap < 170 { return Intent { toward: -20, around: 8 * side } }
+    if gap > 270 { return Intent { toward: 20, around: 6 * side } }
+    Intent { toward: 0, around: 18 * side }
+}
+
+/// Circles with the swarm until its cohort wakes or the hero comes near.
+priv fn insect_intent(s: [u32], n: u32, gap: i32) -> Intent {
+    let awake = s[ROUND] / COHORT_TICKS >= n % SWARM_COHORTS
+    if !awake && gap > SWARM_SIGHT { return Intent { toward: 1, around: 10 } }
+    if gap < 18 { return Intent { toward: 0, around: 0 } }
+    Intent { toward: 13, around: 0 }
+}
+
+/// 1 or -1, changing every `period` ticks. Neighboring slots take opposite sides.
+priv fn sway(s: [u32], n: u32, period: u32) -> i32 {
+    if (s[TIME] / period + n % 2) % 2 == 0 { 1 } else { -1 }
+}
+
+/// The push away from everyone too close. It grows as they get closer.
+priv fn elbow_room(s: [u32], pack: Pack, n: u32) -> Drift {
+    let u = foe(n)
+    let room = FOE_SPACING[s[u + KIND].to_u64()]
+    let x = s[u + EX].to_i32()
+    let y = s[u + EY].to_i32()
+    let left = bin_line(x - room, BIN_COLS)
+    let right = bin_line(x + room, BIN_COLS)
+    let top = bin_line(y - room, BIN_ROWS)
+    let bottom = bin_line(y + room, BIN_ROWS)
+    let px: i32 = 0
+    let py: i32 = 0
+    for row in top..=bottom {
+        for col in left..=right {
+            let entry = pack.head[bin_index(col, row)]
+            for _ in 0..BIN_WALK {
+                if entry == 0 { break }
+                let m = entry - 1
+                entry = pack.next[m.to_u64()]
+                if m == n { continue }
+                let f = foe(m)
+                let dx = x - s[f + EX].to_i32()
+                let dy = y - s[f + EY].to_i32()
+                let gap = foe_span(dx, dy)
+                if gap >= room { continue }
+                // Two on one spot part by slot.
+                let side: i32 = if n > m { 1 } else { -1 }
+                let force = (room - gap) * 2
+                px += (dx * 2 + side) * force / (gap * 2 + 1)
+                py += (dy * 2 + side) * force / (gap * 2 + 1)
+            }
+        }
+    }
+    Drift { x: std.num.clamp(px, 0 - MAX_PUSH, MAX_PUSH), y: std.num.clamp(py, 0 - MAX_PUSH, MAX_PUSH) }
+}
+
+// Small helpers
+
+/// Column or row of a coordinate, kept on the grid.
+@inline
+priv fn bin_line(v: i32, count: i32) -> i32 { std.num.clamp(v / BIN, 0, count - 1) }
+
+@inline
+priv fn bin_index(col: i32, row: i32) -> u64 { (row * BIN_COLS + col).to_u64() }
+
+@inline
+priv fn hero_gap(s: [u32], u: u64) -> i32 {
+    foe_span(s[HX].to_i32() - s[u + EX].to_i32(), s[HY].to_i32() - s[u + EY].to_i32())
+}
+
+/// Length of a vector without a root, at most 7% too long.
+@inline
+priv fn foe_span(dx: i32, dy: i32) -> i32 {
+    let a = if dx < 0 { 0 - dx } else { dx }
+    let b = if dy < 0 { 0 - dy } else { dy }
+    std.num.max(a, b) + std.num.min(a, b) * 3 / 8
+}
+
+/// Counts a timer down and stops at 0.
+@inline
+priv fn run_down(mut s: [u32], at: u64) { s[at] -= std.num.min(s[at], 1) }

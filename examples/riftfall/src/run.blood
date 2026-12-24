@@ -1,0 +1,460 @@
+namespace riftfall
+
+// The run loop: menus, chambers, waves, boons, payout and the saved profile.
+//
+// `tick` is the only way time passes. It finds the fresh key edges, then gives the whole tick to the
+// mode it started in, so one press can never act in two modes. Combat itself lives in the hero and
+// monster files. They run only from `combat_tick`.
+
+priv const BANK_CAP: u32 = 999999
+priv const KEYS_MAX: u32 = 262143
+priv const AGE_CAP: u32 = 1000000
+priv const SCREEN_W: u32 = 960
+priv const SCREEN_H: u32 = 540
+
+priv const LAST_ROOM: u32 = 4
+priv const CENTER_X: u32 = 480
+priv const CENTER_Y: u32 = 243
+/// Quiet ticks after the last kill of a wave.
+priv const BREATHER: u32 = 35
+/// Health regained between chambers.
+priv const REST_HEAL: u32 = 12
+priv const DENY_HINT: u32 = 90
+/// Draft and result screens ignore the strike key and clicks this long, so a last swing picks nothing.
+/// Enter, the digits and the directions work at once.
+priv const SETTLE: u32 = 20
+
+/// By kit: lifetime shards needed, and starting health.
+priv const KIT_UNLOCK: [u32; 3] = [0, 60, 160]
+priv const KIT_HEALTH: [u32; 3] = [100, 85, 135]
+
+priv const BOON_COUNT: u32 = 12
+priv const BOON_STACKS: u32 = 3
+priv const VITAL_HEALTH: u32 = 25
+/// VITAL again, for the case where no boon is left to offer.
+priv const SPARE_BOON: u32 = 8
+
+/// The six orders of the three middle arenas, three entries each.
+priv const MIDDLE_ARENAS: [u32; 18] = [2, 3, 4, 2, 4, 3, 3, 2, 4, 3, 4, 2, 4, 2, 3, 4, 3, 2]
+
+// Results of `option_at` that are not menu options.
+priv const PICK_BACK: u32 = 8
+priv const PICK_MUTE: u32 = 9
+priv const PICK_PAUSE: u32 = 10
+priv const PICK_NONE: u32 = 99
+
+// ---- Host interface ----
+
+@export("rf_reset")
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS { return 0 }
+    for i in 0..WORDS { s[i] = 0 }
+    s[SEED] = seed
+    s[RNG] = seed
+    load_profile(profile, mut s)
+    s[EARLY] = pack_profile(s)
+    enter_mode(HOME, mut s)
+    1
+}
+
+@export("rf_tick")
+pub fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+    if keys > KEYS_MAX || px >= SCREEN_W || py >= SCREEN_H || !state_valid(s) { return 0 }
+    let pressed = keys & (keys ^ s[HELD])
+    s[HELD] = keys
+    s[CUES] = 0
+    if s[AGE] < AGE_CAP { s[AGE] += 1 }
+    fade_effects(mut s)
+    track_pointer(keys, pressed, px, py, mut s)
+
+    let hit = if has_key(pressed, MOUSE) { option_at(s[MODE], px, py) } else { PICK_NONE }
+    if has_key(pressed, QUIET) || hit == PICK_MUTE {
+        s[MUTE] = 1 - s[MUTE]
+        cue(SELECT, mut s)
+    }
+    if s[MODE] == PLAY {
+        play_tick(keys, pressed, hit, px, py, mut s)
+    } else {
+        menu_tick(pressed, hit, mut s)
+    }
+    1
+}
+
+@export("rf_profile")
+pub fn profile(s: [u32]) -> u32 {
+    if s.len() != WORDS { return 0 }
+    pack_profile(s)
+}
+
+// ---- Profile and validation ----
+
+/// Bank in the low 20 bits, then two bits of kit, one for a past victory and one for mute.
+priv fn pack_profile(s: [u32]) -> u32 {
+    s[BANK] | (s[KIT] << 20) | (s[WON] << 22) | (s[MUTE] << 23)
+}
+
+/// Unpacks a saved word. A kit that does not exist or is not paid for becomes the Dawnblade.
+priv fn load_profile(word: u32, mut s: [u32]) {
+    s[BANK] = std.num.min(word & 0xfffff, BANK_CAP)
+    let kit = (word >> 20) & 3
+    s[KIT] = if kit < 3 && kit_unlocked(kit, s) { kit } else { 0 }
+    s[WON] = (word >> 22) & 1
+    s[MUTE] = (word >> 23) & 1
+}
+
+priv fn kit_unlocked(kit: u32, s: [u32]) -> bool { s[BANK] >= KIT_UNLOCK[kit.to_u64()] }
+
+priv fn state_valid(s: [u32]) -> bool {
+    s.len() == WORDS && s[MODE] <= GUIDE && s[ROOM] <= LAST_ROOM && s[KIT] <= 2
+        && s[BANK] <= BANK_CAP && s[WON] <= 1 && s[MUTE] <= 1 && s[LIMIT] <= CAP
+}
+
+// ---- Small helpers ----
+
+@inline
+priv fn has_key(keys: u32, wanted: u32) -> bool { (keys & wanted) != 0 }
+
+@inline
+priv fn cue(sound: u32, mut s: [u32]) { s[CUES] = s[CUES] | sound }
+
+@inline
+priv fn count_down(at: u64, mut s: [u32]) { if s[at] > 0 { s[at] -= 1 } }
+
+priv fn enter_mode(mode: u32, mut s: [u32]) {
+    s[MODE] = mode
+    s[AGE] = 0
+    // The armory opens on the equipped kit.
+    s[HIGHLIGHT] = if mode == ARMORY { s[KIT] } else { 0 }
+}
+
+/// Screen effects settle in every mode except a pause, which keeps the frame as it was.
+priv fn fade_effects(mut s: [u32]) {
+    count_down(HINT, mut s)
+    if s[MODE] == PAUSE { return }
+    count_down(SHAKE, mut s)
+    count_down(FLASH, mut s)
+}
+
+priv fn mend_hero(amount: u32, mut s: [u32]) {
+    s[HP] = std.num.min(s[HP] + amount, s[MAX_HP])
+}
+
+@overflow(wrap)
+priv fn scramble(x: u32) -> u32 {
+    let mixed = (x ^ (x >> 16)) * 0x45d9f3b
+    mixed ^ (mixed >> 16)
+}
+
+// ---- Menus ----
+
+priv fn menu_size(mode: u32) -> u32 {
+    if mode == HOME { return 4 }
+    if mode == ARMORY || mode == DRAFT { return 3 }
+    if mode == PAUSE || mode == LOSS || mode == WIN { return 2 }
+    0
+}
+
+/// A pointer that really moved highlights the option under it. A resting one leaves the keyboard alone.
+priv fn track_pointer(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
+    if !has_key(keys, POINT) && !has_key(pressed, MOUSE) { return }
+    if px == s[HOVER_X] && py == s[HOVER_Y] { return }
+    s[HOVER_X] = px
+    s[HOVER_Y] = py
+    let over = option_at(s[MODE], px, py)
+    if over < menu_size(s[MODE]) { s[HIGHLIGHT] = over }
+}
+
+priv fn menu_tick(pressed: u32, hit: u32, mut s: [u32]) {
+    let mode = s[MODE]
+    let ended = mode == LOSS || mode == WIN
+    let settling = (ended || mode == DRAFT) && s[AGE] <= SETTLE
+    let fresh = if settling { pressed ^ (pressed & STRIKE) } else { pressed }
+    let target = if settling { PICK_NONE } else { hit }
+
+    if has_key(fresh, BACK) || target == PICK_BACK {
+        leave_menu(mut s)
+        return
+    }
+    if mode == GUIDE {
+        if has_key(fresh, ENTER | STRIKE | EVADE) { leave_menu(mut s) }
+        return
+    }
+    if mode == HOME && has_key(fresh, STORM) {
+        launch(mut s, true)
+        return
+    }
+    if (ended || mode == PAUSE) && has_key(fresh, RESET) {
+        launch(mut s, s[BREACH] == 1)
+        return
+    }
+    let option = chosen_option(fresh, target, mut s)
+    if option != PICK_NONE { apply_option(option, mut s) }
+}
+
+/// Back resumes a pause and otherwise goes home. The title and a draft have nowhere to go back to.
+priv fn leave_menu(mut s: [u32]) {
+    let mode = s[MODE]
+    if mode == HOME || mode == DRAFT { return }
+    cue(SELECT, mut s)
+    enter_mode(if mode == PAUSE { PLAY } else { HOME }, mut s)
+}
+
+/// The option confirmed this tick, or PICK_NONE. Without one, a direction moves the highlight.
+priv fn chosen_option(pressed: u32, hit: u32, mut s: [u32]) -> u32 {
+    let count = menu_size(s[MODE])
+    if count == 0 { return PICK_NONE }
+    let direct = if hit < count { hit } else if count == 3 { digit_card(pressed) } else { PICK_NONE }
+    if direct < count {
+        s[HIGHLIGHT] = direct
+        return direct
+    }
+    let current = s[HIGHLIGHT] % count
+    if has_key(pressed, ENTER | STRIKE) { return current }
+    if has_key(pressed, LEFT | UPWARD) {
+        s[HIGHLIGHT] = (current + count - 1) % count
+        cue(SELECT, mut s)
+    } else if has_key(pressed, RIGHT | DOWN) {
+        s[HIGHLIGHT] = (current + 1) % count
+        cue(SELECT, mut s)
+    }
+    PICK_NONE
+}
+
+priv fn digit_card(pressed: u32) -> u32 {
+    if has_key(pressed, ONE) { return 0 }
+    if has_key(pressed, TWO) { return 1 }
+    if has_key(pressed, THREE) { return 2 }
+    PICK_NONE
+}
+
+priv fn apply_option(option: u32, mut s: [u32]) {
+    let mode = s[MODE]
+    if mode == ARMORY {
+        equip_kit(option, mut s)
+        return
+    }
+    cue(SELECT, mut s)
+    if mode == HOME {
+        home_option(option, mut s)
+    } else if mode == DRAFT {
+        take_boon(s[CHOICES + option.to_u64()], mut s)
+        next_room(mut s)
+    } else if option == 1 {
+        // Leaving a paused run this way pays nothing.
+        enter_mode(HOME, mut s)
+    } else if mode == PAUSE {
+        enter_mode(PLAY, mut s)
+    } else {
+        launch(mut s, s[BREACH] == 1)
+    }
+}
+
+priv fn home_option(option: u32, mut s: [u32]) {
+    if option == 1 {
+        enter_mode(ARMORY, mut s)
+    } else if option == 2 {
+        enter_mode(GUIDE, mut s)
+    } else {
+        launch(mut s, option == 3)
+    }
+}
+
+priv fn equip_kit(kit: u32, mut s: [u32]) {
+    if kit_unlocked(kit, s) {
+        s[KIT] = kit
+        s[HINT] = 0
+        cue(SELECT, mut s)
+    } else {
+        s[HINT] = DENY_HINT
+        cue(DENY, mut s)
+    }
+}
+
+// ---- Runs and chambers ----
+
+/// Starts a fresh run, or the one-wave Breach. The first run after a reset uses the reset seed. Later
+/// ones take theirs from wherever the generator was left.
+fn launch(mut s: [u32], breach: bool) {
+    if s[RNG] != s[SEED] { s[SEED] = scramble(s[RNG]) }
+    s[RNG] = s[SEED]
+    toss(mut s, 2) // a used seed never equals the generator, even if the run ends at once
+
+    clear_foes(mut s)
+    s[TIME] = 0
+    s[ROOM] = 0
+    for i in WAVE..foe(0) {
+        if !outlives_run(i) { s[i] = 0 }
+    }
+    s[BREACH] = if breach { 1 } else { 0 }
+    s[MAX_HP] = KIT_HEALTH[s[KIT].to_u64()]
+    s[HP] = s[MAX_HP]
+    enter_room(mut s)
+}
+
+/// Words after WAVE that belong to the session rather than the run.
+priv fn outlives_run(at: u64) -> bool { at == EARLY || at == HOVER_X || at == HOVER_Y }
+
+/// Every slot past LIMIT is already clear.
+priv fn clear_foes(mut s: [u32]) {
+    for i in foe(0)..foe(std.num.min(s[LIMIT], CAP)) { s[i] = 0 }
+    s[LIMIT] = 0
+    s[ALIVE] = 0
+}
+
+/// Sets the chamber for s[ROOM], puts the hero in the middle and sends the first wave.
+priv fn enter_room(mut s: [u32]) {
+    clear_foes(mut s)
+    // SWORD up to KILLS are the hero's action timers.
+    for i in SWORD..KILLS { s[i] = 0 }
+    s[WAVE] = 0
+    s[DELAY] = 0
+    s[ROUND] = 0
+    s[HOLD] = 0
+    s[SHAKE] = 0
+    s[FLASH] = 0
+    s[ANGER] = 0
+    s[BOSS_MAX] = 0
+    s[BOSS_PHASE] = 0
+    s[HX] = CENTER_X
+    s[HY] = CENTER_Y
+    s[X0] = CENTER_X
+    s[Y0] = CENTER_Y
+    s[NX] = CENTER_X
+    s[NY] = CENTER_Y
+    s[FOCUS] = 100
+    s[ARENA] = room_arena(s)
+    enter_mode(PLAY, mut s)
+    wave(mut s)
+    cue(OPEN, mut s)
+}
+
+/// Arena 1 opens every run and 5 closes it. The seed orders the three between them.
+priv fn room_arena(s: [u32]) -> u32 {
+    let room = s[ROOM]
+    if s[BREACH] == 1 || room >= LAST_ROOM { return 5 }
+    if room == 0 { return 1 }
+    let order = scramble(s[SEED]) % 6
+    MIDDLE_ARENAS[(order * 3 + room - 1).to_u64()]
+}
+
+priv fn next_room(mut s: [u32]) {
+    if s[ROOM] < LAST_ROOM { s[ROOM] += 1 }
+    mend_hero(REST_HEAL, mut s)
+    enter_room(mut s)
+}
+
+/// The only payout. It is reached only from combat, and only `launch` starts another run.
+priv fn finish_run(result: u32, mut s: [u32]) {
+    let earned = std.num.min(s[SHARDS], BANK_CAP)
+    s[BANK] = std.num.min(s[BANK] + earned, BANK_CAP)
+    if result == WIN {
+        s[WON] = 1
+        cue(VICTORY, mut s)
+    } else {
+        cue(DEFEAT, mut s)
+    }
+    enter_mode(result, mut s)
+}
+
+// ---- Boons ----
+
+priv fn open_draft(mut s: [u32]) {
+    for slot in 0..3u64 { s[CHOICES + slot] = draw_boon(slot, mut s) }
+    cue(OPEN, mut s)
+    enter_mode(DRAFT, mut s)
+}
+
+/// A fair draw among the boons that may still go in this slot.
+priv fn draw_boon(slot: u64, mut s: [u32]) -> u32 {
+    let available: u32 = 0
+    for boon in 0..BOON_COUNT {
+        if boon_available(boon, slot, s) { available += 1 }
+    }
+    if available == 0 { return SPARE_BOON }
+    let skip = toss(mut s, available)
+    for boon in 0..BOON_COUNT {
+        if !boon_available(boon, slot, s) { continue }
+        if skip == 0 { return boon }
+        skip -= 1
+    }
+    SPARE_BOON
+}
+
+/// Not at full stacks and not already in an earlier slot.
+priv fn boon_available(boon: u32, slot: u64, s: [u32]) -> bool {
+    for earlier in 0..slot {
+        if s[CHOICES + earlier] == boon { return false }
+    }
+    s[UP + boon.to_u64()] < BOON_STACKS
+}
+
+priv fn take_boon(boon: u32, mut s: [u32]) {
+    if boon >= BOON_COUNT { return }
+    let stack = UP + boon.to_u64()
+    if s[stack] < BOON_STACKS { s[stack] += 1 }
+    // One nibble for each pick. The oldest falls off before the word can overflow.
+    s[PICKED] = (s[PICKED] & 0x0fffffff) * 16 + boon + 1
+    if stack == UP + VITAL {
+        s[MAX_HP] += VITAL_HEALTH
+        mend_hero(VITAL_HEALTH, mut s)
+    }
+}
+
+// ---- Combat ----
+
+priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u32]) {
+    if has_key(keys, BLUR) || has_key(pressed, BACK) || hit == PICK_PAUSE {
+        cue(SELECT, mut s)
+        enter_mode(PAUSE, mut s)
+        return
+    }
+    // A button held over a corner icon is not a strike.
+    let on_icon = has_key(keys, MOUSE) && option_at(PLAY, px, py) != PICK_NONE
+    let actions = if on_icon { keys ^ MOUSE } else { keys }
+    combat_tick(actions, pressed & actions, px, py, mut s)
+}
+
+/// One step of the battle. Hit stop freezes all of it, the clocks included.
+priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
+    if s[HOLD] > 0 {
+        s[HOLD] -= 1
+        // Forget an action pressed during the freeze, so it is still a fresh edge afterwards.
+        s[HELD] = s[HELD] ^ (pressed & (STRIKE | EVADE | FLARE | MOUSE))
+        return
+    }
+    s[TIME] += 1
+    s[ROUND] += 1
+    hero(mut s, keys, pressed, px, py)
+    monsters(mut s)
+    judge_battle(mut s)
+}
+
+/// Ends the run on death. Once a wave is dead, waits a moment and then moves on.
+priv fn judge_battle(mut s: [u32]) {
+    if s[HP] == 0 {
+        finish_run(LOSS, mut s)
+        return
+    }
+    if s[ALIVE] > 0 {
+        s[DELAY] = 0
+        return
+    }
+    if s[DELAY] == 0 {
+        s[DELAY] = BREATHER
+        return
+    }
+    s[DELAY] -= 1
+    if s[DELAY] == 0 { after_wave(mut s) }
+}
+
+priv fn after_wave(mut s: [u32]) {
+    if s[WAVE] + 1 < waves(s) {
+        s[WAVE] += 1
+        wave(mut s)
+        cue(OPEN, mut s)
+    } else if s[BREACH] == 1 || s[ROOM] >= LAST_ROOM {
+        finish_run(WIN, mut s)
+    } else {
+        open_draft(mut s)
+    }
+}

@@ -1,0 +1,168 @@
+namespace riftfall
+
+// The entire simulation and player UI fit in one 64 KiB value. Render and sound read
+// it without mutating it. Coordinates are ground pixels. The camera foreshortens depth.
+const WORDS: u64 = 16384
+const MODE: u64 = 0
+const SEED: u64 = 1
+const RNG: u64 = 2
+const TIME: u64 = 3 // active combat ticks, 60/s
+const AGE: u64 = 4 // ticks since this mode was entered
+const ROOM: u64 = 5 // zero based
+const BANK: u64 = 6 // lifetime shards at the last completed run
+const KIT: u64 = 7 // 0 Dawnblade, 1 Glassfang, 2 Hearthguard
+const WON: u64 = 8
+const MUTE: u64 = 9
+const HIGHLIGHT: u64 = 10
+const HELD: u64 = 11
+const CUES: u64 = 12 // one tick, bits may be combined
+const WAVE: u64 = 13 // zero based
+const DELAY: u64 = 14
+const LIMIT: u64 = 15 // high water mark for this room, including corpses
+const HX: u64 = 16
+const HY: u64 = 17
+const HP: u64 = 18
+const MAX_HP: u64 = 19
+const FOCUS: u64 = 20 // 0..100
+const FACING: u64 = 21 // 0 east, 1 southeast, 2 south, etc
+const SWORD: u64 = 22 // ticks left on swing animation
+const SLASH_CD: u64 = 23
+const DASH: u64 = 24 // remaining ticks
+const DASH_CD: u64 = 25
+const NOVA: u64 = 26 // remaining ticks
+const IFRAME: u64 = 27
+const HURT: u64 = 28
+const COMBO: u64 = 29 // 1..3
+const CHAIN: u64 = 30 // combo timeout
+const TRAVEL: u64 = 31 // animation clock while running, 0 idle
+const KILLS: u64 = 32
+const SHARDS: u64 = 33 // this run
+const ALIVE: u64 = 34
+const X0: u64 = 35 // dash origin
+const Y0: u64 = 36
+const NX: u64 = 37 // nova center
+const NY: u64 = 38
+const ARENA: u64 = 39 // background 1..5
+const BREACH: u64 = 40 // 1 for separate swarm challenge
+const ROUND: u64 = 41 // combat ticks in chamber
+const LAST_HIT: u64 = 42
+const HIGH: u64 = 43 // peak living enemies
+const BOSS_MAX: u64 = 44
+const ELIXIR: u64 = 45
+const TOTAL_HITS: u64 = 46
+const ANGER: u64 = 47
+const CHOICES: u64 = 48 // three upgrade ids
+const UP: u64 = 52 // stacks indexed by upgrade, 0..11
+const EARLY: u64 = 64 // starting profile, used by replay
+const CROWD: u64 = 65 // total deployed
+const SHAKE: u64 = 66
+const FLASH: u64 = 67
+const HINT: u64 = 68
+const BLADE_DIR: u64 = 69 // aim of swing
+const BURST_DIR: u64 = 70 // direction of dash
+const BOSS_PHASE: u64 = 71
+const DISCARD: u64 = 72
+const PICKED: u64 = 73 // selections, low nibble most recent (id + 1)
+const HOLD: u64 = 74 // hit stop
+const HOVER_X: u64 = 75
+const HOVER_Y: u64 = 76
+const ASSIST: u64 = 77
+
+const HOME: u32 = 0
+const PLAY: u32 = 1
+const DRAFT: u32 = 2
+const PAUSE: u32 = 3
+const LOSS: u32 = 4
+const WIN: u32 = 5
+const ARMORY: u32 = 6
+const GUIDE: u32 = 7
+
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+const UPWARD: u32 = 4
+const DOWN: u32 = 8
+const STRIKE: u32 = 16
+const EVADE: u32 = 32
+const FLARE: u32 = 64
+const ENTER: u32 = 128
+const BACK: u32 = 256
+const ONE: u32 = 512
+const TWO: u32 = 1024
+const THREE: u32 = 2048
+const MOUSE: u32 = 4096 // held, cursor in screen pixels
+const QUIET: u32 = 8192
+const RESET: u32 = 16384
+const STORM: u32 = 32768
+const BLUR: u32 = 65536
+const POINT: u32 = 131072 // mouse movement or fresh click updates hover
+
+const SWISH: u32 = 1
+const HIT: u32 = 2
+const STEP: u32 = 4
+const BOOM: u32 = 8
+const DAMAGE: u32 = 16
+const SELECT: u32 = 32
+const LOOT: u32 = 64
+const DEFEAT: u32 = 128
+const VICTORY: u32 = 256
+const OPEN: u32 = 512
+const WARN: u32 = 1024
+const DENY: u32 = 2048
+
+// Blood, reach, tempo, echo, embertrail, blink, well, sunburst, resolve, glass, feast, thorns.
+const IRON: u64 = 0
+const EDGE: u64 = 1
+const TEMPO: u64 = 2
+const ECHO: u64 = 3
+const TRAIL: u64 = 4
+const BLINK: u64 = 5
+const WELL: u64 = 6
+const SUN: u64 = 7
+const VITAL: u64 = 8
+const GLASS: u64 = 9
+const FEAST: u64 = 10
+const THORN: u64 = 11
+
+// Enemies are dense up to LIMIT. Defeated monsters keep a short death animation.
+// Normal play appends. The swarm challenge uses all slots in one wave.
+const CAP: u32 = 1000
+const EX: u64 = 0
+const EY: u64 = 1
+const LIFE: u64 = 2
+const KIND: u64 = 3 // 0 skitterer, 1 moth, 2 sentinel, 3 Phase Lord, 4 swarm
+const CLOCK: u64 = 4 // cooldown before next telegraph
+const WIND: u64 = 5 // ticks left in windup, target frozen in AX/AY
+const AX: u64 = 6
+const AY: u64 = 7
+const PATTERN: u64 = 8 // 0 swipe, 1 ranged ground circle, 2 charge, 3 shockwave
+const STUN: u64 = 9
+const RED: u64 = 10 // hurt flash ticks remaining
+const FADE: u64 = 11 // death ticks remaining
+const EXPLODE: u64 = 12 // attack animation remaining
+const VITALS: u64 = 13 // spawn HP
+const UNIQUE: u64 = 14 // pattern counter
+
+@inline(always)
+fn foe(n: u32) -> u64 { 1024 + n.to_u64() * 15 }
+
+@inline(always)
+fn clamp_x(x: i32) -> u32 { std.num.clamp(x, 76, 884).to_u32() }
+
+@inline(always)
+fn clamp_y(y: i32) -> u32 { std.num.clamp(y, 24, 462).to_u32() }
+
+@inline(always)
+fn floor_y(y: u32) -> i32 { 153 + (y * 5 / 8).to_i32() }
+
+@inline(always)
+fn metric(x: u32, y: u32, a: u32, b: u32) -> u32 {
+    let dx = x.to_i32() - a.to_i32()
+    let dy = y.to_i32() - b.to_i32()
+    (dx * dx + dy * dy).to_u32()
+}
+
+@overflow(wrap)
+fn toss(mut s: [u32], bound: u32) -> u32 {
+    s[RNG] = s[RNG] * 1664525 + 1013904223
+    (s[RNG] >> 8) % bound
+}

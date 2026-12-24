@@ -1,0 +1,19 @@
+namespace riftfall
+
+// Geometry expressed in the same 960 × 540 space as the rendered buttons.
+fn option_at(mode: u32, x: u32, y: u32) -> u32 {
+    if mode == PLAY && x >= 901 && y < 66 { return 10 }
+    if mode == HOME {
+        if y < 60 && x >= 900 { return 11 }
+        if y < 60 && x >= 849 && x < 898 { return 9 }
+        if x >= 78 && x < 394 && y >= 270 && y < 458 { return (y - 270) / 47 }
+    }
+    if (mode == ARMORY || mode == GUIDE) && y >= 438 && y < 502 && x >= 368 && x < 592 { return 8 }
+    if mode == ARMORY || mode == DRAFT {
+        if y >= 146 && y < 404 && x >= 96 && x < 864 && (x - 96) % 260 < 248 { return (x - 96) / 260 }
+    }
+    if mode == PAUSE || mode == LOSS || mode == WIN {
+        if x >= 316 && x < 644 && y >= 316 && y < 412 { return (y - 316) / 48 }
+    }
+    99
+}

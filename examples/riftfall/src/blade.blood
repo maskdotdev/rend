@@ -1,0 +1,456 @@
+namespace riftfall
+
+// The hero: movement, blade, dash, Lantern Nova, and every wound given or taken.
+//
+// Crowd scans happen only on the tick a swing, dash, nova or thorn burst begins. All other ticks
+// cost the same however many foes are alive. Swings hit on the tick they start, and SWORD, DASH
+// and NOVA then count down for the renderer. The controller owns MODE and HOLD, and fades SHAKE.
+// The enemy file fades RED, FADE and STUN.
+
+/// Signs of the eight directions, clockwise from east. Y grows to the south.
+priv const BLADE_X: [i32; 8] = [1, 1, 0, -1, -1, -1, 0, 1]
+priv const BLADE_Y: [i32; 8] = [0, 1, 1, 1, 0, -1, -1, -1]
+/// In place of a direction: all around.
+priv const BLADE_ROUND: u32 = 8
+
+/// By KIT: Dawnblade, Glassfang, Hearthguard.
+priv const BLADE_POWER: [u32; 3] = [20, 15, 34]
+priv const BLADE_REST: [u32; 3] = [18, 13, 28]
+priv const BLADE_SHOVE: [i32; 3] = [10, 7, 16]
+
+priv const SWING_LASTS: u32 = 12
+/// Ticks after the blade is ready again in which the combo still continues.
+priv const COMBO_GRACE: u32 = 22
+priv const FINISHER_REACH: i32 = 18
+/// Aim turns to foes this far beyond the blade, because they are about to arrive.
+priv const AIM_MARGIN: i32 = 40
+/// Foes this close are hit wherever the blade points.
+priv const HUG_RANGE: i32 = 34
+
+/// Pixels per tick on each axis, straight and diagonal.
+priv const RUN_PACE: i32 = 4
+priv const DASH_PACE: i32 = 14
+priv const DASH_SLANT: i32 = 10
+priv const DASH_LASTS: u32 = 8
+priv const DASH_GRACE: u32 = 8
+priv const DASH_POWER: u32 = 12
+priv const DASH_WIDTH: i32 = 34
+
+priv const FOCUS_FULL: u32 = 100
+/// One attack charges for at most this many foes.
+priv const FOCUS_FOES: u32 = 5
+priv const FOCUS_TRICKLE: u32 = 30
+priv const NOVA_LASTS: u32 = 24
+priv const NOVA_POWER: u32 = 60
+priv const NOVA_RADIUS: u32 = 180
+priv const NOVA_GRACE: u32 = 12
+
+priv const HURT_LASTS: u32 = 20
+priv const HURT_GRACE: u32 = 40
+priv const THORN_RANGE: i32 = 90
+
+/// KIND values with special rules.
+/// Shards by KIND.
+priv const SPOILS: [u32; 5] = [2, 2, 4, 30, 1]
+
+/// One active tick of the hero. `pressed` holds only the keys that went down on this tick.
+fn hero(mut s: [u32], keys: u32, pressed: u32, px: u32, py: u32) {
+    hero_cooldowns(mut s)
+    if s[HP] == 0 { return }
+    let input = keys | pressed
+    let sx = hero_axis(input, LEFT, RIGHT)
+    let sy = hero_axis(input, UPWARD, DOWN)
+    let moving = sx != 0 || sy != 0
+    let heading = blade_compass(sx, sy, s[FACING])
+
+    if (pressed & EVADE) != 0 && s[DASH_CD] == 0 { dash_begin(mut s, heading) }
+    if s[DASH] > 0 { dash_step(mut s) } else { hero_run(mut s, moving, heading) }
+
+    if (input & (STRIKE | MOUSE)) != 0 && s[SLASH_CD] == 0 {
+        let aim = blade_aim(s, (input & MOUSE) != 0, px, py, heading)
+        blade_swing(mut s, aim)
+    }
+    if (pressed & FLARE) != 0 { nova_cast(mut s) }
+    if s[TIME] % FOCUS_TRICKLE == 0 { s[FOCUS] = std.num.min(s[FOCUS] + 1, FOCUS_FULL) }
+}
+
+/// Damages the hero, unless a dash or a recent wound protects them.
+fn hurt(mut s: [u32], amount: u32) {
+    if amount == 0 || s[HP] == 0 || s[IFRAME] > 0 || s[DASH] > 0 { return }
+    let total = amount + 3 * blade_stack(s, GLASS)
+    s[HP] -= std.num.min(s[HP], total)
+    s[HURT] = HURT_LASTS
+    s[IFRAME] = HURT_GRACE
+    s[CUES] |= DAMAGE
+    blade_shake(mut s, 6)
+    let thorns = blade_stack(s, THORN)
+    if thorns > 0 { thorn_burst(mut s, 15 * thorns) }
+}
+
+/// Damages the foe at offset `u` and shoves it `push` pixels away from the hero.
+/// Corpses stay in their slot until the enemy file is done with them.
+fn wound(mut s: [u32], u: u64, amount: u32, push: i32) {
+    if amount == 0 || s[u + LIFE] == 0 { return }
+    s[u + LIFE] -= std.num.min(s[u + LIFE], amount)
+    s[u + RED] = 8
+    s[TOTAL_HITS] += 1
+    s[CUES] |= HIT
+    blade_shake(mut s, 2)
+    wound_shove(mut s, u, push)
+    if s[u + LIFE] == 0 {
+        wound_kill(mut s, u)
+    } else if s[u + KIND] != SENTINEL && s[u + KIND] != PHASE_LORD {
+        // Lighter foes flinch. It is short enough that they still get to attack.
+        s[u + STUN] = std.num.max(s[u + STUN], 5)
+    }
+}
+
+/// Ticks from one swing to the next.
+fn blade_wait(s: [u32]) -> u32 {
+    let rest = BLADE_REST[blade_kit(s)]
+    rest - std.num.min(3 * blade_stack(s, TEMPO), rest - 8)
+}
+
+/// Ticks from one dash to the next.
+fn dash_wait(s: [u32]) -> u32 { 72 - std.num.min(16 * blade_stack(s, BLINK), 48) }
+
+/// Reach of an ordinary swing in ground pixels.
+fn reach(s: [u32]) -> u32 { 98 + 22 * blade_stack(s, EDGE) }
+
+// Movement
+
+priv fn hero_cooldowns(mut s: [u32]) {
+    hero_tick_down(mut s, SWORD)
+    hero_tick_down(mut s, SLASH_CD)
+    hero_tick_down(mut s, DASH_CD)
+    hero_tick_down(mut s, NOVA)
+    hero_tick_down(mut s, IFRAME)
+    hero_tick_down(mut s, HURT)
+    hero_tick_down(mut s, CHAIN)
+    // A visible swing always keeps its combo number.
+    if s[CHAIN] == 0 && s[SWORD] == 0 { s[COMBO] = 0 }
+}
+
+@inline
+priv fn hero_tick_down(mut s: [u32], at: u64) { s[at] -= std.num.min(s[at], 1) }
+
+/// -1, 0 or 1. Opposite keys cancel out.
+@inline
+priv fn hero_axis(input: u32, less: u32, more: u32) -> i32 {
+    let back: i32 = if (input & less) != 0 { 1 } else { 0 }
+    let ahead: i32 = if (input & more) != 0 { 1 } else { 0 }
+    ahead - back
+}
+
+priv fn hero_run(mut s: [u32], moving: bool, heading: u32) {
+    if !moving {
+        s[TRAVEL] = 0
+        return
+    }
+    s[TRAVEL] += 1
+    // Five steps of 3 and one of 2 average 2.83, which is 4 along the diagonal.
+    let slant: i32 = if s[TRAVEL] % 6 == 0 { 2 } else { 3 }
+    hero_shift(mut s, heading, if heading % 2 == 1 { slant } else { RUN_PACE })
+    // A swing keeps the hero turned toward it, so they can back away while fighting.
+    if s[SWORD] == 0 { s[FACING] = heading }
+}
+
+/// Moves `pace` pixels on each axis of a direction and stays in the arena.
+priv fn hero_shift(mut s: [u32], dir: u32, pace: i32) {
+    s[HX] = clamp_x(s[HX].to_i32() + blade_dx(dir) * pace)
+    s[HY] = clamp_y(s[HY].to_i32() + blade_dy(dir) * pace)
+}
+
+// Dash
+
+@inline
+priv fn dash_pace(dir: u32) -> i32 { if dir % 2 == 1 { DASH_SLANT } else { DASH_PACE } }
+
+priv fn dash_begin(mut s: [u32], dir: u32) {
+    s[X0] = s[HX]
+    s[Y0] = s[HY]
+    s[BURST_DIR] = dir
+    s[FACING] = dir
+    s[DASH] = DASH_LASTS
+    s[DASH_CD] = dash_wait(s)
+    s[IFRAME] = std.num.max(s[IFRAME], DASH_LASTS + DASH_GRACE)
+    s[CUES] |= STEP
+    dash_cut(mut s, dir)
+}
+
+priv fn dash_step(mut s: [u32]) {
+    hero_shift(mut s, s[BURST_DIR], dash_pace(s[BURST_DIR]))
+    s[DASH] -= 1
+}
+
+/// Wounds everyone in the corridor ahead, once per dash.
+priv fn dash_cut(mut s: [u32], dir: u32) {
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    let ux = blade_dx(dir)
+    let uy = blade_dy(dir)
+    // Diagonal signs have squared length 2. Both limits below are scaled to match.
+    let norm = blade_square(ux, uy)
+    let length = dash_pace(dir) * DASH_LASTS.to_i32() * norm
+    let power = DASH_POWER + 25 * blade_stack(s, TRAIL)
+    let hits: u32 = 0
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let dx = s[u + EX].to_i32() - hx
+        let dy = s[u + EY].to_i32() - hy
+        let wide = DASH_WIDTH + blade_girth(s[u + KIND])
+        let along = dx * ux + dy * uy
+        let across = dx * uy - dy * ux
+        let ahead = along >= 0 && along <= length + wide && across * across <= wide * wide * norm
+        if !ahead && !blade_within(dx, dy, wide) { continue }
+        wound(mut s, u, power, 8)
+        hits += 1
+    }
+    blade_charge(mut s, hits)
+}
+
+// Blade
+
+/// The direction of the next swing. Mouse aim bends toward the foe nearest to the cursor among those
+/// that side of the hero. Keyboard aim takes the nearest foe. Without a foe the swing goes where asked.
+priv fn blade_aim(s: [u32], mouse: bool, px: u32, py: u32, heading: u32) -> u32 {
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    let seek_x = hx
+    let seek_y = hy
+    let wish = heading
+    let arc = BLADE_ROUND
+    if mouse {
+        // The reverse of floor_y.
+        let cx = std.num.min(px, 960).to_i32()
+        let cy = (std.num.min(py, 540).to_i32() - 153) * 8 / 5
+        // A cursor on the hero has no direction, so it aims like the keyboard.
+        if !blade_within(cx - hx, cy - hy, 14) {
+            seek_x = cx
+            seek_y = cy
+            wish = blade_compass(cx - hx, cy - hy, heading)
+            arc = wish
+        }
+    }
+    let target = blade_pick(s, seek_x, seek_y, arc)
+    if target == CAP { return wish }
+    let u = foe(target)
+    blade_compass(s[u + EX].to_i32() - hx, s[u + EY].to_i32() - hy, wish)
+}
+
+/// The living foe nearest to a point, among those in an arc around the hero and nearly in reach.
+/// Returns CAP if there is none.
+priv fn blade_pick(s: [u32], seek_x: i32, seek_y: i32, arc: u32) -> u32 {
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    let limit = reach(s).to_i32() + AIM_MARGIN
+    let best = CAP
+    let best_gap: i32 = 0x3fffffff
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let x = s[u + EX].to_i32()
+        let y = s[u + EY].to_i32()
+        if !blade_within(x - hx, y - hy, limit + blade_girth(s[u + KIND])) { continue }
+        if !blade_in_arc(x - hx, y - hy, arc) { continue }
+        let gap = blade_square(x - seek_x, y - seek_y)
+        if gap < best_gap {
+            best = i
+            best_gap = gap
+        }
+    }
+    best
+}
+
+/// Swings at everyone in the arc. The third swing of a combo is a heavy sweep all around.
+priv fn blade_swing(mut s: [u32], dir: u32) {
+    let wait = blade_wait(s)
+    s[COMBO] = if s[CHAIN] == 0 || s[COMBO] >= 3 { 1 } else { s[COMBO] + 1 }
+    s[CHAIN] = wait + COMBO_GRACE
+    s[SLASH_CD] = wait
+    s[SWORD] = SWING_LASTS
+    s[BLADE_DIR] = dir
+    s[FACING] = dir
+    s[CUES] |= SWISH
+
+    let finisher = s[COMBO] == 3
+    let power = BLADE_POWER[blade_kit(s)] + 7 * blade_stack(s, IRON) + 14 * blade_stack(s, GLASS)
+    let range_out = reach(s).to_i32()
+    let push = BLADE_SHOVE[blade_kit(s)]
+    let arc = dir
+    if finisher {
+        power = power * 3 / 2 + 16 * blade_stack(s, ECHO)
+        range_out += FINISHER_REACH
+        push = push * 2
+        arc = BLADE_ROUND
+    }
+    let hits = blade_sweep(mut s, arc, range_out, power, push)
+    if finisher && hits > 0 { blade_shake(mut s, 4) }
+    blade_charge(mut s, hits)
+}
+
+/// Wounds every foe in the arc and returns how many there were.
+priv fn blade_sweep(mut s: [u32], arc: u32, range_out: i32, power: u32, push: i32) -> u32 {
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    let hits: u32 = 0
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let dx = s[u + EX].to_i32() - hx
+        let dy = s[u + EY].to_i32() - hy
+        if !blade_within(dx, dy, range_out + blade_girth(s[u + KIND])) { continue }
+        if !blade_in_arc(dx, dy, arc) { continue }
+        wound(mut s, u, power, push)
+        hits += 1
+    }
+    hits
+}
+
+/// Focus comes mostly from blows that land, so swinging at the air gains nothing.
+priv fn blade_charge(mut s: [u32], hits: u32) {
+    let gain = std.num.min(hits, FOCUS_FOES) * (3 + 2 * blade_stack(s, WELL))
+    s[FOCUS] = std.num.min(s[FOCUS] + gain, FOCUS_FULL)
+}
+
+// Lantern Nova and thorns
+
+/// One pulse around the spot where it was cast. It gives no focus back.
+priv fn nova_cast(mut s: [u32]) {
+    if s[FOCUS] < FOCUS_FULL {
+        s[CUES] |= DENY
+        return
+    }
+    s[FOCUS] -= FOCUS_FULL
+    s[NOVA] = NOVA_LASTS
+    s[NX] = s[HX]
+    s[NY] = s[HY]
+    s[IFRAME] = std.num.max(s[IFRAME], NOVA_GRACE)
+    s[CUES] |= BOOM
+    blade_shake(mut s, 6)
+
+    let suns = blade_stack(s, SUN)
+    let power = NOVA_POWER + 35 * suns
+    let radius = (NOVA_RADIUS + 25 * suns).to_i32()
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let wide = radius + blade_girth(s[u + KIND])
+        if !blade_within(s[u + EX].to_i32() - hx, s[u + EY].to_i32() - hy, wide) { continue }
+        wound(mut s, u, power, 30)
+        if s[u + LIFE] == 0 { continue }
+        let daze: u32 = if s[u + KIND] == PHASE_LORD { 30 } else { 45 }
+        s[u + STUN] = std.num.max(s[u + STUN], daze)
+    }
+}
+
+priv fn thorn_burst(mut s: [u32], power: u32) {
+    let hx = s[HX].to_i32()
+    let hy = s[HY].to_i32()
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        if s[u + LIFE] == 0 { continue }
+        let wide = THORN_RANGE + blade_girth(s[u + KIND])
+        if !blade_within(s[u + EX].to_i32() - hx, s[u + EY].to_i32() - hy, wide) { continue }
+        wound(mut s, u, power, 10)
+    }
+}
+
+// Wounds
+
+/// The Phase Lord stands firm and sentinels move half as far.
+priv fn wound_shove(mut s: [u32], u: u64, push: i32) {
+    let kind = s[u + KIND]
+    if push == 0 || kind == PHASE_LORD { return }
+    let force = if kind == SENTINEL { push / 2 } else { push }
+    let dx = s[u + EX].to_i32() - s[HX].to_i32()
+    let dy = s[u + EY].to_i32() - s[HY].to_i32()
+    // Two in one spot part eastward.
+    if dx == 0 && dy == 0 { dx = 1 }
+    let ax = blade_size(dx)
+    let ay = blade_size(dy)
+    // Length without a root, at most 7% too long.
+    let far = std.num.max(ax, ay) + std.num.min(ax, ay) * 3 / 8
+    s[u + EX] = clamp_x(s[u + EX].to_i32() + dx * force / far)
+    s[u + EY] = clamp_y(s[u + EY].to_i32() + dy * force / far)
+}
+
+priv fn wound_kill(mut s: [u32], u: u64) {
+    s[u + FADE] = 15
+    s[u + WIND] = 0
+    s[u + STUN] = 0
+    s[KILLS] += 1
+    s[ALIVE] -= std.num.min(s[ALIVE], 1)
+    s[SHARDS] += SPOILS[std.num.min(s[u + KIND], 4).to_u64()]
+    s[CUES] |= LOOT
+    // Thorns may kill on the blow that fells the hero. That must not revive them.
+    if s[HP] > 0 { s[HP] = std.num.min(s[HP] + 2 * blade_stack(s, FEAST), s[MAX_HP]) }
+}
+
+// Small helpers
+
+@inline
+priv fn blade_stack(s: [u32], upgrade: u64) -> u32 { s[UP + upgrade] }
+
+@inline
+priv fn blade_kit(s: [u32]) -> u64 { std.num.min(s[KIT], 2).to_u64() }
+
+/// Slots worth looking at.
+@inline
+priv fn blade_crowd(s: [u32]) -> u32 { std.num.min(s[LIMIT], CAP) }
+
+@inline
+priv fn blade_shake(mut s: [u32], strength: u32) { s[SHAKE] = std.num.max(s[SHAKE], strength) }
+
+@inline
+priv fn blade_dx(dir: u32) -> i32 { BLADE_X[(dir % 8).to_u64()] }
+
+@inline
+priv fn blade_dy(dir: u32) -> i32 { BLADE_Y[(dir % 8).to_u64()] }
+
+@inline
+priv fn blade_size(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
+
+@inline
+priv fn blade_square(dx: i32, dy: i32) -> i32 { dx * dx + dy * dy }
+
+@inline
+priv fn blade_within(dx: i32, dy: i32, radius: i32) -> bool { blade_square(dx, dy) <= radius * radius }
+
+/// Body radius by KIND. Large foes are hit at their edge.
+@inline
+priv fn blade_girth(kind: u32) -> i32 {
+    if kind == PHASE_LORD { 34 } else if kind == SENTINEL { 14 } else { 8 }
+}
+
+/// Whether an offset lies within about 70 degrees of a direction, or right next to the hero.
+/// Only for offsets near the hero.
+@inline
+priv fn blade_in_arc(dx: i32, dy: i32, arc: u32) -> bool {
+    if arc >= BLADE_ROUND || blade_within(dx, dy, HUG_RANGE) { return true }
+    let ux = blade_dx(arc)
+    let uy = blade_dy(arc)
+    let along = dx * ux + dy * uy
+    // The squared cosine must be at least 3/25.
+    along > 0 && along * along * 25 >= blade_square(dx, dy) * blade_square(ux, uy) * 3
+}
+
+/// The nearest of the eight directions, or `rest` for no offset at all.
+priv fn blade_compass(dx: i32, dy: i32, rest: u32) -> u32 {
+    if dx == 0 && dy == 0 { return rest }
+    let ax = blade_size(dx)
+    let ay = blade_size(dy)
+    // 12/29 is the tangent of 22.5 degrees, halfway to the diagonal.
+    if ay * 29 < ax * 12 {
+        if dx > 0 { 0 } else { 4 }
+    } else if ax * 29 < ay * 12 {
+        if dy > 0 { 2 } else { 6 }
+    } else if dx > 0 {
+        if dy > 0 { 1 } else { 7 }
+    } else {
+        if dy > 0 { 3 } else { 5 }
+    }
+}
