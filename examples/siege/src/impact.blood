@@ -4,9 +4,19 @@ namespace siege
 // stage is opaque. Red and blue can trade places without changing the math.
 @inline(always)
 fn emit_light(under: u32, ink: u32, strength: u32) -> u32 {
+    add_light(under, light_ink(ink, strength))
+}
+
+@inline(always)
+priv fn light_ink(ink: u32, strength: u32) -> u32 {
+    ((((ink & 0x00ff00ff) * strength) >> 8) & 0x00ff00ff) | ((((ink & 0xff00) * strength) >> 8) & 0xff00)
+}
+
+@inline(always)
+priv fn add_light(under: u32, light: u32) -> u32 {
     let mask: u32 = 0x00ff00ff
-    let rb = (under & mask) + ((((ink & mask) * strength) >> 8) & mask)
-    let g = ((under >> 8) & 255) + ((((ink >> 8) & 255) * strength) >> 8)
+    let rb = (under & mask) + (light & mask)
+    let g = ((under >> 8) & 255) + ((light >> 8) & 255)
     let carry = (rb >> 8) & 0x00010001
     let saturated = (rb | (0x01000100 - carry)) & mask
     0xff000000 | saturated | (std.num.min(g, 255) << 8)
@@ -39,47 +49,59 @@ fn tracer(mut view: [u32], x: i32, y: i32, tx: i32, ty: i32, ink: u32, level: u3
     }
 }
 
-// The expanding front bends the image toward its origin. Visit the four
-// quadrants outside-in so every sample still contains the original scene.
-// This costs the affected patch of pixels and no second framebuffer.
+// Work in one octant. In each row, the outer edge can only move out as
+// we approach the centre. Stop as soon as the inner edge is reached.
+// The other seven points share both the displacement and the light.
+//
+// Visit rings outside-in. A refracted sample is always at a smaller
+// coordinate on one or both axes, or the pixel itself. No image copy.
 fn shockwave(mut view: [u32], x: i32, y: i32, radius: i32, width: i32, ink: u32, strength: u32) {
     if radius <= 0 || width <= 0 || strength == 0 { return }
-    let top = view_top(view)
     let height = view_rows(view)
-    let extent = radius + width
-    if x + extent < 0 || x - extent >= 1536 || y + extent < top || y - extent >= top + height { return }
+    let cy = y - view_top(view)
     let r2 = radius * radius
     let range = 2 * radius * width
-    for sy in [-1i32, 1] {
-        let dy = extent
-        while dy >= (if sy < 0 { 1 } else { 0 }) {
-            let py = y + sy * dy - top
-            let yy = dy * dy
-            dy -= 1
-            if py < 0 || py >= height { continue }
-            for sx in [-1i32, 1] {
-                // Only visit the band's two ends on long rows. The
-                // squared distance decreases monotonically on each side.
-                let edge = if sx < 0 { x } else { 1535 - x }
-                let dx = std.num.min(edge, extent)
-                while dx >= (if sx < 0 { 1 } else { 0 }) {
-                    let px = x + sx * dx
-                    let offset = dx * dx + yy - r2
-                    if offset <= 0 - range { break }
-                    let delta = battle_abs(offset)
-                    dx -= 1
-                    if px < 0 || px >= 1536 || delta >= range { continue }
-                    let power = 256 - delta * 256 / range
-                    let push = power * width / 640
-                    let ax = px - (px - x) * push / radius
-                    let ay = py - (py + top - y) * push / radius
-                    if ax < 0 || ax >= 1536 || ay < 0 || ay >= height { continue }
-                    let source = view[(ay * 1536 + ax).to_u64()]
-                    let flare = power.to_u32() * power.to_u32() * strength / 65536
-                    view[(py * 1536 + px).to_u64()] = emit_light(source, ink, flare)
+    let extent = radius + width
+    if x + extent < 0 || x - extent >= 1536 || cy + extent < 0 || cy - extent >= height { return }
+    let edge: i32 = 0
+    let dy = extent
+    while dy > 0 {
+        let d = r2 - dy * dy
+        if d + range > 0 {
+            if dy * dy <= d - range { break }
+            while edge < dy && (edge + 1) * (edge + 1) < d + range { edge += 1 }
+            let dx = std.num.min(edge, dy)
+            while dx >= 0 && dx * dx > d - range {
+                let power = 256 - battle_abs(dx * dx - d) * 256 / range
+                let push = power * width / 640
+                let ax = dx - dx * push / radius
+                let ay = dy - dy * push / radius
+                let flare = power.to_u32() * power.to_u32() * strength / 65536
+                let light = light_ink(ink, flare)
+                wave_pair(mut view, height, x, cy + dy, cy + ay, dx, ax, light)
+                wave_pair(mut view, height, x, cy - dy, cy - ay, dx, ax, light)
+                if dx != dy {
+                    wave_pair(mut view, height, x, cy + dx, cy + ax, dy, ay, light)
+                    if dx != 0 { wave_pair(mut view, height, x, cy - dx, cy - ax, dy, ay, light) }
                 }
+                dx -= 1
             }
         }
+        dy -= 1
+    }
+}
+
+@inline(always)
+priv fn wave_pair(mut view: [u32], height: i32, x: i32, y: i32, source_y: i32,
+    dx: i32, sample: i32, light: u32) {
+    if y < 0 || y >= height || source_y < 0 || source_y >= height { return }
+    let dest = y * 1536 + x
+    let source = source_y * 1536 + x
+    if x + dx < 1536 && x + sample >= 0 {
+        view[(dest + dx).to_u64()] = add_light(view[(source + sample).to_u64()], light)
+    }
+    if dx > 0 && x - dx >= 0 && x - sample < 1536 {
+        view[(dest - dx).to_u64()] = add_light(view[(source - sample).to_u64()], light)
     }
 }
 
