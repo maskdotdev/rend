@@ -65,7 +65,7 @@ function paced(dir, prove, enforce) {
 
 // Save the actual canvas and hash state inside the page instead of sending
 // an array of 301,056 numbers to Playwright for each picture.
-async function compareBrowser(name, file, folder, reference, rewound) {
+async function compareBrowser(name, file, folder, reference, rewound, replay) {
   const require = createRequire(import.meta.url)
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
@@ -133,6 +133,27 @@ async function compareBrowser(name, file, folder, reference, rewound) {
     assert.equal((await rosterAt()).lens & 65535, 1472)
     await page.keyboard.press("v")
     assert.deepEqual(await rosterAt(), original)
+    if (replay) {
+      // This is the actual winning branch from the current search. Run past
+      // its last order. Only the player can release the clock at its end.
+      await page.goto(pathToFileURL(replay.file).href)
+      await page.waitForFunction(() => window.battle && window.battle()[24] > 0, null, { polling: 25 })
+      await page.keyboard.press("Space")
+      const stopped = await page.evaluate(tick => {
+        window.pulse()
+        window.pulse(tick + 7)
+        const s = window.battle()
+        return [s[2], s[4], s[5], s[6], s[20]]
+      }, replay.expect.tick)
+      const { tick, gate, kills, losses } = replay.expect
+      assert.deepEqual(stopped, [tick, gate, kills, losses, 2])
+      await page.keyboard.press("Space")
+      assert.equal(await page.evaluate(() => {
+        window.pulse()
+        window.pulse(5)
+        return window.battle()[2]
+      }), tick + 5)
+    }
     assert.deepEqual(errors, [])
     return { name, linear_bytes: linear, checkpoints: reference.length, rewind: rewound, tracked_id: count }
   } finally { await browser.close() }
@@ -183,14 +204,17 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   const saved = cli("demo", "--save", demo)
   assert.deepEqual(saved, { ok: true, file: demo, bytes: statSync(demo).size })
   assert.deepEqual(readFileSync(demo), readFileSync(demoPage("grand")))
+  const replay = { file: join(folder, "winner.html"), expect: JSON.parse(read(folder, "winner.json")).expect }
+  const exported = cli("watch", join(folder, "winner.json"), "--save", replay.file)
+  assert.deepEqual(exported, { ok: true, file: replay.file, bytes: statSync(replay.file).size })
   summary.art = art
   summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames,
     field_sha256: sha(field), page_sha256: sha(readFileSync(demo)) }
   summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }
   for (const name of ["chromium", "webkit"]) {
-    const result = await compareBrowser(name, demo, join(folder, name), frames, sha(restored))
+    const result = await compareBrowser(name, demo, join(folder, name), frames, sha(restored), replay)
     summary.web.browsers.push(result)
-    console.log(name + " matched the Mac at " + result.checkpoints + " checkpoints, including half steps and rewind.")
+    console.log(name + " matched " + result.checkpoints + " Mac checkpoints, rewound and took over the exported winner.")
   }
 }
 

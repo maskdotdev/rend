@@ -24,6 +24,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege sweep [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
+  ./rend siege watch FILE --save REPLAY.html           Export a playable recording
 
 Hold the western gate for one minute. Use --legion for 10,000 or --grand for 100,000
 fighters, including sessions, search, sweeps and replays. The default is 1,000.
@@ -55,7 +56,7 @@ const defaults = process.platform === "darwin" ? "both" : "web"
 if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
-const savingDemo = demo && args.some(arg => /^--save(=|$)/.test(arg))
+const savingPlayer = (demo || command === "watch") && args.some(arg => /^--save(=|$)/.test(arg))
 const preview = command === "drill" || command === "showcase"
 const legion = grand ? "grand" : selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
@@ -106,12 +107,16 @@ try {
     let seed
     if (command === "watch") {
       const { positionals, values } = parseArgs({
-        args, allowPositionals: true, options: { target: { type: "string", default: defaults } },
+        args, allowPositionals: true, options: { target: { type: "string" }, save: { type: "string" } },
       })
-      if (positionals.length !== 1 || !["both", "native", "web"].includes(values.target)) {
-        throw new Error("Usage: ./rend siege watch FILE [--target both|native|web]")
+      save = values.save
+      target = values.target ?? (save === undefined ? defaults : "web")
+      if (positionals.length !== 1 || !["both", "native", "web"].includes(target)) {
+        throw new Error("Usage: ./rend siege watch FILE [--target both|native|web] [--save REPLAY.html]")
       }
-      target = values.target
+      if (save !== undefined && (target !== "web" || !/\.html$/i.test(save))) {
+        throw new Error("Use --save REPLAY.html for a web recording")
+      }
       tape = recording((await build("agent")).agent, positionals[0], legion)
     } else {
       const options = { seed: { type: "string" } }
@@ -159,7 +164,7 @@ try {
     }
   }
 } catch (error) {
-  if (headless || savingDemo) console.log(JSON.stringify({ ok: false, mode: command, message: error.message }))
+  if (headless || savingPlayer) console.log(JSON.stringify({ ok: false, mode: command, message: error.message }))
   else console.error("rend siege: " + error.message)
   process.exitCode = 2
 }
