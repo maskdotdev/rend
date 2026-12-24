@@ -31,9 +31,16 @@ export function checkBands(game, packed) {
     return p
   }
   try {
-    const state = allocate(bytes), art = allocate(field.length), screen = allocate(4 * n)
+    const state = allocate(bytes), art = allocate(field.length)
+    const guard = Buffer.alloc(1536 * 4, 0xbd)
+    const screen = allocate(4 * n + 2 * guard.length) + guard.length
     const memory = (at, size) => Buffer.from(game.memory.buffer, at, size)
     const frame = memory(screen, n * 4)
+    const edges = [memory(screen - guard.length, guard.length), memory(screen + n * 4, guard.length)]
+    for (const edge of edges) guard.copy(edge)
+    const checkEdges = () => {
+      for (const edge of edges) assert.ok(edge.equals(guard), "a draw wrote outside the framebuffer")
+    }
     field.copy(memory(art, field.length))
     assert.equal(game.siege_prepare(art, field.length / 4, 0), 1)
     const scene = [state, words, art, field.length / 4]
@@ -42,7 +49,9 @@ export function checkBands(game, packed) {
     assert.equal(game.siege_play(180, 0, 0, 0, state, words), 1)
     assert.equal(game.siege_bands(state, words), 1)
     assert.equal(game.siege_band(...scene, 0, 0, 0, screen, band), 0)
-    for (const [x, y] of [[756, 424], [102, 394], [1472, 716]]) {
+    const cameras = [[756, 424], [102, 394], [1472, 716]]
+    // Visit each point with the HUD, then without. Key 16 toggles it between visits.
+    for (const [x, y] of cameras.flatMap(point => [point, point])) {
       for (const point of [[x, y], [768, 432]]) {
         assert.equal(game.siege_input(10, ...point, state, words), 1)
       }
@@ -53,6 +62,7 @@ export function checkBands(game, packed) {
           ? game.siege_between(...scene, ...aim, screen, n)
           : game.siege_draw(...scene, before.readUInt32LE(80), before.readUInt32LE(84), ...aim, screen, n)
         assert.equal(whole, 1)
+        checkEdges()
         const expected = Buffer.from(frame)
         frame.fill(0x35)
         for (const layer of [0, 1]) {
@@ -61,8 +71,10 @@ export function checkBands(game, packed) {
             const untouched = Buffer.from(other)
             assert.equal(game.siege_band(...scene, half, layer, part, screen + part * band * 4, band), 1)
             assert.ok(untouched.equals(other), "a band changed its neighbor")
+            checkEdges()
           }
           assert.equal(game.siege_finish(...scene, half, layer, ...aim, screen, n), 1)
+          checkEdges()
         }
         assert.ok(expected.equals(frame), "split frame changed pixels at " + [x, y, half])
         assert.ok(before.equals(memory(state, bytes)), "drawing modified the battle")
@@ -72,7 +84,9 @@ export function checkBands(game, packed) {
         assert.equal(game.siege_band(...scene, half, layer, part, screen, length), 0)
       }
       assert.equal(game.siege_finish(...scene, 0, 0, ...aim, screen, band), 0)
+      checkEdges()
       assert.equal(game.siege_input(10, 768, 432, state, words), 1)
+      assert.equal(game.siege_input(16, 0, 0, state, words), 1)
     }
   } finally {
     for (const [p, size] of allocations.reverse()) game.blood_free(p, size)
