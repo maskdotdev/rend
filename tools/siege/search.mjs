@@ -177,6 +177,21 @@ function replay(exe, args) {
   return { file: positionals[0], seed, ticks, casts, ...pick(outcome, scores), digest };
 }
 
+// The players take a bounded sequence of little-endian words. Replay the sealed case first so an
+// obsolete result, an impossible command or a damaged file never turns into a plausible-looking show.
+export function recording(exe, file) {
+  const { seed, tick, casts } = replay(exe, ["--", file]);
+  if (casts.length > 45) throw new Refusal("Too many casts for this player");
+  const words = [caseVersion, seed, tick];
+  for (const order of casts) {
+    const action = 1 + spells.indexOf(order.action);
+    words.push(order.tick + action * 65536, order.x + order.y * 65536);
+  }
+  const tape = Buffer.alloc(words.length * 4);
+  words.forEach((value, i) => tape.writeUInt32LE(value, i * 4));
+  return tape;
+}
+
 function search(exe, args) {
   const given = options(args, { seed: 1234, at: 600, ticks: 300, trials: 1000, jobs: availableParallelism() });
   const seed = whole(given.seed, "--seed", 0, maxWord);

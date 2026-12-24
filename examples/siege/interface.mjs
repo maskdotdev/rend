@@ -178,6 +178,25 @@ export function paintInterface(c, images, sprite) {
     sideButton(792, 0, "Restart", "R")
     sideButton(1062, 0, "Agent on", "A", true)
   })
+  // Alternate labels occupy unused strips beside the projectiles. The clipped button backgrounds
+  // replace the manual labels exactly, even on the paused screen where the shortcut changes too.
+  for (const [x, draw] of [
+    [432, () => command(-39, -21, "Play replay")],
+    [688, () => sideButton(-11, -20, "Take over", "A")],
+  ]) {
+    place(x, 992, () => {
+      c.beginPath()
+      c.rect(0, 0, 248, 32)
+      c.clip()
+      draw()
+    })
+  }
+  for (const [x, caption] of [[1210, "REPLAY"], [1358, "REPLAY END"]]) {
+    place(x, 970, () => {
+      plate(8, 6, 130, 39, "#164658")
+      label(caption, 73, 26, 16, blue, "center", "body", 1.3)
+    })
+  }
   const outcomes = [
     ["Battle paused", "Space to resume   ·   Period to step one tick", "#273344"],
     ["Emberfall stands", "You held the gate for a full minute", "#13564b"],

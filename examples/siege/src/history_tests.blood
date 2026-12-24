@@ -144,11 +144,12 @@ test "a restart reuses only slots of its own battle" {
     both_play(mut p, 750)
     assert both_key(mut p, KEY_REWIND) == 1
     // Another seed with the same empty log.
+    let idle = pair(31)
+    both_play(mut idle, 1000)
     let other = pair(32)
-    other.cache = p.cache.clone()
-    both_play(mut other, 250)
-    assert starts_at(other, 3300) == 0
-    both_play(mut other, 500)
+    other.cache = idle.cache.clone()
+    assert starts_at(idle, 3300) == 900 && starts_at(other, 3300) == 0
+    both_play(mut other, 750)
     assert both_key(mut other, KEY_REWIND) == 1
     // After the result, Try again and Restart.
     both_play(mut other, DURATION)

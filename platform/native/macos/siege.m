@@ -6,13 +6,13 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CADisplayLink.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
 #include "siege.h" // Generated from the Blood exports with --rt-prefix game.
 #ifdef SIEGE_PROOF
 #include <libproc.h>
-#include <stdio.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -50,6 +50,8 @@ static unsigned surface_count, busy;
 static uint32_t state[STATE_WORDS];
 static uint32_t history[CACHE_WORDS];
 static uint32_t *art;
+static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
+static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
 static bool dirty, closed;
 static CFTimeInterval last; // The refresh the battle has reached, or 0 while its clock is stopped.
@@ -402,7 +404,8 @@ static void load_art(void) {
     (void)note;
     (void)game_thread_enter(); // Registers cleanup only. Its result is undocumented.
     @autoreleasepool { load_art(); }
-    must("siege_reset", siege_reset(FIRST_SEED, state, STATE_WORDS));
+    if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
+    else must("siege_reset", siege_reset(FIRST_SEED, state, STATE_WORDS));
     open_menus();
     open_window();
     if (!PROVING) present(); // The window opens on the army. A proof waits for a real refresh.
@@ -495,7 +498,7 @@ static _Noreturn void finish_proof(uint64_t end) {
     for (unsigned i = PLAY; i < STAGES; i++)
         steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
     NSDictionary *receipt = @{
-        @"seed": @(FIRST_SEED), @"ticks": @(state[TICK]), @"captured_ticks": @[@0, @60, @300],
+        @"seed": @(state[1]), @"ticks": @(state[TICK]), @"captured_ticks": @[@0, @60, @300],
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -520,7 +523,10 @@ static void prove(void) {
     if (!proof_frames) first_picture = end;
     if (state[TICK] != proof_frames++) die(@"the battle left the proof's schedule");
     if (recorded()) keep();
-    switch (state[TICK]) {
+    if (tape_words) {
+        if (state[TICK] == 300) finish_proof(end);
+        if (!state[TICK]) input(BEGIN_OR_PAUSE, (Spot){0, 0});
+    } else switch (state[TICK]) {
     case 0:
         input(BEGIN_OR_PAUSE, (Spot){0, 0});
         cast(2, 790, 420);
@@ -550,14 +556,30 @@ static bool parse_arguments(int argc, char **argv) {
 }
 #endif
 
+// The CLI has already checked and replayed the case. The player independently validates the
+// length and lets Blood check every order. It never opens a case file or contacts another process.
+static bool read_recording(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--watch")) continue;
+        if (tape_words || ++i >= argc || strlen(argv[i]) > 4 * sizeof tape / 3) return false;
+        NSData *data = [[NSData alloc] initWithBase64EncodedString:@(argv[i]) options:0];
+        if (data.length < 12 || data.length > sizeof tape || data.length % sizeof *tape) return false;
+        [data getBytes:tape length:data.length];
+        tape_words = data.length / sizeof *tape;
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
 #ifdef SIEGE_PROOF
         started_at = uptime();
         if (!parse_arguments(argc, argv)) return 2;
-#else
-        (void)argc, (void)argv;
 #endif
+        if (!read_recording(argc, argv)) {
+            fputs("siege: invalid recording\n", stderr);
+            return 2;
+        }
         [NSApplication sharedApplication];
         host = [Host new];
         NSApp.delegate = host;

@@ -11,7 +11,7 @@
 //
 // The result is for tests. `snapshot()` copies the state and its picture, `error` is null or the failure
 // that stopped the game, and `destroy()` removes the listeners and frees the buffers.
-export async function startSiege(canvas, wasmBytes, compressedArt) {
+export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
   const STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, ART_WORDS = WIDTH * 1888, PIXEL_WORDS = WIDTH * HEIGHT;
@@ -269,6 +269,14 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
     look();
     await unpack(compressedArt);
     check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));
+    if (recording != null) {
+      if (!(recording instanceof Uint8Array) || recording.length < 12 || recording.length > 372 || recording.length % 4) {
+        throw new Error("invalid replay length");
+      }
+      const tape = allocate(recording.length / 4);
+      new Uint8Array(game.memory.buffer, tape, recording.length).set(recording);
+      check("siege_watch", game.siege_watch(tape, recording.length / 4, stateAt, STATE_WORDS));
+    }
     canvas.width = WIDTH;
     canvas.height = HEIGHT;
     canvas.style.touchAction = "none"; // otherwise a drag scrolls the page and cancels the touch

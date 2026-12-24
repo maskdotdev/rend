@@ -36,6 +36,15 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
             orders(s, art, selected, aim_x, aim_y, mut pixels)
         }
     }
+    if is_watching(s) {
+        if mode == 0 {
+            panel(art, 432, 992, 248, 32, 609, 783, mut pixels)
+        } else {
+            let ended = s[TICK] + 1 == s[WATCH_END]
+            panel(art, if ended { 1358 } else { 1210 }, 970, 146, 52, 435, 27, mut pixels)
+        }
+        panel(art, 688, 992, 248, 32, 1251, 776, mut pixels)
+    }
     1
 }
 

@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util"
-import { build, run } from "./build.mjs"
-import { runAgent } from "./search.mjs"
+import { build, replayPage, run } from "./build.mjs"
+import { recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
 
@@ -11,7 +11,8 @@ const help = `Fractara · The Siege of Emberfall
 
   ./rend siege playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
   ./rend siege search [--at N] [--ticks N] [--seed N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
-  ./rend siege replay FILE
+  ./rend siege replay FILE             Verify a saved outcome
+  ./rend siege watch FILE [--target both|native|web]   Watch and take over
 
 Four hundred defenders hold the western gate against six hundred invaders for one minute.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
@@ -34,12 +35,27 @@ try {
     const { values } = parseArgs({ args, options: { target: { type: "string", default: defaults } } })
     console.log(JSON.stringify({ ok: true, ...await build(values.target, { fresh: true }) }))
   } else {
-    if (args.length || (command && !["web", "native"].includes(command))) throw new Error("See ./rend help siege")
-    const files = await build(command || defaults)
+    let target = command || defaults
+    let tape
+    if (command === "watch") {
+      const { positionals, values } = parseArgs({
+        args, allowPositionals: true, options: { target: { type: "string", default: defaults } },
+      })
+      if (positionals.length !== 1 || !["both", "native", "web"].includes(values.target)) {
+        throw new Error("Usage: ./rend siege watch FILE [--target both|native|web]")
+      }
+      target = values.target
+      tape = recording((await build("agent")).agent, positionals[0])
+    } else if (args.length || !["web", "native", "both"].includes(target)) {
+      throw new Error("See ./rend help siege")
+    }
+    const files = await build(target)
+    if (tape && files.web) files.web = replayPage(tape)
     for (const target of ["web", "native"]) {
       if (!files[target]) continue
       console.log(files[target])
-      run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
+      if (target === "native" && tape) run("open", ["-n", files.native, "--args", "--watch", tape.toString("base64")])
+      else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
     }
   }
 } catch (error) {

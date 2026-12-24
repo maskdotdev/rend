@@ -81,7 +81,7 @@ export function macFrames(folder) {
   })
 }
 
-export async function browserProof(name, file, folder, reference) {
+export async function browserProof(name, file, folder, reference, playback) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
   const errors = [], requests = []
@@ -92,9 +92,12 @@ export async function browserProof(name, file, folder, reference) {
     p.on("pageerror", error => errors.push(error.message))
     p.on("request", request => { if (request.url().startsWith("http")) requests.push(request.url()) })
     await p.addInitScript(driveClock)
-    await p.goto(pathToFileURL(file).href)
-    await p.waitForFunction(() => document.querySelector("#message").hidden, null, { polling: 25, timeout: 15000 })
-      .catch(async error => { throw new Error(await p.locator("#message").innerText() + " " + errors + error.message) })
+    const open = async path => {
+      await p.goto(pathToFileURL(path).href)
+      await p.waitForFunction(() => document.querySelector("#message").hidden, null, { polling: 25, timeout: 15000 })
+        .catch(async error => { throw new Error(await p.locator("#message").innerText() + " " + errors + error.message) })
+    }
+    await open(file)
 
     const pulse = ticks => p.evaluate(n => window.pulse(n), ticks)
     const header = () => p.evaluate(() => Array.from(window.battle().slice(0, 24)))
@@ -142,9 +145,35 @@ export async function browserProof(name, file, folder, reference) {
     await pulse(0)
     await pulse(5)
     assert.equal((await header())[2], 305)
+    const replay = []
+    if (playback) {
+      const path = join(folder, "replay")
+      mkdirSync(path, { recursive: true })
+      await open(playback.file)
+      replay.push(await capture(p, path, 0))
+      await p.keyboard.press("Space")
+      await pulse(0)
+      await pulse(60)
+      replay.push(await capture(p, path, 60))
+      await pulse(247) // Cross the end within a batch. No extra ticks may leak into the game.
+      replay.push(await capture(p, path, 300))
+      assert.deepEqual(replay, playback.frames, name + " must match the native recording")
+      assert.equal((await header())[20], 2)
+      await p.keyboard.press("Space")
+      await pulse(0)
+      await pulse(3)
+      assert.equal((await header())[2], 303)
+      await p.keyboard.press("z")
+      assert.equal((await header())[2], 3)
+      await p.keyboard.press("Space")
+      await spell("1", 525, 325)
+      await pulse(0)
+      await pulse(97)
+      assert.equal((await header())[23], 2, "keep frost, replace future orders with a manual rally")
+    }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])
-    return { name, version: browser.version(), frames, agent, branch: handoff[2] }
+    return { name, version: browser.version(), frames, replay, agent, branch: handoff[2] }
   } finally {
     await browser.close()
   }

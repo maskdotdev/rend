@@ -1,0 +1,297 @@
+namespace siege
+
+// Recordings here come from real sessions. Helpers start with `tape`. `session`, `running`, `key`,
+// `press`, `wait`, `refuses` and `same_battle` are in control_tests.blood.
+
+/// What the CLI would pack for this session.
+priv fn tape_of(s: [u32]) -> Vec<u32> {
+    let r: Vec<u32> = [1, s[SEED], s[TICK]]
+    for i in 0..s[SESSION_CASTS].to_u64() * 2 { r.push(s[SESSION_LOG + i]) }
+    r
+}
+
+/// The autopilot's battle, `ticks` in.
+priv fn tape_fight(seed: u32, ticks: u32) -> Vec<u32> {
+    let s = session(seed)
+    assert key(mut s, KEY_AGENT) == 1 && wait(mut s, ticks) == 1
+    assert s[SESSION_CASTS] > 0
+    s
+}
+
+priv fn tape_loaded(r: [u32]) -> Vec<u32> {
+    let s = session(99)
+    assert watch_begin(r, mut s) == 1
+    assert is_watching(s) && s[SESSION_MODE] == 0 && s[TICK] == 0 && s[SESSION_CASTS] == 0
+    s
+}
+
+/// Loaded and begun.
+priv fn tape_begun(r: [u32]) -> Vec<u32> {
+    let s = tape_loaded(r)
+    assert key(mut s, KEY_GO) == 1 && s[SESSION_MODE] == 1 && s[TICK] == 0
+    s
+}
+
+/// The same battle and log, whatever is left of a tape.
+priv fn tape_same(a: [u32], b: [u32]) -> bool {
+    a[..20] == b[..20] && a[SESSION_CASTS] == b[SESSION_CASTS] && a[FIRST_UNIT..] == b[FIRST_UNIT..]
+}
+
+/// No trace of a tape in the header.
+priv fn tape_gone(s: [u32]) -> bool {
+    for i in WATCH_END..FIRST_UNIT { if s[i] != 0 { return false } }
+    !is_watching(s)
+}
+
+priv fn tape_cache() -> Vec<u32> {
+    let c = Vec.with_capacity<u32>(CACHE_WORDS)
+    for _ in 0..CACHE_WORDS { c.push(0) }
+    c
+}
+
+test "a recorded fight plays back the same in any chunks, with and without a cache" {
+    for fight in [(1234u32, 1500u32), (7, 1387), (0xffffffff, 900)] {
+        let real = tape_fight(fight.0, fight.1)
+        let r = tape_of(real)
+        for size in [1u32, 7, 300, 301, 3600] {
+            let plain = tape_begun(r)
+            let cached = plain.clone()
+            let cache = tape_cache()
+            // Far more ticks than the recording has. It must stop by itself.
+            for _ in 0..DURATION / size + 1 {
+                assert wait(mut plain, 0) == 1 && wait(mut plain, size) == 1
+                assert cached_play(size, mut cached, mut cache) == 1
+                assert plain[..] == cached[..]
+            }
+            assert tape_same(plain, real)
+            assert plain[SESSION_MODE] == 2 && is_watching(plain)
+        }
+    }
+}
+
+test "every tick on the way matches a player making the same casts" {
+    let r = tape_of(tape_fight(1234, 700))
+    let seen = tape_begun(r)
+    let hand = session(1234)
+    let next: u64 = 3
+    while seen[SESSION_MODE] == 1 {
+        assert tape_same(seen, hand)
+        while next < r.len() && (r[next] & 0xffff) == hand[TICK] {
+            let place = r[next + 1]
+            assert advance_session(0, r[next] >> 16, place & 0xffff, place >> 16, mut hand) == 1
+            next += 2
+        }
+        wait(mut hand, 1)
+        wait(mut seen, 1)
+    }
+    assert seen[TICK] == 700
+}
+
+test "casts on one tick keep their order, on the first and the last tick too" {
+    for order in [[1u32, 2, 3], [3, 2, 1]] {
+        let real = session(5)
+        for action in order { assert advance_session(0, action, 500 + action * 90, 400, mut real) == 1 }
+        wait(mut real, 600)
+        for action in order { assert advance_session(0, action, 700, 300, mut real) == 1 }
+        let s = tape_begun(tape_of(real))
+        wait(mut s, 599)
+        assert s[SESSION_CASTS] == 3 && s[SESSION_MODE] == 1
+        wait(mut s, 1)
+        assert tape_same(s, real) && s[SESSION_CASTS] == 6 && s[SESSION_MODE] == 2
+    }
+}
+
+test "a recording of no ticks stops at once and can be played on" {
+    for casts in [false, true] {
+        let real = session(3)
+        if casts { advance_session(0, 2, 900, 400, mut real) }
+        let s = tape_loaded(tape_of(real))
+        assert wait(mut s, 0) == 1 && s[SESSION_MODE] == 0
+        assert key(mut s, KEY_GO) == 1 && wait(mut s, 5) == 1
+        assert tape_same(s, real) && s[SESSION_MODE] == 2 && is_watching(s)
+        // Held there until the player goes on, which is a game of their own.
+        assert wait(mut s, 100) == 1 && s[TICK] == 0
+        let step = s.clone()
+        assert key(mut step, KEY_STEP) == 1 && step[TICK] == 1 && step[SESSION_MODE] == 2 && tape_gone(step)
+        assert press(mut s, 700, 800) == 1 && s[SESSION_MODE] == 1 && tape_gone(s)
+        wait(mut s, 50)
+        wait(mut real, 50)
+        assert tape_same(s, real)
+    }
+}
+
+test "a battle that ends during the recording shows its result without a tape" {
+    let real = running(1234, DURATION)
+    // The recording may cover the whole minute even if the gate fell earlier.
+    let s = tape_begun([1u32, 1234, DURATION])
+    wait(mut s, DURATION)
+    assert s[..] == real[..] && s[PHASE] != 0 && s[SESSION_MODE] == 1
+    assert key(mut s, KEY_GO) == 1 && s[TICK] == 0 && tape_gone(s)
+
+    let lost = tape_begun([1u32, 1234, 2000, 1900 | (2 << 16), 800 | (400 << 16)])
+    wait(mut lost, 900)
+    // Nearly down, with a crowd of beasts at it.
+    lost[GATE] = 1
+    for i in 0..200u64 {
+        let u = FIRST_UNIT + (GUARDS.to_u64() + i) * STRIDE
+        lost[u + HP] = 90
+        lost[u + UX] = 200 * 256
+    }
+    wait(mut lost, 900)
+    assert lost[PHASE] == 2 && lost[SESSION_CASTS] == 0 && tape_gone(lost)
+}
+
+test "bad recordings answer 0 and change nothing" {
+    let fire = 2u32 << 16
+    let place = 800u32 | (400 << 16)
+    let good: Vec<u32> = [1, 9, 900, 300 | fire, place, 600 | fire, place]
+    let before = running(1234, 40)
+    for size in 0..good.len() + 1 {
+        let s = before.clone()
+        let fits = size == 3 || size == 5 || size == 7
+        assert watch_begin(good[..size], mut s) == if fits { 1 } else { 0 }
+        assert fits || s[..] == before[..]
+    }
+    for bad in [
+        (0u64, 0u32), (0, 2), (2, 599), (2, 3601), (2, 0xffffffff),
+        (3, 300), (3, 300 | (4 << 16)), (3, 0xffffffff), (3, 301 | fire), (3, 601 | fire), (5, 299 | fire),
+        (5, 599 | fire), (5, 901 | fire), (5, 299 | (1 << 16)), (4, 1536), (4, 0xffff), (4, 864 << 16),
+        (6, 0xffffffff),
+    ] {
+        let r = good.clone()
+        r[bad.0] = bad.1
+        let s = before.clone()
+        assert watch_begin(r, mut s) == 0 && s[..] == before[..]
+    }
+    let long = good.clone()
+    while long.len() < 20001 { long.push(place) }
+    let s = before.clone()
+    assert watch_begin(long, mut s) == 0 && s[..] == before[..]
+    // Nobody can cast once the minute is over.
+    assert watch_begin([1u32, 9, 3600, 3600 | fire, place], mut s) == 0 && s[..] == before[..]
+    assert watch_begin([1u32, 9, 3600, 3599 | fire, place], mut s) == 1
+    let short: Vec<u32> = [7, 7, 7]
+    assert watch_begin(good, mut short) == 0 && short[..] == [7u32, 7, 7][..]
+}
+
+test "the busiest recording fits" {
+    let real = session(1234)
+    let r: Vec<u32> = [1, 1234, DURATION]
+    for tick in 0..DURATION {
+        for action in 1..4u32 {
+            if tick % SPELL_WAITS[action.to_u64()] == 0 {
+                r.push(tick | (action << 16))
+                r.push(500 | (400 << 16))
+            }
+        }
+    }
+    assert r.len() == 3 + 26 * 2
+    let s = tape_begun(r)
+    while s[PHASE] == 0 {
+        for action in 1..4u32 {
+            if s[TICK] % SPELL_WAITS[action.to_u64()] == 0 { advance_session(0, action, 500, 400, mut real) }
+        }
+        wait(mut real, 1)
+        wait(mut s, 1)
+    }
+    assert tape_same(s, real) && tape_gone(s)
+}
+
+test "a header no recording could have written is refused" {
+    let s = tape_begun(tape_of(tape_fight(1234, 600)))
+    wait(mut s, 400)
+    for bad in [(WATCH_END, 3602u32), (WATCH_END, 400), (WATCH_END, 0xffffffff), (WATCH_CASTS, 46), (WATCH_CASTS, 0)] {
+        let broken = s.clone()
+        broken[bad.0] = bad.1
+        let before = broken.clone()
+        for kind in 0..10u32 { assert refuses(broken, kind, 0, 0, 0) }
+        assert wait(mut broken, 1) == 0 && broken[..] == before[..]
+    }
+}
+
+test "pause, step, resume and choosing a spell leave the recording alone" {
+    let real = tape_fight(1234, 900)
+    let s = tape_loaded(tape_of(real))
+    for kind in [KEY_PAUSE, KEY_STEP, KEY_REWIND] { assert refuses(s, kind, 0, 0, 2) }
+    assert press(mut s, 768, 430) == 1 && s[SESSION_MODE] == 1 && is_watching(s)
+    // Before the first tick, so its casts are still to come.
+    assert key(mut s, KEY_PAUSE) == 1
+    while s[TICK] < 20 { assert key(mut s, KEY_STEP) == 1 && s[SESSION_MODE] == 2 }
+    assert key(mut s, KEY_GO) == 1 && key(mut s, 1) == 1 && s[SESSION_SPELL] == 1
+    wait(mut s, 879)
+    assert key(mut s, KEY_PAUSE) == 1 && key(mut s, KEY_STEP) == 1
+    assert tape_same(s, real) && s[SESSION_MODE] == 2 && is_watching(s)
+}
+
+test "taking over keeps the battle and the mode" {
+    let r = tape_of(tape_fight(1234, 900))
+    let ready = tape_loaded(r)
+    let playing = tape_begun(r)
+    wait(mut playing, 450)
+    let paused = playing.clone()
+    assert key(mut paused, KEY_PAUSE) == 1
+    let done = tape_begun(r)
+    wait(mut done, 900)
+    for s in [ready, playing, paused, done] {
+        let mine = s.clone()
+        assert key(mut mine, KEY_AGENT) == 1
+        assert tape_same(mine, s) && tape_gone(mine)
+        assert mine[SESSION_MODE] == s[SESSION_MODE] && mine[SESSION_AUTO] == 0
+        let click = s.clone()
+        assert press(mut click, 1300, 800) == 1 && click[..] == mine[..]
+        let casts = mine[SESSION_CASTS]
+        wait(mut mine, 700)
+        assert mine[SESSION_CASTS] == casts
+        let fresh = s.clone()
+        assert key(mut fresh, KEY_RESET) == 1 && fresh[..] == session(1234)[..]
+    }
+}
+
+test "a player's cast takes over only if the battle accepts it" {
+    let place = 800u32 | (400 << 16)
+    let s = tape_begun([1u32, 6, 900, 100 | (2 << 16), place, 400 | (2 << 16), place, 401 | (3 << 16), place])
+    wait(mut s, 200)
+    assert refuses(s, KEY_PRESS, 700, 300, 2) && is_watching(s)
+    let mine = s.clone()
+    assert key(mut mine, 1) == 1 && press(mut mine, 500, 400) == 1
+    assert tape_gone(mine) && mine[SESSION_CASTS] == 2
+    wait(mut mine, 700)
+    assert mine[SESSION_CASTS] == 2 && mine[TICK] == 900
+    let hand = running(6, 100)
+    advance_session(100, 2, 800, 400, mut hand)
+    advance_session(700, 1, 500, 400, mut hand)
+    assert same_battle(mine, hand)
+    // On a tick with a recorded cast still to come, the player's replaces it.
+    wait(mut s, 200)
+    assert s[TICK] == 400 && press(mut s, 700, 300) == 1
+    assert s[SESSION_CASTS] == 2 && s[SESSION_LOG + 3] == 700 | (300 << 16) && tape_gone(s)
+}
+
+test "a rewind gives the player the recorded battle and no tape, from a slot or from the seed" {
+    let r = tape_of(tape_fight(1234, 1700))
+    for at in [100u32, 900, 1111, 1700] {
+        let plain = tape_begun(r)
+        let cached = plain.clone()
+        let cache = tape_cache()
+        wait(mut plain, at)
+        for _ in 0..at { cached_play(1, mut cached, mut cache) }
+        assert plain[..] == cached[..]
+        // The slots do hold tapes.
+        assert at < 300 || is_watching(cache[..STATE_WORDS])
+        while plain[TICK] > 0 {
+            let until = plain[TICK] - std.num.min(plain[TICK], REWIND_TICKS)
+            assert key(mut plain, KEY_REWIND) == 1 && cached_input(KEY_REWIND, 0, 0, mut cached, mut cache) == 1
+            assert plain[..] == cached[..] && tape_gone(plain)
+            assert plain[TICK] == until && plain[SESSION_MODE] == 2
+            // The autopilot's battle as that tick was reached.
+            let then = session(1234)
+            key(mut then, KEY_AGENT)
+            wait(mut then, until)
+            assert same_battle(plain, then)
+        }
+        // The rest of the recording does not come back.
+        key(mut plain, KEY_GO)
+        wait(mut plain, 700)
+        assert plain[SESSION_CASTS] == 0 && plain[TICK] == 700
+    }
+}

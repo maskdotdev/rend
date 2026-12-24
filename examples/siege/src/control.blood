@@ -36,15 +36,21 @@ fn begin_session(seed: u32, mut s: [u32]) -> u32 {
 }
 
 /// `siege_advance` for a session, with the same results. A cast or the first tick begins a ready
-/// battle. An accepted cast takes over from the autopilot. A paused battle advances but stays paused.
+/// battle. An accepted cast takes over from the autopilot or a recording. A paused battle advances but
+/// stays paused. A recording stops at its last tick.
 fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     if !session_valid(s) || ticks > DURATION { return 0 }
     if action != 0 {
         let code = session_cast(action, x, y, mut s)
         if code != 1 { return code }
         s[SESSION_AUTO] = 0
+        watch_clear(mut s)
     }
     if s[SESSION_MODE] == 0 && (ticks > 0 || action != 0) { s[SESSION_MODE] = 1 }
+    if is_watching(s) {
+        if s[SESSION_MODE] != 0 { watch_advance(ticks, mut s) }
+        return 1
+    }
     if s[SESSION_AUTO] == 0 { return siege_advance(ticks, 0, 0, 0, mut s) }
     // The autopilot decides before each tick, so it cannot tell how the host groups them.
     for _ in 0..ticks {
@@ -71,6 +77,7 @@ priv fn session_valid(s: [u32]) -> bool {
     s.len() == STATE_WORDS && s[VERSION] == SIEGE_VERSION && s[TICK] <= DURATION && s[PHASE] <= 2
         && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
+        && watch_valid(s)
 }
 
 priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
@@ -80,7 +87,7 @@ priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     let running = s[SESSION_MODE] == 1 && s[PHASE] == 0
     if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s, cache) }
     if in_box(x, y, 1240, 742, 270, 100) {
-        return session_key(if running { KEY_AGENT } else { KEY_RESET }, mut s, cache)
+        return session_key(if running || is_watching(s) { KEY_AGENT } else { KEY_RESET }, mut s, cache)
     }
     if running {
         if in_box(x, y, 1440, 12, 82, 84) { return session_key(KEY_PAUSE, mut s, cache) }
@@ -99,6 +106,8 @@ priv fn session_key(kind: u32, mut s: [u32], cache: [u32]) -> u32 {
     let over = s[PHASE] != 0
     if kind == KEY_RESET { return begin_session(s[SEED], mut s) }
     if kind == KEY_REWIND { return if mode == 0 { 2 } else { session_rewind(mut s, cache) } }
+    // Going on past the end of a recording is the player's own game.
+    if mode == 2 && (kind == KEY_GO || kind == KEY_STEP) && watch_done(s) { watch_clear(mut s) }
     if kind == KEY_GO {
         if over { begin_session(s[SEED], mut s) }
         s[SESSION_MODE] = if mode == 1 && !over { 2 } else { 1 }
@@ -111,6 +120,8 @@ priv fn session_key(kind: u32, mut s: [u32], cache: [u32]) -> u32 {
     } else if kind == KEY_STEP {
         if mode != 2 { return 2 }
         return advance_session(1, 0, 0, 0, mut s)
+    } else if kind == KEY_AGENT && is_watching(s) {
+        watch_clear(mut s)
     } else if kind == KEY_AGENT {
         s[SESSION_AUTO] = 1 - s[SESSION_AUTO]
         if mode == 0 { s[SESSION_MODE] = 1 }
@@ -132,7 +143,7 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     1
 }
 
-/// Goes back 5 seconds, or to the start, and pauses with the autopilot off. The battle is as it was
+/// Goes back 5 seconds, or to the start, and pauses without autopilot or recording. The battle is as it was
 /// when that tick was reached: a cast made on that very tick is gone too, so it can be made again
 /// differently. Later casts leave the log. The selection stays. Returns 0 and changes nothing if
 /// the log is not one this battle could have written.
@@ -169,6 +180,7 @@ priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     s[SESSION_MODE] = 2
     s[SESSION_SPELL] = spell
     s[SESSION_AUTO] = 0
+    watch_clear(mut s) // a restored slot may hold a tape
     1
 }
 

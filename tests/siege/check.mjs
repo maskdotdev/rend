@@ -4,7 +4,8 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { build, out, root, run } from "../../tools/siege/build.mjs"
+import { build, out, replayPage, run } from "../../tools/siege/build.mjs"
+import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 
 const { values } = parseArgs({ options: {
@@ -108,12 +109,22 @@ if (values.live) {
   assert.ok(mac.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac process exceeded 64 MiB")
   assert.ok(shell < 1024 ** 2, "Mac executable exceeded 1 MiB")
   assert.ok(content < 8 * 1024 ** 2, "battlefield exceeded 8 MiB")
-  summary.mac = { ...mac, frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+  const short = join(folder, "first-five-seconds.json")
+  const five = cli("playtest", "--agent", "--ticks", 300, "--save", short)
+  const tape = recording(files.agent, short)
+  const nativeReplay = join(dir, "replay")
+  mkdirSync(nativeReplay)
+  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", nativeReplay, "--watch", tape.toString("base64")])
+  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay) }
+  assert.equal(playback.frames.at(-1).kills, five.kills)
+  const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
+  assert.ok(replayStats.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac replay exceeded 64 MiB")
+  summary.mac = { ...mac, frames, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
   for (const name of ["chromium", "webkit"]) {
-    const result = await browserProof(name, files.web, join(folder, name), frames)
+    const result = await browserProof(name, files.web, join(folder, name), frames, playback)
     summary.web.browsers.push(result)
-    console.log(name + " matched native state and pixels at 0, 60 and 300 ticks and branched from the agent.")
+    console.log(name + " matched native state and pixels at 0, 60 and 300 ticks in both battles and branched from the agent.")
   }
   const [chrome, safari] = summary.web.browsers
   assert.deepEqual(chrome.agent, safari.agent)

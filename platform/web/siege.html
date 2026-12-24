@@ -30,6 +30,9 @@ function unpackBytes(id) {
   const tag = document.getElementById(id);
   const base64 = tag.textContent;
   tag.remove();
+  return decode(base64);
+}
+function decode(base64) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(base64);
   const bytes = atob(base64);
   const out = new Uint8Array(bytes.length);
@@ -37,7 +40,9 @@ function unpackBytes(id) {
   return out;
 }
 window.addEventListener("error", e => report(e.error || e.message));
-startSiege(document.querySelector("canvas"), unpackBytes("battle"), unpackBytes("field"))
+const screenCanvas = document.querySelector("canvas");
+const tape = screenCanvas.dataset.replay;
+startSiege(screenCanvas, unpackBytes("battle"), unpackBytes("field"), tape ? decode(tape) : null)
   .then(() => { message.hidden = true; }, report);
 </script>
 </html>

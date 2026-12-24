@@ -104,6 +104,15 @@ function buildMac(dir, proof) {
   return path
 }
 
+// This one file carries all the art, code and decisions needed to play or branch offline.
+export function replayPage(tape) {
+  const file = join(out, "Emberfall Replay.html")
+  const staged = file + "." + process.pid
+  writeFileSync(staged, readFileSync(page, "utf8").replace("<canvas ", '<canvas data-replay="' + tape.toString("base64") + '" '))
+  renameSync(staged, file)
+  return file
+}
+
 function buildWeb(dir) {
   const wasm = join(dir, "siege.wasm")
   run("./tools/build-wasm", ["siege.reset", wasm])
