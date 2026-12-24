@@ -103,7 +103,7 @@ priv fn between_rows(mut pixels: [u32]) {
 fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let indices = art[2].to_u64() + art[3].to_u64()
     let bgra = (art[0] & FIELD_BGRA) != 0
-    let lit = s[UNLIT] == 0
+    let lit = s[lens(s, UNLIT)] == 0
     let light = light_frame(s, lit)
     let luma_0 = if !lit { 0u32 } else if bgra { 29u32 } else { 77u32 }
     let left = cam.left.to_u64()

@@ -1,5 +1,6 @@
 // Typeset once at build time. At runtime the counters, targeting and interaction live in Blood.
 export function paintInterface(c, images, sprite, legion = false) {
+  const grand = legion === "grand"
   const ivory = "#fff3d6", gold = "#f0ca87", blue = "#81e8f9", red = "#ffa78d"
   const faces = { title: "cinzel", body: "fira-sans" }
   const place = (x, y, fn) => { c.save(); c.translate(x, y); fn(); c.restore() }
@@ -138,15 +139,16 @@ export function paintInterface(c, images, sprite, legion = false) {
     edgeShade(112, true)
     plate(445, 7, 646, 94, "#273241")
     wings(768, 32, legion ? 194 : 105, legion ? 90 : 148)
-    label(legion ? "FRACTARA   ·   10,000 FIGHTERS" : "FRACTARA", 770, 31, 17, gold, "center", "title", legion ? 2 : 5)
-    title(legion ? "Emberfall Legions" : "Siege of Emberfall", 768, 70, 39)
+    label(grand ? "FRACTARA   ·   100,000 FIGHTERS" : legion ? "FRACTARA   ·   10,000 FIGHTERS" : "FRACTARA", 770, 31, 17, gold, "center", "title", legion ? 2 : 5)
+    title(grand ? "Emberfall Grand Siege" : legion ? "Emberfall Legions" : "Siege of Emberfall", 768, 70, 39)
     for (let side = 0; side < 2; side++) {
       place(side ? 1176 : 22, 13, () => {
         plate(0, 0, 338, 83, side ? "#5b2925" : "#15475a")
         art(side ? "beasts" : "guards", side ? 289 : 50, 41, 72)
         const x = side ? 149 : 188
         label(side ? "THE HORDE" : "THE CITADEL", x, 25, 15, side ? red : blue, "center", "body", 2.5)
-        const count = legion ? (side ? "6,000 invaders" : "4,000 defenders") : (side ? "600 invaders" : "400 defenders")
+        const count = grand ? (side ? "60,000 invaders" : "40,000 defenders")
+          : legion ? (side ? "6,000 invaders" : "4,000 defenders") : (side ? "600 invaders" : "400 defenders")
         label(count, x, 53, 24)
       })
     }

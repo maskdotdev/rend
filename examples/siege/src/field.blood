@@ -19,6 +19,11 @@ pub fn swap(mut pixels: [u32]) -> u32 {
 
 fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
     mut pixels: [u32]) -> u32 {
+    paint_at(s, art, mode, selected, aim_x, aim_y, false, mut pixels)
+}
+
+priv fn paint_at(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
+    half: bool, mut pixels: [u32]) -> u32 {
     if !valid_battle(s) || pixels.len() != FRAME_PIXELS { return 0 }
     let tag = if is_legion(s) { READY_LEGIONS } else { FIELD_READY }
     if art.len() < 4 || (art[0] & 0x7fffffff) != tag || art[1].to_u64() != art.len() { return 0 }
@@ -34,9 +39,9 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
         let first = if cam.scale == 3 || clean { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
         let end = if cam.scale == 3 || clean { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
         let aiming = !clean && aim_shown(s, mode, selected, aim_x, aim_y)
-        draw_legions(s, art, aiming, selected, aim_x, aim_y, mut pixels[first..end])
+        draw_legions(s, art, aiming, selected, aim_x, aim_y, half, mut pixels[first..end])
         if clean { return 1 }
-        if tracking(s) && s[PHASE] == 0 { trace_fighter(s, art, cam, s[TRACKED].to_u64() - 1, mut pixels) }
+        if tracking(s) && s[PHASE] == 0 { trace_fighter(s, art, cam, s[lens(s, TRACKED)].to_u64() - 1, mut pixels) }
     } else {
         draw_armies(s, art, mode, selected, aim_x, aim_y, mut pixels)
     }
@@ -92,7 +97,7 @@ priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
     panel(art, 0, 1440, STAGE_W, 112, 0, 0, mut dst)
     if tracking(s) && s[PHASE] == 0 {
         panel(art, 0, 1024, 192, 60, 936, 21, mut dst)
-        number(art, s[TRACKED] - 1, 1104, 35, 916, mut dst)
+        number(art, s[lens(s, TRACKED)] - 1, 1104, 35, 916, mut dst)
     }
     if replay_available(s) {
         let first = replay_start(s)

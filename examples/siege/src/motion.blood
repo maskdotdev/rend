@@ -7,6 +7,10 @@ namespace siege
 /// `siege_draw` with the mode and selection from the header, half a tick later while the battle runs.
 @export("siege_between")
 pub fn between(state: [u32], art: [u32], aim_x: u32, aim_y: u32, mut pixels: [u32]) -> u32 {
+    if is_grand(state) {
+        let mode = state[SESSION_MODE]
+        return paint_at(state, art, mode, state[SESSION_SPELL], aim_x, aim_y, mode == 1 && state[PHASE] == 0, mut pixels)
+    }
     if is_legion(state) { return legion_between(state, art, aim_x, aim_y, mut pixels) }
     if state.len() != STATE_WORDS { return 0 }
     let mode = state[SESSION_MODE]
@@ -55,4 +59,22 @@ priv fn legion_between(s: [u32], art: [u32], x: u32, y: u32, mut pixels: [u32]) 
         half[u] = legion_position(nx, ny)
     }
     paint_field(half, art, mode, spell, x, y, mut pixels)
+}
+
+// Grand Siege predicts only the locations the renderer actually needs.
+// Timers, hits, decisions and the authoritative session stay untouched.
+@inline(always)
+fn grand_place(s: [u32], i: u64, cam: Camera, half: bool) -> (i32, i32) {
+    let u = soldier(i)
+    let p = s[u]
+    if half {
+        let body = s[u + 1]
+        if lhp(body) != 0 && (i < GRAND_GUARDS || ltime(body) == 0) {
+            let order = s[u + 2]
+            let x = (p & 65535).to_i32() + gvx(order)
+            let y = (p >> 16).to_i32() + gvy(order)
+            p = legion_position(x, y)
+        }
+    }
+    cam.place(p)
 }

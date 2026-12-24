@@ -1,0 +1,253 @@
+namespace siege
+
+/// Mixes two colours. `level` is the share of the second, out of 256.
+/// All channels are treated alike, so the byte order does not matter.
+@inline(always)
+priv fn crowd_mix(a: u32, b: u32, level: u32) -> u32 {
+    let rest = 256 - level
+    let outer = (((a & 0x00ff00ff) * rest + (b & 0x00ff00ff) * level) >> 8) & 0x00ff00ff
+    let inner = (((a & 0x0000ff00) * rest + (b & 0x0000ff00) * level) >> 8) & 0x0000ff00
+    0xff000000 | outer | inner
+}
+
+// Arrows, magic and the clash of the front ranks.
+
+/// Every shot in flight, with sparse sparks for contact. Nothing is stored:
+/// a shot follows from the swing of its shooter and where its target stands.
+fn grand_volleys(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
+    let top = view_top(view)
+    let bottom = top + view_rows(view)
+    let scale = cam.scale
+    let gold = army_color(art, 3)
+    let ember = army_color(art, 5)
+    let feather = crowd_mix(army_color(art, 1), gold, 144)
+    let magic = crowd_mix(army_color(art, 1), army_color(art, 2), 72)
+    let sparks: u32 = 0
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        let order = s[u + 2]
+        let swing = gswing(order)
+        let rush = (order & LEGION_PHASE) != 0
+        if (swing == 0 || swing > FLIGHT_FROM) && !rush { continue }
+        let body = s[u + 1]
+        if lhp(body) == 0 { continue }
+        let held = i >= GRAND_GUARDS && ltime(body) > 0
+        let (x, base) = grand_place(s, i, cam, half)
+        if rush && !held {
+            // Embers trail behind a phased runner.
+            for k in 0..(5 * scale) {
+                let level = 208 - (k * 36 / scale).to_u32()
+                crowd_spot(mut view, x + 3 * scale + k, base + (k / scale) % 2, ember, level)
+            }
+        }
+        if swing == 0 || swing > FLIGHT_FROM { continue }
+        let target = order & GRAND_NONE
+        if target == GRAND_GATE {
+            if swing > 6 && swing <= 10 && i % 16 == 0 && sparks < GATE_SPARKS {
+                let gx = 88 + ((i.to_u32() * 7 + s[TICK] / 4) % 54).to_i32()
+                let gy = 356 + ((i.to_u32() * 23 + s[TICK] / 4) % 78).to_i32()
+                let (sx, sy) = cam.screen(gx, gy)
+                draw_spark(art, mut view, SPARK_EMBER, sx, sy, 232)
+                sparks += 1
+            }
+            continue
+        }
+        if target > GRAND_GATE { continue }
+
+        let kind = lkind(body)
+        let y = base - 2 * scale
+        if !army_shoots(kind) {
+            if held || swing < 7 || swing > 10 || i % 4 != 0 { continue }
+            let (mx, my) = grand_place(s, target.to_u64(), cam, half)
+            // The opponent may already have fallen back.
+            if battle_abs(mx - x) > 24 * scale || battle_abs(my - base) > 24 * scale { continue }
+            let cx = (x + mx) / 2
+            let cy = (base + my) / 2 - scale
+            crowd_star(mut view, cx, cy, scale, gold, (swing - 6) * 54)
+            if scale == 3 && swing == 9 && i % 16 == 0 {
+                draw_spark(art, mut view, if kind == 0 { SPARK_COOL_SLASH } else { SPARK_AMBER_SLASH }, cx, cy, 164)
+            }
+            continue
+        }
+
+        let (fx, foot) = grand_place(s, target.to_u64(), cam, half)
+        let fy = foot - 2 * scale
+        // The half step only applies while the shooter's clock is running.
+        let t = (FLIGHT_FROM - swing).to_i32() * 2 + if half && !held { 1 } else { 0 }
+        let lift = if kind == 2 { 2 * scale } else {
+            (5 + (i % 11).to_i32()) * scale + battle_abs(fx - x) / 6
+        }
+        let (px, py) = flight_at((x, y), (fx, fy), lift, t)
+        if px < -24 || px >= STAGE_W.to_i32() + 24 || py < top - 24 || py >= bottom + 24 { continue }
+        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 2, 0))
+        let color = if kind == 1 { feather } else if kind == 2 { magic } else { ember }
+        if kind != 2 {
+            // Its shadow runs along the ground below.
+            let (_, ground) = flight_at((x, base), (fx, foot), 0, t)
+            crowd_shadow(mut view, px - scale / 2, ground + 2 * scale - top, scale)
+        }
+        crowd_streak(mut view, (tx, ty), (px, py), 5 * scale, color, if i % 3 == 0 { 232 } else { 172 })
+        if kind == 1 {
+            crowd_spot(mut view, px, py, gold, 240)
+        } else {
+            crowd_star(mut view, px, py, scale, color, 216)
+            crowd_spot(mut view, px, py, 0xffffffff, 176)
+            if scale == 3 && i % 4 == 0 {
+                let side: u32 = if kind == 4 { 1 } else { 0 }
+                sprite_rows(art, GLOW + side, 0, 32, 0, px - 16, py - 16 - top, 112, mut view)
+            }
+        }
+    }
+}
+
+/// Fades backward from the head of a shot. The length has a limit, never a gap.
+@inline
+priv fn crowd_streak(mut view: [u32], tail: (i32, i32), head: (i32, i32), limit: i32, color: u32, level: u32) {
+    let dx = head.0 - tail.0
+    let dy = head.1 - tail.1
+    let far = std.num.max(std.num.max(battle_abs(dx), battle_abs(dy)), 1)
+    let count = std.num.min(far, limit)
+    for k in 0..count {
+        let fade = level * (count - k).to_u32() / count.to_u32()
+        crowd_spot(mut view, head.0 - dx * k / far, head.1 - dy * k / far, color, fade)
+    }
+}
+
+/// A small four-pointed glint.
+@inline
+priv fn crowd_star(mut view: [u32], x: i32, y: i32, reach: i32, color: u32, level: u32) {
+    crowd_spot(mut view, x, y, color, level)
+    for k in 1..(reach + 1) {
+        let fade = level * (reach + 1 - k).to_u32() / (reach + 2).to_u32()
+        crowd_spot(mut view, x - k, y, color, fade)
+        crowd_spot(mut view, x + k, y, color, fade)
+        crowd_spot(mut view, x, y - k, color, fade)
+        crowd_spot(mut view, x, y + k, color, fade)
+    }
+}
+
+/// One clipped pixel in stage coordinates. `level` is at most 256.
+@inline(always)
+priv fn crowd_spot(mut view: [u32], x: i32, y: i32, color: u32, level: u32) {
+    let row = y - view_top(view)
+    if x < 0 || x >= STAGE_W.to_i32() || row < 0 || row >= view_rows(view) { return }
+    let at = row.to_u64() * STAGE_W.to_u64() + x.to_u64()
+    view[at] = crowd_mix(view[at], color, level)
+}
+// The wide scale only has five to six ground pixels per soldier in the
+// opening lines. A lit helmet, split cloak and contact shadow fit that
+// footprint. In close-up, the same pigments pick out weapons and legs.
+priv const GRAND_PIGMENTS: [u32; 32] = [
+    // Helmet, light, cloth and outline. Native words in blue-first order.
+    0xff9ac6cd, 0xff327da1, 0xff214667, 0xff142337,
+    0xff6cb9c7, 0xff23808e, 0xff13516c, 0xff112536,
+    0xff88c5e7, 0xff5469b0, 0xff303b78, 0xff1c2441,
+    0xffff8650, 0xffb03929, 0xff6e201f, 0xff361a24,
+    0xffeea857, 0xffbd551d, 0xff86361d, 0xff3e1921,
+    0xffcc6965, 0xff8e243f, 0xff641928, 0xff2f1728,
+    0xffffefc3, 0xffffaf57, 0xffc55c29, 0xff662917,
+    0xffecfeff, 0xff9ee2ff, 0xff4789bd, 0xff325286,
+]
+
+// Eight light levels. Keep the directional shadow saturated even in sun.
+priv fn prepare_pigments(art: [u32], mut ink: [u32]) {
+    for level in 0..8u32 {
+        for k in 0..32u64 {
+            ink[level.to_u64() * 32 + k] = 0xff000000 | light_ink(GRAND_PIGMENTS[k], 130 + level * 18)
+        }
+    }
+    if (art[0] & FIELD_BGRA) == 0 { rend.swap_rb(mut ink) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn grand_dye(body: u32, order: u32, id: u32, x: u32, y: u32, tick: u32) -> u64 {
+    let kind = body >> 29
+    let variant = if lhit(body) >= 9 || order & LEGION_PHASE != 0 { 6u32 }
+        else if ltime(body) > 0 { if kind < 3 { 6u32 } else { 7u32 } }
+        else { kind }
+    // Soft diagonal shafts moving across the mail. Identity fixes how
+    // much sunlight a soldier catches as the formation advances.
+    let wave = ((x * 3 + y * 2 + tick) & 511).to_i32() - 256
+    let energy = (battle_abs(wave).to_u32() >> 6) + ((id * 0x9e3779b1) >> 30)
+    ((std.num.min(energy, 7) << 5) | (variant << 2)).to_u64()
+}
+
+@inline(always)
+priv fn grand_wide(at: u64, tint: u64, ink: [u32], mut dst: [u32]) {
+    dst[at - 3072] = ink[tint]
+    dst[at - 1537] = ink[tint + 1]
+    dst[at - 1536] = ink[tint + 2]
+    dst[at - 1] = ink[tint + 2]
+    dst[at] = ink[tint + 3]
+    dst[at + 1] = ink[tint + 3]
+}
+
+@inline(always)
+priv fn grand_close(at: u64, tint: u64, order: u32, i: u64, ink: [u32], mut dst: [u32]) {
+    let head = ink[tint]
+    let gleam = ink[tint + 1]
+    let cloth = ink[tint + 2]
+    let dark = ink[tint + 3]
+    let stride: u64 = if i < GRAND_GUARDS { at + 2 } else { at - 3 }
+    let raise: u64 = if gswing(order) != 0 { 1536 } else { 0 }
+    dst[at - 9217] = head
+    dst[at - 9216] = gleam
+    dst[at - 7682] = gleam
+    dst[at - 7681] = dark
+    dst[at - 7680] = dark
+    dst[at - 7679] = head
+    dst[at - 6146] = head
+    dst[at - 6145] = gleam
+    dst[at - 6144] = cloth
+    dst[at - 6143] = gleam
+    dst[at - 4610] = gleam
+    dst[at - 4609] = cloth
+    dst[at - 4608] = dark
+    dst[at - 4607] = cloth
+    dst[at - 3074] = cloth
+    dst[at - 3073] = cloth
+    dst[at - 3072] = dark
+    dst[at - 3071] = dark
+    dst[at - 1537] = dark
+    dst[at - 1535] = dark
+    dst[at - 1] = dark
+    dst[at] = dark
+    dst[at + 1] = dark
+    dst[stride - 9216 - raise] = head
+    dst[stride - 7680 - raise] = gleam
+    dst[stride - 6144 - raise] = cloth
+    dst[stride - 4608 - raise] = dark
+}
+
+fn grand_ranks(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
+    let ink: [u32; 256] = [0; 256]
+    prepare_pigments(art, mut ink)
+    let top = view_top(view)
+    let rows = view_rows(view)
+    let tick = s[TICK]
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        let body = s[u + 1]
+        if lhp(body) == 0 { continue }
+        let (x, y) = grand_place(s, i, cam, half)
+        let row = y - top
+        if x < 3 || x >= 1533 || row < 7 || row >= rows { continue }
+        let at = (row * 1536 + x).to_u64()
+        let order = s[u + 2]
+        let tint = grand_dye(body, order, i.to_u32(), x.to_u32(), y.to_u32(), tick)
+        if cam.scale == 1 { grand_wide(at, tint, ink, mut view) }
+        else { grand_close(at, tint, order, i, ink, mut view) }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn crowd_shadow(mut view: [u32], x: i32, y: i32, width: i32) {
+    if x < 0 || x + width > STAGE_W.to_i32() || y < 0 || y >= view_rows(view) { return }
+    let at = y.to_u64() * STAGE_W.to_u64() + x.to_u64()
+    for col in 0..width.to_u64() {
+        let under = view[at + col]
+        view[at + col] = under - ((under >> 1) & 0x007f7f7f)
+    }
+}

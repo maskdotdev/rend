@@ -91,7 +91,7 @@ priv fn terrain_palette(art: [u32], tile: u64, weight: u32, mut source: [u32]) {
 /// Sixteen colors and two index words per scanline of each 16 × 16 tile.
 /// Expand straight into the destination. Nothing is retained between frames.
 fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
-    let lit = is_legion(s) && s[UNLIT] == 0
+    let lit = is_legion(s) && s[lens(s, UNLIT)] == 0
     let light = light_frame(s, lit)
     let shades: [u32; 16] = [0; 16]
     let bgra = (art[0] & FIELD_BGRA) != 0

@@ -102,22 +102,8 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
     let guard = army_color(art, 1)
     let foe = army_color(art, 5)
     let base = (MAP_TOP * STAGE_W + MAP_LEFT).to_u64()
-    for i in 0..army_size(s) {
-        let u = soldier(i)
-        if lhp(s[u + 1]) == 0 { continue }
-        let x = lx(s[u]) / 8
-        let y = (ly(s[u]) - ARMY_TOP) / 10
-        if x < 1 || x >= 191 || y < 1 || y >= 61 { continue }
-        // Add a little light into the neighbours. Packed ranks make a
-        // solid front while an individual breakthrough stays visible.
-        let at = base + (y * 1536 + x).to_u64()
-        let ink = if i < defenders(s) { guard } else { foe }
-        pixels[at] = emit_light(pixels[at], ink, 82)
-        for d in [1u64, 1536] {
-            pixels[at - d] = emit_light(pixels[at - d], ink, 19)
-            pixels[at + d] = emit_light(pixels[at + d], ink, 19)
-        }
-    }
+    if is_grand(s) { draw_density(s, art, base, mut pixels) }
+    else { draw_blips(s, guard, foe, base, mut pixels) }
     let cam = camera(s)
     if cam.scale != 3 { return }
     let left = MAP_LEFT.to_i32() + cam.left / 8
@@ -192,5 +178,51 @@ fn direct_view(mut s: [u32]) {
     if s[PHASE] != 0 {
         s[lens(s, DIRECTED)] = 0
         s[lens(s, CAMERA)] = 0
+    }
+}
+
+priv fn draw_blips(s: [u32], guard: u32, foe: u32, base: u64, mut pixels: [u32]) {
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let x = lx(s[u]) / 8
+        let y = (ly(s[u]) - ARMY_TOP) / 10
+        if x < 1 || x >= 191 || y < 1 || y >= 61 { continue }
+        // Add a little light into the neighbours. Packed ranks make a
+        // solid front while an individual breakthrough stays visible.
+        let at = base + (y * 1536 + x).to_u64()
+        let ink = if i < LEGION_GUARDS { guard } else { foe }
+        pixels[at] = emit_light(pixels[at], ink, 82)
+        for d in [1u64, 1536] {
+            pixels[at - d] = emit_light(pixels[at - d], ink, 19)
+            pixels[at + d] = emit_light(pixels[at + d], ink, 19)
+        }
+    }
+}
+
+// Add up both teams in one pass. Even 60,000 invaders on one map pixel
+// cannot carry into the defenders' count. Saturate the ink, not the count.
+priv fn draw_density(s: [u32], art: [u32], base: u64, mut pixels: [u32]) {
+    let grid: [u32; 11904] = [0; 11904]
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let c = lx(s[u]) / 8
+        let r = (ly(s[u]) - ARMY_TOP) / 10
+        if c < 1 || c >= 191 || r < 1 || r >= 61 { continue }
+        grid[(r * 192 + c).to_u64()] += if i < GRAND_GUARDS { 65536 } else { 1 }
+    }
+    let blue = army_color(art, 1)
+    let red = army_color(art, 5)
+    for row in 1..61u64 {
+        for col in 1..191u64 {
+            let counts = grid[row * 192 + col]
+            if counts == 0 { continue }
+            let a = counts >> 16
+            let b = counts & 65535
+            let at = base + row * 1536 + col
+            let ink = if a > b * 2 { blue } else if b > a * 2 { red } else { army_color(art, 3) }
+            pixels[at] = crowd_mix(pixels[at], ink, std.num.min(244, 108 + (a + b) * 9))
+        }
     }
 }
