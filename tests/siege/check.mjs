@@ -13,7 +13,7 @@ import { checkSweeps } from "./sweep.mjs"
 import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
-import { checkField } from "./art.mjs"
+import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 import { checkGrand } from "./grand.mjs"
 
@@ -38,10 +38,12 @@ const folder = mkdtempSync(join(base, (layout.folder || "siege") + "-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--" + layout.folder] : []), ...args], { encoding: "utf8" }))
-let art
+let art, codec
 const files = await build(values.live ? "both" : "session", {
   proof: values.live, legion,
-  inspect(sheet, packed) { art = checkField(sheet, packed, legion) },
+  inspect(sheet, packed) {
+    art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
+  },
 })
 const wasm = files.wasm ?? join(out, "siege.wasm")
 if (!values.live || values.full) {
@@ -69,6 +71,7 @@ assert.equal(idle.verdict, "breached")
 // the actual log of the in-browser agent as well as every word of the two battle states.
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
+if (codec) checkCodec(game, codec.field, codec.reference)
 function world() {
   const length = layout.words
   const address = game.blood_alloc(4 * length, 16)

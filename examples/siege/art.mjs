@@ -257,7 +257,7 @@ export async function packArt(out, { preview = false, inspect, legion = false } 
     for (let j = 0; j < 3; j++) data[i + j] = (data[i + j] * alpha + 127) / 255 | 0
   }
   const pixels = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4)
-  const field = packField(pixels, { legion })
+  const field = packField(pixels, { legion, compact: !!legion })
   inspect?.(pixels, field)
   const file = join(out, "field.rpk")
   const staged = file + "." + process.pid

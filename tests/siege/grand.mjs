@@ -177,6 +177,7 @@ export async function checkGrand({ values, files, folder, summary, art, prove })
   const page = readFileSync(files.web)
   const transfer = gzipSync(page, { level: 9 }).length
   assert.ok(shell < MiB / 2 && bundle < 1.5 * MiB && page.length < 1.5 * MiB)
+  assert.ok(transfer < MiB, "Grand Siege exceeds 1 MiB compressed")
   summary.art = art
   summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames }
   summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }

@@ -1,9 +1,11 @@
 namespace siege
 
-// The current packs are FLD5 (1,000 fighters) and FLD6 (10,000).
+// FLD5 is the original siege. FLD6 and FLD7 share one decoded layout
+// for the larger armies, with two lossless encodings of the terrain.
 // Offsets count u32s, except the overlay table which counts 16-bit tokens.
 const FIELD_TAG: u32 = 0x35444c46
 const FIELD_LEGIONS: u32 = 0x36444c46
+const FIELD_COMPACT: u32 = 0x37444c46
 const READY_LEGIONS: u32 = 0x36444152
 const FIELD_READY: u32 = 0x35444152
 const FIELD_BGRA: u32 = 0x80000000
@@ -33,7 +35,8 @@ priv fn run_length(code: u32) -> u32 {
 // can then use clipped spans, with no per-frame parsing or allocation.
 priv fn valid_field(data: [u32]) -> bool {
     if data.len() < SPRITE_PIXELS || data.len() > FIELD_LIMIT { return false }
-    if (data[0] != FIELD_TAG && data[0] != FIELD_LEGIONS) || data[1].to_u64() != data.len() { return false }
+    let army = data[0] == FIELD_LEGIONS || data[0] == FIELD_COMPACT
+    if (!army && data[0] != FIELD_TAG) || data[1].to_u64() != data.len() { return false }
     let palette = data[2].to_u64()
     let colors = data[3]
     if palette < SPRITE_PIXELS || colors == 0 || colors > 0xc000 { return false }
@@ -46,9 +49,9 @@ priv fn valid_field(data: [u32]) -> bool {
         let desc = data[i]
         let n = (desc >> 5) & 63
         if (desc & 31) + n > 32 || desc >> 11 != 0 { return false }
-        if data[0] == FIELD_LEGIONS && i < stamps + 30 * 32 {
+        if army && i < stamps + 30 * 32 {
             if n % 4 != 0 { return false }
-        } else if data[0] == FIELD_LEGIONS && i < stamps + 102 * 32 {
+        } else if army && i < stamps + 102 * 32 {
             let y = (i - stamps) % 32
             let middle = data[i - y + 16]
             if middle != (12 << 5) + 10 && middle != (16 << 5) + 8 { return false }
@@ -95,13 +98,15 @@ pub fn prepare(mut art: [u32], bgra: u32) -> u32 {
 fn prepare_art(mut art: [u32], bgra: u32) -> u32 {
     if bgra > 1 || !valid_field(art) { return 0 }
     let end = art[2].to_u64() + art[3].to_u64()
+    if art[0] == FIELD_COMPACT {
+        if !restore_indices(mut art[end..end + INDEX_WORDS]) { return 0 }
+    } else { prepare_indices(mut art[end..end + INDEX_WORDS]) }
     for i in art[2].to_u64() + 1..end { art[i] += art[i - 1] }
     if bgra == 1 {
         rend.swap_rb(mut art[4..GROUND_COLORS])
         rend.swap_rb(mut art[SPRITE_PIXELS..end])
     }
     prepare_terrain(mut art[GROUND_COLORS..SPRITE_PIXELS], bgra == 1)
-    prepare_indices(mut art[end..end + INDEX_WORDS])
     let stamps = end + INDEX_WORDS
     let rows = stamps + SPRITE_ROWS
     let offset: u32 = 0
@@ -112,7 +117,7 @@ fn prepare_art(mut art: [u32], bgra: u32) -> u32 {
     }
     for i in rows..rows + OVERLAY_ROWS { art[i + 1] += art[i] }
     index_controls(mut art, rows)
-    let ready = if art[0] == FIELD_LEGIONS { READY_LEGIONS } else { FIELD_READY }
+    let ready = if art[0] == FIELD_TAG { FIELD_READY } else { READY_LEGIONS }
     art[0] = ready | (bgra << 31)
     1
 }

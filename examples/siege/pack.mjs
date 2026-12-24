@@ -2,6 +2,7 @@
 // atlas is needed at startup or when drawing. See src/art.blood for the reader.
 import { deflateSync } from "node:zlib"
 import { encodeTerrain, storeTerrain } from "./terrain.mjs"
+import { encodeIndices } from "./terrain-codec.mjs"
 
 const WIDTH = 1536, HEIGHT = 864, ROWS = 1024
 const SPRITES = 132 // 4 × 30 fighter poses, then 12 projectiles
@@ -77,7 +78,7 @@ function overlays(sheet) {
 
 // A little-endian word count followed by a zlib stream. FLD5 and FLD6
 // carry opaque RGB terrain and premultiplied RGBA foregrounds.
-export function packField(sheet, { legion = false } = {}) {
+export function packField(sheet, { legion = false, compact = false } = {}) {
   if (!(sheet instanceof Uint32Array) || sheet.length !== WIDTH * (HEIGHT + ROWS)) {
     throw new Error("Expected the complete 1536 × 1888 siege sheet")
   }
@@ -95,6 +96,13 @@ export function packField(sheet, { legion = false } = {}) {
   const ink = 992 * WIDTH + 400
   words.set(sheet.subarray(ink, ink + 6), 4)
   storeTerrain(ground, words.subarray(10, spritesAt), words.subarray(indices, table))
+  if (legion && compact) {
+    const encoded = encodeIndices(ground)
+    if (encoded) {
+      words[0] = 0x37444c46 // FLD7. Only the index encoding changes.
+      words.set(encoded, indices)
+    }
+  }
   words.set(stamps.pixels, spritesAt)
   words.set(panels.colors, palette)
   words.set(stamps.rows, table)

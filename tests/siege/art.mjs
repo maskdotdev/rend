@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { inflateSync } from "node:zlib"
 import { paintInterface } from "../../examples/siege/interface.mjs"
+import { packField } from "../../examples/siege/pack.mjs"
 
 const width = 1536, height = 864, pixels = width * height
 
@@ -126,9 +127,47 @@ function checkInterfaceBounds(legion) {
   assert.ok(c.getImageData(768, 1450, 1, 1).data[3], "missing battle clock")
 }
 
-export function checkField(source, packed, legion) {
+// Check the actual Blood decoder against FLD6, including all 1,327,104
+// indices and both host color orders. Keep the independent FLD6 reader
+// below as a separate check against the original sprite and terrain sheet.
+export function checkCodec(game, compact, reference) {
+  const raw = packet => inflateSync(packet.subarray(4), { maxOutputLength: 2 * 1024 ** 2 })
+  const before = raw(reference), after = raw(compact)
+  assert.equal(before.readUInt32LE(), 0x36444c46)
+  assert.equal(after.readUInt32LE(), 0x37444c46)
+  assert.equal(before.length, after.length)
+  assert.ok(compact.length < reference.length)
+  const at = game.blood_alloc(after.length, 16)
+  assert.ok(at)
+  function decode(data, order, ok = 1) {
+    const target = Buffer.from(game.memory.buffer, at, data.length)
+    data.copy(target)
+    assert.equal(game.siege_prepare(at, data.length / 4, order), ok)
+    if (!ok) assert.ok(data.equals(target), "rejected field was partially modified")
+    return Buffer.from(target)
+  }
+  try {
+    for (const order of [0, 1]) {
+      assert.ok(decode(before, order).equals(decode(after, order)), "compact field lost a pixel")
+    }
+    const base = 4 * (after.readUInt32LE(8) + after.readUInt32LE(12))
+    // Overlapping stream, missing data, invalid state, broken distribution.
+    for (const [offset, value] of [[0, 16], [0, 331776], [4, 0], [8, 0xffffffff]]) {
+      const bad = Buffer.from(after)
+      bad.writeUInt32LE(value, base + offset)
+      decode(bad, 0, 0)
+    }
+    const truncated = Buffer.from(after)
+    truncated[base + 663551] ^= 128
+    decode(truncated, 0, 0)
+  } finally { game.blood_free(at, after.length) }
+}
+
+export function checkField(source, packed, legion, verifyCodec) {
   checkInterfaceBounds(legion)
-  const rebuilt = unpackField(packed)
+  const reference = legion ? packField(source, { legion }) : packed
+  if (legion) verifyCodec(packed, reference)
+  const rebuilt = unpackField(reference)
   assert.equal(source.length, rebuilt.length)
   for (let i = pixels; i < rebuilt.length; i++) {
     if (source[i] !== rebuilt[i]) assert.fail(`Foreground pixel changed at (${i % width}, ${Math.floor(i / width)})`)
@@ -136,6 +175,7 @@ export function checkField(source, packed, legion) {
   const terrain = fidelity(source, rebuilt, width, height)
   assert.ok(terrain.ssim >= 0.992 && terrain.worst_ssim >= 0.93 && terrain.rgb_psnr_db >= 39 && terrain.p99 <= 12,
     "Terrain lost too much detail " + JSON.stringify(terrain))
-  return { stored_bytes: packed.length, resident_bytes: packed.readUInt32LE() * 4,
+  return { stored_bytes: packed.length, saved_bytes: reference.length - packed.length,
+    resident_bytes: packed.readUInt32LE() * 4,
     foreground_pixels_exact: rebuilt.length - pixels, terrain }
 }

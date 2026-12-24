@@ -1,0 +1,100 @@
+namespace siege
+
+// FLD7. Static rANS over the original terrain indices. There are sixteen
+// predicted levels and eight bands of local texture. Each of these 128
+// contexts gets a distribution of 4,096 slots across the sixteen colors.
+priv const TEXTURE_BAND: [u32; 17] = [0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 5, 5, 5, 6, 6, 6, 7]
+
+// Table entries are (start << 16) | count. Hint stores the first possible
+// color in every 64-slot interval. Both tables together occupy 12 KiB.
+priv fn index_tables(codes: [u32], mut table: [u32], mut hint: [u32]) -> bool {
+    if codes[0] < 2052 || codes[0] > 331776 || codes[1] < 65536 { return false }
+    for ctx in 0..128u64 {
+        let base = ctx * 16
+        let start: u32 = 0
+        for i in 0..16u64 {
+            let count = token(codes, base + i + 4)
+            if start + count > 4096 { return false }
+            table[base + i] = (start << 16) | count
+            start += count
+        }
+        if start != 4096 { return false }
+        let color: u64 = 0
+        for cell in 0..64u64 {
+            let slot = cell.to_u32() * 64
+            while slot >= (table[base + color] >> 16) + (table[base + color] & 65535) { color += 1 }
+            hint[ctx * 8 + cell / 8] |= color.to_u32() << (4 * (cell % 8).to_u32())
+        }
+    }
+    true
+}
+
+@inline(always)
+priv fn terrain_difference(a: u32, b: u32) -> u32 { if a > b { a - b } else { b - a } }
+
+// The first pass checks the exact consumption and final state before
+// changing any input. The second pass reuses the same tables. Neither
+// allocates a copy of the 648 KiB output.
+priv fn index_stream(mut codes: [u32], table: [u32], hint: [u32], write: bool) -> bool {
+    let pos = codes[0].to_u64()
+    let state = codes[1]
+    let above: [u32; 16] = [0; 16]
+    for tile in 0..5184u64 {
+        let error: u32 = 0
+        for y in 0..16u64 {
+            let left: u32 = 0
+            let corner: u32 = 0
+            for half in 0..2u64 {
+                let packed: u32 = 0
+                for k in 0..8u64 {
+                    let x = half * 8 + k
+                    let top = above[x]
+                    let prediction: u32 = 7
+                    let roughness: u32 = 9
+                    if x > 0 && y > 0 {
+                        let next = above[std.num.min(x + 1, 15)]
+                        let sum = 12 * left + 6 * top + 3 * next + 8
+                        prediction = std.num.min((sum - std.num.min(sum, 5 * corner)) >> 4, 15)
+                        roughness = terrain_difference(top, corner) + terrain_difference(left, corner)
+                            + terrain_difference(next, top) + error
+                    } else if x > 0 { prediction = left } else if y > 0 { prediction = top }
+                    let band = TEXTURE_BAND[std.num.min(16, roughness).to_u64()]
+                    let ctx = (band * 16 + prediction).to_u64()
+                    let slot = state & 4095
+                    let cells = hint[ctx * 8 + (slot >> 9).to_u64()]
+                    let color = ((cells >> (4 * ((slot >> 6) & 7))) & 15).to_u64()
+                    let entry = table[ctx * 16 + color]
+                    let off = slot - (entry >> 16)
+                    while off >= (entry & 65535) {
+                        color += 1
+                        entry = table[ctx * 16 + color]
+                        off = slot - (entry >> 16)
+                    }
+                    state = (entry & 65535) * (state >> 12) + off
+                    if state < 65536 {
+                        if pos == 2 * INDEX_WORDS { return false }
+                        state = (state << 16) | token(codes, pos)
+                        pos += 1
+                    }
+                    corner = top
+                    left = color.to_u32()
+                    error = terrain_difference(left, prediction)
+                    above[x] = left
+                    packed |= left << (4 * k.to_u32())
+                }
+                let at = tile * 32 + y * 2 + half
+                if pos < 2 * at + 2 { return false }
+                if write { codes[at] = packed }
+            }
+        }
+    }
+    state == 65536 && pos == 2 * INDEX_WORDS
+}
+
+fn restore_indices(mut codes: [u32]) -> bool {
+    let table: [u32; 2048] = [0; 2048]
+    let hint: [u32; 1024] = [0; 1024]
+    index_tables(codes, mut table, mut hint)
+        && index_stream(mut codes, table, hint, false)
+        && index_stream(mut codes, table, hint, true)
+}
