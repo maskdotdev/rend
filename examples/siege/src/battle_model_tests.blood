@@ -3,7 +3,7 @@ namespace siege
 // Every order of casting, waiting and asking for nonsense in the last 12 seconds of a battle.
 //
 // `SpellBook` predicts by hand when a spell is ready and when time stops. `SpellHost` makes each call
-// to the real `siege_advance`, and `verify` compares the two after every reachable edge. Both armies
+// to the real battle or the agent interface. Check both against every reachable edge. Both armies
 // are down for good, which keeps the ticks short and changes nothing about spells or time.
 
 /// Ticks in one wait. Cooldowns of 480, 300 and 600 then end after 4, 3 and 5 waits.
@@ -74,11 +74,16 @@ impl verify.Named<SpellAct> for SpellRules {
 @derive(Copy, Eq)
 priv enum SpellSlip { None, WaitsAnyway, ForgetsFrost }
 
-/// The header is the whole difference between two of these battles.
+/// The soldiers stay down. The header contains cooldowns, phase and the
+/// number of log entries. The operations in this model only append orders,
+/// never read them. Replay tests separately check the contents of the log.
 @derive(Eq)
 priv struct SpellSave { header: Vec<u32> }
 
-priv struct SpellHost { state: Vec<u32>, code: u32, kept: bool, slip: SpellSlip }
+priv struct SpellHost {
+    state: Vec<u32>, code: u32, kept: bool, slip: SpellSlip,
+    policy: bool = false, score: [u32; 16] = [0; 16]
+}
 
 priv fn SpellHost.rest(mut h: SpellHost) {
     for i in 0..FIGHTERS.to_u64() {
@@ -88,7 +93,7 @@ priv fn SpellHost.rest(mut h: SpellHost) {
 }
 
 priv fn spell_host(slip: SpellSlip) -> SpellHost {
-    let h = SpellHost { state: drill_world(1), code: 1, kept: true, slip }
+    let h = SpellHost { state: session(1), code: 1, kept: true, slip }
     h.rest()
     h.state[TICK] = DURATION - BOOK_BEATS * BOOK_BEAT
     h
@@ -96,8 +101,14 @@ priv fn spell_host(slip: SpellSlip) -> SpellHost {
 
 priv fn SpellHost.send(mut h: SpellHost, ticks: u32, action: u32) {
     let before = h.state.clone()
-    h.code = siege_advance(ticks, action, 700, 400, mut h.state)
+    h.code = if h.policy {
+        rollout(ticks, [action, 700, 400], mut h.state, mut h.score)
+    } else { siege_advance(ticks, action, 700, 400, mut h.state) }
     h.kept = h.code == 1 || h.state == before
+    if h.policy {
+        h.kept = h.kept && h.score[12] == h.state[TICK] - before[TICK]
+            && h.score[10] == h.state[SESSION_CASTS] && h.score[13] == 0 && h.score[14] == 0 && h.score[15] == 0
+    }
     if h.code == 2 && h.slip == SpellSlip.WaitsAnyway { siege_advance(ticks, 0, 0, 0, mut h.state) }
     if h.slip == SpellSlip.ForgetsFrost && action == SPELL_FROST { h.state[FROST_CD] = 0 }
 }
@@ -108,7 +119,7 @@ impl verify.Sut<SpellSave, SpellAct> for SpellHost {
         match act {
             .Cast { spell, beats } => sut.send(beats * BOOK_BEAT, spell.to_u32() + 1),
             .Wait => sut.send(BOOK_BEAT, 0),
-            .Nonsense => sut.send(BOOK_BEAT, 4),
+            .Nonsense => sut.send(BOOK_BEAT, if sut.policy { 99 } else { 4 }),
         }
     }
     fn observe(sut: Self) -> SpellSave { verify.Snapshot.save(sut) }
@@ -130,6 +141,15 @@ priv fn spell_project(save: SpellSave) -> SpellBook {
 }
 
 priv fn spell_answered(b: SpellBook, act: SpellAct, h: SpellHost) -> bool {
+    if h.policy {
+        let .Some(after) = verify.Model.step(SpellRules {}, b, act) else { return false }
+        let allowed: u32 = if after.left == 0 { 0 } else { 1 }
+        for k in 0..3u64 {
+            if after.left > 0 && after.waits[k] == 0 { allowed |= 2u32 << k.to_u32() }
+            if h.score[7 + k] != h.state[RALLY_CD + k] { return false }
+        }
+        if h.score[11] != allowed || h.score[2] != h.state[TICK] || h.score[3] != h.state[PHASE] { return false }
+    }
     h.kept && h.code == b.answer(act) && h.state[PHASE] == (if h.state[TICK] == DURATION { 1 } else { 0 })
 }
 
@@ -148,6 +168,17 @@ test "every order of casts and waits follows the cooldowns and the clock" {
         if b.left == 0 && b.waits == [3, 2, 4] { ended[1] = true }
     }
     assert ended[0] && ended[1]
+}
+
+@tag("campaign")
+test "policy legality and elapsed ticks agree with every reachable cooldown transition" {
+    let spec = verify.spec<SpellRules, SpellBook, SpellAct>(SpellRules {})
+    let space = spec.explore(.{ name: "policy cooldowns" })
+    assert space.states_len() == 499 && space.generated_edges() == 3992
+    assert space.is_exhausted()
+    let real = spell_host(SpellSlip.None)
+    real.policy = true
+    spec.refine_out(space, mut real, .{ name: "policy cooldowns" }, spell_project, spell_answered)
 }
 
 /// How many calls the shortest play needs to expose a planted bug, or 0 when none does.

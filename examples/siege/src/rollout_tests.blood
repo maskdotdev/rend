@@ -56,3 +56,34 @@ test "optional policy maps count each living fighter once on all three battlefie
         }
     }
 }
+
+// A policy places its order and advances together. A player can issue the
+// order separately, then let the game run for a frame at a time.
+priv fn rollout_trial(mut tape: std.Tape) -> bool {
+    let seed = tape.draw<u32>()
+    let policy = session(0)
+    let player = session(seed)
+    let out: [u32; 16] = [0; 16]
+    let auto = tape.pick(2).to_u32()
+    if auto == 1 { session_input(KEY_AGENT, 0, 0, mut player) }
+    if rollout(0, [4, seed, auto], mut policy, mut out) != 1 || policy != player { return false }
+    for _ in 0..12 {
+        let action = [0u32, 0, 1, 2, 3, 99][tape.pick(6)]
+        let x = tape.pick(1664).to_u32()
+        let y = tape.pick(960).to_u32()
+        let ticks = tape.pick(18).to_u32()
+        let start = player[TICK]
+        let code = advance_session(0, action, x, y, mut player)
+        if code == 1 {
+            for _ in 0..ticks { advance_session(1, 0, 0, 0, mut player) }
+        }
+        if rollout(ticks, [action, x, y], mut policy, mut out) != code { return false }
+        if policy != player || out[12] != player[TICK] - start { return false }
+    }
+    true
+}
+
+@tag("campaign")
+test "mixed policy commands match the player even across a commander handoff" {
+    verify.property(seed: 310, trials: 48) { mut tape => rollout_trial(mut tape) }
+}
