@@ -14,6 +14,7 @@
 #include "siege.h"
 #include <inttypes.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,15 +35,16 @@ typedef struct {
     uint64_t digest; // Fighters, movement and battle header. Excludes the UI and scratch grid.
 } Outcome;
 
-// One thread's share of a search. It writes only its own outcomes and `ticks`, the ticks it played.
+// Shared by the threads of a search. Each claims the next script until none are left, so a fast core
+// plays more of them. Only the thread that claimed a script writes its outcome.
 typedef struct {
-    pthread_t thread;
     const uint32_t *start;
     const Script *scripts;
     Outcome *outcomes;
-    uint32_t first, step, count, end;
-    uint64_t ticks;
-} Worker;
+    uint32_t count, end;
+    atomic_uint next;     // The first script nobody has claimed. Passes `count` once for each thread.
+    atomic_ullong played; // The ticks all threads played.
+} Search;
 
 #define FAIL(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr), exit(2))
 
@@ -143,23 +145,25 @@ static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
 }
 
 static void *work(void *argument) {
-    Worker *w = argument;
+    Search *s = argument;
     (void)game_thread_enter();
     uint32_t *idle = allocate(Words, sizeof *idle);
     uint32_t *state = allocate(Words, sizeof *state);
-    memcpy(idle, w->start, Words * sizeof *idle);
+    memcpy(idle, s->start, Words * sizeof *idle);
     uint64_t ticks = 0;
-    for (uint32_t i = w->first; i < w->count; i += w->step) {
-        // Until its first cast every script waits the same way, so play that wait once.
-        Script script = w->scripts[i];
-        uint32_t before = idle[Tick], cast = script.count ? script.casts[0].tick : w->end;
-        if (cast < before || cast > w->end) FAIL("script %u is out of order", i + 1);
+    for (uint32_t i; (i = atomic_fetch_add_explicit(&s->next, 1, memory_order_relaxed)) < s->count;) {
+        // Until its first cast every script waits the same way, and a thread claims scripts in order
+        // of that cast. So it plays the wait once.
+        Script script = s->scripts[i];
+        uint32_t before = idle[Tick], cast = script.count ? script.casts[0].tick : s->end;
+        if (cast < before || cast > s->end) FAIL("script %u is out of order", i + 1);
         require(siege_play(cast - before, 0, 0, 0, idle, Words), "waiting");
         memcpy(state, idle, Words * sizeof *state);
-        w->outcomes[i] = run(state, script, w->end);
-        ticks += w->outcomes[i].tick - before;
+        s->outcomes[i] = run(state, script, s->end);
+        ticks += s->outcomes[i].tick - before;
     }
-    w->ticks = ticks;
+    // Joining the threads publishes the outcomes and this sum.
+    atomic_fetch_add_explicit(&s->played, ticks, memory_order_relaxed);
     free(state);
     free(idle);
     game_thread_leave();
@@ -178,7 +182,15 @@ static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, 
     if (start.phase) FAIL("the siege ended at tick %u, so nothing can branch from tick %u", start.tick, at);
     uint32_t count = read_number(MaxScripts);
     Script *scripts = allocate(count, sizeof *scripts);
-    for (uint32_t i = 0; i < count; ++i) scripts[i] = read_script();
+    // Check the ordering before assigning any work. Otherwise refusal could depend on which
+    // worker happened to see two out-of-order scripts.
+    uint32_t earliest = at;
+    for (uint32_t i = 0; i < count; ++i) {
+        scripts[i] = read_script();
+        uint32_t first = scripts[i].count ? scripts[i].casts[0].tick : at + ticks;
+        if (first < earliest || first > at + ticks) FAIL("script %u is out of order", i + 1);
+        earliest = first;
+    }
     Outcome *outcomes = allocate(count, sizeof *outcomes);
 
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
@@ -186,19 +198,15 @@ static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, 
     if (jobs > cores) jobs = (uint32_t)cores;
     if (jobs > count) jobs = count;
     if (jobs < 1) jobs = 1;
-    Worker *workers = allocate(jobs, sizeof *workers);
+    pthread_t *threads = allocate(jobs, sizeof *threads);
+    Search shared = {.start = state, .scripts = scripts, .outcomes = outcomes, .count = count, .end = at + ticks};
     uint64_t began = now();
-    for (uint32_t j = 0; j < jobs; ++j) {
-        workers[j] = (Worker){.start = state, .scripts = scripts, .outcomes = outcomes,
-                              .first = j, .step = jobs, .count = count, .end = at + ticks};
-        if (pthread_create(&workers[j].thread, NULL, work, &workers[j])) FAIL("could not start a thread");
-    }
-    uint64_t played = 0;
-    for (uint32_t j = 0; j < jobs; ++j) {
-        if (pthread_join(workers[j].thread, NULL)) FAIL("could not finish a thread");
-        played += workers[j].ticks;
-    }
+    for (uint32_t j = 0; j < jobs; ++j)
+        if (pthread_create(&threads[j], NULL, work, &shared)) FAIL("could not start a thread");
+    for (uint32_t j = 0; j < jobs; ++j)
+        if (pthread_join(threads[j], NULL)) FAIL("could not finish a thread");
     uint64_t took = now() - began;
+    uint64_t played = atomic_load_explicit(&shared.played, memory_order_relaxed);
 
     print(start);
     for (uint32_t i = 0; i < count; ++i) print(outcomes[i]);
