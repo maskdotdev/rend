@@ -13,7 +13,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 
-const caseVersion = 1;
+const caseVersion = legion => legion ? 2 : 1;
 const spells = ["rally", "fire", "frost"]; // actions 1, 2 and 3
 const verdicts = ["fighting", "held", "breached"];
 const scores = ["verdict", "tick", "gate", "kills", "losses"];
@@ -101,19 +101,19 @@ function refuseOverwrite(path) {
 }
 
 // The checksum covers what a digest cannot see, such as ticks after the end.
-function seal({ seed, ticks, casts, expect, digest }) {
+function seal({ version, seed, ticks, casts, expect, digest }) {
   const body = {
-    version: caseVersion, seed, ticks,
+    version, seed, ticks,
     casts: casts.map((cast) => pick(cast, ["tick", "action", "x", "y"])),
     expect: pick(expect, scores), digest,
   };
   return { ...body, checksum: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
 }
 
-function save(path, seed, ticks, casts, outcome) {
+function save(path, seed, ticks, casts, outcome, legion) {
   if (path === undefined) return {};
   try {
-    writeFileSync(path, `${JSON.stringify(seal({ seed, ticks, casts, expect: outcome, digest: outcome.digest }), null, 2)}\n`, { flag: "wx" });
+    writeFileSync(path, `${JSON.stringify(seal({ version: caseVersion(legion), seed, ticks, casts, expect: outcome, digest: outcome.digest }), null, 2)}\n`, { flag: "wx" });
   } catch (error) {
     if (error.code === "EEXIST") refuseOverwrite(path);
     throw error;
@@ -131,18 +131,18 @@ export function saveSession(exe, path, seed, ticks, casts, state) {
   if (end < 0 || !child.stdout.subarray(end + 1).equals(bytes))
     throw new Refusal("the session and its native replay disagree", 1);
   const outcome = decode(child.stdout.toString("ascii", 0, end));
-  return { ...save(path, seed, ticks, casts, outcome), digest: outcome.digest };
+  return { ...save(path, seed, ticks, casts, outcome, state[0] === 2), digest: outcome.digest };
 }
 
-function load(path) {
+function load(path, legion) {
   let file;
   try {
     file = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     throw new Refusal(`${path} cannot be read as a case: ${error.message}`);
   }
-  if (file?.version !== caseVersion)
-    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. This build reads version ${caseVersion}.`);
+  if (file?.version !== caseVersion(legion))
+    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. Expected version ${caseVersion(legion)}. ${legion ? "Remove" : "Add"} --legion to switch battles.`);
   if (!Array.isArray(file.casts)) throw new Refusal(`${path} has no list of casts`);
   // A file holds numbers. Only the command line may spell them as text.
   if ([file.seed, file.ticks, ...file.casts.flatMap((c) => [c?.tick, c?.x, c?.y])].some((n) => typeof n !== "number"))
@@ -157,7 +157,7 @@ function load(path) {
 
 // The three commands.
 
-function playtest(exe, args) {
+function playtest(exe, args, legion) {
   const given = options(args, { seed: 1234, ticks: duration }, { agent: { type: "boolean" } });
   const seed = whole(given.seed, "--seed", 0, maxWord);
   const ticks = whole(given.ticks, "--ticks", 0, duration);
@@ -176,13 +176,13 @@ function playtest(exe, args) {
   } else {
     outcome = play(exe, seed, ticks, casts);
   }
-  return { seed, ticks, casts, ...pick(outcome, scores), digest: outcome.digest, ...save(given.save, seed, ticks, casts, outcome) };
+  return { seed, ticks, casts, ...pick(outcome, scores), digest: outcome.digest, ...save(given.save, seed, ticks, casts, outcome, legion) };
 }
 
-function replay(exe, args) {
+function replay(exe, args, legion) {
   const { positionals } = parseArgs({ args, options: { json: { type: "boolean" } }, allowPositionals: true });
   if (positionals.length !== 1) throw new Refusal("replay takes one case file");
-  const { seed, ticks, casts, expect, digest } = load(positionals[0]);
+  const { seed, ticks, casts, expect, digest } = load(positionals[0], legion);
   const outcome = play(exe, seed, ticks, casts);
   const changed = scores.filter((name) => outcome[name] !== expect[name]).map((name) => `${name} was ${expect[name]}, now ${outcome[name]}`);
   if (outcome.digest !== digest) changed.push(`digest was ${digest}, now ${outcome.digest}`);
@@ -192,10 +192,10 @@ function replay(exe, args) {
 
 // The players take a bounded sequence of little-endian words. Replay the sealed case first so an
 // obsolete result, an impossible command or a damaged file never turns into a plausible-looking show.
-export function recording(exe, file) {
-  const { seed, tick, casts } = replay(exe, ["--", file]);
+export function recording(exe, file, legion = false) {
+  const { seed, tick, casts } = replay(exe, ["--", file], legion);
   if (casts.length > 45) throw new Refusal("Too many casts for this player");
-  const words = [caseVersion, seed, tick];
+  const words = [caseVersion(legion), seed, tick];
   for (const order of casts) {
     const action = 1 + spells.indexOf(order.action);
     words.push(order.tick + action * 65536, order.x + order.y * 65536);
@@ -205,7 +205,7 @@ export function recording(exe, file) {
   return tape;
 }
 
-function search(exe, args) {
+function search(exe, args, legion) {
   const given = options(args, { seed: 1234, at: 600, ticks: 300, trials: 1000, jobs: availableParallelism() });
   const seed = whole(given.seed, "--seed", 0, maxWord);
   const at = whole(given.at, "--at", 0, duration - 1);
@@ -258,7 +258,7 @@ function search(exe, args) {
     },
     start: pick(start, scores), baseline: pick(idle, scores),
     best: show(best), top: ranked.slice(0, 5).map(show),
-    digest: proof.digest, ...save(given.save, seed, at + ticks, casts, proof),
+    digest: proof.digest, ...save(given.save, seed, at + ticks, casts, proof, legion),
   };
 }
 
@@ -300,11 +300,11 @@ function roller(seed, stream) {
 const commands = { playtest, search, replay };
 
 // Prints one JSON result and resolves to the exit status. `exe` is the absolute path to play.c's build.
-export async function runAgent(exe, args) {
+export async function runAgent(exe, args, legion = false) {
   const [mode, ...rest] = args;
   try {
     if (!Object.hasOwn(commands, mode ?? "")) throw new Refusal("choose playtest, search or replay");
-    console.log(JSON.stringify({ ok: true, mode, ...commands[mode](exe, rest) }));
+    console.log(JSON.stringify({ ok: true, mode, ...(legion && { fighters: 10000 }), ...commands[mode](exe, rest, legion) }));
     return 0;
   } catch (error) {
     console.log(JSON.stringify({ ok: false, mode, message: error.message }));

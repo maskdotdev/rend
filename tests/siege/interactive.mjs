@@ -11,9 +11,9 @@ function percentiles(samples) {
   return { n: sorted.length, p50_ms: at(.50), p95_ms: at(.95), p99_ms: at(.99) }
 }
 
-export async function interactive(saveTo) {
+export async function interactive(saveTo, legion = false) {
   const began = performance.now()
-  const child = spawn("./rend", ["siege", "session"], { stdio: ["pipe", "pipe", "inherit"] })
+  const child = spawn("./rend", ["siege", "session", ...(legion ? ["--legion"] : [])], { stdio: ["pipe", "pipe", "inherit"] })
   const finished = once(child, "exit")
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   async function ask(op, args = {}, samples) {
@@ -31,7 +31,20 @@ export async function interactive(saveTo) {
   try {
     const opening = await ask("observe")
     const first = performance.now() - began
-    assert.deepEqual(opening.living, { guards: 400, beasts: 600 })
+    assert.deepEqual(opening.living, legion ? { guards: 4000, beasts: 6000 } : { guards: 400, beasts: 600 })
+    if (legion) {
+      const { fighters } = await ask("observe", { fighters: true })
+      assert.equal(fighters.length, 10000)
+      const positions = new Set()
+      for (let i = 0; i < fighters.length; i++) {
+        const [id, team, role, x, y, hp] = fighters[i]
+        assert.equal(i, id)
+        assert.equal(team, i < 4000 ? "guard" : "beast")
+        assert.ok(role && hp > 0 && x >= 180 && x <= 1510 && y >= 144 && y <= 714)
+        positions.add(y * 1536 + x)
+      }
+      assert.equal(positions.size, 10000)
+    }
     const base = await ask("advance", { ticks: 600 })
     const mark = { name: "line" }
     await ask("mark", mark)

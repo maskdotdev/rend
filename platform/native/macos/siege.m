@@ -22,7 +22,12 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the atlas and pixels 
 
 enum {
     WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
-    ART_LIMIT = 512 * 1024, STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
+#ifdef SIEGE_LEGION
+    STATE_WORDS = 32768,
+#else
+    STATE_WORDS = 16384,
+#endif
+    ART_LIMIT = 512 * 1024, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
     TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
     PLAYING = 1,
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
@@ -232,7 +237,12 @@ static void set_smooth(bool enabled) {
     halfway = false;
     const float target = smooth ? 2 * TICK_RATE : TICK_RATE;
     display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, target, target);
-    window.title = smooth ? @"Fractara · The Siege of Emberfall · Smooth" : @"Fractara · The Siege of Emberfall";
+#ifdef SIEGE_LEGION
+    NSString *title = @"Fractara · Emberfall Legions";
+#else
+    NSString *title = @"Fractara · The Siege of Emberfall";
+#endif
+    window.title = smooth ? [title stringByAppendingString:@" · Smooth"] : title;
 }
 
 static void refresh(CFTimeInterval now) {

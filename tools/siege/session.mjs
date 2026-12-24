@@ -1,7 +1,7 @@
 // One warm siege for an agent. Each line in is a JSON request, each line out is its JSON reply.
 // The clock moves only on `advance`. A fork is one copy of the game's 64 KiB, with no replay.
 //
-//   {"op":"observe"}                              add "fighters":true for all 1,000
+//   {"op":"observe"}                              add "fighters":true for all fighters
 //   {"op":"reset","seed":1234}                    a new siege, marks stay
 //   {"op":"advance","ticks":60}                   stops early if the siege ends
 //   {"op":"cast","action":"fire","x":790,"y":420} rally, fire or frost, takes no time
@@ -20,9 +20,14 @@ import { readFile } from "node:fs/promises"
 import { saveSession } from "./search.mjs"
 
 // From examples/siege/src/layout.blood, control.blood and battle.blood.
-const Words = 16384, Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16, Casts = 23
-const Fighters = 128, Stride = 12, X = 0, Y = 1, Hp = 2, Role = 3, Log = 15640
-const guardCount = 400, fighterCount = 1000, rallyRadius = 150, fireRadius = 105
+const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16, Casts = 23
+const Fighters = 128, rallyRadius = 150, fireRadius = 105
+// Decode either Blood layout without inflating the roster for ordinary observations.
+const small = { words: 16384, stride: 12, guards: 400, count: 1000,
+  hp: (s, u) => s[u + 2], role: (s, u) => s[u + 3], x: (s, u) => s[u] >>> 8, y: (s, u) => s[u + 1] >>> 8 }
+const large = { words: 32768, stride: 3, guards: 4000, count: 10000,
+  hp: (s, u) => s[u + 1] & 255, role: (s, u) => (s[u + 1] >>> 29) % 3,
+  x: (s, u) => (s[u] & 65535) >>> 5, y: (s, u) => s[u] >>> 21 }
 const spells = ["rally", "fire", "frost"] // actions 1, 2 and 3
 const verdicts = ["fighting", "held", "breached"]
 const classes = { guard: ["sword", "archer", "mage"], beast: ["skitterer", "archer", "brute"] }
@@ -58,15 +63,15 @@ function parse(line) {
 // Each living fighter contributes only to aim points within a spell's radius. Compute the
 // same score as scanning every fighter at every point, in fighter ID order to preserve ties.
 const columns = 42, rows = 18, step = 32, left = 196, top = 160
-function survey(s, first, end, radius, weights) {
+function survey(s, layout, first, end, radius, weights) {
   weights.fill(0)
   let living = 0
   const r2 = radius * radius
   for (let id = first; id < end; id++) {
-    const u = Fighters + id * Stride
-    if (!s[u + Hp]) continue
+    const u = Fighters + id * layout.stride
+    if (!layout.hp(s, u)) continue
     ++living
-    const x = (s[u + X] >>> 8) - left, y = (s[u + Y] >>> 8) - top
+    const x = layout.x(s, u) - left, y = layout.y(s, u) - top
     const x0 = Math.max(0, Math.ceil((x - radius) / step))
     const x1 = Math.min(columns - 1, Math.floor((x + radius) / step))
     const y0 = Math.max(0, Math.ceil((y - radius) / step))
@@ -92,16 +97,16 @@ function survey(s, first, end, radius, weights) {
 const accept = (status) => { if (status !== 1) throw new Error("the game refused it") }
 const score = (s) => ({ verdict: verdicts[s[Phase]], tick: s[Tick], gate: s[Gate], kills: s[Kills], losses: s[Losses] })
 
-function roster(s) {
-  return Array.from({ length: fighterCount }, (_, id) => {
-    const at = Fighters + id * Stride, team = id < guardCount ? "guard" : "beast"
-    return [id, team, classes[team][s[at + Role]], s[at + X] >>> 8, s[at + Y] >>> 8, s[at + Hp]]
+function roster(s, layout) {
+  return Array.from({ length: layout.count }, (_, id) => {
+    const at = Fighters + id * layout.stride, team = id < layout.guards ? "guard" : "beast"
+    return [id, team, classes[team][layout.role(s, at)], layout.x(s, at), layout.y(s, at), layout.hp(s, at)]
   })
 }
 
-function describe(s, weights) {
-  const guards = survey(s, 0, guardCount, rallyRadius, weights)
-  const beasts = survey(s, guardCount, fighterCount, fireRadius, weights)
+function describe(s, layout, weights) {
+  const guards = survey(s, layout, 0, layout.guards, rallyRadius, weights)
+  const beasts = survey(s, layout, layout.guards, layout.count, fireRadius, weights)
   return {
     seed: s[Seed], ...score(s), casts: s[Casts],
     cooldowns: Object.fromEntries(spells.map((spell, i) => [spell, s[Cooldowns + i]])),
@@ -112,12 +117,15 @@ function describe(s, weights) {
 
 // The game logs each cast it accepts, so a restored mark brings back exactly its own.
 const casts = (s) => Array.from({ length: s[Casts] }, (_, i) => {
+  const Log = s.length - 744
   const cast = s[Log + 2 * i], place = s[Log + 2 * i + 1]
   return { tick: cast & 65535, action: spells[(cast >>> 16) - 1], x: place & 65535, y: place >>> 16 }
 })
 
 // `wasmPath` is the siege module and `agentPath` the native build of play.c. Resolves when stdin ends.
-export async function serve(wasmPath, agentPath) {
+export async function serve(wasmPath, agentPath, legion = false) {
+  const layout = legion ? large : small
+  const Words = layout.words
   const module = await WebAssembly.compile(await readFile(wasmPath))
   const marks = new Map()
   const weights = new Float64Array(columns * rows)
@@ -172,9 +180,9 @@ export async function serve(wasmPath, agentPath) {
       if (changing) backup.set(state())
       const result = run[op](request)
       if (changing) summary = undefined
-      summary ??= describe(state(), weights)
+      summary ??= describe(state(), layout, weights)
       answer = { ok: true, op, ...result, ...summary }
-      if (request.fighters) answer.fighters = roster(state())
+      if (request.fighters) answer.fighters = roster(state(), layout)
     } catch (error) {
       // A trap can leave the module itself unusable, not just the siege.
       if (changing) {

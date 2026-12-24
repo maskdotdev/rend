@@ -7,9 +7,13 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
-export const out = join(root, ".rend/siege")
-export const page = join(out, "Fractara Siege.html")
-export const app = join(out, "Fractara Siege.app")
+// Each game owns its installed players, art, replay and immutable helper cache.
+export function paths(legion = false) {
+  const out = join(root, ".rend/siege", legion ? "legion" : "")
+  const name = legion ? "Emberfall Legions" : "Fractara Siege"
+  return { out, name, page: join(out, name + ".html"), app: join(out, name + ".app"), legion }
+}
+export const { out, page, app } = paths()
 const bytes = file => readFileSync(join(root, file))
 const text = file => bytes(file).toString("utf8")
 const mac = process.platform === "darwin"
@@ -49,7 +53,7 @@ function visualKey(key, inputs) {
   return hash.digest("hex")
 }
 
-function current(key) {
+function current(key, { out, app, page }) {
   try {
     const { digest, inputs, targets } = JSON.parse(readFileSync(join(out, "visual.json"), "utf8"))
     if (!inputs?.length || digest !== visualKey(key, inputs)) return {}
@@ -69,11 +73,11 @@ function compile(dir) {
     "--rt-prefix", "game", "--emit-header", join(dir, "siege.h"), "-o", join(dir, "siege.a")])
 }
 
-function buildAgent(dir, key) {
+function buildAgent(dir, key, { out, legion }) {
   const binary = join(dir, "play")
   run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
     ...(mac ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections"]),
-    "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
+    ...(legion ? ["-DSIEGE_LEGION"] : []), "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
   if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
   const path = join(out, "bin", key, "play")
   mkdirSync(join(out, "bin", key), { recursive: true })
@@ -81,17 +85,21 @@ function buildAgent(dir, key) {
   return path
 }
 
-function buildMac(dir, proof) {
-  const name = proof ? "Siege Proof.app" : "Fractara Siege.app"
+function buildMac(dir, proof, { out, name: title, legion }) {
+  const name = proof ? "Siege Proof.app" : title + ".app"
   const bundle = join(dir, name)
   const contents = join(bundle, "Contents")
   mkdirSync(join(contents, "MacOS"), { recursive: true })
   mkdirSync(join(contents, "Resources"))
-  copyFileSync(join(root, "platform/native/macos/siege.plist"), join(contents, "Info.plist"))
+  const plist = text("platform/native/macos/siege.plist")
+  writeFileSync(join(contents, "Info.plist"), legion
+    ? plist.replace("games.rend.emberfall", "games.rend.emberfall.legions").replaceAll("Fractara Siege", title)
+    : plist)
   for (const file of ["field.rpk", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
   const exe = join(contents, "MacOS", "FractaraSiege")
   run("xcrun", ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
-    "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []), "-I", dir,
+    "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []),
+    ...(legion ? ["-DSIEGE_LEGION"] : []), "-I", dir,
     "platform/native/macos/siege.m", join(dir, "siege.a"), "-framework", "Cocoa", "-framework", "QuartzCore",
     "-framework", "IOSurface", "-lz", "-o", exe])
   run("xcrun", ["strip", "-x", exe])
@@ -108,7 +116,8 @@ function buildMac(dir, proof) {
 }
 
 // This one file carries all the art, code and decisions needed to play or branch offline.
-export function replayPage(tape) {
+export function replayPage(tape, legion = false) {
+  const { out, page } = paths(legion)
   const file = join(out, "Emberfall Replay.html")
   const staged = file + "." + process.pid
   writeFileSync(staged, readFileSync(page, "utf8").replace("<canvas ", '<canvas data-replay="' + tape.toString("base64") + '" '))
@@ -118,7 +127,7 @@ export function replayPage(tape) {
 
 // The session and the offline page run the same portable game. Store it by revision so an
 // already running agent can finish a batch while someone edits or rebuilds the game.
-function portable(dir, key, fresh) {
+function portable(dir, key, fresh, { out }) {
   const folder = join(out, "bin", key)
   const cached = join(folder, "siege.wasm")
   if (!fresh && existsSync(cached)) return cached
@@ -130,13 +139,16 @@ function portable(dir, key, fresh) {
   return cached
 }
 
-function buildWeb(dir, wasm) {
+function buildWeb(dir, wasm, { page, out, legion }) {
   const parts = {
     host: text("platform/web/siege.mjs").replace("export ", ""),
     wasm: readFileSync(wasm).toString("base64"),
     art: readFileSync(join(dir, "field.rpk")).toString("base64"),
   }
-  const html = text("platform/web/siege.html").replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
+  let template = text("platform/web/siege.html")
+  if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
+    .replaceAll("The Siege of Emberfall", "Emberfall Legions")
+  const html = template.replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
   renameSync(join(dir, "siege.wasm"), join(out, "siege.wasm"))
@@ -144,7 +156,9 @@ function buildWeb(dir, wasm) {
   return page
 }
 
-export async function build(target, { proof = false, fresh = false, inspect } = {}) {
+export async function build(target, { proof = false, fresh = false, inspect, legion = false } = {}) {
+  const install = paths(legion)
+  const { out, app, page } = install
   const web = target === "web" || target === "both"
   const native = target === "native" || target === "both"
   const session = target === "session"
@@ -154,7 +168,7 @@ export async function build(target, { proof = false, fresh = false, inspect } = 
   const key = revision()
   const cached = join(out, "bin", key, "play")
   const wasm = join(out, "bin", key, "siege.wasm")
-  const prior = native || web ? current(key) : {}
+  const prior = native || web ? current(key, install) : {}
   if (!fresh && !proof && !inspect && (!native || prior.native) && (!web || prior.web) &&
       (!agent || existsSync(cached)) && (!session || existsSync(wasm))) {
     return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }), ...(session && { wasm }) }
@@ -169,17 +183,17 @@ export async function build(target, { proof = false, fresh = false, inspect } = 
         run("npm", ["ci", "--prefix", "examples/fractara", "--no-audit", "--no-fund"])
       }
       const { packArt } = await import("../../examples/siege/art.mjs")
-      try { inputs = await packArt(dir, { inspect }) } catch (error) {
+      try { inputs = await packArt(dir, { inspect, legion }) } catch (error) {
         throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
       }
     }
     const needAgent = agent && (fresh || proof || !existsSync(cached))
     if (needAgent || native) compile(dir)
-    if (agent) files.agent = needAgent ? buildAgent(dir, key) : cached
-    if (native) files.native = buildMac(dir, false)
-    if (native && proof) files.proof = buildMac(dir, true)
-    if (session) files.wasm = portable(dir, key, fresh)
-    if (web) files.web = buildWeb(dir, portable(dir, key, fresh || proof))
+    if (agent) files.agent = needAgent ? buildAgent(dir, key, install) : cached
+    if (native) files.native = buildMac(dir, false, install)
+    if (native && proof) files.proof = buildMac(dir, true, install)
+    if (session) files.wasm = portable(dir, key, fresh, install)
+    if (web) files.web = buildWeb(dir, portable(dir, key, fresh || proof, install), install)
     if (inputs) {
       renameSync(join(dir, "field.rpk"), join(out, "field.rpk"))
       if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")

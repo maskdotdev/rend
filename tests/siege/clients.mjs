@@ -33,7 +33,7 @@ function driveClock() {
     return { exports: {
       ...exports,
       siege_reset(seed, at, length) {
-        window.battle = () => new Uint32Array(exports.memory.buffer, at, 16384)
+        window.battle = () => new Uint32Array(exports.memory.buffer, at, length)
         return exports.siege_reset(seed, at, length)
       },
     } }
@@ -64,18 +64,23 @@ export function macFrames(folder, samples = [0, 60, 300]) {
     const base = join(folder, "frame-" + tick)
     const state = readFileSync(base + ".bin")
     const pixels = readFileSync(base + ".rgba")
-    assert.equal(state.length, 65536)
+    const legion = state.readUInt32LE(0) === 2
+    assert.equal(state.length, legion ? 131072 : 65536)
     assert.equal(state.readUInt32LE(8), Math.floor(tick))
     assert.equal(pixels.length, 1536 * 864 * 4)
     const units = new Set()
     if (!tick) {
-      for (let i = 0; i < 1000; ++i) {
-        const u = (128 + i * 12) * 4
-        const x = state.readUInt32LE(u) >>> 8, y = state.readUInt32LE(u + 4) >>> 8
-        assert.ok(x >= 180 && x <= 1510 && y >= 144 && y <= 714 && state.readUInt32LE(u + 8) > 0)
+      const count = legion ? 10000 : 1000
+      for (let i = 0; i < count; ++i) {
+        const u = (128 + i * (legion ? 3 : 12)) * 4
+        const p = state.readUInt32LE(u)
+        const x = legion ? (p & 65535) >>> 5 : p >>> 8
+        const y = legion ? p >>> 21 : state.readUInt32LE(u + 4) >>> 8
+        const hp = legion ? state[u + 4] : state.readUInt32LE(u + 8)
+        assert.ok(x >= 180 && x <= 1510 && y >= 144 && y <= 714 && hp > 0)
         units.add(x * 864 + y)
       }
-      assert.equal(units.size, 1000, "all 1,000 fighters start alive at distinct positions")
+      assert.equal(units.size, count, "every fighter starts alive at a distinct position")
     }
     return { tick, state: hash(state), pixels: hash(pixels), gate: state.readUInt32LE(16), kills: state.readUInt32LE(20) }
   })
@@ -185,11 +190,12 @@ export async function browserProof(name, file, folder, reference, playback, full
       assert.equal((await header())[2], 303)
       await p.keyboard.press("z")
       assert.equal((await header())[2], 3)
+      const earlier = (await header())[23]
       await p.keyboard.press("Space")
       await spell("1", 525, 325)
       await pulse(0)
       await pulse(97)
-      assert.equal((await header())[23], 2, "keep frost, replace future orders with a manual rally")
+      assert.equal((await header())[23], earlier + 1, "keep the prefix, replace future orders with a manual rally")
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])

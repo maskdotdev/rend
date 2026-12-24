@@ -14,7 +14,8 @@
 export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
-  const STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
+  const STATE_WORDS = canvas.dataset?.legion === undefined ? 16384 : 32768;
+  const CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
   const SEED = 1234;

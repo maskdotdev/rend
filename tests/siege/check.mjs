@@ -4,30 +4,32 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { build, out, replayPage, run } from "../../tools/siege/build.mjs"
+import { build, paths, replayPage, run } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
-  live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
+  legion: { type: "boolean" }, live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
   jobs: { type: "string", default: "6" }, help: { type: "boolean" },
 } })
 if (values.help) {
-  console.log("Usage: ./tools/check-siege [--live [--full]] [--evidence DIR] [--trials N] [--jobs N]")
+  console.log("Usage: ./tools/check-siege [--legion] [--live [--full]] [--evidence DIR] [--trials N] [--jobs N]")
   process.exit(0)
 }
 if (values.full && !values.live) throw new Error("Use --live --full to test the full minute in both players.")
+const legion = !!values.legion
+const { out } = paths(legion)
 const base = resolve(values.evidence ?? ".rend/qa/milestone-9")
 mkdirSync(base, { recursive: true })
-const folder = mkdtempSync(join(base, "siege-"))
+const folder = mkdtempSync(join(base, legion ? "legion-" : "siege-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
-const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...args], { encoding: "utf8" }))
+const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--legion"] : []), ...args], { encoding: "utf8" }))
 let art
 const files = await build(values.live ? "both" : "session", {
-  proof: values.live,
+  proof: values.live, legion,
   inspect(sheet, packed) { art = checkField(sheet, packed) },
 })
 const wasm = files.wasm ?? join(out, "siege.wasm")
@@ -35,8 +37,10 @@ if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
   run(process.execPath, ["tests/siege/pack.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
-  run(process.execPath, ["tests/siege-agent.mjs", files.agent])
-  run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
+  if (!legion) {
+    run(process.execPath, ["tests/siege-agent.mjs", files.agent])
+    run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
+  }
 }
 
 const agentCase = join(folder, "agent.json")
@@ -51,7 +55,7 @@ assert.equal(idle.verdict, "breached")
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
 function world() {
-  const length = 16384
+  const length = legion ? 32768 : 16384
   const address = game.blood_alloc(4 * length, 16)
   assert.ok(address)
   assert.equal(game.siege_reset(agent.seed, address, length), 1)
@@ -84,7 +88,7 @@ auto.free()
 script.free()
 console.log("Native orders and independent Wasm agent held the gate with " + agent.gate + " HP.")
 const branchFile = join(folder, "session.json")
-const session = await interactive(branchFile)
+const session = await interactive(branchFile, legion)
 assert.equal(cli("replay", branchFile).digest, session.digest)
 console.log("200 interactive forks, restore p95 " + session.restore.p95_ms + " ms including JSON and pipes.")
 
@@ -101,12 +105,13 @@ console.log(search.trials.ran + " forks, " + search.timing.ms + " ms in workers,
 
 const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex")
 const summary = {
+  fighters: legion ? 10000 : 1000,
   commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   wasm: { bytes: statSync(wasm).size, sha256: sha(wasm) },
   helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
   idle, agent, session, timing: search.timing, trials: search.trials,
 }
-if (!values.live || values.full) {
+if (!legion && (!values.live || values.full)) {
   const file = join(folder, "coach.json")
   const original = JSON.parse(readFileSync("examples/siege/cases/hold.json"))
   run("python3", ["examples/siege/coach.py", file])
@@ -149,11 +154,11 @@ if (values.live) {
   summary.art = art
   const short = join(folder, "first-five-seconds.json")
   const five = cli("playtest", "--agent", "--ticks", 300, "--save", short)
-  const tape = recording(files.agent, short)
+  const tape = recording(files.agent, short, legion)
   const nativeReplay = join(dir, "replay")
   mkdirSync(nativeReplay)
   prove("--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64"))
-  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
+  const playback = { file: replayPage(tape, legion), frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
   assert.equal(replayStats.frames_committed, 601)

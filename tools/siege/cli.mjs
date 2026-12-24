@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { build, replayPage, run } from "./build.mjs"
+import { build as buildPlayer, replayPage, run } from "./build.mjs"
 import { recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
@@ -7,6 +7,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege                       Open the Mac and browser players
   ./rend siege native                Open the Mac player
   ./rend siege web                   Open the offline browser game
+  ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
   ./rend siege session                 Control a warm battle with one JSON request per line
@@ -15,7 +16,8 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
 
-Four hundred defenders hold the western gate against six hundred invaders for one minute.
+Hold the western gate for one minute. Add --legion to any command to switch from
+the original 1,000 fighters to 10,000, including sessions, search, replay and watch.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
@@ -24,7 +26,12 @@ In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default see
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
 Playtest, search and replay print one JSON record and never open a window.`
 
-const [command, ...args] = process.argv.slice(2)
+const input = process.argv.slice(2)
+const flag = input.indexOf("--legion")
+const legion = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
+if (legion) input.splice(flag, 1)
+const [command, ...args] = input
+const build = (target, options) => buildPlayer(target, { ...options, legion })
 const defaults = process.platform === "darwin" ? "both" : "web"
 const headless = ["playtest", "search", "replay", "session"].includes(command)
 try {
@@ -34,10 +41,10 @@ try {
     if (args.length) throw new Error("session reads JSON requests from standard input")
     const { agent, wasm } = await build("session")
     const { serve } = await import("./session.mjs")
-    await serve(wasm, agent)
+    await serve(wasm, agent, legion)
   } else if (headless) {
     const { agent } = await build("agent")
-    process.exitCode = await runAgent(agent, [command, ...args])
+    process.exitCode = await runAgent(agent, [command, ...args], legion)
   } else if (command === "build") {
     const { values } = parseArgs({ args, options: { target: { type: "string", default: defaults } } })
     console.log(JSON.stringify({ ok: true, ...await build(values.target, { fresh: true }) }))
@@ -52,12 +59,12 @@ try {
         throw new Error("Usage: ./rend siege watch FILE [--target both|native|web]")
       }
       target = values.target
-      tape = recording((await build("agent")).agent, positionals[0])
+      tape = recording((await build("agent")).agent, positionals[0], legion)
     } else if (args.length || !["web", "native", "both"].includes(target)) {
       throw new Error("See ./rend help siege")
     }
     const files = await build(target)
-    if (tape && files.web) files.web = replayPage(tape)
+    if (tape && files.web) files.web = replayPage(tape, legion)
     for (const target of ["web", "native"]) {
       if (!files[target]) continue
       console.log(files[target])

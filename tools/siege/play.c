@@ -22,10 +22,16 @@
 #include <time.h>
 #include <unistd.h>
 
-// From examples/siege/src/layout.blood.
-enum { Words = 16384, Duration = 3600, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16,
-       HeaderEnd = 20, Fighters = 128, FightersEnd = Fighters + 1000 * 12,
-       Strides = 14640, Logged = 23, LogStart = 15640, ToggleAgent = 8 };
+// The two layouts share a header and the final 744 words for orders.
+// In Legions velocities live in the three-word soldiers, so there is no separate stride array.
+enum { Duration = 3600, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16,
+       HeaderEnd = 20, Fighters = 128, Logged = 23, ToggleAgent = 8,
+#ifdef SIEGE_LEGION
+       Words = 32768, FightersEnd = Fighters + 10000 * 3, Strides = Words - 744,
+#else
+       Words = 16384, FightersEnd = Fighters + 1000 * 12, Strides = 14640,
+#endif
+       LogStart = Words - 744 };
 enum { MaxCasts = 4096, MaxScripts = 1000000 };
 
 typedef struct { uint32_t tick, action, x, y; } Cast;
