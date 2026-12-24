@@ -10,6 +10,7 @@ import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
+import { checkDrill } from "./drill.mjs"
 import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
@@ -336,6 +337,7 @@ if (values.live) {
   }
   const [chrome, safari] = summary.web.browsers
   assert.deepEqual(chrome.agent, safari.agent)
+  if (values.full && legion) summary.web.drill = await checkDrill(folder, cli)
 }
 record("summary", summary)
 console.log("Siege passed. " + join(folder, "summary.json"))

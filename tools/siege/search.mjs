@@ -167,7 +167,7 @@ function load(path, legion) {
     throw new Refusal(`${path} cannot be read as a case: ${error.message}`);
   }
   if (file?.version !== caseVersion(legion))
-    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. Expected version ${caseVersion(legion)}. ${legion ? "Remove" : "Add"} --legion to switch battles.`);
+    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. Expected version ${caseVersion(legion)}. The original siege uses version 1 and Legions uses version 2.`);
   if (!Array.isArray(file.casts)) throw new Refusal(`${path} has no list of casts`);
   // A file holds numbers. Only the command line may spell them as text.
   if ([file.seed, file.ticks, ...file.casts.flatMap((c) => [c?.tick, c?.x, c?.y])].some((n) => typeof n !== "number"))
