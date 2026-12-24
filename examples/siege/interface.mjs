@@ -120,6 +120,17 @@ export function paintInterface(c, images, sprite, legion = false) {
     c.fillRect(0, 0, 1536, height)
   }
 
+  // The first rows share an atlas with fighters, projectiles and spells.
+  // Clip the entire pass, including the shadows beyond each label or plate.
+  c.save()
+  c.beginPath()
+  c.rect(960, 864, 576, 128)
+  c.rect(432, 992, 1104, 32)
+  if (!legion) c.rect(912, 1024, 624, 304)
+  const start = legion ? 1024 : 1328
+  c.rect(0, start, 1536, 1888 - start)
+  c.clip()
+
   // One header and one dock for the briefing, one of each for battle.
   place(0, 1328, () => {
     edgeShade(112, true)
@@ -265,4 +276,5 @@ export function paintInterface(c, images, sprite, legion = false) {
     c.fillStyle = colorRamp(y, 12, ivory, tint, i === 0 ? "#177f9d" : "#c52c20")
     c.fillRect(960, y, 234, 12)
   }
+  c.restore()
 }

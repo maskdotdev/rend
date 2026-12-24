@@ -1,7 +1,9 @@
 // Independent reader for the packed field. Reconstruct every source pixel
 // once in the test, including the parts that a particular battle never uses.
 import assert from "node:assert/strict"
+import { createRequire } from "node:module"
 import { inflateSync } from "node:zlib"
+import { paintInterface } from "../../examples/siege/interface.mjs"
 
 const width = 1536, height = 864, pixels = width * height
 
@@ -105,7 +107,27 @@ export function fidelity(before, after, w, h) {
   return { ssim: sum * 64 / (w * h), worst_ssim: worst, rgb_psnr_db: 10 * Math.log10(3 * w * h * 255 ** 2 / squared), p99 }
 }
 
-export function checkField(source, packed) {
+// An exact round trip won't catch a button shadow already baked into a
+// projectile. Paint just the interface on an empty copy of the live atlas.
+function checkInterfaceBounds(legion) {
+  const require = createRequire(new URL("../../examples/fractara/package.json", import.meta.url))
+  const { createCanvas } = require("@napi-rs/canvas")
+  const c = createCanvas(width, 1888).getContext("2d"), icon = createCanvas(1, 1)
+  paintInterface(c, {}, () => icon, legion)
+  const clear = (y, w, h, name) => {
+    const data = c.getImageData(0, y, w, h).data
+    const at = data.findIndex(value => value !== 0) >> 2
+    if (at >= 0) assert.fail(`Interface painted into ${name} at (${at % w}, ${y + Math.floor(at / w)})`)
+  }
+  clear(0, width, height, "the field")
+  clear(864, 960, 128, "a fighter pose")
+  clear(992, 432, 32, "a projectile or an effect color")
+  if (!legion) clear(1024, 912, 304, "a spell")
+  assert.ok(c.getImageData(768, 1450, 1, 1).data[3], "missing battle clock")
+}
+
+export function checkField(source, packed, legion) {
+  checkInterfaceBounds(legion)
   const rebuilt = unpackField(packed)
   assert.equal(source.length, rebuilt.length)
   for (let i = pixels; i < rebuilt.length; i++) {

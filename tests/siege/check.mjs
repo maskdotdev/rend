@@ -31,7 +31,7 @@ const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion 
 let art
 const files = await build(values.live ? "both" : "session", {
   proof: values.live, legion,
-  inspect(sheet, packed) { art = checkField(sheet, packed) },
+  inspect(sheet, packed) { art = checkField(sheet, packed, legion) },
 })
 const wasm = files.wasm ?? join(out, "siege.wasm")
 if (!values.live || values.full) {
