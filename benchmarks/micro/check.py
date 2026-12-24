@@ -1,0 +1,256 @@
+"""Measure the delivered players. The receiver runs in this process, outside the measured game."""
+import argparse
+import base64
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import pty
+import re
+import select
+import signal
+import statistics
+import struct
+import subprocess
+import termios
+import time
+import zlib
+
+# The independently checked Sunskip round in benchmarks/light/report.mjs.
+DIGEST = "c7b4041b95e9ebf7fac80e2c0c976a0fa587af3ce131df492e6610f650aceaae"
+FRAME_BYTES = 320 * 180 * 4
+LIMIT = 1_000_000  # Stricter than one MiB.
+ENV = dict(os.environ, LC_ALL="C", MallocSpaceEfficient="1", MallocMaxMagazines="1")
+END = b"\033[?2026l"
+PAYLOAD = re.compile(rb"\033_G([^;]+);([a-zA-Z0-9+/=]+)\033\\")
+
+
+def require(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def measure(log):
+    """Darwin time(1) collects the lifetime high water marks after the child exits."""
+    report = log.read_text()
+
+    def number(label):
+        match = re.search(r"^\s*(\d+)\s+" + label + r"\s*$", report, re.M)
+        require(match and int(match[1]) > 0, f"no {label} in {log.name}")
+        return int(match[1])
+
+    peak = number("peak memory footprint")
+    require(peak < LIMIT, f"{log.stem} peaked at {peak:,} bytes, limit is strictly below {LIMIT:,}")
+    return dict(peakBytes=peak, maxResidentBytes=number("maximum resident set size"))
+
+
+def timed(log, *cmd):
+    return ["/usr/bin/time", "-l", "-o", log, *cmd]
+
+
+def replay(tmp, out, cmd, name):
+    """Check all pixels against the same reference. Retain only the title for the live test."""
+    log = out / "replay.time" if name == "replay" else None
+    if log:
+        cmd = timed(log, *cmd)
+    path = tmp / "pixels.bgra"
+    with path.open("wb") as dest:
+        result = subprocess.run(cmd, env=ENV, stdout=dest, stderr=subprocess.PIPE, timeout=45)
+    info = result.stderr.decode().strip()
+    require(result.returncode == 0, f"{name} failed. {info}")
+    require(path.stat().st_size == 303 * FRAME_BYTES, f"{name} returned a partial round")
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        first = file.read(FRAME_BYTES)
+        digest.update(first)
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    path.unlink()
+    require(digest.hexdigest() == DIGEST, f"{name} pixels differ. Got {digest.hexdigest()}")
+    record = dict(frames=303, sha256=DIGEST, result=info)
+    if log:
+        record.update(measure(log))
+    print(info, flush=True)
+    title = bytearray(320 * 180 * 3)
+    for channel in range(3):
+        title[channel::3] = first[2 - channel::4]
+    return record, title
+
+
+def decode(frame):
+    """A fresh zlib stream per image, with base64 padding only on the last chunk."""
+    chunks = PAYLOAD.findall(frame)
+    require(chunks and b"a=T,t=d,f=24,o=z,s=320,v=180," in chunks[0][0], "missing RGB image")
+    compressed = bytearray()
+    for index, (header, payload) in enumerate(chunks):
+        last = index == len(chunks) - 1
+        require(header.endswith(b"m=0" if last else b"m=1"), "wrong continuation flag")
+        require(0 < len(payload) <= 4096 and (last or len(payload) == 4096), "wrong chunk size")
+        compressed.extend(base64.b64decode(payload, validate=True))
+    decoder = zlib.decompressobj()
+    rgb = decoder.decompress(compressed, 320 * 180 * 3 + 1)
+    require(decoder.eof and not decoder.unused_data and len(rgb) == 320 * 180 * 3, "broken image")
+    return rgb
+
+
+def settings(fd):
+    mode = termios.tcgetattr(fd)
+    # Darwin sets PENDIN when it returns to canonical input to reprocess any queued bytes.
+    mode[3] &= ~termios.PENDIN
+    return mode
+
+
+def receive(child, master, title, interrupt):
+    data, photos = bytearray(), set()
+    count = transferred = 0
+    deadline, start = time.monotonic() + 12, None
+    # Hold, repeat, release, then jump over the first crab. Split an arrow over two reads.
+    script = iter([(0.06, b"\033[32;1:2u"), (0.15, b"\033[32;1:3u"), (2.080, b"\033[1;"),
+                   (2.084, b"1:1A"), (2.17, b"\033[1;1:3A"), (5, b"q")])
+    next_at, key = next(script)
+    while True:
+        now = time.monotonic()
+        require(now < deadline, "timed out waiting for a terminal frame or quit")
+        if start and not interrupt and now - start >= next_at:
+            os.write(master, key)
+            next_at, key = next(script, (float("inf"), b""))
+        if not select.select([master], [], [], 0.003)[0]:
+            if child.poll() is not None:
+                break
+            continue
+        data.extend(os.read(master, 65536))
+        while END in data:
+            stop = data.index(END) + len(END)
+            frame = bytes(data[:stop])
+            del data[:stop]
+            if b"\033_Ga=T," not in frame:  # Cleanup also ends synchronized output.
+                continue
+            rgb = decode(frame)
+            photos.add(hashlib.sha256(rgb).digest())
+            count += 1
+            transferred += len(frame)
+            if not start:
+                require(rgb == title, "terminal title differs from the replay")
+                start = time.monotonic()
+                if interrupt:
+                    child.send_signal(signal.SIGTERM)
+                else:
+                    os.write(master, b"r\033[32;1:1u")
+    require(count and b"\033[?1049l" in data, "terminal did not leave the alternate screen")
+    return dict(frames=count, differentImages=len(photos), wireBytes=transferred)
+
+
+def terminal(game, out, title, interrupt=False):
+    log = out / "play.time"
+    cmd = [game, "--play"]
+    master, slave = pty.openpty()
+    try:
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 1100, 660))
+        before = settings(slave)
+        child = subprocess.Popen(cmd if interrupt else timed(log, *cmd), stdin=slave, stdout=slave,
+                                 stderr=subprocess.PIPE, env=dict(ENV, TERM="xterm-ghostty"), start_new_session=True)
+        try:
+            result = receive(child, master, title, interrupt)
+            info = child.stderr.read().decode().strip()
+            require(child.wait(timeout=2) == 0, f"terminal run failed. {info}")
+            require(settings(slave) == before, "terminal settings changed on exit")
+        finally:
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                child.wait()
+            child.stderr.close()
+    finally:
+        os.close(master)
+        os.close(slave)
+    if interrupt:
+        return
+    saved = re.fullmatch(r"Sunskip  frames=(\d+) tick=(\d+) score=1 best=1 phase=2", info)
+    require(saved and int(saved[1]) == result["frames"] and 288 <= int(saved[2]) <= 312, f"incomplete play. {info}")
+    require(result["differentImages"] > 220, "too few changes on screen")
+    result.update(measure(log), result=info)
+    print(f"{info}, {result['peakBytes']:,} bytes peak, {result['wireBytes'] / result['frames']:,.0f} bytes/frame", flush=True)
+    return result
+
+
+def playtests(tmp, game):
+    """Time only the same 120 warm rounds in tests/native-loop.c. No raster or real-time sleeps."""
+    modes = {"linked": [tmp / "linked-loop"], "light": [tmp / "light-loop", game / "game.wasm"]}
+    runs = {kind: [] for kind in modes}
+    for i in range(8):
+        for kind in list(modes)[::1 if i % 2 == 0 else -1]:
+            run = json.loads(subprocess.check_output(modes[kind], env=ENV, timeout=15))
+            require((run["rounds"], run["ticks"]) == (120, 36000) and run["elapsedNs"] > 0, "wrong playtest workload")
+            require((run["poolBytes"] == 0) == (kind == "linked"), "wrong game runner")
+            if kind == "linked":
+                require(0 < run["headlessBytes"] < LIMIT, "linked playtest exceeded the memory limit")
+            runs[kind].append(run)
+    medians = {k: statistics.median(x["elapsedNs"] for x in v) for k, v in runs.items()}
+    ratio = medians["light"] / medians["linked"]
+    print(f"120 rounds, median of eight. Linked {medians['linked']/1e6:.2f} ms, "
+          f"interpreter {medians['light']/1e6:.2f} ms. {ratio:.2f}x", flush=True)
+    return dict(runs=runs, medianNs=medians, ratio=ratio)
+
+
+def windows(tmp, out, kinds):
+    print("Playing three rounds per app in real windows. Leave the Mac idle.", flush=True)
+    by_app = {kind: [] for kind in kinds}
+    for trial in range(3):
+        for kind in kinds[trial:] + kinds[:trial]:
+            app = tmp / "install" / kind / "Sunskip.app"
+            name = f"{kind}-{trial + 1}"
+            home = tmp / name
+            result = json.loads(subprocess.check_output([tmp / "light-play", app, home], timeout=45))
+            save = home / "home/Library/Application Support/Rend/org.rend.sunskip/checkpoint.bin"
+            state = struct.unpack("<32I", save.read_bytes())
+            require(state[:4] == (3, result["ticks"], 1, 1) and state[4:7] == (0, 0, 2), f"{name} save differs")
+            require(result["peakBytes"] >= result["activeBytes"] > 0, "missing window memory samples")
+            (out / f"{name}.json").write_text(json.dumps(result) + "\n")
+            del result["samples"]
+            by_app[kind].append(result)
+            print(f"{name} active {result['activeBytes']:,} peak {result['peakBytes']:,} bytes", flush=True)
+    return by_app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tmp", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--metal", action="store_true")
+    parser.add_argument("--live", action="store_true")
+    args = parser.parse_args()
+    tmp, out = args.tmp.resolve(), args.out.resolve()
+    install = tmp / "install"
+    terminal_game = install / "terminal/Sunskip"
+    assets = install / "light/Sunskip.app/Contents/Resources/game"
+    apps = ["light", "cpu"]
+    report = dict(version=1, system=platform.mac_ver()[0], arch=platform.machine(), limitExclusiveBytes=LIMIT)
+    report["downloads"] = {
+        path.name: dict(bytes=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        for path in sorted(out.glob("*.zip"))
+    }
+    # A launch from Terminal.app must fail without printing image data or switching screens.
+    unsupported = subprocess.run([terminal_game, "--play"], capture_output=True, timeout=3,
+                                 env=dict(ENV, TERM="dumb", TERM_PROGRAM="Apple_Terminal"))
+    require(unsupported.returncode == 1 and not unsupported.stdout and b"Ghostty" in unsupported.stderr,
+            "unsupported terminal was not refused cleanly")
+    report["playtests"] = playtests(tmp, assets)
+    report["replay"], title = replay(tmp, out, [terminal_game, "--replay"], "replay")
+    terminal(terminal_game, out, title, interrupt=True)
+    report["pty"] = terminal(terminal_game, out, title)
+    if args.metal:
+        apps.append("metal")
+        gpu = [tmp / "metal-test", tmp / "arcade.metallib", assets / "atlas.r8"]
+        report["gpu"], _ = replay(tmp, out, gpu, "gpu")
+        subprocess.run(gpu, stdout=subprocess.DEVNULL, check=True, env=dict(ENV, MTL_DEBUG_LAYER="1"), timeout=45)
+    if args.live:
+        report["windows"] = windows(tmp, out, apps)
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print("Micro checks passed. The one-million-byte limit covers the linked playtests, replay and game in a PTY.")
+    if args.live:
+        print("Whole-window results include macOS frameworks. No window limit is waived or certified by this test.")
+
+
+if __name__ == "__main__":
+    main()

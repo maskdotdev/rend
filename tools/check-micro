@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# Rebuild the light export, then compare fixed Blood game builds against its interpreter and pixels.
+set -euo pipefail
+usage() {
+    cat <<'HELP'
+Usage: ./tools/check-micro [--metal] [--live] [--evidence DIR]
+
+Build a fixed Sunskip for Apple silicon. Test the native game, CPU renderer, terminal and interpreter.
+  --metal         Also build the direct Blood Metal renderer and check it on a real GPU.
+                  Requires the Xcode Metal Toolchain.
+  --live          Play each windowed build three times in temporary homes. Leave the Mac
+                  unlocked and idle for about a minute. Requires Accessibility permission.
+  --evidence DIR  Keep a new folder with the playable ZIPs, measurements and report.json.
+                  Without this option the temporary products are removed on exit.
+HELP
+}
+fail() { echo "check-micro: $*" >&2; exit 1; }
+misuse() { usage >&2; exit 2; }
+metal=false live=false evidence=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --metal) metal=true ;;
+        --live) live=true ;;
+        --evidence) [ "$#" -ge 2 ] && [ -n "$2" ] || misuse; evidence=$2; shift ;;
+        *) misuse ;;
+    esac
+    shift
+done
+[ "$(uname -sm)" = 'Darwin arm64' ] || fail 'This test needs an Apple silicon Mac.'
+case $evidence in ''|/*) ;; *) evidence=$PWD/$evidence ;; esac
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+mkdir -p .rend/qa
+tmp=$(mktemp -d "$PWD/.rend/qa/micro.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+out=$tmp/results
+if [ -n "$evidence" ]; then
+    mkdir -p "$evidence"
+    out=$(mktemp -d "$evidence/micro.XXXXXX")
+    echo "Saving the players and evidence in $out"
+fi
+mkdir -p "$out" "$tmp/install" "$tmp/build"
+if "$metal"; then
+    xcrun -sdk macosx metal -mmacosx-version-min=12.0 -Wall -Werror -c engine/shaders/arcade.metal -o "$tmp/arcade.air" ||
+        fail 'Check the shader diagnostics and that the Xcode Metal Toolchain is installed.'
+    xcrun -sdk macosx metallib "$tmp/arcade.air" -o "$tmp/arcade.metallib"
+fi
+
+export BLOOD_NO_VERDICT_CACHE=1
+./rend blood test platform/raster platform/metal --release --guard --format=compact
+./rend export sunskip --target macos --player light --out "$tmp/export"
+release=$tmp/export/sunskip/v1/macos-arm64-light
+base=$PWD/.rend/export/build/macos-arm64-light
+ditto -x -k "$release/Sunskip.zip" "$tmp/install/light"
+original=$tmp/install/light/Sunskip.app
+codesign --verify --strict "$original"
+atlas=$original/Contents/Resources/game/atlas.r8
+pool=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).memory.poolLimitBytes' "$release/receipt.json")
+. ./tools/lib/portable.sh
+wamr=$(rend_wamr_source)
+unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU
+export MACOSX_DEPLOYMENT_TARGET=12.0
+library() {
+    ./rend blood build "$1" --release --opt 3 --emit staticlib --rt-prefix "$2" \
+        --emit-header "$tmp/$3.h" --db "$tmp/store" -o "$tmp/$2.a"
+}
+library sunskip.frame game linked
+cc=(xcrun clang -Wall -Wextra -Werror -Wl,-dead_strip -Wl,-fatal_warnings -DREND_NATIVE -DREND_SPRITES -I"$tmp")
+native=(-DREND_LIGHT -DREND_PLAYER)
+c=(-std=c11 -D_DARWIN_C_SOURCE)
+loop=(-O2 -Iplatform/desktop tests/native-loop.c platform/desktop/frame.c "$base/libplayer.a")
+"${cc[@]}" "${c[@]}" "${native[@]}" "${loop[@]}" -DREND_LINKED "$tmp/game.a" -o "$tmp/linked-loop"
+"${cc[@]}" "${c[@]}" "${native[@]}" "${loop[@]}" -DREND_LIGHT_POOL_BYTES="$pool" -Iplatform/portable \
+    -I"$wamr/core/iwasm/include" platform/portable/interpreter.c "$base/wamr/librend_wamr.a" -o "$tmp/light-loop"
+
+# The executable reads indexed art from a clean, read-only section. A terminal never opens an app window.
+mkdir "$tmp/build/terminal"
+terminal=$tmp/build/terminal/Sunskip
+"${cc[@]}" "${c[@]}" -Os benchmarks/micro/{micro,terminal}.c platform/desktop/frame.c \
+    "$tmp/game.a" "$base/libplayer.a" "$base/libraster.a" -lz \
+    -Wl,-sectcreate,__TEXT,__rend_atlas -Xlinker "$atlas" -Wl,-sectalign,__TEXT,__rend_atlas,10 -o "$terminal"
+xcrun strip "$terminal"
+codesign -f -s - --timestamp=none "$terminal"
+cat > "$tmp/build/terminal/play" <<'PLAY'
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+exec env MallocSpaceEfficient=1 MallocMaxMagazines=1 ./Sunskip --play
+PLAY
+chmod +x "$tmp/build/terminal/play"
+ditto -c -k --norsrc --keepParent "$tmp/build/terminal" "$out/terminal.zip"
+ditto -x -k "$out/terminal.zip" "$tmp/install"
+codesign --verify --strict "$tmp/install/terminal/Sunskip"
+
+# Reuse the same app resources, frame validator, save format and presentation code as the light player.
+build_window() {
+    local name=$1 app=$tmp/build/Sunskip.app
+    shift
+    ditto "$original" "$app"
+    rm "$app/Contents/Resources/game/game.wasm"
+    "${cc[@]}" "${native[@]}" -Os -DREND_LINKED -I"$base" -fobjc-arc \
+        platform/native/macos/{player,window,light}.m platform/desktop/frame.c "$tmp/game.a" "$base/libplayer.a" \
+        "$@" -framework Cocoa -framework IOSurface -framework CoreGraphics -framework CoreFoundation \
+        -framework QuartzCore -o "$app/Contents/MacOS/Sunskip"
+    xcrun strip "$app/Contents/MacOS/Sunskip"
+    plutil -replace RendPlayer -string "benchmark-$name" "$app/Contents/Info.plist"
+    codesign -f -s - --timestamp=none "$app"
+    ditto -c -k --norsrc --keepParent "$app" "$out/$name.zip"
+    ditto -x -k "$out/$name.zip" "$tmp/install/$name"
+    codesign --verify --deep --strict "$tmp/install/$name/Sunskip.app"
+    rm -rf "$app"
+}
+build_window cpu "$base/libraster.a"
+args=()
+if "$metal"; then
+    library metal.open gpu gpu
+    build_window metal -DREND_METAL "$tmp/gpu.a" -framework Metal \
+        -Wl,-sectcreate,__TEXT,__rend_shader -Xlinker "$tmp/arcade.metallib"
+    "${cc[@]}" -Os -fobjc-arc tests/metal.m "$tmp/game.a" "$base/libraster.a" "$tmp/gpu.a" \
+        -framework Metal -framework CoreGraphics -framework IOSurface -framework Foundation -o "$tmp/metal-test"
+    args+=(--metal)
+fi
+if "$live"; then
+    xcrun swiftc -O tests/light-play.swift -o "$tmp/light-play"
+    args+=(--live)
+fi
+python3 benchmarks/micro/check.py "$tmp" "$out" ${args[@]+"${args[@]}"}
