@@ -138,6 +138,15 @@ The [target search](../tools/siege/aim.mjs) now counts how many fighters each sp
 
 These are mean CPU milliseconds on the calling thread in Node 26.15.1, comparing `1792549` with `21664a0`. They exclude combat, the pipe and the JSON operations. When the agent already knows where to cast, `"survey":false` skips that calculation entirely.
 
+We also tried all 756 Firestorm placements from tick 600 on seed 1234 with 100,000 fighters. We called each survey on the same state immediately after each cast and one tick later, alternating which version went first. All 1,512 sets of suggestions matched. The original surveys used 12.493 seconds of CPU time in total. The new ones used 6.678 seconds.
+
+To measure the whole decision, including simulation and communication, run the seven interfaces against those same choices. The benchmark checks the outcome of each choice and reports setup time separately.
+
+```sh
+python3 -B benchmarks/siege/branches.py --fighters 100000 --ticks 1 --jobs 15 \
+    --maps --session --scores --warmup --repeats 3
+```
+
 ## Play a full defense with lookahead
 
 ```sh
