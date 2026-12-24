@@ -24,7 +24,7 @@ export function run(command, args) {
 function revision() {
   const hash = createHash("sha256")
   hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
-  for (const file of ["rend", "workspace.blood", "package.lock", "tools/siege/build.mjs", "tools/siege/play.c",
+  for (const file of ["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/siege/build.mjs", "tools/siege/play.c",
     "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
   for (const dir of ["examples/siege/src", "engine/src"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true }).sort()) {
@@ -40,7 +40,7 @@ function visualKey(key, inputs) {
   const hash = createHash("sha256").update(key).update(process.env.FRACTARA_ROOT ?? "")
   for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs", "examples/fractara/package-lock.json",
     "platform/web/siege.html", "platform/web/siege.mjs", "platform/native/macos/siege.m",
-    "platform/native/macos/siege.plist", "tools/build-wasm"]) hash.update(bytes(path))
+    "platform/native/macos/siege.plist"]) hash.update(bytes(path))
   for (const file of inputs) {
     const { size, mtimeNs } = statSync(file, { bigint: true })
     hash.update(file + "/" + size + "/" + mtimeNs)
@@ -115,9 +115,21 @@ export function replayPage(tape) {
   return file
 }
 
-function buildWeb(dir) {
+// The session and the offline page run the same portable game. Store it by revision so an
+// already running agent can finish a batch while someone edits or rebuilds the game.
+function portable(dir, key, fresh) {
+  const folder = join(out, "bin", key)
+  const cached = join(folder, "siege.wasm")
+  if (!fresh && existsSync(cached)) return cached
   const wasm = join(dir, "siege.wasm")
   run("./tools/build-wasm", ["siege.reset", wasm])
+  if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
+  mkdirSync(folder, { recursive: true })
+  renameSync(wasm, cached)
+  return cached
+}
+
+function buildWeb(dir, wasm) {
   const parts = {
     host: text("platform/web/siege.mjs").replace("export ", ""),
     wasm: readFileSync(wasm).toString("base64"),
@@ -125,7 +137,8 @@ function buildWeb(dir) {
   }
   const html = text("platform/web/siege.html").replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
-  renameSync(wasm, join(out, "siege.wasm"))
+  copyFileSync(wasm, join(dir, "siege.wasm"))
+  renameSync(join(dir, "siege.wasm"), join(out, "siege.wasm"))
   renameSync(join(dir, "index.html"), page)
   return page
 }
@@ -133,15 +146,17 @@ function buildWeb(dir) {
 export async function build(target, { proof = false, fresh = false } = {}) {
   const web = target === "web" || target === "both"
   const native = target === "native" || target === "both"
-  const agent = target === "agent" || target === "both"
-  if (!web && !native && !agent) throw new Error("Choose web, native, both or agent")
+  const session = target === "session"
+  const agent = target === "agent" || target === "both" || session
+  if (!web && !native && !agent) throw new Error("Choose web, native, both, agent or session")
   if (native && !mac) throw new Error("The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest.")
   const key = revision()
   const cached = join(out, "bin", key, "play")
-  if (target === "agent" && !fresh && existsSync(cached)) return { agent: cached }
+  const wasm = join(out, "bin", key, "siege.wasm")
   const prior = native || web ? current(key) : {}
-  if (!fresh && !proof && (!native || prior.native) && (!web || prior.web) && (!agent || existsSync(cached))) {
-    return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }) }
+  if (!fresh && !proof && (!native || prior.native) && (!web || prior.web) &&
+      (!agent || existsSync(cached)) && (!session || existsSync(wasm))) {
+    return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }), ...(session && { wasm }) }
   }
   mkdirSync(out, { recursive: true })
   const dir = mkdtempSync(join(out, "build-"))
@@ -157,11 +172,13 @@ export async function build(target, { proof = false, fresh = false } = {}) {
         throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
       }
     }
-    if (agent || native) compile(dir)
-    if (agent) files.agent = buildAgent(dir, key)
+    const needAgent = agent && (fresh || proof || !existsSync(cached))
+    if (needAgent || native) compile(dir)
+    if (agent) files.agent = needAgent ? buildAgent(dir, key) : cached
     if (native) files.native = buildMac(dir, false)
     if (native && proof) files.proof = buildMac(dir, true)
-    if (web) files.web = buildWeb(dir)
+    if (session) files.wasm = portable(dir, key, fresh)
+    if (web) files.web = buildWeb(dir, portable(dir, key, fresh || proof))
     if (inputs) {
       renameSync(join(dir, "field.z"), join(out, "field.z"))
       if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")

@@ -30,6 +30,7 @@ if (!values.live) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
   run(process.execPath, ["tests/siege/web-host.mjs"])
   run(process.execPath, ["tests/siege-agent.mjs", files.agent])
+  run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
 }
 
 const agentCase = join(folder, "agent.json")

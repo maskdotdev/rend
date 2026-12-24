@@ -1,6 +1,7 @@
 // Plays the Blood siege without a window, for tools/siege/search.mjs. The rules all live in the game.
 //
 //   play SEED TICKS            reads SCRIPT and plays it from a new siege until TICKS
+//   snapshot SEED TICKS        as play, followed by the complete binary state for cross-checking
 //   agent SEED TICKS           runs the same controller as the clients and emits its casts
 //   search SEED AT TICKS JOBS  reads SCRIPT, COUNT and COUNT more SCRIPTs. Plays the first until AT,
 //                              then each of the others from a copy of that state for TICKS more.
@@ -219,6 +220,10 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc && i < 6; ++i) n[i - 2] = number(argv[i], i == 2 ? UINT32_MAX : Duration);
     (void)game_thread_enter();
     if (argc == 4 && !strcmp(argv[1], "play")) print(open_siege(state, n[0], n[1]));
+    else if (argc == 4 && !strcmp(argv[1], "snapshot")) {
+        print(open_siege(state, n[0], n[1]));
+        if (fwrite(state, sizeof state, 1, stdout) != 1) FAIL("could not write the snapshot");
+    }
     else if (argc == 4 && !strcmp(argv[1], "agent")) autopilot(state, n[0], n[1]);
     else if (argc == 6 && !strcmp(argv[1], "search")) search(state, n[0], n[1], n[2], n[3]);
     else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin");

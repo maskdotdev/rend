@@ -7,8 +7,9 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege                       Open the Mac and browser players
   ./rend siege native                Open the Mac player
   ./rend siege web                   Open the offline browser game
-  ./rend siege build [--target both|web|native|agent]
+  ./rend siege build [--target both|web|native|agent|session]
 
+  ./rend siege session                 Control a warm battle with one JSON request per line
   ./rend siege playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
   ./rend siege search [--at N] [--ticks N] [--seed N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
   ./rend siege replay FILE             Verify a saved outcome
@@ -25,10 +26,15 @@ Playtest, search and replay print one JSON record and never open a window.`
 
 const [command, ...args] = process.argv.slice(2)
 const defaults = process.platform === "darwin" ? "both" : "web"
-const headless = ["playtest", "search", "replay"].includes(command)
+const headless = ["playtest", "search", "replay", "session"].includes(command)
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
     console.log(help)
+  } else if (command === "session") {
+    if (args.length) throw new Error("session reads JSON requests from standard input")
+    const { agent, wasm } = await build("session")
+    const { serve } = await import("./session.mjs")
+    await serve(wasm, agent)
   } else if (headless) {
     const { agent } = await build("agent")
     process.exitCode = await runAgent(agent, [command, ...args])
