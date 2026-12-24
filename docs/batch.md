@@ -93,6 +93,31 @@ This benchmark prepares each pool before timing the scan. It compares the origin
 
 For a warm median, add `--warmup --repeats 5`. Each mode uses its first scan to touch the worker buffers and establish the result, then repeats on the same checkpoint. The JSON records setup time, the warmup, every measured scan and the median. Every scan has to match, including warmup. Use `--ticks 60` to include a whole second of combat after each order. A single tick emphasizes the cost of dispatching orders and collecting results.
 
+### How much of a decision is simulation?
+
+These are wall seconds for **all 756 legal Firestorm targets** on the same 100,000-fighter checkpoint at tick 600 of seed 1234. One tick puts most of the emphasis on restoring the checkpoint, accepting the command and getting the result. Sixty ticks exercise a full second of combat for each alternative.
+
+| Future per choice | JSON session | Native forks, 1 worker | Native forks, 15 workers | Speedup within the native API |
+| --- | ---: | ---: | ---: | ---: |
+| 1 tick | 24.978 | 1.746 | 0.484 | 3.6× |
+| 15 ticks | 48.860 | 12.107 | 2.443 | 5.0× |
+| 60 ticks | 76.912 | 38.639 | 7.961 | 4.9× |
+
+On this run the batch evaluated choices 51.6× as fast as the interactive session at one tick and 9.7× as fast at sixty ticks. Count that as a change to the agent's entire workflow. The last column holds the API, commands, checkpoint and observation fields fixed. The [full-battle comparison](grand-siege.md#same-battles-less-cpu-work) measures the simulation changes separately.
+
+The 15-worker version allocated 22.80 MiB for world, input and output buffers, plus the 1.15 MiB mark. Giving each of the 756 choices a permanent world would take 868 MiB for game state alone. Retain whole worlds when you need to continue playing them. For a sweep, keep the scores and replay the winning order from the mark.
+
+We used the 15-core M5 Pro on December 24, 2026 with Low Power Mode on. These are medians of five scans at one tick and three at each longer horizon, after one untimed warmup per mode. The machine was shared and load varied during the sequential runs. Reproduce on a quiet machine before choosing a worker count.
+
+```sh
+for ticks in 1 15 60; do
+    repeats=3
+    if [ "$ticks" = 1 ]; then repeats=5; fi
+    python3 -B benchmarks/siege/branches.py --ticks "$ticks" --jobs 15 --maps --session \
+        --warmup --repeats "$repeats"
+done
+```
+
 ## Play a full defense with lookahead
 
 ```sh
