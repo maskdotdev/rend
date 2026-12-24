@@ -103,7 +103,8 @@ priv fn between_rows(mut pixels: [u32], begin: u64) {
 fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let indices = art[2].to_u64() + art[3].to_u64()
     let bgra = (art[0] & FIELD_BGRA) != 0
-    let luma_0 = if bgra { 29u32 } else { 77u32 }
+    let lit = s[UNLIT] == 0
+    let luma_0 = if !lit { 0u32 } else if bgra { 29u32 } else { 77u32 }
     let left = cam.left.to_u64()
     let top = cam.top.to_u64()
     let col0 = left / 16
@@ -112,9 +113,9 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let colors: [u32; 528] = [0; 528]
     let strip: [u32; 530] = [0; 530]
     let first = 1 + left % 16
-    light_row(s, top / 16, col0, count + 1, bgra, mut lights)
+    if lit { light_row(s, top / 16, col0, count + 1, bgra, mut lights) }
     for row in top / 16..((top + 287) / 16 + 1) {
-        light_row(s, row + 1, col0, count + 1, bgra, mut lights)
+        if lit { light_row(s, row + 1, col0, count + 1, bgra, mut lights) }
         let tile = row * 96 + col0
         let north = (row & 1) * LIGHT_ROW
         let south = ((row + 1) & 1) * LIGHT_ROW
@@ -124,8 +125,11 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
         for y in std.num.max(top, row * 16)..std.num.min(top + 288, row * 16 + 16) {
             for i in 0..count {
                 let line = indices + (tile + i) * 32 + y % 16 * 2
-                lit_line(lights, north + i * 6, south + i * 6, y.to_u32() & 15,
-                    colors[16 * i..16 * i + 16], art, line, mut strip, 1 + i * 16)
+                let palette = colors[16 * i..16 * i + 16]
+                if lit {
+                    lit_line(lights, north + i * 6, south + i * 6, y.to_u32() & 15,
+                        palette, art, line, mut strip, 1 + i * 16)
+                } else { ground_line(palette, art, line, mut strip, 1 + i * 16) }
             }
             strip[first - 1] = strip[first]
             strip[first + 512] = strip[first + 511]

@@ -221,6 +221,33 @@ priv fn near_pixel(a: u32, b: u32) -> u32 {
     out
 }
 
+@tag("campaign")
+test "toggling the terrain light keeps the tour and travels with the viewer" {
+    let old = session(104)
+    assert session_input(KEY_LIGHT, 0, 0, mut old) == 0
+    let s = legion_world(104)
+    assert session_input(KEY_LIGHT, 0, 0, mut s) == 2
+    assert session_input(KEY_DEMO, 0, 0, mut s) == 1
+    assert session_input(KEY_LIGHT, 0, 1, mut s) == 0
+    let original = s.clone()
+    assert session_input(KEY_LIGHT, 0, 0, mut s) == 1 && s[UNLIT] == 1 && s[DIRECTED] == 1
+    assert session_input(KEY_LIGHT, 0, 0, mut s) == 1 && s == original
+    let tape: [u32; 3] = [2, 104, 900]
+    assert watch_begin(tape, mut s) == 1
+    let cache = gallery_cache()
+    assert cached_input(KEY_GO, 0, 0, mut s, mut cache) == 1
+    assert cached_play(690, mut s, mut cache) == 1
+    assert cached_input(KEY_PAUSE, 0, 0, mut s, mut cache) == 1
+    assert cached_input(KEY_LIGHT, 0, 0, mut s, mut cache) == 1
+    assert cached_input(KEY_PRESS, 828, 87, mut s, mut cache) == 1
+    assert s[UNLIT] == 1 && s[TICK] == 675
+    assert cached_input(KEY_REWIND, 0, 0, mut s, mut cache) == 1
+    assert s[UNLIT] == 1 && s[TICK] == 375
+    assert session_input(KEY_RESET, 0, 0, mut s) == 1 && s[UNLIT] == 0
+    s[UNLIT] = 2
+    assert session_input(KEY_LIGHT, 0, 0, mut s) == 0 && s[UNLIT] == 2
+}
+
 // One scalar evaluation of the lit sample. This starts at the four world
 // vertices, with ordinary positive weights and separate color bytes. It shares
 // neither the scanline accumulators nor the packed exchange with the renderer.
@@ -232,6 +259,7 @@ priv fn zoom_sample(s: [u32], art: [u32], x: u64, y: u64) -> u32 {
     let line = art[2].to_u64() + art[3].to_u64() + tile * 32 + y % 16 * 2
     let code = art[line + x % 16 / 8]
     let pixel = source[((code >> (4 * (x % 8).to_u32())) & 15).to_u64()]
+    if s[UNLIT] == 1 { return pixel }
     let red = if bgra { (pixel >> 16) & 255 } else { pixel & 255 }
     let blue = if bgra { pixel & 255 } else { (pixel >> 16) & 255 }
     let luma = (red * 77 + ((pixel >> 8) & 255) * 150 + blue * 29) / 256
@@ -282,6 +310,20 @@ test "close lighting agrees with the four corners and extends the border in both
         let codes = art[2].to_u64() + art[3].to_u64()
         for i in 0..INDEX_WORDS { art[codes + i] = battle_dice(s, i, 7) }
         assert prepare_art(mut art, order) == 1
+        s[UNLIT] = 1
+        let wide = zoom.clone()
+        draw_ground(s, art, mut wide)
+        close_ground(s, art, cam, mut zoom)
+        for y in [0u64, 2, 3, 18, 140, 163, 206, 287] {
+            for x in 0..512u64 {
+                let a = x + 7
+                let b = y + 109
+                let raw = zoom_sample(s, art, a, b)
+                assert wide[b * 1536 + a] == raw
+                assert zoom[(y * 3 + 1) * 1536 + 3 * x + 1] == raw
+            }
+        }
+        s[UNLIT] = 0
         close_ground(s, art, cam, mut zoom)
         for y in [0u64, 2, 3, 18, 140, 163, 206, 287] {
             for x in [0u64, 8, 9, 24, 135, 205, 510, 511] {

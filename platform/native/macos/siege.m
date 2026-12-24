@@ -33,7 +33,7 @@ enum {
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
-enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD, TRACK }; // 1 to 3 select a power.
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD, TRACK, LIGHT }; // 1 to 3 select a power.
 
 typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
 
@@ -407,6 +407,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
         case kVK_ANSI_T: letter = 't'; break;
         case kVK_ANSI_V: letter = 'v'; break;
         case kVK_ANSI_H: letter = 'h'; break;
+        case kVK_ANSI_L: letter = 'l'; break;
         case kVK_ANSI_D: letter = 'd'; break;
         case kVK_ANSI_F: letter = 'f'; break;
         case kVK_ANSI_Z: letter = 'z'; break;
@@ -429,6 +430,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case 'a': press(AUTOPILOT); break;
 #ifdef SIEGE_LEGION
     case 'h': press(HUD); break;
+    case 'l': press(LIGHT); break;
     case 'd': press(DEMO); break;
     case 't': case 'v': {
         const uint32_t action = letter == 't' ? TRACK : ZOOM;
@@ -764,6 +766,7 @@ static void prove(void) {
         cast(1, 594, 390);
         break;
     case 200: input(TRACK, (Spot){681, 382}); break;
+    case 220: case 245: input(LIGHT, (Spot){0, 0}); break;
     case 260: input(TRACK, (Spot){0, 0}); break;
 #else
     case 60: cast(3, 850, 500); break;

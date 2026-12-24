@@ -28,7 +28,7 @@ Click the clock on the result screen or during a replay to jump to a moment.
 V or a right-click zooms at the pointer. Pan with the arrows or click the map.
 T follows the nearest fighter under the pointer. Press T again to stop following.
 H hides or shows the controls. Clicking with them hidden just brings them back.
-The demo follows the action until you issue a command. H keeps the camera moving.
+L toggles terrain lighting. Both H and L let the demo keep directing the camera.
 Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.

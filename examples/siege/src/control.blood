@@ -80,10 +80,11 @@ fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u3
     }
     // Framing a screenshot leaves the camera tour, combat and recording
     // alone. A press with no controls visible can only bring them back.
-    if kind == KEY_HUD {
+    if kind == KEY_HUD || kind == KEY_LIGHT {
         if !is_legion(s) || x != 0 || y != 0 { return 0 }
         if s[SESSION_MODE] == 0 || s[PHASE] != 0 { return 2 }
-        s[HIDDEN] = 1 - s[HIDDEN]
+        let at = if kind == KEY_HUD { HIDDEN } else { UNLIT }
+        s[at] = 1 - s[at]
         return 1
     }
     if field_only(s) && kind == KEY_PRESS {
@@ -107,7 +108,7 @@ priv fn user_input(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32
 
 priv fn session_valid(s: [u32]) -> bool {
     valid_battle(s) && s[TICK] <= DURATION && s[PHASE] <= 2
-        && (!is_legion(s) || (s[HIDDEN] <= 1 && s[TRACKED].to_u64() <= LEGION_SIZE))
+        && (!is_legion(s) || (s[HIDDEN] <= 1 && s[UNLIT] <= 1 && s[TRACKED].to_u64() <= LEGION_SIZE))
         && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
         && watch_valid(s)
@@ -201,9 +202,7 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 /// differently. Later casts leave the log. The selection stays. Returns 0 and changes nothing if
 /// the log is not one this battle could have written.
 priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
-    let focus = if is_legion(s) { s[CAMERA] } else { 0 }
-    let tracked = if is_legion(s) { s[TRACKED] } else { 0 }
-    let hidden = field_only(s)
+    let view = current_view(s)
     let now = s[TICK]
     let until = now - std.num.min(now, REWIND_TICKS)
     let log: [u32; 744] = [0; 744]
@@ -235,14 +234,7 @@ priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     siege_advance(until - s[TICK], 0, 0, 0, mut s)
     s[SESSION_MODE] = 2
     s[SESSION_SPELL] = spell
-    if is_legion(s) {
-        // A checkpoint may have belonged to a camera tour or a different
-        // spectator. Keep the current manual view on the new branch.
-        s[DIRECTED] = 0
-        s[TRACKED] = tracked
-        s[CAMERA] = focus
-        s[HIDDEN] = if hidden { 1 } else { 0 }
-    }
+    restore_view(view, mut s)
     s[SESSION_AUTO] = 0
     watch_clear(mut s) // a restored slot may hold a tape
     1

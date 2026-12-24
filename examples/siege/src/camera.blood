@@ -130,9 +130,33 @@ const DIRECTED: u64 = CAMERA + 1
 const KEY_DEMO: u32 = 15
 const HIDDEN: u64 = CAMERA + 2
 const KEY_HUD: u32 = 16
+const UNLIT: u64 = CAMERA + 4
+const KEY_LIGHT: u32 = 18
 
 fn field_only(s: [u32]) -> bool {
     is_legion(s) && s[HIDDEN] == 1 && s[SESSION_MODE] != 0 && s[PHASE] == 0
+}
+
+// A checkpoint may belong to another spectator. Both rewinding and
+// seeking end the tour and keep the current viewer's own framing.
+@derive(Copy)
+priv struct View { focus: u32 = 0, tracked: u32 = 0, hidden: u32 = 0, unlit: u32 = 0 }
+
+priv fn current_view(s: [u32]) -> View {
+    if !is_legion(s) { return View {} }
+    View {
+        focus: s[CAMERA], tracked: s[TRACKED], unlit: s[UNLIT],
+        hidden: if field_only(s) { 1 } else { 0 },
+    }
+}
+
+priv fn restore_view(view: View, mut s: [u32]) {
+    if !is_legion(s) { return }
+    s[DIRECTED] = 0
+    s[CAMERA] = view.focus
+    s[TRACKED] = view.tracked
+    s[HIDDEN] = view.hidden
+    s[UNLIT] = view.unlit
 }
 
 fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {

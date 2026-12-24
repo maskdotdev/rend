@@ -137,8 +137,7 @@ fn replay_jump(x: u32, mut s: [u32], cache: [u32]) -> u32 {
     let n = 3 + count * 2
     if !watch_sound(tape[..n]) { return 0 }
 
-    let focus = s[CAMERA]
-    let tracked = s[TRACKED]
+    let view = current_view(s)
     let spell = s[SESSION_SPELL]
     let mode: u32 = if s[PHASE] != 0 { 1 } else { s[SESSION_MODE] }
     // A slot may come from the original performance, a different replay
@@ -149,9 +148,6 @@ fn replay_jump(x: u32, mut s: [u32], cache: [u32]) -> u32 {
     s[SESSION_MODE] = mode
     s[SESSION_AUTO] = 0
     s[SESSION_SPELL] = spell
-    s[DIRECTED] = 0
-    s[CAMERA] = focus
-    s[TRACKED] = tracked
-    s[HIDDEN] = 0
+    restore_view(view, mut s)
     advance_session(until - s[TICK], 0, 0, 0, mut s)
 }

@@ -23,6 +23,7 @@ The first command opens the native player on macOS and the web player elsewhere.
 | V or right-click | Zoom 3× at the pointer. Use the arrow keys to pan. Click the small map to jump to a formation. |
 | T | Follow the living fighter nearest the pointer. The **Track** button follows the fighter nearest the center. Press **T** again to return. |
 | H | Hide or restore the controls in combat. A click with them hidden only reveals the controls. |
+| L | Switch between the lit terrain and its original colors. Pause first to compare at the same instant. Spell circles, fighters and sparks stay visible. |
 | 1, 2, 3 and click | Rally heals defenders. Firestorm breaks phase armor. Frost freezes invaders and doubles damage against them. |
 | D | On the opening screen, watch the commander with a roaming camera. At the result, replay the battle you just fought. |
 | Click the clock | At the result or in a replay, jump to a moment and keep the recorded orders. Colored marks on the blade show the casts. |
@@ -31,7 +32,7 @@ The first command opens the native player on macOS and the web player elsewhere.
 | R | Start over at the same seed. |
 | F | Request extra frames on a fast display. The simulation always advances at 60 ticks per second. |
 
-Moving the camera in the demo ends its automatic tour. The commander keeps fighting. **H** leaves the tour running. When you take over a replay, the camera can be anywhere. Blood converts the pointer to world coordinates before it records your cast.
+Moving the camera in the demo ends its automatic tour. The commander keeps fighting. **H** and **L** leave the tour running. When you take over a replay, the camera can be anywhere. Blood converts the pointer to world coordinates before it records your cast.
 
 Try **T** on an archer. The outline marks your fighter, the bar shows health and a dotted path leads to the target during a swing. Pause and tap **.** to see the attack develop. The number at the top matches the zero-based ID in the agent's roster. A fallen fighter leaves a marker until reinforcements take that slot. Rewinding follows the same slot back in time. Pan, zoom or use the map to leave tracking.
 

@@ -165,7 +165,7 @@ function buildWeb(dir, wasm, { page, out, legion }) {
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")
-    .replace("smooth motion.", "smooth motion. Press D to watch the demo or H to hide controls. T tracks a fighter, V or right-click zooms, arrow keys pan and clicking the map refocuses.")
+    .replace("smooth motion.", "smooth motion. Press D to watch the demo, H to hide controls or L to toggle terrain lighting. T tracks a fighter, V or right-click zooms, arrow keys pan and clicking the map refocuses.")
   const html = template.replace(/{{(host|wasm|codeBytes|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
