@@ -50,7 +50,7 @@ static Stage *stage;
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
 static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
-static unsigned surface_count, busy;
+static unsigned surface_count, busy, spare_frames;
 static bool saw_second_in_use; // Was surfaces[1] held by the compositor while it was the newest?
 static NSTimer *trim_timer;
 
@@ -70,7 +70,7 @@ static double backlog;      // Ticks owed.
 enum { NONE, PLAY, DRAW, COMMIT, STAGES };
 static NSString *proof; // Nil in normal play.
 static bool full_battle;
-static unsigned early_reuse;
+static unsigned early_reuse, allocations;
 static uint64_t started_at, first_picture;
 static void lap(int step);
 static void capture(uint32_t *pixels);
@@ -89,7 +89,7 @@ static void prove(void);
 static void trim_surfaces(void) {
     while (surface_count > 1) CFRelease(surfaces[--surface_count]);
     saw_second_in_use = false;
-    busy = 0;
+    busy = spare_frames = 0;
 }
 
 static void set_clock(bool on) {
@@ -183,6 +183,9 @@ static IOSurfaceRef create_surface(void) {
     };
     IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)layout);
     if (!surface || IOSurfaceGetBytesPerRow(surface) != PITCH) die(@"could not create a surface");
+#ifdef SIEGE_PROOF
+    allocations++;
+#endif
     // A wide display would oversaturate untagged colors.
     CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CFPropertyListRef profile = space ? CGColorSpaceCopyPropertyList(space) : NULL;
@@ -208,22 +211,33 @@ static void resubmit(void) {
     commit_picture();
 }
 
-// Returns false while every surface is in use. The last picture stays up, so try again next refresh.
-static bool present(void) {
-    // Prefer the oldest surface. Never write the front. A freshly queued
-    // surface can read "not in use" before the compositor acquires it.
-    // To reuse the runner-up we must have seen it held AND now released.
-    // Otherwise keep both recent frames and grow the pool as before.
-    const bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
-    unsigned index = surface_count;
-    for (unsigned i = surface_count; i > 2; --i) {
-        if (!IOSurfaceIsInUse(surfaces[i - 1])) { index = i - 1; break; }
-    }
-    if (index == surface_count && index >= 2 && saw_second_in_use && !IOSurfaceIsInUse(surfaces[1])) {
-        index = 1;
+// Prefer the most recent safe surface so we can tell when the oldest
+// is surplus. Never write the front. A newly queued picture may appear
+// free until the compositor acquires it, so require an observed release
+// to use the picture just behind the front.
+static unsigned next_surface(void) {
+    if (surface_count >= 2 && saw_second_in_use && !IOSurfaceIsInUse(surfaces[1])) {
 #ifdef SIEGE_PROOF
         early_reuse++;
 #endif
+        return 1;
+    }
+    for (unsigned i = 2; i < surface_count; ++i) {
+        if (!IOSurfaceIsInUse(surfaces[i])) return i;
+    }
+    return surface_count;
+}
+
+// Returns false while every surface is in use. The last picture stays up, so try again next refresh.
+static bool present(void) {
+    const bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
+    const unsigned index = next_surface();
+    // Give back a transient buffer after two seconds' worth of frames
+    // without using it. Never delay a frame waiting for a smaller pool.
+    if (index + 1 >= surface_count) spare_frames = 0;
+    else if (++spare_frames >= (smooth ? 4u : 2u) * TICK_RATE) {
+        CFRelease(surfaces[--surface_count]);
+        spare_frames = 0;
     }
     if (index == SURFACES) {
         if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
@@ -565,6 +579,8 @@ static uint64_t times[STAGES][MAX_SAMPLES]; // Only the proof app retains sample
 static NSMutableArray<NSNumber *> *captured_ticks;
 static unsigned samples_taken[STAGES];
 static unsigned proof_frames, proof_refreshes, proof_retries;
+static unsigned pool_frames[SURFACES];
+static uint64_t active_bytes, active_samples;
 
 static uint64_t uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
@@ -660,12 +676,15 @@ static struct rusage_info_v4 footprint(void) {
 }
 
 static void finish_proof(uint64_t end) {
+    if (!active_samples) die(@"no active memory samples");
     struct rusage_info_v4 usage = footprint();
     NSArray *names = @[@"play", @"draw", @"commit"];
     NSMutableDictionary *steps = [NSMutableDictionary new];
     for (unsigned i = PLAY; i < STAGES; i++) steps[names[i - PLAY]] = distribution(i);
     size_t allocated = 0;
     for (unsigned i = 0; i < surface_count; i++) allocated += IOSurfaceGetAllocSize(surfaces[i]);
+    NSMutableArray *counts = [NSMutableArray new];
+    for (unsigned i = 0; i < SURFACES; i++) [counts addObject:@(pool_frames[i])];
     NSDictionary *receipt = @{
         @"seed": @(state[1]), @"ticks": @(state[TICK]),
         @"captured_ticks": captured_ticks,
@@ -674,6 +693,8 @@ static void finish_proof(uint64_t end) {
         @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
         @"art_bytes": @(art_words * sizeof *art), @"state_bytes": @(sizeof state), @"history_capacity_bytes": @(sizeof history),
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
+        @"surface_allocations": @(allocations), @"frames_by_pool_size": counts,
+        @"mean_active_footprint_bytes": @(active_bytes / active_samples), @"active_samples": @(active_samples),
         @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
     };
     if (!full_battle) write_proof(receipt);
@@ -702,6 +723,14 @@ static void prove(void) {
     uint64_t end = uptime();
     if (!proof_frames) first_picture = end;
     unsigned frame = proof_frames++;
+    pool_frames[surface_count - 1]++;
+    // Sample midway through each second, outside the step timers and
+    // away from the opening frame and end-of-battle captures.
+    unsigned hz = smooth ? 2 * TICK_RATE : TICK_RATE;
+    if (frame % hz == hz / 2) {
+        active_bytes += footprint().ri_phys_footprint;
+        active_samples++;
+    }
     if (state[TICK] != frame / (smooth ? 2 : 1)) die(@"the battle left the proof's schedule");
     if (recorded()) keep();
     if (halfway) {

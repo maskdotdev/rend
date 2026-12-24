@@ -168,6 +168,13 @@ function checkMac(mac) {
   assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
   assert.ok(mac.surfaces >= 2 && mac.surfaces <= 5)
   assert.ok(mac.surface_bytes >= mac.surfaces * 1536 * 864 * 4)
+  assert.equal(mac.frames_by_pool_size.length, 5)
+  assert.equal(mac.frames_by_pool_size[0], 1, "the front surface must never be overwritten")
+  assert.equal(mac.frames_by_pool_size.reduce((n, x) => n + x, 0), mac.frames_committed)
+  assert.ok(mac.surface_allocations >= mac.surfaces &&
+    mac.surface_allocations <= mac.surfaces + Math.floor(mac.ticks / 120), "excess surface churn")
+  assert.equal(mac.active_samples, mac.ticks / 60)
+  assert.ok(mac.mean_active_footprint_bytes > 0 && mac.mean_active_footprint_bytes <= mac.peak_physical_footprint_bytes)
   assert.equal(mac.state_bytes, legion ? 131072 : 65536)
   assert.equal(mac.history_capacity_bytes, 11 * mac.state_bytes)
   assert.ok(mac.early_reuse >= 0 && mac.early_reuse < mac.frames_committed)
