@@ -26,7 +26,7 @@ const GD_SHADOW: [i32; 6] = [20, 16, 18, 20, 20, 26]
 @derive(Copy, Eq)
 struct GrandArea { left: i32 = 0, right: i32 = 0, top: i32 = 0, bottom: i32 = 0 }
 
-fn grand_detail(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32], lower: bool = false) {
+priv fn grand_detail(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32], lower: bool = false) {
     if !is_grand(s) { return }
     // Top and depth include the margins. The frame's outer edges keep GD_PAD.
     let above = if lower { GD_SEAM } else { GD_PAD }
