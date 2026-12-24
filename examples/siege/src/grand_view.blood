@@ -177,22 +177,34 @@ priv fn grand_dye(body: u32, order: u32, id: u32, x: u32, y: u32, tick: u32) -> 
     ((std.num.min(energy, 7) << 5) | (variant << 2)).to_u64()
 }
 
+// The caller checks one span covering the whole sprite, from two rows
+// above the feet through the pixel immediately to their right.
 @inline(always)
-priv fn grand_wide(at: u64, tint: u64, ink: [u32], mut dst: [u32]) {
-    dst[at - 3072] = ink[tint]
-    dst[at - 1537] = ink[tint + 1]
-    dst[at - 1536] = ink[tint + 2]
-    dst[at - 1] = ink[tint + 2]
-    dst[at] = ink[tint + 3]
-    dst[at + 1] = ink[tint + 3]
+priv fn grand_wide(ink: [u32], mut dst: [u32]) {
+    let head = ink[0]
+    let gleam = ink[1]
+    let cloth = ink[2]
+    let dark = ink[3]
+    dst[0] = head
+    dst[1535] = gleam
+    dst[1536] = cloth
+    dst[3071] = cloth
+    dst[3072] = dark
+    dst[3073] = dark
 }
 
+// A raised weapon reaches seven rows up and three pixels left. The
+// invader's weapon tip then lands at index zero of the checked span.
+priv const RANK_REACH: u64 = 7 * 1536 + 3
+
 @inline(always)
-priv fn grand_close(at: u64, tint: u64, order: u32, i: u64, ink: [u32], mut dst: [u32]) {
-    let head = ink[tint]
-    let gleam = ink[tint + 1]
-    let cloth = ink[tint + 2]
-    let dark = ink[tint + 3]
+@overflow(wrap)
+priv fn grand_close(order: u32, i: u64, ink: [u32], mut dst: [u32]) {
+    let at = RANK_REACH
+    let head = ink[0]
+    let gleam = ink[1]
+    let cloth = ink[2]
+    let dark = ink[3]
     let stride: u64 = if i < GRAND_GUARDS { at + 2 } else { at - 3 }
     let raise: u64 = if gswing(order) != 0 { 1536 } else { 0 }
     dst[at - 9217] = head
@@ -224,25 +236,45 @@ priv fn grand_close(at: u64, tint: u64, order: u32, i: u64, ink: [u32], mut dst:
     dst[stride - 4608 - raise] = dark
 }
 
-fn grand_ranks(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
-    let ink: [u32; 256] = [0; 256]
-    prepare_pigments(art, mut ink)
+// Clip before slicing. The first visible foot is at (3, 7) and even the
+// last one has room for the pixel immediately to its right.
+@inline(always)
+@overflow(wrap)
+priv fn paint_ranks(s: [u32], ink: [u32], cam: Camera, half: bool, mut view: [u32]) {
+    // A fixed length lets one check up front cover every soldier's words.
+    let army = s[0..soldier(GRAND_SIZE)]
     let top = view_top(view)
     let rows = view_rows(view)
     let tick = s[TICK]
     for i in 0..GRAND_SIZE {
         let u = soldier(i)
-        let body = s[u + 1]
+        if cam.scale == 3 {
+            // A projected half step moves at most one field pixel. Discard
+            // distant positions before doing the subpixel projection.
+            let x = lx(army[u]) - cam.left
+            let y = ly(army[u]) - cam.top
+            if x < -1 || x > 512 || y < -1 || y > 288 { continue }
+        }
+        let body = army[u + 1]
         if lhp(body) == 0 { continue }
-        let (x, y) = grand_place(s, i, cam, half)
+        let (x, y) = grand_place(army, i, cam, half)
         let row = y - top
         if x < 3 || x >= 1533 || row < 7 || row >= rows { continue }
         let at = (row * 1536 + x).to_u64()
-        let order = s[u + 2]
+        let order = army[u + 2]
         let tint = grand_dye(body, order, i.to_u32(), x.to_u32(), y.to_u32(), tick)
-        if cam.scale == 1 { grand_wide(at, tint, ink, mut view) }
-        else { grand_close(at, tint, order, i, ink, mut view) }
+        if cam.scale == 1 { grand_wide(ink[tint..tint + 4], mut view[at - 3072..at + 2]) }
+        else { grand_close(order, i, ink[tint..tint + 4], mut view[at - RANK_REACH..at + 2]) }
     }
+}
+
+fn grand_ranks(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
+    let ink: [u32; 256] = [0; 256]
+    prepare_pigments(art, mut ink)
+    // A constant camera removes the zoom arithmetic from all 100,000
+    // projections in the full-field view.
+    if cam.scale == 1 { paint_ranks(s, ink, Camera {}, half, mut view) }
+    else { paint_ranks(s, ink, cam, half, mut view) }
 }
 
 @inline

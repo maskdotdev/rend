@@ -8,6 +8,45 @@ fn grand_world(seed: u32) -> Vec<u32> {
 }
 
 @tag("campaign")
+test "a projected fighter can enter either corner with a raised weapon" {
+    let s = grand_world(7)
+    for i in 0..GRAND_SIZE { s[soldier(i) + 1] = 0 }
+    let u = soldier(GRAND_SIZE - 1)
+    s[u + 1] = legion_condition(3, 80, 0, 0, 0)
+    let art: [u32; 1] = [0]
+    let screen = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { screen.push(0) }
+    let cam = Camera { left: 600, top: 300, scale: 3 }
+
+    // The last invader enters at (3, 7). Its spear reaches (0, 0).
+    s[u] = legion_position(600 * 32 + 2, 302 * 32 + 11)
+    s[u + 2] = grand_order(GRAND_NONE, 6, 30, 0, false)
+    grand_ranks(s, art, cam, false, mut screen)
+    assert screen[0] == 0 && screen[7 * 1536 + 3] == 0
+    grand_ranks(s, art, cam, true, mut screen)
+    assert screen[0] != 0 && screen[1] == 0
+    assert screen[7 * 1536 + 3] != 0 && screen[7 * 1536 + 4] != 0
+    assert screen[7 * 1536 + 5] == 0
+
+    // At (1532, 863) its feet touch the last row of the same buffer.
+    s[u] = legion_position(1111 * 32 + 31, 587 * 32 + 31)
+    s[u + 2] = grand_order(GRAND_NONE, 6, -32, 0, false)
+    grand_ranks(s, art, cam, false, mut screen)
+    assert screen[FRAME_PIXELS - 4] == 0
+    grand_ranks(s, art, cam, true, mut screen)
+    assert screen[FRAME_PIXELS - 4] != 0 && screen[FRAME_PIXELS - 3] != 0
+    assert screen[FRAME_PIXELS - 2] == 0
+
+    // Full field projects the same half step into a six-pixel silhouette.
+    grand_ranks(s, art, Camera {}, true, mut screen)
+    let foot = 587u64 * 1536 + 1110
+    assert screen[foot - 3072] != 0 && screen[foot - 3071] == 0
+    assert screen[foot - 1537] != 0 && screen[foot - 1536] != 0
+    assert screen[foot - 1] != 0 && screen[foot] != 0 && screen[foot + 1] != 0
+    assert screen[foot + 2] == 0
+}
+
+@tag("campaign")
 test "the tail and shadow of a shot can remain in view after its head leaves" {
     let s = grand_world(1234)
     let u = soldier(0)
