@@ -228,8 +228,8 @@ if (values.live) {
   assert.equal(art.resident_bytes, mac.art_bytes)
   assert.ok(mac.art_bytes <= 2 * 1024 ** 2, "art in memory exceeded 2 MiB")
   if (legion) {
-    assert.ok(mac.art_bytes <= 1.75 * 1024 ** 2, "Legion art exceeded 1.75 MiB in memory")
-    assert.ok(content < 1.2 * 1024 ** 2, "Legion field exceeded 1.2 MiB on disk")
+    assert.ok(mac.art_bytes <= 1.5 * 1024 ** 2, "Legion art exceeded 1.5 MiB in memory")
+    assert.ok(content < 1024 ** 2, "Legion field exceeded 1 MiB on disk")
   }
   summary.art = art
   const short = join(folder, "first-five-seconds.json")

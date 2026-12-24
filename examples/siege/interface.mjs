@@ -14,9 +14,11 @@ export function paintInterface(c, images, sprite, legion = false) {
     c.textAlign = align
     c.textBaseline = "middle"
     c.letterSpacing = spacing + "px"
-    c.shadowColor = "#090912df"
-    c.shadowOffsetY = 2
-    c.shadowBlur = 2
+    // Keep the shadow close to the type. A wide blur breaks a solid
+    // background into thousands of short, subtly different color runs.
+    c.shadowColor = "#090912b0"
+    c.shadowOffsetY = 1.5
+    c.shadowBlur = 0.5
     c.fillStyle = color
     c.fillText(text, x, y)
     c.restore()
@@ -45,7 +47,7 @@ export function paintInterface(c, images, sprite, legion = false) {
     cut(x, y, w, h, 12)
     c.fillStyle = colorRamp(y, h, tint, "#171c26", "#10131d")
     c.shadowColor = "#070811bb"
-    c.shadowBlur = 9
+    c.shadowBlur = 2
     c.shadowOffsetY = 3
     c.fill()
     c.shadowColor = "transparent"
