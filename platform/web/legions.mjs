@@ -1,6 +1,6 @@
 // The opt-in Legions edition uses the regular hosts and their real inputs.
 // Only the active host sees the compressed program and art.
-export function startLegions(programSize, tapes) {
+export function startLegions(programSize, tapes, load) {
   "use strict"
   // The URL only chooses a built-in mode. Reloading releases the previous
   // canvas, memory, handlers and clock before the next host starts.
@@ -35,7 +35,7 @@ export function startLegions(programSize, tapes) {
   }
   let player
 
-  async function startBattle() {
+  async function startBattle(stream) {
     const canvas = $("battle")
     const portrait = matchMedia("(max-width:760px) and (orientation:portrait)")
     const controls = Object.fromEntries(Array.from(document.querySelectorAll("[data-key]"), b => [b.dataset.key, b]))
@@ -111,7 +111,9 @@ export function startLegions(programSize, tapes) {
     }
     if (!$("screen").requestFullscreen || !document.fullscreenEnabled) $("expand").hidden = true
     $("expand").onclick = () => $("screen").requestFullscreen().catch(() => { $("expand").hidden = true })
-    player = await startSiege(canvas, take("program"), take("art"), replay ? decode(tapes[mode]) : null, programSize, update)
+    const tape = replay ? decode(tapes[mode]) : null
+    player = stream ? await startSiege(canvas, stream.program, stream.field, tape, undefined, update)
+      : await startSiege(canvas, take("program"), take("art"), tape, programSize, update)
     if (replay) player.press("p")
     if (guide.open || library.open) player.suspend(true)
     $("message").hidden = true
@@ -189,9 +191,14 @@ export function startLegions(programSize, tapes) {
       document.body.classList.add("spell")
       $("arena").remove()
       $("drill").replaceWith($("drill").content)
-      return startDrill(programSize, true)
     }
-    return startBattle()
+    const stream = await load?.()
+    try {
+      if (spell) await startDrill(programSize, true, stream)
+      else await startBattle(stream)
+    } finally {
+      stream?.cancel()
+    }
   }
   launch().catch(fail)
 }

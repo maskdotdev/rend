@@ -12,6 +12,7 @@ import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
 import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
+import { checkSite } from "./site.mjs"
 import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
@@ -42,6 +43,7 @@ if (!values.live || values.full) {
   run(process.execPath, ["tests/siege/pack.mjs"])
   run(process.execPath, ["tests/siege/aim.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
+  if (legion) run(process.execPath, ["tests/siege/stream.mjs"])
   checkSweeps(cli, folder, files.agent, legion)
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
@@ -347,6 +349,8 @@ if (values.live) {
     assert.deepEqual(cli("showcase", "--save", page), { ok: true, file: page })
     summary.web.showcase = await checkShowcase(page, summary)
     console.log("The offline showcase matched the tour, three replays, touch controls and one-spell fork in both browsers.")
+    summary.web.site = await checkSite(folder, summary, cli)
+    console.log("Served " + summary.web.site.brotli_bytes + " bytes over local HTTPS. Both browsers matched the offline game and rejected damaged art.")
   }
 }
 record("summary", summary)

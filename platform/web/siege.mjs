@@ -16,9 +16,9 @@
 // suspend(false) resumes without a catch-up burst. Neither changes the battle or camera.
 // snapshot() copies the state and picture. Pass { pixels: false } to skip the image and any pending
 // draw. error reports a failure. destroy() releases the buffers.
-// The offline page deflates its module and supplies the exact uncompressed size.
-// Callers with a raw module leave codeBytes out.
-export async function startSiege(canvas, wasmBytes, compressedArt, recording, codeBytes, onPresent) {
+// The offline page deflates its module and supplies the exact uncompressed size. The streaming
+// edition passes a raw module, no codeBytes and a field with { words, readInto(destination) }.
+export async function startSiege(canvas, wasmBytes, field, recording, codeBytes, onPresent) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
   const legion = canvas.dataset?.legion !== undefined;
@@ -61,7 +61,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
 
   const context = canvas.getContext("2d", { alpha: false });
   if (!context) throw new Error("this browser cannot draw to the canvas");
-  if (typeof DecompressionStream === "undefined") throw new Error("this browser is too old to unpack the game");
+  const streamed = typeof field.readInto === "function";
+  if ((!streamed || codeBytes !== undefined) && typeof DecompressionStream === "undefined") {
+    throw new Error("this browser is too old to unpack the game");
+  }
 
   if (codeBytes !== undefined) {
     if (!Number.isInteger(codeBytes) || codeBytes < 8 || codeBytes > 512 * 1024) throw new Error("invalid module size");
@@ -328,9 +331,9 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   // Start
 
   try {
-    if (compressedArt.byteLength <= 4) throw new Error("truncated art header");
-    artWords = new DataView(compressedArt.buffer, compressedArt.byteOffset, 4).getUint32(0, true);
-    if (!artWords || artWords > ART_LIMIT) throw new Error("invalid art size");
+    if (!streamed && field.byteLength <= 4) throw new Error("truncated art header");
+    artWords = streamed ? field.words : new DataView(field.buffer, field.byteOffset, 4).getUint32(0, true);
+    if (!Number.isInteger(artWords) || artWords < 1 || artWords > ART_LIMIT) throw new Error("invalid art size");
     game.__wasm_call_ctors?.();
     stateAt = allocate(STATE_WORDS);
     artAt = allocate(artWords);
@@ -338,8 +341,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     cacheAt = allocate(CACHE_WORDS);
     new Uint32Array(game.memory.buffer, cacheAt, CACHE_WORDS).fill(0);
     look();
-    await unpack(compressedArt.subarray(4), new Uint8Array(game.memory.buffer, artAt, artWords * 4), "art");
-    compressedArt = null;
+    const target = new Uint8Array(game.memory.buffer, artAt, artWords * 4);
+    if (streamed) await field.readInto(target);
+    else await unpack(field.subarray(4), target, "art");
+    field = null;
     check("siege_prepare", game.siege_prepare(artAt, artWords, 0)); // Canvas displays RGBA.
     check("siege_reset", game.siege_reset(Number(seed ?? 1234), stateAt, STATE_WORDS));
     if (recording != null) {

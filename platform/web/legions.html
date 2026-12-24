@@ -239,15 +239,15 @@
   </div>
 </dialog>
 <template id="drill">{{drill}}</template>
-<script type="application/octet-stream" id="program">{{wasm}}</script>
-<script type="application/octet-stream" id="art">{{art}}</script>
+{{assets}}
 <script type="application/octet-stream" id="recording">{{tape}}</script>
 <script>
+{{network}}
 {{host}}
 {{challenge}}
 {{recorder}}
 {{controls}}
-startLegions({{codeBytes}}, {{replays}})
+startLegions({{codeBytes}}, {{replays}}, {{load}})
 </script>
 </body>
 </html>

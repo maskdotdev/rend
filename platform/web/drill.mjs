@@ -1,7 +1,7 @@
 // An opt-in host for one decision. Blood runs the original tape, owns the
 // camera, hit testing, countdowns and verdict, and draws the live picture.
 // Keep a single checkpoint. No history ring or second instance is needed.
-export async function startDrill(programSize, gateView) {
+export async function startDrill(programSize, gateView, stream) {
   "use strict"
   const $ = selector => document.querySelector(selector)
   const width = 1536, height = 864, top = 112, rows = 620
@@ -52,16 +52,18 @@ export async function startDrill(programSize, gateView) {
   }
 
   if (!Number.isSafeInteger(programSize) || programSize < 8 || programSize > 524288) throw new Error("Invalid game size")
-  const code = new Uint8Array(programSize)
-  await unpack(decode("#program"), code)
+  const code = stream ? stream.program : new Uint8Array(programSize)
+  if (!stream) await unpack(decode("#program"), code)
   const { instance } = await WebAssembly.instantiate(code, {})
   const game = instance.exports
   game.__wasm_call_ctors()
-  const packed = decode("#art")
-  const artWords = new DataView(packed.buffer, packed.byteOffset, packed.byteLength).getUint32(0, true)
-  if (!artWords || artWords > 512 * 1024) throw new Error("Invalid field size")
+  const packed = stream ? stream.field : decode("#art")
+  const artWords = stream ? packed.words : new DataView(packed.buffer, packed.byteOffset, packed.byteLength).getUint32(0, true)
+  if (!Number.isInteger(artWords) || artWords < 1 || artWords > 512 * 1024) throw new Error("Invalid field size")
   const artAt = allocate(artWords), stateAt = allocate(words), pixelsAt = allocate(area)
-  await unpack(packed.subarray(4), new Uint8Array(game.memory.buffer, artAt, artWords * 4))
+  const target = new Uint8Array(game.memory.buffer, artAt, artWords * 4)
+  if (stream) await packed.readInto(target)
+  else await unpack(packed.subarray(4), target)
   const tape = new Uint32Array(decode("#recording").buffer)
   if (tape.length < 3 || tape.length > 93 || tape[0] !== 2) throw new Error("Invalid Legions tape")
 

@@ -163,6 +163,24 @@ test("the offline page expands only the declared module before starting the game
 const ready = async () => { const p = page(); await open(p); return p }
 const tickOf = (p) => p.siege.snapshot().state[2]
 
+test("a network field goes directly into game memory and a failed transfer never draws", async () => {
+  const p = page()
+  const live = await startSiege(p.canvas, wasm, { words: art.length / 4, async readInto(target) {
+    assert.equal(target.buffer, p.memory.buffer)
+    target.set(art)
+  } })
+  assert.equal(p.puts, 1)
+  assert.deepEqual(p.unpacked, art)
+  live.destroy()
+  for (const words of [0, 1.5, art.length / 4]) {
+    const stopped = page()
+    const field = { words, async readInto() { throw new Error("lost connection") } }
+    await assert.rejects(startSiege(stopped.canvas, wasm, field), words === art.length / 4 ? /lost connection/ : /invalid art size/)
+    assert.equal(stopped.puts, 0)
+    assert.equal(stopped.frees.length, stopped.allocs.length)
+  }
+})
+
 test("page controls see the live frame and share the keyboard actions", async () => {
   const p = page(), frames = []
   const player = await startSiege(p.canvas, wasm, packed, null, undefined, (s, smooth) => {

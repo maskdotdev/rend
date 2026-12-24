@@ -11,6 +11,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege demo [--target native|web] [--seed N]   Watch 10,000 fighters and take command
   ./rend siege drill [FILE] [--gate] [--save PAGE]    Play one spell from an unfinished Legions recording
   ./rend siege showcase [--save FILE.html|FILE.zip]   Play every Legions mode in one offline page
+  ./rend siege showcase --site DIR     Export a static website with Brotli and raw files
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -54,31 +55,33 @@ const preview = command === "drill" || command === "showcase"
 const legion = selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
 const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command) ||
-  (preview && args.some(arg => arg === "--save" || arg.startsWith("--save=")))
+  (preview && args.some(arg => /^--(save|site)(=|$)/.test(arg)))
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
     console.log(help)
   } else if (preview) {
     const drill = command === "drill"
-    const options = { save: { type: "string" }, ...(drill && { gate: { type: "boolean" } }) }
+    const options = { save: { type: "string" }, ...(drill ? { gate: { type: "boolean" } } : { site: { type: "string" } }) }
     const { positionals, values } = parseArgs({ args, allowPositionals: drill, options })
     if (positionals.length > 1) throw new Error("Usage: ./rend siege drill [FILE] [--gate] [--save PAGE]")
     if (!drill && values.save !== undefined && !/\.(html|zip)$/i.test(values.save))
       throw new Error("Use --save FILE.html or --save FILE.zip")
+    if (values.site !== undefined && (!values.site || values.save !== undefined))
+      throw new Error("Choose --site DIR or --save FILE")
     const { agent, wasm } = await build("session")
-    let file
+    let result
     if (drill) {
       const example = positionals.length === 0
       const tape = drillTape(agent, example ? join(root, "examples/siege/cases/last-stand.json") : positionals[0])
       await build("web")
-      file = drillPage(wasm, tape, { gate: example || !!values.gate, save: values.save })
+      result = { file: drillPage(wasm, tape, { gate: example || !!values.gate, save: values.save }) }
     } else {
       const { showcase } = await import("./showcase.mjs")
       await build("web")
-      file = showcase(wasm, agent, values.save)
+      result = showcase(wasm, agent, values)
     }
-    if (values.save !== undefined) console.log(JSON.stringify({ ok: true, file }))
-    else run(process.platform === "darwin" ? "open" : "xdg-open", [file])
+    if (headless) console.log(JSON.stringify({ ok: true, ...result }))
+    else run(process.platform === "darwin" ? "open" : "xdg-open", [result.file])
   } else if (command === "session") {
     if (args.length) throw new Error("session reads JSON requests from standard input")
     const { agent, wasm } = await build("session")

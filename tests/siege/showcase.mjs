@@ -1,4 +1,4 @@
-// Drive the real, offline file. Only the full siege uses a controlled clock.
+// Drive a real export. Only the full siege uses a controlled clock.
 // The one-spell fork starts from a different host with its own live clock.
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
@@ -43,7 +43,7 @@ export async function checkShowcase(file, proof) {
   for (const name of ["chromium", "webkit"]) {
     const browser = await playwright[name].launch({ headless: true })
     try {
-      browsers.push(await play(browser, name, file, proof))
+      browsers.push(await playShowcase(browser, name, pathToFileURL(file), proof))
     } finally {
       await browser.close()
     }
@@ -52,15 +52,18 @@ export async function checkShowcase(file, proof) {
   return { bytes: source.length, sha256: sha(source), browsers }
 }
 
-async function play(browser, name, file, { mac, web }) {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true, acceptDownloads: true })
+export async function playShowcase(browser, name, url, { mac, web }) {
+  const localTLS = url.protocol === "https:" && url.hostname === "127.0.0.1"
+  assert.ok(url.protocol === "file:" || localTLS)
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 },
+    hasTouch: true, acceptDownloads: true, ignoreHTTPSErrors: localTLS })
   const errors = []
   p.setDefaultTimeout(15000)
   p.on("pageerror", e => errors.push(e.message))
-  await p.route(/^https?:/, route => {
-    errors.push(route.request().url())
-    return route.abort()
+  p.on("request", request => {
+    if (new URL(request.url()).origin !== url.origin && !request.url().startsWith("blob:")) errors.push(request.url())
   })
+  if (!localTLS) await p.route(/^https?:/, route => route.abort())
   await p.addInitScript({ content: `if (location.hash === "#spell") (${observe})(); else (${driveClock})();` })
   const wait = async mode => {
     await p.waitForFunction(mode => {
@@ -110,7 +113,7 @@ async function play(browser, name, file, { mac, web }) {
     return bytes
   }
 
-  await p.goto(pathToFileURL(file).href)
+  await p.goto(url.href)
   await wait("watch")
   await key("f")
   await pulse()
