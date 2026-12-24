@@ -178,10 +178,11 @@ export async function checkGrand({ values, files, folder, summary, art, prove })
   const transfer = gzipSync(page, { level: 9 }).length
   assert.ok(shell < MiB / 2 && bundle < 1.5 * MiB && page.length < 1.5 * MiB)
   assert.ok(transfer < MiB, "Grand Siege exceeds 1 MiB compressed")
-  summary.art = art
-  summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames }
-  summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }
   const demo = demoPage("grand")
+  summary.art = art
+  summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames,
+    field_sha256: sha(field), page_sha256: sha(readFileSync(demo)) }
+  summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }
   for (const name of ["chromium", "webkit"]) {
     const result = await compareBrowser(name, demo, join(folder, name), frames, sha(restored))
     summary.web.browsers.push(result)

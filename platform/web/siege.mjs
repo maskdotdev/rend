@@ -159,6 +159,7 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
   let aimX = OFFSTAGE, aimY = OFFSTAGE;
   let smooth = grand, halfway = false, suspended = false;
   const title = document.title;
+  if (smooth) document.title = title + " · Smooth";
 
   const running = () => state[MODE] === PLAYING && state[RESULT] === 0;
 

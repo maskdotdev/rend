@@ -39,11 +39,14 @@ export async function measureBrowser(name, ready, tour, reference) {
     }))
     assert.ok(!await p.evaluate(() => window.interrupted), "The window lost focus during the idle measurement")
     const result = { name, version: browser.version(), idle_refresh_hz: round(idle) }
-    for (const mode of ["normal", "smooth"]) {
+    // Grand Siege starts in smooth mode. Avoid accidentally timing a 60 Hz
+    // run after switching off the half steps.
+    const grand = await p.evaluate(() => window.battle()[0] === 3)
+    for (const mode of grand ? ["smooth"] : ["normal", "smooth"]) {
       console.error("Playing the " + mode + " tour in " + name + ". Keep its window in focus for one minute.")
       await open(tour)
       if (mode === "smooth") {
-        await p.keyboard.press("f")
+        if (!grand) await p.keyboard.press("f")
         assert.match(await p.title(), /Smooth$/)
       }
       const bytes = await p.evaluate(() => window.battle().buffer.byteLength)

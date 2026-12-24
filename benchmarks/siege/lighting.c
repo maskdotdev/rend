@@ -8,8 +8,13 @@
 #include <time.h>
 #include <zlib.h>
 
-enum { TICK = 2, MODE = 20, SELECTED = 21, CAMERA = 30128, UNLIT = 30132, LIGHT = 18 };
-enum { WORDS = 32768, CACHE = WORDS * 11, PIXELS = 1536 * 864, ROUNDS = 12, REPEATS = 4 };
+#ifdef SIEGE_GRAND
+enum { FIGHTERS = 100000, WORDS = 301056 };
+#else
+enum { FIGHTERS = 10000, WORDS = 32768 };
+#endif
+enum { TICK = 2, MODE = 20, SELECTED = 21, CAMERA = 128 + FIGHTERS * 3, UNLIT = CAMERA + 4, LIGHT = 18 };
+enum { CACHE = WORDS * 11, PIXELS = 1536 * 864, ROUNDS = 12, REPEATS = 4 };
 static uint32_t state[WORDS], original[WORDS], cache[CACHE], picture[PIXELS], reference[PIXELS];
 static uint32_t art[512 * 1024], art_words;
 
@@ -81,7 +86,8 @@ static void measure(unsigned index, uint32_t tick) {
     draw();
     require(!memcmp(reference, picture, sizeof picture), "restoring lighting changed the picture");
     require(!memcmp(state, original, sizeof state), "the benchmark changed the battle");
-    printf("%s{\"tick\":%u,\"zoom\":%d,\"changedPixels\":%d", index ? ",\n" : "", tick, state[CAMERA] ? 3 : 1, changed);
+    int zoom = state[CAMERA] >> 31 ? 12 : state[CAMERA] ? 3 : 1;
+    printf("%s{\"tick\":%u,\"zoom\":%d,\"changedPixels\":%d", index ? ",\n" : "", tick, zoom, changed);
     for (int m = 0; m < 2; m++) {
         printf(",\"%s\":[", m ? "unlitMs" : "litMs");
         for (int i = 0; i < ROUNDS; i++) printf("%s%.6f", i ? "," : "", samples[m][i]);
