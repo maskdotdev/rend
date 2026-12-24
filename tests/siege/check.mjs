@@ -1,0 +1,122 @@
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { parseArgs } from "node:util"
+import { build, out, root, run } from "../../tools/siege/build.mjs"
+import { browserProof, macFrames } from "./clients.mjs"
+
+const { values } = parseArgs({ options: {
+  live: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
+  jobs: { type: "string", default: "6" }, help: { type: "boolean" },
+} })
+if (values.help) {
+  console.log("Usage: ./tools/check-siege [--live] [--evidence DIR] [--trials N] [--jobs N]")
+  process.exit(0)
+}
+const base = resolve(values.evidence ?? ".rend/qa/milestone-9")
+mkdirSync(base, { recursive: true })
+const folder = mkdtempSync(join(base, "siege-"))
+console.log("Receipts in " + folder)
+const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
+const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...args], { encoding: "utf8" }))
+const wasm = join(out, "siege.wasm")
+const files = await build(values.live ? "both" : "agent", { proof: values.live })
+if (!values.live) {
+  run("./tools/build-wasm", ["siege.reset", wasm])
+  run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
+  run(process.execPath, ["tests/siege/web-host.mjs"])
+  run(process.execPath, ["tests/siege-agent.mjs", files.agent])
+}
+
+const agentCase = join(folder, "agent.json")
+const agent = cli("playtest", "--agent", "--save", agentCase)
+assert.equal(agent.verdict, "held")
+assert.equal(cli("replay", agentCase).digest, agent.digest)
+const idle = cli("playtest")
+assert.equal(idle.verdict, "breached")
+
+// Independent Wasm execution. Feed the native agent's case back to the browser game, and compare
+// the actual log of the in-browser agent as well as every word of the two battle states.
+const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
+game.__wasm_call_ctors()
+function world() {
+  const length = 16384
+  const address = game.blood_alloc(4 * length, 16)
+  assert.ok(address)
+  assert.equal(game.siege_reset(agent.seed, address, length), 1)
+  return {
+    words: () => new Uint32Array(game.memory.buffer, address, length),
+    step: (ticks, spell = 0, x = 0, y = 0) => assert.equal(game.siege_play(ticks, spell, x, y, address, length), 1),
+    key: kind => assert.equal(game.siege_input(kind, 0, 0, address, length), 1),
+    free: () => game.blood_free(address, 4 * length),
+  }
+}
+const auto = world(), script = world()
+auto.key(8)
+for (let i = 0; i < 3600; i += 5) auto.step(5)
+for (const cast of agent.casts) {
+  const action = ["", "rally", "fire", "frost"].indexOf(cast.action)
+  script.step(cast.tick - script.words()[2])
+  script.step(0, action, cast.x, cast.y)
+}
+script.step(agent.ticks - script.words()[2])
+const words = auto.words().slice()
+assert.deepEqual(Array.from(words.slice(2, 7)), [3600, 1, agent.gate, agent.kills, agent.losses])
+assert.equal(words[22], 1)
+assert.equal(words[23], agent.casts.length)
+words[22] = 0 // the one difference between an agent and a human entering its exact decisions
+assert.deepEqual(words, script.words())
+auto.key(9)
+assert.deepEqual([auto.words()[2], auto.words()[20], auto.words()[22]], [3300, 2, 0])
+auto.free()
+script.free()
+console.log("Native orders and independent Wasm agent held the gate with " + agent.gate + " HP.")
+
+// Time the real search after the single-player trials. Result.timing covers worker threads, not
+// process startup, script generation, ranking, saving or replaying the winning case from the seed.
+const caseFile = join(folder, "winner.json")
+const started = performance.now()
+const search = cli("search", "--at", 600, "--ticks", 300, "--trials", values.trials, "--jobs", values.jobs, "--save", caseFile)
+const elapsed = performance.now() - started
+assert.equal(search.trials.ran, Number(values.trials))
+assert.equal(cli("replay", caseFile).digest, search.digest)
+record("search", { ...search, command_ms: elapsed })
+console.log(search.trials.ran + " forks, " + search.timing.ms + " ms in workers, " + elapsed.toFixed(1) + " ms total.")
+
+const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex")
+const summary = {
+  commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
+  wasm: { bytes: statSync(wasm).size, sha256: sha(wasm) },
+  helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
+  idle, agent, timing: search.timing, trials: search.trials,
+}
+if (values.live) {
+  const dir = join(folder, "native")
+  mkdirSync(dir)
+  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", dir])
+  const mac = JSON.parse(readFileSync(join(dir, "proof.json")))
+  assert.equal(mac.ticks, 300)
+  assert.equal(mac.frames_committed, 301)
+  assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
+  const frames = macFrames(dir)
+  const exe = join(files.native, "Contents/MacOS/FractaraSiege")
+  const field = join(files.native, "Contents/Resources/field.z")
+  const shell = statSync(exe).size, content = statSync(field).size
+  assert.equal(sha(field), sha(join(out, "field.z")))
+  assert.ok(mac.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac process exceeded 64 MiB")
+  assert.ok(shell < 1024 ** 2, "Mac executable exceeded 1 MiB")
+  assert.ok(content < 8 * 1024 ** 2, "battlefield exceeded 8 MiB")
+  summary.mac = { ...mac, frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+  summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
+  for (const name of ["chromium", "webkit"]) {
+    const result = await browserProof(name, files.web, join(folder, name), frames)
+    summary.web.browsers.push(result)
+    console.log(name + " matched native state and pixels at 0, 60 and 300 ticks and branched from the agent.")
+  }
+  const [chrome, safari] = summary.web.browsers
+  assert.deepEqual(chrome.agent, safari.agent)
+}
+record("summary", summary)
+console.log("Siege passed. " + join(folder, "summary.json"))

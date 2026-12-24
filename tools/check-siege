@@ -1,0 +1,6 @@
+#!/bin/sh
+# Play the Blood siege from the public CLI, or compare the local Mac app and offline browsers.
+set -eu
+export BLOOD_NO_VERDICT_CACHE=1
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+exec node tests/siege/check.mjs "$@"

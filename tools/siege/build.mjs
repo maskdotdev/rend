@@ -68,7 +68,7 @@ function buildMac(dir, proof) {
   run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle])
   run("codesign", ["--verify", "--strict", bundle])
   const path = join(out, name)
-  const previous = join(dir, "previous.app")
+  const previous = join(dir, "previous-" + name)
   if (existsSync(path)) renameSync(path, previous)
   try { renameSync(bundle, path) } catch (error) {
     if (existsSync(previous)) renameSync(previous, path)
