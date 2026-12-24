@@ -88,6 +88,10 @@ On seed 1234 this search found 995 different outcomes. Of the 1,000 trials, 927 
 
 In the reference run, ten workers advanced 210,260 ticks in 35.61 seconds. The whole search took 37.46 seconds. Across 200 separate restores, the 95th percentile was 0.1873 ms including the JSON request and response.
 
+For a few manual choices, use the JSON session. Every ordinary reply includes suggested targets. If you already know where to aim, send `{"op":"advance","ticks":60,"survey":false}` to skip counting both armies and scoring the 756 aim points. You still get the tick, gate health, kills, losses, cooldowns, casts and verdict. Request `{"op":"observe"}` when you need suggestions again.
+
+For hundreds of choices, [use native forks](batch.md). The policy and workers share arrays in one process. Only the setup manifest and any cases you choose to save need a JSON boundary. No game state crosses a pipe between decisions.
+
 For a fork, keep one session alive. This example gives two candidate attacks exactly the same starting state. Each mark costs one session copy. Request the entire roster with `{"op":"observe","fighters":true}` only when you need it.
 
 ```sh

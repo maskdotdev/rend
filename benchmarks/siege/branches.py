@@ -16,11 +16,13 @@ from examples.siege.tactics import AIMS, Outcome, prepare, explore, scan, SPELLS
 
 
 @contextmanager
-def session(fighters, seed, at):
-    """The existing resident Wasm session includes crowd suggestions on each reply."""
+def session(fighters, seed, at, *, survey=True):
+    """Run the resident Wasm game with or without its targeting suggestions."""
     with subprocess.Popen([str(ROOT / "rend"), "siege", *ROSTERS[fighters], "session"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         def call(op, **fields):
+            if not survey:
+                fields["survey"] = False
             print(json.dumps(dict(op=op, **fields)), file=proc.stdin, flush=True)
             reply = json.loads(proc.stdout.readline())
             if not reply["ok"]:
@@ -58,6 +60,7 @@ def main():
     p.add_argument("--worlds", type=int, default=32)
     p.add_argument("--maps", action="store_true", help="also compute two dense population planes")
     p.add_argument("--session", action="store_true", help="also time the line-oriented JSON interface")
+    p.add_argument("--scores", action="store_true", help="also time the JSON interface with survey:false")
     p.add_argument("--warmup", action="store_true", help="verify one first scan outside the median")
     p.add_argument("--repeats", type=int, default=1, help="timed scans of the same prepared checkpoint per mode")
     args = p.parse_args()
@@ -90,10 +93,12 @@ def main():
                               distinct_outcomes=len(set(rows)),
                               checksum=sha256(json.dumps(rows).encode()).hexdigest())), flush=True)
 
-    if args.session:
+    for name, wanted, survey in [("session", args.session, True), ("session-scores", args.scores, False)]:
+        if not wanted:
+            continue
         start = perf_counter()
-        with session(args.fighters, args.seed, args.at) as run:
-            measure("session", lambda: run(args.spell, args.ticks), 1, None)
+        with session(args.fighters, args.seed, args.at, survey=survey) as run:
+            measure(name, lambda: run(args.spell, args.ticks), 1, None)
     for name, worlds, jobs in [("one", 1, 1), ("batch-one-job", args.worlds, 1), ("batch", args.worlds, args.jobs)]:
         start = perf_counter()
         with Battles(worlds, jobs=jobs, fighters=args.fighters, maps=args.maps) as group:

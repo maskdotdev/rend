@@ -45,6 +45,8 @@ const cast = (action, x, y) => ({ op: "cast", action, x, y })
 const mark = (name) => ({ op: "mark", name })
 const restore = (name) => ({ op: "restore", name })
 const save = (path) => ({ op: "save", path })
+const cheap = (request) => ({ ...request, survey: false })
+const bare = ({ living, crowds, ...rest }) => rest
 const siege = ({ ok, op, advanced, marks, saved, digest, fighters, ...rest }) => rest
 const within = (fighters, team, [x, y], radius) =>
   fighters.filter((f) => f[1] === team && f[5] > 0 && (f[3] - x) ** 2 + (f[4] - y) ** 2 <= radius ** 2)
@@ -130,6 +132,36 @@ test("a fork repeats exactly and never leaks into its mark or another fork", () 
   assert.deepEqual(forked[12], straight[4])
 })
 
+test("survey:false leaves out only living and crowds, and later surveys are never stale", () => {
+  const lines = [
+    observe, advance(300), mark("a"), everyone, cast("fire", 790, 420), advance(60), observe,
+    cast("fire", 790, 420), observe, restore("nothing"), observe, // both refused
+    restore("a"), observe, observe, cast("frost", 700, 420), restore("a"), everyone,
+    { op: "reset", seed: 7 }, observe, restore("a"), observe,
+  ]
+  const text = JSON.stringify // also compares the key order
+  const full = talk(...lines)
+  assert.equal(full.filter((reply) => !reply.ok).length, 2)
+  assert.ok(full.every((reply) => !reply.ok || (reply.living && reply.crowds)))
+  assert.equal(text(talk(...lines.map((line) => ({ ...line, survey: true })))), text(full))
+  assert.equal(text(talk(...lines.map(cheap))), text(full.map(bare)))
+
+  // Ordinary observes between cheap requests still get the full, current survey.
+  const ordinary = (i) => lines[i].op === "observe"
+  const mixed = talk(...lines.map((line, i) => (ordinary(i) ? line : cheap(line))))
+  assert.equal(text(mixed), text(full.map((reply, i) => (ordinary(i) ? reply : bare(reply)))))
+})
+
+test("a save without a survey still saves, and the next observe is full", () => {
+  const file = join(home, "cheap.json")
+  const [, saved, after] = works(cheap(advance(60)), cheap(save(file)), observe)
+  const [, expected] = works(advance(60), observe)
+  assert.equal(saved.saved, file)
+  assert.ok(existsSync(file))
+  assert.deepEqual(siege(saved), siege(bare(expected)))
+  assert.deepEqual(after, expected)
+})
+
 test("a mark survives a reset and brings back its own seed", () => {
   const [, marked, reset, moved, back] = works(advance(60), mark("a"), { op: "reset", seed: 4294967295 }, advance(5), restore("a"))
   assert.deepEqual([reset.seed, reset.tick, reset.casts], [4294967295, 0, 0])
@@ -159,6 +191,10 @@ test("every bad line gets its reason and changes nothing", () => {
     [cast("fire", 790, 420), /fire is ready in 270 ticks/], [restore("nothing"), /no mark/],
     [mark(""), /name must/], [mark("a b"), /name must/], [mark("m".repeat(33)), /name must/], [mark(7), /name must/],
     [save(""), /path must/], [save("a\0b"), /path must/], [save(join(home, "missing", "a.json")), /./],
+    [{ ...observe, survey: null }, /survey must/], [{ ...advance(1), survey: 0 }, /survey must/],
+    [{ ...cast("frost", 790, 420), survey: "false" }, /survey must/], [{ op: "reset", seed: 1, survey: [] }, /survey must/],
+    [{ ...mark("bad"), survey: 1 }, /survey must/], [restore("bad"), /no mark/],
+    [{ ...restore("bad"), survey: {} }, /survey must/], [{ ...save(join(home, "bad.json")), survey: "" }, /survey must/],
     [JSON.stringify(observe) + " ".repeat(5000), /at most/],
   ]
   const replies = talk(cast("fire", 790, 420), advance(30), everyone, ...bad.flatMap(([line]) => [line, everyone]))
@@ -171,6 +207,7 @@ test("every bad line gets its reason and changes nothing", () => {
     assert.match(refusal.message, reason)
     assert.deepEqual(replies[4 + i * 2], before, encode(line))
   })
+  assert.equal(existsSync(join(home, "bad.json")), false)
 })
 
 test("a siege stops when the gate falls, and a mark takes it back", () => {

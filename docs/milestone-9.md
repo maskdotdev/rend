@@ -98,7 +98,7 @@ ORDERS
 ./rend siege replay fire.json
 ```
 
-Each success includes the tick, verdict, gate health, kills, losses, living counts, cast count and cooldowns in ticks. `crowds` suggests up to three aim points per team. Each `[x, y, count]` is the best sampled circle in one region. Count is the number of guards in Rally range or invaders in Firestorm range. Ties favor a better-centered spell. Each failure returns `ok: false` and a message, leaving the fight in place.
+By default each success includes the tick, verdict, gate health, kills, losses, living counts, cast count and cooldowns in ticks. `crowds` suggests up to three aim points per team. Each `[x, y, count]` is the best sampled circle in one region. Count is the number of guards in Rally range or invaders in Firestorm range. Ties favor a better-centered spell. Each failure returns `ok: false` and a message, leaving the fight in place.
 
 | Request | Effect |
 | --- | --- |
@@ -109,6 +109,8 @@ Each success includes the tick, verdict, gate health, kills, losses, living coun
 | `{"op":"mark","name":"line"}` | Saves or replaces a named position. Up to 32 marks, each with a 64 KiB battle and a small observation. |
 | `{"op":"restore","name":"line"}` | Restores a copy of the position, its seed and its own order log. Reuse the mark for another branch. |
 | `{"op":"save","path":"line.json"}` | Replays the orders in a fresh native game and requires all 65,536 state bytes to match before creating a case. |
+
+Add `"survey":false` to any request to skip the army scan for that reply. The response omits just `living` and `crowds`. For example, send `{"op":"advance","ticks":15,"survey":false}` to check the score, then `{"op":"observe"}` for current suggestions. You can request the fighter list independently. For high-throughput play in one process, [use the native arrays](batch.md).
 
 A name has 1–32 letters, digits, underscores or hyphens. A request can contain up to 4,096 characters. Close stdin to end the session. For large batches of complete scripts use `search`, which runs the native game across worker threads. For a policy that adapts after every observation, keep the session open. A mark in this session is local to the process. A saved case survives closing it.
 

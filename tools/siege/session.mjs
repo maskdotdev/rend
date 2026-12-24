@@ -9,6 +9,8 @@
 //   {"op":"restore","name":"gate"}                goes back to it, as often as you like
 //   {"op":"save","path":"gate.json"}              replays the casts natively, then writes a new case
 //
+// Any request also takes "survey":false, which leaves out `living` and `crowds`, the slow part of a reply.
+//
 // Every success describes the siege as it now stands. `cooldowns` are ticks until a spell is ready.
 // `crowds` are [x, y, count] places to aim, at most one each near the gate (x < 420), along the line
 // (x < 960) and in the rear. For guards `count` is how many a rally there would reach. For beasts it
@@ -36,8 +38,9 @@ const verdicts = ["fighting", "held", "breached"]
 const classes = { guard: ["sword", "archer", "mage"], beast: ["skitterer", "archer", "brute"] }
 const maxMarks = 32, maxLine = 4096
 const whole = (min, max) => [(v) => Number.isInteger(v) && v >= min && v <= max, `a whole number from ${min} to ${max}`]
+const flag = [(v) => v === undefined || typeof v === "boolean", "true or false"]
 const fields = {
-  fighters: [(v) => v === undefined || typeof v === "boolean", "true or false"],
+  fighters: flag, survey: flag,
   seed: whole(0, 0xffffffff), ticks: whole(1, 3600), x: whole(0, 1535), y: whole(0, 863),
   action: [(v) => spells.includes(v), "rally, fire or frost"],
   name: [(v) => typeof v === "string" && /^[\w-]{1,32}$/.test(v), "1 to 32 letters, digits, _ or -"],
@@ -54,9 +57,10 @@ function parse(line) {
   if (!request || typeof request !== "object" || Array.isArray(request)) throw new Error("a request must be a JSON object")
   const { op, ...given } = request
   if (typeof op !== "string" || !Object.hasOwn(requests, op)) throw new Error(`op must be one of ${Object.keys(requests).join(", ")}`)
-  const extra = Object.keys(given).find((name) => !requests[op].includes(name))
+  const names = [...requests[op], "survey"]
+  const extra = Object.keys(given).find((name) => !names.includes(name))
   if (extra !== undefined) throw new Error(`${op} does not take ${JSON.stringify(extra)}`)
-  for (const name of requests[op]) {
+  for (const name of names) {
     const [valid, expected] = fields[name]
     if (!valid(given[name])) throw new Error(`${name} must be ${expected}`)
   }
@@ -77,7 +81,7 @@ function describe(s, survey) {
   return {
     seed: s[Seed], ...score(s), casts: s[Casts],
     cooldowns: Object.fromEntries(spells.map((spell, i) => [spell, s[Cooldowns + i]])),
-    ...survey(s),
+    ...survey?.(s),
   }
 }
 
@@ -112,7 +116,9 @@ export async function serve(wasmPath, agentPath, legion = false) {
   const marks = new Map()
   const survey = makeSurvey(layout, Fighters)
   const backup = new Uint32Array(Words)
-  let game, address, summary
+  let game, address
+  // Holds the full summary of the current state once one is asked for. Marks of this state share it.
+  let view = {}
   // The memory can grow and detach older views, so take a new one for each use.
   const state = () => new Uint32Array(game.memory.buffer, address, Words)
   async function boot() {
@@ -138,14 +144,14 @@ export async function serve(wasmPath, agentPath, legion = false) {
     cast({ action, x, y }) { play(0, spells.indexOf(action) + 1, x, y) },
     mark({ name }) {
       if (!marks.has(name) && marks.size === maxMarks) throw new Error(`all ${maxMarks} marks are taken. Reuse a name`)
-      marks.set(name, { words: state().slice(), summary })
+      marks.set(name, { words: state().slice(), view })
       return { marks: [...marks.keys()] }
     },
     restore({ name }) {
       if (!marks.has(name)) throw new Error(`there is no mark named ${name}`)
       const slot = marks.get(name)
       state().set(slot.words)
-      summary = slot.summary
+      view = slot.view
     },
     save({ path }) {
       const s = state()
@@ -161,8 +167,8 @@ export async function serve(wasmPath, agentPath, legion = false) {
       changing = op === "reset" || op === "cast" || op === "advance"
       if (changing) backup.set(state())
       const result = run[op](request)
-      if (changing) summary = undefined
-      summary ??= describe(state(), survey)
+      if (changing) view = {} // A new object, since marks may still hold the old one.
+      const summary = request.survey === false ? describe(state()) : (view.full ??= describe(state(), survey))
       answer = { ok: true, op, ...result, ...summary }
       if (request.fighters) answer.fighters = roster(state(), layout)
     } catch (error) {

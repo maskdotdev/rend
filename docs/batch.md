@@ -91,6 +91,8 @@ python3 -B benchmarks/siege/branches.py --ticks 1 --maps --session
 
 This benchmark prepares each pool before timing the scan. It compares the original JSON session with a single native world, 32 persistent worlds on one or several cores, and disposable forks. It rejects any difference in tick, phase, health, kills or losses across the 756 results. The JSON session computes additional aiming suggestions and handles three request/response pairs per branch. The native modes all compute the same outcomes, including writing the population planes when requested. Compare `forks-one-job` with `forks` to isolate parallel scaling. Both submit the same 756 commands to the same queue API. The one-worker comparison is skipped for `--jobs 1`.
 
+Add `--scores` to time the same three JSON exchanges with `"survey":false`. Use it alongside `--session` to measure how much time goes to suggesting targets. Both modes run the same game in Wasm, use the same pipes and return exactly the same five outcome fields for comparison. The native pool writes its results directly into the caller's arrays.
+
 For a warm median, add `--warmup --repeats 5`. Each mode uses its first scan to touch the worker buffers and establish the result, then repeats on the same checkpoint. The JSON records setup time, the warmup, every measured scan and the median. Every scan has to match, including warmup. Use `--ticks 60` to include a whole second of combat after each order. A single tick emphasizes the cost of dispatching orders and collecting results.
 
 ### How much of a decision is simulation?
