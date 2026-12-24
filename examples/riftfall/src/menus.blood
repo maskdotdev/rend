@@ -1,0 +1,400 @@
+namespace riftfall
+
+// Every screen outside combat. Hit areas come from option_at and are never redefined here.
+const MENU_GOLD: u32 = 0xebb762
+const MENU_IVORY: u32 = 0xffebbe
+const MENU_QUIET: u32 = 0xb9b7b4
+const MENU_TEAL: u32 = 0x52eced
+const MENU_RUBY: u32 = 0xff6f86
+const MENU_INK: u32 = 0x0a0f1b
+const MENU_STEEL: u32 = 0x8d96a8
+
+fn menus(s: [u32], a: [u32], mut p: [u32]) {
+    let mode = s[MODE]
+    if mode == HOME { menu_home(s, a, mut p) }
+    if mode == ARMORY { menu_armory(s, a, mut p) }
+    if mode == DRAFT { menu_draft(s, a, mut p) }
+    if mode == GUIDE { menu_guide(a, mut p) }
+    if mode == PAUSE || mode == LOSS || mode == WIN { menu_report(s, a, mut p) }
+}
+
+// Shapes
+
+fn menu_slab(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
+    rect(mut p, x, y + cut, w, h - cut * 2, rgb, alpha)
+    for i in 0..cut {
+        let inset = cut - i
+        rect(mut p, x + inset, y + i, w - inset * 2, 1, rgb, alpha)
+        rect(mut p, x + inset, y + h - 1 - i, w - inset * 2, 1, rgb, alpha)
+    }
+}
+
+fn menu_bevel(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
+    let r = x + w - 1
+    let b = y + h - 1
+    line(mut p, x + cut, y, r - cut, y, rgb, alpha)
+    line(mut p, x + cut, b, r - cut, b, rgb, alpha)
+    line(mut p, x, y + cut, x, b - cut, rgb, alpha)
+    line(mut p, r, y + cut, r, b - cut, rgb, alpha)
+    line(mut p, x, y + cut, x + cut, y, rgb, alpha)
+    line(mut p, r - cut, y, r, y + cut, rgb, alpha)
+    line(mut p, x, b - cut, x + cut, b, rgb, alpha)
+    line(mut p, r - cut, b, r, b - cut, rgb, alpha)
+}
+
+fn menu_diamond(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+    rect(mut p, x - r, y, r * 2 + 1, 1, rgb, alpha)
+    for i in 0..r {
+        let span = r - 1 - i
+        rect(mut p, x - span, y - i - 1, span * 2 + 1, 1, rgb, alpha)
+        rect(mut p, x - span, y + i + 1, span * 2 + 1, 1, rgb, alpha)
+    }
+}
+
+fn menu_gem(mut p: [u32], x: i32, y: i32, r: i32) {
+    menu_diamond(mut p, x + 1, y + 2, r, 0x000000, 130)
+    menu_diamond(mut p, x, y, r, 0x6b431c, 255)
+    menu_diamond(mut p, x, y, r - 1, MENU_GOLD, 255)
+    menu_diamond(mut p, x - 1, y - 1, r - 4, MENU_IVORY, 255)
+}
+
+fn menu_lozenge(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+    line(mut p, x - r, y, x, y - r, rgb, alpha)
+    line(mut p, x, y - r, x + r, y, rgb, alpha)
+    line(mut p, x + r, y, x, y + r, rgb, alpha)
+    line(mut p, x, y + r, x - r, y, rgb, alpha)
+}
+
+// A centered divider whose arms fade outward. Half must be at least 8.
+fn menu_rule(mut p: [u32], x: i32, y: i32, half: i32) {
+    let part = half / 8
+    for i in 0..8u32 {
+        let away = 9 + i.to_i32() * part
+        let alpha = 190 - i * 23
+        rect(mut p, x + away, y, part, 1, MENU_GOLD, alpha)
+        rect(mut p, x - away - part + 1, y, part, 1, MENU_GOLD, alpha)
+    }
+    menu_lozenge(mut p, x, y, 4, MENU_GOLD, 230)
+    dot(mut p, x, y, MENU_IVORY, 255)
+}
+
+fn menu_plate(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, lit: bool) {
+    menu_slab(mut p, x + 3, y + 5, w, h, cut, 0x000000, 105)
+    menu_slab(mut p, x, y, w, h, cut, MENU_INK, 238)
+    let sheen: u32 = if lit { 0x8a5a26 } else { 0x2b3d6b }
+    let edge: u32 = if lit { 245 } else { 115 }
+    for i in 0..24i32 {
+        rect(mut p, x + 1, y + cut + i, w - 2, 1, sheen, (72 - i * 3).to_u32())
+    }
+    menu_bevel(mut p, x, y, w, h, cut, MENU_GOLD, edge)
+    menu_bevel(mut p, x + 4, y + 4, w - 8, h - 8, cut, MENU_GOLD, edge / 4)
+}
+
+// The selected choice is the only one that gains a plate and gilded endcaps.
+fn menu_choice(a: [u32], mut p: [u32], text: str, y: i32, w: i32, lit: bool) {
+    let half = w / 2
+    if lit {
+        menu_plate(mut p, 480 - half, y - 20, w, 40, 9, true)
+        menu_gem(mut p, 480 - half, y, 6)
+        menu_gem(mut p, 479 + half, y, 6)
+        label(a, mut p, text, 2, 480, y, MENU_IVORY, 0)
+    } else {
+        menu_lozenge(mut p, 496 - half, y, 4, MENU_GOLD, 135)
+        menu_lozenge(mut p, 464 + half, y, 4, MENU_GOLD, 135)
+        label(a, mut p, text, 2, 480, y, MENU_GOLD, 0)
+    }
+}
+
+fn menu_key(a: [u32], mut p: [u32], text: str, x: i32, y: i32, w: i32, lit: bool) {
+    let rgb: u32 = if lit { MENU_GOLD } else { MENU_STEEL }
+    menu_slab(mut p, x, y - 10, w, 25, 4, 0x000000, 150)
+    menu_slab(mut p, x, y - 12, w, 24, 4, 0x1b2338, 255)
+    menu_bevel(mut p, x, y - 12, w, 24, 4, rgb, 200)
+    label(a, mut p, text, 4, x + w / 2, y, MENU_IVORY, 0)
+}
+
+// Eases to full depth over a quarter second, starting dark enough to read at once.
+fn menu_dim(s: [u32], mut p: [u32], depth: u32) {
+    let age: u32 = if s[AGE] < 15 { s[AGE] } else { 15 }
+    rect(mut p, 0, 0, 960, 540, 0x050811, depth / 2 + depth * age / 30)
+}
+
+fn menu_heading(a: [u32], mut p: [u32], title: str, note: str, y: i32) {
+    label(a, mut p, title, 3, 480, y, MENU_IVORY, 0)
+    menu_rule(mut p, 480, y + 28, 176)
+    label(a, mut p, note, 1, 480, y + 50, MENU_QUIET, 0)
+}
+
+// Home
+
+fn menu_home(s: [u32], a: [u32], mut p: [u32]) {
+    let names = ["Begin run", "Armory", "How to play", "The Breach"]
+    for i in 0..4u32 {
+        menu_home_row(a, mut p, names[i.to_u64()], 293 + i.to_i32() * 47, s[HIGHLIGHT] == i)
+    }
+    if s[HIGHLIGHT] == 3 {
+        label(a, mut p, "One wave. One thousand foes.", 0, 142, 478, MENU_IVORY, -1)
+    }
+    let hover = option_at(HOME, s[HOVER_X], s[HOVER_Y])
+    menu_sound(mut p, s[MUTE] != 0, hover == 9)
+    menu_expand(mut p, hover == 11)
+}
+
+fn menu_home_row(a: [u32], mut p: [u32], text: str, y: i32, lit: bool) {
+    if !lit {
+        menu_lozenge(mut p, 112, y, 5, MENU_GOLD, 170)
+        label(a, mut p, text, 2, 142, y, MENU_GOLD, -1)
+        return
+    }
+    menu_plate(mut p, 78, y - 21, 316, 43, 9, true)
+    halo(mut p, 112, y, 30, 0xffad48, 70)
+    stamp(a, mut p, 51, 112, y, false, 255)
+    label(a, mut p, text, 2, 142, y, MENU_IVORY, -1)
+    for i in 0..8u32 {
+        rect(mut p, 292 + i.to_i32() * 9, y, 9, 1, MENU_GOLD, 24 + i * 24)
+    }
+    menu_lozenge(mut p, 370, y, 4, MENU_GOLD, 235)
+    menu_gem(mut p, 78, y, 6)
+    menu_gem(mut p, 393, y, 6)
+}
+
+fn menu_tile(mut p: [u32], x: i32, hot: bool) -> u32 {
+    let rgb: u32 = if hot { MENU_IVORY } else { MENU_STEEL }
+    let edge: u32 = if hot { MENU_GOLD } else { MENU_STEEL }
+    menu_slab(mut p, x - 18, 14, 37, 37, 7, 0x000000, 90)
+    menu_slab(mut p, x - 18, 12, 37, 37, 7, MENU_INK, 205)
+    menu_bevel(mut p, x - 18, 12, 37, 37, 7, edge, 165)
+    rgb
+}
+
+fn menu_sound(mut p: [u32], muted: bool, hot: bool) {
+    let rgb = menu_tile(mut p, 873, hot)
+    rect(mut p, 863, 27, 4, 7, rgb, 255)
+    for i in 0..6i32 {
+        rect(mut p, 867 + i, 27 - i, 1, 7 + i * 2, rgb, 255)
+    }
+    if muted {
+        line(mut p, 876, 27, 883, 34, MENU_RUBY, 255)
+        line(mut p, 876, 34, 883, 27, MENU_RUBY, 255)
+    } else {
+        line(mut p, 876, 26, 878, 30, rgb, 255)
+        line(mut p, 878, 30, 876, 34, rgb, 255)
+        line(mut p, 880, 23, 883, 30, rgb, 220)
+        line(mut p, 883, 30, 880, 37, rgb, 220)
+    }
+}
+
+fn menu_expand(mut p: [u32], hot: bool) {
+    let rgb = menu_tile(mut p, 930, hot)
+    for i in 0..2i32 {
+        let x = 921 + i * 17
+        let y = 21 + i * 17
+        rect(mut p, 921 + i * 12, 21, 7, 2, rgb, 255)
+        rect(mut p, 921 + i * 12, y + 17 - i * 17, 7, 2, rgb, 255)
+        rect(mut p, x, 21, 2, 7, rgb, 255)
+        rect(mut p, x, 33, 2, 7, rgb, 255)
+    }
+}
+
+// Cards
+
+fn menu_card(a: [u32], mut p: [u32], i: u32, icon: u32, title: str, lit: bool, open: bool) -> i32 {
+    let x = 96 + i.to_i32() * 260
+    let mid = x + 124
+    let keys = ["1", "2", "3"]
+    let glow: u32 = if lit { 105 } else { 40 }
+    let strength: u32 = if open { 255 } else { 95 }
+    let ink: u32 = if lit { MENU_IVORY } else { MENU_GOLD }
+    menu_plate(mut p, x, 146, 248, 258, 12, lit)
+    disc(mut p, mid, 194, 37, 37, 0x050811, 185)
+    if open { halo(mut p, mid, 194, 46, 0xffad48, glow) }
+    hoop(mut p, mid, 194, 37, 37, MENU_GOLD, 80 + glow)
+    stamp(a, mut p, icon, mid, 194, false, strength)
+    label(a, mut p, title, 2, mid, 248, ink, 0)
+    menu_rule(mut p, mid, 267, 72)
+    menu_key(a, mut p, keys[i.to_u64()], mid - 15, 378, 30, lit)
+    if lit {
+        menu_gem(mut p, mid, 146, 6)
+        menu_gem(mut p, mid, 403, 6)
+    }
+    mid
+}
+
+// Kit text stays qualitative because the rules module owns the exact numbers.
+fn menu_armory(s: [u32], a: [u32], mut p: [u32]) {
+    menu_dim(s, mut p, 218)
+    menu_heading(a, mut p, "Armory", "Choose the blade you carry.", 58)
+    stamp(a, mut p, 55, 782, 105, false, 255)
+    label(a, mut p, "SHARDS", 4, 864, 95, MENU_QUIET, 1)
+    numeral(a, mut p, s[BANK], 1, 864, 116, MENU_TEAL, 1)
+    for i in 0..3u32 { menu_kit(s, a, mut p, i) }
+    let hot = option_at(ARMORY, s[HOVER_X], s[HOVER_Y]) == 8 || s[HIGHLIGHT] == 8
+    menu_choice(a, mut p, "Back", 470, 224, hot)
+}
+
+fn menu_kit(s: [u32], a: [u32], mut p: [u32], i: u32) {
+    let names = ["Dawnblade", "Glassfang", "Hearthguard"]
+    let traits = ["Balanced and true", "Fierce but fragile", "Stalwart and sturdy"]
+    let terms = ["Yours from the start", "Unlocks at 60 shards", "Unlocks at 160 shards"]
+    let prices = [0u32, 60u32, 160u32]
+    let n = i.to_u64()
+    let open = s[BANK] >= prices[n]
+    let lit = s[HIGHLIGHT] == i
+    let mid = menu_card(a, mut p, i, 36 + i, names[n], lit, open)
+    label(a, mut p, traits[n], 1, mid, 291, MENU_IVORY, 0)
+    label(a, mut p, terms[n], 0, mid, 314, MENU_QUIET, 0)
+    if s[KIT] == i {
+        label(a, mut p, "Equipped", 1, mid, 344, MENU_TEAL, 0)
+    } else if open {
+        label(a, mut p, "Ready", 1, mid, 344, MENU_GOLD, 0)
+    } else if lit && s[HINT] > 0 {
+        label(a, mut p, "Not enough shards", 1, mid, 344, MENU_RUBY, 0)
+    } else {
+        label(a, mut p, "Locked", 1, mid, 344, MENU_STEEL, 0)
+    }
+}
+
+fn menu_draft(s: [u32], a: [u32], mut p: [u32]) {
+    let cleared = ["First chamber cleared", "Second chamber cleared", "Third chamber cleared", "Fourth chamber cleared"]
+    let room: u32 = if s[ROOM] < 3 { s[ROOM] } else { 3 }
+    menu_dim(s, mut p, 165)
+    menu_heading(a, mut p, "Choose a boon", cleared[room.to_u64()], 58)
+    for i in 0..3u32 { menu_boon(s, a, mut p, i) }
+}
+
+fn menu_boon(s: [u32], a: [u32], mut p: [u32], i: u32) {
+    let names = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail", "Blink Step",
+        "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
+    let gains = ["+7 blade damage", "+22 blade reach", "-0.05s strike delay", "+16 finisher damage",
+        "+25 dash damage", "-0.27s dodge delay", "+2 focus per hit", "+35 lantern power",
+        "+25 health", "+14 blade damage", "+2 health per kill", "Reflect 15 damage"]
+    let notes = ["Every strike lands harder", "Strike from farther away", "Swing again sooner",
+        "End each combo with force", "Wound foes as you dodge", "Dodge again sooner",
+        "Ready your lantern sooner", "+25 lantern radius", "Stand longer in the dark",
+        "+3 damage taken", "Heal with every foe slain", "Nearby foes share your pain"]
+    let icons = [36u32, 32u32, 46u32, 37u32, 35u32, 33u32, 39u32, 47u32, 40u32, 45u32, 42u32, 41u32]
+    let pick = s[CHOICES + i.to_u64()]
+    if pick > 11 { return }
+    let id = pick.to_u64()
+    let mid = menu_card(a, mut p, i, icons[id], names[id], s[HIGHLIGHT] == i, true)
+    let tone: u32 = if id == GLASS { MENU_RUBY } else { MENU_QUIET }
+    label(a, mut p, gains[id], 1, mid, 291, MENU_IVORY, 0)
+    label(a, mut p, notes[id], 0, mid, 314, tone, 0)
+    let owned = s[UP + id]
+    if owned == 0 {
+        label(a, mut p, "New", 1, mid, 344, MENU_TEAL, 0)
+    } else {
+        label(a, mut p, "Owned", 1, mid + 14, 344, MENU_GOLD, 1)
+        numeral(a, mut p, owned, 1, mid + 22, 344, MENU_IVORY, -1)
+    }
+}
+
+// Guide
+
+fn menu_guide(a: [u32], mut p: [u32]) {
+    rect(mut p, 0, 0, 960, 540, 0x050811, 218)
+    menu_heading(a, mut p, "How to play", "Cross five chambers and slay the Phase Lord.", 40)
+    menu_plate(mut p, 136, 114, 688, 294, 12, false)
+    label(a, mut p, "KEYBOARD AND MOUSE", 4, 446, 134, MENU_GOLD, -1)
+    label(a, mut p, "TOUCH", 4, 664, 134, MENU_GOLD, -1)
+    for i in 0..4u32 { menu_lesson(a, mut p, i) }
+    menu_key(a, mut p, "Esc", 348, 378, 44, false)
+    label(a, mut p, "Pause", 0, 402, 378, MENU_IVORY, -1)
+    menu_key(a, mut p, "M", 538, 378, 28, false)
+    label(a, mut p, "Mute", 0, 576, 378, MENU_IVORY, -1)
+    menu_choice(a, mut p, "Back", 470, 224, true)
+}
+
+fn menu_lesson(a: [u32], mut p: [u32], i: u32) {
+    let icons = [49u32, 48u32, 59u32, 50u32]
+    let names = ["Move", "Strike", "Dodge", "Lantern"]
+    let notes = ["Keep clear of marked ground", "Chain three for a finisher", "Slip through danger", "Turn focus into a nova"]
+    let first = ["WASD", "Z", "X", "C"]
+    let second = ["Arrows", "Click", "Space", "Right click"]
+    let touch = ["Drag on the left", "Tap on the right", "Tap its diamond", "Tap its diamond"]
+    let near = [58i32, 28i32, 28i32, 28i32]
+    let far = [66i32, 54i32, 60i32, 90i32]
+    let n = i.to_u64()
+    let y = 170 + i.to_i32() * 50
+    halo(mut p, 178, y, 24, 0xffad48, 34)
+    stamp(a, mut p, icons[n], 178, y, false, 255)
+    label(a, mut p, names[n], 2, 212, y - 9, MENU_IVORY, -1)
+    label(a, mut p, notes[n], 0, 212, y + 12, MENU_QUIET, -1)
+    menu_key(a, mut p, first[n], 446, y, near[n], false)
+    label(a, mut p, "or", 0, 461 + near[n], y, MENU_QUIET, 0)
+    menu_key(a, mut p, second[n], 476 + near[n], y, far[n], false)
+    label(a, mut p, touch[n], 0, 664, y, MENU_IVORY, -1)
+    rect(mut p, 160, y + 26, 640, 1, MENU_GOLD, 38)
+}
+
+// Pause and results share one quiet ledger.
+
+fn menu_report(s: [u32], a: [u32], mut p: [u32]) {
+    let mode = s[MODE]
+    let paused = mode == PAUSE
+    let icon: u32 = if paused { 46 } else if mode == WIN { 45 } else { 34 }
+    menu_dim(s, mut p, 165)
+    menu_plate(mut p, 276, 84, 408, 360, 14, false)
+    disc(mut p, 480, 84, 36, 36, MENU_INK, 255)
+    halo(mut p, 480, 84, 48, 0xffad48, 75)
+    hoop(mut p, 480, 84, 36, 36, MENU_GOLD, 220)
+    stamp(a, mut p, icon, 480, 84, false, 255)
+    label(a, mut p, menu_verdict(s), 3, 480, 139, MENU_IVORY, 0)
+    menu_rule(mut p, 480, 162, 136)
+    label(a, mut p, menu_epitaph(s), 0, 480, 181, MENU_QUIET, 0)
+    menu_ledger(s, a, mut p)
+    let top = if paused { "Resume" } else { "Another run" }
+    let low = if paused { "Abandon run" } else { "Main menu" }
+    menu_choice(a, mut p, top, 340, 328, s[HIGHLIGHT] == 0)
+    menu_choice(a, mut p, low, 388, 328, s[HIGHLIGHT] == 1)
+    if paused && s[HIGHLIGHT] == 1 {
+        label(a, mut p, "Shards from this run will be lost.", 0, 480, 425, MENU_RUBY, 0)
+    }
+}
+
+fn menu_verdict(s: [u32]) -> str {
+    if s[MODE] == PAUSE { return "Paused" }
+    if s[MODE] == LOSS { return "The light fades" }
+    if s[BREACH] != 0 { return "The Breach is held" }
+    "The rift is sealed"
+}
+
+fn menu_epitaph(s: [u32]) -> str {
+    if s[MODE] == WIN {
+        if s[BREACH] != 0 { return "One knight stands where a thousand fell." }
+        return "The Phase Lord has fallen."
+    }
+    if s[BREACH] != 0 {
+        if s[MODE] == PAUSE { return "The Breach" }
+        return "The swarm broke through."
+    }
+    if s[MODE] == PAUSE { return hud_title(s) }
+    match s[ROOM] {
+        0 => "You fell in the first chamber.",
+        1 => "You fell in the second chamber.",
+        2 => "You fell in the third chamber.",
+        3 => "You fell in the fourth chamber.",
+        _ => "You fell in the last chamber.",
+    }
+}
+
+fn menu_ledger(s: [u32], a: [u32], mut p: [u32]) {
+    let names = ["Time", "Foes slain", "Shards earned", "Seed"]
+    for i in 0..4u32 {
+        let y = 208 + i.to_i32() * 26
+        label(a, mut p, names[i.to_u64()], 0, 336, y, MENU_QUIET, -1)
+        if i < 3 { rect(mut p, 336, y + 13, 288, 1, MENU_GOLD, 34) }
+    }
+    menu_time(a, mut p, s[TIME] / 60, 624, 208)
+    numeral(a, mut p, s[KILLS], 1, 624, 234, MENU_IVORY, 1)
+    numeral(a, mut p, s[SHARDS], 1, 624, 260, MENU_TEAL, 1)
+    numeral(a, mut p, s[SEED], 1, 624, 286, MENU_IVORY, 1)
+}
+
+fn menu_time(a: [u32], mut p: [u32], seconds: u32, x: i32, y: i32) {
+    let rest = seconds % 60
+    numeral(a, mut p, rest % 10, 1, x, y, MENU_IVORY, 1)
+    numeral(a, mut p, rest / 10, 1, x - 10, y, MENU_IVORY, 1)
+    label(a, mut p, ":", 1, x - 20, y, MENU_IVORY, 1)
+    numeral(a, mut p, seconds / 60, 1, x - 26, y, MENU_IVORY, 1)
+}

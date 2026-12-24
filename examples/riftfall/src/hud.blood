@@ -1,0 +1,289 @@
+namespace riftfall
+
+// In-combat HUD. Everything here is a pure function of the state.
+// Names carry a hud prefix because the namespace is shared.
+const HUD_INK: u32 = 0x0a0f1b
+const HUD_NAVY: u32 = 0x1a2440
+const HUD_GOLD: u32 = 0xebb762
+const HUD_BRASS: u32 = 0x8b642f
+const HUD_IVORY: u32 = 0xffebbe
+const HUD_CYAN: u32 = 0x52eced
+const HUD_RUBY: u32 = 0xff4560
+const HUD_ROSE: u32 = 0xff5ca8
+
+fn hud(s: [u32], a: [u32], mut p: [u32]) {
+    let clock = s[TIME] % 64
+    let beat = if clock < 32 { clock } else { 64 - clock }
+    hud_vitals(s, a, mut p, beat)
+    hud_heading(s, a, mut p)
+    hud_purse(s, a, mut p)
+    hud_skills(s, a, mut p, beat)
+}
+
+priv fn hud_vitals(s: [u32], a: [u32], mut p: [u32], beat: u32) {
+    let hurt = s[HURT] > 0
+    let low = s[HP] * 10 <= s[MAX_HP] * 3
+    let rim = if hurt || low { HUD_RUBY } else { HUD_GOLD }
+    if low { halo(mut p, 42, 42, 48, HUD_RUBY, 30 + beat * 2) }
+    hud_gem(mut p, 42, 42, 39, HUD_INK, 120)
+    hud_gem(mut p, 42, 42, 36, HUD_INK, 255)
+    hud_gem(mut p, 42, 42, 31, HUD_NAVY, 255)
+    hud_portrait(a, mut p, s[HURT], 8, 27)
+    hud_facet(mut p, 42, 42, 34, HUD_INK, 170)
+    hud_facet(mut p, 42, 42, 35, HUD_BRASS, 255)
+    hud_facet(mut p, 42, 42, 36, rim, 255)
+    hud_stud(mut p, 42, 6, 3, rim)
+    hud_stud(mut p, 42, 78, 3, rim)
+    hud_stud(mut p, 6, 42, 3, rim)
+
+    // Both bars lean with the portrait edges and meet in one point at x 228.
+    let blood = if hurt { HUD_IVORY } else { 0xf0405a }
+    hud_bar(mut p, 70, 24, 145, 14, 1, s[HP], s[MAX_HP], blood, 0xa81a3c, rim)
+    numeral(a, mut p, s[HP], 4, 142, 31, HUD_IVORY, 1)
+    label(a, mut p, "/", 4, 149, 31, HUD_GOLD, 0)
+    numeral(a, mut p, s[MAX_HP], 4, 156, 31, HUD_IVORY, -1)
+    let full = s[FOCUS] >= 100
+    if full { halo(mut p, 228, 46, 18, HUD_CYAN, 50 + beat * 2) }
+    hud_bar(mut p, 87, 43, 141, 7, -1, s[FOCUS], 100, HUD_CYAN, 0x1c96ae, HUD_GOLD)
+    numeral(a, mut p, s[FOCUS], 4, 236, 46, if full { HUD_IVORY } else { HUD_CYAN }, -1)
+}
+
+// Clip the square portrait to its diamond. Each call holds four mirrored
+// background pixels, the innermost draws, and unwinding puts them back.
+priv fn hud_portrait(a: [u32], mut p: [u32], hurt: u32, i: i32, j: i32) {
+    if i > 27 {
+        if hurt > 0 {
+            bright(a, mut p, 44, 42, 42, false, HUD_RUBY, if hurt > 12 { 190 } else { hurt * 15 })
+        } else {
+            stamp(a, mut p, 44, 42, 42, false, 255)
+        }
+        return
+    }
+    let upper = (41 - j) * 960
+    let lower = (42 + j) * 960
+    let nw = (upper + 41 - i).to_u64()
+    let ne = (upper + 42 + i).to_u64()
+    let sw = (lower + 41 - i).to_u64()
+    let se = (lower + 42 + i).to_u64()
+    let nw_ink = p[nw]
+    let ne_ink = p[ne]
+    let sw_ink = p[sw]
+    let se_ink = p[se]
+    if j < 27 {
+        hud_portrait(a, mut p, hurt, i, j + 1)
+    } else {
+        hud_portrait(a, mut p, hurt, i + 1, 34 - i)
+    }
+    p[nw] = nw_ink
+    p[ne] = ne_ink
+    p[sw] = sw_ink
+    p[se] = se_ink
+}
+
+priv fn hud_heading(s: [u32], a: [u32], mut p: [u32]) {
+    disc(mut p, 480, 28, 150, 20, HUD_INK, 34)
+    disc(mut p, 480, 28, 132, 16, HUD_INK, 40)
+    disc(mut p, 480, 28, 112, 12, HUD_INK, 46)
+    label(a, mut p, hud_title(s), 2, 480, 25, HUD_IVORY, 0)
+    if s[BREACH] == 1 {
+        hud_fang(mut p, 480, 49, 110, 2, s[ALIVE], s[CROWD], HUD_ROSE, 0xa31656)
+        numeral(a, mut p, s[ALIVE], 1, 466, 69, HUD_IVORY, 1)
+        label(a, mut p, "remaining", 0, 472, 69, HUD_GOLD, -1)
+        return
+    }
+    for side in [-1i32, 1] {
+        line(mut p, 480, 50, 480 + side * 96, 50, HUD_INK, 150)
+        line(mut p, 480, 49, 480 + side * 84, 49, HUD_GOLD, 210)
+        line(mut p, 480 + side * 85, 49, 480 + side * 124, 49, HUD_GOLD, 90)
+        hud_gem(mut p, 480 + side * 84, 49, 2, HUD_GOLD, 255)
+    }
+    for n in 0..5u32 {
+        let x = 428 + n.to_i32() * 26
+        let here = n == s[ROOM]
+        let done = n < s[ROOM]
+        if here { halo(mut p, x, 49, 18, HUD_CYAN, 90) }
+        hud_gem(mut p, x, 49, 9, HUD_INK, 235)
+        hud_gem(mut p, x, 49, 4, if here { HUD_CYAN } else if done { HUD_GOLD } else { HUD_NAVY }, 255)
+        hud_facet(mut p, x, 49, 7, if here { HUD_IVORY } else if done { HUD_GOLD } else { HUD_BRASS }, 255)
+    }
+    if s[ROOM] == 4 {
+        if s[LIMIT] == 0 || s[BOSS_MAX] == 0 { return }
+        let lord = foe(0)
+        let glow = if s[lord + RED] > 0 { HUD_IVORY } else { HUD_ROSE }
+        hud_fang(mut p, 480, 71, 160, 5, s[lord + LIFE], s[BOSS_MAX], glow, 0xa31656)
+        for side in [-1i32, 1] {
+            hud_gem(mut p, 480 + side * 171, 71, 8, HUD_INK, 235)
+            hud_gem(mut p, 480 + side * 171, 71, 3, HUD_ROSE, 255)
+            hud_facet(mut p, 480 + side * 171, 71, 6, HUD_GOLD, 255)
+        }
+        return
+    }
+    let total = waves(s)
+    let current = if s[WAVE] + 1 > total { total } else { s[WAVE] + 1 }
+    label(a, mut p, "Wave", 4, 448, 69, HUD_GOLD, -1)
+    numeral(a, mut p, current, 4, 488, 69, HUD_IVORY, 0)
+    label(a, mut p, "/", 4, 498, 69, HUD_GOLD, 0)
+    numeral(a, mut p, total, 4, 508, 69, HUD_IVORY, 0)
+}
+
+fn hud_title(s: [u32]) -> str {
+    if s[BREACH] == 1 { return "The Breach" }
+    if s[ARENA] == 2 { return "Lost Conservatory" }
+    if s[ARENA] == 3 { return "Sunken Foundry" }
+    if s[ARENA] == 4 { return "Drowned Altar" }
+    if s[ARENA] == 5 { return "Phase Lord" }
+    "Riftfall Threshold"
+}
+
+priv fn hud_purse(s: [u32], a: [u32], mut p: [u32]) {
+    disc(mut p, 862, 36, 42, 14, HUD_INK, 60)
+    halo(mut p, 836, 35, 24, HUD_CYAN, 70)
+    stamp(a, mut p, 55, 836, 35, false, 255)
+    numeral(a, mut p, s[SHARDS], 1, 856, 35, HUD_IVORY, -1)
+    let dx = s[HOVER_X].to_i32() - 930
+    let dy = s[HOVER_Y].to_i32() - 35
+    let over = dx > -18 && dx < 18 && dy > -18 && dy < 18
+    let rim = if over { HUD_IVORY } else { HUD_GOLD }
+    for n in 0..35u32 {
+        let row = n.to_i32() - 17
+        let far = if row < 0 { 0 - row } else { row }
+        let half = if far > 11 { 28 - far } else { 17 }
+        rect(mut p, 930 - half, 35 + row, half * 2 + 1, 1, if over { HUD_NAVY } else { HUD_INK }, 225)
+    }
+    for side in [-1i32, 1] {
+        line(mut p, 919, 35 + side * 17, 941, 35 + side * 17, HUD_BRASS, 255)
+        line(mut p, 930 + side * 17, 24, 930 + side * 17, 46, HUD_BRASS, 255)
+        line(mut p, 930 + side * 11, 18, 930 + side * 17, 24, rim, 255)
+        line(mut p, 930 + side * 11, 52, 930 + side * 17, 46, rim, 255)
+        rect(mut p, 928 + side * 5, 29, 4, 13, rim, 255)
+    }
+}
+
+priv fn hud_skills(s: [u32], a: [u32], mut p: [u32], beat: u32) {
+    for side in [-1i32, 1] {
+        let x = 480 + side * 97
+        line(mut p, x, 485, x + side * 62, 485, HUD_INK, 150)
+        line(mut p, x, 484, x + side * 48, 484, HUD_GOLD, 210)
+        line(mut p, x + side * 49, 484, x + side * 80, 484, HUD_GOLD, 80)
+        line(mut p, x + side * 6, 478, x + side * 12, 484, HUD_BRASS, 230)
+        line(mut p, x + side * 6, 490, x + side * 12, 484, HUD_BRASS, 230)
+        hud_stud(mut p, x, 484, 4, HUD_GOLD)
+        hud_gem(mut p, x + side * 48, 484, 2, HUD_GOLD, 255)
+    }
+    let focus = if s[FOCUS] > 100 { 100 } else { s[FOCUS] }
+    hud_skill(a, mut p, 48, 423, "Z", hud_charge(s[SLASH_CD], blade_wait(s)), s[SWORD] > 0, HUD_GOLD, 34)
+    hud_skill(a, mut p, 49, 480, "X", hud_charge(s[DASH_CD], dash_wait(s)), s[DASH] > 0, HUD_GOLD, 34)
+    hud_skill(a, mut p, 50, 537, "C", focus, s[NOVA] > 0, HUD_CYAN, 60 + beat * 3)
+}
+
+// 100 is reserved for ready, so the final cooldown tick never looks usable.
+priv fn hud_charge(left: u32, wait: u32) -> u32 {
+    if left == 0 { return 100 }
+    if left >= wait { return 0 }
+    99 - left * 99 / wait
+}
+
+priv fn hud_skill(a: [u32], mut p: [u32], id: u32, x: i32, key: str, charge: u32, active: bool, rgb: u32, glow: u32) {
+    let ready = charge >= 100
+    if ready { halo(mut p, x, 484, 40, rgb, glow) }
+    hud_gem(mut p, x, 484, 29, HUD_INK, 130)
+    hud_gem(mut p, x, 484, 27, HUD_INK, 240)
+    hud_gem(mut p, x, 484, 22, HUD_NAVY, if ready { 255 } else { 120 })
+    if active {
+        bright(a, mut p, id, x, 484, false, HUD_IVORY, 130)
+    } else {
+        stamp(a, mut p, id, x, 484, false, if ready { 255 } else { 100 })
+    }
+    hud_facet(mut p, x, 484, 23, HUD_BRASS, if ready { 200 } else { 90 })
+    hud_facet(mut p, x, 484, 27, if ready { HUD_GOLD } else { HUD_BRASS }, 255)
+    // Recharge runs clockwise around the rim from the top point.
+    if !ready {
+        for n in 0..108 * charge / 100 {
+            let k = (n % 27).to_i32()
+            let edge = n / 27
+            if edge == 0 { dot(mut p, x + k, 457 + k, rgb, 255) }
+            if edge == 1 { dot(mut p, x + 27 - k, 484 + k, rgb, 255) }
+            if edge == 2 { dot(mut p, x - k, 511 - k, rgb, 255) }
+            if edge == 3 { dot(mut p, x - 27 + k, 484 - k, rgb, 255) }
+        }
+    }
+    hud_stud(mut p, x, 457, 3, if ready { rgb } else { HUD_BRASS })
+    rect(mut p, x - 9, 516, 19, 16, HUD_INK, 235)
+    rect(mut p, x - 7, 517, 15, 1, HUD_BRASS, 255)
+    rect(mut p, x - 7, 530, 15, 1, if ready { rgb } else { HUD_BRASS }, 255)
+    rect(mut p, x - 8, 518, 1, 12, HUD_BRASS, 255)
+    rect(mut p, x + 8, 518, 1, 12, HUD_BRASS, 255)
+    label(a, mut p, key, 4, x, 524, if ready { HUD_IVORY } else { 0x9d95a0 }, 0)
+}
+
+// Slanted bar. x is the left edge of the first row, lean its shift per row.
+priv fn hud_bar(mut p: [u32], x: i32, y: i32, w: i32, rows: i32, lean: i32, value: u32, limit: u32, high: u32, deep: u32, rim: u32) {
+    let span = hud_span(w - 2, value, limit)
+    let count = (rows + 4).to_u32()
+    for n in 0..count {
+        let row = n.to_i32() - 2
+        let left = x + row * lean
+        rect(mut p, left - 2, y + row, w + 4, 1, HUD_INK, 230)
+        if span == 0 || row < 1 || row > rows - 2 { continue }
+        rect(mut p, left + 1, y + row, span, 1, if row * 2 < rows { high } else { deep }, 255)
+        if row == 1 { rect(mut p, left + 1, y + row, span, 1, HUD_IVORY, 100) }
+        if span > 4 { rect(mut p, left + span - 1, y + row, 2, 1, HUD_IVORY, 180) }
+    }
+    let top = x - lean
+    let base = x + rows * lean
+    line(mut p, top - 1, y - 1, top + w, y - 1, rim, 255)
+    line(mut p, base - 1, y + rows, base + w, y + rows, HUD_BRASS, 255)
+    line(mut p, top - 1, y - 1, base - 1, y + rows, rim, 255)
+    line(mut p, top + w, y - 1, base + w, y + rows, rim, 255)
+}
+
+// Bar pointed at both ends, centered on x and y.
+priv fn hud_fang(mut p: [u32], x: i32, y: i32, half: i32, r: i32, value: u32, limit: u32, high: u32, deep: u32) {
+    let span = hud_span(half * 2 + 1, value, limit)
+    let count = (r * 2 + 1).to_u32()
+    for n in 0..count {
+        let row = n.to_i32() - r
+        let inset = if row < 0 { 0 - row } else { row }
+        let left = x - half + inset
+        let wide = half * 2 + 1 - inset * 2
+        rect(mut p, left - 1, y + row, wide + 2, 1, HUD_INK, 235)
+        let fill = std.num.clamp(span - inset, 0, wide)
+        if fill > 0 { rect(mut p, left, y + row, fill, 1, if row < 1 { high } else { deep }, 255) }
+    }
+    for side in [-1i32, 1] {
+        let tip = x + side * (half + 1)
+        let bend = x + side * (half - r)
+        line(mut p, x, y - r - 1, bend, y - r - 1, HUD_GOLD, 255)
+        line(mut p, x, y + r + 1, bend, y + r + 1, HUD_BRASS, 255)
+        line(mut p, bend, y - r - 1, tip, y, HUD_GOLD, 255)
+        line(mut p, bend, y + r + 1, tip, y, HUD_BRASS, 255)
+    }
+}
+
+// Any surviving health keeps at least one lit column.
+priv fn hud_span(w: i32, value: u32, limit: u32) -> i32 {
+    if value == 0 || limit == 0 { return 0 }
+    if value >= limit { return w }
+    std.num.clamp(w * value.to_i32() / limit.to_i32(), 1, w)
+}
+
+priv fn hud_stud(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32) {
+    hud_gem(mut p, x, y, r + 1, HUD_INK, 255)
+    hud_gem(mut p, x, y, r - 1, rgb, 255)
+}
+
+priv fn hud_gem(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+    let count = (r * 2 + 1).to_u32()
+    for n in 0..count {
+        let row = n.to_i32() - r
+        let half = if row < 0 { r + row } else { r - row }
+        rect(mut p, x - half, y + row, half * 2 + 1, 1, rgb, alpha)
+    }
+}
+
+priv fn hud_facet(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+    for side in [-1i32, 1] {
+        line(mut p, x, y - r, x + side * r, y, rgb, alpha)
+        line(mut p, x, y + r, x + side * r, y, rgb, alpha)
+    }
+}

@@ -1,0 +1,224 @@
+namespace riftfall
+
+// Screen drawing for the fixed 960 by 540 frame. Shapes forward to rend. Art and text come from the
+// atlas, whose header is validated on load. Pixels are premultiplied 0xAABBGGRR, while callers
+// always pass 0xRRGGBB. Nothing here allocates.
+
+priv const INK_WIDTH: i32 = 960
+priv const INK_HEIGHT: i32 = 540
+/// First header word, then four words per sprite: offset, width, height, advance.
+priv const INK_HEADER: u32 = 64
+priv const INK_GLYPHS: u32 = 64
+priv const INK_GLYPHS_PER_STYLE: u32 = 95
+/// Blank columns to the left of a glyph's origin.
+priv const INK_GLYPH_PAD: i32 = 2
+priv const INK_SHADOW: u32 = 165
+priv const INK_PAIR: u32 = 0x00ff00ff
+
+@derive(Copy)
+priv struct InkArt { at: u64 = 0, w: u32 = 0, h: u32 = 0, advance: i32 = 0 }
+
+// Shapes
+
+fn dot(mut p: [u32], x: i32, y: i32, rgb: u32, alpha: u32) {
+    rend.dot(mut p, 960, x, y, rgb, alpha)
+}
+
+fn rect(mut p: [u32], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+    rend.rect(mut p, 960, x, y, w, h, rgb, alpha)
+}
+
+fn line(mut p: [u32], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+    rend.line(mut p, 960, x, y, x2, y2, rgb, alpha)
+}
+
+fn halo(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+    rend.halo(mut p, 960, x, y, radius, rgb, alpha)
+}
+
+fn disc(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    rend.disc(mut p, 960, x, y, rx, ry, rgb, alpha)
+}
+
+fn hoop(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    rend.hoop(mut p, 960, x, y, rx, ry, rgb, alpha)
+}
+
+fn orbit(angle: i32, radius: i32) -> (i32, i32) { rend.orbit(angle, radius) }
+
+// Sprites
+
+/// Draws a sprite with the center of its art at (`x`, `y`).
+fn stamp(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+    let art = ink_art(a, id)
+    let end = art.at + (art.w * art.h).to_u64()
+    let left = x - art.w.to_i32() / 2
+    let top = y - art.h.to_i32() / 2
+    let _ = rend.blit(a[art.at..end], art.w, 0, 0, art.w, art.h, mut p, 960, left, top,
+        std.num.min(alpha, 255), flip)
+}
+
+/// `stamp` at full opacity, with the sprite's colors mixed toward `rgb` by `strength` / 255.
+fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
+    let art = ink_art(a, id)
+    let left = x - art.w.to_i32() / 2
+    let top = y - art.h.to_i32() / 2
+    let tint = ink_premultiply(rgb, std.num.min(strength, 255))
+    if flip {
+        ink_rows(a, mut p, art, left, top, tint, true)
+    } else {
+        let end = art.at + (art.w * art.h).to_u64()
+        let _ = rend.blit_tinted(a[art.at..end], art.w, mut p, 960, left, top, tint)
+    }
+}
+
+// Text
+
+/// Draws one line centered vertically on `y`. `align` is -1 for left, 0 for center, 1 for right.
+fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+    let left = ink_left(x, measure(a, value, style), align)
+    let tint = ink_premultiply(rgb, 255)
+    // Every shadow goes down first, so none of them darkens a neighboring letter.
+    for pass in 0..2u32 {
+        let pen = left
+        for i in 0..value.len() {
+            pen += ink_glyph(a, mut p, value.byte(i).to_u32(), style, pen, y, tint, pass == 0)
+        }
+    }
+}
+
+/// `label` for a number.
+fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+    let first: u32 = 1
+    let width = ink_glyph_art(a, 48 + value % 10, style).advance
+    while value / first >= 10 {
+        first *= 10
+        width += ink_glyph_art(a, 48 + value / first % 10, style).advance
+    }
+    let left = ink_left(x, width, align)
+    let tint = ink_premultiply(rgb, 255)
+    for pass in 0..2u32 {
+        let pen = left
+        let unit = first
+        while unit > 0 {
+            pen += ink_glyph(a, mut p, 48 + value / unit % 10, style, pen, y, tint, pass == 0)
+            unit /= 10
+        }
+    }
+}
+
+/// The width `label` takes, in pixels.
+fn measure(a: [u32], value: str, style: u32) -> i32 {
+    let width: i32 = 0
+    for i in 0..value.len() { width += ink_glyph_art(a, value.byte(i).to_u32(), style).advance }
+    width
+}
+
+priv fn ink_left(x: i32, width: i32, align: i32) -> i32 {
+    if align < 0 { x } else if align == 0 { x - width / 2 } else { x - width }
+}
+
+/// Draws a glyph or its shadow with the pen at `x`. Returns how far the pen moves.
+priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32, tint: u32, shadow: bool) -> i32 {
+    let art = ink_glyph_art(a, code, style)
+    if code == 32 { return art.advance }
+    let left = x - INK_GLYPH_PAD
+    let top = y - art.h.to_i32() / 2
+    if shadow {
+        ink_rows(a, mut p, art, left, top + 1, 0, false)
+    } else {
+        // The mask is white, so an opaque tint replaces its color and keeps its soft edges.
+        let end = art.at + (art.w * art.h).to_u64()
+        let _ = rend.blit_tinted(a[art.at..end], art.w, mut p, 960, left, top, tint)
+    }
+    art.advance
+}
+
+// Atlas
+
+priv fn ink_art(a: [u32], id: u32) -> InkArt {
+    let i = (INK_HEADER + id * 4).to_u64()
+    InkArt { at: a[i].to_u64(), w: a[i + 1], h: a[i + 2], advance: a[i + 3].to_i32() }
+}
+
+/// Anything outside printable ASCII becomes a question mark.
+priv fn ink_glyph_art(a: [u32], code: u32, style: u32) -> InkArt {
+    let shown = if code < 32 || code > 126 { 63 } else { code }
+    ink_art(a, INK_GLYPHS + style * INK_GLYPHS_PER_STYLE + shown - 32)
+}
+
+// Pixels
+
+/// Clips art to the screen, then draws it mirrored and tinted, or else as a plain shadow.
+priv fn ink_rows(a: [u32], mut p: [u32], art: InkArt, x: i32, y: i32, tint: u32, mirror: bool) {
+    if x >= INK_WIDTH || y >= INK_HEIGHT { return }
+    let edge = x + art.w.to_i32()
+    let left = std.num.max(x, 0)
+    let right = std.num.min(edge, INK_WIDTH)
+    let top = std.num.max(y, 0)
+    let bottom = std.num.min(y + art.h.to_i32(), INK_HEIGHT)
+    if left >= right || top >= bottom { return }
+    let n = (right - left).to_u64()
+    // A mirrored row loses its hidden pixels from the other end.
+    let skip = (if mirror { edge - right } else { left - x }).to_u64()
+    for row in top..bottom {
+        let s = art.at + (row - y).to_u64() * art.w.to_u64() + skip
+        let d = (row * INK_WIDTH + left).to_u64()
+        if mirror {
+            ink_mirror_row(a[s..s + n], mut p[d..d + n], tint)
+        } else {
+            ink_shadow_row(a[s..s + n], mut p[d..d + n])
+        }
+    }
+}
+
+priv fn ink_mirror_row(src: [u32], mut dst: [u32], tint: u32) {
+    let n = dst.len()
+    if src.len() != n { return }
+    for i in 0..n {
+        let color = src[n - 1 - i]
+        if color != 0 { dst[i] = ink_over(ink_mix(color, tint), dst[i]) }
+    }
+}
+
+priv fn ink_shadow_row(src: [u32], mut dst: [u32]) {
+    let n = dst.len()
+    if src.len() != n { return }
+    for i in 0..n {
+        let cover = src[i] >> 24
+        if cover != 0 { dst[i] = ink_over(((cover * INK_SHADOW + 127) / 255) << 24, dst[i]) }
+    }
+}
+
+/// Turns 0xRRGGBB into a premultiplied pixel.
+priv fn ink_premultiply(rgb: u32, alpha: u32) -> u32 {
+    let rb = ((rgb & 255) << 16) | ((rgb >> 16) & 255)
+    let g = (rgb >> 8) & 255
+    ink_scale(rb * alpha) | (ink_scale(g * alpha) << 8) | (alpha << 24)
+}
+
+/// Moves a pixel toward a premultiplied tint and keeps its coverage.
+@inline(always)
+@overflow(wrap)
+priv fn ink_mix(color: u32, tint: u32) -> u32 {
+    let alpha = color >> 24
+    let keep = 255 - (tint >> 24)
+    let rb = (color & INK_PAIR) * keep + (tint & INK_PAIR) * alpha
+    let ga = ((color >> 8) & INK_PAIR) * keep + ((tint >> 8) & INK_PAIR) * alpha
+    ink_scale(rb) | (ink_scale(ga) << 8)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn ink_over(color: u32, under: u32) -> u32 {
+    let clear = 255 - (color >> 24)
+    color + (ink_scale((under & INK_PAIR) * clear) | (ink_scale(((under >> 8) & INK_PAIR) * clear) << 8))
+}
+
+/// Divides two packed 16 bit products by 255, each to the nearest.
+@inline(always)
+@overflow(wrap)
+priv fn ink_scale(pair: u32) -> u32 {
+    let t = pair + 0x00800080
+    ((t + ((t >> 8) & INK_PAIR)) >> 8) & INK_PAIR
+}

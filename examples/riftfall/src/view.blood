@@ -1,0 +1,64 @@
+namespace riftfall
+
+// A scene change replaces the backdrop in place. Both hosts keep the same art
+// and 960 × 540 workspace from the first frame to the end of a run.
+const FRAME: u64 = 518400
+priv const IMAGES: u64 = 539
+priv const DATA_START: u64 = 64 + 4 * IMAGES
+
+fn scene(s: [u32]) -> u32 {
+    let mode = s[MODE]
+    if mode == HOME || mode == ARMORY || mode == GUIDE { 0 } else { s[ARENA] }
+}
+
+@export("rf_room")
+pub fn room(s: [u32]) -> u32 {
+    if s.len() != WORDS { return 6 }
+    scene(s)
+}
+
+priv fn art_ready(a: [u32]) -> bool {
+    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 1
+}
+
+@export("rf_wall")
+pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
+    if index > 5 || !art_ready(a) || bg.len() != FRAME { return 0 }
+    for k in 0..IMAGES {
+        let i = 64 + k * 4
+        let w = a[i + 1].to_u64()
+        let h = a[i + 2].to_u64()
+        if w == 0 || w > 256 || h == 0 || h > 256 || a[i + 3] > 256 { return 0 }
+        let start = a[i].to_u64()
+        if start < DATA_START || start + w * h > a.len() { return 0 }
+    }
+    let slot = 4 + 2 * index.to_u64()
+    let start = a[slot].to_u64()
+    let end = start + a[slot + 1].to_u64()
+    if start < DATA_START || end > a.len() { return 0 }
+    if rend.unpack_mural(a[start..end], 960, 540, mut bg) { 1 } else { 0 }
+}
+
+@export("rf_swap")
+pub fn swap(mut p: [u32]) -> u32 {
+    if p.len() != FRAME { return 0 }
+    rend.swap_rb(mut p)
+    1
+}
+
+// Interpolate in the presentation path only. No render ever advances a clock,
+// creates a drop, or rolls a random value for the next wave.
+@export("rf_draw")
+pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]) -> u32 {
+    if s.len() != WORDS || prev.len() != WORDS || !art_ready(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
+    if s[MODE] > GUIDE || s[LIMIT] > CAP || s[ARENA] > 5 || alpha > 256 { return 0 }
+    let live = s[MODE] == PLAY
+    let sub = if live && prev[MODE] == PLAY && s[ROOM] == prev[ROOM] { alpha } else { 256u32 }
+    let index = scene(s)
+    let age = if index == 0 { s[AGE] } else { s[ROUND] }
+    for i in 0..FRAME { p[i] = bg[i] }
+    atmosphere(s, mut p, index, age % 1000000, sub)
+    if index != 0 { troupe(s, prev, a, mut p, sub) }
+    if live { hud(s, a, mut p) } else { menus(s, a, mut p) }
+    1
+}

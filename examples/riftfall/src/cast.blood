@@ -1,0 +1,308 @@
+namespace riftfall
+
+// Everyone who stands on the floor. Shadows and telegraphs go down first, then hero and foes share
+// one list per ground row, so whoever stands lower on the screen covers whoever stands behind.
+// Motion comes from the state and `sub` alone. A stopped clock stops every pose here.
+
+/// The hero files after the last possible foe. List entries are index + 1 and 0 ends a list.
+priv const HERO_ENTRY: u32 = 1001
+priv const CAST_ROWS: u64 = 512
+
+// By KIND: skitterer, moth, sentinel, Phase Lord, swarm.
+/// Pixels from the center of the art down to the feet.
+priv const CAST_REST: [i32; 5] = [20, 20, 41, 75, 6]
+priv const CAST_WIDE: [i32; 5] = [22, 14, 28, 62, 8]
+priv const CAST_DEEP: [i32; 5] = [7, 5, 10, 20, 3]
+/// Ticks per walking frame.
+priv const CAST_PACE: [u32; 5] = [5, 5, 10, 13, 4]
+/// Pixels drawn back in a windup and thrown forward by the blow.
+priv const CAST_COIL: [i32; 5] = [6, 3, 6, 9, 2]
+/// Pixels the body rises between footfalls.
+priv const CAST_HOP: [i32; 5] = [2, 0, 1, 2, 1]
+priv const CAST_STRIDE: [u32; 4] = [0, 1, 2, 1]
+
+fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
+    let part = std.num.min(sub, 256)
+    let count = std.num.min(s[LIMIT], CAP)
+    let smooth = part < 256 && s[ROOM] == prev[ROOM]
+    // Combat time in 256ths of a tick. It only drives cycles, so its rare wrap does no harm.
+    let clock = (s[TIME] % 65536) * 256 + part
+    let spots: [u32; 1001] = [0; 1001]
+    let next: [u32; 1001] = [0; 1001]
+    let heads: [u32; 512] = [0; 512]
+
+    // The hero is filed first and so drawn last within a shared row.
+    let gx = if smooth { cast_glide(prev[HX], s[HX], part) } else { s[HX] }
+    let gy = if smooth { cast_glide(prev[HY], s[HY], part) } else { s[HY] }
+    let hx = gx.to_i32()
+    let hy = floor_y(gy)
+    heads[cast_row(gy)] = HERO_ENTRY
+
+    for i in 0..count {
+        let n = count - 1 - i
+        let u = foe(n)
+        if s[u + LIFE] == 0 && s[u + FADE] == 0 { continue }
+        let x: u32 = s[u + EX]
+        let y: u32 = s[u + EY]
+        if smooth && s[u + LIFE] > 0 && prev[u + LIFE] > 0 && s[u + KIND] == prev[u + KIND] {
+            x = cast_glide(prev[u + EX], x, part)
+            y = cast_glide(prev[u + EY], y, part)
+        }
+        let at = n.to_u64()
+        let row = cast_row(y)
+        spots[at] = x | (y << 16)
+        next[at] = heads[row]
+        heads[row] = n + 1
+        foe_shadow(s, u, mut p, x.to_i32(), floor_y(y))
+    }
+    hero_ground(s, mut p, hx, hy, clock)
+    for n in 0..count {
+        let u = foe(n)
+        if s[u + LIFE] > 0 && (s[u + WIND] > 0 || s[u + EXPLODE] > 0) { hazard(s, u, mut p, part) }
+    }
+
+    let met: bool = false
+    let covered: bool = false
+    for row in 0..CAST_ROWS {
+        let entry: u32 = heads[row]
+        while entry != 0 {
+            if entry == HERO_ENTRY {
+                hero_actor(s, a, mut p, hx, hy, clock)
+                met = true
+                entry = next[CAP.to_u64()]
+                continue
+            }
+            let n = entry - 1
+            let spot = spots[n.to_u64()]
+            entry = next[n.to_u64()]
+            let u = foe(n)
+            let x = (spot & 0xffff).to_i32()
+            let y = floor_y(spot >> 16)
+            foe_actor(s, a, mut p, n, x, y, clock, part)
+            if met && !covered {
+                let k = foe_kind(s, u).to_u64()
+                let near = CAST_WIDE[k] + 24
+                covered = x - hx < near && hx - x < near && y - CAST_REST[k] * 2 < hy
+            }
+        }
+    }
+
+    // A crowd in front of the hero turns to glass over them. Uncovered pixels stay as they were.
+    if covered && !hero_down(s) {
+        let left = hero_left(s)
+        let pose = hero_pose(s, clock)
+        stamp(a, mut p, pose, hero_center(hx, left), hy - 39 - hero_lift(s, pose), left,
+            if s[BREACH] > 0 { 165 } else { 105 })
+    }
+    strikes(s, a, mut p, hx, hy, part)
+    if s[BREACH] > 0 && !hero_down(s) { hero_marker(mut p, hx, hy, clock) }
+}
+
+@inline(always)
+priv fn cast_glide(was: u32, now: u32, part: u32) -> u32 { (was * (256 - part) + now * part + 128) / 256 }
+
+@inline(always)
+priv fn cast_row(y: u32) -> u64 { std.num.min(y.to_u64(), CAST_ROWS - 1) }
+
+/// Swings between -size and size. `pace` is how many 256ths of a tick one of 256 steps takes.
+@inline(always)
+priv fn cast_wave(clock: u32, pace: u32, offset: u32, size: i32) -> i32 {
+    orbit(((clock / pace + offset) % 256).to_i32(), size).1
+}
+
+@inline(always)
+priv fn foe_kind(s: [u32], u: u64) -> u32 { std.num.min(s[u + KIND], 4) }
+
+/// Full while alive, then gone with the last ticks of FADE.
+@inline(always)
+priv fn foe_alpha(s: [u32], u: u64) -> u32 {
+    if s[u + LIFE] > 0 { 255 } else { std.num.min(s[u + FADE] * 14, 255) }
+}
+
+// The hero.
+
+priv fn hero_down(s: [u32]) -> bool { s[MODE] == LOSS && s[HP] == 0 }
+
+/// BLADE_DIR is read on the same eight-way compass as FACING. The art is a side view, so a
+/// straight up or down aim borrows its side from the other of the two.
+priv fn hero_left(s: [u32]) -> bool {
+    if s[DASH] > 0 && s[HX] != s[X0] { return s[HX] < s[X0] }
+    let swinging = s[SWORD] > 0
+    let main = if swinging { s[BLADE_DIR] } else { s[FACING] }
+    let spare = if swinging { s[FACING] } else { s[BLADE_DIR] }
+    let aim = if main % 4 == 2 { spare } else { main }
+    aim >= 3 && aim <= 5
+}
+
+/// The painted body stands 5 pixels ahead of the middle of its tile.
+@inline(always)
+priv fn hero_center(x: i32, left: bool) -> i32 { if left { x + 5 } else { x - 5 } }
+
+priv fn hero_pose(s: [u32], clock: u32) -> u32 {
+    if hero_down(s) { return 3 }
+    if s[DASH] > 0 { return 2 }
+    // Twelve ticks over four poses, three each.
+    if s[SWORD] > 0 { return 8 + (12 - std.num.min(s[SWORD], 12)) / 3 }
+    if s[HURT] > 0 { return 3 }
+    if s[TRAVEL] > 0 { return 4 + s[TRAVEL] / 5 % 4 }
+    clock / 256 / 30 % 2
+}
+
+/// Two footfalls in each run cycle, with a small arc between them.
+priv fn hero_lift(s: [u32], pose: u32) -> i32 {
+    if pose == 2 { return 3 }
+    if pose < 4 || pose > 7 { return 0 }
+    let step = (s[TRAVEL] % 10).to_i32()
+    step * (10 - step) / 8
+}
+
+priv fn hero_ground(s: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
+    let lift = hero_lift(s, hero_pose(s, clock))
+    let wide: i32 = if s[DASH] > 0 { 29 } else { 23 - lift }
+    disc(mut p, x, y, wide, 9, 0x04060c, 105)
+    disc(mut p, x, y, wide * 2 / 3, 6, 0x04060c, 105)
+    if hero_down(s) { return }
+    let glow = 38 + cast_wave(clock, 90, 0, 5) + cast_wave(clock, 37, 80, 2)
+    halo(mut p, x, y - 14, 56, 0xffad48, std.num.max(glow, 0).to_u32())
+    // The turquoise ring belongs to the player alone.
+    let swarm = s[BREACH] > 0
+    hoop(mut p, x, y, 26, 11, 0x52eced, if swarm { 230 } else { 105 })
+    if swarm { hoop(mut p, x, y, 27, 12, 0x52eced, 120) }
+    if s[TRAVEL] > 0 && s[DASH] == 0 {
+        // Dust stays where the last foot pushed off.
+        let age = (s[TRAVEL] % 10).to_i32()
+        let (bx, by) = orbit((s[FACING] % 8 * 32).to_i32(), 7 + age * 2)
+        disc(mut p, x - bx, y - by * 5 / 8 + 1, 3 + age / 2, 1 + age / 4, 0xaeb6c4, (10 - age).to_u32() * 9)
+    }
+}
+
+priv fn hero_actor(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
+    let left = hero_left(s)
+    let pose = hero_pose(s, clock)
+    let cx = hero_center(x, left)
+    let cy = y - 39 - hero_lift(s, pose)
+    if hero_down(s) {
+        let gone = std.num.min(s[AGE], 46)
+        stamp(a, mut p, pose, cx, cy + gone.to_i32() / 7, left, 255 - gone * 4)
+    } else if s[HURT] > 0 {
+        bright(a, mut p, pose, cx, cy, left, 0xff3b4f, 60 + std.num.min(s[HURT], 12) * 12)
+    } else if s[IFRAME] > 0 && s[DASH] == 0 && s[IFRAME] / 4 % 2 == 0 {
+        // Safe moments glint instead of blinking out, so the hero never vanishes in a crowd.
+        bright(a, mut p, pose, cx, cy, left, 0xffebbe, 80)
+    } else {
+        stamp(a, mut p, pose, cx, cy, left, 255)
+    }
+}
+
+/// A turquoise pointer over the hero's head, above even the thickest swarm.
+priv fn hero_marker(mut p: [u32], x: i32, y: i32, clock: u32) {
+    let top = y - 96 + cast_wave(clock, 48, 0, 3)
+    for i in 0..8i32 { rect(mut p, x - 7 + i, top - 1 + i, 15 - i * 2, 1, 0x0a0f1b, 215) }
+    for i in 0..6i32 { rect(mut p, x - 5 + i, top + i, 11 - i * 2, 1, 0x52eced, 255) }
+}
+
+// The foes.
+
+priv fn foe_shadow(s: [u32], u: u64, mut p: [u32], x: i32, y: i32) {
+    let kind = foe_kind(s, u)
+    let k = kind.to_u64()
+    let alpha = foe_alpha(s, u)
+    // A hovering moth casts a paler shadow, and one disc is plenty for each of a thousand mites.
+    let ink: u32 = if kind == 1 { 80 } else { 100 }
+    disc(mut p, x, y, CAST_WIDE[k], CAST_DEEP[k], 0x04060c, alpha * ink / 255)
+    if kind == 1 || kind == 4 { return }
+    disc(mut p, x, y, CAST_WIDE[k] * 2 / 3, CAST_DEEP[k] * 2 / 3, 0x04060c, alpha * 90 / 255)
+}
+
+/// How far a windup has come, 0..255.
+priv fn foe_charge(s: [u32], u: u64) -> u32 {
+    let wind = s[u + WIND]
+    if wind == 0 || s[u + LIFE] == 0 { return 0 }
+    let full = std.num.max(warning(s, u), 1)
+    255 - std.num.min(wind, full) * 255 / full
+}
+
+/// Foes watch the hero, but a committed attack keeps facing the spot it was aimed at.
+priv fn foe_left(s: [u32], u: u64) -> bool {
+    let x = s[u + EX].to_i32()
+    let gap = s[u + AX].to_i32() - x
+    let locked = (s[u + WIND] > 0 || s[u + EXPLODE] > 0) && (gap > 8 || gap < -8)
+    if locked { gap < 0 } else { s[HX].to_i32() < x }
+}
+
+priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, clock: u32, sub: u32) {
+    let u = foe(n)
+    let kind = foe_kind(s, u)
+    let k = kind.to_u64()
+    let dead = s[u + LIFE] == 0
+    let red = s[u + RED]
+    let alpha = foe_alpha(s, u)
+    let charge = foe_charge(s, u)
+    let winding = !dead && s[u + WIND] > 0
+    let burst = if dead { 0 } else { s[u + EXPLODE] }
+    let left = foe_left(s, u)
+    let toward: i32 = if left { -1 } else { 1 }
+    let away: i32 = if s[HX] <= s[u + EX] { 1 } else { -1 }
+
+    // The index keeps a crowd from marching in step.
+    let beat = (clock / 256 + n * 3) / CAST_PACE[k] % 4
+    let still = dead || winding || burst > 0 || s[u + STUN] > 0
+    let pose: u32 = CAST_STRIDE[beat.to_u64()]
+    if still && kind != 1 { pose = 0 }
+    if burst > 0 || charge > 170 { pose = 3 }
+
+    let cx: i32 = x - toward * charge.to_i32() * CAST_COIL[k] / 255
+    let lift: i32 = if !still && beat % 2 == 1 { CAST_HOP[k] } else { 0 }
+    if burst > 0 { cx += toward * std.num.min(burst, 9).to_i32() * CAST_COIL[k] / 9 }
+    if red > 0 { cx += away * std.num.min(red, if kind == 3 { 2 } else { 4 }).to_i32() }
+    if kind == 1 {
+        lift = 28 + cast_wave(clock, 64, n * 43, 5) + charge.to_i32() * 7 / 255
+        cx += cast_wave(clock, 150, n * 71, 3)
+    }
+    if kind == 3 && !dead {
+        // The Phase Lord heaves as it breathes, rears up to strike and shakes just before it lands.
+        lift += (cast_wave(clock, 110, 0, 4) + 4) / 3 + charge.to_i32() * 7 / 255
+        cx += cast_wave(clock, 220, 40, 2)
+        if charge > 150 { cx += (clock / 512 % 2).to_i32() * 2 - 1 }
+        if burst > 0 { lift = -2 }
+    }
+    if dead {
+        // Knocked away and down into the floor as the last light leaves.
+        let gone = (255 - alpha).to_i32()
+        lift = lift * alpha.to_i32() / 255 - gone * 7 / 255
+        cx += away * gone * 10 / 255
+    }
+
+    let cy = y - CAST_REST[k] - lift
+    let id = 12 + kind * 4 + pose
+    if kind == 3 {
+        let pulse = std.num.max(cast_wave(clock, 110, 0, 8) + 8, 0).to_u32()
+        let fury = 34 + std.num.min(s[BOSS_PHASE], 3) * 14 + charge / 5 + pulse
+        halo(mut p, cx, cy + 6, 60, 0xd0246e, fury * alpha / 255)
+    }
+    if red > 0 && alpha > 150 {
+        bright(a, mut p, id, cx, cy, left, 0xff493f, 90 + std.num.min(red, 6) * 24)
+    } else if alpha < 255 {
+        stamp(a, mut p, id, cx, cy, left, alpha)
+    } else if charge > 0 {
+        bright(a, mut p, id, cx, cy, left, 0xff3f9e, charge * 120 / 255)
+    } else {
+        stamp(a, mut p, id, cx, cy, left, 255)
+    }
+    if red > 0 || s[u + FADE] > 0 { shatter(s, u, mut p, x, y, sub) }
+    if kind == 2 && !dead && s[u + LIFE] < s[u + VITALS] {
+        foe_plate(mut p, x, y - 94, s[u + LIFE], s[u + VITALS])
+    }
+}
+
+/// A gilded plate with 36 pixels of health.
+priv fn foe_plate(mut p: [u32], x: i32, y: i32, life: u32, full: u32) {
+    let fill = std.num.max(life * 36 / full, 1).to_i32()
+    rect(mut p, x - 20, y, 40, 6, 0x0a0f1b, 230)
+    rect(mut p, x - 20, y, 40, 1, 0xebb762, 190)
+    rect(mut p, x - 20, y + 5, 40, 1, 0xebb762, 130)
+    rect(mut p, x - 21, y + 1, 1, 4, 0xebb762, 190)
+    rect(mut p, x + 20, y + 1, 1, 4, 0xebb762, 190)
+    rect(mut p, x - 18, y + 2, fill, 2, 0xe3364f, 255)
+    rect(mut p, x - 18, y + 2, fill, 1, 0xff8f8c, 255)
+}

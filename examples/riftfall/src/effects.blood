@@ -1,0 +1,417 @@
+namespace riftfall
+
+const FX_IVORY: u32 = 0xfff3cf
+const FX_GOLD: u32 = 0xffb63d
+const FX_EMBER: u32 = 0xe2511f
+const FX_TEAL: u32 = 0x52eced
+const FX_DEEP: u32 = 0x1494a8
+const FX_VIOLET: u32 = 0xb46cff
+
+// Turns are 4096 to a circle, clockwise from east. Ages are 256 to a tick.
+// Levels are signed 0..256 brightness and become opacity only when drawn.
+fn strikes(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, sub: u32) {
+    let part = sub.to_i32()
+    if s[DASH] > 0 { dash_ribbon(s, mut p, x, y, part) }
+    if s[NOVA] > 0 { lantern_nova(s, mut p, part) }
+    if s[SWORD] > 0 { sword_arc(s, mut p, x, y, part) }
+}
+
+// AX/AY is the impact centre for every pattern. The bright rim is the exact radius.
+fn hazard(s: [u32], u: u64, mut p: [u32], sub: u32) {
+    let size = danger(s, u).to_i32()
+    if size < 2 { return }
+    let part = sub.to_i32()
+    if s[u + WIND] > 0 { threat_warning(s, u, mut p, size, part) }
+    if s[u + EXPLODE] > 0 { threat_burst(s, u, mut p, size, part) }
+}
+
+fn shatter(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, sub: u32) {
+    let kind = if s[u + KIND] < 5 { s[u + KIND].to_u64() } else { 4u64 }
+    let lift = [20i32, 24, 40, 74, 8][kind]
+    let seed = (u % 4096).to_u32() * 37 + (s[u + LIFE] % 997) * 11
+    let crowded = s[BREACH] == 1 || kind == 4
+    let part = sub.to_i32()
+    if s[u + FADE] > 0 {
+        let left = std.num.clamp(s[u + FADE].to_i32() * 256 - part, 0, 5120)
+        let count = if crowded { 3u32 } else { [11u32, 10, 16, 28, 3][kind] }
+        death_shards(mut p, x, y, lift, seed, count, left, crowded)
+    }
+    if s[u + RED] > 0 {
+        let left = std.num.clamp(s[u + RED].to_i32() * 256 - part, 0, 2048)
+        hit_sparks(mut p, x, y - lift, seed, left, crowded)
+    }
+}
+
+priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+    let age = tick_age(s[SWORD], 12, part)
+    let round = s[COMBO] == 3 || s[BLADE_DIR] >= 8
+    let eighth = if s[BLADE_DIR] < 8 { s[BLADE_DIR] } else { s[FACING] }
+    let aim = eighth.to_i32() * 512
+    let back = 1792 - std.num.clamp(age, 0, 1792)
+    let ease = 1024 - back * back / 3136
+    let late = std.num.clamp(age - 768, 0, 2304)
+    let span: i32 = if round { 4608 } else { 1600 }
+    let sign = if round { 1i32 } else if s[COMBO] == 2 { -1i32 } else { 1i32 }
+    let start = if round { aim - 512 } else { aim - sign * 800 }
+    let head = start + sign * (span * ease / 1024)
+    let tail = start + sign * (span * late / 3072)
+    let level = if age < 1536 { 256 } else { (3072 - age) / 6 }
+    let range = reach(s).to_i32()
+    let size = range * (768 + ease / 4) / 1024
+    let width = size / 4 + if round { 10 } else { 4 }
+    let steps: i32 = if round { 48 } else { 26 }
+    let cy = y - 20
+    if round {
+        let shock = range * ease / 1024
+        disc(mut p, x, y, shock, shock * 5 / 8, FX_GOLD, fx_alpha(level / 9))
+        hoop(mut p, x, y, shock, shock * 5 / 8, FX_GOLD, fx_alpha(level * 3 / 4))
+        hoop(mut p, x, y, shock * 7 / 8, shock * 35 / 64, FX_EMBER, fx_alpha(level / 2))
+    }
+    ribbon_arc(mut p, x, cy, tail, head, steps, size + 3, width + 10, FX_EMBER, level * 5 / 8, true)
+    ribbon_arc(mut p, x, cy, tail, head, steps, size, width, FX_GOLD, level * 7 / 8, true)
+    ribbon_arc(mut p, x, cy, tail, head, steps, size - 1, width * 2 / 5, FX_IVORY, level, true)
+
+    let count: u32 = if round { 22 } else { 11 }
+    let drop = (age / 64) * (age / 64) / 128
+    for n in 0..count {
+        let mark = (n * 1024 / count).to_i32()
+        if mark > ease { continue }
+        let turn = start + sign * (span * mark / 1024)
+        let far = size - 8 + (ease - mark) / 28 + age / 110 + (n * 7 % 5).to_i32()
+        let (ax, ay) = ground_spot(x, cy, turn, far)
+        let (bx, by) = ground_spot(x, cy, turn + sign * 60, far + 5 + level / 32)
+        let rgb = if n % 3 == 0 { FX_EMBER } else { FX_GOLD }
+        line(mut p, ax, ay + drop, bx, by + drop, rgb, fx_alpha(level))
+        rect(mut p, bx - 1, by + drop - 1, 2, 2, FX_IVORY, fx_alpha(level))
+    }
+
+    let (hx, hy) = ground_spot(x, cy, head, size - 5)
+    halo(mut p, hx, hy, if round { 34 } else { 24 }, FX_GOLD, fx_alpha(level * 5 / 8))
+    let glint = 2 + back / 180
+    line(mut p, hx - glint, hy, hx + glint, hy, FX_IVORY, fx_alpha(level))
+    line(mut p, hx, hy - glint, hx, hy + glint, FX_IVORY, fx_alpha(level))
+}
+
+priv fn lantern_nova(s: [u32], mut p: [u32], part: i32) {
+    let age = tick_age(s[NOVA], 24, part)
+    let cx = s[NX].to_i32()
+    let cy = floor_y(s[NY])
+    let full = 180 + 25 * s[UP + SUN].to_i32()
+    let back = 3584 - std.num.clamp(age, 0, 3584)
+    let ease = 1024 - back * back / 12544
+    let r = full * ease / 1024
+    let level = if age < 2560 { 256 } else { (6144 - age) / 14 }
+    disc(mut p, cx, cy, r, r * 5 / 8, FX_DEEP, fx_alpha(level / 5))
+    hoop(mut p, cx, cy, full, full * 5 / 8, FX_TEAL, fx_alpha(level / 2))
+
+    for n in 0..20u32 {
+        let long = n % 2 == 0
+        let inner = if long { r / 4 } else { r / 2 }
+        let outer = if long { r * 15 / 16 } else { r * 7 / 8 }
+        let rgb = if n % 4 == 0 { FX_GOLD } else { FX_TEAL }
+        let turn = (n * 4096 / 20).to_i32() + 100
+        ray_shard(mut p, cx, cy, turn, inner, outer, if long { 4 } else { 2 }, rgb, level / 2)
+    }
+
+    let breadth = 12 + (1024 - ease) / 28
+    ribbon_arc(mut p, cx, cy, 0, 4096, 64, r, breadth + 14, FX_DEEP, level / 2, false)
+    ribbon_arc(mut p, cx, cy, 0, 4096, 64, r, breadth, FX_TEAL, level * 5 / 8, false)
+    ribbon_arc(mut p, cx, cy, 0, 4096, 64, r, 5, FX_IVORY, level * 7 / 8, false)
+
+    if r > 60 {
+        let band = r * 3 / 4
+        hoop(mut p, cx, cy, band, band * 5 / 8, FX_GOLD, fx_alpha(level * 3 / 4))
+        for n in 0..8u32 {
+            let turn = (n * 512).to_i32() + age / 12
+            ray_shard(mut p, cx, cy, turn, band - 18, band + 18, 11, FX_GOLD, level * 7 / 8)
+            ray_shard(mut p, cx, cy, turn, band - 13, band + 13, 8, FX_DEEP, level)
+            ray_shard(mut p, cx, cy, turn, band - 6, band + 6, 4, FX_IVORY, level)
+        }
+    }
+
+    for n in 0..16u32 {
+        let turn = (n * 256 + n * 89 % 200).to_i32()
+        let (mx, my) = ground_spot(cx, cy, turn, r - 6 - (n % 3).to_i32() * 14)
+        let top = my - age / 90 - (n % 4).to_i32() * 3
+        line(mut p, mx, top, mx, top + 6, FX_TEAL, fx_alpha(level * 3 / 4))
+        rect(mut p, mx - 1, top - 1, 2, 2, FX_IVORY, fx_alpha(level))
+    }
+
+    if age < 3072 {
+        let burn = (3072 - age) / 12
+        let w = 2 + burn / 32
+        halo(mut p, cx, cy - 24, 60, FX_TEAL, fx_alpha(burn))
+        trace_quad(mut p, cx, cy - 130, cx + w, cy - 30, cx, cy + 8, cx - w, cy - 30, FX_IVORY, burn * 3 / 4)
+    }
+}
+
+priv fn dash_ribbon(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+    let ox = s[X0].to_i32()
+    let oy = floor_y(s[Y0])
+    let dx = x - ox
+    let dy = y - oy
+    let far = rough_length(dx, dy)
+    if far < 10 { return }
+    let level = std.num.clamp((s[DASH].to_i32() * 256 - part) / 6, 0, 220)
+    let rgb = if s[UP + TRAIL] > 0 { FX_EMBER } else { FX_TEAL }
+    let ring = 14 + (220 - level) / 8
+    hoop(mut p, ox, oy, ring, ring * 5 / 8, rgb, fx_alpha(level))
+    for lane in 0..3u32 {
+        let lift = 12 + lane.to_i32() * 17
+        let half = 9 - lane.to_i32() * 2
+        let wx = (0 - dy) * half / far
+        let wy = dx * half / far
+        let h = y - lift
+        trace_quad(mut p, ox, oy - lift, x + wx, h + wy, x + dx * 8 / far, h + dy * 8 / far, x - wx, h - wy, rgb, level / 2)
+        line(mut p, ox + dx / 4, oy + dy / 4 - lift, x, h, FX_IVORY, fx_alpha(level * 3 / 4))
+    }
+    for n in 0..8u32 {
+        let k = n.to_i32() * 30 + 16
+        let drift = (n * 37 % 41).to_i32()
+        gem_chip(mut p, ox + dx * k / 256, oy + dy * k / 256 - 8 - drift, 1 + k / 90, FX_IVORY, level * k / 256)
+    }
+}
+
+priv fn threat_warning(s: [u32], u: u64, mut p: [u32], size: i32, part: i32) {
+    let cx = s[u + AX].to_i32()
+    let cy = floor_y(s[u + AY])
+    let total = std.num.clamp(warning(s, u).to_i32(), 1, 100000)
+    let left = s[u + WIND].to_i32() * 256 - part
+    let t = 256 - std.num.clamp(left / total, 0, 256)
+    let ry = size * 5 / 8
+    let grow = size * t / 256
+    let style = s[u + PATTERN]
+    let rgb = threat_color(style)
+    if s[BREACH] == 1 || s[u + KIND] == 4 {
+        hoop(mut p, cx, cy, size, ry, rgb, 190)
+        hoop(mut p, cx, cy, grow, grow * 5 / 8, rgb, 120)
+        return
+    }
+    if style == 2 { charge_route(s, u, mut p, cx, cy, size, rgb, t) }
+    disc(mut p, cx, cy, size, ry, rgb, fx_alpha(26 + t / 8))
+    disc(mut p, cx, cy, grow, grow * 5 / 8, rgb, fx_alpha(34 + t / 5))
+
+    if style == 1 {
+        let outer = size - size * 5 * t / 2048
+        for n in 0..4u32 {
+            let turn = (n * 1024 + 512).to_i32()
+            ray_shard(mut p, cx, cy, turn, outer - size / 4, outer, 6, FX_IVORY, 110 + t / 2)
+        }
+        gem_chip(mut p, cx, cy, 3 + t / 64, FX_IVORY, 120 + t / 2)
+    } else if style == 2 {
+        for n in 0..6u32 {
+            let turn = (n * 4096 / 6).to_i32() + t * 2
+            ray_shard(mut p, cx, cy, turn, size * 5 / 8, size - 1, 7, rgb, 130 + t / 3)
+        }
+    } else if style == 3 {
+        for n in 0..8u32 {
+            ray_shard(mut p, cx, cy, (n * 512 + 256).to_i32(), size / 5, size * 7 / 8, 4, rgb, 60 + t / 4)
+        }
+        for n in 0..3u32 {
+            let ripple = size * ((t * 2 + n.to_i32() * 85) % 256) / 256
+            hoop(mut p, cx, cy, ripple, ripple * 5 / 8, FX_IVORY, 110)
+        }
+    } else {
+        for n in 0..3u32 {
+            let turn = (n * 1365).to_i32() + t * 4
+            ribbon_arc(mut p, cx, cy, turn, turn + 960, 12, size * 7 / 8, size / 7, rgb, 120 + t / 3, true)
+        }
+    }
+
+    let rim = if t > 200 { FX_IVORY } else { rgb }
+    hoop(mut p, cx, cy, grow, grow * 5 / 8, FX_IVORY, fx_alpha(80 + t / 3))
+    hoop(mut p, cx, cy, size + 1, ry + 1, 0x16091f, 170)
+    hoop(mut p, cx, cy, size - 1, ry - 1, rgb, 150)
+    hoop(mut p, cx, cy, size, ry, rim, 250)
+}
+
+priv fn charge_route(s: [u32], u: u64, mut p: [u32], cx: i32, cy: i32, size: i32, rgb: u32, t: i32) {
+    let ex = s[u + EX].to_i32()
+    let ey = floor_y(s[u + EY])
+    let dx = cx - ex
+    let dy = cy - ey
+    let far = rough_length(dx, dy)
+    if far < 12 { return }
+    let half = std.num.clamp(size / 3, 6, 22)
+    let wx = (0 - dy) * half / far
+    let wy = dx * half * 5 / (far * 8)
+    trace_quad(mut p, ex + wx, ey + wy, cx + wx, cy + wy, cx - wx, cy - wy, ex - wx, ey - wy, rgb, 34 + t / 6)
+    line(mut p, ex + wx, ey + wy, cx + wx, cy + wy, rgb, 190)
+    line(mut p, ex - wx, ey - wy, cx - wx, cy - wy, rgb, 190)
+    for n in 0..5u32 {
+        let k = (n.to_i32() * 51 + t) % 256
+        let px = ex + dx * k / 256
+        let py = ey + dy * k / 256
+        let bx = px - dx * 10 / far
+        let by = py - dy * 10 / far
+        for row in 0..2u32 {
+            let h = row.to_i32()
+            line(mut p, bx + wx * 2 / 3, by + wy * 2 / 3 + h, px, py + h, FX_IVORY, fx_alpha(80 + k / 2))
+            line(mut p, bx - wx * 2 / 3, by - wy * 2 / 3 + h, px, py + h, FX_IVORY, fx_alpha(80 + k / 2))
+        }
+    }
+}
+
+priv fn threat_burst(s: [u32], u: u64, mut p: [u32], size: i32, part: i32) {
+    let cx = s[u + AX].to_i32()
+    let cy = floor_y(s[u + AY])
+    let age = tick_age(s[u + EXPLODE], 12, part)
+    let back = 3072 - age
+    let ease = 1024 - back * back / 9216
+    let level = back / 12
+    let r = size * (384 + ease * 5 / 8) / 1024
+    let rgb = threat_color(s[u + PATTERN])
+    if s[BREACH] == 1 || s[u + KIND] == 4 {
+        hoop(mut p, cx, cy, r, r * 5 / 8, rgb, fx_alpha(level * 3 / 4))
+        return
+    }
+    disc(mut p, cx, cy, size, size * 5 / 8, rgb, fx_alpha(level / 4))
+    for n in 0..10u32 {
+        let tint = if n % 2 == 0 { FX_IVORY } else { rgb }
+        let turn = (n * 4096 / 10).to_i32() + 130
+        ray_shard(mut p, cx, cy, turn, r / 2, r * 15 / 16, 5, tint, level * 3 / 4)
+    }
+    ribbon_arc(mut p, cx, cy, 0, 4096, 40, r, 4 + size * level / 1280, rgb, level * 5 / 8, false)
+    ribbon_arc(mut p, cx, cy, 0, 4096, 40, r, 3, FX_IVORY, level * 7 / 8, false)
+    hoop(mut p, cx, cy, size, size * 5 / 8, rgb, fx_alpha(level))
+    if age < 1536 {
+        halo(mut p, cx, cy - 6, std.num.clamp(size, 12, 56), rgb, fx_alpha((1536 - age) / 7))
+    }
+}
+
+priv fn hit_sparks(mut p: [u32], x: i32, y: i32, seed: u32, left: i32, crowded: bool) {
+    let out = (2048 - left) / 64
+    let level = left / 8
+    let count: u32 = if crowded { 2 } else { 8 }
+    for n in 0..count {
+        let turn = ((seed * 97 + n * 4096 / count + n * 61) % 4096).to_i32()
+        let near = 5 + out * (3 + (n % 3).to_i32()) / 4
+        let (ax, ay) = ground_spot(x, y, turn, near)
+        let (bx, by) = ground_spot(x, y, turn, near + 3 + level / 28)
+        let fall = out * out / 90
+        line(mut p, ax, ay + fall, bx, by + fall, if n % 3 == 0 { FX_IVORY } else { FX_GOLD }, fx_alpha(level))
+    }
+    if crowded { return }
+    let star = level / 20
+    halo(mut p, x, y, 16, FX_GOLD, fx_alpha(level * 5 / 8))
+    line(mut p, x - star, y, x + star, y, FX_IVORY, fx_alpha(level))
+    line(mut p, x, y - star, x, y + star, FX_IVORY, fx_alpha(level))
+}
+
+priv fn death_shards(mut p: [u32], x: i32, y: i32, lift: i32, seed: u32, count: u32, left: i32, crowded: bool) {
+    let out = 5120 - left
+    let level = left / 20
+    let rise = out / 150
+    let fall = (out / 64) * (out / 64) / 100
+    for n in 0..count {
+        let turn = ((seed + n * 659) % 4096).to_i32()
+        let speed = (10 + (seed / 7 + n * 13) % 23).to_i32()
+        let (px, py) = ground_spot(x, y - lift, turn, lift / 3 + speed * out / 2560)
+        let drop = py - rise + fall
+        let at = if drop > y + 6 { y + 6 } else { drop }
+        let rgb = if n % 4 == 0 { FX_IVORY } else if n % 4 == 1 { 0xff5fae } else { FX_VIOLET }
+        if crowded {
+            rect(mut p, px, at, 2, 2, rgb, fx_alpha(level))
+        } else {
+            gem_chip(mut p, px, at, 2 + ((n * 5 + seed) % 4).to_i32() * level / 256, rgb, level)
+        }
+    }
+    if crowded { return }
+    let ring = lift / 2 + out / 90
+    hoop(mut p, x, y, ring, ring * 5 / 8, FX_VIOLET, fx_alpha(level / 2))
+    if lift > 60 { halo(mut p, x, y - lift, 60, FX_VIOLET, fx_alpha(level * 3 / 4)) }
+}
+
+priv fn threat_color(style: u32) -> u32 {
+    if style == 1 { FX_VIOLET } else if style == 2 { 0xff8a3d } else if style == 3 { 0xe04dff } else { 0xff4f9a }
+}
+
+priv fn fx_alpha(level: i32) -> u32 { std.num.clamp(level, 0, 255).to_u32() }
+
+priv fn tick_age(left: u32, total: i32, part: i32) -> i32 {
+    std.num.clamp((total - left.to_i32()) * 256 + part, 0, total * 256)
+}
+
+priv fn rough_length(dx: i32, dy: i32) -> i32 {
+    let w = if dx < 0 { 0 - dx } else { dx }
+    let h = if dy < 0 { 0 - dy } else { dy }
+    if w > h { w + h * 3 / 8 } else { h + w * 3 / 8 }
+}
+
+// Blend neighbouring orbit steps so slow rotation glides instead of ticking.
+priv fn ground_spot(cx: i32, cy: i32, turn: i32, radius: i32) -> (i32, i32) {
+    let full = (turn + 8192) % 4096
+    let step = full / 16
+    let part = full % 16
+    let (ax, ay) = orbit(step, radius * 4)
+    let (bx, by) = orbit((step + 1) % 256, radius * 4)
+    (cx + (ax * (16 - part) + bx * part) / 64, cy + (ay * (16 - part) + by * part) * 5 / 512)
+}
+
+// A band inside radius. Tapered bands swell from a faint tail and close to a point.
+priv fn ribbon_arc(mut p: [u32], cx: i32, cy: i32, first: i32, last: i32, steps: i32, radius: i32, width: i32, rgb: u32, level: i32, taper: bool) {
+    if radius < 2 || level < 1 { return }
+    let i: i32 = 0
+    while i < steps {
+        let t0 = i * 256 / steps
+        let t1 = (i + 1) * 256 / steps
+        let a0 = first + (last - first) * t0 / 256
+        let a1 = first + (last - first) * t1 / 256
+        let w0 = if taper { blade_width(width, t0) } else { width }
+        let w1 = if taper { blade_width(width, t1) } else { width }
+        let (ax, ay) = ground_spot(cx, cy, a0, radius)
+        let (bx, by) = ground_spot(cx, cy, a1, radius)
+        let (dx, dy) = ground_spot(cx, cy, a1, std.num.clamp(radius - w1, 0, radius))
+        let (ex, ey) = ground_spot(cx, cy, a0, std.num.clamp(radius - w0, 0, radius))
+        let glow = if taper { level * (t1 + 24) / 280 } else { level }
+        trace_quad(mut p, ax, ay, bx, by, dx, dy, ex, ey, rgb, glow)
+        i += 1
+    }
+}
+
+priv fn blade_width(width: i32, t: i32) -> i32 {
+    if t < 200 { width * t / 200 } else { width * (256 - t) / 56 }
+}
+
+// A ground-plane diamond pointing outward. Size is half its breadth in pixels.
+priv fn ray_shard(mut p: [u32], cx: i32, cy: i32, turn: i32, inner: i32, outer: i32, size: i32, rgb: u32, level: i32) {
+    if outer < 4 || outer <= inner { return }
+    let near = if inner < 0 { 0 } else { inner }
+    let mid = (near + outer) / 2
+    let half = std.num.clamp(size * 652 / mid, 0, 400)
+    let (ax, ay) = ground_spot(cx, cy, turn, near)
+    let (bx, by) = ground_spot(cx, cy, turn - half, mid)
+    let (dx, dy) = ground_spot(cx, cy, turn, outer)
+    let (ex, ey) = ground_spot(cx, cy, turn + half, mid)
+    trace_quad(mut p, ax, ay, bx, by, dx, dy, ex, ey, rgb, level)
+}
+
+priv fn gem_chip(mut p: [u32], x: i32, y: i32, size: i32, rgb: u32, level: i32) {
+    trace_quad(mut p, x, y - size - 1, x + size, y, x, y + size + 1, x - size, y, rgb, level)
+}
+
+// Convex fill. Half-open spans let neighbours share an edge with no seam or double blend.
+priv fn trace_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+    if level < 1 { return }
+    let alpha = fx_alpha(level)
+    let row = std.num.clamp(lesser(lesser(ay, by), lesser(cy, dy)), 0, 540)
+    let stop = std.num.clamp(greater(greater(ay, by), greater(cy, dy)), 0, 540)
+    while row < stop {
+        let (l0, r0) = edge_span(ax, ay, bx, by, row, 99999, -99999)
+        let (l1, r1) = edge_span(bx, by, cx, cy, row, l0, r0)
+        let (l2, r2) = edge_span(cx, cy, dx, dy, row, l1, r1)
+        let (l3, r3) = edge_span(dx, dy, ax, ay, row, l2, r2)
+        if r3 > l3 { rect(mut p, l3, row, r3 - l3, 1, rgb, alpha) }
+        row += 1
+    }
+}
+
+priv fn edge_span(x0: i32, y0: i32, x1: i32, y1: i32, row: i32, low: i32, high: i32) -> (i32, i32) {
+    if (y0 <= row) == (y1 <= row) { return (low, high) }
+    let x = if y0 < y1 { x0 + (x1 - x0) * (row - y0) / (y1 - y0) } else { x1 + (x0 - x1) * (row - y1) / (y0 - y1) }
+    (lesser(low, x), greater(high, x))
+}
+
+priv fn lesser(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+
+priv fn greater(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
