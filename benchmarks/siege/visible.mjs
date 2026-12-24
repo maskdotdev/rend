@@ -1,0 +1,118 @@
+// Count real canvas submissions in an unmodified export. The page owns its
+// display clock. This probe never asks the browser to run an extra frame.
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { root } from "../../tools/siege/build.mjs"
+
+export async function measureBrowser(name, ready, tour, reference) {
+  const require = createRequire(import.meta.url)
+  const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
+  const browser = await playwright[name].launch({ headless: false })
+  try {
+    const p = await browser.newPage({ viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1 })
+    const errors = []
+    p.on("pageerror", e => errors.push(e.message))
+    p.on("request", r => { if (r.url().startsWith("http")) errors.push(r.url()) })
+    await p.bringToFront()
+    await p.mouse.move(1, 1)
+    await p.addInitScript(observe)
+    const open = async path => {
+      await p.goto(pathToFileURL(path).href)
+      await p.waitForFunction(() => window.submitted.length, null, { timeout: 15000 })
+      assert.ok(await p.evaluate(() => document.hasFocus() && document.visibilityState === "visible"),
+        "The game needs a visible, focused window")
+    }
+    await open(ready)
+    // Measure callback pacing separately while the game is idle.
+    const idle = await p.evaluate(() => new Promise(resolve => {
+      let n = 0
+      requestAnimationFrame(start => {
+        function count(now) {
+          n++
+          if (now - start >= 1500) resolve(n * 1000 / (now - start))
+          else requestAnimationFrame(count)
+        }
+        requestAnimationFrame(count)
+      })
+    }))
+    assert.ok(!await p.evaluate(() => window.interrupted), "The window lost focus during the idle measurement")
+    const result = { name, version: browser.version(), idle_refresh_hz: round(idle) }
+    for (const mode of ["normal", "smooth"]) {
+      console.error("Playing the " + mode + " tour in " + name + ". Keep its window in focus for one minute.")
+      await open(tour)
+      if (mode === "smooth") {
+        await p.keyboard.press("f")
+        assert.match(await p.title(), /Smooth$/)
+      }
+      const bytes = await p.evaluate(() => window.battle().buffer.byteLength)
+      await p.waitForFunction(() => window.finished || window.interrupted, null, { polling: 200, timeout: 90000 })
+      assert.deepEqual(errors, [])
+      assert.ok(!await p.evaluate(() => window.interrupted), "The window lost focus. Repeat the run.")
+      const { frame, memory, times } = await p.evaluate(readResult)
+      assert.deepEqual(frame, reference, mode + " tour differed from the Mac")
+      assert.equal(memory, bytes, "Wasm memory grew")
+      await p.waitForTimeout(600)
+      assert.equal(await p.evaluate(() => window.submitted.length), times.length, "redraw after the result")
+      result[mode] = { ...statistics(times), wasm_linear_bytes: bytes, frame }
+    }
+    assert.deepEqual(errors, [])
+    return result
+  } finally {
+    await browser.close()
+  }
+}
+
+function observe() {
+  const instantiate = WebAssembly.instantiate
+  WebAssembly.instantiate = async (module, imports) => {
+    const { exports } = await instantiate(module, imports)
+    return { exports: {
+      ...exports,
+      siege_reset(seed, at, length) {
+        window.battle = () => new Uint32Array(exports.memory.buffer, at, length)
+        return exports.siege_reset(seed, at, length)
+      },
+    } }
+  }
+  const ctx = CanvasRenderingContext2D.prototype
+  const submit = ctx.putImageData
+  window.submitted = []
+  ctx.putImageData = function (...args) {
+    const result = submit.apply(this, args)
+    const state = window.battle()
+    window.submitted.push([performance.now(), state[2]])
+    if (state[3]) window.finished = true
+    return result
+  }
+  const stop = () => { window.interrupted = true }
+  window.addEventListener("blur", stop)
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop() })
+}
+
+async function readResult() {
+  const hash = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))
+    .map(n => n.toString(16).padStart(2, "0")).join("")
+  const s = window.battle()
+  const canvas = document.querySelector("canvas")
+  const picture = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
+  return { frame: { state: await hash(s), pixels: await hash(picture.data), tick: s[2], gate: s[4], kills: s[5] },
+    memory: s.buffer.byteLength, times: window.submitted }
+}
+
+const round = n => Number(n.toFixed(3))
+function statistics(times) {
+  // Count all writes. Allow half a second at either end for the opening
+  // and the result when computing cadence and inter-frame percentiles.
+  const active = times.filter(([, tick]) => tick >= 30 && tick < 3570).map(([time]) => time)
+  assert.ok(active.length > 1 && active.at(-1) > active[0])
+  const intervals = active.slice(1).map((x, i) => x - active[i]).sort((a, b) => a - b)
+  const percentile = p => round(intervals[Math.ceil(p * intervals.length) - 1])
+  return {
+    submissions: times.length, wall_ms: round(times.at(-1)[0] - times[0][0]),
+    canvas_submissions_per_second: round(intervals.length * 1000 / (active.at(-1) - active[0])),
+    p50_interval_ms: percentile(.5), p95_interval_ms: percentile(.95), p99_interval_ms: percentile(.99),
+    max_interval_ms: percentile(1),
+  }
+}
