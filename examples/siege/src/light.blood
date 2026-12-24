@@ -184,12 +184,6 @@ priv fn light_params(light: LightFrame, x: i32, y: i32, bgra: bool) -> [u32; 6] 
     [red, green, blue, glow_r, glow_g, glow_b]
 }
 
-priv fn light_palette(light: LightFrame, source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
-    let p = light_params(light, x, y, bgra)
-    let luma_0 = if bgra { 29u32 } else { 77u32 }
-    shade_palette(source, mut dest, [p[0], p[1], p[2]], [p[3], p[4], p[5]], luma_0)
-}
-
 // Eight fractional bits. Above 192 compress highlights by four before
 // capping at 240. The two straight lines meet at 192, so min works for
 // the whole range. Each input is bounded by 2 * 255 * 1023.
@@ -201,26 +195,27 @@ fn shade_four(input: simd<u32, 4>) -> simd<u32, 4> {
     c.min(top).min(std.simd.u32x4.splat(240))
 }
 
-// Four colors per pass, with the same luma calculation in both channel orders.
+// Shade the three palette planes without unpacking to RGBA and back.
+// The first plane is red in Wasm and blue on Mac.
 @inline(always)
 @overflow(wrap)
-priv fn shade_palette(source: [u32], mut dest: [u32], gain: [u32; 3], glow: [u32; 3], luma_0: u32) {
-    let mask = std.simd.u32x4.splat(255)
-    let eight = std.simd.u32x4.splat(8)
-    let sixteen = std.simd.u32x4.splat(16)
-    for j in 0..4u64 {
-        let c = std.simd.u32x4.load_slice(source, j * 4)
-        let c0 = c & mask
-        let c1 = (c >> eight) & mask
-        let c2 = (c >> sixteen) & mask
-        let luma = (c0 * std.simd.u32x4.splat(luma_0) + c1 * std.simd.u32x4.splat(150)
-            + c2 * std.simd.u32x4.splat(106 - luma_0)) >> eight
-        let d0 = shade_four(c0 * std.simd.u32x4.splat(gain[0]) + luma * std.simd.u32x4.splat(glow[0]))
-        let d1 = shade_four(c1 * std.simd.u32x4.splat(gain[1]) + luma * std.simd.u32x4.splat(glow[1]))
-        let d2 = shade_four(c2 * std.simd.u32x4.splat(gain[2]) + luma * std.simd.u32x4.splat(glow[2]))
-        let out = std.simd.u32x4.splat(0xff000000) | (d2 << sixteen) | (d1 << eight) | d0
-        out.store_slice(mut dest, j * 4)
+priv fn light_planes(first: simd<u32, 4>, green: simd<u32, 4>, last: simd<u32, 4>,
+    gain: [u32; 6], bgra: bool) -> (simd<u32, 4>, simd<u32, 4>, simd<u32, 4>) {
+    let w = if bgra { 29u32 } else { 77u32 }
+    let lit0 = lanes(0)
+    let lit1 = lanes(0)
+    let lit2 = lanes(0)
+    for j in 0..4u32 {
+        let shift = lanes(j * 8)
+        let a = (first >> shift) & lanes(255)
+        let b = (green >> shift) & lanes(255)
+        let c = (last >> shift) & lanes(255)
+        let luma = (a * lanes(w) + b * lanes(150) + c * lanes(106 - w)) >> lanes(8)
+        lit0 |= shade_four(a * lanes(gain[0]) + luma * lanes(gain[3])) << shift
+        lit1 |= shade_four(b * lanes(gain[1]) + luma * lanes(gain[4])) << shift
+        lit2 |= shade_four(c * lanes(gain[2]) + luma * lanes(gain[5])) << shift
     }
+    (lit0, lit1, lit2)
 }
 
 // Reignite the painted sconces at their world coordinates. Sparks and

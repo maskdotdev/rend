@@ -1,5 +1,64 @@
 namespace siege
 
+priv fn read_ground_tile(art: [u32], tile: u64, mut source: [u32]) {
+    terrain_palette(art, tile, 0, mut source)
+}
+
+// Independent scalar oracle. Above 192 the shader retains a quarter of
+// the remaining intensity, and the brightest possible channel is 240.
+priv fn tile_channel(base: u32, luma: u32, gain: u32, glow: u32) -> u32 {
+    let value = (base * gain + luma * glow + 128) / 256
+    if value <= 192 { value } else { std.num.min(240, 192 + (value - 192) / 4) }
+}
+
+@tag("campaign")
+test "packed terrain paints every nibble in order and leaves adjacent tiles alone" (seed: u64) {
+    let data: [u32; 44] = [0; 44]
+    let dice = seed & 0xffffffff
+    for i in 0..44u64 {
+        dice = (1664525 * dice + 1013904223) & 0xffffffff
+        data[i] = dice.to_u32()
+    }
+    let codes = data[12..44]
+    let gains = [310u32, 211, 95, 400, 61, 95]
+    let span: u64 = 15 * 1536 + 16
+    let screen = Vec.with_capacity<u32>(span + 2)
+    for _ in 0..span + 2 { screen.push(7) }
+    // Exercise unlit, RGBA and BGRA. Use different weights so a swapped
+    // plane or a mistaken packing order is visible for every palette.
+    for mode in 0..3u32 {
+        let a = std.simd.u32x4.load_slice(data, 0)
+        let b = std.simd.u32x4.load_slice(data, 4)
+        let c = std.simd.u32x4.load_slice(data, 8)
+        if mode == 0 {
+            ground_tile(a, b, c, codes, mut screen[1..1 + span])
+        } else {
+            let (x, y, z) = light_planes(a, b, c, gains, mode == 2)
+            ground_tile(x, y, z, codes, mut screen[1..1 + span])
+        }
+        for row in 0..16u64 {
+            let at = 1 + row * 1536
+            assert screen[at - 1] == 7 && screen[at + 16] == 7
+            for col in 0..16u64 {
+                let index = (codes[row * 2 + col / 8] >> (4 * (col % 8).to_u32())) & 15
+                let plane = (index % 4).to_u64()
+                let shift = 8 * (index / 4)
+                let x = (data[plane] >> shift) & 255
+                let y = (data[plane + 4] >> shift) & 255
+                let z = (data[plane + 8] >> shift) & 255
+                if mode != 0 {
+                    let w = if mode == 2 { 29u32 } else { 77u32 }
+                    let grey = (x * w + y * 150 + z * (106 - w)) / 256
+                    x = tile_channel(x, grey, gains[0], gains[3])
+                    y = tile_channel(y, grey, gains[1], gains[4])
+                    z = tile_channel(z, grey, gains[2], gains[5])
+                }
+                assert screen[at + col] == (0xff000000 | x | (y << 8) | (z << 16))
+            }
+        }
+    }
+}
+
 // A synthetic packed field. Each sprite scanline has a different color,
 // the ground is dark, and every overlay row is a single transparent run.
 fn test_field() -> Vec<u32> {

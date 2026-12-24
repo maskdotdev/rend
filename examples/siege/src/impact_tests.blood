@@ -269,3 +269,23 @@ test "a moving light falls off exactly across both sides of its center" {
         light_near(x, y, cx.to_u32(), cy.to_u32(), radius.to_u32()) == (level * level / 4096).to_u32()
     }
 }
+
+// Pack the test colors into a single tile, then read the shader output
+// through the close-up palette decoder in the same channel order.
+priv fn light_palette(light: LightFrame, source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
+    let tile: [u32; 22] = [0; 22]
+    let planes = GROUND_COLORS
+    for id in 0..16u64 {
+        for ch in 0..3u64 {
+            let channel = (source[id] >> (8 * ch.to_u32())) & 255
+            tile[planes + ch * 4 + id % 4] |= channel << (8 * (id.to_u32() / 4))
+        }
+    }
+    let p = light_params(light, x, y, bgra)
+    let (a, b, c) = light_planes(std.simd.u32x4.load_slice(tile, planes),
+        std.simd.u32x4.load_slice(tile, planes + 4), std.simd.u32x4.load_slice(tile, planes + 8), p, bgra)
+    a.store_slice(mut tile, planes)
+    b.store_slice(mut tile, planes + 4)
+    c.store_slice(mut tile, planes + 8)
+    read_ground_tile(tile, 0, mut dest)
+}

@@ -56,12 +56,6 @@ fn prepare_indices(mut codes: [u32]) {
     }
 }
 
-// Restore alpha in registers for the one tile about to be shaded.
-@inline(always)
-fn read_ground_tile(art: [u32], tile: u64, mut source: [u32]) {
-    terrain_palette(art, tile, 0, mut source)
-}
-
 // The ground is opaque. At close range the unused alpha byte holds
 // luminance, so each sample needs only one lookup for color and light.
 @inline(always)
@@ -71,19 +65,19 @@ priv fn terrain_palette(art: [u32], tile: u64, weight: u32, mut source: [u32]) {
     let first = std.simd.u32x4.load_slice(art, p)
     let green = std.simd.u32x4.load_slice(art, p + 4)
     let last = std.simd.u32x4.load_slice(art, p + 8)
-    let mask = std.simd.u32x4.splat(255)
+    let mask = lanes(255)
     for i in 0..4u64 {
-        let shift = std.simd.u32x4.splat(i.to_u32() * 8)
+        let shift = lanes(i.to_u32() * 8)
         let a = (first >> shift) & mask
         let b = (green >> shift) & mask
         let c = (last >> shift) & mask
-        let alpha = std.simd.u32x4.splat(0xff000000)
+        let alpha = lanes(0xff000000)
         if weight != 0 {
-            let luma = a * std.simd.u32x4.splat(weight) + b * std.simd.u32x4.splat(150)
-                + c * std.simd.u32x4.splat(106 - weight)
-            alpha = (luma >> std.simd.u32x4.splat(8)) << std.simd.u32x4.splat(24)
+            let luma = a * lanes(weight) + b * lanes(150)
+                + c * lanes(106 - weight)
+            alpha = (luma >> lanes(8)) << lanes(24)
         }
-        let color = alpha | (c << std.simd.u32x4.splat(16)) | (b << std.simd.u32x4.splat(8)) | a
+        let color = alpha | (c << lanes(16)) | (b << lanes(8)) | a
         color.store_slice(mut source, i * 4)
     }
 }
@@ -93,29 +87,101 @@ priv fn terrain_palette(art: [u32], tile: u64, weight: u32, mut source: [u32]) {
 fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
     let lit = is_legion(s) && s[lens(s, UNLIT)] == 0
     let light = light_frame(s, lit)
-    let shades: [u32; 16] = [0; 16]
     let bgra = (art[0] & FIELD_BGRA) != 0
     let indices = art[2].to_u64() + art[3].to_u64()
     for row in 0..54u64 {
         for col in 0..96u64 {
             let tile = row * 96 + col
-            let source: [u32; 16] = [0; 16]
-            read_ground_tile(art, tile, mut source)
+            let p = GROUND_COLORS + 12 * tile
+            let first = std.simd.u32x4.load_slice(art, p)
+            let green = std.simd.u32x4.load_slice(art, p + 4)
+            let last = std.simd.u32x4.load_slice(art, p + 8)
             if lit {
-                light_palette(light, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
+                let gains = light_params(light, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra)
+                let (c0, c1, c2) = light_planes(first, green, last, gains, bgra)
+                first = c0
+                green = c1
+                last = c2
             }
-            let palette = if lit { shades[..] } else { source[..] }
-            for j in 0..16u64 {
-                let line = indices + tile * 32 + j * 2
-                let dest = (row * 16 + j) * 1536 + col * 16
-                ground_line(palette, art[line..line + 2], mut pixels[dest..dest + 16])
-            }
+            let line = indices + tile * 32
+            let dest = row * 16 * 1536 + col * 16
+            ground_tile(first, green, last, art[line..line + 32], mut pixels[dest..dest + 15 * 1536 + 16])
         }
     }
 }
 
-// Check the whole 16-pixel span at the call site. The two index
-// words now address a fixed destination in the wide and close views.
+// Each 16-byte channel table covers all possible indices. A single load
+// brings in two scanlines. Duplicate the code bytes, then keep the low
+// and high nibbles in alternate words. Word k selects pixels k, k+4,
+// k+8, k+12, in the order ground_row needs for its four vector stores.
+@inline(always)
+@overflow(wrap)
+priv fn ground_tile(first: simd<u32, 4>, green: simd<u32, 4>, last: simd<u32, 4>, codes: [u32], mut pixels: [u32]) {
+    let linear = std.simd.u8x16.from_array([0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15])
+    let t0 = std.simd.u8x16.swizzle(ground_bytes(first), linear)
+    let t1 = std.simd.u8x16.swizzle(ground_bytes(green), linear)
+    let t2 = std.simd.u8x16.swizzle(ground_bytes(last), linear)
+    let upper = std.simd.u8x16.from_array([0, 2, 4, 6, 0, 2, 4, 6, 1, 3, 5, 7, 1, 3, 5, 7])
+    let lower = std.simd.u8x16.from_array([8, 10, 12, 14, 8, 10, 12, 14, 9, 11, 13, 15, 9, 11, 13, 15])
+    let even = std.simd.u32x4.from_array([0x0f0f0f0f, 0, 0x0f0f0f0f, 0])
+    let odd = std.simd.u32x4.from_array([0, 0x0f0f0f0f, 0, 0x0f0f0f0f])
+    let four = lanes(4)
+    for pair in 0..8u64 {
+        let both = ground_bytes(std.simd.u32x4.load_slice(codes, pair * 4))
+        let a = ground_words(std.simd.u8x16.swizzle(both, upper))
+        let b = ground_words(std.simd.u8x16.swizzle(both, lower))
+        let at = pair * 3072
+        ground_row(t0, t1, t2, ground_bytes((a & even) | ((a >> four) & odd)), mut pixels[at..at + 16])
+        ground_row(t0, t1, t2, ground_bytes((b & even) | ((b >> four) & odd)), mut pixels[at + 1536..at + 1552])
+    }
+}
+
+// Look up sixteen pixels per channel, then interleave the bytes and
+// halfwords into four vectors of opaque pixels.
+@inline(always)
+@overflow(wrap)
+priv fn ground_row(t0: simd<u8, 16>, t1: simd<u8, 16>, t2: simd<u8, 16>, index: simd<u8, 16>, mut pixels: [u32]) {
+    let r = ground_words(std.simd.u8x16.swizzle(t0, index))
+    let g = ground_words(std.simd.u8x16.swizzle(t1, index))
+    let b = ground_words(std.simd.u8x16.swizzle(t2, index))
+    let eight = lanes(8)
+    let sixteen = lanes(16)
+    let low = lanes(0x00ff00ff)
+    let high = lanes(0xff00ff00)
+    let bottom = lanes(0x0000ffff)
+    let top = lanes(0xffff0000)
+    let rg0 = (r & low) | ((g & low) << eight)
+    let rg1 = ((r >> eight) & low) | (g & high)
+    let ba0 = b | high
+    let ba1 = (b >> eight) | high
+    let p0 = (rg0 & bottom) | (ba0 << sixteen)
+    let p1 = (rg1 & bottom) | (ba1 << sixteen)
+    let p2 = (rg0 >> sixteen) | (ba0 & top)
+    let p3 = (rg1 >> sixteen) | (ba1 & top)
+    p0.store_slice(mut pixels, 0)
+    p1.store_slice(mut pixels, 4)
+    p2.store_slice(mut pixels, 8)
+    p3.store_slice(mut pixels, 12)
+}
+
+// Blood loads and stores through bytes. Both bit casts collapse to a
+// register reinterpretation when inlined, with no extra pixel storage.
+@inline(always)
+priv fn ground_bytes(v: simd<u32, 4>) -> simd<u8, 16> {
+    let data: [u8; 16] = [0; 16]
+    v.store(mut data, 0)
+    std.simd.u8x16.load(data, 0)
+}
+
+@inline(always)
+priv fn ground_words(v: simd<u8, 16>) -> simd<u32, 4> {
+    let data: [u8; 16] = [0; 16]
+    v.store(mut data, 0)
+    std.simd.u32x4.load(data, 0)
+}
+
+// Zoomed views need only one scanline at a time for the terrain filter.
+// They can expand two index words directly into the caller's strip.
 @inline(always)
 priv fn ground_line(palette: [u32], codes: [u32], mut pixels: [u32]) {
     for half in 0..2u64 {
