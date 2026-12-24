@@ -14,11 +14,12 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege session                 Control a warm battle with one JSON request per line
   ./rend siege playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
   ./rend siege search [--at N] [--ticks N] [--seed N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
+  ./rend siege sweep [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
 
 Hold the western gate for one minute. Add --legion to any command to switch from
-the original 1,000 fighters to 10,000, including sessions, search, replay and watch.
+the original 1,000 fighters to 10,000, including sessions, search, sweeps and replays.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
@@ -29,7 +30,8 @@ Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
-Playtest, search and replay print one JSON record and never open a window.`
+Sweep plays consecutive seeds and saves the hardest one. Search forks a single battle.
+Playtest, search, sweep and replay print one JSON record and never open a window.`
 
 const input = process.argv.slice(2)
 const flag = input.indexOf("--legion")
@@ -40,7 +42,7 @@ const demo = command === "demo"
 const legion = selected || demo
 const build = (target, options) => buildPlayer(target, { ...options, legion })
 const defaults = process.platform === "darwin" ? "both" : "web"
-const headless = ["playtest", "search", "replay", "session"].includes(command)
+const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command)
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
     console.log(help)

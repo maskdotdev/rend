@@ -8,6 +8,7 @@ import { build, demoPage, paths, replayPage, run } from "../../tools/siege/build
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
+import { checkSweeps } from "./sweep.mjs"
 import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
@@ -38,6 +39,7 @@ if (!values.live || values.full) {
   run(process.execPath, ["tests/siege/pack.mjs"])
   run(process.execPath, ["tests/siege/aim.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
+  checkSweeps(cli, folder, files.agent, legion)
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
     run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])

@@ -6,11 +6,14 @@
 //   search SEED AT TICKS JOBS  reads SCRIPT, COUNT and COUNT more SCRIPTs. Plays the first until AT,
 //                              then each of the others from a copy of that state for TICKS more.
 //                              Those come in order of their first cast, with empty ones last
+//   sweep SEED TRIALS TICKS JOBS AGENT
+//                              plays TRIALS seeds in a row until TICKS. AGENT is 0 or 1
 //
 // SCRIPT is a number of casts, then TICK ACTION X Y for each. Ticks count from the start of the siege.
 // All input is unsigned decimals between spaces. Each outcome is one line, in the order of `print`.
 // `play` prints one. `search` prints the state at AT, one for each script, then
 // JOBS PLAYED NANOSECONDS, where PLAYED counts the ticks its threads really played.
+// `sweep` prints one for each seed in order, then the same last line.
 // Anything the game refuses is explained on stderr with exit status 2 and nothing on stdout.
 #include "siege.h"
 #include <inttypes.h>
@@ -32,7 +35,7 @@ enum { Duration = 3600, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Co
        Words = 16384, FightersEnd = Fighters + 1000 * 12, Strides = 14640,
 #endif
        LogStart = Words - 744 };
-enum { MaxCasts = 4096, MaxScripts = 1000000 };
+enum { MaxCasts = 4096, MaxScripts = 1000000, MaxSeeds = 100000, MaxJobs = 1024 };
 
 typedef struct { uint32_t tick, action, x, y; } Cast;
 typedef struct { uint32_t count; Cast *casts; } Script;
@@ -42,16 +45,19 @@ typedef struct {
     uint64_t digest; // Fighters, movement and battle header. Excludes the UI and scratch grid.
 } Outcome;
 
-// Shared by the threads of a search. Each claims the next script until none are left, so a fast core
-// plays more of them. Only the thread that claimed a script writes its outcome.
+// Shared by the threads of a search or sweep. Each claims the next script or seed until none are left,
+// so a fast core plays more of them. Only the thread that claimed one writes its outcome.
 typedef struct {
     const uint32_t *start;
     const Script *scripts;
     Outcome *outcomes;
     uint32_t count, end;
-    atomic_uint next;     // The first script nobody has claimed. Passes `count` once for each thread.
+    uint32_t seed, agent; // For a sweep, which has no start or scripts.
+    uint32_t jobs;        // The threads asked for, then lowered to those really used.
+    uint64_t took;        // Nanoseconds from starting the threads to joining them.
+    atomic_uint next;     // The first unclaimed trial. Passes `count` once for each thread.
     atomic_ullong played; // The ticks all threads played.
-} Search;
+} Batch;
 
 #define FAIL(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr), exit(2))
 
@@ -137,13 +143,21 @@ static void print(Outcome o) {
            o.losses, o.cooldowns[0], o.cooldowns[1], o.cooldowns[2], o.field, o.digest);
 }
 
+// Plays a new siege with no orders from outside. Clearing a reused state first makes its outcome the
+// same as in a new process, whatever was played in it before.
+static Outcome fresh(uint32_t *state, uint32_t seed, uint32_t until, uint32_t agent) {
+    memset(state, 0, Words * sizeof *state);
+    require(siege_reset(seed, state, Words), "starting");
+    if (agent) require(siege_input(ToggleAgent, 0, 0, state, Words), "enabling agent");
+    Outcome result = run(state, (Script){0}, until);
+    if (agent) result.casts = state[Logged];
+    if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+    return result;
+}
+
 // Save decisions rather than a request to run the AI again. Cases stay useful if its policy changes.
 static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
-    require(siege_reset(seed, state, Words), "starting");
-    require(siege_input(ToggleAgent, 0, 0, state, Words), "enabling agent");
-    Outcome result = run(state, (Script){0}, until);
-    result.casts = state[Logged];
-    if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+    Outcome result = fresh(state, seed, until, 1);
     print(result);
     for (uint32_t i = 0; i < result.casts; ++i) {
         uint32_t cast = state[LogStart + 2 * i], xy = state[LogStart + 2 * i + 1];
@@ -152,7 +166,7 @@ static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
 }
 
 static void *work(void *argument) {
-    Search *s = argument;
+    Batch *s = argument;
     (void)game_thread_enter();
     uint32_t *idle = allocate(Words, sizeof *idle);
     uint32_t *state = allocate(Words, sizeof *state);
@@ -177,10 +191,49 @@ static void *work(void *argument) {
     return NULL;
 }
 
+// A seed needs nothing from the others, so each thread keeps one state and plays whole sieges in it.
+static void *work_seeds(void *argument) {
+    Batch *s = argument;
+    (void)game_thread_enter();
+    uint32_t *state = allocate(Words, sizeof *state);
+    uint64_t ticks = 0;
+    for (uint32_t i; (i = atomic_fetch_add_explicit(&s->next, 1, memory_order_relaxed)) < s->count;) {
+        s->outcomes[i] = fresh(state, s->seed + i, s->end, s->agent);
+        ticks += s->outcomes[i].tick;
+    }
+    atomic_fetch_add_explicit(&s->played, ticks, memory_order_relaxed);
+    free(state);
+    game_thread_leave();
+    return NULL;
+}
+
 static uint64_t now(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+
+// Runs `worker` on up to `jobs` threads, but no more than there are cores or outcomes to fill.
+static void parallel(void *(*worker)(void *), Batch *s) {
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores < 1) cores = 1;
+    if (s->jobs > cores) s->jobs = (uint32_t)cores;
+    if (s->jobs > s->count) s->jobs = s->count;
+    if (s->jobs < 1) s->jobs = 1;
+    pthread_t *threads = allocate(s->jobs, sizeof *threads);
+    uint64_t began = now();
+    for (uint32_t j = 0; j < s->jobs; ++j)
+        if (pthread_create(&threads[j], NULL, worker, s)) FAIL("could not start a thread");
+    for (uint32_t j = 0; j < s->jobs; ++j)
+        if (pthread_join(threads[j], NULL)) FAIL("could not finish a thread");
+    s->took = now() - began;
+    free(threads);
+}
+
+static void report(Batch *s) {
+    for (uint32_t i = 0; i < s->count; ++i) print(s->outcomes[i]);
+    uint64_t played = atomic_load_explicit(&s->played, memory_order_relaxed);
+    printf("%u %" PRIu64 " %" PRIu64 "\n", s->jobs, played, s->took);
 }
 
 static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, uint32_t jobs) {
@@ -199,31 +252,31 @@ static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, 
         earliest = first;
     }
     Outcome *outcomes = allocate(count, sizeof *outcomes);
-
-    long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cores < 1) cores = 1;
-    if (jobs > cores) jobs = (uint32_t)cores;
-    if (jobs > count) jobs = count;
-    if (jobs < 1) jobs = 1;
-    pthread_t *threads = allocate(jobs, sizeof *threads);
-    Search shared = {.start = state, .scripts = scripts, .outcomes = outcomes, .count = count, .end = at + ticks};
-    uint64_t began = now();
-    for (uint32_t j = 0; j < jobs; ++j)
-        if (pthread_create(&threads[j], NULL, work, &shared)) FAIL("could not start a thread");
-    for (uint32_t j = 0; j < jobs; ++j)
-        if (pthread_join(threads[j], NULL)) FAIL("could not finish a thread");
-    uint64_t took = now() - began;
-    uint64_t played = atomic_load_explicit(&shared.played, memory_order_relaxed);
-
+    Batch shared = {.start = state, .scripts = scripts, .outcomes = outcomes, .count = count,
+                     .end = at + ticks, .jobs = jobs};
+    parallel(work, &shared);
     print(start);
-    for (uint32_t i = 0; i < count; ++i) print(outcomes[i]);
-    printf("%u %" PRIu64 " %" PRIu64 "\n", jobs, played, took);
+    report(&shared);
+}
+
+static void sweep(uint32_t seed, uint32_t trials, uint32_t ticks, uint32_t jobs, uint32_t agent) {
+    if (!trials || !ticks || !jobs) FAIL("a sweep needs at least one trial, tick and job");
+    if (trials - 1 > UINT32_MAX - seed) FAIL("the sweep runs past seed %u", UINT32_MAX);
+    Batch shared = {.outcomes = allocate(trials, sizeof(Outcome)), .count = trials, .end = ticks,
+                     .seed = seed, .agent = agent, .jobs = jobs};
+    parallel(work_seeds, &shared);
+    report(&shared);
 }
 
 int main(int argc, char **argv) {
     static uint32_t state[Words];
-    uint32_t n[4] = {0};
-    for (int i = 2; i < argc && i < 6; ++i) n[i - 2] = number(argv[i], i == 2 ? UINT32_MAX : Duration);
+    static const uint32_t ranges[] = {UINT32_MAX, MaxSeeds, Duration, MaxJobs, 1};
+    static const uint32_t single[] = {UINT32_MAX, Duration, Duration, MaxJobs};
+    int sweeping = argc == 7 && !strcmp(argv[1], "sweep");
+    const uint32_t *limits = sweeping ? ranges : single;
+    uint32_t n[5] = {0};
+    if (argc >= 4 && (argc <= 6 || sweeping))
+        for (int i = 2; i < argc; ++i) n[i - 2] = number(argv[i], limits[i - 2]);
     (void)game_thread_enter();
     if (argc == 4 && !strcmp(argv[1], "play")) print(open_siege(state, n[0], n[1]));
     else if (argc == 4 && !strcmp(argv[1], "snapshot")) {
@@ -232,7 +285,9 @@ int main(int argc, char **argv) {
     }
     else if (argc == 4 && !strcmp(argv[1], "agent")) autopilot(state, n[0], n[1]);
     else if (argc == 6 && !strcmp(argv[1], "search")) search(state, n[0], n[1], n[2], n[3]);
-    else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin");
+    else if (sweeping) sweep(n[0], n[1], n[2], n[3], n[4]);
+    else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin"
+              " | sweep SEED TRIALS TICKS JOBS AGENT");
     game_thread_leave();
     if (fflush(stdout) || ferror(stdout)) FAIL("could not write the result");
     return 0;

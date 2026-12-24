@@ -3,6 +3,7 @@
 //
 //   playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
 //   search   [--seed N] [--at N] [--ticks N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
+//   sweep    [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
 //   replay   FILE
 //
 // Each prints one line of JSON with `ok`. Exit status: 0 done, 1 a recording played differently,
@@ -52,6 +53,29 @@ function decode(line) {
 }
 
 const play = (exe, seed, ticks, casts) => decode(run(exe, ["play", seed, ticks], [encode(casts)])[0]);
+
+// The game's own commander plays. Returns the orders it gave, which replay without it.
+function autopilot(exe, seed, ticks) {
+  const [summary, ...orders] = run(exe, ["agent", seed, ticks], []);
+  const outcome = decode(summary);
+  const casts = orders.map((order) => {
+    const [tick, spell, x, y] = order.split(" ").map(Number);
+    return { tick, action: spells[spell - 1], x, y };
+  });
+  checkCasts(casts, outcome.tick);
+  if (casts.length !== outcome.casts) throw new Refusal("Incomplete agent log", 1);
+  return { casts, outcome };
+}
+
+// Reads the helper's last line, which times its threads alone. `ticks` were really played.
+function timed(line, trials) {
+  const [jobs, ticks, nanoseconds] = line.split(" ").map(Number);
+  const seconds = nanoseconds / 1e9;
+  return {
+    jobs, ticks, ms: Number((seconds * 1000).toFixed(3)),
+    trialsPerSecond: Number((trials / seconds).toFixed(1)), ticksPerSecond: Math.round(ticks / seconds),
+  };
+}
 
 const pick = (from, keys) => Object.fromEntries(keys.map((key) => [key, from?.[key]]));
 
@@ -155,27 +179,17 @@ function load(path, legion) {
   return file;
 }
 
-// The three commands.
+// The commands.
 
 function playtest(exe, args, legion) {
   const given = options(args, { seed: 1234, ticks: duration }, { agent: { type: "boolean" } });
   const seed = whole(given.seed, "--seed", 0, maxWord);
   const ticks = whole(given.ticks, "--ticks", 0, duration);
-  const casts = checkCasts(given.casts, ticks);
-  let outcome;
-  if (given.agent) {
-    if (casts.length) throw new Refusal("Use --agent or explicit --cast orders");
-    const [summary, ...orders] = run(exe, ["agent", seed, ticks], []);
-    outcome = decode(summary);
-    for (const order of orders) {
-      const [tick, spell, x, y] = order.split(" ").map(Number);
-      casts.push({ tick, action: spells[spell - 1], x, y });
-    }
-    checkCasts(casts, outcome.tick);
-    if (casts.length !== outcome.casts) throw new Refusal("Incomplete agent log", 1);
-  } else {
-    outcome = play(exe, seed, ticks, casts);
-  }
+  const orders = checkCasts(given.casts, ticks);
+  if (given.agent && orders.length) throw new Refusal("Use --agent or explicit --cast orders");
+  const { casts, outcome } = given.agent
+    ? autopilot(exe, seed, ticks)
+    : { casts: orders, outcome: play(exe, seed, ticks, orders) };
   return { seed, ticks, casts, ...pick(outcome, scores), digest: outcome.digest, ...save(given.save, seed, ticks, casts, outcome, legion) };
 }
 
@@ -220,7 +234,7 @@ function search(exe, args, legion) {
   // The helper wants the script that does nothing last. Here it becomes trial 0.
   const trials = scripts(exe, seed, at, at + ticks, start.cooldowns, requested);
   const lines = run(exe, ["search", seed, at, ticks, jobs], [encode(prefix), trials.length + 1, ...trials.map(encode), encode([])]);
-  const [usedJobs, played, nanoseconds] = lines.pop().split(" ").map(Number);
+  const timing = timed(lines.pop(), trials.length);
   const [forked, ...results] = lines.map(decode);
   if (forked.digest !== start.digest || results.length !== trials.length + 1) throw new Refusal("the search did not start where the siege did", 1);
   const idle = results.pop();
@@ -237,7 +251,6 @@ function search(exe, args, legion) {
   if (proof.digest !== best.outcome.digest) throw new Refusal("the best branch did not replay from the start", 1);
 
   const result = ({ digest, field: fighters, ...rest }) => JSON.stringify([pick(rest, scores), fighters]);
-  const seconds = nanoseconds / 1e9;
   const show = ({ trial, casts, outcome }) => ({
     trial, casts, ...pick(outcome, scores),
     gain: { gate: outcome.gate - idle.gate, kills: outcome.kills - idle.kills, losses: outcome.losses - idle.losses },
@@ -252,13 +265,63 @@ function search(exe, args, legion) {
     },
     // Times the threads alone, baseline included. `ticks` were really played: trials share the wait
     // before their first cast, so it is less than trials times --ticks.
-    timing: {
-      jobs: usedJobs, ticks: played, ms: Number((seconds * 1000).toFixed(3)),
-      trialsPerSecond: Number((trials.length / seconds).toFixed(1)), ticksPerSecond: Math.round(played / seconds),
-    },
+    timing,
     start: pick(start, scores), baseline: pick(idle, scores),
     best: show(best), top: ranked.slice(0, 5).map(show),
     digest: proof.digest, ...save(given.save, seed, at + ticks, casts, proof, legion),
+  };
+}
+
+// The first of equals stays, so ties go to the lower seed.
+function worse(a, b) {
+  const breached = a.verdict === "breached";
+  if (breached !== (b.verdict === "breached")) return breached;
+  if (a.gate !== b.gate) return a.gate < b.gate;
+  if (breached && a.tick !== b.tick) return a.tick < b.tick;
+  if (a.losses !== b.losses) return a.losses > b.losses;
+  return a.kills < b.kills;
+}
+
+function sweep(exe, args, legion) {
+  const given = options(args, { seed: 1234, trials: 100, ticks: duration, jobs: availableParallelism() }, { agent: { type: "boolean" } });
+  if (given.casts.length) throw new Refusal("sweep takes --agent, not --cast");
+  const seed = whole(given.seed, "--seed", 0, maxWord);
+  // The last seed must still fit in a word.
+  const trials = whole(given.trials, "--trials", 1, Math.min(100_000, maxWord - seed + 1));
+  const ticks = whole(given.ticks, "--ticks", 1, duration);
+  const jobs = whole(given.jobs, "--jobs", 1, 1024);
+  const agent = Boolean(given.agent);
+
+  const lines = run(exe, ["sweep", seed, trials, ticks, jobs, Number(agent)], []);
+  const timing = timed(lines.pop(), trials);
+  if (lines.length !== trials) throw new Refusal("the sweep did not play every seed", 1);
+  // Reduce in seed order. Keep one scorecard, plus gate health for the median.
+  const gates = new Uint32Array(trials);
+  const outcomes = Object.fromEntries(verdicts.map((name) => [name, 0]));
+  let worst;
+  for (const [i, line] of lines.entries()) {
+    const game = decode(line);
+    outcomes[game.verdict]++;
+    gates[i] = game.gate;
+    if (!worst || worse(game, worst)) worst = { ...game, seed: seed + i };
+  }
+  gates.sort();
+
+  let saved;
+  if (given.save !== undefined) {
+    // The sweep keeps no orders. Play this seed again for them, then prove that they lead to the same end.
+    const casts = agent ? autopilot(exe, worst.seed, ticks).casts : [];
+    const proof = play(exe, worst.seed, ticks, casts);
+    if (proof.digest !== worst.digest) throw new Refusal(`seed ${worst.seed} did not replay as it did in the sweep`, 1);
+    saved = save(given.save, worst.seed, ticks, casts, proof, legion);
+  }
+  return {
+    seed, lastSeed: seed + trials - 1, trials, ticks, agent, outcomes,
+    gate: { min: gates[0], median: (gates[(trials - 1) >> 1] + gates[trials >> 1]) / 2, max: gates[trials - 1] },
+    worst: { seed: worst.seed, ...pick(worst, scores), digest: worst.digest },
+    // Covers every outcome in order of seed, so --jobs cannot change it.
+    checksum: createHash("sha256").update(lines.join("\n")).digest("hex"),
+    timing, ...saved,
   };
 }
 
@@ -297,13 +360,13 @@ function roller(seed, stream) {
   };
 }
 
-const commands = { playtest, search, replay };
+const commands = { playtest, search, sweep, replay };
 
 // Prints one JSON result and resolves to the exit status. `exe` is the absolute path to play.c's build.
 export async function runAgent(exe, args, legion = false) {
   const [mode, ...rest] = args;
   try {
-    if (!Object.hasOwn(commands, mode ?? "")) throw new Refusal("choose playtest, search or replay");
+    if (!Object.hasOwn(commands, mode ?? "")) throw new Refusal("choose playtest, search, sweep or replay");
     console.log(JSON.stringify({ ok: true, mode, ...(legion && { fighters: 10000 }), ...commands[mode](exe, rest, legion) }));
     return 0;
   } catch (error) {

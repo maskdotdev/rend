@@ -43,6 +43,18 @@ Build both offline players on a Mac with `./rend siege --legion build --target b
 
 Give each save a new filename. `search` compares branches starting at tick 600 and saves the winner through tick 900. That covers five seconds of decisions. A full defense lasts 3,600 ticks. Headless play skips artwork, windows and display pacing.
 
+### Find the hardest seed
+
+```sh
+./rend siege --legion sweep --seed 1 --trials 10000 --jobs 10 --agent --save hardest.json
+./rend siege --legion watch hardest.json
+```
+
+A sweep plays fresh battles on consecutive seeds. Leave out `--agent` to measure how long each gate survives unattended, or set `--ticks` to stop early. The default is 100 battles starting at seed 1234. Each worker reuses one state. You can compare the checksum across worker counts. The timer includes the worker threads and excludes the optional recording pass.
+
+The result counts gates held, breached and still fighting. It reports minimum, median and maximum gate health. A breach ranks worst, then lower health, earlier breach, more allies lost and fewer enemies slain. The lowest seed breaks ties. Only that seed gets a recording. Rend replays its exact orders and checks the digest before saving.
+
+
 | Seed 1234 | Outcome | Gate HP | Defeated attackers | Fallen defenders |
 | --- | --- | ---: | ---: | ---: |
 | Wait | Gate falls on tick 3,108 | 0 | — | — |
