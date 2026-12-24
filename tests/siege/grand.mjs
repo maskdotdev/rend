@@ -153,6 +153,13 @@ function paced(dir, prove) {
   assert.ok(0 <= wait.abandoned_ms && wait.abandoned_ms <= wait.total_ms)
   assert.ok(0 <= wait.max_ms && wait.max_ms <= wait.total_ms)
   assert.ok(0 <= r.commits_past_target && r.commits_past_target <= r.frames_committed)
+  const lead = r.callback_lead
+  const groups = [lead.already_past, lead.under_half_interval, lead.at_least_half_interval]
+  const total = field => groups.reduce((sum, g) => sum + g[field], 0)
+  assert.equal(lead.already_past.on_time, 0)
+  assert.equal(total("busy_retries"), r.busy_retries)
+  assert.equal(total("past_target"), r.commits_past_target)
+  assert.equal(total("on_time") + total("past_target"), r.frames_committed)
   assert.equal(r.steps.interval.samples, r.frames_committed - 1)
   assert.equal(r.steps.work.samples, r.frames_committed)
   assert.ok(Math.abs(r.steps.interval.total_ms - r.wall_ms) < 0.001)

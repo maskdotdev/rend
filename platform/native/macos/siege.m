@@ -110,6 +110,10 @@ static struct {
     unsigned attempts, longest_streak, past_target;
     uint64_t total, abandoned, longest;
 } pressure;
+// Time left at entry to a display callback. The display link can give
+// the game much less than the nominal interval, even with no buffer wait.
+typedef struct { unsigned on_time, late, busy; } Arrivals;
+static Arrivals past, short_lead, normal_lead, *arrival;
 static bool control_test;
 #endif
 static uint64_t started_at, first_picture;
@@ -869,6 +873,13 @@ static void load_art(void) {
 - (void)displayRefreshed:(CADisplayLink *)sender {
 #ifdef SIEGE_GRAND
     deadline = sender.targetTimestamp;
+#ifdef SIEGE_PROOF
+    if (realtime) {
+        double lead = deadline - CACurrentMediaTime();
+        double half_interval = (deadline - sender.timestamp) * 0.5;
+        arrival = lead <= 0 ? &past : lead < half_interval ? &short_lead : &normal_lead;
+    }
+#endif
     // AppKit can queue the first callback behind window setup. A stale
     // timestamp would make the first move jump several ticks forward.
     CFTimeInterval now = sender.timestamp;
@@ -1070,6 +1081,12 @@ static void measure_idle(void (^check)(void)) {
     [NSRunLoop.mainRunLoop addTimer:probe forMode:NSDefaultRunLoopMode];
 }
 
+#ifdef SIEGE_GRAND
+static NSDictionary *arrival_counts(Arrivals a) {
+    return @{@"on_time": @(a.on_time), @"past_target": @(a.late), @"busy_retries": @(a.busy)};
+}
+#endif
+
 static void finish_proof(uint64_t end) {
     if (!active_samples) die(@"no active memory samples");
     struct rusage_info_v4 usage = footprint();
@@ -1097,6 +1114,11 @@ static void finish_proof(uint64_t end) {
             @"max_ms": @(pressure.longest / 1e6),
         },
         @"commits_past_target": realtime ? @(pressure.past_target) : NSNull.null,
+        @"callback_lead": realtime ? @{
+            @"already_past": arrival_counts(past),
+            @"under_half_interval": arrival_counts(short_lead),
+            @"at_least_half_interval": arrival_counts(normal_lead),
+        } : NSNull.null,
 #endif
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"surface_allocations": @(allocations), @"frames_by_pool_size": counts,
@@ -1138,12 +1160,20 @@ static void observe(uint64_t start, bool requested, bool committed) {
     static unsigned last_slot;
     proof_refreshes++;
     if (!committed) {
-        if (requested) proof_retries++;
+        if (requested) {
+            proof_retries++;
+#ifdef SIEGE_GRAND
+            arrival->busy++;
+#endif
+        }
         return;
     }
     uint64_t end = uptime();
 #ifdef SIEGE_GRAND
-    if (CACurrentMediaTime() > deadline) pressure.past_target++;
+    if (CACurrentMediaTime() > deadline) {
+        pressure.past_target++;
+        arrival->late++;
+    } else arrival->on_time++;
 #endif
     unsigned slot = state[TICK] * 2 + halfway;
     if (!proof_frames) {
