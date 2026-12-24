@@ -56,6 +56,10 @@ typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UI
 static Host *host; // AppKit's delegate references are weak.
 static NSWindow *window;
 static Stage *stage;
+#ifdef SIEGE_GRAND
+static NSEvent *title_press; // A press on the score can become a window drag or a click.
+static const NSRect score = {{630, 0}, {276, 100}}; // In stage pixels, between the map and Zoom.
+#endif
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
 static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
@@ -588,6 +592,17 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
 
+#ifdef SIEGE_GRAND
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    NSRect area = picture.frame;
+    CGFloat sx = NSWidth(area) / WIDTH, sy = NSHeight(area) / HEIGHT;
+    NSRect grip = NSMakeRect(NSMinX(area) + NSMinX(score) * sx, NSMaxY(area) - NSMaxY(score) * sy,
+                             NSWidth(score) * sx, NSHeight(score) * sy);
+    [self addCursorRect:grip cursor:NSCursor.openHandCursor];
+}
+#endif
+
 // Follows the pointer. Returns false in the bars. AppKit starts at the bottom left.
 - (bool)point:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
@@ -602,9 +617,23 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 
 // The click that activates the window never gets here, so it cannot cast a power.
 - (void)mouseDown:(NSEvent *)event {
-    if (![self point:event]) return;
+#ifdef SIEGE_GRAND
+    title_press = nil;
+#endif
+    if (![self point:event]) {
+#ifdef SIEGE_GRAND
+        [window performWindowDragWithEvent:event]; // The bars have no game controls.
+#endif
+        return;
+    }
 #ifdef SIEGE_LEGION
     if (event.modifierFlags & NSEventModifierFlagControl) { act(ZOOM, aim); return; }
+#endif
+#ifdef SIEGE_GRAND
+    if (NSPointInRect(NSMakePoint(aim.x, aim.y), score)) {
+        title_press = event;
+        return;
+    }
 #endif
     act(CLICK, aim);
 }
@@ -613,7 +642,27 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 #endif
 - (void)mouseEntered:(NSEvent *)event { [self point:event]; }
 - (void)mouseMoved:(NSEvent *)event { [self point:event]; }
-- (void)mouseDragged:(NSEvent *)event { [self point:event]; }
+- (void)mouseDragged:(NSEvent *)event {
+#ifdef SIEGE_GRAND
+    if (title_press) {
+        NSPoint from = title_press.locationInWindow, to = event.locationInWindow;
+        if (hypot(to.x - from.x, to.y - from.y) < 4) return;
+        NSEvent *down = title_press;
+        title_press = nil; // AppKit can consume the mouse-up during a drag.
+        [window performWindowDragWithEvent:down];
+        return;
+    }
+#endif
+    [self point:event];
+}
+#ifdef SIEGE_GRAND
+- (void)mouseUp:(NSEvent *)event {
+    (void)event;
+    NSEvent *down = title_press;
+    title_press = nil;
+    if (down && [self point:down]) act(CLICK, aim); // Also reveals a hidden HUD.
+}
+#endif
 - (void)mouseExited:(NSEvent *)event { (void)event; aim_away(); }
 
 - (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
@@ -686,18 +735,54 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 
 // Window
 
+#ifdef SIEGE_GRAND
+// Without the frame, AppKit normally declines keyboard focus and the
+// Window menu actions look for title-bar buttons. Dispatch them directly.
+@interface SiegeWindow : NSWindow
+@end
+@implementation SiegeWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+- (void)performClose:(id)sender { (void)sender; [self close]; }
+- (void)performMiniaturize:(id)sender { [self miniaturize:sender]; }
+- (void)performZoom:(id)sender { [self zoom:sender]; }
+- (void)centerBattle:(id)sender { (void)sender; [self center]; }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(performClose:)) return YES;
+    if (item.action == @selector(performMiniaturize:) || item.action == @selector(performZoom:) ||
+        item.action == @selector(centerBattle:)) return !self.miniaturized;
+    return [super validateMenuItem:item];
+}
+- (NSAccessibilitySubrole)accessibilitySubrole { return NSAccessibilityStandardWindowSubrole; }
+@end
+#endif
+
 static void open_menus(void) {
-    NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
     NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
     [bar addItemWithTitle:@"Fractara" action:nil keyEquivalent:@""].submenu = app;
     [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = view;
     [app addItemWithTitle:@"Quit Fractara" action:@selector(terminate:) keyEquivalent:@"q"];
     [view addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+#ifdef SIEGE_GRAND
+    [view addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [view addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+    [view addItemWithTitle:@"Move to Center" action:@selector(centerBattle:) keyEquivalent:@""];
+    for (NSMenuItem *item in view.itemArray) item.target = window;
+    NSApp.windowsMenu = view;
+#endif
     NSApp.mainMenu = bar;
 }
 
 static void open_window(void) {
-    const NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+    NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
+#ifdef SIEGE_GRAND
+    Class kind = SiegeWindow.class;
+    const NSWindowStyleMask frame = NSWindowStyleMaskBorderless;
+#else
+    Class kind = NSWindow.class;
+    const NSWindowStyleMask frame = NSWindowStyleMaskTitled;
+#endif
+    const NSWindowStyleMask style = frame | NSWindowStyleMaskClosable |
                                     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     NSRect content = NSMakeRect(0, 0, 1190, 669);
@@ -706,7 +791,10 @@ static void open_window(void) {
         CGFloat scale = MIN(1, MIN(room.width / content.size.width, room.height / content.size.height));
         content.size = NSMakeSize(floor(content.size.width * scale), floor(content.size.height * scale));
     }
-    window = [[NSWindow alloc] initWithContentRect:content styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    window = [[kind alloc] initWithContentRect:content styleMask:style backing:NSBackingStoreBuffered defer:NO];
+#ifdef SIEGE_GRAND
+    window.animationBehavior = NSWindowAnimationBehaviorNone;
+#endif
     window.releasedWhenClosed = NO; // ARC owns it.
     window.restorable = NO;
     window.contentMinSize = NSMakeSize(WIDTH / 4, HEIGHT / 4);
@@ -788,8 +876,8 @@ static void load_art(void) {
     else must("siege_reset", siege_reset(seed, state, STATE_WORDS));
     if (demo) must("siege_event", input(DEMO, (Spot){0, 0}));
     @autoreleasepool {
-        open_menus();
         open_window();
+        open_menus();
     }
 #ifdef SIEGE_GRAND
     // Return transient launch allocations before paging in the surfaces.
@@ -820,7 +908,14 @@ static void load_art(void) {
     close_game();
 }
 
-- (void)windowDidResignKey:(NSNotification *)note { (void)note; press(PAUSE); aim_away(); }
+- (void)windowDidResignKey:(NSNotification *)note {
+    (void)note;
+#ifdef SIEGE_GRAND
+    title_press = nil;
+#endif
+    press(PAUSE);
+    aim_away();
+}
 - (void)windowDidChangeOcclusionState:(NSNotification *)note { // A covered window gets no refreshes.
     (void)note;
     if (!closed && !PROVING) cover_window(!(window.occlusionState & NSWindowOcclusionStateVisible));
