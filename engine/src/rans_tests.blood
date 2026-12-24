@@ -9,10 +9,11 @@ priv const INK_STREAM: [u32; 12] = [
 
 priv fn read_ink(src: [u32]) -> bool {
     let codes: [u32; 512] = [0; 512]
-    let r = ans_open(src, 1, mut codes)
+    let spans: [u32; 16] = [0; 16]
+    let r = ans_open(src, 1, mut codes, mut spans)
     if !ans_ok(r) { return false }
     for i in 0..15u32 {
-        if ans_read(src, codes, mut r, 0) != i { return false }
+        if ans_read(src, codes, mut r, 0, spans) != i { return false }
         if ans_bits(src, mut r, i % 6) != i % 2 { return false }
     }
     ans_done(src, r)
@@ -29,7 +30,10 @@ test "rANS reads mixed model symbols and bypass bits including zero-width fields
 test "rANS refuses missing slots, short lookup space and an unnormalized initial state" {
     let src = INK_STREAM
     let scratch: [u32; 511] = [0; 511]
-    assert !ans_ok(ans_open(src, 1, mut scratch))
+    let spans: [u32; 16] = [0; 16]
+    assert !ans_ok(ans_open(src, 1, mut scratch, mut spans))
+    let full: [u32; 512] = [0; 512]
+    assert !ans_ok(ans_open(src, 1, mut full, mut spans[0..15]))
     src[0] = 0
     assert !read_ink(src)
     src = INK_STREAM
