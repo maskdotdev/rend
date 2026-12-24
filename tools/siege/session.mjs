@@ -22,7 +22,8 @@ import { makeSurvey } from "./aim.mjs"
 import { saveSession } from "./search.mjs"
 
 // From examples/siege/src/layout.blood, control.blood and battle.blood.
-const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16, Casts = 23
+const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16
+const Mode = 20, Auto = 22, Casts = 23, MaxCasts = 372
 const Fighters = 128
 // Decode either Blood layout without inflating the roster for ordinary observations.
 const small = { stride: 12,
@@ -82,10 +83,26 @@ function describe(s, survey) {
 
 // The game logs each cast it accepts, so a restored mark brings back exactly its own.
 const casts = (s) => Array.from({ length: s[Casts] }, (_, i) => {
-  const Log = s.length - 744
+  const Log = s.length - MaxCasts * 2
   const cast = s[Log + 2 * i], place = s[Log + 2 * i + 1]
   return { tick: cast & 65535, action: spells[(cast >>> 16) - 1], x: place & 65535, y: place >>> 16 }
 })
+
+// A policy can hand the commander control or take it back. Cases store
+// orders, so replay the orders with the controller off. All combat state
+// and the full log must still pass the same byte comparison as a session.
+export function saveWorld(exe, path, bytes, legion) {
+  const { words, version } = rules(legion)
+  if (bytes.length !== 4 * words) throw new Error("Wrong world size for this roster")
+  const s = new Uint32Array(words)
+  new Uint8Array(s.buffer).set(bytes)
+  if (s[0] !== version || s[Casts] > MaxCasts || s[Auto] > 1) throw new Error("Invalid policy world")
+  if (s[Auto]) {
+    s[Auto] = 0
+    if (!s[Tick] && !s[Casts]) s[Mode] = 0
+  }
+  return saveSession(exe, path, s[Seed], s[Tick], casts(s), s)
+}
 
 // `wasmPath` is the siege module and `agentPath` the native build of play.c. Resolves when stdin ends.
 export async function serve(wasmPath, agentPath, legion = false) {

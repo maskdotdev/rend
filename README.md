@@ -23,7 +23,7 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 ## Defend Emberfall
 
-Watch **[Grand Siege](docs/grand-siege.md)**. Forty thousand defenders face sixty thousand invaders. Press **V** twice to go from the whole field to a single squad. Point at a fighter and press **T** to follow them. The same Blood simulation runs on Mac, in an offline browser page and in headless agent battles.
+Watch **[Grand Siege](docs/grand-siege.md)**. Forty thousand defenders face sixty thousand invaders. Press **V** twice to go from the whole field to a single squad. Point at a fighter and press **T** to follow them. The same Blood simulation runs on Mac, in an offline browser page and in headless agent battles. [Fork many battles from Python](docs/batch.md) to compare orders at the same moment and watch the winner.
 
 ```sh
 ./rend siege --grand demo

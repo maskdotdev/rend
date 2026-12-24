@@ -53,6 +53,7 @@ if (!values.live || values.full) {
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   if (legion === true) run(process.execPath, ["tests/siege/stream.mjs"])
   checkSweeps(cli, folder, files.agent, legion)
+  if (values.full) run("python3", ["-B", "tests/siege/batch.py", String(layout.count), files.agent])
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
     run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])

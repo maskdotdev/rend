@@ -1,0 +1,8 @@
+namespace training
+
+// Only this opt-in library exports the worker entry point. Neither the player
+// nor its Wasm API needs to know about the training host.
+@export("rend_world")
+pub fn world(ticks: u32, command: [u32], mut session: [u32], mut output: [u32]) -> u32 {
+    siege.rollout(ticks, command, mut session, mut output)
+}

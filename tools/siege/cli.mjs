@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { build as buildPlayer, demoPage, drillPage, replayPage, root, run, savePreview, seedPage } from "./build.mjs"
+import { build as buildPlayer, buildBatch, demoPage, drillPage, replayPage, root, run, savePreview, seedPage } from "./build.mjs"
 import { drillTape, recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
@@ -16,9 +16,10 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege --grand demo          Watch 100,000 fighters and take command
   ./rend siege --grand demo --save FILE.html|FILE.zip   Export an offline playable tour
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
-  ./rend siege build [--target both|web|native|agent|session]
+  ./rend siege build [--target both|web|native|agent|session|batch]
 
   ./rend siege session                 Control a warm battle with one JSON request per line
+  ./rend siege batch                   Print the native training library and buffer dimensions
   ./rend siege playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
   ./rend siege search [--at N] [--ticks N] [--seed N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
   ./rend siege sweep [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
@@ -60,7 +61,7 @@ const savingPlayer = (demo || command === "watch") && args.some(arg => /^--save(
 const preview = command === "drill" || command === "showcase"
 const legion = grand ? "grand" : selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
-const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command) ||
+const headless = ["playtest", "search", "sweep", "replay", "session", "batch"].includes(command) ||
   (preview && args.some(arg => /^--(save|site)(=|$)/.test(arg)))
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
@@ -89,6 +90,14 @@ try {
     }
     if (headless) console.log(JSON.stringify({ ok: true, ...result }))
     else run(process.platform === "darwin" ? "open" : "xdg-open", [result.file])
+  } else if (command === "batch") {
+    const { values: { save } } = parseArgs({ args, options: { save: { type: "string" } } })
+    if (save === undefined) console.log(JSON.stringify({ ok: true, ...buildBatch(legion) }))
+    else {
+      const { saveWorld } = await import("./session.mjs")
+      const { agent } = await build("agent")
+      console.log(JSON.stringify({ ok: true, ...saveWorld(agent, save, readFileSync(0), legion) }))
+    }
   } else if (command === "session") {
     if (args.length) throw new Error("session reads JSON requests from standard input")
     const { agent, wasm } = await build("session")
@@ -99,7 +108,8 @@ try {
     process.exitCode = await runAgent(agent, [command, ...args], legion)
   } else if (command === "build") {
     const { values } = parseArgs({ args, options: { target: { type: "string", default: defaults } } })
-    console.log(JSON.stringify({ ok: true, ...await build(values.target, { fresh: true }) }))
+    const files = values.target === "batch" ? buildBatch(legion, true) : await build(values.target, { fresh: true })
+    console.log(JSON.stringify({ ok: true, ...files }))
   } else {
     let target = command || defaults
     let save

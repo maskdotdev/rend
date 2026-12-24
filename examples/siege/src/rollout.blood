@@ -1,0 +1,79 @@
+namespace siege
+
+// A policy writes one [spell, x, y] per world. Spell 0 waits. Command
+// [4, seed, autopilot] starts a new episode in just this slot, at tick 0.
+// The ordinary game still owns every transition, refusal and replay order.
+priv const RESET_WORLD: u32 = 4
+priv const SCORE_WORDS: u64 = 16
+priv const POLICY_CELLS: u64 = 756 // 42 by 18, the commander's 32-pixel tiles
+
+/// One action and one observation, both already in the caller's batch.
+/// The host writes the returned status in column 0 even if the game traps.
+pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 {
+    if command.len() != 3 || (out.len() != SCORE_WORDS && out.len() != SCORE_WORDS + 2 * POLICY_CELLS) {
+        return 0
+    }
+    if s.len() != STATE_WORDS && !is_legion(s) { return 0 }
+    let resetting = command[0] == RESET_WORLD
+    let code: u32 = 1
+    if resetting && command[2] <= 1 {
+        if begin_session(command[1], mut s) != 1 { return 0 }
+        if command[2] == 1 { code = session_input(KEY_AGENT, 0, 0, mut s) }
+    } else {
+        if !valid_battle(s) { return 0 }
+        if resetting { code = 0 }
+    }
+
+    let start = s[TICK]
+    let gate = s[GATE]
+    let kills = s[KILLS]
+    let losses = s[LOSSES]
+    if !resetting { code = advance_session(ticks, command[0], command[1], command[2], mut s) }
+    // The first six fields share their indices with a session. Expose each
+    // component of the change so a policy can choose its own objective.
+    for k in SEED..LOSSES + 1 { out[k] = s[k] }
+    let legal: u32 = if s[PHASE] == 0 { 1 } else { 0 }
+    for k in 0..3u64 {
+        out[7 + k] = s[RALLY_CD + k]
+        if out[7 + k] == 0 && s[PHASE] == 0 && s[SESSION_CASTS] < SESSION_LOG_MAX.to_u32() {
+            legal |= 2u32 << k.to_u32()
+        }
+    }
+    out[10] = s[SESSION_CASTS]
+    out[11] = legal
+    out[12] = s[TICK] - start
+    out[13] = gate - s[GATE]
+    out[14] = s[KILLS] - kills
+    out[15] = s[LOSSES] - losses
+    if out.len() > SCORE_WORDS { population(s, mut out[SCORE_WORDS..]) }
+    code
+}
+
+// No roster copy. Write the two count planes straight into the policy's
+// buffer. The troop positions use different fixed-point scales in version 1.
+priv fn population(s: [u32], mut cells: [u32]) {
+    for n in mut cells { n = 0 }
+    if is_legion(s) {
+        let split = defenders(s)
+        for i in 0..army_size(s) {
+            let u = soldier(i)
+            if lhp(s[u + 1]) == 0 { continue }
+            let p = s[u]
+            let side: u64 = if i < split { 0 } else { POLICY_CELLS }
+            cells[side + policy_cell(lx(p), ly(p))] += 1
+        }
+    } else {
+        for i in 0..FIGHTERS.to_u64() {
+            let u = fighter_at(i)
+            if s[u + HP] == 0 { continue }
+            let side: u64 = if i < GUARDS.to_u64() { 0 } else { POLICY_CELLS }
+            cells[side + policy_cell((s[u + UX] >> 8).to_i32(), (s[u + UY] >> 8).to_i32())] += 1
+        }
+    }
+}
+
+@inline
+priv fn policy_cell(x: i32, y: i32) -> u64 {
+    // Both games clamp their fighters to [180, 1510] by [144, 714].
+    (((y - 144) >> 5) * AGENT_COLS + ((x - 180) >> 5)).to_u64()
+}

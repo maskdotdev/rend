@@ -1,0 +1,17 @@
+#!/bin/sh
+# Test the scheduler by itself, then compare every roster to native playback.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+work=$(mktemp -d "${TMPDIR:-/tmp}/rend-pool.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+test_pool() {
+    "${CC:-cc}" -std=c11 -g -O1 -Wall -Wextra -Werror -pthread "$@" -Itests/agents -Iplatform/agents \
+        tests/agents/pool.c platform/agents/worlds.c -o "$work/pool"
+    "$work/pool"
+}
+case "${1:-}" in
+    --sanitize) test_pool -fsanitize=thread; test_pool -fsanitize=address,undefined ;;
+    "") test_pool ;;
+    *) echo "Usage: ./tools/check-batch [--sanitize]" >&2; exit 2 ;;
+esac
+python3 -B tests/siege/batch.py

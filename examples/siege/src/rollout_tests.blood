@@ -1,0 +1,58 @@
+namespace siege
+
+@tag("campaign")
+test "a policy step obeys the player clock, spell refusals and terminal state" {
+    let world = session(5)
+    let out: [u32; 16] = [0; 16]
+    assert rollout(0, [4, 72, 1], mut world, mut out) == 1
+    assert world[SEED] == 72 && world[SESSION_AUTO] == 1 && out[11] == 15
+    let direct = world.clone()
+    for n in [17u32, 5, 15, 1, 21] {
+        assert rollout(n, [0, 0, 0], mut world, mut out) == 1
+        assert advance_session(n, 0, 0, 0, mut direct) == 1
+        assert direct == world && out[2] == world[TICK] && out[12] == n
+    }
+    assert rollout(0, [4, 31, 0], mut world, mut out) == 1
+    assert out[10] == 0 && out[2] == 0 && out[1] == 31
+    assert rollout(15, [SPELL_FIRE, 844, 512], mut world, mut out) == 1
+    assert out[10] == 1 && out[8] > 0 && out[11] == 11
+    let before = world.clone()
+    assert rollout(15, [SPELL_FIRE, 844, 512], mut world, mut out) == 2
+    assert world == before && out[12] == 0 && out[13] == 0 && out[14] == 0 && out[15] == 0
+    assert rollout(15, [SPELL_FROST, 844, 864], mut world, mut out) == 0
+    assert rollout(15, [4, 7, 7], mut world, mut out) == 0
+    assert rollout(15, [0, 0], mut world, mut out) == 0
+    assert rollout(15, [0, 0, 0], mut world, mut out[..15]) == 0
+    assert world == before
+    assert rollout(3600, [0, 0, 0], mut world, mut out) == 1
+    assert out[3] != 0 && out[11] == 0 && out[12] == world[TICK] - 15
+    assert out[13] == before[GATE] - world[GATE]
+    assert out[14] == world[KILLS] - before[KILLS] && out[15] == world[LOSSES] - before[LOSSES]
+    let end = world.clone()
+    assert rollout(60, [0, 0, 0], mut world, mut out) == 1
+    assert end == world && out[12] == 0 && out[11] == 0
+}
+
+@tag("campaign")
+test "optional policy maps count each living fighter once on all three battlefields" {
+    let out: [u32; 1528] = [0xffffffff; 1528]
+    for size in [1000u32, 10000, 100000] {
+        let world = if size == 1000 { session(12) } else if size == 10000 { legion_world(12) } else { grand_world(12) }
+        assert rollout(0, [4, 0, 0], mut world, mut out) == 1
+        let guards: u32 = 0
+        let beasts: u32 = 0
+        for k in 0..756u64 {
+            guards += out[16 + k]
+            beasts += out[16 + 756 + k]
+        }
+        assert guards == size * 2 / 5 && guards + beasts == size
+        // Crowds can exceed 16-bit counts across the two sides.
+        if size == 100000 {
+            for i in 0..GRAND_SIZE { world[soldier(i)] = legion_position(LEGION_RIGHT, LEGION_BOTTOM) }
+            legion_hit(mut world, 50000, 256)
+            assert rollout(0, [0, 0, 0], mut world, mut out) == 1
+            assert out[16 + 755] == 40000 && out[16 + 1511] == 59999
+            for k in 0..755u64 { assert out[16 + k] == 0 && out[16 + 756 + k] == 0 }
+        }
+    }
+}

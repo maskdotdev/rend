@@ -92,6 +92,39 @@ function buildAgent(dir, key, { out, legion }) {
   return path
 }
 
+// This library can run all three layouts. Keep its exports and worker code
+// out of the players, and share one immutable build across training runs.
+export function buildBatch(legion, fresh = false) {
+  const fingerprint = () => {
+    const hash = createHash("sha256").update(revision())
+    for (const path of ["tools/siege/lab/package.blood", "tools/siege/lab/src/main.blood",
+      "platform/agents/worlds.h", "platform/agents/worlds.c"]) hash.update(bytes(path))
+    return hash.digest("hex").slice(0, 24)
+  }
+  const key = fingerprint()
+  const dest = join(out, "bin", key)
+  const name = mac ? "worlds.dylib" : "worlds.so"
+  const library = join(dest, name)
+  const { count, words } = roster(legion)
+  const descriptor = { schema: 1, library, fighters: count, state_words: words, action_words: 3, observation_words: 16,
+    map_shape: [2, 18, 42] }
+  if (!fresh && existsSync(library)) return descriptor
+  mkdirSync(dest, { recursive: true })
+  const dir = mkdtempSync(join(dest, "training-"))
+  try {
+    const lib = join(dir, "world.a")
+    run("./rend", ["blood", "build", "training.world", "--release", "--opt", "3", "--emit", "staticlib",
+      ...(mac ? ["--lto", "thin"] : []), "--rt-prefix", "game", "--emit-header", join(dir, "world.h"), "-o", lib])
+    const exports = ["open", "jobs", "launch", "wait", "close"].map(fn => "-Wl,-exported_symbol,_rend_" + fn)
+    run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-fPIC",
+      "-I", dir, "platform/agents/worlds.c", lib, ...(mac ? ["-dynamiclib", "-Wl,-dead_strip", ...exports] :
+        ["-shared", "-Wl,--gc-sections,--exclude-libs,ALL,-z,defs", "-ldl", "-lm"]), "-o", join(dir, name)])
+    if (key !== fingerprint()) throw new Error("Sources changed during compilation. Run the command again.")
+    renameSync(join(dir, name), library)
+    return descriptor
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
 function buildMac(dir, proof, { out, name: title, legion }) {
   const name = proof ? "Siege Proof.app" : title + ".app"
   const bundle = join(dir, name)
