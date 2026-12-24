@@ -11,6 +11,12 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- The player renders and simulates on one thread. Share its small allocation pool across cores. -->
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocSpaceEfficient</key><string>1</string>
+        <key>MallocMaxMagazines</key><string>1</string>
+    </dict>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.strategy-games</string>
 </dict>

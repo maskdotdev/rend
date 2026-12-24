@@ -114,9 +114,17 @@ if (!values.live || values.full) {
   summary.coach = { gate: defense.gate, kills: defense.kills, losses: defense.losses, digest: defense.digest }
 }
 if (values.live) {
+  // A direct executable launch skips the environment that Finder and 'open' apply to the signed app.
+  const launch = app => JSON.parse(execFileSync("plutil", ["-extract", "LSEnvironment", "json", "-o", "-",
+    join(app, "Contents/Info.plist")], { encoding: "utf8" }))
+  const environment = launch(files.native)
+  assert.deepEqual(environment, { MallocSpaceEfficient: "1", MallocMaxMagazines: "1" })
+  assert.deepEqual(launch(files.proof), environment)
+  const prove = (...args) => execFileSync(join(files.proof, "Contents/MacOS/FractaraSiege"), args,
+    { env: { ...process.env, ...environment }, stdio: ["ignore", 2, 2] })
   const dir = join(folder, "native")
   mkdirSync(dir)
-  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", dir])
+  prove("--proof", dir)
   const mac = JSON.parse(readFileSync(join(dir, "proof.json")))
   assert.equal(mac.ticks, 300)
   assert.equal(mac.frames_committed, 301)
@@ -134,7 +142,7 @@ if (values.live) {
   const tape = recording(files.agent, short)
   const nativeReplay = join(dir, "replay")
   mkdirSync(nativeReplay)
-  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64")])
+  prove("--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64"))
   const playback = { file: replayPage(tape), frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
@@ -146,7 +154,7 @@ if (values.live) {
     console.log("Playing all 3,600 ticks through the Mac display link.")
     const end = join(dir, "agent")
     mkdirSync(end)
-    run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof-agent", end])
+    prove("--proof-agent", end)
     const report = JSON.parse(readFileSync(join(end, "proof.json")))
     assert.equal(report.ticks, 3600)
     assert.equal(report.frames_committed, 3601)
