@@ -105,7 +105,12 @@ priv struct Drift { x: i32, y: i32 }
 @derive(Copy)
 priv struct Intent { toward: i32, around: i32 }
 
+/// Where a foe stands, the way to the hero and how long it is. Read once per foe and tick.
+@derive(Copy)
+priv struct Sight { x: i32, y: i32, dx: i32, dy: i32, gap: i32 }
+
 /// The living, filed by place as slot + 1 so that 0 ends a list, and who may attack this tick.
+/// Large, so it is filled in place and only handed to functions that change it or are inlined.
 priv struct Pack {
     head: [u32; 420],
     next: [u32; 1000],
@@ -220,25 +225,25 @@ fn warning(s: [u32], u: u64) -> u32 {
 // The combat tick
 
 fn monsters(mut s: [u32]) {
-    let pack = survey(s)
+    let pack = Pack {
+        head: [0; 420], next: [0; 1000], threats: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
+    }
+    survey(s, mut pack)
     // Foes summoned during this tick first act in the next one.
     let last = std.num.min(s[LIMIT], CAP)
     for n in 0..last {
         let u = foe(n)
         foe_decay(mut s, u)
         if s[u + LIFE] == 0 {
-            s[u + WIND] = 0
+            if s[u + WIND] > 0 { s[u + WIND] = 0 }
             continue
         }
-        foe_act(mut s, mut pack, n)
+        foe_act(mut s, mut pack, n, u)
     }
 }
 
-/// Files the living into bins and counts the windups in progress.
-priv fn survey(s: [u32]) -> Pack {
-    let pack = Pack {
-        head: [0; 420], next: [0; 1000], threats: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
-    }
+/// Files the living into empty bins and counts the windups in progress.
+priv fn survey(s: [u32], mut pack: Pack) {
     let last = std.num.min(s[LIMIT], CAP)
     for n in 0..last {
         let u = foe(n)
@@ -250,7 +255,6 @@ priv fn survey(s: [u32]) -> Pack {
         pack.head[bin] = n + 1
         if s[u + WIND] > 0 { pack.threats += 1 }
     }
-    pack
 }
 
 /// Most windups at once. Only the Phase Lord ignores it.
@@ -260,44 +264,48 @@ priv fn attack_budget(s: [u32]) -> u32 {
     2 + s[ROOM] / 2
 }
 
+/// Most foes, and every settled corpse, have nothing left to count down.
+@inline
 priv fn foe_decay(mut s: [u32], u: u64) {
+    if (s[u + STUN] | s[u + RED] | s[u + FADE] | s[u + EXPLODE]) == 0 { return }
     run_down(mut s, u + STUN)
     run_down(mut s, u + RED)
     run_down(mut s, u + FADE)
     run_down(mut s, u + EXPLODE)
 }
 
-priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32) {
-    let u = foe(n)
+priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32, u: u64) {
     let kind = s[u + KIND]
     if kind == PHASE_LORD && boss_shift(mut s, u) { return }
 
     // The boss shrugs off stuns, and so does a sentinel once it commits to an attack.
-    let steady = kind == PHASE_LORD || (kind == SENTINEL && s[u + WIND] > 0)
+    let winding = s[u + WIND] > 0
+    let steady = kind == PHASE_LORD || (kind == SENTINEL && winding)
     if s[u + STUN] > 0 && !steady { return }
-    if s[u + WIND] > 0 {
+    if winding {
         foe_windup(mut s, u)
         return
     }
 
-    run_down(mut s, u + CLOCK)
-    let gap = hero_gap(s, u)
-    if s[u + CLOCK] == 0 && may_attack(s, pack, u, gap) {
-        foe_aim(mut s, u, gap)
-        pack.threats += 1
-        pack.open = false
-        return
+    let clock = s[u + CLOCK]
+    if clock > 0 {
+        clock -= 1
+        s[u + CLOCK] = clock
     }
-    foe_move(mut s, pack, n, gap)
+    let sight = foe_sight(s, u)
+    // The shared budget is closed on most ticks, so it is asked before the reach.
+    if clock == 0 && (kind == PHASE_LORD || (pack.open && pack.threats < pack.budget)) {
+        if sight.gap <= FOE_REACH[kind.to_u64()] {
+            foe_aim(mut s, u, sight.gap)
+            pack.threats += 1
+            pack.open = false
+            return
+        }
+    }
+    foe_move(mut s, pack, n, u, kind, clock, sight)
 }
 
 // Attacks
-
-priv fn may_attack(s: [u32], pack: Pack, u: u64, gap: i32) -> bool {
-    let kind = s[u + KIND]
-    if gap > FOE_REACH[kind.to_u64()] { return false }
-    kind == PHASE_LORD || (pack.open && pack.threats < pack.budget)
-}
 
 /// Locks the target and starts the windup.
 priv fn foe_aim(mut s: [u32], u: u64, gap: i32) {
@@ -390,20 +398,16 @@ priv fn summon(mut s: [u32], kind: u32, count: u32) {
 
 // Movement
 
-priv fn foe_move(mut s: [u32], pack: Pack, n: u32, gap: i32) {
-    let u = foe(n)
-    let x = s[u + EX].to_i32()
-    let y = s[u + EY].to_i32()
-    let dx = s[HX].to_i32() - x
-    let dy = s[HY].to_i32() - y
-    let want = foe_intent(s, n, gap)
-    let push = elbow_room(s, pack, n)
-    let length = std.num.max(gap, 1)
-    let vx = (dx * want.toward - dy * want.around) / length + push.x
-    let vy = (dy * want.toward + dx * want.around) / length + push.y
+@inline(always)
+priv fn foe_move(mut s: [u32], pack: Pack, n: u32, u: u64, kind: u32, clock: u32, sight: Sight) {
+    let want = foe_intent(s, n, kind, clock, sight.gap)
+    let push = elbow_room(s, pack, n, FOE_SPACING[kind.to_u64()], sight.x, sight.y)
+    let length = std.num.max(sight.gap, 1)
+    let vx = (sight.dx * want.toward - sight.dy * want.around) / length + push.x
+    let vy = (sight.dy * want.toward + sight.dx * want.around) / length + push.y
     let beat = ((s[TIME] % 16 * 7 + n % 16 * 5) % 16).to_i32()
-    s[u + EX] = clamp_x(x + whole_pixels(vx, beat))
-    s[u + EY] = clamp_y(y + whole_pixels(vy, beat))
+    s[u + EX] = clamp_x(sight.x + whole_pixels(vx, beat))
+    s[u + EY] = clamp_y(sight.y + whole_pixels(vy, beat))
 }
 
 /// Rounds a velocity down after adding the beat, which visits 0..15 once in 16 ticks. The steps of
@@ -411,10 +415,10 @@ priv fn foe_move(mut s: [u32], pack: Pack, n: u32, gap: i32) {
 @inline
 priv fn whole_pixels(v: i32, beat: i32) -> i32 { (v + 1024 + beat) / 16 - 64 }
 
-priv fn foe_intent(s: [u32], n: u32, gap: i32) -> Intent {
-    let kind = s[foe(n) + KIND]
+@inline
+priv fn foe_intent(s: [u32], n: u32, kind: u32, clock: u32, gap: i32) -> Intent {
     if kind == INSECT { return insect_intent(s, n, gap) }
-    if kind == SKITTERER { return skitterer_intent(s, n, gap) }
+    if kind == SKITTERER { return skitterer_intent(s, n, clock, gap) }
     if kind == MOTH { return moth_intent(s, n, gap) }
     if kind == SENTINEL {
         return Intent { toward: if gap < 60 { 0 } else { 16 }, around: 0 }
@@ -425,9 +429,9 @@ priv fn foe_intent(s: [u32], n: u32, gap: i32) -> Intent {
 }
 
 /// Zigzags in, waits at biting distance, and circles away after a bite.
-priv fn skitterer_intent(s: [u32], n: u32, gap: i32) -> Intent {
+priv fn skitterer_intent(s: [u32], n: u32, clock: u32, gap: i32) -> Intent {
     let side = sway(s, n, 48)
-    if s[foe(n) + CLOCK] > 40 && gap < 90 { return Intent { toward: -14, around: 18 * side } }
+    if clock > 40 && gap < 90 { return Intent { toward: -14, around: 18 * side } }
     if gap < 28 { return Intent { toward: 0, around: 0 } }
     Intent { toward: 26, around: if gap > 70 { 12 * side } else { 0 } }
 }
@@ -441,24 +445,23 @@ priv fn moth_intent(s: [u32], n: u32, gap: i32) -> Intent {
 }
 
 /// Circles with the swarm until its cohort wakes or the hero comes near.
+@inline
 priv fn insect_intent(s: [u32], n: u32, gap: i32) -> Intent {
-    let awake = s[ROUND] / COHORT_TICKS >= n % SWARM_COHORTS
-    if !awake && gap > SWARM_SIGHT { return Intent { toward: 1, around: 10 } }
+    if gap > SWARM_SIGHT && s[ROUND] / COHORT_TICKS < n % SWARM_COHORTS { return Intent { toward: 1, around: 10 } }
     if gap < 18 { return Intent { toward: 0, around: 0 } }
     Intent { toward: 13, around: 0 }
 }
 
 /// 1 or -1, changing every `period` ticks. Neighboring slots take opposite sides.
+@inline
 priv fn sway(s: [u32], n: u32, period: u32) -> i32 {
     if (s[TIME] / period + n % 2) % 2 == 0 { 1 } else { -1 }
 }
 
-/// The push away from everyone too close. It grows as they get closer.
-priv fn elbow_room(s: [u32], pack: Pack, n: u32) -> Drift {
-    let u = foe(n)
-    let room = FOE_SPACING[s[u + KIND].to_u64()]
-    let x = s[u + EX].to_i32()
-    let y = s[u + EY].to_i32()
+/// The push away from everyone too close to x/y. It grows as they get closer.
+/// Bins hold the places at the start of the tick, but distances use where everyone stands by now.
+@inline(always)
+priv fn elbow_room(s: [u32], pack: Pack, n: u32, room: i32, x: i32, y: i32) -> Drift {
     let left = bin_line(x - room, BIN_COLS)
     let right = bin_line(x + room, BIN_COLS)
     let top = bin_line(y - room, BIN_ROWS)
@@ -499,8 +502,12 @@ priv fn bin_line(v: i32, count: i32) -> i32 { std.num.clamp(v / BIN, 0, count - 
 priv fn bin_index(col: i32, row: i32) -> u64 { (row * BIN_COLS + col).to_u64() }
 
 @inline
-priv fn hero_gap(s: [u32], u: u64) -> i32 {
-    foe_span(s[HX].to_i32() - s[u + EX].to_i32(), s[HY].to_i32() - s[u + EY].to_i32())
+priv fn foe_sight(s: [u32], u: u64) -> Sight {
+    let x = s[u + EX].to_i32()
+    let y = s[u + EY].to_i32()
+    let dx = s[HX].to_i32() - x
+    let dy = s[HY].to_i32() - y
+    Sight { x: x, y: y, dx: dx, dy: dy, gap: foe_span(dx, dy) }
 }
 
 /// Length of a vector without a root, at most 7% too long.
@@ -511,6 +518,8 @@ priv fn foe_span(dx: i32, dy: i32) -> i32 {
     std.num.max(a, b) + std.num.min(a, b) * 3 / 8
 }
 
-/// Counts a timer down and stops at 0.
+/// Counts a timer down and stops at 0, without touching one that already rests.
 @inline
-priv fn run_down(mut s: [u32], at: u64) { s[at] -= std.num.min(s[at], 1) }
+priv fn run_down(mut s: [u32], at: u64) {
+    if s[at] > 0 { s[at] -= 1 }
+}
