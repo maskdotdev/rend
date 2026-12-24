@@ -27,7 +27,7 @@ function revision() {
   for (const file of ["rend", "workspace.blood", "package.lock", "tools/siege/build.mjs", "tools/siege/play.c",
     "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
   for (const dir of ["examples/siege/src", "engine/src"]) {
-    for (const name of readdirSync(join(root, dir)).sort()) {
+    for (const name of readdirSync(join(root, dir), { recursive: true }).sort()) {
       if (name.endsWith(".blood") && !name.endsWith("_tests.blood")) hash.update(name).update(bytes(join(dir, name)))
     }
   }
@@ -48,16 +48,18 @@ function visualKey(key, inputs) {
   return hash.digest("hex")
 }
 
-function current(key, native, web) {
+function current(key) {
   try {
     const { digest, inputs, targets } = JSON.parse(readFileSync(join(out, "visual.json"), "utf8"))
-    if (!inputs?.length || digest !== visualKey(key, inputs)) return false
-    if ((native && !targets.native) || (web && !targets.web)) return false
-    if (native && !existsSync(join(app, "Contents/MacOS/FractaraSiege"))) return false
-    if (web && !existsSync(page)) return false
-    return true
+    if (!inputs?.length || digest !== visualKey(key, inputs)) return {}
+    return {
+      digest,
+      native: targets.native && ["Info.plist", "MacOS/FractaraSiege", "Resources/field.z", "Resources/Citadel.icns"]
+        .every(file => existsSync(join(app, "Contents", file))),
+      web: targets.web && existsSync(page),
+    }
   } catch {
-    return false
+    return {}
   }
 }
 
@@ -137,7 +139,8 @@ export async function build(target, { proof = false, fresh = false } = {}) {
   const key = revision()
   const cached = join(out, "bin", key, "play")
   if (target === "agent" && !fresh && existsSync(cached)) return { agent: cached }
-  if (!fresh && !proof && (native || web) && (!agent || existsSync(cached)) && current(key, native, web)) {
+  const prior = native || web ? current(key) : {}
+  if (!fresh && !proof && (!native || prior.native) && (!web || prior.web) && (!agent || existsSync(cached))) {
     return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }) }
   }
   mkdirSync(out, { recursive: true })
@@ -162,8 +165,13 @@ export async function build(target, { proof = false, fresh = false } = {}) {
     if (inputs) {
       renameSync(join(dir, "field.z"), join(out, "field.z"))
       if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
-      const targets = { native, web }
-      writeFileSync(join(dir, "visual.json"), JSON.stringify({ digest: visualKey(key, inputs), inputs, targets }))
+      // Building just one player must not evict the other player built from the same sources.
+      const digest = visualKey(key, inputs)
+      const targets = {
+        native: native || (digest === prior.digest && !!prior.native),
+        web: web || (digest === prior.digest && !!prior.web),
+      }
+      writeFileSync(join(dir, "visual.json"), JSON.stringify({ digest, inputs, targets }))
       renameSync(join(dir, "visual.json"), join(out, "visual.json"))
     }
     return files
