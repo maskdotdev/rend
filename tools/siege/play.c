@@ -1,0 +1,220 @@
+// Plays the Blood siege without a window, for tools/siege/search.mjs. The rules all live in the game.
+//
+//   play SEED TICKS            reads SCRIPT and plays it from a new siege until TICKS
+//   agent SEED TICKS           runs the same controller as the clients and emits its casts
+//   search SEED AT TICKS JOBS  reads SCRIPT, COUNT and COUNT more SCRIPTs. Plays the first until AT,
+//                              then each of the others from a copy of that state for TICKS more.
+//                              Those come in order of their first cast, with empty ones last
+//
+// SCRIPT is a number of casts, then TICK ACTION X Y for each. Ticks count from the start of the siege.
+// All input is unsigned decimals between spaces. Each outcome is one line, in the order of `print`.
+// `play` prints one. `search` prints the state at AT, one for each script, then
+// JOBS PLAYED NANOSECONDS, where PLAYED counts the ticks its threads really played.
+// Anything the game refuses is explained on stderr with exit status 2 and nothing on stdout.
+#include "siege.h"
+#include <inttypes.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+// From examples/siege/src/layout.blood.
+enum { Words = 16384, Duration = 3600, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16,
+       HeaderEnd = 20, Fighters = 128, FightersEnd = Fighters + 1000 * 12,
+       Strides = 14640, Logged = 23, LogStart = 15640, ToggleAgent = 8 };
+enum { MaxCasts = 4096, MaxScripts = 1000000 };
+
+typedef struct { uint32_t tick, action, x, y; } Cast;
+typedef struct { uint32_t count; Cast *casts; } Script;
+typedef struct {
+    uint32_t casts, tick, phase, gate, kills, losses, cooldowns[3];
+    uint64_t field;  // Every fighter.
+    uint64_t digest; // Fighters, movement and battle header. Excludes the UI and scratch grid.
+} Outcome;
+
+// One thread's share of a search. It writes only its own outcomes and `ticks`, the ticks it played.
+typedef struct {
+    pthread_t thread;
+    const uint32_t *start;
+    const Script *scripts;
+    Outcome *outcomes;
+    uint32_t first, step, count, end;
+    uint64_t ticks;
+} Worker;
+
+#define FAIL(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr), exit(2))
+
+static void *allocate(size_t count, size_t size) {
+    void *memory = calloc(count ? count : 1, size);
+    if (!memory) FAIL("out of memory");
+    return memory;
+}
+
+static uint32_t number(const char *text, uint32_t max) {
+    char *end;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (*text < '0' || *text > '9' || *end || value > max) FAIL("expected a number up to %u, got '%s'", max, text);
+    return (uint32_t)value;
+}
+
+static uint32_t read_number(uint32_t max) {
+    char text[16];
+    if (scanf("%15s", text) != 1) FAIL("the input ended early");
+    return number(text, max);
+}
+
+static Script read_script(void) {
+    Script script = {read_number(MaxCasts), NULL};
+    script.casts = allocate(script.count, sizeof(Cast));
+    for (uint32_t i = 0; i < script.count; ++i) {
+        Cast *c = &script.casts[i];
+        c->tick = read_number(UINT32_MAX);
+        c->action = read_number(UINT32_MAX);
+        c->x = read_number(UINT32_MAX);
+        c->y = read_number(UINT32_MAX);
+    }
+    return script;
+}
+
+static void require(uint32_t status, const char *what) {
+    if (status == 1) return;
+    if (game_last_trap_code()) FAIL("%s: the game trapped: %s", what, game_last_trap_msg());
+    FAIL("%s: the game refused it", what);
+}
+
+static uint64_t hash(uint64_t h, const uint32_t *words, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        h = (h ^ words[i]) * 0x100000001b3;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
+// Plays on to `end`. Stops before a cast if the siege is over by then.
+static Outcome run(uint32_t *state, Script script, uint32_t end) {
+    uint32_t cast = 0;
+    for (; cast < script.count; ++cast) {
+        Cast c = script.casts[cast];
+        if (c.tick < state[Tick] || c.tick > end) FAIL("cast %u at tick %u is out of order", cast + 1, c.tick);
+        require(siege_play(c.tick - state[Tick], 0, 0, 0, state, Words), "waiting");
+        if (state[Phase]) break;
+        if (c.action == 0) FAIL("cast %u has no spell", cast + 1);
+        uint32_t status = siege_play(0, c.action, c.x, c.y, state, Words);
+        if (status == 2) FAIL("cast %u at tick %u is not ready: its cooldown has not finished", cast + 1, c.tick);
+        require(status, "casting");
+    }
+    require(siege_play(end - state[Tick], 0, 0, 0, state, Words), "waiting");
+    uint64_t field = hash(0xcbf29ce484222325, state + Fighters, FightersEnd - Fighters);
+    return (Outcome){cast, state[Tick], state[Phase], state[Gate], state[Kills], state[Losses],
+                     {state[Cooldowns], state[Cooldowns + 1], state[Cooldowns + 2]},
+                     field, hash(hash(field, state + Strides, LogStart - Strides), state, HeaderEnd)};
+}
+
+static Outcome open_siege(uint32_t *state, uint32_t seed, uint32_t until) {
+    Script script = read_script();
+    require(siege_reset(seed, state, Words), "starting");
+    Outcome outcome = run(state, script, until);
+    if (outcome.casts < script.count)
+        FAIL("cast %u at tick %u comes too late: the siege ended at tick %u",
+             outcome.casts + 1, script.casts[outcome.casts].tick, outcome.tick);
+    free(script.casts);
+    return outcome;
+}
+
+static void print(Outcome o) {
+    printf("%u %u %u %u %u %u %u %u %u %016" PRIx64 " %016" PRIx64 "\n", o.casts, o.tick, o.phase, o.gate, o.kills,
+           o.losses, o.cooldowns[0], o.cooldowns[1], o.cooldowns[2], o.field, o.digest);
+}
+
+// Save decisions rather than a request to run the AI again. Cases stay useful if its policy changes.
+static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
+    require(siege_reset(seed, state, Words), "starting");
+    require(siege_input(ToggleAgent, 0, 0, state, Words), "enabling agent");
+    Outcome result = run(state, (Script){0}, until);
+    result.casts = state[Logged];
+    if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+    print(result);
+    for (uint32_t i = 0; i < result.casts; ++i) {
+        uint32_t cast = state[LogStart + 2 * i], xy = state[LogStart + 2 * i + 1];
+        printf("%u %u %u %u\n", cast & 65535, cast >> 16, xy & 65535, xy >> 16);
+    }
+}
+
+static void *work(void *argument) {
+    Worker *w = argument;
+    (void)game_thread_enter();
+    uint32_t *idle = allocate(Words, sizeof *idle);
+    uint32_t *state = allocate(Words, sizeof *state);
+    memcpy(idle, w->start, Words * sizeof *idle);
+    uint64_t ticks = 0;
+    for (uint32_t i = w->first; i < w->count; i += w->step) {
+        // Until its first cast every script waits the same way, so play that wait once.
+        Script script = w->scripts[i];
+        uint32_t before = idle[Tick], cast = script.count ? script.casts[0].tick : w->end;
+        if (cast < before || cast > w->end) FAIL("script %u is out of order", i + 1);
+        require(siege_play(cast - before, 0, 0, 0, idle, Words), "waiting");
+        memcpy(state, idle, Words * sizeof *state);
+        w->outcomes[i] = run(state, script, w->end);
+        ticks += w->outcomes[i].tick - before;
+    }
+    w->ticks = ticks;
+    free(state);
+    free(idle);
+    game_thread_leave();
+    return NULL;
+}
+
+static uint64_t now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
+}
+
+static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, uint32_t jobs) {
+    if (ticks > Duration - at) FAIL("the search runs past tick %u", Duration);
+    Outcome start = open_siege(state, seed, at);
+    if (start.phase) FAIL("the siege ended at tick %u, so nothing can branch from tick %u", start.tick, at);
+    uint32_t count = read_number(MaxScripts);
+    Script *scripts = allocate(count, sizeof *scripts);
+    for (uint32_t i = 0; i < count; ++i) scripts[i] = read_script();
+    Outcome *outcomes = allocate(count, sizeof *outcomes);
+
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores < 1) cores = 1;
+    if (jobs > cores) jobs = (uint32_t)cores;
+    if (jobs > count) jobs = count;
+    if (jobs < 1) jobs = 1;
+    Worker *workers = allocate(jobs, sizeof *workers);
+    uint64_t began = now();
+    for (uint32_t j = 0; j < jobs; ++j) {
+        workers[j] = (Worker){.start = state, .scripts = scripts, .outcomes = outcomes,
+                              .first = j, .step = jobs, .count = count, .end = at + ticks};
+        if (pthread_create(&workers[j].thread, NULL, work, &workers[j])) FAIL("could not start a thread");
+    }
+    uint64_t played = 0;
+    for (uint32_t j = 0; j < jobs; ++j) {
+        if (pthread_join(workers[j].thread, NULL)) FAIL("could not finish a thread");
+        played += workers[j].ticks;
+    }
+    uint64_t took = now() - began;
+
+    print(start);
+    for (uint32_t i = 0; i < count; ++i) print(outcomes[i]);
+    printf("%u %" PRIu64 " %" PRIu64 "\n", jobs, played, took);
+}
+
+int main(int argc, char **argv) {
+    static uint32_t state[Words];
+    uint32_t n[4] = {0};
+    for (int i = 2; i < argc && i < 6; ++i) n[i - 2] = number(argv[i], i == 2 ? UINT32_MAX : Duration);
+    (void)game_thread_enter();
+    if (argc == 4 && !strcmp(argv[1], "play")) print(open_siege(state, n[0], n[1]));
+    else if (argc == 4 && !strcmp(argv[1], "agent")) autopilot(state, n[0], n[1]);
+    else if (argc == 6 && !strcmp(argv[1], "search")) search(state, n[0], n[1], n[2], n[3]);
+    else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin");
+    game_thread_leave();
+    if (fflush(stdout) || ferror(stdout)) FAIL("could not write the result");
+    return 0;
+}

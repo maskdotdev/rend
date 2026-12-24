@@ -1,0 +1,284 @@
+// Plays, searches and replays the siege from a terminal. play.c runs the Blood game. This file picks
+// what to try, ranks what came back and keeps the case files.
+//
+//   playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
+//   search   [--seed N] [--at N] [--ticks N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
+//   replay   FILE
+//
+// Each prints one line of JSON with `ok`. Exit status: 0 done, 1 a recording played differently,
+// 2 the request or the file cannot be used. `--json` is accepted and changes nothing.
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
+import { isDeepStrictEqual, parseArgs } from "node:util";
+
+const caseVersion = 1;
+const spells = ["rally", "fire", "frost"]; // actions 1, 2 and 3
+const verdicts = ["fighting", "held", "breached"];
+const scores = ["verdict", "tick", "gate", "kills", "losses"];
+const maxWord = 0xffffffff;
+const duration = 3600;
+const stage = { width: 1536, height: 864 };
+const field = { left: 180, top: 144, right: 1510, bottom: 714 };
+// Guards stop advancing here (CLASS_HOLDS in battle.blood), so trials rally no further right.
+const guardsHold = 760;
+// Trials aim and wait in these steps, so that no two differ by a hair.
+const aimStep = 10;
+const waitStep = 5;
+
+class Refusal extends Error {
+  constructor(message, status = 2) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// The native helper. The protocol is at the top of play.c.
+
+function run(exe, args, scripts) {
+  const child = spawnSync(exe, args.map(String), { input: scripts.join("\n"), encoding: "utf8", maxBuffer: 2 ** 28 });
+  if (child.status === 0 && !child.error) return child.stdout.trimEnd().split("\n");
+  throw new Refusal(child.stderr?.trim() || child.error?.message || `${exe} stopped with ${child.signal ?? child.status}`);
+}
+
+const encode = (casts) =>
+  [casts.length, ...casts.map((c) => `${c.tick} ${spells.indexOf(c.action) + 1} ${c.x} ${c.y}`)].join(" ");
+
+function decode(line) {
+  const words = line.split(" ");
+  const [casts, tick, phase, gate, kills, losses, ...cooldowns] = words.slice(0, 9).map(Number);
+  return { casts, tick, verdict: verdicts[phase], gate, kills, losses, cooldowns, field: words[9], digest: words[10] };
+}
+
+const play = (exe, seed, ticks, casts) => decode(run(exe, ["play", seed, ticks], [encode(casts)])[0]);
+
+const pick = (from, keys) => Object.fromEntries(keys.map((key) => [key, from?.[key]]));
+
+// Requests.
+
+function whole(value, name, min, max) {
+  const number = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  if (Number.isInteger(number) && number >= min && number <= max) return number;
+  throw new Refusal(`${name} must be a whole number from ${min} to ${max}, not ${JSON.stringify(value)}`);
+}
+
+function checkCasts(casts, lastTick) {
+  let before = 0;
+  casts.forEach((cast, i) => {
+    const name = `cast ${i + 1}`;
+    if (!spells.includes(cast?.action)) throw new Refusal(`${name}: the spell must be rally, fire or frost`);
+    whole(cast.tick, `${name}: tick`, 0, lastTick);
+    whole(cast.x, `${name}: x`, 0, stage.width - 1);
+    whole(cast.y, `${name}: y`, 0, stage.height - 1);
+    if (cast.tick < before) throw new Refusal(`${name}: casts must be in order of tick`);
+    before = cast.tick;
+  });
+  return casts;
+}
+
+function parseCast(text) {
+  const [, tick, action, x, y] = /^(\d+):([a-z]+):(\d+):(\d+)$/.exec(text) ?? [];
+  if (!action) throw new Refusal(`--cast must look like 60:fire:790:420, not ${JSON.stringify(text)}`);
+  return { tick: Number(tick), action, x: Number(x), y: Number(y) };
+}
+
+function options(args, defaults, extra = {}) {
+  const names = Object.fromEntries(Object.entries(defaults).map(([name, value]) => [name, { type: "string", default: String(value) }]));
+  const { values } = parseArgs({
+    args,
+    options: { ...names, ...extra, cast: { type: "string", multiple: true, default: [] }, save: { type: "string" }, json: { type: "boolean" } },
+  });
+  // Look before a long search. The write itself also refuses to replace a file.
+  if (values.save !== undefined && existsSync(values.save)) refuseOverwrite(values.save);
+  return { ...values, casts: values.cast.map(parseCast) };
+}
+
+// Case files.
+
+function refuseOverwrite(path) {
+  throw new Refusal(`${path} already exists. Choose a new name.`);
+}
+
+// The checksum covers what a digest cannot see, such as ticks after the end.
+function seal({ seed, ticks, casts, expect, digest }) {
+  const body = {
+    version: caseVersion, seed, ticks,
+    casts: casts.map((cast) => pick(cast, ["tick", "action", "x", "y"])),
+    expect: pick(expect, scores), digest,
+  };
+  return { ...body, checksum: createHash("sha256").update(JSON.stringify(body)).digest("hex") };
+}
+
+function save(path, seed, ticks, casts, outcome) {
+  if (path === undefined) return {};
+  try {
+    writeFileSync(path, `${JSON.stringify(seal({ seed, ticks, casts, expect: outcome, digest: outcome.digest }), null, 2)}\n`, { flag: "wx" });
+  } catch (error) {
+    if (error.code === "EEXIST") refuseOverwrite(path);
+    throw error;
+  }
+  return { saved: path };
+}
+
+function load(path) {
+  let file;
+  try {
+    file = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Refusal(`${path} cannot be read as a case: ${error.message}`);
+  }
+  if (file?.version !== caseVersion)
+    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. This build reads version ${caseVersion}.`);
+  if (!Array.isArray(file.casts)) throw new Refusal(`${path} has no list of casts`);
+  // A file holds numbers. Only the command line may spell them as text.
+  if ([file.seed, file.ticks, ...file.casts.flatMap((c) => [c?.tick, c?.x, c?.y])].some((n) => typeof n !== "number"))
+    throw new Refusal(`${path}: seed, ticks and every cast's tick, x and y must be numbers`);
+  whole(file.seed, "seed", 0, maxWord);
+  whole(file.ticks, "ticks", 0, duration);
+  checkCasts(file.casts, file.ticks);
+  if (!isDeepStrictEqual(file, seal(file)))
+    throw new Refusal(`${path} was edited or damaged: its fields do not match its checksum`);
+  return file;
+}
+
+// The three commands.
+
+function playtest(exe, args) {
+  const given = options(args, { seed: 1234, ticks: duration }, { agent: { type: "boolean" } });
+  const seed = whole(given.seed, "--seed", 0, maxWord);
+  const ticks = whole(given.ticks, "--ticks", 0, duration);
+  const casts = checkCasts(given.casts, ticks);
+  let outcome;
+  if (given.agent) {
+    if (casts.length) throw new Refusal("Use --agent or explicit --cast orders");
+    const [summary, ...orders] = run(exe, ["agent", seed, ticks], []);
+    outcome = decode(summary);
+    for (const order of orders) {
+      const [tick, spell, x, y] = order.split(" ").map(Number);
+      casts.push({ tick, action: spells[spell - 1], x, y });
+    }
+    checkCasts(casts, outcome.tick);
+    if (casts.length !== outcome.casts) throw new Refusal("Incomplete agent log", 1);
+  } else {
+    outcome = play(exe, seed, ticks, casts);
+  }
+  return { seed, ticks, casts, ...pick(outcome, scores), digest: outcome.digest, ...save(given.save, seed, ticks, casts, outcome) };
+}
+
+function replay(exe, args) {
+  const { positionals } = parseArgs({ args, options: { json: { type: "boolean" } }, allowPositionals: true });
+  if (positionals.length !== 1) throw new Refusal("replay takes one case file");
+  const { seed, ticks, casts, expect, digest } = load(positionals[0]);
+  const outcome = play(exe, seed, ticks, casts);
+  const changed = scores.filter((name) => outcome[name] !== expect[name]).map((name) => `${name} was ${expect[name]}, now ${outcome[name]}`);
+  if (outcome.digest !== digest) changed.push(`digest was ${digest}, now ${outcome.digest}`);
+  if (changed.length) throw new Refusal(`${positionals[0]} played differently. The game may have changed: ${changed.join("; ")}`, 1);
+  return { file: positionals[0], seed, ticks, casts, ...pick(outcome, scores), digest };
+}
+
+function search(exe, args) {
+  const given = options(args, { seed: 1234, at: 600, ticks: 300, trials: 1000, jobs: availableParallelism() });
+  const seed = whole(given.seed, "--seed", 0, maxWord);
+  const at = whole(given.at, "--at", 0, duration - 1);
+  const ticks = whole(given.ticks, "--ticks", 1, duration - at);
+  const requested = whole(given.trials, "--trials", 1, 100_000);
+  const jobs = whole(given.jobs, "--jobs", 1, 1024);
+  if (given.casts.length && at === 0) throw new Refusal("--cast comes before --at, and nothing comes before tick 0");
+  const prefix = checkCasts(given.casts, at - 1);
+  const start = play(exe, seed, at, prefix);
+  if (start.verdict !== "fighting") throw new Refusal(`the siege ended at tick ${start.tick}, so nothing can branch from tick ${at}`);
+
+  // The helper wants the script that does nothing last. Here it becomes trial 0.
+  const trials = scripts(exe, seed, at, at + ticks, start.cooldowns, requested);
+  const lines = run(exe, ["search", seed, at, ticks, jobs], [encode(prefix), trials.length + 1, ...trials.map(encode), encode([])]);
+  const [usedJobs, played, nanoseconds] = lines.pop().split(" ").map(Number);
+  const [forked, ...results] = lines.map(decode);
+  if (forked.digest !== start.digest || results.length !== trials.length + 1) throw new Refusal("the search did not start where the siege did", 1);
+  const idle = results.pop();
+  // A siege can fall before the last casts. Keep the ones that happened.
+  const branches = results.map((outcome, i) => ({ trial: i + 1, casts: trials[i].slice(0, outcome.casts), outcome }));
+
+  // The sort is stable, so an earlier first cast wins a tie and doing nothing beats an equal spell.
+  const order = (a, b) => b.gate - a.gate || b.kills - a.kills || a.losses - b.losses;
+  const ranked = [{ trial: 0, casts: [], outcome: idle }, ...branches].sort((a, b) => order(a.outcome, b.outcome));
+  const best = ranked[0];
+  const casts = [...prefix, ...best.casts];
+  const proof = play(exe, seed, at + ticks, casts);
+  if (proof.digest !== best.outcome.digest) throw new Refusal("the best branch did not replay from the start", 1);
+
+  const result = ({ digest, field: fighters, ...rest }) => JSON.stringify([pick(rest, scores), fighters]);
+  const seconds = nanoseconds / 1e9;
+  const show = ({ trial, casts, outcome }) => ({
+    trial, casts, ...pick(outcome, scores),
+    gain: { gate: outcome.gate - idle.gate, kills: outcome.kills - idle.kills, losses: outcome.losses - idle.losses },
+  });
+  return {
+    seed, at, ticks, prefix,
+    trials: {
+      requested, ran: trials.length,
+      distinctOutcomes: new Set(results.map(result)).size,
+      sameAsBaseline: results.filter((outcome) => result(outcome) === result(idle)).length,
+      beatBaseline: results.filter((outcome) => order(outcome, idle) < 0).length,
+    },
+    // Times the threads alone, baseline included. `ticks` were really played: trials share the wait
+    // before their first cast, so it is less than trials times --ticks.
+    timing: {
+      jobs: usedJobs, ticks: played, ms: Number((seconds * 1000).toFixed(3)),
+      trialsPerSecond: Number((trials.length / seconds).toFixed(1)), ticksPerSecond: Math.round(played / seconds),
+    },
+    start: pick(start, scores), baseline: pick(idle, scores),
+    best: show(best), top: ranked.slice(0, 5).map(show),
+    digest: proof.digest, ...save(given.save, seed, at + ticks, casts, proof),
+  };
+}
+
+// Different legal spell scripts for one window, in order of their first cast. Returns fewer than
+// `limit` when a short window or long cooldowns leave few choices.
+function scripts(exe, seed, from, end, cooldowns, limit) {
+  // Casting everything at tick 0 reads each spell's full cooldown from the game.
+  const waits = play(exe, seed, 0, spells.map((action) => ({ tick: 0, action, x: 768, y: 432 }))).cooldowns;
+  const dice = roller(seed, from);
+  const steps = (low, high, step) => low + dice(Math.ceil((high - low) / step)) * step;
+  const found = new Map();
+  for (let tries = 0; found.size < limit && tries < limit * 20; ++tries) {
+    const casts = spells.flatMap((action, k) => {
+      const list = [];
+      for (let ready = from + cooldowns[k]; ready < end && dice(4); ready = list.at(-1).tick + waits[k])
+        list.push({
+          tick: steps(ready, end, waitStep), action,
+          x: steps(field.left, action === "rally" ? guardsHold : field.right, aimStep), y: steps(field.top, field.bottom, aimStep),
+        });
+      return list;
+    });
+    casts.sort((a, b) => a.tick - b.tick);
+    if (casts.length) found.set(encode(casts), casts);
+  }
+  return [...found.values()].sort((a, b) => a[0].tick - b[0].tick);
+}
+
+// Mulberry32, so a search repeats exactly. Returns a whole number below `n`.
+function roller(seed, stream) {
+  let state = (seed ^ Math.imul(stream + 1, 0x9e3779b1)) >>> 0;
+  return (n) => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return Math.floor((((t ^ (t >>> 14)) >>> 0) / 2 ** 32) * n);
+  };
+}
+
+const commands = { playtest, search, replay };
+
+// Prints one JSON result and resolves to the exit status. `exe` is the absolute path to play.c's build.
+export async function runAgent(exe, args) {
+  const [mode, ...rest] = args;
+  try {
+    if (!Object.hasOwn(commands, mode ?? "")) throw new Refusal("choose playtest, search or replay");
+    console.log(JSON.stringify({ ok: true, mode, ...commands[mode](exe, rest) }));
+    return 0;
+  } catch (error) {
+    console.log(JSON.stringify({ ok: false, mode, message: error.message }));
+    return error.status ?? 2;
+  }
+}
