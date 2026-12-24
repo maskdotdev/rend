@@ -10,6 +10,7 @@ import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
+import { checkTactics } from "./tactics.mjs"
 import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
@@ -247,6 +248,10 @@ function macRunner() {
 
 if (values.live && values.grand) {
   await checkGrand({ values, files, folder, summary, art, cli, prove: macRunner() })
+  if (values.full) {
+    summary.tactics = await checkTactics(folder)
+    console.log("All 756 native placements matched Wasm. Both browsers verified the cast, wait and touch choice.")
+  }
 } else if (values.live) {
   const prove = macRunner()
   const dir = join(folder, "native")

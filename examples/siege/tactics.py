@@ -1,11 +1,12 @@
 """Ask where a spell makes the most difference, then replay that choice."""
 import argparse
 import json
+import subprocess
 from pathlib import Path
 from time import perf_counter
 from typing import NamedTuple
 
-from .batch import Battles, FIRE, FROST, RALLY, ROSTERS
+from .batch import Battles, FIRE, FROST, RALLY, ROOT, ROSTERS
 
 SPELLS = {"fire": FIRE, "frost": FROST, "rally": RALLY}
 # The exact aim points of the built-in Blood commander, in reading order.
@@ -62,7 +63,10 @@ def main():
     p.add_argument("--jobs", type=int)
     p.add_argument("--save", type=Path, help="write the verified best replay to a new JSON file")
     p.add_argument("--table", type=Path, help="write all the results to a new JSON file")
+    p.add_argument("--page", type=Path, help="export an offline Grand Siege map with playable decisions")
     args = p.parse_args()
+    if args.page and (args.fighters != 100000 or args.page.suffix.lower() != ".html"):
+        p.error("Use --page FILE.html with 100000 fighters")
     if not (0 <= args.at < 3600 and 1 <= args.ticks <= 3600):
         p.error("Choose a starting tick from 0 to 3599 and a horizon from 1 to 3600")
     if not 1 <= args.worlds <= len(AIMS):
@@ -89,12 +93,17 @@ def main():
             if explore(game, spell, args.ticks, [(x, y)]) != [outcome]:
                 raise RuntimeError("The winning order changed on replay")
             result["replay"] = game.save(0, args.save)
+    if args.table or args.page:
+        table = json.dumps({**result, "columns": ["x", "y", *Outcome._fields],
+                            "rows": [[*point, *row] for point, row in zip(AIMS, rows)]})
         if args.table:
             with args.table.open("x", encoding="utf-8") as file:
-                json.dump({**result, "columns": ["x", "y", *Outcome._fields],
-                           "rows": [[*point, *row] for point, row in zip(AIMS, rows)]}, file)
-                file.write("\n")
-        print(json.dumps(result))
+                file.write(table + "\n")
+        if args.page:
+            subprocess.run(["node", str(ROOT / "tools/siege/tactics.mjs"), str(args.page)],
+                           input=table, text=True, check=True)
+            result["page"] = str(args.page)
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -37,6 +37,8 @@ python3 -B -m examples.siege.tactics --at 600 --ticks 60 --spell fire --save bes
 
 The [example policy](../examples/siege/tactics.py) takes one checkpoint and compares all 756 positions available to the commander. It ranks gate health first, then kills, then fewer losses. Ties go to the first cell in reading order. The comparison is local to the specified time horizon. On the default 100,000-fighter battlefield, the best placement after one second is (964, 576). It kills 6,096 more invaders and costs 19 fewer defenders than waiting. Both keep all 1,000 gate HP.
 
+Add `--page lab.html` for an offline Grand Siege map with the actual game, local Fractara art and all 756 results. Open the HTML directly. Bigger, warmer dots show more kills relative to waiting. Move with the arrow keys or drag across the battlefield. Choose **Play cast** or **Wait instead**. The page restores the checkpoint, plays the choice in WebAssembly and checks the five outcome fields against the native result. A different selection cancels the replay. The number after `#` in the address keeps your selection. Run `node tests/siege/tactics.mjs lab.html` to replay every row independently and exercise the controls in Chromium and WebKit.
+
 Use `--worlds 8 --jobs 4` for a smaller pool. The timer covers the scan, including writing the actions, running the game and reading the results. Setup, reaching the checkpoint, the no-cast control, verification and export are separate.
 
 ```sh
