@@ -153,7 +153,9 @@ The last two commands verify a saved tour of the reference seed. Both browsers m
 
 ### Why did WebKit run at 30 Hz?
 
-Check how often the browser calls `requestAnimationFrame` on a blank page. These commands need the Playwright browsers and foreground focus. They run without a build, a game or a canvas.
+Open the [standalone clock test](../benchmarks/siege/clock.html) directly in the browser you want to check. Keep the tab focused. It hides everything for two seconds and counts `requestAnimationFrame` intervals. Repeat to compare rates. The last six readings stay in that tab until reload. To test the meter against known intervals, run `node tests/siege/clock.mjs`.
+
+For a controlled empty-page test from the terminal, these commands need the Playwright browsers and foreground focus. They run without a build, a game or a canvas.
 
 ```sh
 node benchmarks/siege/measure.mjs --clock --browser webkit

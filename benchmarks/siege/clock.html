@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:,">
+<title>Rend · Browser clock</title>
+<style>
+  :root { background:#101719; color:#bdcbca; font:16px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  body { max-width:38rem; margin:auto; padding:clamp(16px,4vw,40px) }
+  .measuring body { visibility:hidden }
+  header { border-bottom:1px solid #394a4b; padding:12px 0; font:bold 13px monospace; color:#ffcd74; letter-spacing:2px }
+  h1 { color:#fff0d0; font:normal clamp(33px,6vw,48px)/1.08 Georgia,serif; letter-spacing:-.03em; margin:.7em 0 .4em }
+  p { margin:.8rem 0; text-wrap:pretty }
+  button { background:#ffcd74; color:#211906; cursor:pointer; font:inherit; font-weight:650; border:0; border-radius:5px; min-height:48px; padding:10px 19px; margin:.5rem 0 }
+  button:focus-visible { outline:3px solid #90dcdf; outline-offset:4px }
+  output { display:block; color:#90dcdf; font-weight:600; margin:.65rem 0 }
+  table { width:100%; border-collapse:collapse; font-size:clamp(13px,3.2vw,16px); margin:1rem 0 }
+  td,th { border-bottom:1px solid #394a4b; text-align:right; padding:.65em 0 }
+  th { font-weight:500; font-size:.92em }
+  th:first-child, td:first-child { text-align:left }
+  tbody tr:first-child { color:#fff0d0; font-weight:600 }
+  footer { font-size:14px; margin-top:1.5rem; color:#a1b9bb }
+</style>
+<header>REND &nbsp;/&nbsp; PERFORMANCE</header>
+<h1>How often can this browser draw?</h1>
+<p id="hint">Start the test and keep this tab in front. The page goes blank for two seconds while it counts animation callbacks. No game runs.</p>
+<button type="button" aria-describedby="hint">Measure the clock</button>
+<output role="status" aria-live="polite"></output>
+<table hidden aria-label="Last six tests, newest first. Times between callbacks in milliseconds.">
+  <thead><tr><th>Run</th><th>Hz</th><th>Mid ms</th><th>P95 ms</th><th>Max ms</th></tr></thead>
+  <tbody></tbody>
+</table>
+<p>At 30 Hz a page has about 33 ms between callbacks. At 60 Hz it has 16.7 ms. At 120 Hz it has 8.3 ms. Rend advances the siege by 60 ticks per second at all three rates.</p>
+<footer>
+  <p>The browser can limit callbacks even on a faster display. Each callback gives the page a chance to draw. This test cannot tell which pictures reached the panel.</p>
+  <p>Mid is the median gap. P95 means 95% of gaps were at most that long. Compare runs in the same tab. The last six stay here until you reload. Nothing is sent or saved.</p>
+</footer>
+<script>
+  const button = document.querySelector("button")
+  const result = document.querySelector("output")
+  const table = document.querySelector("table")
+  const historyRows = table.tBodies[0]
+  let runs = 0
+  button.onclick = () => {
+    if (button.disabled) return
+    button.disabled = true
+    const times = []
+    let pending, timeout
+    function finish(message) {
+      cancelAnimationFrame(pending)
+      clearTimeout(timeout)
+      window.removeEventListener("blur", lost)
+      window.removeEventListener("pagehide", lost)
+      document.removeEventListener("visibilitychange", lost)
+      document.documentElement.classList.remove("measuring")
+      button.disabled = false
+      result.textContent = message
+      button.focus({ preventScroll: true })
+    }
+    function lost() {
+      finish("The test lost focus. Keep this page in front and try again.")
+    }
+    function count(now) {
+      if (document.hidden || !document.hasFocus()) return lost()
+      times.push(now)
+      const elapsed = now - times[0]
+      if (elapsed < 2000) {
+        pending = requestAnimationFrame(count)
+        return
+      }
+      const gaps = times.slice(1).map((t, i) => t - times[i]).sort((a, b) => a - b)
+      const rate = (1000 * gaps.length / elapsed).toFixed(1)
+      const percentile = p => gaps[Math.ceil(gaps.length * p) - 1].toFixed(1)
+      const row = historyRows.insertRow(0)
+      for (const value of [++runs, rate, percentile(.5), percentile(.95), percentile(1)]) {
+        row.insertCell().textContent = value
+      }
+      if (historyRows.rows.length > 6) historyRows.deleteRow(-1)
+      table.hidden = false
+      finish(rate + " Hz over " + gaps.length + " intervals in " + (elapsed / 1000).toFixed(2) + " seconds.")
+    }
+    if (document.hidden || !document.hasFocus()) return lost()
+    window.addEventListener("blur", lost)
+    window.addEventListener("pagehide", lost)
+    document.addEventListener("visibilitychange", lost)
+    document.documentElement.classList.add("measuring")
+    timeout = setTimeout(() => finish("Too few callbacks arrived. Try again with the page active."), 5500)
+    pending = requestAnimationFrame(count)
+  }
+</script>
+</html>
