@@ -34,6 +34,8 @@ Press **H** for an unobstructed view. **V** zooms in at the pointer. Pause with 
 
 For a short challenge, run `./rend siege drill`. The gate has **1 HP** and the next hit lands in one tick. You have [one spell](docs/legions.md#one-last-spell) and as much time as you need to aim.
 
+Run `./rend siege showcase` to put the tour, free play, three replays and the challenge in one browser window. Choose **Replays → Save replay** to hand a battle to an agent. [Save the whole game](docs/legions.md#play-or-share-the-showcase) as one offline HTML file, a ZIP or a static site.
+
 To play the original 1,000-fighter defense or compare possible futures, run the commands below. Add `--legion` after `siege` to do the same thing with 10,000 fighters.
 
 ```sh

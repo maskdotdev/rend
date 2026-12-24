@@ -9,6 +9,48 @@ Two seconds after the battle starts, Frost pins the horde in place. Firestorm la
 
 The first command opens the native player on macOS and the web player elsewhere. The second opens the web player directly. Both run the battle locally. The camera follows the built-in commander. You can move the camera, take command or rewind from the result.
 
+## Play or share the showcase
+
+```sh
+./rend siege showcase
+./rend siege showcase --save Emberfall.html
+```
+
+**Watch** opens on the roaming camera. **Play** gives you the army. **One last spell** lets you [change the outcome](#one-last-spell) with one click. **Replays** has three recorded defenses and a chance to beat the commander's hardest seed. On a portrait screen the larger controls sit below the field. On a keyboard press **?** for help. Switching modes starts a fresh game, so save a moment before leaving it.
+
+In a full battle, open **Replays → Save replay**. The clock pauses while the menu is open. The downloaded JSON contains the seed, orders through that tick, results and a digest covering the fighters. The camera and any future orders stay behind. To check a download, replace the sample filename below with yours. The last command makes a new one-spell challenge from an unfinished battle.
+
+```sh
+./rend siege --legion replay emberfall-1234-160.json
+./rend siege --legion watch emberfall-1234-160.json
+./rend siege drill emberfall-1234-160.json --save decision.html
+```
+
+### Offline ZIP
+
+The HTML file already works offline. For a smaller download, install the optional ZIP compressor once and give Rend a fresh output path.
+
+```sh
+python3 -m venv .rend/deps/legions-zip
+.rend/deps/legions-zip/bin/python -m pip install zopfli==0.4.3
+./rend siege showcase --save Emberfall.zip
+unzip Emberfall.zip -d extracted
+```
+
+Open `extracted/Emberfall.html` directly. The [ZIP builder](../tools/siege/compact.py) recompresses the embedded program and field and verifies their original bytes. It requires the whole archive to fit below 1 MiB (1,048,576 bytes). Set `REND_PYTHON` to use another Python environment with Zopfli. Players need only a modern browser.
+
+### Static website
+
+```sh
+./rend siege showcase --site emberfall-site
+```
+
+Choose a directory that does not exist yet. Serve `index.html` and the matching `legions-…bin` from the same origin over HTTPS or localhost. Web Crypto checks the program before it starts and the field before it appears. The [loader](../platform/web/legions-stream.mjs) copies field chunks directly into the game's Wasm allocation. HTTP buffers and digest calculations can use additional browser memory.
+
+For clients that accept Brotli, serve the corresponding `.br` bytes at each original URL with `Content-Encoding: br`. Keep the original content types (`text/html; charset=utf-8` and `application/octet-stream`) and send `Vary: Accept-Encoding`. For everyone else, serve the two raw files. Revalidate the HTML. The binary has its content hash in its name and can use `Cache-Control: public, max-age=31536000, immutable`. When updating, install the new binaries before changing the page and keep older binaries available for existing pages.
+
+The site budget is **1,000,000 bytes** for the two compressed response bodies together. It excludes request headers, connection setup and transport overhead. The directory holds both representations and is larger. The command writes local files only.
+
 ## Play
 
 ```sh
@@ -150,6 +192,8 @@ For Legions, both the signed Mac bundle and the standalone web page must fit und
 The Mac proof records the mean physical footprint from one sample in the middle of each simulated second and a separate high-water mark from macOS. The five counts in `frames_by_pool_size` show how many frames had one through five allocated surfaces. The last pool size alone can hide temporary allocations.
 
 Each browser check caps the game's WebAssembly linear memory at 10 MiB and verifies that it never grows after the first picture. This includes the stack, one RGBA image, packed art, the live battle and all eleven rewind slots. Browser code, compiled machine code, canvas backing stores and compositing use separate memory. The browser process and the Mac process cannot be compared using this number.
+
+The live Legions check also drives the [showcase](../tests/siege/showcase.mjs) in Chromium and WebKit. It compares the native tour, plays the three recordings, verifies actual browser downloads through the native game, casts by touch in a phone-sized viewport, rewinds, loses the last hit point and tries again. These are browser tests on the Mac. The [site test](../tests/siege/site.mjs) needs `openssl` and uses a disposable certificate on loopback without changing the system trust store. It tests Brotli, raw delivery, damaged content and cache reuse. To check a separately extracted ZIP against a full run, use `node tests/siege/showcase.mjs extracted/Emberfall.html "$run"`, where `$run` holds the matching Legions `summary.json`.
 
 ### Measure lighting and browser pacing separately
 
