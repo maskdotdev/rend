@@ -34,7 +34,7 @@ def require(ok, reason):
         raise RuntimeError(reason)
 
 
-def measure(log):
+def measure(log, *, enforce=True):
     """Darwin time(1) collects the lifetime high water marks after the child exits."""
     report = log.read_text()
 
@@ -44,7 +44,8 @@ def measure(log):
         return int(match[1])
 
     peak = number("peak memory footprint")
-    require(peak < LIMIT, f"{log.stem} peaked at {peak:,} bytes, limit is strictly below {LIMIT:,}")
+    if enforce:
+        require(peak < LIMIT, f"{log.stem} peaked at {peak:,} bytes, limit is strictly below {LIMIT:,}")
     return dict(peakBytes=peak, maxResidentBytes=number("maximum resident set size"))
 
 
@@ -306,6 +307,9 @@ def main():
                                  env=dict(SHELL_ENV, TERM="dumb", TERM_PROGRAM="Apple_Terminal"))
     require(unsupported.returncode == 1 and not unsupported.stdout and b"Ghostty" in unsupported.stderr,
             "unsupported terminal was not refused cleanly")
+    log = out / "empty.time"
+    subprocess.run(timed(log, tmp / "empty"), env=ENV, check=True, timeout=5)
+    report["empty"] = measure(log, enforce=False)
     report["playtests"] = playtests(tmp, assets)
     report["sweep"] = jumps(tmp, out, assets, terminal_game)
     report["replay"], title = replay(tmp, out, [launcher, "--replay"], "replay")
@@ -315,11 +319,12 @@ def main():
         apps.append("metal")
         report["gpu"] = metal(tmp, out, assets)
     if args.live:
+        empty = [json.loads(subprocess.check_output([tmp / "empty-app"], env=ENV, timeout=10)) for _ in range(3)]
+        report["emptyAppKit"] = empty
+        print("Empty AppKit window, bytes", [e["emptyWindowBytes"] for e in empty], flush=True)
         report["windows"] = windows(tmp, out, apps)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print("Micro checks passed. The one-million-byte limit covers the linked playtests, replay and game in a PTY.")
-    if args.live:
-        print("Whole-window results include macOS frameworks. No window limit is waived or certified by this test.")
+    print("The linked playtests, jump search, replay and game in a PTY stayed under one million bytes.")
 
 
 if __name__ == "__main__":

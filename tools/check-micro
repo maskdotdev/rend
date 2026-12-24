@@ -73,6 +73,9 @@ library micro.frame game linked "$tmp/agent"
 cc=(xcrun clang -Wall -Wextra -Werror -Wl,-dead_strip -Wl,-fatal_warnings -DREND_NATIVE -DREND_SPRITES)
 native=(-DREND_LIGHT -DREND_PLAYER -I"$tmp")
 c=(-std=c11 -D_DARWIN_C_SOURCE)
+"${cc[@]}" "${c[@]}" -Os tests/micro-input.c -lz -o "$tmp/input"
+"$tmp/input"
+"${cc[@]}" -Os tests/micro-base.m -o "$tmp/empty"
 portable=(-DREND_LIGHT_POOL_BYTES="$pool" -Iplatform/portable -I"$wamr/core/iwasm/include"
           platform/portable/interpreter.c "$base/wamr/librend_wamr.a")
 comparison() {
@@ -151,7 +154,13 @@ if "$metal"; then
     args+=(--metal)
 fi
 if "$live"; then
+    "${cc[@]}" -Os -fobjc-arc -DEMPTY_WINDOW tests/micro-base.m -framework AppKit -o "$tmp/empty-app"
     xcrun swiftc -O tests/light-play.swift -o "$tmp/light-play"
     args+=(--live)
 fi
 python3 benchmarks/micro/check.py "$tmp" "$out" ${args[@]+"${args[@]}"}
+# Keep all observations, even for a comparison that missed the shipping player's budget.
+if "$live"; then
+    cp "$release/receipt.json" "$out/light-receipt.json"
+    node benchmarks/micro/control.mjs "$out"
+fi
