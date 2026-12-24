@@ -38,3 +38,42 @@ test "ellipses reject invalid geometry, and opposite spokes meet" {
         assert x + a == 0 && y + b == 0
     }
 }
+
+// The fast paths skip invisible rims and share work between clipped, mirrored rows.
+// Compare both shapes to a point-by-point coverage calculation, including tiny lights.
+priv fn ink_check_light(x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) -> bool {
+    let p: [u32; 35] = [0xff7a03f6; 35]
+    halo(mut p, 7, x, y, radius, rgb, alpha)
+    let full = radius.to_i64() * radius.to_i64()
+    let unit: u64 = 0x10000000000 / full.to_u64()
+    let power = alpha.to_u64() * 257
+    for i in 0..35u64 {
+        let dx = (i % 7).to_i64() - x.to_i64()
+        let dy = (i / 7).to_i64() - y.to_i64()
+        let left = std.num.max(0, full - dx * dx - dy * dy)
+        let near = (left.to_u64() * unit) >> 24
+        let glow = (near * near) >> 16
+        let r = ink_level(((rgb >> 16) & 255).to_u64() * power, glow)
+        let g = ink_level(((rgb >> 8) & 255).to_u64() * power, glow)
+        let b = ink_level((rgb & 255).to_u64() * power, glow)
+        if p[i] != ink_add(0xff7a03f6, r, g, b) { return false }
+    }
+    true
+}
+
+test "clipped mirrored halos and widening discs match their scalar definitions" {
+    verify.property(seed: 610, trials: 512) { mut tape =>
+        let x = tape.pick(39).to_i32() - 16
+        let y = tape.pick(37).to_i32() - 16
+        let rx = tape.pick(35).to_i32()
+        let ry = tape.pick(35).to_i32()
+        let dy = tape.pick(ry.to_u64() + 1).to_i64()
+        let rgb = tape.draw<u32>()
+        let alpha = tape.pick(256).to_u32()
+        ink_widen(0, rx, ry, dy) == ink_half(rx, ry, dy)
+            && ink_check_light(x, y, rx + 1, rgb, alpha)
+    }
+    assert ink_check_light(0, 0, 32767, 0xffffff, 255)
+    assert ink_check_light(9, -5, 23, 0x010101, 1)
+    assert ink_widen(32767, 32767, 32767, 0) == 32767
+}

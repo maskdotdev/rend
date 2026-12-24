@@ -68,15 +68,20 @@ pub fn line(mut p: [u32], pitch: u32, x: i32, y: i32, x2: i32, y2: i32, rgb: u32
     let last = std.num.min(run, u_size - 1 - u)
     let climb = 2 * rise
     let whole = 2 * run
-    if rise > 0 {
-        if near > 0 { step = std.num.max(step, ((2 * near - 1) * run + climb - 1) / climb) }
-        last = std.num.min(last, ((2 * far + 1) * run - 1) / climb)
-    }
+    // k stays between 0 and rise, so an end already on screen needs no trim. Either trim implies
+    // that rise is above 0.
+    if near > 0 { step = std.num.max(step, ((2 * near - 1) * run + climb - 1) / climb) }
+    if far < rise { last = std.num.min(last, ((2 * far + 1) * run - 1) / climb) }
     if step > last { return }
 
-    let sum = step * climb + run
-    let moved = sum / whole
-    let part = sum % whole
+    // A line that starts on screen has not moved yet.
+    let moved: i64 = 0
+    let part = run
+    if step > 0 {
+        let sum = step * climb + run
+        moved = sum / whole
+        part = sum % whole
+    }
     let u_step = if steep { wide } else { 1 }
     let v_step = if steep { 1 } else { wide }
     let v_now = if down { v + moved } else { v - moved }
@@ -102,40 +107,62 @@ pub fn halo(mut p: [u32], pitch: u32, x: i32, y: i32, radius: i32, rgb: u32, alp
     let rows = ink_rows(p.len(), pitch)
     if rows == 0 || alpha == 0 || alpha > 255 { return }
     if !ink_fits(x, y) || radius < 1 || radius > 32767 { return }
+    let wide = pitch.to_i64()
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    let r = radius.to_i64()
+    if cx + r <= 0 || cx - r >= wide || cy + r <= 0 || cy - r >= rows { return }
 
     // 257 / 65536 stands in for 1 / 255. It is close enough for full strength to round to 255.
     let force = alpha.to_u64() * 257
     let red = ((rgb >> 16) & 255).to_u64() * force
     let green = ((rgb >> 8) & 255).to_u64() * force
     let blue = (rgb & 255).to_u64() * force
-    let wide = pitch.to_i64()
-    let cx = x.to_i64()
-    let cy = y.to_i64()
-    let r = radius.to_i64()
+    let peak = std.num.max(red, std.num.max(green, blue))
+    if peak == 0 { return }
     let full = r * r
     let unit: u64 = 0x10000000000 / full.to_u64()
 
-    let row = std.num.max(cy - r + 1, 0)
-    let bottom = std.num.min(cy + r, rows)
-    while row < bottom {
-        let dy = row - cy
-        let room = full - dy * dy
-        // The farthest column still strictly inside the circle.
-        let half = ink_root((room - 1).to_u64()).to_i64()
+    // Light near the rim rounds to nothing. Work back from the least light that shows in the
+    // strongest channel, through glow and near below, to the least `left` that needs drawing.
+    let least_glow = (0x80000000 + peak - 1) / peak
+    let least_near = ink_root((least_glow << 16) - 1) + 1
+    let least_left = ((least_near << 24) + unit - 1) / unit
+    if least_left > full.to_u64() { return }
+    // The square of the radius that shows.
+    let lit = full - least_left.to_i64()
+
+    // Rows above and below the center match, so they share their light. Moving toward the center,
+    // a row is never narrower than the one before it.
+    let dy = std.num.min(ink_root(lit.to_u64()).to_i64(), std.num.max(cy, rows - 1 - cy))
+    let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    let half = ink_root((lit - dy * dy).to_u64()).to_i64()
+    while dy >= nearest_row {
+        let room = lit - dy * dy
+        while (half + 1) * (half + 1) <= room { half += 1 }
         let col = std.num.max(cx - half, 0)
         let right = std.num.min(cx + half + 1, wide)
         let dx = col - cx
-        let left = room - dx * dx
+        let left = full - dy * dy - dx * dx
+        // At least one of the two rows is on screen. If the other is not, both name the same row.
+        let above = if dy <= cy { cy - dy } else { cy + dy }
+        let below = if cy + dy < rows { cy + dy } else { cy - dy }
+        let i = (above * wide + col).to_u64()
+        let twin = ((below - above) * wide).to_u64()
         while col < right {
             let near = (left.to_u64() * unit) >> 24
             let glow = (near * near) >> 16
-            let i = (row * wide + col).to_u64()
-            p[i] = ink_add(p[i], ink_level(red, glow), ink_level(green, glow), ink_level(blue, glow))
+            let add_r = ink_level(red, glow)
+            let add_g = ink_level(green, glow)
+            let add_b = ink_level(blue, glow)
+            p[i] = ink_add(p[i], add_r, add_g, add_b)
+            if twin != 0 { p[i + twin] = ink_add(p[i + twin], add_r, add_g, add_b) }
             left -= 2 * dx + 1
             dx += 1
             col += 1
+            i += 1
         }
-        row += 1
+        dy -= 1
     }
 }
 
@@ -147,11 +174,13 @@ pub fn disc(mut p: [u32], pitch: u32, x: i32, y: i32, rx: i32, ry: i32, rgb: u32
     if rows == 0 || color == 0 || !ink_fits(x, y) || !ink_fits(rx, ry) || rx < 0 || ry < 0 { return }
     let cx = x.to_i64()
     let cy = y.to_i64()
+    if cx + rx.to_i64() < 0 || cx - rx.to_i64() >= pitch.to_i64() { return }
     // Rows above and below the center match, so each width is worked out once.
     let dy = std.num.min(ry.to_i64(), std.num.max(cy, rows - 1 - cy))
     let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    let half: i64 = 0
     while dy >= nearest_row {
-        let half = ink_half(rx, ry, dy)
+        half = ink_widen(half, rx, ry, dy)
         ink_span(mut p, pitch, rows, cy - dy, cx - half, cx + half + 1, color)
         if dy != 0 { ink_span(mut p, pitch, rows, cy + dy, cx - half, cx + half + 1, color) }
         dy -= 1
@@ -165,12 +194,14 @@ pub fn hoop(mut p: [u32], pitch: u32, x: i32, y: i32, rx: i32, ry: i32, rgb: u32
     if rows == 0 || color == 0 || !ink_fits(x, y) || !ink_fits(rx, ry) || rx < 0 || ry < 0 { return }
     let cx = x.to_i64()
     let cy = y.to_i64()
+    if cx + rx.to_i64() < 0 || cx - rx.to_i64() >= pitch.to_i64() { return }
     let dy = std.num.min(ry.to_i64(), std.num.max(cy, rows - 1 - cy))
     let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    if dy < nearest_row { return }
     // Each row starts where the next row out ended, or keeps just its end pixel.
     let outer = ink_half(rx, ry, dy + 1)
     while dy >= nearest_row {
-        let half = ink_half(rx, ry, dy)
+        let half = ink_widen(std.num.max(outer, 0), rx, ry, dy)
         let inner = std.num.min(half, outer + 1)
         ink_ends(mut p, pitch, rows, cy - dy, cx, inner, half, color)
         if dy != 0 { ink_ends(mut p, pitch, rows, cy + dy, cx, inner, half, color) }
@@ -210,11 +241,13 @@ priv fn ink_project(radius: i32, sine: i64) -> i32 {
     if far < 0 { (0 - whole).to_i32() } else { whole.to_i32() }
 }
 
-/// The frame's height, or 0 if its shape is not supported.
+/// The frame's height, or 0 if its shape is not supported. The largest frame has 2^30 pixels, so
+/// one 32-bit division is enough.
 priv fn ink_rows(len: u64, pitch: u32) -> i64 {
-    if pitch == 0 || pitch > 32768 || len % pitch.to_u64() != 0 { return 0 }
-    let rows = len / pitch.to_u64()
-    if rows > 32768 { 0 } else { rows.to_i64() }
+    if pitch == 0 || pitch > 32768 || len > 0x40000000 { return 0 }
+    let size = len.to_u32()
+    let rows = size / pitch
+    if rows > 32768 || rows * pitch != size { 0 } else { rows.to_i64() }
 }
 
 @inline(always)
@@ -222,13 +255,15 @@ priv fn ink_fits(a: i32, b: i32) -> bool { a >= -32768 && a <= 32767 && b >= -32
 
 priv fn ink_gap(a: i32, b: i32) -> i32 { if a < b { b - a } else { a - b } }
 
-/// 0xRRGGBB to a premultiplied 0xAABBGGRR pixel. 0 means there is nothing to draw.
+/// 0xRRGGBB to a premultiplied 0xAABBGGRR pixel. 0 means there is nothing to draw. Adding 128 and
+/// folding the high byte back in divides by 255, rounded to nearest, for every product of two bytes.
 priv fn ink_color(rgb: u32, alpha: u32) -> u32 {
     if alpha == 0 || alpha > 255 { return 0 }
-    let r = (((rgb >> 16) & 255) * alpha + 127) / 255
-    let g = (((rgb >> 8) & 255) * alpha + 127) / 255
-    let b = ((rgb & 255) * alpha + 127) / 255
-    (alpha << 24) | (b << 16) | (g << 8) | r
+    let rb = (((rgb & 255) << 16) | ((rgb >> 16) & 255)) * alpha + 0x00800080
+    let g = ((rgb >> 8) & 255) * alpha + 128
+    let low = ((rb + ((rb >> 8) & INK_PAIR)) >> 8) & INK_PAIR
+    let high = (g + (g >> 8)) & 0xff00
+    (alpha << 24) | high | low
 }
 
 /// Source-over for one premultiplied pixel, with the same rounding as `wash_span`.
@@ -290,11 +325,33 @@ priv fn ink_half(rx: i32, ry: i32, dy: i64) -> i64 {
     (ink_root(wide * wide * (tall * tall - up * up)) / tall / 2).to_i64()
 }
 
+/// The same as `ink_half` for a row inside the ellipse, given `from`, the reach of any row farther
+/// out, or 0. Neighboring rows differ little, so stepping outward usually avoids the square root.
+/// The reach never passes rx, which keeps `next` below 2^32 and its square below 2^64.
+priv fn ink_widen(from: i64, rx: i32, ry: i32, dy: i64) -> i64 {
+    let wide = rx.to_u64() * 2 + 1
+    let tall = ry.to_u64() * 2 + 1
+    let up = dy.to_u64() * 2
+    let room = wide * wide * (tall * tall - up * up)
+    let stride = tall * 2
+    let half = from
+    let next = stride * (from.to_u64() + 1)
+    let tries: u32 = 8
+    while next * next <= room {
+        // A wide, flat ellipse can jump a long way between rows.
+        if tries == 0 { return ink_half(rx, ry, dy) }
+        tries -= 1
+        half += 1
+        next += stride
+    }
+    half
+}
+
 /// Square root, rounded down.
 priv fn ink_root(n: u64) -> u64 {
     let rest = n
     let root: u64 = 0
-    let bit: u64 = 0x4000000000000000
+    let bit: u64 = if n < 0x100000000 { 0x40000000 } else { 0x4000000000000000 }
     while bit > rest { bit = bit >> 2 }
     while bit != 0 {
         let trial = root + bit
