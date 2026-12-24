@@ -12,6 +12,14 @@ const OPAQUE: u32 = 0xff000000
 const RED_BLUE: u32 = 0x00ff00ff
 const GREEN_ALPHA: u32 = 0xff00ff00
 
+/// Blend one already clipped row of premultiplied pixels. Useful for scanline
+/// decoders and trimmed sprites. Returns false without writing on a bad span.
+pub fn blit_span(src: [u32], mut dst: [u32], opacity: u32) -> bool {
+    if src.len() != dst.len() || opacity > 255 { return false }
+    if opacity != 0 { blit_row(src, mut dst, opacity, false) }
+    true
+}
+
 /// Draws `w` by `h` source pixels from (`sx`, `sy`) with their corner at (`x`, `y`), which may be off
 /// screen. `flip` mirrors them left to right. `opacity` ranges from 0 to 255.
 /// Returns false and writes nothing for a buffer that is empty or has a partial row, an empty

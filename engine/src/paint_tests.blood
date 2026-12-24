@@ -361,3 +361,18 @@ test "drawing makes no allocation" {
     let made = std.perf.heap_allocs() - before
     assert ok && made == 0
 }
+
+test "a span matches a one-row blit and rejects inconsistent buffers before drawing" {
+    let colors: [u32; 5] = [WHITE, CLEAR, 0x50272316, 0x98aa1188, BLACK]
+    for opacity in [0u32, 97, 255] {
+        let full: [u32; 5] = [0xff29374b; 5]
+        let span = full
+        assert rend.blit(colors, 5, 0, 0, 5, 1, mut full, 5, 0, 0, opacity, false)
+        assert rend.blit_span(colors, mut span, opacity)
+        assert full == span
+        assert !rend.blit_span(colors[1..], mut span, opacity)
+        assert !rend.blit_span(colors, mut span[1..], opacity)
+        assert !rend.blit_span(colors, mut span, 256)
+        assert full == span
+    }
+}
