@@ -94,6 +94,11 @@ export function checkBands(game, packed) {
 }
 const fighterHash = state => sha(state.subarray(128 * 4, top * 4))
 
+function checkFootprint(report) {
+  assert.ok(report.peak_physical_footprint_bytes > 0 && report.peak_physical_footprint_bytes < 30 * MiB,
+    "Grand Siege needs a peak below 30 MiB. Measured " + report.peak_physical_footprint_bytes + " bytes")
+}
+
 function checkMemory(report) {
   assert.equal(report.state_bytes, bytes)
   assert.ok(report.banded_frames > 0 && report.banded_frames < report.frames_committed,
@@ -107,8 +112,7 @@ function checkMemory(report) {
   assert.equal(report.surface_bytes, report.surfaces * 1536 * 864 * 4)
   assert.ok(report.mean_active_footprint_bytes >= report.surface_bytes + report.art_bytes + bytes)
   assert.ok(report.mean_active_footprint_bytes <= report.peak_physical_footprint_bytes)
-  assert.ok(report.peak_physical_footprint_bytes < 30 * MiB,
-    "Grand Siege exceeded 30 MiB of physical footprint. Peak " + report.peak_physical_footprint_bytes)
+  checkFootprint(report)
   assert.equal(report.steps.draw.samples, report.frames_committed)
   assert.equal(report.steps.commit.samples, report.frames_committed)
   assert.equal(report.active_samples, report.ticks / 60)
@@ -116,6 +120,22 @@ function checkMemory(report) {
     assert.equal(report.idle_surface_bytes, 1536 * 864 * 4)
     assert.ok(report.idle_physical_footprint_bytes < 21 * MiB)
   }
+}
+
+function checkControls(dir, prove) {
+  mkdirSync(dir)
+  prove("--demo", "--smooth", "--proof-controls", dir)
+  const r = JSON.parse(read(dir, "proof.json"))
+  assert.equal(r.frames, 420)
+  assert.equal(r.ticks, 120, "single step and five-second rewind must work after resume")
+  assert.equal(r.brief_occlusions, 14)
+  assert.ok(r.banded_frames > 0 && r.banded_frames < r.frames)
+  assert.ok([2, 3].includes(r.surface_allocations), "the same frame pool must survive every brief occlusion")
+  checkFootprint(r)
+  assert.ok(r.idle_physical_footprint_bytes >= 1536 * 864 * 4 && r.idle_physical_footprint_bytes < 21 * MiB)
+  console.log("Zoom, tracking, pause, rewind and 14 cover/resume cycles, " +
+    (r.peak_physical_footprint_bytes / MiB).toFixed(3) + " MiB peak.")
+  return r
 }
 
 function paced(dir, prove) {
@@ -271,6 +291,7 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
     assert.deepEqual([gate, kills], [summary.agent.gate, summary.agent.kills])
     summary.realtime = paced(join(folder, "realtime"), prove)
   }
+  summary.controls = checkControls(join(folder, "controls"), prove)
   const field = read(files.native, "Contents/Resources/field.rpk")
   assert.ok(field.equals(read(paths("grand").out, "field.rpk")))
   assert.equal(field.length, art.stored_bytes)

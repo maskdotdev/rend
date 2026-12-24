@@ -90,7 +90,7 @@ static uint32_t seed = FIRST_SEED;
 static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
 static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
-static bool dirty, closed, smooth, halfway, demo;
+static bool dirty, closed, covered, smooth, halfway, demo;
 static CFTimeInterval last; // The refresh the battle has reached, or 0 while its clock is stopped.
 static double backlog;      // Ticks owed.
 
@@ -101,6 +101,7 @@ static bool full_battle, realtime;
 static unsigned early_reuse, allocations;
 #ifdef SIEGE_GRAND
 static unsigned banded_frames;
+static bool control_test;
 #endif
 static uint64_t started_at, first_picture;
 static void lap(int step);
@@ -117,24 +118,32 @@ static void observe(uint64_t start, bool requested, bool committed);
 
 // Lifetime
 
-// Keep the visible picture. The compositor holds its own references to
-// any earlier surfaces it still needs. We won't touch those again.
+// The compositor can keep a released surface charged to the game. Keep
+// it in the pool until it is free, or a quick return can cost a fourth.
 static void trim_surfaces(void) {
-    while (surface_count > 1) CFRelease(surfaces[--surface_count]);
-    saw_second_in_use = false;
+    unsigned kept = MIN(surface_count, 1u);
+    for (unsigned i = kept; i < surface_count; i++) {
+        if (IOSurfaceIsInUse(surfaces[i])) surfaces[kept++] = surfaces[i];
+        else CFRelease(surfaces[i]);
+    }
+    surface_count = kept;
+    saw_second_in_use = kept > 1;
     busy = spare_frames = 0;
 }
+
+static bool fighting(void);
 
 static void set_clock(bool on) {
 #ifdef SIEGE_GRAND
     // Ask for timely callbacks only while frames are requested. Keep the
     // system's ordinary idle sleep policy and release the token on pause.
     static id<NSObject> activity;
-    if (on && !activity) {
+    bool urgent = on && (PROVING || fighting());
+    if (urgent && !activity) {
         activity = [NSProcessInfo.processInfo
             beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
             reason:@"Drawing the siege at display refresh rate"];
-    } else if (!on && activity) {
+    } else if (!urgent && activity) {
         [NSProcessInfo.processInfo endActivity:activity];
         activity = nil;
     }
@@ -144,11 +153,20 @@ static void set_clock(bool on) {
         [trim_timer invalidate];
         trim_timer = nil;
     } else if (!trim_timer && surface_count > 1) {
-        // Stepping several ticks by hand should reuse the same surfaces.
-        trim_timer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:NO block:^(NSTimer *timer) {
+        // Stepping or briefly covering a window should reuse the same pool.
+        // Give busy surfaces a few more chances to retire, then let the app sleep.
+        __block unsigned tries = 0;
+        trim_timer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:YES block:^(NSTimer *timer) {
             if (timer != trim_timer) return;
+            if (!closed && display_link.paused && (!dirty || covered)) {
+                trim_surfaces();
+                if (surface_count > 1 && ++tries < 4) return;
+#ifdef SIEGE_GRAND
+                malloc_zone_pressure_relief(NULL, 0);
+#endif
+            }
+            [timer invalidate];
             trim_timer = nil;
-            if (!closed && display_link.paused && !dirty) trim_surfaces();
         }];
     }
 }
@@ -466,7 +484,7 @@ static bool present(void) {
 
 static void wake(void) {
     dirty = true;
-    set_clock(true);
+    if (!covered) set_clock(true);
 }
 
 // Only the display pace changes. The simulation, cooldowns and recordings always use 60 Hz.
@@ -520,13 +538,29 @@ static void refresh(CFTimeInterval now) {
     if (!dirty) set_clock(false); // Settled. Input wakes it.
 }
 
-static void act(uint32_t kind, Spot at) {
-    if (closed || PROVING || input(kind, at) != 1) return;
+static void command(uint32_t kind, Spot at) {
+    if (closed) return;
+    if (input(kind, at) != 1) {
+        if (PROVING) die([NSString stringWithFormat:@"control %u failed", kind]);
+        return;
+    }
     if (!fighting()) {
         last = 0; // Time stops here, even if no refresh comes before play resumes.
         halfway = false;
     }
     wake();
+}
+
+static void act(uint32_t kind, Spot at) {
+    if (!PROVING) command(kind, at);
+}
+
+static void cover_window(bool hidden) {
+    covered = hidden;
+    if (hidden) {
+        command(PAUSE, (Spot){0, 0});
+        set_clock(false);
+    } else if (dirty) wake(); // Redraw the paused game. Only the player can resume it.
 }
 
 static void press(uint32_t kind) { act(kind, (Spot){0, 0}); }
@@ -753,8 +787,10 @@ static void load_art(void) {
     if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
     else must("siege_reset", siege_reset(seed, state, STATE_WORDS));
     if (demo) must("siege_event", input(DEMO, (Spot){0, 0}));
-    open_menus();
-    open_window();
+    @autoreleasepool {
+        open_menus();
+        open_window();
+    }
 #ifdef SIEGE_GRAND
     // Return transient launch allocations before paging in the surfaces.
     malloc_zone_pressure_relief(NULL, 0);
@@ -787,10 +823,7 @@ static void load_art(void) {
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; press(PAUSE); aim_away(); }
 - (void)windowDidChangeOcclusionState:(NSNotification *)note { // A covered window gets no refreshes.
     (void)note;
-    if (!(window.occlusionState & NSWindowOcclusionStateVisible)) {
-        press(PAUSE);
-        if (!closed && !PROVING) trim_surfaces();
-    }
+    if (!closed && !PROVING) cover_window(!(window.occlusionState & NSWindowOcclusionStateVisible));
 }
 @end
 
@@ -871,6 +904,9 @@ static void save(NSString *path, const void *bytes, size_t size) {
 // Normalize only the proof captures to the same RGBA as a browser canvas.
 // The file gets its real name after the commit.
 static void capture(uint32_t *pixels) {
+#ifdef SIEGE_GRAND
+    if (control_test) return;
+#endif
     if (PROVING && recorded()) {
         must("siege_swap", siege_swap(pixels, PIXELS));
         save(proof_file(@"part"), pixels, PIXELS * sizeof *pixels);
@@ -996,7 +1032,60 @@ static void observe(uint64_t start, bool requested, bool committed) {
     if (!fighting()) die(@"the demonstration stopped early");
 }
 
+#ifdef SIEGE_GRAND
+// Exercise the real window handlers on display refreshes. Repeated brief
+// occlusions should reuse the pool. A long one should give it back.
+static void prove_controls(void) {
+    if (!present()) return;
+    unsigned frame = ++proof_frames;
+    Spot center = {WIDTH / 2, HEIGHT / 2};
+    Spot key = {0, 0};
+    switch (frame % 30) {
+    case 3: case 6: case 24: command(ZOOM, center); break;
+    case 8: case 22: command(TRACK, center); break;
+    case 10: case 20: command(HUD, key); break;
+    case 12: case 18: command(LIGHT, key); break;
+    case 15: {
+        unsigned kept = surface_count;
+        cover_window(true);
+        if (surface_count != kept) die(@"a brief occlusion discarded queued surfaces");
+        if (fighting() || !display_link.paused) die(@"a covered window did not pause");
+        cover_window(false);
+        if (fighting() || display_link.paused || !dirty) die(@"expected a redraw while paused");
+        command(BEGIN_OR_PAUSE, key);
+        break;
+    }
+    }
+    if (frame == 361) {
+        command(PAUSE, key);
+        command(STEP, key);
+        if (state[TICK] != 361 || fighting()) die(@"single step after pause failed");
+        command(REWIND, key);
+        if (state[TICK] != 61 || fighting()) die(@"rewind while paused failed");
+        command(BEGIN_OR_PAUSE, key);
+    }
+    if (!fighting()) die(@"the game did not resume");
+    if (frame == 420) {
+        cover_window(true);
+        [NSTimer scheduledTimerWithTimeInterval:1.25 repeats:NO block:^(NSTimer *timer) {
+            (void)timer;
+            if (surface_count != 1 || !display_link.paused) die(@"covered window retained spare surfaces");
+            struct rusage_info_v4 end = footprint();
+            write_proof(@{@"frames": @(proof_frames), @"ticks": @(state[TICK]), @"brief_occlusions": @(frame / 30),
+                          @"banded_frames": @(banded_frames), @"surface_allocations": @(allocations),
+                          @"idle_physical_footprint_bytes": @(end.ri_phys_footprint),
+                          @"peak_physical_footprint_bytes": @(end.ri_lifetime_max_phys_footprint)});
+        }];
+        return;
+    }
+    advance(1);
+}
+#endif
+
 static void prove(void) {
+#ifdef SIEGE_GRAND
+    if (control_test) return prove_controls();
+#endif
     if (!proof_start) proof_start = uptime();
     proof_refreshes++;
     if (!present()) {
@@ -1063,6 +1152,10 @@ static bool parse_arguments(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
         realtime = !strcmp(argv[i], "--proof-realtime");
         full_battle = realtime || !strcmp(argv[i], "--proof-agent");
+#ifdef SIEGE_GRAND
+        control_test = !strcmp(argv[i], "--proof-controls");
+        full_battle |= control_test;
+#endif
         if (!full_battle && strcmp(argv[i], "--proof")) continue;
         NSString *folder = i + 1 < argc ? @(argv[i + 1]) : nil;
         NSArray *files = folder.length ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil] : nil;
