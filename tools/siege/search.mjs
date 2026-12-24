@@ -13,8 +13,9 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { roster } from "./rosters.mjs";
 
-const caseVersion = legion => legion ? 2 : 1;
+const caseVersion = legion => roster(legion).version;
 const spells = ["rally", "fire", "frost"]; // actions 1, 2 and 3
 const verdicts = ["fighting", "held", "breached"];
 const scores = ["verdict", "tick", "gate", "kills", "losses"];
@@ -149,14 +150,16 @@ function save(path, seed, ticks, casts, outcome, legion) {
 // A warm session runs the portable game. Publish its orders only if a fresh native run agrees.
 export function saveSession(exe, path, seed, ticks, casts, state) {
   if (typeof path !== "string" || !path) throw new Refusal("save needs a path");
-  const child = spawnSync(exe, ["snapshot", String(seed), String(ticks)], { input: encode(checkCasts(casts, ticks)) });
+  const child = spawnSync(exe, ["snapshot", String(seed), String(ticks)], {
+    input: encode(checkCasts(casts, ticks)), maxBuffer: state.byteLength + 1024,
+  });
   if (child.status !== 0) throw new Refusal(child.stderr?.toString().trim() || child.error?.message || "native replay failed");
   const end = child.stdout.indexOf(10);
   const bytes = Buffer.from(state.buffer, state.byteOffset, state.byteLength);
   if (end < 0 || !child.stdout.subarray(end + 1).equals(bytes))
     throw new Refusal("the session and its native replay disagree", 1);
   const outcome = decode(child.stdout.toString("ascii", 0, end));
-  return { ...save(path, seed, ticks, casts, outcome, state[0] === 2), digest: outcome.digest };
+  return { ...save(path, seed, ticks, casts, outcome, state[0] === 3 ? "grand" : state[0] === 2), digest: outcome.digest };
 }
 
 function load(path, legion) {
@@ -167,7 +170,7 @@ function load(path, legion) {
     throw new Refusal(`${path} cannot be read as a case: ${error.message}`);
   }
   if (file?.version !== caseVersion(legion))
-    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. Expected version ${caseVersion(legion)}. The original siege uses version 1 and Legions uses version 2.`);
+    throw new Refusal(`${path} has case version ${JSON.stringify(file?.version)}. Expected version ${caseVersion(legion)}. The original siege uses version 1, Legions uses version 2 and Grand Siege uses version 3.`);
   if (!Array.isArray(file.casts)) throw new Refusal(`${path} has no list of casts`);
   // A file holds numbers. Only the command line may spell them as text.
   if ([file.seed, file.ticks, ...file.casts.flatMap((c) => [c?.tick, c?.x, c?.y])].some((n) => typeof n !== "number"))
@@ -377,7 +380,7 @@ export async function runAgent(exe, args, legion = false) {
   const [mode, ...rest] = args;
   try {
     if (!Object.hasOwn(commands, mode ?? "")) throw new Refusal("choose playtest, search, sweep or replay");
-    console.log(JSON.stringify({ ok: true, mode, ...(legion && { fighters: 10000 }), ...commands[mode](exe, rest, legion) }));
+    console.log(JSON.stringify({ ok: true, mode, ...(legion && { fighters: roster(legion).count }), ...commands[mode](exe, rest, legion) }));
     return 0;
   } catch (error) {
     console.log(JSON.stringify({ ok: false, mode, message: error.message }));

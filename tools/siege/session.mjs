@@ -1,5 +1,5 @@
 // One warm siege for an agent. Each line in is a JSON request, each line out is its JSON reply.
-// The clock moves only on `advance`. A fork copies the 64 or 128 KiB session once, with no replay.
+// The clock moves only on `advance`. A fork copies the current session once, with no replay.
 //
 //   {"op":"observe"}                              add "fighters":true for all fighters
 //   {"op":"reset","seed":1234}                    a new siege, marks stay
@@ -17,6 +17,7 @@
 // A failure is {"ok":false,"message":...} and leaves the siege as it was.
 import { once } from "node:events"
 import { readFile } from "node:fs/promises"
+import { roster as rules } from "./rosters.mjs"
 import { makeSurvey } from "./aim.mjs"
 import { saveSession } from "./search.mjs"
 
@@ -24,9 +25,9 @@ import { saveSession } from "./search.mjs"
 const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16, Casts = 23
 const Fighters = 128
 // Decode either Blood layout without inflating the roster for ordinary observations.
-const small = { words: 16384, stride: 12, guards: 400, count: 1000,
+const small = { stride: 12,
   hp: (s, u) => s[u + 2], role: (s, u) => s[u + 3], x: (s, u) => s[u] >>> 8, y: (s, u) => s[u + 1] >>> 8 }
-const large = { words: 32768, stride: 3, guards: 4000, count: 10000,
+const large = { stride: 3,
   hp: (s, u) => s[u + 1] & 255, role: (s, u) => (s[u + 1] >>> 29) % 3,
   x: (s, u) => (s[u] & 65535) >>> 5, y: (s, u) => s[u] >>> 21 }
 const spells = ["rally", "fire", "frost"] // actions 1, 2 and 3
@@ -88,7 +89,7 @@ const casts = (s) => Array.from({ length: s[Casts] }, (_, i) => {
 
 // `wasmPath` is the siege module and `agentPath` the native build of play.c. Resolves when stdin ends.
 export async function serve(wasmPath, agentPath, legion = false) {
-  const layout = legion ? large : small
+  const layout = { ...rules(legion), ...(legion ? large : small) }
   const Words = layout.words
   const module = await WebAssembly.compile(await readFile(wasmPath))
   const marks = new Map()

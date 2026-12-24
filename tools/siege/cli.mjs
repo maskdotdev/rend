@@ -12,6 +12,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege drill [FILE] [--gate] [--save PAGE]    Play one spell from an unfinished Legions recording
   ./rend siege showcase [--save FILE.html|FILE.zip]   Play every Legions mode in one offline page
   ./rend siege showcase --site DIR     Export a static website with Brotli and raw files
+  ./rend siege --grand demo          Watch 100,000 fighters and take command
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -22,8 +23,8 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
 
-Hold the western gate for one minute. Add --legion to any command to switch from
-the original 1,000 fighters to 10,000, including sessions, search, sweeps and replays.
+Hold the western gate for one minute. Use --legion for 10,000 or --grand for 100,000
+fighters, including sessions, search, sweeps and replays. The default is 1,000.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
@@ -44,15 +45,16 @@ Sweep plays consecutive seeds and saves the hardest one. Search forks a single b
 Playtest, search, sweep and replay print one JSON record and never open a window.`
 
 const input = process.argv.slice(2)
-const flag = input.indexOf("--legion")
+const flag = input.findIndex(arg => arg === "--legion" || arg === "--grand")
 const selected = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
+const grand = selected && input[flag] === "--grand"
 if (selected) input.splice(flag, 1)
 const defaults = process.platform === "darwin" ? "both" : "web"
 if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
 const preview = command === "drill" || command === "showcase"
-const legion = selected || demo || preview
+const legion = grand ? "grand" : selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
 const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command) ||
   (preview && args.some(arg => /^--(save|site)(=|$)/.test(arg)))
@@ -60,6 +62,7 @@ try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
     console.log(help)
   } else if (preview) {
+    if (grand) throw new Error("The drill and showcase recordings use --legion. Use --grand demo for 100,000 fighters.")
     const drill = command === "drill"
     const options = { save: { type: "string" }, ...(drill ? { gate: { type: "boolean" } } : { site: { type: "string" } }) }
     const { positionals, values } = parseArgs({ args, allowPositionals: drill, options })
@@ -122,7 +125,7 @@ try {
     if (seed !== undefined) {
       if (files.web) files.web = seedPage(seed, legion, demo)
       launch.push("--seed", String(seed))
-    } else if (demo && files.web) files.web = demoPage()
+    } else if (demo && files.web) files.web = demoPage(legion)
     if (demo) launch.push("--demo")
     if (tape) {
       if (files.web) files.web = replayPage(tape, legion)

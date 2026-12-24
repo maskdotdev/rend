@@ -6,6 +6,11 @@
 #import <IOSurface/IOSurface.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CADisplayLink.h>
+#ifdef SIEGE_GRAND
+#include <malloc/malloc.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,16 +27,18 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the atlas and pixels 
 
 enum {
     WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
-#ifdef SIEGE_LEGION
-    STATE_WORDS = 32768,
+#ifdef SIEGE_GRAND
+    STATE_WORDS = 301056, SURFACES = 3,
+#elif defined SIEGE_LEGION
+    STATE_WORDS = 32768, SURFACES = 5,
 #else
-    STATE_WORDS = 16384,
+    STATE_WORDS = 16384, SURFACES = 5,
 #endif
     ART_LIMIT = 512 * 1024, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
     TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
     PLAYING = 1,
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
-    SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
+    FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
 enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD, TRACK, LIGHT }; // 1 to 3 select a power.
 
@@ -55,7 +62,16 @@ static bool saw_second_in_use; // Was surfaces[1] held by the compositor while i
 static NSTimer *trim_timer;
 
 static uint32_t state[STATE_WORDS];
+#ifdef SIEGE_GRAND
+// Eleven complete snapshots would occupy another 12.63 MiB. Keep them
+// in an anonymous file, mapped only during a seek. A failed write simply
+// drops the acceleration. Blood can always restore from seed and orders.
+static FILE *snapshots;
+static uint32_t no_cache;
+static CFTimeInterval deadline;
+#else
 static uint32_t history[CACHE_WORDS];
+#endif
 static uint32_t *art;
 static uint32_t art_words;
 static uint32_t seed = FIRST_SEED;
@@ -118,6 +134,10 @@ static void close_game(void) {
     picture.contents = nil;
     [CATransaction flush];
     while (surface_count) CFRelease(surfaces[--surface_count]);
+#ifdef SIEGE_GRAND
+    if (snapshots) fclose(snapshots);
+    snapshots = NULL;
+#endif
     free(art);
     art = NULL;
     game_thread_leave();
@@ -157,15 +177,49 @@ static void must(const char *entry, uint32_t status) {
 
 static bool fighting(void) { return state[MODE] == PLAYING && !state[RESULT]; }
 
+#ifdef SIEGE_GRAND
+// The replay cache is optional. Write only the exact instant before any
+// cast on the boundary tick. Blood validates the seed and matching orders.
+static void advance_grand(uint32_t ticks) {
+    enum { STEP = 300 };
+    while (ticks && !state[RESULT]) {
+        uint32_t amount = MIN(ticks, STEP - state[TICK] % STEP);
+        must("siege_tick", siege_tick(amount, state, STATE_WORDS, &no_cache, 0));
+        ticks -= amount;
+        if (state[TICK] && state[TICK] % STEP == 0 && state[TICK] < 3600 && snapshots) {
+            off_t at = (off_t)(state[TICK] / STEP - 1) * sizeof state;
+            if (pwrite(fileno(snapshots), state, sizeof state, at) != sizeof state) {
+                fclose(snapshots);
+                snapshots = NULL;
+            }
+        }
+    }
+}
+#endif
+
 static void advance(uint32_t ticks) {
     LAP(NONE);
+#ifdef SIEGE_GRAND
+    advance_grand(ticks);
+#else
     must("siege_tick", siege_tick(ticks, state, STATE_WORDS, history, CACHE_WORDS));
+#endif
     LAP(PLAY);
     dirty = true;
 }
 
 static uint32_t input(uint32_t kind, Spot at) {
+#ifdef SIEGE_GRAND
+    const bool can_seek = kind == REWIND || kind == CLICK || kind == DEMO || kind == BEGIN_OR_PAUSE;
+    const size_t bytes = CACHE_WORDS * sizeof(uint32_t);
+    void *cache = can_seek && snapshots ? mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+                                               fileno(snapshots), 0) : MAP_FAILED;
+    uint32_t status = siege_event(kind, at.x, at.y, state, STATE_WORDS,
+                                  cache == MAP_FAILED ? &no_cache : cache, cache == MAP_FAILED ? 0 : CACHE_WORDS);
+    if (cache != MAP_FAILED) munmap(cache, bytes);
+#else
     uint32_t status = siege_event(kind, at.x, at.y, state, STATE_WORDS, history, CACHE_WORDS);
+#endif
     stop_on_trap("siege_event");
     if (!status) NSLog(@"siege: input %u at %u, %u is invalid", kind, at.x, at.y);
     return status;
@@ -231,11 +285,20 @@ static unsigned next_surface(void) {
 // Returns false while every surface is in use. The last picture stays up, so try again next refresh.
 static bool present(void) {
     const bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
-    const unsigned index = next_surface();
-    // Give back a transient buffer after two seconds' worth of frames
-    // without using it. Never delay a frame waiting for a smaller pool.
+    unsigned index = next_surface();
+#ifdef SIEGE_GRAND
+    // A retiring surface can be in use briefly after the callback. Give
+    // it part of this interval, preserving 5 ms to finish the picture.
+    while (index == SURFACES && CACurrentMediaTime() + 0.005 < deadline) {
+        usleep(100);
+        index = next_surface();
+    }
+#endif
+    // Keep the three-surface pool stable while moving. Releasing and
+    // immediately replacing an in-flight surface can temporarily cost
+    // another full picture. All profiles still shrink to one when idle.
     if (index + 1 >= surface_count) spare_frames = 0;
-    else if (++spare_frames >= (smooth ? 4u : 2u) * TICK_RATE) {
+    else if (SURFACES > 3 && ++spare_frames >= (smooth ? 4u : 2u) * TICK_RATE) {
         CFRelease(surfaces[--surface_count]);
         spare_frames = 0;
     }
@@ -284,7 +347,9 @@ static void set_smooth(bool enabled) {
     halfway = false;
     const float target = smooth ? 2 * TICK_RATE : TICK_RATE;
     display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, target, target);
-#ifdef SIEGE_LEGION
+#ifdef SIEGE_GRAND
+    NSString *title = @"Fractara · Emberfall Grand Siege";
+#elif defined SIEGE_LEGION
     NSString *title = @"Fractara · Emberfall Legions";
 #else
     NSString *title = @"Fractara · The Siege of Emberfall";
@@ -525,17 +590,33 @@ static void load_art(void) {
 }
 
 @implementation Host
-- (void)displayRefreshed:(CADisplayLink *)sender { refresh(sender.timestamp); }
+- (void)displayRefreshed:(CADisplayLink *)sender {
+#ifdef SIEGE_GRAND
+    deadline = sender.targetTimestamp;
+#endif
+    refresh(sender.timestamp);
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     (void)game_thread_enter(); // Registers cleanup only. Its result is undocumented.
     @autoreleasepool { load_art(); }
+#ifdef SIEGE_GRAND
+    snapshots = tmpfile();
+    if (snapshots && ftruncate(fileno(snapshots), CACHE_WORDS * sizeof(uint32_t)) != 0) {
+        fclose(snapshots);
+        snapshots = NULL;
+    }
+#endif
     if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
     else must("siege_reset", siege_reset(seed, state, STATE_WORDS));
     if (demo) must("siege_event", input(DEMO, (Spot){0, 0}));
     open_menus();
     open_window();
+#ifdef SIEGE_GRAND
+    // Return transient launch allocations before paging in the surfaces.
+    malloc_zone_pressure_relief(NULL, 0);
+#endif
     if (!PROVING) present(); // The window opens on the army. A proof waits for a real refresh.
     [window makeKeyAndOrderFront:nil];
     if (!PROVING && fighting()) wake();
@@ -693,7 +774,10 @@ static void finish_proof(uint64_t end) {
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
-        @"art_bytes": @(art_words * sizeof *art), @"state_bytes": @(sizeof state), @"history_capacity_bytes": @(sizeof history),
+        @"art_bytes": @(art_words * sizeof *art), @"state_bytes": @(sizeof state), @"history_capacity_bytes": @(CACHE_WORDS * sizeof(uint32_t)),
+#ifdef SIEGE_GRAND
+        @"history_storage": snapshots ? @"temporary_file" : @"seed",
+#endif
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"surface_allocations": @(allocations), @"frames_by_pool_size": counts,
         @"mean_active_footprint_bytes": @(active_bytes / active_samples), @"active_samples": @(active_samples),
@@ -798,12 +882,16 @@ static bool parse_arguments(int argc, char **argv) {
 // The CLI has already checked and replayed the case. The player independently validates the
 // length and lets Blood check every order. It never opens a case file or contacts another process.
 static bool read_launch(int argc, char **argv) {
+#ifdef SIEGE_GRAND
+    smooth = true;
+#endif
     bool seeded = false;
     for (int i = 1; i < argc; i++) {
 #ifdef SIEGE_LEGION
         if (!strcmp(argv[i], "--demo")) { demo = true; continue; }
 #endif
         if (!strcmp(argv[i], "--smooth")) { smooth = true; continue; }
+        if (!strcmp(argv[i], "--standard")) { smooth = false; continue; }
         if (!strcmp(argv[i], "--seed")) {
             if (seeded || ++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
             char *end;

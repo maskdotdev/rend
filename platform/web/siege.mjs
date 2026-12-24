@@ -22,7 +22,8 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
   const legion = canvas.dataset?.legion !== undefined;
-  const STATE_WORDS = legion ? 32768 : 16384;
+  const grand = canvas.dataset?.grand !== undefined;
+  const STATE_WORDS = grand ? 301056 : legion ? 32768 : 16384;
   const CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
@@ -156,7 +157,7 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
   let phase = START_PHASE; // ticks owed, including a fraction
   let dirty = true; // the canvas is behind the state or the pointer
   let aimX = OFFSTAGE, aimY = OFFSTAGE;
-  let smooth = false, halfway = false, suspended = false;
+  let smooth = grand, halfway = false, suspended = false;
   const title = document.title;
 
   const running = () => state[MODE] === PLAYING && state[RESULT] === 0;

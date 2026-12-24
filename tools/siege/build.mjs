@@ -6,12 +6,13 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync } from "node:zlib"
+import { roster } from "./rosters.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 // Each game owns its installed players, art, replay and immutable helper cache.
 export function paths(legion = false) {
-  const out = join(root, ".rend/siege", legion ? "legion" : "")
-  const name = legion ? "Emberfall Legions" : "Fractara Siege"
+  const { folder, title: name } = roster(legion)
+  const out = join(root, ".rend/siege", folder)
   return { out, name, page: join(out, name + ".html"), app: join(out, name + ".app"), legion }
 }
 export const { out, page, app } = paths()
@@ -29,7 +30,7 @@ export function run(command, args) {
 function revision() {
   const hash = createHash("sha256")
   hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
-  for (const file of ["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/siege/build.mjs", "tools/siege/play.c",
+  for (const file of ["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/siege/build.mjs", "tools/siege/rosters.mjs", "tools/siege/play.c",
     "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
   for (const dir of ["examples/siege/src", "engine/src"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true }).sort()) {
@@ -82,7 +83,7 @@ function buildAgent(dir, key, { out, legion }) {
   const binary = join(dir, "play")
   run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
     ...(mac ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections"]),
-    ...(legion ? ["-DSIEGE_LEGION"] : []), "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
+    ...roster(legion).flags, "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
   if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
   const path = join(out, "bin", key, "play")
   mkdirSync(join(out, "bin", key), { recursive: true })
@@ -98,13 +99,13 @@ function buildMac(dir, proof, { out, name: title, legion }) {
   mkdirSync(join(contents, "Resources"))
   const plist = text("platform/native/macos/siege.plist")
   writeFileSync(join(contents, "Info.plist"), legion
-    ? plist.replace("games.rend.emberfall", "games.rend.emberfall.legions").replaceAll("Fractara Siege", title)
+    ? plist.replace("games.rend.emberfall", legion === "grand" ? "games.rend.emberfall.grand" : "games.rend.emberfall.legions").replaceAll("Fractara Siege", title)
     : plist)
   for (const file of ["field.rpk", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
   const exe = join(contents, "MacOS", "FractaraSiege")
   run("xcrun", ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
     "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []),
-    ...(legion ? ["-DSIEGE_LEGION"] : []), "-I", dir,
+    ...roster(legion).flags, "-I", dir,
     "platform/native/macos/siege.m", join(dir, "siege.a"), "-framework", "Cocoa", "-framework", "QuartzCore",
     "-framework", "IOSurface", "-lz", "-o", exe])
   run("xcrun", ["strip", "-x", exe])
@@ -138,7 +139,7 @@ export function seedPage(seed, legion = false, demo = false) {
   if (demo && !legion) throw new Error("The demo requires Legions")
   return variant(legion, "Emberfall " + (demo ? "Demo " : "") + seed, `data-seed="${seed}"` + (demo ? " data-demo" : ""))
 }
-export const demoPage = () => variant(true, "Emberfall Demo", "data-demo")
+export const demoPage = (legion = true) => variant(legion, "Emberfall Demo", "data-demo")
 
 // The session and the offline page run the same portable game. Store it by revision so an
 // already running agent can finish a batch while someone edits or rebuilds the game.
@@ -186,8 +187,8 @@ export function drillPage(wasm, tape, { gate, save }) {
 function buildWeb(dir, wasm, { page, out, legion }) {
   const parts = webParts("siege", dir, wasm)
   let template = text("platform/web/siege.html")
-  if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
-    .replaceAll("The Siege of Emberfall", "Emberfall Legions")
+  if (legion) template = template.replace("<canvas ", legion === "grand" ? "<canvas data-legion data-grand " : "<canvas data-legion ")
+    .replaceAll("The Siege of Emberfall", roster(legion).title)
     .replace("smooth motion.", "smooth motion. Press D to watch the demo, H to hide controls or L to toggle terrain lighting. T tracks a fighter, V or right-click zooms, arrow keys pan and clicking the map refocuses.")
   const html = template.replace(/{{(host|wasm|codeBytes|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
