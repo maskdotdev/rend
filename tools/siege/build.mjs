@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
   rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { deflateSync } from "node:zlib"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 // Each game owns its installed players, art, replay and immutable helper cache.
@@ -146,16 +147,18 @@ function portable(dir, key, fresh, { out }) {
 }
 
 function buildWeb(dir, wasm, { page, out, legion }) {
+  const code = readFileSync(wasm)
   const parts = {
     host: text("platform/web/siege.mjs").replace("export ", ""),
-    wasm: readFileSync(wasm).toString("base64"),
+    wasm: deflateSync(code, { level: 9 }).toString("base64"),
+    codeBytes: code.length,
     art: readFileSync(join(dir, "field.rpk")).toString("base64"),
   }
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")
     .replace("smooth motion.", "smooth motion. V or right-click zooms, arrow keys pan and clicking the map refocuses.")
-  const html = template.replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
+  const html = template.replace(/{{(host|wasm|codeBytes|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
   renameSync(join(dir, "siege.wasm"), join(out, "siege.wasm"))

@@ -42,7 +42,7 @@ function decode(base64) {
 window.addEventListener("error", e => report(e.error || e.message));
 const screenCanvas = document.querySelector("canvas");
 const tape = screenCanvas.dataset.replay;
-startSiege(screenCanvas, unpackBytes("battle"), unpackBytes("field"), tape ? decode(tape) : null)
+startSiege(screenCanvas, unpackBytes("battle"), unpackBytes("field"), tape ? decode(tape) : null, {{codeBytes}})
   .then(() => { message.hidden = true; }, report);
 </script>
 </html>

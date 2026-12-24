@@ -144,6 +144,22 @@ function page() {
 }
 
 const open = async (p) => (p.siege = await startSiege(p.canvas, wasm, packed))
+
+test("the offline page expands only the declared module before starting the game", async () => {
+  const code = deflateSync(wasm, { level: 9 })
+  const p = page()
+  const game = await startSiege(p.canvas, code, packed, null, wasm.length)
+  assert.equal(p.draws.length, 1)
+  game.destroy()
+  for (const size of [0, 8.5, 524289, wasm.length - 1, wasm.length + 1]) {
+    const bad = page()
+    await assert.rejects(startSiege(bad.canvas, code, packed, null, size), /module/)
+    assert.deepEqual(bad.allocs, [])
+  }
+  const cut = page()
+  await assert.rejects(startSiege(cut.canvas, code.subarray(0, -1), packed, null, wasm.length))
+  assert.deepEqual(cut.allocs, [])
+})
 const ready = async () => { const p = page(); await open(p); return p }
 const tickOf = (p) => p.siege.snapshot().state[2]
 

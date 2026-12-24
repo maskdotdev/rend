@@ -11,7 +11,9 @@
 //
 // The result is for tests. `snapshot()` copies the state and its picture, `error` is null or the failure
 // that stopped the game, and `destroy()` removes the listeners and frees the buffers.
-export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
+// The offline page deflates its module and supplies the exact uncompressed size.
+// Callers with a raw module leave codeBytes out.
+export async function startSiege(canvas, wasmBytes, compressedArt, recording, codeBytes) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
   const legion = canvas.dataset?.legion !== undefined;
@@ -49,7 +51,14 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   if (!context) throw new Error("this browser cannot draw to the canvas");
   if (typeof DecompressionStream === "undefined") throw new Error("this browser is too old to unpack the game");
 
+  if (codeBytes !== undefined) {
+    if (!Number.isInteger(codeBytes) || codeBytes < 8 || codeBytes > 512 * 1024) throw new Error("invalid module size");
+    const raw = new Uint8Array(codeBytes);
+    await unpack(wasmBytes, raw, "module");
+    wasmBytes = raw;
+  }
   const module = await WebAssembly.compile(wasmBytes);
+  wasmBytes = null;
   const imports = WebAssembly.Module.imports(module);
   if (imports.length > 0) throw new Error(`game must import nothing, found ${imports[0].module}.${imports[0].name}`);
   let game = (await WebAssembly.instantiate(module, {})).exports; // null once released
@@ -95,8 +104,8 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     if (status !== 1) throw new Error(`${name} returned ${status}`);
   }
 
-  // Unpacks straight into the game's memory. Small slices keep the decoder from queueing the whole atlas.
-  async function unpack(packed) {
+  // Fill a bounded buffer directly. Small slices keep the decoder from queueing the whole atlas.
+  async function unpack(packed, target, name) {
     const SLICE = 65536;
     let from = 0;
     const slices = new ReadableStream({
@@ -107,19 +116,18 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
       },
     });
     const reader = slices.pipeThrough(new DecompressionStream("deflate")).getReader();
-    const art = new Uint8Array(game.memory.buffer, artAt, artWords * 4);
     let size = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (size + value.length > art.length) {
+      if (size + value.length > target.length) {
         reader.cancel().catch(() => {});
-        throw new Error(`art is larger than ${art.length} bytes`);
+        throw new Error(`${name} is larger than ${target.length} bytes`);
       }
-      art.set(value, size);
+      target.set(value, size);
       size += value.length;
     }
-    if (size !== art.length) throw new Error(`art has ${size} bytes, expected ${art.length}`);
+    if (size !== target.length) throw new Error(`${name} has ${size} bytes, expected ${target.length}`);
   }
 
   // Clock
@@ -312,7 +320,8 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     cacheAt = allocate(CACHE_WORDS);
     new Uint32Array(game.memory.buffer, cacheAt, CACHE_WORDS).fill(0);
     look();
-    await unpack(compressedArt.subarray(4));
+    await unpack(compressedArt.subarray(4), new Uint8Array(game.memory.buffer, artAt, artWords * 4), "art");
+    compressedArt = null;
     check("siege_prepare", game.siege_prepare(artAt, artWords, 0)); // Canvas displays RGBA.
     check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));
     if (recording != null) {
