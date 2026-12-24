@@ -11,6 +11,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, FIRE, FROST, RESET, ROSTERS, ROOT, Score
+from examples.siege.tactics import AIMS, prepare, explore
 
 
 def replay(exe, seed, ticks, casts):
@@ -85,6 +86,18 @@ class BatchTest(unittest.TestCase):
             self.assertEqual([o.status for o in game.step(0)], [0xffffffff, 0, 1])
             game.reset()
             self.assertEqual([o.status for o in game.step(1)], [1, 1, 1])
+
+    def test_placement_scan(self):
+        # A non-divisible final batch, a different worker count and reverse
+        # ordering must give the same outcomes for every aim point.
+        self.assertEqual(len(set(AIMS)), 756)
+        with Battles(11, fighters=1000, jobs=3) as pool, Battles(1, fighters=1000) as single:
+            self.assertEqual(prepare(pool, 1234, 600), prepare(single, 1234, 600))
+            rows = explore(pool, FIRE, 1)
+            self.assertEqual(rows, explore(single, FIRE, 1, AIMS[::-1])[::-1])
+            best = max(range(len(rows)), key=lambda k: rows[k].rank())
+            self.assertEqual(AIMS[best], (932, 288))
+            self.assertEqual(list(rows[best]), [601, 0, 996, 184, 70])
 
     def test_player(self):
         for fighters, agent in players.items():

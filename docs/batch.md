@@ -28,6 +28,23 @@ with Battles(3, fighters=100_000) as games:
 
 Saving is deliberately off the fast path. Rend replays the recorded orders from the original seed with the ordinary native player and compares every state word before it writes a case. The replay contains the orders, so the switch that enables the built-in agent is cleared for this comparison.
 
+## Try every aiming position
+
+```sh
+python3 -B -m examples.siege.tactics --at 600 --ticks 60 --spell fire --save best.json --table field.json
+./rend siege --grand watch best.json
+```
+
+The [example policy](../examples/siege/tactics.py) takes one checkpoint and compares all 756 positions available to the commander. It ranks gate health first, then kills, then fewer losses. Ties go to the first cell in reading order. The comparison is local to the specified time horizon. On the default 100,000-fighter battlefield, the best placement after one second is (964, 576). It kills 6,096 more invaders and costs 19 fewer defenders than waiting. Both keep all 1,000 gate HP.
+
+Use `--worlds 8 --jobs 4` for a smaller pool. The timer covers the scan, including writing the actions, running the game and reading the results. Setup, reaching the checkpoint, the no-cast control, verification and export are separate.
+
+```sh
+python3 -B benchmarks/siege/branches.py --ticks 1 --maps --session
+```
+
+This compares the original JSON session with a single native world, a batch on one core and a batch on multiple cores. It rejects any difference in tick, phase, health, kills or losses across the 756 results. The JSON session computes additional aiming suggestions and handles three request/response pairs per branch. The native modes all do the same work as each other, including writing the population planes when requested. Use those modes to isolate parallel scaling.
+
 ## Control the worlds
 
 * Choose 1,000, 10,000 or 100,000 fighters per world. Set `jobs` to limit parallelism. The default uses up to one core per world. Size the pool for the number of simultaneous alternatives you want to keep in memory. Reuse it for longer searches.
