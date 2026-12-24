@@ -22,6 +22,7 @@
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,8 @@ typedef struct {
     uint64_t cpu;         // Process CPU nanoseconds across those same workers.
     atomic_uint next;     // The first unclaimed trial. Passes `count` once for each thread.
     atomic_ullong played; // The ticks all threads played.
+    atomic_uint failed;
+    char error[256]; // Only the first failed worker writes. Main reads after joining everyone.
 } Batch;
 
 #define FAIL(...) (fprintf(stderr, __VA_ARGS__), fputc('\n', stderr), exit(2))
@@ -99,10 +102,28 @@ static Script read_script(void) {
     return script;
 }
 
-static void require(uint32_t status, const char *what) {
-    if (status == 1) return;
-    if (game_last_trap_code()) FAIL("%s: the game trapped: %s", what, game_last_trap_msg());
-    FAIL("%s: the game refused it", what);
+// Never exit the process from a simulation worker. Stop accepting work
+// and let every thread finish its current call and release its Blood state.
+// A single-seed command has no other threads and can report immediately.
+static Outcome failure(Batch *pool, const char *format, ...) {
+    if (pool && atomic_exchange_explicit(&pool->failed, 1, memory_order_relaxed)) return (Outcome){0};
+    va_list args;
+    va_start(args, format);
+    if (!pool) {
+        vfprintf(stderr, format, args);
+        va_end(args);
+        fputc('\n', stderr);
+        exit(2);
+    }
+    atomic_store_explicit(&pool->next, pool->count, memory_order_relaxed);
+    vsnprintf(pool->error, sizeof pool->error, format, args);
+    va_end(args);
+    return (Outcome){0};
+}
+
+static Outcome refused(Batch *pool, const char *what) {
+    if (game_last_trap_code()) return failure(pool, "%s: the game trapped: %s", what, game_last_trap_msg());
+    return failure(pool, "%s: the game refused it", what);
 }
 
 static uint64_t hash(uint64_t h, const uint32_t *words, size_t count) {
@@ -114,19 +135,19 @@ static uint64_t hash(uint64_t h, const uint32_t *words, size_t count) {
 }
 
 // Plays on to `end`. Stops before a cast if the siege is over by then.
-static Outcome run(uint32_t *state, Script script, uint32_t end) {
+static Outcome run(Batch *pool, uint32_t *state, Script script, uint32_t end) {
     uint32_t cast = 0;
     for (; cast < script.count; ++cast) {
         Cast c = script.casts[cast];
-        if (c.tick < state[Tick] || c.tick > end) FAIL("cast %u at tick %u is out of order", cast + 1, c.tick);
-        require(siege_play(c.tick - state[Tick], 0, 0, 0, state, Words), "waiting");
+        if (c.tick < state[Tick] || c.tick > end) return failure(pool, "cast %u at tick %u is out of order", cast + 1, c.tick);
+        if (siege_play(c.tick - state[Tick], 0, 0, 0, state, Words) != 1) return refused(pool, "waiting");
         if (state[Phase]) break;
-        if (c.action == 0) FAIL("cast %u has no spell", cast + 1);
+        if (c.action == 0) return failure(pool, "cast %u has no spell", cast + 1);
         uint32_t status = siege_play(0, c.action, c.x, c.y, state, Words);
-        if (status == 2) FAIL("cast %u at tick %u is not ready: its cooldown has not finished", cast + 1, c.tick);
-        require(status, "casting");
+        if (status == 2) return failure(pool, "cast %u at tick %u is not ready: its cooldown has not finished", cast + 1, c.tick);
+        if (status != 1) return refused(pool, "casting");
     }
-    require(siege_play(end - state[Tick], 0, 0, 0, state, Words), "waiting");
+    if (siege_play(end - state[Tick], 0, 0, 0, state, Words) != 1) return refused(pool, "waiting");
     uint64_t field = hash(0xcbf29ce484222325, state + Fighters, FightersEnd - Fighters);
     return (Outcome){cast, state[Tick], state[Phase], state[Gate], state[Kills], state[Losses],
                      {state[Cooldowns], state[Cooldowns + 1], state[Cooldowns + 2]},
@@ -135,8 +156,8 @@ static Outcome run(uint32_t *state, Script script, uint32_t end) {
 
 static Outcome open_siege(uint32_t *state, uint32_t seed, uint32_t until) {
     Script script = read_script();
-    require(siege_reset(seed, state, Words), "starting");
-    Outcome outcome = run(state, script, until);
+    if (siege_reset(seed, state, Words) != 1) return refused(NULL, "starting");
+    Outcome outcome = run(NULL, state, script, until);
     if (outcome.casts < script.count)
         FAIL("cast %u at tick %u comes too late: the siege ended at tick %u",
              outcome.casts + 1, script.casts[outcome.casts].tick, outcome.tick);
@@ -151,21 +172,21 @@ static void print(Outcome o) {
 
 // Plays a new siege with the agent, a script or neither. Clearing a reused state first makes its
 // outcome the same as in a new process, whatever was played in it before.
-static Outcome fresh(uint32_t *state, uint32_t seed, uint32_t until, uint32_t agent, Script script) {
+static Outcome fresh(Batch *pool, uint32_t *state, uint32_t seed, uint32_t until, uint32_t agent, Script script) {
     memset(state, 0, Words * sizeof *state);
-    require(siege_reset(seed, state, Words), "starting");
-    if (agent) require(siege_input(ToggleAgent, 0, 0, state, Words), "enabling agent");
-    Outcome result = run(state, script, until);
+    if (siege_reset(seed, state, Words) != 1) return refused(pool, "starting");
+    if (agent && siege_input(ToggleAgent, 0, 0, state, Words) != 1) return refused(pool, "enabling agent");
+    Outcome result = run(pool, state, script, until);
     if (agent) {
         result.casts = state[Logged];
-        if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+        if (result.casts > (Words - LogStart) / 2) return failure(pool, "agent exceeded the action log");
     }
     return result;
 }
 
 // Save decisions rather than a request to run the AI again. Cases stay useful if its policy changes.
 static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
-    Outcome result = fresh(state, seed, until, 1, (Script){0});
+    Outcome result = fresh(NULL, state, seed, until, 1, (Script){0});
     print(result);
     for (uint32_t i = 0; i < result.casts; ++i) {
         uint32_t cast = state[LogStart + 2 * i], xy = state[LogStart + 2 * i + 1];
@@ -173,41 +194,39 @@ static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
     }
 }
 
+// One world per worker for sweeps. A branch search also keeps a copy
+// advanced to the previous script's first cast so it can reuse the wait.
 static void *work(void *argument) {
     Batch *s = argument;
     (void)game_thread_enter();
-    uint32_t *idle = allocate(Words, sizeof *idle);
-    uint32_t *state = allocate(Words, sizeof *state);
-    memcpy(idle, s->start, Words * sizeof *idle);
+    uint32_t *state = calloc(s->start ? 2 : 1, Words * sizeof *state);
+    if (!state) {
+        failure(s, "out of memory");
+        game_thread_leave();
+        return NULL;
+    }
+    uint32_t *idle = s->start ? state + Words : NULL;
+    if (idle) memcpy(idle, s->start, Words * sizeof *idle);
     uint64_t ticks = 0;
     for (uint32_t i; (i = atomic_fetch_add_explicit(&s->next, 1, memory_order_relaxed)) < s->count;) {
-        // Until its first cast every script waits the same way, and a thread claims scripts in order
-        // of that cast. So it plays the wait once.
+        if (!idle) {
+            s->outcomes[i] = fresh(s, state, s->seed + i, s->end, s->agent, s->scripts[0]);
+            ticks += s->outcomes[i].tick;
+            continue;
+        }
         Script script = s->scripts[i];
         uint32_t before = idle[Tick], cast = script.count ? script.casts[0].tick : s->end;
-        if (cast < before || cast > s->end) FAIL("script %u is out of order", i + 1);
-        require(siege_play(cast - before, 0, 0, 0, idle, Words), "waiting");
+        if (cast < before || cast > s->end) {
+            failure(s, "script %u is out of order", i + 1);
+            break;
+        }
+        if (siege_play(cast - before, 0, 0, 0, idle, Words) != 1) {
+            refused(s, "waiting");
+            break;
+        }
         memcpy(state, idle, Words * sizeof *state);
-        s->outcomes[i] = run(state, script, s->end);
-        ticks += s->outcomes[i].tick - before;
-    }
-    // Joining the threads publishes the outcomes and this sum.
-    atomic_fetch_add_explicit(&s->played, ticks, memory_order_relaxed);
-    free(state);
-    free(idle);
-    game_thread_leave();
-    return NULL;
-}
-
-// A seed needs nothing from the others, so each thread keeps one state and plays whole sieges in it.
-static void *work_seeds(void *argument) {
-    Batch *s = argument;
-    (void)game_thread_enter();
-    uint32_t *state = allocate(Words, sizeof *state);
-    uint64_t ticks = 0;
-    for (uint32_t i; (i = atomic_fetch_add_explicit(&s->next, 1, memory_order_relaxed)) < s->count;) {
-        s->outcomes[i] = fresh(state, s->seed + i, s->end, s->agent, s->scripts[0]);
-        ticks += s->outcomes[i].tick;
+        s->outcomes[i] = run(s, state, script, s->end);
+        if (s->outcomes[i].tick >= before) ticks += s->outcomes[i].tick - before;
     }
     atomic_fetch_add_explicit(&s->played, ticks, memory_order_relaxed);
     free(state);
@@ -221,8 +240,8 @@ static uint64_t now(clockid_t clock) {
     return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
 }
 
-// Runs `worker` on up to `jobs` threads, but no more than there are cores or outcomes to fill.
-static void parallel(void *(*worker)(void *), Batch *s) {
+// Never start more jobs than there are cores or outcomes to fill.
+static void parallel(Batch *s) {
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
     if (cores < 1) cores = 1;
     if (s->jobs > cores) s->jobs = (uint32_t)cores;
@@ -231,13 +250,18 @@ static void parallel(void *(*worker)(void *), Batch *s) {
     pthread_t *threads = allocate(s->jobs, sizeof *threads);
     uint64_t cpu = now(CLOCK_PROCESS_CPUTIME_ID);
     uint64_t began = now(CLOCK_MONOTONIC);
-    for (uint32_t j = 0; j < s->jobs; ++j)
-        if (pthread_create(&threads[j], NULL, worker, s)) FAIL("could not start a thread");
-    for (uint32_t j = 0; j < s->jobs; ++j)
+    uint32_t started = 0;
+    for (; started < s->jobs; ++started)
+        if (pthread_create(&threads[started], NULL, work, s)) {
+            failure(s, "could not start a thread");
+            break;
+        }
+    for (uint32_t j = 0; j < started; ++j)
         if (pthread_join(threads[j], NULL)) FAIL("could not finish a thread");
     s->took = now(CLOCK_MONOTONIC) - began;
     s->cpu = now(CLOCK_PROCESS_CPUTIME_ID) - cpu;
     free(threads);
+    if (atomic_load(&s->failed)) FAIL("%s", s->error);
 }
 
 static void report(Batch *s) {
@@ -264,17 +288,27 @@ static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, 
     Outcome *outcomes = allocate(count, sizeof *outcomes);
     Batch shared = {.start = state, .scripts = scripts, .outcomes = outcomes, .count = count,
                      .end = at + ticks, .jobs = jobs};
-    parallel(work, &shared);
+    parallel(&shared);
     print(start);
     report(&shared);
 }
 
-static void sweep(uint32_t seed, uint32_t trials, uint32_t ticks, uint32_t jobs, uint32_t agent, Script script) {
+static void sweep(uint32_t seed, uint32_t trials, uint32_t ticks, uint32_t jobs, uint32_t agent, int ordered) {
     if (!trials || !ticks || !jobs) FAIL("a sweep needs at least one trial, tick and job");
     if (trials - 1 > UINT32_MAX - seed) FAIL("the sweep runs past seed %u", UINT32_MAX);
+    Script script = ordered ? read_script() : (Script){0};
+    // Check the complete input even if every seed falls before the last
+    // order. The Blood game owns acceptance and cooldowns.
+    for (uint32_t i = 0; i < script.count; i++) {
+        Cast c = script.casts[i];
+        if (c.tick > ticks || (i && c.tick < script.casts[i - 1].tick))
+            FAIL("cast %u at tick %u is out of order", i + 1, c.tick);
+        if (!c.action || c.action > 3 || c.x >= 1536 || c.y >= 864)
+            FAIL("invalid spell or target for cast %u", i + 1);
+    }
     Batch shared = {.scripts = &script, .outcomes = allocate(trials, sizeof(Outcome)), .count = trials,
                      .end = ticks, .seed = seed, .agent = agent, .jobs = jobs};
-    parallel(work_seeds, &shared);
+    parallel(&shared);
     report(&shared);
     free(script.casts);
     free(shared.outcomes);
@@ -298,8 +332,7 @@ int main(int argc, char **argv) {
     }
     else if (argc == 4 && !strcmp(argv[1], "agent")) autopilot(state, n[0], n[1]);
     else if (argc == 6 && !strcmp(argv[1], "search")) search(state, n[0], n[1], n[2], n[3]);
-    else if (sweeping) sweep(n[0], n[1], n[2], n[3], n[4], (Script){0});
-    else if (ordered) sweep(n[0], n[1], n[2], n[3], 0, read_script());
+    else if (sweeping || ordered) sweep(n[0], n[1], n[2], n[3], n[4], ordered);
     else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin"
               " | sweep SEED TRIALS TICKS JOBS AGENT | orders SEED TRIALS TICKS JOBS, with a script on stdin");
     game_thread_leave();

@@ -98,10 +98,14 @@ export function checkSweeps(cli, folder, helper, legion) {
     assert.equal(child.stdout.length, 0)
   }
   for (const [input, ...bad] of [["0", 0, 0, 1, 1], ["0", 0, 1, 1, 1025], ["0", 0, 1, 1, 1, 0],
-    ["1 0 1 768", 0, 1, 1, 1], ["1 2 1 768 432", 0, 1, 1, 1], ["2 1 1 768 432 0 2 768 432", 0, 1, 1, 1]]) {
+    ["1 0 1 768", 0, 1, 1, 1], ["1 2 1 768 432", 0, 1, 1, 1], ["2 1 1 768 432 0 2 768 432", 0, 1, 1, 1],
+    ["1 1 1 1536 432", 0, 1, 1, 1], ["1 1 2 10 864", 0, 1, 1, 1],
+    ["2 1 1 768 432 1 1 768 432", 0, 128, 1, 8],
+    ["2 3500 1 100 200 3599 0 100 200", 1234, 2, 3600, 2]]) {
     const child = spawnSync(helper, ["orders", ...bad], { input })
     assert.equal(child.status, 2, `orders ${bad.join(" ")} < ${input}`)
     assert.equal(child.stdout.length, 0)
+    assert.equal(child.stderr.toString().trim().split("\n").length, 1)
   }
   console.log("Single-seed play, serial sweeps and parallel sweeps agree. Replayed the toughest seed.")
 }
