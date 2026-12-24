@@ -249,6 +249,14 @@ test("a search waits for cooldowns the player already started", () => {
   for (const { casts } of waiting.top) for (const { action, tick } of casts) assert.ok(action === "fire" && tick >= 300)
 })
 
+test("when every branch loses, holding longer beats extra kills", () => {
+  // Seed 1234, trial 2 gets 872 kills at tick 3107. Trial 9 gets 869, but holds until 3109.
+  const { top, best } = agent("search", "--at", 3000, "--ticks", 500, "--trials", 40)
+  assert.equal(best.verdict, "breached")
+  assert.ok(best.tick >= 3109)
+  for (let i = 1; i < top.length; i++) assert.ok(top[i - 1].tick >= top[i].tick)
+})
+
 test("a long search only reports casts that happened", () => {
   const file = fresh()
   const late = agent("search", "--at", 2100, "--ticks", 1500, "--trials", 12, "--save", file)

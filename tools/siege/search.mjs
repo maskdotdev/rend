@@ -214,8 +214,9 @@ function search(exe, args) {
   // A siege can fall before the last casts. Keep the ones that happened.
   const branches = results.map((outcome, i) => ({ trial: i + 1, casts: trials[i].slice(0, outcome.casts), outcome }));
 
-  // The sort is stable, so an earlier first cast wins a tie and doing nothing beats an equal spell.
-  const order = (a, b) => b.gate - a.gate || b.kills - a.kills || a.losses - b.losses;
+  // If both gates fell, give the defenders credit for holding longer. A stable sort keeps
+  // the no-cast baseline ahead of an equally good spell and preserves trial order on ties.
+  const order = (a, b) => b.gate - a.gate || b.tick - a.tick || b.kills - a.kills || a.losses - b.losses;
   const ranked = [{ trial: 0, casts: [], outcome: idle }, ...branches].sort((a, b) => order(a.outcome, b.outcome));
   const best = ranked[0];
   const casts = [...prefix, ...best.casts];
