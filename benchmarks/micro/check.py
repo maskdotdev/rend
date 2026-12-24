@@ -23,6 +23,8 @@ DIGEST = "c7b4041b95e9ebf7fac80e2c0c976a0fa587af3ce131df492e6610f650aceaae"
 FRAME_BYTES = 320 * 180 * 4
 LIMIT = 1_000_000  # Stricter than one MiB.
 ENV = dict(os.environ, LC_ALL="C", MallocSpaceEfficient="1", MallocMaxMagazines="1")
+# The public launcher has to set the allocator options for the game itself.
+SHELL_ENV = {k: v for k, v in ENV.items() if k not in ("MallocSpaceEfficient", "MallocMaxMagazines")}
 END = b"\033[?2026l"
 PAYLOAD = re.compile(rb"\033_G([^;]+);([a-zA-Z0-9+/=]+)\033\\")
 
@@ -57,7 +59,7 @@ def replay(tmp, out, cmd, name):
         cmd = timed(log, *cmd)
     path = tmp / "pixels.bgra"
     with path.open("wb") as dest:
-        result = subprocess.run(cmd, env=ENV, stdout=dest, stderr=subprocess.PIPE, timeout=45)
+        result = subprocess.run(cmd, env=SHELL_ENV if log else ENV, stdout=dest, stderr=subprocess.PIPE, timeout=45)
     info = result.stderr.decode().strip()
     require(result.returncode == 0, f"{name} failed. {info}")
     require(path.stat().st_size == 303 * FRAME_BYTES, f"{name} returned a partial round")
@@ -120,7 +122,10 @@ def receive(child, master, title, interrupt):
             if child.poll() is not None:
                 break
             continue
-        data.extend(os.read(master, 65536))
+        block = os.read(master, 65536)
+        if not block:  # A controlling terminal can stay readable at EOF after the session leader exits.
+            break
+        data.extend(block)
         while END in data:
             stop = data.index(END) + len(END)
             frame = bytes(data[:stop])
@@ -142,15 +147,17 @@ def receive(child, master, title, interrupt):
     return dict(frames=count, differentImages=len(photos), wireBytes=transferred)
 
 
-def terminal(game, out, title, interrupt=False):
+def terminal(launcher, out, title, interrupt=False):
     log = out / "play.time"
-    cmd = [game, "--play"]
+    # With no time(1) parent, a login shell can claim the PTY and revoke it on exit.
+    # Signal the game directly in that case so we can still inspect the terminal modes.
+    cmd = [launcher.with_name("Sunskip"), "--play"] if interrupt else timed(log, launcher)
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 1100, 660))
         before = settings(slave)
-        child = subprocess.Popen(cmd if interrupt else timed(log, *cmd), stdin=slave, stdout=slave,
-                                 stderr=subprocess.PIPE, env=dict(ENV, TERM="xterm-ghostty"), start_new_session=True)
+        child = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
+                                 env=dict(SHELL_ENV, TERM="xterm-ghostty"), start_new_session=True)
         try:
             result = receive(child, master, title, interrupt)
             info = child.stderr.read().decode().strip()
@@ -227,9 +234,11 @@ def jumps(tmp, out, assets, player):
                 at = next(j for j, (a, b) in enumerate(zip(states, reference)) if a != b)
                 raise RuntimeError(f"{name} differed at jump {at // 128}, checkpoint word {at % 128 // 4}")
     log = out / "sweep.time"
-    summary = json.loads(subprocess.check_output(timed(log, player, "--sweep"), env=ENV, timeout=10))
+    summary = json.loads(subprocess.check_output(timed(log, player.with_name("play"), "--sweep"),
+                                                 env=SHELL_ENV, timeout=10))
     winners = [tick for tick, save in enumerate(struct.iter_unpack("<32I", reference)) if save[2] > 0]
-    require(summary["cases"] == 301 and summary["winningTicks"] == winners, "sweep summary differs")
+    require(summary["cases"] == 301 and summary["winningTicks"] == winners and "checkpoints" not in summary,
+            "sweep summary differs")
     (out / "jumps.bin").write_bytes(reference)
     medians = {mode: statistics.median(times) for mode, times in elapsed.items()}
     print("301 jumps matched. Median simulation time in ms", {k: round(v / 1e6, 3) for k, v in medians.items()}, flush=True)
@@ -284,6 +293,7 @@ def main():
     tmp, out = args.tmp.resolve(), args.out.resolve()
     install = tmp / "install"
     terminal_game = install / "terminal/Sunskip"
+    launcher = install / "terminal/play"
     assets = install / "light/Sunskip.app/Contents/Resources/game"
     apps = ["light", "cpu"]
     report = dict(version=1, system=platform.mac_ver()[0], arch=platform.machine(), limitExclusiveBytes=LIMIT)
@@ -292,15 +302,15 @@ def main():
         for path in sorted(out.glob("*.zip"))
     }
     # A launch from Terminal.app must fail without printing image data or switching screens.
-    unsupported = subprocess.run([terminal_game, "--play"], capture_output=True, timeout=3,
-                                 env=dict(ENV, TERM="dumb", TERM_PROGRAM="Apple_Terminal"))
+    unsupported = subprocess.run([launcher], capture_output=True, timeout=3,
+                                 env=dict(SHELL_ENV, TERM="dumb", TERM_PROGRAM="Apple_Terminal"))
     require(unsupported.returncode == 1 and not unsupported.stdout and b"Ghostty" in unsupported.stderr,
             "unsupported terminal was not refused cleanly")
     report["playtests"] = playtests(tmp, assets)
     report["sweep"] = jumps(tmp, out, assets, terminal_game)
-    report["replay"], title = replay(tmp, out, [terminal_game, "--replay"], "replay")
-    terminal(terminal_game, out, title, interrupt=True)
-    report["pty"] = terminal(terminal_game, out, title)
+    report["replay"], title = replay(tmp, out, [launcher, "--replay"], "replay")
+    terminal(launcher, out, title, interrupt=True)
+    report["pty"] = terminal(launcher, out, title)
     if args.metal:
         apps.append("metal")
         report["gpu"] = metal(tmp, out, assets)

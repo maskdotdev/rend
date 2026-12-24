@@ -97,9 +97,27 @@ cat > "$tmp/build/terminal/play" <<'PLAY'
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-exec env MallocSpaceEfficient=1 MallocMaxMagazines=1 ./Sunskip --play
+[ "$#" -gt 0 ] || set -- --play
+export MallocSpaceEfficient=1 MallocMaxMagazines=1
+exec ./Sunskip "$@"
 PLAY
 chmod +x "$tmp/build/terminal/play"
+cat > "$tmp/build/terminal/README.txt" <<'README'
+Sunskip for Apple silicon
+
+Open this folder in Ghostty or Kitty, then run ./play
+Space, Up or Return starts a round and jumps. R restarts. Q or Escape quits.
+Each launch starts fresh and leaves your desktop saves alone.
+
+These commands work in any terminal.
+  ./play --sweep            Find every winning first jump in a five-second round.
+  ./play --sweep --states   Include every final checkpoint in the JSON.
+  ./play --replay > run.bgra
+                            Write 303 raw BGRA frames, 320 by 180 each.
+
+Use the play launcher for the measured memory settings. This build contains the game,
+the atlas and the Blood renderer. The terminal application has its own memory cost.
+README
 ditto -c -k --norsrc --keepParent "$tmp/build/terminal" "$out/terminal.zip"
 ditto -x -k "$out/terminal.zip" "$tmp/install"
 codesign --verify --strict "$tmp/install/terminal/Sunskip"
