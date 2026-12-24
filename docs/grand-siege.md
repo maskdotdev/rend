@@ -52,7 +52,7 @@ The original 1,000-fighter game, the 10,000-fighter `--legion` game and this `--
 ./tools/compare-siege 85b18ff
 ```
 
-This compares the current checkout against a local revision without switching branches. It builds both versions with the pinned compiler, runs three agent victories and one unattended loss, and compares all 301,056 words on every tick including tick zero. A difference stops the test and prints the seed, tick and word. Only time spent in the simulation calls counts towards each thread CPU measurement. First-to-run alternates each tick. Neither player loads art or renders during this test.
+This compares the current checkout against a local revision without switching branches. It builds both versions with the pinned compiler, runs three agent victories and one unattended loss, and compares all 301,056 words on every tick including tick zero. A difference stops the test and prints the seed, tick and word. Only time spent in the simulation calls counts towards each thread CPU measurement. First-to-run alternates each tick. Neither player loads art or renders during this test. Add `--all` before the revision to compare every tick at all three sizes. Each JSON line identifies the roster by its state size of 301,056, 32,768 or 16,384 words.
 
 ```sh
 ./rend siege --grand playtest --agent --save defended.json

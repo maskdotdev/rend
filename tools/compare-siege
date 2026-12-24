@@ -1,11 +1,12 @@
 #!/bin/bash
-# Compare two local Grand Siege builds without switching the user's checkout.
+# Compare two local siege builds without switching the user's checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# != 1 || $1 == --help ]]; then
-    echo 'Usage: ./tools/compare-siege LOCAL_REVISION' >&2
-    exit 2
-fi
+usage='Usage: ./tools/compare-siege [--all] LOCAL_REVISION'
+if [[ ${1:-} == --help ]]; then echo "$usage"; exit 0; fi
+roster=
+if [[ ${1:-} == --all ]]; then roster=--all; shift; fi
+if [[ $# != 1 || $1 == -* ]]; then echo "$usage" >&2; exit 2; fi
 base=$(git rev-parse --verify --end-of-options "$1^{commit}")
 work=$(mktemp -d "${TMPDIR:-/tmp}/rend-compare.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -22,4 +23,4 @@ build_library() {
 build_library "$work/old" previous
 build_library . current
 "${CC:-cc}" "${flags[@]}" benchmarks/siege/compare.c -ldl -o "$work/compare"
-"$work/compare" "$base" "$work/previous" "$work/current"
+"$work/compare" "$base" "$work/previous" "$work/current" ${roster:+"$roster"}
