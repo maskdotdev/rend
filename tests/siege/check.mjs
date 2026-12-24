@@ -140,7 +140,8 @@ if (values.live) {
   assert.equal(mac.ticks, 300)
   assert.equal(mac.frames_committed, 301)
   assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
-  const frames = macFrames(dir)
+  assert.deepEqual(mac.captured_ticks, legion ? [0, 60, 120, 300] : [0, 60, 300])
+  const frames = macFrames(dir, mac.captured_ticks)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
   const field = join(files.native, "Contents/Resources/field.rpk")
   const shell = statSync(exe).size, content = statSync(field).size
@@ -186,7 +187,7 @@ if (values.live) {
   for (const name of ["chromium", "webkit"]) {
     const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames)
     summary.web.browsers.push(result)
-    console.log(name + " matched native state and pixels at 0, 60 and 300 ticks in both battles and branched from the agent.")
+    console.log(name + " matched native state and pixels in both battles and branched from the agent.")
   }
   const [chrome, safari] = summary.web.browsers
   assert.deepEqual(chrome.agent, safari.agent)

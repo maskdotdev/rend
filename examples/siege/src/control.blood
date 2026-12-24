@@ -71,7 +71,8 @@ fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 { session_dispa
 
 /// `session_input` with a cache from history.blood, or an empty one. Only the speed of a rewind differs.
 fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
-    if !session_valid(s) || kind > KEY_REWIND { return 0 }
+    if !session_valid(s) { return 0 }
+    if kind > KEY_REWIND { return camera_input(kind, x, y, mut s) }
     if kind != KEY_PRESS { return if x == 0 && y == 0 { session_key(kind, mut s, cache) } else { 0 } }
     if x >= STAGE_W || y >= STAGE_H { return 0 }
     session_press(x, y, mut s, cache)
@@ -85,6 +86,12 @@ priv fn session_valid(s: [u32]) -> bool {
 }
 
 priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
+    if is_legion(s) {
+        let ready = s[SESSION_MODE] == 0
+        if (ready && in_box(x, y, 1000, 768, 192, 60)) || (!ready && in_box(x, y, 936, 21, 192, 60)) {
+            return camera_input(KEY_ZOOM, 0, 0, mut s)
+        }
+    }
     if s[SESSION_MODE] == 0 {
         return session_key(if in_box(x, y, 1240, 742, 270, 100) { KEY_AGENT } else { KEY_GO }, mut s, cache)
     }
@@ -101,7 +108,10 @@ priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     } else if in_box(x, y, 570, 740, 396, 106) {
         return session_key(KEY_GO, mut s, cache)
     }
-    if running && in_box(x, y, 0, 112, STAGE_W, 622) { return advance_session(0, s[SESSION_SPELL], x, y, mut s) }
+    if running && in_box(x, y, 0, 112, STAGE_W, 622) {
+        let (world_x, world_y) = camera(s).field(x, y)
+        return advance_session(0, s[SESSION_SPELL], world_x, world_y, mut s)
+    }
     2
 }
 
@@ -152,6 +162,7 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 /// differently. Later casts leave the log. The selection stays. Returns 0 and changes nothing if
 /// the log is not one this battle could have written.
 priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
+    let focus = if is_legion(s) { s[CAMERA] } else { 0 }
     let now = s[TICK]
     let until = now - std.num.min(now, REWIND_TICKS)
     let log: [u32; 744] = [0; 744]
@@ -183,6 +194,7 @@ priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     siege_advance(until - s[TICK], 0, 0, 0, mut s)
     s[SESSION_MODE] = 2
     s[SESSION_SPELL] = spell
+    if is_legion(s) { s[CAMERA] = focus }
     s[SESSION_AUTO] = 0
     watch_clear(mut s) // a restored slot may hold a tape
     1

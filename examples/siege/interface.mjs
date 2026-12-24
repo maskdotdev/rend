@@ -107,6 +107,13 @@ export function paintInterface(c, images, sprite, legion = false) {
       label(text, 150, 37, 21, active ? "#8ef9cc" : ivory)
     })
   }
+  function zoom(x, y) {
+    place(x, y, () => {
+      plate(0, 0, 192, 60, "#21304b")
+      key("V", 38, 30)
+      label("Zoom", 114, 32, 21)
+    })
+  }
   function edgeShade(height, top) {
     const colors = ["#070d1bea", "#090d186e", "#06071200"]
     c.fillStyle = colorRamp(0, height, ...(top ? colors : colors.reverse()))
@@ -140,6 +147,7 @@ export function paintInterface(c, images, sprite, legion = false) {
     c.fillRect(123, 57, 240, 18)
     plate(628, 9, 280, 91)
     label(legion ? "HOLD EMBERFALL" : "HOLD THE GATE", 768, 31, 16, gold, "center", "body", 2)
+    if (legion) zoom(936, 21)
     plate(1153, 13, 277, 79, "#492726")
     art("skull", 1197, 51, 53)
     label("SLAIN", 1235, 53, 16, red, "left", "body", 1.3)
@@ -153,7 +161,8 @@ export function paintInterface(c, images, sprite, legion = false) {
   place(0, 1552, () => {
     edgeShade(132, false)
     command(570, 30, "Begin siege")
-    label(legion ? "Hold the gate against the horde for 60s" : "Hold the gate for 60 seconds", 54, 77, 22, ivory, "left")
+    label("Hold the gate for 60 seconds", 54, 77, 22, ivory, "left")
+    if (legion) zoom(1000, 36)
     sideButton(1240, 24, "Watch agent", "A")
   })
   place(0, 1684, () => {

@@ -1,0 +1,100 @@
+namespace siege
+
+// The camera is local to the viewer. Only casts in field coordinates go
+// on the tape. Neither a change of scale nor a pan advances the clock.
+const CAMERA: u64 = FIRST_UNIT + LEGION_SIZE * LEGION_STRIDE
+const KEY_ZOOM: u32 = 10
+const KEY_WEST: u32 = 11
+const KEY_EAST: u32 = 12
+const KEY_NORTH: u32 = 13
+const KEY_SOUTH: u32 = 14
+
+@derive(Copy, Eq)
+struct Camera { left: i32 = 0, top: i32 = 0, scale: i32 = 1 }
+
+fn camera(s: [u32]) -> Camera {
+    if !is_legion(s) || s[CAMERA] == 0 { return Camera {} }
+    let x = (s[CAMERA] & 65535).to_i32()
+    let y = (s[CAMERA] >> 16).to_i32()
+    Camera { left: x - 256, top: y - 144, scale: 3 }
+}
+
+/// Screen point for a fixed-point position. Keep the fractional bits until
+/// the last step, so the camera reveals motion smaller than a field pixel.
+@inline
+fn Camera.place(cam: Camera, p: u32) -> (i32, i32) {
+    let x = (p & 65535).to_i32() * cam.scale / 32
+    let y = (p >> 16).to_i32() * cam.scale / 32
+    (x - cam.left * cam.scale, y - cam.top * cam.scale)
+}
+
+@inline
+fn Camera.screen(cam: Camera, x: i32, y: i32) -> (i32, i32) {
+    ((x - cam.left) * cam.scale, (y - cam.top) * cam.scale)
+}
+
+fn Camera.field(cam: Camera, x: u32, y: u32) -> (u32, u32) {
+    ((cam.left + x.to_i32() / cam.scale).to_u32(), (cam.top + y.to_i32() / cam.scale).to_u32())
+}
+
+fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if !is_legion(s) || kind < KEY_ZOOM || kind > KEY_SOUTH { return 0 }
+    if kind != KEY_ZOOM && (x != 0 || y != 0) { return 0 }
+    if kind == KEY_ZOOM && (x >= STAGE_W || y >= STAGE_H) { return 0 }
+    if s[PHASE] != 0 { return 2 }
+    let cx: i32 = 768
+    let cy: i32 = 432
+    if kind == KEY_ZOOM {
+        if s[CAMERA] != 0 {
+            s[CAMERA] = 0
+            return 1
+        }
+        if y >= 112 && y < 734 {
+            cx = x.to_i32()
+            cy = y.to_i32()
+        }
+    } else {
+        if s[CAMERA] == 0 { return 2 }
+        cx = (s[CAMERA] & 65535).to_i32()
+        cy = (s[CAMERA] >> 16).to_i32()
+        if kind == KEY_WEST { cx -= 80 }
+        if kind == KEY_EAST { cx += 80 }
+        if kind == KEY_NORTH { cy -= 48 }
+        if kind == KEY_SOUTH { cy += 48 }
+    }
+    let at = std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
+    if at == s[CAMERA] { return 2 }
+    s[CAMERA] = at
+    1
+}
+
+// Expand only the 512 x 288 visible texels. The nearest sampling here is
+// only for terrain. The moving subjects use their full-resolution frames.
+fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
+    let indices = art[2].to_u64() + art[3].to_u64()
+    let bgra = (art[0] & FIELD_BGRA) != 0
+    let palette: [u32; 16] = [0; 16]
+    let left = cam.left.to_u64()
+    let top = cam.top.to_u64()
+    for row in top / 16..((top + 287) / 16 + 1) {
+        for col in left / 16..((left + 511) / 16 + 1) {
+            let tile = row * 96 + col
+            let a = GROUND_COLORS + tile * 16
+            light_palette(s, art[a..a + 16], (col * 16 + 8).to_i32(), (row * 16 + 8).to_i32(), bgra, mut palette)
+            for y in std.num.max(top, row * 16)..std.num.min(top + 288, row * 16 + 16) {
+                let line = indices + tile * 32 + (y % 16) * 2
+                let first = (y - top) * 3 * 1536
+                for x in std.num.max(left, col * 16)..std.num.min(left + 512, col * 16 + 16) {
+                    let code = art[line + x % 16 / 8]
+                    let p = palette[((code >> (4 * (x % 8).to_u32())) & 15).to_u64()]
+                    for j in 0..3u64 {
+                        let at = first + j * 1536 + (x - left) * 3
+                        pixels[at] = p
+                        pixels[at + 1] = p
+                        pixels[at + 2] = p
+                    }
+                }
+            }
+        }
+    }
+}

@@ -117,8 +117,19 @@ export async function browserProof(name, file, folder, reference, playback, full
     await pulse(0)
     await pulse(60)
     frames.push(await capture(p, folder, 60))
-    await spell("3", 850, 500)
-    await pulse(120)
+    if ((await header())[0] === 2) {
+      await p.keyboard.press("v")
+      await p.keyboard.press("ArrowRight")
+      await spell("3", 774, 636)
+      await pulse(60)
+      frames.push(await capture(p, folder, 120))
+      assert.equal(await p.evaluate(() => window.battle()[32027]), 850 + (500 << 16))
+      await pulse(60)
+      await p.mouse.click(920, 410, { button: "right" })
+    } else {
+      await spell("3", 850, 500)
+      await pulse(120)
+    }
     await spell("1", 594, 390)
     await pulse(120)
     frames.push(await capture(p, folder, 300))

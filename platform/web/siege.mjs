@@ -14,7 +14,8 @@
 export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
-  const STATE_WORDS = canvas.dataset?.legion === undefined ? 16384 : 32768;
+  const legion = canvas.dataset?.legion !== undefined;
+  const STATE_WORDS = legion ? 32768 : 16384;
   const CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
@@ -24,12 +25,16 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     siege_reset: 3, siege_prepare: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
-  const CLICK = 0, PAUSE = 6;
+  const CLICK = 0, PAUSE = 6, ZOOM = 10;
   const KEYS = new Map([
     ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
     [" ", 4], ["enter", 4], ["p", 4],
     ["r", 5], ["escape", PAUSE], [".", 7], ["a", 8], ["z", 9],
   ]);
+  if (legion) {
+    KEYS.set("v", ZOOM);
+    ["arrowleft", "arrowright", "arrowup", "arrowdown"].forEach((key, i) => KEYS.set(key, 11 + i));
+  }
   const EDITABLE = "input, select, textarea, [contenteditable]"; // these keep every key
   const PRESSABLE = "button, a, summary"; // these keep Space and Enter
 
@@ -243,7 +248,13 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     // Presses count on the way down. Nothing is ever held, so a lost pointer only clears the aim.
     // Extra fingers are not primary. Control-click is the secondary button on a Mac.
     listen(canvas, "pointerdown", (event) => {
-      if (event.button !== 0 || !event.isPrimary || event.ctrlKey) return;
+      if (!event.isPrimary) return;
+      if (legion && (event.button === 2 || (event.button === 0 && event.ctrlKey))) {
+        event.preventDefault();
+        if (follow(event)) send(ZOOM, aimX, aimY);
+        return;
+      }
+      if (event.button !== 0 || event.ctrlKey) return;
       event.preventDefault();
       canvas.focus({ preventScroll: true }); // takes Space and Enter back from a page button
       if (follow(event)) send(CLICK, aimX, aimY);
@@ -271,7 +282,9 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
       if (kind === undefined) return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
       event.preventDefault();
-      if (!event.repeat) send(kind);
+      if (event.repeat && kind <= ZOOM) return;
+      if (kind === ZOOM && aimX !== OFFSTAGE) send(kind, aimX, aimY);
+      else send(kind);
     });
 
     const pause = () => { if (running()) send(PAUSE); };

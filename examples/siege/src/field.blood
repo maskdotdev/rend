@@ -24,7 +24,9 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
     if art.len() < 4 || (art[0] & 0x7fffffff) != tag || art[1].to_u64() != art.len() { return 0 }
     if s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return 0 }
     if mode > 2 || selected < 1 || selected > 3 { return 0 }
-    draw_ground(s, art, mut pixels)
+    let cam = camera(s)
+    if cam.scale == 3 { close_ground(s, art, cam, mut pixels) }
+    else { draw_ground(s, art, mut pixels) }
     if is_legion(s) {
         let first = ARMY_TOP.to_u64() * STAGE_W.to_u64()
         let end = ARMY_BOTTOM.to_u64() * STAGE_W.to_u64()

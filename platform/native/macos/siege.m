@@ -33,7 +33,7 @@ enum {
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
-enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND }; // 1 to 3 select a power.
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH }; // 1 to 3 select a power.
 
 typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
 
@@ -320,7 +320,16 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 }
 
 // The click that activates the window never gets here, so it cannot cast a power.
-- (void)mouseDown:(NSEvent *)event { if ([self point:event]) act(CLICK, aim); }
+- (void)mouseDown:(NSEvent *)event {
+    if (![self point:event]) return;
+#ifdef SIEGE_LEGION
+    if (event.modifierFlags & NSEventModifierFlagControl) { act(ZOOM, aim); return; }
+#endif
+    act(CLICK, aim);
+}
+#ifdef SIEGE_LEGION
+- (void)rightMouseDown:(NSEvent *)event { if ([self point:event]) act(ZOOM, aim); }
+#endif
 - (void)mouseEntered:(NSEvent *)event { [self point:event]; }
 - (void)mouseMoved:(NSEvent *)event { [self point:event]; }
 - (void)mouseDragged:(NSEvent *)event { [self point:event]; }
@@ -329,7 +338,16 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 - (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
     const NSEventModifierFlags chord =
         NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
-    if (event.ARepeat || (event.modifierFlags & chord)) return;
+    if (event.modifierFlags & chord) return;
+#ifdef SIEGE_LEGION
+    switch (event.keyCode) {
+        case kVK_LeftArrow: press(WEST); return;
+        case kVK_RightArrow: press(EAST); return;
+        case kVK_UpArrow: press(NORTH); return;
+        case kVK_DownArrow: press(SOUTH); return;
+    }
+#endif
+    if (event.ARepeat) return;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString; // Follows the keyboard layout.
     unichar letter = key.length ? [key characterAtIndex:0] : 0;
     // The number row is also usable on layouts that need Shift to type those numbers.
@@ -339,6 +357,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     if (letter > 127) { // Match the web player's physical shortcuts on non-Latin layouts.
         switch (event.keyCode) {
         case kVK_ANSI_A: letter = 'a'; break;
+        case kVK_ANSI_V: letter = 'v'; break;
         case kVK_ANSI_F: letter = 'f'; break;
         case kVK_ANSI_Z: letter = 'z'; break;
         case kVK_ANSI_Q: letter = 'q'; break;
@@ -358,6 +377,12 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case 0x1b: press(PAUSE); break; // Escape
     case '.': press(STEP); break;
     case 'a': press(AUTOPILOT); break;
+#ifdef SIEGE_LEGION
+    case 'v':
+        if (aim.x < WIDTH && aim.y < HEIGHT) act(ZOOM, aim);
+        else press(ZOOM);
+        break;
+#endif
     case 'f':
         if (!closed && !PROVING) {
             set_smooth(!smooth);
@@ -505,6 +530,9 @@ static void lap(int step) {
 static bool recorded(void) {
     if (full_battle) return state[TICK] == 0 || state[TICK] == 600 || state[TICK] == 1800 || state[TICK] == 3600;
     if (halfway) return state[TICK] == 60;
+#ifdef SIEGE_LEGION
+    if (!tape_words && state[TICK] == 120) return true;
+#endif
     return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300;
 }
 
@@ -548,9 +576,13 @@ static _Noreturn void finish_proof(uint64_t end) {
     NSMutableDictionary *steps = [NSMutableDictionary new];
     for (unsigned i = PLAY; i < STAGES; i++)
         steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
+    NSArray *samples = full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300];
+#ifdef SIEGE_LEGION
+    if (!full_battle && !tape_words) samples = @[@0, @60, @120, @300];
+#endif
     NSDictionary *receipt = @{
         @"seed": @(state[1]), @"ticks": @(state[TICK]),
-        @"captured_ticks": full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300],
+        @"captured_ticks": samples,
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"art_bytes": @(art_words * sizeof *art), @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -593,8 +625,20 @@ static void prove(void) {
         input(BEGIN_OR_PAUSE, (Spot){0, 0});
         cast(2, 790, 420);
         break;
+#ifdef SIEGE_LEGION
+    case 60:
+        input(ZOOM, (Spot){0, 0});
+        input(EAST, (Spot){0, 0});
+        cast(3, 774, 636); // Matches the unzoomed cast at 850, 500.
+        break;
+    case 180:
+        input(ZOOM, (Spot){0, 0});
+        cast(1, 594, 390);
+        break;
+#else
     case 60: cast(3, 850, 500); break;
     case 180: cast(1, 594, 390); break;
+#endif
     case 300: finish_proof(end);
     }
     if (smooth) halfway = true;

@@ -1,0 +1,122 @@
+namespace siege
+
+// Independent camera model in terms of *viewport origins*, not packed centres.
+// Explore every pan, return to field view and refocus from the centre or a corner.
+@derive(Copy, Eq, Hash)
+priv struct Viewport { wide: bool, x: i32, y: i32 }
+@derive(Copy, Eq)
+priv enum Look { Center, Corner, West, East, North, South }
+@derive(Copy)
+priv struct MapRules {}
+
+priv fn overview() -> Viewport { Viewport { wide: true, x: 0, y: 0 } }
+
+priv fn look_next(v: Viewport, key: Look) -> Viewport {
+    if key == Look.Center || key == Look.Corner {
+        if !v.wide { return overview() }
+        if key == Look.Corner { return Viewport { wide: false, x: 0, y: 72 } }
+        return Viewport { wide: false, x: 512, y: 288 }
+    }
+    if v.wide { return v }
+    let next = v
+    match key {
+        .West => { next.x = std.num.max(0, v.x - 80) },
+        .East => { next.x = std.num.min(1024, v.x + 80) },
+        .North => { next.y = std.num.max(72, v.y - 48) },
+        .South => { next.y = std.num.min(484, v.y + 48) },
+        _ => {},
+    }
+    next
+}
+
+impl verify.Model<Viewport, Look> for MapRules {
+    fn init(_r: Self, mut out: Vec<Viewport>) { out.push(overview()) }
+    fn actions(_r: Self, _v: Viewport, mut out: Vec<Look>) {
+        for k in [Look.Center, Look.Corner, Look.West, Look.East, Look.North, Look.South] { out.push(k) }
+    }
+    fn step(_r: Self, v: Viewport, k: Look) -> Option<Viewport> { .Some(look_next(v, k)) }
+}
+
+impl verify.Named<Look> for MapRules {
+    fn action_name(_r: Self, k: Look) -> str {
+        match k {
+            .Center => "focus centre", .Corner => "focus top left",
+            .West => "left", .East => "right", .North => "up", .South => "down",
+        }
+    }
+}
+
+priv struct MapHost { state: Vec<u32>, code: u32 }
+@derive(Copy, Eq)
+priv struct MapSave { focus: u32 }
+impl verify.Sut<MapSave, Look> for MapHost {
+    fn reset(mut sut: Self) { sut.state[CAMERA] = 0 }
+    fn apply(mut sut: Self, key: Look) fails { verify.Refused } {
+        let kind = match key {
+            .Center => KEY_ZOOM, .Corner => KEY_ZOOM,
+            .West => KEY_WEST, .East => KEY_EAST, .North => KEY_NORTH, .South => KEY_SOUTH,
+        }
+        sut.code = session_input(kind, 0, if key == Look.Corner { 112 } else { 0 }, mut sut.state)
+    }
+    fn observe(sut: Self) -> MapSave { verify.Snapshot.save(sut) }
+}
+impl verify.Snapshot<MapSave> for MapHost {
+    fn save(sut: Self) -> MapSave { MapSave { focus: sut.state[CAMERA] } }
+    fn restore(mut sut: Self, move snap: MapSave) { sut.state[CAMERA] = snap.focus }
+}
+
+priv fn map_projection(m: MapSave) -> Viewport {
+    if m.focus == 0 { return overview() }
+    Viewport { wide: false, x: (m.focus & 65535).to_i32() - 256, y: (m.focus >> 16).to_i32() - 144 }
+}
+
+priv fn look_matches(v: Viewport, k: Look, h: MapHost) -> bool {
+    let after = look_next(v, k)
+    let cam = camera(h.state)
+    h.code == (if v == after { 2 } else { 1 }) && (cam.scale == 1) == after.wide &&
+        cam.left == after.x && cam.top == after.y && h.state[TICK] == 0 && h.state[SESSION_CASTS] == 0
+}
+
+@tag("campaign")
+test "the camera stays over the world through every reachable pan and zoom from two starts" {
+    let spec = verify.spec<MapRules, Viewport, Look>(MapRules {})
+    let space = spec.explore(.{ name: "legion camera" })
+    assert space.is_exhausted()
+    let host = MapHost { state: legion_world(32), code: 0 }
+    spec.refine_out(space, mut host, .{ name: "legion camera" }, map_projection, look_matches)
+}
+
+@tag("campaign")
+test "a close-up cast records a field point and rewinding keeps the local camera" {
+    let s = legion_world(912)
+    let twin = s.clone()
+    assert session_input(KEY_GO, 0, 0, mut s) == 1
+    assert session_input(KEY_ZOOM, 903, 347, mut s) == 1
+    let view = camera(s)
+    assert view.scale == 3 && view.left == 647 && view.top == 203
+    assert session_input(KEY_PRESS, 900, 330, mut s) == 1
+    assert advance_session(0, SPELL_FIRE, 947, 313, mut twin) == 1
+    assert s[log_at(s) + 1] == (947 | (313 << 16))
+    assert session_input(KEY_ZOOM, 0, 0, mut s) == 1
+    assert s == twin
+    assert session_input(KEY_ZOOM, 903, 347, mut s) == 1
+    assert advance_session(322, 0, 0, 0, mut s) == 1
+    assert session_input(KEY_REWIND, 0, 0, mut s) == 1
+    assert camera(s) == view && s[SESSION_CASTS] == 1 && s[TICK] == 22
+    assert session_input(KEY_RESET, 0, 0, mut s) == 1
+    assert s[CAMERA] == 0
+}
+
+test "the close-up reveals the centre of a pixel at every scale" {
+    verify.property(seed: 8, trials: 128) { mut t =>
+        let left = t.pick(1025).to_i32()
+        let top = t.pick(413).to_i32() + 72
+        let cam = Camera { left, top, scale: 3 }
+        let x = t.pick(1536).to_u32()
+        let y = t.pick(864).to_u32()
+        let (wx, wy) = cam.field(x, y)
+        let pos = wx * 32 + 16 + ((wy * 32 + 16) << 16)
+        let (px, py) = cam.place(pos)
+        battle_abs(x.to_i32() - px) <= 1 && battle_abs(y.to_i32() - py) <= 1 && wx < STAGE_W && wy < STAGE_H
+    }
+}

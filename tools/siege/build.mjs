@@ -149,6 +149,7 @@ function buildWeb(dir, wasm, { page, out, legion }) {
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")
+    .replace("smooth motion.", "smooth motion. V or right-click zooms, arrow keys pan.")
   const html = template.replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
