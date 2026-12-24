@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util"
-import { build as buildPlayer, replayPage, run } from "./build.mjs"
+import { build as buildPlayer, demoPage, replayPage, run } from "./build.mjs"
 import { recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
@@ -7,6 +7,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege                       Open the Mac and browser players
   ./rend siege native                Open the Mac player
   ./rend siege web                   Open the offline browser game
+  ./rend siege demo [--target native|web]   Watch 10,000 fighters and take command
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -21,7 +22,8 @@ the original 1,000 fighters to 10,000, including sessions, search, replay and wa
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
-In Legions, V or a right-click zooms in at the pointer. Use the arrow keys to pan.
+In Legions, V or a right-click zooms in at the pointer. Use arrows to pan or click the map.
+The demo follows the action automatically until your first command.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
@@ -29,9 +31,11 @@ Playtest, search and replay print one JSON record and never open a window.`
 
 const input = process.argv.slice(2)
 const flag = input.indexOf("--legion")
-const legion = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
-if (legion) input.splice(flag, 1)
+const selected = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
+if (selected) input.splice(flag, 1)
 const [command, ...args] = input
+const demo = command === "demo"
+const legion = selected || demo
 const build = (target, options) => buildPlayer(target, { ...options, legion })
 const defaults = process.platform === "darwin" ? "both" : "web"
 const headless = ["playtest", "search", "replay", "session"].includes(command)
@@ -52,7 +56,11 @@ try {
   } else {
     let target = command || defaults
     let tape
-    if (command === "watch") {
+    if (demo) {
+      const { values } = parseArgs({ args, options: { target: { type: "string", default: process.platform === "darwin" ? "native" : "web" } } })
+      if (!["web", "native"].includes(values.target)) throw new Error("Usage: ./rend siege demo [--target native|web]")
+      target = values.target
+    } else if (command === "watch") {
       const { positionals, values } = parseArgs({
         args, allowPositionals: true, options: { target: { type: "string", default: defaults } },
       })
@@ -65,11 +73,13 @@ try {
       throw new Error("See ./rend help siege")
     }
     const files = await build(target)
+    if (demo && files.web) files.web = demoPage()
     if (tape && files.web) files.web = replayPage(tape, legion)
     for (const target of ["web", "native"]) {
       if (!files[target]) continue
       console.log(files[target])
-      if (target === "native" && tape) run("open", ["-n", files.native, "--args", "--watch", tape.toString("base64")])
+      if (target === "native" && demo) run("open", ["-n", files.native, "--args", "--demo"])
+      else if (target === "native" && tape) run("open", ["-n", files.native, "--args", "--watch", tape.toString("base64")])
       else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
     }
   }

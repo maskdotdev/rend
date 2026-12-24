@@ -48,6 +48,7 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
         let code = session_cast(action, x, y, mut s)
         if code != 1 { return code }
         s[SESSION_AUTO] = 0
+        if is_legion(s) { s[DIRECTED] = 0 }
         watch_clear(mut s)
     }
     if s[SESSION_MODE] == 0 && (ticks > 0 || action != 0) { s[SESSION_MODE] = 1 }
@@ -62,6 +63,7 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
         agent_act(mut s)
         siege_advance(1, 0, 0, 0, mut s)
     }
+    if is_legion(s) && s[DIRECTED] == 1 { direct_view(mut s) }
     1
 }
 
@@ -72,6 +74,14 @@ fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 { session_dispa
 /// `session_input` with a cache from history.blood, or an empty one. Only the speed of a rewind differs.
 fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if !session_valid(s) { return 0 }
+    if kind == KEY_DEMO { return begin_demo(x, y, mut s) }
+    let status = user_input(kind, x, y, mut s, cache)
+    // The first accepted command (including a manual pan) ends the camera tour.
+    if status == 1 && is_legion(s) { s[DIRECTED] = 0 }
+    status
+}
+
+priv fn user_input(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if kind > KEY_REWIND { return camera_input(kind, x, y, mut s) }
     if kind != KEY_PRESS { return if x == 0 && y == 0 { session_key(kind, mut s, cache) } else { 0 } }
     if x >= STAGE_W || y >= STAGE_H { return 0 }

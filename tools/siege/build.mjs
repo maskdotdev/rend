@@ -116,15 +116,20 @@ function buildMac(dir, proof, { out, name: title, legion }) {
   return path
 }
 
-// This one file carries all the art, code and decisions needed to play or branch offline.
-export function replayPage(tape, legion = false) {
+// The offline variants carry a recording or request the live demo. Both use
+// the unmodified game module, host and art from the regular player.
+function variant(legion, name, attribute) {
   const { out, page } = paths(legion)
-  const file = join(out, "Emberfall Replay.html")
+  const file = join(out, name + ".html")
   const staged = file + "." + process.pid
-  writeFileSync(staged, readFileSync(page, "utf8").replace("<canvas ", '<canvas data-replay="' + tape.toString("base64") + '" '))
+  writeFileSync(staged, readFileSync(page, "utf8").replace("<canvas ", "<canvas " + attribute + " "))
   renameSync(staged, file)
   return file
 }
+
+export const replayPage = (tape, legion = false) =>
+  variant(legion, "Emberfall Replay", 'data-replay="' + tape.toString("base64") + '"')
+export const demoPage = () => variant(true, "Emberfall Demo", "data-demo")
 
 // The session and the offline page run the same portable game. Store it by revision so an
 // already running agent can finish a batch while someone edits or rebuilds the game.
@@ -149,7 +154,7 @@ function buildWeb(dir, wasm, { page, out, legion }) {
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")
-    .replace("smooth motion.", "smooth motion. V or right-click zooms, arrow keys pan.")
+    .replace("smooth motion.", "smooth motion. V or right-click zooms, arrow keys pan and clicking the map refocuses.")
   const html = template.replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { build, paths, replayPage, run } from "../../tools/siege/build.mjs"
+import { build, demoPage, paths, replayPage, run } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
@@ -201,10 +201,23 @@ if (values.live) {
     assert.equal(frames[3].state, agentHash, "full native defense must end in the headless agent's exact state")
     summary.mac.campaign = { ...report, frames }
   }
+  let demo
+  if (legion) {
+    const path = join(dir, "demo")
+    mkdirSync(path)
+    prove("--demo", "--proof", path)
+    const report = JSON.parse(readFileSync(join(path, "proof.json")))
+    assert.equal(report.frames_committed, 901)
+    assert.equal(report.ticks, 900)
+    assert.deepEqual(report.captured_ticks, [0, 145, 160, 300, 600, 748, 900])
+    checkMac(report)
+    demo = { file: demoPage(), frames: macFrames(path, report.captured_ticks) }
+    summary.mac.demo = { ...report, frames: demo.frames, page_sha256: sha(demo.file) }
+  }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
   assert.ok(summary.web.bytes < 2.25 * 1024 ** 2, "offline page exceeded 2.25 MiB")
   for (const name of ["chromium", "webkit"]) {
-    const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames)
+    const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames, demo)
     summary.web.browsers.push(result)
     console.log(name + " matched native state and pixels in both battles and branched from the agent.")
   }

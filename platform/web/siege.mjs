@@ -25,7 +25,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     siege_reset: 3, siege_prepare: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
-  const CLICK = 0, PAUSE = 6, ZOOM = 10;
+  const CLICK = 0, PAUSE = 6, ZOOM = 10, DEMO = 15;
   const KEYS = new Map([
     ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
     [" ", 4], ["enter", 4], ["p", 4],
@@ -325,6 +325,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     canvas.width = WIDTH;
     canvas.height = HEIGHT;
     canvas.style.touchAction = "none"; // otherwise a drag scrolls the page and cancels the touch
+    if (canvas.dataset?.demo !== undefined) {
+      if (!legion || recording != null) throw new Error("the demo needs a fresh Legion battle");
+      send(DEMO);
+    }
     draw();
     attach();
   } catch (cause) {

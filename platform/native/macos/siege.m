@@ -33,7 +33,7 @@ enum {
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
-enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH }; // 1 to 3 select a power.
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO }; // 1 to 3 select a power.
 
 typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
 
@@ -61,7 +61,7 @@ static uint32_t art_words;
 static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
 static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
-static bool dirty, closed, smooth, halfway;
+static bool dirty, closed, smooth, halfway, demo;
 static CFTimeInterval last; // The refresh the battle has reached, or 0 while its clock is stopped.
 static double backlog;      // Ticks owed.
 
@@ -490,10 +490,12 @@ static void load_art(void) {
     @autoreleasepool { load_art(); }
     if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
     else must("siege_reset", siege_reset(FIRST_SEED, state, STATE_WORDS));
+    if (demo) must("siege_event", input(DEMO, (Spot){0, 0}));
     open_menus();
     open_window();
     if (!PROVING) present(); // The window opens on the army. A proof waits for a real refresh.
     [window makeKeyAndOrderFront:nil];
+    if (!PROVING && fighting()) wake();
     [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal or Xcode, it opens behind otherwise.
 #ifdef SIEGE_PROOF
     if (PROVING) {
@@ -560,6 +562,10 @@ static NSDictionary *distribution(unsigned step) {
 }
 
 static bool recorded(void) {
+    if (demo) {
+        uint32_t t = state[TICK];
+        return !halfway && (t == 0 || t == 145 || t == 160 || t == 300 || t == 600 || t == 748 || t == 900);
+    }
     if (full_battle) return state[TICK] == 0 || state[TICK] == 600 || state[TICK] == 1800 || state[TICK] == 3600;
     if (halfway) return state[TICK] == 60;
 #ifdef SIEGE_LEGION
@@ -612,6 +618,7 @@ static _Noreturn void finish_proof(uint64_t end) {
     NSArray *samples = full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300];
 #ifdef SIEGE_LEGION
     if (!full_battle && !tape_words) samples = @[@0, @60, @120, @300];
+    if (demo) samples = @[@0, @145, @160, @300, @600, @748, @900];
 #endif
     NSDictionary *receipt = @{
         @"seed": @(state[1]), @"ticks": @(state[TICK]),
@@ -648,7 +655,10 @@ static void prove(void) {
         advance(1);
         return;
     }
-    if (full_battle) {
+    if (demo) {
+        if (state[TICK] == 900) finish_proof(end);
+        if (!fighting()) die(@"demo stopped unexpectedly");
+    } else if (full_battle) {
         if (state[TICK] == 3600) finish_proof(end);
         if (!state[TICK]) input(AUTOPILOT, (Spot){0, 0});
         if (!fighting()) die(@"agent failed to defend the gate");
@@ -701,6 +711,9 @@ static bool parse_arguments(int argc, char **argv) {
 // length and lets Blood check every order. It never opens a case file or contacts another process.
 static bool read_recording(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
+#ifdef SIEGE_LEGION
+        if (!strcmp(argv[i], "--demo")) { demo = true; continue; }
+#endif
         if (!strcmp(argv[i], "--smooth")) { smooth = true; continue; }
         if (strcmp(argv[i], "--watch")) continue;
         if (tape_words || ++i >= argc || strlen(argv[i]) > 4 * sizeof tape / 3) return false;
@@ -709,7 +722,7 @@ static bool read_recording(int argc, char **argv) {
         [data getBytes:tape length:data.length];
         tape_words = data.length / sizeof *tape;
     }
-    return true;
+    return !(demo && tape_words);
 }
 
 int main(int argc, char **argv) {

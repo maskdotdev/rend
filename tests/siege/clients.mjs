@@ -86,7 +86,7 @@ export function macFrames(folder, samples = [0, 60, 300]) {
   })
 }
 
-export async function browserProof(name, file, folder, reference, playback, fullBattle) {
+export async function browserProof(name, file, folder, reference, playback, fullBattle, demo) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
   const errors = [], requests = []
@@ -208,11 +208,36 @@ export async function browserProof(name, file, folder, reference, playback, full
       await pulse(97)
       assert.equal((await header())[23], earlier + 1, "keep the prefix, replace future orders with a manual rally")
     }
+    const tour = []
+    if (demo) {
+      const path = join(folder, "demo")
+      mkdirSync(path, { recursive: true })
+      await open(demo.file)
+      assert.equal((await header())[22], 1, "demo starts without a key")
+      let previous = 0
+      for (const { tick } of demo.frames) {
+        await pulse(tick - previous)
+        tour.push(await capture(p, path, tick))
+        previous = tick
+      }
+      assert.deepEqual(tour, demo.frames, name + " must match the Mac spectator view")
+      const camera = () => p.evaluate(() => Array.from(window.battle().slice(30128, 30130)))
+      assert.equal((await camera())[1], 1, "the agent still controls the camera")
+      await p.mouse.click(500, 52 + 18) // refocus on the map
+      await pulse(60)
+      assert.deepEqual(await camera(), [692 + (427 << 16), 0])
+      assert.equal((await header())[22], 1, "changing the camera alone keeps the agent playing")
+      await p.keyboard.press("a")
+      await pulse(80)
+      await spell("2", 768, 432)
+      const takeover = await header()
+      assert.deepEqual([takeover[22], takeover[10], takeover[11]], [0, 692, 427])
+    }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])
     await p.close()
     const rate = await cadence(browser, file, folder)
-    return { name, version: browser.version(), frames, replay, agent, campaign, branch: handoff[2], rate }
+    return { name, version: browser.version(), frames, replay, agent, campaign, tour, branch: handoff[2], rate }
   } finally {
     await browser.close()
   }

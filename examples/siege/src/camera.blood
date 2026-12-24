@@ -145,3 +145,37 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
     let _ = rend.wash(mut pixels, STAGE_W, left, top, 1, 21, edge)
     let _ = rend.wash(mut pixels, STAGE_W, left + 63, top, 1, 21, edge)
 }
+
+// An opt-in spectator view. Cuts depend only on battle time and actual
+// spell positions. No recording, scripted casts or second world is needed.
+const DIRECTED: u64 = CAMERA + 1
+const KEY_DEMO: u32 = 15
+
+fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {
+    if !is_legion(s) || x != 0 || y != 0 { return 0 }
+    if s[SESSION_MODE] != 0 || s[PHASE] != 0 || is_watching(s) { return 2 }
+    s[DIRECTED] = 1
+    s[CAMERA] = 0
+    s[SESSION_AUTO] = 1
+    s[SESSION_MODE] = 1
+    1
+}
+
+fn direct_view(mut s: [u32]) {
+    let t = s[TICK]
+    if (t >= 210 && t < 415) || (t >= 1230 && t < 1470) {
+        // The first collision and the late counterattack on the north flank.
+        focus_on(755, if t < 415 { 448 } else { 272 }, mut s)
+    } else if (t >= 721 && t < 930) || (t >= 1921 && t < 2130) || (t >= 2521 && t < 2730) {
+        // Frost is followed by fire. Hold the same shot through its embers.
+        focus_on(s[FROST_X].to_i32(), s[FROST_Y].to_i32(), mut s)
+    } else if t >= 3121 && t < 3345 {
+        focus_on(265, 393, mut s)
+    } else {
+        s[CAMERA] = 0
+    }
+    if s[PHASE] != 0 {
+        s[DIRECTED] = 0
+        s[CAMERA] = 0
+    }
+}
