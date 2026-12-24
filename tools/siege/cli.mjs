@@ -22,7 +22,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege batch                   Print the native training library and buffer dimensions
   ./rend siege playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
   ./rend siege search [--at N] [--ticks N] [--seed N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
-  ./rend siege sweep [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
+  ./rend siege sweep [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent | --orders FILE] [--save FILE]
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
   ./rend siege watch FILE --save REPLAY.html           Export a playable recording
@@ -46,6 +46,7 @@ The smaller ZIP needs Python 3 with zopfli at build time.
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
 Sweep plays consecutive seeds and saves the hardest one. Search forks a single battle.
+Sweep --orders verifies a recording, then gives the same orders at the same ticks on every seed.
 Playtest, search, sweep and replay print one JSON record and never open a window.`
 
 const input = process.argv.slice(2)

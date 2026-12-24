@@ -8,12 +8,15 @@
 //                              Those come in order of their first cast, with empty ones last
 //   sweep SEED TRIALS TICKS JOBS AGENT
 //                              plays TRIALS seeds in a row until TICKS. AGENT is 0 or 1
+//   orders SEED TRIALS TICKS JOBS
+//                              reads SCRIPT and plays it on each seed of such a sweep. Where a siege
+//                              ends first, its later casts are dropped
 //
 // SCRIPT is a number of casts, then TICK ACTION X Y for each. Ticks count from the start of the siege.
 // All input is unsigned decimals between spaces. Each outcome is one line, in the order of `print`.
 // `play` prints one. `search` prints the state at AT, one for each script, then
 // JOBS PLAYED WALL_NS CPU_NS, where PLAYED counts the ticks its threads really played.
-// `sweep` prints one for each seed in order, then the same last line.
+// `sweep` and `orders` print one for each seed in order, then the same last line.
 // Anything the game refuses is explained on stderr with exit status 2 and nothing on stdout.
 #include "siege.h"
 #include <inttypes.h>
@@ -54,7 +57,7 @@ typedef struct {
     const Script *scripts;
     Outcome *outcomes;
     uint32_t count, end;
-    uint32_t seed, agent; // For a sweep, which has no start or scripts.
+    uint32_t seed, agent; // For a sweep, which has no start. All its seeds play scripts[0].
     uint32_t jobs;        // The threads asked for, then lowered to those really used.
     uint64_t took;        // Nanoseconds from starting the threads to joining them.
     uint64_t cpu;         // Process CPU nanoseconds across those same workers.
@@ -146,21 +149,23 @@ static void print(Outcome o) {
            o.losses, o.cooldowns[0], o.cooldowns[1], o.cooldowns[2], o.field, o.digest);
 }
 
-// Plays a new siege with no orders from outside. Clearing a reused state first makes its outcome the
-// same as in a new process, whatever was played in it before.
-static Outcome fresh(uint32_t *state, uint32_t seed, uint32_t until, uint32_t agent) {
+// Plays a new siege with the agent, a script or neither. Clearing a reused state first makes its
+// outcome the same as in a new process, whatever was played in it before.
+static Outcome fresh(uint32_t *state, uint32_t seed, uint32_t until, uint32_t agent, Script script) {
     memset(state, 0, Words * sizeof *state);
     require(siege_reset(seed, state, Words), "starting");
     if (agent) require(siege_input(ToggleAgent, 0, 0, state, Words), "enabling agent");
-    Outcome result = run(state, (Script){0}, until);
-    if (agent) result.casts = state[Logged];
-    if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+    Outcome result = run(state, script, until);
+    if (agent) {
+        result.casts = state[Logged];
+        if (result.casts > (Words - LogStart) / 2) FAIL("agent exceeded the action log");
+    }
     return result;
 }
 
 // Save decisions rather than a request to run the AI again. Cases stay useful if its policy changes.
 static void autopilot(uint32_t *state, uint32_t seed, uint32_t until) {
-    Outcome result = fresh(state, seed, until, 1);
+    Outcome result = fresh(state, seed, until, 1, (Script){0});
     print(result);
     for (uint32_t i = 0; i < result.casts; ++i) {
         uint32_t cast = state[LogStart + 2 * i], xy = state[LogStart + 2 * i + 1];
@@ -201,7 +206,7 @@ static void *work_seeds(void *argument) {
     uint32_t *state = allocate(Words, sizeof *state);
     uint64_t ticks = 0;
     for (uint32_t i; (i = atomic_fetch_add_explicit(&s->next, 1, memory_order_relaxed)) < s->count;) {
-        s->outcomes[i] = fresh(state, s->seed + i, s->end, s->agent);
+        s->outcomes[i] = fresh(state, s->seed + i, s->end, s->agent, s->scripts[0]);
         ticks += s->outcomes[i].tick;
     }
     atomic_fetch_add_explicit(&s->played, ticks, memory_order_relaxed);
@@ -264,13 +269,15 @@ static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, 
     report(&shared);
 }
 
-static void sweep(uint32_t seed, uint32_t trials, uint32_t ticks, uint32_t jobs, uint32_t agent) {
+static void sweep(uint32_t seed, uint32_t trials, uint32_t ticks, uint32_t jobs, uint32_t agent, Script script) {
     if (!trials || !ticks || !jobs) FAIL("a sweep needs at least one trial, tick and job");
     if (trials - 1 > UINT32_MAX - seed) FAIL("the sweep runs past seed %u", UINT32_MAX);
-    Batch shared = {.outcomes = allocate(trials, sizeof(Outcome)), .count = trials, .end = ticks,
-                     .seed = seed, .agent = agent, .jobs = jobs};
+    Batch shared = {.scripts = &script, .outcomes = allocate(trials, sizeof(Outcome)), .count = trials,
+                     .end = ticks, .seed = seed, .agent = agent, .jobs = jobs};
     parallel(work_seeds, &shared);
     report(&shared);
+    free(script.casts);
+    free(shared.outcomes);
 }
 
 int main(int argc, char **argv) {
@@ -278,7 +285,8 @@ int main(int argc, char **argv) {
     static const uint32_t ranges[] = {UINT32_MAX, MaxSeeds, Duration, MaxJobs, 1};
     static const uint32_t single[] = {UINT32_MAX, Duration, Duration, MaxJobs};
     int sweeping = argc == 7 && !strcmp(argv[1], "sweep");
-    const uint32_t *limits = sweeping ? ranges : single;
+    int ordered = argc == 6 && !strcmp(argv[1], "orders");
+    const uint32_t *limits = sweeping || ordered ? ranges : single;
     uint32_t n[5] = {0};
     if (argc >= 4 && (argc <= 6 || sweeping))
         for (int i = 2; i < argc; ++i) n[i - 2] = number(argv[i], limits[i - 2]);
@@ -290,9 +298,10 @@ int main(int argc, char **argv) {
     }
     else if (argc == 4 && !strcmp(argv[1], "agent")) autopilot(state, n[0], n[1]);
     else if (argc == 6 && !strcmp(argv[1], "search")) search(state, n[0], n[1], n[2], n[3]);
-    else if (sweeping) sweep(n[0], n[1], n[2], n[3], n[4]);
+    else if (sweeping) sweep(n[0], n[1], n[2], n[3], n[4], (Script){0});
+    else if (ordered) sweep(n[0], n[1], n[2], n[3], 0, read_script());
     else FAIL("usage: play SEED TICKS | agent SEED TICKS | search SEED AT TICKS JOBS, with scripts on stdin"
-              " | sweep SEED TRIALS TICKS JOBS AGENT");
+              " | sweep SEED TRIALS TICKS JOBS AGENT | orders SEED TRIALS TICKS JOBS, with a script on stdin");
     game_thread_leave();
     if (fflush(stdout) || ferror(stdout)) FAIL("could not write the result");
     return 0;

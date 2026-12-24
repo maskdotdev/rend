@@ -63,6 +63,18 @@ This compares the current checkout against a local revision without switching br
 
 A sweep gives each worker its own world. It reports actual ticks played, includes a checksum in seed order and can save the hardest battle after independently replaying it. A saved case contains the orders and the expected outcome. The [reference case](../examples/siege/cases/grand.json) is a complete example.
 
+To find out whether one good defense works on other seeds, pass its recording to `--orders`. Try [the planner’s first defense](../examples/siege/cases/first-defense.json) on 100 other battles.
+
+```sh
+./rend siege --grand sweep --orders examples/siege/cases/first-defense.json \
+  --seed 101 --trials 100 --jobs 15 --save weakest.json
+./rend siege --grand watch weakest.json
+```
+
+Rend replays the source once, checking its roster, checksum and result before starting the timer. Each worker starts a new world and takes just the spell orders, in order and at the original timestamps. There is no aiming or lookahead during the sweep. Choose `--agent` for the built-in commander instead. The two modes are mutually exclusive.
+
+The default limit is 3,600 ticks. A shorter recording leaves the remaining time to play out. A shorter `--ticks` includes orders due at that exact tick. A gate may fall before the next order, in which case the sweep records the loss and the saved replay contains only the prefix actually played. The `orders` field reports the source case and number of scheduled casts. Source verification and saving are outside the worker timing.
+
 To try a thousand different ways to play five seconds, fork at ten seconds. Save a case for the test suite and a playable page for another player.
 
 ```sh

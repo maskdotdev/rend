@@ -3,7 +3,7 @@
 //
 //   playtest [--seed N] [--ticks N] [--agent | --cast TICK:SPELL:X:Y]... [--save FILE]
 //   search   [--seed N] [--at N] [--ticks N] [--trials N] [--jobs N] [--cast ...]... [--save FILE]
-//   sweep    [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent] [--save FILE]
+//   sweep    [--seed N] [--trials N] [--ticks N] [--jobs N] [--agent | --orders FILE] [--save FILE]
 //   replay   FILE
 //
 // Each prints one line of JSON with `ok`. Exit status: 0 done, 1 a recording played differently,
@@ -296,8 +296,10 @@ function worse(a, b) {
 }
 
 function sweep(exe, args, legion) {
-  const given = options(args, { seed: 1234, trials: 100, ticks: duration, jobs: availableParallelism() }, { agent: { type: "boolean" } });
-  if (given.casts.length) throw new Refusal("sweep takes --agent, not --cast");
+  const given = options(args, { seed: 1234, trials: 100, ticks: duration, jobs: availableParallelism() },
+    { agent: { type: "boolean" }, orders: { type: "string" } });
+  if (given.casts.length) throw new Refusal("sweep accepts --agent or --orders FILE. Give individual casts to playtest");
+  if (given.agent && given.orders !== undefined) throw new Refusal("Choose either --agent or --orders FILE");
   const seed = whole(given.seed, "--seed", 0, maxWord);
   // The last seed must still fit in a word.
   const trials = whole(given.trials, "--trials", 1, Math.min(100_000, maxWord - seed + 1));
@@ -305,7 +307,12 @@ function sweep(exe, args, legion) {
   const jobs = whole(given.jobs, "--jobs", 1, 1024);
   const agent = Boolean(given.agent);
 
-  const lines = run(exe, ["sweep", seed, trials, ticks, jobs, Number(agent)], []);
+  // Prove the recording first. Then only its orders due by `ticks` go to the other seeds.
+  const source = given.orders === undefined ? undefined : replay(exe, ["--", given.orders], legion);
+  const orders = source?.casts.filter((cast) => cast.tick <= ticks) ?? [];
+  const lines = source
+    ? run(exe, ["orders", seed, trials, ticks, jobs], [encode(orders)])
+    : run(exe, ["sweep", seed, trials, ticks, jobs, Number(agent)], []);
   const timing = timed(lines.pop(), trials);
   if (lines.length !== trials) throw new Refusal("the sweep did not play every seed", 1);
   // Reduce in seed order. Keep one scorecard, plus gate health for the median.
@@ -322,14 +329,16 @@ function sweep(exe, args, legion) {
 
   let saved;
   if (given.save !== undefined) {
-    // The sweep keeps no orders. Play this seed again for them, then prove that they lead to the same end.
-    const casts = agent ? autopilot(exe, worst.seed, ticks).casts : [];
+    // The sweep keeps no agent orders, so play this seed again for them. A script keeps the casts made
+    // before the siege ended. Either way, prove that they lead to the same end.
+    const casts = agent ? autopilot(exe, worst.seed, ticks).casts : orders.slice(0, worst.casts);
     const proof = play(exe, worst.seed, ticks, casts);
     if (proof.digest !== worst.digest) throw new Refusal(`seed ${worst.seed} did not replay as it did in the sweep`, 1);
     saved = save(given.save, worst.seed, ticks, casts, proof, legion);
   }
   return {
-    seed, lastSeed: seed + trials - 1, trials, ticks, agent, outcomes,
+    seed, lastSeed: seed + trials - 1, trials, ticks, agent,
+    ...(source && { orders: { ...pick(source, ["file", "seed", "digest"]), casts: orders.length } }), outcomes,
     gate: { min: gates[0], median: (gates[(trials - 1) >> 1] + gates[trials >> 1]) / 2, max: gates[trials - 1] },
     worst: { seed: worst.seed, ...pick(worst, scores), digest: worst.digest },
     // Covers every outcome in order of seed, so --jobs cannot change it.
