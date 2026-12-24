@@ -439,6 +439,18 @@ test "a tint preserves sprite coverage and clips all four edges" {
     }
 }
 
+test "trimmed rows preserve coverage at each length, including clear margins" {
+    verify.property(seed: 1707, trials: 128) { mut tape =>
+        let n = tape.pick(33)
+        let tint = if tape.pick(2) == 0 { 0u32 } else { premultiplied(tape.draw<u32>()) }
+        let src: Vec<u32> = [premultiplied(noise(i + 5)) for i in 0..32u64]
+        let dst = screen(34, 1).words
+        let expected = dst.clone()
+        for i in 0..n { expected[i + 1] = model_pixel(mixed(src[i], tint), expected[i + 1], 255) }
+        rend.blit_tinted_span(src[..n], mut dst[1..n + 1], tint) && dst == expected
+    }
+}
+
 test "solid tint recolors the mask while an invalid tint or layout cannot write" {
     let src = [0x92010108u32, 0xff0d0401, 0, 0x81818181]
     let dst = [0u32, 0, 0, 0]
@@ -447,7 +459,10 @@ test "solid tint recolors the mask while an invalid tint or layout cannot write"
     let before = dst
     for tint in [0x77567832u32, 0x00000001, 0x00010000] {
         assert !rend.blit_tinted(src, 4, mut dst, 4, 0, 0, tint)
+        assert !rend.blit_tinted_span(src, mut dst, tint)
     }
+    assert !rend.blit_tinted_span(src, mut dst[1..], 0)
+    assert !rend.blit_tinted_span(src[1..], mut dst, 0)
     assert !rend.blit_tinted(src, 0, mut dst, 4, 0, 0, 0)
     assert !rend.blit_tinted(src, 4, mut dst, 0, 0, 0, 0)
     assert !rend.blit_tinted(src, 3, mut dst, 4, 0, 0, 0)

@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { inflateSync } from "node:zlib"
 import { encodeTerrain } from "../../examples/siege/terrain.mjs"
 import { packField } from "../../examples/siege/pack.mjs"
 import { unpackField } from "./art.mjs"
@@ -32,6 +33,22 @@ test("pack, read, and repack clipped sprites, long solid rows and two-token colo
   assert.deepEqual(packField(pixels), bytes)
   assert.deepEqual(pixels, original)
   assert.throws(() => packField(pixels.subarray(1)), /complete/)
+})
+
+test("close-up rows round up to four pixels, including at the right edge", () => {
+  const source = new Uint32Array(1536 * 1888)
+  source.fill(0xff331504, 0, 1536 * 864)
+  for (const [y, left, width] of [[0, 0, 32], [1, 31, 1], [2, 7, 5], [4, 6, 4]]) {
+    const first = (864 + y) * 1536 + left
+    source.fill(0xff123456, first, first + width)
+  }
+  const packed = packField(source, { legion: true })
+  assert.deepEqual(unpackField(packed), source)
+  const field = inflateSync(packed.subarray(4))
+  const rows = field.readUInt32LE(8) + field.readUInt32LE(12) + 1536 * 864 / 8
+  const descriptors = Array.from({ length: 5 }, (_, i) => field.readUInt32LE(4 * (rows + i)))
+  assert.deepEqual(descriptors.map(d => [d & 31, (d >> 5) & 63, d >>> 11]),
+    [[0, 32, 0], [28, 4, 32], [7, 8, 36], [0, 0, 44], [6, 4, 44]])
 })
 
 test("FLD2 miniatures retain transparent margins and refuse a clipped actor", () => {

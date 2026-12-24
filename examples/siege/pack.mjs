@@ -18,11 +18,13 @@ function sprites(sheet, legion) {
       let left = 0, end = 32
       while (end && !sheet[start + end - 1]) end--
       while (left < end && !sheet[start + left]) left++
-      // FLD2 keeps both sizes of fighters as tightly packed squares to
-      // read four pixels at a time. The other effects still trim each row.
+      // Close-ups only need the visible span. Round its width up to a
+      // SIMD group, extending left when the last pixel hits the right edge.
+      // The small formations still use one tightly packed square per pose.
       if (legion && sprite < 30) {
-        left = 0
-        end = 32
+        const width = (end - left + 3) & ~3
+        left = Math.min(left, 32 - width)
+        end = left + width
       } else if (legion && sprite < 102) {
         const inset = (sprite - 30) % 18 >= 14 ? 8 : 10
         const active = y >= inset && y < 32 - inset

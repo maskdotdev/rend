@@ -117,7 +117,6 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
                 let lean = army_lunge(kind.to_u64(), swing)
                 x += if i < LEGION_GUARDS { lean } else { -lean }
                 let frame = kind * 5 + fighter_pose(kind.to_u64(), swing)
-                let first = SPRITE_PIXELS + frame.to_u64() * 1024
                 // Only the original poses are resident. Shade the active
                 // condition as each texel passes through the compositor.
                 if opacity == 255 && style != STYLE_PLAIN {
@@ -125,9 +124,9 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
                         else if frozen { army_dim(army_color(art, 2), 94) }
                         else if phased { army_dim(army_color(art, 5), 95) }
                         else { army_dim(army_color(art, 0), 42) }
-                    let _ = rend.blit_tinted(art[first..first + 1024], 32, mut view, STAGE_W, x, y, tint)
-                } else if opacity == 255 && x >= 0 && y >= 0 && x <= 1504 && y <= rows_visible - 32 {
-                    let _ = rend.blit_tile(art[first..first + 1024], 32, mut view, STAGE_W, x.to_u32(), y.to_u32())
+                    pose_rows(art, frame, x, y, tint, mut view)
+                } else if opacity == 255 {
+                    pose_rows(art, frame, x, y, 0, mut view)
                 } else {
                     sprite_rows(art, frame, 0, 32, 0, x, y, opacity, mut view)
                 }

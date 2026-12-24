@@ -46,7 +46,7 @@ priv fn valid_field(data: [u32]) -> bool {
         let n = (desc >> 5) & 63
         if (desc & 31) + n > 32 || (desc >> 11).to_u64() != used { return false }
         if data[0] == FIELD_LEGIONS && i < stamps + 30 * 32 {
-            if (desc & 2047) != 32 << 5 { return false }
+            if n % 4 != 0 { return false }
         } else if data[0] == FIELD_LEGIONS && i < stamps + 102 * 32 {
             let y = (i - stamps) % 32
             let middle = data[i - y + 16] & 2047
@@ -134,6 +134,19 @@ fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
 /// rows. Cropping a spark to its central 16 pixels also clips in sprite space.
 fn sprite_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
     x: i32, y: i32, opacity: u32, mut view: [u32]) {
+    stamp_rows(art, sprite, start, stop, inset, x, y, opacity, 0, mut view)
+}
+
+/// At full strength, tint the fighter during the same pass that places it.
+/// A falling fighter fades with its original colors.
+@inline(always)
+fn pose_rows(art: [u32], frame: u32, x: i32, y: i32, tint: u32, mut view: [u32]) {
+    stamp_rows(art, frame, 0, 32, 0, x, y, 255, tint, mut view)
+}
+
+@inline(always)
+priv fn stamp_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
+    x: i32, y: i32, opacity: u32, tint: u32, mut view: [u32]) {
     let table = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS + sprite.to_u64() * 32
     let top = std.num.max(start.to_i32(), -y)
     let bottom = std.num.min(stop.to_i32(), view_rows(view) - y)
@@ -149,7 +162,11 @@ fn sprite_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
             let w = (right - left).to_u64()
             let source = SPRITE_PIXELS + (desc >> 11).to_u64() + (left - skip).to_u64()
             let dest = (y + row).to_u64() * 1536 + (x + left).to_u64()
-            let _ = rend.blit_span(art[source..source + w], mut view[dest..dest + w], opacity)
+            if opacity == 255 {
+                let _ = rend.blit_tinted_span(art[source..source + w], mut view[dest..dest + w], tint)
+            } else {
+                let _ = rend.blit_span(art[source..source + w], mut view[dest..dest + w], opacity)
+            }
         }
     }
 }

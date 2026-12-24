@@ -53,31 +53,46 @@ pub fn blit_tile(src: [u32], width: u32, mut dst: [u32], pitch: u32, x: u32, y: 
 pub fn blit_tinted(src: [u32], width: u32, mut dst: [u32], pitch: u32, x: i32, y: i32, tint: u32) -> bool {
     let height = rows(src.len(), width)
     let target_h = rows(dst.len(), pitch)
-    let a = tint >> 24
     if height == 0 || target_h == 0 || height > 0xffffffff { return false }
-    if tint & 255 > a || (tint >> 8) & 255 > a || (tint >> 16) & 255 > a { return false }
+    if !valid_tint(tint) { return false }
     let across = on_screen(x, width, pitch.to_u64())
     let down = on_screen(y, height.to_u32(), target_h)
     if across.len == 0 || down.len == 0 { return true }
-    let keep = std.simd.u32x4.splat(255 - a)
-    let rb = std.simd.u32x4.splat(tint & RED_BLUE)
-    let ga = std.simd.u32x4.splat((tint >> 8) & RED_BLUE)
     for row in 0..down.len {
         let s = (row + down.skip) * width.to_u64() + across.skip
         let d = (row + down.at) * pitch.to_u64() + across.at
-        let i: u64 = 0
-        while i + 4 <= across.len {
-            let ink = std.simd.u32x4.load_slice(src, s + i)
-            let back = std.simd.u32x4.load_slice(dst, d + i)
-            tinted_over(ink, back, keep, rb, ga).store_slice(mut dst, d + i)
-            i += 4
-        }
-        while i < across.len {
-            let ink = std.simd.u32x4.splat(src[s + i])
-            let back = std.simd.u32x4.splat(dst[d + i])
-            dst[d + i] = tinted_over(ink, back, keep, rb, ga).lane(0)
-            i += 1
-        }
+        let _ = blit_tinted_span(src[s..s + across.len], mut dst[d..d + across.len], tint)
+    }
+    true
+}
+
+@inline(always)
+priv fn valid_tint(tint: u32) -> bool {
+    let a = tint >> 24
+    (tint & 255) <= a && ((tint >> 8) & 255) <= a && ((tint >> 16) & 255) <= a
+}
+
+/// Composite a trimmed row with the same premultiplied tint as blit_tinted.
+/// A zero tint keeps the original colors. Clip the two slices to equal length.
+@inline(always)
+pub fn blit_tinted_span(src: [u32], mut dst: [u32], tint: u32) -> bool {
+    if src.len() != dst.len() || !valid_tint(tint) { return false }
+    let keep = std.simd.u32x4.splat(255 - (tint >> 24))
+    let rb = std.simd.u32x4.splat(tint & RED_BLUE)
+    let ga = std.simd.u32x4.splat((tint >> 8) & RED_BLUE)
+    let i: u64 = 0
+    while i + 4 <= src.len() {
+        let ink = std.simd.u32x4.load_slice(src, i)
+        let back = std.simd.u32x4.load_slice(dst, i)
+        let color = if tint == 0 { over_premultiplied(ink, back) } else { tinted_over(ink, back, keep, rb, ga) }
+        color.store_slice(mut dst, i)
+        i += 4
+    }
+    while i < src.len() {
+        let ink = std.simd.u32x4.splat(src[i])
+        let back = std.simd.u32x4.splat(dst[i])
+        dst[i] = tinted_over(ink, back, keep, rb, ga).lane(0)
+        i += 1
     }
     true
 }
