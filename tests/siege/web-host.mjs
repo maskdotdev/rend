@@ -46,7 +46,7 @@ function page() {
   const p = {
     window: new Target(), document: Object.assign(new Target(), { hidden: false }),
     frames: new Map(), nextFrame: 1, now: 1000, puts: 0, focused: 0,
-    plays: [], inputs: [], draws: [], allocs: [], frees: [], fault: {},
+    plays: [], inputs: [], draws: [], between: [], allocs: [], frees: [], fault: {},
   }
   p.canvas = Object.assign(new Target(), {
     style: {}, focus() { p.focused++ },
@@ -112,6 +112,11 @@ function page() {
         if (kind === 7) s[2]++
         if (kind === 9) { s[2] = Math.max(s[2], 300) - 300; s[3] = 0 }
         return 1
+      },
+      siege_between(at, count, artAt, artLength, aimX, aimY, pixelsAt, pixelsLength) {
+        assert.deepEqual([count, artLength, pixelsLength], [16384, ART_BYTES / 4, 1536 * 864])
+        p.between.push(words(at, count)[2])
+        return hit("siege_between") ?? 1
       },
       siege_draw(stateAt, stateLength, artAt, artLength, mode, selected, aimX, aimY, pixelsAt, pixelsLength) {
         assert.deepEqual([stateLength, artLength, pixelsLength], [16384, ART_BYTES / 4, 1536 * 864])
@@ -182,6 +187,20 @@ test("runs 60 ticks a second at any refresh rate", async () => {
     assert.equal(tickOf(p), 600, `${hz} Hz`)
     if (hz === 60) assert.ok(p.plays.every((ticks) => ticks === 1))
     if (hz === 240) assert.ok(p.puts < 610, "draws only when a tick passes")
+  }
+})
+
+test("F adds one intermediate pose on fast displays without changing the simulation", async () => {
+  for (const hz of [60, 120, 240]) {
+    const p = await ready()
+    p.key("f")
+    p.key(" ")
+    for (let i = 0; i <= hz * 2; ++i) p.tick(1000 / hz)
+    assert.equal(tickOf(p), 120)
+    assert.deepEqual(p.between, hz === 60 ? [] : Array.from({ length: 120 }, (_, i) => i))
+    p.key("f")
+    p.tick(1000 / hz)
+    assert.deepEqual(p.inputs, [[4, 0, 0]])
   }
 })
 

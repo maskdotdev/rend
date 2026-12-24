@@ -17,6 +17,7 @@ const help = `Fractara · The Siege of Emberfall
 Four hundred defenders hold the western gate against six hundred invaders for one minute.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
+F toggles extra frames for displays faster than 60 Hz.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json

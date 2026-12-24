@@ -53,7 +53,7 @@ static uint32_t *art;
 static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
 static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
-static bool dirty, closed;
+static bool dirty, closed, smooth, halfway;
 static CFTimeInterval last; // The refresh the battle has reached, or 0 while its clock is stopped.
 static double backlog;      // Ticks owed.
 
@@ -196,8 +196,12 @@ static bool present(void) {
     if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
     LAP(NONE);
-    must("siege_draw", siege_draw(state, STATE_WORDS, art, ART_WORDS, state[MODE], state[SELECTED],
-                                  aim.x, aim.y, pixels, PIXELS));
+    if (halfway) {
+        must("siege_between", siege_between(state, STATE_WORDS, art, ART_WORDS, aim.x, aim.y, pixels, PIXELS));
+    } else {
+        must("siege_draw", siege_draw(state, STATE_WORDS, art, ART_WORDS, state[MODE], state[SELECTED],
+                                      aim.x, aim.y, pixels, PIXELS));
+    }
     LAP(DRAW);
 #ifdef SIEGE_PROOF
     capture(pixels);
@@ -220,6 +224,15 @@ static void wake(void) {
     set_clock(true);
 }
 
+// Only the display pace changes. The simulation, cooldowns and recordings always use 60 Hz.
+static void set_smooth(bool enabled) {
+    smooth = enabled;
+    halfway = false;
+    const float target = smooth ? 2 * TICK_RATE : TICK_RATE;
+    display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, target, target);
+    window.title = smooth ? @"Fractara · The Siege of Emberfall · Smooth" : @"Fractara · The Siege of Emberfall";
+}
+
 static void refresh(CFTimeInterval now) {
     if (closed) return;
 #ifdef SIEGE_PROOF
@@ -235,7 +248,11 @@ static void refresh(CFTimeInterval now) {
         uint32_t ticks = backlog >= 0.75 ? (uint32_t)(backlog + 0.25) : 0;
         if (ticks) {
             backlog -= ticks;
+            halfway = false;
             advance(ticks);
+        } else if (smooth && !halfway && backlog >= 0.25) {
+            halfway = true;
+            dirty = true;
         }
     }
     if (dirty) present();
@@ -246,7 +263,10 @@ static void refresh(CFTimeInterval now) {
 
 static void act(uint32_t kind, Spot at) {
     if (closed || PROVING || input(kind, at) != 1) return;
-    if (!fighting()) last = 0; // Time stops here, even if no refresh comes before play resumes.
+    if (!fighting()) {
+        last = 0; // Time stops here, even if no refresh comes before play resumes.
+        halfway = false;
+    }
     wake();
 }
 
@@ -303,6 +323,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     if (letter > 127) { // Match the web player's physical shortcuts on non-Latin layouts.
         switch (event.keyCode) {
         case kVK_ANSI_A: letter = 'a'; break;
+        case kVK_ANSI_F: letter = 'f'; break;
         case kVK_ANSI_Z: letter = 'z'; break;
         case kVK_ANSI_Q: letter = 'q'; break;
         case kVK_ANSI_W: letter = 'w'; break;
@@ -321,6 +342,12 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case 0x1b: press(PAUSE); break; // Escape
     case '.': press(STEP); break;
     case 'a': press(AUTOPILOT); break;
+    case 'f':
+        if (!closed && !PROVING) {
+            set_smooth(!smooth);
+            wake();
+        }
+        break;
     case 'z': press(REWIND); break;
     }
 }
@@ -351,7 +378,6 @@ static void open_window(void) {
     window = [[NSWindow alloc] initWithContentRect:content styleMask:style backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed = NO; // ARC owns it.
     window.restorable = NO;
-    window.title = @"Fractara · The Siege of Emberfall";
     window.contentMinSize = NSMakeSize(WIDTH / 4, HEIGHT / 4);
     window.backgroundColor = NSColor.blackColor;
     window.colorSpace = NSColorSpace.sRGBColorSpace;
@@ -377,7 +403,7 @@ static void open_window(void) {
     window.delegate = host;
 
     display_link = [stage displayLinkWithTarget:host selector:@selector(displayRefreshed:)];
-    display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, TICK_RATE, TICK_RATE);
+    set_smooth(smooth);
     display_link.paused = YES;
     // Common modes keep the battle moving while AppKit tracks a resize.
     [display_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
@@ -440,7 +466,7 @@ static void load_art(void) {
 @end
 
 #ifdef SIEGE_PROOF
-// Plays 300 ticks of a fixed battle, one per presented frame, and keeps three of them. A frame counts once
+// Plays 300 fixed ticks, with optional half steps, and keeps samples from the submitted pictures. A frame counts once
 // its Core Animation transaction is flushed. That does not establish when, or whether, a panel lit up.
 
 static uint64_t lap_start, lap_total[STAGES], lap_worst[STAGES], proof_start;
@@ -456,10 +482,14 @@ static void lap(int step) {
     lap_worst[step] = MAX(lap_worst[step], spent);
 }
 
-static bool recorded(void) { return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300; }
+static bool recorded(void) {
+    if (halfway) return state[TICK] == 60;
+    return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300;
+}
 
 static NSString *proof_file(NSString *type) {
-    return [proof stringByAppendingPathComponent:[NSString stringWithFormat:@"frame-%u.%@", state[TICK], type]];
+    NSString *name = [NSString stringWithFormat:@"frame-%u%@.%@", state[TICK], halfway ? @".5" : @"", type];
+    return [proof stringByAppendingPathComponent:name];
 }
 
 static void save(NSString *path, const void *bytes, size_t size) {
@@ -467,7 +497,7 @@ static void save(NSString *path, const void *bytes, size_t size) {
     if (![data writeToFile:path options:0 error:nil]) die([@"could not write " stringByAppendingString:path]);
 }
 
-// Normalize only the three proof captures to the same RGBA as a browser canvas.
+// Normalize only the proof captures to the same RGBA as a browser canvas.
 // The file gets its real name after the commit.
 static void capture(uint32_t *pixels) {
     if (PROVING && recorded()) {
@@ -498,7 +528,7 @@ static _Noreturn void finish_proof(uint64_t end) {
     for (unsigned i = PLAY; i < STAGES; i++)
         steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
     NSDictionary *receipt = @{
-        @"seed": @(state[1]), @"ticks": @(state[TICK]), @"captured_ticks": @[@0, @60, @300],
+        @"seed": @(state[1]), @"ticks": @(state[TICK]), @"captured_ticks": smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300],
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -521,8 +551,14 @@ static void prove(void) {
     }
     uint64_t end = uptime();
     if (!proof_frames) first_picture = end;
-    if (state[TICK] != proof_frames++) die(@"the battle left the proof's schedule");
+    unsigned frame = proof_frames++;
+    if (state[TICK] != frame / (smooth ? 2 : 1)) die(@"the battle left the proof's schedule");
     if (recorded()) keep();
+    if (halfway) {
+        halfway = false;
+        advance(1);
+        return;
+    }
     if (tape_words) {
         if (state[TICK] == 300) finish_proof(end);
         if (!state[TICK]) input(BEGIN_OR_PAUSE, (Spot){0, 0});
@@ -535,7 +571,8 @@ static void prove(void) {
     case 180: cast(1, 594, 390); break;
     case 300: finish_proof(end);
     }
-    advance(1);
+    if (smooth) halfway = true;
+    else advance(1);
 }
 
 static bool parse_arguments(int argc, char **argv) {
@@ -560,6 +597,7 @@ static bool parse_arguments(int argc, char **argv) {
 // length and lets Blood check every order. It never opens a case file or contacts another process.
 static bool read_recording(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--smooth")) { smooth = true; continue; }
         if (strcmp(argv[i], "--watch")) continue;
         if (tape_words || ++i >= argc || strlen(argv[i]) > 4 * sizeof tape / 3) return false;
         NSData *data = [[NSData alloc] initWithBase64EncodedString:@(argv[i]) options:0];

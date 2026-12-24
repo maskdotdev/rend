@@ -20,7 +20,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   const SEED = 1234;
   const OFFSTAGE = 0xffffffff;
   const ARITIES = {
-    siege_reset: 3, siege_tick: 5, siege_draw: 10, siege_event: 7, blood_alloc: 2, blood_free: 2,
+    siege_reset: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
   const CLICK = 0, PAUSE = 6;
@@ -122,12 +122,15 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   let phase = START_PHASE; // ticks owed, including a fraction
   let dirty = true; // the canvas is behind the state or the pointer
   let aimX = OFFSTAGE, aimY = OFFSTAGE;
+  let smooth = false, halfway = false;
+  const title = document.title;
 
   const running = () => state[MODE] === PLAYING && state[RESULT] === 0;
 
   function wake() {
     if (!running()) {
       last = -1;
+      halfway = false;
       phase = START_PHASE;
     }
     if (!raf && (dirty || running())) raf = requestAnimationFrame(frame);
@@ -139,7 +142,15 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     last = now;
     // Cap whole ticks only. Clamping the fraction causes the clock to drift at exactly 12 Hz.
     const due = Math.floor(phase);
-    if (due === 0) return;
+    if (due === 0) {
+      // A fast display gets at most one extra pose. The next whole tick is always authoritative.
+      if (smooth && !halfway && phase >= START_PHASE + 0.25) {
+        halfway = true;
+        dirty = true;
+      }
+      return;
+    }
+    halfway = false;
     phase -= due;
     const ticks = Math.min(due, MAX_BACKLOG);
     check("siege_tick", game.siege_tick(ticks, stateAt, STATE_WORDS, cacheAt, CACHE_WORDS));
@@ -147,8 +158,13 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   }
 
   function draw() {
-    check("siege_draw", game.siege_draw(stateAt, STATE_WORDS, artAt, ART_WORDS,
-      state[MODE], state[SELECTED], aimX, aimY, pixelsAt, PIXEL_WORDS));
+    if (halfway) {
+      check("siege_between", game.siege_between(stateAt, STATE_WORDS, artAt, ART_WORDS,
+        aimX, aimY, pixelsAt, PIXEL_WORDS));
+    } else {
+      check("siege_draw", game.siege_draw(stateAt, STATE_WORDS, artAt, ART_WORDS,
+        state[MODE], state[SELECTED], aimX, aimY, pixelsAt, PIXEL_WORDS));
+    }
     context.putImageData(image, 0, 0);
     dirty = false;
   }
@@ -239,8 +255,18 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     listen(window, "keydown", (event) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
-      const kind = KEYS.get(keyName(event));
-      if (kind === undefined || event.target.closest?.(EDITABLE)) return;
+      if (event.target.closest?.(EDITABLE)) return;
+      const key = keyName(event);
+      if (key === "f") {
+        event.preventDefault();
+        if (event.repeat) return;
+        smooth = !smooth;
+        document.title = smooth ? title + " · Smooth" : title;
+        if (halfway) { halfway = false; dirty = true; wake(); }
+        return;
+      }
+      const kind = KEYS.get(key);
+      if (kind === undefined) return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
       event.preventDefault();
       if (!event.repeat) send(kind);
@@ -301,6 +327,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
     destroy() {
       if (!game) return;
       stop();
+      if (smooth) document.title = title;
       release(error);
     },
   };

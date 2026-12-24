@@ -1,0 +1,123 @@
+namespace siege
+
+// Helpers start with `motion`. `session`, `running`, `key`, `press` and `wait` are in
+// control_tests.blood and the `tape` helpers in watch_tests.blood.
+
+priv fn motion_blank(words: u64) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(words)
+    for _ in 0..words { v.push(0) }
+    v
+}
+
+/// An opaque sheet where no two neighbors match, so a fighter shows wherever it moves.
+priv fn motion_sheet() -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(SHEET_PIXELS)
+    for i in 0..SHEET_PIXELS { v.push(0xff000000 | (i.to_u32() % 251 * 0x10203)) }
+    v
+}
+
+/// What a run of half frames contained.
+@derive(Copy)
+priv struct MotionSeen { moved: u32 = 0, fell: u32 = 0, entered: u32 = 0 }
+
+/// Plays `ticks` ticks and holds every half frame against the ticks on both sides of it.
+priv fn motion_follow(mut s: [u32], ticks: u32, mut seen: MotionSeen) {
+    let half = motion_blank(STATE_WORDS)
+    for _ in 0..ticks {
+        let now = s.to_vec()
+        assert motion_half(s, mut half)
+        assert s == now[..]
+        assert wait(mut s, 1) == 1
+        for i in 0..FIGHTERS.to_u64() {
+            let u = fighter_at(i)
+            let before = now[u + HP] > 0
+            let after = s[u + HP] > 0
+            for at in [u + UX, u + UY] {
+                if before && after {
+                    assert half[at] == (now[at] + s[at]) / 2
+                    if now[at] != s[at] { seen.moved += 1 }
+                } else {
+                    assert half[at] == now[at]
+                }
+                half[at] = now[at]
+            }
+            if before && !after { seen.fell += 1 }
+            if !before && after { seen.entered += 1 }
+        }
+        // With the positions put back, nothing else may differ from the frame just shown.
+        assert half == now
+    }
+}
+
+test "motion: half frames lie between real ticks through falls, arrivals and the agent's casts" {
+    let s = session(1234)
+    assert key(mut s, KEY_AGENT) == 1 && wait(mut s, 500) == 1
+    let casts = s[SESSION_CASTS]
+    let seen = MotionSeen {}
+    motion_follow(mut s, 400, mut seen)
+    assert seen.moved > 0 && seen.fell > 0 && seen.entered > 0
+    assert s[SESSION_CASTS] > casts
+}
+
+test "motion: half frames follow a recording to its last tick and through a takeover" {
+    let r = tape_of(tape_fight(7, 700))
+    let s = tape_begun(r)
+    assert wait(mut s, 500) == 1
+    let seen = MotionSeen {}
+    motion_follow(mut s, 201, mut seen)
+    assert s[TICK] == 700 && s[SESSION_MODE] == 2 && seen.moved > 0
+    assert key(mut s, KEY_GO) == 1
+    motion_follow(mut s, 20, mut seen)
+}
+
+test "motion: the frame before the end is halfway too" {
+    let s = running(1234, 0)
+    let before = s.clone()
+    while s[PHASE] == 0 {
+        before = s.clone()
+        assert wait(mut s, 1) == 1
+    }
+    let seen = MotionSeen {}
+    motion_follow(mut before, 1, mut seen)
+    assert before == s && before[PHASE] != 0 && seen.moved > 0
+}
+
+test "motion: only a running battle draws ahead, and nothing writes to the session" {
+    let art = motion_sheet()
+    let shown = motion_blank(FRAME_PIXELS)
+    let plain = motion_blank(FRAME_PIXELS)
+    let ready = session(1234)
+    let playing = running(1234, 400)
+    let paused = playing.clone()
+    assert key(mut paused, KEY_PAUSE) == 1
+    let over = playing.clone()
+    assert wait(mut over, DURATION) == 1 && over[PHASE] != 0
+    for s in [ready, playing, paused, over] {
+        let kept = s.clone()
+        for aim in [(700u32, 400u32), (0xffffffff, 0xffffffff)] {
+            assert between(s, art, aim.0, aim.1, mut shown) == 1
+            assert s == kept
+            let mode = s[SESSION_MODE]
+            let running = mode == 1 && s[PHASE] == 0
+            assert paint_field(s, art, mode, s[SESSION_SPELL], aim.0, aim.1, mut plain) == 1
+            assert (shown == plain) == !running
+            if !running { continue }
+            let half = motion_blank(STATE_WORDS)
+            assert motion_half(s, mut half)
+            assert paint_field(half, art, mode, s[SESSION_SPELL], aim.0, aim.1, mut plain) == 1
+            assert shown == plain
+        }
+    }
+}
+
+test "motion: buffers of the wrong size and broken headers are refused without a write" {
+    let art = motion_sheet()
+    let pixels = motion_blank(FRAME_PIXELS)
+    let s = running(1234, 5)
+    assert between(s[1..], art, 0, 0, mut pixels) == 0
+    assert between(s, art[1..], 0, 0, mut pixels) == 0
+    assert between(s, art, 0, 0, mut pixels[1..]) == 0
+    s[SESSION_SPELL] = 9
+    assert between(s, art, 0, 0, mut pixels) == 0
+    assert pixels == motion_blank(FRAME_PIXELS)
+}

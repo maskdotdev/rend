@@ -51,7 +51,7 @@ async function capture(p, folder, tick) {
       digest: Array.from(new Uint8Array(digest)),
     }
   })
-  assert.equal(words[2], tick)
+  assert.equal(words[2], Math.floor(tick))
   const state = Buffer.from(new Uint32Array(words).buffer)
   const base = join(folder, "frame-" + tick)
   writeFileSync(base + ".png", Buffer.from(image, "base64"))
@@ -59,13 +59,14 @@ async function capture(p, folder, tick) {
   return { tick, state: hash(state), pixels: Buffer.from(digest).toString("hex"), gate: words[4], kills: words[5] }
 }
 
-export function macFrames(folder) {
-  return [0, 60, 300].map(tick => {
+export function macFrames(folder, smooth = false) {
+  const samples = smooth ? [0, 60, 60.5, 300] : [0, 60, 300]
+  return samples.map(tick => {
     const base = join(folder, "frame-" + tick)
     const state = readFileSync(base + ".bin")
     const pixels = readFileSync(base + ".rgba")
     assert.equal(state.length, 65536)
-    assert.equal(state.readUInt32LE(8), tick)
+    assert.equal(state.readUInt32LE(8), Math.floor(tick))
     assert.equal(pixels.length, 1536 * 864 * 4)
     const units = new Set()
     if (!tick) {
@@ -151,10 +152,15 @@ export async function browserProof(name, file, folder, reference, playback) {
       mkdirSync(path, { recursive: true })
       await open(playback.file)
       replay.push(await capture(p, path, 0))
+      await p.keyboard.press("f")
       await p.keyboard.press("Space")
       await pulse(0)
       await pulse(60)
       replay.push(await capture(p, path, 60))
+      await pulse(0.5)
+      replay.push(await capture(p, path, 60.5))
+      assert.equal(replay[1].state, replay[2].state, "an extra frame cannot advance the battle")
+      assert.notEqual(replay[1].pixels, replay[2].pixels, "living fighters move between ticks")
       await pulse(247) // Cross the end within a batch. No extra ticks may leak into the game.
       replay.push(await capture(p, path, 300))
       assert.deepEqual(replay, playback.frames, name + " must match the native recording")
@@ -173,8 +179,70 @@ export async function browserProof(name, file, folder, reference, playback) {
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])
-    return { name, version: browser.version(), frames, replay, agent, branch: handoff[2] }
+    await p.close()
+    const rate = await cadence(browser, file, folder)
+    return { name, version: browser.version(), frames, replay, agent, branch: handoff[2], rate }
   } finally {
     await browser.close()
+  }
+}
+
+// A second, normally paced page. The deterministic clock above cannot provide a frame rate.
+// Count canvas submissions and refresh callbacks separately. Neither proves scan-out at the panel.
+async function cadence(browser, file, folder) {
+  const p = await browser.newPage({ viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1 })
+  const errors = []
+  p.on("pageerror", error => errors.push(error.message))
+  await p.addInitScript(() => {
+    const puts = []
+    const context = CanvasRenderingContext2D.prototype
+    const put = context.putImageData
+    context.putImageData = function (...args) {
+      const result = put.apply(this, args)
+      puts.push(performance.now())
+      return result
+    }
+    window.submissions = puts
+  })
+  await p.goto(pathToFileURL(file).href)
+  await p.waitForFunction(() => window.submissions.length === 1)
+  // Measure this browser's own pacing when the game is idle, for context on throttled machines.
+  const idle = await p.evaluate(() => new Promise(resolve => {
+    const first = performance.now()
+    let n = 0
+    function sample(now) {
+      if (now - first < 1000) { ++n; requestAnimationFrame(sample) }
+      else resolve({ hz: n * 1000 / (now - first), frames: window.submissions.length })
+    }
+    requestAnimationFrame(sample)
+  }))
+  assert.equal(idle.frames, 1)
+  await p.keyboard.press("a")
+  const round = n => Math.round(n * 10) / 10
+  const sample = async first => {
+    await p.waitForFunction(i => window.submissions.at(-1) - window.submissions[i] >= 3000, first)
+    const times = await p.evaluate(i => window.submissions.slice(i), first)
+    const elapsed = times.at(-1) - times[0]
+    const intervals = times.slice(1).map((time, index) => time - times[index]).sort((a, b) => a - b)
+    return {
+      canvas_submissions_per_second: round(intervals.length * 1000 / elapsed),
+      sample_ms: round(elapsed), p95_interval_ms: round(intervals[Math.ceil(intervals.length * .95) - 1]),
+    }
+  }
+  const normal = await sample(5)
+  const first = await p.evaluate(() => window.submissions.length)
+  await p.keyboard.press("f")
+  const smooth = await sample(first + 5)
+  await p.keyboard.press("Space")
+  await p.waitForTimeout(150)
+  const paused = await p.evaluate(() => window.submissions.length)
+  await p.mouse.move(600, 340)
+  await p.waitForTimeout(150)
+  assert.equal(await p.evaluate(() => window.submissions.length), paused, "paused pages must not redraw")
+  await p.screenshot({ path: join(folder, "paused.png") })
+  assert.deepEqual(errors, [])
+  return {
+    navigation_to_first_canvas_ms: round(await p.evaluate(() => window.submissions[0])),
+    idle_refresh_hz: round(idle.hz), normal, smooth,
   }
 }

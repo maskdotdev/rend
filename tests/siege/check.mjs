@@ -114,12 +114,14 @@ if (values.live) {
   const tape = recording(files.agent, short)
   const nativeReplay = join(dir, "replay")
   mkdirSync(nativeReplay)
-  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", nativeReplay, "--watch", tape.toString("base64")])
-  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay) }
+  run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64")])
+  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay, true) }
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
+  assert.equal(replayStats.frames_committed, 601)
+  assert.equal(replayStats.frames_committed + replayStats.busy_retries, replayStats.refreshes)
   assert.ok(replayStats.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac replay exceeded 64 MiB")
-  summary.mac = { ...mac, frames, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+  summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
   for (const name of ["chromium", "webkit"]) {
     const result = await browserProof(name, files.web, join(folder, name), frames, playback)

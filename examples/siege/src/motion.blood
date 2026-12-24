@@ -1,0 +1,38 @@
+namespace siege
+
+// An extra frame for displays faster than 60 Hz, half a tick after the last one. It plays the next
+// tick on a copy, so it can only be wrong about a cast the player makes before that tick.
+// The copy takes 64 KiB of stack.
+
+/// `siege_draw` with the mode and selection from the header, half a tick later while the battle runs.
+@export("siege_between")
+pub fn between(state: [u32], art: [u32], aim_x: u32, aim_y: u32, mut pixels: [u32]) -> u32 {
+    if state.len() != STATE_WORDS { return 0 }
+    let mode = state[SESSION_MODE]
+    let selected = state[SESSION_SPELL]
+    if mode == 1 && state[PHASE] == 0 {
+        let half: [u32; 16384] = [0; 16384]
+        if motion_half(state, mut half) { return paint_field(half, art, mode, selected, aim_x, aim_y, mut pixels) }
+    }
+    paint_field(state, art, mode, selected, aim_x, aim_y, mut pixels)
+}
+
+/// Fills `half` with the state as it is now, but with everyone who lives through the next tick
+/// halfway along it. The fallen stay put and nobody slides in from where they fell.
+/// Returns false if no tick can follow. Then `half` is of no use.
+fn motion_half(s: [u32], mut half: [u32]) -> bool {
+    for i in 0..STATE_WORDS { half[i] = s[i] }
+    if advance_session(1, 0, 0, 0, mut half) != 1 { return false }
+    for i in 0..FIRST_UNIT { half[i] = s[i] }
+    for i in 0..FIGHTERS.to_u64() {
+        let u = fighter_at(i)
+        let lives = s[u + HP] > 0 && half[u + HP] > 0
+        let x = if lives { (s[u + UX] + half[u + UX]) / 2 } else { s[u + UX] }
+        let y = if lives { (s[u + UY] + half[u + UY]) / 2 } else { s[u + UY] }
+        for k in 0..STRIDE { half[u + k] = s[u + k] }
+        half[u + UX] = x
+        half[u + UY] = y
+    }
+    for i in CELL_AT..STATE_WORDS { half[i] = s[i] }
+    true
+}
