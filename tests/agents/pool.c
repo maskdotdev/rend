@@ -6,6 +6,8 @@
 #include <sched.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdbool.h>
+#include <string.h>
 
 static _Thread_local int registered, trapped;
 static atomic_int threads;
@@ -28,7 +30,7 @@ int32_t game_last_trap_code(void) { return trapped; }
 uint32_t rend_world(uint32_t ticks, const uint32_t *command, size_t n,
                     uint32_t *state, size_t m, uint32_t *out, size_t k) {
     assert(registered && n == 1 && m == 2 && k == 3);
-    assert(state[0] == *command);
+    assert(!state[0] || state[0] == *command); // zero admits any fork
     if (*command % 13 == 0) sched_yield();
     out[1] = state[1] += ticks;
     out[2] = *command;
@@ -73,9 +75,52 @@ static void exercise(unsigned jobs) {
     assert(!threads);
 }
 
+static void forks(unsigned jobs) {
+    enum { M = 757 };
+    static uint32_t command[M], out[M][3];
+    const uint32_t checkpoint[2] = {0, 168};
+    for (unsigned i = 0; i < M; ++i) command[i] = i + 1;
+    RendRows a = {command, 1}, c = {out[0], 3};
+    assert(!rend_forks(M, jobs, a, 0, c) && errno == EINVAL);
+    RendWorlds *pool = rend_forks(M, jobs, a, 2, c);
+    assert(pool && !rend_poll(pool));
+    assert(!rend_launch(pool, M, 1, NULL));
+    for (unsigned round = 0; round < 200; ++round) {
+        unsigned n = round % 2 ? M : round + 1;
+        memset(out, 0, sizeof out);
+        assert(rend_launch(pool, n, round, checkpoint));
+        if (round % 3) while (rend_poll(pool)) {}
+        rend_wait(pool);
+        assert(!rend_poll(pool));
+        for (unsigned i = 0; i < M; ++i) {
+            if (i >= n) { assert(!out[i][2]); continue; }
+            // Any leftover from an earlier row would change this sum.
+            assert(out[i][1] == 168 + round && out[i][2] == i + 1);
+            assert(out[i][0] == ((i + 1) % 7 ? (i + 1) % 3 : UINT32_MAX));
+        }
+    }
+    // Close keeps finished rows and drops those nobody has claimed.
+    memset(out, 0, sizeof out);
+    bool alone = rend_jobs(pool) == 1;
+    assert(rend_launch(pool, M, 9, checkpoint));
+    for (unsigned i = 0; i < 3; ++i) rend_poll(pool);
+    rend_close(pool);
+    unsigned ran = 0;
+    for (unsigned i = 0; i < M; ++i) {
+        if (!out[i][2]) continue;
+        assert(out[i][1] == 177);
+        ++ran;
+    }
+    assert(alone ? ran == 3 : ran >= 3);
+    assert(checkpoint[0] == 0 && checkpoint[1] == 168 && !threads);
+}
+
 int main(void) {
     exercise(1);
     exercise(2);
     exercise(N + 1);
-    puts("6,000 partial batches, refusal and trap isolation, three pending closes passed.");
+    forks(1);
+    forks(2);
+    forks(64);
+    puts("6,000 partial batches, 600 fork batches, refusal, trap isolation and pending closes passed.");
 }

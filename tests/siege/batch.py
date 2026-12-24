@@ -11,7 +11,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, FIRE, FROST, RESET, ROSTERS, ROOT, Score
-from examples.siege.tactics import AIMS, prepare, explore
+from examples.siege.tactics import AIMS, prepare, explore, scan
 
 
 def replay(exe, seed, ticks, casts):
@@ -21,7 +21,100 @@ def replay(exe, seed, ticks, casts):
     return data.split(b"\n", 1)[1]
 
 
+def fill(actions, aims):
+    for action, (x, y) in zip(actions, aims):
+        action[:] = FIRE, x, y
+
+
+def conventional(game, ticks, aims):
+    rows = []
+    for at in range(0, len(aims), game.count):
+        group = aims[at:at + game.count]
+        fill(game.actions, group)
+        scores = game.step(ticks, count=len(group), from_mark=True)
+        rows.extend(bytes(scores[i]) for i in range(len(group)))
+    return rows
+
+
 class BatchTest(unittest.TestCase):
+    def test_forks_match_step(self):
+        aims = AIMS[::9]
+        for fighters in players:
+            for maps in (False, True):
+                with Battles(11, fighters=fighters, jobs=3, maps=maps) as game:
+                    prepare(game, 903, 34)
+                    expected = conventional(game, 7, aims)
+                    self.assertTrue(all(Score.from_buffer_copy(r).status == 1 for r in expected))
+                    kept = bytes(game._states), bytes(game.observations)
+                    for jobs in (1, 3, len(aims)):
+                        with self.subTest(fighters=fighters, maps=maps, jobs=jobs), \
+                                game.forks(len(aims), jobs=jobs) as f:
+                            for _ in range(2):  # reused scratch must start clean
+                                fill(f.actions, aims)
+                                self.assertEqual([bytes(r) for r in f.step(7)], expected)
+                                self.assertFalse(any(bytes(f.actions)))
+                    self.assertEqual(kept, (bytes(game._states), bytes(game.observations)))
+
+    def test_forks_outlive_parent(self):
+        aims = AIMS[:5]
+        with Battles(2, fighters=1000) as game:
+            with self.assertRaises(ValueError):
+                game.forks(5)
+            prepare(game, 903, 34)
+            for options in (0, -1, True, 1.5):
+                with self.assertRaises(ValueError):
+                    game.forks(options)
+            with self.assertRaises(ValueError):
+                game.forks(5, jobs=0)
+            expected = conventional(game, 7, aims)
+            f = game.forks(5, jobs=2)
+            game.mark()  # a different checkpoint, then the parent closes
+        with f:
+            with self.assertRaises(ValueError):
+                f.step(3601)
+            fill(f.actions, aims)
+            f.actions[2][:] = FROST, 1536, 0  # rejected, without affecting the others
+            scores = f.step(7)
+            self.assertEqual([s.status for s in scores], [1, 1, 0, 1, 1])
+            self.assertEqual([bytes(scores[i]) for i in (0, 1, 3, 4)], [expected[i] for i in (0, 1, 3, 4)])
+        f.close()
+        for use in (lambda: f.step(1), f.wait, lambda: f.actions):
+            with self.assertRaises(RuntimeError):
+                use()
+
+    def test_forks_interrupt(self):
+        class Interrupt:
+            """Raise where Python delivers a signal: between two rows."""
+            def __init__(self, lib):
+                self.lib, self.calls = lib, 0
+
+            def __getattr__(self, name):
+                return getattr(self.lib, name)
+
+            def rend_poll(self, pool):
+                self.calls += 1
+                ran = self.lib.rend_poll(pool)
+                if self.calls == 1:
+                    raise KeyboardInterrupt
+                return ran
+
+        aims = AIMS[::9]
+        with Battles(4, fighters=1000) as game:
+            prepare(game, 903, 34)
+            expected = conventional(game, 7, aims)
+            for jobs in (1, 3):
+                with game.forks(len(aims), jobs=jobs) as f:
+                    fill(f.actions, aims)
+                    f._lib = Interrupt(f._lib)
+                    with self.assertRaises(KeyboardInterrupt):
+                        f.step(7)
+                    with self.assertRaises(RuntimeError):
+                        f.actions
+                    self.assertEqual([bytes(r) for r in f.wait()], expected)
+                    fill(f.actions, aims)
+                    f.launch(7)  # abandoned by close
+            self.assertEqual(conventional(game, 7, aims), expected)
+
     def test_ownership(self):
         with Battles(5, fighters=1000, jobs=3) as left, Battles(3, fighters=1000, jobs=1) as right:
             with self.assertRaises(ValueError):
@@ -95,6 +188,10 @@ class BatchTest(unittest.TestCase):
             self.assertEqual(prepare(pool, 1234, 600), prepare(single, 1234, 600))
             rows = explore(pool, FIRE, 1)
             self.assertEqual(rows, explore(single, FIRE, 1, AIMS[::-1])[::-1])
+            with single.forks(len(AIMS), jobs=3) as choices:
+                self.assertEqual(rows, scan(choices, FIRE, 1))
+                self.assertEqual(rows[:3], scan(choices, FIRE, 1, AIMS[:3]))
+                self.assertLess(choices.storage_bytes, pool.storage_bytes)
             best = max(range(len(rows)), key=lambda k: rows[k].rank())
             self.assertEqual(AIMS[best], (932, 288))
             self.assertEqual(list(rows[best]), [601, 0, 996, 184, 70])

@@ -27,6 +27,8 @@ class Score(c.Structure):
 class Battles(Worlds):
     """Use Battles(N, fighters=100_000) as a context manager. Set maps=True for live counts."""
 
+    tick_limit = 3600
+
     def __init__(self, worlds, *, fighters=100_000, jobs=None, maps=False):
         if type(fighters) is not int or fighters not in ROSTERS:
             raise ValueError("Choose 1000, 10000 or 100000 fighters")
@@ -38,21 +40,17 @@ class Battles(Worlds):
         if spec.get("schema") != 1 or self.fighters != fighters or spec["action_words"] != 3 \
                 or width * 4 != c.sizeof(Score) or shape != [2, 18, 42]:
             raise RuntimeError("Incompatible siege policy layout")
-        super().__init__(spec["library"], worlds, jobs=worlds if jobs is None else jobs,
-                         action_words=3, state_words=spec["state_words"],
-                         observation_words=width + (prod(shape) if maps else 0))
         class Mapped(Score):
             _fields_ = [("cells", ((Word * 42) * 18) * 2)]
-        self._scores = ((Mapped if maps else Score) * worlds).from_buffer(self._outputs)
+        super().__init__(spec["library"], worlds, jobs=worlds if jobs is None else jobs,
+                         action_words=3, state_words=spec["state_words"],
+                         observation_words=width + (prod(shape) if maps else 0),
+                         view=Mapped if maps else Score)
 
     @property
     def scores(self):
         self._idle()
-        return self._scores
-
-    def wait(self):
-        super().wait()
-        return self._scores
+        return self._results
 
     def reset(self, seed=1, *, agent=False, count=None):
         """Start consecutive seeds. Use count=1 to prepare a common prefix once."""
@@ -67,15 +65,6 @@ class Battles(Worlds):
         for i in range(n):
             actions[i][:] = RESET, seed + i, int(agent)
         return self.step(0, count=n)
-
-    def launch(self, ticks, *, count=None, from_mark=False):
-        if type(ticks) is not int or not 0 <= ticks <= 3600:
-            raise ValueError("Choose 0 to 3600 ticks")
-        super().launch(ticks, count=count, from_mark=from_mark)
-
-    def close(self):
-        super().close()
-        self._scores = None
 
     def save(self, index, path):
         """Replay the recorded orders from the seed before writing a new case."""

@@ -115,7 +115,7 @@ export function buildBatch(legion, fresh = false) {
     const lib = join(dir, "world.a")
     run("./rend", ["blood", "build", "training.world", "--release", "--opt", "3", "--emit", "staticlib",
       ...(mac ? ["--lto", "thin"] : []), "--rt-prefix", "game", "--emit-header", join(dir, "world.h"), "-o", lib])
-    const exports = ["open", "jobs", "launch", "wait", "close"].map(fn => "-Wl,-exported_symbol,_rend_" + fn)
+    const exports = ["open", "forks", "jobs", "launch", "poll", "wait", "close"].map(fn => "-Wl,-exported_symbol,_rend_" + fn)
     run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-fPIC",
       "-I", dir, "platform/agents/worlds.c", lib, ...(mac ? ["-dynamiclib", "-Wl,-dead_strip", ...exports] :
         ["-shared", "-Wl,--gc-sections,--exclude-libs,ALL,-z,defs", "-ldl", "-lm"]), "-o", join(dir, name)])

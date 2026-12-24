@@ -13,13 +13,14 @@
 struct RendWorlds {
     RendRows commands, states, observations;
     const void *start;
+    uint32_t *scratch; // one row per participant, only in a pool without states
     uint32_t capacity, threads;
     bool pending; // only the owner touches this
     pthread_mutex_t lock;
     pthread_cond_t ready, done;
-    uint32_t busy, count, ticks;
+    uint32_t busy, count, ticks, lanes;
     bool closing;
-    // Can advance past count by one per participant.
+    // Can advance past count, by one for each failed claim.
     atomic_uint_fast64_t next;
     pthread_t thread[];
 };
@@ -28,8 +29,12 @@ static uint32_t *row(RendRows rows, size_t index) {
     return rows.words + index * rows.columns;
 }
 
-static void step(RendWorlds *p, size_t i) {
-    uint32_t *state = row(p->states, i);
+static uint32_t *scratch(const RendWorlds *p, uint32_t lane) {
+    return p->scratch ? p->scratch + (size_t)lane * p->states.columns : NULL;
+}
+
+static void step(RendWorlds *p, size_t i, uint32_t *own) {
+    uint32_t *state = own ? own : row(p->states, i);
     uint32_t *out = row(p->observations, i);
     if (p->start) memcpy(state, p->start, p->states.columns * sizeof *state);
     uint32_t code = rend_world(p->ticks, row(p->commands, i), p->commands.columns,
@@ -39,9 +44,15 @@ static void step(RendWorlds *p, size_t i) {
 
 // The mutex publishes the batch and its results. The counter only distributes
 // rows, so fast cores can pick up more work without waiting for slow cores.
-static void drain(RendWorlds *p) {
-    for (uint64_t i; (i = atomic_fetch_add_explicit(&p->next, 1, memory_order_relaxed)) < p->count;)
-        step(p, i);
+static bool claim(RendWorlds *p, uint32_t *own) {
+    uint64_t i = atomic_fetch_add_explicit(&p->next, 1, memory_order_relaxed);
+    if (i >= p->count) return false;
+    step(p, i, own);
+    return true;
+}
+
+static void drain(RendWorlds *p, uint32_t *own) {
+    while (claim(p, own)) {}
 }
 
 static void *worker(void *arg) {
@@ -49,13 +60,14 @@ static void *worker(void *arg) {
     // The pinned runtime registers this thread's cleanup hook and returns 0.
     (void)game_thread_enter();
     pthread_mutex_lock(&p->lock);
+    uint32_t *own = scratch(p, ++p->lanes); // the owner is lane 0
     for (;;) {
         while (!p->closing && atomic_load_explicit(&p->next, memory_order_relaxed) >= p->count)
             pthread_cond_wait(&p->ready, &p->lock);
         if (p->closing) break;
         ++p->busy;
         pthread_mutex_unlock(&p->lock);
-        drain(p);
+        drain(p, own);
         pthread_mutex_lock(&p->lock);
         if (!--p->busy) pthread_cond_signal(&p->done);
     }
@@ -64,12 +76,13 @@ static void *worker(void *arg) {
     return NULL;
 }
 
-static bool valid(RendRows rows, uint32_t capacity) {
-    return rows.words && rows.columns && rows.columns <= SIZE_MAX / sizeof(uint32_t) / capacity;
+static bool fits(uint32_t columns, uint32_t count) {
+    return columns && columns <= SIZE_MAX / sizeof(uint32_t) / count;
 }
 
-RendWorlds *rend_open(uint32_t capacity, uint32_t jobs, RendRows commands, RendRows states, RendRows observations) {
-    if (!capacity || !jobs || !valid(commands, capacity) || !valid(states, capacity) || !valid(observations, capacity)) {
+static RendWorlds *create(uint32_t capacity, uint32_t jobs, RendRows commands, RendRows states, RendRows observations) {
+    if (!capacity || !jobs || !commands.words || !observations.words ||
+        !fits(commands.columns, capacity) || !fits(observations.columns, capacity)) {
         errno = EINVAL;
         return NULL;
     }
@@ -77,6 +90,10 @@ RendWorlds *rend_open(uint32_t capacity, uint32_t jobs, RendRows commands, RendR
     if (cores < 1) cores = 1;
     if (jobs > capacity) jobs = capacity;
     if (jobs > (unsigned long)cores) jobs = (uint32_t)cores;
+    if (!fits(states.columns, states.words ? capacity : jobs)) {
+        errno = EINVAL;
+        return NULL;
+    }
     RendWorlds *p = calloc(1, sizeof *p + (jobs - 1) * sizeof p->thread[0]);
     if (!p) return NULL;
     p->capacity = capacity;
@@ -84,8 +101,16 @@ RendWorlds *rend_open(uint32_t capacity, uint32_t jobs, RendRows commands, RendR
     p->states = states;
     p->observations = observations;
     atomic_init(&p->next, 0);
-    int err = pthread_mutex_init(&p->lock, NULL);
-    if (err) goto no_lock;
+    int err;
+    if (!states.words) {
+        // The copied mark initializes every word before a row is read.
+        p->scratch = malloc((size_t)states.columns * sizeof(uint32_t) * jobs);
+        if (!p->scratch) {
+            err = ENOMEM;
+            goto no_lock;
+        }
+    }
+    if ((err = pthread_mutex_init(&p->lock, NULL))) goto no_lock;
     if ((err = pthread_cond_init(&p->ready, NULL))) goto no_ready;
     if ((err = pthread_cond_init(&p->done, NULL))) goto no_done;
     for (; p->threads < jobs - 1; ++p->threads) {
@@ -102,41 +127,59 @@ no_done:
 no_ready:
     pthread_mutex_destroy(&p->lock);
 no_lock:
+    free(p->scratch);
     free(p);
     errno = err;
     return NULL;
 }
 
+RendWorlds *rend_open(uint32_t capacity, uint32_t jobs, RendRows commands, RendRows states, RendRows observations) {
+    if (!states.words) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return create(capacity, jobs, commands, states, observations);
+}
+
+RendWorlds *rend_forks(uint32_t capacity, uint32_t jobs, RendRows commands, uint32_t state_words, RendRows observations) {
+    return create(capacity, jobs, commands, (RendRows){NULL, state_words}, observations);
+}
+
 uint32_t rend_jobs(const RendWorlds *p) { return p->threads + 1; }
 
 int rend_launch(RendWorlds *p, uint32_t count, uint32_t ticks, const void *start) {
-    if (p->pending || !count || count > p->capacity) return 0;
+    if (p->pending || !count || count > p->capacity || (p->scratch && !start)) return 0;
     p->pending = true;
     if (p->threads) pthread_mutex_lock(&p->lock);
     p->start = start;
     p->count = count;
     p->ticks = ticks;
-    if (p->threads) {
-        atomic_store_explicit(&p->next, 0, memory_order_relaxed);
-        pthread_mutex_unlock(&p->lock);
-        // A single warm-up world should not wake the entire machine.
-        if (count < p->threads)
-            for (uint32_t i = 0; i < count; ++i) pthread_cond_signal(&p->ready);
-        else
-            pthread_cond_broadcast(&p->ready);
-    }
+    atomic_store_explicit(&p->next, 0, memory_order_relaxed);
+    if (!p->threads) return 1;
+    pthread_mutex_unlock(&p->lock);
+    // A single warm-up world should not wake the entire machine.
+    if (count < p->threads)
+        for (uint32_t i = 0; i < count; ++i) pthread_cond_signal(&p->ready);
+    else
+        pthread_cond_broadcast(&p->ready);
     return 1;
+}
+
+int rend_poll(RendWorlds *p) {
+    if (!p->pending) return 0;
+    (void)game_thread_enter();
+    bool ran = claim(p, scratch(p, 0));
+    game_thread_leave();
+    return ran;
 }
 
 void rend_wait(RendWorlds *p) {
     if (!p->pending) return;
     (void)game_thread_enter();
-    if (!p->threads) {
-        for (uint32_t i = 0; i < p->count; ++i) step(p, i);
-    } else {
-        drain(p);
-        // All rows have now been claimed. A worker that took the lock earlier
-        // is counted in busy. A later arrival will see no rows left to claim.
+    drain(p, scratch(p, 0));
+    // All rows have now been claimed. A worker that took the lock earlier
+    // is counted in busy. A later arrival will see no rows left to claim.
+    if (p->threads) {
         pthread_mutex_lock(&p->lock);
         while (p->busy) pthread_cond_wait(&p->done, &p->lock);
         pthread_mutex_unlock(&p->lock);
@@ -147,6 +190,8 @@ void rend_wait(RendWorlds *p) {
 
 void rend_close(RendWorlds *p) {
     if (!p) return;
+    // Kept worlds finish their batch. Unclaimed forks leave nothing behind.
+    if (p->scratch) atomic_store_explicit(&p->next, p->count, memory_order_relaxed);
     rend_wait(p);
     pthread_mutex_lock(&p->lock);
     p->closing = true;
@@ -156,5 +201,6 @@ void rend_close(RendWorlds *p) {
     pthread_cond_destroy(&p->done);
     pthread_cond_destroy(&p->ready);
     pthread_mutex_destroy(&p->lock);
+    free(p->scratch);
     free(p);
 }

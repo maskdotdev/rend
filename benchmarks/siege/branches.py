@@ -11,7 +11,7 @@ from time import perf_counter
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, ROOT, ROSTERS
-from examples.siege.tactics import AIMS, Outcome, prepare, explore, SPELLS
+from examples.siege.tactics import AIMS, Outcome, prepare, explore, scan, SPELLS
 
 
 @contextmanager
@@ -89,6 +89,12 @@ def main():
             prepare(group, args.seed, args.at)
             measure(name + ("-maps" if args.maps else ""), lambda: explore(group, SPELLS[args.spell], args.ticks),
                     group.jobs, group.storage_bytes)
+    start = perf_counter()
+    with Battles(1, fighters=args.fighters, maps=args.maps) as parent:
+        prepare(parent, args.seed, args.at)
+        with parent.forks(len(AIMS), jobs=args.jobs) as forks:
+            measure("forks" + ("-maps" if args.maps else ""), lambda: scan(forks, SPELLS[args.spell], args.ticks),
+                    forks.jobs, parent.storage_bytes + forks.storage_bytes)
 
 
 if __name__ == "__main__":

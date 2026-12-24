@@ -4,6 +4,8 @@ Use this when your program chooses what to do **during** a battle. For a predete
 
 Run from the repository root with Python 3.9 or newer, Node, the pinned Blood toolchain and a C11 compiler with pthreads. The first call builds a separate local library. The loop needs no pip packages, artwork, browser or server.
 
+## Keep the worlds you want to play further
+
 ```python
 from examples.siege.batch import Battles, FIRE, FROST
 
@@ -28,6 +30,31 @@ with Battles(3, fighters=100_000) as games:
 
 Saving is deliberately off the fast path. Rend replays the recorded orders from the original seed with the ordinary native player and compares every state word before it writes a case. The replay contains the orders, so the switch that enables the built-in agent is cleared for this comparison.
 
+## Keep just the scores
+
+When many choices share a starting point, each worker can reuse a single state. This gives 756 scores from eight workers while keeping only ten complete states, counting the original game and one checkpoint. For Grand Siege, that is about 11.5 MiB of state instead of 868 MiB for 756 full copies.
+
+```python
+from examples.siege.batch import Battles, FIRE
+from examples.siege.tactics import AIMS
+
+with Battles(1) as game:
+    game.reset(seed=1234)
+    game.step(600)
+    game.mark()
+    with game.forks(len(AIMS), jobs=8) as choices:
+        for action, (x, y) in zip(choices.actions, AIMS):
+            action[:] = FIRE, x, y
+        scores = choices.step(60)
+        assert all(o.status == 1 for o in scores)
+        best = max(range(len(AIMS)), key=lambda i: (scores[i].gate, scores[i].kills, -scores[i].losses))
+        print(AIMS[best], scores[best].slain)
+    game.actions[0][:] = FIRE, *AIMS[best]
+    game.step(60, from_mark=True)       # now continue with the winner
+```
+
+Each `choices.step()` starts every submitted option from the same frozen checkpoint. Advancing, closing or marking the parent again has no effect on existing choices. The actions, observations and optional map planes work the same way in both pools. To continue one choice, replay that command in the parent as above. To continue more than one, use the first example. On interruption, call `wait()` to finish outstanding choices, or leave the context to abandon unclaimed work.
+
 ## Try every aiming position
 
 ```sh
@@ -39,13 +66,21 @@ The [example policy](../examples/siege/tactics.py) takes one checkpoint and comp
 
 Add `--page lab.html` for an offline Grand Siege map with the actual game, local Fractara art and all 756 results. Open the HTML directly. Bigger, warmer dots show more kills relative to waiting. Move with the arrow keys or drag across the battlefield. Choose **Play cast** or **Wait instead**. The page restores the checkpoint, plays the choice in WebAssembly and checks the five outcome fields against the native result. A different selection cancels the replay. The number after `#` in the address keeps your selection. Run `node tests/siege/tactics.mjs lab.html` to replay every row independently and exercise the controls in Chromium and WebKit.
 
-Use `--worlds 8 --jobs 4` for a smaller pool. The timer covers the scan, including writing the actions, running the game and reading the results. Setup, reaching the checkpoint, the no-cast control, verification and export are separate.
+The default scan uses up to eight workers. Pass `--jobs 4` to use less memory or `--jobs 15` for a higher ceiling on a larger machine. Add `--worlds 32` to compare with the same search in groups of 32 persistent worlds. The timer covers creating disposable workers, writing the actions, running the game and reading results. Loading Blood, reaching the checkpoint, the no-cast control, verification and export are separate.
 
 ```sh
 python3 -B benchmarks/siege/branches.py --ticks 1 --maps --session
 ```
 
-This compares the original JSON session with a single native world, a batch on one core and a batch on multiple cores. It rejects any difference in tick, phase, health, kills or losses across the 756 results. The JSON session computes additional aiming suggestions and handles three request/response pairs per branch. The native modes all do the same work as each other, including writing the population planes when requested. Use those modes to isolate parallel scaling.
+This benchmark prepares each pool before timing the scan. It compares the original JSON session with a single native world, 32 persistent worlds on one or several cores, and disposable forks. It rejects any difference in tick, phase, health, kills or losses across the 756 results. The JSON session computes additional aiming suggestions and handles three request/response pairs per branch. The native modes all compute the same outcomes, including writing the population planes when requested. Compare those modes to isolate parallel scaling.
+
+### What we took from PufferLib
+
+[PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1110-L1134) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
+
+We use a queue because some orders end a battle earlier than others. A worker takes the next available option, restores the common checkpoint and writes the answer to the original index. There is no global wait between ticks or between small groups of alternatives. This keeps ties deterministic even if the last choice finishes first.
+
+One **world tick** advances a whole siege by 1/60 second. A **placement** here is one action followed for a fixed horizon. One **complete defense** reaches tick 3,600 or a breach. Multiplying ticks by 100,000 counts fighter slots, including those waiting to return. These rates describe different amounts of work. See the [comparison with the PufferLib Craftax benchmark](grand-siege.md#what-waiting-costs).
 
 ## Control the worlds
 
@@ -69,7 +104,7 @@ This compares the original JSON session with a single native world, a batch on o
 | `legal` | Bit i means action i is available at a valid position. Use `score.ready(FIRE)`. Terminal worlds have no legal actions. |
 | `advanced`, `damage`, `slain`, `fallen` | Ticks played, gate damage, kills and losses **during this step**. You choose the reward. |
 
-The command and observation matrices use unsigned 32-bit words. Each score has 16 words in the table order. With `maps=True`, each observation also has `cells[team][row][column]`, living fighters in two 18 × 42 planes. Team 0 defends. Each cell covers 32 × 32 pixels starting at (180, 144). This optional scan costs 6,048 bytes per world. `storage_bytes` counts the three persistent matrices. Allow separately for one mark, thread stacks, scratch space, loaded code and your policy.
+The command and observation matrices use unsigned 32-bit words. Each score has 16 words in the table order. With `maps=True`, each observation also has `cells[team][row][column]`, living fighters in two 18 × 42 planes. Team 0 defends. Each cell covers 32 × 32 pixels starting at (180, 144). This optional scan costs 6,048 bytes per result. `storage_bytes` counts action and result rows, plus one state per world in a persistent pool or per worker in a fork pool. Allow separately for the shared mark, thread stacks, temporary simulation data, loaded code and your policy.
 
 ## Adapt another Blood game
 
