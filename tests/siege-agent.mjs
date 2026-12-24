@@ -158,12 +158,20 @@ test("the visual agent holds the gate and its exact orders replay without the ag
   refused(2, /--agent/, "playtest", "--agent", "--cast", "0:fire:768:420")
 })
 
-test("the original two defenses replay after changing the crowd search", () => {
+test("the original defenses and the external agent's perfect defense still replay", () => {
   const play = name => agent("replay", fileURLToPath(new URL(`../examples/siege/cases/${name}.json`, import.meta.url)))
   const hold = play("hold"), breach = play("breach")
   assert.equal(hold.seed, breach.seed)
   assert.deepEqual([hold.verdict, hold.gate, hold.tick], ["held", 936, 3600])
   assert.deepEqual([breach.verdict, breach.gate, breach.tick], ["breached", 0, 3107])
+  const perfect = play("perfect")
+  assert.equal(perfect.seed, hold.seed)
+  assert.deepEqual([perfect.verdict, perfect.gate, perfect.tick], ["held", 1000, 3600])
+  assert.equal(perfect.casts.length, hold.casts.length)
+  // Delaying an order can move it past several unchanged casts.
+  const order = ({ tick, action, x, y }) => [tick, action, x, y].join(":")
+  const original = new Set(hold.casts.map(order))
+  assert.equal(perfect.casts.filter(cast => !original.has(order(cast))).length, 4)
 })
 
 test("damaged, stale and impossible recordings are refused", () => {

@@ -60,10 +60,10 @@ The search includes a separate no-cast baseline. It ranks more gate health first
 
 `playtest`, `search` and `replay` each print one JSON object. Exit code 0 means the request succeeded, 1 signals a replay mismatch and 2 rejects an unusable request or file. Check `verdict` to distinguish `held`, `breached` and `fighting`. Saves require a new path. A checksum detects edits to the recording. The replay checks the score and a digest of the battle, including fighter positions and movement. Cases record the actual casts so an updated agent can still replay its old decisions.
 
-Try [the original winning case](../examples/siege/cases/hold.json) and [the breach](../examples/siege/cases/breach.json) without generating new files.
+Try [the original winning case](../examples/siege/cases/hold.json), [the breach](../examples/siege/cases/breach.json) or [the perfect defense](../examples/siege/cases/perfect.json) without generating new files. In the last case, an external agent changed four of the built-in controller's 26 orders. The first change moves Frost to the lower approach 30 seconds into the battle. The gate takes no damage.
 
 ```sh
-./rend siege watch examples/siege/cases/hold.json --target web
+./rend siege watch examples/siege/cases/perfect.json --target web
 ./rend siege replay examples/siege/cases/breach.json
 ```
 
