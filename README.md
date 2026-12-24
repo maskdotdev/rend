@@ -23,6 +23,14 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 ## Defend Emberfall
 
+Watch **[Grand Siege](docs/grand-siege.md)**. Forty thousand defenders face sixty thousand invaders. Press **V** twice to go from the whole field to a single squad. Point at a fighter and press **T** to follow them. The same Blood simulation runs on Mac, in an offline browser page and in headless agent battles.
+
+```sh
+./rend siege --grand demo
+./rend siege --grand demo --target web
+./rend siege --grand playtest --agent
+```
+
 Watch **[Emberfall Legions](docs/legions.md)**. Four thousand Citadel defenders face 6,000 invaders at sunset. The camera follows the agent through the first clash and a last stand at the gate.
 
 ```sh

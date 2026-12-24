@@ -2,6 +2,19 @@
 
 A local battle for the native Mac player, browser and command line. You have one minute and three spells to hold the western gate.
 
+## Command 100,000 fighters
+
+[Grand Siege](../../docs/grand-siege.md) starts with 40,000 defenders and 60,000 invaders. Point at the battle and press **V** twice to see individual fighters at 12×. Press **T** to follow one, or **Z** to rewind five seconds and change a spell.
+
+```sh
+./rend siege --grand demo
+./rend siege --grand demo --save grand.html
+./rend siege --grand playtest --agent
+./rend siege --grand watch examples/siege/cases/grand.json --target web
+```
+
+Use the matching roster for each recording. Version 3 uses `--grand`, version 2 uses `--legion` and version 1 uses the default game.
+
 ## Watch 10,000 fighters
 
 From the Rend root, start [Emberfall Legions](../../docs/legions.md) with a roaming camera or take on the hardest seed from the first 10,000 commanded battles.
