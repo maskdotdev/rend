@@ -1,0 +1,20 @@
+namespace micro
+
+test "a short destination is refused without writing a partial sweep" {
+    let short: [u32; 32] = [77; 32]
+    assert search(mut short) == 0
+    for word in short { assert word == 77 }
+}
+
+test "all final saves are settled, including at the first and last possible tap" {
+    let results: [u32; 9632] = [0; 9632]
+    assert search(mut results) == 1
+    for at in 0..301 {
+        let start = at * WORDS
+        let saved = results[start..start + WORDS]
+        assert saved[0] == 3 && saved[1] == END
+        assert saved[4] == 0 && saved[5] == 0 && saved[10] == 0
+        let score: u32 = if at >= 117 && at <= 134 { 1 } else { 0 }
+        assert saved[2] == score && saved[3] == score
+    }
+}

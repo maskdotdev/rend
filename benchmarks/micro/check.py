@@ -193,6 +193,50 @@ def playtests(tmp, game):
     return dict(runs=runs, medianNs=medians, ratio=ratio)
 
 
+def jumps(tmp, out, assets, player):
+    """Try every possible Up tap in a five-second run and preserve the complete save for each."""
+    commands = {
+        "wasmFrame": [tmp / "light-sweep", assets / "game.wasm"],
+        "linkedFrame": [tmp / "linked-sweep", "frame"],
+        "linkedStep": [tmp / "linked-sweep", "step"],
+        "batchedStep": [tmp / "linked-sweep", "batch"],
+        "bloodFork": [player, "--sweep", "--states"],
+    }
+    elapsed = {name: [] for name in commands}
+    wall = {name: [] for name in commands}
+    order, reference = list(commands), None
+    for i in range(len(order)):  # Balance the start order. Each invocation is a fresh process.
+        for name in order[i:] + order[:i]:
+            start = time.monotonic_ns()
+            run = subprocess.run(commands[name], env=ENV, capture_output=True, timeout=15)
+            wall[name].append(time.monotonic_ns() - start)
+            require(run.returncode == 0, f"{name} sweep failed. {run.stderr.decode()}")
+            if name == "bloodFork":
+                data = json.loads(run.stdout)
+                require(data["cases"] == len(data["checkpoints"]) == 301, "incomplete jump sweep")
+                states = b"".join(struct.pack("<32I", *save) for save in data["checkpoints"])
+                require(data["winningTicks"] == list(range(117, 135)), "winning jump range changed")
+                duration = data["elapsedNs"]
+            else:
+                states, duration = run.stdout, int(run.stderr)
+            require(len(states) == 301 * 128 and duration > 0, f"{name} missing results")
+            elapsed[name].append(duration)
+            if reference is None:
+                reference = states
+            if states != reference:
+                at = next(j for j, (a, b) in enumerate(zip(states, reference)) if a != b)
+                raise RuntimeError(f"{name} differed at jump {at // 128}, checkpoint word {at % 128 // 4}")
+    log = out / "sweep.time"
+    summary = json.loads(subprocess.check_output(timed(log, player, "--sweep"), env=ENV, timeout=10))
+    winners = [tick for tick, save in enumerate(struct.iter_unpack("<32I", reference)) if save[2] > 0]
+    require(summary["cases"] == 301 and summary["winningTicks"] == winners, "sweep summary differs")
+    (out / "jumps.bin").write_bytes(reference)
+    medians = {mode: statistics.median(times) for mode, times in elapsed.items()}
+    print("301 jumps matched. Median simulation time in ms", {k: round(v / 1e6, 3) for k, v in medians.items()}, flush=True)
+    return dict(cases=301, winningTicks=winners, statesSha256=hashlib.sha256(reference).hexdigest(),
+                elapsedNs=elapsed, processNs=wall, medianNs=medians, **measure(log))
+
+
 def windows(tmp, out, kinds):
     print("Playing three rounds per app in real windows. Leave the Mac idle.", flush=True)
     by_app = {kind: [] for kind in kinds}
@@ -236,6 +280,7 @@ def main():
     require(unsupported.returncode == 1 and not unsupported.stdout and b"Ghostty" in unsupported.stderr,
             "unsupported terminal was not refused cleanly")
     report["playtests"] = playtests(tmp, assets)
+    report["sweep"] = jumps(tmp, out, assets, terminal_game)
     report["replay"], title = replay(tmp, out, [terminal_game, "--replay"], "replay")
     terminal(terminal_game, out, title, interrupt=True)
     report["pty"] = terminal(terminal_game, out, title)

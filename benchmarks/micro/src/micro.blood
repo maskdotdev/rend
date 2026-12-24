@@ -1,0 +1,57 @@
+namespace micro
+
+// Compile Sunskip and the search together. Only the experimental command needs both exports.
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { rend.frame<sunskip.Run>(input, mut output) }
+
+const END: u32 = 300
+const WORDS: u64 = 32
+
+/// A request and its last accepted checkpoint. An independent copy is a fork.
+struct Branch { request: [u32; 40] }
+
+fn Branch.send(mut b: Branch, ticks: u32, op: u32, pointer: u32) -> bool {
+    b.request[1] = ticks
+    b.request[2] = op
+    b.request[5] = pointer
+    let header: [u32; 40] = [0; 40]
+    if rend.step<sunskip.Run>(b.request, mut header) != 1 { return false }
+    for i in 0..WORDS { b.request[8 + i] = header[i] }
+    true
+}
+
+fn Branch.tap(mut b: Branch, pointer: u32) -> bool {
+    b.send(0, 1, pointer) && b.send(0, 2, pointer)
+}
+
+fn Branch.finish(mut b: Branch, ticks: u32) -> bool {
+    let left = ticks
+    while left > 0 {
+        let step = std.num.min(left, 8)
+        if !b.send(step, 0, 0) { return false }
+        left -= step
+    }
+    true
+}
+
+/// Tap Space to start, then try an Up tap at every tick through the end of five seconds.
+/// Copy the pre-jump checkpoint. No draw packets or pixels are needed to settle a branch.
+@export("rp_sweep")
+pub fn sweep(mut outcomes: [u32]) -> u32 { search(mut outcomes) }
+
+fn search(mut outcomes: [u32]) -> u32 {
+    if outcomes.len() != (END.to_u64() + 1) * WORDS { return 0 }
+    let prefix = Branch { request: [0; 40] }
+    prefix.request[0] = 2
+    prefix.request[3] = 480
+    prefix.request[4] = 270
+    prefix.request[6] = 0xffffffff
+    if !prefix.tap(3) { return 0 }
+    for at in 0..END + 1 {
+        if at > 0 && !prefix.send(1, 0, 0) { return 0 }
+        let branch = Branch { request: prefix.request }
+        if !branch.tap(4) || !branch.finish(END - at) { return 0 }
+        for i in 0..WORDS { outcomes[at.to_u64() * WORDS + i] = branch.request[8 + i] }
+    }
+    1
+}

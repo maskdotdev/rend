@@ -1,5 +1,5 @@
 // Native Sunskip without a window server client. Blood owns game, input rules, player and pixels.
-// --replay writes 303 raw BGRA frames. --play sends the same rows to a graphics terminal.
+// --replay writes 303 BGRA frames. --play sends pictures to a terminal. --sweep tries every jump.
 #include "../../platform/native/bridge.h"
 #include "../../platform/raster/raster.h"
 #include "../../platform/desktop/stage.h"
@@ -99,10 +99,42 @@ uint32_t rp_write(const uint32_t *state, size_t count) {
 void rp_reject(void) { failed = true; }
 void rp_report(uint32_t code) { (void)code; failed = true; }
 
+static int sweep(bool states) {
+    enum { CASES = 301 };
+    uint32_t rows[CASES * REND_STATE];
+    uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (rp_sweep(rows, REND_COUNT(rows)) != 1 || game_last_trap_code()) {
+        fputs("Sunskip could not explore the jumps.\n", stderr);
+        return 1;
+    }
+    uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
+    printf("{\"cases\":%d,\"elapsedNs\":%llu,\"winningTicks\":[", CASES, elapsed);
+    const char *separator = "";
+    for (unsigned i = 0; i < CASES; i++) {
+        if (!rows[i * REND_STATE + 2]) continue;
+        printf("%s%u", separator, i);
+        separator = ",";
+    }
+    if (states) {
+        printf("],\"checkpoints\":[");
+        for (unsigned i = 0; i < CASES; i++) {
+            printf("%s[", i ? "," : "");
+            for (unsigned j = 0; j < REND_STATE; j++) printf("%s%u", j ? "," : "", rows[i * REND_STATE + j]);
+            putchar(']');
+        }
+    }
+    puts("]}");
+    return ferror(stdout) || fflush(stdout);
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "--sweep")) {
+        if (argc == 2) return sweep(false);
+        if (argc == 3 && !strcmp(argv[2], "--states")) return sweep(true);
+    }
     interactive = argc == 2 && !strcmp(argv[1], "--play");
     if (!interactive && (argc != 2 || strcmp(argv[1], "--replay") || isatty(STDOUT_FILENO))) {
-        fputs("Use --play in Ghostty or Kitty, or redirect --replay to a BGRA file.\n", stderr);
+        fputs("Use --play in Ghostty or Kitty, --sweep [--states] for jump timings, or redirect --replay to a BGRA file.\n", stderr);
         return 2;
     }
     if ((uintptr_t)atlas_end - (uintptr_t)palette != 4 * RP_RASTER_COLORS + RP_RASTER_TEXELS) return 1;
