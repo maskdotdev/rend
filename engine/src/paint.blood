@@ -149,7 +149,7 @@ pub fn wash(mut dst: [u32], dst_width: u32, x: i32, y: i32, w: u32, h: u32, colo
     if across.len == 0 || down.len == 0 || color == 0 { return true }
     for row in down.at..down.at + down.len {
         let at = row * dst_width.to_u64() + across.at
-        wash_row(mut dst[at..at + across.len], color)
+        wash_span(mut dst[at..at + across.len], color)
     }
     true
 }
@@ -266,9 +266,15 @@ priv fn blend(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> simd<u3
     if opacity == 255 { over(color, under) } else { fade_over(color, under, opacity) }
 }
 
-priv fn wash_row(mut dst: [u32], color: u32) {
+/// Blend a single color across an already clipped span. Empty spans
+/// and transparent black leave the destination alone.
+pub fn wash_span(mut dst: [u32], color: u32) {
+    if color == 0 { return }
     if color >= OPAQUE {
-        for pixel in mut dst { pixel = color }
+        let v = std.simd.u32x4.splat(color)
+        let whole = dst.len() - dst.len() % 4
+        for i in 0..whole / 4 { v.store_slice(mut dst, i * 4) }
+        for i in whole..dst.len() { dst[i] = color }
         return
     }
     let a = color >> 24

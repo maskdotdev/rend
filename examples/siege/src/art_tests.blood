@@ -132,3 +132,26 @@ test "fixed-size formation sprites require a matching square in the row table" {
     assert prepare_art(mut data, 0) == 0
     assert data == before
 }
+
+test "a clipped panel can switch between mixed, clear and constant spans without losing opacity" {
+    // One pixel, 31 translucent, two pixels, 20 clear, 19 opaque, one pixel.
+    let stream = [0xf81e0001u32, 0x00030002, 0xf8130001, 0xf8120000, 0x00020003]
+    let palette = [0u32, 0xffdc5789, 0x80312c68, 0xff356599]
+    let source: [u32; 74] = [0; 74]
+    source[0] = palette[1]
+    for i in 1..32u64 { source[i] = palette[2] }
+    source[32] = palette[3]
+    source[33] = palette[1]
+    for i in 54..73u64 { source[i] = palette[3] }
+    source[73] = palette[2]
+    for opacity in [88u32, 255] {
+        for left in [0u64, 1, 15, 16, 17, 27, 32, 34, 38, 51, 54, 60, 72, 73] {
+            let expected: [u32; 74] = [0xff142836; 74]
+            let actual = expected
+            let line: [u32; 74] = [0xffffffff; 74]
+            assert rend.blit_span(source[left..], mut expected[left..], opacity)
+            blend_line(stream, 0, palette, left, opacity, mut line[left..], mut actual[left..])
+            assert actual == expected
+        }
+    }
+}

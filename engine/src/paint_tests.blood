@@ -469,3 +469,17 @@ test "solid tint recolors the mask while an invalid tint or layout cannot write"
     assert !rend.blit_tinted(src, 4, mut dst, 3, 0, 0, 0)
     assert before == dst
 }
+
+test "washing a clipped span covers its exact bounds, including the scalar tail" {
+    verify.property(seed: 562, trials: 600) { mut t =>
+        let to = screen(80, 1)
+        let roll = noise(t.uint_span(0, 1000000))
+        let color = match t.pick(4) { 0 => roll | BLACK, 1 => roll, 2 => CLEAR, _ => premultiplied(roll) }
+        let left = t.uint_span(0, 12)
+        let width = t.uint_span(0, 65)
+        let one = Image { words: [color for _ in 0..width], width: width.to_u32() }
+        let expected = model(one, Draw { w: width.to_u32(), h: 1, x: left.to_i32() }, to)
+        rend.wash_span(mut to.words[left..left + width], color)
+        to.words == expected
+    }
+}

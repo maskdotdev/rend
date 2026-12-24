@@ -179,7 +179,8 @@ priv fn stamp_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
 
 // A single palette index, a short repeat of a common index, or a long run
 // followed by its index. Stop as soon as the requested part of the row ends.
-priv fn expand_line(stream: [u32], begin: u64, palette: [u32], left: u64, mut line: [u32]) {
+priv fn blend_line(stream: [u32], begin: u64, palette: [u32], left: u64,
+    opacity: u32, mut line: [u32], mut dst: [u32]) {
     let x: u64 = 0
     let i = begin
     while x < left {
@@ -191,6 +192,7 @@ priv fn expand_line(stream: [u32], begin: u64, palette: [u32], left: u64, mut li
     }
     let first = left - x
     let at: u64 = 0
+    let pending: u64 = 0
     while at < line.len() {
         let code = token(stream, i)
         i += 1
@@ -207,9 +209,22 @@ priv fn expand_line(stream: [u32], begin: u64, palette: [u32], left: u64, mut li
             }
             let ink = palette[id.to_u64()]
             let end = std.num.min(line.len(), at + n)
-            for k in at..end { line[k] = ink }
+            // A solid stretch of at least one SIMD batch can bypass the
+            // scratch line. Flush the mixed pixels before drawing the run.
+            if end - at >= 16 && (ink == 0 || opacity == 255) {
+                if pending != at {
+                    let _ = rend.blit_span(line[pending..at], mut dst[pending..at], opacity)
+                }
+                if ink != 0 { rend.wash_span(mut dst[at..end], ink) }
+                pending = end
+            } else {
+                for k in at..end { line[k] = ink }
+            }
             at = end
         }
+    }
+    if pending < at {
+        let _ = rend.blit_span(line[pending..at], mut dst[pending..at], opacity)
     }
 }
 
@@ -236,8 +251,7 @@ fn overlay(art: [u32], sx: u32, sy: u32, w: u32, h: u32,
             offset += (entry >> 20).to_u64()
             from -= HUD_SPLIT
         }
-        expand_line(runs, offset, art[start..end], from, mut line[..n])
         let at = (y + row).to_u64() * 1536 + (x + left).to_u64()
-        let _ = rend.blit_span(line[..n], mut dst[at..at + n], opacity)
+        blend_line(runs, offset, art[start..end], from, opacity, mut line[..n], mut dst[at..at + n])
     }
 }
