@@ -206,7 +206,22 @@ Neither run needed a retry for a busy surface. Chromium 151 and WebKit 26.5 matc
 
 The field used 968,844 bytes on disk and 1,509,168 in memory. The independent reader measured 39.06 dB RGB PSNR and 0.9931 average SSIM on the terrain. All 1,572,864 foreground pixels matched the source sheet. For a comparison within the original 1,000-fighter ruleset, the field at `675cbcf` used 11,599,872 decoded bytes. At `9bb412d` it used 1,783,700. The saved battle states at ticks 0, 60, 300, 600, 1,800 and 3,600 were byte-identical across those two builds.
 
-In a separate headless run at `78007d7`, 15 workers defended seeds 1 through 10,000 in 550.33 seconds of elapsed worker time. The commander held all 10,000 gates. With no orders, only seeds 131 and 6530 survived. These are simulation results. The workers never created a window or loaded the field.
+In two headless runs, 15 workers defended seeds 1 through 10,000 in 550.33 seconds (`78007d7`) and 421.75 seconds (`1e06038`) of elapsed worker time. Both produced the same checksum over the results. The second run advanced 36 million ticks at an aggregate 1,423 times real time. The machine was shared. The faster run used more CPU seconds, so the elapsed difference alone cannot establish an improvement in the code. The commander held all 10,000 gates. With no orders, only seeds 131 and 6530 survived. The workers never created a window or loaded the field.
+
+### Browser memory beyond WebAssembly
+
+Blood paints the entire picture before the browser receives it. On the first 2D context request, the [player](../platform/web/siege.mjs) now sets `willReadFrequently` to ask for a canvas suited to CPU access. The game still only writes pixels. To try the browser's original choice, append `?canvas=auto` to the page URL before any `#` fragment and reload. The one-spell drill has its own canvas.
+
+We tested this change in isolation on the `e088afb` showcase. Each row compares a complete one-minute tour with the original context against a separate tour with the hint. Both produced the same final battle and pixels. The hint reduced memory use and preserved the average rate on this Mac. The slowest 1% of Chromium writes were slightly farther apart.
+
+| Browser | Mode | Original MiB | With hint, MiB | Writes/s, both | p99 interval in ms, original / hint |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Chromium 151 | Normal | 366.7 | 323.8 | 60 | 20.0 / 20.2 |
+| Chromium 151 | Smooth | 367.5 | 315.9 | 120 | 10.6 / 11.3 |
+| WebKit 26.5 | Normal | 257.1 | 216.9 | 30 | 36 / 36 |
+| WebKit 26.5 | Smooth | 261.1 | 221.8 | 30 | 37 / 36 |
+
+These are means of the summed macOS physical footprints of the test browser, page, graphics and helper processes. Samples were taken roughly every 800 ms from seconds 3 through 58 in a focused 1,152 × 720 window with device scale 1. The canvas stayed at 1,536 × 864. Even an empty page in a fresh browser averaged 218.5 MiB in Chromium and 69.6 MiB in WebKit in a separate two-pass check. Shared resources affect process accounting. The measurements cannot predict the marginal cost of a tab in an existing browser or the results on a phone.
 
 ### Repeat the checks
 
