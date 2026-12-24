@@ -1,6 +1,7 @@
 // Count real canvas submissions in an unmodified export. The page owns its
 // display clock. This probe never asks the browser to run an extra frame.
 import assert from "node:assert/strict"
+import { spawnSync } from "node:child_process"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -13,7 +14,40 @@ export function browserType(name) {
   return require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))[name]
 }
 
+// NSProcessInfo reads the effective mode, even if the laptop is plugged in.
+// A missing or restricted probe must not turn into a report that it is off.
+function lowPowerMode() {
+  if (process.platform !== "darwin") return null
+  const read = 'ObjC.import("Foundation"); $.NSProcessInfo.processInfo.isLowPowerModeEnabled'
+  const result = spawnSync("/usr/bin/osascript", ["-l", "JavaScript", "-e", read], { encoding: "utf8" })
+  const value = result.status === 0 && result.stdout.trim()
+  return value === "true" ? true : value === "false" ? false : null
+}
+
+// A focused, empty top-level document isolates the animation clock from both
+// Wasm and canvas work. Reject a run even if focus was restored before its end.
+async function refreshRate(page) {
+  const hz = await page.evaluate(() => new Promise(resolve => {
+    const lost = () => resolve(0)
+    window.addEventListener("blur", lost, { once: true })
+    document.addEventListener("visibilitychange", lost, { once: true })
+    if (!document.hasFocus() || document.hidden) return lost()
+    let n = 0
+    requestAnimationFrame(start => {
+      function count(now) {
+        n++
+        if (now - start >= 2000) resolve(n * 1000 / (now - start))
+        else requestAnimationFrame(count)
+      }
+      requestAnimationFrame(count)
+    })
+  }))
+  assert.ok(hz > 0, "The browser needs a visible, focused window to measure its animation clock")
+  return round(hz)
+}
+
 export async function measureBrowser(name, ready, tour, reference, startSmooth) {
+  const low_power_mode = lowPowerMode()
   const browser = await browserType(name).launch({ headless: false })
   try {
     const p = await browser.newPage(pageOptions)
@@ -22,6 +56,9 @@ export async function measureBrowser(name, ready, tour, reference, startSmooth) 
     p.on("request", r => { if (r.url().startsWith("http")) errors.push(r.url()) })
     await p.bringToFront()
     await p.mouse.move(1, 1)
+    assert.equal(p.url(), "about:blank")
+    const result = { name, version: browser.version(), low_power_mode, blank_refresh_hz: await refreshRate(p) }
+    if (!ready) return result
     await p.addInitScript(observe)
     const open = async path => {
       await p.goto(pathToFileURL(path).href)
@@ -31,20 +68,8 @@ export async function measureBrowser(name, ready, tour, reference, startSmooth) 
         "The game needs a visible, focused window")
     }
     await open(ready)
-    // Measure callback pacing separately while the game is idle.
-    const idle = await p.evaluate(() => new Promise(resolve => {
-      let n = 0
-      requestAnimationFrame(start => {
-        function count(now) {
-          n++
-          if (now - start >= 1500) resolve(n * 1000 / (now - start))
-          else requestAnimationFrame(count)
-        }
-        requestAnimationFrame(count)
-      })
-    }))
+    result.idle_refresh_hz = await refreshRate(p)
     assert.ok(!await p.evaluate(() => window.interrupted), "The window lost focus during the idle measurement")
-    const result = { name, version: browser.version(), idle_refresh_hz: round(idle) }
     // Grand Siege starts in smooth mode. Avoid accidentally timing a 60 Hz
     // run after switching off the half steps.
     const grand = await p.evaluate(() => window.battle()[0] === 3)

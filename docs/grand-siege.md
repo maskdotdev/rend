@@ -127,6 +127,19 @@ On macOS, add `--footprint` to either browser command to measure the entire brow
 
 The last two commands verify a saved tour of the reference seed. Both browsers must play the extracted game offline and reproduce the entire checkpoint sequence.
 
+### Why did WebKit run at 30 Hz?
+
+Check how often the browser calls `requestAnimationFrame` on a blank page. These commands need the Playwright browsers and foreground focus. They run without a build, a game or a canvas.
+
+```sh
+node benchmarks/siege/measure.mjs --clock --browser webkit
+node benchmarks/siege/measure.mjs --clock --browser chromium
+```
+
+With macOS Low Power Mode active, the same Mac measured 30.005 Hz in WebKit 26.5 and 120 Hz in Chromium 151. WebKit delivered the same rate on the empty page, on the title screen and in the battle. Its [page scheduler](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/Page.cpp) treats Low Power Mode as a reason to throttle updates. [WebKit tests animation callbacks in that mode](https://github.com/WebKit/WebKit/blob/main/LayoutTests/fast/animation/request-animation-frame-throttling-lowPowerMode.html).
+
+The full browser benchmark records `blank_refresh_hz`, `idle_refresh_hz`, game submissions and the Mac's effective `low_power_mode` (null if unavailable). A blank page isolates the browser limit. A separate run with Low Power Mode off would isolate its contribution. Plugging in can leave that setting active. Rend keeps advancing the battle at 60 ticks per second even when the browser provides only 30 drawing opportunities.
+
 ## Memory per game
 
 | Component | Allocation |

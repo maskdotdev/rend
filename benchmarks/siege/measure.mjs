@@ -11,18 +11,24 @@ import { parseArgs } from "node:util"
 import { compile, demoPage, paths, run } from "../../tools/siege/build.mjs"
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  browser: { type: "string" }, footprint: { type: "boolean" }, help: { type: "boolean" },
+  browser: { type: "string" }, clock: { type: "boolean" }, footprint: { type: "boolean" }, help: { type: "boolean" },
 } })
-const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit [--footprint]]"
+const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit [--footprint]]" +
+  "\n       node benchmarks/siege/measure.mjs --clock --browser chromium|webkit"
 if (values.help) {
   console.log(usage + "\nRUN_DIR is the output of ./tools/check-siege (--legion | --grand) --live --full." +
+    "\n--clock measures a focused blank page without loading a game." +
     "\nOn macOS, --footprint samples a dedicated browser during a blank launch and during the smooth tour.")
   process.exit(0)
 }
-if (positionals.length !== 1 || (values.footprint && !values.browser) ||
-    (values.browser !== undefined && !["chromium", "webkit"].includes(values.browser))) {
-  throw new Error(usage)
+if (values.browser !== undefined && !["chromium", "webkit"].includes(values.browser)) throw new Error(usage)
+if (values.clock) {
+  if (positionals.length || values.footprint || !values.browser) throw new Error(usage)
+  const { measureBrowser } = await import("./visible.mjs")
+  console.log(JSON.stringify(await measureBrowser(values.browser)))
+  process.exit(0)
 }
+if (positionals.length !== 1 || (values.footprint && !values.browser)) throw new Error(usage)
 const folder = resolve(positionals[0])
 const proof = JSON.parse(readFileSync(join(folder, "summary.json"), "utf8"))
 const grand = proof.fighters === 100000
