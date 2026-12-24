@@ -146,3 +146,44 @@ test "even a whole roster in one cell cannot corrupt the rotating target" {
     assert field[cell] & 16383 == 3993
     assert field[cell + L_SIDE] & 16383 == 9993
 }
+
+test "all 2,097,152 timer combinations count down independently" {
+    for recovery in 0..256u32 {
+        for effect in 0..512u32 {
+            for flash in 0..16u32 {
+                // Keep all bits outside the three counters set to check for borrowing.
+                let body = 0xe00000ff | (recovery << 8) | (effect << 16) | (flash << 25)
+                let after = legion_countdown(body)
+                assert (after & 0xe00000ff) == 0xe00000ff
+                assert ((after >> 8) & 255) == std.num.max(1, recovery) - 1
+                assert ltime(after) == std.num.max(1, effect) - 1
+                assert lhit(after) == std.num.max(1, flash) - 1
+            }
+        }
+    }
+}
+
+test "a last rally arrow and overlapping fire and ice respect the order of effects" {
+    let s = legion_world(1234)
+    let field: [u32; 8064] = [0; 8064]
+    let a = soldier(0)
+    let b = soldier(LEGION_GUARDS)
+    s[a] = legion_position(660 * 32, 400 * 32)
+    s[b] = legion_position(690 * 32, 400 * 32)
+    s[a + 1] = legion_condition(1, 70, 0, 1, 0)
+    s[a + 2] = LEGION_STILL | (1 << 14) | LEGION_GUARDS.to_u32()
+    s[b + 1] = legion_condition(5, 100, 7, 0, 0)
+    // The last outgoing arrow gets the 50% bonus. The subsequent rest is full length.
+    legion_act(mut s, field, 0, false, false, false)
+    assert s[a + 1] == legion_condition(1, 70, 98, 0, 0)
+    assert s[b + 1] == legion_condition(5, 90, 7, 0, HIT_TICKS)
+    s[FROST_X] = 690
+    s[FROST_Y] = 400
+    s[FIRE_X] = 690
+    s[FIRE_Y] = 400
+    // The first pulse freezes the target. The next pulse does double damage.
+    legion_act(mut s, field, LEGION_GUARDS, true, true, false)
+    assert s[b + 1] == legion_condition(5, 86, 6, 30, HIT_TICKS)
+    legion_act(mut s, field, LEGION_GUARDS, true, false, false)
+    assert s[b + 1] == legion_condition(5, 78, 5, 29, HIT_TICKS)
+}

@@ -123,6 +123,7 @@ priv fn legion_cell(p: u32) -> u64 {
 @overflow(wrap)
 priv fn muster(s: [u32], mut field: [u32]) {
     for cell in mut field { cell = 0 }
+    let tick = s[TICK]
     for i in 0..LEGION_SIZE {
         let u = soldier(i)
         if lhp(s[u + 1]) == 0 { continue }
@@ -136,7 +137,8 @@ priv fn muster(s: [u32], mut field: [u32]) {
         let ne = right * top
         let se = right * bottom
         let nw = field[c] + ((top << 2) - ne)
-        let keep = (nw & 16383) != 0 && ((i.to_u32() + s[TICK]) & 7) != 0
+        let rotate = ((i.to_u32() + tick) & 7) == 0
+        let keep = !rotate && (nw & 16383) != 0
         field[c] = if keep { nw } else { (nw & 0xffffc000) | (i.to_u32() + 1) }
         field[c + 1] += ne
         field[c + L_WIDTH] += (bottom << 2) - se
@@ -353,74 +355,81 @@ priv fn legion_strike(mut s: [u32], u: u64, body: u32, order: u32) {
     }
 }
 
+// The countdowns occupy disjoint fields. Only a running timer pays
+// one unit, so subtracting all three at once cannot borrow across fields.
 @inline(always)
-priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool, turn: u32) {
+priv fn legion_countdown(body: u32) -> u32 {
+    let rest: u32 = if body & 0xff00 != 0 { 1 << 8 } else { 0 }
+    let time: u32 = if ltime(body) != 0 { 1 << 16 } else { 0 }
+    let hit: u32 = if lhit(body) != 0 { 1 << 25 } else { 0 }
+    body - (rest | time | hit)
+}
+
+@inline(always)
+priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool, think: bool) {
     let u = soldier(i)
-    let body = s[u + 1]
+    let original = s[u + 1]
+    let body = legion_countdown(original)
     let kind = lkind(body)
-    let wait = (body >> 8) & 255
-    let time = ltime(body)
-    let hit = lhit(body)
-    if hit > 0 { hit -= 1 }
-    if wait > 0 { wait -= 1 }
-    if time > 0 { time -= 1 }
     if lhp(body) == 0 {
-        if wait == 0 {
+        if (body & 0xff00) == 0 {
             let roll = battle_dice(s, i, s[TICK])
             let x = if i < LEGION_GUARDS { 182 + roll % 9 } else { 1507 - roll % 9 }
             let y = 145 + (roll >> 8) % 568
             s[u] = legion_position(x.to_i32() * 32, y.to_i32() * 32)
-            s[u + 1] = legion_condition(kind, CLASS_HEALTH[kind], 9, 0, 0)
-        } else {
-            s[u + 1] = legion_condition(kind, 0, wait, 0, hit)
-        }
+            body = legion_condition(kind, CLASS_HEALTH[kind], 9, 0, 0)
+        } else { body &= 0xfe00ffff }
+        s[u + 1] = body
         return
     }
     let order = s[u + 2]
     if i >= LEGION_GUARDS {
-        if ice && legion_inside(s, s[u], SPELL_FROST) { time = 30 }
-        if fire && legion_inside(s, s[u], SPELL_FIRE) {
-            legion_hit(mut s, i, 4)
-            body = s[u + 1]
-            if lhp(body) == 0 { return }
-            hit = lhit(body)
+        if ice && legion_inside(s, s[u], SPELL_FROST) {
+            body = (body & 0xfe00ffff) | (30 << 16)
         }
-        if time > 0 {
-            s[u + 1] = legion_condition(kind, lhp(body), wait, time, hit)
+        if fire && legion_inside(s, s[u], SPELL_FIRE) {
+            // The hit sees the condition at the start of this tick. Keep
+            // its HP and flash and the two timers we have just advanced.
+            legion_hit(mut s, i, 4)
+            if lhp(s[u + 1]) == 0 { return }
+            let damage_mask: u32 = 255 | (15 << 25)
+            body = (body & (0xffffffff ^ damage_mask)) | (s[u + 1] & damage_mask)
+        }
+        if ltime(body) > 0 {
+            s[u + 1] = body
             return
         }
     }
+    // Melee lands with ten ticks left and ranged shots leave on the last
+    // tick. A guard may use the final tick of rally before it expires.
     let swing = lswing(order)
-    if swing > 0 {
-        swing -= 1
+    if swing == 1 || swing == 10 {
         let ranged = kind == 1 || kind == 2 || kind == 4
-        if swing == (if ranged { 0 } else { 9 }) {
-            legion_strike(mut s, u, body, order)
-        }
-        if swing == 0 {
+        if swing == (if ranged { 1 } else { 10 }) { legion_strike(mut s, u, original, order) }
+        if swing == 1 {
             let base = LEGION_REST[kind]
-            wait = if kind < 3 && time > 0 { base / 2 } else { base }
+            let rest = if kind < 3 && ltime(body) > 0 { base / 2 } else { base }
+            body = (body & 0xffff00ff) | (rest << 8)
         }
-        order -= 1 << 14
     }
-    if i.to_u32() % 6 == turn {
+    order -= if swing != 0 { 1 << 14 } else { 0 }
+    if think {
         let roll = battle_dice(s, i, s[TICK])
         // A skitterer can don armor and sprint through the ranks. This
         // becomes more likely every 7.5 seconds. Frost exposes it to arrows.
-        if kind == 3 && lx(s[u]) < 895 && swing == 0 && (order & LEGION_PHASE) == 0 {
+        if kind == 3 && lx(s[u]) < 895 && lswing(order) == 0 && (order & LEGION_PHASE) == 0 {
             if roll % 12000 < 1 + s[TICK] / 450 {
                 order |= LEGION_PHASE
-                body = (body & 0xffffff00) | 180
-                wait = 0
+                body = (body & 0xffff0000) | 180
             }
         }
-        order = legion_think(s, field, i, legion_condition(kind, lhp(body), wait, time, hit), order, roll)
+        order = legion_think(s, field, i, body, order, roll)
     }
     let p = s[u]
     let x = (p & 65535).to_i32() + lvx(order) * 2
     let y = (p >> 16).to_i32() + lvy(order) * 2
     s[u] = legion_position(x, y)
-    s[u + 1] = legion_condition(kind, lhp(body), wait, time, hit)
+    s[u + 1] = body
     s[u + 2] = order
 }
 
@@ -432,10 +441,19 @@ fn legion_march(ticks: u32, mut s: [u32]) requires s.len() == LEGION_WORDS {
         muster(s, mut field)
         let fire = s[FIRE_LEFT] % 15 == 1
         let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
-        // Keep ID order and specialize away enemy-only spells for the guards.
-        let turn = s[TICK] % 6
-        for i in 0..LEGION_GUARDS { legion_act(mut s, field, i, false, false, turn) }
-        for i in LEGION_GUARDS..LEGION_SIZE { legion_act(mut s, field, i, fire, ice, turn) }
+        // Keep ID order. Every sixth soldier chooses a new heading, even
+        // across the boundary between guards and invaders.
+        let next_thinker = (s[TICK] % 6).to_u64()
+        for i in 0..LEGION_GUARDS {
+            let think = i == next_thinker
+            if think { next_thinker += 6 }
+            legion_act(mut s, field, i, false, false, think)
+        }
+        for i in LEGION_GUARDS..LEGION_SIZE {
+            let think = i == next_thinker
+            if think { next_thinker += 6 }
+            legion_act(mut s, field, i, fire, ice, think)
+        }
         s[PHASE] = siege_verdict(s)
     }
 }
