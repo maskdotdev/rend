@@ -18,9 +18,12 @@ function sprites(sheet, legion) {
       let left = 0, end = 32
       while (end && !sheet[start + end - 1]) end--
       while (left < end && !sheet[start + left]) left++
-      // FLD2 pays for a thin transparent margin here. The inner squares
-      // can be stamped as contiguous squares with no per-row offsets.
-      if (legion && sprite >= 30 && sprite < 102) {
+      // FLD2 keeps both sizes of fighters as tightly packed squares to
+      // read four pixels at a time. The other effects still trim each row.
+      if (legion && sprite < 30) {
+        left = 0
+        end = 32
+      } else if (legion && sprite < 102) {
         const inset = (sprite - 30) % 18 >= 14 ? 8 : 10
         const active = y >= inset && y < 32 - inset
         if (end && (!active || left < inset || end > 32 - inset)) throw new Error("Miniature exceeds tile")

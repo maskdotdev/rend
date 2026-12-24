@@ -45,7 +45,9 @@ priv fn valid_field(data: [u32]) -> bool {
         let desc = data[i]
         let n = (desc >> 5) & 63
         if (desc & 31) + n > 32 || (desc >> 11).to_u64() != used { return false }
-        if data[0] == FIELD_LEGIONS && i >= stamps + 30 * 32 && i < stamps + 102 * 32 {
+        if data[0] == FIELD_LEGIONS && i < stamps + 30 * 32 {
+            if (desc & 2047) != 32 << 5 { return false }
+        } else if data[0] == FIELD_LEGIONS && i < stamps + 102 * 32 {
             let y = (i - stamps) % 32
             let middle = data[i - y + 16] & 2047
             if middle != (12 << 5) + 10 && middle != (16 << 5) + 8 { return false }

@@ -122,7 +122,12 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
             let y = row.to_i32() - 32 - rise
             if cam.scale == 3 {
                 let frame = kind * 5 + fighter_pose(kind.to_u64(), swing)
-                sprite_rows(art, frame, 0, 32, 0, x, y, opacity, mut view)
+                let first = SPRITE_PIXELS + frame.to_u64() * 1024
+                if opacity == 255 && x >= 0 && y >= 0 && x <= 1504 && y <= rows_visible - 32 {
+                    let _ = rend.blit_tile(art[first..first + 1024], 32, mut view, STAGE_W, x.to_u32(), y.to_u32())
+                } else {
+                    sprite_rows(art, frame, 0, 32, 0, x, y, opacity, mut view)
+                }
                 if style != STYLE_PLAIN {
                     let aura = if style == STYLE_FROST { SPARK_BLUE } else if phased { SPARK_EMBER } else { SPARK_GOLD }
                     draw_spark(art, mut view, aura, px, y + top + 10, if style == STYLE_FLASH { 240 } else { 132 })
