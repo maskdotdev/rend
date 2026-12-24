@@ -179,3 +179,18 @@ test "the fire vortex stays inside its source radii and clips at every age" {
     fire_vortex(art, mut frame, 768, 432, 90, 3)
     assert frame == end
 }
+
+@tag("campaign")
+test "the palette shader preserves every highlight step, including rounding ties" {
+    // Test both sides of every possible rounding boundary in each lane.
+    for i in 0..2040u32 {
+        let x = i * 256
+        let input = [x, x + 127, x + 128, x + 255]
+        let result = shade_four(std.simd.u32x4.from_array(input)).to_array()
+        for j in 0..4u64 {
+            let c = (input[j] + 128) / 256
+            let expected = if c <= 192 { c } else { std.num.min(192 + (c - 192) / 4, 240) }
+            assert result[j] == expected
+        }
+    }
+}

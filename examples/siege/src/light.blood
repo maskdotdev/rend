@@ -58,13 +58,6 @@ priv fn light_flame(t: u32) -> i32 {
     (196 + ((light_wave(t * 97) * 36 + light_wave(t * 59) * 24) >> 10)).to_i32()
 }
 
-/// Rounds from 8 fractional bits, with a soft shoulder that leaves headroom for units and particles.
-priv fn light_tone(v: u32) -> u32 {
-    let c = (v + 128) >> 8
-    if c <= 192 { return c }
-    std.num.min(192 + (c - 192) / 4, 240)
-}
-
 fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
     let tick = std.num.min(s[TICK], DURATION)
     let px = std.num.clamp(x, 0, STAGE_W.to_i32())
@@ -125,16 +118,39 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
     let glow_0 = if bgra { glow_b } else { glow_r }
     let glow_2 = if bgra { glow_r } else { glow_b }
     let luma_0 = if bgra { 29u32 } else { 77u32 }
-    for i in 0..16u64 {
-        let c = source[i]
-        let c0 = c & 255
-        let c1 = (c >> 8) & 255
-        let c2 = (c >> 16) & 255
-        let luma = (c0 * luma_0 + c1 * 150 + c2 * (106 - luma_0)) >> 8
-        let d0 = light_tone(c0 * gain_0 + luma * glow_0)
-        let d1 = light_tone(c1 * green + luma * glow_g)
-        let d2 = light_tone(c2 * gain_2 + luma * glow_2)
-        dest[i] = 0xff000000 | (d2 << 16) | (d1 << 8) | d0
+    shade_palette(source, mut dest, [gain_0, green, gain_2], [glow_0, glow_g, glow_2], luma_0)
+}
+
+// Eight fractional bits. Above 192 compress highlights by four before
+// capping at 240. The two straight lines meet at 192, so min works for
+// the whole range. Each input is bounded by 2 * 255 * 1023.
+@inline(always)
+@overflow(wrap)
+fn shade_four(input: simd<u32, 4>) -> simd<u32, 4> {
+    let c = (input + std.simd.u32x4.splat(128)) >> std.simd.u32x4.splat(8)
+    let top = (c >> std.simd.u32x4.splat(2)) + std.simd.u32x4.splat(144)
+    c.min(top).min(std.simd.u32x4.splat(240))
+}
+
+// Four colors per pass, with the same luma calculation in both channel orders.
+@inline(always)
+@overflow(wrap)
+priv fn shade_palette(source: [u32], mut dest: [u32], gain: [u32; 3], glow: [u32; 3], luma_0: u32) {
+    let mask = std.simd.u32x4.splat(255)
+    let eight = std.simd.u32x4.splat(8)
+    let sixteen = std.simd.u32x4.splat(16)
+    for j in 0..4u64 {
+        let c = std.simd.u32x4.load_slice(source, j * 4)
+        let c0 = c & mask
+        let c1 = (c >> eight) & mask
+        let c2 = (c >> sixteen) & mask
+        let luma = (c0 * std.simd.u32x4.splat(luma_0) + c1 * std.simd.u32x4.splat(150)
+            + c2 * std.simd.u32x4.splat(106 - luma_0)) >> eight
+        let d0 = shade_four(c0 * std.simd.u32x4.splat(gain[0]) + luma * std.simd.u32x4.splat(glow[0]))
+        let d1 = shade_four(c1 * std.simd.u32x4.splat(gain[1]) + luma * std.simd.u32x4.splat(glow[1]))
+        let d2 = shade_four(c2 * std.simd.u32x4.splat(gain[2]) + luma * std.simd.u32x4.splat(glow[2]))
+        let out = std.simd.u32x4.splat(0xff000000) | (d2 << sixteen) | (d1 << eight) | d0
+        out.store_slice(mut dest, j * 4)
     }
 }
 

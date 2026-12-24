@@ -126,6 +126,7 @@ priv fn index_controls(mut art: [u32], rows: u64) {
 /// Sixteen colors and two index words per scanline of each 16 × 16 tile.
 /// Expand straight into the destination. Nothing is retained between frames.
 fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
+    let legion = is_legion(s)
     let shades: [u32; 16] = [0; 16]
     let bgra = (art[0] & FIELD_BGRA) != 0
     let indices = art[2].to_u64() + art[3].to_u64()
@@ -134,22 +135,27 @@ fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
             let tile = row * 96 + col
             let first = GROUND_COLORS + tile * 16
             let source = art[first..first + 16]
-            if is_legion(s) {
+            if legion {
                 light_palette(s, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
             }
-            let palette = if is_legion(s) { shades[..] } else { source }
+            let palette = if legion { shades[..] } else { source }
             for j in 0..16u64 {
                 let line = indices + tile * 32 + j * 2
                 let dest = (row * 16 + j) * 1536 + col * 16
                 for half in 0..2u64 {
                     let code = art[line + half]
-                    for k in 0..8u64 {
-                        pixels[dest + half * 8 + k] = palette[((code >> (4 * k.to_u32())) & 15).to_u64()]
-                    }
+                    four_pixels(palette, code).store_slice(mut pixels, dest + half * 8)
+                    four_pixels(palette, code >> 16).store_slice(mut pixels, dest + half * 8 + 4)
                 }
             }
         }
     }
+}
+
+@inline(always)
+priv fn four_pixels(palette: [u32], packed: u32) -> simd<u32, 4> {
+    std.simd.u32x4.from_array([palette[(packed & 15).to_u64()], palette[((packed >> 4) & 15).to_u64()],
+        palette[((packed >> 8) & 15).to_u64()], palette[((packed >> 12) & 15).to_u64()]])
 }
 
 /// The original sprite is 32 × 32. A rising fighter draws only its first
