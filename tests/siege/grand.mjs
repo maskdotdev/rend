@@ -146,6 +146,13 @@ function paced(dir, prove) {
   assert.equal(r.ticks, 3600)
   assert.deepEqual(r.captured_ticks, [])
   assert.ok(r.frames_committed <= 7201 && r.frames_committed + r.busy_retries <= r.refreshes)
+  const wait = r.surface_wait
+  assert.ok(r.busy_retries <= wait.attempts && wait.attempts <= r.frames_committed + r.busy_retries)
+  assert.ok(0 <= wait.longest_retry_streak && wait.longest_retry_streak <= r.busy_retries)
+  assert.equal(wait.longest_retry_streak > 0, r.busy_retries > 0)
+  assert.ok(0 <= wait.abandoned_ms && wait.abandoned_ms <= wait.total_ms)
+  assert.ok(0 <= wait.max_ms && wait.max_ms <= wait.total_ms)
+  assert.ok(0 <= r.commits_past_target && r.commits_past_target <= r.frames_committed)
   assert.equal(r.steps.interval.samples, r.frames_committed - 1)
   assert.equal(r.steps.work.samples, r.frames_committed)
   assert.ok(Math.abs(r.steps.interval.total_ms - r.wall_ms) < 0.001)
@@ -153,6 +160,8 @@ function paced(dir, prove) {
   const rate = 1000 * (r.frames_committed - 1) / r.wall_ms
   console.log(rate.toFixed(3) + " unique frame submissions/s, " + (7201 - r.frames_committed) +
     " missed half steps, " + (r.peak_physical_footprint_bytes / MiB).toFixed(3) + " MiB peak.")
+  console.log(wait.attempts + " surface waits (" + wait.total_ms.toFixed(2) + " ms), " +
+    r.busy_retries + " retries, " + r.commits_past_target + " commits past the display link target.")
   return { ...r, submitted_per_second: rate, missed_half_steps: 7201 - r.frames_committed }
 }
 

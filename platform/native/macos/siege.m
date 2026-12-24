@@ -105,6 +105,11 @@ static bool full_battle, realtime;
 static unsigned early_reuse, allocations;
 #ifdef SIEGE_GRAND
 static unsigned banded_frames;
+// A failed attempt has no draw or commit sample. Count those waits too.
+static struct {
+    unsigned attempts, longest_streak, past_target;
+    uint64_t total, abandoned, longest;
+} pressure;
 static bool control_test;
 #endif
 static uint64_t started_at, first_picture;
@@ -438,13 +443,27 @@ static bool present(void) {
     bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
     unsigned index = next_surface();
 #ifdef SIEGE_GRAND
-    // The compositor sometimes releases a surface right at the display
-    // boundary. Give it up to 1 ms past that boundary, capped even on a
-    // slow display. A fourth surface would cost another 5 MiB.
-    CFTimeInterval until = MIN(deadline + 0.001, CACurrentMediaTime() + 0.0045);
-    while (index == SURFACES && CACurrentMediaTime() < until) {
-        usleep(100);
-        index = next_surface();
+    // A fourth picture would cost 5 MiB. If all three are busy, give
+    // the compositor a bounded chance to return one before skipping.
+    if (index == SURFACES) {
+#ifdef SIEGE_PROOF
+        uint64_t start = uptime();
+#endif
+        CFTimeInterval until = MIN(deadline + 0.001, CACurrentMediaTime() + 0.0045);
+        while (index == SURFACES && CACurrentMediaTime() < until) {
+            usleep(100);
+            index = next_surface();
+        }
+#ifdef SIEGE_PROOF
+        uint64_t elapsed = uptime() - start;
+        pressure.attempts++;
+        pressure.total += elapsed;
+        pressure.longest = MAX(pressure.longest, elapsed);
+        if (index == SURFACES) {
+            pressure.abandoned += elapsed;
+            pressure.longest_streak = MAX(pressure.longest_streak, busy + 1);
+        }
+#endif
     }
 #endif
     // Keep the three-surface pool stable while moving. Releasing and
@@ -1072,6 +1091,12 @@ static void finish_proof(uint64_t end) {
 #ifdef SIEGE_GRAND
         @"history_storage": snapshots ? @"temporary_file" : @"seed",
         @"banded_frames": @(banded_frames),
+        @"surface_wait": @{
+            @"attempts": @(pressure.attempts), @"longest_retry_streak": @(pressure.longest_streak),
+            @"total_ms": @(pressure.total / 1e6), @"abandoned_ms": @(pressure.abandoned / 1e6),
+            @"max_ms": @(pressure.longest / 1e6),
+        },
+        @"commits_past_target": realtime ? @(pressure.past_target) : NSNull.null,
 #endif
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"surface_allocations": @(allocations), @"frames_by_pool_size": counts,
@@ -1117,6 +1142,9 @@ static void observe(uint64_t start, bool requested, bool committed) {
         return;
     }
     uint64_t end = uptime();
+#ifdef SIEGE_GRAND
+    if (CACurrentMediaTime() > deadline) pressure.past_target++;
+#endif
     unsigned slot = state[TICK] * 2 + halfway;
     if (!proof_frames) {
         if (slot != 0) die(@"missed the opening frame");
