@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync } from "node:zlib"
+import { embed } from "../lib/embed.mjs"
 import { assets } from "../../examples/riftfall/layout.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -103,14 +104,21 @@ const pack = data => deflateSync(data, { level: 9 }).toString("base64")
 
 export async function web({ demo = false, tape = null } = {}) {
   const [module, art] = await Promise.all([wasm(), artwork()])
-  const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs", "platform/web/rift-tape.mjs"]
+  const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs", "platform/web/rift-tape.mjs",
+    "platform/web/unpack.mjs", "tools/lib/embed.mjs"]
   const key = () => digest(sources, module + art + demo + (tape ? pack(tape) : ""))
   const dir = await cached("web", key, dir => {
-    const [template, host, replay] = sources.map(source)
-    const inline = replay.replace(/^export /gm, "") + "\n" + host
-      .replace("@ART@", read(art).toString("base64")).replace("@WASM@", pack(read(module)))
-      .replace("@DEMO@", String(Number(demo))).replace("@TAPE@", tape ? pack(tape) : "")
-    writeFileSync(join(dir, "Riftfall.html"), template.replace("@HOST@", () => inline))
+    const [template, host, replay, unpacker] = sources.map(source)
+    const code = deflateSync(read(module), { level: 9 })
+    const payload = Buffer.concat([code, read(art)])
+    const helpers = (replay + "\n" + unpacker).replace(/^export /gm, "")
+    const inline = helpers + "\n" + host.replace("@DEMO@", String(Number(demo)))
+      .replace("@TAPE@", tape ? pack(tape) : "").replace("@CODE@", code.length)
+      .replace("@LENGTH@", payload.length)
+    // The payload is raw script text, never part of the executable JavaScript.
+    // Do both substitutions in a single pass so no input can be interpreted as a token.
+    const html = template.replace(/@(HOST|GAME)@/g, (_, key) => key === "HOST" ? inline : embed(payload))
+    writeFileSync(join(dir, "Riftfall.html"), html)
   })
   return join(dir, "Riftfall.html")
 }

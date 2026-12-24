@@ -17,7 +17,8 @@ function chunk(type, bytes) {
 export async function lantern() {
   const sheet = await loadImage(join(assets, "symbols.webp"))
   const icons = []
-  for (const [type, size] of [["icp4", 16], ["icp5", 32], ["icp6", 64], ["ic07", 128], ["ic08", 256]]) {
+  // 128px is already over twice the source resolution of the lantern.
+  for (const [type, size] of [["icp4", 16], ["icp5", 32], ["icp6", 64], ["ic07", 128]]) {
     const tile = createCanvas(size, size), c = tile.getContext("2d")
     c.scale(size / 100, size / 100)
     const sky = c.createRadialGradient(50, 50, 0, 50, 50, 54)

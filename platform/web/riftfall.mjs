@@ -1,14 +1,13 @@
 // Runs Riftfall in a canvas. The rules, the interface and every pixel belong to the Blood module.
 // This file owns its memory, the 60 Hz clock, input, sound and the local save.
 //
-// The builder replaces the two strings below with base64. The art is a zlib stream behind a 4-byte
-// raw length. The module is a bare zlib stream.
+// The data block contains a bare zlib stream for Wasm, then a 4-byte raw length
+// followed by a zlib stream for the art. Only a saved replay adds a separate tape.
 //
 // Options, in the query or the hash: seed=N, demo, test. Seeded and test sessions are reproducible,
 // so they neither read nor write the save. A demo starts from an empty profile and keeps nothing.
-const image = "@ART@";
+const packedLength = Number("@LENGTH@"), codeLength = Number("@CODE@");
 const recording = "@TAPE@";
-const module = "@WASM@";
 
 const WIDTH = 960, HEIGHT = 540, PIXELS = WIDTH * HEIGHT, WORDS = 16384;
 const ART_MAGIC = 0x31544652, ART_VERSION = 4, ART_LIMIT = 6 * 1024 * 1024;
@@ -97,9 +96,8 @@ async function inflate(packed) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function unpackArt() {
-  const packed = decode(image);
-  const size = packed.length > 4 ? new DataView(packed.buffer).getUint32(0, true) : 0;
+async function unpackArt(packed) {
+  const size = packed.length > 4 ? new DataView(packed.buffer, packed.byteOffset).getUint32(0, true) : 0;
   const smallest = (SOUND_TABLE + 2 * SOUND_COUNT) * 4;
   if (size < smallest || size > ART_LIMIT || size % 4 !== 0) throw new Error("invalid art size");
   const raw = await inflate(packed.subarray(4));
@@ -482,7 +480,10 @@ async function start() {
   context = canvas.getContext("2d", { alpha: false, willReadFrequently: true }); // frames come from the CPU
   if (!context) throw new Error("This browser cannot draw to the canvas.");
   if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
-  const [code, art] = await Promise.all([inflate(decode(module)), unpackArt()]);
+  const el = document.getElementById("bundle");
+  const data = unpack(el.textContent, packedLength);
+  el.remove();
+  const [code, art] = await Promise.all([inflate(data.subarray(0, codeLength)), unpackArt(data.subarray(codeLength))]);
   game = (await WebAssembly.instantiate(code, {})).instance.exports;
   game.__wasm_call_ctors();
   artWords = art.length / 4;
