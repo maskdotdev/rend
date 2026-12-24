@@ -3,6 +3,12 @@ namespace siege
 // The camera is local to the viewer. Only casts in field coordinates go
 // on the tape. Neither a change of scale nor a pan advances the clock.
 const CAMERA: u64 = FIRST_UNIT + LEGION_SIZE * LEGION_STRIDE
+
+// Keep the original offsets in v2 recordings. In both packed formats the
+// view starts just beyond the last fighter, outside the combat digest.
+@inline
+fn lens(s: [u32], field: u64) -> u64 { soldier(army_size(s)) + (field - CAMERA) }
+
 const KEY_ZOOM: u32 = 10
 const KEY_WEST: u32 = 11
 const KEY_EAST: u32 = 12
@@ -15,12 +21,12 @@ struct Camera { left: i32 = 0, top: i32 = 0, scale: i32 = 1 }
 fn camera(s: [u32]) -> Camera {
     if !is_legion(s) { return Camera {} }
     if tracking(s) {
-        let pos = s[soldier(s[TRACKED].to_u64() - 1)]
+        let pos = s[soldier(s[lens(s, TRACKED)].to_u64() - 1)]
         return Camera { left: std.num.clamp(lx(pos) - 256, 0, 1024), top: std.num.clamp(ly(pos) - 144, 72, 484), scale: 3 }
     }
-    if s[CAMERA] == 0 { return Camera {} }
-    let x = (s[CAMERA] & 65535).to_i32()
-    let y = (s[CAMERA] >> 16).to_i32()
+    if s[lens(s, CAMERA)] == 0 { return Camera {} }
+    let x = (s[lens(s, CAMERA)] & 65535).to_i32()
+    let y = (s[lens(s, CAMERA)] >> 16).to_i32()
     Camera { left: x - 256, top: y - 144, scale: 3 }
 }
 
@@ -51,9 +57,9 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     let cx: i32 = 768
     let cy: i32 = 432
     if kind == KEY_ZOOM {
-        if s[CAMERA] != 0 || tracking(s) {
-            s[TRACKED] = 0
-            s[CAMERA] = 0
+        if s[lens(s, CAMERA)] != 0 || tracking(s) {
+            s[lens(s, TRACKED)] = 0
+            s[lens(s, CAMERA)] = 0
             return 1
         }
         if y >= 112 && y < 734 {
@@ -75,9 +81,9 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 
 fn focus_on(cx: i32, cy: i32, mut s: [u32]) -> u32 {
     let at = std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
-    if at == s[CAMERA] && !tracking(s) { return 2 }
-    s[TRACKED] = 0
-    s[CAMERA] = at
+    if at == s[lens(s, CAMERA)] && !tracking(s) { return 2 }
+    s[lens(s, TRACKED)] = 0
+    s[lens(s, CAMERA)] = at
     1
 }
 
@@ -96,7 +102,7 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
     let guard = army_color(art, 1)
     let foe = army_color(art, 5)
     let base = (MAP_TOP * STAGE_W + MAP_LEFT).to_u64()
-    for i in 0..LEGION_SIZE {
+    for i in 0..army_size(s) {
         let u = soldier(i)
         if lhp(s[u + 1]) == 0 { continue }
         let x = lx(s[u]) / 8
@@ -105,7 +111,7 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
         // Add a little light into the neighbours. Packed ranks make a
         // solid front while an individual breakthrough stays visible.
         let at = base + (y * 1536 + x).to_u64()
-        let ink = if i < LEGION_GUARDS { guard } else { foe }
+        let ink = if i < defenders(s) { guard } else { foe }
         pixels[at] = emit_light(pixels[at], ink, 82)
         for d in [1u64, 1536] {
             pixels[at - d] = emit_light(pixels[at - d], ink, 19)
@@ -134,7 +140,7 @@ const UNLIT: u64 = CAMERA + 4
 const KEY_LIGHT: u32 = 18
 
 fn field_only(s: [u32]) -> bool {
-    is_legion(s) && s[HIDDEN] == 1 && s[SESSION_MODE] != 0 && s[PHASE] == 0
+    is_legion(s) && s[lens(s, HIDDEN)] == 1 && s[SESSION_MODE] != 0 && s[PHASE] == 0
 }
 
 // A checkpoint may belong to another spectator. Both rewinding and
@@ -145,26 +151,26 @@ priv struct View { focus: u32 = 0, tracked: u32 = 0, hidden: u32 = 0, unlit: u32
 priv fn current_view(s: [u32]) -> View {
     if !is_legion(s) { return View {} }
     View {
-        focus: s[CAMERA], tracked: s[TRACKED], unlit: s[UNLIT],
+        focus: s[lens(s, CAMERA)], tracked: s[lens(s, TRACKED)], unlit: s[lens(s, UNLIT)],
         hidden: if field_only(s) { 1 } else { 0 },
     }
 }
 
 priv fn restore_view(view: View, mut s: [u32]) {
     if !is_legion(s) { return }
-    s[DIRECTED] = 0
-    s[CAMERA] = view.focus
-    s[TRACKED] = view.tracked
-    s[HIDDEN] = view.hidden
-    s[UNLIT] = view.unlit
+    s[lens(s, DIRECTED)] = 0
+    s[lens(s, CAMERA)] = view.focus
+    s[lens(s, TRACKED)] = view.tracked
+    s[lens(s, HIDDEN)] = view.hidden
+    s[lens(s, UNLIT)] = view.unlit
 }
 
 fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {
     if !is_legion(s) || x != 0 || y != 0 { return 0 }
     if s[SESSION_MODE] != 0 || s[PHASE] != 0 || is_watching(s) { return 2 }
-    s[DIRECTED] = 1
-    s[TRACKED] = 0
-    s[CAMERA] = 0
+    s[lens(s, DIRECTED)] = 1
+    s[lens(s, TRACKED)] = 0
+    s[lens(s, CAMERA)] = 0
     s[SESSION_AUTO] = 1
     s[SESSION_MODE] = 1
     1
@@ -181,10 +187,10 @@ fn direct_view(mut s: [u32]) {
     } else if t >= 3121 && t < 3345 {
         focus_on(265, 393, mut s)
     } else {
-        s[CAMERA] = 0
+        s[lens(s, CAMERA)] = 0
     }
     if s[PHASE] != 0 {
-        s[DIRECTED] = 0
-        s[CAMERA] = 0
+        s[lens(s, DIRECTED)] = 0
+        s[lens(s, CAMERA)] = 0
     }
 }

@@ -1,0 +1,120 @@
+namespace siege
+
+fn grand_world(seed: u32) -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(GRAND_WORDS)
+    for _ in 0..GRAND_WORDS { s.push(0) }
+    assert begin_session(seed, mut s) == 1
+    s
+}
+
+@tag("campaign")
+test "100000 soldiers occupy separate pixels and begin moving in their own slots" {
+    let s = grand_world(1234)
+    let end = soldier(GRAND_SIZE)
+    assert s.len() * 4 == 1204224 && lens(s, CAMERA) == end && lens(s, UNLIT) < log_at(s)
+    let occupied = Vec.with_capacity<u32>(41472)
+    for _ in 0..41472u64 { occupied.push(0) }
+    let start = s.clone()
+    assert advance_session(16, 0, 0, 0, mut s) == 1
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        let p = start[u]
+        let bit = ly(p).to_u32() * 1536 + lx(p).to_u32()
+        let at = (bit / 32).to_u64()
+        assert occupied[at] & (1u32 << (bit % 32)) == 0
+        occupied[at] |= 1u32 << (bit % 32)
+        assert lkind(s[u + 1]) < 6 && (lkind(s[u + 1]) < 3) == (i < GRAND_GUARDS)
+        assert s[u] != p
+    }
+    let before = s.clone()
+    for key in [KEY_HUD, KEY_LIGHT, KEY_ZOOM] {
+        assert session_input(key, 0, 0, mut s) == 1
+    }
+    assert before[FIRST_UNIT..end] == s[FIRST_UNIT..end]
+    assert s[lens(s, UNLIT)] == 1 && s[lens(s, HIDDEN)] == 1
+}
+
+test "grand orders keep every target bit separate from movement, windup and phase" {
+    for id in [0u32, 40000, 65535, 65536, 99999, GRAND_GATE, GRAND_NONE] {
+        for swing in [0u32, 1, 10, 18, 31] {
+            for x in -16i32..16 {
+                for y in -8i32..8 {
+                    let order = grand_order(id, swing, x * 2, y * 3, true)
+                    assert order & GRAND_NONE == id && gswing(order) == swing
+                    assert gvx(order) == x * 2 && gvy(order) == y * 3
+                    assert order & LEGION_PHASE != 0
+                }
+            }
+        }
+    }
+}
+
+test "one hundred thousand at one vertex cannot overflow mass or erase the last invader" {
+    let s = grand_world(77)
+    let spot = legion_position(768 * 32, 416 * 32)
+    let cell = legion_cell(spot)
+    for i in 0..GRAND_SIZE { s[soldier(i)] = spot }
+    let mass: [u32; 8064] = [0; 8064]
+    let face: [u32; 8064] = [0; 8064]
+    grand_muster(s, 0, GRAND_GUARDS, 0, 0, mut mass, mut face)
+    grand_muster(s, GRAND_GUARDS, GRAND_SIZE, L_SIDE, 0, mut mass, mut face)
+    assert mass[cell] == 40000 * 16 && mass[cell + L_SIDE] == 60000 * 16
+    let target = grand_acquire(s, face[L_SIDE..], spot, cell, true, 16, 0, 0)
+    assert target == 99999
+    let first = soldier(0)
+    let last = soldier(99999)
+    let other = soldier(99999 - 65536)
+    let spare = s[other + 1]
+    let hp = lhp(s[last + 1])
+    let striker = s[first + 1]
+    grand_strike(mut s, 0, striker, grand_order(target, 10, 0, 0, false))
+    assert lhp(s[last + 1]) < hp && s[other + 1] == spare
+}
+
+// Compare all words, including the adjacent fighters, with the scalar path.
+// The last block of each army exercises both sides of bit 16.
+priv fn grand_trial(mut tape: std.Tape) -> bool {
+    let s = grand_world(tape.draw<u32>())
+    let guard = tape.pick(2) == 0
+    let first = (if guard { GRAND_GUARDS } else { GRAND_SIZE }) - 4
+    let freeze: u32 = if guard { 0 } else { 511 << 16 }
+    for i in first..first + 4 {
+        let u = soldier(i)
+        let hp = [0u32, 1, 255, tape.pick(256).to_u32()][tape.pick(4)]
+        let rest = if hp == 0 { 2 + tape.pick(254).to_u32() } else { tape.pick(256).to_u32() }
+        let time = [0u32, 1, 2, 511, tape.pick(512).to_u32()][tape.pick(5)]
+        let swing = [0u32, 2, 9, 11, 18][tape.pick(5)]
+        let x = [LEGION_LEFT, LEGION_RIGHT, LEGION_LEFT + tape.pick(42561).to_i32()][tape.pick(3)]
+        let y = [LEGION_TOP, LEGION_BOTTOM, LEGION_TOP + tape.pick(18241).to_i32()][tape.pick(3)]
+        s[u] = legion_position(x, y)
+        s[u + 1] = legion_condition(lkind(s[u + 1]), hp, rest, time, tape.pick(16).to_u32())
+        s[u + 2] = (tape.draw<u32>() & 0xffc1ffff) | (swing << 17)
+    }
+    let reference = s.clone()
+    let field: [u32; 8064] = [0; 8064]
+    for i in first..first + 4 { grand_act(mut reference, field, field, i, 0, false, false, false) }
+    assert grand_quiet(mut s, first, freeze, false, 0, 0, 0, 0)
+    assert s == reference
+    true
+}
+
+@tag("campaign")
+test "grand SIMD agrees with four scalar turns at movement and timer limits" {
+    verify.property(seed: 5337, trials: 64) { mut tape => grand_trial(mut tape) }
+}
+
+@tag("campaign")
+test "grand recordings reject older formats and replay across different time slices" {
+    let s = grand_world(42)
+    let twin = s.clone()
+    for version in [SIEGE_VERSION, LEGION_VERSION, 4u32] {
+        assert watch_begin([version, 7, 16], mut s) == 0
+        assert s == twin
+    }
+    let tape = [GRAND_VERSION, 42, 36, (SPELL_FROST << 16) | 2, 1096 | (410 << 16),
+        (SPELL_FIRE << 16) | 9, 1096 | (410 << 16)]
+    assert watch_begin(tape, mut s) == 1 && watch_begin(tape, mut twin) == 1
+    assert advance_session(36, 0, 0, 0, mut s) == 1
+    for n in [2u32, 7, 1, 9, 17] { assert advance_session(n, 0, 0, 0, mut twin) == 1 }
+    assert s == twin && s[SESSION_CASTS] == 2
+}

@@ -29,12 +29,13 @@ priv const LEGION_SPEED: [i32; 6] = [17, 15, 13, 21, 14, 13]
 priv const LEGION_LIMIT: [i32; 3] = [814, 680, 599]
 
 @inline
-fn is_legion(s: [u32]) -> bool { s.len() == LEGION_WORDS }
+fn is_legion(s: [u32]) -> bool { s.len() == LEGION_WORDS || is_grand(s) }
 
 @inline
 fn valid_battle(s: [u32]) -> bool {
     (s.len() == STATE_WORDS && s[VERSION] == SIEGE_VERSION) ||
-        (is_legion(s) && s[VERSION] == LEGION_VERSION)
+        (s.len() == LEGION_WORDS && s[VERSION] == LEGION_VERSION) ||
+        (is_grand(s) && s[VERSION] == GRAND_VERSION)
 }
 
 @inline
@@ -165,18 +166,18 @@ priv fn legion_hit(mut s: [u32], i: u64, damage: u32) {
     let body = s[u + 1]
     let hp = lhp(body)
     if hp == 0 { return }
-    let frozen = i >= LEGION_GUARDS && ltime(body) > 0
+    let frozen = i >= defenders(s) && ltime(body) > 0
     let phased = (s[u + 2] & LEGION_PHASE) != 0
     let power = if frozen { damage * 2 } else if phased { 1 } else { damage }
     if hp > power {
         s[u + 1] = (body & 0xe1ffffff) - power + (HIT_TICKS << 25)
         return
     }
-    let fall = if i < LEGION_GUARDS { LOSSES } else { KILLS }
+    let fall = if i < defenders(s) { LOSSES } else { KILLS }
     s[fall] += 1
     let wait = 57 + battle_dice(s, i, s[TICK]) % 91
     s[u + 1] = legion_condition(lkind(body), 0, wait, 0, HIT_TICKS)
-    s[u + 2] = LEGION_STILL | LEGION_NONE
+    s[u + 2] = if is_grand(s) { GRAND_STILL | GRAND_NONE } else { LEGION_STILL | LEGION_NONE }
 }
 
 @inline(always)
@@ -190,7 +191,7 @@ priv fn legion_inside(s: [u32], p: u32, action: u32) -> bool {
 
 fn legion_cast(mut s: [u32], action: u32) {
     let ally = action == SPELL_RALLY
-    for i in (if ally { 0 } else { LEGION_GUARDS })..(if ally { LEGION_GUARDS } else { LEGION_SIZE }) {
+    for i in (if ally { 0 } else { defenders(s) })..(if ally { defenders(s) } else { army_size(s) }) {
         let u = soldier(i)
         let body = s[u + 1]
         if lhp(body) == 0 || !legion_inside(s, s[u], action) { continue }
@@ -443,7 +444,7 @@ priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool, th
 // first, even when the army behind it would make a more crowded target.
 fn legion_survey(s: [u32], action: u32, mut field: [u32]) {
     let ally = action == SPELL_RALLY
-    for i in (if ally { 0 } else { LEGION_GUARDS })..(if ally { LEGION_GUARDS } else { LEGION_SIZE }) {
+    for i in (if ally { 0 } else { defenders(s) })..(if ally { defenders(s) } else { army_size(s) }) {
         let u = soldier(i)
         let body = s[u + 1]
         let hp = lhp(body)
@@ -451,7 +452,7 @@ fn legion_survey(s: [u32], action: u32, mut field: [u32]) {
         let x = lx(s[u])
         let at = ((ly(s[u]) - 144) / 32 * 42 + (x - 180) / 32).to_u64()
         if ally {
-            field[at] += CLASS_HEALTH[lkind(body)] - hp + if (s[u + 2] & 16383) < LEGION_GATE { 12 } else { 0 }
+            field[at] += CLASS_HEALTH[lkind(body)] - hp + if order_target(s, s[u + 2]).to_u64() < army_size(s) { 12 } else { 0 }
         } else {
             let rush = (s[u + 2] & LEGION_PHASE) != 0
             let near: u32 = if x < 320 { 260 } else if rush && x < 600 { 50 } else if x < 700 { 6 } else { 2 }

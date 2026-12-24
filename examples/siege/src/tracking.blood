@@ -7,14 +7,14 @@ const KEY_TRACK: u32 = 17
 priv const OUTLINE: u32 = 0xff101010
 
 fn tracking(s: [u32]) -> bool {
-    is_legion(s) && s[TRACKED] != 0 && s[TRACKED].to_u64() <= LEGION_SIZE
+    is_legion(s) && s[lens(s, TRACKED)] != 0 && s[lens(s, TRACKED)].to_u64() <= army_size(s)
 }
 
 fn track_input(x: u32, y: u32, mut s: [u32]) -> u32 {
     if !is_legion(s) || x >= STAGE_W || y >= STAGE_H { return 0 }
     if s[PHASE] != 0 || s[SESSION_MODE] == 0 { return 2 }
     if tracking(s) {
-        s[TRACKED] = 0
+        s[lens(s, TRACKED)] = 0
         return 1
     }
     // The HUD button follows the centre. The keyboard selects at the
@@ -25,7 +25,7 @@ fn track_input(x: u32, y: u32, mut s: [u32]) -> u32 {
     let py = if centre { 432 } else { y.to_i32() }
     let best: i32 = 0x7fffffff
     let chosen: u32 = 0
-    for i in 0..LEGION_SIZE {
+    for i in 0..army_size(s) {
         let u = soldier(i)
         if lhp(s[u + 1]) == 0 { continue }
         let (cx, cy) = cam.place(s[u])
@@ -35,7 +35,7 @@ fn track_input(x: u32, y: u32, mut s: [u32]) -> u32 {
         if d < best { best = d; chosen = i.to_u32() + 1 }
     }
     if chosen == 0 { return 2 }
-    s[TRACKED] = chosen
+    s[lens(s, TRACKED)] = chosen
     1
 }
 
@@ -48,7 +48,7 @@ fn trace_fighter(s: [u32], art: [u32], cam: Camera, i: u64, mut view: [u32]) {
     let y = cy + 14
     let kind = lkind(body)
     if kind >= CLASS_HEALTH.len() { return }
-    let blue = i < LEGION_GUARDS
+    let blue = i < defenders(s)
     let team = army_color(art, if blue { 1 } else { 5 })
     let foe = army_color(art, if blue { 5 } else { 1 })
 
@@ -56,7 +56,7 @@ fn trace_fighter(s: [u32], art: [u32], cam: Camera, i: u64, mut view: [u32]) {
     // last, even when a closer rank or a spell would cover it completely.
     if hp > 0 {
         spotlight(x, cy, mut view)
-        let swing = lswing(order)
+        let swing = if is_grand(s) { gswing(order) } else { lswing(order) }
         let lean = army_lunge(kind, swing)
         let dx = x - 16 + (if blue { lean } else { -lean })
         let frozen = !blue && ltime(body) > 0
@@ -109,12 +109,13 @@ priv fn spotlight(x: i32, cy: i32, mut view: [u32]) {
 }
 
 priv fn mark_target(s: [u32], art: [u32], cam: Camera, order: u32, x: i32, y: i32, foe: u32, mut view: [u32]) {
-    let swing = lswing(order)
-    let target = order & 16383
-    let live = target == LEGION_GATE ||
-        (target < LEGION_GATE && lhp(s[soldier(target.to_u64()) + 1]) > 0)
+    let swing = if is_grand(s) { gswing(order) } else { lswing(order) }
+    let target = order_target(s, order)
+    let gate = army_size(s).to_u32()
+    let live = target == gate ||
+        (target < gate && lhp(s[soldier(target.to_u64()) + 1]) > 0)
     if swing == 0 || !live { return }
-    let (tx, target_y) = if target < LEGION_GATE {
+    let (tx, target_y) = if target < gate {
         cam.place(s[soldier(target.to_u64())])
     } else {
         cam.screen(102, 394)

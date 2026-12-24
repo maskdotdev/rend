@@ -25,11 +25,13 @@
 #include <time.h>
 #include <unistd.h>
 
-// The two layouts share a header and the final 744 words for orders.
+// All layouts share a header and the final 744 words for orders.
 // In Legions velocities live in the three-word soldiers, so there is no separate stride array.
 enum { Duration = 3600, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16,
        HeaderEnd = 20, Fighters = 128, Logged = 23, ToggleAgent = 8,
-#ifdef SIEGE_LEGION
+#ifdef SIEGE_GRAND
+       Words = 301056, FightersEnd = Fighters + 100000 * 3, Strides = Words - 744,
+#elif defined SIEGE_LEGION
        Words = 32768, FightersEnd = Fighters + 10000 * 3, Strides = Words - 744,
 #else
        Words = 16384, FightersEnd = Fighters + 1000 * 12, Strides = 14640,

@@ -1,0 +1,374 @@
+namespace siege
+
+// One hundred thousand soldiers. Every one owns its position, condition and
+// order. Only decisions are staged: one block of four in every eight thinks
+// each tick, so all other soldiers move in aligned groups of four.
+priv const GRAND_STAGE: u64 = 32
+priv const GRAND_FIELD: u64 = 8064
+// Ninety-six soldiers over one 16 px vertex. Ranks behind them slow down.
+priv const GRAND_CROWD: u32 = 1536
+
+// Mass and representatives have separate words. All 1,600,000 units of mass
+// fit on one vertex. The largest (ID xor mask) represents its cell: a new mask
+// each tick rotates the choice, even through a file of consecutive IDs.
+@inline(always)
+@overflow(wrap)
+priv fn grand_muster(s: [u32], start: u64, end: u64, side: u64, mask: u32, mut mass: [u32], mut face: [u32]) {
+    for i in start..end {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let p = s[u]
+        let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + side
+        let right = (p >> 7) & 3
+        let bottom = (p >> 23) & 3
+        let top: u32 = 4 - bottom
+        let ne = right * top
+        let se = right * bottom
+        mass[c] += (top << 2) - ne
+        mass[c + 1] += ne
+        mass[c + L_WIDTH] += (bottom << 2) - se
+        mass[c + L_WIDTH + 1] += se
+        face[c] = std.num.max(face[c], (i.to_u32() ^ mask) + 1)
+    }
+}
+
+// Most soldiers have no enemy in reach. Three wide loads settle that before
+// any foe is read. Ranged troops then look down one sloping corridor.
+@inline(always)
+priv fn grand_acquire(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> u32 {
+    let target = GRAND_NONE
+    let corner = cell - L_WIDTH - 1
+    let nearby = std.simd.u32x4.load_slice(other, corner)
+        | std.simd.u32x4.load_slice(other, corner + L_WIDTH)
+        | std.simd.u32x4.load_slice(other, corner + 2 * L_WIDTH)
+    if (nearby != lanes(0)).any() {
+        let near: i32 = 50
+        for row in 0..3u64 {
+            let left = corner + row * L_WIDTH
+            for col in 0..3u64 {
+                let key = other[left + col]
+                if key == 0 { continue }
+                let id = (key - 1) ^ mask
+                let foe = soldier(id.to_u64())
+                let distance = legion_gap(s[foe], pos)
+                if distance < near && lhp(s[foe + 1]) > 0 {
+                    target = id
+                    near = distance
+                }
+            }
+        }
+    }
+    if reach < 50 || target != GRAND_NONE { return target }
+    let slope = ((roll >> 12) % 7).to_i32() - 3
+    // Half the volleys reach past the first rank.
+    let first = 2 + ((roll >> 20) & 1).to_i32()
+    let c = lx(pos) / 16
+    let r = ly(pos) / 16 - 6
+    let dir: i32 = if guard { 1 } else { -1 }
+    for j in first..(reach / 16 + 1) {
+        let col = c + j * dir
+        let row = r + slope * j / 6
+        if col < 11 || col > 94 || row < 3 || row > 38 { break }
+        let key = other[row.to_u64() * L_WIDTH + col.to_u64()]
+        if key != 0 {
+            let id = (key - 1) ^ mask
+            let foe = soldier(id.to_u64())
+            if lhp(s[foe + 1]) > 0 && legion_gap(s[foe], pos) <= reach { return id }
+        }
+    }
+    GRAND_NONE
+}
+
+// The same slope as the smaller army at ten times its density. A weighted
+// difference is bounded by 16 x 1,600,000 and stays well inside i32.
+@inline(always)
+@overflow(wrap)
+priv fn grand_pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
+    let nx = 4 - wx
+    let ny = 4 - wy
+    let above = std.simd.u32x4.load_slice(own, c - L_WIDTH - 1)
+    let first = std.simd.u32x4.load_slice(own, c - 1)
+    let next = std.simd.u32x4.load_slice(own, c + L_WIDTH - 1)
+    let below = std.simd.u32x4.load_slice(own, c + 2 * L_WIDTH - 1)
+    let top = lanes(ny.to_u32())
+    let low = lanes(wy.to_u32())
+    let v = first * top + next * low
+    let dx = (v.lane(0).to_i32() - v.lane(2).to_i32()) * nx + (v.lane(1).to_i32() - v.lane(3).to_i32()) * wx
+    let gradient = (above - next) * top + (first - below) * low
+    let dy = gradient.lane(1).to_i32() * nx + gradient.lane(2).to_i32() * wx
+    (dx / 640, dy / 640)
+}
+
+@inline(always)
+priv fn grand_think(s: [u32], mass: [u32], face: [u32], i: u64, body: u32, order: u32, roll: u32, mask: u32) -> u32 {
+    let guard = i < GRAND_GUARDS
+    let kind = lkind(body)
+    let tick = s[TICK]
+    let pos = s[soldier(i)]
+    let x = lx(pos)
+    let y = ly(pos)
+    let cell = std.num.clamp(legion_cell(pos), L_WIDTH + 1, L_SIDE - 2 * L_WIDTH - 3)
+    let team = if guard { 0 } else { L_SIDE }
+    let speed = LEGION_SPEED[kind]
+    let reach = LEGION_RANGE[kind]
+    let vx: i32 = 0
+    let vy: i32 = 0
+    let target = order & GRAND_NONE
+    let swing = gswing(order)
+    let phased = (order & LEGION_PHASE) != 0
+    if swing == 0 {
+        if !guard && x <= 207 { target = GRAND_GATE }
+        else if phased { target = GRAND_NONE }
+        else {
+            let enemy = face[L_SIDE - team..L_SIDE * 2 - team]
+            target = grand_acquire(s, enemy, pos, cell, guard, reach, roll, mask)
+        }
+    }
+    let goal = pos
+    let gap: i32 = 2048
+    if target == GRAND_GATE { gap = x - 201 }
+    else if target < GRAND_GATE {
+        goal = s[soldier(target.to_u64())]
+        gap = legion_gap(goal, pos)
+    }
+    if gap <= reach {
+        if swing == 0 && (body & 0xff00) == 0 { swing = LEGION_WINDUP }
+    } else if phased {
+        vx = -31
+        vy = std.num.clamp((393 - y) / 24, -10, 10)
+    } else if target < GRAND_GATE && reach < 50 {
+        vx = (lx(goal) - x) * speed / gap
+        vy = (ly(goal) - y) * speed / gap
+    } else if guard {
+        let flank = advance_wave(y.to_u32() * 3 + tick) + advance_wave(y.to_u32() * 6 + 7200 - tick * 2) / 3
+        let lean = if tick >= 240 { flank } else { flank * tick.to_i32() / 240 }
+        vx = std.num.clamp(LEGION_LIMIT[kind] + lean - x, -9, speed)
+    } else {
+        vx = -speed
+    }
+    if !phased && tick > 80 {
+        let own = mass[team..team + L_SIDE]
+        // Wait behind a full rank instead of walking into it. Pressure is
+        // added afterwards, so a packed crowd can always open up again.
+        let ahead = if guard { own[cell + 2] } else { own[cell - 1] }
+        let advancing = if guard { vx > 0 } else { vx < 0 }
+        if advancing && ahead > GRAND_CROWD { vx = vx / 4 }
+        let (dx, dy) = grand_pressure(own, cell, (x >> 2) & 3, (y >> 2) & 3)
+        // The noise also dithers the coarser velocity steps.
+        vx += std.num.clamp(dx, -20, 20) + (roll & 7).to_i32() - 3
+        vy += std.num.clamp(dy, -16, 16) + ((roll >> 8) & 7).to_i32() - 3
+        if y < 157 { vy += 157 - y }
+        if y > 700 { vy -= y - 700 }
+    }
+    grand_order(target, swing, vx, vy, phased)
+}
+
+priv fn grand_strike(mut s: [u32], i: u64, body: u32, order: u32) {
+    let target = order & GRAND_NONE
+    let kind = lkind(body)
+    if target == GRAND_GATE {
+        // A tenth of the old damage on average, in single points: 0.3 for
+        // most soldiers and 0.8 for a brute.
+        let chance: u32 = if kind == 5 { 8 } else { 3 }
+        if s[GATE] > 0 && battle_dice(s, i, s[TICK]) % 10 < chance { s[GATE] -= 1 }
+    } else if target < GRAND_GATE {
+        let foe = soldier(target.to_u64())
+        if legion_gap(s[foe], s[soldier(i)]) > LEGION_RANGE[kind] + 15 { return }
+        let power = LEGION_POWER[kind]
+        if kind < 3 && ltime(body) > 0 { power += power / 2 }
+        if kind >= 3 { power += s[TICK] / 850 }
+        legion_hit(mut s, target.to_u64(), power)
+    }
+}
+
+// The exact path: decisions, blows, returns and soldiers near a spell.
+priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], i: u64, mask: u32, fire: bool, ice: bool, think: bool) {
+    let u = soldier(i)
+    let original = s[u + 1]
+    let body = legion_countdown(original)
+    let kind = lkind(body)
+    if lhp(body) == 0 {
+        if (body & 0xff00) == 0 {
+            let roll = battle_dice(s, i, s[TICK])
+            // Reinforcements enter through a deeper strip than the small army.
+            let depth = (roll % 768).to_i32()
+            let x = if i < GRAND_GUARDS { 182 * 32 + depth } else { 1508 * 32 - depth }
+            let y = 145 * 32 + ((roll >> 8) % 18176).to_i32()
+            s[u] = legion_position(x, y)
+            body = legion_condition(kind, CLASS_HEALTH[kind], 9, 0, 0)
+        } else { body &= 0xfe00ffff }
+        s[u + 1] = body
+        return
+    }
+    let order = s[u + 2]
+    if i >= GRAND_GUARDS {
+        if ice && legion_inside(s, s[u], SPELL_FROST) {
+            body = (body & 0xfe00ffff) | (30 << 16)
+        }
+        if fire && legion_inside(s, s[u], SPELL_FIRE) {
+            legion_hit(mut s, i, 4)
+            if lhp(s[u + 1]) == 0 { return }
+            let damage_mask: u32 = 255 | (15 << 25)
+            body = (body & (0xffffffff ^ damage_mask)) | (s[u + 1] & damage_mask)
+        }
+        if ltime(body) > 0 {
+            s[u + 1] = body
+            return
+        }
+    }
+    let swing = gswing(order)
+    if swing == 1 || swing == 10 {
+        let ranged = kind == 1 || kind == 2 || kind == 4
+        if swing == (if ranged { 1 } else { 10 }) { grand_strike(mut s, i, original, order) }
+        if swing == 1 {
+            let base = LEGION_REST[kind]
+            let rest = if kind < 3 && ltime(body) > 0 { base / 2 } else { base }
+            body = (body & 0xffff00ff) | (rest << 8)
+        }
+    }
+    order -= if swing != 0 { 1 << 17 } else { 0 }
+    if think {
+        let roll = battle_dice(s, i, s[TICK])
+        // Several armoured waves must survive the packed firing line.
+        if kind == 3 && lx(s[u]) < 895 && gswing(order) == 0 && (order & LEGION_PHASE) == 0 {
+            if roll % 3600 < 1 + s[TICK] / 450 {
+                order |= LEGION_PHASE
+                body = (body & 0xffff0000) | 180
+            }
+        }
+        order = grand_think(s, mass, face, i, body, order, roll, mask)
+    }
+    let p = s[u]
+    let x = (p & 65535).to_i32() + gvx(order) * 2
+    let y = (p >> 16).to_i32() + gvy(order) * 2
+    s[u] = legion_position(x, y)
+    s[u + 1] = body
+    s[u + 2] = order
+}
+
+// Four soldiers with nothing to decide. Nothing is written before every
+// reason to take the exact path has been ruled out.
+@inline(always)
+@overflow(wrap)
+priv fn grand_quiet(mut s: [u32], first: u64, freeze: u32, spell: bool, left: u32, right: u32, top: u32, bottom: u32) -> bool {
+    let u = soldier(first)
+    let a = std.simd.u32x4.load_slice(s, u)
+    let b = std.simd.u32x4.load_slice(s, u + 4)
+    let c = std.simd.u32x4.load_slice(s, u + 8)
+    let body = std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)])
+    let order = std.simd.u32x4.from_array([a.lane(2), b.lane(1), c.lane(0), c.lane(3)])
+    let zero = lanes(0)
+    let swing = order & lanes(31 << 17)
+    let exceptional = (swing == lanes(10 << 17)) | (swing == lanes(1 << 17))
+        | ((body & lanes(0xfeff)) == zero)
+    if exceptional.any() { return false }
+
+    let pos = std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)])
+    if spell {
+        let px = pos & lanes(65535)
+        let py = pos & lanes(0xffff0000)
+        let inside = (std.simd.u32x4.clamp(px, left, right) == px)
+            & (std.simd.u32x4.clamp(py, top, bottom) == py)
+        if inside.any() { return false }
+    }
+
+    let alive = (body & lanes(255)) != zero
+    let timers = std.simd.u32x4.select((body & lanes(0xff00)) != zero, lanes(1 << 8), zero)
+        | std.simd.u32x4.select((body & lanes(511 << 16)) != zero, lanes(1 << 16), zero)
+        | std.simd.u32x4.select((body & lanes(15 << 25)) != zero, lanes(1 << 25), zero)
+    let decayed = body - timers
+    let condition = decayed - std.simd.u32x4.select(alive, zero, decayed & lanes(511 << 16))
+    let moving = alive & ((condition & lanes(freeze)) == zero)
+    let next = order - std.simd.u32x4.select(moving & (swing != zero), lanes(1 << 17), zero)
+
+    // X moves in steps of 4 and Y in steps of 6. Their biases are 64 and 48.
+    // The field margins rule out a carry or borrow between the two axes.
+    let vx = (order >> lanes(20)) & lanes(124)
+    let half = (order >> lanes(10)) & lanes(15 << 17)
+    let q = (pos - lanes(0x00300040)) + vx + half + half + half
+    let x = std.simd.u32x4.clamp(q & lanes(65535), LEGION_LEFT.to_u32(), LEGION_RIGHT.to_u32())
+    let y = std.simd.u32x4.clamp(q & lanes(0xffff0000), LEGION_TOP.to_u32() << 16, LEGION_BOTTOM.to_u32() << 16)
+    let p = std.simd.u32x4.select(moving, x | y, pos)
+
+    std.simd.u32x4.from_array([p.lane(0), condition.lane(0), next.lane(0), p.lane(1)]).store_slice(mut s, u)
+    std.simd.u32x4.from_array([condition.lane(1), next.lane(1), p.lane(2), condition.lane(2)]).store_slice(mut s, u + 4)
+    std.simd.u32x4.from_array([next.lane(2), p.lane(3), condition.lane(3), next.lane(3)]).store_slice(mut s, u + 8)
+    true
+}
+
+// Screen bounds of a spell. This only selects the exact path, which then
+// tests the circle itself, so the box can be loose without changing a result.
+priv fn grand_box(s: [u32], action: u32) -> (u32, u32, u32, u32) {
+    let k = (action - 1).to_u64() * 3
+    let x = s[RALLY_X + k].to_i32()
+    let y = s[RALLY_Y + k].to_i32()
+    let r = SPELL_RADIUS[action.to_u64()].to_i32()
+    (std.num.clamp(x - r, 0, 2047).to_u32(), std.num.clamp(x + r, 0, 2047).to_u32(),
+        std.num.clamp(y - r, 0, 2047).to_u32(), std.num.clamp(y + r, 0, 2047).to_u32())
+}
+
+// Both teams start and end on a multiple of 32, so blocks never straddle a
+// team or a decision. Blows still land in strict ID order.
+@inline(always)
+priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], start: u64, limit: u64, mask: u32, fire: bool, ice: bool, left: u32, right: u32, top: u32, bottom: u32) {
+    let freeze: u32 = if start < GRAND_GUARDS { 0 } else { 511 << 16 }
+    let spell = fire || ice
+    let i = start
+    let thinker = start + (s[TICK] & 7).to_u64() * 4
+    while i < limit {
+        let think = i == thinker
+        if think { thinker += GRAND_STAGE }
+        if think || !grand_quiet(mut s, i, freeze, spell, left, right, top, bottom) {
+            for j in 0..4u64 {
+                grand_act(mut s, mass, face, i + j, mask, fire, ice, think)
+            }
+        }
+        i += 4
+    }
+}
+
+fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
+    let mass: [u32; 8064] = [0; 8064]
+    let face: [u32; 8064] = [0; 8064]
+    for _ in 0..ticks {
+        if s[PHASE] != 0 { break }
+        advance_clock(mut s)
+        // Rebuilt from the state alone. Batched and single ticks agree.
+        for c in 0..GRAND_FIELD {
+            mass[c] = 0
+            face[c] = 0
+        }
+        let mask = battle_dice(s, GRAND_SIZE, s[TICK]) >> 15
+        grand_muster(s, 0, GRAND_GUARDS, 0, mask, mut mass, mut face)
+        grand_muster(s, GRAND_GUARDS, GRAND_SIZE, L_SIDE, mask, mut mass, mut face)
+
+        let fire = s[FIRE_LEFT] % 15 == 1
+        let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
+        let x0: u32 = 2047
+        let x1: u32 = 0
+        let y0: u32 = 2047
+        let y1: u32 = 0
+        if fire {
+            let (a, b, c, d) = grand_box(s, SPELL_FIRE)
+            x0 = std.num.min(x0, a)
+            x1 = std.num.max(x1, b)
+            y0 = std.num.min(y0, c)
+            y1 = std.num.max(y1, d)
+        }
+        if ice {
+            let (a, b, c, d) = grand_box(s, SPELL_FROST)
+            x0 = std.num.min(x0, a)
+            x1 = std.num.max(x1, b)
+            y0 = std.num.min(y0, c)
+            y1 = std.num.max(y1, d)
+        }
+        let left = x0 * 32
+        let right = x1 * 32 + 31
+        let top = (y0 * 32) << 16
+        let bottom = ((y1 * 32 + 31) << 16) | 65535
+
+        grand_team(mut s, mass, face, 0, GRAND_GUARDS, mask, false, false, 0, 0, 0, 0)
+        grand_team(mut s, mass, face, GRAND_GUARDS, GRAND_SIZE, mask, fire, ice, left, right, top, bottom)
+        s[PHASE] = siege_verdict(s)
+    }
+}

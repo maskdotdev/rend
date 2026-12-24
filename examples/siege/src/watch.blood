@@ -25,7 +25,7 @@ pub fn watch(recording: [u32], mut state: [u32]) -> u32 { watch_begin(recording,
 /// noticed here. The battle ends first and it is never made.
 fn watch_begin(r: [u32], mut s: [u32]) -> u32 {
     if !watch_sound(r) { return 0 }
-    let format = if is_legion(s) { LEGION_VERSION } else { WATCH_FORMAT }
+    let format = if is_grand(s) { GRAND_VERSION } else if is_legion(s) { LEGION_VERSION } else { WATCH_FORMAT }
     if r[0] != format || begin_session(r[1], mut s) != 1 { return 0 }
     watch_attach(r, mut s)
     1
@@ -42,7 +42,7 @@ fn is_watching(s: [u32]) -> bool { s[WATCH_END] != 0 }
 
 priv fn watch_sound(r: [u32]) -> bool {
     if r.len() < 3 || r.len() > 3 + WATCH_MAX * 2 || r.len() % 2 == 0 { return false }
-    if (r[0] != WATCH_FORMAT && r[0] != LEGION_VERSION) || r[2] > DURATION { return false }
+    if (r[0] != WATCH_FORMAT && r[0] != LEGION_VERSION && r[0] != GRAND_VERSION) || r[2] > DURATION { return false }
     let ready: [u32; 4] = [0; 4]
     let last: u32 = 0
     for i in 0..(r.len() - 3) / 2 {
@@ -130,7 +130,7 @@ fn replay_jump(x: u32, mut s: [u32], cache: [u32]) -> u32 {
     let until = (at * last + RAIL_WIDTH / 2) / RAIL_WIDTH
     let first = replay_start(s)
     let tape: [u32; 93] = [0; 93]
-    tape[0] = LEGION_VERSION
+    tape[0] = s[VERSION]
     tape[1] = s[SEED]
     tape[2] = last
     for i in 0..count * 2 { tape[3 + i] = s[first + i] }

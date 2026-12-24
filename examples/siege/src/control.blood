@@ -17,7 +17,7 @@ const SESSION_LOG: u64 = 15640
 const SESSION_LOG_MAX: u64 = 372
 const REWIND_TICKS: u32 = 300
 
-// Both sizes reserve the last 744 words for exactly the same log format.
+// All sizes reserve the last 744 words for exactly the same log format.
 @inline
 fn log_at(s: [u32]) -> u64 { s.len() - SESSION_LOG_MAX * 2 }
 
@@ -48,7 +48,7 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
         let code = session_cast(action, x, y, mut s)
         if code != 1 { return code }
         s[SESSION_AUTO] = 0
-        if is_legion(s) { s[DIRECTED] = 0 }
+        if is_legion(s) { s[lens(s, DIRECTED)] = 0 }
         watch_clear(mut s)
     }
     if s[SESSION_MODE] == 0 && (ticks > 0 || action != 0) { s[SESSION_MODE] = 1 }
@@ -63,7 +63,7 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
         agent_act(mut s)
         siege_advance(1, 0, 0, 0, mut s)
     }
-    if is_legion(s) && s[DIRECTED] == 1 { direct_view(mut s) }
+    if is_legion(s) && s[lens(s, DIRECTED)] == 1 { direct_view(mut s) }
     1
 }
 
@@ -83,19 +83,19 @@ fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u3
     if kind == KEY_HUD || kind == KEY_LIGHT {
         if !is_legion(s) || x != 0 || y != 0 { return 0 }
         if s[SESSION_MODE] == 0 || s[PHASE] != 0 { return 2 }
-        let at = if kind == KEY_HUD { HIDDEN } else { UNLIT }
+        let at = lens(s, if kind == KEY_HUD { HIDDEN } else { UNLIT })
         s[at] = 1 - s[at]
         return 1
     }
     if field_only(s) && kind == KEY_PRESS {
         if x >= STAGE_W || y >= STAGE_H { return 0 }
-        s[HIDDEN] = 0
+        s[lens(s, HIDDEN)] = 0
         return 1
     }
-    let touring = is_legion(s) && s[DIRECTED] == 1
+    let touring = is_legion(s) && s[lens(s, DIRECTED)] == 1
     let status = user_input(kind, x, y, mut s, cache)
     // The first accepted command (including a manual pan) ends the camera tour.
-    if status == 1 && touring { s[DIRECTED] = 0 }
+    if status == 1 && touring { s[lens(s, DIRECTED)] = 0 }
     status
 }
 
@@ -108,7 +108,7 @@ priv fn user_input(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32
 
 priv fn session_valid(s: [u32]) -> bool {
     valid_battle(s) && s[TICK] <= DURATION && s[PHASE] <= 2
-        && (!is_legion(s) || (s[HIDDEN] <= 1 && s[UNLIT] <= 1 && s[TRACKED].to_u64() <= LEGION_SIZE))
+        && (!is_legion(s) || (s[lens(s, HIDDEN)] <= 1 && s[lens(s, UNLIT)] <= 1 && s[lens(s, TRACKED)].to_u64() <= army_size(s)))
         && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
         && watch_valid(s)

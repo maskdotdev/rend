@@ -156,6 +156,7 @@ pub fn play(ticks: u32, action: u32, x: u32, y: u32, mut state: [u32]) -> u32 {
 
 /// Draws up both armies for any seed. Returns 0 and writes nothing if the buffer has another size.
 fn siege_begin(seed: u32, mut s: [u32]) -> u32 {
+    if is_grand(s) { return grand_begin(seed, mut s) }
     if is_legion(s) { return legion_begin(seed, mut s) }
     if s.len() != STATE_WORDS { return 0 }
     for i in 0..STATE_WORDS { s[i] = 0 }
@@ -193,6 +194,10 @@ fn siege_advance(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
         battle_cast(mut s, action, x, y)
     }
     if ticks == 0 || s[PHASE] != 0 { return 1 }
+    if is_grand(s) {
+        grand_march(ticks, mut s)
+        return 1
+    }
     if is_legion(s) {
         legion_march(ticks, mut s)
         return 1

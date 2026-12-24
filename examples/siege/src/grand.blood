@@ -1,0 +1,77 @@
+namespace siege
+
+// Version three keeps each fighter in twelve bytes. Position and condition
+// retain the Legions format. The order trades three bits of velocity for a
+// 17-bit absolute target, including every fighter, the gate and a null ID.
+const GRAND_VERSION: u32 = 3
+const GRAND_WORDS: u64 = 301056
+const GRAND_SIZE: u64 = 100000
+const GRAND_GUARDS: u64 = 40000
+const GRAND_GATE: u32 = 100000
+const GRAND_NONE: u32 = 131071
+const GRAND_STILL: u32 = (16 << 22) | (8 << 27)
+
+@inline
+fn is_grand(s: [u32]) -> bool { s.len() == GRAND_WORDS }
+@inline
+fn army_size(s: [u32]) -> u64 { if is_grand(s) { GRAND_SIZE } else { LEGION_SIZE } }
+@inline
+fn defenders(s: [u32]) -> u64 { if is_grand(s) { GRAND_GUARDS } else { LEGION_GUARDS } }
+@inline
+fn order_target(s: [u32], order: u32) -> u32 { order & if is_grand(s) { GRAND_NONE } else { LEGION_NONE } }
+
+@inline
+fn gswing(order: u32) -> u32 { (order >> 17) & 31 }
+// Half a tick in 1/32 px, also used for the intermediate frame.
+@inline
+fn gvx(order: u32) -> i32 { (((order >> 22) & 31).to_i32() - 16) * 2 }
+@inline
+fn gvy(order: u32) -> i32 { (((order >> 27) & 15).to_i32() - 8) * 3 }
+
+@inline
+fn grand_order(target: u32, swing: u32, vx: i32, vy: i32, phase: bool) -> u32 {
+    // Round away from zero at a half-step so the two armies have no
+    // preferred direction. Clamp after rounding to the representable grid.
+    let x = std.num.clamp((vx + if vx < 0 { -1 } else { 1 }) / 2, -16, 15)
+    let y = std.num.clamp((vy + if vy < 0 { -1 } else { 1 }) / 3, -8, 7)
+    target | (swing << 17) | ((x + 16).to_u32() << 22) | ((y + 8).to_u32() << 27)
+        | if phase { LEGION_PHASE } else { 0 }
+}
+
+// Ten companies per side. Blocks of 500 advance on a curved front. Each
+// 20-by-25 block has staggered files and seeded subpixel variation.
+fn grand_begin(seed: u32, mut s: [u32]) -> u32 {
+    for word in mut s { word = 0 }
+    s[VERSION] = GRAND_VERSION
+    s[SEED] = seed
+    s[GATE] = GATE_MAX
+    for i in 0..GRAND_SIZE {
+        let guard = i < GRAND_GUARDS
+        let k = if guard { i } else { i - GRAND_GUARDS }
+        let per: u64 = if guard { 4000 } else { 6000 }
+        let company = k / per
+        let group = k % per / 500
+        let file = (k % 25).to_i32()
+        let rank = (k / 25 % 20).to_i32()
+        let kind = if guard {
+            [0u64, 0, 1, 0, 2, 1, 0, 1][group]
+        } else {
+            [5u64, 3, 4, 3, 3, 4, 5, 3, 4, 3, 5, 4][group]
+        }
+        let arc = company.to_i32() * 2 - 9
+        let flank = arc * arc / 3 + battle_abs(file - 12) / 2
+        let spear = if guard { [8i32, 35, 70, 24, 2, 31, 64, 31, 10, 0][company] }
+            else { [47i32, 12, 0, 28, 65, 42, 7, 9, 48, 73][company] }
+        let depth = if guard { 8 } else { 12 }
+        let lead = spear * (depth - group.to_i32()) / depth
+        let distance = (group.to_i32() * 49 + flank - lead) * 32 + rank * 68 + (file & 1) * 32
+        let x = if guard { 635 * 32 - distance } else { 879 * 32 + distance }
+        let y = (146 + company.to_i32() * 57) * 32 + file * 68 + (rank & 1) * 23
+        let roll = battle_dice(s, i, 0)
+        let u = soldier(i)
+        s[u] = legion_position(x + (roll & 15).to_i32(), y + ((roll >> 8) & 7).to_i32())
+        s[u + 1] = legion_condition(kind, CLASS_HEALTH[kind], (roll >> 20) % 55, 0, 0)
+        s[u + 2] = GRAND_STILL | GRAND_NONE
+    }
+    1
+}
