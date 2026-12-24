@@ -1,0 +1,286 @@
+namespace rend.paint_verification
+
+// `model` works out each pixel of the framebuffer on its own, one channel at a time, straight from
+// the formula in paint.blood. It shares no code or arithmetic with the row loops.
+
+const CLEAR: u32 = 0
+const WHITE: u32 = 0xffffffff
+const BLACK: u32 = 0xff000000
+
+@derive(Copy)
+priv struct Draw { sx: u32 = 0, sy: u32 = 0, w: u32, h: u32, x: i32 = 0, y: i32 = 0, opacity: u32 = 255, flip: bool = false }
+
+/// A buffer and its width.
+priv struct Image { words: Vec<u32>, width: u32 }
+
+@overflow(wrap)
+priv fn noise(seed: u64) -> u32 {
+    let x = (seed + 1) * 0x9e3779b97f4a7c15
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
+    ((x ^ (x >> 27)) >> 32).to_u32()
+}
+
+/// Opaque noise, like a framebuffer.
+priv fn screen(width: u32, height: u32) -> Image {
+    let words: Vec<u32> = [noise(7 + i) | BLACK for i in 0..width.to_u64() * height.to_u64()]
+    Image { words, width }
+}
+
+/// Runs of clear and solid pixels up to 20 long, so whole groups of 4 and 16 take each path, between
+/// runs of premultiplied and of arbitrary words.
+priv fn art(width: u32, height: u32, seed: u64) -> Image {
+    let words = Vec.new<u32>()
+    let left: u32 = 0
+    let kind: u32 = 0
+    for i in 0..width.to_u64() * height.to_u64() {
+        let roll = noise(seed + i)
+        if left == 0 {
+            left = roll % 20 + 1
+            kind = (roll >> 8) % 4
+        }
+        left -= 1
+        words.push(match kind { 0 => CLEAR, 1 => roll | BLACK, 2 => premultiplied(roll), _ => roll })
+    }
+    Image { words, width }
+}
+
+priv fn premultiplied(color: u32) -> u32 {
+    let a = color >> 24
+    let out = a << 24
+    for shift in [0u32, 8, 16] { out = out | ((((color >> shift) & 255) * a / 255) << shift) }
+    out
+}
+
+/// Every term is a count of 1 / 65025, and the sum is rounded once.
+priv fn model_pixel(color: u32, under: u32, opacity: u32) -> u32 {
+    let a = (color >> 24).to_u64() * opacity.to_u64()
+    let out: u32 = 0
+    for shift in [0u32, 8, 16, 24] {
+        let s = ((color >> shift) & 255).to_u64()
+        let d = ((under >> shift) & 255).to_u64()
+        let exact = s * opacity.to_u64() * 255 + d * (65025 - a)
+        out = out | (std.num.min((2 * exact + 65025) / 130050, 255).to_u32() << shift)
+    }
+    out
+}
+
+priv fn model(src: Image, d: Draw, under: Image) -> Vec<u32> {
+    let out = Vec.new<u32>()
+    for i in 0..under.words.len() {
+        let column = (i % under.width.to_u64()).to_i64() - d.x.to_i64()
+        let row = (i / under.width.to_u64()).to_i64() - d.y.to_i64()
+        if column < 0 || row < 0 || column >= d.w.to_i64() || row >= d.h.to_i64() {
+            out.push(under.words[i])
+            continue
+        }
+        let from = if d.flip { d.w.to_i64() - 1 - column } else { column }
+        let at = (row.to_u64() + d.sy.to_u64()) * src.width.to_u64() + d.sx.to_u64() + from.to_u64()
+        out.push(model_pixel(src.words[at], under.words[i], d.opacity))
+    }
+    out
+}
+
+priv fn blit(src: Image, d: Draw, mut to: Image) -> bool {
+    rend.blit(src.words, src.width, d.sx, d.sy, d.w, d.h, mut to.words, to.width, d.x, d.y, d.opacity, d.flip)
+}
+
+/// The draw is accepted and every pixel of the buffer is what the model says.
+priv fn agrees(src: Image, d: Draw, under: Image) -> bool {
+    let expected = model(src, d, under)
+    let to = Image { words: under.words.clone(), width: under.width }
+    blit(src, d, mut to) && to.words == expected
+}
+
+test "any sprite, crop, flip and opacity matches the model" {
+    verify.property(seed: 9, trials: 3000) { mut t =>
+        let src = art(t.uint_span(1, 70).to_u32(), t.uint_span(1, 8).to_u32(), t.uint_span(0, 1000000))
+        let src_height = src.words.len().to_u32() / src.width
+        let w = t.uint_span(1, src.width.to_u64()).to_u32()
+        let h = t.uint_span(1, src_height.to_u64()).to_u32()
+        let to = screen(t.uint_span(1, 80).to_u32(), t.uint_span(1, 10).to_u32())
+        let d = Draw {
+            sx: t.uint_span(0, (src.width - w).to_u64()).to_u32(),
+            sy: t.uint_span(0, (src_height - h).to_u64()).to_u32(),
+            w, h,
+            x: t.int_span(-75, 85).to_i32(), y: t.int_span(-10, 12).to_i32(),
+            opacity: if t.bool() { 255 } else { t.uint_span(0, 255).to_u32() },
+            flip: t.bool()
+        }
+        agrees(src, d, to)
+    }
+}
+
+test "every width up to 40 is right whole and cut by either edge" {
+    let src = art(43, 2, 11)
+    let to = screen(41, 3)
+    for w in 1..41u32 {
+        let wide = w.to_i32()
+        for x in [0i32, 1, 41 - wide, -1, 1 - wide, 40, 0 - wide, 41] {
+            for flip in [false, true] {
+                for opacity in [255u32, 254, 128, 1, 0] {
+                    assert agrees(src, Draw { sx: 2, w, h: 2, x, y: 1, opacity, flip }, to)
+                }
+            }
+        }
+    }
+}
+
+test "one odd pixel in a solid or clear row is never missed" {
+    let to = screen(37, 1)
+    for (rest, odd) in [(WHITE, 0xfe808080u32), (WHITE, CLEAR), (CLEAR, 0x01010101), (CLEAR, WHITE), (CLEAR, 0x00000001)] {
+        for at in 0..37u64 {
+            let src = Image { words: [if i == at { odd } else { rest } for i in 0..37u64], width: 37 }
+            for flip in [false, true] {
+                assert agrees(src, Draw { w: 37, h: 1, flip }, to)
+                assert agrees(src, Draw { w: 37, h: 1, opacity: 99, flip }, to)
+            }
+        }
+    }
+}
+
+test "blending is exact for every alpha, color and pixel" {
+    // Red and green run opposite ways, so a carry between channels would show.
+    let under: Vec<u32> = [BLACK | (d << 16) | ((255 - d) << 8) | d for d in 0..256u32]
+    let to = under.clone()
+    let wrong: u64 = 0
+    for a in 0..256u32 {
+        for c in 0..256u32 {
+            for i in 0..256u64 { to[i] = under[i] }
+            let color = (a << 24) | (c << 16) | ((255 - c) << 8) | c
+            assert rend.wash(mut to, 256, 0, 0, 256, 1, color)
+            for i in 0..256u64 {
+                if to[i] != model_pixel(color, under[i], 255) { wrong += 1 }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+test "fading is exact for every opacity, alpha and pixel" {
+    // Alpha changes by row and the pixel under it by column. The colors are noise.
+    let src = Image { words: [(noise(i) & 0xffffff) | ((i / 256).to_u32() << 24) for i in 0..65536u64], width: 256 }
+    let under: Vec<u32> = [BLACK | (i % 256 * 0x010101).to_u32() for i in 0..65536u64]
+    let wrong: u64 = 0
+    for opacity in 0..256u32 {
+        let to = Image { words: under.clone(), width: 256 }
+        assert blit(src, Draw { w: 256, h: 256, opacity }, mut to)
+        for i in 0..65536u64 {
+            if to.words[i] != model_pixel(src.words[i], under[i], opacity) { wrong += 1 }
+        }
+    }
+    assert wrong == 0
+}
+
+test "half red over black, white, red and dark blue" {
+    let to: Vec<u32> = [BLACK, WHITE, 0xff0000ff, 0xff102030]
+    assert rend.wash(mut to, 4, 0, 0, 4, 1, 0x80000080)
+    assert to == [0xff000080u32, 0xff7f7fff, 0xff0000ff, 0xff081098]
+}
+
+test "a refused blit writes nothing" {
+    let src = art(8, 4, 3)
+    let good = Draw { sx: 2, sy: 1, w: 6, h: 3 }
+    assert agrees(src, good, screen(9, 5))
+    let huge: u32 = 0xffffffff
+    let refused = [
+        Draw { w: 0, ..good }, Draw { h: 0, ..good }, Draw { w: 7, ..good }, Draw { h: 4, ..good },
+        Draw { sx: 3, ..good }, Draw { sy: 2, ..good }, Draw { sx: huge, ..good }, Draw { sy: huge, ..good },
+        Draw { w: huge, ..good }, Draw { h: huge, ..good }, Draw { sx: huge, w: 1, ..good }, Draw { sy: huge, h: 1, ..good },
+        Draw { opacity: 256, ..good }, Draw { opacity: huge, ..good },
+        // Being off screen or invisible does not excuse a bad source.
+        Draw { w: 7, x: 100, ..good }, Draw { h: 4, opacity: 0, ..good },
+    ]
+    for d in refused {
+        let to = screen(9, 5)
+        assert !blit(src, d, mut to)
+        assert to.words == screen(9, 5).words
+    }
+    // Widths that are zero or do not divide the buffer, on each side.
+    for (src_width, dst_width) in [(0u32, 9u32), (7, 9), (33, 9), (huge, 9), (8, 0), (8, 8), (8, 46), (8, huge)] {
+        let to = screen(9, 5)
+        assert !rend.blit(src.words, src_width, 0, 0, 1, 1, mut to.words, dst_width, 0, 0, 255, false)
+        assert to.words == screen(9, 5).words
+    }
+    let none: Vec<u32> = []
+    let to = screen(9, 5)
+    assert !rend.blit(none, 8, 0, 0, 1, 1, mut to.words, 9, 0, 0, 255, false)
+    assert !rend.blit(src.words, 8, 0, 0, 1, 1, mut none, 9, 0, 0, 255, false)
+    assert to.words == screen(9, 5).words
+}
+
+test "far off screen is a valid draw of nothing" {
+    let src = art(8, 4, 3)
+    let low: i32 = -2147483647 - 1
+    for (x, y) in [(low, 0i32), (2147483647, 0), (0, low), (0, 2147483647), (low, low), (-8, 0), (9, 0), (0, -4), (0, 5)] {
+        let to = screen(9, 5)
+        assert blit(src, Draw { w: 8, h: 4, x, y }, mut to)
+        assert rend.wash(mut to.words, 9, x, y, 8, 4, WHITE)
+        assert to.words == screen(9, 5).words
+    }
+}
+
+test "any wash matches the model" {
+    verify.property(seed: 10, trials: 2000) { mut t =>
+        let to = screen(t.uint_span(1, 60).to_u32(), t.uint_span(1, 6).to_u32())
+        let roll = noise(t.uint_span(0, 1000000))
+        let color = match t.pick(4) { 0 => roll | BLACK, 1 => roll, 2 => CLEAR, _ => premultiplied(roll) }
+        let w = t.uint_span(1, 70).to_u32()
+        let h = t.uint_span(1, 8).to_u32()
+        let x = t.int_span(-72, 62).to_i32()
+        let y = t.int_span(-9, 7).to_i32()
+        let one = Image { words: [color for _ in 0..w * h], width: w }
+        let expected = model(one, Draw { w, h, x, y }, to)
+        rend.wash(mut to.words, to.width, x, y, w, h, color) && to.words == expected
+    }
+}
+
+test "the largest wash covers the screen and a refused one writes nothing" {
+    let to = screen(9, 5)
+    assert rend.wash(mut to.words, 9, -3, -3, 0xffffffff, 0xffffffff, WHITE)
+    for p in to.words { assert p == WHITE }
+    for (width, w, h) in [(9u32, 0u32, 1u32), (9, 1, 0), (0, 1, 1), (8, 1, 1), (46, 1, 1)] {
+        let kept = screen(9, 5)
+        assert !rend.wash(mut kept.words, width, 0, 0, w, h, WHITE)
+        assert kept.words == screen(9, 5).words
+    }
+    let none: Vec<u32> = []
+    assert !rend.wash(mut none, 9, 0, 0, 1, 1, WHITE)
+}
+
+test "only the borrowed part of a larger buffer is written" {
+    let src = art(40, 6, 5)
+    let all = screen(20, 9)
+    let before = all.words.clone()
+    assert rend.blit(src.words, 40, 0, 0, 40, 6, mut all.words[40..120], 20, -7, -1, 255, true)
+    assert rend.wash(mut all.words[40..120], 20, -7, -1, 40, 9, 0x80402010)
+    rend.swap_rb(mut all.words[40..120])
+    assert all.words[..40] == before[..40] && all.words[120..] == before[120..]
+}
+
+test "swapping red and blue works at any length and undoes itself" {
+    for n in 0..70u64 {
+        let words: Vec<u32> = [noise(i) for i in 0..n]
+        let before = words.clone()
+        rend.swap_rb(mut words)
+        for i in 0..n {
+            let p = before[i]
+            assert words[i] == (p >> 16) % 256 + (p >> 8) % 256 * 256 + p % 256 * 65536 + (p >> 24) * 16777216
+        }
+        rend.swap_rb(mut words)
+        assert words == before
+    }
+}
+
+test "drawing makes no allocation" {
+    let src = art(64, 32, 1)
+    let to = screen(100, 60)
+    let before = std.perf.heap_allocs()
+    let ok = true
+    for i in 0..100i32 {
+        let d = Draw { w: 64, h: 32, x: i * 2 - 60, y: i - 30, opacity: if i % 2 == 0 { 255 } else { 90 }, flip: i % 3 == 0 }
+        ok = ok && blit(src, d, mut to) && rend.wash(mut to.words, 100, i - 50, i - 50, 60, 60, 0x20101010)
+    }
+    rend.swap_rb(mut to.words)
+    let made = std.perf.heap_allocs() - before
+    assert ok && made == 0
+}

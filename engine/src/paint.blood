@@ -1,0 +1,214 @@
+namespace rend
+
+// Draws on an RGBA8 framebuffer in memory. A pixel is one word, 0xAABBGGRR, and colors are
+// premultiplied. Every channel, alpha included, follows the same rule, rounded once to the nearest
+// value and held at 255:
+//
+//     source * opacity + under * (1 - alpha * opacity)
+//
+// So an opaque framebuffer stays opaque. Nothing here allocates.
+
+const OPAQUE: u32 = 0xff000000
+const RED_BLUE: u32 = 0x00ff00ff
+const GREEN_ALPHA: u32 = 0xff00ff00
+
+/// Draws `w` by `h` source pixels from (`sx`, `sy`) with their corner at (`x`, `y`), which may be off
+/// screen. `flip` mirrors them left to right. `opacity` ranges from 0 to 255.
+/// Returns false and writes nothing for a buffer that is empty or has a partial row, an empty
+/// rectangle, one that leaves the source, or a larger opacity.
+pub fn blit(src: [u32], src_width: u32, sx: u32, sy: u32, w: u32, h: u32,
+    mut dst: [u32], dst_width: u32, x: i32, y: i32, opacity: u32, flip: bool) -> bool {
+    let src_height = rows(src.len(), src_width)
+    let dst_height = rows(dst.len(), dst_width)
+    if src_height == 0 || dst_height == 0 || w == 0 || h == 0 || opacity > 255 { return false }
+    if w > src_width || sx > src_width - w { return false }
+    if h.to_u64() > src_height || sy.to_u64() > src_height - h.to_u64() { return false }
+
+    let across = on_screen(x, w, dst_width.to_u64())
+    let down = on_screen(y, h, dst_height)
+    if across.len == 0 || down.len == 0 || opacity == 0 { return true }
+    let hidden = if flip { w.to_u64() - across.skip - across.len } else { across.skip }
+    let from = (sy.to_u64() + down.skip) * src_width.to_u64() + sx.to_u64() + hidden
+    let to = down.at * dst_width.to_u64() + across.at
+    for i in 0..down.len {
+        let s = from + i * src_width.to_u64()
+        let d = to + i * dst_width.to_u64()
+        blit_row(src[s..s + across.len], mut dst[d..d + across.len], opacity, flip)
+    }
+    true
+}
+
+/// Blends one premultiplied color over a rectangle, which may be partly or wholly off screen.
+/// Returns false and writes nothing for a buffer that is empty or has a partial row, or an empty
+/// rectangle.
+pub fn wash(mut dst: [u32], dst_width: u32, x: i32, y: i32, w: u32, h: u32, color: u32) -> bool {
+    let height = rows(dst.len(), dst_width)
+    if height == 0 || w == 0 || h == 0 { return false }
+    let across = on_screen(x, w, dst_width.to_u64())
+    let down = on_screen(y, h, height)
+    if across.len == 0 || down.len == 0 || color == 0 { return true }
+    for row in down.at..down.at + down.len {
+        let at = row * dst_width.to_u64() + across.at
+        wash_row(mut dst[at..at + across.len], color)
+    }
+    true
+}
+
+/// Swaps red and blue in place, which turns RGBA into BGRA and back.
+pub fn swap_rb(mut pixels: [u32]) {
+    for p in mut pixels { p = (p & GREEN_ALPHA) | ((p & 0xff) << 16) | ((p >> 16) & 0xff) }
+}
+
+/// How many whole rows a buffer holds, or 0 if it is not made of whole rows.
+priv fn rows(len: u64, width: u32) -> u64 {
+    if width == 0 || len % width.to_u64() != 0 { 0 } else { len / width.to_u64() }
+}
+
+/// The part of one axis on screen: `len` pixels from `at`, after `skip` hidden ones.
+@derive(Copy)
+priv struct Shown { at: u64 = 0, len: u64 = 0, skip: u64 = 0 }
+
+priv fn on_screen(start: i32, size: u32, limit: u64) -> Shown {
+    let from = std.num.max(start.to_i64(), 0)
+    let to = std.num.min(start.to_i64() + size.to_i64(), limit.to_i64())
+    if to <= from { return Shown {} }
+    Shown { at: from.to_u64(), len: (to - from).to_u64(), skip: (from - start.to_i64()).to_u64() }
+}
+
+/// Both rows have the same length.
+priv fn blit_row(src: [u32], mut dst: [u32], opacity: u32, flip: bool) {
+    let n = dst.len()
+    let at: u64 = 0
+    if opacity == 255 {
+        while at + 16 <= n {
+            blit_sixteen(src, mut dst, at, flip)
+            at += 16
+        }
+    }
+    while at + 4 <= n {
+        blit_four(four(src, at, flip), mut dst, at, opacity)
+        at += 4
+    }
+    if at == n { return }
+    if n < 4 {
+        for i in 0..n {
+            let color = std.simd.u32x4.splat(src[if flip { n - 1 - i } else { i }])
+            dst[i] = blend(color, std.simd.u32x4.splat(dst[i]), opacity).lane(0)
+        }
+        return
+    }
+    // The last four pixels again, with the finished ones clear so that they stay as they are.
+    let last = n - 4
+    let fresh = std.simd.u32x4.from_array([0, 1, 2, 3]) >= std.simd.u32x4.splat((at - last).to_u32())
+    blit_four(std.simd.u32x4.select(fresh, four(src, last, flip), std.simd.u32x4.splat(0)), mut dst, last, opacity)
+}
+
+/// The source of the four pixels at `at`. A flipped row counts back from its end.
+@inline(always)
+priv fn four(src: [u32], at: u64, flip: bool) -> simd<u32, 4> {
+    if !flip { return std.simd.u32x4.load_slice(src, at) }
+    let v = std.simd.u32x4.load_slice(src, src.len() - 4 - at)
+    std.simd.u32x4.from_array([v.lane(3), v.lane(2), v.lane(1), v.lane(0)])
+}
+
+/// One test covers a solid run of 16. Backdrops are full of them.
+@inline(always)
+priv fn blit_sixteen(src: [u32], mut dst: [u32], at: u64, flip: bool) {
+    let a = four(src, at, flip)
+    let b = four(src, at + 4, flip)
+    let c = four(src, at + 8, flip)
+    let d = four(src, at + 12, flip)
+    if (a & b & c & d).reduce_min() >= OPAQUE {
+        a.store_slice(mut dst, at)
+        b.store_slice(mut dst, at + 4)
+        c.store_slice(mut dst, at + 8)
+        d.store_slice(mut dst, at + 12)
+    } else {
+        blit_four(a, mut dst, at, 255)
+        blit_four(b, mut dst, at + 4, 255)
+        blit_four(c, mut dst, at + 8, 255)
+        blit_four(d, mut dst, at + 12, 255)
+    }
+}
+
+/// Most groups of four are all opaque or all clear. The rest blend together, which costs less than
+/// a branch for each pixel.
+@inline(always)
+priv fn blit_four(color: simd<u32, 4>, mut dst: [u32], at: u64, opacity: u32) {
+    if color.reduce_max() == 0 { return }
+    if opacity == 255 && color.reduce_min() >= OPAQUE {
+        color.store_slice(mut dst, at)
+    } else {
+        blend(color, std.simd.u32x4.load_slice(dst, at), opacity).store_slice(mut dst, at)
+    }
+}
+
+@inline(always)
+priv fn blend(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> simd<u32, 4> {
+    if opacity == 255 { over(color, under) } else { fade_over(color, under, opacity) }
+}
+
+priv fn wash_row(mut dst: [u32], color: u32) {
+    if color >= OPAQUE {
+        for pixel in mut dst { pixel = color }
+        return
+    }
+    let four = std.simd.u32x4.splat(color)
+    let whole = dst.len() - dst.len() % 4
+    for i in 0..whole / 4 {
+        over(four, std.simd.u32x4.load_slice(dst, i * 4)).store_slice(mut dst, i * 4)
+    }
+    for i in whole..dst.len() { dst[i] = over(four, std.simd.u32x4.splat(dst[i])).lane(0) }
+}
+
+/// Works on two channels at a time, 16 bits each. A product is at most 65025, so nothing carries.
+@inline(always)
+@overflow(wrap)
+priv fn over(color: simd<u32, 4>, under: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(RED_BLUE)
+    let eight = std.simd.u32x4.splat(8)
+    let clear = std.simd.u32x4.splat(255) - (color >> std.simd.u32x4.splat(24))
+    let rb = scale(under & pair, clear) + (color & pair)
+    let ga = scale((under >> eight) & pair, clear) + ((color >> eight) & pair)
+    hold(rb) | (hold(ga) << eight)
+}
+
+/// Each channel times `by` / 255, to the nearest. For a product x up to 65025, that is
+/// (t + t / 256) / 256 where t = x + 128.
+@inline(always)
+@overflow(wrap)
+priv fn scale(pair: simd<u32, 4>, by: simd<u32, 4>) -> simd<u32, 4> {
+    let mask = std.simd.u32x4.splat(RED_BLUE)
+    let eight = std.simd.u32x4.splat(8)
+    let t = pair * by + std.simd.u32x4.splat(0x00800080)
+    ((t + ((t >> eight) & mask)) >> eight) & mask
+}
+
+/// Limits both channels to 255. Only a color brighter than its own alpha can pass it.
+@inline(always)
+@overflow(wrap)
+priv fn hold(pair: simd<u32, 4>) -> simd<u32, 4> {
+    let carry = (pair >> std.simd.u32x4.splat(8)) & std.simd.u32x4.splat(0x00010001)
+    (pair | (std.simd.u32x4.splat(0x01000100) - carry)) & std.simd.u32x4.splat(RED_BLUE)
+}
+
+/// `over` with the color scaled by `opacity`. Scaling it first would round twice.
+@inline(always)
+@overflow(wrap)
+priv fn fade_over(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> simd<u32, 4> {
+    let strength = std.simd.u32x4.splat(opacity * 255)
+    let alpha = color >> std.simd.u32x4.splat(24)
+    let clear = std.simd.u32x4.splat(65025) - alpha * std.simd.u32x4.splat(opacity)
+    fade_channel(color, under, 0, strength, clear) | fade_channel(color, under, 8, strength, clear) |
+        fade_channel(color, under, 16, strength, clear) | fade_channel(color, under, 24, strength, clear)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn fade_channel(color: simd<u32, 4>, under: simd<u32, 4>, shift: u32,
+    strength: simd<u32, 4>, clear: simd<u32, 4>) -> simd<u32, 4> {
+    let by = std.simd.u32x4.splat(shift)
+    let byte = std.simd.u32x4.splat(255)
+    let sum = ((color >> by) & byte) * strength + ((under >> by) & byte) * clear + std.simd.u32x4.splat(32512)
+    (sum / std.simd.u32x4.splat(65025)).min(byte) << by
+}
