@@ -44,6 +44,8 @@ Every build includes a receipt. The [export guide](docs/milestone-6.md) covers c
 
 On Apple silicon, **`--player light`** draws Sunskip in Blood and checks [its memory budget](examples/sunskip/memory.json) before packaging. Unzip the download and open `Sunskip.app`. Run `./tools/check-light --live --evidence .rend/qa/runs` to check the signed app against the **10 MiB** limit. The [light player guide](docs/milestone-8.md) explains the sprite grid, memory limits and how to replay a measurement.
 
+To try [direct Metal from Blood, the linked CPU player and Sunskip in a terminal](docs/micro.md), run `./tools/check-micro --metal --evidence .rend/qa/runs`. The printed folder contains three playable ZIPs. The terminal build can also try all 45,150 pairs of jumps and return every save.
+
 For the [Blood loop with OpenGL](docs/milestone-7.md), use `--player blood`. Use `--player both` to build it beside the default SDL player from the same game files. Run `./tools/check-platform` to play the packaged module through the Blood loop in simulated time, or add `--live --benchmark --evidence .rend/qa/runs` to compare the windows on your Mac.
 
 ## Update an installed game

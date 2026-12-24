@@ -64,6 +64,8 @@ The five values in [memory.json](../examples/sunskip/memory.json) are byte count
 
 This is a capacity check. The [process footprint](https://developer.apple.com/videos/play/wwdc2022/10106/) also accounts for other memory charged to the app, such as private framework allocations. Clean file-backed pages and memory charged to WindowServer are different accounting categories. Never add the buffer total to the footprint or treat it as total system RAM.
 
+**Later measurements.** The [linked CPU, terminal and Metal comparison](micro.md) also tested this same light player. One light run reached 12.80 MiB and failed the limit. A subsequent three-launch comparison passed with a high of 9.24 MiB. Keep the per-launch check and the failed trace when evaluating headroom.
+
 ## Repeat the checks
 
 ~~~sh
