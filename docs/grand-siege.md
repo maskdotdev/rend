@@ -228,6 +228,29 @@ Both browsers reproduced the Mac state and image at all 18 checkpoints. Their Wa
 | Chromium | 257.3 | 292.1 | 333.5 |
 | WebKit | 61.0 | 197.9 | 201.1 |
 
+### Did faster simulation change the pictures?
+
+We repeated the tour after the simulation changes. Comparing the captures at `06006f8` and `7e28ebf` gave **23,887,872 identical RGBA pixels**. All 18 states matched byte for byte, including the frames at 300.5, 748.5 and 3159.5. Both browsers also matched the Mac at every checkpoint. The Mac app stayed at 1,482,733 bytes. The web player grew from 1,041,405 to 1,043,480 bytes with gzip.
+
+These are the five full real-time Mac tests in order, including the misses. The machine also ran builds and other applications. The final run reached the target under lighter load. This demonstrates the rate on this machine. Four misses leave a clear limit on how reliably it can do that while sharing CPU and display resources.
+
+| Run | Unique submissions/s | Missed half steps | No surface available | Work p95 in ms | Peak MiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 119.080 | 56 | 10 | 6.82 | 26.69 |
+| 2 | 117.802 | 133 | 124 | 5.77 | 26.28 |
+| 3 | 118.576 | 87 | 0 | 7.76 | 26.64 |
+| 4 | 96.458 | 1,412 | 1,409 | 7.74 | 26.49 |
+| 5 | 119.904 | 6 | 0 | 3.01 | 27.72 |
+
+The rate counts commits to Core Animation over the full minute. The display can still show fewer frames. On run 4 the app often had all three buffers in use at the end of the wait. On run 3 it always found a buffer and still missed refreshes. The proof now records how much time remained before the target when the callback began, and which commits ran late.
+
+| Browser | Empty page Hz | Title Hz | Battle submissions/s | Mean work per picture | Playing mean MiB | Largest sample MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| WebKit 26.5 | 29.985 | 30.000 | 29.925 | 6.82 ms | 189.4 | 196.8 |
+| Chromium 151 | 120.000 | 119.994 | 119.880 | 3.13 ms | 298.4 | 340.1 |
+
+Each browser ran three times for cadence, profiling and sampled process memory. In the WebKit profile, 1,676 of 1,763 pictures followed two simulation ticks. In Chromium, 3,600 pictures advanced the simulation and 3,599 showed the intermediate pose. The 21.31 MiB Wasm buffer fits under 30 MiB. Whole-browser memory exceeds it.
+
 ### How much quicker is the drawing?
 
 In 15 saved states we compared the renderer at `8305eab` with `f7e02de` using the same field, camera and buffer size. Each full-frame draw was checked byte for byte. A fighter now needs one range check for its whole sprite. The 3× view rejects distant ranks before projecting fractional movement. At 1× the shader lights the packed color planes directly, then looks up 16 pixels at a time in byte vectors. No extra framebuffer is needed.
@@ -279,6 +302,10 @@ This is **33% less CPU time** for the same work. Instructions per slot divide al
 The largest changes are in Blood. The [commander](../examples/siege/src/control.blood) lets the simulation run to the next decision instead of returning every tick. The [crowd count](../examples/siege/src/muster.blood) combines fighters in four-pixel bins before distributing pressure. The [sight checks](../examples/siege/src/sight.blood) skip empty cells without changing which fighter a shot hits. During a [march](../examples/siege/src/grand_march.blood), the game groups four fighters' positions, conditions and orders in place to handle quiet movement and timers together. [Returning from the march](../examples/siege/src/grand_layout.blood) restores the original packed records. No duplicate roster is needed.
 
 Run `./tools/compare-siege 85b18ff` to check the more demanding case of stopping after every tick. The four campaigns matched all 301,056 words at the start and after every one of 13,074 ticks. With both executables called one tick at a time, the simulation used 13.46 and 9.47 thread CPU seconds respectively. This excludes setup and comparisons and gives the new version no advantage from larger calls.
+
+For all three battle sizes, `./tools/compare-siege --all 85b18ff` compared every state word on every tick. The twelve runs covered 40,611 ticks and checked 4,612,952,064 words including the starting positions. All matched.
+
+We also repeated the 100-defense comparison after adding support for saved orders. While other builds were running, worker wall time rose to 153.33 and 142.70 seconds for the earlier version and 106.17 and 103.40 seconds for the new one. Total CPU time averaged 486.86 and 324.75 seconds respectively. All four sets of 100 results matched the original set exactly, including the fighter digests.
 
 ### How many battles fit in a minute?
 
