@@ -268,7 +268,7 @@ priv fn zoom_sample(s: [u32], art: [u32], x: u64, y: u64) -> u32 {
         for i in 0..2u64 {
             let vx = ((x / 16 + i) * 16).to_i32()
             let vy = ((y / 16 + j) * 16).to_i32()
-            let params = light_params(s, vx, vy, bgra)
+            let params = light_params(light_frame(s, true), vx, vy, bgra)
             let wx = if i == 0 { 16 - x % 16 } else { x % 16 }
             let wy = if j == 0 { 16 - y % 16 } else { y % 16 }
             for c in 0..3u64 {

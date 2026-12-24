@@ -61,18 +61,18 @@ test "legion sunlight, drifting shadow and live fire agree in RGBA and BGRA" {
     for i in 0..16u64 { rgba[i] = 0xff000000 | (i.to_u32() * 0x0f0d05) }
     bgra = rgba
     rend.swap_rb(mut bgra)
-    light_palette(state, rgba, 450, 304, false, mut day)
+    light_palette(light_frame(state, true), rgba, 450, 304, false, mut day)
     let dawn = day
     state[TICK] = 898
-    light_palette(state, rgba, 450, 304, false, mut day)
+    light_palette(light_frame(state, true), rgba, 450, 304, false, mut day)
     assert day != dawn
     let plain = day
     state[FIRE_LEFT] = 46
     state[FIRE_X] = 450
     state[FIRE_Y] = 304
-    light_palette(state, rgba, 450, 304, false, mut day)
+    light_palette(light_frame(state, true), rgba, 450, 304, false, mut day)
     assert (day[10] & 255) > (plain[10] & 255)
-    light_palette(state, bgra, 450, 304, true, mut copy)
+    light_palette(light_frame(state, true), bgra, 450, 304, true, mut copy)
     rend.swap_rb(mut copy)
     assert copy == day
 }
@@ -83,9 +83,9 @@ test "fire leaves a hot core inside an icy ring when the two spells overlap" {
     assert advance_session(0, SPELL_FIRE, 766, 435, mut state) == 1
     let ground: [u32; 16] = [0xff606060; 16]
     let out: [u32; 16] = [0; 16]
-    light_palette(state, ground, 766, 435, false, mut out)
+    light_palette(light_frame(state, true), ground, 766, 435, false, mut out)
     assert (out[0] & 255) > 2 * ((out[0] >> 16) & 255)
-    light_palette(state, ground, 910, 435, false, mut out)
+    light_palette(light_frame(state, true), ground, 910, 435, false, mut out)
     assert (out[0] & 255) < ((out[0] >> 16) & 255)
 }
 
@@ -130,13 +130,13 @@ test "dusk moves from the gate to the camp and leaves the gate fires bright" {
     let wall: [u32; 16] = [0; 16]
     let field: [u32; 16] = [0; 16]
     s[TICK] = 3300
-    light_palette(s, stone, 125, 408, false, mut wall)
-    light_palette(s, stone, 400, 418, false, mut field)
+    light_palette(light_frame(s, true), stone, 125, 408, false, mut wall)
+    light_palette(light_frame(s, true), stone, 400, 418, false, mut field)
     assert (wall[0] & 255) > (field[0] & 255)
     assert (field[0] >> 16 & 255) > 2 * (field[0] & 255)
     let night = field
     s[TICK] = 0
-    light_palette(s, stone, 400, 418, false, mut field)
+    light_palette(light_frame(s, true), stone, 400, 418, false, mut field)
     assert (field[0] & 255) > (night[0] & 255)
 }
 
@@ -220,5 +220,50 @@ test "the gate lights go out from the arch down, then the heart, even without th
             let _ = focus_on(cx, cy, mut s)
             gate_ward(s, art, camera(s), mut scene)
         }
+    }
+}
+
+// The reference values come from the first scalar shader. Each tuple
+// contains the three channel gains followed by the three glow strengths.
+test "shared frame lighting keeps the sunset, last flicker and hot core exact" {
+    let s: [u32; 16] = [0; 16]
+    let day = light_frame(s, true)
+    assert light_params(day, 0, 0, false) == [96u32, 99, 112, 8, 0, 44]
+    assert light_params(day, 1536, 864, false) == [117u32, 111, 110, 5, 1, 11]
+    s[TICK] = 1800
+    assert light_params(light_frame(s, true), 0, 0, false) == [30u32, 47, 86, 75, 0, 135]
+    for spell in [RALLY_X, FIRE_X, FROST_X] {
+        s[spell] = 124
+        s[spell + 1] = 432
+        s[spell + 2] = 1
+    }
+    let fading = light_frame(s, true)
+    assert light_params(fading, 124, 432, false) == [46u32, 80, 156, 285, 107, 166]
+    s[TICK] = DURATION
+    for spell in [RALLY_X, FIRE_X, FROST_X] {
+        s[spell] = 1535
+        s[spell + 1] = 863
+        s[spell + 2] = 46
+    }
+    // Blue would be negative before the night adjustment.
+    assert light_params(light_frame(s, true), 1535, 863, false) == [29u32, 56, 0, 565, 158, 174]
+    assert light_params(fading, 124, 432, true) == [156u32, 80, 46, 166, 107, 285]
+}
+
+test "a moving light falls off exactly across both sides of its center" {
+    verify.property(seed: 5885, trials: 8192) { mut t =>
+        let x = t.pick(1537).to_u32()
+        let y = t.pick(865).to_u32()
+        let dx = t.pick(2049).to_i32() - 1024
+        let dy = t.pick(2049).to_i32() - 1024
+        let cx = std.num.clamp(x.to_i32() - dx, 0, 2047)
+        let cy = std.num.clamp(y.to_i32() - dy, 0, 2047)
+        let radius = 1 + t.pick(1000).to_i32()
+        let u = x.to_i32() - cx
+        let v = y.to_i32() - cy
+        let d = u * u + v * v
+        let area = radius * radius
+        let level = if d >= area { 0 } else { 1024 - d * 1024 / area }
+        light_near(x, y, cx.to_u32(), cy.to_u32(), radius.to_u32()) == (level * level / 4096).to_u32()
     }
 }

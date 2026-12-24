@@ -92,6 +92,7 @@ priv fn terrain_palette(art: [u32], tile: u64, weight: u32, mut source: [u32]) {
 /// Expand straight into the destination. Nothing is retained between frames.
 fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
     let lit = is_legion(s) && s[UNLIT] == 0
+    let light = light_frame(s, lit)
     let shades: [u32; 16] = [0; 16]
     let bgra = (art[0] & FIELD_BGRA) != 0
     let indices = art[2].to_u64() + art[3].to_u64()
@@ -101,24 +102,26 @@ fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
             let source: [u32; 16] = [0; 16]
             read_ground_tile(art, tile, mut source)
             if lit {
-                light_palette(s, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
+                light_palette(light, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
             }
             let palette = if lit { shades[..] } else { source[..] }
             for j in 0..16u64 {
                 let line = indices + tile * 32 + j * 2
                 let dest = (row * 16 + j) * 1536 + col * 16
-                ground_line(palette, art, line, mut pixels, dest)
+                ground_line(palette, art[line..line + 2], mut pixels[dest..dest + 16])
             }
         }
     }
 }
 
+// Check the whole 16-pixel span at the call site. The two index
+// words now address a fixed destination in the wide and close views.
 @inline(always)
-priv fn ground_line(palette: [u32], codes: [u32], line: u64, mut pixels: [u32], dest: u64) {
+priv fn ground_line(palette: [u32], codes: [u32], mut pixels: [u32]) {
     for half in 0..2u64 {
-        let code = codes[line + half]
-        four_pixels(palette, code).store_slice(mut pixels, dest + half * 8)
-        four_pixels(palette, code >> 16).store_slice(mut pixels, dest + half * 8 + 4)
+        let code = codes[half]
+        four_pixels(palette, code).store_slice(mut pixels, half * 8)
+        four_pixels(palette, code >> 16).store_slice(mut pixels, half * 8 + 4)
     }
 }
 

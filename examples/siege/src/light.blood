@@ -7,7 +7,20 @@ const LIGHT_TORCH_X: i32 = 124
 const LIGHT_TORCH_TOP: i32 = 295
 const LIGHT_TORCH_LOW: i32 = 432
 
-/// Smoothstep over 0..1023.
+/// A live spell. Its power fades from 256 to 0 over the last 32 ticks.
+@derive(Copy)
+priv struct LightSpell { x: u32 = 0, y: u32 = 0, power: u32 = 0 }
+
+/// Everything the shader needs from the battle, read once per frame.
+/// The camp, high and low torch fields hold the flicker of each fire.
+@derive(Copy)
+priv struct LightFrame {
+    tick: u32 = 0, camp: u32 = 0, high: u32 = 0, low: u32 = 0, swell: u32 = 0,
+    rally: LightSpell = LightSpell {}, fire: LightSpell = LightSpell {}, frost: LightSpell = LightSpell {},
+}
+
+/// Smoothstep over 0..1023. The product stays below 2^30.
+@overflow(wrap)
 priv fn light_smooth(f: u32) -> u32 {
     (f * f * (3072 - 2 * f)) >> 20
 }
@@ -15,42 +28,65 @@ priv fn light_smooth(f: u32) -> u32 {
 /// A soft wave, 0..1023, that repeats every 2048.
 priv fn light_wave(p: u32) -> u32 {
     let t = p & 2047
-    if t > 1023 { return light_smooth(2047 - t) }
-    light_smooth(t)
+    light_smooth(std.num.min(t, 2047 - t))
 }
 
-priv fn light_hash(cx: u32, cy: u32) -> u32 {
-    let h = (cx & 63) * 157 + (cy & 63) * 311 + 17
+@overflow(wrap)
+priv fn light_hash(h: u32) -> u32 {
     ((h * h) >> 9) & 255
 }
 
-/// Value noise, 0..4080, with cells 1024 wide.
-priv fn light_noise(u: u32, v: u32) -> u32 {
-    let cx = u >> 10
-    let cy = v >> 10
-    let fx = light_smooth(u & 1023)
-    let fy = light_smooth(v & 1023)
-    let top = light_hash(cx, cy) * (1024 - fx) + light_hash(cx + 1, cy) * fx
-    let low = light_hash(cx, cy + 1) * (1024 - fx) + light_hash(cx + 1, cy + 1) * fx
-    (top * (1024 - fy) + low * fy) >> 16
+/// Blend from a to b, scaled by 1024. The difference may wrap, but the
+/// result is a weighted sum below 2^28, so its 32 bits are exact.
+@inline(always)
+@overflow(wrap)
+priv fn light_mix(a: u32, b: u32, f: u32) -> u32 {
+    (a << 10) + (b - a) * f
 }
 
-/// A round pool of light, 256 at its heart and flat where it meets the dark.
-priv fn light_pool(dx: i32, dy: i32, reach: i32) -> i32 {
-    let d = dx * dx + dy * dy
+/// Value noise, 0..4080, with cells 1024 wide. The world and its drift
+/// span fewer than 28 by 20 cells, so the lattice never has to repeat.
+@overflow(wrap)
+priv fn light_noise(u: u32, v: u32) -> u32 {
+    let h = (u >> 10) * 157 + (v >> 10) * 311 + 17
+    let fx = light_smooth(u & 1023)
+    let top = light_mix(light_hash(h), light_hash(h + 157), fx)
+    let low = light_mix(light_hash(h + 311), light_hash(h + 468), fx)
+    light_mix(top, low, light_smooth(v & 1023)) >> 16
+}
+
+/// Light at a squared distance from the heart of a pool, 256..0. A reach
+/// of at most 2048 keeps the scaled distance within 32 bits.
+@inline(always)
+@overflow(wrap)
+priv fn light_falloff(d: u32, reach: u32) -> u32 {
     let r = reach * reach
     if d >= r { return 0 }
     let q = 1024 - d * 1024 / r
     q * q / 4096
 }
 
-/// The pool of a live spell, whose x, y and ticks left start at `at`.
-priv fn light_spell(s: [u32], at: u64, x: i32, y: i32, reach: i32) -> i32 {
-    let left = s[at + 2]
-    if left == 0 { return 0 }
-    let sx = std.num.min(s[at], 2047).to_i32()
-    let sy = std.num.min(s[at + 1], 2047).to_i32()
-    light_pool(x - sx, y - sy, reach) * (std.num.min(left, 32) * 8).to_i32() / 256
+/// A round pool of light, 256 at its heart and flat where it meets the dark.
+priv fn light_pool(dx: i32, dy: i32, reach: i32) -> i32 {
+    light_falloff((dx * dx + dy * dy).to_u32(), reach.to_u32()).to_i32()
+}
+
+/// The same pool around a world position. Offsets west or north wrap,
+/// but their squares are exact.
+@inline(always)
+@overflow(wrap)
+priv fn light_near(x: u32, y: u32, cx: u32, cy: u32, reach: u32) -> u32 {
+    let dx = x - cx
+    let dy = y - cy
+    light_falloff(dx * dx + dy * dy, reach)
+}
+
+/// The pool of a spell, or nothing once it has burned out.
+@inline(always)
+@overflow(wrap)
+priv fn light_cast(spell: LightSpell, x: u32, y: u32, reach: u32) -> u32 {
+    if spell.power == 0 { return 0 }
+    light_near(x, y, spell.x, spell.y, reach) * spell.power / 256
 }
 
 /// Firelight flicker, 196..255.
@@ -58,72 +94,98 @@ priv fn light_flame(t: u32) -> i32 {
     (196 + ((light_wave(t * 97) * 36 + light_wave(t * 59) * 24) >> 10)).to_i32()
 }
 
+/// Read a spell whose x, y and ticks left start at `at`.
+priv fn light_spell(s: [u32], at: u64) -> LightSpell {
+    LightSpell { x: std.num.min(s[at], 2047), y: std.num.min(s[at + 1], 2047),
+        power: std.num.min(s[at + 2], 32) * 8 }
+}
+
+/// Gather the light shared by all 5,184 tiles. Unlit scenes include
+/// the smaller battle, which has a different state layout.
+priv fn light_frame(s: [u32], lit: bool) -> LightFrame {
+    if !lit { return LightFrame {} }
+    let tick = std.num.min(s[TICK], DURATION)
+    let left = std.num.min(s[FIRE_LEFT], DURATION)
+    LightFrame { tick: tick, camp: light_flame(tick / 2 + 40).to_u32(),
+        high: light_flame(tick).to_u32(), low: light_flame(tick + 17).to_u32(),
+        swell: 200 + (left + 13) % 15 * 4,
+        rally: light_spell(s, RALLY_X), fire: light_spell(s, FIRE_X),
+        frost: light_spell(s, FROST_X) }
+}
+
 // Gains for the first three bytes of a pixel, followed by three tints
 // proportional to luminance. Keep that order for RGBA and BGRA alike.
-priv fn light_params(s: [u32], x: i32, y: i32, bgra: bool) -> [u32; 6] {
-    let tick = std.num.min(s[TICK], DURATION)
-    let px = std.num.clamp(x, 0, STAGE_W.to_i32())
-    let py = std.num.clamp(y, 0, STAGE_H.to_i32())
-    let ux = px.to_u32()
-    let uy = py.to_u32()
+//
+// Each source peaks at 256, with shade and night at most 255 and
+// sun and moon at most 272. Clamp negative gains to zero before the
+// night adjustment. Only squared offsets use modular subtraction.
+@overflow(wrap)
+priv fn light_params(light: LightFrame, x: i32, y: i32, bgra: bool) -> [u32; 6] {
+    let tick = light.tick
+    let px = std.num.clamp(x, 0, STAGE_W.to_i32()).to_u32()
+    let py = std.num.clamp(y, 0, STAGE_H.to_i32()).to_u32()
     // Two layers of cloud drift east at different speeds, so their shadows shimmer and change shape.
-    let broad = light_noise(ux * 4 + 8192 - tick * 2, uy * 5 + 1024)
-    let fine = light_noise(ux * 6 + uy * 2 + 16384 - tick * 4, uy * 7 + 9000 + tick)
-    let shade = std.num.clamp(((broad * 5 + fine * 3) >> 3).to_i32() - 1000, 0, 2047) / 8
-    let west = light_pool(px, 0, 1000)
+    let broad = light_noise(px * 4 + 8192 - tick * 2, py * 5 + 1024)
+    let fine = light_noise(px * 6 + py * 2 + 16384 - tick * 4, py * 7 + 9000 + tick)
+    let cloud = (broad * 5 + fine * 3) >> 3
+    let shade = std.num.min(std.num.max(cloud, 1000) - 1000, 2047) / 8
+    let west = light_falloff(px * px, 1000)
     let deep = shade * (150 + west * 70 / 256) / 256
-    // Slanted sun shafts break through the gaps in the east, cold rays stand behind the azure ranks.
-    let bands = (light_wave(ux * 6 + uy * 3 + tick * 2) * light_wave(ux * 4 + uy * 2 + 4096 - tick)) >> 10
     // The gate falls into shadow first. During twilight the last direct
     // shafts turn red, then a narrower band of blue follows the clouds.
-    let evening = std.num.clamp(tick.to_i32() - 1060 - px * 3 / 5, 0, 1280)
-    let night = (light_smooth((evening * 1023 / 1280).to_u32()) >> 2).to_i32()
-    let sunset = night * (256 - night) / 64
-    let sun = bands.to_i32() * (256 - west) / 1024 * (272 - shade) / 256 * (256 - night) / 256
-    let shaft = light_wave(ux * 8 + uy * 3 + tick).to_i32()
+    let dusk = 1060 + px * 3 / 5
+    let evening = std.num.min(std.num.max(tick, dusk) - dusk, 1280)
+    let night = light_smooth(evening * 1023 / 1280) >> 2
+    let sunset = night * (256 - night) / 256
+    // Slanted sun shafts break through the gaps in the east, cold rays stand behind the azure ranks.
+    let bands = (light_wave(px * 6 + py * 3 + tick * 2) * light_wave(px * 4 + py * 2 + 4096 - tick)) >> 10
+    let sun = bands * (256 - west) / 1024 * (272 - shade) / 256 * (256 - night) / 256
+    let shaft = light_wave(px * 8 + py * 3 + tick)
     let moon = shaft * shaft / 1024 * (271 - shade) / 256 * night / 1024
-    let ray = light_wave(ux * 5 + (STAGE_H - uy) * 4 + tick * 2).to_i32()
-    let cold = light_pool(px - 300, py - 432, 440) * ray / 1024
+    let ray = light_wave(px * 5 + (STAGE_H - py) * 4 + tick * 2)
+    let cold = light_near(px, py, 300, 432, 440) * ray / 1024
     // Only the corners sink, and before any fire is added, so spells cast there still blaze.
-    let ax = (px - 768) * (px - 768) / 2304
-    let ay = (py - 432) * (py - 432) / 729
-    let keep = 256 - ax * ay / 256 * 120 / 256
+    let wx = px - 768
+    let wy = py - 432
+    let corner = (wx * wx / 2304) * (wy * wy / 729) / 256
+    let keep = 256 - corner * 120 / 256
     // Fires: the red camp, the gate torches and the three spells.
-    let camp = light_pool(px - 1400, py - 450, 480) * light_flame(tick / 2 + 40) / 256
-    let high = light_pool(px - LIGHT_TORCH_X, py - LIGHT_TORCH_TOP, 176) * light_flame(tick) / 256
-    let low = light_pool(px - LIGHT_TORCH_X, py - LIGHT_TORCH_LOW, 176) * light_flame(tick + 17) / 256
+    let gate = LIGHT_TORCH_X.to_u32()
+    let camp = light_near(px, py, 1400, 450, 480) * light.camp / 256
+    let high = light_near(px, py, gate, LIGHT_TORCH_TOP.to_u32(), 176) * light.high / 256
+    let low = light_near(px, py, gate, LIGHT_TORCH_LOW.to_u32(), 176) * light.low / 256
     let torch = high + low
-    let rally = light_spell(s, RALLY_X, px, py, 230)
-    let swell = 200 + ((std.num.min(s[FIRE_LEFT], DURATION) + 13) % 15).to_i32() * 4
-    let fire = light_spell(s, FIRE_X, px, py, 155) * swell / 256
+    let rally = light_cast(light.rally, px, py, 230)
+    let fire = light_cast(light.fire, px, py, 155) * light.swell / 256
     // Fire melts a warm core in the cold aura. Combining full-strength
     // blue and orange would bleach the centre of a two-spell hit.
-    let ice = light_spell(s, FROST_X, px, py, 223)
-    let frost = ice * std.num.max(0, 256 - fire * 2) / 256
+    let ice = light_cast(light.frost, px, py, 223)
+    let frost = ice * (256 - std.num.min(fire * 2, 256)) / 256
     let core = fire * fire / 256
-    // Gains scale each channel of the art. Tints add coloured light in proportion to its brightness.
-    let gain_r = (236 - (deep * 128 + west * 48) / 256 + sun * 96 / 256) * keep / 256 - (frost * 146 + cold * 41) / 256
-    let gain_g = (222 - (deep * 100 + west * 30) / 256 + sun * 60 / 256) * keep / 256
-    let gain_b = (214 - deep * 36 / 256 + sun * 8 / 256) * keep / 256 - fire * 150 / 256
+    // Gains scale each channel of the art, and stay below 340.
+    let base_r = (236 - (deep * 128 + west * 48) / 256 + sun * 96 / 256) * keep / 256
+    let base_g = (222 - (deep * 100 + west * 30) / 256 + sun * 60 / 256) * keep / 256
+    let base_b = (214 - deep * 36 / 256 + sun * 8 / 256) * keep / 256
+    let chill = (frost * 146 + cold * 41) / 256
+    let scorch = fire * 150 / 256
+    let red = (std.num.max(base_r, chill) - chill) * (256 - night * 3 / 4) / 256
+    let green = base_g * (256 - night / 2) / 256
+    let blue = (std.num.max(base_b, scorch) - scorch) * (256 - night / 4) / 256
+    // The two torches contribute up to 510 combined. Even if every
+    // pool coincides, only the red tint could need a cap at 1023.
     let tint_r = (deep * 12 + west * 8 + sun * 24 + camp * 72 + torch * 130 + rally * 120 + fire * 310 + core * 130) / 256
     let tint_g = (sun * 10 + cold * 36 + camp * 22 + torch * 58 + rally * 104 + fire * 6 + core * 48 + frost * 96) / 256
     let tint_b = (deep * 70 + west * 40 + cold * 84 + torch * 8 + rally * 60 + fire * 6 + core * 14 + frost * 300) / 256
-    let red = std.num.clamp(gain_r * (256 - night * 3 / 4) / 256, 0, 1023).to_u32()
-    let green = std.num.clamp(gain_g * (256 - night / 2) / 256, 0, 1023).to_u32()
-    let blue = std.num.clamp(gain_b * (256 - night / 4) / 256, 0, 1023).to_u32()
-    let glow_r = std.num.clamp(tint_r + sunset / 4 + (camp + torch) * night / 512, 0, 1023).to_u32()
-    let glow_g = std.num.clamp(tint_g + moon / 7 + torch * night / 768, 0, 1023).to_u32()
-    let glow_b = std.num.clamp(tint_b + night / 3 + moon / 3, 0, 1023).to_u32()
+    let glow_r = std.num.min(tint_r + sunset + (camp + torch) * night / 512, 1023)
+    let glow_g = tint_g + moon / 7 + torch * night / 768
+    let glow_b = tint_b + night / 3 + moon / 3
     // Swapping the lights keeps the inner loop independent of byte order.
-    let gain_0 = if bgra { blue } else { red }
-    let gain_2 = if bgra { red } else { blue }
-    let glow_0 = if bgra { glow_b } else { glow_r }
-    let glow_2 = if bgra { glow_r } else { glow_b }
-    [gain_0, green, gain_2, glow_0, glow_g, glow_2]
+    if bgra { return [blue, green, red, glow_b, glow_g, glow_r] }
+    [red, green, blue, glow_r, glow_g, glow_b]
 }
 
-fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
-    let p = light_params(s, x, y, bgra)
+priv fn light_palette(light: LightFrame, source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
+    let p = light_params(light, x, y, bgra)
     let luma_0 = if bgra { 29u32 } else { 77u32 }
     shade_palette(source, mut dest, [p[0], p[1], p[2]], [p[3], p[4], p[5]], luma_0)
 }

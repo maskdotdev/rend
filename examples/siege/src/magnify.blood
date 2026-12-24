@@ -5,10 +5,10 @@ namespace siege
 priv const LIGHT_ROW: u64 = 34 * 6
 
 // Two vertex rows alternate by parity, so each vertex is lit once.
-priv fn light_row(s: [u32], row: u64, col: u64, count: u64, bgra: bool, mut lights: [u32]) {
+priv fn light_row(light: LightFrame, row: u64, col: u64, count: u64, bgra: bool, mut lights: [u32]) {
     let base = (row & 1) * LIGHT_ROW
     for i in 0..count {
-        let params = light_params(s, ((col + i) * 16).to_i32(), (row * 16).to_i32(), bgra)
+        let params = light_params(light, ((col + i) * 16).to_i32(), (row * 16).to_i32(), bgra)
         for k in 0..6u64 { lights[base + i * 6 + k] = params[k] }
     }
 }
@@ -25,7 +25,7 @@ priv fn ray_step(level: u32, delta: u32, x: simd<u32, 4>) -> simd<u32, 4> {
 @inline(always)
 @overflow(wrap)
 priv fn lit_line(lights: [u32], north: u64, south: u64, y: u32, source: [u32],
-    codes: [u32], line: u64, mut strip: [u32], dest: u64) {
+    codes: [u32], mut strip: [u32]) {
     // Differences may be negative. Wrapping keeps the low 32 bits
     // exact until the weighted sum, bounded by 256 × 1023 × 510.
     let start: [u32; 6] = [0; 6]
@@ -43,7 +43,7 @@ priv fn lit_line(lights: [u32], north: u64, south: u64, y: u32, source: [u32],
     let mask = std.simd.u32x4.splat(255)
     let x = std.simd.u32x4.from_array([0, 1, 2, 3])
     for group in 0..4u64 {
-        let code = codes[line + group / 2] >> ((group.to_u32() & 1) * 16)
+        let code = codes[group / 2] >> ((group.to_u32() & 1) * 16)
         let c = four_pixels(source, code)
         let luma = c >> std.simd.u32x4.splat(24)
         let first = (c & mask) * ray_step(start[0], step[0], x) + luma * ray_step(start[3], step[3], x)
@@ -51,7 +51,7 @@ priv fn lit_line(lights: [u32], north: u64, south: u64, y: u32, source: [u32],
         let last = ((c >> sixteen) & mask) * ray_step(start[2], step[2], x) + luma * ray_step(start[5], step[5], x)
         let pixel = std.simd.u32x4.splat(0xff000000) | shade_four(first >> eight)
             | (shade_four(green >> eight) << eight) | (shade_four(last >> eight) << sixteen)
-        pixel.store_slice(mut strip, dest + group * 4)
+        pixel.store_slice(mut strip, group * 4)
         x = x + std.simd.u32x4.splat(4)
     }
 }
@@ -61,16 +61,16 @@ priv fn lit_line(lights: [u32], north: u64, south: u64, y: u32, source: [u32],
 // Subtract before adding so the arithmetic stays inside the color bytes.
 @inline(always)
 @overflow(wrap)
-priv fn paint_row(src: [u32], first: u64, mut dst: [u32], out: u64) {
+priv fn paint_row(src: [u32], mut dst: [u32]) {
     let shift = std.simd.u32x4.splat(2)
     let mask = std.simd.u32x4.splat(0x003f3f3f)
     for j in 0..128u64 {
-        let st = first + j * 4
+        let st = 1 + j * 4
         let p = std.simd.u32x4.load_slice(src, st)
         let q = p - ((p >> shift) & mask)
         let a = q + ((std.simd.u32x4.load_slice(src, st - 1) >> shift) & mask)
         let b = q + ((std.simd.u32x4.load_slice(src, st + 1) >> shift) & mask)
-        let at = out + j * 12
+        let at = j * 12
         let d0 = std.simd.u32x4.from_array([a.lane(0), p.lane(0), b.lane(0), a.lane(1)])
         let d1 = std.simd.u32x4.from_array([p.lane(1), b.lane(1), a.lane(2), p.lane(2)])
         let d2 = std.simd.u32x4.from_array([b.lane(2), a.lane(3), p.lane(3), b.lane(3)])
@@ -83,11 +83,11 @@ priv fn paint_row(src: [u32], first: u64, mut dst: [u32], out: u64) {
 // Apply the same exchange vertically while both rows are still hot.
 @inline(always)
 @overflow(wrap)
-priv fn between_rows(mut pixels: [u32], begin: u64) {
+priv fn between_rows(mut pixels: [u32]) {
     let shift = std.simd.u32x4.splat(2)
     let mask = std.simd.u32x4.splat(0x003f3f3f)
     for j in 0..384u64 {
-        let i = begin + j * 4
+        let i = j * 4
         let a = std.simd.u32x4.load_slice(pixels, i)
         let b = std.simd.u32x4.load_slice(pixels, i + 4608)
         let delta = ((a >> shift) & mask) - ((b >> shift) & mask)
@@ -104,6 +104,7 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let indices = art[2].to_u64() + art[3].to_u64()
     let bgra = (art[0] & FIELD_BGRA) != 0
     let lit = s[UNLIT] == 0
+    let light = light_frame(s, lit)
     let luma_0 = if !lit { 0u32 } else if bgra { 29u32 } else { 77u32 }
     let left = cam.left.to_u64()
     let top = cam.top.to_u64()
@@ -113,9 +114,9 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let colors: [u32; 528] = [0; 528]
     let strip: [u32; 530] = [0; 530]
     let first = 1 + left % 16
-    if lit { light_row(s, top / 16, col0, count + 1, bgra, mut lights) }
+    if lit { light_row(light, top / 16, col0, count + 1, bgra, mut lights) }
     for row in top / 16..((top + 287) / 16 + 1) {
-        if lit { light_row(s, row + 1, col0, count + 1, bgra, mut lights) }
+        if lit { light_row(light, row + 1, col0, count + 1, bgra, mut lights) }
         let tile = row * 96 + col0
         let north = (row & 1) * LIGHT_ROW
         let south = ((row + 1) & 1) * LIGHT_ROW
@@ -126,16 +127,18 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
             for i in 0..count {
                 let line = indices + (tile + i) * 32 + y % 16 * 2
                 let palette = colors[16 * i..16 * i + 16]
+                let codes = art[line..line + 2]
+                let dest = 1 + i * 16
                 if lit {
                     lit_line(lights, north + i * 6, south + i * 6, y.to_u32() & 15,
-                        palette, art, line, mut strip, 1 + i * 16)
-                } else { ground_line(palette, art, line, mut strip, 1 + i * 16) }
+                        palette, codes, mut strip[dest..dest + 16])
+                } else { ground_line(palette, codes, mut strip[dest..dest + 16]) }
             }
             strip[first - 1] = strip[first]
             strip[first + 512] = strip[first + 511]
             let out = ((y - top) * 3 + 1) * 1536
-            paint_row(strip, first, mut pixels, out)
-            if y > top { between_rows(mut pixels, out - 4608) }
+            paint_row(strip[first - 1..first + 513], mut pixels[out..out + 1536])
+            if y > top { between_rows(mut pixels[out - 4608..out + 1536]) }
         }
     }
     for x in 0..1536u64 {
