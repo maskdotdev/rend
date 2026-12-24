@@ -125,6 +125,12 @@ The [Fractara siege](milestone-9.md) brings 400 guards and 600 invaders to one f
 
 The [Legions stress test](legions.md) extends that check to 10,000 fighters, a camera tour, per-fighter tracking, terrain lighting and replay seeking. Both sizes now enforce 48 MiB peak and 24 MiB settled Mac budgets. Legions also caps the signed Mac bundle and offline HTML at 1.5 MiB each.
 
+### 10. Take a Lantern into the Fracture Point
+
+Build **Fractara · Riftfall** as a standalone action roguelite. A knight fights through five chambers, chooses a boon after each of the first four and faces the Phase Lord. Shards from completed runs unlock new weapons. A separate one-wave challenge, The Breach, starts with 1,000 live attackers. No Fractara account, server or player inventory is involved.
+
+**Exit check** requires a complete human-controllable run on Apple silicon and in an offline browser file. Use one Blood simulation for both and for headless agents. Reproduce a win and a loss, fork at a boon choice, compare state and pixels, and check that progression survives a restart. Check presentation work and missed refreshes in a real window with effects on. Separate the 64 KiB game state, native physical footprint, Wasm linear memory, browser processes, installed size and download. Aim for under 24 MiB peak on Mac and an offline HTML file under 2 MiB. Keep an uncapped measurement and report any misses.
+
 ## Proposed budgets to test
 
 Use these initial thresholds for design reviews. The hard requirement is to budget all three dimensions of slimness. Pick an actual modest phone, reference workstation, browser version, screen resolution, and fixed scene before converting these numbers into release gates. Record device temperature, power mode, toolchain, and revision.
