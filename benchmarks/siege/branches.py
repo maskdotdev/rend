@@ -100,12 +100,18 @@ def main():
             prepare(group, args.seed, args.at)
             measure(name + ("-maps" if args.maps else ""), lambda: explore(group, SPELLS[args.spell], args.ticks),
                     group.jobs, group.storage_bytes)
-    start = perf_counter()
-    with Battles(1, fighters=args.fighters, maps=args.maps) as parent:
-        prepare(parent, args.seed, args.at)
-        with parent.forks(len(AIMS), jobs=args.jobs) as forks:
-            measure("forks" + ("-maps" if args.maps else ""), lambda: scan(forks, SPELLS[args.spell], args.ticks),
-                    forks.jobs, parent.storage_bytes + forks.storage_bytes)
+    # Match the queue, outputs, checkpoint and Python calls exactly.
+    # Only the number of workers changes between these two scans.
+    fork_runs = [("forks", args.jobs)]
+    if args.jobs > 1:
+        fork_runs.insert(0, ("forks-one-job", 1))
+    for name, jobs in fork_runs:
+        start = perf_counter()
+        with Battles(1, fighters=args.fighters, maps=args.maps) as parent:
+            prepare(parent, args.seed, args.at)
+            with parent.forks(len(AIMS), jobs=jobs) as forks:
+                measure(name + ("-maps" if args.maps else ""), lambda: scan(forks, SPELLS[args.spell], args.ticks),
+                        forks.jobs, parent.storage_bytes + forks.storage_bytes)
 
 
 if __name__ == "__main__":
