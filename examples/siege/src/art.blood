@@ -1,10 +1,13 @@
 namespace siege
 
-// The build writes FLD1 in pack.mjs. All offsets count u32s, except the
+// The build writes FLD1 or FLD2 in pack.mjs. All offsets count u32s, except the
 // overlay row table which counts 16-bit tokens. Colors are one contiguous
 // range so the Mac can swap them once without touching any index data.
 const FIELD_TAG: u32 = 0x31444c46
+const FIELD_LEGIONS: u32 = 0x32444c46
+const READY_LEGIONS: u32 = 0x32444152
 const FIELD_READY: u32 = 0x31444152
+const FIELD_BGRA: u32 = 0x80000000
 const FIELD_LIMIT: u64 = 524288
 const GROUND_COLORS: u64 = 10 // four header words, then six effect colors
 const SPRITE_PIXELS: u64 = GROUND_COLORS + 96 * 54 * 16
@@ -29,7 +32,7 @@ priv fn run_length(code: u32) -> u32 {
 // can then use clipped spans, with no per-frame parsing or allocation.
 priv fn valid_field(data: [u32]) -> bool {
     if data.len() < SPRITE_PIXELS || data.len() > FIELD_LIMIT { return false }
-    if data[0] != FIELD_TAG || data[1].to_u64() != data.len() { return false }
+    if (data[0] != FIELD_TAG && data[0] != FIELD_LEGIONS) || data[1].to_u64() != data.len() { return false }
     let palette = data[2].to_u64()
     let colors = data[3]
     if palette < SPRITE_PIXELS || colors == 0 || colors > 0xc000 { return false }
@@ -42,6 +45,14 @@ priv fn valid_field(data: [u32]) -> bool {
         let desc = data[i]
         let n = (desc >> 5) & 63
         if (desc & 31) + n > 32 || (desc >> 11).to_u64() != used { return false }
+        if data[0] == FIELD_LEGIONS && i >= stamps + 30 * 32 && i < stamps + 102 * 32 {
+            let y = (i - stamps) % 32
+            let middle = data[i - y + 16] & 2047
+            if middle != (12 << 5) + 10 && middle != (16 << 5) + 8 { return false }
+            let inset = (middle & 31).to_u64()
+            let layout = if y >= inset && y < 32 - inset { middle } else { 0 }
+            if (desc & 2047) != layout { return false }
+        }
         used += n.to_u64()
     }
     if SPRITE_PIXELS + used != palette || data[rows] != 0 { return false }
@@ -83,19 +94,26 @@ fn prepare_art(mut art: [u32], bgra: u32) -> u32 {
     let end = art[2].to_u64() + art[3].to_u64()
     for i in 5..end { art[i] += art[i - 1] }
     if bgra == 1 { rend.swap_rb(mut art[4..end]) }
-    art[0] = FIELD_READY
+    let ready = if art[0] == FIELD_LEGIONS { READY_LEGIONS } else { FIELD_READY }
+    art[0] = ready | (bgra << 31)
     1
 }
 
 /// Sixteen colors and two index words per scanline of each 16 × 16 tile.
 /// Expand straight into the destination. Nothing is retained between frames.
-fn draw_ground(art: [u32], mut pixels: [u32]) {
+fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
+    let shades: [u32; 16] = [0; 16]
+    let bgra = (art[0] & FIELD_BGRA) != 0
     let indices = art[2].to_u64() + art[3].to_u64()
     for row in 0..54u64 {
         for col in 0..96u64 {
             let tile = row * 96 + col
             let first = GROUND_COLORS + tile * 16
-            let palette = art[first..first + 16]
+            let source = art[first..first + 16]
+            if is_legion(s) {
+                light_palette(s, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
+            }
+            let palette = if is_legion(s) { shades[..] } else { source }
             for j in 0..16u64 {
                 let line = indices + tile * 32 + j * 2
                 let dest = (row * 16 + j) * 1536 + col * 16

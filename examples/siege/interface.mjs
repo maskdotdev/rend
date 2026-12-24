@@ -1,5 +1,5 @@
 // Typeset once at build time. At runtime the counters, targeting and interaction live in Blood.
-export function paintInterface(c, images, sprite) {
+export function paintInterface(c, images, sprite, legion = false) {
   const ivory = "#fff3d6", gold = "#f0ca87", blue = "#81e8f9", red = "#ffa78d"
   const faces = { title: "cinzel", body: "fira-sans" }
   const place = (x, y, fn) => { c.save(); c.translate(x, y); fn(); c.restore() }
@@ -119,14 +119,15 @@ export function paintInterface(c, images, sprite) {
     plate(445, 7, 646, 94, "#273241")
     wings(768, 32, 105, 148)
     label("FRACTARA", 770, 31, 17, gold, "center", "title", 5)
-    title("Siege of Emberfall", 768, 70, 39)
+    title(legion ? "Emberfall Legions" : "Siege of Emberfall", 768, 70, 39)
     for (let side = 0; side < 2; side++) {
       place(side ? 1176 : 22, 13, () => {
         plate(0, 0, 338, 83, side ? "#5b2925" : "#15475a")
         art(side ? "beasts" : "guards", side ? 289 : 50, 41, 72)
         const x = side ? 149 : 188
         label(side ? "THE HORDE" : "THE CITADEL", x, 25, 15, side ? red : blue, "center", "body", 2.5)
-        label(side ? "600 invaders" : "400 defenders", x, 53, 24)
+        const count = legion ? (side ? "6,000 invaders" : "4,000 defenders") : (side ? "600 invaders" : "400 defenders")
+        label(count, x, 53, 24)
       })
     }
   })
@@ -138,7 +139,7 @@ export function paintInterface(c, images, sprite) {
     c.fillStyle = "#060c10"
     c.fillRect(123, 57, 240, 18)
     plate(628, 9, 280, 91)
-    label("HOLD THE GATE", 768, 31, 16, gold, "center", "body", 2)
+    label(legion ? "HOLD EMBERFALL" : "HOLD THE GATE", 768, 31, 16, gold, "center", "body", 2)
     plate(1153, 13, 277, 79, "#492726")
     art("skull", 1197, 51, 53)
     label("SLAIN", 1235, 53, 16, red, "left", "body", 1.3)
@@ -152,7 +153,7 @@ export function paintInterface(c, images, sprite) {
   place(0, 1552, () => {
     edgeShade(132, false)
     command(570, 30, "Begin siege")
-    label("Hold the gate for 60 seconds", 54, 77, 22, ivory, "left")
+    label(legion ? "Hold the gate against the horde for 60s" : "Hold the gate for 60 seconds", 54, 77, 22, ivory, "left")
     sideButton(1240, 24, "Watch agent", "A")
   })
   place(0, 1684, () => {

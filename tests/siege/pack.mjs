@@ -33,3 +33,18 @@ test("pack, read, and repack clipped sprites, long solid rows and two-token colo
   assert.deepEqual(pixels, original)
   assert.throws(() => packField(pixels.subarray(1)), /complete/)
 })
+
+test("FLD2 miniatures retain transparent margins and refuse a clipped actor", () => {
+  const source = new Uint32Array(1536 * 1888)
+  source.fill(0xff331504, 0, 1536 * 864)
+  for (const sprite of [30, 43, 44, 45, 63, 90, 101]) {
+    const y = 864 + Math.floor(sprite / 30) * 32
+    const x = (sprite % 30) * 32
+    source[(y + 11) * 1536 + x + 10] = 0xa0446b66
+    source[(y + 21) * 1536 + x + 21] = 0xfff264ac
+  }
+  const packed = packField(source, { legion: true })
+  assert.deepEqual(unpackField(packed), source)
+  source[(896 + 4) * 1536 + 10] = 0xff334455
+  assert.throws(() => packField(source, { legion: true }), /Miniature/)
+})

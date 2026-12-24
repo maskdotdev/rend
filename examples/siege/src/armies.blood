@@ -25,15 +25,15 @@ const STYLE_FLASH: u32 = 1
 const STYLE_FROST: u32 = 2
 const STYLE_AURA: u32 = 3
 
-priv const SPARK_GOLD: u32 = 3
-priv const SPARK_BLUE: u32 = 4
-priv const SPARK_EMBER: u32 = 5
-priv const SPARK_AMBER_SLASH: u32 = 6
-priv const SPARK_COOL_SLASH: u32 = 7
-priv const SPARK_STAR: u32 = 8
-priv const SPARK_FLAME: u32 = 9
-priv const SPARK_SHARD: u32 = 10
-priv const SPARK_CRATER: u32 = 11
+const SPARK_GOLD: u32 = 3
+const SPARK_BLUE: u32 = 4
+const SPARK_EMBER: u32 = 5
+const SPARK_AMBER_SLASH: u32 = 6
+const SPARK_COOL_SLASH: u32 = 7
+const SPARK_STAR: u32 = 8
+const SPARK_FLAME: u32 = 9
+const SPARK_SHARD: u32 = 10
+const SPARK_CRATER: u32 = 11
 
 /// A fighter is lit up while HIT is at least this.
 priv const FLASH_FROM: u32 = 10
@@ -260,7 +260,7 @@ fn army_lunge(class: u64, swing: u32) -> i32 {
     } else { peak * at / lands }
 }
 
-priv fn army_shoots(class: u64) -> bool { class == 1 || class == 2 || class == 4 }
+fn army_shoots(class: u64) -> bool { class == 1 || class == 2 || class == 4 }
 
 /// Fresh fighters step out of the haze at their own edge. The opening ranks all stand clear of it.
 fn edge_fade(guard: bool, x: i32) -> u32 {
@@ -328,7 +328,7 @@ fn spell_level(spell: u32, left: u32) -> u32 {
     std.num.min(left * 9, 185 + (left + 13) % 15 * 5)
 }
 
-priv fn draw_spell_ground(s: [u32], art: [u32], mut view: [u32]) {
+fn draw_spell_ground(s: [u32], art: [u32], mut view: [u32]) {
     // Scorched earth outlives the flames and heals before the next fire is ready.
     let wait = s[FIRE_CD]
     if wait > 0 && wait + 5 < SPELL_WAITS[SPELL_FIRE.to_u64()] {
@@ -423,7 +423,7 @@ fn gate_fires(gate: u32) -> u64 {
     if gate > 750 { 0 } else { std.num.min(((750 - gate) / 125 + 1).to_u64(), 6) }
 }
 
-priv fn draw_gate(s: [u32], art: [u32], mut view: [u32]) {
+fn draw_gate(s: [u32], art: [u32], mut view: [u32]) {
     for n in 0..gate_fires(s[GATE]) {
         let (x, y) = GATE_FIRES[n]
         let beat = (s[TICK] / 2 + n.to_u32() * 5) % 12
@@ -461,7 +461,7 @@ fn army_burst(age: u32, lasts: u32, far: i32) -> i32 {
     far - far * to_go * to_go / (n * n)
 }
 
-priv fn draw_spell_air(s: [u32], art: [u32], mut view: [u32]) {
+fn draw_spell_air(s: [u32], art: [u32], mut view: [u32]) {
     for k in 0..3u64 {
         let left = s[RALLY_LEFT + 3 * k]
         if left == 0 { continue }
@@ -539,7 +539,7 @@ fn ember_look(tick: u32, n: u32) -> Stamp {
         opacity: glow * 190 / half * std.num.min(tick, 90) / 90 }
 }
 
-priv fn draw_embers(tick: u32, art: [u32], mut view: [u32]) {
+fn draw_embers(tick: u32, art: [u32], mut view: [u32]) {
     for n in 0..16u32 {
         let look = ember_look(tick, n)
         draw_spark(art, mut view, SPARK_EMBER, look.x, look.y, look.opacity)
@@ -548,7 +548,7 @@ priv fn draw_embers(tick: u32, art: [u32], mut view: [u32]) {
 
 // Pixels. `view` holds the stage rows from ARMY_TOP, so everything past either panel is cut off.
 
-priv fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
+fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
     if a.opacity == 0 || a.rise == 0 { return }
     let half = TILE.to_i32() / 2
     let top = a.y + half - a.rise.to_i32() - ARMY_TOP
@@ -556,7 +556,7 @@ priv fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
     sprite_rows(art, sprite, 0, a.rise, 0, a.x - half, top, a.opacity, mut view)
 }
 
-priv fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opacity: u32) {
+fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opacity: u32) {
     if opacity == 0 { return }
     if spark >= SPARK_GOLD && spark <= SPARK_EMBER {
         // A glint is at most 12 pixels wide. Hundreds can show, so skip the empty rest of the tile.
@@ -566,19 +566,19 @@ priv fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opac
     draw_stamp(art, mut view, Stamp { sx: spark * TILE, sy: SPARK_ART, x, y, opacity })
 }
 
-priv fn draw_disc(art: [u32], mut view: [u32], spell: u32, x: u32, y: u32, opacity: u32) {
+fn draw_disc(art: [u32], mut view: [u32], spell: u32, x: u32, y: u32, opacity: u32) {
     if opacity == 0 { return }
     let half = SPELL_TILE.to_i32() / 2
     overlay(art, (spell - 1) * SPELL_TILE, SPELL_ART, SPELL_TILE, SPELL_TILE,
         x.to_i32() - half, y.to_i32() - half - ARMY_TOP, opacity, mut view)
 }
 
-priv fn army_wash(mut view: [u32], x: i32, y: i32, w: u32, h: u32, color: u32) {
+fn army_wash(mut view: [u32], x: i32, y: i32, w: u32, h: u32, color: u32) {
     let _ = rend.wash(mut view, STAGE_W, x, y - ARMY_TOP, w, h, color)
 }
 
 /// 0 amber, 1 cyan, 2 cold blue, 3 pale gold, 4 deep red, 5 orange.
-priv fn army_color(art: [u32], index: u64) -> u32 { art[PALETTE_AT + index] }
+fn army_color(art: [u32], index: u64) -> u32 { art[PALETTE_AT + index] }
 
 /// A premultiplied color at `level` / 255 of its strength.
 fn army_dim(color: u32, level: u32) -> u32 {

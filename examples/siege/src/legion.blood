@@ -54,7 +54,7 @@ fn lvx(order: u32) -> i32 { ((order >> 19) & 63).to_i32() - 32 }
 fn lvy(order: u32) -> i32 { ((order >> 25) & 63).to_i32() - 32 }
 
 @inline
-priv fn legion_position(x: i32, y: i32) -> u32 {
+fn legion_position(x: i32, y: i32) -> u32 {
     std.num.clamp(x, 180 * 32, 1510 * 32).to_u32() | (std.num.clamp(y, 144 * 32, 714 * 32).to_u32() << 16)
 }
 

@@ -7,6 +7,7 @@ namespace siege
 /// `siege_draw` with the mode and selection from the header, half a tick later while the battle runs.
 @export("siege_between")
 pub fn between(state: [u32], art: [u32], aim_x: u32, aim_y: u32, mut pixels: [u32]) -> u32 {
+    if is_legion(state) { return legion_between(state, art, aim_x, aim_y, mut pixels) }
     if state.len() != STATE_WORDS { return 0 }
     let mode = state[SESSION_MODE]
     let selected = state[SESSION_SPELL]
@@ -35,4 +36,23 @@ fn motion_half(s: [u32], mut half: [u32]) -> bool {
     }
     for i in CELL_AT..STATE_WORDS { half[i] = s[i] }
     true
+}
+
+/// A legion already holds a velocity for every fighter. Predict one half
+/// tick of motion in a private copy without ever advancing the battle.
+priv fn legion_between(s: [u32], art: [u32], x: u32, y: u32, mut pixels: [u32]) -> u32 {
+    let mode = s[SESSION_MODE]
+    let spell = s[SESSION_SPELL]
+    if mode != 1 || s[PHASE] != 0 { return paint_field(s, art, mode, spell, x, y, mut pixels) }
+    let half: [u32; 32768] = [0; 32768]
+    for i in 0..LEGION_WORDS { half[i] = s[i] }
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        let body = s[u + 1]
+        if lhp(body) == 0 || (i >= LEGION_GUARDS && ltime(body) > 0) { continue }
+        let nx = (s[u] & 65535).to_i32() + lvx(s[u + 2])
+        let ny = (s[u] >> 16).to_i32() + lvy(s[u + 2])
+        half[u] = legion_position(nx, ny)
+    }
+    paint_field(half, art, mode, spell, x, y, mut pixels)
 }

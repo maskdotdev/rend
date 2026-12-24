@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { homedir } from "node:os"
 import { mkdir, writeFile, rename } from "node:fs/promises"
 import { packField } from "./pack.mjs"
+import { paintLegions } from "./legion-art.mjs"
 import { paintInterface } from "./interface.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
@@ -219,7 +220,7 @@ async function icon(out, tower) {
   await writeFile(join(out, "Citadel.icns"), chunk("icns", Buffer.concat(entries)))
 }
 
-export async function packArt(out, { preview = false, inspect } = {}) {
+export async function packArt(out, { preview = false, inspect, legion = false } = {}) {
   await mkdir(out, { recursive: true })
   const inputs = []
   function track(path) { inputs.push(path); return path }
@@ -242,8 +243,9 @@ export async function packArt(out, { preview = false, inspect } = {}) {
   aura(c, 0, 150, "#95ffa0", "#439b43")
   aura(c, 1, 105, "#ffcc63", "#ff4400")
   aura(c, 2, 140, "#a4fbff", "#177cff")
-  paintInterface(c, { banner, fire, ice, tower, skull, guards: units.fighters[0], beasts: units.fighters[5] }, sprite)
+  paintInterface(c, { banner, fire, ice, tower, skull, guards: units.fighters[0], beasts: units.fighters[5] }, sprite, legion)
   await icon(out, tower)
+  if (legion) paintLegions(c, sheet)
   if (preview) await writeFile(join(out, "atlas.png"), await c.canvas.encode("png"))
   const { data } = c.getImageData(0, 0, c.canvas.width, c.canvas.height)
   // Bake the alpha once. Both targets receive identical pixel bytes, including translucent edges.
@@ -253,7 +255,7 @@ export async function packArt(out, { preview = false, inspect } = {}) {
     for (let j = 0; j < 3; j++) data[i + j] = (data[i + j] * alpha + 127) / 255 | 0
   }
   const pixels = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4)
-  const field = packField(pixels)
+  const field = packField(pixels, { legion })
   inspect?.(pixels, field)
   const file = join(out, "field.rpk")
   const staged = file + "." + process.pid

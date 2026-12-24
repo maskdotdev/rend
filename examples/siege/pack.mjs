@@ -9,7 +9,7 @@ const MAX_COLORS = 0xc000
 
 // Keep the frequently drawn fighters in full color. Each row carries its
 // original horizontal offset and width, right down to the last faint pixel.
-function sprites(sheet) {
+function sprites(sheet, legion) {
   const rows = [], pixels = []
   for (let sprite = 0; sprite < SPRITES; sprite++) {
     const at = (HEIGHT + (sprite / 30 | 0) * 32) * WIDTH + sprite % 30 * 32
@@ -18,6 +18,14 @@ function sprites(sheet) {
       let left = 0, end = 32
       while (end && !sheet[start + end - 1]) end--
       while (left < end && !sheet[start + left]) left++
+      // FLD2 pays for a thin transparent margin here. The inner squares
+      // can be stamped as contiguous squares with no per-row offsets.
+      if (legion && sprite >= 30 && sprite < 102) {
+        const inset = (sprite - 30) % 18 >= 14 ? 8 : 10
+        const active = y >= inset && y < 32 - inset
+        if (end && (!active || left < inset || end > 32 - inset)) throw new Error("Miniature exceeds tile")
+        if (active) { left = inset; end = 32 - inset }
+      }
       rows.push(pixels.length << 11 | (end - left) << 5 | left)
       for (let x = left; x < end; x++) pixels.push(sheet[start + x])
     }
@@ -61,12 +69,12 @@ function overlays(sheet) {
 
 // A little-endian word count and a zlib stream. Only the colors need to
 // change channel order on the Mac, so they are contiguous in the payload.
-export function packField(sheet) {
+export function packField(sheet, { legion = false } = {}) {
   if (!(sheet instanceof Uint32Array) || sheet.length !== WIDTH * (HEIGHT + ROWS)) {
     throw new Error("Expected the complete 1536 × 1888 siege sheet")
   }
   const ground = encodeTerrain(sheet.subarray(0, WIDTH * HEIGHT), WIDTH, HEIGHT)
-  const stamps = sprites(sheet), panels = overlays(sheet)
+  const stamps = sprites(sheet, legion), panels = overlays(sheet)
   const tiles = ground.length / 48
   const palette = 10 + tiles * 16 + stamps.pixels.length
   const indices = palette + panels.colors.length
@@ -74,7 +82,7 @@ export function packField(sheet) {
   const runs = table + stamps.rows.length + panels.rows.length
   const words = new Uint32Array(runs + Math.ceil(panels.tokens.length / 2))
   if (words.byteLength > 2 * 1024 * 1024) throw new Error("The siege field exceeds 2 MiB in memory")
-  words.set([0x31444c46, words.length, palette, panels.colors.length]) // FLD1
+  words.set([legion ? 0x32444c46 : 0x31444c46, words.length, palette, panels.colors.length])
   const ink = 992 * WIDTH + 400
   words.set(sheet.subarray(ink, ink + 6), 4)
   for (let i = 0; i < tiles; i++) {

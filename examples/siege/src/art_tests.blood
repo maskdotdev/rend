@@ -80,3 +80,12 @@ test "field: a clipped sprite keeps the original rise, inset, and position" {
     assert dst[618 * 1536 + 1534] == 0xff010101 + 48
     assert dst[dst.len() - 1] == 0xff010101 + 52
 }
+
+@tag("campaign")
+test "fixed-size formation sprites require a matching square in the row table" {
+    let data = test_field()
+    data[0] = FIELD_LEGIONS
+    let before = data.clone()
+    assert prepare_art(mut data, 0) == 0
+    assert data == before
+}

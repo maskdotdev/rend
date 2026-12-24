@@ -1,0 +1,129 @@
+namespace siege
+
+// A software terrain shader. Shade the sixteen entries in a tile's
+// palette once, then let the 256 samples in that tile share the light.
+// No lighting buffer or temporal history is needed to reproduce a frame.
+const LIGHT_TORCH_X: i32 = 124
+const LIGHT_TORCH_TOP: i32 = 295
+const LIGHT_TORCH_LOW: i32 = 432
+
+/// Smoothstep over 0..1023.
+priv fn light_smooth(f: u32) -> u32 {
+    (f * f * (3072 - 2 * f)) >> 20
+}
+
+/// A soft wave, 0..1023, that repeats every 2048.
+priv fn light_wave(p: u32) -> u32 {
+    let t = p & 2047
+    if t > 1023 { return light_smooth(2047 - t) }
+    light_smooth(t)
+}
+
+priv fn light_hash(cx: u32, cy: u32) -> u32 {
+    let h = (cx & 63) * 157 + (cy & 63) * 311 + 17
+    ((h * h) >> 9) & 255
+}
+
+/// Value noise, 0..4080, with cells 1024 wide.
+priv fn light_noise(u: u32, v: u32) -> u32 {
+    let cx = u >> 10
+    let cy = v >> 10
+    let fx = light_smooth(u & 1023)
+    let fy = light_smooth(v & 1023)
+    let top = light_hash(cx, cy) * (1024 - fx) + light_hash(cx + 1, cy) * fx
+    let low = light_hash(cx, cy + 1) * (1024 - fx) + light_hash(cx + 1, cy + 1) * fx
+    (top * (1024 - fy) + low * fy) >> 16
+}
+
+/// A round pool of light, 256 at its heart and flat where it meets the dark.
+priv fn light_pool(dx: i32, dy: i32, reach: i32) -> i32 {
+    let d = dx * dx + dy * dy
+    let r = reach * reach
+    if d >= r { return 0 }
+    let q = 1024 - d * 1024 / r
+    q * q / 4096
+}
+
+/// The pool of a live spell, whose x, y and ticks left start at `at`.
+priv fn light_spell(s: [u32], at: u64, x: i32, y: i32, reach: i32) -> i32 {
+    let left = s[at + 2]
+    if left == 0 { return 0 }
+    let sx = std.num.min(s[at], 2047).to_i32()
+    let sy = std.num.min(s[at + 1], 2047).to_i32()
+    light_pool(x - sx, y - sy, reach) * (std.num.min(left, 32) * 8).to_i32() / 256
+}
+
+/// Firelight flicker, 196..255.
+priv fn light_flame(t: u32) -> i32 {
+    (196 + ((light_wave(t * 97) * 36 + light_wave(t * 59) * 24) >> 10)).to_i32()
+}
+
+/// Rounds from 8 fractional bits, with a soft shoulder that leaves headroom for units and particles.
+priv fn light_tone(v: u32) -> u32 {
+    let c = (v + 128) >> 8
+    if c <= 192 { return c }
+    std.num.min(192 + (c - 192) / 4, 240)
+}
+
+fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
+    let tick = std.num.min(s[TICK], DURATION)
+    let px = std.num.clamp(x, 0, STAGE_W.to_i32())
+    let py = std.num.clamp(y, 0, STAGE_H.to_i32())
+    let ux = px.to_u32()
+    let uy = py.to_u32()
+    // Two layers of cloud drift east at different speeds, so their shadows shimmer and change shape.
+    let broad = light_noise(ux * 4 + 8192 - tick * 2, uy * 5 + 1024)
+    let fine = light_noise(ux * 6 + uy * 2 + 16384 - tick * 4, uy * 7 + 9000 + tick)
+    let shade = std.num.clamp(((broad * 5 + fine * 3) >> 3).to_i32() - 1000, 0, 2047) / 8
+    let west = light_pool(px, 0, 1000)
+    let deep = shade * (150 + west * 70 / 256) / 256
+    // Slanted sun shafts break through the gaps in the east, cold rays stand behind the azure ranks.
+    let bands = (light_wave(ux * 6 + uy * 3 + tick * 2) * light_wave(ux * 4 + uy * 2 + 4096 - tick)) >> 10
+    let sun = bands.to_i32() * (256 - west) / 1024 * (272 - shade) / 256
+    let ray = light_wave(ux * 5 + (STAGE_H - uy) * 4 + tick * 2).to_i32()
+    let cold = light_pool(px - 300, py - 432, 440) * ray / 1024
+    // Only the corners sink, and before any fire is added, so spells cast there still blaze.
+    let ax = (px - 768) * (px - 768) / 2304
+    let ay = (py - 432) * (py - 432) / 729
+    let keep = 256 - ax * ay / 256 * 120 / 256
+    // Fires: the red camp, the gate torches and the three spells.
+    let camp = light_pool(px - 1400, py - 450, 480) * light_flame(tick / 2 + 40) / 256
+    let high = light_pool(px - LIGHT_TORCH_X, py - LIGHT_TORCH_TOP, 176) * light_flame(tick) / 256
+    let low = light_pool(px - LIGHT_TORCH_X, py - LIGHT_TORCH_LOW, 176) * light_flame(tick + 17) / 256
+    let torch = high + low
+    let rally = light_spell(s, RALLY_X, px, py, 230)
+    let swell = 200 + ((std.num.min(s[FIRE_LEFT], DURATION) + 13) % 15).to_i32() * 4
+    let fire = light_spell(s, FIRE_X, px, py, 250) * swell / 256
+    let frost = light_spell(s, FROST_X, px, py, 240)
+    let core = fire * fire / 256
+    // Gains scale each channel of the art. Tints add coloured light in proportion to its brightness.
+    let gain_r = (236 - (deep * 128 + west * 48) / 256 + sun * 96 / 256) * keep / 256 - (frost * 90 + cold * 30) / 256
+    let gain_g = (222 - (deep * 100 + west * 30) / 256 + sun * 60 / 256) * keep / 256
+    let gain_b = (214 - deep * 36 / 256 + sun * 8 / 256) * keep / 256
+    let tint_r = (deep * 12 + west * 8 + sun * 24 + camp * 72 + torch * 130 + rally * 120 + fire * 190 + core * 50) / 256
+    let tint_g = (sun * 10 + cold * 36 + camp * 22 + torch * 58 + rally * 104 + fire * 36 + core * 56 + frost * 88) / 256
+    let tint_b = (deep * 70 + west * 40 + cold * 84 + torch * 8 + rally * 60 + fire * 6 + core * 14 + frost * 220) / 256
+    let red = std.num.clamp(gain_r, 0, 1023).to_u32()
+    let green = std.num.clamp(gain_g, 0, 1023).to_u32()
+    let blue = std.num.clamp(gain_b, 0, 1023).to_u32()
+    let glow_r = std.num.clamp(tint_r, 0, 1023).to_u32()
+    let glow_g = std.num.clamp(tint_g, 0, 1023).to_u32()
+    let glow_b = std.num.clamp(tint_b, 0, 1023).to_u32()
+    // Swap the lights rather than the colours, so the loop is the same for both byte orders.
+    let gain_0 = if bgra { blue } else { red }
+    let gain_2 = if bgra { red } else { blue }
+    let glow_0 = if bgra { glow_b } else { glow_r }
+    let glow_2 = if bgra { glow_r } else { glow_b }
+    let luma_0 = if bgra { 29u32 } else { 77u32 }
+    for i in 0..16u64 {
+        let c = source[i]
+        let c0 = c & 255
+        let c1 = (c >> 8) & 255
+        let c2 = (c >> 16) & 255
+        let luma = (c0 * luma_0 + c1 * 150 + c2 * (106 - luma_0)) >> 8
+        let d0 = light_tone(c0 * gain_0 + luma * glow_0)
+        let d1 = light_tone(c1 * green + luma * glow_g)
+        let d2 = light_tone(c2 * gain_2 + luma * glow_2)
+        dest[i] = 0xff000000 | (d2 << 16) | (d1 << 8) | d0
+    }
+}

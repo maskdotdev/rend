@@ -9,7 +9,7 @@ export function unpackField(packed) {
   const bytes = inflateSync(packed.subarray(4), { maxOutputLength: 2 * 1024 ** 2 })
   assert.equal(bytes.length, packed.readUInt32LE() * 4)
   const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)
-  assert.equal(words[0], 0x31444c46)
+  assert.ok([0x31444c46, 0x32444c46].includes(words[0]))
   assert.equal(words[1], words.length)
   const palette = words[2], indices = palette + words[3]
   for (let i = 5; i < indices; i++) words[i] += words[i - 1]

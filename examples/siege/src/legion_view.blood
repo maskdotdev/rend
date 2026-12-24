@@ -1,0 +1,149 @@
+namespace siege
+
+// The same 132 sprite cells as the skirmish. Thirty full-size poses,
+// 72 miniatures, two fluttering banners, two lights, twelve effects.
+priv const SMALL: u32 = 30
+priv const STANDARD: u32 = 102
+priv const GLOW: u32 = 118
+
+fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, mut view: [u32]) {
+    draw_spell_ground(s, art, mut view)
+    if aiming { draw_disc(art, mut view, selected, ax, ay, 140) }
+    legion_ranks(s, art, mut view)
+    legion_standards(s, art, mut view)
+    legion_volleys(s, art, mut view)
+    draw_gate(s, art, mut view)
+    for k in 0..(PROPS_EACH * 2) {
+        let prop = prop_look(s, k)
+        draw_stamp(art, mut view, prop)
+    }
+    draw_spell_air(s, art, mut view)
+    draw_embers(s[TICK], art, mut view)
+    if aiming { draw_disc(art, mut view, selected, ax, ay, 120) }
+}
+
+// Stable depth order even as a formation breaks. Index + 1 reserves zero
+// for an empty row. Deaths fade in place and never slide in from an edge.
+priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
+    let rows = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS
+    let heads: [u32; 622] = [0; 622]
+    let next: [u32; 10000] = [0; 10000]
+    for n in 0..LEGION_SIZE {
+        let i = LEGION_SIZE - 1 - n
+        let u = soldier(i)
+        let body = s[u + 1]
+        if lhp(body) == 0 && lhit(body) == 0 { continue }
+        let row = (ly(s[u]) - ARMY_TOP).to_u64()
+        next[i] = heads[row]
+        heads[row] = i.to_u32() + 1
+    }
+    for row in 0..ARMY_ROWS {
+        let index = heads[row]
+        while index != 0 {
+            let i = (index - 1).to_u64()
+            let u = soldier(i)
+            let body = s[u + 1]
+            let order = s[u + 2]
+            let swing = lswing(order)
+            let kind = lkind(body).to_u32()
+            let phased = (order & LEGION_PHASE) != 0
+            let frozen = i >= LEGION_GUARDS && ltime(body) > 0
+            let style = if lhit(body) >= 10 { STYLE_FLASH }
+                else if frozen { STYLE_FROST }
+                else if phased || ltime(body) > 0 { STYLE_AURA }
+                else { STYLE_PLAIN }
+            let pose: u32 = if swing == 0 { 0 } else if swing > 10 { 1 } else { 2 }
+            let sprite = SMALL + style * 18 + kind * 3 + pose
+            let opacity = if lhp(body) == 0 { lhit(body) * 20 } else { 255 }
+            let step = ((s[TICK] + i.to_u32() * 13) / 8) & 1
+            let rise = if frozen || s[SESSION_MODE] == 0 { 0 } else { step.to_i32() }
+            let x = lx(s[u]) - 16
+            let y = row.to_i32() - 16 - rise
+            if opacity == 255 {
+                let mid = art[rows + sprite.to_u64() * 32 + 16]
+                let inset = (mid & 31).to_i32()
+                let dx = (x + inset).to_u32()
+                let dy = (y + inset).to_u32()
+                let center = SPRITE_PIXELS + (mid >> 11).to_u64()
+                if inset == 10 {
+                    let _ = rend.blit_tile(art[center - 72..center + 72], 12, mut view, STAGE_W, dx, dy)
+                } else {
+                    let _ = rend.blit_tile(art[center - 128..center + 128], 16, mut view, STAGE_W, dx, dy)
+                }
+            } else {
+                sprite_rows(art, sprite, 8, 24, 8, x, y, opacity, mut view)
+            }
+            index = next[i]
+        }
+    }
+}
+
+// Standard bearers are members of the formation. A fallen flag goes down
+// with its bearer. The heralds are redrawn at the larger level of detail.
+priv fn legion_standards(s: [u32], art: [u32], mut view: [u32]) {
+    for group in 0..100u64 {
+        let i = group * 100 + 25
+        let u = soldier(i)
+        let body = s[u + 1]
+        if lhp(body) == 0 { continue }
+        let kind = lkind(body)
+        let side: u32 = if i < LEGION_GUARDS { 0 } else { 1 }
+        let x = lx(s[u])
+        let y = ly(s[u])
+        let sail = (s[TICK] / 6 + group.to_u32() * 5) & 7
+        let sprite = STANDARD + side * 8 + sail
+        let dx = if side == 0 { -24 } else { -8 }
+        sprite_rows(art, sprite, 0, 32, 0, x + dx, y - 39 - ARMY_TOP, 255, mut view)
+        let pose = fighter_pose(kind, lswing(s[u + 2]))
+        sprite_rows(art, kind.to_u32() * 5 + pose, 0, 32, 0, x - 16, y - 24 - ARMY_TOP, 255, mut view)
+    }
+}
+
+// An arrow sweeps an arc over the front ranks. The tracer shows where
+// its shooter and target actually stand. There is no particle simulation.
+priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        let order = s[u + 2]
+        let swing = lswing(order)
+        let rush = (order & LEGION_PHASE) != 0
+        if (swing == 0 || swing > FLIGHT_FROM) && !rush { continue }
+        let body = s[u + 1]
+        let x = lx(s[u])
+        let y = ly(s[u]) - 4
+        if rush {
+            sprite_rows(art, GLOW + 1, 0, 32, 0, x - 12, y - 16 - ARMY_TOP, 170, mut view)
+            draw_spark(art, mut view, SPARK_SHARD, x + 10, y - 2, 222)
+        }
+        let target = order & 16383
+        if target == LEGION_GATE && swing > 6 && swing <= 10 {
+            let px = 88 + ((i.to_u32() * 7 + s[TICK] / 4) % 54).to_i32()
+            let py = 356 + ((i.to_u32() * 23 + s[TICK] / 4) % 78).to_i32()
+            draw_spark(art, mut view, SPARK_EMBER, px, py, 248)
+        }
+        if target >= LEGION_GATE || swing == 0 || swing > FLIGHT_FROM { continue }
+        let kind = lkind(body)
+        let p = s[soldier(target.to_u64())]
+        let fx = lx(p)
+        let fy = ly(p) - 4
+        if !army_shoots(kind) {
+            if swing == 9 && i % 4 == 0 {
+                draw_spark(art, mut view, if kind == 0 { SPARK_COOL_SLASH } else { SPARK_AMBER_SLASH }, fx, fy, 215)
+            }
+            continue
+        }
+        let lift = 8 + battle_abs(fx - x) / 5 + (i % 17).to_i32()
+        let t = (FLIGHT_FROM - swing).to_i32() * 2
+        let (px, py) = flight_at((x, y), (fx, fy), lift, t)
+        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 2, 0))
+        let side: u32 = if kind == 4 { 1 } else { 0 }
+        let color = army_color(art, if side == 1 { 5 } else { 1 })
+        for j in 0..7i32 {
+            let xx = px + (tx - px) * j / 7
+            let yy = py + (ty - py) * j / 7
+            army_wash(mut view, xx, yy, 2, 1, army_dim(color, 210 - j.to_u32() * 27))
+        }
+        sprite_rows(art, GLOW + side, 8, 24, 8, px - 16, py - 16 - ARMY_TOP, 185, mut view)
+        army_wash(mut view, px - 1, py, 3, 1, army_color(art, 3))
+    }
+}
