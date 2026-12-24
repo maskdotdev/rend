@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os"
 import { isAbsolute, join } from "node:path"
 import { after, test } from "node:test"
+import { fileURLToPath } from "node:url"
 
 const helper = process.argv[2]
 if (!helper || !isAbsolute(helper)) {
@@ -155,6 +156,14 @@ test("the visual agent holds the gate and its exact orders replay without the ag
   assert.deepEqual(new Set(auto.casts.map(c => c.action)), new Set(["rally", "fire", "frost"]))
   assert.equal(agent("replay", file).digest, auto.digest)
   refused(2, /--agent/, "playtest", "--agent", "--cast", "0:fire:768:420")
+})
+
+test("the original two defenses replay after changing the crowd search", () => {
+  const play = name => agent("replay", fileURLToPath(new URL(`../examples/siege/cases/${name}.json`, import.meta.url)))
+  const hold = play("hold"), breach = play("breach")
+  assert.equal(hold.seed, breach.seed)
+  assert.deepEqual([hold.verdict, hold.gate, hold.tick], ["held", 936, 3600])
+  assert.deepEqual([breach.verdict, breach.gate, breach.tick], ["breached", 0, 3107])
 })
 
 test("damaged, stale and impossible recordings are refused", () => {

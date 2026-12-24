@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "seed": 1234,
+  "ticks": 3600,
+  "casts": [],
+  "expect": {
+    "verdict": "breached",
+    "tick": 3107,
+    "gate": 0,
+    "kills": 850,
+    "losses": 632
+  },
+  "digest": "a93c9db465cc419b",
+  "checksum": "aefae23d09c1b23bb6d145b71e64bc4bec5e51f0ad1b6e2c7f25d7d16f602558"
+}
