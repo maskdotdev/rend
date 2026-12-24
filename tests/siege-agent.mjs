@@ -229,7 +229,10 @@ test("threads change the time a search takes and nothing else", () => {
   // One thread waits through the window once. More threads each repeat some of that wait.
   assert.ok(one.ticks > 120 && one.ticks < 121 * 120)
   assert.ok(six.ticks >= one.ticks && six.ticks <= one.ticks + 5 * 120)
-  for (const timing of [one, six]) assert.ok(timing.ms > 0 && timing.trialsPerSecond > 0)
+  for (const timing of [one, six]) {
+    assert.ok(timing.ms > 0 && timing.cpuMs > 0 && timing.trialsPerSecond > 0)
+    assert.ok(Math.abs(timing.realtime * 60 - timing.ticksPerSecond) <= 4)
+  }
 })
 
 test("a search ranks real branches against doing nothing, and its best replays", () => {

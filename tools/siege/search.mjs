@@ -69,10 +69,11 @@ function autopilot(exe, seed, ticks) {
 
 // Reads the helper's last line, which times its threads alone. `ticks` were really played.
 function timed(line, trials) {
-  const [jobs, ticks, nanoseconds] = line.split(" ").map(Number);
+  const [jobs, ticks, nanoseconds, cpu] = line.split(" ").map(Number);
   const seconds = nanoseconds / 1e9;
   return {
-    jobs, ticks, ms: Number((seconds * 1000).toFixed(3)),
+    jobs, ticks, ms: Number((seconds * 1000).toFixed(3)), cpuMs: Number((cpu / 1e6).toFixed(3)),
+    realtime: Number((ticks / 60 / seconds).toFixed(1)),
     trialsPerSecond: Number((trials / seconds).toFixed(1)), ticksPerSecond: Math.round(ticks / seconds),
   };
 }

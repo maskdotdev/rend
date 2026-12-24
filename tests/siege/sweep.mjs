@@ -15,6 +15,10 @@ export function checkSweeps(cli, folder, helper, legion) {
   assert.equal(timing.ticks, seeds.length * ticks)
   assert.ok(timing.jobs >= 1 && timing.jobs <= seeds.length)
   assert.equal(serial.jobs, 1)
+  for (const sample of [serial, timing]) {
+    assert.ok(sample.cpuMs > 0, "collect CPU time across all workers")
+    assert.ok(Math.abs(sample.realtime * 60 - sample.ticksPerSecond) <= 4)
+  }
   assert.equal(saved, path)
   assert.equal(many.lastSeed, seeds.at(-1))
   assert.deepEqual(many.outcomes, { held: 0, fighting: seeds.length, breached: 0 })

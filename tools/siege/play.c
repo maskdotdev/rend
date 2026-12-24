@@ -12,7 +12,7 @@
 // SCRIPT is a number of casts, then TICK ACTION X Y for each. Ticks count from the start of the siege.
 // All input is unsigned decimals between spaces. Each outcome is one line, in the order of `print`.
 // `play` prints one. `search` prints the state at AT, one for each script, then
-// JOBS PLAYED NANOSECONDS, where PLAYED counts the ticks its threads really played.
+// JOBS PLAYED WALL_NS CPU_NS, where PLAYED counts the ticks its threads really played.
 // `sweep` prints one for each seed in order, then the same last line.
 // Anything the game refuses is explained on stderr with exit status 2 and nothing on stdout.
 #include "siege.h"
@@ -55,6 +55,7 @@ typedef struct {
     uint32_t seed, agent; // For a sweep, which has no start or scripts.
     uint32_t jobs;        // The threads asked for, then lowered to those really used.
     uint64_t took;        // Nanoseconds from starting the threads to joining them.
+    uint64_t cpu;         // Process CPU nanoseconds across those same workers.
     atomic_uint next;     // The first unclaimed trial. Passes `count` once for each thread.
     atomic_ullong played; // The ticks all threads played.
 } Batch;
@@ -207,9 +208,9 @@ static void *work_seeds(void *argument) {
     return NULL;
 }
 
-static uint64_t now(void) {
+static uint64_t now(clockid_t clock) {
     struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
+    if (clock_gettime(clock, &t) != 0) FAIL("could not read the benchmark clock");
     return (uint64_t)t.tv_sec * 1000000000 + (uint64_t)t.tv_nsec;
 }
 
@@ -221,19 +222,21 @@ static void parallel(void *(*worker)(void *), Batch *s) {
     if (s->jobs > s->count) s->jobs = s->count;
     if (s->jobs < 1) s->jobs = 1;
     pthread_t *threads = allocate(s->jobs, sizeof *threads);
-    uint64_t began = now();
+    uint64_t cpu = now(CLOCK_PROCESS_CPUTIME_ID);
+    uint64_t began = now(CLOCK_MONOTONIC);
     for (uint32_t j = 0; j < s->jobs; ++j)
         if (pthread_create(&threads[j], NULL, worker, s)) FAIL("could not start a thread");
     for (uint32_t j = 0; j < s->jobs; ++j)
         if (pthread_join(threads[j], NULL)) FAIL("could not finish a thread");
-    s->took = now() - began;
+    s->took = now(CLOCK_MONOTONIC) - began;
+    s->cpu = now(CLOCK_PROCESS_CPUTIME_ID) - cpu;
     free(threads);
 }
 
 static void report(Batch *s) {
     for (uint32_t i = 0; i < s->count; ++i) print(s->outcomes[i]);
     uint64_t played = atomic_load_explicit(&s->played, memory_order_relaxed);
-    printf("%u %" PRIu64 " %" PRIu64 "\n", s->jobs, played, s->took);
+    printf("%u %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", s->jobs, played, s->took, s->cpu);
 }
 
 static void search(uint32_t *state, uint32_t seed, uint32_t at, uint32_t ticks, uint32_t jobs) {
