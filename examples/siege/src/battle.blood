@@ -85,6 +85,39 @@ priv const STRIDE_AT: u64 = 14640
 /// Longest walk down one list. Spacing keeps about 2 in a cell. This only bounds a freak crowd.
 priv const CELL_WALK: u32 = 10
 
+/// The lists once more, packed for looking around quickly. Rebuilt every tick and never saved.
+/// Cells follow each other row by row, guards before beasts, so a run of cells is one range of slots.
+/// Sizes are CELLS * 2 + 1 and FIGHTERS + 1, which a type must spell out.
+priv struct Crowd {
+    /// How many the list of each cell holds, and the cell of each living fighter.
+    count: [u32; 1513],
+    cell: [u32; 1001],
+    /// First slot of each cell. The next entry ends it.
+    from: [u32; 1513],
+    /// The living in order, and how many.
+    living: [u32; 1001],
+    up: u64,
+    /// Column and ROLE of each slot, its position as fighters move, and who stands there.
+    col: [i32; 1001],
+    role: [u32; 1001],
+    x: [i32; 1001],
+    y: [i32; 1001],
+    who: [u32; 1001],
+    /// Slot of each fighter, or SPARE_SLOT.
+    slot: [u32; 1001],
+}
+/// Slots `first` up to but not including `last`.
+@derive(Copy)
+priv struct Run { first: u64, last: u64 }
+@derive(Copy)
+priv struct Push { x: i32, y: i32, ahead: u32, alike: u32 }
+/// The push between two fighters grows by one step for every half pixel they are too close.
+priv const NEAR_STEP: i32 = 128
+/// More than any gap on the field, so that a foe's ring of cells counts before its gap.
+priv const RING_RANK: i32 = 1 << 20
+/// No cell reaches this slot. It takes the steps of fighters that are not listed.
+priv const SPARE_SLOT: u32 = 1000
+
 priv const THINK_EVERY: u32 = 4
 priv const PERSONAL: i32 = 24 * 256
 priv const STILL: u32 = 0x80008000
@@ -142,43 +175,90 @@ fn siege_advance(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
         if s[PHASE] != 0 || s[RALLY_CD + action.to_u64() - 1] != 0 { return 2 }
         battle_cast(mut s, action, x, y)
     }
+    if ticks == 0 || s[PHASE] != 0 { return 1 }
+    let crowd = Crowd {
+        count: [0; 1513], cell: [0; 1001], from: [0; 1513], col: [0; 1001], x: [0; 1001], y: [0; 1001], who: [0; 1001],
+        slot: [0; 1001], living: [0; 1001], up: 0, role: [0; 1001],
+    }
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
-        march_tick(mut s)
+        march_tick(mut s, mut crowd)
     }
     1
 }
 
-priv fn march_tick(mut s: [u32]) {
+priv fn march_tick(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
     s[TICK] += 1
     for k in 0..3u64 {
         count_down(mut s, RALLY_LEFT + 3 * k)
         count_down(mut s, RALLY_CD + k)
     }
-    file_cells(mut s)
-    for i in 0..FIGHTERS.to_u64() { fighter_act(mut s, i) }
+    file_cells(mut s, mut crowd)
+    crowd_pack(s, mut crowd)
+    // Neither changes before the next tick.
+    let freezes = s[FROST_LEFT] > 0
+    let burns = s[FIRE_LEFT] % 15 == 1
+    for i in 0..FIGHTERS.to_u64() { fighter_act(mut s, mut crowd, i, freezes, burns) }
     s[PHASE] = siege_verdict(s)
 }
 
 /// The PHASE that GATE and TICK call for. A gate that falls on the last tick is breached.
 priv fn siege_verdict(s: [u32]) -> u32 { if s[GATE] == 0 { 2 } else if s[TICK] >= DURATION { 1 } else { 0 } }
 
-priv fn file_cells(mut s: [u32]) {
+priv fn file_cells(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
     for c in CELL_AT..NEXT_AT { s[c] = 0 }
+    for c in 0..CELLS * 2 { crowd.count[c] = 0 }
     s[FRONT] = 0
+    // The fallen lie anywhere in the ranks, so skipping them one by one would cost a wrong guess each.
+    crowd.up = 0
     for i in 0..FIGHTERS.to_u64() {
+        crowd.living[crowd.up] = i.to_u32()
+        crowd.up += std.num.min(s[fighter_at(i) + HP], 1).to_u64()
+    }
+    for k in 0..crowd.up {
+        let i = crowd.living[k].to_u64()
         let u = fighter_at(i)
-        if s[u + HP] == 0 { continue }
         if i < GUARDS.to_u64() { s[FRONT] = std.num.max(s[FRONT], s[u + UX]) }
         let col = (s[u + UX].to_i32() - FIELD_LEFT) / CELL
         let row = (s[u + UY].to_i32() - FIELD_TOP) / CELL
-        let c = cell_head(i >= GUARDS.to_u64(), col, row)
-        s[NEXT_AT + i] = s[c]
-        s[c] = i.to_u32() + 1
+        let c = cell_index(i >= GUARDS.to_u64(), col, row)
+        s[NEXT_AT + i] = s[CELL_AT + c]
+        s[CELL_AT + c] = i.to_u32() + 1
+        crowd.cell[i] = c.to_u32()
+        crowd.count[c] += 1
     }
 }
 
-priv fn fighter_act(mut s: [u32], i: u64) {
+/// Gives each cell its slots, then fills them in the order of its list, which is from the last fighter
+/// to the first. Whoever lies beyond CELL_WALK gets none.
+priv fn crowd_pack(s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
+    let free: [u32; 1513] = [0; 1513]
+    let n: u32 = 0
+    for c in 0..CELLS * 2 {
+        crowd.from[c] = n
+        free[c] = n
+        n += std.num.min(crowd.count[c], CELL_WALK)
+    }
+    crowd.from[CELLS * 2] = n
+    for i in 0..FIGHTERS.to_u64() { crowd.slot[i] = SPARE_SLOT }
+    for back in 1..=crowd.up {
+        let i = crowd.living[crowd.up - back].to_u64()
+        let u = fighter_at(i)
+        let c = crowd.cell[i].to_u64()
+        let slot = free[c]
+        if slot == crowd.from[c + 1] { continue }
+        free[c] = slot + 1
+        crowd.slot[i] = slot
+        crowd.who[slot.to_u64()] = i.to_u32()
+        crowd.role[slot.to_u64()] = s[u + ROLE]
+        crowd.col[slot.to_u64()] = c.to_i32() % CELL_COLS
+        crowd.x[slot.to_u64()] = s[u + UX].to_i32()
+        crowd.y[slot.to_u64()] = s[u + UY].to_i32()
+    }
+}
+
+priv fn fighter_act(mut s: [u32], mut crowd: Crowd, i: u64, freezes: bool, burns: bool)
+    requires s.len() == STATE_WORDS && i < FIGHTERS.to_u64() {
     let u = fighter_at(i)
     count_down(mut s, u + HIT)
     if s[u + HP] == 0 {
@@ -188,39 +268,45 @@ priv fn fighter_act(mut s: [u32], i: u64) {
     }
     count_down(mut s, u + AURA)
     if i >= GUARDS.to_u64() {
-        if s[FROST_LEFT] > 0 && in_spell(s, u, SPELL_FROST) { s[u + CHILL] = 30 }
-        if s[FIRE_LEFT] % 15 == 1 && in_spell(s, u, SPELL_FIRE) {
+        if freezes && in_spell(s, u, SPELL_FROST) { s[u + CHILL] = 30 }
+        if burns && in_spell(s, u, SPELL_FIRE) {
             battle_wound(mut s, i, 4, 0, 0)
             if s[u + HP] == 0 { return }
         }
         if s[u + CHILL] > 0 {
             s[u + CHILL] -= 1
-            fighter_move(mut s, i, 0, 0)
+            fighter_move(mut s, mut crowd, i, STILL)
             return
         }
     }
     count_down(mut s, u + REST)
-    if s[u + SWING] > 0 {
-        s[u + SWING] -= 1
-        if s[u + SWING] == CLASS_LANDS[fighter_class(s, i)] { fighter_strike(mut s, i) }
-    }
-    if (s[TICK] + i.to_u32()) % THINK_EVERY == 0 { fighter_think(mut s, i) }
-    let stride = s[STRIDE_AT + i]
-    fighter_move(mut s, i, stride_x(stride), stride_y(stride))
+    let swing = s[u + SWING]
+    count_down(mut s, u + SWING)
+    if swing == CLASS_LANDS[fighter_class(s, i)] + 1 { fighter_strike(mut s, i) }
+    if (s[TICK] + i.to_u32()) % THINK_EVERY == 0 { fighter_think(mut s, crowd, i) }
+    fighter_move(mut s, mut crowd, i, s[STRIDE_AT + i])
 }
 
 /// Moves by a stride and by what is left of a shove, and stays on the field.
-priv fn fighter_move(mut s: [u32], i: u64, vx: i32, vy: i32) {
+@inline
+priv fn fighter_move(mut s: [u32], mut crowd: Crowd, i: u64, stride: u32) {
     let u = fighter_at(i)
     let sx = stride_x(s[u + SHOVED])
     let sy = stride_y(s[u + SHOVED])
-    s[u + UX] = std.num.clamp(s[u + UX].to_i32() + vx + sx, FIELD_LEFT, FIELD_RIGHT).to_u32()
-    s[u + UY] = std.num.clamp(s[u + UY].to_i32() + vy + sy, FIELD_TOP, FIELD_BOTTOM).to_u32()
-    if s[u + SHOVED] != STILL { s[u + SHOVED] = stride_pack(sx * 7 / 8, sy * 7 / 8) }
+    let x = std.num.clamp(s[u + UX].to_i32() + stride_x(stride) + sx, FIELD_LEFT, FIELD_RIGHT)
+    let y = std.num.clamp(s[u + UY].to_i32() + stride_y(stride) + sy, FIELD_TOP, FIELD_BOTTOM)
+    // STILL stays STILL.
+    s[u + SHOVED] = stride_pack(sx * 7 / 8, sy * 7 / 8)
+    s[u + UX] = x.to_u32()
+    s[u + UY] = y.to_u32()
+    // Whoever acts later this tick sees the step.
+    let slot = crowd.slot[i].to_u64()
+    crowd.x[slot] = x
+    crowd.y[slot] = y
 }
 
 /// Picks a foe, starts a blow if one is due, and chooses the stride for the next 4 ticks.
-priv fn fighter_think(mut s: [u32], i: u64) {
+priv fn fighter_think(mut s: [u32], crowd: Crowd, i: u64) requires s.len() == STATE_WORDS && i < FIGHTERS.to_u64() {
     let u = fighter_at(i)
     let guard = i < GUARDS.to_u64()
     let class = fighter_class(s, i)
@@ -245,7 +331,7 @@ priv fn fighter_think(mut s: [u32], i: u64) {
     } else if s[u + SWING] == 0 && fighter_gap(s, i, s[u + TARGET]) > reach {
         // Looking far costs more, so archers and mages without a foe look every 16 ticks.
         let look = CLASS_SIGHT[class] <= 2 || (s[TICK] + i.to_u32()) / THINK_EVERY % 4 == 0
-        s[u + TARGET] = if look { nearest_foe(s, i, class) } else { NO_TARGET }
+        s[u + TARGET] = if look { nearest_foe(s, crowd, i, class) } else { NO_TARGET }
     }
 
     let foe = s[u + TARGET]
@@ -281,28 +367,20 @@ priv fn fighter_think(mut s: [u32], i: u64) {
     let py: i32 = 0
     let queued = false
     for cy in top..=bottom {
-        for cx in left..=right {
-            for beasts in [false, true] {
-                let next = s[cell_head(beasts, cx, cy)]
-                for _ in 0..CELL_WALK {
-                    if next == 0 { break }
-                    let j = next.to_u64() - 1
-                    next = s[NEXT_AT + j]
-                    if j == i { continue }
-                    let o = fighter_at(j)
-                    let dx = x - s[o + UX].to_i32()
-                    let dy = y - s[o + UY].to_i32()
-                    let near = (PERSONAL - battle_reach(dx, dy)) / 128
-                    if near <= 0 { continue }
-                    // Two in one spot part by index.
-                    let side: i32 = if i < j { 256 } else { -256 }
-                    px += (dx + side / 4) * near / 384
-                    py += (dy + side) * near / 384
-                    let ahead = if vx > 0 { dx < 0 - PERSONAL / 2 } else { dx > PERSONAL / 2 }
-                    let same = s[o + ROLE] == s[u + ROLE] || (foe == NO_TARGET && s[o + TARGET] == NO_TARGET)
-                    if ahead && beasts != guard && same { queued = true }
-                }
-            }
+        let foes = crowd_run(crowd, guard, left, right, cy)
+        let push = crowd_push(crowd, foes, i, x, y, s[u + ROLE], vx > 0)
+        px += push.x
+        py += push.y
+        let comrades = crowd_run(crowd, !guard, left, right, cy)
+        push = crowd_push(crowd, comrades, i, x, y, s[u + ROLE], vx > 0)
+        px += push.x
+        py += push.y
+        if push.alike > 0 { queued = true }
+        if queued || push.ahead == 0 || foe != NO_TARGET { continue }
+        for k in comrades.first..comrades.last {
+            let dx = x - crowd.x[k]
+            if battle_reach(dx, y - crowd.y[k]) > PERSONAL - NEAR_STEP || !is_ahead(dx, vx > 0) { continue }
+            if s[fighter_at(crowd.who[k].to_u64()) + TARGET] == NO_TARGET { queued = true }
         }
     }
     if queued {
@@ -312,42 +390,78 @@ priv fn fighter_think(mut s: [u32], i: u64) {
     s[STRIDE_AT + i] = stride_pack(vx + std.num.clamp(px, -400, 400), vy + std.num.clamp(py, -400, 400))
 }
 
+/// Slots of the cells from `left` to `right` in one row.
+@inline
+priv fn crowd_run(crowd: Crowd, beasts: bool, left: i32, right: i32, row: i32) -> Run {
+    Run {
+        first: crowd.from[cell_index(beasts, left, row)].to_u64(),
+        last: crowd.from[cell_index(beasts, right, row) + 1].to_u64(),
+    }
+}
+
+/// How hard everyone in a run pushes fighter `i` at (`x`, `y`) away, how many of them are ahead,
+/// and how many of those share its role.
+/// Whoever is out of reach adds 0, as does the fighter itself. That costs less than a branch for each.
+/// Offsets that count are within PERSONAL and `near` is at most 48, so nothing here can wrap.
+@overflow(wrap)
+@inline
+priv fn crowd_push(crowd: Crowd, run: Run, i: u64, x: i32, y: i32, role: u32, rightward: bool) -> Push
+    requires run.last <= FIGHTERS.to_u64() {
+    let push = Push { x: 0, y: 0, ahead: 0, alike: 0 }
+    for k in run.first..run.last {
+        let j = crowd.who[k].to_u64()
+        let dx = x - crowd.x[k]
+        let dy = y - crowd.y[k]
+        let room = std.num.max(PERSONAL - battle_reach(dx, dy), 0) / NEAR_STEP
+        let near = if j == i { 0 } else { room }
+        // Two in one spot part by index.
+        let side: i32 = if i < j { 256 } else { -256 }
+        push.x += (dx + side / 4) * near / 384
+        push.y += (dy + side) * near / 384
+        let ahead: u32 = if near > 0 && is_ahead(dx, rightward) { 1 } else { 0 }
+        push.ahead += ahead
+        push.alike += if crowd.role[k] == role { ahead } else { 0 }
+    }
+    push
+}
+
+/// `dx` is from the other fighter to this one.
+@overflow(wrap)
+@inline
+priv fn is_ahead(dx: i32, rightward: bool) -> bool { if rightward { dx < 0 - PERSONAL / 2 } else { dx > PERSONAL / 2 } }
+
 /// The nearest foe in the first ring of cells that has one, or NO_TARGET.
-priv fn nearest_foe(s: [u32], i: u64, class: u64) -> u32 {
+priv fn nearest_foe(s: [u32], crowd: Crowd, i: u64, class: u64) -> u32
+    requires s.len() == STATE_WORDS && i < FIGHTERS.to_u64() {
     let u = fighter_at(i)
-    let col = (s[u + UX].to_i32() - FIELD_LEFT) / CELL
-    let row = (s[u + UY].to_i32() - FIELD_TOP) / CELL
+    let x = s[u + UX].to_i32()
+    let y = s[u + UY].to_i32()
+    let col = (x - FIELD_LEFT) / CELL
+    let row = (y - FIELD_TOP) / CELL
     let guard = i < GUARDS.to_u64()
     let sight = CLASS_SIGHT[class]
-    let best = NO_TARGET
-    let best_gap = sight * CELL
+    let farthest = sight * CELL
     // Most of the horde waits far behind the fighting and need not look. A cell covers this tick's steps.
-    if !guard && s[u + UX].to_i32() - s[FRONT].to_i32() > best_gap + CELL { return NO_TARGET }
-    for ring in 0..=sight {
-        for cy in std.num.max(row - ring, 0)..std.num.min(row + ring + 1, CELL_ROWS) {
-            let edge = cy == row - ring || cy == row + ring
-            let step = if edge || ring == 0 { 1 } else { ring * 2 }
-            let cx = col - ring
-            while cx <= col + ring {
-                if cx >= 0 && cx < CELL_COLS {
-                    let next = s[cell_head(guard, cx, cy)]
-                    for _ in 0..CELL_WALK {
-                        if next == 0 { break }
-                        let j = next - 1
-                        next = s[NEXT_AT + j.to_u64()]
-                        // A sword cannot catch a phased skitterer. An arrow can.
-                        if class == 0 && s[fighter_at(j.to_u64()) + AURA] > 0 { continue }
-                        let gap = fighter_gap(s, i, j)
-                        if gap < best_gap {
-                            best = j
-                            best_gap = gap
-                        }
-                    }
-                }
-                cx += step
-            }
+    if !guard && x - s[FRONT].to_i32() > farthest + CELL { return NO_TARGET }
+    let left = std.num.max(col - sight, 0)
+    let right = std.num.min(col + sight, CELL_COLS - 1)
+    let best = NO_TARGET
+    let best_rank = (sight + 1) * RING_RANK
+    // One pass in reading order. A nearer ring beats a smaller gap, and the first of equals stays.
+    for cy in std.num.max(row - sight, 0)..std.num.min(row + sight + 1, CELL_ROWS) {
+        let run = crowd_run(crowd, guard, left, right, cy)
+        for k in run.first..run.last {
+            let gap = battle_reach(crowd.x[k] - x, crowd.y[k] - y)
+            let ring = std.num.max(battle_abs(cy - row), battle_abs(crowd.col[k] - col))
+            let rank = ring * RING_RANK + gap
+            if gap >= farthest || rank >= best_rank { continue }
+            let j = crowd.who[k]
+            let f = fighter_at(j.to_u64())
+            // Some fell this tick. A sword cannot catch a phased skitterer. An arrow can.
+            if s[f + HP] == 0 || (class == 0 && s[f + AURA] > 0) { continue }
+            best = j
+            best_rank = rank
         }
-        if best != NO_TARGET { break }
     }
     best
 }
@@ -465,9 +579,12 @@ priv fn fighter_class(s: [u32], i: u64) -> u64 {
 }
 
 @inline
-priv fn cell_head(beasts: bool, col: i32, row: i32) -> u64 {
-    CELL_AT + (row * CELL_COLS + col).to_u64() + if beasts { CELLS } else { 0 }
+priv fn cell_index(beasts: bool, col: i32, row: i32) -> u64 {
+    (row * CELL_COLS + col).to_u64() + if beasts { CELLS } else { 0 }
 }
+
+@inline
+priv fn cell_head(beasts: bool, col: i32, row: i32) -> u64 { CELL_AT + cell_index(beasts, col, row) }
 
 /// Distance to a living fighter, or far beyond any reach.
 priv fn fighter_gap(s: [u32], i: u64, foe: u32) -> i32 {
@@ -479,15 +596,21 @@ priv fn fighter_gap(s: [u32], i: u64, foe: u32) -> i32 {
 }
 
 /// Length of a vector without a root, at most 7% too long.
+@overflow(wrap)
 @inline
 priv fn battle_reach(dx: i32, dy: i32) -> i32 {
-    let a = if dx < 0 { 0 - dx } else { dx }
-    let b = if dy < 0 { 0 - dy } else { dy }
-    if a > b { a + b * 3 / 8 } else { b + a * 3 / 8 }
+    let a = battle_abs(dx)
+    let b = battle_abs(dy)
+    std.num.max(a, b) + std.num.min(a, b) * 3 / 8
 }
 
+@overflow(wrap)
 @inline
-priv fn count_down(mut s: [u32], at: u64) { if s[at] > 0 { s[at] -= 1 } }
+priv fn battle_abs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
+
+/// Stops at 0. Timers run out at any moment, which is why this has no branch to guess wrong.
+@inline
+priv fn count_down(mut s: [u32], at: u64) { s[at] -= std.num.min(s[at], 1) }
 
 /// Two signed 16-bit speeds in one word, each biased by 0x8000.
 @inline
