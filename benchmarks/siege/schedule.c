@@ -6,6 +6,7 @@
 #include <omp.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static uint64_t clock_ns(clockid_t id) {
@@ -38,7 +39,8 @@ static uint64_t hash(uint64_t h, const uint32_t *s, size_t n) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) return 2;
+    if (argc != 6 && !(argc == 7 && !strcmp(argv[6], "--independent"))) return 2;
+    int independent = argc == 7;
     unsigned fighters = number(argv[1], 100000), worlds = number(argv[2], 1024);
     unsigned workers = number(argv[3], worlds), ticks = number(argv[4], 3600), batch = number(argv[5], ticks);
     if ((fighters != 10000 && fighters != 100000) || ticks % batch) return 2;
@@ -59,15 +61,20 @@ int main(int argc, char **argv) {
             check(siege_reset(i + 1, s, words));
             check(siege_input(8, 0, 0, s, words));
         }
-        // Each implicit barrier is a point where a policy could consume
-        // all observations. Here every world runs its own Blood commander.
+        // The same static loop maps each world to the same thread every
+        // time. With no barrier, a worker can safely start its next tick.
+        // Compare the same number and order of calls on both schedules.
         for (unsigned tick = 0; tick < ticks; tick += batch) {
-            #pragma omp for schedule(static)
+            #pragma omp for schedule(static) nowait
             for (unsigned i = 0; i < worlds; i++) {
                 uint32_t *s = states + i * words;
                 if (!s[3]) check(siege_play(batch, 0, 0, 0, s, words));
             }
+            if (!independent) {
+                #pragma omp barrier
+            }
         }
+        #pragma omp barrier
         #pragma omp for schedule(static)
         for (unsigned i = 0; i < worlds; i++) {
             const uint32_t *s = states + i * words;

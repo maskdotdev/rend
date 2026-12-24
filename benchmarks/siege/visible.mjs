@@ -21,6 +21,7 @@ export async function measureBrowser(name, ready, tour, reference) {
     const open = async path => {
       await p.goto(pathToFileURL(path).href)
       await p.waitForFunction(() => window.submitted.length, null, { timeout: 15000 })
+        .catch(e => { throw new Error(errors.join("\n") || e.message) })
       assert.ok(await p.evaluate(() => document.hasFocus() && document.visibilityState === "visible"),
         "The game needs a visible, focused window")
     }
@@ -50,15 +51,17 @@ export async function measureBrowser(name, ready, tour, reference) {
         assert.match(await p.title(), /Smooth$/)
       }
       const bytes = await p.evaluate(() => window.battle().buffer.byteLength)
-      await p.waitForFunction(() => window.finished || window.interrupted, null, { polling: 200, timeout: 90000 })
+      await p.waitForFunction(() => window.finished || window.interrupted || window.takenOver, null,
+        { polling: 200, timeout: 90000 })
       assert.deepEqual(errors, [])
       assert.ok(!await p.evaluate(() => window.interrupted), "The window lost focus. Repeat the run.")
+      assert.ok(!await p.evaluate(() => window.takenOver), "The commander stopped directing the tour. Repeat the run.")
       const { frame, memory, times } = await p.evaluate(readResult)
       assert.deepEqual(frame, reference, mode + " tour differed from the Mac")
       assert.equal(memory, bytes, "Wasm memory grew")
       await p.waitForTimeout(600)
       assert.equal(await p.evaluate(() => window.submitted.length), times.length, "redraw after the result")
-      result[mode] = { ...statistics(times), wasm_linear_bytes: bytes, frame }
+      result[mode] = { ...statistics(times), ...(grand && checkSlots(times)), wasm_linear_bytes: bytes, frame }
     }
     assert.deepEqual(errors, [])
     return result
@@ -68,11 +71,21 @@ export async function measureBrowser(name, ready, tour, reference) {
 }
 
 function observe() {
+  let half = false
   const instantiate = WebAssembly.instantiate
   WebAssembly.instantiate = async (module, imports) => {
     const { exports } = await instantiate(module, imports)
     return { exports: {
       ...exports,
+      // Keep the exact signatures checked by the player at startup.
+      siege_draw(s, n, art, size, mode, selected, x, y, pixels, length) {
+        half = false
+        return exports.siege_draw(s, n, art, size, mode, selected, x, y, pixels, length)
+      },
+      siege_between(s, n, art, size, x, y, pixels, length) {
+        half = true
+        return exports.siege_between(s, n, art, size, x, y, pixels, length)
+      },
       siege_reset(seed, at, length) {
         window.battle = () => new Uint32Array(exports.memory.buffer, at, length)
         return exports.siege_reset(seed, at, length)
@@ -85,7 +98,8 @@ function observe() {
   ctx.putImageData = function (...args) {
     const result = submit.apply(this, args)
     const state = window.battle()
-    window.submitted.push([performance.now(), state[2]])
+    window.submitted.push([performance.now(), state[2], half])
+    if (state[0] === 3 && state[20] === 1 && !state[3] && !state[22]) window.takenOver = true
     if (state[3]) window.finished = true
     return result
   }
@@ -105,6 +119,19 @@ async function readResult() {
 }
 
 const round = n => Number(n.toFixed(3))
+// The opening picture is the time origin. Count intervals to the actual
+// final canvas write, even when a slow browser skips multiple ticks.
+function checkSlots(times) {
+  const slots = times.map(([, tick, half]) => 2 * tick + Number(half))
+  assert.equal(slots[0], 0)
+  assert.equal(slots.at(-1), 7200)
+  for (let i = 1; i < slots.length; i++) {
+    assert.ok(slots[i] > slots[i - 1], "Repeated or out-of-order frame at slot " + slots[i])
+  }
+  const elapsed = times.at(-1)[0] - times[0][0]
+  return { missed_half_steps: 7201 - slots.length, full_run_submissions_per_second: round((slots.length - 1) * 1000 / elapsed) }
+}
+
 function statistics(times) {
   // Count all writes. Allow half a second at either end for the opening
   // and the result when computing cadence and inter-frame percentiles.
