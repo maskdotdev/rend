@@ -64,6 +64,13 @@ function world() {
     words: () => new Uint32Array(game.memory.buffer, address, length),
     step: (ticks, spell = 0, x = 0, y = 0) => assert.equal(game.siege_play(ticks, spell, x, y, address, length), 1),
     key: kind => assert.equal(game.siege_input(kind, 0, 0, address, length), 1),
+    watch(tape, accepted) {
+      const at = game.blood_alloc(tape.length, 16)
+      assert.ok(at)
+      new Uint8Array(game.memory.buffer, at, tape.length).set(tape)
+      assert.equal(game.siege_watch(at, tape.length / 4, address, length), Number(accepted))
+      game.blood_free(at, tape.length)
+    },
     free: () => game.blood_free(address, 4 * length),
   }
 }
@@ -111,6 +118,27 @@ const summary = {
   wasm: { bytes: statSync(wasm).size, sha256: sha(wasm) },
   helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
   idle, agent, session, timing: search.timing, trials: search.trials,
+}
+if (legion && (!values.live || values.full)) {
+  // The external commander uses all three spells. Exercise the same tape
+  // loader as the browser, including rejection of a different ruleset.
+  const file = "examples/siege/cases/legions.json"
+  const defense = cli("replay", file)
+  assert.deepEqual([defense.tick, defense.gate, defense.kills, defense.losses, defense.casts.length],
+    [3600, 1000, 20675, 7858, 26])
+  const tape = recording(files.agent, file, true)
+  const prior = Buffer.from(tape)
+  prior.writeUInt32LE(1)
+  const viewer = world()
+  const initial = viewer.words().slice()
+  viewer.watch(prior, false)
+  assert.deepEqual(viewer.words(), initial)
+  viewer.watch(tape, true)
+  for (let i = 0; i < 3600; i += 37) viewer.step(Math.min(3600 - i, 37))
+  assert.deepEqual([...viewer.words().slice(2, 7)], [3600, 1, defense.gate, defense.kills, defense.losses])
+  assert.equal(viewer.words()[23], defense.casts.length)
+  viewer.free()
+  summary.coach = { gate: defense.gate, kills: defense.kills, losses: defense.losses, digest: defense.digest }
 }
 if (!legion && (!values.live || values.full)) {
   const file = join(folder, "coach.json")
