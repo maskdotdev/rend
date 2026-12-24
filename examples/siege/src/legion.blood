@@ -131,25 +131,32 @@ priv fn legion_cell(p: u32) -> u64 {
 priv fn muster(s: [u32], mut field: [u32]) {
     for cell in mut field { cell = 0 }
     let tick = s[TICK]
-    for i in 0..LEGION_SIZE {
-        let u = soldier(i)
-        if lhp(s[u + 1]) == 0 { continue }
-        let p = s[u]
-        let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + if i < LEGION_GUARDS { 0 } else { L_SIDE }
-        // Deposit a mass of 16 over four vertices. Only the high 18 bits
-        // carry mass, so an addition can never change a representative.
-        let right = (p >> 7) & 3
-        let bottom = ((p >> 23) & 3) << 14
-        let top: u32 = (4 << 14) - bottom
-        let ne = right * top
-        let se = right * bottom
-        let nw = field[c] + ((top << 2) - ne)
-        let rotate = ((i.to_u32() + tick) & 7) == 0
-        let keep = !rotate && (nw & 16383) != 0
-        field[c] = if keep { nw } else { (nw & 0xffffc000) | (i.to_u32() + 1) }
-        field[c + 1] += ne
-        field[c + L_WIDTH] += (bottom << 2) - se
-        field[c + L_WIDTH + 1] += se
+    // The teams own disjoint halves of the field. Alternate between them so
+    // neighbouring IDs do not wait on each other's stores. Each team is
+    // still visited in ID order, which keeps every representative.
+    for k in 0..(LEGION_SIZE - LEGION_GUARDS) {
+        for team in 0..2u64 {
+            if team == 0 && k >= LEGION_GUARDS { continue }
+            let i = k + team * LEGION_GUARDS
+            let u = soldier(i)
+            if lhp(s[u + 1]) == 0 { continue }
+            let p = s[u]
+            let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + team * L_SIDE
+            // Deposit a mass of 16 over four vertices. Only the high 18 bits
+            // carry mass, so an addition can never change a representative.
+            let right = (p >> 7) & 3
+            let bottom = ((p >> 23) & 3) << 14
+            let top: u32 = (4 << 14) - bottom
+            let ne = right * top
+            let se = right * bottom
+            let nw = field[c] + ((top << 2) - ne)
+            let rotate = ((i.to_u32() + tick) & 7) == 0
+            let keep = !rotate && (nw & 16383) != 0
+            field[c] = if keep { nw } else { (nw & 0xffffc000) | (i.to_u32() + 1) }
+            field[c + 1] += ne
+            field[c + L_WIDTH] += (bottom << 2) - se
+            field[c + L_WIDTH + 1] += se
+        }
     }
 }
 
