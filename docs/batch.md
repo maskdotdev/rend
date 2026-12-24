@@ -97,7 +97,7 @@ For a warm median, add `--warmup --repeats 5`. Each mode uses its first scan to 
 
 ### How much of a decision is simulation?
 
-These are wall seconds for **all 756 legal Firestorm targets** on the same 100,000-fighter checkpoint at tick 600 of seed 1234. One tick puts most of the emphasis on restoring the checkpoint, accepting the command and getting the result. Sixty ticks exercise a full second of combat for each alternative.
+We recorded this table before optimizing the interactive session’s targeting advice, using the benchmark from `b8c803e`. These are wall seconds for **all 756 Firestorm targets on the commander’s grid** on the same 100,000-fighter checkpoint at tick 600 of seed 1234. One tick puts most of the emphasis on restoring the checkpoint, accepting the command and getting the result. Sixty ticks exercise a full second of combat for each alternative.
 
 | Future per choice | JSON session | Native forks, 1 worker | Native forks, 15 workers | Speedup within the native API |
 | --- | ---: | ---: | ---: | ---: |
@@ -119,6 +119,24 @@ for ticks in 1 15 60; do
         --warmup --repeats "$repeats"
 done
 ```
+
+### Why does an agent see JSON?
+
+An interactive session takes one command per line so you can send a command by hand, inspect the reply and keep a short record of a failing sequence. A saved replay stores the orders and the expected outcome. Neither format needs to carry every fighter on each tick.
+
+For a policy, use `Battles` or `forks`. When the pool opens, the launcher describes the compiled library and row dimensions once. The caller writes three unsigned words per order. A worker returns sixteen words per score, plus optional counts by map cell. Workers run Blood and write those arrays in place. No text is encoded or parsed per choice.
+
+We timed both endpoints of the original interactive session on the 756-choice, one-tick test above. For each of 2,268 exchanges we timed the Python and JavaScript JSON operations, including request validation. In the middle of three timed scans, those operations took 153 ms of 15.49 s. Of that same scan, 12.07 s went to counting living fighters and finding targets. The rest included combat, state copies, pipe handling and scheduling. Timers add overhead. This separate profile explains why replacing the text format by itself would save little.
+
+The [target search](../tools/siege/aim.mjs) now counts how many fighters each spell could reach and computes distances only to break ties. We checked all 1,024 pixel offsets inside a 32-pixel cell against an exhaustive search, as well as circle boundaries and ties between distant rows. For each roster we recorded 31 positions on each of seeds 1234 and 74, from tick 0 to 3,600. The same process called the old and new surveys six times each per position, alternating order and checking the full result every time.
+
+| Fighters | Original survey | New survey |
+| ---: | ---: | ---: |
+| 1,000 | 0.142 ms | 0.122 ms |
+| 10,000 | 1.012 ms | 0.595 ms |
+| 100,000 | 8.381 ms | 2.508 ms |
+
+These are mean CPU milliseconds on the calling thread in Node 26.15.1, comparing `1792549` with `21664a0`. They exclude combat, the pipe and the JSON operations. When the agent already knows where to cast, `"survey":false` skips that calculation entirely.
 
 ## Play a full defense with lookahead
 
