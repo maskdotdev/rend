@@ -14,6 +14,8 @@ const SPRITE_PIXELS: u64 = GROUND_COLORS + 96 * 54 * 16
 const INDEX_WORDS: u64 = 96 * 54 * 32
 const SPRITE_ROWS: u64 = 132 * 32
 const OVERLAY_ROWS: u64 = 1024
+const HUD_SPLIT: u64 = 1062 // Agent button and the second half of the numeral strip.
+const ROW_OFFSET: u32 = 0xfffff
 
 @inline(always)
 priv fn token(words: [u32], i: u64) -> u32 {
@@ -83,7 +85,7 @@ priv fn valid_field(data: [u32]) -> bool {
     (i + 1) / 2 == words.len()
 }
 
-/// Unpack only the color differences, in place. Zero requests RGBA, one
+/// Prepare colors and row offsets in place. Zero requests RGBA, one
 /// requests BGRA. A failed or repeated preparation leaves the input intact.
 @export("siege_prepare")
 pub fn prepare(mut art: [u32], bgra: u32) -> u32 {
@@ -96,9 +98,29 @@ fn prepare_art(mut art: [u32], bgra: u32) -> u32 {
     let end = art[2].to_u64() + art[3].to_u64()
     for i in 5..end { art[i] += art[i - 1] }
     if bgra == 1 { rend.swap_rb(mut art[4..end]) }
+    index_controls(mut art, end + INDEX_WORDS + SPRITE_ROWS)
     let ready = if art[0] == FIELD_LEGIONS { READY_LEGIONS } else { FIELD_READY }
     art[0] = ready | (bgra << 31)
     1
+}
+
+// At most 2^19 words of art means a token address fits in 20 bits.
+// The other 12 hold a jump over at most two tokens per pixel of the row.
+// Older packs without a break at the button still scan from the left.
+priv fn index_controls(mut art: [u32], rows: u64) {
+    let stream = rows + OVERLAY_ROWS + 1
+    for row in 0..OVERLAY_ROWS {
+        if row >= 160 && row < 952 { continue }
+        let base = art[rows + row].to_u64()
+        let i = base
+        let x: u64 = 0
+        while x < HUD_SPLIT {
+            let code = token(art[stream..], i)
+            x += run_length(code).to_u64()
+            i += if code >= 0xf800 { 2 } else { 1 }
+        }
+        if x == HUD_SPLIT { art[rows + row] |= (i - base).to_u32() << 20 }
+    }
 }
 
 /// Sixteen colors and two index words per scanline of each 16 × 16 tile.
@@ -223,8 +245,14 @@ fn overlay(art: [u32], sx: u32, sy: u32, w: u32, h: u32,
     let line: [u32; 1536] = [0; 1536]
     let n = (right - left).to_u64()
     for row in top..bottom {
-        let offset = art[rows + (sy - STAGE_H).to_u64() + row.to_u64()].to_u64()
-        expand_line(runs, offset, art[start..end], sx.to_u64() + left.to_u64(), mut line[..n])
+        let entry = art[rows + (sy - STAGE_H).to_u64() + row.to_u64()]
+        let offset = (entry & ROW_OFFSET).to_u64()
+        let from = sx.to_u64() + left.to_u64()
+        if from >= HUD_SPLIT && entry >> 20 != 0 {
+            offset += (entry >> 20).to_u64()
+            from -= HUD_SPLIT
+        }
+        expand_line(runs, offset, art[start..end], from, mut line[..n])
         let at = (y + row).to_u64() * 1536 + (x + left).to_u64()
         let _ = rend.blit_span(line[..n], mut dst[at..at + n], opacity)
     }

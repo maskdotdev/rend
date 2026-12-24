@@ -6,6 +6,7 @@ import { encodeTerrain } from "./terrain.mjs"
 const WIDTH = 1536, HEIGHT = 864, ROWS = 1024
 const SPRITES = 132 // 4 × 30 fighter poses, then 12 projectiles
 const MAX_COLORS = 0xc000
+const HUD_SPLIT = 1062 // Start of the agent button. The reader can also seek here inside the glyphs.
 
 // Keep the frequently drawn fighters in full color. Each row carries its
 // original horizontal offset and width, right down to the last faint pixel.
@@ -50,7 +51,9 @@ function overlays(sheet) {
     for (let x = 0; x < WIDTH;) {
       const color = x < skip ? 0 : row[x]
       let end = x < skip ? skip : x + 1
-      while (end < WIDTH && row[end] === color) end++
+      // Give the small controls on the right an exact entry point.
+      const limit = (y < 160 || y >= 952) && x < HUD_SPLIT ? HUD_SPLIT : WIDTH
+      while (end < limit && row[end] === color) end++
       const count = end - x
       hits.set(color, (hits.get(color) ?? 0) + Number(count >= 2 && count <= 8))
       runs.push(color, count)

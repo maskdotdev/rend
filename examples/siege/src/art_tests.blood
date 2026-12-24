@@ -66,6 +66,27 @@ test "field: loading checks sections and rows before changing any colors" {
 }
 
 @tag("campaign")
+test "an exact break in a control row permits seeking without changing a clipped read" {
+    let data = test_field()
+    let palette = data[2].to_u64()
+    let rows = palette + 1 + INDEX_WORDS + SPRITE_ROWS
+    let last = data.len() - 1
+    data[last] = 0xf800 + HUD_SPLIT.to_u32() - 1
+    data.push(0xf800 + STAGE_W - HUD_SPLIT.to_u32() - 1)
+    data[rows + OVERLAY_ROWS] += 2
+    data[1] += 1
+    assert prepare_art(mut data, 0) == 1
+    assert data[rows + OVERLAY_ROWS - 1] >> 20 == 2
+    assert data[rows + OVERLAY_ROWS - 2] >> 20 == 0
+    data[palette] = 0xff123456
+    let line: [u32; 1536] = [0; 1536]
+    overlay(data, HUD_SPLIT.to_u32() - 1, 1887, 3, 1, -1, 0, 255, mut line)
+    assert line[0] == 0xff123456 && line[1] == 0xff123456 && line[2] == 0
+    overlay(data, HUD_SPLIT.to_u32() - 1, 1887, 3, 1, 3, 0, 255, mut line)
+    assert line[3] == 0xff123456 && line[5] == 0xff123456 && line[6] == 0
+}
+
+@tag("campaign")
 test "field: a clipped sprite keeps the original rise, inset, and position" {
     let art = test_field()
     assert prepare_art(mut art, 0) == 1
