@@ -20,6 +20,32 @@ pub fn blit_span(src: [u32], mut dst: [u32], opacity: u32) -> bool {
     true
 }
 
+/// Stamp a whole, tightly packed premultiplied tile at full strength.
+/// Width must be a multiple of four. Invalid dimensions or placement leave
+/// the destination untouched. Use `blit` for clipping, fading or mirroring.
+@inline
+pub fn blit_tile(src: [u32], width: u32, mut dst: [u32], pitch: u32, x: u32, y: u32) -> bool {
+    let w = width.to_u64()
+    let stride = pitch.to_u64()
+    if w == 0 || w % 4 != 0 || src.len() == 0 || src.len() % w != 0 { return false }
+    if x.to_u64() + w > stride || dst.len() % stride != 0 { return false }
+    let height = src.len() / w
+    if y.to_u64() + height > dst.len() / stride { return false }
+    let to = y.to_u64() * stride + x.to_u64()
+    // Tiny, semi-transparent shapes rarely contain solid or clear runs.
+    // One branchless source-over per group beats testing both conditions.
+    for row in 0..height {
+        let at = to + row * stride
+        for group in 0..(w / 4) {
+            let offset = group * 4
+            let ink = std.simd.u32x4.load_slice(src, row * w + offset)
+            let under = std.simd.u32x4.load_slice(dst, at + offset)
+            over_premultiplied(ink, under).store_slice(mut dst, at + offset)
+        }
+    }
+    true
+}
+
 /// Draws `w` by `h` source pixels from (`sx`, `sy`) with their corner at (`x`, `y`), which may be off
 /// screen. `flip` mirrors them left to right. `opacity` ranges from 0 to 255.
 /// Returns false and writes nothing for a buffer that is empty or has a partial row, an empty

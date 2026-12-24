@@ -376,3 +376,32 @@ test "a span matches a one-row blit and rejects inconsistent buffers before draw
         assert full == span
     }
 }
+
+test "tightly packed tiles match source over at aligned and unaligned edges" {
+    for size in [4u32, 8, 12, 16, 20] {
+        let pixels = Vec.new<u32>()
+        for i in 0..(size.to_u64() * 9) {
+            let a = noise(i) & 255
+            let c = noise(i + 17)
+            let r = ((c & 255) * a + 127) / 255
+            let g = (((c >> 8) & 255) * a + 127) / 255
+            let b = (((c >> 16) & 255) * a + 127) / 255
+            pixels.push(r | (g << 8) | (b << 16) | (a << 24))
+        }
+        let dst = screen(29, 13).words
+        let reference = dst.clone()
+        for x in [0u32, 1, 29 - size] {
+            assert rend.blit_tile(pixels, size, mut dst, 29, x, 4)
+            assert rend.blit(pixels, size, 0, 0, size, 9, mut reference, 29, x.to_i32(), 4, 255, false)
+            assert dst == reference
+        }
+        assert !rend.blit_tile(pixels, size, mut dst, 0, 0, 0)
+        assert !rend.blit_tile(pixels, size, mut dst, 29, 30 - size, 0)
+        assert !rend.blit_tile(pixels, size, mut dst, 29, 0, 5)
+        assert !rend.blit_tile(pixels, size, mut dst, 29, 0xffffffff, 0)
+        assert !rend.blit_tile(pixels[1..], size, mut dst, 29, 0, 0)
+        assert !rend.blit_tile(pixels, 0, mut dst, 29, 0, 0)
+        assert !rend.blit_tile(pixels, 3, mut dst, 29, 0, 0)
+        assert dst == reference
+    }
+}
