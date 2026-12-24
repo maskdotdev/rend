@@ -13,6 +13,12 @@ export function paintLegions(c, sheet) {
   }
   const source = sheet(960, 32)
   source.drawImage(c.canvas, 0, 864, 960, 32, 0, 0, 960, 32)
+  // Bake a little occlusion under the ranks once, behind the existing
+  // team markers. The same pixels travel with each pose at no extra pass.
+  for (let i = 0; i < 30; i++) cell(i, () => {
+    c.globalCompositeOperation = "destination-over"
+    shadow(c, 12, 27, 12, 4)
+  })
   c.clearRect(0, 896, 960, 96)
   for (let kind = 0; kind < 6; kind++) {
     const guard = kind < 3
@@ -43,8 +49,7 @@ export function paintLegions(c, sheet) {
         }
         tiny.putImageData(out, 0, 0)
         cell(30 + style * 18 + kind * 3 + frame, () => {
-          c.fillStyle = "#0c071c86"
-          c.fillRect(12, 18, 8, 2)
+          shadow(c, 15, 20, 5, 2)
           c.drawImage(tiny.canvas, 8, 8)
         })
       }
@@ -105,4 +110,17 @@ function pennant(c, side, frame) {
   c.rotate(Math.PI / 4)
   c.fillStyle = "#ffdc8e"
   c.fillRect(.1, .1, 3.5, 3.5)
+}
+
+function shadow(c, x, y, rx, ry) {
+  c.save()
+  c.translate(x, y)
+  c.scale(rx, ry)
+  const shade = c.createRadialGradient(0, 0, 0, 0, 0, 1)
+  shade.addColorStop(0, "#090714cc")
+  shade.addColorStop(.64, "#0c071c66")
+  shade.addColorStop(1, "#0c071c00")
+  c.fillStyle = shade
+  c.fillRect(-1, -1, 2, 2)
+  c.restore()
 }
