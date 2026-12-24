@@ -6,6 +6,8 @@ import { readFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { deflateSync, inflateSync } from "node:zlib"
+import { packPlate } from "../../tools/lib/plates.mjs"
+import { packTiles } from "../../tools/lib/tiles.mjs"
 import { assets, sheets, murals } from "./layout.mjs"
 
 const require = createRequire(new URL("../fractara/package.json", import.meta.url))
@@ -17,6 +19,7 @@ const cues = [
   ["hurt-a", 0.4], ["wick-glint", 0.26], ["ui-loot-pickup", 0.18], ["fallen", 1.35],
   ["reward-first-victory", 1.8], ["room-door", 0.65], ["contagion", 0.55], ["ui-deny", 0.3],
 ]
+export const recordings = cues.map(([name]) => join(sound, name + "-v1.mp3"))
 const imageCount = 64 + 95 * 5
 const headerWords = 64 + imageCount * 4
 
@@ -64,22 +67,23 @@ function sprites(pic, spec, add, small) {
   }
 }
 
-// Quantize the premultiplied edge colors. Keep the whole coverage range
-// and discard inconsequential low bits before the final deflate pass.
-function tile(image, mask) {
-  const pixels = Buffer.from(image.data.buffer)
-  for (let i = 0; i < pixels.length; i += 4) {
-    const a = Math.round(pixels[i + 3] / 17) * 17
-    for (let k = 0; k < 3; k++) pixels[i + k] = mask ? a : Math.round(Math.round(pixels[i + k] / 17) * a / 15)
-    pixels[i + 3] = a
-  }
-  return pixels
+// Glyphs need only coverage. Sprites use the same four-bit channels as
+// the renderer, predicted before premultiplication for better compression.
+function mask({ width, height, data }) {
+  const bytes = Buffer.alloc(Math.ceil(width * height / 2))
+  for (let i = 0; i < width * height; ++i) bytes[i >> 1] |= Math.round(data[4 * i + 3] / 17) << (i % 2 * 4)
+  return bytes
+}
+
+function tile({ width, height, data }) {
+  const rgba = Uint8Array.from(data, x => Math.round(x / 17))
+  return { width, height, rgba }
 }
 
 export async function pack() {
   const words = new Uint32Array(headerWords)
   words[0] = 0x31544652
-  words[2] = 1
+  words[2] = 2
   const parts = [Buffer.from(words.buffer)]
   let next = headerWords, index = 0
   function push(data) {
@@ -89,8 +93,14 @@ export async function pack() {
     next += (data.length + pad) / 4
     return offset
   }
+  const tiles = []
+  let decoded = 0
   function add(image, advance = 0) {
-    const offset = push(tile(image, advance !== 0))
+    const offset = advance ? push(mask(image)) : next + decoded
+    if (!advance) {
+      tiles.push(tile(image))
+      decoded += image.width * image.height
+    }
     words.set([offset, image.width, image.height, advance], 64 + 4 * index++)
   }
   const report = {}
@@ -102,7 +112,7 @@ export async function pack() {
   }
 
   for (const [id, name] of murals.entries()) {
-    const bytes = inflateSync(readFileSync(join(assets, name + ".mrl")))
+    const bytes = packPlate(inflateSync(readFileSync(join(assets, name + ".mrl"))), 960, 540)
     words.set([push(bytes), bytes.length / 4], 4 + id * 2)
   }
   measured("rooms")
@@ -111,6 +121,13 @@ export async function pack() {
   sprites(textures[1], sheets[1], add, [24, 16])
   sprites(textures[5], sheets[5], add)
   sprites(textures[5], sheets[5], add, [30, 30])
+  const stream = packTiles(tiles)
+  if (stream.length > decoded * 4) throw Error("Tile data grew beyond its unpack area.")
+  // The player expands the entropy-coded stream into this region once, in place.
+  // Deflate represents the empty tail at ~1 byte per KiB.
+  words.set([next, stream.length / 4, decoded], 16)
+  push(stream)
+  push(Buffer.alloc(decoded * 4 - stream.length))
   measured("fightersAndItems")
   glyphs(add)
   if (index !== imageCount) throw Error("Missing sprites or letters")

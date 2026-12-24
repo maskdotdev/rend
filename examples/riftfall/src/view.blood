@@ -18,25 +18,46 @@ pub fn room(s: [u32]) -> u32 {
 }
 
 priv fn art_ready(a: [u32]) -> bool {
-    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 1
+    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 2
 }
 
-@export("rf_wall")
-pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
-    if index > 5 || !art_ready(a) || bg.len() != FRAME { return 0 }
+// The backdrop buffer is free until the first wall is decoded. Borrow
+// it while expanding the sprite stream into its final location.
+@export("rf_prepare")
+pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
+    if !art_ready(a) || scratch.len() != FRAME || a[3] != 0 { return 0 }
+    let first = a[16].to_u64()
+    let packed = a[17].to_u64()
+    let count = a[18].to_u64()
+    if first < DATA_START || first + count > a.len() || packed > count || packed + 256 > FRAME { return 0 }
+    let cursor = first
     for k in 0..IMAGES {
         let i = 64 + k * 4
         let w = a[i + 1].to_u64()
         let h = a[i + 2].to_u64()
         if w == 0 || w > 256 || h == 0 || h > 256 || a[i + 3] > 256 { return 0 }
         let start = a[i].to_u64()
-        if start < DATA_START || start + w * h > a.len() { return 0 }
+        if k < 64 {
+            if start != cursor { return 0 }
+            cursor += w * h
+        } else if start < first + count || start + (w * h + 7) / 8 > a.len() { return 0 }
     }
+    if cursor != first + count { return 0 }
+    for i in 0..256u64 { scratch[i] = a[64 + i] }
+    for i in 0..packed { scratch[256 + i] = a[first + i] }
+    if !rend.unpack_tiles(scratch[256..256 + packed], scratch[0..256], mut a[first..cursor]) { return 0 }
+    a[3] = 1
+    1
+}
+
+@export("rf_wall")
+pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
+    if index > 5 || !art_ready(a) || a[3] != 1 || bg.len() != FRAME { return 0 }
     let slot = 4 + 2 * index.to_u64()
     let start = a[slot].to_u64()
     let end = start + a[slot + 1].to_u64()
     if start < DATA_START || end > a.len() { return 0 }
-    if rend.unpack_mural(a[start..end], 960, 540, mut bg) { 1 } else { 0 }
+    if rend.unpack_plate(a[start..end], 960, 540, mut bg) { 1 } else { 0 }
 }
 
 @export("rf_swap")

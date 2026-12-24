@@ -10,7 +10,7 @@ const image = "@ART@";
 const module = "@WASM@";
 
 const WIDTH = 960, HEIGHT = 540, PIXELS = WIDTH * HEIGHT, WORDS = 16384;
-const ART_MAGIC = 0x31544652, ART_VERSION = 1, ART_LIMIT = 6 * 1024 * 1024;
+const ART_MAGIC = 0x31544652, ART_VERSION = 2, ART_LIMIT = 6 * 1024 * 1024;
 const SOUND_TABLE = 24, SOUND_COUNT = 12, SOUND_RATE = 22050, MAX_VOICES = 16;
 const SAVE = "fractara.riftfall.profile";
 
@@ -446,6 +446,7 @@ async function start() {
   [stateAt, previousAt, artAt, wallAt, pixelsAt] = [WORDS, WORDS, artWords, PIXELS, PIXELS].map(allocate);
   look();
   new Uint8Array(buffer, artAt, art.length).set(art);
+  call("rf_prepare", artAt, artWords, wallAt, PIXELS);
   restart(demo ? 0 : saved);
   draw(256);
   attach();

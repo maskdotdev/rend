@@ -1,0 +1,90 @@
+namespace rend
+
+// 32-bit range asymmetric numeral system. Each model has 16 symbols and
+// 4096 slots. The decoder consumes one halfword at most per symbol. No
+// tables are allocated at load time, including for a malformed stream.
+@derive(Copy)
+struct Ans {
+    state: u32 = 0,
+    at: u64 = 0, // next halfword
+    tables: u64 = 0,
+}
+
+fn ans_open(src: [u32], tables: u64) -> Ans {
+    if tables == 0 || tables > src.len() / 8 || tables * 8 == src.len() { return Ans {} }
+    for table in 0..tables {
+        let prev: u32 = 0
+        for i in 0..16u64 {
+            let hi = ans_half(src, table * 16 + i)
+            if hi <= prev { return Ans {} }
+            prev = hi
+        }
+        if prev != 4096 { return Ans {} }
+    }
+    let start = src[tables * 8]
+    if start < 65536 { return Ans {} }
+    Ans { state: start, at: tables * 16 + 2, tables: tables }
+}
+
+@inline
+fn ans_ok(r: Ans) -> bool { r.state >= 65536 }
+
+fn ans_done(src: [u32], r: Ans) -> bool {
+    if r.state != 65536 { return false }
+    let end = src.len() * 2
+    r.at == end || (r.at + 1 == end && ans_half(src, r.at) == 0)
+}
+
+@inline(always)
+priv fn ans_half(src: [u32], i: u64) -> u32 {
+    (src[i / 2] >> ((i % 2).to_u32() * 16)) & 65535
+}
+
+@inline(always)
+priv fn ans_feed(src: [u32], mut r: Ans, next: u32) {
+    if next >= 65536 {
+        r.state = next
+    } else if r.at / 2 < src.len() {
+        r.state = (next << 16) | ans_half(src, r.at)
+        r.at += 1
+    } else {
+        r.state = 0
+    }
+}
+
+@inline
+fn ans_read(src: [u32], mut r: Ans, table: u64) -> u32 {
+    if !ans_ok(r) || table >= r.tables || table >= src.len() / 8 {
+        r.state = 0
+        return 0
+    }
+    let slot = r.state & 4095
+    let first = table * 16
+    let i = first
+    let low: u32 = 0
+    let step: u64 = 8
+    while step > 0 {
+        let upper = ans_half(src, i + step - 1)
+        if slot >= upper {
+            low = upper
+            i += step
+        }
+        step /= 2
+    }
+    let freq = ans_half(src, i) - low
+    let next = (r.state >> 12) * freq + (slot - low)
+    ans_feed(src, mut r, next)
+    (i - first).to_u32()
+}
+
+@inline
+fn ans_bits(src: [u32], mut r: Ans, count: u32) -> u32 {
+    if !ans_ok(r) || count > 12 {
+        r.state = 0
+        return 0
+    }
+    let value = r.state & ((1u32 << count) - 1)
+    let next = r.state >> count
+    ans_feed(src, mut r, next)
+    value
+}

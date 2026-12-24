@@ -65,7 +65,7 @@ fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32,
     let top = y - art.h.to_i32() / 2
     let tint = ink_premultiply(rgb, std.num.min(strength, 255))
     if flip {
-        ink_rows(a, mut p, art, left, top, tint, true)
+        ink_mirror(a, mut p, art, left, top, tint)
     } else {
         let end = art.at + (art.w * art.h).to_u64()
         let _ = rend.blit_tinted(a[art.at..end], art.w, mut p, 960, left, top, tint)
@@ -124,12 +124,23 @@ priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32,
     if code == 32 { return art.advance }
     let left = x - INK_GLYPH_PAD
     let top = y - art.h.to_i32() / 2
-    if shadow {
-        ink_rows(a, mut p, art, left, top + 1, 0, false)
-    } else {
-        // The mask is white, so an opaque tint replaces its color and keeps its soft edges.
-        let end = art.at + (art.w * art.h).to_u64()
-        let _ = rend.blit_tinted(a[art.at..end], art.w, mut p, 960, left, top, tint)
+    let off: i32 = if shadow { 1 } else { 0 }
+    let w = art.w.to_i32()
+    let last = std.num.min(w, INK_WIDTH - left)
+    let first = std.num.max(0, 0 - left)
+    if first >= last { return art.advance }
+    for row in 0..art.h.to_i32() {
+        let dy = top + row + off
+        if dy < 0 || dy >= INK_HEIGHT { continue }
+        let pos = row * w
+        for col in first..last {
+            let i = (pos + col).to_u32()
+            let cover = ((a[art.at + (i / 8).to_u64()] >> (i % 8 * 4)) & 15) * 17
+            if cover == 0 { continue }
+            let d = (dy * INK_WIDTH + left + col).to_u64()
+            let ink = if shadow { ((cover * INK_SHADOW + 127) / 255) << 24 } else { ink_mix(cover * 0x01010101, tint) }
+            p[d] = ink_over(ink, p[d])
+        }
     }
     art.advance
 }
@@ -149,8 +160,8 @@ priv fn ink_glyph_art(a: [u32], code: u32, style: u32) -> InkArt {
 
 // Pixels
 
-/// Clips art to the screen, then draws it mirrored and tinted, or else as a plain shadow.
-priv fn ink_rows(a: [u32], mut p: [u32], art: InkArt, x: i32, y: i32, tint: u32, mirror: bool) {
+/// Clips art to the screen, then draws it mirrored and tinted.
+priv fn ink_mirror(a: [u32], mut p: [u32], art: InkArt, x: i32, y: i32, tint: u32) {
     if x >= INK_WIDTH || y >= INK_HEIGHT { return }
     let edge = x + art.w.to_i32()
     let left = std.num.max(x, 0)
@@ -160,15 +171,11 @@ priv fn ink_rows(a: [u32], mut p: [u32], art: InkArt, x: i32, y: i32, tint: u32,
     if left >= right || top >= bottom { return }
     let n = (right - left).to_u64()
     // A mirrored row loses its hidden pixels from the other end.
-    let skip = (if mirror { edge - right } else { left - x }).to_u64()
+    let skip = (edge - right).to_u64()
     for row in top..bottom {
         let s = art.at + (row - y).to_u64() * art.w.to_u64() + skip
         let d = (row * INK_WIDTH + left).to_u64()
-        if mirror {
-            ink_mirror_row(a[s..s + n], mut p[d..d + n], tint)
-        } else {
-            ink_shadow_row(a[s..s + n], mut p[d..d + n])
-        }
+        ink_mirror_row(a[s..s + n], mut p[d..d + n], tint)
     }
 }
 
@@ -178,15 +185,6 @@ priv fn ink_mirror_row(src: [u32], mut dst: [u32], tint: u32) {
     for i in 0..n {
         let color = src[n - 1 - i]
         if color != 0 { dst[i] = ink_over(ink_mix(color, tint), dst[i]) }
-    }
-}
-
-priv fn ink_shadow_row(src: [u32], mut dst: [u32]) {
-    let n = dst.len()
-    if src.len() != n { return }
-    for i in 0..n {
-        let cover = src[i] >> 24
-        if cover != 0 { dst[i] = ink_over(((cover * INK_SHADOW + 127) / 255) << 24, dst[i]) }
     }
 }
 

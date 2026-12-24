@@ -268,3 +268,120 @@ priv fn mural_paint(samples: [i32], mut dst: [u32], left: u64, top: u64, width: 
 priv fn mural_channel(value: i32) -> u32 {
     if value <= 0 { 0 } else if value >= MURAL_WHITE { 255 } else { value.to_u32() >> 14 }
 }
+
+// Plate, a lossless repacking of a mural. Words 0..127 are the same quantization steps. An
+// rANS stream with 22 tables follows, holding the same blocks in the same order:
+//   0..1   DC category, luma then chroma
+//   2..3   last coded zigzag slot, high four bits
+//   4..5   last coded zigzag slot, low four bits
+//   6..13  luma AC category, by frequency band and whether the previous AC was nonzero
+//   14..21 chroma AC category, likewise
+
+priv const PLATE_TABLES: u64 = 22
+// Returned for an impossible category. Too large for any coefficient, even after adding a
+// previous DC, so the range checks refuse it.
+priv const PLATE_BAD: i32 = 4096
+
+/// Decodes a plate into opaque 0xffBBGGRR pixels, exactly those of the mural it was packed from.
+/// `src` must hold exactly the encoded words and `dst` exactly `width * height` pixels. Returns
+/// false for malformed input, in which case `dst` may already hold some decoded tiles.
+pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool {
+    if width == 0 || width > MURAL_SIDE || height == 0 || height > MURAL_SIDE { return false }
+    let wide = width.to_u64()
+    let high = height.to_u64()
+    if dst.len() != wide * high { return false }
+
+    // The entropy coder checks the length of its own tables and stream.
+    if src.len() <= 128 { return false }
+    for i in 0..128u64 {
+        if src[i] == 0 || src[i] > 255 { return false }
+    }
+    let stream = src[128..src.len()]
+    let reader = ans_open(stream, PLATE_TABLES)
+    if !ans_ok(reader) { return false }
+
+    let across = (wide + 15) / 16
+    let down = (high + 15) / 16
+    let coefs: [i32; 64] = [0; 64]
+    let samples: [i32; 448] = [0; 448]
+    // The previous quantized DC of Y, Cb and Cr.
+    let previous: [i32; 3] = [0; 3]
+    for row in 0..down {
+        for column in 0..across {
+            for block in 0..6u64 {
+                let plane: u64 = if block < 4 { 0 } else { block - 3 }
+                if !plate_block(src, stream, mut reader, plane, mut previous, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
+            }
+            mural_tint(mut samples)
+            mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
+        }
+        // A broken stream keeps yielding symbols, so stop early instead of painting them all.
+        if !ans_ok(reader) { return false }
+    }
+    ans_done(stream, reader)
+}
+
+/// Decodes one block into `samples`. Returns false if it is malformed. `coefs` must be all zero
+/// on entry and is all zero again after a successful return.
+priv fn plate_block(src: [u32], stream: [u32], mut reader: Ans, plane: u64, mut previous: [i32], mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
+    let chroma: u64 = if plane == 0 { 0 } else { 1 }
+    let steps = chroma * 64
+    let stride = 16 - chroma * 8
+
+    let dc = previous[plane] + plate_signed(stream, mut reader, chroma)
+    if dc < 0 - 1024 || dc > 1023 { return false }
+    previous[plane] = dc
+    let base = dc * src[steps].to_i32()
+    if base > MURAL_LIMIT || base < 0 - MURAL_LIMIT { return false }
+    coefs[0] = base
+
+    let upper = ans_read(stream, mut reader, 2 + chroma)
+    let lower = ans_read(stream, mut reader, 4 + chroma)
+    if upper > 3 { return false }
+    let last = (upper * 16 + lower).to_u64()
+    if last == 0 {
+        mural_flat(mut coefs, mut samples, origin, stride)
+        return true
+    }
+
+    // One bit per column: any coefficient at all, and any below the top row.
+    let coded: u32 = if base == 0 { 0 } else { 1 }
+    let tall: u32 = 0
+    let tables = 6 + chroma * 8
+    let nonzero: u64 = 1
+    let slot = last
+    while slot > 0 {
+        let band: u64 = if slot <= 3 { 0 } else if slot <= 10 { 2 } else if slot <= 24 { 4 } else { 6 }
+        let value = plate_signed(stream, mut reader, tables + band + nonzero)
+        if value == 0 {
+            // The last coefficient is nonzero by definition.
+            if slot == last { return false }
+            nonzero = 0
+        } else {
+            if value < 0 - 1024 || value > 1023 { return false }
+            let place = MURAL_ZIGZAG[slot]
+            let level = value * src[steps + place].to_i32()
+            if level > MURAL_LIMIT || level < 0 - MURAL_LIMIT { return false }
+            coefs[place] = level
+            let bit = 1u32 << (place % 8).to_u32()
+            coded |= bit
+            if place > 7 { tall |= bit }
+            nonzero = 1
+        }
+        slot -= 1
+    }
+    mural_inverse(mut coefs, mut samples, origin, stride, coded, tall)
+    true
+}
+
+/// Reads a bit-length category from `table`, then the magnitude below its leading one and the
+/// sign as raw bits. Returns -2047..2047, or PLATE_BAD for an impossible category.
+@inline(always)
+priv fn plate_signed(stream: [u32], mut reader: Ans, table: u64) -> i32 {
+    let category = ans_read(stream, mut reader, table)
+    if category == 0 { return 0 }
+    if category > 11 { return PLATE_BAD }
+    let raw = ans_bits(stream, mut reader, category)
+    let size = ((1u32 << (category - 1)) + (raw >> 1)).to_i32()
+    if (raw & 1) == 1 { 0 - size } else { size }
+}
