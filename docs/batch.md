@@ -78,7 +78,20 @@ python3 -B benchmarks/siege/branches.py --ticks 1 --maps --session
 
 This benchmark prepares each pool before timing the scan. It compares the original JSON session with a single native world, 32 persistent worlds on one or several cores, and disposable forks. It rejects any difference in tick, phase, health, kills or losses across the 756 results. The JSON session computes additional aiming suggestions and handles three request/response pairs per branch. The native modes all compute the same outcomes, including writing the population planes when requested. Compare those modes to isolate parallel scaling.
 
-### What we took from PufferLib
+## Play a full defense with lookahead
+
+```sh
+python3 -B -m examples.siege.planner --seed 74 --save defense.json
+./rend siege --grand watch defense.json
+```
+
+To see the result immediately, run `./rend siege --grand watch examples/siege/cases/planner.json`. Press **Space** to play. Use **Z** to rewind five seconds and try another order.
+
+The [example policy](../examples/siege/planner.py) looks for groups behind the defensive line and on the front. It shortlists up to five targets per ready spell. For Rally, both teams must be close enough for a fight. The agent tries waiting and each cast from one checkpoint. It normally looks ahead three seconds. Within the final five seconds, it plays every option to the finish and ranks gate health before the difference between kills and losses. It applies just the winning order to the live game, then reuses the same workers on a fresh checkpoint. No future inputs or prepared orders are fed to the planner.
+
+On seed 74, the weakest gate in the built-in commander's first 100 battles, this took 30 decisions and 184 short trials totaling 33,930 extra world ticks. The gate finished at **1,000 HP** with 66,035 defenders lost. The built-in commander finished at 651 HP with 72,269 lost. The planner killed 9,834 fewer invaders. That trade can matter if your game rewards kills. This is an offline player that spends more simulation time to make decisions. It doesn't change the in-game commander.
+
+## What we took from PufferLib
 
 [PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1110-L1134) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
 

@@ -46,7 +46,7 @@ The original 1,000-fighter game, the 10,000-fighter `--legion` game and this `--
 
 ## Playtest without a display
 
-[Play from Python](batch.md) for live decisions in many worlds, or [try every spell placement](batch.md#try-every-aiming-position) from one checkpoint. Add `--page lab.html` to open all 756 choices on a playable map.
+[Play from Python](batch.md) for live decisions in many worlds, or [try every spell placement](batch.md#try-every-aiming-position) from one checkpoint. Add `--page lab.html` to open all 756 choices on a playable map. [Run the planner](batch.md#play-a-full-defense-with-lookahead) to let an agent evaluate alternatives throughout a full minute.
 
 ```sh
 ./tools/compare-siege 85b18ff

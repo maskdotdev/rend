@@ -11,6 +11,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, FIRE, FROST, RESET, ROSTERS, ROOT, Score
+from examples.siege.planner import OPTIONS, plan, defend
 from examples.siege.tactics import AIMS, prepare, explore, scan
 
 
@@ -284,6 +285,29 @@ class BatchTest(unittest.TestCase):
             best = max(range(len(rows)), key=lambda k: rows[k].rank())
             self.assertEqual(AIMS[best], (932, 288))
             self.assertEqual(list(rows[best]), [601, 0, 996, 184, 70])
+
+    def test_planner(self):
+        # Let a complete match run cheaply. Changing the scheduling must not
+        # change any decision, including a tie with waiting.
+        with Battles(1, fighters=1000, maps=True) as game:
+            game.reset(74)
+            first = defend(game, 1)
+            expected = bytes(game._states[0])
+            self.assertGreater(first["trials"], first["plans"])
+            game.reset(74)
+            second = defend(game, 4)
+            self.assertEqual(first, dict(second, jobs=1))
+            self.assertEqual(bytes(game._states[0]), expected)
+        if 100000 in players:
+            with Battles(1, maps=True) as game:
+                game.reset(74)
+                opening = bytes(game._states[0])
+                game.mark()
+                with game.forks(OPTIONS, jobs=4, maps=False) as choices:
+                    order, count, ticks = plan(game, choices)
+                self.assertEqual(order, (FIRE, 868, 416))
+                self.assertEqual(ticks, count * 180)
+                self.assertEqual(bytes(game._states[0]), opening)
 
     def test_player(self):
         for fighters, agent in players.items():
