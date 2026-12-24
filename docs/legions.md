@@ -40,6 +40,21 @@ Try clicking halfway along the sword under the clock after a victory. The battle
 
 Build both offline players on a Mac with `./rend siege --legion build --target both`. Look under `.rend/siege/legion/` for `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
 
+## One last spell
+
+`./rend siege drill` opens a real battle at tick 3,571. The gate has 1 HP and 29 ticks left to survive. Choose a spell and click the field. You can also press **1**, **2** or **3**, focus the field with **Tab**, aim with the arrow keys and cast with **Enter**. Hold **Shift** for fine adjustments. Time stands still until you act. **Wait** plays out the battle without an order. **R** restores the decision.
+
+At the result, expand **Replay in Rend** for the exact command, including earlier orders. The [starting position](../examples/siege/cases/last-stand.json) and [one winning defense](../examples/siege/cases/one-hp.json) came from seed 5885. The native game and the browser replay both verify the fork.
+
+An agent can hand off any unfinished Legions recording as a standalone HTML file. These commands reproduce the challenge without opening a browser.
+
+```sh
+./rend siege --legion playtest --seed 5885 --ticks 3571 --save decision.json
+./rend siege drill decision.json --gate --save challenge.html
+```
+
+Omit `--gate` for a wide view. Use a new path for each save. Rend checks the recording against native Blood before embedding the orders, the same Wasm game as the full player and its art. The drill keeps one extra 128 KiB checkpoint and redraws only on input while you aim. Its controls and checkpoint cost nothing in the regular player.
+
 ## Test a defense without graphics
 
 ```sh

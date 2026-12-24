@@ -32,6 +32,8 @@ Watch **[Emberfall Legions](docs/legions.md)**. Four thousand Citadel defenders 
 
 Press **H** for an unobstructed view. **V** zooms in at the pointer. Pause with **Space** and tap **L** to compare the same frame with and without terrain lighting. **Z** takes you back five seconds and hands you command. Press **Space** to resume. Freeze a group with **3** and a click, then hit it with **2** and another click for double damage.
 
+For a short challenge, run `./rend siege drill`. The gate has **1 HP** and the next hit lands in one tick. You have [one spell](docs/legions.md#one-last-spell) and as much time as you need to aim.
+
 To play the original 1,000-fighter defense or compare possible futures, run the commands below. Add `--legion` after `siege` to do the same thing with 10,000 fighters.
 
 ```sh
