@@ -147,8 +147,9 @@ fn watchfires(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
     let scale = cam.scale
     let top = view_top(view)
     let bottom = top + view_rows(view)
-    for n in 0..(9 + gate_fires(s[GATE])) {
-        let (x, y) = if n < 9 { EMBER_HOMES[n] } else { GATE_FIRES[n - 9] }
+    let sites = [(76i32, 274i32), (152, 392), (67, 444), (66, 546), (1286, 819), (1495, 732), (1526, 724)]
+    for n in 0..(sites.len() + gate_fires(s[GATE])) {
+        let (x, y) = if n < sites.len() { sites[n] } else { GATE_FIRES[n - sites.len()] }
         let (px, py) = cam.screen(x, y)
         if px < -64 || px > 1599 || py < top - 48 || py > bottom + 140 { continue }
         let tick = s[TICK] + n.to_u32() * 437

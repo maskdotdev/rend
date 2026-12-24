@@ -223,6 +223,16 @@ export async function browserProof(name, file, folder, reference, playback, full
       assert.deepEqual(tour, demo.frames, name + " must match the Mac spectator view")
       const camera = () => p.evaluate(() => Array.from(window.battle().slice(30128, 30130)))
       assert.equal((await camera())[1], 1, "the agent still controls the camera")
+      await p.keyboard.press("h")
+      await pulse(0)
+      const hidden = join(path, "hidden")
+      mkdirSync(hidden)
+      const image = await capture(p, hidden, previous)
+      assert.notEqual(image.pixels, tour.at(-1).pixels)
+      assert.equal((await camera())[1], 1)
+      await p.mouse.click(500, 52 + 18) // reveal the controls, avoiding the hidden map
+      await pulse(0)
+      assert.deepEqual(await capture(p, path, previous), tour.at(-1))
       await p.mouse.click(500, 52 + 18) // refocus on the map
       await pulse(60)
       assert.deepEqual(await camera(), [692 + (427 << 16), 0])

@@ -182,3 +182,28 @@ test "the legion demo is unavailable to a replay, to the small game and on malfo
     assert session_input(KEY_DEMO, 0, 0, mut s) == 2
     assert s == before
 }
+
+@tag("campaign")
+test "a clean frame can follow the tour or pause for a photo without casting" {
+    let old = session(104)
+    assert session_input(KEY_HUD, 0, 0, mut old) == 0
+    let demo = legion_world(104)
+    assert session_input(KEY_HUD, 0, 0, mut demo) == 2
+    assert session_input(KEY_DEMO, 0, 0, mut demo) == 1
+    let original = demo.clone()
+    assert session_input(KEY_HUD, 1, 0, mut demo) == 0
+    assert session_input(KEY_HUD, 0, 0, mut demo) == 1
+    assert field_only(demo) && demo[DIRECTED] == 1
+    assert session_input(KEY_PRESS, STAGE_W, 44, mut demo) == 0
+    assert session_input(KEY_PRESS, 800, 400, mut demo) == 1
+    assert demo == original
+    assert session_input(KEY_HUD, 0, 0, mut demo) == 1
+    assert advance_session(340, 0, 0, 0, mut demo) == 1
+    assert field_only(demo) && camera(demo).scale == 3
+    assert session_input(KEY_PAUSE, 0, 0, mut demo) == 1
+    assert field_only(demo)
+    assert session_input(KEY_REWIND, 0, 0, mut demo) == 1
+    assert field_only(demo) && demo[TICK] == 40
+    assert session_input(KEY_RESET, 0, 0, mut demo) == 1
+    assert !field_only(demo) && demo[HIDDEN] == 0
+}

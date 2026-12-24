@@ -150,6 +150,12 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
 // spell positions. No recording, scripted casts or second world is needed.
 const DIRECTED: u64 = CAMERA + 1
 const KEY_DEMO: u32 = 15
+const HIDDEN: u64 = CAMERA + 2
+const KEY_HUD: u32 = 16
+
+fn field_only(s: [u32]) -> bool {
+    is_legion(s) && s[HIDDEN] == 1 && s[SESSION_MODE] != 0 && s[PHASE] == 0
+}
 
 fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {
     if !is_legion(s) || x != 0 || y != 0 { return 0 }

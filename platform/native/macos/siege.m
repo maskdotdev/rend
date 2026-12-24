@@ -33,7 +33,7 @@ enum {
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
-enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO }; // 1 to 3 select a power.
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD }; // 1 to 3 select a power.
 
 typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
 
@@ -371,6 +371,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
         switch (event.keyCode) {
         case kVK_ANSI_A: letter = 'a'; break;
         case kVK_ANSI_V: letter = 'v'; break;
+        case kVK_ANSI_H: letter = 'h'; break;
         case kVK_ANSI_F: letter = 'f'; break;
         case kVK_ANSI_Z: letter = 'z'; break;
         case kVK_ANSI_Q: letter = 'q'; break;
@@ -391,6 +392,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case '.': press(STEP); break;
     case 'a': press(AUTOPILOT); break;
 #ifdef SIEGE_LEGION
+    case 'h': press(HUD); break;
     case 'v':
         if (aim.x < WIDTH && aim.y < HEIGHT) act(ZOOM, aim);
         else press(ZOOM);

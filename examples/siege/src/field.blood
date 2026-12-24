@@ -30,10 +30,12 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
     if is_legion(s) {
         // At 3×, the camera can cut through a company. Continue the
         // ranks behind the translucent controls instead of clipping them.
-        let first = if cam.scale == 3 { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
-        let end = if cam.scale == 3 { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
-        let aiming = aim_shown(s, mode, selected, aim_x, aim_y)
+        let clean = field_only(s)
+        let first = if cam.scale == 3 || clean { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
+        let end = if cam.scale == 3 || clean { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
+        let aiming = !clean && aim_shown(s, mode, selected, aim_x, aim_y)
         draw_legions(s, art, aiming, selected, aim_x, aim_y, mut pixels[first..end])
+        if clean { return 1 }
     } else {
         draw_armies(s, art, mode, selected, aim_x, aim_y, mut pixels)
     }
