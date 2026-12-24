@@ -53,7 +53,11 @@ with Battles(1) as game:
     game.step(60, from_mark=True)       # now continue with the winner
 ```
 
-Each `choices.step()` starts every submitted option from the same frozen checkpoint. Advancing, closing or marking the parent again has no effect on existing choices. The actions, observations and optional map planes work the same way in both pools. To continue one choice, replay that command in the parent as above. To continue more than one, use the first example. On interruption, call `wait()` to finish outstanding choices, or leave the context to abandon unclaimed work.
+Each `choices.step()` starts every submitted option from the same frozen checkpoint. Advancing, closing or marking the parent again has no effect on existing choices. To continue one choice, replay that command in the parent as above. To continue more than one, use the first example.
+
+* Save a new position with `game.mark()`, then call `choices.rebind(game)` to reuse the workers and buffers for that position. Rebinding leaves your pending actions and the previous scores intact. It requires the same library build and roster size.
+* Forks use up to eight workers by default. A mapped parent can ask for just the scores with `game.forks(756, maps=False)`. That saves 6,048 bytes per option and skips a population count in each simulation. Both pools expose `scores` and `observations`.
+* An interrupt can arrive on either side of a launch. If `pending` is nonzero, call `wait()` to finish the results. Workers continue while Python handles the interrupt. Leaving a fork context abandons unclaimed rows and waits for active ones. Leaving a persistent pool finishes the batch.
 
 ## Try every aiming position
 
@@ -97,7 +101,7 @@ One **world tick** advances a whole siege by 1/60 second. A **placement** here i
 
 | Score | Meaning |
 | --- | --- |
-| `status` | 1 accepted, 2 refused by the rules, 0 invalid request, 0xffffffff Blood trap. Check status first. Refused and invalid commands spend no ticks. Reset a trapped row. |
+| `status` | 1 accepted, 2 refused by the rules, 0 invalid request, 0xffffffff Blood trap. Check status first. Refused and invalid commands spend no ticks. A trap clears the other fields. Reset a trapped world. |
 | `seed`, `tick`, `phase` | The phase is 0 fighting, 1 held, 2 breached. |
 | `gate`, `kills`, `losses` | Current gate health, total invaders slain and total defenders lost. |
 | `rally`, `fire`, `frost`, `casts` | Cooldowns in ticks and number of accepted orders. |

@@ -38,6 +38,16 @@ uint32_t rend_world(uint32_t ticks, const uint32_t *command, size_t n,
     return trapped ? 0 : *command % 3;
 }
 
+static void check(const uint32_t out[3], unsigned command, unsigned elapsed) {
+    uint32_t code = command % 7 ? command % 3 : UINT32_MAX;
+    assert(out[0] == code);
+    if (code == UINT32_MAX) {
+        assert(!out[1] && !out[2]);
+    } else {
+        assert(out[1] == elapsed && out[2] == command);
+    }
+}
+
 enum { N = 67 };
 static void exercise(unsigned jobs) {
     uint32_t command[N], state[N][2] = {0}, out[N][3] = {0}, sum[N] = {0};
@@ -48,20 +58,19 @@ static void exercise(unsigned jobs) {
     assert(!rend_open(N, jobs, a, bad, c) && errno == EINVAL);
     assert(!rend_open(N, jobs, a, b, (RendRows){out[0], 0}) && errno == EINVAL);
     RendWorlds *pool = rend_open(N, jobs, a, b, c);
-    assert(pool && rend_jobs(pool) <= N && rend_jobs(pool) <= jobs);
+    assert(pool && !rend_pending(pool) && rend_jobs(pool) <= N && rend_jobs(pool) <= jobs);
     rend_wait(pool);
     assert(!rend_launch(pool, 0, 1, NULL) && !rend_launch(pool, N + 1, 1, NULL));
     for (unsigned tick = 1; tick < 2001; ++tick) {
         unsigned n = 1 + (tick * 17) % N;
         assert(rend_launch(pool, n, tick, NULL));
         assert(!rend_launch(pool, n, 42, NULL));
+        assert(rend_pending(pool) == n);
         for (unsigned i = 0; i < n; ++i) sum[i] += tick;
         rend_wait(pool);
         for (unsigned i = 0; i < N; ++i) {
-            assert(state[i][1] == sum[i] && out[i][1] == sum[i]);
-            if (!sum[i]) continue;
-            assert(out[i][2] == i + 1);
-            assert(out[i][0] == ((i + 1) % 7 ? (i + 1) % 3 : UINT32_MAX));
+            assert(state[i][1] == sum[i]);
+            if (sum[i]) check(out[i], i + 1, sum[i]);
         }
     }
     uint32_t checkpoint[2] = {1, 168};
@@ -71,7 +80,7 @@ static void exercise(unsigned jobs) {
     sum[0] = 176;
     assert(rend_launch(pool, N, 71, NULL));
     rend_close(pool);
-    for (unsigned i = 0; i < N; ++i) assert(out[i][1] == sum[i] + 71);
+    for (unsigned i = 0; i < N; ++i) check(out[i], i + 1, sum[i] + 71);
     assert(!threads);
 }
 
@@ -83,32 +92,32 @@ static void forks(unsigned jobs) {
     RendRows a = {command, 1}, c = {out[0], 3};
     assert(!rend_forks(M, jobs, a, 0, c) && errno == EINVAL);
     RendWorlds *pool = rend_forks(M, jobs, a, 2, c);
-    assert(pool && !rend_poll(pool));
+    assert(pool && !rend_poll(pool, 0));
     assert(!rend_launch(pool, M, 1, NULL));
     for (unsigned round = 0; round < 200; ++round) {
         unsigned n = round % 2 ? M : round + 1;
         memset(out, 0, sizeof out);
         assert(rend_launch(pool, n, round, checkpoint));
-        if (round % 3) while (rend_poll(pool)) {}
+        if (round % 3) while (rend_poll(pool, round % 2 ? 12 : 0)) {}
+        assert(rend_pending(pool) == n);
         rend_wait(pool);
-        assert(!rend_poll(pool));
+        assert(!rend_pending(pool) && !rend_poll(pool, 0));
         for (unsigned i = 0; i < M; ++i) {
             if (i >= n) { assert(!out[i][2]); continue; }
             // Any leftover from an earlier row would change this sum.
-            assert(out[i][1] == 168 + round && out[i][2] == i + 1);
-            assert(out[i][0] == ((i + 1) % 7 ? (i + 1) % 3 : UINT32_MAX));
+            check(out[i], i + 1, 168 + round);
         }
     }
     // Close keeps finished rows and drops those nobody has claimed.
-    memset(out, 0, sizeof out);
+    memset(out, 0xa5, sizeof out);
     bool alone = rend_jobs(pool) == 1;
     assert(rend_launch(pool, M, 9, checkpoint));
-    for (unsigned i = 0; i < 3; ++i) rend_poll(pool);
+    for (unsigned i = 0; i < 3; ++i) rend_poll(pool, 0);
     rend_close(pool);
     unsigned ran = 0;
     for (unsigned i = 0; i < M; ++i) {
-        if (!out[i][2]) continue;
-        assert(out[i][1] == 177);
+        if (out[i][0] == 0xa5a5a5a5) continue;
+        check(out[i], i + 1, 177);
         ++ran;
     }
     assert(alone ? ran == 3 : ran >= 3);

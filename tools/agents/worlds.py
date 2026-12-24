@@ -18,7 +18,8 @@ def _library(path):
         ("forks", c.c_void_p, [Word, Word, _Rows, Word, _Rows]),
         ("jobs", Word, [c.c_void_p]),
         ("launch", c.c_int, [c.c_void_p, Word, Word, c.c_void_p]),
-        ("poll", c.c_int, [c.c_void_p]),
+        ("pending", Word, [c.c_void_p]),
+        ("poll", c.c_int, [c.c_void_p, Word]),
         ("wait", None, [c.c_void_p]),
         ("close", None, [c.c_void_p]),
     ]:
@@ -53,6 +54,11 @@ class _Batch:
 
     def __init__(self, lib, jobs, inputs, states, outputs, view, held):
         _positive("jobs", jobs)
+        if hasattr(os, "sched_getaffinity"):
+            try:
+                jobs = min(jobs, len(os.sched_getaffinity(0)))
+            except OSError:
+                pass  # The native pool also limits jobs to online cores.
         self.count = len(inputs)
         self._lib, self._inputs, self._outputs = lib, inputs, outputs
         if view and c.sizeof(view) != c.sizeof(outputs[0]):
@@ -75,6 +81,12 @@ class _Batch:
         if current_thread() is not self._owner:
             raise RuntimeError("Use a batch from its creating thread")
 
+    @property
+    def pending(self):
+        """Number of rows awaiting wait(), including after an interruption."""
+        self._check_owner()
+        return self._pending if self._release.alive else 0
+
     def _idle(self):
         self._check_owner()
         if not self._release.alive:
@@ -92,15 +104,25 @@ class _Batch:
         self._idle()
         return self._outputs
 
+    @property
+    def scores(self):
+        """Typed live rows, overwritten by the next step."""
+        self._idle()
+        return self._results
+
     def _launch(self, ticks, count, start):
         n = self.count if count is None else _positive("count", count)
         if n > self.count or type(ticks) is not int or not 0 <= ticks <= self.tick_limit:
             raise ValueError("Invalid batch count or tick budget")
-        # Set first, so an interrupt can never hide a running batch.
-        self._pending = n
-        if not self._lib.rend_launch(self._pool, n, ticks, start):
-            self._pending = 0
-            raise RuntimeError("Could not launch the batch")
+        try:
+            if not self._lib.rend_launch(self._pool, n, ticks, start):
+                raise RuntimeError("Could not launch the batch")
+            self._pending = n
+        except BaseException:
+            # A signal may arrive on either side of the native call. Only
+            # the pool knows whether it took ownership of these actions.
+            self._pending = self._lib.rend_pending(self._pool)
+            raise
 
     def _join(self):
         self._lib.rend_wait(self._pool)
@@ -110,6 +132,8 @@ class _Batch:
         self._check_owner()
         if not self._pending or not self._release.alive:
             raise RuntimeError("No batch in flight")
+        # Keep the count until actions are cleared. A second wait after
+        # an interrupted join finishes bookkeeping without repeating a step.
         self._join()
         c.memset(self._inputs, 0, self._pending * c.sizeof(self._inputs[0]))
         self._pending = 0
@@ -165,12 +189,13 @@ class Worlds(_Batch):
             raise ValueError("Mark a world after a successful step")
         self._mark[:] = bytes(self._states[index]), bytes(self._outputs[index])
 
-    def forks(self, options, *, jobs=None):
+    def forks(self, options, *, jobs=None, view=None):
         """Try many actions from the current mark, keeping results but no worlds."""
         self._idle()
         if not self._mark:
             raise ValueError("Call mark() before forks()")
-        return Forks(self, _positive("options", options), options if jobs is None else jobs)
+        return Forks(self, _positive("options", options), 8 if jobs is None else jobs,
+                     view or self._results._type_)
 
     def restore(self, index=None):
         """Restore the state and its last result, without stepping any world."""
@@ -199,23 +224,40 @@ class Worlds(_Batch):
 class Forks(_Batch):
     """Alternatives to one checkpoint. Open with Worlds.forks().
 
-    Every step starts from the mark that was current when this was opened, even
-    if the parent has since moved on or closed. Each thread reuses one state.
-    After an interrupt, wait() resumes the batch and close() abandons it.
+    Every step starts from the same mark until rebind(), even if the source has
+    since moved on or closed. Each thread reuses one state.
+    An interrupt does not pause worker threads. If pending is nonzero, wait()
+    finishes the batch and close() drops the rows that have not started.
     """
 
-    def __init__(self, parent, options, jobs):
-        self._start = parent._mark[0]  # immutable, shared without a copy
+    def __init__(self, parent, options, jobs, view):
+        self._start = [parent._mark[0]]  # immutable bytes, shared without a copy
         self.tick_limit = parent.tick_limit
         super().__init__(parent._lib, jobs, (parent._inputs._type_ * options)(),
-                         len(self._start) // c.sizeof(Word),
-                         (parent._outputs._type_ * options)(), parent._results._type_, self._start)
-        self.storage_bytes += self.jobs * len(self._start)
+                         len(self._start[0]) // c.sizeof(Word),
+                         _matrix(options, c.sizeof(view) // c.sizeof(Word)), view, self._start)
+        self.storage_bytes += self.jobs * len(self._start[0])
+
+    def rebind(self, worlds):
+        """Switch to the current mark of worlds, reusing this pool's threads and memory.
+
+        Actions and scores are kept. The source may then advance, mark or close.
+        """
+        self._idle()
+        if not isinstance(worlds, Worlds):
+            raise ValueError("Use a pool with a saved mark")
+        worlds._idle()
+        if not worlds._mark:
+            raise ValueError("Call mark() before rebind()")
+        start = worlds._mark[0]
+        if worlds._lib._handle != self._lib._handle or len(start) != len(self._start[0]):
+            raise ValueError("Use a mark from the same game and size")
+        self._start[0] = start
 
     def launch(self, ticks, *, count=None):
         """Start every option, or a prefix, in one dispatch."""
         self._idle()
-        self._launch(ticks, count, self._start)
+        self._launch(ticks, count, self._start[0])
 
     def step(self, ticks, *, count=None):
         """Apply each action to its own copy of the mark, then advance it."""
@@ -223,8 +265,8 @@ class Forks(_Batch):
         return self.wait()
 
     def _join(self):
-        # Let Python deliver signals between rows on the calling thread.
-        while self._lib.rend_poll(self._pool):
+        # Yield for Python signals after 12 ms or one longer simulation.
+        while self._lib.rend_poll(self._pool, 12):
             pass
         super()._join()
 

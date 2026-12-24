@@ -1,7 +1,6 @@
 """Control independent Rend siege worlds in one Python process."""
 import ctypes as c
 import json
-from math import prod
 from pathlib import Path
 import subprocess
 
@@ -24,6 +23,11 @@ class Score(c.Structure):
         return bool(self.legal & (1 << spell))
 
 
+class Mapped(Score):
+    """A score followed by the live counts selected with maps=True."""
+    _fields_ = [("cells", ((Word * 42) * 18) * 2)]
+
+
 class Battles(Worlds):
     """Use Battles(N, fighters=100_000) as a context manager. Set maps=True for live counts."""
 
@@ -40,17 +44,15 @@ class Battles(Worlds):
         if spec.get("schema") != 1 or self.fighters != fighters or spec["action_words"] != 3 \
                 or width * 4 != c.sizeof(Score) or shape != [2, 18, 42]:
             raise RuntimeError("Incompatible siege policy layout")
-        class Mapped(Score):
-            _fields_ = [("cells", ((Word * 42) * 18) * 2)]
+        view = Mapped if maps else Score
         super().__init__(spec["library"], worlds, jobs=worlds if jobs is None else jobs,
                          action_words=3, state_words=spec["state_words"],
-                         observation_words=width + (prod(shape) if maps else 0),
-                         view=Mapped if maps else Score)
+                         observation_words=c.sizeof(view) // c.sizeof(Word), view=view)
 
-    @property
-    def scores(self):
-        self._idle()
-        return self._results
+    def forks(self, options, *, jobs=None, maps=None):
+        """Try orders from this mark. Pass maps=False to collect just scores."""
+        view = None if maps is None else Mapped if maps else Score
+        return super().forks(options, jobs=jobs, view=view)
 
     def reset(self, seed=1, *, agent=False, count=None):
         """Start consecutive seeds. Use count=1 to prepare a common prefix once."""

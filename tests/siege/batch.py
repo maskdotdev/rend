@@ -36,6 +36,25 @@ def conventional(game, ticks, aims):
     return rows
 
 
+class Interrupt:
+    """Raise once, immediately before or after one native call."""
+    def __init__(self, batch, name, after):
+        self.lib, self.name, self.after = batch._lib, name, after
+        batch._lib = self
+
+    def __getattr__(self, name):
+        call = getattr(self.lib, name)
+        if name != self.name:
+            return call
+
+        def interrupted(*args):
+            self.name = None
+            if self.after:
+                call(*args)
+            raise KeyboardInterrupt
+        return interrupted
+
+
 class BatchTest(unittest.TestCase):
     def test_forks_match_step(self):
         aims = AIMS[::9]
@@ -83,37 +102,105 @@ class BatchTest(unittest.TestCase):
                 use()
 
     def test_forks_interrupt(self):
-        class Interrupt:
-            """Raise where Python delivers a signal: between two rows."""
-            def __init__(self, lib):
-                self.lib, self.calls = lib, 0
-
-            def __getattr__(self, name):
-                return getattr(self.lib, name)
-
-            def rend_poll(self, pool):
-                self.calls += 1
-                ran = self.lib.rend_poll(pool)
-                if self.calls == 1:
-                    raise KeyboardInterrupt
-                return ran
-
         aims = AIMS[::9]
         with Battles(4, fighters=1000) as game:
             prepare(game, 903, 34)
             expected = conventional(game, 7, aims)
             for jobs in (1, 3):
-                with game.forks(len(aims), jobs=jobs) as f:
-                    fill(f.actions, aims)
-                    f._lib = Interrupt(f._lib)
+                for name in ("rend_launch", "rend_poll", "rend_wait"):
+                    for after in (False, True):
+                        with self.subTest(jobs=jobs, name=name, after=after), \
+                                game.forks(len(aims), jobs=jobs) as f:
+                            fill(f.actions, aims)
+                            Interrupt(f, name, after)
+                            with self.assertRaises(KeyboardInterrupt):
+                                f.step(7)
+                            if name == "rend_launch" and not after:
+                                self.assertEqual(f.pending, 0)
+                                with self.assertRaises(RuntimeError):
+                                    f.wait()
+                                self.assertEqual(tuple(f.actions[0]), (FIRE, *aims[0]))
+                                f.launch(7)  # the actions were not consumed
+                            self.assertEqual(f.pending, len(aims))
+                            with self.assertRaises(RuntimeError):
+                                f.scores
+                            self.assertEqual([bytes(r) for r in f.wait()], expected)
+                            self.assertEqual(f.pending, 0)
+                            self.assertFalse(any(bytes(f.actions)))
+                            self.assertEqual([bytes(r) for r in f.scores], expected)
+                            fill(f.actions, aims)
+                            f.launch(7)  # abandoned by close
+
+    def test_worlds_interrupt(self):
+        aims = AIMS[:4]
+        with Battles(4, fighters=1000) as game:
+            prepare(game, 903, 34)
+            expected = conventional(game, 7, aims)
+            for name, after in (("rend_launch", False), ("rend_launch", True),
+                                ("rend_wait", False), ("rend_wait", True)):
+                with self.subTest(name=name, after=after):
+                    fill(game.actions, aims)
+                    Interrupt(game, name, after)
                     with self.assertRaises(KeyboardInterrupt):
-                        f.step(7)
-                    with self.assertRaises(RuntimeError):
-                        f.actions
-                    self.assertEqual([bytes(r) for r in f.wait()], expected)
+                        game.step(7, from_mark=True)
+                    if not game.pending:
+                        self.assertEqual((name, after), ("rend_launch", False))
+                        game.launch(7, from_mark=True)
+                    self.assertEqual([bytes(r) for r in game.wait()], expected)
+                    self.assertFalse(any(bytes(game.actions)))
+
+    def test_forks_rebind(self):
+        aims = AIMS[:5]
+
+        def run():
+            fill(f.actions, aims)
+            return [bytes(r) for r in f.step(7)]
+
+        with Battles(2, fighters=1000) as game:
+            prepare(game, 903, 34)
+            old = conventional(game, 7, aims)
+            f = game.forks(5, jobs=2)
+            self.addCleanup(f.close)
+            pool = f._pool
+            game.restore()
+            game.step(60)
+            game.mark()
+            new = conventional(game, 7, aims)
+            self.assertNotEqual(old, new)
+            self.assertEqual(run(), old)  # a new mark alone changes nothing
+            f.launch(7)
+            with self.assertRaises(RuntimeError):
+                f.rebind(game)
+            f.wait()
+            self.assertEqual(run(), old)
+            f.rebind(game)
+            self.assertEqual([bytes(r) for r in f.scores], old)
+        self.assertEqual(run(), new)  # the source is closed
+        self.assertEqual(f._pool, pool)
+        with self.assertRaises(RuntimeError):
+            f.rebind(game)
+        with Battles(1, fighters=10000) as other:
+            with self.assertRaises(ValueError):
+                f.rebind(other)  # no mark
+            other.reset()
+            other.mark()
+            with self.assertRaises(ValueError):
+                f.rebind(other)  # another game size
+        self.assertEqual(run(), new)
+
+    def test_score_only_forks(self):
+        aims = AIMS[:5]
+        with Battles(2, fighters=1000, maps=True) as game:
+            prepare(game, 903, 34)
+            rows = conventional(game, 7, aims)
+            with game.forks(5) as full, game.forks(5, maps=False) as lean:
+                for f in (full, lean):
                     fill(f.actions, aims)
-                    f.launch(7)  # abandoned by close
-            self.assertEqual(conventional(game, 7, aims), expected)
+                    f.step(7)
+                self.assertEqual([bytes(r) for r in full.scores], rows)
+                self.assertEqual([bytes(r) for r in lean.scores], [r[:c.sizeof(Score)] for r in rows])
+                self.assertIs(type(lean.scores[0]), Score)
+                self.assertLess(lean.storage_bytes, full.storage_bytes)
 
     def test_ownership(self):
         with Battles(5, fighters=1000, jobs=3) as left, Battles(3, fighters=1000, jobs=1) as right:
@@ -177,6 +264,8 @@ class BatchTest(unittest.TestCase):
             game._states[0][128] = 0xffffffff
             game.actions[1][0] = 100
             self.assertEqual([o.status for o in game.step(0)], [0xffffffff, 0, 1])
+            self.assertFalse(any(game.observations[0][1:]))
+            self.assertEqual(game.scores[1].seed, 2)  # invalid command, intact state
             game.reset()
             self.assertEqual([o.status for o in game.step(1)], [1, 1, 1])
 
