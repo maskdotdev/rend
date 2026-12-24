@@ -12,6 +12,7 @@ priv const TORCH: u32 = 2
 fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, mut view: [u32]) {
     let cam = camera(s)
     if cam.scale == 1 { draw_spell_ground(s, art, mut view) }
+    gate_ward(s, art, cam, mut view)
     watchfires(s, art, cam, mut view)
     legion_ranks(s, art, mut view)
     legion_standards(s, art, mut view)

@@ -1,0 +1,98 @@
+namespace siege
+
+// Each detail of the ward fades over a 200-point band of gate health.
+priv fn ward_fade(hp: i32, from: i32, level: i32) -> i32 {
+    level * std.num.clamp(hp - from, 0, 200) / 200
+}
+
+// A stroke in door space. Opposed tapers add up to one even, soft line.
+priv fn ward_line(mut view: [u32], cam: Camera, ax: i32, ay: i32, bx: i32, by: i32, ink: u32, level: i32) {
+    if level < 1 { return }
+    let (px, py) = cam.screen(102 + ax, 394 + ay - ax / 2)
+    let (qx, qy) = cam.screen(102 + bx, 394 + by - bx / 2)
+    tracer(mut view, px, py, qx, qy, ink, level.to_u32())
+    tracer(mut view, qx, qy, px, py, ink, level.to_u32())
+}
+
+// The arched gate is painted at an angle. Deskew each scanline so the
+// four faces of the crystal catch different amounts of the same light.
+priv fn crystal_light(mut view: [u32], x: i32, y: i32, scale: i32, ink: u32, power: i32) {
+    let top = view_top(view)
+    let height = view_rows(view)
+    let radius = 18 * scale
+    for dy in -2 * radius..2 * radius {
+        let row = y + dy - top
+        if row < 0 || row >= height { continue }
+        for dx in -radius..radius {
+            let col = x + dx
+            if col < 0 || col >= 1536 { continue }
+            let v = dy + dx / 2
+            let along = battle_abs(v)
+            let across = battle_abs(dx)
+            let d = across * 5 + along * 2
+            if d >= 76 * scale { continue }
+            let halo = (76 * scale - d) * 128 / (76 * scale)
+            let edge = battle_abs(44 * scale - d)
+            let ridge = std.num.max(0, 6 * scale - edge) * 14 / scale
+            let facet = if d > 44 * scale { 0 } else {
+                (if dx < 0 { 36 } else { 9 }) + (if v < 0 { 16 } else { 1 })
+            }
+            let light = (halo * halo / 96 + facet + ridge) * power / 256
+            let at = (row * 1536 + col).to_u64()
+            view[at] = emit_light(view[at], ink, light.to_u32())
+        }
+    }
+}
+
+// A gothic ward inscribed on the gate. It drains from the arch down, and the
+// heart goes out last. Light is only added, so the timber always shows.
+fn gate_ward(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
+    let hp = s[GATE].to_i32()
+    if hp < 1 { return }
+    let (x, y) = cam.screen(102, 394)
+    let reach = 64 * cam.scale
+    if x < -reach || x > STAGE_W.to_i32() + reach || y < -reach || y >= STAGE_H.to_i32() + reach { return }
+    let t = s[TICK]
+    let gold = army_color(art, 0)
+    let cyan = army_color(art, 1)
+    let power = std.num.min(hp, 100) * (60 + hp / 8) / 100
+    let beat = power * (730 + light_wave(t * 17).to_i32()) / 1344
+    crystal_light(mut view, x, y, cam.scale, cyan, (power + beat) / 2)
+    // The gilded posts burn down like candles below 600 health.
+    let rise = 44 - 75 * std.num.min(hp, 600) / 600
+    for side in [-1i32, 1] {
+        let post = if side < 0 { -16 } else { 17 }
+        let bend = if side < 0 { -10 } else { 11 }
+        ward_line(mut view, cam, post, 44, post, rise, gold, power * 3 / 4)
+        ward_line(mut view, cam, post - side * 3, 44, post - side * 3, rise, cyan, power / 4)
+        ward_line(mut view, cam, post, -31, bend, -39, gold, ward_fade(hp, 600, power * 3 / 4))
+        ward_line(mut view, cam, bend, -39, 0, -47, gold, ward_fade(hp, 800, power * 3 / 4))
+        ward_line(mut view, cam, 0, side * 28, 0, side * 40, cyan, ward_fade(hp, 500 - side * 150, power))
+        for tip in [-1i32, 1] {
+            ward_line(mut view, cam, 0, tip * 22, side * 8, 0, cyan, beat)
+            ward_line(mut view, cam, 0, tip * 12, side * 4, 0, army_color(art, 2), ward_fade(hp, 250, beat / 2))
+            ward_line(mut view, cam, 0, tip * 32, side * 4, tip * 38, cyan, ward_fade(hp, 500 - tip * 150, power))
+        }
+        tracer(mut view, x, y, x, y + side * 16 * cam.scale, army_color(art, 3), beat.to_u32())
+    }
+    draw_spark(art, mut view, SPARK_BLUE, x, y, beat.to_u32())
+
+    // The upper pair of stars fails first.
+    for n in 0..4i32 {
+        let sx = if n % 2 == 0 { -10 } else { 14 }
+        let sy = if n < 2 { 32 } else { -24 }
+        let lit = ward_fade(hp, n * 200 + 100, power)
+        ward_line(mut view, cam, sx, sy - 4, sx, sy + 4, gold, lit)
+        ward_line(mut view, cam, sx - 2, sy, sx + 2, sy, gold, lit)
+    }
+
+    // Motes unspool from the heart, swaying wider as they climb and dim.
+    for n in 0..3u32 {
+        let age = ((t + n * 80) % 240).to_i32()
+        let sway = (light_wave(age.to_u32() * 9 + n * 683).to_i32() - 512) * age * cam.scale / 14000
+        let glow = ward_fade(hp, n.to_i32() * 300, std.num.min(age, 239 - age) * power / 160)
+        let sy = y + (70 - age) * cam.scale / 5 - sway / 2
+        let spark = if n == 1 { SPARK_GOLD } else { SPARK_BLUE }
+        draw_spark(art, mut view, spark, x + sway, sy, glow.to_u32())
+    }
+}

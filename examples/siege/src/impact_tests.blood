@@ -194,3 +194,31 @@ test "the palette shader preserves every highlight step, including rounding ties
         }
     }
 }
+
+@tag("campaign")
+test "the gate lights go out from the arch down, then the heart, even without the HUD" {
+    let s = legion_world(54)
+    let art = test_field()
+    assert prepare_art(mut art, 0) == 1
+    art[5] = 0xffffcc11
+    let blank: u32 = 0xff000000
+    let scene = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { scene.push(blank) }
+    let arch: u64 = 347 * 1536 + 102
+    let heart: u64 = 394 * 1536 + 102
+    s[GATE] = 0
+    gate_ward(s, art, camera(s), mut scene)
+    assert scene[heart] == blank && scene[arch] == blank
+    s[GATE] = 300
+    gate_ward(s, art, camera(s), mut scene)
+    assert scene[heart] != blank && scene[arch] == blank
+    s[GATE] = GATE_MAX
+    gate_ward(s, art, camera(s), mut scene[112 * 1536..734 * 1536])
+    assert scene[arch] != blank
+    for cx in [256i32, 340, 358, 372, 432] {
+        for cy in [216i32, 250, 394, 530, 600] {
+            let _ = focus_on(cx, cy, mut s)
+            gate_ward(s, art, camera(s), mut scene)
+        }
+    }
+}
