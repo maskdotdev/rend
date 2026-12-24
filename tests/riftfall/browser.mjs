@@ -1,0 +1,164 @@
+// Run the unmodified standalone HTML offline. A manual animation clock
+// makes the replay deterministic. Real callback cadence is sampled separately.
+import assert from "node:assert/strict"
+import { createRequire } from "node:module"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { root, web } from "../../tools/riftfall/build.mjs"
+import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
+
+const require = createRequire(import.meta.url)
+const url = file => pathToFileURL(file).href
+const test = file => url(file) + "?test&seed=1"
+
+async function ready(page, file) {
+  await page.goto(file)
+  await page.waitForFunction(() => window.riftfall || !document.querySelector("output").hidden,
+    null, { polling: 30, timeout: 12000 })
+  const error = await page.locator("output").textContent()
+  assert.equal(error, "")
+}
+
+// Only the browser clock is controlled here. Every frame still passes through
+// input collection, the Wasm adapter, the real game and putImageData.
+async function stepper(context, errors) {
+  const page = await context.newPage()
+  page.on("pageerror", e => errors.push(e.message))
+  await page.addInitScript(() => {
+    let next, now = 0
+    window.requestAnimationFrame = callback => { next = callback; return 1 }
+    window.cancelAnimationFrame = () => { next = null }
+    window.advance = ticks => {
+      if (!now) next(now = 100)
+      while (ticks > 0) {
+        const delta = Math.min(ticks, 4)
+        now += delta * 1000 / 60
+        ticks -= delta
+        if (!next) throw Error(document.querySelector("output").textContent)
+        next(now)
+      }
+      const s = window.riftfall.snapshot()
+      return [s[0], s[3], s[18], s[34], s[9], s[6], s[7], s[24], s[26]]
+    }
+  })
+  return page
+}
+
+async function controls(context, file, dir, errors) {
+  const page = await stepper(context, errors)
+  const advance = n => page.evaluate(n => window.advance(n), n)
+  const press = async key => { await page.keyboard.press(key); return advance(2) }
+  const click = async (x, y) => { await page.mouse.click(x, y); return advance(2) }
+  const snap = name => page.screenshot({ path: join(dir, name + ".png") })
+  await ready(page, test(file))
+  assert.equal((await advance(1))[0], 0)
+  await snap("title")
+  assert.equal((await click(161, 345))[0], 6)
+  assert.equal((await press("Digit3"))[6], 0, "locked kit equipped")
+  await press("Escape")
+  assert.equal((await click(170, 390))[0], 7)
+  assert.equal((await press("Escape"))[0], 0)
+  assert.equal((await press("KeyM"))[4], 1)
+  assert.equal((await click(164, 294))[0], 1)
+  await page.keyboard.down("KeyD")
+  await advance(30)
+  assert.ok((await press("KeyX"))[7] > 0)
+  await page.keyboard.up("KeyD")
+  await page.keyboard.down("KeyZ")
+  await advance(24)
+  assert.ok((await press("KeyC"))[8] > 0)
+  await page.keyboard.up("KeyZ")
+  await advance(7)
+  await snap("nova")
+  const pause = await press("Escape")
+  assert.equal(pause[0], 3)
+  assert.equal((await advance(45))[1], pause[1])
+  const save = page.waitForEvent("download", { timeout: 5000 })
+  await page.keyboard.press("KeyV")
+  const downloaded = await save
+  const path = join(dir, "keyboard.rfr")
+  await downloaded.saveAs(path)
+  const tape = openTape(readFileSync(path))
+  const verified = play(await machine(), { replay: tape })
+  assert.equal(verified.mode, "pause")
+  assert.equal(verified.ticks, pause[1])
+  assert.equal((await click(455, 391))[0], 0)
+  assert.equal((await click(178, 438))[3], 1000)
+  await advance(28)
+  await snap("breach")
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+  await advance(1) // first callback after a clock reset only establishes the epoch
+  assert.equal((await advance(2))[0], 3)
+  await page.close()
+  return { inputs: tape.length, hash: verified.hash }
+}
+
+async function replayFile(context, file, tape, dir, errors) {
+  const page = await stepper(context, errors)
+  await ready(page, test(file))
+  const loaded = openTape(tape)
+  const stats = await page.evaluate(n => { window.advance(n); return window.riftfall.stats() }, loaded.length)
+  assert.equal(stats.played, loaded.length)
+  assert.equal(stats.watching, false)
+  const state = await page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  assert.equal(worldHash(new Uint32Array(state)), loaded.finalHash)
+  assert.equal(await page.locator("output").textContent(), "")
+  await page.screenshot({ path: join(dir, "finish.png") })
+  await ready(page, test(file))
+  await page.evaluate(() => window.advance(52))
+  await page.keyboard.press("Enter")
+  const control = await page.evaluate(() => { window.advance(4); return window.riftfall.stats() })
+  assert.equal(control.played, 52)
+  assert.equal(control.watching, false)
+  await page.close()
+  return { hash: loaded.finalHash, inputs: stats.played, frames: stats.frames, wasmBytes: stats.bytes }
+}
+
+async function cadence(context, file, errors) {
+  const page = await context.newPage()
+  page.on("pageerror", e => errors.push(e.message))
+  await ready(page, test(file) + "&demo")
+  const stats = () => page.evaluate(() => ({ ...window.riftfall.stats(), ms: performance.now() }))
+  await page.waitForFunction(() => window.riftfall.stats().ticks > 35)
+  const a = await stats()
+  await page.waitForFunction(start => performance.now() > start + 3500, a.ms)
+  const b = await stats()
+  await page.keyboard.press("Enter")
+  await page.waitForFunction(() => !window.riftfall.stats().demo)
+  await page.keyboard.press("Escape")
+  await page.waitForFunction(() => window.riftfall.snapshot()[0] === 3, null, { timeout: 3000 })
+  const seconds = (b.ms - a.ms) / 1000
+  const fps = (b.frames - a.frames) / seconds, hz = (b.ticks - a.ticks) / seconds
+  assert.ok(hz > 52 && hz < 68, "Real time ticks per second: " + hz)
+  await page.close()
+  const round = n => Math.round(n * 1000) / 1000
+  return { seconds: round(seconds), frames: b.frames - a.frames, canvasFps: round(fps), tickHz: round(hz),
+    meanWorkMs: round((b.workMs - a.workMs) / (b.frames - a.frames)) }
+}
+
+export async function browsers(dir, tape, names = ["chromium", "webkit"]) {
+  const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
+  const file = await web(), playable = await web({ tape })
+  const result = {}
+  for (const name of names) {
+    const browser = await playwright[name].launch({ headless: true })
+    try {
+      const folder = join(dir, name)
+      const context = await browser.newContext({ viewport: { width: 960, height: 540 }, offline: name === "chromium" })
+      // WebKit's offline switch also rejects file:// navigation. Intercept
+      // network traffic independently and fail on any attempted fetch.
+      await context.route(/^https?:/, route => route.abort())
+      const errors = []
+      context.on("request", req => { if (/^https?:/.test(req.url())) errors.push(req.url()) })
+      const manual = await controls(context, file, folder, errors)
+      const replay = await replayFile(context, playable, tape, folder, errors)
+      const realtime = await cadence(context, file, errors)
+      assert.deepEqual(errors, [])
+      result[name] = { version: browser.version(), manual, replay, realtime }
+      writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
+      console.log(name, JSON.stringify(result[name]))
+    } finally { await browser.close() }
+  }
+  return result
+}
