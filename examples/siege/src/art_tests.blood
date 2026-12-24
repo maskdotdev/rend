@@ -1,0 +1,82 @@
+namespace siege
+
+// A synthetic packed field. Each sprite scanline has a different color,
+// the ground is dark, and every overlay row is a single transparent run.
+fn test_field() -> Vec<u32> {
+    let palette = SPRITE_PIXELS + SPRITE_ROWS * 32
+    let stamps = palette + 1 + INDEX_WORDS
+    let rows = stamps + SPRITE_ROWS
+    let runs = rows + OVERLAY_ROWS + 1
+    let words = runs + OVERLAY_ROWS
+    let v = Vec.with_capacity<u32>(words)
+    for _ in 0..words { v.push(0) }
+    v[0] = FIELD_TAG
+    v[1] = words.to_u32()
+    v[2] = palette.to_u32()
+    v[3] = 1
+    v[4] = 0xff012345
+    v[GROUND_COLORS] = 0xff040608
+    for i in 0..SPRITE_ROWS {
+        v[stamps + i] = (i.to_u32() << 16) | (32 << 5)
+        for k in 0..32u64 { v[SPRITE_PIXELS + i * 32 + k] = 0xff010101 + (i.to_u32() & 63) + k.to_u32() }
+    }
+    for i in 0..OVERLAY_ROWS {
+        v[rows + i + 1] = (i.to_u32() + 1) * 2
+        v[runs + i] = 0xf800 + STAGE_W - 1
+    }
+    encode_test_colors(mut v, palette + 1)
+    v
+}
+
+@overflow(wrap)
+priv fn encode_test_colors(mut v: [u32], end: u64) {
+    let i = end - 1
+    while i > 4 {
+        v[i] -= v[i - 1]
+        i -= 1
+    }
+}
+
+@tag("campaign")
+test "field: loading checks sections and rows before changing any colors" {
+    let data = test_field()
+    let palette = data[2].to_u64()
+    let stamps = palette + 1 + INDEX_WORDS
+    let rows = stamps + SPRITE_ROWS
+    let runs = rows + OVERLAY_ROWS + 1
+    for bad in [(0u64, 1u32), (1, 0), (2, 1), (3, 65536),
+        (stamps, 33 << 5), (stamps + 1, 0), (rows, 2), (rows + 1, 1),
+        (rows + 2, 0xffffffff), (runs, 0), (runs, 0x1fdff), (runs, 0xffff)] {
+        let broken = data.clone()
+        broken[bad.0] = bad.1
+        let before = broken.clone()
+        assert prepare_art(mut broken, 0) == 0
+        assert broken == before
+    }
+    assert prepare_art(mut data[1..], 0) == 0
+    assert prepare_art(mut data, 2) == 0
+    let mac = data.clone()
+    assert prepare_art(mut data, 0) == 1
+    assert prepare_art(mut mac, 1) == 1
+    assert data[4] == 0xff012345 && mac[4] == 0xff452301
+    assert data[GROUND_COLORS] == 0xff040608 && mac[GROUND_COLORS] == 0xff080604
+    assert data[palette + 1..] == mac[palette + 1..]
+    let before = mac.clone()
+    assert prepare_art(mut mac, 1) == 0 && mac == before
+}
+
+@tag("campaign")
+test "field: a clipped sprite keeps the original rise, inset, and position" {
+    let art = test_field()
+    assert prepare_art(mut art, 0) == 1
+    let dst = Vec.with_capacity<u32>(ARMY_ROWS * 1536)
+    for _ in 0..ARMY_ROWS * 1536 { dst.push(0) }
+    sprite_rows(art, 0, 0, 14, 0, -8, -10, 255, mut dst)
+    assert dst[0] == 0xff010101 + 18
+    assert dst[23] == 0xff010101 + 41
+    assert dst[24] == 0 && dst[4 * 1536] == 0
+    sprite_rows(art, 1, 8, 24, 8, 1526, 610, 255, mut dst)
+    assert dst[618 * 1536 + 1533] == 0
+    assert dst[618 * 1536 + 1534] == 0xff010101 + 48
+    assert dst[dst.len() - 1] == 0xff010101 + 52
+}

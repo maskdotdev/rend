@@ -11,10 +11,15 @@ const source = readFileSync(new URL("../../platform/web/siege.mjs", import.meta.
 const startSiege = new Function(`${source.replace("export ", "")}\nreturn startSiege`)()
 
 const OFF = 0xffffffff
-const ART_BYTES = 1536 * 1888 * 4
+const ART_BYTES = 1_901_684 // Intentionally neither a full atlas nor a power of two.
 const art = new Uint8Array(ART_BYTES)
 for (let i = 0; i < art.length; i++) art[i] = (i + (i >>> 12)) & 255
-const packed = new Uint8Array(deflateSync(art, { level: 1 }))
+function packet(stream, words = ART_BYTES / 4) {
+  const header = Buffer.alloc(4)
+  header.writeUInt32LE(words)
+  return Buffer.concat([header, stream])
+}
+const packed = packet(deflateSync(art, { level: 1 }))
 
 class Target {
   handlers = []
@@ -81,6 +86,13 @@ function page() {
       memory, __wasm_call_ctors: real.__wasm_call_ctors,
       blood_alloc(bytes, align) { p.allocs.push(bytes); assert.equal(align, 16); return real.blood_alloc(bytes, align) },
       blood_free(at, bytes) { p.frees.push(bytes); real.blood_free(at, bytes) },
+      siege_prepare(at, count, bgra) {
+        assert.equal(count, ART_BYTES / 4)
+        assert.equal(bgra, 0)
+        assert.equal(p.unpacked, undefined)
+        p.unpacked = new Uint8Array(memory.buffer, at, count * 4).slice()
+        return hit("siege_prepare") ?? 1
+      },
       siege_reset(seed, at, length) {
         const s = words(at, length).fill(0)
         s[1] = seed
@@ -124,7 +136,6 @@ function page() {
         p.draws.push([mode, aimX, aimY])
         const pixels = words(pixelsAt, pixelsLength)
         pixels[0] = words(stateAt, stateLength)[2]
-        if (!p.unpacked) p.unpacked = new Uint8Array(memory.buffer, artAt, artLength * 4).slice()
         return hit("siege_draw") ?? 1
       },
     } }
@@ -148,8 +159,8 @@ test("shows the ready army once and then stays idle", async () => {
 
 test("rejects bad art and frees the buffers", async () => {
   const bad = {
-    short: deflateSync(art.subarray(1)), long: deflateSync(Buffer.concat([art, art])),
-    cut: packed.subarray(0, packed.length - 9), gzip: gzipSync(art, { level: 1 }), empty: [],
+    short: packet(deflateSync(art.subarray(4))), long: packet(deflateSync(Buffer.concat([art, art]))),
+    cut: packed.subarray(0, packed.length - 9), gzip: packet(gzipSync(art, { level: 1 })),
   }
   for (const [name, bytes] of Object.entries(bad)) {
     const p = page()
@@ -157,6 +168,19 @@ test("rejects bad art and frees the buffers", async () => {
     assert.equal(p.frees.length, 4, name)
     assert.equal(p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0, name)
   }
+})
+
+test("rejects invalid field sizes before allocation and frees a refused field", async () => {
+  for (const bytes of [new Uint8Array(), packed.subarray(0, 4), packet(Buffer.of(1), 0), packet(Buffer.of(1), 524289), packet(Buffer.of(1), 0xffffffff)]) {
+    const p = page()
+    await assert.rejects(startSiege(p.canvas, wasm, bytes), /art (size|header)/)
+    assert.deepEqual(p.allocs, [])
+  }
+  const p = page()
+  p.fault.siege_prepare = 0
+  await assert.rejects(startSiege(p.canvas, wasm, packed), /siege_prepare returned 0/)
+  assert.equal(p.frees.length, 4)
+  assert.equal(p.draws.length, 0)
 })
 
 test("rejects bad modules and a failed reset", async () => {

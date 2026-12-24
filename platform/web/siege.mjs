@@ -14,13 +14,13 @@
 export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
-  const STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, ART_WORDS = WIDTH * 1888, PIXEL_WORDS = WIDTH * HEIGHT;
+  const STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
   const SEED = 1234;
   const OFFSTAGE = 0xffffffff;
   const ARITIES = {
-    siege_reset: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
+    siege_reset: 3, siege_prepare: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
   const CLICK = 0, PAUSE = 6;
@@ -53,7 +53,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
 
   const blocks = []; // [address, bytes] of each buffer
   let error = null;
-  let stateAt, artAt, pixelsAt, cacheAt;
+  let stateAt, artAt, artWords, pixelsAt, cacheAt;
   let buffer, state, image; // the game's memory and our views of it
 
   function allocate(words) {
@@ -100,7 +100,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
       },
     });
     const reader = slices.pipeThrough(new DecompressionStream("deflate")).getReader();
-    const art = new Uint8Array(game.memory.buffer, artAt, ART_WORDS * 4);
+    const art = new Uint8Array(game.memory.buffer, artAt, artWords * 4);
     let size = 0;
     for (;;) {
       const { done, value } = await reader.read();
@@ -159,10 +159,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
 
   function draw() {
     if (halfway) {
-      check("siege_between", game.siege_between(stateAt, STATE_WORDS, artAt, ART_WORDS,
+      check("siege_between", game.siege_between(stateAt, STATE_WORDS, artAt, artWords,
         aimX, aimY, pixelsAt, PIXEL_WORDS));
     } else {
-      check("siege_draw", game.siege_draw(stateAt, STATE_WORDS, artAt, ART_WORDS,
+      check("siege_draw", game.siege_draw(stateAt, STATE_WORDS, artAt, artWords,
         state[MODE], state[SELECTED], aimX, aimY, pixelsAt, PIXEL_WORDS));
     }
     context.putImageData(image, 0, 0);
@@ -287,14 +287,18 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
   // Start
 
   try {
+    if (compressedArt.byteLength <= 4) throw new Error("truncated art header");
+    artWords = new DataView(compressedArt.buffer, compressedArt.byteOffset, 4).getUint32(0, true);
+    if (!artWords || artWords > ART_LIMIT) throw new Error("invalid art size");
     game.__wasm_call_ctors?.();
     stateAt = allocate(STATE_WORDS);
-    artAt = allocate(ART_WORDS);
+    artAt = allocate(artWords);
     pixelsAt = allocate(PIXEL_WORDS);
     cacheAt = allocate(CACHE_WORDS);
     new Uint32Array(game.memory.buffer, cacheAt, CACHE_WORDS).fill(0);
     look();
-    await unpack(compressedArt);
+    await unpack(compressedArt.subarray(4));
+    check("siege_prepare", game.siege_prepare(artAt, artWords, 0)); // Canvas displays RGBA.
     check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));
     if (recording != null) {
       if (!(recording instanceof Uint8Array) || recording.length < 12 || recording.length > 372 || recording.length % 4) {

@@ -3,7 +3,6 @@ namespace siege
 // All positions in the atlas are fixed by art.mjs and interface.mjs. The top of the atlas is
 // the whole opaque field. No cache or renderer state needs to survive a replay or a rewind.
 const FRAME_PIXELS: u64 = 1536 * 864
-const SHEET_PIXELS: u64 = 1536 * 1888
 
 @export("siege_draw")
 pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
@@ -13,17 +12,18 @@ pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_
 
 @export("siege_swap")
 pub fn swap(mut pixels: [u32]) -> u32 {
-    if pixels.len() != FRAME_PIXELS && pixels.len() != SHEET_PIXELS { return 0 }
+    if pixels.len() != FRAME_PIXELS { return 0 }
     rend.swap_rb(mut pixels)
     1
 }
 
 fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
     mut pixels: [u32]) -> u32 {
-    if s.len() != STATE_WORDS || pixels.len() != FRAME_PIXELS || art.len() != SHEET_PIXELS { return 0 }
+    if s.len() != STATE_WORDS || pixels.len() != FRAME_PIXELS { return 0 }
+    if art.len() < 4 || art[0] != FIELD_READY || art[1].to_u64() != art.len() { return 0 }
     if s[VERSION] != SIEGE_VERSION || s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return 0 }
     if mode > 2 || selected < 1 || selected > 3 { return 0 }
-    for i in 0..FRAME_PIXELS { pixels[i] = art[i] }
+    draw_ground(art, mut pixels)
     draw_armies(s, art, mode, selected, aim_x, aim_y, mut pixels)
     if mode == 0 {
         panel(art, 0, 1328, STAGE_W, 112, 0, 0, mut pixels)
@@ -49,7 +49,7 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
 }
 
 priv fn panel(art: [u32], sx: u32, sy: u32, w: u32, h: u32, x: u32, y: u32, mut dst: [u32]) {
-    let _ = rend.blit(art, STAGE_W, sx, sy, w, h, mut dst, STAGE_W, x.to_i32(), y.to_i32(), 255, false)
+    overlay(art, sx, sy, w, h, x.to_i32(), y.to_i32(), 255, mut dst)
 }
 
 /// A decimal number, right aligned. The final glyph on the first row is a percent sign.
@@ -97,7 +97,7 @@ priv fn orders(s: [u32], art: [u32], selected: u32, x: u32, y: u32, mut dst: [u3
         if selected == i + 1 {
             panel(art, 1250, 864, 248, 100, left, 742, mut dst)
         } else if x >= left && x < left + 248 && y >= 742 && y < 842 {
-            let _ = rend.blit(art, STAGE_W, 1250, 864, 248, 100, mut dst, STAGE_W, left.to_i32(), 742, 128, false)
+            overlay(art, 1250, 864, 248, 100, left.to_i32(), 742, 128, mut dst)
         }
     }
 }

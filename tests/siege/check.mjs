@@ -8,6 +8,7 @@ import { build, out, replayPage, run } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
+import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
   live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
@@ -24,10 +25,15 @@ const folder = mkdtempSync(join(base, "siege-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...args], { encoding: "utf8" }))
-const files = await build(values.live ? "both" : "session", { proof: values.live })
+let art
+const files = await build(values.live ? "both" : "session", {
+  proof: values.live,
+  inspect(sheet, packed) { art = checkField(sheet, packed) },
+})
 const wasm = files.wasm ?? join(out, "siege.wasm")
 if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
+  run(process.execPath, ["tests/siege/pack.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   run(process.execPath, ["tests/siege-agent.mjs", files.agent])
   run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
@@ -131,12 +137,16 @@ if (values.live) {
   assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
   const frames = macFrames(dir)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
-  const field = join(files.native, "Contents/Resources/field.z")
+  const field = join(files.native, "Contents/Resources/field.rpk")
   const shell = statSync(exe).size, content = statSync(field).size
-  assert.equal(sha(field), sha(join(out, "field.z")))
+  assert.equal(sha(field), sha(join(out, "field.rpk")))
   assert.ok(mac.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac process exceeded 64 MiB")
   assert.ok(shell < 1024 ** 2, "Mac executable exceeded 1 MiB")
-  assert.ok(content < 8 * 1024 ** 2, "battlefield exceeded 8 MiB")
+  assert.ok(content < 1.5 * 1024 ** 2, "packed field exceeded 1.5 MiB")
+  assert.equal(art.stored_bytes, content)
+  assert.equal(art.resident_bytes, mac.art_bytes)
+  assert.ok(mac.art_bytes <= 2 * 1024 ** 2, "art in memory exceeded 2 MiB")
+  summary.art = art
   const short = join(folder, "first-five-seconds.json")
   const five = cli("playtest", "--agent", "--ticks", 300, "--save", short)
   const tape = recording(files.agent, short)
@@ -167,6 +177,7 @@ if (values.live) {
     summary.mac.campaign = { ...report, frames }
   }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
+  assert.ok(summary.web.bytes < 2.25 * 1024 ** 2, "offline page exceeded 2.25 MiB")
   for (const name of ["chromium", "webkit"]) {
     const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames)
     summary.web.browsers.push(result)

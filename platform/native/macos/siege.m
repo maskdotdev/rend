@@ -22,7 +22,7 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the atlas and pixels 
 
 enum {
     WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
-    ART_WORDS = 1536 * 1888, STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
+    ART_LIMIT = 512 * 1024, STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
     TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
     PLAYING = 1,
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
@@ -50,6 +50,7 @@ static unsigned surface_count, busy;
 static uint32_t state[STATE_WORDS];
 static uint32_t history[CACHE_WORDS];
 static uint32_t *art;
+static uint32_t art_words;
 static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
 static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
@@ -198,9 +199,9 @@ static bool present(void) {
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
     LAP(NONE);
     if (halfway) {
-        must("siege_between", siege_between(state, STATE_WORDS, art, ART_WORDS, aim.x, aim.y, pixels, PIXELS));
+        must("siege_between", siege_between(state, STATE_WORDS, art, art_words, aim.x, aim.y, pixels, PIXELS));
     } else {
-        must("siege_draw", siege_draw(state, STATE_WORDS, art, ART_WORDS, state[MODE], state[SELECTED],
+        must("siege_draw", siege_draw(state, STATE_WORDS, art, art_words, state[MODE], state[SELECTED],
                                       aim.x, aim.y, pixels, PIXELS));
     }
     LAP(DRAW);
@@ -415,17 +416,21 @@ static void open_window(void) {
 }
 
 static void load_art(void) {
-    NSString *path = [NSBundle.mainBundle pathForResource:@"field" ofType:@"z"];
+    NSString *path = [NSBundle.mainBundle pathForResource:@"field" ofType:@"rpk"];
     NSData *packed = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
-    if (!packed) die(@"field.z is missing from the app or unreadable");
-    const uLongf expected = ART_WORDS * sizeof *art;
+    if (packed.length <= sizeof art_words) die(@"field.rpk is missing or truncated");
+    [packed getBytes:&art_words length:sizeof art_words];
+    if (!art_words || art_words > ART_LIMIT) die(@"field.rpk declares an invalid size");
+    const uLongf expected = art_words * sizeof *art;
     uLongf size = expected;
     art = malloc(expected);
     if (!art) die(@"not enough memory for the artwork");
-    if (uncompress((Bytef *)art, &size, packed.bytes, packed.length) != Z_OK || size != expected)
-        die(@"field.z is damaged or has the wrong size");
-    // The Blood compositor uses the atlas channel order throughout. Do this once, not on every frame.
-    must("siege_swap", siege_swap(art, ART_WORDS));
+    const Bytef *stream = (const Bytef *)packed.bytes + sizeof art_words;
+    uLong length = packed.length - sizeof art_words;
+    if (uncompress2((Bytef *)art, &size, stream, &length) != Z_OK || size != expected ||
+        length != packed.length - sizeof art_words)
+        die(@"field.rpk is damaged or has the wrong size");
+    must("siege_prepare", siege_prepare(art, art_words, 1)); // The Mac displays BGRA.
 }
 
 @implementation Host
@@ -538,7 +543,7 @@ static _Noreturn void finish_proof(uint64_t end) {
         @"captured_ticks": full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300],
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
-        @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
+        @"art_bytes": @(art_words * sizeof *art), @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
         @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
     };
     const NSJSONWritingOptions style = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;

@@ -9,10 +9,9 @@ priv fn motion_blank(words: u64) -> Vec<u32> {
     v
 }
 
-/// An opaque sheet where no two neighbors match, so a fighter shows wherever it moves.
 priv fn motion_sheet() -> Vec<u32> {
-    let v = Vec.with_capacity<u32>(SHEET_PIXELS)
-    for i in 0..SHEET_PIXELS { v.push(0xff000000 | (i.to_u32() % 251 * 0x10203)) }
+    let v = test_field()
+    assert prepare_art(mut v, 0) == 1
     v
 }
 

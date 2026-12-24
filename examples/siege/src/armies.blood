@@ -18,7 +18,7 @@ priv const FIGHTER_ART: u32 = 864
 priv const SPARK_ART: u32 = 992
 priv const SPELL_ART: u32 = 1024
 priv const SPELL_TILE: u32 = 304
-priv const PALETTE_AT: u64 = 1524112
+priv const PALETTE_AT: u64 = 4
 
 const STYLE_PLAIN: u32 = 0
 const STYLE_FLASH: u32 = 1
@@ -552,15 +552,15 @@ priv fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
     if a.opacity == 0 || a.rise == 0 { return }
     let half = TILE.to_i32() / 2
     let top = a.y + half - a.rise.to_i32() - ARMY_TOP
-    let _ = rend.blit(art, STAGE_W, a.sx, a.sy, TILE, a.rise, mut view, STAGE_W, a.x - half, top, a.opacity, false)
+    let sprite = (a.sy - FIGHTER_ART) / TILE * 30 + a.sx / TILE
+    sprite_rows(art, sprite, 0, a.rise, 0, a.x - half, top, a.opacity, mut view)
 }
 
 priv fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opacity: u32) {
     if opacity == 0 { return }
     if spark >= SPARK_GOLD && spark <= SPARK_EMBER {
         // A glint is at most 12 pixels wide. Hundreds can show, so skip the empty rest of the tile.
-        let _ = rend.blit(art, STAGE_W, spark * TILE + 8, SPARK_ART + 8, 16, 16, mut view, STAGE_W,
-            x - 8, y - 8 - ARMY_TOP, opacity, false)
+        sprite_rows(art, 120 + spark, 8, 24, 8, x - 16, y - 16 - ARMY_TOP, opacity, mut view)
         return
     }
     draw_stamp(art, mut view, Stamp { sx: spark * TILE, sy: SPARK_ART, x, y, opacity })
@@ -569,8 +569,8 @@ priv fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opac
 priv fn draw_disc(art: [u32], mut view: [u32], spell: u32, x: u32, y: u32, opacity: u32) {
     if opacity == 0 { return }
     let half = SPELL_TILE.to_i32() / 2
-    let _ = rend.blit(art, STAGE_W, (spell - 1) * SPELL_TILE, SPELL_ART, SPELL_TILE, SPELL_TILE, mut view, STAGE_W,
-        x.to_i32() - half, y.to_i32() - half - ARMY_TOP, opacity, false)
+    overlay(art, (spell - 1) * SPELL_TILE, SPELL_ART, SPELL_TILE, SPELL_TILE,
+        x.to_i32() - half, y.to_i32() - half - ARMY_TOP, opacity, mut view)
 }
 
 priv fn army_wash(mut view: [u32], x: i32, y: i32, w: u32, h: u32, color: u32) {

@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 import { join, resolve } from "node:path"
 import { homedir } from "node:os"
 import { mkdir, writeFile, rename } from "node:fs/promises"
-import { deflateSync } from "node:zlib"
+import { packField } from "./pack.mjs"
 import { paintInterface } from "./interface.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
@@ -219,7 +219,7 @@ async function icon(out, tower) {
   await writeFile(join(out, "Citadel.icns"), chunk("icns", Buffer.concat(entries)))
 }
 
-export async function packArt(out, preview = false) {
+export async function packArt(out, { preview = false, inspect } = {}) {
   await mkdir(out, { recursive: true })
   const inputs = []
   function track(path) { inputs.push(path); return path }
@@ -252,9 +252,12 @@ export async function packArt(out, preview = false) {
     if (alpha === 255) continue
     for (let j = 0; j < 3; j++) data[i + j] = (data[i + j] * alpha + 127) / 255 | 0
   }
-  const file = join(out, "field.z")
+  const pixels = new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+  const field = packField(pixels)
+  inspect?.(pixels, field)
+  const file = join(out, "field.rpk")
   const staged = file + "." + process.pid
-  await writeFile(staged, deflateSync(data, { level: 6 }))
+  await writeFile(staged, field)
   await rename(staged, file)
   return inputs
 }

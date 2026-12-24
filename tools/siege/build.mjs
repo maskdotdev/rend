@@ -38,7 +38,8 @@ function revision() {
 // it used, so a changed sprite also invalidates the bundle. An explicit build always recompiles.
 function visualKey(key, inputs) {
   const hash = createHash("sha256").update(key).update(process.env.FRACTARA_ROOT ?? "")
-  for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs", "examples/fractara/package-lock.json",
+  for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs",
+    "examples/siege/pack.mjs", "examples/siege/terrain.mjs", "examples/fractara/package-lock.json",
     "platform/web/siege.html", "platform/web/siege.mjs", "platform/native/macos/siege.m",
     "platform/native/macos/siege.plist"]) hash.update(bytes(path))
   for (const file of inputs) {
@@ -54,7 +55,7 @@ function current(key) {
     if (!inputs?.length || digest !== visualKey(key, inputs)) return {}
     return {
       digest,
-      native: targets.native && ["Info.plist", "MacOS/FractaraSiege", "Resources/field.z", "Resources/Citadel.icns"]
+      native: targets.native && ["Info.plist", "MacOS/FractaraSiege", "Resources/field.rpk", "Resources/Citadel.icns"]
         .every(file => existsSync(join(app, "Contents", file))),
       web: targets.web && existsSync(page),
     }
@@ -87,7 +88,7 @@ function buildMac(dir, proof) {
   mkdirSync(join(contents, "MacOS"), { recursive: true })
   mkdirSync(join(contents, "Resources"))
   copyFileSync(join(root, "platform/native/macos/siege.plist"), join(contents, "Info.plist"))
-  for (const file of ["field.z", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
+  for (const file of ["field.rpk", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
   const exe = join(contents, "MacOS", "FractaraSiege")
   run("xcrun", ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
     "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []), "-I", dir,
@@ -133,7 +134,7 @@ function buildWeb(dir, wasm) {
   const parts = {
     host: text("platform/web/siege.mjs").replace("export ", ""),
     wasm: readFileSync(wasm).toString("base64"),
-    art: readFileSync(join(dir, "field.z")).toString("base64"),
+    art: readFileSync(join(dir, "field.rpk")).toString("base64"),
   }
   const html = text("platform/web/siege.html").replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
@@ -143,7 +144,7 @@ function buildWeb(dir, wasm) {
   return page
 }
 
-export async function build(target, { proof = false, fresh = false } = {}) {
+export async function build(target, { proof = false, fresh = false, inspect } = {}) {
   const web = target === "web" || target === "both"
   const native = target === "native" || target === "both"
   const session = target === "session"
@@ -154,7 +155,7 @@ export async function build(target, { proof = false, fresh = false } = {}) {
   const cached = join(out, "bin", key, "play")
   const wasm = join(out, "bin", key, "siege.wasm")
   const prior = native || web ? current(key) : {}
-  if (!fresh && !proof && (!native || prior.native) && (!web || prior.web) &&
+  if (!fresh && !proof && !inspect && (!native || prior.native) && (!web || prior.web) &&
       (!agent || existsSync(cached)) && (!session || existsSync(wasm))) {
     return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }), ...(session && { wasm }) }
   }
@@ -168,7 +169,7 @@ export async function build(target, { proof = false, fresh = false } = {}) {
         run("npm", ["ci", "--prefix", "examples/fractara", "--no-audit", "--no-fund"])
       }
       const { packArt } = await import("../../examples/siege/art.mjs")
-      try { inputs = await packArt(dir) } catch (error) {
+      try { inputs = await packArt(dir, { inspect }) } catch (error) {
         throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
       }
     }
@@ -180,7 +181,7 @@ export async function build(target, { proof = false, fresh = false } = {}) {
     if (session) files.wasm = portable(dir, key, fresh)
     if (web) files.web = buildWeb(dir, portable(dir, key, fresh || proof))
     if (inputs) {
-      renameSync(join(dir, "field.z"), join(out, "field.z"))
+      renameSync(join(dir, "field.rpk"), join(out, "field.rpk"))
       if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
       // Building just one player must not evict the other player built from the same sources.
       const digest = visualKey(key, inputs)
