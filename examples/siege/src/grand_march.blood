@@ -36,7 +36,7 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64
     let guard = i < GRAND_GUARDS
     let kind = lkind(body)
     let tick = s[TICK]
-    let pos = s[soldier(i)]
+    let pos = s[grand_slot(i)]
     let x = lx(pos)
     let y = ly(pos)
     let cell = std.num.clamp(legion_cell(pos), L_WIDTH + 1, L_SIDE - 2 * L_WIDTH - 3)
@@ -66,7 +66,7 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64
     } else if target == GRAND_GATE {
         gap = x - 201
     } else if target < GRAND_GATE {
-        goal = s[soldier(target.to_u64())]
+        goal = s[grand_slot(target.to_u64())]
         gap = legion_gap(goal, pos)
     }
     if gap <= reach {
@@ -101,6 +101,12 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64
     grand_order(target, swing, vx, vy, phased)
 }
 
+@inline
+priv fn grand_hit(mut s: [u32], i: u64, damage: u32) {
+    let u = grand_slot(i)
+    legion_hit_at(mut s, i, u + 4, u + 8, damage)
+}
+
 priv fn grand_strike(mut s: [u32], i: u64, body: u32, order: u32) {
     let target = order & GRAND_NONE
     let kind = lkind(body)
@@ -110,20 +116,20 @@ priv fn grand_strike(mut s: [u32], i: u64, body: u32, order: u32) {
         let chance: u32 = if kind == 5 { 8 } else { 3 }
         if s[GATE] > 0 && battle_dice(s, i, s[TICK]) % 10 < chance { s[GATE] -= 1 }
     } else if target < GRAND_GATE {
-        let foe = soldier(target.to_u64())
-        if legion_gap(s[foe], s[soldier(i)]) > LEGION_RANGE[kind] + 15 { return }
+        let foe = grand_slot(target.to_u64())
+        if legion_gap(s[foe], s[grand_slot(i)]) > LEGION_RANGE[kind] + 15 { return }
         let power = LEGION_POWER[kind]
         if kind < 3 && ltime(body) > 0 { power += power / 2 }
         if kind >= 3 { power += s[TICK] / 850 }
-        legion_hit(mut s, target.to_u64(), power)
+        grand_hit(mut s, target.to_u64(), power)
     }
 }
 
 // The exact path: decisions, blows, returns and soldiers near a spell.
 @inline(always)
 priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64, mask: u32, fire: bool, ice: bool, think: bool) {
-    let u = soldier(i)
-    let original = s[u + 1]
+    let u = grand_slot(i)
+    let original = s[u + 4]
     let body = legion_countdown(original)
     let kind = lkind(body)
     if lhp(body) == 0 {
@@ -136,22 +142,22 @@ priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u
             s[u] = legion_position(x, y)
             body = legion_condition(kind, CLASS_HEALTH[kind], 9, 0, 0)
         } else { body &= 0xfe00ffff }
-        s[u + 1] = body
+        s[u + 4] = body
         return
     }
-    let order = s[u + 2]
+    let order = s[u + 8]
     if i >= GRAND_GUARDS {
         if ice && legion_inside(s, s[u], SPELL_FROST) {
             body = (body & 0xfe00ffff) | (30 << 16)
         }
         if fire && legion_inside(s, s[u], SPELL_FIRE) {
-            legion_hit(mut s, i, 4)
-            if lhp(s[u + 1]) == 0 { return }
+            grand_hit(mut s, i, 4)
+            if lhp(s[u + 4]) == 0 { return }
             let damage_mask: u32 = 255 | (15 << 25)
-            body = (body & (0xffffffff ^ damage_mask)) | (s[u + 1] & damage_mask)
+            body = (body & (0xffffffff ^ damage_mask)) | (s[u + 4] & damage_mask)
         }
         if ltime(body) > 0 {
-            s[u + 1] = body
+            s[u + 4] = body
             return
         }
     }
@@ -181,8 +187,8 @@ priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u
     let x = (p & 65535).to_i32() + gvx(order) * 2
     let y = (p >> 16).to_i32() + gvy(order) * 2
     s[u] = legion_position(x, y)
-    s[u + 1] = body
-    s[u + 2] = order
+    s[u + 4] = body
+    s[u + 8] = order
 }
 
 // Four soldiers with nothing to decide. Nothing is written before every
@@ -191,18 +197,15 @@ priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u
 @overflow(wrap)
 priv fn grand_quiet(mut s: [u32], first: u64, freeze: u32, spell: bool, left: u32, right: u32, top: u32, bottom: u32) -> bool {
     let u = soldier(first)
-    let a = std.simd.u32x4.load_slice(s, u)
-    let b = std.simd.u32x4.load_slice(s, u + 4)
-    let c = std.simd.u32x4.load_slice(s, u + 8)
-    let body = std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)])
-    let order = std.simd.u32x4.from_array([a.lane(2), b.lane(1), c.lane(0), c.lane(3)])
+    let pos = std.simd.u32x4.load_slice(s, u)
+    let body = std.simd.u32x4.load_slice(s, u + 4)
+    let order = std.simd.u32x4.load_slice(s, u + 8)
     let zero = lanes(0)
     let swing = order & lanes(31 << 17)
     let exceptional = (swing == lanes(10 << 17)) | (swing == lanes(1 << 17))
         | ((body & lanes(0xfeff)) == zero)
     if exceptional.any() { return false }
 
-    let pos = std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)])
     if spell {
         let px = pos & lanes(65535)
         let py = pos & lanes(0xffff0000)
@@ -231,9 +234,9 @@ priv fn grand_quiet(mut s: [u32], first: u64, freeze: u32, spell: bool, left: u3
     let y = std.simd.u32x4.clamp(q & lanes(0xffff0000), LEGION_TOP.to_u32() << 16, LEGION_BOTTOM.to_u32() << 16)
     let p = std.simd.u32x4.select(moving, x | y, pos)
 
-    std.simd.u32x4.from_array([p.lane(0), condition.lane(0), next.lane(0), p.lane(1)]).store_slice(mut s, u)
-    std.simd.u32x4.from_array([condition.lane(1), next.lane(1), p.lane(2), condition.lane(2)]).store_slice(mut s, u + 4)
-    std.simd.u32x4.from_array([next.lane(2), p.lane(3), condition.lane(3), next.lane(3)]).store_slice(mut s, u + 8)
+    p.store_slice(mut s, u)
+    condition.store_slice(mut s, u + 4)
+    next.store_slice(mut s, u + 8)
     true
 }
 
@@ -269,6 +272,10 @@ priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, sta
 }
 
 fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
+    if ticks == 0 || s[PHASE] != 0 { return }
+    // No external code observes the block layout. Even a battle ending
+    // early reaches the same conversion back to the public record order.
+    grand_layout(mut s, true)
     let mass: [u32; 8064] = [0; 8064]
     let face: [u32; 8064] = [0; 8064]
     // Every muster leaves this empty again.
@@ -317,4 +324,5 @@ fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
         grand_team(mut s, mass, face, mut sight, GRAND_GUARDS, GRAND_SIZE, mask, fire, ice, left, right, top, bottom)
         s[PHASE] = siege_verdict(s)
     }
+    grand_layout(mut s, false)
 }

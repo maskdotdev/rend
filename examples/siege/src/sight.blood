@@ -41,7 +41,7 @@ priv fn grand_scout(s: [u32], other: [u32], guard: bool, mask: u32, mut sight: S
             ahead = ahead << 1
             if key != 0 {
                 ahead |= 1
-                place = s[soldier(((key - 1) ^ mask).to_u64())]
+                place = s[grand_slot(((key - 1) ^ mask).to_u64())]
             }
             sight.feet[at] = place
             sight.rows[GRAND_PAD + viewer] = ahead
@@ -85,7 +85,7 @@ priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: 
             if best >= GRAND_NEAR { break }
             let at = corner + GRAND_AROUND[(best & 15).to_u64()]
             let id = (other[at] - 1) ^ mask
-            if lhp(s[soldier(id.to_u64()) + 1]) > 0 {
+            if lhp(s[grand_slot(id.to_u64()) + 4]) > 0 {
                 return (id, (best >> 4).to_i32(), sight.feet[at])
             }
             // A fallen target cannot return during this turn.
@@ -114,7 +114,7 @@ priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: 
         let gap = legion_gap(place, pos)
         if gap <= reach {
             let id = (other[at] - 1) ^ mask
-            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return (id, gap, place) }
+            if lhp(s[grand_slot(id.to_u64()) + 4]) > 0 { return (id, gap, place) }
         }
     }
     (GRAND_NONE, 2048, pos)

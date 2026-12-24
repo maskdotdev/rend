@@ -22,11 +22,8 @@ priv fn grand_bins(s: [u32], first: u64, start: u64, limit: u64, mut bins: [u32]
     let u = soldier(i)
     let fallen = std.simd.u32x4.from_array([0u32, 1, 2, 3])
     while i < end {
-        let a = std.simd.u32x4.load_slice(s, u)
-        let b = std.simd.u32x4.load_slice(s, u + 4)
-        let c = std.simd.u32x4.load_slice(s, u + 8)
-        let pos = std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)])
-        let body = std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)])
+        let pos = std.simd.u32x4.load_slice(s, u)
+        let body = std.simd.u32x4.load_slice(s, u + 4)
         // pos >> 23 is row * 4 + y. Adding row * 1532 gives row * 1536 + y.
         // The first usable row is 9 before the field offset: 9 * 1536 = 13824.
         let down = (pos >> lanes(23)) + (pos >> lanes(25)) * lanes(1532)

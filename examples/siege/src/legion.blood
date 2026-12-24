@@ -172,21 +172,28 @@ priv fn legion_gap(a: u32, b: u32) -> i32 {
 @inline
 priv fn legion_hit(mut s: [u32], i: u64, damage: u32) {
     let u = soldier(i)
-    let body = s[u + 1]
+    legion_hit_at(mut s, i, u + 1, u + 2, damage)
+}
+
+// A spell can hit a public record and a strike can hit a four-lane block.
+// Only the addresses differ. Damage, returns and kill credit are shared.
+@inline(always)
+priv fn legion_hit_at(mut s: [u32], i: u64, condition: u64, order: u64, damage: u32) {
+    let body = s[condition]
     let hp = lhp(body)
     if hp == 0 { return }
     let frozen = i >= defenders(s) && ltime(body) > 0
-    let phased = (s[u + 2] & LEGION_PHASE) != 0
+    let phased = (s[order] & LEGION_PHASE) != 0
     let power = if frozen { damage * 2 } else if phased { 1 } else { damage }
     if hp > power {
-        s[u + 1] = (body & 0xe1ffffff) - power + (HIT_TICKS << 25)
+        s[condition] = (body & 0xe1ffffff) - power + (HIT_TICKS << 25)
         return
     }
     let fall = if i < defenders(s) { LOSSES } else { KILLS }
     s[fall] += 1
     let wait = 57 + battle_dice(s, i, s[TICK]) % 91
-    s[u + 1] = legion_condition(lkind(body), 0, wait, 0, HIT_TICKS)
-    s[u + 2] = if is_grand(s) { GRAND_STILL | GRAND_NONE } else { LEGION_STILL | LEGION_NONE }
+    s[condition] = legion_condition(lkind(body), 0, wait, 0, HIT_TICKS)
+    s[order] = if is_grand(s) { GRAND_STILL | GRAND_NONE } else { LEGION_STILL | LEGION_NONE }
 }
 
 @inline(always)

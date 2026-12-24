@@ -1,0 +1,32 @@
+namespace siege
+
+// The public state is 100,000 triples (position, condition, order). Within
+// grand_march, group four consecutive IDs in those same twelve words as
+// [p0 p1 p2 p3 | c0 c1 c2 c3 | o0 o1 o2 o3]. The census and every quiet
+// tick then read entire vectors directly. No second roster or padding.
+@inline(always)
+@overflow(wrap)
+priv fn grand_slot(i: u64) -> u64 {
+    let lane = i & 3
+    soldier(i - lane) + lane
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn grand_layout(mut s: [u32], blocks: bool) {
+    for n in 0..GRAND_SIZE / 4 {
+        let u = soldier(n * 4)
+        let a = std.simd.u32x4.load_slice(s, u)
+        let b = std.simd.u32x4.load_slice(s, u + 4)
+        let c = std.simd.u32x4.load_slice(s, u + 8)
+        if blocks {
+            std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)]).store_slice(mut s, u)
+            std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)]).store_slice(mut s, u + 4)
+            std.simd.u32x4.from_array([a.lane(2), b.lane(1), c.lane(0), c.lane(3)]).store_slice(mut s, u + 8)
+        } else {
+            std.simd.u32x4.from_array([a.lane(0), b.lane(0), c.lane(0), a.lane(1)]).store_slice(mut s, u)
+            std.simd.u32x4.from_array([b.lane(1), c.lane(1), a.lane(2), b.lane(2)]).store_slice(mut s, u + 4)
+            std.simd.u32x4.from_array([c.lane(2), a.lane(3), b.lane(3), c.lane(3)]).store_slice(mut s, u + 8)
+        }
+    }
+}

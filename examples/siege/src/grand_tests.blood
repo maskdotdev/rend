@@ -122,6 +122,20 @@ test "grand orders keep every target bit separate from movement, windup and phas
     }
 }
 
+@tag("campaign")
+test "four lane layout preserves every public word and each fighter address" {
+    // Give every word a unique value, including the header and command tape.
+    let s = grand_world(1)
+    for n in 0..GRAND_WORDS { s[n] = n.to_u32() }
+    grand_layout(mut s, true)
+    for i in 0..GRAND_SIZE {
+        let u = grand_slot(i)
+        for j in 0..3u64 { assert s[u + 4 * j] == (soldier(i) + j).to_u32() }
+    }
+    grand_layout(mut s, false)
+    for n in 0..GRAND_WORDS { assert s[n] == n.to_u32() }
+}
+
 // Compare the occupancy bins with a separate scatter into all four vertices.
 // Reuse the scratch memory across frames, including empty armies and the corners of the field.
 @tag("campaign")
@@ -161,7 +175,9 @@ test "crowd pressure and representatives match four direct deposits per slot" {
             weights[c + L_WIDTH + 1] += x * y
             heads[c] = std.num.max(heads[c], (i.to_u32() ^ mask) + 1)
         }
+        grand_layout(mut s, true)
         grand_muster(s, mask, mut pack, mut mass, mut face)
+        grand_layout(mut s, false)
         for bin in pack { assert bin == 0 }
         for c in 0..GRAND_FIELD {
             assert mass[c] == weights[c] && face[c] == heads[c]
@@ -178,20 +194,21 @@ test "one hundred thousand at one vertex cannot overflow mass or erase the last 
     let mass: [u32; 8064] = [0; 8064]
     let face: [u32; 8064] = [0; 8064]
     let pack: [u16; 55296] = [0; 55296]
+    grand_layout(mut s, true)
     grand_muster(s, 0, mut pack, mut mass, mut face)
     assert mass[cell] == 40000 * 16 && mass[cell + L_SIDE] == 60000 * 16
     let sight = Sight {}
     grand_scout(s, face[L_SIDE..], true, 0, mut sight)
     let (target, gap, goal) = grand_acquire(s, face[L_SIDE..], mut sight, spot, cell, true, 16, 0, 0)
     assert target == 99999 && gap == 0 && goal == spot
-    let first = soldier(0)
-    let last = soldier(99999)
-    let other = soldier(99999 - 65536)
-    let spare = s[other + 1]
-    let hp = lhp(s[last + 1])
-    let striker = s[first + 1]
+    let first = grand_slot(0)
+    let last = grand_slot(99999)
+    let other = grand_slot(99999 - 65536)
+    let spare = s[other + 4]
+    let hp = lhp(s[last + 4])
+    let striker = s[first + 4]
     grand_strike(mut s, 0, striker, grand_order(target, 10, 0, 0, false))
-    assert lhp(s[last + 1]) < hp && s[other + 1] == spare
+    assert lhp(s[last + 4]) < hp && s[other + 4] == spare
 }
 
 // Compare all words, including the adjacent fighters, with the scalar path.
@@ -213,6 +230,7 @@ priv fn grand_trial(mut tape: std.Tape) -> bool {
         s[u + 1] = legion_condition(lkind(s[u + 1]), hp, rest, time, tape.pick(16).to_u32())
         s[u + 2] = (tape.draw<u32>() & 0xffc1ffff) | (swing << 17)
     }
+    grand_layout(mut s, true)
     let reference = s.clone()
     let field: [u32; 8064] = [0; 8064]
     let sight = Sight {}
