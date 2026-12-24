@@ -214,6 +214,7 @@ export async function browserProof(name, file, folder, reference, playback, full
       mkdirSync(path, { recursive: true })
       await open(demo.file)
       assert.equal((await header())[22], 1, "demo starts without a key")
+      if (fullBattle) await p.keyboard.press("f")
       let previous = 0
       for (const { tick } of demo.frames) {
         await pulse(tick - previous)
@@ -221,18 +222,25 @@ export async function browserProof(name, file, folder, reference, playback, full
         previous = tick
       }
       assert.deepEqual(tour, demo.frames, name + " must match the Mac spectator view")
+      // Take over during the first close-up of frost, while the battle is still in progress.
+      if (fullBattle) {
+        await open(demo.file)
+        await pulse(0)
+        await pulse(900)
+      }
+      const closeup = tour.find(frame => frame.tick === 900)
       const camera = () => p.evaluate(() => Array.from(window.battle().slice(30128, 30130)))
       assert.equal((await camera())[1], 1, "the agent still controls the camera")
       await p.keyboard.press("h")
       await pulse(0)
       const hidden = join(path, "hidden")
       mkdirSync(hidden)
-      const image = await capture(p, hidden, previous)
-      assert.notEqual(image.pixels, tour.at(-1).pixels)
+      const image = await capture(p, hidden, 900)
+      assert.notEqual(image.pixels, closeup.pixels)
       assert.equal((await camera())[1], 1)
       await p.mouse.click(500, 52 + 18) // reveal the controls, avoiding the hidden map
       await pulse(0)
-      assert.deepEqual(await capture(p, path, previous), tour.at(-1))
+      assert.deepEqual(await capture(p, path, 900), closeup)
       await p.mouse.click(500, 52 + 18) // refocus on the map
       await pulse(60)
       assert.deepEqual(await camera(), [692 + (427 << 16), 0])

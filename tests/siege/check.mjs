@@ -156,6 +156,7 @@ if (!legion && (!values.live || values.full)) {
 // The surface allocation and checkpoint capacity describe what the
 // renderer owns. The OS footprint is an independent, measured high-water mark.
 function checkMac(mac) {
+  assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
   assert.ok(mac.surfaces >= 2 && mac.surfaces <= 5)
   assert.ok(mac.surface_bytes >= mac.surfaces * 1536 * 864 * 4)
   assert.equal(mac.state_bytes, legion ? 131072 : 65536)
@@ -186,7 +187,6 @@ if (values.live) {
   const mac = JSON.parse(readFileSync(join(dir, "proof.json")))
   assert.equal(mac.ticks, 300)
   assert.equal(mac.frames_committed, 301)
-  assert.equal(mac.frames_committed + mac.busy_retries, mac.refreshes)
   assert.deepEqual(mac.captured_ticks, legion ? [0, 60, 120, 300] : [0, 60, 300])
   const frames = macFrames(dir, mac.captured_ticks)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
@@ -214,7 +214,7 @@ if (values.live) {
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
   assert.equal(replayStats.frames_committed, 601)
-  assert.equal(replayStats.frames_committed + replayStats.busy_retries, replayStats.refreshes)
+  assert.deepEqual(replayStats.captured_ticks, [0, 60, 60.5, 300])
   checkMac(replayStats)
   summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
   if (values.full) {
@@ -225,7 +225,7 @@ if (values.live) {
     const report = JSON.parse(readFileSync(join(end, "proof.json")))
     assert.equal(report.ticks, 3600)
     assert.equal(report.frames_committed, 3601)
-    assert.equal(report.frames_committed + report.busy_retries, report.refreshes)
+    assert.deepEqual(report.captured_ticks, [0, 600, 1800, 3600])
     checkMac(report)
     const frames = macFrames(end, [0, 600, 1800, 3600])
     assert.equal(frames[3].gate, agent.gate)
@@ -237,13 +237,25 @@ if (values.live) {
   if (legion) {
     const path = join(dir, "demo")
     mkdirSync(path)
-    prove("--demo", "--proof", path)
+    if (values.full) {
+      console.log("Following the camera through sunset with 7,201 submitted frames.")
+      prove("--demo", "--smooth", "--proof-agent", path)
+    } else prove("--demo", "--proof", path)
     const report = JSON.parse(readFileSync(join(path, "proof.json")))
-    assert.equal(report.frames_committed, 901)
-    assert.equal(report.ticks, 900)
-    assert.deepEqual(report.captured_ticks, [0, 145, 160, 300, 600, 748, 900])
+    assert.equal(report.frames_committed, values.full ? 7201 : 901)
+    assert.equal(report.ticks, values.full ? 3600 : 900)
+    assert.deepEqual(report.captured_ticks, values.full
+      ? [0, 145, 160, 300, 600, 748, 748.5, 900, 1650, 1950, 2540, 3100, 3159, 3159.5, 3445, 3600]
+      : [0, 145, 160, 300, 600, 748, 900])
     checkMac(report)
     demo = { file: demoPage(), frames: macFrames(path, report.captured_ticks) }
+    if (values.full) {
+      assert.deepEqual(demo.frames.at(-1), summary.mac.campaign.frames.at(-1), "the camera must leave the outcome alone")
+      for (const [i, frame] of demo.frames.entries()) if (!Number.isInteger(frame.tick)) {
+        assert.equal(frame.state, demo.frames[i - 1].state)
+        assert.notEqual(frame.pixels, demo.frames[i - 1].pixels)
+      }
+    }
     summary.mac.demo = { ...report, frames: demo.frames, page_sha256: sha(demo.file) }
   }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }

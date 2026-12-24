@@ -501,7 +501,7 @@ static void load_art(void) {
     [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal or Xcode, it opens behind otherwise.
 #ifdef SIEGE_PROOF
     if (PROVING) {
-        [NSTimer scheduledTimerWithTimeInterval:(full_battle ? 180 : 60) repeats:NO block:^(NSTimer *limit) {
+        [NSTimer scheduledTimerWithTimeInterval:(full_battle ? (smooth ? 300 : 180) : 60) repeats:NO block:^(NSTimer *limit) {
             (void)limit;
             die(@"the proof timed out. Keep the window visible.");
         }];
@@ -528,11 +528,13 @@ static void load_art(void) {
 @end
 
 #ifdef SIEGE_PROOF
-// Plays 300 fixed ticks, with optional half steps, and keeps samples from the submitted pictures. A frame counts once
-// its Core Animation transaction is flushed. That does not establish when, or whether, a panel lit up.
+// Play up to a minute, with optional half steps. A frame counts once its Core Animation
+// transaction is flushed. That does not establish when, or whether, a panel lit up.
 
 static uint64_t lap_start, lap_total[STAGES], proof_start;
-static uint64_t times[STAGES][3601]; // Only the proof app retains samples. One minute plus the opening frame.
+enum { MAX_SAMPLES = 2 * TICK_RATE * 60 + 1 };
+static uint64_t times[STAGES][MAX_SAMPLES]; // Only the proof app retains samples.
+static NSMutableArray<NSNumber *> *captured_ticks;
 static unsigned samples_taken[STAGES];
 static unsigned proof_frames, proof_refreshes, proof_retries;
 
@@ -543,7 +545,7 @@ static void lap(int step) {
     uint64_t now = uptime(), spent = now - lap_start;
     lap_start = now;
     if (step == NONE) return;
-    if (samples_taken[step] >= 3601) die(@"proof sample limit exceeded");
+    if (samples_taken[step] >= MAX_SAMPLES) die(@"proof sample limit exceeded");
     lap_total[step] += spent;
     times[step][samples_taken[step]++] = spent;
 }
@@ -564,16 +566,19 @@ static NSDictionary *distribution(unsigned step) {
 }
 
 static bool recorded(void) {
+    uint32_t t = state[TICK];
     if (demo) {
-        uint32_t t = state[TICK];
-        return !halfway && (t == 0 || t == 145 || t == 160 || t == 300 || t == 600 || t == 748 || t == 900);
+        if (halfway) return t == 748 || t == 3159;
+        // Both scales, from the opening charge through the last moonlit counterattack.
+        return t == 0 || t == 145 || t == 160 || t == 300 || t == 600 || t == 748 || t == 900 ||
+               t == 1650 || t == 1950 || t == 2540 || t == 3100 || t == 3159 || t == 3445 || t == 3600;
     }
-    if (full_battle) return state[TICK] == 0 || state[TICK] == 600 || state[TICK] == 1800 || state[TICK] == 3600;
-    if (halfway) return state[TICK] == 60;
+    if (full_battle) return !halfway && (t == 0 || t == 600 || t == 1800 || t == 3600);
+    if (halfway) return t == 60;
 #ifdef SIEGE_LEGION
-    if (!tape_words && state[TICK] == 120) return true;
+    if (!tape_words && t == 120) return true;
 #endif
-    return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300;
+    return t == 0 || t == 60 || t == 300;
 }
 
 static NSString *proof_file(NSString *type) {
@@ -601,6 +606,8 @@ static void keep(void) {
     save(proof_file(@"bin"), state, sizeof state);
     if (rename(proof_file(@"part").fileSystemRepresentation, proof_file(@"rgba").fileSystemRepresentation))
         die(@"could not name a captured frame");
+    if (!captured_ticks) captured_ticks = [NSMutableArray new];
+    [captured_ticks addObject:@(state[TICK] + (halfway ? 0.5 : 0))];
 }
 
 static void cast(uint32_t power, uint32_t x, uint32_t y) {
@@ -617,14 +624,9 @@ static _Noreturn void finish_proof(uint64_t end) {
     for (unsigned i = PLAY; i < STAGES; i++) steps[names[i - PLAY]] = distribution(i);
     size_t allocated = 0;
     for (unsigned i = 0; i < surface_count; i++) allocated += IOSurfaceGetAllocSize(surfaces[i]);
-    NSArray *samples = full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300];
-#ifdef SIEGE_LEGION
-    if (!full_battle && !tape_words) samples = @[@0, @60, @120, @300];
-    if (demo) samples = @[@0, @145, @160, @300, @600, @748, @900];
-#endif
     NSDictionary *receipt = @{
         @"seed": @(state[1]), @"ticks": @(state[TICK]),
-        @"captured_ticks": samples,
+        @"captured_ticks": captured_ticks,
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -658,7 +660,7 @@ static void prove(void) {
         return;
     }
     if (demo) {
-        if (state[TICK] == 900) finish_proof(end);
+        if (state[TICK] == (full_battle ? 3600 : 900)) finish_proof(end);
         if (!fighting()) die(@"demo stopped unexpectedly");
     } else if (full_battle) {
         if (state[TICK] == 3600) finish_proof(end);
