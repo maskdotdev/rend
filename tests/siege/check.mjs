@@ -4,6 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
+import { gzipSync } from "node:zlib"
 import { build, demoPage, paths, replayPage, run, seedPage } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
@@ -302,7 +303,9 @@ if (values.live) {
     }
     summary.mac.demo = { ...report, frames: demo.frames, page_sha256: sha(demo.file) }
   }
-  summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
+  const transfer = gzipSync(readFileSync(files.web), { level: 9 }).length
+  summary.web = { bytes: statSync(files.web).size, gzip_bytes: transfer, sha256: sha(files.web), browsers: [] }
+  if (legion) assert.ok(transfer < 1024 ** 2, `Legions page is ${transfer} bytes with gzip, over 1 MiB`)
   assert.ok(summary.web.bytes < budget, `Offline page is ${summary.web.bytes} bytes, budget ${budget}`)
   console.log(`Whole Mac app ${bundle} bytes, offline web page ${summary.web.bytes} bytes. Both below ${budget}.`)
   for (const name of ["chromium", "webkit"]) {

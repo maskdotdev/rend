@@ -3,7 +3,9 @@
 // decisions are made here once. The players only have to look up a nibble.
 const SIDE = 16, COLORS = 16, AREA = SIDE * SIDE
 const channel = () => new Int32Array(AREA)
-const energy = (r, g, b) => 3 * r * r + 5 * g * g + 2 * b * b
+// Penalize an error in brightness as well as independent channel errors.
+// The squared terms also work on weighted sums when choosing a split.
+const energy = (r, g, b) => 12 * (r * r + g * g + b * b) + (r + 2 * g + b) ** 2
 const luma = c => (77 * (c & 255) + 150 * (c >> 8 & 255) + 29 * (c >> 16 & 255)) >> 8
 
 // Store only RGB. Each tile has three runs of 16 channel values, in order of
@@ -114,8 +116,13 @@ export function encodeTerrain(pixels, width, height) {
       if (!gain[best]) break
       const values = axes[axis[best]]
       for (let i = 0; i < AREA; i++) if (group[i] === best && values[i] > cut[best]) group[i] = size
-      if (size + 1 < COLORS) { plan(best); plan(size) }
+      plan(best)
+      plan(size)
     }
+    // If a further split could help, the tile already needs approximating.
+    // Fit on even steps so the channel deltas compress better. Leave tiles
+    // with at most 16 colors exact, including odd channel values.
+    const step = size === COLORS && gain.some(value => value > 0) ? 2 : 1
     for (let pass = 0; pass < 10; pass++) {
       for (let i = 0; i < AREA; i++) {
         const k = group[i]
@@ -126,9 +133,10 @@ export function encodeTerrain(pixels, width, height) {
       }
       for (let k = 0; k < size; k++) {
         if (!count[k]) continue
-        pr[k] = Math.round(totalR[k] / count[k])
-        pg[k] = Math.round(totalG[k] / count[k])
-        pb[k] = Math.round(totalB[k] / count[k])
+        const scale = count[k] * step
+        pr[k] = Math.min(255, step * Math.round(totalR[k] / scale))
+        pg[k] = Math.min(255, step * Math.round(totalG[k] / scale))
+        pb[k] = Math.min(255, step * Math.round(totalB[k] / scale))
         totalR[k] = totalG[k] = totalB[k] = count[k] = 0
       }
       let changed = false
@@ -159,7 +167,7 @@ export function encodeTerrain(pixels, width, height) {
         const diff = j => Math.abs(y[i] - luma(pixels[at + j]))
         const activity = diff(x ? -1 : 0) + diff(x + 1 < width ? 1 : 0) +
           diff(row ? -width : 0) + diff(row + 1 < height ? width : 0)
-        weights[i] = activity < 12 ? 4 : activity < 32 ? 3 : activity < 80 ? 2 : 1
+        weights[i] = activity < 16 ? 10 : activity < 32 ? 6 : activity < 80 ? 5 : 4
       }
       fit()
       const tone = i => pr[i] * 3 + pg[i] * 6 + pb[i]

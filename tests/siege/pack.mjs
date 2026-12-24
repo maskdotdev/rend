@@ -18,6 +18,18 @@ test("16-color tiles retain exact colors and never depend on adjacent tiles or p
   assert.throws(() => encodeTerrain(new Uint32Array(256), 16, 16), /opaque/)
 })
 
+test("noisy terrain snaps to two-step colors but a neighboring flat tile keeps its original ink", () => {
+  const pixels = Uint32Array.from({ length: 32 * 16 }, (_, i) => {
+    if (i % 32 >= 16) return 0xff030507
+    const v = i % 16 * 12 + 2 * (i >> 5) + 1
+    return 0xff000000 | v * 0x010101
+  })
+  const tiles = encodeTerrain(pixels, 32, 16)
+  assert.equal(new Set(tiles.subarray(0, 16)).size, 16)
+  for (const ink of tiles.subarray(0, 16)) assert.equal(ink & 0x010101, 0)
+  assert.equal(tiles[48], 0xff030507)
+})
+
 test("pack, read, and repack clipped sprites, long solid rows and two-token colors", () => {
   const pixels = new Uint32Array(1536 * 1888)
   pixels.fill(0xff000000, 0, 1536 * 864)
