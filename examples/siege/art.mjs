@@ -11,8 +11,6 @@ const here = fileURLToPath(new URL(".", import.meta.url))
 const require = createRequire(new URL("../fractara/package.json", import.meta.url))
 const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
 const root = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
-const source = path => loadImage(join(root, "assets/runtime-source", path))
-const client = path => loadImage(join(root, "packages/client/public", path + ".png"))
 const sheet = (w, h) => createCanvas(w, h).getContext("2d")
 
 // The same registration is used for every frame of a weapon swing.
@@ -55,7 +53,7 @@ function sprite(image, width, height, clip = trim(image)) {
 const metals = ["breaker", "ranger", "cinder"]
 const invaders = ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"]
 
-async function loadFighters() {
+async function loadFighters(source) {
   const guard = name => source("structures/citadel-units/" + name + ".webp")
   const fighters = await Promise.all([
     ...metals.map(name => guard(name + "-frame-v2")),
@@ -223,13 +221,17 @@ async function icon(out, tower) {
 
 export async function packArt(out, preview = false) {
   await mkdir(out, { recursive: true })
+  const inputs = []
+  function track(path) { inputs.push(path); return path }
+  const source = path => loadImage(track(join(root, "assets/runtime-source", path)))
+  const client = path => loadImage(track(join(root, "packages/client/public", path + ".png")))
   for (const face of ["cinzel", "fira-sans"]) {
     const font = join(here, "../fractara/node_modules/@fontsource", face, "files", face + "-latin-700-normal.woff2")
-    if (!GlobalFonts.registerFromPath(font, face)) throw new Error("Could not load " + face)
+    if (!GlobalFonts.registerFromPath(track(font), face)) throw new Error("Could not load " + face)
   }
   const c = sheet(1536, 1888)
   const [background, units, banner, fire, ice, tower, skull] = await Promise.all([
-    loadImage(join(here, "assets/emberfall.png")), loadFighters(), client("assets/skill-art/war-banner-v1"),
+    loadImage(track(join(here, "assets/emberfall.png"))), loadFighters(source), client("assets/skill-art/war-banner-v1"),
     client("assets/pet-skill-art/dragon-fire-v1"), client("sprites/items/approved/tidal-core-v1"),
     source("structures/citadel-structures/citadel-core-stone-arch-v2.webp"), client("assets/skill-art/mark-v1"),
   ])
@@ -254,4 +256,5 @@ export async function packArt(out, preview = false) {
   const staged = file + "." + process.pid
   await writeFile(staged, deflateSync(data, { level: 6 }))
   await rename(staged, file)
+  return inputs
 }

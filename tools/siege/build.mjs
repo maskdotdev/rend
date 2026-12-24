@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
-  rmSync, writeFileSync } from "node:fs"
+  rmSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -24,7 +24,7 @@ export function run(command, args) {
 function revision() {
   const hash = createHash("sha256")
   hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
-  for (const file of ["rend", "workspace.blood", "tools/siege/build.mjs", "tools/siege/play.c",
+  for (const file of ["rend", "workspace.blood", "package.lock", "tools/siege/build.mjs", "tools/siege/play.c",
     "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
   for (const dir of ["examples/siege/src", "engine/src"]) {
     for (const name of readdirSync(join(root, dir)).sort()) {
@@ -32,6 +32,33 @@ function revision() {
     }
   }
   return hash.digest("hex").substring(0, 24)
+}
+
+// A warm launch should take only file checks. The art packer records the actual sprites and fonts
+// it used, so a changed sprite also invalidates the bundle. An explicit build always recompiles.
+function visualKey(key, inputs) {
+  const hash = createHash("sha256").update(key).update(process.env.FRACTARA_ROOT ?? "")
+  for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs", "examples/fractara/package-lock.json",
+    "platform/web/siege.html", "platform/web/siege.mjs", "platform/native/macos/siege.m",
+    "platform/native/macos/siege.plist", "tools/build-wasm"]) hash.update(bytes(path))
+  for (const file of inputs) {
+    const { size, mtimeNs } = statSync(file, { bigint: true })
+    hash.update(file + "/" + size + "/" + mtimeNs)
+  }
+  return hash.digest("hex")
+}
+
+function current(key, native, web) {
+  try {
+    const { digest, inputs, targets } = JSON.parse(readFileSync(join(out, "visual.json"), "utf8"))
+    if (!inputs?.length || digest !== visualKey(key, inputs)) return false
+    if ((native && !targets.native) || (web && !targets.web)) return false
+    if (native && !existsSync(join(app, "Contents/MacOS/FractaraSiege"))) return false
+    if (web && !existsSync(page)) return false
+    return true
+  } catch {
+    return false
+  }
 }
 
 function compile(dir) {
@@ -101,16 +128,20 @@ export async function build(target, { proof = false, fresh = false } = {}) {
   const key = revision()
   const cached = join(out, "bin", key, "play")
   if (target === "agent" && !fresh && existsSync(cached)) return { agent: cached }
+  if (!fresh && !proof && (native || web) && (!agent || existsSync(cached)) && current(key, native, web)) {
+    return { ...(native && { native: app }), ...(web && { web: page }), ...(agent && { agent: cached }) }
+  }
   mkdirSync(out, { recursive: true })
   const dir = mkdtempSync(join(out, "build-"))
   try {
     const files = {}
+    let inputs
     if (native || web) {
       if (!existsSync(join(root, "examples/fractara/node_modules/@napi-rs/canvas"))) {
         run("npm", ["ci", "--prefix", "examples/fractara", "--no-audit", "--no-fund"])
       }
       const { packArt } = await import("../../examples/siege/art.mjs")
-      try { await packArt(dir) } catch (error) {
+      try { inputs = await packArt(dir) } catch (error) {
         throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
       }
     }
@@ -119,7 +150,13 @@ export async function build(target, { proof = false, fresh = false } = {}) {
     if (native) files.native = buildMac(dir, false)
     if (native && proof) files.proof = buildMac(dir, true)
     if (web) files.web = buildWeb(dir)
-    if (native || web) renameSync(join(dir, "field.z"), join(out, "field.z"))
+    if (inputs) {
+      renameSync(join(dir, "field.z"), join(out, "field.z"))
+      if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
+      const targets = { native, web }
+      writeFileSync(join(dir, "visual.json"), JSON.stringify({ digest: visualKey(key, inputs), inputs, targets }))
+      renameSync(join(dir, "visual.json"), join(out, "visual.json"))
+    }
     return files
   } finally {
     rmSync(dir, { recursive: true, force: true })
