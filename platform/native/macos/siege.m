@@ -58,6 +58,7 @@ static uint32_t state[STATE_WORDS];
 static uint32_t history[CACHE_WORDS];
 static uint32_t *art;
 static uint32_t art_words;
+static uint32_t seed = FIRST_SEED;
 static uint32_t tape[3 + 2 * 45]; // Version, seed, last tick, then pairs of packed orders.
 static size_t tape_words;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
@@ -372,6 +373,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
         case kVK_ANSI_A: letter = 'a'; break;
         case kVK_ANSI_V: letter = 'v'; break;
         case kVK_ANSI_H: letter = 'h'; break;
+        case kVK_ANSI_D: letter = 'd'; break;
         case kVK_ANSI_F: letter = 'f'; break;
         case kVK_ANSI_Z: letter = 'z'; break;
         case kVK_ANSI_Q: letter = 'q'; break;
@@ -393,6 +395,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case 'a': press(AUTOPILOT); break;
 #ifdef SIEGE_LEGION
     case 'h': press(HUD); break;
+    case 'd': press(DEMO); break;
     case 'v':
         if (aim.x < WIDTH && aim.y < HEIGHT) act(ZOOM, aim);
         else press(ZOOM);
@@ -491,7 +494,7 @@ static void load_art(void) {
     (void)game_thread_enter(); // Registers cleanup only. Its result is undocumented.
     @autoreleasepool { load_art(); }
     if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
-    else must("siege_reset", siege_reset(FIRST_SEED, state, STATE_WORDS));
+    else must("siege_reset", siege_reset(seed, state, STATE_WORDS));
     if (demo) must("siege_event", input(DEMO, (Spot){0, 0}));
     open_menus();
     open_window();
@@ -713,12 +716,22 @@ static bool parse_arguments(int argc, char **argv) {
 
 // The CLI has already checked and replayed the case. The player independently validates the
 // length and lets Blood check every order. It never opens a case file or contacts another process.
-static bool read_recording(int argc, char **argv) {
+static bool read_launch(int argc, char **argv) {
+    bool seeded = false;
     for (int i = 1; i < argc; i++) {
 #ifdef SIEGE_LEGION
         if (!strcmp(argv[i], "--demo")) { demo = true; continue; }
 #endif
         if (!strcmp(argv[i], "--smooth")) { smooth = true; continue; }
+        if (!strcmp(argv[i], "--seed")) {
+            if (seeded || ++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
+            char *end;
+            unsigned long long value = strtoull(argv[i], &end, 10);
+            if (*end || value > UINT32_MAX) return false;
+            seed = (uint32_t)value;
+            seeded = true;
+            continue;
+        }
         if (strcmp(argv[i], "--watch")) continue;
         if (tape_words || ++i >= argc || strlen(argv[i]) > 4 * sizeof tape / 3) return false;
         NSData *data = [[NSData alloc] initWithBase64EncodedString:@(argv[i]) options:0];
@@ -726,7 +739,7 @@ static bool read_recording(int argc, char **argv) {
         [data getBytes:tape length:data.length];
         tape_words = data.length / sizeof *tape;
     }
-    return !(demo && tape_words);
+    return !tape_words || (!demo && !seeded);
 }
 
 int main(int argc, char **argv) {
@@ -735,8 +748,8 @@ int main(int argc, char **argv) {
         started_at = uptime();
         if (!parse_arguments(argc, argv)) return 2;
 #endif
-        if (!read_recording(argc, argv)) {
-            fputs("siege: invalid recording\n", stderr);
+        if (!read_launch(argc, argv)) {
+            fputs("siege: invalid seed or recording\n", stderr);
             return 2;
         }
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];

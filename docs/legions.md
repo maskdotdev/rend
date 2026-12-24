@@ -23,6 +23,7 @@ The first command opens the native player on macOS and the web player elsewhere.
 | V or right-click | Zoom 3× at the pointer. Use the arrow keys to pan. Click the small map to jump to a formation. |
 | H | Hide or restore the controls in combat. A click with them hidden only reveals the controls. |
 | 1, 2, 3 and click | Rally heals defenders. Firestorm breaks phase armor. Frost freezes invaders and doubles damage against them. |
+| D | Watch the commander with a roaming camera from the opening screen. This is also the **Watch demo** button. |
 | A | Turn the agent on or off. In a recording, take over. Casting a spell also takes over. |
 | Z | Rewind five seconds, discard future orders and pause. Repeat to go back further. |
 | R | Start over at the same seed. |
@@ -53,6 +54,14 @@ Give each save a new filename. `search` compares branches starting at tick 600 a
 A sweep plays fresh battles on consecutive seeds. Leave out `--agent` to measure how long each gate survives unattended, or set `--ticks` to stop early. The default is 100 battles starting at seed 1234. Each worker reuses one state. You can compare the checksum across worker counts. The timer includes the worker threads and excludes the optional recording pass.
 
 The result counts gates held, breached and still fighting. It reports minimum, median and maximum gate health. A breach ranks worst, then lower health, earlier breach, more allies lost and fewer enemies slain. The lowest seed breaks ties. Only that seed gets a recording. Rend replays its exact orders and checks the digest before saving.
+
+To start a fresh game on a seed from a sweep, add `--seed` to `native`, `web` or `demo`. On seed 2545, try to beat the commander's 304 HP. Press R to retry on the same seed.
+
+```sh
+./rend siege --legion native --seed 2545
+./rend siege --legion web --seed 2545
+./rend siege demo --seed 2545
+```
 
 
 | Seed 1234 | Outcome | Gate HP | Defeated attackers | Fallen defenders |

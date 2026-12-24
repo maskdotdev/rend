@@ -86,7 +86,7 @@ export function macFrames(folder, samples = [0, 60, 300]) {
   })
 }
 
-export async function browserProof(name, file, folder, reference, playback, fullBattle, demo) {
+export async function browserProof(name, file, folder, reference, playback, fullBattle, demo, seeded) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
   const errors = [], requests = []
@@ -208,6 +208,19 @@ export async function browserProof(name, file, folder, reference, playback, full
       await pulse(97)
       assert.equal((await header())[23], earlier + 1, "keep the prefix, replace future orders with a manual rally")
     }
+    if (seeded) {
+      const path = join(folder, "seed")
+      mkdirSync(path)
+      await open(seeded.file)
+      assert.deepEqual(await capture(p, path, 0), seeded.ready)
+      await p.keyboard.press("a")
+      await pulse(0)
+      await pulse(10)
+      await p.keyboard.press("r")
+      await pulse(0)
+      assert.equal((await header())[1], seeded.seed)
+      assert.deepEqual(await capture(p, path, 0), seeded.ready)
+    }
     const tour = []
     if (demo) {
       const path = join(folder, "demo")
@@ -250,6 +263,15 @@ export async function browserProof(name, file, folder, reference, playback, full
       await spell("2", 768, 432)
       const takeover = await header()
       assert.deepEqual([takeover[22], takeover[10], takeover[11]], [0, 692, 427])
+      await open(file)
+      for (const start of [() => p.keyboard.press("d"), () => p.mouse.click(1350, 795 + 18)]) {
+        await start()
+        await pulse(0)
+        await pulse(300)
+        assert.deepEqual(await capture(p, path, 300), tour.find(frame => frame.tick === 300))
+        await p.keyboard.press("r")
+        await pulse(0)
+      }
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])

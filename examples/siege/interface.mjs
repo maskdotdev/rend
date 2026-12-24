@@ -175,7 +175,7 @@ export function paintInterface(c, images, sprite, legion = false) {
     command(570, 30, "Begin siege")
     label("Hold the gate for 60 seconds", 54, 77, 22, ivory, "left")
     if (legion) zoom(1000, 36)
-    sideButton(1240, 24, "Watch agent", "A")
+    sideButton(1240, 24, legion ? "Watch demo" : "Watch agent", legion ? "D" : "A")
   })
   place(0, 1684, () => {
     edgeShade(132, false)

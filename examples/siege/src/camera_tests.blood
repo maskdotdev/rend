@@ -150,6 +150,8 @@ test "the legion demo uses real agent orders and surrenders its camera to the pl
     assert session_input(KEY_AGENT, 0, 0, mut live) == 1
     assert session_input(KEY_DEMO, 0, 0, mut demo) == 1
     assert session_input(KEY_DEMO, 0, 0, mut demo) == 2
+    let click = legion_world(1234)
+    assert session_input(KEY_PRESS, 1350, 795, mut click) == 1 && click == demo
     for tick in [60u32, 225, 600, 740, 940, 1320, 1944, 2070, 3210, 3600] {
         assert advance_session(tick - live[TICK], 0, 0, 0, mut live) == 1
         assert advance_session(tick - demo[TICK], 0, 0, 0, mut demo) == 1

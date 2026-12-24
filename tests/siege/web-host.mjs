@@ -173,6 +173,25 @@ test("shows the ready army once and then stays idle", async () => {
   assert.deepEqual(p.allocs, [65536, ART_BYTES, 1536 * 864 * 4, 11 * 65536])
 })
 
+test("a standalone game can start at any unsigned seed and refuses ambiguous launches", async () => {
+  for (const seed of ["0", "2545", "4294967295"]) {
+    const p = page()
+    p.canvas.dataset = { seed }
+    await open(p)
+    assert.equal(p.siege.snapshot().state[1], Number(seed))
+    p.siege.destroy()
+  }
+  for (const seed of ["4294967296", "-1", "1.5", "0xfe", "", "1e3"]) {
+    const p = page()
+    p.canvas.dataset = { seed }
+    await assert.rejects(open(p), /seed/)
+    assert.equal(p.allocs.length, 0)
+  }
+  const p = page()
+  p.canvas.dataset = { seed: "42" }
+  await assert.rejects(startSiege(p.canvas, wasm, packed, new Uint8Array(12)), /seed/)
+})
+
 test("rejects bad art and frees the buffers", async () => {
   const bad = {
     short: packet(deflateSync(art.subarray(4))), long: packet(deflateSync(Buffer.concat([art, art]))),

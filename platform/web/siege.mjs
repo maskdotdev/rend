@@ -21,7 +21,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   const CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
-  const SEED = 1234;
+  const seed = canvas.dataset?.seed;
+  if (seed !== undefined && (recording != null || !/^\d+$/.test(seed) || Number(seed) > 0xffffffff)) {
+    throw new Error("invalid siege seed");
+  }
   const OFFSTAGE = 0xffffffff;
   const ARITIES = {
     siege_reset: 3, siege_prepare: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
@@ -36,6 +39,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   if (legion) {
     KEYS.set("v", ZOOM);
     KEYS.set("h", HUD);
+    KEYS.set("d", DEMO);
     ["arrowleft", "arrowright", "arrowup", "arrowdown"].forEach((key, i) => KEYS.set(key, 11 + i));
   }
   const EDITABLE = "input, select, textarea, [contenteditable]"; // these keep every key
@@ -291,7 +295,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
       if (kind === undefined) return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
       event.preventDefault();
-      if (event.repeat && (kind <= ZOOM || kind === HUD)) return;
+      if (event.repeat && (kind <= ZOOM || kind === HUD || kind === DEMO)) return;
       if (kind === ZOOM && aimX !== OFFSTAGE) send(kind, aimX, aimY);
       else send(kind);
     });
@@ -323,7 +327,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     await unpack(compressedArt.subarray(4), new Uint8Array(game.memory.buffer, artAt, artWords * 4), "art");
     compressedArt = null;
     check("siege_prepare", game.siege_prepare(artAt, artWords, 0)); // Canvas displays RGBA.
-    check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));
+    check("siege_reset", game.siege_reset(Number(seed ?? 1234), stateAt, STATE_WORDS));
     if (recording != null) {
       if (!(recording instanceof Uint8Array) || recording.length < 12 || recording.length > 372 || recording.length % 4) {
         throw new Error("invalid replay length");

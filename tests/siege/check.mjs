@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { build, demoPage, paths, replayPage, run } from "../../tools/siege/build.mjs"
+import { build, demoPage, paths, replayPage, run, seedPage } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
@@ -235,6 +235,21 @@ if (values.live) {
     assert.equal(frames[3].state, agentHash, "full native defense must end in the headless agent's exact state")
     summary.mac.campaign = { ...report, frames }
   }
+  let seeded
+  if (values.full) {
+    // Open the same fresh battle a sweep found. There is no tape to supply the seed.
+    const seed = 2545
+    const path = join(dir, "seed")
+    mkdirSync(path)
+    prove("--seed", String(seed), "--proof", path)
+    const report = JSON.parse(readFileSync(join(path, "proof.json")))
+    assert.equal(report.seed, seed)
+    checkMac(report)
+    const [ready] = macFrames(path, [0])
+    assert.notEqual(ready.state, frames[0].state)
+    seeded = { seed, file: seedPage(seed, legion), ready }
+    summary.mac.seeded = { ...report, ready, page_sha256: sha(seeded.file) }
+  }
   let demo
   if (legion) {
     const path = join(dir, "demo")
@@ -263,7 +278,7 @@ if (values.live) {
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
   assert.ok(summary.web.bytes < (legion ? 2 : 2.25) * 1024 ** 2, "offline page exceeded its budget")
   for (const name of ["chromium", "webkit"]) {
-    const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames, demo)
+    const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames, demo, seeded)
     summary.web.browsers.push(result)
     console.log(name + " matched native state and pixels in both battles and branched from the agent.")
   }

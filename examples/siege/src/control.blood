@@ -88,9 +88,10 @@ fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u3
         s[HIDDEN] = 0
         return 1
     }
+    let touring = is_legion(s) && s[DIRECTED] == 1
     let status = user_input(kind, x, y, mut s, cache)
     // The first accepted command (including a manual pan) ends the camera tour.
-    if status == 1 && is_legion(s) { s[DIRECTED] = 0 }
+    if status == 1 && touring { s[DIRECTED] = 0 }
     status
 }
 
@@ -120,7 +121,9 @@ priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
         }
     }
     if s[SESSION_MODE] == 0 {
-        return session_key(if in_box(x, y, 1240, 742, 270, 100) { KEY_AGENT } else { KEY_GO }, mut s, cache)
+        let watch = in_box(x, y, 1240, 742, 270, 100)
+        if watch && is_legion(s) && !is_watching(s) { return begin_demo(0, 0, mut s) }
+        return session_key(if watch { KEY_AGENT } else { KEY_GO }, mut s, cache)
     }
     let running = s[SESSION_MODE] == 1 && s[PHASE] == 0
     if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s, cache) }

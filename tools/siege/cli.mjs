@@ -1,13 +1,13 @@
 import { parseArgs } from "node:util"
-import { build as buildPlayer, demoPage, replayPage, run } from "./build.mjs"
+import { build as buildPlayer, demoPage, replayPage, run, seedPage } from "./build.mjs"
 import { recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
 
   ./rend siege                       Open the Mac and browser players
-  ./rend siege native                Open the Mac player
-  ./rend siege web                   Open the offline browser game
-  ./rend siege demo [--target native|web]   Watch 10,000 fighters and take command
+  ./rend siege native [--seed N]     Open the Mac player
+  ./rend siege web [--seed N]        Open the offline browser game
+  ./rend siege demo [--target native|web] [--seed N]   Watch 10,000 fighters and take command
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -23,7 +23,8 @@ the original 1,000 fighters to 10,000, including sessions, search, sweeps and re
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
-In Legions, V or a right-click zooms at the pointer. Pan with the arrows or click the map.
+In Legions, D starts the camera tour from the opening screen.
+V or a right-click zooms at the pointer. Pan with the arrows or click the map.
 H hides or shows the controls. Clicking with them hidden just brings them back.
 The demo follows the action until you issue a command. H keeps the camera moving.
 Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.
@@ -37,11 +38,12 @@ const input = process.argv.slice(2)
 const flag = input.indexOf("--legion")
 const selected = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
 if (selected) input.splice(flag, 1)
+const defaults = process.platform === "darwin" ? "both" : "web"
+if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
 const legion = selected || demo
 const build = (target, options) => buildPlayer(target, { ...options, legion })
-const defaults = process.platform === "darwin" ? "both" : "web"
 const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command)
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
@@ -60,11 +62,8 @@ try {
   } else {
     let target = command || defaults
     let tape
-    if (demo) {
-      const { values } = parseArgs({ args, options: { target: { type: "string", default: process.platform === "darwin" ? "native" : "web" } } })
-      if (!["web", "native"].includes(values.target)) throw new Error("Usage: ./rend siege demo [--target native|web]")
-      target = values.target
-    } else if (command === "watch") {
+    let seed
+    if (command === "watch") {
       const { positionals, values } = parseArgs({
         args, allowPositionals: true, options: { target: { type: "string", default: defaults } },
       })
@@ -73,17 +72,32 @@ try {
       }
       target = values.target
       tape = recording((await build("agent")).agent, positionals[0], legion)
-    } else if (args.length || !["web", "native", "both"].includes(target)) {
-      throw new Error("See ./rend help siege")
+    } else {
+      const options = { seed: { type: "string" } }
+      if (demo) options.target = { type: "string", default: process.platform === "darwin" ? "native" : "web" }
+      const { values } = parseArgs({ args, options })
+      if (demo) target = values.target
+      if (!["native", "web", "both"].includes(target) || (demo && target === "both")) throw new Error("See ./rend help siege")
+      if (values.seed !== undefined) {
+        if (!/^\d+$/.test(values.seed) || Number(values.seed) > 0xffffffff) throw new Error("--seed must be an integer in 0..4294967295")
+        seed = Number(values.seed)
+      }
     }
     const files = await build(target)
-    if (demo && files.web) files.web = demoPage()
-    if (tape && files.web) files.web = replayPage(tape, legion)
+    const launch = []
+    if (seed !== undefined) {
+      if (files.web) files.web = seedPage(seed, legion, demo)
+      launch.push("--seed", String(seed))
+    } else if (demo && files.web) files.web = demoPage()
+    if (demo) launch.push("--demo")
+    if (tape) {
+      if (files.web) files.web = replayPage(tape, legion)
+      launch.push("--watch", tape.toString("base64"))
+    }
     for (const target of ["web", "native"]) {
       if (!files[target]) continue
       console.log(files[target])
-      if (target === "native" && demo) run("open", ["-n", files.native, "--args", "--demo"])
-      else if (target === "native" && tape) run("open", ["-n", files.native, "--args", "--watch", tape.toString("base64")])
+      if (target === "native" && launch.length) run("open", ["-n", files.native, "--args", ...launch])
       else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
     }
   }

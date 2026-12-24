@@ -117,7 +117,7 @@ function buildMac(dir, proof, { out, name: title, legion }) {
   return path
 }
 
-// The offline variants carry a recording or request the live demo. Both use
+// The offline variants carry a recording or request a seed or demo. All use
 // the unmodified game module, host and art from the regular player.
 function variant(legion, name, attribute) {
   const { out, page } = paths(legion)
@@ -130,6 +130,11 @@ function variant(legion, name, attribute) {
 
 export const replayPage = (tape, legion = false) =>
   variant(legion, "Emberfall Replay", 'data-replay="' + tape.toString("base64") + '"')
+export function seedPage(seed, legion = false, demo = false) {
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) throw new Error("Invalid siege seed")
+  if (demo && !legion) throw new Error("The demo requires Legions")
+  return variant(legion, "Emberfall " + (demo ? "Demo " : "") + seed, `data-seed="${seed}"` + (demo ? " data-demo" : ""))
+}
 export const demoPage = () => variant(true, "Emberfall Demo", "data-demo")
 
 // The session and the offline page run the same portable game. Store it by revision so an
@@ -157,7 +162,7 @@ function buildWeb(dir, wasm, { page, out, legion }) {
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")
-    .replace("smooth motion.", "smooth motion. V or right-click zooms, arrow keys pan and clicking the map refocuses.")
+    .replace("smooth motion.", "smooth motion. Press D to watch the demo or H to hide controls. V or right-click zooms, arrow keys pan and clicking the map refocuses.")
   const html = template.replace(/{{(host|wasm|codeBytes|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
