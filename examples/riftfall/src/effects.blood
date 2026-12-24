@@ -14,6 +14,7 @@ fn strikes(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, sub: u32) {
     if s[DASH] > 0 { dash_ribbon(s, mut p, x, y, part) }
     if s[NOVA] > 0 { lantern_nova(s, mut p, part) }
     if s[SWORD] > 0 { sword_arc(s, mut p, x, y, part) }
+    timing(s, a, mut p, x, y, sub)
 }
 
 // AX/AY is the impact centre for every pattern. The bright rim is the exact radius.
@@ -44,7 +45,10 @@ fn shatter(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, sub: u32) {
 
 priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
     let age = tick_age(s[SWORD], 12, part)
-    let round = s[COMBO] == 3 || s[BLADE_DIR] >= 8
+    let counter = s[COUNTER] > 0
+    let round = counter || s[COMBO] == 3 || s[BLADE_DIR] >= 8
+    let gold = if counter || s[KIT] == 1 { FX_TEAL } else { FX_GOLD }
+    let ember = if counter || s[KIT] == 1 { FX_VIOLET } else { FX_EMBER }
     let eighth = if s[BLADE_DIR] < 8 { s[BLADE_DIR] } else { s[FACING] }
     let aim = eighth.to_i32() * 512
     let back = 1792 - std.num.clamp(age, 0, 1792)
@@ -56,19 +60,19 @@ priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
     let head = start + sign * (span * ease / 1024)
     let tail = start + sign * (span * late / 3072)
     let level = if age < 1536 { 256 } else { (3072 - age) / 6 }
-    let range = reach(s).to_i32()
+    let range = reach(s).to_i32() + (if counter { 40i32 } else { 0i32 })
     let size = range * (768 + ease / 4) / 1024
     let width = size / 4 + if round { 10 } else { 4 }
     let steps: i32 = if round { 48 } else { 26 }
     let cy = y - 20
     if round {
         let shock = range * ease / 1024
-        disc(mut p, x, y, shock, shock * 5 / 8, FX_GOLD, fx_alpha(level / 9))
-        hoop(mut p, x, y, shock, shock * 5 / 8, FX_GOLD, fx_alpha(level * 3 / 4))
-        hoop(mut p, x, y, shock * 7 / 8, shock * 35 / 64, FX_EMBER, fx_alpha(level / 2))
+        disc(mut p, x, y, shock, shock * 5 / 8, gold, fx_alpha(level / 9))
+        hoop(mut p, x, y, shock, shock * 5 / 8, gold, fx_alpha(level * 3 / 4))
+        hoop(mut p, x, y, shock * 7 / 8, shock * 35 / 64, ember, fx_alpha(level / 2))
     }
-    ribbon_arc(mut p, x, cy, tail, head, steps, size + 3, width + 10, FX_EMBER, level * 5 / 8, true)
-    ribbon_arc(mut p, x, cy, tail, head, steps, size, width, FX_GOLD, level * 7 / 8, true)
+    ribbon_arc(mut p, x, cy, tail, head, steps, size + 3, width + 10, ember, level * 5 / 8, true)
+    ribbon_arc(mut p, x, cy, tail, head, steps, size, width, gold, level * 7 / 8, true)
     ribbon_arc(mut p, x, cy, tail, head, steps, size - 1, width * 2 / 5, FX_IVORY, level, true)
 
     let count: u32 = if round { 22 } else { 11 }
@@ -80,13 +84,13 @@ priv fn sword_arc(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
         let far = size - 8 + (ease - mark) / 28 + age / 110 + (n * 7 % 5).to_i32()
         let (ax, ay) = ground_spot(x, cy, turn, far)
         let (bx, by) = ground_spot(x, cy, turn + sign * 60, far + 5 + level / 32)
-        let rgb = if n % 3 == 0 { FX_EMBER } else { FX_GOLD }
+        let rgb = if n % 3 == 0 { ember } else { gold }
         line(mut p, ax, ay + drop, bx, by + drop, rgb, fx_alpha(level))
         rect(mut p, bx - 1, by + drop - 1, 2, 2, FX_IVORY, fx_alpha(level))
     }
 
     let (hx, hy) = ground_spot(x, cy, head, size - 5)
-    halo(mut p, hx, hy, if round { 34 } else { 24 }, FX_GOLD, fx_alpha(level * 5 / 8))
+    halo(mut p, hx, hy, if round { 34 } else { 24 }, gold, fx_alpha(level * 5 / 8))
     let glint = 2 + back / 180
     line(mut p, hx - glint, hy, hx + glint, hy, FX_IVORY, fx_alpha(level))
     line(mut p, hx, hy - glint, hx, hy + glint, FX_IVORY, fx_alpha(level))

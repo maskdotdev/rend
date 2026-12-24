@@ -1,0 +1,207 @@
+namespace riftfall
+
+// Light for perfect dodges, ripostes and freed souls. Everything here is drawn from state alone.
+// Ages are 256 to a tick, turns are 256 to a circle and levels are signed until spark_alpha.
+priv const SPARK_ICE: u32 = 0x9af4ff
+priv const SPARK_WHITE: u32 = 0xf4feff
+priv const SPARK_PRISM: [u32; 3] = [0x52eced, 0xb98cff, 0xf4feff]
+/// Lock bracket radius by KIND.
+priv const SPARK_LOCK: [i32; 5] = [27, 22, 35, 70, 14]
+priv const SPARK_LOCK_RANGE: u32 = 260 * 260
+priv const SPARK_TEXT: u32 = 0 // label style
+/// From the hero's feet up to the lantern.
+priv const SPARK_LANTERN: i32 = 34
+
+fn timing(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, sub: u32) {
+    if s[PERFECT] == 0 && s[RIPOSTE] == 0 && s[COUNTER] == 0 { return }
+    let part = std.num.min(sub, 256).to_i32()
+    if s[RIPOSTE] > 0 { spark_charge(s, mut p, x, y, part) }
+    if s[COUNTER] > 0 { spark_counter(s, mut p, x, y, part) }
+    if s[PERFECT] > 0 { spark_perfect(s, a, mut p, x, y, part) }
+}
+
+fn spirit(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, sub: u32) {
+    if s[u + LIFE] > 0 || s[u + FADE] == 0 || s[u + FADE] > 15 { return }
+    let n = ((u - foe(0)) / (foe(1) - foe(0))).to_u32()
+    let swarm = s[BREACH] > 0
+    if swarm && n % 24 != 0 { return }
+    let t = 256 - spark_left(s[u + FADE], 15, std.num.min(sub, 256).to_i32()) / 15
+    let count: i32 = if swarm { 1 } else if s[u + KIND] == 3 { 7 } else { 3 }
+    let tx = s[HX].to_i32()
+    let ty = floor_y(s[HY]) - SPARK_LANTERN
+    for i in 0..count {
+        // Shards leave one after another, and the last arrives as FADE runs out.
+        let step = std.num.clamp((t - i * 8) * 256 / (256 - (count - 1) * 8), 0, 256)
+        if step == 0 || step == 256 { continue }
+        let (bend, lift) = orbit(((n * 97 + i.to_u32() * 83) % 256).to_i32(), 34)
+        let cx = (x + tx) / 2 + bend
+        let cy = std.num.max(std.num.min(y, ty) - 64 + lift, 110)
+        let past = std.num.max(step - 26, 0)
+        let gx = spark_arc(x, cx, tx, step)
+        let gy = spark_arc(y, cy, ty, step)
+        let level = std.num.min(std.num.min(step * 5, (256 - step) * 8), 230)
+        line(mut p, spark_arc(x, cx, tx, past), spark_arc(y, cy, ty, past), gx, gy, SPARK_ICE, spark_alpha(level / 2))
+        spark_gem(mut p, gx, gy, if step < 200 { 3 } else { 2 }, SPARK_ICE, spark_alpha(level))
+        let welcome = std.num.min(step - 200, (256 - step) * 3)
+        if welcome > 0 && !swarm { halo(mut p, tx, ty, 14, SPARK_ICE, spark_alpha(welcome)) }
+    }
+}
+
+fn before_hero(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
+    if s[HP] == 0 { return }
+    halo(mut p, x, y - 2, 34, 0xffc678, 22)
+    if s[PERFECT] == 0 && s[RIPOSTE] == 0 { return }
+    let whole = (s[TIME] % 65536) * 256
+    let part = std.num.clamp(clock.to_i32() - whole.to_i32(), 0, 256)
+    if s[PERFECT] > 0 { spark_ghost(s, a, mut p, part) }
+    if s[RIPOSTE] > 0 { spark_motes(mut p, x, y, clock, spark_envelope(spark_left(s[RIPOSTE], 90, part), 90)) }
+}
+
+/// The hero's image stays where the dash began and splits into colors as it fades.
+priv fn spark_ghost(s: [u32], a: [u32], mut p: [u32], part: i32) {
+    let level = spark_left(s[PERFECT], 40, part) / 40
+    let left = s[BURST_DIR] >= 3 && s[BURST_DIR] <= 5
+    let ahead: i32 = if left { 5 } else { -5 }
+    let x = s[X0].to_i32() + ahead
+    let y = floor_y(s[Y0])
+    let split = 2 + (256 - level) / 32
+    let ink = level * level / 560
+    halo(mut p, x, y - 40, 48, SPARK_ICE, spark_alpha(level / 4))
+    stamp(a, mut p, 2, x - split, y - 42, left, spark_alpha(ink / 2))
+    stamp(a, mut p, 2, x + split, y - 42, left, spark_alpha(ink / 2))
+    stamp(a, mut p, 2, x, y - 42, left, spark_alpha(ink))
+}
+
+priv fn spark_motes(mut p: [u32], x: i32, y: i32, clock: u32, level: i32) {
+    halo(mut p, x, y - 4, 44, SPARK_ICE, spark_alpha(level / 6))
+    hoop(mut p, x, y, 30, 14, SPARK_ICE, spark_alpha(level / 3))
+    for n in 0..6u32 {
+        let phase = ((clock / 40 + n * 107) % 256).to_i32()
+        let rise = phase / 7
+        let (mx, my) = spark_spot(x, y, n * 43 + clock / 200, 30 - rise / 4)
+        let glow = level * std.num.min(phase, 256 - phase) / 128
+        rect(mut p, mx, my - rise, 2, 2, SPARK_ICE, spark_alpha(glow))
+    }
+}
+
+/// Three shards circle the hero while the next strike is primed.
+priv fn spark_charge(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+    let left = spark_left(s[RIPOSTE], 90, part)
+    let level = spark_envelope(left, 90)
+    let spin = ((90 * 256 - left) / 72).to_u32()
+    let cy = y - SPARK_LANTERN
+    halo(mut p, x, cy, 40, SPARK_ICE, spark_alpha(level / 4))
+    for n in 0..3u32 {
+        let turn = spin + n * 85
+        let rgb = SPARK_PRISM[n.to_u64()]
+        let (gx, gy) = spark_spot(x, cy, turn, 32)
+        let (bx, by) = spark_spot(x, cy, turn + 256 - 18, 32)
+        // Shards dim as they pass behind the hero.
+        let near = level * (gy - cy + 40) / 60
+        line(mut p, bx, by, gx, gy, rgb, spark_alpha(near / 2))
+        spark_gem(mut p, gx, gy, 3, rgb, spark_alpha(near))
+    }
+    if s[BREACH] == 0 { spark_lock(s, mut p, spin, level) }
+}
+
+/// Four slim brackets breathe around the nearest living foe.
+priv fn spark_lock(s: [u32], mut p: [u32], spin: u32, level: i32) {
+    let best: u32 = CAP
+    let near: u32 = SPARK_LOCK_RANGE
+    for n in 0..std.num.min(s[LIMIT], CAP) {
+        let u = foe(n)
+        if s[u + LIFE] == 0 { continue }
+        let gap = metric(s[HX], s[HY], s[u + EX], s[u + EY])
+        if gap < near {
+            near = gap
+            best = n
+        }
+    }
+    if best == CAP { return }
+    let u = foe(best)
+    let x = s[u + EX].to_i32()
+    let y = floor_y(s[u + EY])
+    let wide = SPARK_LOCK[std.num.min(s[u + KIND], 4).to_u64()] + orbit((spin * 5 % 256).to_i32(), 2).1
+    for n in 0..4u32 {
+        let turn = n * 64 + 32
+        let (gx, gy) = spark_spot(x, y, turn, wide + 3)
+        let (ax, ay) = spark_spot(x, y, turn - 13, wide)
+        let (bx, by) = spark_spot(x, y, turn + 13, wide)
+        line(mut p, ax, ay, gx, gy, SPARK_ICE, spark_alpha(level * 5 / 8))
+        line(mut p, gx, gy, bx, by, SPARK_ICE, spark_alpha(level * 5 / 8))
+        spark_gem(mut p, gx, gy, 2, SPARK_ICE, spark_alpha(level * 7 / 8))
+    }
+}
+
+priv fn spark_perfect(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+    let age = 40 * 256 - spark_left(s[PERFECT], 40, part)
+    let back = 256 - std.num.min(age / 18, 256)
+    if back > 0 {
+        let ring = 74 - back * back * 58 / 65536
+        halo(mut p, x, y - SPARK_LANTERN, 56, SPARK_ICE, spark_alpha(back * 3 / 5))
+        hoop(mut p, x, y, ring, ring * 5 / 8, SPARK_PRISM[0], spark_alpha(back * 3 / 4))
+        hoop(mut p, x, y, ring + 2, ring * 5 / 8 + 1, SPARK_PRISM[1], spark_alpha(back / 2))
+        spark_crown(mut p, x, y - 30, 12, 0, ring * 5 / 8, ring, back)
+    }
+    let top = y - 104 - std.num.min(age / 320, 8)
+    label(a, mut p, "Perfect dodge", SPARK_TEXT, std.num.clamp(x, 98, 862), std.num.clamp(top, 120, 400), SPARK_ICE, 0)
+}
+
+/// The riposte breaks outward to the full reach of the blade.
+priv fn spark_counter(s: [u32], mut p: [u32], x: i32, y: i32, part: i32) {
+    let back = spark_left(s[COUNTER], 15, part) / 15
+    let ring = reach(s).to_i32() * (256 - back * back * 5 / 2048) / 256
+    disc(mut p, x, y, ring, ring * 5 / 8, SPARK_ICE, spark_alpha(back / 8))
+    halo(mut p, x, y - SPARK_LANTERN, 48, SPARK_ICE, spark_alpha(back / 3))
+    for n in 0..3u32 {
+        let r = ring - n.to_i32() * 4
+        hoop(mut p, x, y, r, r * 5 / 8, SPARK_PRISM[n.to_u64()], spark_alpha(back * 3 / 4))
+    }
+    spark_crown(mut p, x, y - 20, 18, ((256 - back) / 8).to_u32(), ring * 5 / 8, ring - 4, back)
+}
+
+/// Fine rays in alternating lengths, each tipped with a shard.
+priv fn spark_crown(mut p: [u32], x: i32, y: i32, count: u32, turn: u32, near: i32, far: i32, level: i32) {
+    for n in 0..count {
+        let rgb = SPARK_PRISM[(n % 3).to_u64()]
+        let angle = turn + n * 256 / count
+        let (ax, ay) = spark_spot(x, y, angle, near)
+        let (bx, by) = spark_spot(x, y, angle, far - (n % 2).to_i32() * (far - near) / 3)
+        line(mut p, ax, ay, bx, by, rgb, spark_alpha(level / 2))
+        spark_gem(mut p, bx, by, 2, rgb, spark_alpha(level))
+    }
+}
+
+priv fn spark_gem(mut p: [u32], x: i32, y: i32, size: i32, rgb: u32, alpha: u32) {
+    for row in 0..size * 2 + 1 {
+        let off = row - size
+        let half = size - std.num.max(off, 0 - off)
+        rect(mut p, x - half, y + off, half * 2 + 1, 1, rgb, alpha)
+    }
+    dot(mut p, x, y, SPARK_WHITE, alpha)
+}
+
+/// A point on a ground circle, foreshortened like the floor.
+priv fn spark_spot(x: i32, y: i32, turn: u32, radius: i32) -> (i32, i32) {
+    let (dx, dy) = orbit((turn % 256).to_i32(), radius)
+    (x + dx, y + dy * 5 / 8)
+}
+
+/// One axis of a curve from `a` past `b` to `c`, gathering speed. `step` is 0..256.
+priv fn spark_arc(a: i32, b: i32, c: i32, step: i32) -> i32 {
+    let k = step * (step + 128) / 384
+    let r = 256 - k
+    (a * r * r + b * r * k * 2 + c * k * k) / 65536
+}
+
+/// Time left on a countdown of `total` ticks.
+priv fn spark_left(ticks: u32, total: i32, part: i32) -> i32 {
+    std.num.clamp(ticks.to_i32() * 256 - part, 0, total * 256)
+}
+
+/// Swells over four ticks and fades over the last ten.
+priv fn spark_envelope(left: i32, total: i32) -> i32 {
+    std.num.min(std.num.min((total * 256 - left) / 4, left / 10), 255)
+}
+
+priv fn spark_alpha(level: i32) -> u32 { std.num.clamp(level, 0, 255).to_u32() }

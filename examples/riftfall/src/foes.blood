@@ -66,8 +66,6 @@ priv const ROSTER_SKITTERERS: [u32; 12] = [8, 10, 0, 11, 12, 0, 12, 13, 15, 16, 
 priv const ROSTER_MOTHS: [u32; 12] = [2, 2, 0, 3, 4, 0, 4, 4, 5, 5, 5, 6]
 priv const ROSTER_SENTINELS: [u32; 12] = [0, 0, 0, 1, 1, 0, 1, 2, 2, 2, 3, 4]
 
-/// Leave enough space for a full dodge at the start.
-priv const SWARM_CLEARING: u32 = 130
 /// A tenth of the swarm joins the hunt every 3 seconds. The rest circle until the hero comes near.
 priv const SWARM_COHORTS: u32 = 10
 priv const COHORT_TICKS: u32 = 180
@@ -153,21 +151,20 @@ priv fn deploy_boss(mut s: [u32]) {
     s[BOSS_PHASE] = 0
 }
 
-// Stratified samples of a rectangle look like rows of soldiers. Scatter the
-// brood using two coprime strides. The same stream fills the clearing's
-// missing spots and a little jitter breaks up the repeat.
+// Ten streams spiral out from the Fracture Point. A drifting phase and
+// independent scatter soften the seams without forming a rectangular grid.
+// Each stream spans the full ring so cohort activation comes from all sides.
 priv fn deploy_swarm(mut s: [u32]) {
-    let j = toss(mut s, 10007)
-    for _ in 0..CAP {
-        let x: u32 = 0
-        let y: u32 = 0
-        loop {
-            j += 1
-            x = 87 + (j * 7549 % 10007) * 770 / 10007 + toss(mut s, 17)
-            y = 33 + (j * 5698 % 10007) * 406 / 10007 + toss(mut s, 15)
-            if metric(x, y, s[HX], s[HY]) >= SWARM_CLEARING * SWARM_CLEARING { break }
-        }
-        deploy(mut s, INSECT, x, y)
+    let start = toss(mut s, 256).to_i32()
+    for n in 0..CAP {
+        let arm = (n % 10).to_i32()
+        let span = (n / 10).to_i32()
+        let angle = start + arm * 256 / 10 + span * 3 / 5 + toss(mut s, 21).to_i32() - 10
+        let radius = 132 + span * 98 / 100 + toss(mut s, 15).to_i32() - 7
+        let (x, y) = rend.orbit(angle, radius)
+        let px = clamp_x(480 + x * 163 / 100 + toss(mut s, 21).to_i32() - 10)
+        let py = clamp_y(243 + y * 91 / 100 + toss(mut s, 13).to_i32() - 6)
+        deploy(mut s, INSECT, px, py)
     }
 }
 

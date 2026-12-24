@@ -62,7 +62,11 @@ fn hero(mut s: [u32], keys: u32, pressed: u32, px: u32, py: u32) {
     let moving = sx != 0 || sy != 0
     let heading = blade_compass(sx, sy, s[FACING])
 
-    if (pressed & EVADE) != 0 && s[DASH_CD] == 0 { dash_begin(mut s, heading) }
+    if (pressed & EVADE) != 0 && s[DASH_CD] < 5 { s[QUEUE] = 5 }
+    if s[QUEUE] > 0 && s[DASH_CD] == 0 {
+        s[QUEUE] = 0
+        dash_begin(mut s, heading)
+    }
     if s[DASH] > 0 { dash_step(mut s) } else { hero_run(mut s, moving, heading) }
 
     if (input & (STRIKE | MOUSE)) != 0 && s[SLASH_CD] == 0 {
@@ -111,10 +115,16 @@ fn blade_wait(s: [u32]) -> u32 {
 }
 
 /// Ticks from one dash to the next.
-fn dash_wait(s: [u32]) -> u32 { 72 - std.num.min(16 * blade_stack(s, BLINK), 48) }
+fn dash_wait(s: [u32]) -> u32 {
+    let rest: u32 = if s[KIT] == 1 { 60 } else { 72 }
+    rest - std.num.min(16 * blade_stack(s, BLINK), 48)
+}
 
 /// Reach of an ordinary swing in ground pixels.
-fn reach(s: [u32]) -> u32 { 98 + 22 * blade_stack(s, EDGE) }
+fn reach(s: [u32]) -> u32 {
+    let span: u32 = if s[KIT] == 2 { 116 } else { 98 }
+    span + 22 * blade_stack(s, EDGE)
+}
 
 // Movement
 
@@ -126,6 +136,10 @@ priv fn hero_cooldowns(mut s: [u32]) {
     hero_tick_down(mut s, IFRAME)
     hero_tick_down(mut s, HURT)
     hero_tick_down(mut s, CHAIN)
+    hero_tick_down(mut s, QUEUE)
+    hero_tick_down(mut s, PERFECT)
+    hero_tick_down(mut s, RIPOSTE)
+    hero_tick_down(mut s, COUNTER)
     // A visible swing always keeps its combo number.
     if s[CHAIN] == 0 && s[SWORD] == 0 { s[COMBO] = 0 }
 }
@@ -165,7 +179,29 @@ priv fn hero_shift(mut s: [u32], dir: u32, pace: i32) {
 @inline
 priv fn dash_pace(dir: u32) -> i32 { if dir % 2 == 1 { DASH_SLANT } else { DASH_PACE } }
 
+// A dodge is perfect only if a marked impact would actually hit this spot
+// in the next eight ticks. Do the check before the dash can kill its source.
+priv fn last_moment(s: [u32]) -> bool {
+    if s[IFRAME] > 0 { return false }
+    if flaming(s, s[HX], s[HY], 8) { return true }
+    for i in 0..blade_crowd(s) {
+        let u = foe(i)
+        let left = s[u + WIND]
+        if left == 0 || left > 8 || s[u + LIFE] == 0 { continue }
+        let radius = danger(s, u)
+        if metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius { return true }
+    }
+    false
+}
+
 priv fn dash_begin(mut s: [u32], dir: u32) {
+    if last_moment(s) {
+        s[PERFECT] = 40
+        s[RIPOSTE] = 90
+        s[PARRIES] += 1
+        s[FOCUS] = std.num.min(100, s[FOCUS] + 35)
+        s[CUES] |= SELECT
+    }
     s[X0] = s[HX]
     s[Y0] = s[HY]
     s[BURST_DIR] = dir
@@ -188,9 +224,14 @@ priv fn dash_cut(mut s: [u32], dir: u32) {
     let hy = s[HY].to_i32()
     let ux = blade_dx(dir)
     let uy = blade_dy(dir)
-    // Diagonal signs have squared length 2. Both limits below are scaled to match.
-    let norm = blade_square(ux, uy)
-    let length = dash_pace(dir) * DASH_LASTS.to_i32() * norm
+    // The hero slides along the remaining axis on meeting a wall. Split
+    // the path at the corner and measure each of the two swept capsules.
+    let length = dash_pace(dir) * DASH_LASTS.to_i32()
+    let ex = clamp_x(hx + ux * length).to_i32() - hx
+    let ey = clamp_y(hy + uy * length).to_i32() - hy
+    let diag = std.num.min(blade_size(ex), blade_size(ey))
+    let turn_x = ux * diag
+    let turn_y = uy * diag
     let power = DASH_POWER + 25 * blade_stack(s, TRAIL)
     let hits: u32 = 0
     for i in 0..blade_crowd(s) {
@@ -201,8 +242,10 @@ priv fn dash_cut(mut s: [u32], dir: u32) {
         let wide = DASH_WIDTH + blade_girth(s[u + KIND])
         let along = dx * ux + dy * uy
         let across = dx * uy - dy * ux
-        let ahead = along >= 0 && along <= length + wide && across * across <= wide * wide * norm
-        if !ahead && !blade_within(dx, dy, wide) { continue }
+        let leg = diag > 0 && along >= 0 && along <= 2 * diag && across * across <= 2 * wide * wide
+        let tx = std.num.clamp(dx, std.num.min(turn_x, ex), std.num.max(turn_x, ex))
+        let ty = std.num.clamp(dy, std.num.min(turn_y, ey), std.num.max(turn_y, ey))
+        if !leg && !blade_within(dx, dy, wide) && !blade_within(dx - tx, dy - ty, wide) { continue }
         wound(mut s, u, power, 8)
         hits += 1
     }
@@ -284,7 +327,21 @@ priv fn blade_swing(mut s: [u32], dir: u32) {
         push = push * 2
         arc = BLADE_ROUND
     }
+    let riposte = s[RIPOSTE] > 0 && s[DASH] == 0
+    if riposte {
+        power += 40
+        arc = BLADE_ROUND
+        range_out += 40
+    }
     let hits = blade_sweep(mut s, arc, range_out, power, push)
+    if riposte && hits > 0 {
+        s[COUNTER] = 15
+        s[RIPOSTE] = 0
+        s[HOLD] = 2
+        s[CUES] |= BOOM
+    } else if finisher && hits >= 3 {
+        s[HOLD] = 1
+    }
     if finisher && hits > 0 { blade_shake(mut s, 4) }
     blade_charge(mut s, hits)
 }

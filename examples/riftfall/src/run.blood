@@ -138,7 +138,6 @@ priv fn fade_effects(mut s: [u32]) {
     count_down(HINT, mut s)
     if s[MODE] == PAUSE { return }
     count_down(SHAKE, mut s)
-    count_down(FLASH, mut s)
 }
 
 priv fn mend_hero(amount: u32, mut s: [u32]) {
@@ -318,8 +317,11 @@ priv fn enter_room(mut s: [u32]) {
     quiet_omens(mut s)
     s[HOLD] = 0
     s[SHAKE] = 0
-    s[FLASH] = 0
-    s[ANGER] = 0
+    s[PERFECT] = 0
+    s[RIPOSTE] = 0
+    s[COUNTER] = 0
+    s[BUFFERED] = 0
+    s[QUEUE] = 0
     s[BOSS_MAX] = 0
     s[BOSS_PHASE] = 0
     s[HX] = CENTER_X
@@ -426,13 +428,15 @@ priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u
 priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
     if s[HOLD] > 0 {
         s[HOLD] -= 1
-        // Forget an action pressed during the freeze, so it is still a fresh edge afterwards.
-        s[HELD] = s[HELD] ^ (pressed & (STRIKE | EVADE | FLARE | MOUSE))
+        // Even a tap pressed and released inside the freeze reaches the hero.
+        s[BUFFERED] |= pressed & (STRIKE | EVADE | FLARE | MOUSE)
         return
     }
     s[TIME] += 1
     s[ROUND] += 1
-    hero(mut s, keys, pressed, px, py)
+    let actions = pressed | s[BUFFERED]
+    s[BUFFERED] = 0
+    hero(mut s, keys, actions, px, py)
     monsters(mut s)
     omens(mut s)
     judge_battle(mut s)

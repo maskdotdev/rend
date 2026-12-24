@@ -119,7 +119,14 @@ export async function pack() {
   function add(image, advance = 0) {
     const offset = advance ? push(mask(image)) : next + decoded
     if (!advance) {
-      tiles.push(tile(image))
+      const sprite = tile(image)
+      // Clip the portrait to its diamond once, outside the frame loop.
+      if (index === 44) {
+        for (let y = 0; y < 56; y++) for (let x = 0; x < 56; x++) {
+          if (Math.abs(x - 27.5) + Math.abs(y - 27.5) > 35) sprite.rgba[(y * 56 + x) * 4 + 3] = 0
+        }
+      }
+      tiles.push(sprite)
       decoded += image.width * image.height
     }
     words.set([offset, image.width, image.height, advance], 64 + 4 * index++)

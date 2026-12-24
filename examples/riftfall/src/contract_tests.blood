@@ -400,3 +400,57 @@ test "every reachable menu route matches the live game" {
     let real = RouteHost { state: contract_state(7, CONTRACT_BANK), code: 1, cues: 0 }
     spec.refine_out(space, mut real, .{ name: "menu routes" }, route_project, route_answered)
 }
+
+test "dodging a committed strike grants one counter and remembers a tap during hit stop" {
+    let s = contract_duel(32)
+    let u = foe(0)
+    s[FOCUS] = 0
+    s[u + WIND] = 8
+    s[u + AX] = s[HX]
+    s[u + AY] = s[HY]
+    contract_ticks(1, RIGHT | EVADE, mut s)
+    assert s[PARRIES] == 1 && s[FOCUS] >= 35 && s[RIPOSTE] > 0
+    contract_ticks(7, 0, mut s)
+    let life = s[u + LIFE]
+    contract_ticks(1, STRIKE, mut s)
+    assert s[u + LIFE] + 60 == life && s[HP] == 100
+    assert s[RIPOSTE] == 0 && s[COUNTER] > 0 && s[HOLD] == 2
+    let time = s[TIME]
+    s[FOCUS] = 100
+    contract_press(FLARE, mut s)
+    assert s[TIME] == time && s[FOCUS] == 100
+    contract_ticks(1, 0, mut s)
+    assert s[TIME] == time + 1 && s[FOCUS] == 0 && s[NOVA] > 0
+}
+
+test "a dash near a wall hits the sliding leg" {
+    let s = contract_duel(0)
+    let u = foe(0)
+    s[HX] = 882
+    s[HY] = 45
+    s[u + EX] = 884
+    s[u + EY] = 125
+    s[u + WIND] = 9
+    s[u + AX] = 882
+    s[u + AY] = 45
+    contract_ticks(1, RIGHT | DOWN | EVADE, mut s)
+    assert s[u + LIFE] == 488 && s[PARRIES] == 0
+    contract_ticks(7, 0, mut s)
+    assert s[HX] == 884 && s[HY] == 125
+}
+
+test "a near-ready dodge may be queued up to four ticks" {
+    let s = contract_duel(0)
+    s[DASH_CD] = 5
+    contract_ticks(1, EVADE, mut s)
+    assert s[DASH] == 0
+    contract_ticks(4, 0, mut s)
+    assert s[DASH] == 7
+}
+
+test "every generated seed reproduces the complete world after mixed inputs" {
+    verify.property(seed: 37406, trials: 32) { mut tape =>
+        let seed = tape.draw<u32>()
+        contract_script(seed) == contract_script(seed)
+    }
+}

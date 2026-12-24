@@ -56,6 +56,7 @@ fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
         foe_shadow(s, u, mut p, x.to_i32(), floor_y(y))
     }
     hero_ground(s, mut p, hx, hy, clock)
+    before_hero(s, a, mut p, hx, hy, clock)
     for n in 0..count {
         let u = foe(n)
         if s[u + LIFE] > 0 && (s[u + WIND] > 0 || s[u + EXPLODE] > 0) { hazard(s, u, mut p, part) }
@@ -189,6 +190,8 @@ priv fn hero_actor(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, clock: u32)
     } else if s[IFRAME] > 0 && s[DASH] == 0 && s[IFRAME] / 4 % 2 == 0 {
         // Safe moments glint instead of blinking out, so the hero never vanishes in a crowd.
         bright(a, mut p, pose, cx, cy, left, 0xffebbe, 80)
+    } else if s[KIT] > 0 {
+        cloak(a, mut p, pose, cx, cy, left, s[KIT])
     } else {
         stamp(a, mut p, pose, cx, cy, left, 255)
     }
@@ -290,6 +293,7 @@ priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, cloc
         stamp(a, mut p, id, cx, cy, left, 255)
     }
     if red > 0 || s[u + FADE] > 0 { shatter(s, u, mut p, x, y, sub) }
+    if s[u + FADE] > 0 { spirit(s, u, mut p, x, y, sub) }
     if kind == 2 && !dead && s[u + LIFE] < s[u + VITALS] {
         foe_plate(mut p, x, y - 94, s[u + LIFE], s[u + VITALS])
     }

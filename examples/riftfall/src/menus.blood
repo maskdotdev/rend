@@ -234,7 +234,7 @@ fn menu_armory(s: [u32], a: [u32], mut p: [u32]) {
 
 fn menu_kit(s: [u32], a: [u32], mut p: [u32], i: u32) {
     let names = ["Dawnblade", "Glassfang", "Hearthguard"]
-    let traits = ["Balanced and true", "Fierce but fragile", "Stalwart and sturdy"]
+    let traits = ["Balanced    100 HP", "Swift dodge    85 HP", "Long reach    135 HP"]
     let terms = ["Yours from the start", "Unlocks at 60 shards", "Unlocks at 160 shards"]
     let prices = [0u32, 60u32, 160u32]
     let n = i.to_u64()
@@ -302,6 +302,7 @@ fn menu_guide(a: [u32], mut p: [u32]) {
     label(a, mut p, "Pause", 0, 402, 378, MENU_IVORY, -1)
     menu_key(a, mut p, "M", 538, 378, 28, false)
     label(a, mut p, "Mute", 0, 576, 378, MENU_IVORY, -1)
+    label(a, mut p, "Dodge just before a hit to gain 35 focus and a sweeping counterstrike.", 0, 480, 426, MENU_TEAL, 0)
     menu_choice(a, mut p, "Back", 470, 224, true)
 }
 
@@ -349,6 +350,8 @@ fn menu_report(s: [u32], a: [u32], mut p: [u32]) {
     menu_choice(a, mut p, low, 388, 328, s[HIGHLIGHT] == 1)
     if paused && s[HIGHLIGHT] == 1 {
         label(a, mut p, "Shards from this run will be lost.", 0, 480, 425, MENU_RUBY, 0)
+    } else {
+        label(a, mut p, "V   Save replay", 4, 480, 425, MENU_QUIET, 0)
     }
 }
 

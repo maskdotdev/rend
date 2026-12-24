@@ -72,6 +72,40 @@ fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32,
     }
 }
 
+// The cape and brass have different hues. Change only the red fabric
+// and reuse the knight's cloth animation for every blade. Hero tiles are
+// centered inside the fight bounds, including the apex of a dodge.
+fn cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+    let art = ink_art(a, id)
+    let w = art.w.to_u64()
+    let h = art.h.to_u64()
+    let left = x - art.w.to_i32() / 2
+    let top = y - art.h.to_i32() / 2
+    if left < 0 || top < 0 || left + art.w.to_i32() > 960 || top + art.h.to_i32() > 540 {
+        stamp(a, mut p, id, x, y, flip, 255)
+        return
+    }
+    for j in 0..h {
+        let src = art.at + j * w
+        let dst = (top.to_u64() + j) * 960 + left.to_u64()
+        for i in 0..w {
+            let ink = a[src + i]
+            if ink == 0 { continue }
+            let r = ink & 255
+            let g = (ink >> 8) & 255
+            let b = (ink >> 16) & 255
+            if r > g + 15 && b > g {
+                // Turquoise for Glassfang, royal purple for Hearthguard.
+                let blue = r << 16
+                let cloth = if kit == 1 { blue | ((r * 3 + b) / 4 << 8) | g } else { blue | (g << 8) | ((r + b) / 2) }
+                ink = (ink & 0xff000000) | cloth
+            }
+            let at = if flip { dst + w - 1 - i } else { dst + i }
+            p[at] = ink_over(ink, p[at])
+        }
+    }
+}
+
 // Text
 
 /// Draws one line centered vertically on `y`. `align` is -1 for left, 0 for center, 1 for right.
