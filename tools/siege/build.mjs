@@ -63,7 +63,7 @@ function current(key, { out, app, page }) {
       digest,
       native: targets.native && ["Info.plist", "MacOS/FractaraSiege", "Resources/field.rpk", "Resources/Citadel.icns"]
         .every(file => existsSync(join(app, "Contents", file))),
-      web: targets.web && existsSync(page),
+      web: targets.web && existsSync(page) && existsSync(join(out, "field.rpk")),
     }
   } catch {
     return {}
@@ -154,14 +154,35 @@ function portable(dir, key, fresh, { out }) {
   return cached
 }
 
-function buildWeb(dir, wasm, { page, out, legion }) {
+function webParts(name, dir, wasm) {
   const code = readFileSync(wasm)
-  const parts = {
-    host: text("platform/web/siege.mjs").replace("export ", ""),
+  return {
+    host: text("platform/web/" + name + ".mjs").replace("export ", ""),
     wasm: deflateSync(code, { level: 9 }).toString("base64"),
     codeBytes: code.length,
     art: readFileSync(join(dir, "field.rpk")).toString("base64"),
   }
+}
+
+// This host is only bundled on request. Give agents an exclusive output
+// path and replace the local preview atomically on each interactive run.
+export function drillPage(wasm, tape, { gate, save }) {
+  const { out } = paths(true)
+  const parts = { ...webParts("drill", out, wasm), gate, tape: tape.toString("base64") }
+  const html = text("platform/web/drill.html").replace(/{{(host|wasm|codeBytes|art|tape|gate)}}/g, (_, key) => parts[key])
+  if (save !== undefined) {
+    writeFileSync(save, html, { flag: "wx" })
+    return save
+  }
+  const file = join(out, "Emberfall Drill.html")
+  const staged = file + "." + process.pid
+  writeFileSync(staged, html)
+  renameSync(staged, file)
+  return file
+}
+
+function buildWeb(dir, wasm, { page, out, legion }) {
+  const parts = webParts("siege", dir, wasm)
   let template = text("platform/web/siege.html")
   if (legion) template = template.replace("<canvas ", "<canvas data-legion ")
     .replaceAll("The Siege of Emberfall", "Emberfall Legions")

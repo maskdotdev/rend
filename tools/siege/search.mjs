@@ -208,7 +208,16 @@ function replay(exe, args, legion) {
 // The players take a bounded sequence of little-endian words. Replay the sealed case first so an
 // obsolete result, an impossible command or a damaged file never turns into a plausible-looking show.
 export function recording(exe, file, legion = false) {
-  const { seed, tick, casts } = replay(exe, ["--", file], legion);
+  return encodeTape(replay(exe, ["--", file], legion), legion);
+}
+
+export function drillTape(exe, file) {
+  const game = replay(exe, ["--", file], true);
+  if (game.verdict !== "fighting") throw new Refusal("A drill needs an unfinished Legions recording. Save a playtest before the siege ends.");
+  return encodeTape(game, true);
+}
+
+function encodeTape({ seed, tick, casts }, legion) {
   if (casts.length > 45) throw new Refusal("Too many casts for this player");
   const words = [caseVersion(legion), seed, tick];
   for (const order of casts) {
