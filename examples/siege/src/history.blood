@@ -48,11 +48,16 @@ priv fn history_keep(s: [u32], mut cache: [u32]) {
 
 /// Puts `s` at the last slot up to `until` that fits it. Returns false and changes nothing without one.
 fn history_restore(until: u32, mut s: [u32], cache: [u32]) -> bool {
-    if cache.len() != HISTORY_SLOTS.to_u64() * s.len() { return false }
+    history_from(until, log_at(s), s[SESSION_CASTS].to_u64(), mut s, cache)
+}
+
+/// Match against either a player's orders so far or an entire recording.
+fn history_from(until: u32, first: u64, count: u64, mut s: [u32], cache: [u32]) -> bool {
+    if cache.len() != HISTORY_SLOTS.to_u64() * s.len() || first > s.len() || count > (s.len() - first) / 2 { return false }
     let slot = std.num.min(until / HISTORY_EVERY, HISTORY_SLOTS)
     while slot > 0 {
         let at = (slot - 1).to_u64() * s.len()
-        if history_fits(cache[at..at + s.len()], s, slot * HISTORY_EVERY) {
+        if history_fits(cache[at..at + s.len()], s[SEED], s[first..first + count * 2], slot * HISTORY_EVERY) {
             for i in 0..s.len() { s[i] = cache[at + i] }
             return true
         }
@@ -61,15 +66,16 @@ fn history_restore(until: u32, mut s: [u32], cache: [u32]) -> bool {
     false
 }
 
-/// Whether `old` is how `s` stood on reaching `tick`: the same seed and the same casts before it.
-priv fn history_fits(old: [u32], s: [u32], tick: u32) -> bool {
-    if !session_valid(old) || old[SEED] != s[SEED] || old[TICK] != tick { return false }
-    if old[SESSION_CASTS] > s[SESSION_CASTS] { return false }
-    let end = log_at(s) + old[SESSION_CASTS].to_u64() * 2
+/// Whether `old` is how the battle stood on reaching `tick`: the same seed and the same casts before it.
+priv fn history_fits(old: [u32], seed: u32, orders: [u32], tick: u32) -> bool {
+    if !session_valid(old) || old[SEED] != seed || old[TICK] != tick { return false }
+    let n = old[SESSION_CASTS].to_u64() * 2
+    if n > orders.len() { return false }
+    let first = log_at(old)
     // A rewind to this very tick must not keep a cast made on it.
-    if end > log_at(s) && (old[end - 2] & 0xffff) >= tick { return false }
-    if old[SESSION_CASTS] < s[SESSION_CASTS] && (s[end] & 0xffff) < tick { return false }
-    old[log_at(s)..end] == s[log_at(s)..end]
+    if n > 0 && (old[first + n - 2] & 0xffff) >= tick { return false }
+    if n < orders.len() && (orders[n] & 0xffff) < tick { return false }
+    old[first..first + n] == orders[..n]
 }
 
 @export("siege_tick")

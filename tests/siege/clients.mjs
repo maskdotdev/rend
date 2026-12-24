@@ -252,8 +252,34 @@ export async function browserProof(name, file, folder, reference, playback, full
         previous = tick
       }
       assert.deepEqual(tour, demo.frames, name + " must match the Mac spectator view")
-      // Take over during the first close-up of frost, while the battle is still in progress.
       if (fullBattle) {
+        // The result is its own replay. Seek both ways without losing
+        // the next order, then finish on the original picture.
+        const at = async x => {
+          await p.mouse.click(x, 87 + 18)
+          await pulse(0)
+          return header()
+        }
+        await p.mouse.click(1350, 792 + 18)
+        await pulse(0)
+        assert.equal((await header())[2], 0, "Replay starts over")
+        const half = await at(768)
+        assert.deepEqual([half[2], half[4], half[5]], [1800, campaign[2].gate, campaign[2].kills])
+        await p.keyboard.press("Space")
+        const frost = await at(656)
+        assert.deepEqual([frost[2], frost[20], frost[23]], [120, 2, 0])
+        await p.keyboard.press(".")
+        assert.equal((await header())[23], 1, "the first Frost still fires")
+        const last = await at(888)
+        assert.deepEqual([last[2], last[3], last[23]], [3600, 1, 26])
+        const result = join(folder, "revisit")
+        mkdirSync(result)
+        assert.equal((await capture(p, result, 3600)).pixels, tour.at(-1).pixels)
+        await p.keyboard.press("d")
+        assert.equal((await at(748))[2], 1500)
+        await p.keyboard.press("a")
+        assert.equal((await at(888))[2], 1500, "a live branch has no future orders")
+        // Take over during the first close-up of frost, while the battle is still in progress.
         await open(demo.file)
         await pulse(0)
         await pulse(900)

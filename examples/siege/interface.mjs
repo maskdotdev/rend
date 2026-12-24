@@ -232,6 +232,12 @@ export function paintInterface(c, images, sprite, legion = false) {
     key("T", 28, 30, 24)
     label("ID", 60, 31, 17, blue)
   })
+  if (legion) place(0, 1090, () => {
+    c.beginPath()
+    c.rect(0, 0, 248, 32)
+    c.clip()
+    sideButton(-11, -20, "Replay", "D")
+  })
   const outcomes = [
     ["Battle paused", "Space to resume   ·   Period to step one tick", "#273344"],
     ["Emberfall stands", "You held the gate for a full minute", "#13564b"],

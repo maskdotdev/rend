@@ -48,6 +48,7 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
         if is_legion(s) && !is_watching(s) { map_draw(s, art, mut pixels) }
         if s[PHASE] != 0 || mode == 2 {
             intermission(s[PHASE], cam.scale == 3, art, mut pixels)
+            if is_legion(s) && s[PHASE] != 0 { panel(art, 0, 1090, 248, 32, 1251, 776, mut pixels) }
         } else {
             orders(s, art, selected, aim_x, aim_y, mut pixels)
         }
@@ -92,6 +93,13 @@ priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
     if tracking(s) && s[PHASE] == 0 {
         panel(art, 0, 1024, 192, 60, 936, 21, mut dst)
         number(art, s[TRACKED] - 1, 1104, 35, 916, mut dst)
+    }
+    if replay_available(s) {
+        let first = replay_start(s)
+        let n = replay_casts(s)
+        if n <= WATCH_MAX && replay_end(s) <= DURATION {
+            replay_rail(s, art, replay_end(s), s[first..first + n * 2], mut dst)
+        }
     }
     let hp = s[GATE]
     number(art, gate_percent(hp), 341, 21, 916, mut dst)
@@ -138,4 +146,40 @@ priv fn intermission(phase: u32, close: bool, art: [u32], mut dst: [u32]) {
     panel(art, 26, 1708, 270, 72, 26, 756, mut dst)
     panel(art, if phase == 0 { 0 } else { 396 }, 1816, 396, 72, 570, 762, mut dst)
     panel(art, 792, 1816, 270, 72, 1240, 756, mut dst)
+}
+
+priv fn replay_rail(s: [u32], art: [u32], last: u32, orders: [u32], mut pixels: [u32]) {
+    let gold = army_color(art, 0)
+    let ivory = army_color(art, 3)
+    let dark: u32 = 0xff111111
+    let end = std.num.max(last, 1)
+    let head = RAIL_WIDTH * std.num.min(s[TICK], end) / end
+    // Dark blade, gilt edges, then guard, grip and pommel.
+    let _ = rend.wash(mut pixels, STAGE_W, 644, 82, 245, 11, dark)
+    let _ = rend.wash(mut pixels, STAGE_W, 644, 81, 245, 1, gold)
+    let _ = rend.wash(mut pixels, STAGE_W, 644, 93, 245, 1, gold)
+    let _ = rend.wash(mut pixels, STAGE_W, 642, 81, 2, 13, gold)
+    let _ = rend.wash(mut pixels, STAGE_W, 637, 86, 5, 3, gold)
+    let _ = rend.wash(mut pixels, STAGE_W, 635, 85, 2, 5, ivory)
+    let _ = rend.wash(mut pixels, STAGE_W, 648, 87, 240, 1, 0xff383838)
+    for i in 0i32..6 {
+        let _ = rend.wash(mut pixels, STAGE_W, 889 + i * 2, 82 + i, 2, 1, gold)
+        let _ = rend.wash(mut pixels, STAGE_W, 889 + i * 2, 92 - i, 2, 1, gold)
+    }
+    if head > 0 { let _ = rend.wash(mut pixels, STAGE_W, 648, 86, head, 3, army_color(art, 1)) }
+    // Alternating sides keep near-simultaneous casts distinct.
+    for i in 0..orders.len() / 2 {
+        let word = orders[i * 2]
+        let power = (word >> 16) & 3
+        if power == 0 { continue }
+        let ink = if power == 1 { gold } else if power == 2 { army_color(art, 5) } else { army_color(art, 2) }
+        let x = RAIL_LEFT.to_i32() + (RAIL_WIDTH * std.num.min(word & 65535, end) / end).to_i32()
+        let _ = rend.wash(mut pixels, STAGE_W, x - 1, if i % 2 == 0 { 83 } else { 90 }, 3, 2, ink)
+        let _ = rend.wash(mut pixels, STAGE_W, x, if i % 2 == 0 { 85 } else { 89 }, 1, 1, ink)
+    }
+    let x = (RAIL_LEFT + head).to_i32()
+    let _ = rend.wash(mut pixels, STAGE_W, x - 4, 82, 9, 11, dark)
+    let _ = rend.wash(mut pixels, STAGE_W, x - 3, 83, 7, 9, gold)
+    let _ = rend.wash(mut pixels, STAGE_W, x - 2, 84, 5, 7, ivory)
+    let _ = rend.wash(mut pixels, STAGE_W, x, 85, 1, 5, dark)
 }

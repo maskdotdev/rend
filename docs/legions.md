@@ -24,7 +24,8 @@ The first command opens the native player on macOS and the web player elsewhere.
 | T | Follow the living fighter nearest the pointer. The **Track** button follows the fighter nearest the center. Press **T** again to return. |
 | H | Hide or restore the controls in combat. A click with them hidden only reveals the controls. |
 | 1, 2, 3 and click | Rally heals defenders. Firestorm breaks phase armor. Frost freezes invaders and doubles damage against them. |
-| D | Watch the commander with a roaming camera from the opening screen. This is also the **Watch demo** button. |
+| D | On the opening screen, watch the commander with a roaming camera. At the result, replay the battle you just fought. |
+| Click the clock | At the result or in a replay, jump to a moment and keep the recorded orders. Colored marks on the blade show the casts. |
 | A | Turn the agent on or off. In a recording, take over. Casting a spell also takes over. |
 | Z | Rewind five seconds, discard future orders and pause. Repeat to go back further. |
 | R | Start over at the same seed. |
@@ -33,6 +34,8 @@ The first command opens the native player on macOS and the web player elsewhere.
 Moving the camera in the demo ends its automatic tour. The commander keeps fighting. **H** leaves the tour running. When you take over a replay, the camera can be anywhere. Blood converts the pointer to world coordinates before it records your cast.
 
 Try **T** on an archer. The outline marks your fighter, the bar shows health and a dotted path leads to the target during a swing. Pause and tap **.** to see the attack develop. The number at the top matches the zero-based ID in the agent's roster. A fallen fighter leaves a marker until reinforcements take that slot. Rewinding follows the same slot back in time. Pan, zoom or use the map to leave tracking.
+
+Try clicking halfway along the sword under the clock after a victory. The battle resumes at 30 seconds and every later order still fires. A defeat uses the actual time the gate fell. Pause and click again to inspect a different moment. **A** hands you control from there. **Z** instead rewinds five seconds and discards the later orders. [Seeking](../examples/siege/src/watch.blood) reuses the existing five-second checkpoints only when the seed and every earlier order match.
 
 Build both offline players on a Mac with `./rend siege --legion build --target both`. Look under `.rend/siege/legion/` for `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
 

@@ -23,8 +23,10 @@ the original 1,000 fighters to 10,000, including sessions, search, sweeps and re
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
-In Legions, D starts the camera tour from the opening screen.
+In Legions, D starts the tour at the opening screen or replays your finished battle.
+Click the clock on the result screen or during a replay to jump to a moment.
 V or a right-click zooms at the pointer. Pan with the arrows or click the map.
+T follows the nearest fighter under the pointer. Press T again to stop following.
 H hides or shows the controls. Clicking with them hidden just brings them back.
 The demo follows the action until you issue a command. H keeps the camera moving.
 Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.

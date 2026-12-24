@@ -1,0 +1,74 @@
+namespace siege
+
+priv fn gallery_cache() -> Vec<u32> {
+    let cache = Vec.with_capacity<u32>(11 * LEGION_WORDS)
+    for _ in 0..11 * LEGION_WORDS { cache.push(0) }
+    cache
+}
+
+@tag("campaign")
+test "clicking the result clock reuses the real battle and preserves the future" {
+    let s = legion_world(1234)
+    let memory = gallery_cache()
+    assert cached_input(KEY_DEMO, 0, 0, mut s, mut memory) == 1
+    assert cached_play(3600, mut s, mut memory) == 1
+    let result = s.clone()
+    assert result[PHASE] == 1 && result[SESSION_CASTS] == 26
+    assert cached_input(KEY_PRESS, 768, 87, mut s, mut memory) == 1
+    assert s[TICK] == 1800 && is_watching(s) && s[DIRECTED] == 0 && s[SESSION_AUTO] == 0
+    let other = result.clone()
+    assert session_input(KEY_DEMO, 0, 0, mut other) == 1
+    assert other[TICK] == 0 && is_watching(other) && other[SESSION_MODE] == 1
+    assert advance_session(1800, 0, 0, 0, mut other) == 1
+    assert s == other
+    assert cached_input(KEY_PAUSE, 0, 0, mut s, mut memory) == 1
+    assert cached_input(KEY_PRESS, 656, 87, mut s, mut memory) == 1
+    assert s[TICK] == 120 && s[SESSION_MODE] == 2 && s[SESSION_CASTS] == 0
+    assert cached_input(KEY_STEP, 0, 0, mut s, mut memory) == 1
+    assert s[TICK] == 121 && s[SESSION_CASTS] == 1
+    assert cached_input(KEY_PRESS, 865, 87, mut s, mut memory) == 1
+    assert s[TICK] == 3255 && s[SESSION_MODE] == 2
+    assert cached_input(KEY_GO, 0, 0, mut s, mut memory) == 1
+    assert cached_play(345, mut s, mut memory) == 1
+    assert tape_same(s, result) && !is_watching(s)
+    assert cached_input(KEY_PRESS, 1333, 792, mut s, mut memory) == 1
+    assert s[TICK] == 0 && is_watching(s)
+}
+
+@tag("campaign")
+test "a breach has a shorter timeline and no invented orders" {
+    let s = legion_world(1234)
+    assert advance_session(3600, 0, 0, 0, mut s) == 1
+    assert s[TICK] == 3108 && s[PHASE] == 2
+    let defeat = s.clone()
+    assert session_input(KEY_PRESS, 768, 87, mut s) == 1
+    assert s[TICK] == 1554 && is_watching(s) && s[SESSION_CASTS] == 0
+    assert session_input(KEY_PRESS, 900, 87, mut s) == 1
+    assert s == defeat
+    s[SESSION_CASTS] = 46
+    let broken = s.clone()
+    assert session_input(KEY_DEMO, 0, 0, mut s) == 0
+    assert s == broken
+}
+
+@tag("campaign")
+test "a borrowed checkpoint must match earlier orders even when seeking forward" {
+    let s = legion_world(1234)
+    let cache = gallery_cache()
+    assert cached_input(KEY_AGENT, 0, 0, mut s, mut cache) == 1
+    assert cached_play(900, mut s, mut cache) == 1
+    let tape: [u32; 7] = [2, 1234, 900, 65536 + 120, 680 + 432 * 65536, 2 * 65536 + 500, 900 + 370 * 65536]
+    assert watch_begin(tape, mut s) == 1
+    assert session_input(KEY_GO, 0, 0, mut s) == 1
+    let direct = s.clone()
+    assert advance_session(675, 0, 0, 0, mut direct) == 1
+    assert cached_input(KEY_PRESS, 828, 87, mut s, mut cache) == 1
+    assert s == direct
+    assert cached_input(KEY_PRESS, 647, 87, mut s, mut cache) == 1
+    assert cached_input(KEY_ZOOM, 0, 0, mut s, mut cache) == 1
+    assert cached_input(KEY_PRESS, 828, 87, mut s, mut cache) == 1
+    assert camera(s).scale == 3
+    assert cached_input(KEY_AGENT, 0, 0, mut s, mut cache) == 1 && !is_watching(s)
+    let hand = s.clone()
+    assert cached_input(KEY_PRESS, 888, 87, mut s, mut cache) == 2 && hand == s
+}

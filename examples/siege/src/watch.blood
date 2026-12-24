@@ -2,7 +2,7 @@ namespace siege
 
 // Watch a recorded battle in real time, then pause it, rewind it or take over.
 //
-// A recording is [1, seed, last tick], then two words for each cast, packed as in SESSION_LOG. The tape
+// A recording is [format, seed, last tick], then two words for each cast, packed as in SESSION_LOG. The tape
 // is a copy in the spare header words. `advance_session` plays it, and the session's own log says how
 // far it got: nothing else casts while it plays. A cast is made just before its tick passes, so how the
 // host groups ticks changes nothing. On the last tick the battle takes that tick's casts and pauses.
@@ -27,10 +27,14 @@ fn watch_begin(r: [u32], mut s: [u32]) -> u32 {
     if !watch_sound(r) { return 0 }
     let format = if is_legion(s) { LEGION_VERSION } else { WATCH_FORMAT }
     if r[0] != format || begin_session(r[1], mut s) != 1 { return 0 }
+    watch_attach(r, mut s)
+    1
+}
+
+priv fn watch_attach(r: [u32], mut s: [u32]) {
     s[WATCH_END] = r[2] + 1
     s[WATCH_CASTS] = ((r.len() - 3) / 2).to_u32()
     for i in 3..r.len() { s[WATCH_TAPE + i - 3] = r[i] }
-    1
 }
 
 /// Whether a tape is loaded, also while ready, paused or stopped at its end.
@@ -93,4 +97,61 @@ priv fn watch_cast(mut s: [u32]) {
         if (s[at] & 0xffff) != s[TICK] { return }
         if session_cast(s[at] >> 16, place & 0xffff, place >> 16, mut s) != 1 { return }
     }
+}
+
+// A finished game already carries every accepted order. Its result screen
+// and a loaded replay use the same timeline. Only an explicit takeover or
+// a rewind discards the future. No additional history is allocated.
+const RAIL_LEFT: u32 = 648
+const RAIL_WIDTH: u32 = 240
+
+fn replay_available(s: [u32]) -> bool {
+    is_legion(s) && s[SESSION_MODE] != 0 && (s[PHASE] != 0 || is_watching(s))
+}
+
+fn replay_end(s: [u32]) -> u32 {
+    if is_watching(s) { s[WATCH_END] - 1 } else { s[TICK] }
+}
+
+fn replay_start(s: [u32]) -> u64 {
+    if is_watching(s) { WATCH_TAPE } else { log_at(s) }
+}
+
+fn replay_casts(s: [u32]) -> u64 {
+    if is_watching(s) { s[WATCH_CASTS].to_u64() } else { s[SESSION_CASTS].to_u64() }
+}
+
+fn replay_jump(x: u32, mut s: [u32], cache: [u32]) -> u32 {
+    if !replay_available(s) { return 2 }
+    let last = replay_end(s)
+    let count = replay_casts(s)
+    if last > DURATION || count > WATCH_MAX { return 0 }
+    let at = std.num.clamp(x, RAIL_LEFT, RAIL_LEFT + RAIL_WIDTH) - RAIL_LEFT
+    let until = (at * last + RAIL_WIDTH / 2) / RAIL_WIDTH
+    let first = replay_start(s)
+    let tape: [u32; 93] = [0; 93]
+    tape[0] = LEGION_VERSION
+    tape[1] = s[SEED]
+    tape[2] = last
+    for i in 0..count * 2 { tape[3 + i] = s[first + i] }
+    let n = 3 + count * 2
+    if !watch_sound(tape[..n]) { return 0 }
+
+    let focus = s[CAMERA]
+    let tracked = s[TRACKED]
+    let spell = s[SESSION_SPELL]
+    let mode: u32 = if s[PHASE] != 0 { 1 } else { s[SESSION_MODE] }
+    // A slot may come from the original performance, a different replay
+    // with the same opening moves or an earlier trip around this timeline.
+    if history_from(until, first, count, mut s, cache) { watch_clear(mut s) }
+    else { begin_session(tape[1], mut s) }
+    watch_attach(tape[..n], mut s)
+    s[SESSION_MODE] = mode
+    s[SESSION_AUTO] = 0
+    s[SESSION_SPELL] = spell
+    s[DIRECTED] = 0
+    s[CAMERA] = focus
+    s[TRACKED] = tracked
+    s[HIDDEN] = 0
+    advance_session(until - s[TICK], 0, 0, 0, mut s)
 }

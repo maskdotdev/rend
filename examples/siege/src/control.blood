@@ -74,7 +74,10 @@ fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 { session_dispa
 /// `session_input` with a cache from history.blood, or an empty one. Only the speed of a rewind differs.
 fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if !session_valid(s) { return 0 }
-    if kind == KEY_DEMO { return begin_demo(x, y, mut s) }
+    if kind == KEY_DEMO {
+        if is_legion(s) && s[PHASE] != 0 && x == 0 && y == 0 { return replay_jump(RAIL_LEFT, mut s, cache) }
+        return begin_demo(x, y, mut s)
+    }
     // Framing a screenshot leaves the camera tour, combat and recording
     // alone. A press with no controls visible can only bring them back.
     if kind == KEY_HUD {
@@ -113,6 +116,9 @@ priv fn session_valid(s: [u32]) -> bool {
 priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if is_legion(s) {
         let ready = s[SESSION_MODE] == 0
+        if replay_available(s) && in_box(x, y, 628, 9, 280, 91) {
+            return replay_jump(x, mut s, cache)
+        }
         if !ready && s[PHASE] == 0 && !is_watching(s) && in_box(x, y, MAP_LEFT, MAP_TOP, MAP_WIDTH, MAP_HEIGHT) {
             return map_focus(x, y, mut s)
         }
@@ -130,6 +136,7 @@ priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     let running = s[SESSION_MODE] == 1 && s[PHASE] == 0
     if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s, cache) }
     if in_box(x, y, 1240, 742, 270, 100) {
+        if is_legion(s) && s[PHASE] != 0 { return replay_jump(RAIL_LEFT, mut s, cache) }
         return session_key(if running || is_watching(s) { KEY_AGENT } else { KEY_RESET }, mut s, cache)
     }
     if running {
