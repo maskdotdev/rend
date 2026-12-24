@@ -27,6 +27,8 @@ ENV = dict(os.environ, LC_ALL="C", MallocSpaceEfficient="1", MallocMaxMagazines=
 # The public launcher has to set the allocator options for the game itself.
 SHELL_ENV = {k: v for k, v in ENV.items() if k not in ("MallocSpaceEfficient", "MallocMaxMagazines")}
 END = b"\033[?2026l"
+LEAVE = (b"\033\\\033_Gq=2,m=0;\033\\\033_Ga=d,d=I,i=1,q=2\033\\"
+         + END + b"\033[<u\033[?1004l\033[?25h\033[?1049l")
 PAYLOAD = re.compile(rb"\033_G([^;]+);([a-zA-Z0-9+/=]+)\033\\")
 
 
@@ -149,10 +151,27 @@ def receive(child, master, title, interrupt):
     return dict(frames=count, differentImages=len(photos), wireBytes=transferred)
 
 
-def interrupt_write(child, master):
-    # On Darwin the first compressed title exceeds the PTY queue. Keep it full during shutdown.
-    require(select.select([master], [], [], 3)[0], "no title bytes to interrupt")
-    time.sleep(0.08)
+def interrupt_write(child, master, held):
+    # Do not signal the shell or the mode switch. Wait for bytes from an actual image.
+    pending = bytearray()
+    deadline = time.monotonic() + 5
+
+    def until(marker, size):
+        while marker not in pending:
+            require(time.monotonic() < deadline and select.select([master], [], [], 1)[0], "missing image bytes")
+            block = os.read(master, size)
+            require(block, "PTY closed before the interruption")
+            pending.extend(block)
+        del pending[:pending.index(marker) + len(marker)]
+
+    if held:
+        until(END, 65536)
+        os.write(master, b"\033[32;1:1u")  # A press with no release. Player.save must cancel it.
+        for _ in range(5):
+            until(END, 65536)
+    until(b"\033_Ga=T,", 128)
+    # On Darwin a compressed picture exceeds the PTY queue. Keep it full during shutdown.
+    time.sleep(0.06)
     child.send_signal(signal.SIGTERM)
     child.wait(timeout=2)
     tail = bytearray()
@@ -161,33 +180,39 @@ def interrupt_write(child, master):
         if not block:
             break
         tail.extend(block)
-    require(b"\033[?1049l" in tail, "partial write left the alternate screen active")
+    require(tail.endswith(LEAVE), "partial image, keyboard, cursor or screen left unrestored")
 
 
 def terminal(launcher, out, title, interrupt=None):
     log = out / "play.time"
-    # With no time(1) parent, a login shell can claim the PTY and revoke it on exit.
-    # Signal the game directly in that case so we can still inspect the terminal modes.
-    cmd = [launcher.with_name("Sunskip"), "--play"] if interrupt else timed(log, launcher)
+    cmd = [launcher] if interrupt else timed(log, launcher)
     master, slave = pty.openpty()
     try:
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 110, 1100, 660))
         before = settings(slave)
+        # A session leader running /bin/sh can acquire the PTY and block in the kernel on exit
+        # until the master drains. The interrupt tests signal the exec'd game directly.
         child = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                                 env=dict(SHELL_ENV, TERM="xterm-ghostty"), start_new_session=True)
+                                 env=dict(SHELL_ENV, TERM="xterm-ghostty"), start_new_session=not interrupt)
         try:
-            if interrupt == "blocked":
-                interrupt_write(child, master)
+            if interrupt in ("blocked", "held"):
+                interrupt_write(child, master, interrupt == "held")
             else:
                 result = receive(child, master, title, interrupt)
+            child.wait(timeout=2)
             info = child.stderr.read().decode().strip()
-            require(child.wait(timeout=2) == 0, f"terminal run failed. {info}")
+            require(child.returncode == 0, f"terminal run failed. {info}")
             if interrupt == "blocked":
                 require(info.startswith("Sunskip  frames=0 "), f"expected interruption during the title. {info}")
+            if interrupt == "held":
+                require(re.search(r"tick=[1-9]\d* score=0 best=0 phase=1$", info), f"missed the held press. {info}")
             require(settings(slave) == before, "terminal settings changed on exit")
         finally:
             if child.poll() is None:
-                os.killpg(child.pid, signal.SIGKILL)
+                if interrupt:
+                    child.kill()
+                else:
+                    os.killpg(child.pid, signal.SIGKILL)
                 child.wait()
             child.stderr.close()
     finally:
@@ -376,6 +401,7 @@ def main():
     report["pairs"] = jump_pairs(tmp, out, assets, launcher, args.pairs)
     report["replay"], title = replay(tmp, out, [launcher, "--replay"], "replay")
     terminal(launcher, out, title, interrupt="blocked")
+    terminal(launcher, out, title, interrupt="held")
     terminal(launcher, out, title, interrupt="after")
     report["pty"] = terminal(launcher, out, title)
     if args.metal:

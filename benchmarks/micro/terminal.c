@@ -58,11 +58,12 @@ static bool wait_tty(bool writing, uint64_t until) {
 static bool write_all(const char *bytes, size_t count, uint64_t patience) {
     uint64_t until = now_ns() + patience;
     while (count) {
+        if (active && stopping) return false;
         ssize_t sent = write(tty, bytes, count);
         if (sent > 0) bytes += sent, count -= (size_t)sent;
         else if (sent < 0 && errno != EAGAIN && errno != EINTR) return false;
-        else wait_tty(true, until);
-        if (count && ((active && stopping) || now_ns() >= until)) return false;
+        else if (!stopping || !active) wait_tty(true, until);
+        if (count && now_ns() >= until) return false;
     }
     return true;
 }
@@ -70,7 +71,7 @@ static bool write_all(const char *bytes, size_t count, uint64_t patience) {
 void term_end(void) {
     if (!active) return;
     active = 0;
-    if (lost) tcflush(tty, TCOFLUSH);
+    if (lost || stopping) tcflush(tty, TCOFLUSH);
     write_all(leave, sizeof leave - 1, 250 * MS);
     tcflush(tty, TCIFLUSH); // Keys meant for the game must not reach the shell.
     tcsetattr(tty, TCSANOW, &old_mode);
