@@ -51,6 +51,15 @@ export async function interactive(saveTo, legion = false) {
     const mark = { name: "line" }
     await ask("mark", mark)
     const [x, y] = base.crowds.beasts.reduce((a, b) => a[2] > b[2] ? a : b)
+    // Try one identical branch with both reply shapes on every roster.
+    const fire = { action: "fire", x, y }
+    const full = [await ask("restore", mark), await ask("cast", fire), await ask("advance", { ticks: 1 })]
+    const scores = [await ask("restore", { ...mark, survey: false }), await ask("cast", { ...fire, survey: false }),
+      await ask("advance", { ticks: 1, survey: false })]
+    assert.deepEqual(scores, full.map(({ living, crowds, ...rest }) => rest))
+    const { op, advanced, ...expected } = full[2]
+    assert.deepEqual(await ask("observe"), { op: "observe", ...expected })
+
     const restore = [], cast = [], advance = [], observe = []
     // Try different fire placements from the same decision, with five warmups.
     for (let i = -5; i < 200; ++i) {

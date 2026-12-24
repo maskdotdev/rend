@@ -43,6 +43,9 @@ Drill starts at 1 HP by default. Use --gate to zoom in on a custom case.
 With --save, demo, drill and showcase write a new file and print JSON without opening a window.
 The smaller ZIP needs Python 3 with zopfli at build time.
 
+Session replies include suggested targets. Add "survey":false to skip them for one request.
+For thousands of choices, use the shared native buffers in examples/siege/batch.py. See docs/batch.md.
+
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
 Sweep plays consecutive seeds and saves the hardest one. Search forks a single battle.
