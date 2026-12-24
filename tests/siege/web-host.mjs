@@ -145,6 +145,25 @@ function page() {
 
 const open = async (p) => (p.siege = await startSiege(p.canvas, wasm, packed))
 
+test("the first canvas request includes the CPU hint unless ?canvas=auto is set", async () => {
+  for (const [search, expected] of [
+    ["", { alpha: false, willReadFrequently: true }],
+    ["?canvas=auto", { alpha: false }],
+  ]) {
+    const p = page(), requests = []
+    p.window.location = { search }
+    const create = p.canvas.getContext
+    p.canvas.getContext = (kind, options) => {
+      requests.push([kind, options])
+      return create(kind, options)
+    }
+    const game = await open(p)
+    assert.deepEqual(requests, [["2d", expected]])
+    assert.equal(p.puts, 1)
+    game.destroy()
+  }
+})
+
 test("the offline page expands only the declared module before starting the game", async () => {
   const code = deflateSync(wasm, { level: 9 })
   const p = page()

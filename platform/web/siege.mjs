@@ -59,7 +59,11 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
 
   // Memory
 
-  const context = canvas.getContext("2d", { alpha: false });
+  // Blood already paints the entire image in Wasm. Request a CPU-friendly backing
+  // store on the first call. Use ?canvas=auto to measure the browser's default.
+  const options = { alpha: false };
+  if (new URLSearchParams(window.location?.search).get("canvas") !== "auto") options.willReadFrequently = true;
+  const context = canvas.getContext("2d", options);
   if (!context) throw new Error("this browser cannot draw to the canvas");
   const streamed = typeof field.readInto === "function";
   if ((!streamed || codeBytes !== undefined) && typeof DecompressionStream === "undefined") {
