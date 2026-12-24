@@ -33,6 +33,7 @@ fn valid_battle(s: [u32]) -> bool {
 }
 
 @inline
+@overflow(trap)
 fn soldier(i: u64) -> u64 { FIRST_UNIT + i * LEGION_STRIDE }
 @inline
 fn lx(p: u32) -> i32 { ((p & 65535) >> 5).to_i32() }
@@ -110,6 +111,7 @@ priv const L_WIDTH: u64 = 96
 priv const L_SIDE: u64 = 4032
 
 @inline(always)
+@overflow(trap)
 priv fn legion_cell(p: u32) -> u64 {
     ((p >> 25) - 6).to_u64() * L_WIDTH + ((p & 65535) >> 9).to_u64()
 }
