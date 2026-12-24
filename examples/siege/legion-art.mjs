@@ -1,7 +1,10 @@
+import { spellArt } from "./spell-art.mjs"
+
 // Bake two levels of detail into the usual four rows of 30 cells. The first
 // row keeps the original five poses for each champion. The other three hold
 // 72 small combat poses, 16 frames of silk and two small pools of light.
 export function paintLegions(c, sheet) {
+  spellArt(c)
   const cell = (index, paint) => {
     c.save()
     c.translate(index % 30 * 32, 864 + Math.floor(index / 30) * 32)

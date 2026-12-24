@@ -43,7 +43,7 @@ function revision() {
 function visualKey(key, inputs) {
   const hash = createHash("sha256").update(key).update(process.env.FRACTARA_ROOT ?? "")
   for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs",
-    "examples/siege/pack.mjs", "examples/siege/terrain.mjs", "examples/siege/legion-art.mjs",
+    "examples/siege/pack.mjs", "examples/siege/terrain.mjs", "examples/siege/legion-art.mjs", "examples/siege/spell-art.mjs",
     "examples/fractara/package-lock.json",
     "platform/web/siege.html", "platform/web/siege.mjs", "platform/native/macos/siege.m",
     "platform/native/macos/siege.plist"]) hash.update(bytes(path))

@@ -93,16 +93,19 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
     let torch = high + low
     let rally = light_spell(s, RALLY_X, px, py, 230)
     let swell = 200 + ((std.num.min(s[FIRE_LEFT], DURATION) + 13) % 15).to_i32() * 4
-    let fire = light_spell(s, FIRE_X, px, py, 250) * swell / 256
-    let frost = light_spell(s, FROST_X, px, py, 240)
+    let fire = light_spell(s, FIRE_X, px, py, 155) * swell / 256
+    // Fire melts a warm core in the cold aura. Combining full-strength
+    // blue and orange would bleach the centre of a two-spell hit.
+    let ice = light_spell(s, FROST_X, px, py, 223)
+    let frost = ice * std.num.max(0, 256 - fire * 2) / 256
     let core = fire * fire / 256
     // Gains scale each channel of the art. Tints add coloured light in proportion to its brightness.
-    let gain_r = (236 - (deep * 128 + west * 48) / 256 + sun * 96 / 256) * keep / 256 - (frost * 90 + cold * 30) / 256
+    let gain_r = (236 - (deep * 128 + west * 48) / 256 + sun * 96 / 256) * keep / 256 - (frost * 146 + cold * 41) / 256
     let gain_g = (222 - (deep * 100 + west * 30) / 256 + sun * 60 / 256) * keep / 256
-    let gain_b = (214 - deep * 36 / 256 + sun * 8 / 256) * keep / 256
-    let tint_r = (deep * 12 + west * 8 + sun * 24 + camp * 72 + torch * 130 + rally * 120 + fire * 190 + core * 50) / 256
-    let tint_g = (sun * 10 + cold * 36 + camp * 22 + torch * 58 + rally * 104 + fire * 36 + core * 56 + frost * 88) / 256
-    let tint_b = (deep * 70 + west * 40 + cold * 84 + torch * 8 + rally * 60 + fire * 6 + core * 14 + frost * 220) / 256
+    let gain_b = (214 - deep * 36 / 256 + sun * 8 / 256) * keep / 256 - fire * 150 / 256
+    let tint_r = (deep * 12 + west * 8 + sun * 24 + camp * 72 + torch * 130 + rally * 120 + fire * 310 + core * 130) / 256
+    let tint_g = (sun * 10 + cold * 36 + camp * 22 + torch * 58 + rally * 104 + fire * 6 + core * 48 + frost * 96) / 256
+    let tint_b = (deep * 70 + west * 40 + cold * 84 + torch * 8 + rally * 60 + fire * 6 + core * 14 + frost * 300) / 256
     let red = std.num.clamp(gain_r, 0, 1023).to_u32()
     let green = std.num.clamp(gain_g, 0, 1023).to_u32()
     let blue = std.num.clamp(gain_b, 0, 1023).to_u32()

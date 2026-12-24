@@ -76,3 +76,15 @@ test "legion sunlight, drifting shadow and live fire agree in RGBA and BGRA" {
     rend.swap_rb(mut copy)
     assert copy == day
 }
+
+test "fire leaves a hot core inside an icy ring when the two spells overlap" {
+    let state = legion_world(7)
+    assert advance_session(0, SPELL_FROST, 766, 435, mut state) == 1
+    assert advance_session(0, SPELL_FIRE, 766, 435, mut state) == 1
+    let ground: [u32; 16] = [0xff606060; 16]
+    let out: [u32; 16] = [0; 16]
+    light_palette(state, ground, 766, 435, false, mut out)
+    assert (out[0] & 255) > 2 * ((out[0] >> 16) & 255)
+    light_palette(state, ground, 910, 435, false, mut out)
+    assert (out[0] & 255) < ((out[0] >> 16) & 255)
+}

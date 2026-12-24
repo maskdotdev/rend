@@ -5,6 +5,9 @@ namespace siege
 priv const SMALL: u32 = 30
 priv const STANDARD: u32 = 102
 priv const GLOW: u32 = 118
+priv const CINDER: u32 = 0
+priv const SPLINTER: u32 = 1
+priv const TORCH: u32 = 2
 
 fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, mut view: [u32]) {
     let cam = camera(s)
@@ -17,14 +20,7 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
     legion_volleys(s, art, mut view)
     legion_impact(s, art, cam, mut view)
     if cam.scale == 1 { draw_gate(s, art, mut view) }
-    for k in 0..(PROPS_EACH * 2) {
-        let prop = prop_look(s, k)
-        if prop.opacity == 0 { continue }
-        let (px, py) = cam.screen(prop.x, prop.y)
-        prop.x = px
-        prop.y = py
-        draw_stamp(art, mut view, prop)
-    }
+    spell_debris(s, art, cam, mut view)
     if cam.scale == 1 {
         draw_spell_air(s, art, mut view)
         draw_embers(s[TICK], art, mut view)
@@ -37,6 +33,45 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
             range_circle(art, mut view, k + 1, x, y, 175)
         }
         if aiming { range_circle(art, mut view, selected.to_u64(), ax.to_i32(), ay.to_i32(), 232) }
+    }
+}
+
+// Fire burns through the ice from the middle outward. Keep the cold
+// fringe visible when a player chains the two spells on the same ground.
+priv fn spell_debris(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
+    for k in 0..(PROPS_EACH * 2) {
+        let prop = prop_look(s, k)
+        if prop.opacity == 0 { continue }
+        let fire = k < PROPS_EACH
+        let n = k % PROPS_EACH
+        if !fire && s[FIRE_LEFT] > 0 {
+            let dx = prop.x - s[FIRE_X].to_i32()
+            let dy = prop.y + 10 - s[FIRE_Y].to_i32()
+            if dx * dx + dy * dy < 99 * 99 { continue }
+        }
+        let (px, py) = cam.screen(prop.x, prop.y + 10)
+        prop.x = px
+        prop.y = py - 10
+        let short = cam.scale == 1 || (n * 7 % 5) > 2
+        if short {
+            let cell = if fire { if n % 3 == 1 { TORCH } else { CINDER } } else { SPLINTER }
+            prop.sx = cell * 32
+        }
+        if fire {
+            // Waves of wind lift and rekindle the tongues in succession.
+            let a = (s[TICK] + n * 31) % 66
+            let lift = battle_abs(a.to_i32() - 33)
+            prop.opacity = prop.opacity * (88 + lift.to_u32() * 5) / 255
+            prop.y += (n * 37 % 11).to_i32() - 5
+            if n % 3 != 1 {
+                let wind = a.to_i32()
+                let level = (66 - a) * 3
+                tracer(mut view, px + wind / 5, py - 15 - wind, px, py - 9, army_color(art, 5), level)
+            }
+        } else if n % 4 == 1 {
+            prop.opacity = prop.opacity * 2 / 3
+        }
+        draw_stamp(art, mut view, prop)
     }
 }
 
@@ -153,7 +188,7 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
         let y = base - 4 * cam.scale
         if rush {
             sprite_rows(art, GLOW + 1, 0, 32, 0, x - 12, y - 16 - top, 170, mut view)
-            draw_spark(art, mut view, SPARK_SHARD, x + 10, y - 2, 222)
+            tracer(mut view, x, y, x + 18 * cam.scale, y + 3, army_color(art, 5), 236)
         }
         let target = order & 16383
         if target == LEGION_GATE && swing > 6 && swing <= 10 {
