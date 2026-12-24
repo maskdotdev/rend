@@ -90,7 +90,7 @@ test "fire leaves a hot core inside an icy ring when the two spells overlap" {
 }
 
 test "moving compass points stay on the spell rim" {
-    for radius in [315i32, 420, 450] {
+    for radius in [105i32, 140, 150, 315, 420, 450] {
         for phase in 0..384u32 {
             let (x, y) = polar(phase, radius)
             let d = x * x + y * y
@@ -118,6 +118,10 @@ test "seal rings have a one-pixel halo and clip at all four edges" {
         assert frame[center + stride * 314] == lit_pixel(0xff000000, ink, 73)
         assert frame[center + stride * 317] == 0xff000000
     }
+    let wide = frame.clone()
+    circle_light(mut wide[112 * 1536..734 * 1536], 768, 432, 150, ink, 195)
+    circle_light(mut frame, 768, 432, 150, ink, 195)
+    assert frame == wide
 }
 
 test "dusk moves from the gate to the camp and leaves the gate fires bright" {

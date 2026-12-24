@@ -344,6 +344,7 @@ fn draw_spell_ground(s: [u32], art: [u32], mut view: [u32]) {
                 std.num.min(wait, 140) * 120 / 140)
         }
     }
+    if is_legion(s) { return } // The legion draws its seals from the spell rules.
     for k in 0..3u64 {
         let spell = k.to_u32() + 1
         draw_disc(art, mut view, spell, s[RALLY_X + 3 * k], s[RALLY_Y + 3 * k], spell_level(spell, s[RALLY_LEFT + 3 * k]))
@@ -476,7 +477,7 @@ fn draw_spell_air(s: [u32], art: [u32], mut view: [u32]) {
         let x = s[RALLY_X + 3 * k].to_i32()
         let y = s[RALLY_Y + 3 * k].to_i32()
         // The field itself lights up over everyone for a moment.
-        if age < 9 { draw_disc(art, mut view, spell, s[RALLY_X + 3 * k], s[RALLY_Y + 3 * k], 225 - age * 25) }
+        if age < 9 && !is_legion(s) { draw_disc(art, mut view, spell, s[RALLY_X + 3 * k], s[RALLY_Y + 3 * k], 225 - age * 25) }
         if spell == SPELL_RALLY { draw_rally(art, mut view, x, y, age, left) }
         if spell == SPELL_FIRE && age < 28 && !is_legion(s) { draw_blast(art, mut view, x, y, age) }
         if spell == SPELL_FROST { draw_flurry(art, mut view, x, y, age, left) }

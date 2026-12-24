@@ -240,9 +240,11 @@ export async function packArt(out, { preview = false, inspect, legion = false } 
   c.drawImage(background, 0, 0, 1536, 864)
   army(c, units)
   projectiles(c)
-  aura(c, 0, 150, "#95ffa0", "#439b43")
-  aura(c, 1, 105, "#ffcc63", "#ff4400")
-  aura(c, 2, 140, "#a4fbff", "#177cff")
+  if (!legion) {
+    aura(c, 0, 150, "#95ffa0", "#439b43")
+    aura(c, 1, 105, "#ffcc63", "#ff4400")
+    aura(c, 2, 140, "#a4fbff", "#177cff")
+  }
   paintInterface(c, { banner, fire, ice, tower, skull, guards: units.fighters[0], beasts: units.fighters[5] }, sprite, legion)
   await icon(out, tower)
   if (legion) paintLegions(c, sheet)

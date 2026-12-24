@@ -194,11 +194,15 @@ if (values.live) {
   const shell = statSync(exe).size, content = statSync(field).size
   assert.equal(sha(field), sha(join(out, "field.rpk")))
   checkMac(mac)
-  assert.ok(shell < 1024 ** 2, "Mac executable exceeded 1 MiB")
+  assert.ok(shell < 512 * 1024, "Mac executable exceeded 512 KiB")
   assert.ok(content < 1.5 * 1024 ** 2, "packed field exceeded 1.5 MiB")
   assert.equal(art.stored_bytes, content)
   assert.equal(art.resident_bytes, mac.art_bytes)
   assert.ok(mac.art_bytes <= 2 * 1024 ** 2, "art in memory exceeded 2 MiB")
+  if (legion) {
+    assert.ok(mac.art_bytes <= 1.75 * 1024 ** 2, "Legion art exceeded 1.75 MiB in memory")
+    assert.ok(content < 1.2 * 1024 ** 2, "Legion field exceeded 1.2 MiB on disk")
+  }
   summary.art = art
   const short = join(folder, "first-five-seconds.json")
   const five = cli("playtest", "--agent", "--ticks", 300, "--save", short)
@@ -243,7 +247,7 @@ if (values.live) {
     summary.mac.demo = { ...report, frames: demo.frames, page_sha256: sha(demo.file) }
   }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
-  assert.ok(summary.web.bytes < 2.25 * 1024 ** 2, "offline page exceeded 2.25 MiB")
+  assert.ok(summary.web.bytes < (legion ? 2 : 2.25) * 1024 ** 2, "offline page exceeded its budget")
   for (const name of ["chromium", "webkit"]) {
     const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames, demo)
     summary.web.browsers.push(result)
