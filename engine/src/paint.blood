@@ -74,8 +74,10 @@ priv fn valid_tint(tint: u32) -> bool {
 
 /// Composite a trimmed row with the same premultiplied tint as blit_tinted.
 /// A zero tint keeps the original colors. Clip the two slices to equal length.
+/// Set `fused` to round only once, after compositing. The default rounds the
+/// tinted color first so a separately tinted sprite produces identical pixels.
 @inline(always)
-pub fn blit_tinted_span(src: [u32], mut dst: [u32], tint: u32) -> bool {
+pub fn blit_tinted_span(src: [u32], mut dst: [u32], tint: u32, fused: bool = false) -> bool {
     if src.len() != dst.len() || !valid_tint(tint) { return false }
     let keep = std.simd.u32x4.splat(255 - (tint >> 24))
     let rb = std.simd.u32x4.splat(tint & RED_BLUE)
@@ -84,14 +86,14 @@ pub fn blit_tinted_span(src: [u32], mut dst: [u32], tint: u32) -> bool {
     while i + 4 <= src.len() {
         let ink = std.simd.u32x4.load_slice(src, i)
         let back = std.simd.u32x4.load_slice(dst, i)
-        let color = if tint == 0 { over_premultiplied(ink, back) } else { tinted_over(ink, back, keep, rb, ga) }
+        let color = if tint == 0 { over_premultiplied(ink, back) } else { tinted_over(ink, back, keep, rb, ga, fused) }
         color.store_slice(mut dst, i)
         i += 4
     }
     while i < src.len() {
         let ink = std.simd.u32x4.splat(src[i])
         let back = std.simd.u32x4.splat(dst[i])
-        dst[i] = tinted_over(ink, back, keep, rb, ga).lane(0)
+        dst[i] = tinted_over(ink, back, keep, rb, ga, fused).lane(0)
         i += 1
     }
     true
@@ -102,14 +104,22 @@ pub fn blit_tinted_span(src: [u32], mut dst: [u32], tint: u32) -> bool {
 @inline(always)
 @overflow(wrap)
 priv fn tinted_over(ink: simd<u32, 4>, back: simd<u32, 4>, keep: simd<u32, 4>,
-    rb: simd<u32, 4>, ga: simd<u32, 4>) -> simd<u32, 4> {
+    rb: simd<u32, 4>, ga: simd<u32, 4>, fused: bool) -> simd<u32, 4> {
     let pair = std.simd.u32x4.splat(RED_BLUE)
     let eight = std.simd.u32x4.splat(8)
     let one = std.simd.u32x4.splat(1)
     let alpha = ink >> std.simd.u32x4.splat(24)
-    let low = scale((ink & pair) * keep + rb * alpha, one)
-    let high = scale(((ink >> eight) & pair) * keep + ga * alpha, one)
-    over_premultiplied(low | (high << eight), back)
+    let low = (ink & pair) * keep + rb * alpha
+    let high = ((ink >> eight) & pair) * keep + ga * alpha
+    if fused {
+        // Each sum above is at most alpha * 255. Even with the backdrop
+        // added, no lane can exceed 255 * 255 or carry into its neighbor.
+        let clear = std.simd.u32x4.splat(255) - alpha
+        low += (back & pair) * clear
+        high += ((back >> eight) & pair) * clear
+    }
+    let color = scale(low, one) | (scale(high, one) << eight)
+    if fused { color } else { over_premultiplied(color, back) }
 }
 
 /// Draws `w` by `h` source pixels from (`sx`, `sy`) with their corner at (`x`, `y`), which may be off

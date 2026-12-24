@@ -157,7 +157,7 @@ fn pose_rows(art: [u32], frame: u32, x: i32, y: i32, tint: u32, mut view: [u32])
 
 @inline(always)
 priv fn stamp_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
-    x: i32, y: i32, opacity: u32, tint: u32, mut view: [u32]) {
+    x: i32, y: i32, opacity: u32, tint: u32, mut view: [u32], fused: bool = false) {
     let table = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS + sprite.to_u64() * 32
     let top = std.num.max(start.to_i32(), -y)
     let bottom = std.num.min(stop.to_i32(), view_rows(view) - y)
@@ -174,7 +174,7 @@ priv fn stamp_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
             let source = SPRITE_PIXELS + (desc >> 11).to_u64() + (left - skip).to_u64()
             let dest = (y + row).to_u64() * 1536 + (x + left).to_u64()
             if opacity == 255 {
-                let _ = rend.blit_tinted_span(art[source..source + w], mut view[dest..dest + w], tint)
+                let _ = rend.blit_tinted_span(art[source..source + w], mut view[dest..dest + w], tint, fused)
             } else {
                 let _ = rend.blit_span(art[source..source + w], mut view[dest..dest + w], opacity)
             }

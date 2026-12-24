@@ -358,13 +358,13 @@ priv fn gd_fighter(s: [u32], art: [u32], cam: Camera, i: u64, half: bool, follow
 priv fn gd_pose(art: [u32], frame: u32, x: i32, y: i32, crest: i32, squash: i32,
     tint: u32, mut view: [u32]) {
     if crest == 0 && squash == 0 {
-        pose_rows(art, frame, x, y, tint, mut view)
+        stamp_rows(art, frame, 0, 32, 0, x, y, 255, tint, mut view, true)
         return
     }
-    stamp_rows(art, frame, 20, 32, 0, x, y, 255, tint, mut view)
-    stamp_rows(art, frame, 11, 20, 0, x, y + squash, 255, tint, mut view)
-    stamp_rows(art, frame, 6, 11, 0, x + crest / 2, y + squash, 255, tint, mut view)
-    stamp_rows(art, frame, 0, 6, 0, x + crest, y + squash, 255, tint, mut view)
+    stamp_rows(art, frame, 20, 32, 0, x, y, 255, tint, mut view, true)
+    stamp_rows(art, frame, 11, 20, 0, x, y + squash, 255, tint, mut view, true)
+    stamp_rows(art, frame, 6, 11, 0, x + crest / 2, y + squash, 255, tint, mut view, true)
+    stamp_rows(art, frame, 0, 6, 0, x + crest, y + squash, 255, tint, mut view, true)
 }
 
 /// A slanted sliver of sun crosses the fighter, masked by its own texels.

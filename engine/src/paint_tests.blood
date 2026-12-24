@@ -451,6 +451,28 @@ test "trimmed rows preserve coverage at each length, including clear margins" {
     }
 }
 
+test "fused tint rounds once across the vector body and the clipped tail" {
+    verify.property(seed: 1708, trials: 256) { mut tape =>
+        let n = tape.pick(33)
+        let tint = if tape.pick(8) == 0 { 0u32 } else { premultiplied(tape.draw<u32>()) }
+        let src: Vec<u32> = [premultiplied(noise(i + 5)) for i in 0..32u64]
+        let dst = screen(34, 1).words
+        let expected = dst.clone()
+        for i in 0..n {
+            let a = src[i] >> 24
+            let color: u32 = 0
+            for shift in [0u32, 8, 16, 24] {
+                let ink = ((src[i] >> shift) & 255) * (255 - (tint >> 24))
+                let light = ((tint >> shift) & 255) * a
+                let back = ((dst[i + 1] >> shift) & 255) * (255 - a)
+                color |= ((ink + light + back + 127) / 255) << shift
+            }
+            expected[i + 1] = color
+        }
+        rend.blit_tinted_span(src[..n], mut dst[1..n + 1], tint, true) && dst == expected
+    }
+}
+
 test "solid tint recolors the mask while an invalid tint or layout cannot write" {
     let src = [0x92010108u32, 0xff0d0401, 0, 0x81818181]
     let dst = [0u32, 0, 0, 0]
