@@ -216,6 +216,24 @@ test "how the host groups ticks changes nothing for the autopilot" {
 }
 
 @tag("campaign")
+test "an agent resumed between decisions reaches the same orders on both large battlefields" {
+    for grand in [false, true] {
+        let one = if grand { grand_world(74) } else { legion_world(74) }
+        assert key(mut one, KEY_AGENT) == 1
+        let many = one.clone()
+        // Start inside a decision interval, land exactly at 120, then cross
+        // several decisions in one call. No cast can precede the first one.
+        for n in [7u32, 113, 0, 1, 16, 41] {
+            for _ in 0..n { assert wait(mut one, 1) == 1 }
+            assert wait(mut many, n) == 1
+            assert many == one
+            if one[TICK] <= 120 { assert one[SESSION_CASTS] == 0 }
+        }
+        assert one[SESSION_CASTS] > 0
+    }
+}
+
+@tag("campaign")
 test "the autopilot's log plays back as a script" {
     let agent = session(1234)
     key(mut agent, KEY_AGENT)

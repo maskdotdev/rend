@@ -57,11 +57,15 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
         return 1
     }
     if s[SESSION_AUTO] == 0 { return siege_advance(ticks, 0, 0, 0, mut s) }
-    // The autopilot decides before each tick, so it cannot tell how the host groups them.
-    for _ in 0..ticks {
-        if s[PHASE] != 0 { break }
-        agent_act(mut s)
-        siege_advance(1, 0, 0, 0, mut s)
+    // Keep the simulation's scratch space warm between decision points.
+    // A host may stop anywhere, including just before a decision.
+    let left = ticks
+    while left > 0 && s[PHASE] == 0 {
+        let offset = s[TICK] % AGENT_EVERY
+        if offset == 0 { agent_act(mut s) }
+        let batch = std.num.min(left, AGENT_EVERY - offset)
+        siege_advance(batch, 0, 0, 0, mut s)
+        left -= batch
     }
     if is_legion(s) && s[lens(s, DIRECTED)] == 1 { direct_view(mut s) }
     1
@@ -258,7 +262,6 @@ priv const AGENT_WORTH: [u32; 4] = [0, 500, 1500, 3000]
 priv struct Aim { x: u32, y: u32, worth: u32 }
 
 priv fn agent_act(mut s: [u32]) {
-    if s[TICK] % AGENT_EVERY != 0 { return }
     // Frost first: fire hits the frozen twice as hard.
     for action in [SPELL_FROST, SPELL_FIRE, SPELL_RALLY] {
         if s[RALLY_CD + action.to_u64() - 1] != 0 { continue }
