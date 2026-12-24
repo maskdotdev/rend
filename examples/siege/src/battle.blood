@@ -156,6 +156,7 @@ pub fn play(ticks: u32, action: u32, x: u32, y: u32, mut state: [u32]) -> u32 {
 
 /// Draws up both armies for any seed. Returns 0 and writes nothing if the buffer has another size.
 fn siege_begin(seed: u32, mut s: [u32]) -> u32 {
+    if is_legion(s) { return legion_begin(seed, mut s) }
     if s.len() != STATE_WORDS { return 0 }
     for i in 0..STATE_WORDS { s[i] = 0 }
     s[VERSION] = SIEGE_VERSION
@@ -184,14 +185,18 @@ fn siege_begin(seed: u32, mut s: [u32]) -> u32 {
 /// Returns 1, or 0 for a request no player could make, or 2 for a spell that is not ready or comes
 /// too late. After 0 or 2 nothing changed and no time passed. Without an action, `x` and `y` are ignored.
 fn siege_advance(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
-    if s.len() != STATE_WORDS || ticks > DURATION || action > SPELL_FROST { return 0 }
-    if s[VERSION] != SIEGE_VERSION || s[TICK] > DURATION || s[GATE] > GATE_MAX || s[PHASE] != siege_verdict(s) { return 0 }
+    if !valid_battle(s) || ticks > DURATION || action > SPELL_FROST { return 0 }
+    if s[TICK] > DURATION || s[GATE] > GATE_MAX || s[PHASE] != siege_verdict(s) { return 0 }
     if action != 0 {
         if x >= STAGE_W || y >= STAGE_H { return 0 }
         if s[PHASE] != 0 || s[RALLY_CD + action.to_u64() - 1] != 0 { return 2 }
         battle_cast(mut s, action, x, y)
     }
     if ticks == 0 || s[PHASE] != 0 { return 1 }
+    if is_legion(s) {
+        legion_march(ticks, mut s)
+        return 1
+    }
     let crowd = empty_crowd()
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
@@ -200,12 +205,16 @@ fn siege_advance(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     1
 }
 
-priv fn march_tick(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
+fn advance_clock(mut s: [u32]) {
     s[TICK] += 1
     for k in 0..3u64 {
         count_down(mut s, RALLY_LEFT + 3 * k)
         count_down(mut s, RALLY_CD + k)
     }
+}
+
+priv fn march_tick(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
+    advance_clock(mut s)
     file_cells(mut s, mut crowd)
     crowd_pack(s, mut crowd)
     // Neither changes before the next tick.
@@ -216,7 +225,7 @@ priv fn march_tick(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WOR
 }
 
 /// The PHASE that GATE and TICK call for. A gate that falls on the last tick is breached.
-priv fn siege_verdict(s: [u32]) -> u32 { if s[GATE] == 0 { 2 } else if s[TICK] >= DURATION { 1 } else { 0 } }
+fn siege_verdict(s: [u32]) -> u32 { if s[GATE] == 0 { 2 } else if s[TICK] >= DURATION { 1 } else { 0 } }
 
 priv fn file_cells(mut s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
     for c in CELL_AT..NEXT_AT { s[c] = 0 }
@@ -564,6 +573,10 @@ priv fn battle_cast(mut s: [u32], action: u32, x: u32, y: u32) {
     s[RALLY_Y + 3 * k] = y
     s[RALLY_LEFT + 3 * k] = SPELL_LASTS[action.to_u64()]
     s[RALLY_CD + k] = SPELL_WAITS[action.to_u64()]
+    if is_legion(s) {
+        legion_cast(mut s, action)
+        return
+    }
     for i in 0..FIGHTERS.to_u64() {
         let u = fighter_at(i)
         if s[u + HP] == 0 || (i < GUARDS.to_u64()) != (action == SPELL_RALLY) || !in_spell(s, u, action) { continue }
@@ -626,7 +639,7 @@ priv fn battle_reach(dx: i32, dy: i32) -> i32 {
 
 @overflow(wrap)
 @inline
-priv fn battle_abs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
+fn battle_abs(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
 
 /// Stops at 0. Timers run out at any moment, which is why this has no branch to guess wrong.
 @inline
@@ -644,7 +657,7 @@ priv fn stride_y(v: u32) -> i32 { (v >> 16).to_i32() - 0x8000 }
 
 /// A fresh number for each seed, fighter and moment.
 @overflow(wrap)
-priv fn battle_dice(s: [u32], i: u64, tick: u32) -> u32 {
+fn battle_dice(s: [u32], i: u64, tick: u32) -> u32 {
     let h = s[SEED] ^ (i.to_u32() * 0x9e3779b1) ^ (tick * 0x85ebca77)
     h = (h ^ (h >> 16)) * 0x85ebca6b
     h = (h ^ (h >> 13)) * 0xc2b2ae35

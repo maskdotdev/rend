@@ -10,14 +10,14 @@ namespace siege
 priv const HISTORY_EVERY: u32 = 300
 /// Ticks 300, 600 and so on to 3300.
 priv const HISTORY_SLOTS: u32 = 11
-/// 704 KiB.
+/// 704 KiB for the original battle. Double that for the legions.
 const CACHE_WORDS: u64 = 180224
 
 /// `advance_session` without an action. A cache of any other length is left alone.
 fn cached_play(ticks: u32, mut s: [u32], mut cache: [u32]) -> u32 {
     let left = ticks
     // Stop at each slot's tick on the way.
-    while s.len() == STATE_WORDS && left <= DURATION {
+    while valid_battle(s) && left <= DURATION {
         let part = HISTORY_EVERY - s[TICK] % HISTORY_EVERY
         if part >= left { break }
         if advance_session(part, 0, 0, 0, mut s) != 1 { return 0 }
@@ -39,21 +39,21 @@ fn cached_input(kind: u32, x: u32, y: u32, mut s: [u32], mut cache: [u32]) -> u3
 /// Copies a session that has just reached a slot's tick.
 priv fn history_keep(s: [u32], mut cache: [u32]) {
     let slot = s[TICK] / HISTORY_EVERY
-    if cache.len() != CACHE_WORDS || s[TICK] % HISTORY_EVERY != 0 || slot < 1 || slot > HISTORY_SLOTS { return }
-    let end = SESSION_LOG + s[SESSION_CASTS].to_u64() * 2
-    if end > SESSION_LOG && (s[end - 2] & 0xffff) >= s[TICK] { return }
-    let at = (slot - 1).to_u64() * STATE_WORDS
-    for i in 0..STATE_WORDS { cache[at + i] = s[i] }
+    if cache.len() != HISTORY_SLOTS.to_u64() * s.len() || s[TICK] % HISTORY_EVERY != 0 || slot < 1 || slot > HISTORY_SLOTS { return }
+    let end = log_at(s) + s[SESSION_CASTS].to_u64() * 2
+    if end > log_at(s) && (s[end - 2] & 0xffff) >= s[TICK] { return }
+    let at = (slot - 1).to_u64() * s.len()
+    for i in 0..s.len() { cache[at + i] = s[i] }
 }
 
 /// Puts `s` at the last slot up to `until` that fits it. Returns false and changes nothing without one.
 fn history_restore(until: u32, mut s: [u32], cache: [u32]) -> bool {
-    if cache.len() != CACHE_WORDS { return false }
+    if cache.len() != HISTORY_SLOTS.to_u64() * s.len() { return false }
     let slot = std.num.min(until / HISTORY_EVERY, HISTORY_SLOTS)
     while slot > 0 {
-        let at = (slot - 1).to_u64() * STATE_WORDS
-        if history_fits(cache[at..at + STATE_WORDS], s, slot * HISTORY_EVERY) {
-            for i in 0..STATE_WORDS { s[i] = cache[at + i] }
+        let at = (slot - 1).to_u64() * s.len()
+        if history_fits(cache[at..at + s.len()], s, slot * HISTORY_EVERY) {
+            for i in 0..s.len() { s[i] = cache[at + i] }
             return true
         }
         slot -= 1
@@ -65,11 +65,11 @@ fn history_restore(until: u32, mut s: [u32], cache: [u32]) -> bool {
 priv fn history_fits(old: [u32], s: [u32], tick: u32) -> bool {
     if !session_valid(old) || old[SEED] != s[SEED] || old[TICK] != tick { return false }
     if old[SESSION_CASTS] > s[SESSION_CASTS] { return false }
-    let end = SESSION_LOG + old[SESSION_CASTS].to_u64() * 2
+    let end = log_at(s) + old[SESSION_CASTS].to_u64() * 2
     // A rewind to this very tick must not keep a cast made on it.
-    if end > SESSION_LOG && (old[end - 2] & 0xffff) >= tick { return false }
+    if end > log_at(s) && (old[end - 2] & 0xffff) >= tick { return false }
     if old[SESSION_CASTS] < s[SESSION_CASTS] && (s[end] & 0xffff) < tick { return false }
-    old[SESSION_LOG..end] == s[SESSION_LOG..end]
+    old[log_at(s)..end] == s[log_at(s)..end]
 }
 
 @export("siege_tick")

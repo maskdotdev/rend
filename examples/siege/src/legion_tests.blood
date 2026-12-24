@@ -1,0 +1,102 @@
+namespace siege
+
+priv fn legion_world(seed: u32) -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(LEGION_WORDS)
+    for _ in 0..LEGION_WORDS { s.push(0) }
+    assert begin_session(seed, mut s) == 1
+    s
+}
+
+@tag("campaign")
+test "ten thousand separate positions and orders fit in 128 KiB" {
+    let s = legion_world(1234)
+    assert s.len() * 4 == 131072 && soldier(LEGION_SIZE) <= log_at(s)
+    let start = s.clone()
+    assert advance_session(30, 0, 0, 0, mut s) == 1
+    let occupied = Vec.with_capacity<u32>(41472)
+    for _ in 0..41472u64 { occupied.push(0) }
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        let p = start[u]
+        let bit = ly(p).to_u32() * 1536 + lx(p).to_u32()
+        let at = (bit / 32).to_u64()
+        assert occupied[at] & (1u32 << (bit % 32)) == 0
+        occupied[at] |= 1u32 << (bit % 32)
+        assert s[u] != p
+        assert lkind(s[u + 1]) < 6 && (lkind(s[u + 1]) < 3) == (i < LEGION_GUARDS)
+        assert lhp(s[u + 1]) == CLASS_HEALTH[lkind(s[u + 1])]
+        assert (lvx(s[u + 2]) > 0) == (i < LEGION_GUARDS)
+    }
+}
+
+@tag("campaign")
+test "a legions tape cannot be silently played at the other size" {
+    let s = legion_world(8)
+    let old = drill_world(8)
+    let before = s.clone()
+    let prior = old.clone()
+    let tape = [2u32, 8, 401, 240 | (2 << 16), 750 | (355 << 16)]
+    assert watch_begin([1, 8, 3600], mut s) == 0 && before == s
+    assert watch_begin(tape, mut old) == 0 && prior == old
+    assert watch_begin(tape, mut s) == 1
+    assert advance_session(655, 0, 0, 0, mut s) == 1
+    assert s[TICK] == 401 && s[SESSION_MODE] == 2 && s[SESSION_CASTS] == 1
+    assert s[log_at(s)] == tape[3] && s[log_at(s) + 1] == tape[4]
+}
+
+@tag("campaign")
+test "legion checkpoint and rewind agree with the original orders" {
+    let s = legion_world(543)
+    let history = Vec.with_capacity<u32>(LEGION_WORDS * 11)
+    for _ in 0..(LEGION_WORDS * 11) { history.push(0) }
+    assert cached_input(KEY_AGENT, 0, 0, mut s, mut history) == 1
+    assert cached_play(370, mut s, mut history) == 1
+    let branch = s.clone()
+    assert cached_play(300, mut s, mut history) == 1
+    assert cached_input(KEY_REWIND, 0, 0, mut s, mut history) == 1
+    branch[SESSION_AUTO] = 0
+    branch[SESSION_MODE] = 2
+    assert s == branch
+}
+
+@tag("campaign")
+test "ten thousand need a commander to hold Emberfall" {
+    let s = legion_world(1234)
+    assert advance_session(DURATION, 0, 0, 0, mut s) == 1
+    assert s[PHASE] == 2 && s[TICK] < DURATION && s[GATE] == 0
+    assert session_input(KEY_RESET, 0, 0, mut s) == 1
+    assert session_input(KEY_AGENT, 0, 0, mut s) == 1
+    assert advance_session(DURATION, 0, 0, 0, mut s) == 1
+    assert s[PHASE] == 1 && s[GATE] > 0 && s[TICK] == DURATION
+    assert s[KILLS] > 6000 && s[LOSSES] > 4000
+}
+
+priv fn legion_trial(mut tape: std.Tape) -> bool {
+    let state = legion_world(tape.draw<u32>())
+    let twin = state.clone()
+    let first = tape.pick(180).to_u32()
+    let n = first + tape.pick(145).to_u32()
+    let spell = tape.pick(3).to_u32() + 1
+    let x = tape.pick(1536).to_u32()
+    let y = tape.pick(864).to_u32()
+    assert advance_session(n, spell, x, y, mut state) == 1
+    assert advance_session(first, spell, x, y, mut twin) == 1
+    assert advance_session(n - first, 0, 0, 0, mut twin) == 1
+    assert state == twin
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        let target = state[u + 2] & 16383
+        assert lx(state[u]) >= 180 && lx(state[u]) <= 1510
+        assert ly(state[u]) >= 144 && ly(state[u]) <= 714
+        assert lkind(state[u + 1]) < 6
+        assert target == LEGION_NONE || target <= LEGION_GATE
+        if target < LEGION_GATE { assert (target < 4000) != (i < LEGION_GUARDS) }
+        if target == LEGION_GATE { assert i >= LEGION_GUARDS }
+    }
+    true
+}
+
+@tag("campaign")
+test "legion commands are independent of the frame rate for any formation" {
+    verify.property(seed: 41, trials: 12) { mut tape => legion_trial(mut tape) }
+}

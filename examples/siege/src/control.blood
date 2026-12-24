@@ -17,6 +17,10 @@ const SESSION_LOG: u64 = 15640
 const SESSION_LOG_MAX: u64 = 372
 const REWIND_TICKS: u32 = 300
 
+// Both sizes reserve the last 744 words for exactly the same log format.
+@inline
+fn log_at(s: [u32]) -> u64 { s.len() - SESSION_LOG_MAX * 2 }
+
 const KEY_PRESS: u32 = 0 // 1, 2 and 3 select that spell
 const KEY_GO: u32 = 4
 const KEY_RESET: u32 = 5
@@ -74,7 +78,7 @@ fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u3
 }
 
 priv fn session_valid(s: [u32]) -> bool {
-    s.len() == STATE_WORDS && s[VERSION] == SIEGE_VERSION && s[TICK] <= DURATION && s[PHASE] <= 2
+    valid_battle(s) && s[TICK] <= DURATION && s[PHASE] <= 2
         && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
         && watch_valid(s)
@@ -137,8 +141,8 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     if casts == SESSION_LOG_MAX { return 2 }
     let code = siege_advance(0, action, x, y, mut s)
     if code != 1 { return code }
-    s[SESSION_LOG + casts * 2] = s[TICK] | (action << 16)
-    s[SESSION_LOG + casts * 2 + 1] = x | (y << 16)
+    s[log_at(s) + casts * 2] = s[TICK] | (action << 16)
+    s[log_at(s) + casts * 2 + 1] = x | (y << 16)
     s[SESSION_CASTS] += 1
     1
 }
@@ -155,8 +159,8 @@ priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     let last: u32 = 0
     let kept: u64 = 0
     for i in 0..s[SESSION_CASTS].to_u64() {
-        let cast = s[SESSION_LOG + i * 2]
-        let place = s[SESSION_LOG + i * 2 + 1]
+        let cast = s[log_at(s) + i * 2]
+        let place = s[log_at(s) + i * 2 + 1]
         let tick = cast & 0xffff
         let action = (cast >> 16).to_u64()
         if tick < last || tick > now || action < 1 || action > 3 { return 0 }
@@ -206,6 +210,7 @@ priv fn agent_act(mut s: [u32]) {
     // Frost first: fire hits the frozen twice as hard.
     for action in [SPELL_FROST, SPELL_FIRE, SPELL_RALLY] {
         if s[RALLY_CD + action.to_u64() - 1] != 0 { continue }
+        if is_legion(s) && s[TICK] < 120 { return }
         let aim = agent_aim(s, action)
         if aim.worth < AGENT_WORTH[action.to_u64()] { continue }
         session_cast(action, aim.x, aim.y, mut s)
@@ -216,6 +221,15 @@ priv fn agent_act(mut s: [u32]) {
 priv fn agent_aim(s: [u32], action: u32) -> Aim {
     let field: [u32; 756] = [0; 756]
     let guards = action == SPELL_RALLY
+    if is_legion(s) {
+        legion_survey(s, action, mut field)
+    } else {
+        survey_armies(s, action, guards, mut field)
+    }
+    agent_pick(field, action)
+}
+
+priv fn survey_armies(s: [u32], action: u32, guards: bool, mut field: [u32]) {
     for i in (if guards { 0 } else { GUARDS })..(if guards { GUARDS } else { FIGHTERS }) {
         let u = FIRST_UNIT + i.to_u64() * STRIDE
         if s[u + HP] == 0 { continue }
@@ -223,6 +237,9 @@ priv fn agent_aim(s: [u32], action: u32) -> Aim {
         let row = (s[u + UY] / 256 - 144) / 32
         field[(row * 42 + col).to_u64()] += agent_worth(s, u, action)
     }
+}
+
+priv fn agent_pick(field: [u32], action: u32) -> Aim {
     let best = Aim { x: 0, y: 0, worth: 0 }
     let radius = SPELL_RADIUS[action.to_u64()].to_i32()
     let span = radius / 32

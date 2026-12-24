@@ -1,0 +1,401 @@
+namespace siege
+
+// Ten thousand is a second ruleset, selected by an exact buffer size. Neither the
+// original formation nor the meaning of a saved one-thousand-fighter case changes.
+// Three words per soldier. A full session, including its input tape, fits in 128 KiB.
+const LEGION_VERSION: u32 = 2
+const LEGION_WORDS: u64 = 32768
+const LEGION_GUARDS: u64 = 4000
+const LEGION_SIZE: u64 = 10000
+const LEGION_STRIDE: u64 = 3
+
+// Position: both coordinates in 1/32 px. Condition: HP (8), recovery or return
+// time (8), rally or frost (9), hit flash (4), class (3). Order: target (14),
+// swing (5), two signed velocity components in 1/16 px (6 each), phasing (1).
+const LEGION_NONE: u32 = 16383
+const LEGION_GATE: u32 = 10000
+const LEGION_PHASE: u32 = 0x80000000
+const LEGION_STILL: u32 = (32 << 19) | (32 << 25)
+const LEGION_WINDUP: u32 = 18
+priv const LEGION_POWER: [u32; 6] = [15, 7, 11, 9, 7, 23]
+priv const LEGION_REST: [u32; 6] = [38, 98, 115, 32, 98, 65]
+priv const LEGION_RANGE: [i32; 6] = [16, 189, 158, 14, 185, 19]
+priv const LEGION_SPEED: [i32; 6] = [17, 15, 13, 21, 14, 13]
+priv const LEGION_LIMIT: [i32; 3] = [814, 680, 599]
+
+@inline
+fn is_legion(s: [u32]) -> bool { s.len() == LEGION_WORDS }
+
+@inline
+fn valid_battle(s: [u32]) -> bool {
+    (s.len() == STATE_WORDS && s[VERSION] == SIEGE_VERSION) ||
+        (is_legion(s) && s[VERSION] == LEGION_VERSION)
+}
+
+@inline
+fn soldier(i: u64) -> u64 { FIRST_UNIT + i * LEGION_STRIDE }
+@inline
+fn lx(p: u32) -> i32 { ((p & 65535) >> 5).to_i32() }
+@inline
+fn ly(p: u32) -> i32 { (p >> 21).to_i32() }
+@inline
+fn lhp(body: u32) -> u32 { body & 255 }
+@inline
+fn ltime(body: u32) -> u32 { (body >> 16) & 511 }
+@inline
+fn lhit(body: u32) -> u32 { (body >> 25) & 15 }
+@inline
+fn lkind(body: u32) -> u64 { (body >> 29).to_u64() }
+@inline
+fn lswing(order: u32) -> u32 { (order >> 14) & 31 }
+@inline
+fn lvx(order: u32) -> i32 { ((order >> 19) & 63).to_i32() - 32 }
+@inline
+fn lvy(order: u32) -> i32 { ((order >> 25) & 63).to_i32() - 32 }
+
+@inline
+priv fn legion_position(x: i32, y: i32) -> u32 {
+    std.num.clamp(x, 180 * 32, 1510 * 32).to_u32() | (std.num.clamp(y, 144 * 32, 714 * 32).to_u32() << 16)
+}
+
+@inline
+priv fn legion_condition(kind: u64, hp: u32, wait: u32, time: u32, hit: u32) -> u32 {
+    hp | (wait << 8) | (time << 16) | (hit << 25) | (kind.to_u32() << 29)
+}
+
+// Ten companies per side. Each marches in blocks of fifty, with the files
+// staggered and the flanks drawn back. Identity stays with a slot on reinforcement.
+fn legion_begin(seed: u32, mut s: [u32]) -> u32 {
+    for word in mut s { word = 0 }
+    s[VERSION] = LEGION_VERSION
+    s[SEED] = seed
+    s[GATE] = GATE_MAX
+    for i in 0..LEGION_SIZE {
+        let guard = i < LEGION_GUARDS
+        let k = if guard { i.to_u32() } else { (i - LEGION_GUARDS).to_u32() }
+        let per: u32 = if guard { 400 } else { 600 }
+        let company = k / per
+        let group = (k % per) / 50
+        let row = k % 10
+        let rank = k / 10 % 5
+        let kind = if guard {
+            [0u64, 0, 1, 0, 2, 1, 0, 1][group.to_u64()]
+        } else {
+            [5u64, 3, 4, 3, 3, 4, 5, 3, 4, 3, 5, 4][group.to_u64()]
+        }
+        let arc = (company * 2).to_i32() - 9
+        let flank = arc * arc / 3 + battle_abs(row.to_i32() - 5) * 2
+        let distance = (group * 52 + rank * 8 + (row & 1) * 3).to_i32() + flank
+        let x = if guard { 641 - distance } else { 864 + distance }
+        let y = 145 + company * 58 + row * 5 + rank % 2 * 2
+        let roll = battle_dice(s, i, 0)
+        let u = soldier(i)
+        s[u] = legion_position(x * 32 + (roll & 47).to_i32(), (y * 32 + ((roll >> 8) & 47)).to_i32())
+        s[u + 1] = legion_condition(kind, CLASS_HEALTH[kind], (roll >> 20) % 55, 0, 0)
+        s[u + 2] = LEGION_STILL | LEGION_NONE
+    }
+    1
+}
+
+// A cell holds a population and one rotating representative. A soldier visits
+// a bounded number of cells even when thousands are packed against the gate.
+// Padded by one cell on every side. This is scratch, never part of a checkpoint.
+priv const L_WIDTH: u64 = 96
+priv const L_SIDE: u64 = 4032
+
+@inline
+priv fn legion_cell(p: u32) -> u64 {
+    ((p >> 25) - 6).to_u64() * L_WIDTH + ((p & 65535) >> 9).to_u64()
+}
+
+priv fn muster(s: [u32], mut field: [u32]) {
+    for cell in mut field { cell = 0 }
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let c = legion_cell(s[u]) + if i < LEGION_GUARDS { 0 } else { L_SIDE }
+        let old = field[c]
+        let choose = old == 0 || ((i.to_u32() + s[TICK]) & 7) == 0
+        let id = if choose { i.to_u32() + 1 } else { old & 16383 }
+        field[c] = (old & 0xffffc000) + 16384 + id
+    }
+}
+
+@inline
+priv fn legion_gap(a: u32, b: u32) -> i32 {
+    let x = battle_abs(lx(a) - lx(b))
+    let y = battle_abs(ly(a) - ly(b))
+    std.num.max(x, y) + std.num.min(x, y) / 2
+}
+
+@inline
+priv fn legion_hit(mut s: [u32], i: u64, damage: u32) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let hp = lhp(body)
+    if hp == 0 { return }
+    let frozen = i >= LEGION_GUARDS && ltime(body) > 0
+    let phased = (s[u + 2] & LEGION_PHASE) != 0
+    let power = if frozen { damage * 2 } else if phased { 1 } else { damage }
+    if hp > power {
+        s[u + 1] = (body & 0xe1ffffff) - power + (HIT_TICKS << 25)
+        return
+    }
+    let fall = if i < LEGION_GUARDS { LOSSES } else { KILLS }
+    s[fall] += 1
+    let wait = 57 + battle_dice(s, i, s[TICK]) % 91
+    s[u + 1] = legion_condition(lkind(body), 0, wait, 0, HIT_TICKS)
+    s[u + 2] = LEGION_STILL | LEGION_NONE
+}
+
+@inline
+priv fn legion_inside(s: [u32], p: u32, action: u32) -> bool {
+    let k = (action - 1).to_u64() * 3
+    let dx = lx(p) - s[RALLY_X + k].to_i32()
+    let dy = ly(p) - s[RALLY_Y + k].to_i32()
+    let radius = SPELL_RADIUS[action.to_u64()].to_i32()
+    dx * dx + dy * dy <= radius * radius
+}
+
+fn legion_cast(mut s: [u32], action: u32) {
+    let ally = action == SPELL_RALLY
+    for i in (if ally { 0 } else { LEGION_GUARDS })..(if ally { LEGION_GUARDS } else { LEGION_SIZE }) {
+        let u = soldier(i)
+        let body = s[u + 1]
+        if lhp(body) == 0 || !legion_inside(s, s[u], action) { continue }
+        if ally {
+            let hp = CLASS_HEALTH[lkind(body)]
+            s[u + 1] = (body & 0xfe00ff00) | (300 << 16) | std.num.min(lhp(body) + hp / 2, hp)
+        } else if action == SPELL_FIRE {
+            // A direct hit shatters phase armor. Burning ground alone cannot.
+            let phased = (s[u + 2] & LEGION_PHASE) != 0
+            s[u + 2] &= 0x7fffffff
+            legion_hit(mut s, i, if phased { 255 } else { 40 })
+        } else {
+            s[u + 1] = (body & 0xfe00ffff) | (30 << 16)
+        }
+    }
+}
+
+// Search the nearest nine cells first. Bows and staves can also fire down
+// a corridor in front of them. A slightly different angle on each volley
+// lets one formation support the two fighting on its flanks.
+priv fn acquire(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach: i32, roll: u32) -> u32 {
+    let target = LEGION_NONE
+    let near: i32 = 50
+    for row in 0..3u64 {
+        let left = cell - L_WIDTH - 1 + row * L_WIDTH
+        for col in 0..3u64 {
+            let id = other[left + col] & 16383
+            if id == 0 { continue }
+            let foe = soldier((id - 1).to_u64())
+            let distance = legion_gap(s[foe], pos)
+            if distance < near && lhp(s[foe + 1]) > 0 {
+                target = id - 1
+                near = distance
+            }
+        }
+    }
+    if reach < 50 || target != LEGION_NONE { return target }
+    let slope = ((roll >> 12) % 7).to_i32() - 3
+    let c = lx(pos) / 16
+    let r = ly(pos) / 16 - 6
+    let dir: i32 = if guard { 1 } else { -1 }
+    for j in 2..(reach / 16 + 1) {
+        let col = c + j * dir
+        let row = r + slope * j / 6
+        if col < 11 || col > 94 || row < 3 || row > 38 { break }
+        let id = other[row.to_u64() * L_WIDTH + col.to_u64()] & 16383
+        if id != 0 {
+            let foe = soldier((id - 1).to_u64())
+            if lhp(s[foe + 1]) > 0 && legion_gap(s[foe], pos) <= reach { return id - 1 }
+        }
+    }
+    LEGION_NONE
+}
+
+@inline
+priv fn density(field: [u32], at: u64) -> i32 { (field[at] >> 14).to_i32() }
+
+// One sixth of the army picks a heading per tick. A soldier follows the
+// slope away from a crowd, plus its own objective. No pair list is needed.
+priv fn legion_think(s: [u32], field: [u32], i: u64, body: u32, order: u32) -> u32 {
+    let guard = i < LEGION_GUARDS
+    let kind = lkind(body)
+    let pos = s[soldier(i)]
+    let x = lx(pos)
+    let y = ly(pos)
+    let cell = legion_cell(pos)
+    let team = if guard { 0 } else { L_SIDE }
+    let own = field[team..team + L_SIDE]
+    let enemy = field[L_SIDE - team..L_SIDE * 2 - team]
+    let speed = LEGION_SPEED[kind]
+    let reach = LEGION_RANGE[kind]
+    let roll = battle_dice(s, i, s[TICK])
+    let vx: i32 = 0
+    let vy: i32 = 0
+    let target = order & 16383
+    let swing = lswing(order)
+    let phased = (order & LEGION_PHASE) != 0
+    if swing == 0 {
+        target = if !guard && x <= 207 { LEGION_GATE }
+            else if phased { LEGION_NONE }
+            else { acquire(s, enemy, pos, cell, guard, reach, roll) }
+    }
+    let gap: i32 = 2048
+    if target == LEGION_GATE { gap = x - 201 }
+    else if target < LEGION_GATE { gap = legion_gap(s[soldier(target.to_u64())], pos) }
+    if gap <= reach {
+        if swing == 0 && (body & 0xff00) == 0 { swing = LEGION_WINDUP }
+    } else if phased {
+        vx = -31
+        vy = std.num.clamp((393 - y) / 24, -10, 10)
+    } else if target < LEGION_GATE && reach < 50 {
+        let goal = s[soldier(target.to_u64())]
+        vx = (lx(goal) - x) * speed / gap
+        vy = (ly(goal) - y) * speed / gap
+    } else if guard {
+        vx = std.num.clamp(LEGION_LIMIT[kind] - x, -5, speed)
+    } else {
+        vx = -speed
+    }
+    if !phased {
+        // The first closed ranks arrive together. Space them out once the
+        // front engages, and make a little room for reinforcements at the edges.
+        if s[TICK] > 80 {
+            let crowded = std.num.max(0, density(own, cell) - 4)
+            let dx = density(own, cell - 1) - density(own, cell + 1)
+            let dy = density(own, cell - L_WIDTH) - density(own, cell + L_WIDTH)
+            vx += std.num.clamp(dx * 3 + ((x & 15) - 8) * crowded / 3, -19, 19)
+            vy += std.num.clamp(dy * 2 + ((y & 15) - 8) * crowded / 3, -15, 15)
+            vx += (roll & 7).to_i32() - 3
+            vy += ((roll >> 8) & 7).to_i32() - 3
+            if y < 157 { vy += 157 - y }
+            if y > 700 { vy -= y - 700 }
+        }
+    }
+    let dx = (32 + std.num.clamp(vx, -31, 31)).to_u32()
+    let dy = (32 + std.num.clamp(vy, -31, 31)).to_u32()
+    target | (swing << 14) | (dx << 19) | (dy << 25) | if phased { LEGION_PHASE } else { 0 }
+}
+
+priv fn legion_strike(mut s: [u32], u: u64, body: u32, order: u32) {
+    let target = order & 16383
+    let kind = lkind(body)
+    if target == LEGION_GATE {
+        s[GATE] -= std.num.min(s[GATE], if kind == 5 { 8 } else { 3 })
+    } else if target < LEGION_GATE {
+        let foe = soldier(target.to_u64())
+        // A melee opponent may have fallen back. Missed blows do no harm.
+        if legion_gap(s[foe], s[u]) > LEGION_RANGE[kind] + 15 { return }
+        let power = LEGION_POWER[kind]
+        if kind < 3 && ltime(body) > 0 { power += power / 2 }
+        if kind >= 3 { power += s[TICK] / 850 }
+        legion_hit(mut s, target.to_u64(), power)
+    }
+}
+
+priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let kind = lkind(body)
+    let wait = (body >> 8) & 255
+    let time = ltime(body)
+    let hit = lhit(body)
+    if hit > 0 { hit -= 1 }
+    if wait > 0 { wait -= 1 }
+    if time > 0 { time -= 1 }
+    if lhp(body) == 0 {
+        if wait == 0 {
+            let roll = battle_dice(s, i, s[TICK])
+            let x = if i < LEGION_GUARDS { 182 + roll % 9 } else { 1507 - roll % 9 }
+            let y = 145 + (roll >> 8) % 568
+            s[u] = legion_position(x.to_i32() * 32, y.to_i32() * 32)
+            s[u + 1] = legion_condition(kind, CLASS_HEALTH[kind], 9, 0, 0)
+        } else {
+            s[u + 1] = legion_condition(kind, 0, wait, 0, hit)
+        }
+        return
+    }
+    let order = s[u + 2]
+    if i >= LEGION_GUARDS {
+        if ice && legion_inside(s, s[u], SPELL_FROST) { time = 30 }
+        if fire && legion_inside(s, s[u], SPELL_FIRE) {
+            legion_hit(mut s, i, 4)
+            body = s[u + 1]
+            if lhp(body) == 0 { return }
+            hit = lhit(body)
+        }
+        if time > 0 {
+            s[u + 1] = legion_condition(kind, lhp(body), wait, time, hit)
+            return
+        }
+    }
+    let swing = lswing(order)
+    if swing > 0 {
+        swing -= 1
+        let ranged = kind == 1 || kind == 2 || kind == 4
+        if swing == (if ranged { 0 } else { 9 }) {
+            legion_strike(mut s, u, body, order)
+        }
+        if swing == 0 {
+            let base = LEGION_REST[kind]
+            wait = if kind < 3 && time > 0 { base / 2 } else { base }
+        }
+        order -= 1 << 14
+    }
+    if i.to_u32() % 6 == s[TICK] % 6 {
+        // A skitterer can don armor and sprint through the ranks. This
+        // becomes more likely every 7.5 seconds. Frost exposes it to arrows.
+        if kind == 3 && lx(s[u]) < 895 && swing == 0 && (order & LEGION_PHASE) == 0 {
+            if battle_dice(s, i, s[TICK]) % 12000 < 1 + s[TICK] / 450 {
+                order |= LEGION_PHASE
+                body = (body & 0xffffff00) | 180
+                wait = 0
+            }
+        }
+        order = legion_think(s, field, i, legion_condition(kind, lhp(body), wait, time, hit), order)
+    }
+    let p = s[u]
+    let x = (p & 65535).to_i32() + lvx(order) * 2
+    let y = (p >> 16).to_i32() + lvy(order) * 2
+    s[u] = legion_position(x, y)
+    s[u + 1] = legion_condition(kind, lhp(body), wait, time, hit)
+    s[u + 2] = order
+}
+
+fn legion_march(ticks: u32, mut s: [u32]) {
+    let field: [u32; 8064] = [0; 8064]
+    for _ in 0..ticks {
+        if s[PHASE] != 0 { break }
+        advance_clock(mut s)
+        muster(s, mut field)
+        let fire = s[FIRE_LEFT] % 15 == 1
+        let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
+        for i in 0..LEGION_SIZE { legion_act(mut s, field, i, fire, ice) }
+        s[PHASE] = siege_verdict(s)
+    }
+}
+
+// Feed the same aim search as the smaller battle. Stop a breakthrough
+// first, even when the army behind it would make a more crowded target.
+fn legion_survey(s: [u32], action: u32, mut field: [u32]) {
+    let ally = action == SPELL_RALLY
+    for i in (if ally { 0 } else { LEGION_GUARDS })..(if ally { LEGION_GUARDS } else { LEGION_SIZE }) {
+        let u = soldier(i)
+        let body = s[u + 1]
+        let hp = lhp(body)
+        if hp == 0 { continue }
+        let x = lx(s[u])
+        let at = ((ly(s[u]) - 144) / 32 * 42 + (x - 180) / 32).to_u64()
+        if ally {
+            field[at] += CLASS_HEALTH[lkind(body)] - hp + if (s[u + 2] & 16383) < LEGION_GATE { 12 } else { 0 }
+        } else {
+            let rush = (s[u + 2] & LEGION_PHASE) != 0
+            let near: u32 = if x < 320 { 260 } else if rush && x < 600 { 50 } else if x < 700 { 6 } else { 2 }
+            let burn: u32 = if ltime(body) > 0 { 80 } else { 40 }
+            let score = if action == SPELL_FROST { hp } else if hp <= burn { hp + 20 } else { burn }
+            field[at] += score * near
+        }
+    }
+}
