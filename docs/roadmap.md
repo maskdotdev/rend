@@ -117,6 +117,12 @@ Produce actual desktop, web, and mobile game exports from a clean checkout. Run 
 
 **Exit check** requires the same 303 frames as the OpenGL reference, a headless peak below 1,363,148 bytes and three independent foreground games with each active median and peak strictly below 10 MiB. Replay the saved measurements against the ZIP and current project limits with `./tools/check-light --verify DIR --live`.
 
+### 9. Defend Emberfall with 1,000 fighters
+
+The [Fractara siege](milestone-9.md) brings 400 guards and 600 invaders to one field. A native Mac window, a single offline HTML file and a headless agent play the same Blood game. Compare one minute of combat, take over a recorded defense and try alternate orders from a checkpoint.
+
+**Exit check** requires 1,000 distinct living fighters at the start, the same state and pixels at the sampled ticks across macOS, Chromium and WebKit, a replayable search result, a branch under human control and a peak Mac footprint below 64 MiB. Report actual search time separately from display pacing.
+
 ## Proposed budgets to test
 
 Use these initial thresholds for design reviews. The hard requirement is to budget all three dimensions of slimness. Pick an actual modest phone, reference workstation, browser version, screen resolution, and fixed scene before converting these numbers into release gates. Record device temperature, power mode, toolchain, and revision.

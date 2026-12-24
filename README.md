@@ -21,6 +21,19 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
+## Defend Emberfall
+
+Play **Fractara’s Siege of Emberfall** with 400 Citadel defenders and 600 invaders. Hold the western gate for a minute. Press **A** to watch the agent, then **Z** to go back five seconds and take over. Press **Space** to resume. Freeze a group with **3** and a click, then hit it with **2** and another click for double damage.
+
+```sh
+./rend siege
+./rend siege playtest --agent
+./rend siege search --trials 1000 --save branch.json
+./rend siege watch branch.json
+```
+
+The first command opens a native macOS window and a standalone browser game. Building the artwork needs a local Fractara checkout. Set `FRACTARA_ROOT` if it lives outside `~/code/games/fractara`. Headless playtests, searches and [interactive agent sessions](docs/milestone-9.md#control-the-fight-from-another-process) work without the art or a server. See [setup, controls and performance checks](docs/milestone-9.md).
+
 ## Export an offline game
 
 ```sh

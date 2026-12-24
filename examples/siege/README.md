@@ -2,6 +2,16 @@
 
 A local battle for the native Mac player, browser and command line. Four hundred Citadel defenders have one minute to hold the western gate against six hundred invaders. The player commands the defenders with three area abilities.
 
+Run these from the Rend root. The first opens the two players on a Mac. The second shows a complete winning defense. The last runs a batch without loading any graphics.
+
+```sh
+./rend siege
+./rend siege watch examples/siege/cases/hold.json
+./rend siege search --at 600 --ticks 300 --trials 1000
+```
+
+Press **Space** to begin. **1** rallies guards, **2** calls down fire and **3** freezes enemies. Click to cast. **A** toggles the agent, **Z** rewinds five seconds, **.** steps while paused, **F** toggles extra motion frames and **R** resets. See the [play and test guide](../../docs/milestone-9.md) for setup and the agent protocol.
+
 ## What counts as a siege
 
 - Each of the 1,000 fighters has a position, health and combat state. The opening view shows both formations at the same time. A battlefield effect or a reserve in a queue does not count as a fighter.
