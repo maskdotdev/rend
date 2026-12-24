@@ -1,0 +1,104 @@
+// A visual replay and a command build the same world from an initial profile
+// and player inputs. No untrusted state, drawing or persistent profile access.
+import { readFileSync } from "node:fs"
+import { inflateSync } from "node:zlib"
+import { wasm, artwork } from "./build.mjs"
+import { Tape, openTape, worldHash } from "../../platform/web/rift-tape.mjs"
+
+export { Tape, openTape, worldHash }
+export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide"]
+export const policies = ["idle", "scout", "rush", "kite", "breach"]
+const boons = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail",
+  "Blink Step", "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
+export function summary(s) {
+  return { seed: s[1], mode: names[s[0]], room: s[5] + 1, ticks: s[3], health: s[18],
+    maxHealth: s[19], kills: s[32], shards: s[33], bank: s[6], peakEnemies: s[43],
+    boons: [...s[73].toString(16)].filter(x => x !== "0").map(id => boons[parseInt(id, 16) - 1]),
+    hash: worldHash(s) }
+}
+
+const words = 16384, pixels = 960 * 540
+export async function machine(visual = false) {
+  const files = await Promise.all([wasm(), visual && artwork()])
+  const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(files[0]), {})
+  game.__wasm_call_ctors()
+  const raw = visual && inflateSync(readFileSync(files[1]).subarray(4), { maxOutputLength: 6 << 20 })
+  const count = visual ? raw.length / 4 : 0
+  const alloc = n => {
+    const ptr = game.blood_alloc(n * 4, 16) >>> 0
+    if (!ptr || ptr % 16) throw Error("Wasm allocation failed.")
+    return ptr
+  }
+  const current = alloc(words)
+  const [before, art, wall, screen] = visual ? [words, count, pixels, pixels].map(alloc) : []
+  const memory = game.memory.buffer
+  const s = new Uint32Array(memory, current, words)
+  const previous = visual && new Uint32Array(memory, before, words)
+  if (visual) new Uint8Array(memory, art, raw.length).set(raw)
+  let cached = -1
+  function check(name, ...args) {
+    if (game[name](...args) !== 1 || memory !== game.memory.buffer) throw Error("Wasm refused " + name)
+  }
+  if (visual) check("rf_prepare", art, count, wall, pixels)
+  return {
+    s, bytes: memory.byteLength,
+    reset(seed, profile = 0) {
+      check("rf_reset", seed, profile, current, words)
+      if (visual) previous.set(s)
+    },
+    tick(keys, x = 0, y = 0) {
+      if (visual) previous.set(s)
+      check("rf_tick", keys, x, y, current, words)
+    },
+    agent: policy => game.rf_agent(current, words, policy),
+    profile: () => game.rf_profile(current, words) >>> 0,
+    // The view is borrowed until the next draw. The same scene decoder, filters,
+    // art and 32-bit color path as the two players, including Mac's channel swap.
+    draw(alpha = 256, bgra = false) {
+      if (!visual) throw Error("This machine has no display.")
+      const room = game.rf_room(current, words)
+      if (room !== cached) check("rf_wall", room, art, count, wall, pixels)
+      cached = room
+      check("rf_draw", current, words, before, words, art, count, wall, pixels, alpha, screen, pixels)
+      if (bgra) check("rf_swap", screen, pixels)
+      return Buffer.from(memory, screen, pixels * 4)
+    },
+  }
+}
+
+// A branch replays the verified prefix, changes one real card press, then
+// returns control to the selected policy. The original file is never changed.
+export function play(world, { seed = 1, policy = 1, limit = 14400, replay, fork, card, profile = 0 } = {}) {
+  const { s } = world
+  if (replay) {
+    seed = replay.seed
+    profile = replay.profile
+    if (!fork) limit = replay.length
+  }
+  world.reset(seed, profile)
+  const tape = new Tape(seed, profile), drafts = []
+  let changed = false
+  for (let i = 0; i < limit; i++) {
+    if ((!replay || changed) && (s[0] === 4 || s[0] === 5)) break
+    let input
+    if (s[0] === 2 && s[4] === 0) {
+      drafts.push({ room: s[5] + 1, tick: i, hash: worldHash(s), cards: Array.from(s.slice(48, 51), b => boons[b]) })
+      if (fork && drafts.length === fork) {
+        // Release the key from the last swing before choosing the replacement card.
+        changed = true
+        input = [0, 0, 0]
+      }
+    }
+    if (!input && changed && drafts.length === fork && s[0] === 2 && s[4] === 1) input = [512 << (card - 1), 0, 0]
+    if (!input && replay && !changed) {
+      if (i >= replay.length) break
+      input = replay.at(i)
+    }
+    if (!input) input = [world.agent(policy), 0, 0]
+    world.tick(...input)
+    if (!tape.append(...input)) throw Error("Replay duration exceeds one hour.")
+  }
+  if (fork && !changed) throw Error("The run did not reach draft " + fork + " within the tick limit.")
+  if (replay && !fork && worldHash(s) !== replay.finalHash) throw Error("Replay diverged from the recorded state.")
+  return { ...summary(s), drafts, inputs: tape.length, bytes: tape.encode(s) }
+}

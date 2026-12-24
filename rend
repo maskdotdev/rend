@@ -4,6 +4,7 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
+#   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
@@ -32,9 +33,14 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export|help/siege) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall) shift; set -- "$1" --help ;;
 esac
 case ${1:-} in
+    riftfall)
+        command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'
+        shift
+        exec node "$root/tools/riftfall/cli.mjs" "$@"
+        ;;
     siege)
         command -v node >/dev/null 2>&1 || die 'Siege commands require Node.js 20 or newer.'
         shift
