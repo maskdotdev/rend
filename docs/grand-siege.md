@@ -64,7 +64,9 @@ To try a thousand different ways to play five seconds, fork at ten seconds. Save
 
 Open the page and press **Space**. The recording pauses at tick 900. **Z** takes you back to tick 600. **Space** resumes play. Export verifies the recording from the seed before writing a new file. It refuses a damaged case or an existing destination.
 
-On seed 1234 this search found 995 different outcomes. Of the 1,000 trials, 927 improved on waiting. Trial 385 cast Frost at tick 655, Rally at 685 and Firestorm at 820. Both the waiting branch and the winner had 1,000 gate HP at tick 900. The winner had 35,633 kills and 16,506 losses, improving those counts by 9,817 and 1,950 respectively. Workers shared the wait before each first cast, so the run advanced 210,265 ticks. These five-second trials are a separate measure from full battles.
+On seed 1234 this search found 995 different outcomes. Of the 1,000 trials, 927 improved on waiting. Trial 385 cast Frost at tick 655, Rally at 685 and Firestorm at 820. Both the waiting branch and the winner had 1,000 gate HP at tick 900. The winner had 35,633 kills and 16,506 losses, improving those counts by 9,817 and 1,950 respectively. Workers shared the wait before each first cast. These five-second trials are a separate measure from full battles.
+
+In the reference run, ten workers advanced 210,260 ticks in 35.61 seconds. The whole search took 37.46 seconds. Across 200 separate restores, the 95th percentile was 0.1873 ms including the JSON request and response.
 
 For a fork, keep one session alive. This example gives two candidate attacks exactly the same starting state. Each mark costs one session copy. Request the entire roster with `{"op":"observe","fighters":true}` only when you need it.
 
@@ -116,9 +118,12 @@ Use the directory printed by the live run in place of `RUN_DIR`. The lighting pr
 node benchmarks/siege/measure.mjs RUN_DIR
 node benchmarks/siege/measure.mjs RUN_DIR --browser chromium
 node benchmarks/siege/measure.mjs RUN_DIR --browser webkit
+node benchmarks/siege/measure.mjs RUN_DIR --browser chromium --footprint
 unzip tour.zip -d extracted
 node tests/siege/grand.mjs extracted/Emberfall.html RUN_DIR
 ```
+
+On macOS, add `--footprint` to either browser command to measure the entire browser. Run one Playwright instance of that browser at a time. The probe uses a separate blank launch and takes one sample per second between seconds 3 and 58 of smooth playback. It checks the executable directory and the process tree. The report contains no process IDs or paths.
 
 The last two commands verify a saved tour of the reference seed. Both browsers must play the extracted game offline and reproduce the entire checkpoint sequence.
 
@@ -141,6 +146,49 @@ In a separate input test, the original titled window reached 31.81 MiB. Two test
 
 On Mac the eleven snapshots reside in a temporary file. The game maps it read-only while seeking, checks the seed and prior orders, and can replay from the beginning if no snapshot is available. Temporary storage and reclaimable filesystem cache still cost resources outside the process. On web those slots are inside the fixed Wasm memory. Its size excludes JavaScript, the browser, the canvas and the compositor. A worker sweep or a session with many agent marks has a different memory budget than one player.
 
+## Measured on an Apple M5 Pro
+
+The reference run used a 15-core Mac with 48 GiB of RAM, macOS 26.7.2, a 120 Hz display and game revision `06006f8`. The game drew at 1536 × 864 with lighting on. The camera visited all three zoom levels. On seed 1234 the gate held at 819 HP with 172,308 kills, 71,126 losses and digest `63fcaa31a59a1f6c`.
+
+| Player | Display or idle callback Hz | Unique pictures | Seconds | Submissions/s | p95 interval in ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mac, real-time | 120 | 7,199 | 59.989 | 119.988 | 9.461 |
+| Chromium 151 | 119.995 | 7,200 | 59.986 | 120.011 | 9.80 |
+| WebKit 26.5 | 30.000 | 1,802 | 60.031 | 30.001 | 35.00 |
+
+Each total includes the opening picture. The rate counts intervals from the first submission through the last. The Mac missed 2 of 7,200 possible slots and spent at most 3.640 ms in 95% of callbacks that submitted a picture. Missed callbacks and busy retries count against the full-run rate. Browser rates count completed canvas writes. The observer checks strictly increasing pose numbers. These are submission measurements. The operating system and physical display can drop a submitted picture.
+
+| Mac measurement | Peak MiB | Mean active MiB | Idle MiB |
+| --- | ---: | ---: | ---: |
+| Real-time run | 26.063 | 26.003 | 15.938 |
+| Separate all-frame run, 7,201 frames in 60.017 s | 26.329 | 25.902 | 15.766 |
+| Input, rewind, zoom and 14 occlusions | 26.360 | — | 16.235 |
+| Signed Mac app from the ZIP, sampled externally | 26.501 | 26.120 | 15.985 |
+
+The signed app was launched with `open` and `--demo`. Its active mean covers seconds 1 through 60. The peak is the kernel's lifetime high-water mark. Files in the signed bundle total 1,482,733 bytes. The offline web ZIP contains 1,023,973 bytes.
+
+Both browsers reproduced the Mac state and image at all 18 checkpoints. Their Wasm linear memory stayed at 21.3125 MiB. The browser rates above were measured without the process sampler. A second set of measurements sums a dedicated browser's process footprints, including its page, graphics and helper processes. The game launch loaded the title screen to measure idle callbacks before opening the tour. The blank launch has its own baseline. During this second run Chromium submitted 119.70 pictures/s and WebKit submitted 28.24. The largest sample can miss brief peaks. Even the blank browser exceeds the 30 MiB process budget on this Mac.
+
+| Browser | Blank mean MiB | Playing mean MiB | Largest playing sample MiB |
+| --- | ---: | ---: | ---: |
+| Chromium | 257.3 | 292.1 | 333.5 |
+| WebKit | 61.0 | 197.9 | 201.1 |
+
+### How much quicker is the drawing?
+
+In 15 saved states we compared the renderer at `8305eab` with `f7e02de` using the same field, camera and buffer size. Each full-frame draw was checked byte for byte. A fighter now needs one range check for its whole sprite. The 3× view rejects distant ranks before projecting fractional movement. At 1× the shader lights the packed color planes directly, then looks up 16 pixels at a time in byte vectors. No extra framebuffer is needed.
+
+| Whole frame, CPU time | Before | After | Saving |
+| --- | ---: | ---: | ---: |
+| Mac, 1× | 2.085 ms | 1.723 ms | 17.4% |
+| Wasm in Node, 1× | 2.729 ms | 2.255 ms | 17.3% |
+| Mac, 3× | 2.324 ms | 2.185 ms | 6.0% |
+| Wasm in Node, 3× | 3.2125 ms | 2.8148 ms | 12.4% |
+
+Results are means of per-state medians in an existing buffer, excluding simulation and presentation. Each sample drew three pictures. We rotated the rendering order and used 12 samples per state on Mac and 10 in Node. At 3× the camera centered on (780, 420). A separate nine-scene test of the 12× Mac view reduced median wall time from 2.182 to 1.696 ms by drawing the two halves concurrently. That trade cost 5.3% more CPU time in the close-ups.
+
+A short drawing time alone cannot guarantee an on-time picture. In a loaded run at `8305eab`, the Mac missed 183 slots, reached 116.971 submissions/s and peaked at 28.438 MiB. With a quieter system that same game reached 119.917 submissions/s at 26.610 MiB. The first run with the faster renderer under load missed 45 slots at 119.263 submissions/s and a 27.095 MiB peak. The optional performance check runs after the evidence is saved, so a missed budget still leaves a report.
+
 ## Measuring battles and training steps
 
 A **world tick** advances one entire battle by 1/60 second. A complete defense plays 3,600 ticks. A breach can end early. A **fighter slot tick** counts one slot visited for one tick, including waiting reinforcements. A **frame** is one picture from the current battle. Use actual simulated ticks in the sweep report when comparing runs. A world with a hundred fighters still produces one battle outcome.
@@ -151,12 +199,24 @@ The [CPU environment loop](https://github.com/PufferAI/PufferLib/blob/64e4570208
 
 ```sh
 ./rend siege --grand sweep --seed 1 --ticks 3600 --trials 100 --jobs 15 --agent
+./rend siege --legion sweep --seed 1 --ticks 3600 --trials 1000 --jobs 15 --agent
 node benchmarks/siege/schedule.mjs --grand --sweep-only --worlds 100 --jobs 15 --repeats 1
 node benchmarks/siege/schedule.mjs --grand --worlds 30 --jobs 15 --repeats 2
 node benchmarks/siege/schedule.mjs --worlds 120 --jobs 15 --repeats 2
 ```
 
 Use a job count no larger than the number of available CPUs. The optional comparison needs OpenMP (`libomp` with Apple Clang). The ordinary sweep and `--sweep-only` only need pthreads. On macOS, the benchmark also collects peak footprint and retired instructions for the worker program via `/usr/bin/time -l`. This excludes Node and the compiler. Compare `sweep_checksum` with the public CLI's `checksum` on the same seeds.
+
+### How many battles fit in a minute?
+
+The first two commands ran back to back on revision `06006f8`. Each run started ten million fighter slots across independent worlds. Every battle lasted all 3,600 ticks and every gate held. Each run visited 36 billion slots, including fighters waiting to respawn. The games have different rules, so the cost of one visit can vary.
+
+| Game | Fighters per battle | Battles | World ticks | Worker wall time | Entire command |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Grand Siege | 100,000 | 100 | 360,000 | 55.138 s | 55.21 s |
+| Legions | 10,000 | 1,000 | 3,600,000 | 52.086 s | 52.14 s |
+
+### Repeating the 100,000-fighter test
 
 All 100 gates held on seeds 1–100, totaling **360,000 world ticks**, or 6,000 seconds of play. Seed 74 had the lowest final gate health at 651 HP. The following runs used 15 workers on the same M5 Pro.
 
@@ -166,10 +226,11 @@ All 100 gates held on seeds 1–100, totaling **360,000 world ticks**, or 6,000 
 | Optimized, including a build | 40.829 s | 456.2 | 42.76 s | 147.0 |
 | Independent `--sweep-only` run on battery | 85.555 s | 469.9 | — | 70.1 |
 | Optimized, cached executable | 58.670 s | 468.6 | 58.72 s | 102.3 |
+| Reference run above | 55.138 s | 473.8 | 55.21 s | 108.8 |
 
 The fastest run advanced 8,817 whole worlds by one tick per second across all workers. That is about 882 million fighter slots visited per second. A slot visit can be as simple as counting down a timer. The grid optimization reduced CPU time by about 7% in the first comparison. Most of the wall-time difference came from how much CPU time was available to the game on this shared machine.
 
-The independent `--sweep-only` run peaked at **21.33 MiB** for the worker process. The 15 workers kept 1.5 million fighter slots live at once. All four runs produced checksum `35661ec0358c881b81261d4e539287ce1835663756a0dd0b4f8b53ab149c5f57`.
+The independent `--sweep-only` run peaked at **21.33 MiB** for the worker process. The 15 workers kept 1.5 million fighter slots live at once. All five runs produced checksum `35661ec0358c881b81261d4e539287ce1835663756a0dd0b4f8b53ab149c5f57`.
 
 ### What waiting costs
 
