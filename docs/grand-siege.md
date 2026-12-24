@@ -54,7 +54,6 @@ The original 1,000-fighter game, the 10,000-fighter `--legion` game and this `--
 
 This compares the current checkout against a local revision without switching branches. It builds both versions with the pinned compiler, runs three agent victories and one unattended loss, and compares all 301,056 words on every tick including tick zero. A difference stops the test and prints the seed, tick and word. Only time spent in the simulation calls counts towards each thread CPU measurement. First-to-run alternates each tick. Neither player loads art or renders during this test.
 
-
 ```sh
 ./rend siege --grand playtest --agent --save defended.json
 ./rend siege --grand replay defended.json
@@ -145,7 +144,7 @@ node benchmarks/siege/measure.mjs --clock --browser webkit
 node benchmarks/siege/measure.mjs --clock --browser chromium
 ```
 
-With macOS Low Power Mode active, the same Mac measured 30.005 Hz in WebKit 26.5 and 120 Hz in Chromium 151. WebKit delivered the same rate on the empty page, on the title screen and in the battle. Its [page scheduler](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/Page.cpp) treats Low Power Mode as a reason to throttle updates. [WebKit tests animation callbacks in that mode](https://github.com/WebKit/WebKit/blob/main/LayoutTests/fast/animation/request-animation-frame-throttling-lowPowerMode.html).
+With macOS Low Power Mode active, the same Mac measured 30.005 Hz in WebKit 26.5 and 120 Hz in Chromium 151. WebKit delivered the same rate on the empty page, on the title screen and in the battle. Its [page scheduler](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/page/Page.cpp#L555-L560) recognizes Low Power Mode and the [frame rate policy](https://github.com/WebKit/WebKit/blob/main/Source/WebCore/platform/graphics/AnimationFrameRate.cpp#L30-L75) includes it among the reasons to halve a nominal 60 Hz rate. [WebKit tests animation callbacks in that mode](https://github.com/WebKit/WebKit/blob/main/LayoutTests/fast/animation/request-animation-frame-throttling-lowPowerMode.html).
 
 The full browser benchmark records `blank_refresh_hz`, `idle_refresh_hz`, game submissions and the Mac's effective `low_power_mode` (null if unavailable). A blank page isolates the browser limit. A separate run with Low Power Mode off would isolate its contribution. Plugging in can leave that setting active. Rend keeps advancing the battle at 60 ticks per second even when the browser provides only 30 drawing opportunities.
 
