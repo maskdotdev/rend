@@ -49,6 +49,47 @@ test "grand orders keep every target bit separate from movement, windup and phas
     }
 }
 
+// Compare the packed sums with a separate scatter into all four vertices.
+// Reuse the scratch memory across frames, including the early-drain path.
+@tag("campaign")
+test "crowd pressure and representatives match four direct deposits per slot" {
+    let s = grand_world(321)
+    let pack: [u64; 8064] = [0; 8064]
+    for mask in [0u32, 444, 65536, 131071] {
+        let mass: [u32; 8064] = [0; 8064]
+        let face: [u32; 8064] = [0; 8064]
+        let weights: [u32; 8064] = [0; 8064]
+        let heads: [u32; 8064] = [0; 8064]
+        for i in 0..GRAND_SIZE {
+            let u = soldier(i)
+            if mask == 444 {
+                // Every subcell of a single densely occupied tile.
+                s[u] = legion_position(768 * 32 + (i % 4).to_i32() * 128, 416 * 32 + (i / 4 % 4).to_i32() * 128)
+            } else if mask == 65536 {
+                if i % 7 == 0 { s[u + 1] &= 0xffffff00 }
+            } else if mask == 131071 {
+                // The largest possible x*y product, repeated across four runs.
+                s[u] = legion_position(780 * 32, 428 * 32)
+            }
+            if lhp(s[u + 1]) == 0 { continue }
+            let p = s[u]
+            let c = legion_cell(p) + if i < GRAND_GUARDS { 0 } else { L_SIDE }
+            let x = (p >> 7) & 3
+            let y = (p >> 23) & 3
+            weights[c] += (4 - x) * (4 - y)
+            weights[c + 1] += x * (4 - y)
+            weights[c + L_WIDTH] += (4 - x) * y
+            weights[c + L_WIDTH + 1] += x * y
+            heads[c] = std.num.max(heads[c], (i.to_u32() ^ mask) + 1)
+        }
+        grand_muster(s, mask, mut pack, mut mass, mut face)
+        for c in 0..GRAND_FIELD {
+            assert pack[c] == 0 && mass[c] == weights[c] && face[c] == heads[c]
+        }
+    }
+}
+
+@tag("campaign")
 test "one hundred thousand at one vertex cannot overflow mass or erase the last invader" {
     let s = grand_world(77)
     let spot = legion_position(768 * 32, 416 * 32)
@@ -56,8 +97,8 @@ test "one hundred thousand at one vertex cannot overflow mass or erase the last 
     for i in 0..GRAND_SIZE { s[soldier(i)] = spot }
     let mass: [u32; 8064] = [0; 8064]
     let face: [u32; 8064] = [0; 8064]
-    grand_muster(s, 0, GRAND_GUARDS, 0, 0, mut mass, mut face)
-    grand_muster(s, GRAND_GUARDS, GRAND_SIZE, L_SIDE, 0, mut mass, mut face)
+    let pack: [u64; 8064] = [0; 8064]
+    grand_muster(s, 0, mut pack, mut mass, mut face)
     assert mass[cell] == 40000 * 16 && mass[cell + L_SIDE] == 60000 * 16
     let target = grand_acquire(s, face[L_SIDE..], spot, cell, true, 16, 0, 0)
     assert target == 99999

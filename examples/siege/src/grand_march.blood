@@ -8,27 +8,81 @@ priv const GRAND_FIELD: u64 = 8064
 // Ninety-six soldiers over one 16 px vertex. Ranks behind them slow down.
 priv const GRAND_CROWD: u32 = 1536
 
-// Mass and representatives have separate words. All 1,600,000 units of mass
-// fit on one vertex. The largest (ID xor mask) represents its cell: a new mask
-// each tick rotates the choice, even through a file of consecutive IDs.
+// Two streams of guards and three of attackers.
+priv const GRAND_LANE: u64 = GRAND_SIZE / 5
+// At most 15,000 deposits per team between overflow checks.
+priv const GRAND_RUN: u64 = 5000
+
+// One word per cell: count (14 bits), sum of x (16), sum of y (16) and sum
+// of x * y (18). Position bits 7 and 23 land on bits 14 and 30 in one shift.
+// In one run the busier army can add 15,000. We always start below 1,024,
+// so n <= 16,023, x and y <= 48,069 and xy <= 144,207. No carry can cross
+// a field boundary, even if the whole army stands on a single point.
 @inline(always)
 @overflow(wrap)
-priv fn grand_muster(s: [u32], start: u64, end: u64, side: u64, mask: u32, mut mass: [u32], mut face: [u32]) {
-    for i in start..end {
-        let u = soldier(i)
-        if lhp(s[u + 1]) == 0 { continue }
-        let p = s[u]
-        let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + side
-        let right = (p >> 7) & 3
-        let bottom = (p >> 23) & 3
-        let top: u32 = 4 - bottom
-        let ne = right * top
-        let se = right * bottom
-        mass[c] += (top << 2) - ne
-        mass[c + 1] += ne
-        mass[c + L_WIDTH] += (bottom << 2) - se
-        mass[c + L_WIDTH + 1] += se
-        face[c] = std.num.max(face[c], (i.to_u32() ^ mask) + 1)
+priv fn grand_deposit(s: [u32], i: u64, side: u64, mask: u32, mut pack: [u64], mut face: [u32]) {
+    let u = soldier(i)
+    if lhp(s[u + 1]) == 0 { return }
+    let p = s[u]
+    let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + side
+    // Extract both two-bit offsets at once. The product belongs at bit 46.
+    let w = (p & 0x01800180).to_u64() << 7
+    let unit = 1 + w + (w >> 30) * ((w & 0xc000) << 32)
+    let key = (i.to_u32() ^ mask) + 1
+    pack[c] += unit
+    face[c] = std.num.max(face[c], key)
+}
+
+// Expand the sums into the four bilinear corners and clear them. The two
+// right-hand corners are carried in registers to the next cell. The last
+// cell visited is always empty and only receives that carry.
+@inline(always)
+@overflow(wrap)
+priv fn grand_unpack(mut pack: [u64], side: u64, mut mass: [u32]) {
+    let east: u32 = 0
+    let corner: u32 = 0
+    for c in side..side + L_SIDE - L_WIDTH {
+        let w = pack[c]
+        pack[c] = 0
+        let n = (w & 0x3fff).to_u32()
+        let x = ((w >> 14) & 0xffff).to_u32()
+        let y = ((w >> 30) & 0xffff).to_u32()
+        let xy = (w >> 46).to_u32()
+        // Sum (4 - x)(4 - y) without four scattered writes per soldier.
+        mass[c] += (n << 4) + xy - ((x + y) << 2) + east
+        mass[c + L_WIDTH] += (y << 2) - xy + corner
+        east = (x << 2) - xy
+        corner = xy
+    }
+}
+
+// Mass and representatives have separate words. The largest (ID xor mask)
+// represents its cell. Sums and maxima do not depend on visiting order, so
+// distant IDs are interleaved to keep neighbours off each other's stores.
+@inline(always)
+@overflow(wrap)
+priv fn grand_muster(s: [u32], mask: u32, mut pack: [u64], mut mass: [u32], mut face: [u32]) {
+    let start: u64 = 0
+    while start < GRAND_LANE {
+        for k in start..start + GRAND_RUN {
+            grand_deposit(s, k, 0, mask, mut pack, mut face)
+            grand_deposit(s, k + GRAND_LANE, 0, mask, mut pack, mut face)
+            grand_deposit(s, k + 2 * GRAND_LANE, L_SIDE, mask, mut pack, mut face)
+            grand_deposit(s, k + 3 * GRAND_LANE, L_SIDE, mask, mut pack, mut face)
+            grand_deposit(s, k + 4 * GRAND_LANE, L_SIDE, mask, mut pack, mut face)
+        }
+        start += GRAND_RUN
+        let drain = start == GRAND_LANE
+        if !drain {
+            // If any count has bits 10..13 set, drain before adding again.
+            let seen: u64 = 0
+            for c in 0..GRAND_FIELD { seen |= pack[c] }
+            drain = (seen & 0x3c00) != 0
+        }
+        if drain {
+            grand_unpack(mut pack, 0, mut mass)
+            grand_unpack(mut pack, L_SIDE, mut mass)
+        }
     }
 }
 
@@ -330,6 +384,8 @@ priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], start: u64, limit: u6
 fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
     let mass: [u32; 8064] = [0; 8064]
     let face: [u32; 8064] = [0; 8064]
+    // Every muster leaves this empty again.
+    let pack: [u64; 8064] = [0; 8064]
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
         advance_clock(mut s)
@@ -339,8 +395,7 @@ fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
             face[c] = 0
         }
         let mask = battle_dice(s, GRAND_SIZE, s[TICK]) >> 15
-        grand_muster(s, 0, GRAND_GUARDS, 0, mask, mut mass, mut face)
-        grand_muster(s, GRAND_GUARDS, GRAND_SIZE, L_SIDE, mask, mut mass, mut face)
+        grand_muster(s, mask, mut pack, mut mass, mut face)
 
         let fire = s[FIRE_LEFT] % 15 == 1
         let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
