@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, FIRE, FROST, RESET, ROSTERS, ROOT, Score
 from examples.siege.planner import OPTIONS, plan, defend
-from examples.siege.tactics import AIMS, prepare, explore, scan
+from examples.siege.tactics import AIMS, SPELLS, compare, explore, prepare, rank_fields, scan
 
 
 def replay(exe, seed, ticks, casts):
@@ -285,6 +285,26 @@ class BatchTest(unittest.TestCase):
             best = max(range(len(rows)), key=lambda k: rows[k].rank())
             self.assertEqual(AIMS[best], (932, 288))
             self.assertEqual(list(rows[best]), [601, 0, 996, 184, 70])
+
+    def test_compare_all_spells(self):
+        # One submission, three spells, including ties. Compare with replaying
+        # each order separately on the same state. The source must stay put.
+        with Battles(1, fighters=1000) as game:
+            prepare(game, 1234, 600)
+            waiting = explore(game, 0, 1, [(0, 0)])[0]
+            before = bytes(game._states[0])
+            names = list(SPELLS)
+            fields, jobs, states, storage = compare(game, names, 1, 4, False)
+            self.assertEqual(bytes(game._states[0]), before)
+            self.assertEqual(states, jobs + 1)
+            self.assertLess(storage, 1024 * 1024)
+            self.assertEqual(fields, compare(game, names, 1, 1, True)[0])
+            reports, spell, target, score = rank_fields(fields, waiting)
+            self.assertEqual(len(reports), 3)
+            self.assertEqual((spell, target), ("fire", (932, 288)))
+            self.assertEqual(explore(game, FIRE, 1, [target]), [score])
+            ties = {key: [waiting] * 2 for key in names}
+            self.assertEqual(rank_fields(ties, waiting)[1:3], (names[0], AIMS[0]))
 
     def test_planner(self):
         # Let a complete match run cheaply. Changing the scheduling must not

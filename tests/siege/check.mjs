@@ -250,7 +250,8 @@ if (values.live && values.grand) {
   await checkGrand({ values, files, folder, summary, art, cli, prove: macRunner() })
   if (values.full) {
     summary.tactics = await checkTactics(folder)
-    console.log("All 756 native placements matched Wasm. Both browsers verified the cast, wait and touch choice.")
+    assert.equal(summary.tactics.positions, 2268)
+    console.log("All 2,268 native placements matched Wasm. Both browsers checked all spells, waiting and touch.")
   }
 } else if (values.live) {
   const prove = macRunner()

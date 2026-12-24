@@ -68,7 +68,20 @@ python3 -B -m examples.siege.tactics --at 600 --ticks 60 --spell fire --save bes
 
 The [example policy](../examples/siege/tactics.py) takes one checkpoint and compares all 756 positions available to the commander. It ranks gate health first, then kills, then fewer losses. Ties go to the first cell in reading order. The comparison is local to the specified time horizon. On the default 100,000-fighter battlefield, the best placement after one second is (964, 576). It kills 6,096 more invaders and costs 19 fewer defenders than waiting. Both keep all 1,000 gate HP.
 
-Add `--page lab.html` for an offline Grand Siege map with the actual game, local Fractara art and all 756 results. Open the HTML directly. Bigger, warmer dots show more kills relative to waiting. Move with the arrow keys or drag across the battlefield. Choose **Play cast** or **Wait instead**. The page restores the checkpoint, plays the choice in WebAssembly and checks the five outcome fields against the native result. A different selection cancels the replay. The number after `#` in the address keeps your selection. Run `node tests/siege/tactics.mjs lab.html` to replay every row independently and exercise the controls in Chromium and WebKit.
+For a playable comparison of **all 2,268 casts**, export the game, art and measurements as one local file.
+
+```sh
+python3 -B -m examples.siege.tactics --spell all --page lab.html --save winner.json
+node tests/siege/tactics.mjs lab.html
+```
+
+Open the HTML directly. Switch between Firestorm, Frost and Rally. **Most kills** and **Fewest losses** both protect gate HP first. If you are on the best spot, changing the spell or goal follows its new best spot. Otherwise the target stays where you put it. The rank is within the current spell. The page address remembers the target, spell and goal.
+
+Warm dots indicate an improvement over waiting. Select a spot with the arrow keys, a click or a drag. Choose **Play cast** or **Wait instead**. The page restores the checkpoint, plays the choice in WebAssembly and checks five outcome fields against the native result. Changing the selection cancels playback. The test runs every row independently in Wasm and exercises the controls, including touch and reload, in Chromium and WebKit.
+
+For example, at ten seconds on seed 1234, Frost at (740, 512) kills 778 more invaders and saves 579 defenders compared with waiting. Selecting **Fewest losses** and **Find best spot** moves the cast to (772, 544). That saves 620 defenders and kills 735 extra invaders. Both keep the gate at full health.
+
+The default fork mode submits all requested casts at once. All spells share one worker pool, checkpoint, wait result and game instance on the page. Without `--spell all`, only the selected spell is measured. With `--save`, the command records the highest-ranked cast by gate health, kills and fewer losses. Ties across spells favor Firestorm, then Frost, then Rally. The page can re-rank freely without altering a saved case.
 
 The default scan uses up to eight workers. Pass `--jobs 4` to use less memory or `--jobs 15` for a higher ceiling on a larger machine. Add `--worlds 32` to compare with the same search in groups of 32 persistent worlds. The timer covers creating disposable workers, writing the actions, running the game and reading results. Loading Blood, reaching the checkpoint, the no-cast control, verification and export are separate.
 

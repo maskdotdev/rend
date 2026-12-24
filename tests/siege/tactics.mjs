@@ -21,9 +21,8 @@ async function compare(file) {
   assert.equal(game.siege_reset(data.seed, ptr, words), 1)
   assert.equal(game.siege_play(data.at, 0, 0, 0, ptr, words), 1)
   const mark = state.slice()
-  const spell = ["", "rally", "fire", "frost"].indexOf(data.spell)
-  assert.equal(data.rows.length, 756)
-  assert.ok(spell > 0)
+  const fields = data.fields ?? [data]
+  if (data.spell === "all") assert.deepEqual(fields.map(t => t.spell), ["fire", "frost", "rally"])
   const verify = (action, x, y, expected) => {
     state.set(mark)
     assert.equal(game.siege_play(data.ticks, action, x, y, ptr, words), 1)
@@ -31,14 +30,24 @@ async function compare(file) {
   }
   const { tick, phase, gate, kills, losses } = data.waiting
   verify(0, 0, 0, [tick, phase, gate, kills, losses])
-  for (const [i, [x, y, ...score]] of data.rows.entries()) {
-    assert.deepEqual([x, y], [196 + 32 * (i % 42), 160 + 32 * Math.floor(i / 42)])
-    verify(spell, x, y, score)
+  const aims = {}
+  for (const { spell, rows, best } of fields) {
+    const action = ["", "rally", "fire", "frost"].indexOf(spell)
+    assert.equal(rows.length, 756)
+    assert.ok(action > 0)
+    for (const [i, [x, y, ...score]] of rows.entries()) {
+      assert.deepEqual([x, y], [196 + 32 * (i % 42), 160 + 32 * Math.floor(i / 42)])
+      verify(action, x, y, score)
+    }
+    const first = [...rows].sort((a, b) => b[4] - a[4] || b[5] - a[5] || a[6] - b[6])[0]
+    const safe = [...rows].sort((a, b) => b[4] - a[4] || a[6] - b[6] || b[5] - a[5])[0]
+    assert.deepEqual(first.slice(0, 2), [best.x, best.y])
+    aims[spell] = { kills: first.slice(0, 2).join(", "), losses: safe.slice(0, 2).join(", ") }
   }
-  return { positions: data.rows.length, best: data.best }
+  return { positions: fields.length * 756, best: fields[0].best, aims }
 }
 
-async function interact(browserName, file) {
+async function interact(browserName, file, aims) {
   const browser = await browserType(browserName).launch()
   try {
     const page = await browser.newPage({ hasTouch: true, viewport: { width: 1200, height: 825 } })
@@ -86,22 +95,44 @@ async function interact(browserName, file) {
     const other = await verify("#play")
     await page.locator("#best").click()
     assert.equal(await page.locator("#location").innerText(), initial)
+    const readings = {}
+    for (const [spell, targets] of Object.entries(aims)) {
+      if (Object.keys(aims).length > 1) await page.click('[data-spell="' + spell + '"]')
+      for (const [goal, location] of Object.entries(targets)) {
+        await page.click('[data-goal="' + goal + '"]')
+        assert.equal(await page.locator("#location").innerText(), location)
+        assert.equal(await page.locator("#rank").innerText(), "Rank 1 of 756")
+        assert.equal(await page.locator("#range i").count(), 12)
+        if (goal === "losses") readings[spell] = await verify("#play")
+      }
+    }
+    await surface.press("Home")
+    await surface.press("ArrowDown")
+    await page.click("#play")
+    await page.click('[data-goal="kills"]')
+    assert.equal(await page.locator(".playing").count(), 0)
+    assert.equal(await page.locator("#location").innerText(), "196, 192")
+    const spell = await page.locator("#spell").innerText()
+    await page.reload()
+    await page.waitForFunction(() => !document.querySelector("#play").disabled)
+    assert.equal(await page.locator("#spell").innerText(), spell)
+    assert.equal(await page.locator("#location").innerText(), "196, 192")
     assert.deepEqual(errors, [])
-    return { cast, waiting, other, wasm_bytes: await page.evaluate(() => window.usage()) }
+    return { cast, waiting, other, readings, wasm_bytes: await page.evaluate(() => window.usage()) }
   } finally { await browser.close() }
 }
 
 export function checkTactics(folder) {
   const file = join(folder, "tactics.html")
-  const args = ["-B", "-m", "examples.siege.tactics", "--ticks", "1", "--page", file]
+  const args = ["-B", "-m", "examples.siege.tactics", "--ticks", "1", "--spell", "all", "--page", file]
   execFileSync("python3", args, { stdio: ["ignore", "ignore", "inherit"] })
   return verifyPage(file)
 }
 
 async function verifyPage(file) {
   const check = await compare(file)
-  const chromium = await interact("chromium", file)
-  const webkit = await interact("webkit", file)
+  const chromium = await interact("chromium", file, check.aims)
+  const webkit = await interact("webkit", file, check.aims)
   assert.deepEqual(chromium, webkit)
   return { ...check, chromium, webkit }
 }

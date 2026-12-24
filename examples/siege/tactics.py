@@ -52,14 +52,44 @@ def explore(game, spell, ticks, aims=AIMS):
     return result
 
 
-def scan(forks, spell, ticks, aims=AIMS):
+def orders(forks, commands, ticks):
     """One dispatch. Keep all the scores while workers recycle their state."""
-    if not 1 <= len(aims) <= forks.count:
-        raise ValueError("Choose at least one aim and at most one per option")
-    for action, (x, y) in zip(forks.actions, aims):
-        action[:] = spell, x, y
-    scores = forks.step(ticks, count=len(aims))
-    return [Outcome.read(scores[i]) for i in range(len(aims))]
+    if not 1 <= len(commands) <= forks.count:
+        raise ValueError("Choose at least one order and at most one per option")
+    for action, command in zip(forks.actions, commands):
+        action[:] = command
+    scores = forks.step(ticks, count=len(commands))
+    return [Outcome.read(scores[i]) for i in range(len(commands))]
+
+
+def scan(forks, spell, ticks, aims=AIMS):
+    return orders(forks, [(spell, x, y) for x, y in aims], ticks)
+
+
+def compare(game, names, ticks, jobs, persistent):
+    """Share the same immutable mark, even when comparing different spells."""
+    if persistent:
+        fields = {name: explore(game, SPELLS[name], ticks) for name in names}
+        return fields, game.jobs, game.count, game.storage_bytes
+    size = len(AIMS)
+    commands = [(SPELLS[name], x, y) for name in names for x, y in AIMS]
+    with game.forks(len(commands), jobs=jobs) as forks:
+        results = orders(forks, commands, ticks)
+        fields = {name: results[i * size:(i + 1) * size] for i, name in enumerate(names)}
+        return fields, forks.jobs, game.count + forks.jobs, game.storage_bytes + forks.storage_bytes
+
+
+def rank_fields(fields, waiting):
+    """Keep the first spell and first aim on a tie, independent of worker order."""
+    reports, best = [], {}
+    for name, rows in fields.items():
+        best[name] = max(zip(AIMS, rows), key=lambda pair: pair[1].rank())
+        (x, y), score = best[name]
+        reports.append(dict(spell=name, best=dict(x=x, y=y, **score._asdict()),
+                            better_than_waiting=sum(r.rank() > waiting.rank() for r in rows)))
+    winner = max(best, key=lambda name: best[name][1].rank())
+    target, expected = best[winner]
+    return reports, winner, target, expected
 
 
 def main():
@@ -68,7 +98,7 @@ def main():
     p.add_argument("--seed", type=int, default=1234)
     p.add_argument("--at", type=int, default=600, help="tick to issue the order")
     p.add_argument("--ticks", type=int, default=60, help="how long to follow each placement")
-    p.add_argument("--spell", choices=SPELLS, default="fire")
+    p.add_argument("--spell", choices=[*SPELLS, "all"], default="fire")
     p.add_argument("--worlds", type=int, help="use batches of N persistent worlds instead of disposable forks")
     p.add_argument("--jobs", type=int, default=8, help="worker limit, including the calling thread")
     p.add_argument("--save", type=Path, help="write the verified best replay to a new JSON file")
@@ -83,39 +113,40 @@ def main():
         p.error("Choose 1 to 756 simultaneous worlds")
     if not 1 <= args.jobs <= len(AIMS):
         p.error("Choose 1 to 756 workers")
-    spell = SPELLS[args.spell]
+    names = list(SPELLS) if args.spell == "all" else [args.spell]
     with Battles(args.worlds or 1, jobs=args.jobs, fighters=args.fighters) as game:
         start = prepare(game, args.seed, args.at)
         waiting = Outcome.read(game.step(args.ticks, count=1)[0])
         begin = perf_counter()
-        if args.worlds:
-            rows = explore(game, spell, args.ticks)
-            jobs, worlds, storage = game.jobs, game.count, game.storage_bytes
-        else:
-            with game.forks(len(AIMS), jobs=args.jobs) as forks:
-                rows = scan(forks, spell, args.ticks)
-                jobs, worlds = forks.jobs, game.count + forks.jobs
-                storage = game.storage_bytes + forks.storage_bytes
+        fields, jobs, worlds, storage = compare(game, names, args.ticks, args.jobs, bool(args.worlds))
         elapsed = perf_counter() - begin
-        best = max(range(len(rows)), key=lambda k: rows[k].rank())
-        x, y = AIMS[best]
-        outcome = rows[best]
+        reports, winner, target, expected = rank_fields(fields, waiting)
         result = dict(fighters=game.fighters, seed=args.seed, at=args.at, ticks=args.ticks,
                       spell=args.spell, jobs=jobs, worlds=worlds, storage_bytes=storage,
-                      mode="batch" if args.worlds else "forks",
-                      placements=len(rows), simulated_ticks=sum(r.tick - start.tick for r in rows),
+                      mode="batch" if args.worlds else "forks", placements=len(AIMS) * len(fields),
+                      simulated_ticks=sum(r.tick - start.tick for rows in fields.values() for r in rows),
                       scan_seconds=elapsed, start=start._asdict(), waiting=waiting._asdict(),
-                      best=dict(x=x, y=y, **outcome._asdict()), better_than_waiting=sum(
-                          row.rank() > waiting.rank() for row in rows))
+                      best=dict(x=target[0], y=target[1], **expected._asdict()),
+                      better_than_waiting=sum(r["better_than_waiting"] for r in reports))
+        if len(reports) > 1:
+            result["fields"] = reports
+            result["best"]["spell"] = winner
         if args.save:
-            # The winning slot may be long gone. Re-run just that choice, then
+            # The winning slot may be long gone. Re-run just that choice and
             # ask the ordinary player to check the entire case from its seed.
-            if explore(game, spell, args.ticks, [(x, y)]) != [outcome]:
+            if explore(game, SPELLS[winner], args.ticks, [target]) != [expected]:
                 raise RuntimeError("The winning order changed on replay")
             result["replay"] = game.save(0, args.save)
     if args.table or args.page:
-        table = json.dumps({**result, "columns": ["x", "y", *Outcome._fields],
-                            "rows": [[*point, *row] for point, row in zip(AIMS, rows)]})
+        def records(name):
+            return [[*point, *row] for point, row in zip(AIMS, fields[name])]
+
+        data = {**result, "columns": ["x", "y", *Outcome._fields]}
+        if len(reports) > 1:
+            data["fields"] = [dict(r, rows=records(r["spell"])) for r in reports]
+        else:
+            data["rows"] = records(args.spell)
+        table = json.dumps(data)
         if args.table:
             with args.table.open("x", encoding="utf-8") as file:
                 file.write(table + "\n")

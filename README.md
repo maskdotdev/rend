@@ -31,10 +31,10 @@ Watch **[Grand Siege](docs/grand-siege.md)**. Forty thousand defenders face sixt
 ./rend siege --grand playtest --agent
 ```
 
-Try all 756 Firestorm placements at ten seconds, then open the exported map to play any cast or compare it with waiting.
+Compare all 2,268 casts at ten seconds. Open the exported map, switch spells and see which aim saves the most defenders.
 
 ```sh
-python3 -B -m examples.siege.tactics --page firestorm.html --save firestorm.json
+python3 -B -m examples.siege.tactics --spell all --page lab.html --save winner.json
 ```
 
 Watch **[Emberfall Legions](docs/legions.md)**. Four thousand Citadel defenders face 6,000 invaders at sunset. The camera follows the agent through the first clash and a last stand at the gate.

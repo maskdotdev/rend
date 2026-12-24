@@ -84,26 +84,37 @@ const fmt = n => n.toLocaleString("en-US", { maximumFractionDigits: 2 })
 const sign = n => (n > 0 ? "+" : "") + fmt(n)
 const clip = (n, max) => Math.max(0, Math.min(max, n))
 
-function paintMap(rows, waiting) {
-  const changes = rows.map(r => r[5] - waiting.kills)
+function rankRows(rows, goal) {
+  const kills = (a, b) => rows[b][5] - rows[a][5]
+  const losses = (a, b) => rows[a][6] - rows[b][6]
+  const [first, next] = goal === "kills" ? [kills, losses] : [losses, kills]
+  return rows.map((_, i) => i).sort((a, b) =>
+    rows[b][4] - rows[a][4] || first(a, b) || next(a, b) || a - b)
+}
+
+function paintMap(rows, waiting, goal) {
+  const changes = rows.map(r => goal === "kills" ? r[5] - waiting.kills : waiting.losses - r[6])
   const max = Math.max(0, ...changes), min = Math.min(0, ...changes)
   const peak = Math.max(max, -min, 1)
+  get("metric").textContent = (goal === "kills" ? "Extra kills" : "Defenders saved") + " vs. waiting"
   get("least").textContent = sign(min)
   get("most").textContent = sign(max)
   function color(n) {
-    // One common zero, cool for fewer kills and warm for more.
+    // One common zero, cool for worse than waiting and warm for better.
     const t = Math.abs(n) / peak
     const end = n < 0 ? [106, 199, 255] : [255, 228, 104]
     const low = n < 0 ? [40, 73, 126] : [175, 48, 9]
     return "rgb(" + low.map((a, i) => Math.round(a + (end[i] - a) * t)).join(",") + ")"
   }
   const range = get("range")
+  range.replaceChildren()
   for (let i = 0; i < 12; ++i) {
     const swatch = document.createElement("i")
     swatch.style.background = color(min + (max - min) * i / 11)
     range.append(swatch)
   }
-  const ctx = get("chart").getContext("2d")
+  const chart = get("chart"), ctx = chart.getContext("2d")
+  ctx.clearRect(0, 0, chart.width, chart.height)
   rows.forEach(([x, y], i) => {
     const n = changes[i]
     const r = n ? 3 + Math.sqrt(Math.abs(n) / peak) * 10 : 2
@@ -121,19 +132,41 @@ function paintMap(rows, waiting) {
 
 export async function startTactics(programSize) {
   const data = JSON.parse(get("results").textContent)
-  const { rows, at, ticks, best, start, waiting } = data
-  const [spell, name, radius] = spells[data.spell]
+  get("results").remove()
+  const { at, ticks, start, waiting } = data
+  const tables = data.fields || [data]
+  for (const { rows, best } of tables) {
+    const top = rows[rankRows(rows, "kills")[0]]
+    if (top[0] !== best.x || top[1] !== best.y) throw new Error("Invalid placement ranking")
+  }
   const surface = get("surface"), status = get("status")
-  const order = rows.map((_, i) => i).sort((a, b) =>
-    rows[b][4] - rows[a][4] || rows[b][5] - rows[a][5] || rows[a][6] - rows[b][6] || a - b)
-  if (rows[order[0]][0] !== best.x || rows[order[0]][1] !== best.y) throw new Error("Invalid placement ranking")
-  get("spell").textContent = name
+  const tabs = document.querySelectorAll(".tabs button")
+  surface.parentElement.classList.toggle("combined", tables.length > 1)
+  get("choices").textContent = fmt(tables.reduce((sum, t) => sum + t.rows.length, 0))
   get("time").textContent = "Seed " + data.seed + " · " + fmt(at / 60) + " s in · Next " + fmt(ticks / 60) + " s"
-  get("radius").setAttribute("r", radius)
-  paintMap(rows, waiting)
-  let game, index = order[0], raf = 0, ended = false
+  const [savedSlot, savedSpell, savedGoal] = location.hash.slice(1).split("-")
+  let index = /^\d+$/.test(savedSlot) ? Number(savedSlot) : -1
+  let table, goal, rows, order, spell, name
+  let game, raf = 0, ended = false
   const button = get("play"), wait = get("wait")
-  const hint = "Ranked by gate HP, then kills, then fewer losses."
+  function choose(nextSpell, nextGoal) {
+    const next = tables.find(t => t.spell === nextSpell) || tables[0]
+    // Follow the best spot. Otherwise compare the same position.
+    const follow = order ? index === order[0] : !next.rows[index]
+    table = next
+    goal = nextGoal === "losses" ? "losses" : "kills"
+    rows = table.rows
+    order = rankRows(rows, goal)
+    const details = spells[table.spell]
+    spell = details[0]
+    name = details[1]
+    get("spell").textContent = name
+    get("radius").setAttribute("r", details[2])
+    for (const tab of tabs)
+      tab.setAttribute("aria-pressed", tab.dataset.spell === table.spell || tab.dataset.goal === goal)
+    paintMap(rows, waiting, goal)
+    select(follow ? order[0] : index)
+  }
   function delta(id, value) {
     const node = get(id)
     node.textContent = value ? sign(value) + " vs. waiting" : "Same as waiting"
@@ -149,7 +182,8 @@ export async function startTactics(programSize) {
       get("bar").style.transform = "scaleX(0)"
       game.restore()
     }
-    status.textContent = hint
+    status.textContent = goal === "kills" ? "Ranked by gate HP, then kills, then fewer losses."
+      : "Ranked by gate HP, then fewer losses, then kills."
     delete status.dataset.ok
     index = slot
     const [x, y, , , gate, kills, losses] = rows[index]
@@ -158,7 +192,7 @@ export async function startTactics(programSize) {
     surface.setAttribute("aria-valuetext", "Column " + (index % COLS + 1) + ", row " + (Math.floor(index / COLS) + 1) +
       ". " + fmt(kills - start.kills) + " kills, " + fmt(losses - start.losses) + " losses, " + fmt(gate) + " gate health.")
     readout(true, gate, kills, losses)
-    try { history.replaceState(null, "", "#" + index) } catch { /* local files can restrict history */ }
+    try { history.replaceState(null, "", "#" + [index, table.spell, goal].join("-")) } catch { /* local files can restrict history */ }
   }
   function readout(cast, gate, kills, losses) {
     get("choice").textContent = cast ? "Cast at" : "Control"
@@ -206,8 +240,9 @@ export async function startTactics(programSize) {
       raf = requestAnimationFrame(frame)
     } catch (error) { showError(error) }
   }
-  const initial = /^#\d+$/.test(location.hash) ? Number(location.hash.slice(1)) : -1
-  select(rows[initial] ? initial : order[0])
+  choose(savedSpell, savedGoal)
+  for (const tab of tabs)
+    tab.onclick = () => choose(tab.dataset.spell || table.spell, tab.dataset.goal || goal)
   get("best").onclick = () => select(order[0])
   get("show").onchange = e => { select(index); get("chart").hidden = !e.target.checked }
   surface.addEventListener("pointerdown", e => {

@@ -10,7 +10,8 @@
 *{box-sizing:border-box}
 :root{--ink:#f5f1df;--faded:#b2bdbe;--amber:#ffcb77;--line:#394446;--green:#94e0c0;--red:#ff9d8c}
 body{margin:0;background:#101619;color:var(--ink);font:500 16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;min-height:100svh;display:grid;align-items:center}
-main{margin:auto;width:min(94vw,1430px,max(900px,(100svh - 308px)*2.38));padding:24px 0}
+main{margin:auto;width:min(94vw,1430px,max(900px,(100svh - var(--controls,308px))*2.38));padding:24px 0}
+.combined{--controls:380px}
 header,footer,.options,.tools,.actions,.readout,.legend{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
 header,footer,.options,.readout{justify-content:space-between}
 header{margin-bottom:18px;align-items:end}
@@ -40,6 +41,12 @@ canvas,#aim{width:100%;height:100%;display:block;position:absolute;inset:0;point
 .tools{gap:13px}
 .tools button{font-size:13px;min-height:30px;padding:3px 6px;background:none;border:none;color:var(--amber)}
 .tools label{display:flex;gap:7px;align-items:center;cursor:pointer}
+.tabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;padding:3px;background:#1a2327;border-radius:7px}
+.tabs button{border:0;background:none;color:var(--faded);padding:3px 12px}
+.tabs button[aria-pressed=true]{background:#354347;color:var(--ink);box-shadow:inset 0 -2px var(--amber)}
+#spells{margin-top:10px}
+#spells button{min-height:48px;font-size:16px}
+main:not(.combined) #spells{display:none}
 input{accent-color:var(--amber);width:16px;height:16px;margin:0;cursor:pointer}
 .legend{gap:8px;font-variant-numeric:tabular-nums}
 #range{display:flex;width:104px;height:10px;gap:1.5px;align-items:center}
@@ -57,7 +64,7 @@ small,footer{font-size:13px;line-height:1.45;color:var(--faded)}
 footer{border-top:1px solid var(--line);padding-top:13px;font-size:13px}
 #status{color:#c4d1d1;font-variant-numeric:tabular-nums}
 #status[data-ok=true]{color:var(--green)}
-@media(max-width:970px){.actions{width:100%}button{min-height:44px}#play{flex:1}main{padding:18px 0}.readout{gap:16px}.options,footer{gap:6px}.tools{gap:12px}}
+@media(max-width:970px){.actions{width:100%}button{min-height:44px}#play{flex:1}main{padding:18px 0}.readout{gap:16px}.options,footer{gap:6px}.tools{gap:12px}#goals button{min-height:44px}}
 @media(max-width:710px){
  body{display:block}
  main{width:92vw}
@@ -74,6 +81,8 @@ footer{border-top:1px solid var(--line);padding-top:13px;font-size:13px}
  .tools{width:100%}.tools label,.tools button{min-height:38px}
  .options{padding:6px 0 13px}
  .actions button{padding:10px 12px}footer{font-size:12px}
+ .combined h1{font-size:clamp(26px,7.5vw,36px);min-height:2.16em}
+ #goals{width:100%}
  #range{width:78px}
 }
 </style>
@@ -83,7 +92,7 @@ footer{border-top:1px solid var(--line);padding-top:13px;font-size:13px}
       <div class="brand"><svg viewBox="0 0 18 18" aria-hidden="true"><path fill="currentColor" d="M0 0h13l5 5-6 6 6 7h-6l-6-7 6-7H5v14H0Z"/></svg>Rend<span>Emberfall · Tactics lab</span></div>
       <h1>Where should <span id="spell">Firestorm</span> land?</h1>
     </div>
-    <div id="context"><strong>100,000 fighters · 756 choices</strong><span id="time"></span></div>
+    <div id="context"><strong>100,000 fighters · <span id="choices">756</span> choices</strong><span id="time"></span></div>
   </header>
   <div id="surface" tabindex="0" role="slider" aria-label="Cast position on the battlefield" aria-describedby="help" aria-valuemin="1" aria-valuemax="756" aria-valuenow="1">
     <canvas id="battle" width="1536" height="640"></canvas>
@@ -97,12 +106,21 @@ footer{border-top:1px solid var(--line);padding-top:13px;font-size:13px}
     <div id="bar"></div>
     <div id="loading">Loading the battlefield…</div>
   </div>
+  <div id="spells" class="tabs" role="group" aria-label="Spell">
+    <button data-spell="fire">Firestorm</button>
+    <button data-spell="frost">Frost</button>
+    <button data-spell="rally">Rally</button>
+  </div>
   <div class="options">
     <div class="tools">
       <label><input type="checkbox" checked id="show"> Show outcomes</label>
       <button id="best">Find best spot</button>
+      <div id="goals" class="tabs" role="group" aria-label="Priority after gate HP">
+        <button data-goal="kills">Most kills</button>
+        <button data-goal="losses">Fewest losses</button>
+      </div>
     </div>
-    <div class="legend"><span>Extra kills vs. waiting</span><span id="least"></span><span id="range"></span><span id="most"></span></div>
+    <div class="legend"><span id="metric"></span><span id="least"></span><span id="range"></span><span id="most"></span></div>
   </div>
   <div class="readout">
     <dl>
