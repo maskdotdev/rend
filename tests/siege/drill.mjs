@@ -10,7 +10,7 @@ import { pathToFileURL } from "node:url"
 import { gzipSync } from "node:zlib"
 import { root } from "../../tools/siege/build.mjs"
 
-function observe() {
+export function observe() {
   const instantiate = WebAssembly.instantiate
   WebAssembly.instantiate = async (code, imports) => {
     const { instance: { exports } } = await instantiate(code, imports)

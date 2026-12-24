@@ -1,7 +1,7 @@
 // The showcase shares one game and one field among the tour, free play,
 // the one-spell drill and the replay library. No menu ships by default.
 import { spawnSync } from "node:child_process"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { paths, root, savePreview, webParts } from "./build.mjs"
 import { drillTape, recording } from "./search.mjs"
@@ -33,7 +33,9 @@ export function showcase(wasm, agent, save) {
 }
 
 function compress(page) {
-  const result = spawnSync(process.env.REND_PYTHON || "python3", [join(root, "tools/siege/compact.py")],
+  const local = join(root, ".rend/deps/legions-zip", process.platform === "win32" ? "Scripts/python.exe" : "bin/python3")
+  const python = process.env.REND_PYTHON || (existsSync(local) ? local : "python3")
+  const result = spawnSync(python, [join(root, "tools/siege/compact.py")],
     { input: page, maxBuffer: 1536 * 1024 })
   if (result.error) throw result.error
   if (result.status !== 0) throw new Error(result.stderr.toString().trim() || "The ZIP builder stopped")

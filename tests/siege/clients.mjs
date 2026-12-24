@@ -11,7 +11,7 @@ import { root } from "../../tools/siege/build.mjs"
 const hash = bytes => createHash("sha256").update(bytes).digest("hex")
 const require = createRequire(import.meta.url)
 
-function driveClock() {
+export function driveClock() {
   const pending = new Map()
   let id = 0, now = 0
   window.requestAnimationFrame = callback => { pending.set(++id, callback); return id }

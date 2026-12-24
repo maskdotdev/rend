@@ -11,6 +11,7 @@ import { browserProof, macFrames } from "./clients.mjs"
 import { interactive } from "./interactive.mjs"
 import { checkSweeps } from "./sweep.mjs"
 import { checkDrill } from "./drill.mjs"
+import { checkShowcase } from "./showcase.mjs"
 import { checkField } from "./art.mjs"
 
 const { values } = parseArgs({ options: {
@@ -147,6 +148,9 @@ if (legion && (!values.live || values.full)) {
   summary.coach = checkDefense("legions", 1234, 20675, 7858)
   summary.rescue = checkDefense("rescue", 2545, 20037, 7547)
   const rival = cli("playtest", "--seed", summary.rescue.seed, "--agent")
+  const replay = cli("replay", "examples/siege/cases/commander.json")
+  assert.deepEqual(replay.casts, rival.casts)
+  assert.equal(replay.digest, rival.digest)
   assert.equal(rival.gate, 304)
   assert.equal(rival.casts.length, summary.rescue.casts)
   assert.ok(summary.rescue.kills > rival.kills && summary.rescue.losses < rival.losses)
@@ -337,7 +341,13 @@ if (values.live) {
   }
   const [chrome, safari] = summary.web.browsers
   assert.deepEqual(chrome.agent, safari.agent)
-  if (values.full && legion) summary.web.drill = await checkDrill(folder, cli)
+  if (values.full && legion) {
+    summary.web.drill = await checkDrill(folder, cli)
+    const page = join(folder, "Emberfall.html")
+    assert.deepEqual(cli("showcase", "--save", page), { ok: true, file: page })
+    summary.web.showcase = await checkShowcase(page, summary)
+    console.log("The offline showcase matched the tour, three replays, touch controls and one-spell fork in both browsers.")
+  }
 }
 record("summary", summary)
 console.log("Siege passed. " + join(folder, "summary.json"))
