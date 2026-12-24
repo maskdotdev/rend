@@ -4,6 +4,8 @@ Defend the western gate for 60 seconds. Four hundred Citadel guards start opposi
 
 This is a local encounter. Opening both players starts two independent copies. For a shared server and disposable PostgreSQL worlds, use [the two-player hunt](milestone-4.md). Emberfall needs no account or gateway and changes no player inventory.
 
+For the larger encounter, see [Emberfall Legions](legions.md). Run `./rend siege demo` to watch 10,000 fighters, or add `--legion` to the commands below to play, search and replay that ruleset. This guide covers the original 1,000 fighters.
+
 ## Play
 
 On an Apple silicon Mac with the [Rend toolchain](preview.md#set-up-a-workstation) and a local Fractara checkout, run the following commands from Rend. The first opens both windows. The others open one player at a time.
@@ -117,7 +119,9 @@ A name has 1–32 letters, digits, underscores or hyphens. A request can contain
 - [Drawing](../examples/siege/src/armies.blood) orders fighters by screen row and paints through [Rend's Blood pixel operations](../engine/src/paint.blood). The [Mac host](../platform/native/macos/siege.m) presents shared surfaces through AppKit. The [browser](../platform/web/siege.mjs) presents the portable game through a 2D canvas. Both hosts stop requesting frames when settled.
 - [Search](../tools/siege/search.mjs) generates scripts and ranks the native [worker results](../tools/siege/play.c). An [interactive session](../tools/siege/session.mjs) runs the same Blood module used by the browser, without loading art or creating a display.
 
-## What we measured
+## Original measurements
+
+The table records the original milestone before art compression and surface reuse. [Current measurements and the comparison](legions.md#measurements) cover both battles.
 
 These are local results for revision `675cbcf` on an Apple M5 Pro running macOS 26.7.2. The field is 1,536 × 864. All three players used seed 1234.
 

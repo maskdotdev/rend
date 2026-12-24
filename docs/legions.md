@@ -1,0 +1,90 @@
+# Emberfall Legions
+
+Two seconds after the battle starts, Frost pins the horde in place. Firestorm lands a quarter of a second later. Press **Space** to pause, **V** to get closer and **.** to follow a single arrow. The gate must survive 60 seconds.
+
+```sh
+./rend siege demo
+./rend siege demo --target web
+```
+
+The first command opens the native player on macOS and the web player elsewhere. The second opens the web player directly. Both run the battle locally. The camera follows the built-in commander. You can move the camera, take command or rewind from the result.
+
+## Play
+
+```sh
+./rend siege --legion native
+./rend siege --legion web
+./rend siege --legion watch examples/siege/cases/legions.json --target web
+```
+
+| Control | Effect |
+| --- | --- |
+| Space | Begin, pause or resume. Press **.** to step one tick while paused. |
+| V or right-click | Zoom 3× at the pointer. Use the arrow keys to pan. Click the small map to jump to a formation. |
+| H | Hide or restore the controls in combat. A click with them hidden only reveals the controls. |
+| 1, 2, 3 and click | Rally heals defenders. Firestorm breaks phase armor. Frost freezes invaders and doubles damage against them. |
+| A | Turn the agent on or off. In a recording, take over. Casting a spell also takes over. |
+| Z | Rewind five seconds, discard future orders and pause. Repeat to go back further. |
+| R | Start over at the same seed. |
+| F | Request extra frames on a fast display. The simulation always advances at 60 ticks per second. |
+
+Moving the camera in the demo ends its automatic tour. The commander keeps fighting. **H** leaves the tour running. When you take over a replay, the camera can be anywhere. Blood converts the pointer to world coordinates before it records your cast.
+
+Build both offline players on a Mac with `./rend siege --legion build --target both`. Look under `.rend/siege/legion/` for `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
+
+## Test a defense without graphics
+
+```sh
+./rend siege --legion playtest --agent
+./rend siege --legion replay examples/siege/cases/legions.json
+./rend siege --legion search --at 600 --ticks 300 --trials 1000 --jobs 10 --save orders.json
+./rend siege --legion watch orders.json
+```
+
+Give each save a new filename. `search` compares branches starting at tick 600 and saves the winner through tick 900. That covers five seconds of decisions. A full defense lasts 3,600 ticks. Headless play skips artwork, windows and display pacing.
+
+| Seed 1234 | Outcome | Gate HP | Defeated attackers | Fallen defenders |
+| --- | --- | ---: | ---: | ---: |
+| Wait | Gate falls on tick 3,108 | 0 | — | — |
+| Press A | Held | 694 | 19,375 | 8,011 |
+| [External agent's 26 orders](../examples/siege/cases/legions.json) | Held | 1,000 | 20,675 | 7,858 |
+
+The gate cannot heal. A full bar at the end means it was never hit. Fighters return as reinforcements, so cumulative losses can exceed the starting army. The external agent tried groups of orders from saved positions, kept several promising branches at a time and prioritized gate health. The case contains the actual orders. The engine can verify and play them without the search program.
+
+For an adaptive agent, keep one [JSON session](milestone-9.md#control-the-fight-from-another-process) open. Send one request per line. This example compares two actions at the same instant.
+
+```sh
+./rend siege --legion session <<'END'
+{"op":"advance","ticks":120}
+{"op":"mark","name":"first"}
+{"op":"cast","action":"fire","x":862,"y":339}
+{"op":"advance","ticks":60}
+{"op":"restore","name":"first"}
+{"op":"cast","action":"frost","x":844,"y":378}
+{"op":"advance","ticks":15}
+{"op":"cast","action":"fire","x":862,"y":339}
+{"op":"advance","ticks":45}
+END
+```
+
+Use `{"op":"observe","fighters":true}` when you need all 10,000 records. Ordinary replies include counts and crowded positions. The session runs the web game's Blood module. Saving replays the decisions independently through the native simulation. Version 1 cases use the [original 1,000 fighters](milestone-9.md). Version 2 requires `--legion`. The readers reject a mismatched ruleset.
+
+## Where the bytes go
+
+- **Combat.** [Each fighter](../examples/siege/src/legion.blood) has three 32-bit words. They hold a subpixel position, health and timers, class, target, swing, velocity and phase armor. That is 120,000 bytes for the roster. The 128 KiB session also holds the seed, clock, camera and orders. Eleven optional rewind checkpoints reserve another 1.375 MiB. The live session fits in 128 KiB without any checkpoints.
+- **Crowds.** The two teams share 32,256 bytes of temporary grid storage. Each cell holds density and a rotating target. Every fighter acts each tick. One sixth reconsider their heading. Target selection samples nearby representatives and, for ranged units, a corridor ahead. It does not scan every possible opponent.
+- **Terrain.** A 1,536 × 864 RGBA background alone costs 5.06 MiB. The [packer](../examples/siege/terrain.mjs) gives each 16 × 16 tile 16 local colors and four bits per pixel, for 995,328 bytes total. [Blood](../examples/siege/src/art.blood) expands these directly into the current display surface. This background is the only lossy part of packing. The [independent reader](../tests/siege/art.mjs) checks the entire foreground against the source and measures terrain error.
+- **Lighting.** The [software shader](../examples/siege/src/light.blood) lights 16 palette entries per tile for moving clouds, the setting sun, moonlight and spells. [Refraction](../examples/siege/src/impact.blood) visits the outside of a shockwave first, so it can read the original pixels nearer the center. Both effects run in Blood with no lighting texture or previous-frame buffer.
+- **Fighters.** One set of small poses serves the whole field. At 3× the renderer uses 30 full poses and [tints them as it composites](../engine/src/paint.blood). [Spell circles](../examples/siege/src/seal.blood) come from the same radii the combat code uses. Rewinding reproduces the lighting, sparks, flags and impact waves from the tick.
+- **Presentation.** A single 1,536 × 864 surface is 5.0625 MiB. The Mac borrows a released surface or grows the pool up to five. It keeps the front surface untouched. The browser writes to a canvas. AppKit, the compositor, runtime, stack and browser each have costs outside the session. An art or session byte count is never the whole process footprint.
+
+## Measurements
+
+For a fresh comparison on an unlocked Apple silicon Mac, keep the proof windows visible and run the two checks in sequence.
+
+```sh
+./tools/check-siege --live --full --trials 1000 --jobs 10 --evidence .rend/qa/runs
+./tools/check-siege --legion --live --full --trials 1000 --jobs 10 --evidence .rend/qa/runs
+```
+
+The commands print a private folder containing `summary.json`, `search.json`, states, screenshots and the winning branches. Remove `--live --full` to exercise gameplay without a window. The [camera model](../examples/siege/src/camera_tests.blood) checks pan, zoom and focus against an independent viewport. Property tests vary seeds, ordering and tick grouping. The full display test compares actual Mac, Chromium and WebKit state and pixels at shared checkpoints. Browser pacing runs separately from the controlled comparisons. Frame submissions measure work delivered to the compositor. They cannot establish physical panel refresh.

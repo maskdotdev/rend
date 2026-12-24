@@ -22,8 +22,10 @@ the original 1,000 fighters to 10,000, including sessions, search, replay and wa
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
-In Legions, V or a right-click zooms in at the pointer. Use arrows to pan or click the map.
-The demo follows the action automatically until your first command.
+In Legions, V or a right-click zooms at the pointer. Pan with the arrows or click the map.
+H hides or shows the controls. Clicking with them hidden just brings them back.
+The demo follows the action until you issue a command. H keeps the camera moving.
+Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json

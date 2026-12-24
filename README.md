@@ -23,7 +23,16 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 ## Defend Emberfall
 
-Play **Fractara’s Siege of Emberfall** with 400 Citadel defenders and 600 invaders. Hold the western gate for a minute. Press **A** to watch the agent, then **Z** to go back five seconds and take over. Press **Space** to resume. Freeze a group with **3** and a click, then hit it with **2** and another click for double damage.
+Watch **[Emberfall Legions](docs/legions.md)**. Four thousand Citadel defenders face 6,000 invaders at sunset. The camera follows the agent through the first clash and a last stand at the gate.
+
+```sh
+./rend siege demo
+./rend siege demo --target web
+```
+
+Press **H** for an unobstructed view. **V** zooms in at the pointer. **Z** takes you back five seconds and hands you command. Press **Space** to resume. Freeze a group with **3** and a click, then hit it with **2** and another click for double damage.
+
+To play the original 1,000-fighter defense or compare possible futures, run the commands below. Add `--legion` after `siege` to do the same thing with 10,000 fighters.
 
 ```sh
 ./rend siege
