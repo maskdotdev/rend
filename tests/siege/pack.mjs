@@ -51,7 +51,7 @@ test("close-up rows round up to four pixels, including at the right edge", () =>
     [[0, 32, 0], [28, 4, 32], [7, 8, 36], [0, 0, 44], [6, 4, 44]])
 })
 
-test("FLD2 miniatures retain transparent margins and refuse a clipped actor", () => {
+test("FLD4 miniatures retain transparent margins and refuse a clipped actor", () => {
   const source = new Uint32Array(1536 * 1888)
   source.fill(0xff331504, 0, 1536 * 864)
   for (const sprite of [30, 43, 44, 45, 63, 90, 101]) {

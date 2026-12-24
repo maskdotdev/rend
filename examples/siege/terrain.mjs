@@ -6,6 +6,43 @@ const channel = () => new Int32Array(AREA)
 const energy = (r, g, b) => 3 * r * r + 5 * g * g + 2 * b * b
 const luma = c => (77 * (c & 255) + 150 * (c >> 8 & 255) + 29 * (c >> 16 & 255)) >> 8
 
+// Store only RGB. Each tile has three runs of 16 channel values, in order of
+// brightness. Neighboring entries are close, so deflate the differences.
+// The first value of each run is absolute. All terrain pixels are opaque.
+export function storeTerrain(tiles, colors, indices) {
+  const channels = new Uint8Array(colors.buffer, colors.byteOffset, colors.byteLength)
+  const above = new Uint8Array(SIDE)
+  for (let t = 0; t < tiles.length / 48; t++) {
+    const base = t * 48
+    for (let channel = 0; channel < 3; channel++) {
+      let previous = 0
+      for (let i = 0; i < COLORS; i++) {
+        const value = tiles[base + i] >>> (channel * 8) & 255
+        channels[base + channel * COLORS + i] = value - previous
+        previous = value
+      }
+    }
+    // The packed indices follow the same terrain contours. Predict from
+    // the left and above, leaving a four-bit residual for each sample.
+    for (let y = 0; y < SIDE; y++) {
+      let left = 0
+      for (let half = 0; half < 2; half++) {
+        const row = y * 2 + half
+        const code = tiles[base + COLORS + row]
+        let packed = 0
+        for (let k = 0; k < 8; k++) {
+          const x = half * 8 + k
+          const predicted = !y ? left : !x ? above[x] : (left + above[x] + 1) >> 1
+          const index = code >>> (k * 4) & 15
+          packed |= ((index - predicted) & 15) << (k * 4)
+          left = above[x] = index
+        }
+        indices[t * 32 + row] = packed
+      }
+    }
+  }
+}
+
 export function encodeTerrain(pixels, width, height) {
   if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 ||
       width % SIDE || height % SIDE || pixels.length !== width * height) {

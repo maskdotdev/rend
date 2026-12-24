@@ -1,16 +1,15 @@
 namespace siege
 
-// The build writes FLD1 or FLD2 in pack.mjs. All offsets count u32s, except the
-// overlay row table which counts 16-bit tokens. Colors are one contiguous
-// range so the Mac can swap them once without touching any index data.
-const FIELD_TAG: u32 = 0x31444c46
-const FIELD_LEGIONS: u32 = 0x32444c46
-const READY_LEGIONS: u32 = 0x32444152
-const FIELD_READY: u32 = 0x31444152
+// The current packs are FLD3 (1,000 fighters) and FLD4 (10,000).
+// Offsets count u32s, except the overlay table which counts 16-bit tokens.
+const FIELD_TAG: u32 = 0x33444c46
+const FIELD_LEGIONS: u32 = 0x34444c46
+const READY_LEGIONS: u32 = 0x34444152
+const FIELD_READY: u32 = 0x33444152
 const FIELD_BGRA: u32 = 0x80000000
 const FIELD_LIMIT: u64 = 524288
 const GROUND_COLORS: u64 = 10 // four header words, then six effect colors
-const SPRITE_PIXELS: u64 = GROUND_COLORS + 96 * 54 * 16
+const SPRITE_PIXELS: u64 = GROUND_COLORS + 96 * 54 * 12
 const INDEX_WORDS: u64 = 96 * 54 * 32
 const SPRITE_ROWS: u64 = 132 * 32
 const OVERLAY_ROWS: u64 = 1024
@@ -96,8 +95,13 @@ pub fn prepare(mut art: [u32], bgra: u32) -> u32 {
 fn prepare_art(mut art: [u32], bgra: u32) -> u32 {
     if bgra > 1 || !valid_field(art) { return 0 }
     let end = art[2].to_u64() + art[3].to_u64()
-    for i in 5..end { art[i] += art[i - 1] }
-    if bgra == 1 { rend.swap_rb(mut art[4..end]) }
+    for i in SPRITE_PIXELS + 1..end { art[i] += art[i - 1] }
+    if bgra == 1 {
+        rend.swap_rb(mut art[4..GROUND_COLORS])
+        rend.swap_rb(mut art[SPRITE_PIXELS..end])
+    }
+    prepare_terrain(mut art[GROUND_COLORS..SPRITE_PIXELS], bgra == 1)
+    prepare_indices(mut art[end..end + INDEX_WORDS])
     index_controls(mut art, end + INDEX_WORDS + SPRITE_ROWS)
     let ready = if art[0] == FIELD_LEGIONS { READY_LEGIONS } else { FIELD_READY }
     art[0] = ready | (bgra << 31)
@@ -121,41 +125,6 @@ priv fn index_controls(mut art: [u32], rows: u64) {
         }
         if x == HUD_SPLIT { art[rows + row] |= (i - base).to_u32() << 20 }
     }
-}
-
-/// Sixteen colors and two index words per scanline of each 16 × 16 tile.
-/// Expand straight into the destination. Nothing is retained between frames.
-fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
-    let legion = is_legion(s)
-    let shades: [u32; 16] = [0; 16]
-    let bgra = (art[0] & FIELD_BGRA) != 0
-    let indices = art[2].to_u64() + art[3].to_u64()
-    for row in 0..54u64 {
-        for col in 0..96u64 {
-            let tile = row * 96 + col
-            let first = GROUND_COLORS + tile * 16
-            let source = art[first..first + 16]
-            if legion {
-                light_palette(s, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
-            }
-            let palette = if legion { shades[..] } else { source }
-            for j in 0..16u64 {
-                let line = indices + tile * 32 + j * 2
-                let dest = (row * 16 + j) * 1536 + col * 16
-                for half in 0..2u64 {
-                    let code = art[line + half]
-                    four_pixels(palette, code).store_slice(mut pixels, dest + half * 8)
-                    four_pixels(palette, code >> 16).store_slice(mut pixels, dest + half * 8 + 4)
-                }
-            }
-        }
-    }
-}
-
-@inline(always)
-priv fn four_pixels(palette: [u32], packed: u32) -> simd<u32, 4> {
-    std.simd.u32x4.from_array([palette[(packed & 15).to_u64()], palette[((packed >> 4) & 15).to_u64()],
-        palette[((packed >> 8) & 15).to_u64()], palette[((packed >> 12) & 15).to_u64()]])
 }
 
 /// The original sprite is 32 × 32. A rising fighter draws only its first

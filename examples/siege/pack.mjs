@@ -1,7 +1,7 @@
 // The runtime directly addresses the packed field. No game-sized intermediate
 // atlas is needed at startup or when drawing. See src/art.blood for the reader.
 import { deflateSync } from "node:zlib"
-import { encodeTerrain } from "./terrain.mjs"
+import { encodeTerrain, storeTerrain } from "./terrain.mjs"
 
 const WIDTH = 1536, HEIGHT = 864, ROWS = 1024
 const SPRITES = 132 // 4 × 30 fighter poses, then 12 projectiles
@@ -75,8 +75,8 @@ function overlays(sheet) {
   return { colors, rows, tokens: Uint16Array.from(tokens) }
 }
 
-// A little-endian word count and a zlib stream. Only the colors need to
-// change channel order on the Mac, so they are contiguous in the payload.
+// A little-endian word count followed by a zlib stream. FLD3 and FLD4
+// carry opaque RGB terrain and premultiplied RGBA foregrounds.
 export function packField(sheet, { legion = false } = {}) {
   if (!(sheet instanceof Uint32Array) || sheet.length !== WIDTH * (HEIGHT + ROWS)) {
     throw new Error("Expected the complete 1536 × 1888 siege sheet")
@@ -84,27 +84,25 @@ export function packField(sheet, { legion = false } = {}) {
   const ground = encodeTerrain(sheet.subarray(0, WIDTH * HEIGHT), WIDTH, HEIGHT)
   const stamps = sprites(sheet, legion), panels = overlays(sheet)
   const tiles = ground.length / 48
-  const palette = 10 + tiles * 16 + stamps.pixels.length
+  const spritesAt = 10 + tiles * 12
+  const palette = spritesAt + stamps.pixels.length
   const indices = palette + panels.colors.length
   const table = indices + tiles * 32
   const runs = table + stamps.rows.length + panels.rows.length
   const words = new Uint32Array(runs + Math.ceil(panels.tokens.length / 2))
   if (words.byteLength > 2 * 1024 * 1024) throw new Error("The siege field exceeds 2 MiB in memory")
-  words.set([legion ? 0x32444c46 : 0x31444c46, words.length, palette, panels.colors.length])
+  words.set([legion ? 0x34444c46 : 0x33444c46, words.length, palette, panels.colors.length])
   const ink = 992 * WIDTH + 400
   words.set(sheet.subarray(ink, ink + 6), 4)
-  for (let i = 0; i < tiles; i++) {
-    words.set(ground.subarray(i * 48, i * 48 + 16), 10 + i * 16)
-    words.set(ground.subarray(i * 48 + 16, i * 48 + 48), indices + i * 32)
-  }
-  words.set(stamps.pixels, 10 + tiles * 16)
+  storeTerrain(ground, words.subarray(10, spritesAt), words.subarray(indices, table))
+  words.set(stamps.pixels, spritesAt)
   words.set(panels.colors, palette)
   words.set(stamps.rows, table)
   words.set(panels.rows, table + stamps.rows.length)
   new Uint16Array(words.buffer, runs * 4).set(panels.tokens)
   // Adjacent palette colors and sprite pixels tend to be close. Store
   // differences modulo 2^32 and prefix-sum once on arrival, before swizzling.
-  for (let i = indices - 1; i > 4; i--) words[i] -= words[i - 1]
+  for (let i = indices - 1; i > spritesAt; i--) words[i] -= words[i - 1]
   const size = Buffer.alloc(4)
   size.writeUInt32LE(words.length)
   return Buffer.concat([size, deflateSync(words, { level: 9 })])

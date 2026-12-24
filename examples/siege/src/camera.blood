@@ -83,8 +83,9 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     for row in top / 16..((top + 287) / 16 + 1) {
         for col in left / 16..((left + 511) / 16 + 1) {
             let tile = row * 96 + col
-            let a = GROUND_COLORS + tile * 16
-            light_palette(s, art[a..a + 16], (col * 16 + 8).to_i32(), (row * 16 + 8).to_i32(), bgra, mut palette)
+            let source: [u32; 16] = [0; 16]
+            read_ground_tile(art, tile, mut source)
+            light_palette(s, source, (col * 16 + 8).to_i32(), (row * 16 + 8).to_i32(), bgra, mut palette)
             for y in std.num.max(top, row * 16)..std.num.min(top + 288, row * 16 + 16) {
                 let line = indices + tile * 32 + (y % 16) * 2
                 let first = (y - top) * 3 * 1536

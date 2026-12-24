@@ -15,7 +15,9 @@ fn test_field() -> Vec<u32> {
     v[2] = palette.to_u32()
     v[3] = 1
     v[4] = 0xff012345
-    v[GROUND_COLORS] = 0xff040608
+    v[GROUND_COLORS] = 8
+    v[GROUND_COLORS + 4] = 6
+    v[GROUND_COLORS + 8] = 4
     for i in 0..SPRITE_ROWS {
         v[stamps + i] = (i.to_u32() << 16) | (32 << 5)
         for k in 0..32u64 { v[SPRITE_PIXELS + i * 32 + k] = 0xff010101 + (i.to_u32() & 63) + k.to_u32() }
@@ -31,7 +33,7 @@ fn test_field() -> Vec<u32> {
 @overflow(wrap)
 priv fn encode_test_colors(mut v: [u32], end: u64) {
     let i = end - 1
-    while i > 4 {
+    while i > SPRITE_PIXELS {
         v[i] -= v[i - 1]
         i -= 1
     }
@@ -59,10 +61,36 @@ test "field: loading checks sections and rows before changing any colors" {
     assert prepare_art(mut data, 0) == 1
     assert prepare_art(mut mac, 1) == 1
     assert data[4] == 0xff012345 && mac[4] == 0xff452301
-    assert data[GROUND_COLORS] == 0xff040608 && mac[GROUND_COLORS] == 0xff080604
+    let colors: [u32; 16] = [0; 16]
+    read_ground_tile(data, 0, mut colors)
+    assert colors == [0xff040608u32; 16]
+    read_ground_tile(mac, 0, mut colors)
+    assert colors == [0xff080604u32; 16]
     assert data[palette + 1..] == mac[palette + 1..]
     let before = mac.clone()
     assert prepare_art(mut mac, 1) == 0 && mac == before
+}
+
+@tag("campaign")
+test "terrain predictions cross word boundaries and restart at the next tile" {
+    let art = test_field()
+    let base = art[2].to_u64() + 1
+    // A ramp wraps around the palette at the first word boundary.
+    art[base] = 0x22222221
+    art[base + 1] = 0x22222222
+    art[base + 2] = 15
+    art[GROUND_COLORS] = 0x010101fe
+    art[GROUND_COLORS + 1] = 0x01010101
+    assert prepare_art(mut art, 0) == 1
+    assert art[base] == 0xfdb97531 && art[base + 1] == 0xfdb97531
+    assert art[base + 2] == 0xeca86420 && art[base + 3] == 0xeca87668
+    assert art[base + 32] == 0 && art[base + 33] == 0
+    let colors: [u32; 16] = [0; 16]
+    read_ground_tile(art, 0, mut colors)
+    for i in 0..16u64 {
+        let red = (254 + std.num.min(i.to_u32(), 7)) & 255
+        assert colors[i] == (0xff040600 | red)
+    }
 }
 
 @tag("campaign")

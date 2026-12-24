@@ -1,0 +1,102 @@
+namespace siege
+
+// Each palette has three planes of sixteen bytes. Undo the running
+// differences and place colors 0, 4, 8 and 12 in successive bytes of
+// word zero, 1, 5, 9 and 13 in word one, etc. Four colors are then
+// available together at each shift, in the host's preferred order.
+fn prepare_terrain(mut planes: [u32], bgra: bool) {
+    for tile in 0..(96u64 * 54) {
+        let first = tile * 12
+        let ready: [u32; 12] = [0; 12]
+        for ch in 0..3u64 {
+            let dest = (if bgra { 2 - ch } else { ch }) * 4
+            let value: u32 = 0
+            for group in 0..4u64 {
+                let deltas = planes[first + ch * 4 + group]
+                for lane in 0..4u64 {
+                    value = (value + ((deltas >> (8 * lane.to_u32())) & 255)) & 255
+                    ready[dest + lane] |= value << (8 * group.to_u32())
+                }
+            }
+        }
+        for i in 0..12u64 { planes[first + i] = ready[i] }
+    }
+}
+
+// Add back the prediction from the top and left neighbors once at
+// launch. Row zero uses the left neighbor only, so tiles are independent.
+fn prepare_indices(mut codes: [u32]) {
+    let above: [u32; 16] = [0; 16]
+    for tile in 0..(96u64 * 54) {
+        for row in 0..16u64 {
+            let left: u32 = 0
+            for half in 0..2u64 {
+                let at = tile * 32 + row * 2 + half
+                let code = codes[at]
+                let packed: u32 = 0
+                for k in 0..8u64 {
+                    let x = half * 8 + k
+                    let pred = if row == 0 { left } else if x == 0 { above[x] } else { (above[x] + left + 1) >> 1 }
+                    let shift = 4 * k.to_u32()
+                    left = (pred + ((code >> shift) & 15)) & 15
+                    above[x] = left
+                    packed |= left << shift
+                }
+                codes[at] = packed
+            }
+        }
+    }
+}
+
+// Restore alpha in registers for the one tile about to be shaded.
+@inline(always)
+fn read_ground_tile(art: [u32], tile: u64, mut source: [u32]) {
+    let p = GROUND_COLORS + 12 * tile
+    let first = std.simd.u32x4.load_slice(art, p)
+    let green = std.simd.u32x4.load_slice(art, p + 4)
+    let last = std.simd.u32x4.load_slice(art, p + 8)
+    let mask = std.simd.u32x4.splat(255)
+    for i in 0..4u64 {
+        let shift = std.simd.u32x4.splat(i.to_u32() * 8)
+        let a = (first >> shift) & mask
+        let b = (green >> shift) & mask
+        let c = (last >> shift) & mask
+        let color = std.simd.u32x4.splat(0xff000000) | a | (b << std.simd.u32x4.splat(8)) | (c << std.simd.u32x4.splat(16))
+        color.store_slice(mut source, i * 4)
+    }
+}
+
+/// Sixteen colors and two index words per scanline of each 16 × 16 tile.
+/// Expand straight into the destination. Nothing is retained between frames.
+fn draw_ground(s: [u32], art: [u32], mut pixels: [u32]) {
+    let legion = is_legion(s)
+    let shades: [u32; 16] = [0; 16]
+    let bgra = (art[0] & FIELD_BGRA) != 0
+    let indices = art[2].to_u64() + art[3].to_u64()
+    for row in 0..54u64 {
+        for col in 0..96u64 {
+            let tile = row * 96 + col
+            let source: [u32; 16] = [0; 16]
+            read_ground_tile(art, tile, mut source)
+            if legion {
+                light_palette(s, source, col.to_i32() * 16 + 8, row.to_i32() * 16 + 8, bgra, mut shades)
+            }
+            let palette = if legion { shades[..] } else { source[..] }
+            for j in 0..16u64 {
+                let line = indices + tile * 32 + j * 2
+                let dest = (row * 16 + j) * 1536 + col * 16
+                for half in 0..2u64 {
+                    let code = art[line + half]
+                    four_pixels(palette, code).store_slice(mut pixels, dest + half * 8)
+                    four_pixels(palette, code >> 16).store_slice(mut pixels, dest + half * 8 + 4)
+                }
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn four_pixels(palette: [u32], packed: u32) -> simd<u32, 4> {
+    std.simd.u32x4.from_array([palette[(packed & 15).to_u64()], palette[((packed >> 4) & 15).to_u64()],
+        palette[((packed >> 8) & 15).to_u64()], palette[((packed >> 12) & 15).to_u64()]])
+}
