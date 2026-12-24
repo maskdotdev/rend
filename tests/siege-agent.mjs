@@ -103,8 +103,8 @@ test("a cast after the end is refused", () => {
 
 test("impossible requests are refused with a reason", () => {
   for (const [reason, ...args] of [
-    [/playtest, search or replay/],
-    [/playtest, search or replay/, "toString"],
+    [/playtest, search, sweep or replay/],
+    [/playtest, search, sweep or replay/, "toString"],
     [/--ticks/, "playtest", "--ticks", "3601"],
     [/--ticks/, "playtest", "--ticks=-1"],
     [/--ticks/, "playtest", "--ticks", "1e3"],
