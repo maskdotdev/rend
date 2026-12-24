@@ -18,12 +18,18 @@ The first command opens the native player on macOS and the web player elsewhere.
 
 **Watch** opens on the roaming camera. **Play** gives you the army. **One last spell** lets you [change the outcome](#one-last-spell) with one click. **Replays** has three recorded defenses and a chance to beat the commander's hardest seed. On a portrait screen the larger controls sit below the field. On a keyboard press **?** for help. Switching modes starts a fresh game, so save a moment before leaving it.
 
-In a full battle, open **Replays → Save replay**. The clock pauses while the menu is open. The downloaded JSON contains the seed, orders through that tick, results and a digest covering the fighters. The camera and any future orders stay behind. To check a download, replace the sample filename below with yours. The last command makes a new one-spell challenge from an unfinished battle.
+In a full battle, open **Replays → Save replay**. The clock pauses while the menu is open. The downloaded JSON contains the seed, orders through that tick, results and a digest covering the fighters. The camera and any future orders stay behind. Replace the sample filename below with yours to check the download and play it back.
 
 ```sh
 ./rend siege --legion replay emberfall-1234-160.json
 ./rend siege --legion watch emberfall-1234-160.json
-./rend siege drill emberfall-1234-160.json --save decision.html
+```
+
+For a one-spell challenge, save an unfinished battle with at least one spell ready. At tick 160 the commander has just used all three. A drill at that moment can only wait. Try the moment after Frost lands, before Firestorm arrives.
+
+```sh
+./rend siege --legion playtest --seed 1234 --ticks 134 --agent --save frozen.json
+./rend siege drill frozen.json --save decision.html
 ```
 
 ### Offline ZIP
@@ -177,6 +183,32 @@ Use `{"op":"observe","fighters":true}` when you need all 10,000 records. Ordinar
 - **Presentation.** A single 1,536 × 864 surface is 5.0625 MiB. The Mac borrows a released surface or grows the pool up to five. It keeps the front surface untouched. If the oldest buffer sits unused for two seconds' worth of frames, the renderer releases it. After 750 ms at rest it releases everything behind the visible picture. A covered window releases those surfaces immediately. The browser writes to a canvas. AppKit, the compositor, runtime, stack and browser each have costs outside the session.
 
 ## Measurements
+
+### Reference run on an Apple M5 Pro
+
+These observations come from revision `e088afb` on macOS 26.7.2. Use the checks below to measure another machine. The two native tests used a foreground proof build, a fixed 1,536 × 864 canvas and the same seed. Smooth mode draws an intermediate pose between simulation ticks.
+
+| Native run | Submissions | Elapsed | p95 draw | Active mean | Peak | Settled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Commander | 3,601 | 60.04 s | 4.05 ms | 23.91 MiB | 29.09 MiB | 18.97 MiB |
+| Smooth camera tour | 7,201 | 60.08 s | 3.88 ms | 29.20 MiB | 33.61 MiB | 19.39 MiB |
+
+Neither run needed a retry for a busy surface. Chromium 151 and WebKit 26.5 matched the Mac's pixels and full battle state at all 16 tour checkpoints, including two half ticks. The browser game kept a fixed 9,502,720-byte Wasm allocation. See the browser measurement limits below.
+
+| File or transfer | Bytes |
+| --- | ---: |
+| Apple silicon app, all files | 1,426,595 |
+| Plain game, one HTML file | 1,398,174 |
+| Showcase, single file inside the ZIP | 1,404,468 |
+| Whole showcase ZIP | 1,037,660 |
+| Website, both Brotli response bodies | 971,738 |
+| Website, both raw response bodies | 1,746,011 |
+
+The field used 968,844 bytes on disk and 1,509,168 in memory. The independent reader measured 39.06 dB RGB PSNR and 0.9931 average SSIM on the terrain. All 1,572,864 foreground pixels matched the source sheet. For a comparison within the original 1,000-fighter ruleset, the field at `675cbcf` used 11,599,872 decoded bytes. At `9bb412d` it used 1,783,700. The saved battle states at ticks 0, 60, 300, 600, 1,800 and 3,600 were byte-identical across those two builds.
+
+In a separate headless run at `78007d7`, 15 workers defended seeds 1 through 10,000 in 550.33 seconds of elapsed worker time. The commander held all 10,000 gates. With no orders, only seeds 131 and 6530 survived. These are simulation results. The workers never created a window or loaded the field.
+
+### Repeat the checks
 
 For a fresh comparison on an unlocked Apple silicon Mac, keep the proof windows visible and run the two checks in sequence.
 
