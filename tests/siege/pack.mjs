@@ -48,10 +48,10 @@ test("close-up rows round up to four pixels, including at the right edge", () =>
   const rows = field.readUInt32LE(8) + field.readUInt32LE(12) + 1536 * 864 / 8
   const descriptors = Array.from({ length: 5 }, (_, i) => field.readUInt32LE(4 * (rows + i)))
   assert.deepEqual(descriptors.map(d => [d & 31, (d >> 5) & 63, d >>> 11]),
-    [[0, 32, 0], [28, 4, 32], [7, 8, 36], [0, 0, 44], [6, 4, 44]])
+    [[0, 32, 0], [28, 4, 0], [7, 8, 0], [0, 0, 0], [6, 4, 0]])
 })
 
-test("FLD4 miniatures retain transparent margins and refuse a clipped actor", () => {
+test("FLD6 miniatures retain transparent margins and refuse a clipped actor", () => {
   const source = new Uint32Array(1536 * 1888)
   source.fill(0xff331504, 0, 1536 * 864)
   for (const sprite of [30, 43, 44, 45, 63, 90, 101]) {

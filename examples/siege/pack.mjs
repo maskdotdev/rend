@@ -32,7 +32,7 @@ function sprites(sheet, legion) {
         if (end && (!active || left < inset || end > 32 - inset)) throw new Error("Miniature exceeds tile")
         if (active) { left = inset; end = 32 - inset }
       }
-      rows.push(pixels.length << 11 | (end - left) << 5 | left)
+      rows.push((end - left) << 5 | left)
       for (let x = left; x < end; x++) pixels.push(sheet[start + x])
     }
   }
@@ -75,7 +75,7 @@ function overlays(sheet) {
   return { colors, rows, tokens: Uint16Array.from(tokens) }
 }
 
-// A little-endian word count followed by a zlib stream. FLD3 and FLD4
+// A little-endian word count followed by a zlib stream. FLD5 and FLD6
 // carry opaque RGB terrain and premultiplied RGBA foregrounds.
 export function packField(sheet, { legion = false } = {}) {
   if (!(sheet instanceof Uint32Array) || sheet.length !== WIDTH * (HEIGHT + ROWS)) {
@@ -91,7 +91,7 @@ export function packField(sheet, { legion = false } = {}) {
   const runs = table + stamps.rows.length + panels.rows.length
   const words = new Uint32Array(runs + Math.ceil(panels.tokens.length / 2))
   if (words.byteLength > 2 * 1024 * 1024) throw new Error("The siege field exceeds 2 MiB in memory")
-  words.set([legion ? 0x34444c46 : 0x33444c46, words.length, palette, panels.colors.length])
+  words.set([legion ? 0x36444c46 : 0x35444c46, words.length, palette, panels.colors.length])
   const ink = 992 * WIDTH + 400
   words.set(sheet.subarray(ink, ink + 6), 4)
   storeTerrain(ground, words.subarray(10, spritesAt), words.subarray(indices, table))
@@ -100,9 +100,10 @@ export function packField(sheet, { legion = false } = {}) {
   words.set(stamps.rows, table)
   words.set(panels.rows, table + stamps.rows.length)
   new Uint16Array(words.buffer, runs * 4).set(panels.tokens)
-  // Adjacent palette colors and sprite pixels tend to be close. Store
-  // differences modulo 2^32 and prefix-sum once on arrival, before swizzling.
-  for (let i = indices - 1; i > spritesAt; i--) words[i] -= words[i - 1]
+  // Deflate the original sprite colors and the differences between adjacent
+  // palette entries. Both row tables store lengths. Rebuild offsets on load.
+  for (let i = indices - 1; i > palette; i--) words[i] -= words[i - 1]
+  for (let i = runs - 1; i > table + stamps.rows.length; i--) words[i] -= words[i - 1]
   const size = Buffer.alloc(4)
   size.writeUInt32LE(words.length)
   return Buffer.concat([size, deflateSync(words, { level: 9 })])

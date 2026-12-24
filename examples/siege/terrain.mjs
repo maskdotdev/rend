@@ -8,31 +8,33 @@ const luma = c => (77 * (c & 255) + 150 * (c >> 8 & 255) + 29 * (c >> 16 & 255))
 
 // Store only RGB. Each tile has three runs of 16 channel values, in order of
 // brightness. Neighboring entries are close, so deflate the differences.
-// The first value of each run is absolute. All terrain pixels are opaque.
+// The first color is relative to the first color of the previous tile.
 export function storeTerrain(tiles, colors, indices) {
   const channels = new Uint8Array(colors.buffer, colors.byteOffset, colors.byteLength)
   const above = new Uint8Array(SIDE)
   for (let t = 0; t < tiles.length / 48; t++) {
     const base = t * 48
     for (let channel = 0; channel < 3; channel++) {
-      let previous = 0
+      let previous = t ? tiles[base - 48] >>> (channel * 8) & 255 : 0
       for (let i = 0; i < COLORS; i++) {
         const value = tiles[base + i] >>> (channel * 8) & 255
         channels[base + channel * COLORS + i] = value - previous
         previous = value
       }
     }
-    // The packed indices follow the same terrain contours. Predict from
-    // the left and above, leaving a four-bit residual for each sample.
+    // Predict each index from the left, top and the difference across
+    // their shared corner. The residual always fits in four bits modulo 16.
     for (let y = 0; y < SIDE; y++) {
-      let left = 0
+      let left = 0, corner = 0
       for (let half = 0; half < 2; half++) {
         const row = y * 2 + half
         const code = tiles[base + COLORS + row]
         let packed = 0
         for (let k = 0; k < 8; k++) {
           const x = half * 8 + k
-          const predicted = !y ? left : !x ? above[x] : (left + above[x] + 1) >> 1
+          const gradient = (6 * left + 5 * above[x] - 3 * corner + 4) >> 3
+          const predicted = !y ? left : !x ? above[x] : Math.min(15, Math.max(0, gradient))
+          corner = above[x]
           const index = code >>> (k * 4) & 15
           packed |= ((index - predicted) & 15) << (k * 4)
           left = above[x] = index

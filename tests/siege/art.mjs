@@ -9,11 +9,11 @@ export function unpackField(packed) {
   const bytes = inflateSync(packed.subarray(4), { maxOutputLength: 2 * 1024 ** 2 })
   assert.equal(bytes.length, packed.readUInt32LE() * 4)
   const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4)
-  assert.ok([0x33444c46, 0x34444c46].includes(words[0]))
+  assert.ok([0x35444c46, 0x36444c46].includes(words[0]))
   assert.equal(words[1], words.length)
   const palette = words[2], indices = palette + words[3]
   const sprites = 10 + pixels / 256 * 12
-  for (let i = sprites + 1; i < indices; i++) words[i] += words[i - 1]
+  for (let i = palette + 1; i < indices; i++) words[i] += words[i - 1]
   const stamps = indices + pixels / 8, rows = stamps + 132 * 32
   const body = new Uint16Array(bytes.buffer, bytes.byteOffset + (rows + 1025) * 4,
     (words.length - rows - 1025) * 2)
@@ -21,7 +21,7 @@ export function unpackField(packed) {
   const colors = new Uint32Array(16), tile = new Uint8Array(256)
   for (let t = 0; t < pixels / 256; t++) {
     const base = 40 + t * 48
-    let color = 0xff000000
+    let color = t ? colors[0] : 0xff000000
     for (let i = 0; i < 16; i++) {
       const r = (color + bytes[base + i]) & 255
       const g = ((color >>> 8) + bytes[base + 16 + i]) & 255
@@ -32,17 +32,19 @@ export function unpackField(packed) {
     for (let i = 0; i < 256; i++) {
       const x = i % 16, y = Math.floor(i / 16)
       const delta = words[indices + 32 * t + (i >>> 3)] >>> (i % 8 * 4) & 15
-      const prediction = x && y ? Math.ceil((tile[i - 1] + tile[i - 16]) / 2)
+      const prediction = x && y
+        ? Math.max(0, Math.min(15, Math.round((tile[i - 1] * 6 + tile[i - 16] * 5 - tile[i - 17] * 3) / 8)))
         : x ? tile[i - 1] : y ? tile[i - 16] : 0
       tile[i] = (prediction + delta) % 16
       sheet[first + y * width + x] = colors[tile[i]]
     }
   }
   let cursor = 0
+  assert.equal(words[rows], 0)
   for (let row = 0; row < 1024; row++) {
-    assert.equal(words[rows + row], cursor)
+    const end = cursor + words[rows + row + 1]
     let at = pixels + row * width
-    while (cursor < words[rows + row + 1]) {
+    while (cursor < end) {
       const token = body[cursor++]
       const length = token < 49152 ? 1 : token < 63488 ? 2 + Math.floor((token - 49152) / 2048) : token - 63487
       const id = token < 49152 ? token : token < 63488 ? token % 2048 : body[cursor++]
@@ -50,6 +52,7 @@ export function unpackField(packed) {
       sheet.fill(words[palette + id], at, at + length)
       at += length
     }
+    assert.equal(cursor, end)
     assert.equal(at, pixels + (row + 1) * width)
   }
   assert.equal(Math.ceil(cursor / 2), body.length / 2)
@@ -57,7 +60,7 @@ export function unpackField(packed) {
   for (let row = 0; row < 132 * 32; row++) {
     const sprite = Math.floor(row / 32), entry = words[stamps + row]
     const skip = entry & 31, length = entry >>> 5 & 63
-    assert.equal(sprites + (entry >>> 11), start)
+    assert.equal(entry >>> 11, 0)
     assert.ok(skip + length <= 32)
     const y = height + Math.floor(sprite / 30) * 32 + row % 32
     sheet.set(words.subarray(start, start + length), y * width + sprite % 30 * 32 + skip)
