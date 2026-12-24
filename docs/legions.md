@@ -61,7 +61,15 @@ To start a fresh game on a seed from a sweep, add `--seed` to `native`, `web` or
 ./rend siege --legion native --seed 2545
 ./rend siege --legion web --seed 2545
 ./rend siege demo --seed 2545
+./rend siege --legion watch examples/siege/cases/rescue.json
 ```
+
+The [rescue replay](../examples/siege/cases/rescue.json) holds the fourth Frost until tick 2,300 (38⅓ seconds), 380 ticks after it becomes available. Both commanders give 26 orders. The rescue saves 327 defenders and finishes without a scratch on the gate. Take over with **A** or rewind five seconds with **Z** to try a different move.
+
+| Seed 2545 | Gate HP | Defeated attackers | Fallen defenders |
+| --- | ---: | ---: | ---: |
+| Built-in commander | 304 | 19,479 | 7,874 |
+| Rescue replay | 1,000 | 20,037 | 7,547 |
 
 
 | Seed 1234 | Outcome | Gate HP | Defeated attackers | Fallen defenders |

@@ -122,25 +122,32 @@ const summary = {
   idle, agent, session, timing: search.timing, trials: search.trials,
 }
 if (legion && (!values.live || values.full)) {
-  // The external commander uses all three spells. Exercise the same tape
-  // loader as the browser, including rejection of a different ruleset.
-  const file = "examples/siege/cases/legions.json"
-  const defense = cli("replay", file)
-  assert.deepEqual([defense.tick, defense.gate, defense.kills, defense.losses, defense.casts.length],
-    [3600, 1000, 20675, 7858, 26])
-  const tape = recording(files.agent, file, true)
-  const prior = Buffer.from(tape)
-  prior.writeUInt32LE(1)
-  const viewer = world()
-  const initial = viewer.words().slice()
-  viewer.watch(prior, false)
-  assert.deepEqual(viewer.words(), initial)
-  viewer.watch(tape, true)
-  for (let i = 0; i < 3600; i += 37) viewer.step(Math.min(3600 - i, 37))
-  assert.deepEqual([...viewer.words().slice(2, 7)], [3600, 1, defense.gate, defense.kills, defense.losses])
-  assert.equal(viewer.words()[23], defense.casts.length)
-  viewer.free()
-  summary.coach = { gate: defense.gate, kills: defense.kills, losses: defense.losses, digest: defense.digest }
+  // Play both externally chosen defenses through the browser's tape reader.
+  function checkDefense(name, seed, kills, losses) {
+    const file = "examples/siege/cases/" + name + ".json"
+    const defense = cli("replay", file)
+    assert.deepEqual([defense.seed, defense.tick, defense.gate, defense.kills, defense.losses, defense.casts.length],
+      [seed, 3600, 1000, kills, losses, 26])
+    const tape = recording(files.agent, file, true)
+    const prior = Buffer.from(tape)
+    prior.writeUInt32LE(1)
+    const viewer = world()
+    const initial = viewer.words().slice()
+    viewer.watch(prior, false)
+    assert.deepEqual(viewer.words(), initial)
+    viewer.watch(tape, true)
+    for (let i = 0; i < 3600; i += 37) viewer.step(Math.min(3600 - i, 37))
+    assert.deepEqual([...viewer.words().slice(1, 7)], [seed, 3600, 1, defense.gate, defense.kills, defense.losses])
+    assert.equal(viewer.words()[23], defense.casts.length)
+    viewer.free()
+    return { seed, gate: defense.gate, kills, losses, casts: defense.casts.length, digest: defense.digest }
+  }
+  summary.coach = checkDefense("legions", 1234, 20675, 7858)
+  summary.rescue = checkDefense("rescue", 2545, 20037, 7547)
+  const rival = cli("playtest", "--seed", summary.rescue.seed, "--agent")
+  assert.equal(rival.gate, 304)
+  assert.equal(rival.casts.length, summary.rescue.casts)
+  assert.ok(summary.rescue.kills > rival.kills && summary.rescue.losses < rival.losses)
 }
 if (!legion && (!values.live || values.full)) {
   const file = join(folder, "coach.json")

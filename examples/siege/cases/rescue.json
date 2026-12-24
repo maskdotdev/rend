@@ -1,0 +1,172 @@
+{
+  "version": 2,
+  "seed": 2545,
+  "ticks": 3600,
+  "casts": [
+    {
+      "tick": 120,
+      "action": "frost",
+      "x": 868,
+      "y": 576
+    },
+    {
+      "tick": 135,
+      "action": "fire",
+      "x": 900,
+      "y": 576
+    },
+    {
+      "tick": 150,
+      "action": "rally",
+      "x": 676,
+      "y": 384
+    },
+    {
+      "tick": 435,
+      "action": "fire",
+      "x": 865,
+      "y": 263
+    },
+    {
+      "tick": 630,
+      "action": "rally",
+      "x": 791,
+      "y": 524
+    },
+    {
+      "tick": 720,
+      "action": "frost",
+      "x": 930,
+      "y": 560
+    },
+    {
+      "tick": 735,
+      "action": "fire",
+      "x": 962,
+      "y": 615
+    },
+    {
+      "tick": 1035,
+      "action": "fire",
+      "x": 868,
+      "y": 256
+    },
+    {
+      "tick": 1110,
+      "action": "rally",
+      "x": 804,
+      "y": 576
+    },
+    {
+      "tick": 1320,
+      "action": "frost",
+      "x": 910,
+      "y": 339
+    },
+    {
+      "tick": 1335,
+      "action": "fire",
+      "x": 903,
+      "y": 319
+    },
+    {
+      "tick": 1590,
+      "action": "rally",
+      "x": 804,
+      "y": 510
+    },
+    {
+      "tick": 1635,
+      "action": "fire",
+      "x": 996,
+      "y": 576
+    },
+    {
+      "tick": 1935,
+      "action": "fire",
+      "x": 900,
+      "y": 256
+    },
+    {
+      "tick": 2070,
+      "action": "rally",
+      "x": 740,
+      "y": 352
+    },
+    {
+      "tick": 2235,
+      "action": "fire",
+      "x": 849,
+      "y": 598
+    },
+    {
+      "tick": 2300,
+      "action": "frost",
+      "x": 953,
+      "y": 274
+    },
+    {
+      "tick": 2535,
+      "action": "fire",
+      "x": 928,
+      "y": 435
+    },
+    {
+      "tick": 2550,
+      "action": "rally",
+      "x": 756,
+      "y": 580
+    },
+    {
+      "tick": 2835,
+      "action": "fire",
+      "x": 868,
+      "y": 256
+    },
+    {
+      "tick": 2900,
+      "action": "frost",
+      "x": 932,
+      "y": 480
+    },
+    {
+      "tick": 3030,
+      "action": "rally",
+      "x": 772,
+      "y": 576
+    },
+    {
+      "tick": 3135,
+      "action": "fire",
+      "x": 941,
+      "y": 601
+    },
+    {
+      "tick": 3435,
+      "action": "fire",
+      "x": 900,
+      "y": 384
+    },
+    {
+      "tick": 3500,
+      "action": "frost",
+      "x": 900,
+      "y": 288
+    },
+    {
+      "tick": 3510,
+      "action": "rally",
+      "x": 772,
+      "y": 544
+    }
+  ],
+  "expect": {
+    "verdict": "held",
+    "tick": 3600,
+    "gate": 1000,
+    "kills": 20037,
+    "losses": 7547
+  },
+  "digest": "db8b972207463ceb",
+  "checksum": "b0c2ce6573dc4086c4ab927a26e628bd418a58c338e5f80a5fe079467c1c5b38"
+}
