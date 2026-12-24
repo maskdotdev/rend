@@ -207,3 +207,50 @@ test "a clean frame can follow the tour or pause for a photo without casting" {
     assert session_input(KEY_RESET, 0, 0, mut demo) == 1
     assert !field_only(demo) && demo[HIDDEN] == 0
 }
+
+// A scalar reference uses ordinary channel arithmetic rather than packed lanes.
+priv fn near_pixel(a: u32, b: u32) -> u32 {
+    let out: u32 = 0xff000000
+    for shift in [0u32, 8, 16] {
+        let here = (a >> shift) & 255
+        let there = (b >> shift) & 255
+        out |= (here - here / 4 + there / 4) << shift
+    }
+    out
+}
+
+@tag("campaign")
+test "magnified terrain keeps sample centers, blends across tiles and extends the edges" {
+    let s = legion_world(99)
+    let art = test_field()
+    // Adjacent tiles differ in every channel. The camera starts off the grid.
+    for t in 0..(96u64 * 54) {
+        let base = GROUND_COLORS + 12 * t
+        art[base] = (t.to_u32() * 193) & 255
+        art[base + 4] = (t.to_u32() * 79) & 255
+        art[base + 8] = (t.to_u32() * 151) & 255
+    }
+    assert prepare_art(mut art, 0) == 1
+    let wide = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { wide.push(0) }
+    let zoom = wide.clone()
+    let cam = Camera { left: 7, top: 109, scale: 3 }
+    draw_ground(s, art, mut wide)
+    close_ground(s, art, cam, mut zoom)
+    for y in [0u64, 2, 3, 18, 287] {
+        for x in [0u64, 8, 9, 24, 511] {
+            let from = (y + 109) * 1536 + x + 7
+            let at = (y * 3 + 1) * 1536 + 3 * x + 1
+            let centre = wide[from]
+            let sx = if x == 511 { 0u64 } else { 1u64 }
+            let sy = if y == 287 { 0u64 } else { 1536u64 }
+            let edge = near_pixel(centre, wide[from + sx])
+            let next = near_pixel(wide[from + sy], wide[from + sx + sy])
+            assert zoom[at] == centre && zoom[at + 1] == edge
+            assert zoom[at + 1536] == near_pixel(centre, wide[from + sy])
+            assert zoom[at + 1537] == near_pixel(edge, next)
+            if x == 0 { assert zoom[at - 1] == centre }
+            if y == 0 { assert zoom[at - 1536] == centre }
+        }
+    }
+}
