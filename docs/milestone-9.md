@@ -71,6 +71,15 @@ Try [the original winning case](../examples/siege/cases/hold.json), [the breach]
 
 ## Control the fight from another process
 
+To see an external agent find a defense, run the [Python example](../examples/siege/coach.py) from the Rend root with Python 3.9 or later. Give it a new filename.
+
+```sh
+python3 examples/siege/coach.py coached.json
+./rend siege watch coached.json
+```
+
+The example reads the original `hold.json` and reconsiders four orders. It tries freezing the lower approach, rallying guards in the north and holding the next two freezes for enemies that slip past. Every time the gate takes damage, the agent restores a mark and tries another plan. A branch can cover just part of the remaining battle. On the default seed the search found a second flawless defense after 76 branches. Change the candidate lists to test another tactic.
+
 Keep `./rend siege session` running and exchange one JSON object per line over stdin and stdout. The first request opens on the default seed. Only `advance` moves time. This example compares the next second with fire against the same second with no order.
 
 ```sh
@@ -144,7 +153,7 @@ Use `--live` for a shorter display check on a Mac with a visible desktop. Adding
 | --- | --- |
 | `summary.json` | Revision, file hashes, bytes, gate outcomes, warm interactive latencies, browser versions, frame hashes and peak process footprint. |
 | `search.json`, `winner.json` | Wall time from the CLI call through verification and saving, worker time, actual simulated ticks and the winning case. |
-| `session.json`, `agent.json` | One external agent fork and the complete built-in defense. Pass either file to `./rend siege watch`. |
+| `session.json`, `agent.json`, `coach.json` | One external agent fork, the built-in defense and the Python agent's saved solution. The last runs in headless and full checks. Pass any case to `./rend siege watch`. |
 | `native/`, `chromium/`, `webkit/` | State and pixel captures. Browser folders include real canvas PNGs. Native captures normalize the Mac surface to RGBA. |
 
 The display test compares a hand-played opening and a saved five-second script at ticks 0, 60 and 300. The smooth replay also checks 60.5 for changed pixels and unchanged state. A full run compares the agent defense at 0, 600, 1,800 and 3,600, then rewinds from the result and plays a different future. It verifies all 1,000 fighters start alive at distinct positions.

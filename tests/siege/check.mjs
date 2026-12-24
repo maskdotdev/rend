@@ -100,6 +100,19 @@ const summary = {
   helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
   idle, agent, session, timing: search.timing, trials: search.trials,
 }
+if (!values.live || values.full) {
+  const file = join(folder, "coach.json")
+  const original = JSON.parse(readFileSync("examples/siege/cases/hold.json"))
+  run("python3", ["examples/siege/coach.py", file])
+  const defense = cli("replay", file)
+  assert.equal(defense.seed, original.seed)
+  assert.deepEqual([defense.tick, defense.verdict, defense.gate], [3600, "held", 1000])
+  assert.equal(defense.casts.length, original.casts.length)
+  assert.deepEqual(defense.casts.filter(c => !original.casts.some(o =>
+    c.tick === o.tick && c.action === o.action && c.x === o.x && c.y === o.y
+  )).map(c => c.action), ["frost", "rally", "frost", "frost"])
+  summary.coach = { gate: defense.gate, kills: defense.kills, losses: defense.losses, digest: defense.digest }
+}
 if (values.live) {
   const dir = join(folder, "native")
   mkdirSync(dir)
