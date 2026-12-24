@@ -40,7 +40,7 @@ function checkMemory(report) {
   }
 }
 
-function paced(dir, prove, enforce) {
+function paced(dir, prove) {
   mkdirSync(dir)
   prove("--demo", "--smooth", "--proof-realtime", dir)
   const r = JSON.parse(read(dir, "proof.json"))
@@ -55,12 +55,17 @@ function paced(dir, prove, enforce) {
   const rate = 1000 * (r.frames_committed - 1) / r.wall_ms
   console.log(rate.toFixed(3) + " unique frame submissions/s, " + (7201 - r.frames_committed) +
     " missed half steps, " + (r.peak_physical_footprint_bytes / MiB).toFixed(3) + " MiB peak.")
-  if (enforce) {
-    assert.ok(Math.abs(r.wall_ms - 60000) < 100, "play the full minute in real time")
-    assert.ok(rate >= 119.4 && rate <= 120.2, "require at least 99.5% of a 120 Hz display")
-    assert.ok(r.steps.work.p95_ms < 1000 / 120, "95th percentile processing time exceeds one refresh")
-  }
   return { ...r, submitted_per_second: rate, missed_half_steps: 7201 - r.frames_committed }
+}
+
+// Save the whole run, including browser parity, before enforcing the optional
+// display gate. A missed refresh should leave enough evidence to diagnose it.
+export function requireCadence(r) {
+  const failures = []
+  if (!(Math.abs(r.wall_ms - 60000) < 100)) failures.push("duration outside 60 s ± 100 ms")
+  if (!(r.submitted_per_second >= 119.4 && r.submitted_per_second <= 120.2)) failures.push("rate outside 119.4–120.2 Hz")
+  if (!(r.steps.work.p95_ms < 1000 / 120)) failures.push("p95 processing time reached one refresh")
+  assert.equal(failures.length, 0, failures.join(", "))
 }
 
 // Save the actual canvas and hash state inside the page instead of sending
@@ -186,7 +191,7 @@ export async function checkGrand({ values, files, folder, summary, art, cli, pro
   if (values.full) {
     const { gate, kills } = frames.at(-1)
     assert.deepEqual([gate, kills], [summary.agent.gate, summary.agent.kills])
-    summary.realtime = paced(join(folder, "realtime"), prove, values.performance)
+    summary.realtime = paced(join(folder, "realtime"), prove)
   }
   const field = read(files.native, "Contents/Resources/field.rpk")
   assert.ok(field.equals(read(paths("grand").out, "field.rpk")))

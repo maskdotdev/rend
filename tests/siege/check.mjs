@@ -15,7 +15,7 @@ import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
-import { checkGrand } from "./grand.mjs"
+import { checkGrand, requireCadence } from "./grand.mjs"
 
 const { values } = parseArgs({ options: {
   grand: { type: "boolean" }, performance: { type: "boolean" },
@@ -370,4 +370,5 @@ if (values.live && values.grand) {
   }
 }
 record("summary", summary)
+if (values.performance) requireCadence(summary.realtime)
 console.log("Siege passed. " + join(folder, "summary.json"))
