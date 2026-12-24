@@ -17,6 +17,11 @@ const LEGION_GATE: u32 = 10000
 const LEGION_PHASE: u32 = 0x80000000
 const LEGION_STILL: u32 = (32 << 19) | (32 << 25)
 const LEGION_WINDUP: u32 = 18
+// Both the scalar and four-wide march clamp to these subpixel bounds.
+priv const LEGION_LEFT: i32 = 180 * 32
+priv const LEGION_RIGHT: i32 = 1510 * 32
+priv const LEGION_TOP: i32 = 144 * 32
+priv const LEGION_BOTTOM: i32 = 714 * 32
 priv const LEGION_POWER: [u32; 6] = [15, 7, 11, 9, 7, 23]
 priv const LEGION_REST: [u32; 6] = [38, 98, 115, 32, 98, 65]
 priv const LEGION_RANGE: [i32; 6] = [16, 189, 158, 14, 185, 19]
@@ -56,7 +61,8 @@ fn lvy(order: u32) -> i32 { ((order >> 25) & 63).to_i32() - 32 }
 
 @inline
 fn legion_position(x: i32, y: i32) -> u32 {
-    std.num.clamp(x, 180 * 32, 1510 * 32).to_u32() | (std.num.clamp(y, 144 * 32, 714 * 32).to_u32() << 16)
+    std.num.clamp(x, LEGION_LEFT, LEGION_RIGHT).to_u32()
+        | (std.num.clamp(y, LEGION_TOP, LEGION_BOTTOM).to_u32() << 16)
 }
 
 @inline
@@ -258,9 +264,9 @@ priv fn pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
     let low = std.simd.u32x4.splat(wy.to_u32())
     let v = first * top + next * low
     let dx = (v.lane(0).to_i32() - v.lane(2).to_i32()) * nx + (v.lane(1).to_i32() - v.lane(3).to_i32()) * wx
-    let up = above * top + first * low
-    let down = next * top + below * low
-    let dy = (up.lane(1).to_i32() - down.lane(1).to_i32()) * nx + (up.lane(2).to_i32() - down.lane(2).to_i32()) * wx
+    // Subtract first. The wrapped differences become signed again on extraction.
+    let gradient = (above - next) * top + (first - below) * low
+    let dy = gradient.lane(1).to_i32() * nx + gradient.lane(2).to_i32() * wx
     (dx / 64, dy / 64)
 }
 
@@ -431,31 +437,6 @@ priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool, th
     s[u] = legion_position(x, y)
     s[u + 1] = body
     s[u + 2] = order
-}
-
-fn legion_march(ticks: u32, mut s: [u32]) requires s.len() == LEGION_WORDS {
-    let field: [u32; 8064] = [0; 8064]
-    for _ in 0..ticks {
-        if s[PHASE] != 0 { break }
-        advance_clock(mut s)
-        muster(s, mut field)
-        let fire = s[FIRE_LEFT] % 15 == 1
-        let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
-        // Keep ID order. Every sixth soldier chooses a new heading, even
-        // across the boundary between guards and invaders.
-        let next_thinker = (s[TICK] % 6).to_u64()
-        for i in 0..LEGION_GUARDS {
-            let think = i == next_thinker
-            if think { next_thinker += 6 }
-            legion_act(mut s, field, i, false, false, think)
-        }
-        for i in LEGION_GUARDS..LEGION_SIZE {
-            let think = i == next_thinker
-            if think { next_thinker += 6 }
-            legion_act(mut s, field, i, fire, ice, think)
-        }
-        s[PHASE] = siege_verdict(s)
-    }
 }
 
 // Feed the same aim search as the smaller battle. Stop a breakthrough

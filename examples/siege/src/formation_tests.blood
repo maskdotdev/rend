@@ -1,0 +1,90 @@
+namespace siege
+
+// The scalar path is also the specification for a group. Compare the whole
+// session so a wide store into a neighboring soldier cannot go unnoticed.
+priv fn quiet_trial(mut tape: std.Tape) -> bool {
+    let s = legion_world(tape.draw<u32>())
+    let guard = tape.pick(2) == 0
+    let first = if guard { tape.pick(3997) } else { LEGION_GUARDS + tape.pick(5997) }
+    let freeze: u32 = if guard { 0 } else { 511 << 16 }
+    for lane in 0..4u64 {
+        let u = soldier(first + lane)
+        let x = [180i32 * 32, 1510 * 32, 180 * 32 + tape.pick(42561).to_i32()][tape.pick(3)]
+        let y = [144i32 * 32, 714 * 32, 144 * 32 + tape.pick(18241).to_i32()][tape.pick(3)]
+        let hp = [0u32, 1, 255, tape.pick(256).to_u32()][tape.pick(4)]
+        let rest = if hp == 0 { 2 + tape.pick(254).to_u32() } else { tape.pick(256).to_u32() }
+        let time = [0u32, 1, 2, 511, tape.pick(512).to_u32()][tape.pick(5)]
+        let swing = [0u32, 2, 9, 11, 18][tape.pick(5)]
+        let dx = [0u32, 32, 63, tape.pick(64).to_u32()][tape.pick(4)]
+        let dy = [0u32, 32, 63, tape.pick(64).to_u32()][tape.pick(4)]
+        s[u] = legion_position(x, y)
+        s[u + 1] = legion_condition(lkind(s[u + 1]), hp, rest, time, tape.pick(16).to_u32())
+        s[u + 2] = (tape.draw<u32>() & (LEGION_PHASE | 16383)) | (swing << 14) | (dx << 19) | (dy << 25)
+    }
+    let reference = s.clone()
+    let field: [u32; 8064] = [0; 8064]
+    for i in first..first + 4 { legion_act(mut reference, field, i, false, false, false) }
+    assert quiet_four(mut s, first, freeze)
+    assert s == reference
+    true
+}
+
+@tag("campaign")
+test "four marching soldiers agree with scalar movement at the edges and across timer expiry" {
+    verify.property(seed: 370, trials: 256) { mut tape => quiet_trial(mut tape) }
+}
+
+test "any strike or reinforcement hands all four unchanged to ordinary combat" {
+    let s = legion_world(97)
+    let first = LEGION_SIZE - 4
+    for i in first..LEGION_SIZE {
+        let u = soldier(i)
+        let body = s[u + 1]
+        let order = s[u + 2]
+        for swing in [1u32, 10] {
+            s[u + 2] = order | (swing << 14)
+            let before = s.clone()
+            assert !quiet_four(mut s, first, 511 << 16)
+            assert s == before
+        }
+        s[u + 2] = order
+        for wait in 0..2u32 {
+            s[u + 1] = legion_condition(5, 0, wait, 0, 0)
+            let before = s.clone()
+            assert !quiet_four(mut s, first, 511 << 16)
+            assert s == before
+        }
+        s[u + 1] = body
+    }
+}
+
+// Compare the complete scheduler with the obvious, one-ID-at-a-time loop.
+// Six consecutive ticks exercise every position of the decision boundary.
+@tag("campaign")
+test "formation turns stay in ID order through volleys, spells and the change of side" {
+    let s = legion_world(2545)
+    assert advance_session(777, 0, 0, 0, mut s) == 1
+    let field: [u32; 8064] = [0; 8064]
+    for n in 0..12u32 {
+        if n == 3 {
+            s[FROST_X] = 820
+            s[FROST_Y] = 430
+            s[FROST_LEFT] = 30
+            s[FIRE_X] = 820
+            s[FIRE_Y] = 430
+            s[FIRE_LEFT] = 2
+        }
+        let ref = s.clone()
+        advance_clock(mut ref)
+        muster(ref, mut field)
+        let fire = ref[FIRE_LEFT] % 15 == 1
+        let ice = ref[FROST_LEFT] > 0 && ref[TICK] % 6 == 0
+        let decision = (ref[TICK] % 6).to_u64()
+        for i in 0..LEGION_SIZE {
+            legion_act(mut ref, field, i, fire, ice, i % 6 == decision)
+        }
+        ref[PHASE] = siege_verdict(ref)
+        legion_march(1, mut s)
+        assert s == ref
+    }
+}

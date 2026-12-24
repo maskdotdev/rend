@@ -1,0 +1,89 @@
+namespace siege
+
+@inline(always)
+priv fn lanes(value: u32) -> simd<u32, 4> { std.simd.u32x4.splat(value) }
+
+// Four consecutive non-thinkers. Touch nothing and return false when a
+// strike or respawn could change a later fighter's decisions. A running
+// timer under the freeze mask holds its soldier in place.
+@inline(always)
+@overflow(wrap)
+priv fn quiet_four(mut s: [u32], first: u64, freeze: u32) -> bool {
+    // Three loads cover four [position, condition, order] records.
+    // Unpack just the fields needed to decide whether we can proceed.
+    let u = soldier(first)
+    let a = std.simd.u32x4.load_slice(s, u)
+    let b = std.simd.u32x4.load_slice(s, u + 4)
+    let c = std.simd.u32x4.load_slice(s, u + 8)
+    let body = std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)])
+    let order = std.simd.u32x4.from_array([a.lane(2), b.lane(1), c.lane(0), c.lane(3)])
+    let swing = order & lanes(31 << 14)
+    // No HP and a wait of zero or one means a return on this tick.
+    let exceptional = (swing == lanes(10 << 14)) | (swing == lanes(1 << 14))
+        | ((body & lanes(0xfeff)) == lanes(0))
+    if exceptional.any() { return false }
+
+    let pos = std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)])
+    let alive = (body & lanes(255)) != lanes(0)
+    // Same three countdowns as legion_countdown. A fallen soldier
+    // loses any effect. A frozen soldier can move on the tick it expires.
+    let tick = std.simd.u32x4.select((body & lanes(0xff00)) != lanes(0), lanes(1 << 8), lanes(0))
+        | std.simd.u32x4.select((body & lanes(511 << 16)) != lanes(0), lanes(1 << 16), lanes(0))
+        | std.simd.u32x4.select((body & lanes(15 << 25)) != lanes(0), lanes(1 << 25), lanes(0))
+    let decayed = body - tick
+    let condition = decayed - std.simd.u32x4.select(alive, lanes(0), decayed & lanes(511 << 16))
+    let moving = alive & ((condition & lanes(freeze)) == lanes(0))
+    let next = order - std.simd.u32x4.select(moving & (swing != lanes(0)), lanes(1 << 14), lanes(0))
+
+    // Both biased velocities are doubled in place and added to the packed
+    // position at once. The field margins rule out a carry between axes.
+    let vx = (order >> lanes(18)) & lanes(126)
+    let vy = (order >> lanes(8)) & lanes(126 << 16)
+    let q = (pos - lanes(0x00400040)) + (vx | vy)
+    let x = std.simd.u32x4.clamp(q & lanes(65535), LEGION_LEFT.to_u32(), LEGION_RIGHT.to_u32())
+    let y = std.simd.u32x4.clamp(q & lanes(0xffff0000), LEGION_TOP.to_u32() << 16, LEGION_BOTTOM.to_u32() << 16)
+    let p = std.simd.u32x4.select(moving, x | y, pos)
+
+    std.simd.u32x4.from_array([p.lane(0), condition.lane(0), next.lane(0), p.lane(1)]).store_slice(mut s, u)
+    std.simd.u32x4.from_array([condition.lane(1), next.lane(1), p.lane(2), condition.lane(2)]).store_slice(mut s, u + 4)
+    std.simd.u32x4.from_array([next.lane(2), p.lane(3), condition.lane(3), next.lane(3)]).store_slice(mut s, u + 8)
+    true
+}
+
+// Keep all interactions in ID order. A batch may cross neither the
+// next decision nor the end of its team. Fire and ice affect invaders
+// only, while a guard's rally timer never stops movement.
+@inline(always)
+priv fn march_formation(mut s: [u32], field: [u32], start: u64, limit: u64, thinker: u64, fire: bool, ice: bool) -> u64 {
+    let freeze: u32 = if start < LEGION_GUARDS { 0 } else { 511 << 16 }
+    let calm = !fire && !ice
+    let i = start
+    let next = thinker
+    while i < limit {
+        let think = i == next
+        if think { next += 6 }
+        else if calm && i + 4 <= next && i + 4 <= limit && quiet_four(mut s, i, freeze) {
+            i += 4
+            continue
+        }
+        legion_act(mut s, field, i, fire, ice, think)
+        i += 1
+    }
+    next
+}
+
+fn legion_march(ticks: u32, mut s: [u32]) requires s.len() == LEGION_WORDS {
+    let field: [u32; 8064] = [0; 8064]
+    for _ in 0..ticks {
+        if s[PHASE] != 0 { break }
+        advance_clock(mut s)
+        muster(s, mut field)
+        let fire = s[FIRE_LEFT] % 15 == 1
+        let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
+        // Every sixth ID chooses a heading, counting across the team boundary.
+        let first = (s[TICK] % 6).to_u64()
+        let next = march_formation(mut s, field, 0, LEGION_GUARDS, first, false, false)
+        let _ = march_formation(mut s, field, LEGION_GUARDS, LEGION_SIZE, next, fire, ice)
+        s[PHASE] = siege_verdict(s)
+    }
+}
