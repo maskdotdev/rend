@@ -58,7 +58,7 @@ static CALayer *picture; // Covers the viewport. The black layer behind it shows
 static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count, busy, spare_frames;
-static bool saw_second_in_use; // Was surfaces[1] held by the compositor while it was the newest?
+static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
 static NSTimer *trim_timer;
 
 static uint32_t state[STATE_WORDS];
@@ -111,6 +111,19 @@ static void trim_surfaces(void) {
 }
 
 static void set_clock(bool on) {
+#ifdef SIEGE_GRAND
+    // Ask for timely callbacks only while frames are requested. Keep the
+    // system's ordinary idle sleep policy and release the token on pause.
+    static id<NSObject> activity;
+    if (on && !activity) {
+        activity = [NSProcessInfo.processInfo
+            beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical
+            reason:@"Drawing the siege at display refresh rate"];
+    } else if (!on && activity) {
+        [NSProcessInfo.processInfo endActivity:activity];
+        activity = nil;
+    }
+#endif
     display_link.paused = !on;
     if (on || closed) {
         [trim_timer invalidate];
@@ -272,11 +285,14 @@ static void resubmit(void) {
 // free until the compositor acquires it, so require an observed release
 // to use the picture just behind the front.
 static unsigned next_surface(void) {
-    if (surface_count >= 2 && saw_second_in_use && !IOSurfaceIsInUse(surfaces[1])) {
+    if (surface_count >= 2) {
+        if (IOSurfaceIsInUse(surfaces[1])) saw_second_in_use = true;
+        else if (saw_second_in_use) {
 #ifdef SIEGE_PROOF
-        early_reuse++;
+            early_reuse++;
 #endif
-        return 1;
+            return 1;
+        }
     }
     for (unsigned i = 2; i < surface_count; ++i) {
         if (!IOSurfaceIsInUse(surfaces[i])) return i;
@@ -286,13 +302,14 @@ static unsigned next_surface(void) {
 
 // Returns false while every surface is in use. The last picture stays up, so try again next refresh.
 static bool present(void) {
-    const bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
+    bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
     unsigned index = next_surface();
 #ifdef SIEGE_GRAND
-    // A retiring surface can be in use briefly after the callback. Give
-    // it part of this interval. Even a late frame can meet the deadline
-    // on the wide view, without creating a fourth 5 MiB surface.
-    while (index == SURFACES && CACurrentMediaTime() + 0.0025 < deadline) {
+    // The compositor sometimes releases a surface right at the display
+    // boundary. Give it up to 1 ms past that boundary, capped even on a
+    // slow display. A fourth surface would cost another 5 MiB.
+    CFTimeInterval until = MIN(deadline + 0.001, CACurrentMediaTime() + 0.0045);
+    while (index == SURFACES && CACurrentMediaTime() < until) {
         usleep(100);
         index = next_surface();
     }
@@ -327,6 +344,8 @@ static bool present(void) {
 #endif
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
+    // It may have been acquired during the draw or the wait above.
+    if (index && !front_in_use) front_in_use = IOSurfaceIsInUse(surfaces[0]);
     memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
     surfaces[0] = surface;
     saw_second_in_use = front_in_use;
@@ -603,8 +622,14 @@ static void load_art(void) {
 - (void)displayRefreshed:(CADisplayLink *)sender {
 #ifdef SIEGE_GRAND
     deadline = sender.targetTimestamp;
-#endif
+    // AppKit can queue the first callback behind window setup. A stale
+    // timestamp would make the first move jump several ticks forward.
+    CFTimeInterval now = sender.timestamp;
+    if (!last) now += MAX(CACurrentMediaTime() - deadline, 0.0);
+    refresh(now);
+#else
     refresh(sender.timestamp);
+#endif
 }
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
