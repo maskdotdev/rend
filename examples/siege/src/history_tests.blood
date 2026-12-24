@@ -41,11 +41,15 @@ priv fn spoil(mut p: Pair, tick: u32, word: u64, value: u32) {
     p.cache[(tick / HISTORY_EVERY - 1).to_u64() * STATE_WORDS + word] = value
 }
 
-test "every frame of an autopilot battle matches, and so does a rewind from any part of it" {
+// Each group of five frames advances 1 + 2 + 3 + 4 + 5 ticks. Start each range on a
+// group boundary so every checkpoint and every 90th-frame rewind is exercised in the debug build.
+priv fn history_frames(first: u32, last: u32) {
     let p = pair(1234)
     both_key(mut p, KEY_AGENT)
-    let frame: u32 = 0
-    while p.plain[PHASE] == 0 {
+    if first > 0 { assert both_play(mut p, first * 3) == 1 }
+    let frame = first
+    while frame < last {
+        assert p.plain[PHASE] == 0
         both_play(mut p, frame % 5 + 1)
         frame += 1
         if frame % 90 != 0 { continue }
@@ -57,7 +61,17 @@ test "every frame of an autopilot battle matches, and so does a rewind from any 
         assert cached_input(KEY_REWIND, 0, 0, mut fast, mut p.cache) == 1
         assert fast[..] == plain[..]
     }
-    // From the result all the way back, by key and by button.
+    assert p.plain[TICK] == last * 3
+}
+
+test "cached frames and rewinds match through the opening" { history_frames(0, 540) }
+test "cached frames and rewinds match through the middle" { history_frames(540, 900) }
+test "cached frames and rewinds match through victory" { history_frames(900, 1200) }
+
+test "rewind from victory all the way back by key and by button" {
+    let p = pair(1234)
+    both_key(mut p, KEY_AGENT)
+    assert both_play(mut p, DURATION) == 1 && p.plain[PHASE] == 1
     while p.plain[TICK] > 0 {
         assert both_key(mut p, KEY_REWIND) == 1
         assert both_input(mut p, KEY_PRESS, 26, 742) == 1

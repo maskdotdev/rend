@@ -49,25 +49,28 @@ priv fn tape_cache() -> Vec<u32> {
     c
 }
 
-test "a recorded fight plays back the same in any chunks, with and without a cache" {
-    for fight in [(1234u32, 1500u32), (7, 1387), (0xffffffff, 900)] {
-        let real = tape_fight(fight.0, fight.1)
-        let r = tape_of(real)
-        for size in [1u32, 7, 300, 301, 3600] {
-            let plain = tape_begun(r)
-            let cached = plain.clone()
-            let cache = tape_cache()
-            // Far more ticks than the recording has. It must stop by itself.
-            for _ in 0..DURATION / size + 1 {
-                assert wait(mut plain, 0) == 1 && wait(mut plain, size) == 1
-                assert cached_play(size, mut cached, mut cache) == 1
-                assert plain[..] == cached[..]
-            }
-            assert tape_same(plain, real)
-            assert plain[SESSION_MODE] == 2 && is_watching(plain)
+// Keep seeds independent. Each case replays the entire fight in five chunk sizes through both paths.
+priv fn tape_chunks(seed: u32, ticks: u32) {
+    let real = tape_fight(seed, ticks)
+    let r = tape_of(real)
+    for size in [1u32, 7, 300, 301, 3600] {
+        let plain = tape_begun(r)
+        let cached = plain.clone()
+        let cache = tape_cache()
+        // Far more ticks than the recording has. It must stop by itself.
+        for _ in 0..DURATION / size + 1 {
+            assert wait(mut plain, 0) == 1 && wait(mut plain, size) == 1
+            assert cached_play(size, mut cached, mut cache) == 1
+            assert plain[..] == cached[..]
         }
+        assert tape_same(plain, real)
+        assert plain[SESSION_MODE] == 2 && is_watching(plain)
     }
 }
+
+test "cached and plain playback agree at a checkpoint in any chunks" { tape_chunks(1234, 1500) }
+test "cached and plain playback agree between checkpoints in any chunks" { tape_chunks(7, 1387) }
+test "cached and plain playback agree for the largest seed in any chunks" { tape_chunks(0xffffffff, 900) }
 
 test "every tick on the way matches a player making the same casts" {
     let r = tape_of(tape_fight(1234, 700))
