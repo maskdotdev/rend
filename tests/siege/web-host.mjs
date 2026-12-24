@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { deflateSync, gzipSync } from "node:zlib"
 
-const wasm = new Uint8Array(readFileSync(new URL("../../.rend/siege/siege.wasm", import.meta.url)))
+const wasm = new Uint8Array(readFileSync(process.argv[2] ?? new URL("../../.rend/siege/siege.wasm", import.meta.url)))
 const source = readFileSync(new URL("../../platform/web/siege.mjs", import.meta.url), "utf8")
 // The same transformation as the page builder. A sloppy classic script, without modules.
 const startSiege = new Function(`${source.replace("export ", "")}\nreturn startSiege`)()

@@ -7,6 +7,7 @@ import { parseArgs } from "node:util"
 import { build, out, replayPage, run } from "../../tools/siege/build.mjs"
 import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
+import { interactive } from "./interactive.mjs"
 
 const { values } = parseArgs({ options: {
   live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
@@ -23,12 +24,11 @@ const folder = mkdtempSync(join(base, "siege-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...args], { encoding: "utf8" }))
-const wasm = join(out, "siege.wasm")
-const files = await build(values.live ? "both" : "agent", { proof: values.live })
-if (!values.live) {
-  run("./tools/build-wasm", ["siege.reset", wasm])
+const files = await build(values.live ? "both" : "session", { proof: values.live })
+const wasm = files.wasm ?? join(out, "siege.wasm")
+if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
-  run(process.execPath, ["tests/siege/web-host.mjs"])
+  run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   run(process.execPath, ["tests/siege-agent.mjs", files.agent])
   run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
 }
@@ -77,6 +77,10 @@ assert.deepEqual([auto.words()[2], auto.words()[20], auto.words()[22]], [3300, 2
 auto.free()
 script.free()
 console.log("Native orders and independent Wasm agent held the gate with " + agent.gate + " HP.")
+const branchFile = join(folder, "session.json")
+const session = await interactive(branchFile)
+assert.equal(cli("replay", branchFile).digest, session.digest)
+console.log("200 interactive forks, restore p95 " + session.restore.p95_ms + " ms including JSON and pipes.")
 
 // Time the real search after the single-player trials. Result.timing covers worker threads, not
 // process startup, script generation, ranking, saving or replaying the winning case from the seed.
@@ -94,7 +98,7 @@ const summary = {
   commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   wasm: { bytes: statSync(wasm).size, sha256: sha(wasm) },
   helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
-  idle, agent, timing: search.timing, trials: search.trials,
+  idle, agent, session, timing: search.timing, trials: search.trials,
 }
 if (values.live) {
   const dir = join(folder, "native")
