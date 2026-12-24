@@ -1,0 +1,35 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { encodeTerrain } from "../../examples/siege/terrain.mjs"
+import { packField } from "../../examples/siege/pack.mjs"
+import { unpackField } from "./art.mjs"
+
+test("16-color tiles retain exact colors and never depend on adjacent tiles or past builds", () => {
+  const source = Uint32Array.from({ length: 32 * 16 }, (_, i) => i % 32 < 16 ? 0xff020901 : 0xff111111 + i % 16)
+  const tiles = encodeTerrain(source, 32, 16)
+  assert.equal(tiles.length, 96)
+  for (let i = 0; i < source.length; i++) {
+    const base = i % 32 < 16 ? 0 : 48
+    const word = tiles[base + 16 + 2 * (i >> 5) + ((i & 15) >> 3)]
+    assert.equal(tiles[base + (word >>> ((i & 7) * 4) & 15)], source[i])
+  }
+  assert.throws(() => encodeTerrain(source, 8, 64), /tiles/)
+  assert.throws(() => encodeTerrain(new Uint32Array(256), 16, 16), /opaque/)
+})
+
+test("pack, read, and repack clipped sprites, long solid rows and two-token colors", () => {
+  const pixels = new Uint32Array(1536 * 1888)
+  pixels.fill(0xff000000, 0, 1536 * 864)
+  // Include a full row, the right edge, a hole, and both sides of sprite 120.
+  pixels.fill(0x55221412, 864 * 1536, 864 * 1536 + 32)
+  for (const [x, y] of [[31, 895], [0, 896], [959, 991], [383, 1023], [400, 992], [1535, 1887]]) {
+    pixels[y * 1536 + x] = 0x70464b01
+  }
+  for (let i = 0; i < 4096; i++) pixels.fill(0xff000000 + i, 1328 * 1536 + i * 2, 1328 * 1536 + i * 2 + 2)
+  const original = pixels.slice()
+  const bytes = packField(pixels)
+  assert.deepEqual(unpackField(bytes), original)
+  assert.deepEqual(packField(pixels), bytes)
+  assert.deepEqual(pixels, original)
+  assert.throws(() => packField(pixels.subarray(1)), /complete/)
+})

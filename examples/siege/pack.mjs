@@ -1,0 +1,95 @@
+// The runtime directly addresses the packed field. No game-sized intermediate
+// atlas is needed at startup or when drawing. See src/art.blood for the reader.
+import { deflateSync } from "node:zlib"
+import { encodeTerrain } from "./terrain.mjs"
+
+const WIDTH = 1536, HEIGHT = 864, ROWS = 1024
+const SPRITES = 132 // 4 × 30 fighter poses, then 12 projectiles
+const MAX_COLORS = 0xc000
+
+// Keep the frequently drawn fighters in full color. Each row carries its
+// original horizontal offset and width, right down to the last faint pixel.
+function sprites(sheet) {
+  const rows = [], pixels = []
+  for (let sprite = 0; sprite < SPRITES; sprite++) {
+    const at = (HEIGHT + (sprite / 30 | 0) * 32) * WIDTH + sprite % 30 * 32
+    for (let y = 0; y < 32; y++) {
+      const start = at + y * WIDTH
+      let left = 0, end = 32
+      while (end && !sheet[start + end - 1]) end--
+      while (left < end && !sheet[start + left]) left++
+      rows.push(pixels.length << 11 | (end - left) << 5 | left)
+      for (let x = left; x < end; x++) pixels.push(sheet[start + x])
+    }
+  }
+  return { rows, pixels }
+}
+
+// The panels and spell discs share a lossless palette. Long gradients often
+// contain short horizontal runs. Reserve the first 2,048 slots for the colors
+// that benefit most from a single 16-bit repeat code.
+function overlays(sheet) {
+  const runs = [], hits = new Map(), offsets = []
+  for (let y = 0; y < ROWS; y++) {
+    const row = sheet.subarray((y + HEIGHT) * WIDTH, (y + HEIGHT + 1) * WIDTH)
+    const skip = y < 128 ? 960 : y < 160 ? 384 : 0 // packed separately above
+    offsets.push(runs.length)
+    for (let x = 0; x < WIDTH;) {
+      const color = x < skip ? 0 : row[x]
+      let end = x < skip ? skip : x + 1
+      while (end < WIDTH && row[end] === color) end++
+      const count = end - x
+      hits.set(color, (hits.get(color) ?? 0) + Number(count >= 2 && count <= 8))
+      runs.push(color, count)
+      x = end
+    }
+  }
+  if (hits.size > MAX_COLORS) throw new Error("The siege overlay palette is full")
+  const colors = [...hits.keys()].sort((a, b) => hits.get(b) - hits.get(a) || a - b)
+  const index = new Map(colors.map((color, i) => [color, i]))
+  const tokens = [], rows = []
+  for (let i = 0; i < runs.length; i += 2) {
+    if (i === offsets[rows.length]) rows.push(tokens.length)
+    const id = index.get(runs[i]), length = runs[i + 1]
+    if (length === 1) tokens.push(id)
+    else if (length <= 8 && id < 2048) tokens.push(MAX_COLORS + (length - 2) * 2048 + id)
+    else tokens.push(0xf800 + length - 1, id)
+  }
+  rows.push(tokens.length)
+  return { colors, rows, tokens: Uint16Array.from(tokens) }
+}
+
+// A little-endian word count and a zlib stream. Only the colors need to
+// change channel order on the Mac, so they are contiguous in the payload.
+export function packField(sheet) {
+  if (!(sheet instanceof Uint32Array) || sheet.length !== WIDTH * (HEIGHT + ROWS)) {
+    throw new Error("Expected the complete 1536 × 1888 siege sheet")
+  }
+  const ground = encodeTerrain(sheet.subarray(0, WIDTH * HEIGHT), WIDTH, HEIGHT)
+  const stamps = sprites(sheet), panels = overlays(sheet)
+  const tiles = ground.length / 48
+  const palette = 10 + tiles * 16 + stamps.pixels.length
+  const indices = palette + panels.colors.length
+  const table = indices + tiles * 32
+  const runs = table + stamps.rows.length + panels.rows.length
+  const words = new Uint32Array(runs + Math.ceil(panels.tokens.length / 2))
+  if (words.byteLength > 2 * 1024 * 1024) throw new Error("The siege field exceeds 2 MiB in memory")
+  words.set([0x31444c46, words.length, palette, panels.colors.length]) // FLD1
+  const ink = 992 * WIDTH + 400
+  words.set(sheet.subarray(ink, ink + 6), 4)
+  for (let i = 0; i < tiles; i++) {
+    words.set(ground.subarray(i * 48, i * 48 + 16), 10 + i * 16)
+    words.set(ground.subarray(i * 48 + 16, i * 48 + 48), indices + i * 32)
+  }
+  words.set(stamps.pixels, 10 + tiles * 16)
+  words.set(panels.colors, palette)
+  words.set(stamps.rows, table)
+  words.set(panels.rows, table + stamps.rows.length)
+  new Uint16Array(words.buffer, runs * 4).set(panels.tokens)
+  // Adjacent palette colors and sprite pixels tend to be close. Store
+  // differences modulo 2^32 and prefix-sum once on arrival, before swizzling.
+  for (let i = indices - 1; i > 4; i--) words[i] -= words[i - 1]
+  const size = Buffer.alloc(4)
+  size.writeUInt32LE(words.length)
+  return Buffer.concat([size, deflateSync(words, { level: 9 })])
+}
