@@ -45,7 +45,9 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
 priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
     let cam = camera(s)
     let rows = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS
-    let heads: [u32; 654] = [0; 654]
+    let top = view_top(view)
+    let rows_visible = view_rows(view)
+    let heads: [u32; 896] = [0; 896]
     let next: [u32; 10000] = [0; 10000]
     for n in 0..LEGION_SIZE {
         let i = LEGION_SIZE - 1 - n
@@ -55,12 +57,12 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
         // Standard bearers have a larger pose above the ranks at field scale.
         if cam.scale == 1 && i % 100 == 25 && lhp(body) > 0 { continue }
         let (x, y) = cam.place(s[u])
-        if x < -16 || x >= 1552 || y < ARMY_TOP - 16 || y >= ARMY_BOTTOM + 16 { continue }
-        let row = (y - ARMY_TOP + 16).to_u64()
+        if x < -16 || x >= 1552 || y < top - 16 || y >= top + rows_visible + 16 { continue }
+        let row = (y - top + 16).to_u64()
         next[i] = heads[row]
         heads[row] = i.to_u32() + 1
     }
-    for row in 0..(ARMY_ROWS + 32) {
+    for row in 0..(rows_visible.to_u64() + 32) {
         let index = heads[row]
         while index != 0 {
             let i = (index - 1).to_u64()
@@ -88,7 +90,7 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
                 sprite_rows(art, frame, 0, 32, 0, x, y, opacity, mut view)
                 if style != STYLE_PLAIN {
                     let aura = if style == STYLE_FROST { SPARK_BLUE } else if phased { SPARK_EMBER } else { SPARK_GOLD }
-                    draw_spark(art, mut view, aura, px, y + ARMY_TOP + 10, if style == STYLE_FLASH { 240 } else { 132 })
+                    draw_spark(art, mut view, aura, px, y + top + 10, if style == STYLE_FLASH { 240 } else { 132 })
                 }
             } else if opacity == 255 {
                 let mid = art[rows + sprite.to_u64() * 32 + 16]
@@ -113,6 +115,8 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
 // with its bearer. The heralds are redrawn at the larger level of detail.
 priv fn legion_standards(s: [u32], art: [u32], mut view: [u32]) {
     let cam = camera(s)
+    let top = view_top(view)
+    let bottom = top + view_rows(view)
     for group in 0..100u64 {
         let i = group * 100 + 25
         let u = soldier(i)
@@ -121,14 +125,14 @@ priv fn legion_standards(s: [u32], art: [u32], mut view: [u32]) {
         let kind = lkind(body)
         let side: u32 = if i < LEGION_GUARDS { 0 } else { 1 }
         let (x, y) = cam.place(s[u])
-        if x < -32 || x > 1567 || y < ARMY_TOP - 24 || y > ARMY_BOTTOM + 40 { continue }
+        if x < -32 || x > 1567 || y < top - 24 || y > bottom + 40 { continue }
         let sail = (s[TICK] / 6 + group.to_u32() * 5) & 7
         let sprite = STANDARD + side * 8 + sail
         let dx = if side == 0 { -24 } else { -8 }
-        sprite_rows(art, sprite, 0, 32, 0, x + dx, y - 39 - ARMY_TOP, 255, mut view)
+        sprite_rows(art, sprite, 0, 32, 0, x + dx, y - 39 - top, 255, mut view)
         if cam.scale == 3 { continue }
         let pose = fighter_pose(kind, lswing(s[u + 2]))
-        sprite_rows(art, kind.to_u32() * 5 + pose, 0, 32, 0, x - 16, y - 24 - ARMY_TOP, 255, mut view)
+        sprite_rows(art, kind.to_u32() * 5 + pose, 0, 32, 0, x - 16, y - 24 - top, 255, mut view)
     }
 }
 
@@ -136,6 +140,8 @@ priv fn legion_standards(s: [u32], art: [u32], mut view: [u32]) {
 // its shooter and target actually stand. There is no particle simulation.
 priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
     let cam = camera(s)
+    let top = view_top(view)
+    let bottom = top + view_rows(view)
     for i in 0..LEGION_SIZE {
         let u = soldier(i)
         let order = s[u + 2]
@@ -146,7 +152,7 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
         let (x, base) = cam.place(s[u])
         let y = base - 4 * cam.scale
         if rush {
-            sprite_rows(art, GLOW + 1, 0, 32, 0, x - 12, y - 16 - ARMY_TOP, 170, mut view)
+            sprite_rows(art, GLOW + 1, 0, 32, 0, x - 12, y - 16 - top, 170, mut view)
             draw_spark(art, mut view, SPARK_SHARD, x + 10, y - 2, 222)
         }
         let target = order & 16383
@@ -171,12 +177,12 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
         let t = (FLIGHT_FROM - swing).to_i32() * 2
         let (px, py) = flight_at((x, y), (fx, fy), lift, t)
         let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 4, 0))
-        if px < -40 || px >= 1576 || py < ARMY_TOP - 40 || py >= ARMY_BOTTOM + 40 { continue }
+        if px < -40 || px >= 1576 || py < top - 40 || py >= bottom + 40 { continue }
         let side: u32 = if kind == 4 { 1 } else { 0 }
         let color = army_color(art, if side == 1 { 5 } else { 1 })
         tracer(mut view, px, py, tx, ty, color, if i % 3 == 0 { 212 } else { 124 })
         if i % 4 == 0 || cam.scale == 3 {
-            sprite_rows(art, GLOW + side, 0, 32, 0, px - 16, py - 16 - ARMY_TOP, 143, mut view)
+            sprite_rows(art, GLOW + side, 0, 32, 0, px - 16, py - 16 - top, 143, mut view)
         }
         army_wash(mut view, px - 1, py, 3, 1, army_color(art, 3))
     }

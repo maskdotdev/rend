@@ -120,3 +120,25 @@ test "the close-up reveals the centre of a pixel at every scale" {
         battle_abs(x.to_i32() - px) <= 1 && battle_abs(y.to_i32() - py) <= 1 && wx < STAGE_W && wy < STAGE_H
     }
 }
+
+@tag("campaign")
+test "the live map lets a player inspect and refocus a paused army without changing orders" {
+    let s = legion_world(13)
+    assert session_input(KEY_AGENT, 0, 0, mut s) == 1
+    assert advance_session(180, 0, 0, 0, mut s) == 1
+    let before = s.clone()
+    assert session_input(KEY_PRESS, 414, 21, mut s) == 1
+    assert camera(s) == Camera { left: 0, top: 72, scale: 3 }
+    assert session_input(KEY_PRESS, 414, 21, mut s) == 2
+    assert session_input(KEY_PAUSE, 0, 0, mut s) == 1
+    assert session_input(KEY_PRESS, 605, 82, mut s) == 1
+    assert camera(s) == Camera { left: 1024, top: 484, scale: 3 }
+    assert session_input(KEY_PRESS, 500, 52, mut s) == 1
+    assert camera(s) == Camera { left: 436, top: 283, scale: 3 }
+    for (x, y) in [(413u32, 21u32), (414, 20), (606, 82), (605, 83)] {
+        assert session_input(KEY_PRESS, x, y, mut s) == 2
+    }
+    assert session_input(KEY_PRESS, 972, 48, mut s) == 1
+    assert session_input(KEY_GO, 0, 0, mut s) == 1
+    assert s == before
+}

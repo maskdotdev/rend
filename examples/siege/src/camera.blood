@@ -62,6 +62,10 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
         if kind == KEY_NORTH { cy -= 48 }
         if kind == KEY_SOUTH { cy += 48 }
     }
+    focus_on(cx, cy, mut s)
+}
+
+fn focus_on(cx: i32, cy: i32, mut s: [u32]) -> u32 {
     let at = std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
     if at == s[CAMERA] { return 2 }
     s[CAMERA] = at
@@ -97,4 +101,47 @@ fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
             }
         }
     }
+}
+
+// The overview spans the field between the panels. Transform both input
+// and the markers in the same space. A tap targets the centre of its cell.
+const MAP_LEFT: u32 = 414
+const MAP_TOP: u32 = 21
+const MAP_WIDTH: u32 = 192
+const MAP_HEIGHT: u32 = 62
+
+fn map_focus(x: u32, y: u32, mut s: [u32]) -> u32 {
+    focus_on((x - MAP_LEFT).to_i32() * 8 + 4, ARMY_TOP + (y - MAP_TOP).to_i32() * 10 + 5, mut s)
+}
+
+fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
+    let guard = army_color(art, 1)
+    let foe = army_color(art, 5)
+    let base = (MAP_TOP * STAGE_W + MAP_LEFT).to_u64()
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let x = lx(s[u]) / 8
+        let y = (ly(s[u]) - ARMY_TOP) / 10
+        if x < 1 || x >= 191 || y < 1 || y >= 61 { continue }
+        // Add a little light into the neighbours. Packed ranks make a
+        // solid front while an individual breakthrough stays visible.
+        let at = base + (y * 1536 + x).to_u64()
+        let ink = if i < LEGION_GUARDS { guard } else { foe }
+        pixels[at] = emit_light(pixels[at], ink, 82)
+        for d in [1u64, 1536] {
+            pixels[at - d] = emit_light(pixels[at - d], ink, 19)
+            pixels[at + d] = emit_light(pixels[at + d], ink, 19)
+        }
+    }
+    let cam = camera(s)
+    if cam.scale != 3 { return }
+    let left = MAP_LEFT.to_i32() + cam.left / 8
+    let top = MAP_TOP.to_i32() + (cam.top + ARMY_TOP / 3 - ARMY_TOP) / 10
+    let edge = army_color(art, 3)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, 64, 21, 0x55313131)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, 64, 1, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top + 20, 64, 1, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, 1, 21, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left + 63, top, 1, 21, edge)
 }

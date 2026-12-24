@@ -134,7 +134,7 @@ fn sprite_rows(art: [u32], sprite: u32, start: u32, stop: u32, inset: u32,
     x: i32, y: i32, opacity: u32, mut view: [u32]) {
     let table = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS + sprite.to_u64() * 32
     let top = std.num.max(start.to_i32(), -y)
-    let bottom = std.num.min(stop.to_i32(), ARMY_ROWS.to_i32() - y)
+    let bottom = std.num.min(stop.to_i32(), view_rows(view) - y)
     if top >= bottom { return }
     let clip_left = std.num.max(inset.to_i32(), -x)
     let clip_right = std.num.min(32 - inset.to_i32(), STAGE_W.to_i32() - x)

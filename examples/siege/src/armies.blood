@@ -7,10 +7,16 @@ namespace siege
 // Fighters and the standing parts of spells share one list per stage row. Drawing the rows from the
 // top puts whoever stands lower in front, in one pass over everything that stands.
 
-/// Everything here is cut to these stage rows. The panels own the rest.
+/// The wide view clips both armies at the panels. Close-ups run behind them.
 const ARMY_TOP: i32 = 112
 const ARMY_BOTTOM: i32 = 734
 const ARMY_ROWS: u64 = 622
+
+@inline(always)
+fn view_top(view: [u32]) -> i32 { if view.len() == FRAME_PIXELS { 0 } else { ARMY_TOP } }
+
+@inline(always)
+fn view_rows(view: [u32]) -> i32 { if view.len() == FRAME_PIXELS { STAGE_H.to_i32() } else { ARMY_ROWS.to_i32() } }
 
 // The atlas. Fighters have 5 poses of 32 pixels for each class, and a row for each style.
 priv const TILE: u32 = 32
@@ -546,12 +552,12 @@ fn draw_embers(tick: u32, art: [u32], mut view: [u32]) {
     }
 }
 
-// Pixels. `view` holds the stage rows from ARMY_TOP, so everything past either panel is cut off.
+// Coordinates are in stage pixels. Only the final draw subtracts the top of the visible slice.
 
 fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
     if a.opacity == 0 || a.rise == 0 { return }
     let half = TILE.to_i32() / 2
-    let top = a.y + half - a.rise.to_i32() - ARMY_TOP
+    let top = a.y + half - a.rise.to_i32() - view_top(view)
     let sprite = (a.sy - FIGHTER_ART) / TILE * 30 + a.sx / TILE
     sprite_rows(art, sprite, 0, a.rise, 0, a.x - half, top, a.opacity, mut view)
 }
@@ -560,7 +566,7 @@ fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opacity: 
     if opacity == 0 { return }
     if spark >= SPARK_GOLD && spark <= SPARK_EMBER {
         // A glint is at most 12 pixels wide. Hundreds can show, so skip the empty rest of the tile.
-        sprite_rows(art, 120 + spark, 8, 24, 8, x - 16, y - 16 - ARMY_TOP, opacity, mut view)
+        sprite_rows(art, 120 + spark, 8, 24, 8, x - 16, y - 16 - view_top(view), opacity, mut view)
         return
     }
     draw_stamp(art, mut view, Stamp { sx: spark * TILE, sy: SPARK_ART, x, y, opacity })
@@ -570,11 +576,11 @@ fn draw_disc(art: [u32], mut view: [u32], spell: u32, x: u32, y: u32, opacity: u
     if opacity == 0 { return }
     let half = SPELL_TILE.to_i32() / 2
     overlay(art, (spell - 1) * SPELL_TILE, SPELL_ART, SPELL_TILE, SPELL_TILE,
-        x.to_i32() - half, y.to_i32() - half - ARMY_TOP, opacity, mut view)
+        x.to_i32() - half, y.to_i32() - half - view_top(view), opacity, mut view)
 }
 
 fn army_wash(mut view: [u32], x: i32, y: i32, w: u32, h: u32, color: u32) {
-    let _ = rend.wash(mut view, STAGE_W, x, y - ARMY_TOP, w, h, color)
+    let _ = rend.wash(mut view, STAGE_W, x, y - view_top(view), w, h, color)
 }
 
 /// 0 amber, 1 cyan, 2 cold blue, 3 pale gold, 4 deep red, 5 orange.

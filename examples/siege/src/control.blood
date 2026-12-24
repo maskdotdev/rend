@@ -88,6 +88,9 @@ priv fn session_valid(s: [u32]) -> bool {
 priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if is_legion(s) {
         let ready = s[SESSION_MODE] == 0
+        if !ready && s[PHASE] == 0 && !is_watching(s) && in_box(x, y, MAP_LEFT, MAP_TOP, MAP_WIDTH, MAP_HEIGHT) {
+            return map_focus(x, y, mut s)
+        }
         if (ready && in_box(x, y, 1000, 768, 192, 60)) || (!ready && in_box(x, y, 936, 21, 192, 60)) {
             return camera_input(KEY_ZOOM, 0, 0, mut s)
         }

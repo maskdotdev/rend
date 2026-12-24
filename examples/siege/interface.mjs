@@ -124,8 +124,8 @@ export function paintInterface(c, images, sprite, legion = false) {
   place(0, 1328, () => {
     edgeShade(112, true)
     plate(445, 7, 646, 94, "#273241")
-    wings(768, 32, 105, 148)
-    label("FRACTARA", 770, 31, 17, gold, "center", "title", 5)
+    wings(768, 32, legion ? 194 : 105, legion ? 90 : 148)
+    label(legion ? "FRACTARA   ·   10,000 FIGHTERS" : "FRACTARA", 770, 31, 17, gold, "center", "title", legion ? 2 : 5)
     title(legion ? "Emberfall Legions" : "Siege of Emberfall", 768, 70, 39)
     for (let side = 0; side < 2; side++) {
       place(side ? 1176 : 22, 13, () => {
@@ -145,6 +145,18 @@ export function paintInterface(c, images, sprite, legion = false) {
     label("GATE", 125, 39, 19, gold, "left", "body", 2.5)
     c.fillStyle = "#060c10"
     c.fillRect(123, 57, 240, 18)
+    if (legion) {
+      plate(405, 13, 210, 78, "#1f3444")
+      c.fillStyle = "#0b101a"
+      c.fillRect(414, 21, 192, 62)
+      c.fillStyle = "#efc79044"
+      for (const x of [435, 510, 585]) c.fillRect(x, 21, 1, 62)
+      c.fillRect(414, 52, 192, 1)
+      c.fillStyle = "#fad695ad"
+      c.fillRect(426, 41, 4, 17)
+      c.fillRect(424, 39, 8, 4)
+      c.fillRect(424, 56, 8, 4)
+    }
     plate(628, 9, 280, 91)
     label(legion ? "HOLD EMBERFALL" : "HOLD THE GATE", 768, 31, 16, gold, "center", "body", 2)
     if (legion) zoom(936, 21)

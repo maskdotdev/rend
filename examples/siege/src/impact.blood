@@ -20,6 +20,8 @@ priv fn add_at(mut view: [u32], at: u64, ink: u32, strength: u32) {
 // Draw a tapered streak with a hot centre. The two neighbours across its
 // narrow axis catch the light, so even very fast projectiles stay visible.
 fn tracer(mut view: [u32], x: i32, y: i32, tx: i32, ty: i32, ink: u32, level: u32) {
+    let top = view_top(view)
+    let height = view_rows(view)
     let dx = tx - x
     let dy = ty - y
     let along = battle_abs(dx) > battle_abs(dy)
@@ -27,8 +29,8 @@ fn tracer(mut view: [u32], x: i32, y: i32, tx: i32, ty: i32, ink: u32, level: u3
     let count = std.num.clamp(std.num.max(battle_abs(dx), battle_abs(dy)), 1, 240)
     for j in 0..count {
         let px = x + dx * j / count
-        let py = y + dy * j / count - ARMY_TOP
-        if px < 1 || px >= 1535 || py < 1 || py >= 621 { continue }
+        let py = y + dy * j / count - top
+        if px < 1 || px >= 1535 || py < 1 || py >= height - 1 { continue }
         let at = (py * 1536 + px).to_u64()
         let glow = level * (count - j).to_u32() / count.to_u32()
         add_at(mut view, at - step, ink, glow / 3)
@@ -42,17 +44,19 @@ fn tracer(mut view: [u32], x: i32, y: i32, tx: i32, ty: i32, ink: u32, level: u3
 // This costs the affected patch of pixels and no second framebuffer.
 fn shockwave(mut view: [u32], x: i32, y: i32, radius: i32, width: i32, ink: u32, strength: u32) {
     if radius <= 0 || width <= 0 || strength == 0 { return }
+    let top = view_top(view)
+    let height = view_rows(view)
     let extent = radius + width
-    if x + extent < 0 || x - extent >= 1536 || y + extent < ARMY_TOP || y - extent >= ARMY_BOTTOM { return }
+    if x + extent < 0 || x - extent >= 1536 || y + extent < top || y - extent >= top + height { return }
     let r2 = radius * radius
     let range = 2 * radius * width
     for sy in [-1i32, 1] {
         let dy = extent
         while dy >= (if sy < 0 { 1 } else { 0 }) {
-            let py = y + sy * dy - ARMY_TOP
+            let py = y + sy * dy - top
             let yy = dy * dy
             dy -= 1
-            if py < 0 || py >= 622 { continue }
+            if py < 0 || py >= height { continue }
             for sx in [-1i32, 1] {
                 // Only visit the band's two ends on long rows. The
                 // squared distance decreases monotonically on each side.
@@ -68,8 +72,8 @@ fn shockwave(mut view: [u32], x: i32, y: i32, radius: i32, width: i32, ink: u32,
                     let power = 256 - delta * 256 / range
                     let push = power * width / 640
                     let ax = px - (px - x) * push / radius
-                    let ay = py - (py + ARMY_TOP - y) * push / radius
-                    if ax < 0 || ax >= 1536 || ay < 0 || ay >= 622 { continue }
+                    let ay = py - (py + top - y) * push / radius
+                    if ax < 0 || ax >= 1536 || ay < 0 || ay >= height { continue }
                     let source = view[(ay * 1536 + ax).to_u64()]
                     let flare = power.to_u32() * power.to_u32() * strength / 65536
                     view[(py * 1536 + px).to_u64()] = emit_light(source, ink, flare)

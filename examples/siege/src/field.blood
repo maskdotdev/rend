@@ -28,8 +28,10 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
     if cam.scale == 3 { close_ground(s, art, cam, mut pixels) }
     else { draw_ground(s, art, mut pixels) }
     if is_legion(s) {
-        let first = ARMY_TOP.to_u64() * STAGE_W.to_u64()
-        let end = ARMY_BOTTOM.to_u64() * STAGE_W.to_u64()
+        // At 3×, the camera can cut through a company. Continue the
+        // ranks behind the translucent controls instead of clipping them.
+        let first = if cam.scale == 3 { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
+        let end = if cam.scale == 3 { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
         let aiming = aim_shown(s, mode, selected, aim_x, aim_y)
         draw_legions(s, art, aiming, selected, aim_x, aim_y, mut pixels[first..end])
     } else {
@@ -40,8 +42,9 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
         panel(art, 0, 1552, STAGE_W, 132, 0, 732, mut pixels)
     } else {
         scoreboard(s, art, mut pixels)
+        if is_legion(s) && !is_watching(s) { map_draw(s, art, mut pixels) }
         if s[PHASE] != 0 || mode == 2 {
-            intermission(s[PHASE], art, mut pixels)
+            intermission(s[PHASE], cam.scale == 3, art, mut pixels)
         } else {
             orders(s, art, selected, aim_x, aim_y, mut pixels)
         }
@@ -112,9 +115,12 @@ priv fn orders(s: [u32], art: [u32], selected: u32, x: u32, y: u32, mut dst: [u3
     }
 }
 
-priv fn intermission(phase: u32, art: [u32], mut dst: [u32]) {
-    let _ = rend.wash(mut dst, STAGE_W, 0, 112, STAGE_W, STAGE_H - 112, 0x5c000000)
-    panel(art, 918, 1024 + phase * 100, 608, 100, 464, 382, mut dst)
+priv fn intermission(phase: u32, close: bool, art: [u32], mut dst: [u32]) {
+    // Leave a paused close-up clear for inspection and single stepping.
+    if !close || phase != 0 {
+        let _ = rend.wash(mut dst, STAGE_W, 0, 112, STAGE_W, STAGE_H - 112, 0x5c000000)
+        panel(art, 918, 1024 + phase * 100, 608, 100, 464, 382, mut dst)
+    }
     panel(art, 26, 1708, 270, 72, 26, 756, mut dst)
     panel(art, if phase == 0 { 0 } else { 396 }, 1816, 396, 72, 570, 762, mut dst)
     panel(art, 792, 1816, 270, 72, 1240, 756, mut dst)
