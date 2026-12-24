@@ -7,12 +7,18 @@
 #include <string.h>
 #include <time.h>
 #ifdef REND_LIGHT
+#ifndef REND_LINKED
 #include "light.h"
+#endif
 #include <libproc.h>
 #include <unistd.h>
 #endif
 
+#ifdef REND_LINKED
+#include "../platform/native/linked_game.h"
+#else
 static Game *game;
+#endif
 extern int32_t blood_last_trap_code(void);
 
 #define S 1000000000ull
@@ -47,7 +53,11 @@ uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, ui
     if (request[2] == 1 || request[2] == 2) CHECK(request[3] == 480 && request[4] == 270);
     frames++;
     char err[REND_ERROR];
+#ifdef REND_LINKED
+    if (!linked_frame(request, candidate, err)) return 0;
+#else
     if (!game_frame(game, request, candidate, err)) return 0;
+#endif
     ticks += request[1];
     memcpy(header, candidate, sizeof output);
     if (publish) memcpy(output, candidate, sizeof output);
@@ -87,10 +97,15 @@ static int32_t play(const Cue *cues_in, size_t count) {
 #define PLAY(...) play((const Cue[]){__VA_ARGS__}, sizeof((const Cue[]){__VA_ARGS__}) / sizeof(Cue))
 
 int main(int argc, char **argv) {
+#ifdef REND_LINKED
+    (void)argv;
+    CHECK(argc == 1);
+#else
     char err[REND_ERROR];
     CHECK(argc == 2);
     game = game_load(argv[1], err);
     if (!game) { fprintf(stderr, "%s\n", err); return 1; }
+#endif
     // Ten minutes on the title. Check idle saves and detect a busy wait.
     CHECK(PLAY({650 * S + 5000000, RP_QUIT}) == 0);
     CHECK(ticks == 36000 && shows == 36001 && waits == 36001 && writes == 120 && !report_count);
@@ -172,11 +187,17 @@ int main(int argc, char **argv) {
     busy_from = 50 * S, busy_to = 60 * S;
     CHECK(PLAY({99 * S, RP_QUIT}) == 1 && report_count == 1 && reports[0] == RP_SCREEN_FAILED);
     CHECK(now > 62 * S && now < 63 * S);
+#ifndef REND_LINKED
     game_destroy(game);
+#endif
 #ifdef REND_LIGHT
-    // The arena is fully charged. Read the process peak before stdout allocates a buffer.
+    // Read the process peak before stdout allocates a buffer.
     struct rusage_info_v4 usage;
+#ifdef REND_LINKED
+    size_t pool = 0; // No interpreter.
+#else
     size_t pool = LIGHT_POOL_BYTES;
+#endif
     CHECK(proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage) == 0);
     printf("{\"headlessBytes\":%llu,\"poolBytes\":%zu,\"rounds\":%d,\"ticks\":%d,\"elapsedNs\":%lld}\n",
            usage.ri_lifetime_max_phys_footprint, pool, ROUNDS, ROUNDS * 300, elapsed);

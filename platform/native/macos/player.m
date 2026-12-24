@@ -22,7 +22,11 @@ enum { HEADER = 40, PAUSED = 7, SAVE_BYTES = REND_STATE * sizeof(uint32_t) };
 extern int32_t blood_last_trap_code(void);
 extern const char *blood_last_trap_msg(void);
 
+#ifdef REND_LINKED
+#include "../linked_game.h"
+#else
 static Game *game;
+#endif
 
 static uint32_t frames[2][REND_WORDS];
 #ifdef REND_LIGHT
@@ -145,12 +149,20 @@ static bool present(void) {
 
 // Frames
 
+static bool evaluate(const uint32_t *request) {
+#ifdef REND_LINKED
+    return linked_frame(request, next, error);
+#else
+    return game_frame(game, request, next, error);
+#endif
+}
+
 uint32_t rp_evaluate(uint32_t publish, const uint32_t *request, size_t count, uint32_t *header, size_t capacity) {
     if (count != REND_INPUT || capacity < HEADER) {
         snprintf(error, sizeof error, "a frame request needs %u words and room for %d", REND_INPUT, HEADER);
         return 0;
     }
-    if (!game_frame(game, request, next, error)) {
+    if (!evaluate(request)) {
         note("frame refused", error);
         return 0;
     }
@@ -250,10 +262,13 @@ void rp_reject(void) {
 
 static bool start(void) {
     @autoreleasepool { // What loading leaves behind would otherwise last as long as the game.
+        if (!open_screen()) return false;
+#ifndef REND_LINKED
         char module[REND_PATH];
-        if (!bundle_path(module, @"game.wasm") || !open_screen()) return false;
+        if (!bundle_path(module, @"game.wasm")) return false;
         game = game_load(module, error);
         if (!game) return false;
+#endif
         open_saves(); // A game with nowhere to save still plays.
         return true;
     }
@@ -272,7 +287,9 @@ int main(void) {
         } else {
             show_fatal(error);
         }
+#ifndef REND_LINKED
         game_destroy(game);
+#endif
 #ifndef REND_LIGHT
         renderer_destroy(renderer);
 #endif

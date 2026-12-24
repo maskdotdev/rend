@@ -20,8 +20,15 @@ enum {
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy frames in a row before submitting the picture again, and between repeats.
 };
 
+#ifdef REND_METAL
+#include "gpu.h" // Generated from the Blood exports.
+static uint64_t gpu[12];
+extern const uint8_t shader[] __asm("section$start$__TEXT$__rend_shader");
+extern const uint8_t shader_end[] __asm("section$end$__TEXT$__rend_shader");
+#else
 extern int32_t raster_last_trap_code(void);
 extern const char *raster_last_trap_msg(void);
+#endif
 
 typedef struct {
     uint32_t palette[COLORS];
@@ -32,7 +39,11 @@ _Static_assert(SURFACES * MAX_SURFACE_BYTES == 737280, "update the display budge
 
 static NSView *stage;
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
+#ifdef REND_METAL
+static bool ready;
+#else
 static const Atlas *atlas;
+#endif
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count;
 static unsigned busy_frames; // In a row.
@@ -41,6 +52,16 @@ static int fail(char *err, const char *what, const char *why) {
     snprintf(err, REND_ERROR, "%s: %s", what, why);
     return 0;
 }
+
+#ifdef REND_METAL
+static bool submitted(uint32_t result, char *err) {
+    if (gpu_last_trap_code()) return fail(err, "Metal", gpu_last_trap_msg() ?: "Blood trap");
+    if (result == 1) return true;
+    const char *steps[] = {"input", "", "device", "queue", "library", "function", "pipeline",
+                           "atlas", "surface count", "texture", "command buffer", "encoder", "completion"};
+    return fail(err, "Metal", result < REND_COUNT(steps) ? steps[result] : "unknown error");
+}
+#endif
 
 int light_attach(NSView *view, char *err) {
     if (!view || stage) return fail(err, "screen", view ? "already attached" : "no view");
@@ -84,9 +105,17 @@ int light_open(const char *path, char *err) {
     close(fd);
     if (reason) return fail(err, path, strerror(reason));
     if (!valid) return fail(err, path, "expected an atlas file of 132096 bytes");
+#ifdef REND_METAL
+    size_t bytes = (uintptr_t)shader_end - (uintptr_t)shader;
+    bool opened = submitted(rp_metal_open(shader, bytes, map, sizeof(Atlas), gpu, REND_COUNT(gpu)), err);
+    munmap(map, sizeof(Atlas)); // The Metal buffer owns its copy.
+    if (opened) ready = true;
+    return opened;
+#else
     if (atlas) munmap((void *)atlas, sizeof(Atlas));
     atlas = map;
     return 1;
+#endif
 }
 
 static IOSurfaceRef create_surface(void) {
@@ -139,7 +168,11 @@ static void resubmit(void) {
 }
 
 int light_present(const uint32_t *frame, char *err) {
+#ifdef REND_METAL
+    if (!picture || !ready) return fail(err, "screen", "not open");
+#else
     if (!picture || !atlas) return fail(err, "screen", "not open");
+#endif
     @autoreleasepool {
         unsigned index = free_surface();
         if (index == SURFACES) {
@@ -151,12 +184,18 @@ int light_present(const uint32_t *frame, char *err) {
         }
         busy_frames = 0;
         IOSurfaceRef surface = surfaces[index];
+#ifdef REND_METAL
+        // The GPU writes this same surface. Never lock it for the CPU while submitting Metal work.
+        if (!submitted(rp_metal_draw(gpu, REND_COUNT(gpu), (uintptr_t)surface, frame, REND_WORDS), err))
+            return RP_NOT_SHOWN;
+#else
         if (IOSurfaceLock(surface, 0, NULL)) return fail(err, "screen", "could not lock a surface");
         bool drawn = rp_raster(frame, REND_WORDS, atlas->palette, COLORS, atlas->texels, TEXELS,
                                IOSurfaceGetBaseAddress(surface), WIDTH * HEIGHT);
         if (IOSurfaceUnlock(surface, 0, NULL)) return fail(err, "screen", "could not unlock a surface");
         if (raster_last_trap_code()) return fail(err, "renderer", raster_last_trap_msg() ?: "Blood trap");
         if (!drawn) return fail(err, "screen", "could not draw the frame");
+#endif
 
         memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
         surfaces[0] = surface;
@@ -172,10 +211,15 @@ void light_close(void) {
         [picture removeFromSuperlayer];
         picture = nil;
         stage = nil;
-        while (surface_count) CFRelease(surfaces[--surface_count]);
-        busy_frames = 0;
+#ifdef REND_METAL
+        rp_metal_close(gpu, REND_COUNT(gpu));
+        ready = false;
+#else
         if (atlas) munmap((void *)atlas, sizeof(Atlas));
         atlas = NULL;
+#endif
+        while (surface_count) CFRelease(surfaces[--surface_count]);
+        busy_frames = 0;
     }
 }
 

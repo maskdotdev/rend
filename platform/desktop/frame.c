@@ -136,7 +136,8 @@ static bool validate(const uint32_t *input, const uint32_t *frame, char *err) {
 bool accept_frame(uint32_t status, const uint32_t *input, const uint32_t *frame, uint32_t *output, char *err) {
     if (status != 1) return reject(status, input, err);
     if (!validate(input, frame, err)) return false;
-    memcpy(output, frame, (PACKETS + STRIDE * (size_t)frame[COUNT]) * sizeof *output);
+    // A statically linked game can write directly into an unpublished candidate.
+    if (output != frame) memcpy(output, frame, (PACKETS + STRIDE * (size_t)frame[COUNT]) * sizeof *output);
     return true;
 }
 
