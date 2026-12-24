@@ -6,6 +6,7 @@
 #include "../platform/desktop/stage.h"
 #include "linked.h"
 #include "gpu.h"
+#include <libproc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,7 @@
 enum { WIDTH = 320, HEIGHT = 180, PITCH = WIDTH * 4, WORDS = 12, SHOWS = 303 };
 static uint32_t request[REND_INPUT] = {2, 0, 0, 480, 270, 3, UINT32_MAX}, frame[REND_WORDS];
 static uint32_t reference[WIDTH * HEIGHT];
-static uint64_t state[WORDS], times[SHOWS];
+static uint64_t state[WORDS], times[SHOWS], cpu[SHOWS], gpu[SHOWS];
 static unsigned shown;
 static struct { uint32_t palette[256]; uint8_t indices[512 * 256]; } atlas;
 static IOSurfaceRef surfaces[4];
@@ -30,10 +31,15 @@ static uint32_t checked(uint32_t result) {
 }
 
 static void compare(bool record) {
+    uint64_t cpu_start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     CHECK(rp_raster(frame, REND_WORDS, atlas.palette, 256, atlas.indices, sizeof atlas.indices, reference, WIDTH * HEIGHT));
+    uint64_t cpu_elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - cpu_start;
     IOSurfaceRef surface = surfaces[shown % 3];
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    uint32_t code = checked(rp_metal_draw(state, WORDS, (uintptr_t)surface, frame, REND_WORDS));
+    double interval[2] = {0};
+    uint32_t code = checked(record
+        ? rp_metal_timed_draw(state, WORDS, (uintptr_t)surface, frame, REND_WORDS, interval, 2)
+        : rp_metal_draw(state, WORDS, (uintptr_t)surface, frame, REND_WORDS));
     uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
     if (code != 1) fprintf(stderr, "Metal draw failed at step %u\n", code);
     CHECK(code == 1);
@@ -42,7 +48,10 @@ static void compare(bool record) {
     CHECK(pixels && !memcmp(pixels, reference, sizeof reference));
     if (record) {
         CHECK(shown < SHOWS);
+        CHECK(interval[1] >= interval[0] && interval[0] > 0);
         times[shown] = elapsed;
+        cpu[shown] = cpu_elapsed;
+        gpu[shown] = (uint64_t)((interval[1] - interval[0]) * 1e9);
         CHECK(fwrite(pixels, sizeof reference, 1, stdout) == 1);
     }
     CHECK(!IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL));
@@ -87,14 +96,15 @@ static void refuse_wrong_size(void) {
     CFRelease(small);
 }
 
-static int ascending(const void *l, const void *r) {
-    uint64_t a = *(const uint64_t *)l, b = *(const uint64_t *)r;
-    return (a > b) - (a < b);
+static uint64_t footprint(void) {
+    struct rusage_info_v4 stats;
+    CHECK(!proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&stats));
+    return stats.ri_phys_footprint;
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        CHECK(argc == 3 && !isatty(STDOUT_FILENO));
+        CHECK((argc == 3 || argc == 4) && !isatty(STDOUT_FILENO));
         NSData *shader = [NSData dataWithContentsOfFile:@(argv[1])];
         NSData *art = [NSData dataWithContentsOfFile:@(argv[2])];
         CHECK(shader.length && art.length == sizeof atlas);
@@ -106,15 +116,17 @@ int main(int argc, char **argv) {
             surfaces[i] = IOSurfaceCreate((__bridge CFDictionaryRef)layout);
             CHECK(surfaces[i] && IOSurfaceGetBytesPerRow(surfaces[i]) == PITCH);
         }
-        // Exercise partial initialization and release with a broken library, then open again.
-        uint8_t invalid[16] = {0};
-        CHECK(checked(rp_metal_open(invalid, sizeof invalid, art.bytes, art.length, state, WORDS)) == 4);
-        for (int i = 0; i < WORDS; ++i) CHECK(!state[i]);
+        uint64_t before = footprint();
         uint32_t code = checked(rp_metal_open(shader.bytes, shader.length, art.bytes, art.length, state, WORDS));
         if (code != 1) fprintf(stderr, "Metal setup failed at step %u\n", code);
         CHECK(code == 1);
+        uint64_t opened = footprint();
         CHECK(!checked(rp_metal_open(shader.bytes, shader.length, art.bytes, art.length, state, WORDS)));
         turn(0, 0);
+        uint64_t drew = footprint();
+        double short_buffer[] = {1};
+        CHECK(!checked(rp_metal_timed_draw(state, WORDS, (uintptr_t)surfaces[0], frame, REND_WORDS, short_buffer, 1)));
+        CHECK(short_buffer[0] == 1);
         refuse_wrong_size(); // Even after this rejection all three slots must remain usable.
         turn(0, 1);
         turn(0, 2);
@@ -127,10 +139,23 @@ int main(int argc, char **argv) {
         CHECK(checked(rp_metal_close(state, WORDS)) == 1);
         CHECK(checked(rp_metal_close(state, WORDS)) == 1);
         for (int i = 0; i < WORDS; ++i) CHECK(!state[i]);
+        // Fail after acquiring the queue. The renderer must still be reusable.
+        uint8_t invalid[16] = {0};
+        CHECK(checked(rp_metal_open(invalid, sizeof invalid, art.bytes, art.length, state, WORDS)) == 4);
+        for (int i = 0; i < WORDS; ++i) CHECK(!state[i]);
+        CHECK(checked(rp_metal_open(shader.bytes, shader.length, art.bytes, art.length, state, WORDS)) == 1);
+        CHECK(checked(rp_metal_close(state, WORDS)) == 1);
         for (int i = 0; i < 4; ++i) CFRelease(surfaces[i]);
-        qsort(times + 1, SHOWS - 1, sizeof *times, ascending);
-        fprintf(stderr, "Metal matched %u frames. Submit through completion, first %.1f us, median %.1f us, p95 %.1f us.\n",
-                shown, times[0] * 0.001, times[151] * 0.001, times[287] * 0.001);
+        if (argc == 4) {
+            FILE *data = fopen(argv[3], "w");
+            CHECK(data);
+            fprintf(data, "{\"beforeBytes\":%llu,\"openBytes\":%llu,\"firstFrameBytes\":%llu,\"timingsNs\":[",
+                    before, opened, drew);
+            for (int i = 0; i < SHOWS; i++)
+                fprintf(data, "%s[%llu,%llu,%llu]", i ? "," : "", cpu[i], gpu[i], times[i]);
+            CHECK(fputs("]}\n", data) >= 0 && !ferror(data) && !fclose(data));
+        }
+        fprintf(stderr, "Metal matched %u pictures, including %u Sunskip frames.\n", shown, SHOWS);
         CHECK(!fflush(stdout));
     }
 }

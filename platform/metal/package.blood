@@ -9,7 +9,7 @@ Package {
     test_caps: []
     ffi: Ffi {
         symbols: [
-            "rp_metal_open", "rp_metal_draw", "rp_metal_close",
+            "rp_metal_open", "rp_metal_draw", "rp_metal_timed_draw", "rp_metal_close",
             "MTLCreateSystemDefaultDevice", "dispatch_data_create", "maxTotalThreadsPerThreadgroup",
             "IOSurfaceGetWidth", "IOSurfaceGetHeight", "IOSurfaceGetPixelFormat", "IOSurfaceGetBytesPerElement",
             "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_release",
@@ -20,7 +20,7 @@ Package {
             "newTextureWithDescriptor:iosurface:plane:",
             "commandBuffer", "computeCommandEncoder", "setComputePipelineState:", "setBytes:length:atIndex:",
             "setBuffer:offset:atIndex:", "setTexture:atIndex:", "dispatchThreadgroups:threadsPerThreadgroup:",
-            "endEncoding", "commit", "waitUntilCompleted", "status",
+            "endEncoding", "commit", "waitUntilCompleted", "status", "GPUStartTime", "GPUEndTime",
         ]
     }
 }

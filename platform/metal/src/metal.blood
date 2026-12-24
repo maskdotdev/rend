@@ -105,6 +105,10 @@ pub extern service Metal {
     fn commit(commands: Ref<Commands>);
     @objc("waitUntilCompleted")
     fn wait(commands: Ref<Commands>);
+    @objc("GPUStartTime")
+    fn gpu_start(commands: Ref<Commands>) -> f64;
+    @objc("GPUEndTime")
+    fn gpu_end(commands: Ref<Commands>) -> f64;
     @objc("status")
     fn status(commands: Ref<Commands>) -> u64;
 }

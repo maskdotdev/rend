@@ -237,6 +237,23 @@ def jumps(tmp, out, assets, player):
                 elapsedNs=elapsed, processNs=wall, medianNs=medians, **measure(log))
 
 
+def metal(tmp, out, assets):
+    program = [tmp / "metal-test", tmp / "arcade.metallib", assets / "atlas.r8"]
+    path = out / "metal.json"
+    result, _ = replay(tmp, out, [*program, path], "gpu")
+    readings = json.loads(path.read_text())
+    times = readings.pop("timingsNs")
+    require(len(times) == 303 and all(len(row) == 3 for row in times), "incomplete draw times")
+    result["footprint"] = readings
+    for name, samples in zip(("cpu", "gpu", "submitToCompletion"), zip(*times)):
+        warm = sorted(samples[1:])
+        result[name] = dict(firstNs=samples[0], medianNs=statistics.median(warm), p95Ns=warm[286])
+        print(f"{name} median {result[name]['medianNs'] / 1000:.1f} µs, p95 {warm[286] / 1000:.1f} µs", flush=True)
+    # Validate calls in another process. Validation overhead never enters the performance samples.
+    subprocess.run(program, stdout=subprocess.DEVNULL, check=True, env=dict(ENV, MTL_DEBUG_LAYER="1"), timeout=45)
+    return result
+
+
 def windows(tmp, out, kinds):
     print("Playing three rounds per app in real windows. Leave the Mac idle.", flush=True)
     by_app = {kind: [] for kind in kinds}
@@ -286,9 +303,7 @@ def main():
     report["pty"] = terminal(terminal_game, out, title)
     if args.metal:
         apps.append("metal")
-        gpu = [tmp / "metal-test", tmp / "arcade.metallib", assets / "atlas.r8"]
-        report["gpu"], _ = replay(tmp, out, gpu, "gpu")
-        subprocess.run(gpu, stdout=subprocess.DEVNULL, check=True, env=dict(ENV, MTL_DEBUG_LAYER="1"), timeout=45)
+        report["gpu"] = metal(tmp, out, assets)
     if args.live:
         report["windows"] = windows(tmp, out, apps)
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")

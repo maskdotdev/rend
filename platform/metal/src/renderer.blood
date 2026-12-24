@@ -75,11 +75,21 @@ pub fn open(shader: [u8], atlas: [u8], mut state: [u64]) -> u32 {
 /// The renderer stays usable after a failure.
 @export("rp_metal_draw")
 pub fn draw(mut state: [u64], surface: u64, frame: [u32]) -> u32 {
+    let unused: [f64; 1] = [0.0]
+    provide { Metal, Runtime } { submit(mut state, surface, frame, mut unused[..0]) }
+}
+
+/// The same submission with the GPU's own start and end times in seconds. Tests only.
+@export("rp_metal_timed_draw")
+pub fn timed_draw(mut state: [u64], surface: u64, frame: [u32], mut times: [f64]) -> u32 {
+    if times.len() != 2 { return Fault.Input.code() }
+    provide { Metal, Runtime } { submit(mut state, surface, frame, mut times) }
+}
+
+fn submit(mut state: [u64], surface: u64, frame: [u32], mut times: [f64]) -> u32 needs { Metal, Runtime } {
     if !is_open(state) || surface == 0 { return Fault.Input.code() }
     let .Some(words) = used_words(frame) else { return Fault.Input.code() }
-    provide { Metal, Runtime } {
-        try { render(mut state, Ref<Surface> { raw: surface }, frame[..words])?; SUCCESS } catch { fault => fault.code() }
-    }
+    try { render(mut state, Ref<Surface> { raw: surface }, frame[..words], mut times)?; SUCCESS } catch { fault => fault.code() }
 }
 
 /// Releases everything and empties the state. Closing an empty state does nothing.
@@ -133,7 +143,7 @@ fn new_pipeline(device: Ref<Device>, shader: [u8]) -> Owned<Pipeline> needs { Me
     pipeline
 }
 
-fn render(mut state: [u64], surface: Ref<Surface>, frame: [u32]) needs { Metal, Runtime } fails { Fault } {
+fn render(mut state: [u64], surface: Ref<Surface>, frame: [u32], mut times: [f64]) needs { Metal, Runtime } fails { Fault } {
     let pool = Runtime.open_pool()
     defer drain(move pool)
     let texture = texture_for(mut state, surface)?
@@ -148,6 +158,10 @@ fn render(mut state: [u64], surface: Ref<Surface>, frame: [u32]) needs { Metal, 
     Metal.commit(commands)
     Metal.wait(commands)
     if Metal.status(commands) != COMPLETED { fail .Status }
+    if times.len() == 2 {
+        times[0] = Metal.gpu_start(commands)
+        times[1] = Metal.gpu_end(commands)
+    }
 }
 
 /// The texture over `surface`, made the first time the surface is seen.
