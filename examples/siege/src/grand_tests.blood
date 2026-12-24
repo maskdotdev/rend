@@ -173,7 +173,9 @@ test "one hundred thousand at one vertex cannot overflow mass or erase the last 
     let pack: [u64; 8064] = [0; 8064]
     grand_muster(s, 0, mut pack, mut mass, mut face)
     assert mass[cell] == 40000 * 16 && mass[cell + L_SIDE] == 60000 * 16
-    let target = grand_acquire(s, face[L_SIDE..], spot, cell, true, 16, 0, 0)
+    let sight = Sight {}
+    grand_scout(s, face[L_SIDE..], true, 0, mut sight)
+    let target = grand_acquire(s, face[L_SIDE..], mut sight, spot, cell, true, 16, 0, 0)
     assert target == 99999
     let first = soldier(0)
     let last = soldier(99999)
@@ -206,7 +208,8 @@ priv fn grand_trial(mut tape: std.Tape) -> bool {
     }
     let reference = s.clone()
     let field: [u32; 8064] = [0; 8064]
-    for i in first..first + 4 { grand_act(mut reference, field, field, i, 0, false, false, false) }
+    let sight = Sight {}
+    for i in first..first + 4 { grand_act(mut reference, field, field, mut sight, i, 0, false, false, false) }
     assert grand_quiet(mut s, first, freeze, false, 0, 0, 0, 0)
     assert s == reference
     true

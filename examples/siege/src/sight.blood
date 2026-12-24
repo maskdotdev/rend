@@ -1,0 +1,99 @@
+namespace siege
+
+// During a team's turn its opponents can lose HP but cannot move or return.
+// Cache their positions once. Keep the original muster IDs for the turn and
+// check HP only when a target would win. A fallen target stays down until
+// the next turn and never gives its cell to a different representative.
+priv const GRAND_FAR: u32 = 0xffffffff
+priv const GRAND_PAD: u64 = 3 * L_WIDTH
+
+priv struct Sight {
+    // Bit 0 looks one cell back, bit 1 here, bits 2..12 up to eleven ahead.
+    // The steepest shot visits five rows above or below rows 3..38.
+    rows: [u32; 4608] = [0; 4608],
+    feet: [u32; 4032] = [GRAND_FAR; 4032]
+}
+
+priv const GRAND_NEAR: u32 = 800 // A gap of 50, above four bits of cell index.
+priv const GRAND_AROUND: [u64; 9] = [0, 1, 2, 96, 97, 98, 192, 193, 194]
+// Six rows per slope magnitude. For each step j from 0 through 11,
+// bit j + 1 lies on row floor(steepness * j / 6).
+priv const GRAND_PATH: [u32; 24] = [
+    0x1ffe, 0, 0, 0, 0, 0,
+    0x007e, 0x1f80, 0, 0, 0, 0,
+    0x000e, 0x0070, 0x0380, 0x1c00, 0, 0,
+    0x0006, 0x0018, 0x0060, 0x0180, 0x0600, 0x1800,
+]
+
+// Scroll from the far edge towards the army. The extra step past the
+// playable columns 11..94 gives the first viewer an empty cell behind it.
+@inline(always)
+@overflow(wrap)
+priv fn grand_scout(s: [u32], other: [u32], guard: bool, mask: u32, mut sight: Sight) {
+    for row in 3..39u64 {
+        let left = row * L_WIDTH
+        let ahead: u32 = 0
+        for n in 0..85u64 {
+            let at = left + if guard { 94 - n } else { 11 + n }
+            let viewer = if guard { at + 1 } else { at - 1 }
+            let key = other[at]
+            let place = GRAND_FAR
+            ahead = ahead << 1
+            if key != 0 {
+                ahead |= 1
+                place = s[soldier(((key - 1) ^ mask).to_u64())]
+            }
+            sight.feet[at] = place
+            sight.rows[GRAND_PAD + viewer] = ahead
+        }
+    }
+}
+
+// Three loads settle that nobody is near, six more that a corridor is empty.
+@inline(always)
+@overflow(wrap)
+priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> u32 {
+    let here = GRAND_PAD + cell
+    let close = (sight.rows[here - L_WIDTH] | sight.rows[here] | sight.rows[here + L_WIDTH]) & 7
+    if close != 0 {
+        let corner = cell - L_WIDTH - 1
+        loop {
+            // The smallest gap wins, then the first cell in reading order.
+            let best = GRAND_NEAR
+            for n in 0..9u64 {
+                let gap = legion_gap(sight.feet[corner + GRAND_AROUND[n]], pos)
+                best = std.num.min(best, (gap.to_u32() << 4) | n.to_u32())
+            }
+            if best == GRAND_NEAR { break }
+            let at = corner + GRAND_AROUND[(best & 15).to_u64()]
+            let id = (other[at] - 1) ^ mask
+            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return id }
+            // It fell earlier in this turn and cannot return before the end.
+            sight.feet[at] = GRAND_FAR
+        }
+    }
+    if reach < 50 { return GRAND_NONE }
+    let slope = ((roll >> 12) % 7).to_i32() - 3
+    let steep = battle_abs(slope).to_u64()
+    // Half the volleys reach past the first rank.
+    let first = 2 + ((roll >> 20) & 1)
+    let seen: u32 = 0
+    for k in 0..6u64 {
+        let line = if slope < 0 { here - k * L_WIDTH } else { here + k * L_WIDTH }
+        seen |= sight.rows[line] & GRAND_PATH[steep * 6 + k]
+    }
+    // Keep steps first..reach / 16, which are one bit higher in the word.
+    seen &= (4u32 << (reach / 16).to_u32()) - (2u32 << first)
+    while seen != 0 {
+        let j = seen.trailing_zeros().to_u64() - 1
+        seen &= seen - 1
+        let shift = steep * j / 6 * L_WIDTH
+        let line = if slope < 0 { cell - shift } else { cell + shift }
+        let at = if guard { line + j } else { line - j }
+        if legion_gap(sight.feet[at], pos) <= reach {
+            let id = (other[at] - 1) ^ mask
+            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return id }
+        }
+    }
+    GRAND_NONE
+}

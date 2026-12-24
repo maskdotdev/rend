@@ -1,0 +1,123 @@
+namespace siege
+
+test "the six ray masks visit exactly the cells on each integer slope" {
+    for slope in 0..4u64 {
+        for row in 0..6u64 {
+            let bits: u32 = 0
+            for step in 0..12u64 {
+                if step * slope / 6 == row { bits |= 2u32 << step.to_u32() }
+            }
+            assert GRAND_PATH[slope * 6 + row] == bits
+        }
+    }
+    for reach in LEGION_RANGE { assert reach / 16 <= 11 }
+}
+
+@tag("campaign")
+test "equal gaps use cell order and a death immediately changes the winner" {
+    let s = grand_world(7)
+    let pos = legion_position(800 * 32, 400 * 32)
+    let cell = legion_cell(pos)
+    let face: [u32; 4032] = [0; 4032]
+    let sight = Sight {}
+    // The lower ID is to the right. The left cell wins the first tie.
+    s[soldier(40001)] = legion_position(784 * 32, 400 * 32)
+    s[soldier(40000)] = legion_position(816 * 32, 400 * 32)
+    face[cell - 1] = 40002
+    face[cell + 1] = 40001
+    grand_scout(s, face, true, 0, mut sight)
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == 40001
+    legion_hit(mut s, 40001, 256)
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == 40000
+    legion_hit(mut s, 40000, 256)
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == GRAND_NONE
+}
+
+// Walk the actual cells and read every live position independently.
+priv fn direct_target(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> u32 {
+    let target = GRAND_NONE
+    let near: i32 = 50
+    for row in 0..3u64 {
+        for col in 0..3u64 {
+            let key = other[cell - L_WIDTH - 1 + row * L_WIDTH + col]
+            if key == 0 { continue }
+            let id = (key - 1) ^ mask
+            let foe = soldier(id.to_u64())
+            let distance = legion_gap(s[foe], pos)
+            if distance < near && lhp(s[foe + 1]) > 0 {
+                target = id
+                near = distance
+            }
+        }
+    }
+    if reach < 50 || target != GRAND_NONE { return target }
+    let slope = ((roll >> 12) % 7).to_i32() - 3
+    let first = 2 + ((roll >> 20) & 1).to_i32()
+    let c = lx(pos) / 16
+    let r = ly(pos) / 16 - 6
+    let dir: i32 = if guard { 1 } else { -1 }
+    for j in first..(reach / 16 + 1) {
+        let col = c + j * dir
+        let row = r + slope * j / 6
+        if col < 11 || col > 94 || row < 3 || row > 38 { break }
+        let key = other[row.to_u64() * L_WIDTH + col.to_u64()]
+        if key != 0 {
+            let id = (key - 1) ^ mask
+            let foe = soldier(id.to_u64())
+            if lhp(s[foe + 1]) > 0 && legion_gap(s[foe], pos) <= reach { return id }
+        }
+    }
+    GRAND_NONE
+}
+
+priv fn grand_scout_trial(mut tape: std.Tape) -> bool {
+    let s = grand_world(tape.draw<u32>())
+    let mask = tape.draw<u32>() & 131071
+    let w = [1u32, 40, 300, 1330][tape.pick(4)]
+    let h = [1u32, 40, 300, 570][tape.pick(4)]
+    let thin = [1u32, 97, 4001][tape.pick(3)]
+    let left = 180 + tape.pick((1331 - w).to_u64()).to_u32()
+    let top = 144 + tape.pick((571 - h).to_u64()).to_u32()
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        let a = battle_dice(s, i, 1)
+        s[u] = legion_position((left + a % w).to_i32() * 32 + (a >> 27).to_i32(), (top + (a >> 11) % h).to_i32() * 32)
+        if battle_dice(s, i, 2) % thin != 0 { s[u + 1] &= 0xffffff00 }
+    }
+    let mass: [u32; 8064] = [0; 8064]
+    let face: [u32; 8064] = [0; 8064]
+    let pack: [u64; 8064] = [0; 8064]
+    grand_muster(s, mask, mut pack, mut mass, mut face)
+    let sight = Sight {}
+    for turn in 0..2u64 {
+        let guard = turn == 0
+        if !guard {
+            // Guards have moved since the muster when the invaders look.
+            for i in 0..GRAND_GUARDS {
+                let p = s[soldier(i)]
+                if i % 5 == 0 { s[soldier(i)] = legion_position((p & 65535).to_i32() + 60, (p >> 16).to_i32() - 42) }
+            }
+        }
+        let other = if guard { face[L_SIDE..L_SIDE * 2] } else { face[0..L_SIDE] }
+        grand_scout(s, other, guard, mask, mut sight)
+        for q in 0..2000u64 {
+            let a = battle_dice(s, q, 3)
+            let roll = battle_dice(s, q, 4)
+            let x = (left + a % w).to_i32() + ((a >> 11) % 401).to_i32() - 200
+            let y = (top + (a >> 7) % h).to_i32() + ((a >> 20) % 101).to_i32() - 50
+            let pos = legion_position(x * 32, y * 32)
+            let cell = legion_cell(pos)
+            let reach = LEGION_RANGE[q % 6]
+            let expected = direct_target(s, other, pos, cell, guard, reach, roll, mask)
+            assert grand_acquire(s, other, mut sight, pos, cell, guard, reach, roll, mask) == expected
+            // Some targets fall before the next soldier looks.
+            if expected != GRAND_NONE && roll % 3 == 0 { s[soldier(expected.to_u64()) + 1] &= 0xffffff00 }
+        }
+    }
+    true
+}
+
+@tag("campaign")
+test "scouted targets match the direct search through crowds, gaps and deaths" {
+    verify.property(seed: 9241, trials: 64) { mut tape => grand_scout_trial(mut tape) }
+}

@@ -86,53 +86,6 @@ priv fn grand_muster(s: [u32], mask: u32, mut pack: [u64], mut mass: [u32], mut 
     }
 }
 
-// Most soldiers have no enemy in reach. Three wide loads settle that before
-// any foe is read. Ranged troops then look down one sloping corridor.
-@inline(always)
-priv fn grand_acquire(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> u32 {
-    let target = GRAND_NONE
-    let corner = cell - L_WIDTH - 1
-    let nearby = std.simd.u32x4.load_slice(other, corner)
-        | std.simd.u32x4.load_slice(other, corner + L_WIDTH)
-        | std.simd.u32x4.load_slice(other, corner + 2 * L_WIDTH)
-    if (nearby != lanes(0)).any() {
-        let near: i32 = 50
-        for row in 0..3u64 {
-            let left = corner + row * L_WIDTH
-            for col in 0..3u64 {
-                let key = other[left + col]
-                if key == 0 { continue }
-                let id = (key - 1) ^ mask
-                let foe = soldier(id.to_u64())
-                let distance = legion_gap(s[foe], pos)
-                if distance < near && lhp(s[foe + 1]) > 0 {
-                    target = id
-                    near = distance
-                }
-            }
-        }
-    }
-    if reach < 50 || target != GRAND_NONE { return target }
-    let slope = ((roll >> 12) % 7).to_i32() - 3
-    // Half the volleys reach past the first rank.
-    let first = 2 + ((roll >> 20) & 1).to_i32()
-    let c = lx(pos) / 16
-    let r = ly(pos) / 16 - 6
-    let dir: i32 = if guard { 1 } else { -1 }
-    for j in first..(reach / 16 + 1) {
-        let col = c + j * dir
-        let row = r + slope * j / 6
-        if col < 11 || col > 94 || row < 3 || row > 38 { break }
-        let key = other[row.to_u64() * L_WIDTH + col.to_u64()]
-        if key != 0 {
-            let id = (key - 1) ^ mask
-            let foe = soldier(id.to_u64())
-            if lhp(s[foe + 1]) > 0 && legion_gap(s[foe], pos) <= reach { return id }
-        }
-    }
-    GRAND_NONE
-}
-
 // The same slope as the smaller army at ten times its density. A weighted
 // difference is bounded by 16 x 1,600,000 and stays well inside i32.
 @inline(always)
@@ -154,7 +107,7 @@ priv fn grand_pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
 }
 
 @inline(always)
-priv fn grand_think(s: [u32], mass: [u32], face: [u32], i: u64, body: u32, order: u32, roll: u32, mask: u32) -> u32 {
+priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64, body: u32, order: u32, roll: u32, mask: u32) -> u32 {
     let guard = i < GRAND_GUARDS
     let kind = lkind(body)
     let tick = s[TICK]
@@ -175,7 +128,7 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], i: u64, body: u32, order
         else if phased { target = GRAND_NONE }
         else {
             let enemy = face[L_SIDE - team..L_SIDE * 2 - team]
-            target = grand_acquire(s, enemy, pos, cell, guard, reach, roll, mask)
+            target = grand_acquire(s, enemy, mut sight, pos, cell, guard, reach, roll, mask)
         }
     }
     let goal = pos
@@ -236,7 +189,7 @@ priv fn grand_strike(mut s: [u32], i: u64, body: u32, order: u32) {
 }
 
 // The exact path: decisions, blows, returns and soldiers near a spell.
-priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], i: u64, mask: u32, fire: bool, ice: bool, think: bool) {
+priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64, mask: u32, fire: bool, ice: bool, think: bool) {
     let u = soldier(i)
     let original = s[u + 1]
     let body = legion_countdown(original)
@@ -290,7 +243,7 @@ priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], i: u64, mask: u32, fir
                 body = (body & 0xffff0000) | 180
             }
         }
-        order = grand_think(s, mass, face, i, body, order, roll, mask)
+        order = grand_think(s, mass, face, mut sight, i, body, order, roll, mask)
     }
     let p = s[u]
     let x = (p & 65535).to_i32() + gvx(order) * 2
@@ -364,7 +317,7 @@ priv fn grand_box(s: [u32], action: u32) -> (u32, u32, u32, u32) {
 // Both teams start and end on a multiple of 32, so blocks never straddle a
 // team or a decision. Blows still land in strict ID order.
 @inline(always)
-priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], start: u64, limit: u64, mask: u32, fire: bool, ice: bool, left: u32, right: u32, top: u32, bottom: u32) {
+priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, start: u64, limit: u64, mask: u32, fire: bool, ice: bool, left: u32, right: u32, top: u32, bottom: u32) {
     let freeze: u32 = if start < GRAND_GUARDS { 0 } else { 511 << 16 }
     let spell = fire || ice
     let i = start
@@ -374,7 +327,7 @@ priv fn grand_team(mut s: [u32], mass: [u32], face: [u32], start: u64, limit: u6
         if think { thinker += GRAND_STAGE }
         if think || !grand_quiet(mut s, i, freeze, spell, left, right, top, bottom) {
             for j in 0..4u64 {
-                grand_act(mut s, mass, face, i + j, mask, fire, ice, think)
+                grand_act(mut s, mass, face, mut sight, i + j, mask, fire, ice, think)
             }
         }
         i += 4
@@ -386,6 +339,7 @@ fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
     let face: [u32; 8064] = [0; 8064]
     // Every muster leaves this empty again.
     let pack: [u64; 8064] = [0; 8064]
+    let sight = Sight {}
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
         advance_clock(mut s)
@@ -422,8 +376,11 @@ fn grand_march(ticks: u32, mut s: [u32]) requires s.len() == GRAND_WORDS {
         let top = (y0 * 32) << 16
         let bottom = ((y1 * 32 + 31) << 16) | 65535
 
-        grand_team(mut s, mass, face, 0, GRAND_GUARDS, mask, false, false, 0, 0, 0, 0)
-        grand_team(mut s, mass, face, GRAND_GUARDS, GRAND_SIZE, mask, fire, ice, left, right, top, bottom)
+        grand_scout(s, face[L_SIDE..], true, mask, mut sight)
+        grand_team(mut s, mass, face, mut sight, 0, GRAND_GUARDS, mask, false, false, 0, 0, 0, 0)
+        // Use the guards’ new positions in the cells where the tick began.
+        grand_scout(s, face[..L_SIDE], false, mask, mut sight)
+        grand_team(mut s, mass, face, mut sight, GRAND_GUARDS, GRAND_SIZE, mask, fire, ice, left, right, top, bottom)
         s[PHASE] = siege_verdict(s)
     }
 }
