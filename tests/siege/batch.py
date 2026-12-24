@@ -11,6 +11,7 @@ import unittest
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from examples.siege.batch import Battles, FIRE, FROST, RESET, ROSTERS, ROOT, Score
+from examples.siege.playbook import evaluate, vote
 from examples.siege.planner import OPTIONS, plan, defend
 from examples.siege.tactics import AIMS, SPELLS, compare, explore, prepare, rank_fields, scan
 
@@ -328,6 +329,29 @@ class BatchTest(unittest.TestCase):
                 self.assertEqual(order, (FIRE, 868, 416))
                 self.assertEqual(ticks, count * 180)
                 self.assertEqual(bytes(game._states[0]), opening)
+
+    def test_playbook(self):
+        # Casting at the most popular time for each spell separately could
+        # combine incompatible cooldowns. Use a single demonstrated timeline.
+        left, right = (0, "fire", 932, 288), (0, "fire", 964, 288)
+        frost = (0, "frost", 932, 288)
+        demos = [[right, frost], [left, frost], [(15, "fire", 964, 288)]]
+        self.assertEqual(vote(demos), [left, frost])
+        self.assertEqual(vote(reversed(demos)), [left, frost])
+        self.assertEqual(vote(demos[1:]), [left, frost])
+        with Battles(3, fighters=1000, jobs=2) as games:
+            # The first gate falls before the final order. Preserve that
+            # loss and keep playing the remaining seeds, including a tail.
+            late = [left, frost, (3500, "rally", 932, 288)]
+            result = evaluate(games, 1234, 4, late)
+            rows = result["rows"]
+            self.assertEqual([r["seed"] for r in rows], [1234, 1235, 1236, 1237])
+            self.assertEqual((rows[0]["tick"], rows[0]["gate"], rows[0]["casts"]), (3224, 0, 2))
+            self.assertEqual(result["game_ticks"], sum(r["tick"] for r in rows))
+            self.assertEqual(result["forecast_ticks"], 0)
+            self.assertEqual(rows[-1:], evaluate(games, 1237, 1, late)["rows"])
+            with self.assertRaises(RuntimeError):
+                evaluate(games, 1234, 2, [left, right])
 
     def test_player(self):
         for fighters, agent in players.items():

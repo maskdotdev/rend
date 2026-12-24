@@ -106,6 +106,26 @@ The [example policy](../examples/siege/planner.py) looks for groups behind the d
 
 On seed 74, the weakest gate in the built-in commander's first 100 battles, this took 30 decisions and 184 short trials totaling 33,930 extra world ticks. The gate finished at **1,000 HP** with 66,035 defenders lost. The built-in commander finished at 651 HP with 72,269 lost. The planner killed 9,834 fewer invaders. That trade can matter if your game rewards kills. This is an offline player that spends more simulation time to make decisions. It doesn't change the in-game commander.
 
+## Turn good defenses into a cheap test opponent
+
+If many runs of a costly policy choose similar orders, try freezing a script. The [playbook example](../examples/siege/playbook.py) takes one vote per demonstration seed. It picks the most common **complete** sequence of timestamps and spells, so the casts use a real cooldown schedule. For each of those times and spells it chooses the most frequent target across the demonstrations. Ties go to the earliest sequence in lexicographic order, then the first cell in reading order.
+
+Generate a few reference games and try four strategies on the same new seeds. Use a new folder for each experiment.
+
+```sh
+work=$(mktemp -d)
+for i in 1 2 3 4; do
+    python3 -B -m examples.siege.planner --seed "$i" --save "$work/planner-$i.json"
+done
+python3 -B -m examples.siege.playbook "$work"/planner-*.json --seed 101 --games 16 --jobs 8 \
+    --save "$work/weakest.json" > "$work/results.json"
+./rend siege --grand watch "$work/weakest.json"
+```
+
+The command verifies each input through the public native replay, then rejects duplicate sources or overlap with the test range. It compares waiting, the built-in commander, the exact orders from the lowest numbered demonstration and the voted orders. The last two use the same script on every test seed. They cannot react to the battlefield. Use them to test whether a level has a predictable solution. A different map or an opponent that responds to you may still demand lookahead.
+
+The timer for each strategy covers resetting and playing all the games, reading outcomes and crossing the policy boundary. Setup, teaching, verification and saving are separate. Each worker keeps one world. Reports include every seed, even if its gate fell early. Compare total ticks alongside elapsed time. A script that always loses halfway can appear to play twice as many games per second.
+
 ## What we took from PufferLib
 
 [PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1110-L1134) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
