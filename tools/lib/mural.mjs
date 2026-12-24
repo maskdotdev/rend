@@ -162,7 +162,7 @@ function putCoefficient(bytes, pos, run, value) {
 }
 
 /** Transform, quantize and tokenize the block at `base`; returns the new position. */
-function encodeBlock(samples, base, words, steps, bytes, pos) {
+function encodeBlock(samples, base, words, steps, bytes, pos, margin) {
   for (let i = 0; i < 64; i += 8) fdct8(samples, base + i, 1)
   for (let i = 0; i < 8; i++) fdct8(samples, base + i, 8)
 
@@ -172,7 +172,9 @@ function encodeBlock(samples, base, words, steps, bytes, pos) {
     const scaled = samples[base + index] / words[steps + index]
     // Round to nearest, halves away from zero.
     let value = (scaled < 0 ? scaled - 0.5 : scaled + 0.5) | 0
-    if (value === 0) {
+    // A small dead zone favors zero at high frequencies. Ramp it in over the
+    // first six AC slots so the mean and broad gradients retain their precision.
+    if (value === 0 || Math.abs(scaled) < 0.5 + margin * Math.min(1, k / 6)) {
       run++
       continue
     }
@@ -192,9 +194,12 @@ function encodeBlock(samples, base, words, steps, bytes, pos) {
  * @param {number} width 1..4096
  * @param {number} height 1..4096
  * @param {number} [quality] JPEG-style quality, 1..100
+ * @param {{chromaQuality?: number, lumaMargin?: number, chromaMargin?: number}} [tuning]
+ *        Optional chroma quality and extra width of the zero bin in quantization steps.
  * @returns {Uint32Array}
  */
-export function packMural(rgba, width, height, quality = 82) {
+export function packMural(rgba, width, height, quality = 82,
+  { chromaQuality = quality, lumaMargin = 0, chromaMargin = 0 } = {}) {
   if (!Number.isInteger(width) || width < 1 || width > MAX_SIZE ||
       !Number.isInteger(height) || height < 1 || height > MAX_SIZE) {
     throw new RangeError(`mural: size must be 1..${MAX_SIZE}, got ${width}x${height}`)
@@ -206,9 +211,16 @@ export function packMural(rgba, width, height, quality = 82) {
     throw new RangeError(`mural: quality must be 1..100, got ${quality}`)
   }
 
+  if (!Number.isFinite(chromaQuality) || chromaQuality < 1 || chromaQuality > 100) {
+    throw new RangeError("mural: chroma quality must be 1..100")
+  }
+  for (const width of [lumaMargin, chromaMargin]) {
+    if (!Number.isFinite(width) || width < 0 || width > 0.5) throw new RangeError("mural: margin must be 0..0.5")
+  }
+
   const header = new Uint32Array(HEADER_WORDS)
   writeSteps(header, 0, LUMA_BASE, quality)
-  writeSteps(header, 64, CHROMA_BASE, quality)
+  writeSteps(header, 64, CHROMA_BASE, chromaQuality)
 
   const samples = new Float64Array(6 * 64)
   const tileCount = Math.ceil(width / 16) * Math.ceil(height / 16)
@@ -224,7 +236,7 @@ export function packMural(rgba, width, height, quality = 82) {
       }
       loadTile(rgba, width, height, left, top, samples)
       for (let base = 0; base < samples.length; base += 64) {
-        pos = encodeBlock(samples, base, header, base < CB ? 0 : 64, bytes, pos)
+        pos = encodeBlock(samples, base, header, base < CB ? 0 : 64, bytes, pos, base < CB ? lumaMargin : chromaMargin)
       }
     }
   }

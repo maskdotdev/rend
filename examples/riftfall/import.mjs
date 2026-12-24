@@ -18,7 +18,9 @@ for (const [id, name] of murals.entries()) {
   c.imageSmoothingQuality = "high"
   c.drawImage(image, 0, 0, 960, 540)
   const frame = c.getImageData(0, 0, 960, 540)
-  const words = packMural(frame.data, 960, 540, id === 0 ? 82 : 76)
+  const quality = id === 0 ? 82 : 76
+  const words = packMural(frame.data, 960, 540, quality,
+    { chromaQuality: quality - 6, lumaMargin: 0.16, chromaMargin: 0.23 })
   writeFileSync(join(assets, name + ".mrl"), deflateSync(Buffer.from(words.buffer), { level: 9 }))
 }
 
