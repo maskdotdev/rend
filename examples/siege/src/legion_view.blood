@@ -15,15 +15,14 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
         draw_spell_ground(s, art, mut view)
         if aiming { draw_disc(art, mut view, selected, ax, ay, 140) }
     }
+    watchfires(s, art, cam, mut view)
     legion_ranks(s, art, mut view)
     legion_standards(s, art, mut view)
     legion_volleys(s, art, mut view)
     legion_impact(s, art, cam, mut view)
-    if cam.scale == 1 { draw_gate(s, art, mut view) }
     spell_debris(s, art, cam, mut view)
     if cam.scale == 1 {
         draw_spell_air(s, art, mut view)
-        draw_embers(s[TICK], art, mut view)
         if aiming { draw_disc(art, mut view, selected, ax, ay, 120) }
     } else {
         for k in 0..3u64 {

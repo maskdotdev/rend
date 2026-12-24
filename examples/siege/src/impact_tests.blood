@@ -119,3 +119,37 @@ test "seal rings have a one-pixel halo and clip at all four edges" {
         assert frame[center + stride * 317] == 0xff000000
     }
 }
+
+test "dusk moves from the gate to the camp and leaves the gate fires bright" {
+    let s = legion_world(9)
+    let stone: [u32; 16] = [0xff6a6a6a; 16]
+    let wall: [u32; 16] = [0; 16]
+    let field: [u32; 16] = [0; 16]
+    s[TICK] = 3300
+    light_palette(s, stone, 125, 408, false, mut wall)
+    light_palette(s, stone, 400, 418, false, mut field)
+    assert (wall[0] & 255) > (field[0] & 255)
+    assert (field[0] >> 16 & 255) > 2 * (field[0] & 255)
+    let night = field
+    s[TICK] = 0
+    light_palette(s, stone, 400, 418, false, mut field)
+    assert (field[0] & 255) > (night[0] & 255)
+}
+
+@tag("campaign")
+test "torchlight is visible in both views and clips while panning past a wall" {
+    let s = legion_world(22)
+    let art = test_field()
+    assert prepare_art(mut art, 0) == 1
+    art[9] = 0xff2266ff
+    let scene = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { scene.push(0xff000000) }
+    watchfires(s, art, camera(s), mut scene[112 * 1536..734 * 1536])
+    assert scene[392 * 1536 + 152] != 0xff000000
+    s[GATE] = 10
+    s[TICK] = 3328
+    for cx in [256i32, 320, 354, 360, 380, 390, 400, 422, 457, 1140, 1268, 1280] {
+        let _ = focus_on(cx, 392, mut s)
+        watchfires(s, art, camera(s), mut scene)
+    }
+}

@@ -79,7 +79,14 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
     let deep = shade * (150 + west * 70 / 256) / 256
     // Slanted sun shafts break through the gaps in the east, cold rays stand behind the azure ranks.
     let bands = (light_wave(ux * 6 + uy * 3 + tick * 2) * light_wave(ux * 4 + uy * 2 + 4096 - tick)) >> 10
-    let sun = bands.to_i32() * (256 - west) / 1024 * (272 - shade) / 256
+    // The gate falls into shadow first. During twilight the last direct
+    // shafts turn red, then a narrower band of blue follows the clouds.
+    let evening = std.num.clamp(tick.to_i32() - 1060 - px * 3 / 5, 0, 1280)
+    let night = (light_smooth((evening * 1023 / 1280).to_u32()) >> 2).to_i32()
+    let sunset = night * (256 - night) / 64
+    let sun = bands.to_i32() * (256 - west) / 1024 * (272 - shade) / 256 * (256 - night) / 256
+    let shaft = light_wave(ux * 8 + uy * 3 + tick).to_i32()
+    let moon = shaft * shaft / 1024 * (271 - shade) / 256 * night / 1024
     let ray = light_wave(ux * 5 + (STAGE_H - uy) * 4 + tick * 2).to_i32()
     let cold = light_pool(px - 300, py - 432, 440) * ray / 1024
     // Only the corners sink, and before any fire is added, so spells cast there still blaze.
@@ -106,12 +113,12 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
     let tint_r = (deep * 12 + west * 8 + sun * 24 + camp * 72 + torch * 130 + rally * 120 + fire * 310 + core * 130) / 256
     let tint_g = (sun * 10 + cold * 36 + camp * 22 + torch * 58 + rally * 104 + fire * 6 + core * 48 + frost * 96) / 256
     let tint_b = (deep * 70 + west * 40 + cold * 84 + torch * 8 + rally * 60 + fire * 6 + core * 14 + frost * 300) / 256
-    let red = std.num.clamp(gain_r, 0, 1023).to_u32()
-    let green = std.num.clamp(gain_g, 0, 1023).to_u32()
-    let blue = std.num.clamp(gain_b, 0, 1023).to_u32()
-    let glow_r = std.num.clamp(tint_r, 0, 1023).to_u32()
-    let glow_g = std.num.clamp(tint_g, 0, 1023).to_u32()
-    let glow_b = std.num.clamp(tint_b, 0, 1023).to_u32()
+    let red = std.num.clamp(gain_r * (256 - night * 3 / 4) / 256, 0, 1023).to_u32()
+    let green = std.num.clamp(gain_g * (256 - night / 2) / 256, 0, 1023).to_u32()
+    let blue = std.num.clamp(gain_b * (256 - night / 4) / 256, 0, 1023).to_u32()
+    let glow_r = std.num.clamp(tint_r + sunset / 4 + (camp + torch) * night / 512, 0, 1023).to_u32()
+    let glow_g = std.num.clamp(tint_g + moon / 7 + torch * night / 768, 0, 1023).to_u32()
+    let glow_b = std.num.clamp(tint_b + night / 3 + moon / 3, 0, 1023).to_u32()
     // Swap the lights rather than the colours, so the loop is the same for both byte orders.
     let gain_0 = if bgra { blue } else { red }
     let gain_2 = if bgra { red } else { blue }
@@ -128,5 +135,47 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
         let d1 = light_tone(c1 * green + luma * glow_g)
         let d2 = light_tone(c2 * gain_2 + luma * glow_2)
         dest[i] = 0xff000000 | (d2 << 16) | (d1 << 8) | d0
+    }
+}
+
+// Reignite the painted sconces at their world coordinates. Sparks and
+// the three hotter threads in each flame lift at different speeds.
+fn watchfires(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
+    let deep = army_color(art, 5)
+    let hot = army_color(art, 0)
+    let white = army_color(art, 3)
+    let scale = cam.scale
+    let top = view_top(view)
+    let bottom = top + view_rows(view)
+    for n in 0..(9 + gate_fires(s[GATE])) {
+        let (x, y) = if n < 9 { EMBER_HOMES[n] } else { GATE_FIRES[n - 9] }
+        let (px, py) = cam.screen(x, y)
+        if px < -64 || px > 1599 || py < top - 48 || py > bottom + 140 { continue }
+        let tick = s[TICK] + n.to_u32() * 437
+        let flicker = light_flame(tick)
+        let radius = 6 * scale + flicker / 32
+        let cy = py - 2 * scale
+        // The halo spills onto the surrounding stone, never into the HUD.
+        for row in std.num.max(top, cy - radius)..std.num.min(bottom, cy + radius) {
+            let dy = row - cy
+            for col in std.num.max(0i32, px - radius)..std.num.min(1536i32, px + radius) {
+                let strength = light_pool(col - px, dy, radius) * flicker / 512
+                let i = ((row - top) * 1536 + col).to_u64()
+                view[i] = emit_light(view[i], deep, strength.to_u32())
+            }
+        }
+        for i in 0..5i32 {
+            let phase = tick + i.to_u32() * 10
+            let dx = (i - 2) * scale
+            let h = scale * (6 + light_wave(phase * 91).to_i32() / 132)
+            let bend = scale * (light_wave(phase * 55).to_i32() - 450) / 196
+            tracer(mut view, px + dx, py, px + dx + bend, py - h, deep, 230)
+            tracer(mut view, px + dx, py + scale, px + dx / 2, py - h / 2, hot, 165)
+            let age = (phase * 2 % 97).to_i32()
+            let sx = px + dx + (age * scale / 10) + bend
+            let sy = py - h / 2 - age * (scale + 1) / 4
+            tracer(mut view, sx, sy, sx - 1, sy + scale + 2, hot, (97 - age).to_u32() * 2)
+        }
+        tracer(mut view, px, py, px, py - scale * 6, white, 232)
     }
 }
