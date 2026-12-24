@@ -145,7 +145,10 @@ export async function browserProof(name, file, folder, reference, playback, full
     await p.keyboard.press(".")
     assert.equal((await header())[2], 1)
     await p.keyboard.press("r")
-    await p.mouse.click(1350, 798 + 18)
+    // The Legions title button also directs the camera. Use the ordinary
+    // commander here, exactly as in the fixed-camera Mac reference.
+    if (demo) await p.keyboard.press("a")
+    else await p.mouse.click(1350, 798 + 18)
     await p.mouse.move(1, 1)
     await pulse(0)
     await pulse(600)
