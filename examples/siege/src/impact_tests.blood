@@ -157,3 +157,25 @@ test "torchlight is visible in both views and clips while panning past a wall" {
         watchfires(s, art, camera(s), mut scene)
     }
 }
+
+@tag("campaign")
+test "the fire vortex stays inside its source radii and clips at every age" {
+    let art = test_field()
+    assert prepare_art(mut art, 0) == 1
+    let frame = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { frame.push(0xff000000) }
+    for age in 0..90u32 {
+        for arm in 0..2i32 {
+            for i in 0..29i32 {
+                let (angle, radius) = flame_spine(arm, i, age.to_i32())
+                assert angle > -6144 && radius > 0 && radius <= 105 * 9
+            }
+        }
+        let x = if age % 3 == 1 { -22 } else if age % 3 == 0 { 1500 } else { 700 }
+        fire_vortex(art, mut frame, x, 836, age, 3)
+        fire_vortex(art, mut frame[112 * 1536..734 * 1536], x, 135, age, 1)
+    }
+    let end = frame.clone()
+    fire_vortex(art, mut frame, 768, 432, 90, 3)
+    assert frame == end
+}

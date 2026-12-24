@@ -184,7 +184,10 @@ fn legion_impact(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
             let band = std.num.min(radius / 2, 12 * cam.scale)
             shockwave(mut view, x, y, radius, band, color, (32 - age) * 6)
         }
-        if spell == SPELL_FIRE && age < 57 { heat_burst(art, mut view, x, y, age, cam.scale) }
+        if spell == SPELL_FIRE {
+            if age < 57 { heat_burst(art, mut view, x, y, age, cam.scale) }
+            fire_vortex(art, mut view, x, y, age, cam.scale)
+        }
         if spell == SPELL_FROST && age < 39 { crystal_arc(art, mut view, x, y, age, cam.scale) }
         if spell == SPELL_RALLY { rally_beams(art, mut view, x, y, age, cam.scale) }
     }
