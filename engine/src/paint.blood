@@ -75,17 +75,27 @@ priv fn on_screen(start: i32, size: u32, limit: u64) -> Shown {
     Shown { at: from.to_u64(), len: (to - from).to_u64(), skip: (from - start.to_i64()).to_u64() }
 }
 
-/// Both rows have the same length.
+/// Both rows have the same length. Each kind of draw gets its own loop, compiled without the tests
+/// that the other three need.
 priv fn blit_row(src: [u32], mut dst: [u32], opacity: u32, flip: bool) {
-    let n = dst.len()
-    let at: u64 = 0
     if opacity == 255 {
-        while at + 16 <= n {
-            blit_sixteen(src, mut dst, at, flip)
-            at += 16
-        }
+        if flip { draw_row(src, mut dst, 255, true) } else { draw_row(src, mut dst, 255, false) }
+    } else {
+        if flip { draw_row(src, mut dst, opacity, true) } else { draw_row(src, mut dst, opacity, false) }
     }
-    while at + 4 <= n {
+}
+
+@inline(always)
+priv fn draw_row(src: [u32], mut dst: [u32], opacity: u32, flip: bool) {
+    let n = dst.len()
+    // Always true. Saying so here lets the compiler drop the bounds checks in the loops.
+    if src.len() != n { return }
+    let at: u64 = 0
+    while n - at >= 16 {
+        blit_sixteen(src, mut dst, at, opacity, flip)
+        at += 16
+    }
+    while n - at >= 4 {
         blit_four(four(src, at, flip), mut dst, at, opacity)
         at += 4
     }
@@ -111,23 +121,23 @@ priv fn four(src: [u32], at: u64, flip: bool) -> simd<u32, 4> {
     std.simd.u32x4.from_array([v.lane(3), v.lane(2), v.lane(1), v.lane(0)])
 }
 
-/// One test covers a solid run of 16. Backdrops are full of them.
+/// One test covers a clear or solid run of 16. Sprites have wide margins and backdrops are solid.
 @inline(always)
-priv fn blit_sixteen(src: [u32], mut dst: [u32], at: u64, flip: bool) {
+priv fn blit_sixteen(src: [u32], mut dst: [u32], at: u64, opacity: u32, flip: bool) {
     let a = four(src, at, flip)
     let b = four(src, at + 4, flip)
     let c = four(src, at + 8, flip)
     let d = four(src, at + 12, flip)
-    if (a & b & c & d).reduce_min() >= OPAQUE {
+    if opacity == 255 && solid(a & b & c & d) {
         a.store_slice(mut dst, at)
         b.store_slice(mut dst, at + 4)
         c.store_slice(mut dst, at + 8)
         d.store_slice(mut dst, at + 12)
-    } else {
-        blit_four(a, mut dst, at, 255)
-        blit_four(b, mut dst, at + 4, 255)
-        blit_four(c, mut dst, at + 8, 255)
-        blit_four(d, mut dst, at + 12, 255)
+    } else if !clear(a | b | c | d) {
+        blit_four(a, mut dst, at, opacity)
+        blit_four(b, mut dst, at + 4, opacity)
+        blit_four(c, mut dst, at + 8, opacity)
+        blit_four(d, mut dst, at + 12, opacity)
     }
 }
 
@@ -135,13 +145,21 @@ priv fn blit_sixteen(src: [u32], mut dst: [u32], at: u64, flip: bool) {
 /// a branch for each pixel.
 @inline(always)
 priv fn blit_four(color: simd<u32, 4>, mut dst: [u32], at: u64, opacity: u32) {
-    if color.reduce_max() == 0 { return }
-    if opacity == 255 && color.reduce_min() >= OPAQUE {
+    if clear(color) { return }
+    if opacity == 255 && solid(color) {
         color.store_slice(mut dst, at)
     } else {
         blend(color, std.simd.u32x4.load_slice(dst, at), opacity).store_slice(mut dst, at)
     }
 }
+
+/// Whether all four pixels are zero.
+@inline(always)
+priv fn clear(color: simd<u32, 4>) -> bool { !(color != std.simd.u32x4.splat(0)).any() }
+
+/// Whether all four pixels are opaque.
+@inline(always)
+priv fn solid(color: simd<u32, 4>) -> bool { (color >= std.simd.u32x4.splat(OPAQUE)).all() }
 
 @inline(always)
 priv fn blend(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> simd<u32, 4> {
@@ -153,10 +171,19 @@ priv fn wash_row(mut dst: [u32], color: u32) {
         for pixel in mut dst { pixel = color }
         return
     }
+    let a = color >> 24
+    let premultiplied = color & 255 <= a && (color >> 8) & 255 <= a && (color >> 16) & 255 <= a
+    if premultiplied { tint_row(mut dst, color, false) } else { tint_row(mut dst, color, true) }
+}
+
+@inline(always)
+priv fn tint_row(mut dst: [u32], color: u32, bright: bool) {
     let four = std.simd.u32x4.splat(color)
     let whole = dst.len() - dst.len() % 4
     for i in 0..whole / 4 {
-        over(four, std.simd.u32x4.load_slice(dst, i * 4)).store_slice(mut dst, i * 4)
+        let under = std.simd.u32x4.load_slice(dst, i * 4)
+        let out = if bright { over(four, under) } else { over_premultiplied(four, under) }
+        out.store_slice(mut dst, i * 4)
     }
     for i in whole..dst.len() { dst[i] = over(four, std.simd.u32x4.splat(dst[i])).lane(0) }
 }
@@ -171,6 +198,17 @@ priv fn over(color: simd<u32, 4>, under: simd<u32, 4>) -> simd<u32, 4> {
     let rb = scale(under & pair, clear) + (color & pair)
     let ga = scale((under >> eight) & pair, clear) + ((color >> eight) & pair)
     hold(rb) | (hold(ga) << eight)
+}
+
+/// `over` for a color with no channel above its alpha. What shows through is at most 255 - alpha, so
+/// no channel can pass 255 and there is nothing to hold.
+@inline(always)
+@overflow(wrap)
+priv fn over_premultiplied(color: simd<u32, 4>, under: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(RED_BLUE)
+    let eight = std.simd.u32x4.splat(8)
+    let clear = std.simd.u32x4.splat(255) - (color >> std.simd.u32x4.splat(24))
+    (scale(under & pair, clear) | (scale((under >> eight) & pair, clear) << eight)) + color
 }
 
 /// Each channel times `by` / 255, to the nearest. For a product x up to 65025, that is
@@ -199,8 +237,11 @@ priv fn fade_over(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> sim
     let strength = std.simd.u32x4.splat(opacity * 255)
     let alpha = color >> std.simd.u32x4.splat(24)
     let clear = std.simd.u32x4.splat(65025) - alpha * std.simd.u32x4.splat(opacity)
-    fade_channel(color, under, 0, strength, clear) | fade_channel(color, under, 8, strength, clear) |
-        fade_channel(color, under, 16, strength, clear) | fade_channel(color, under, 24, strength, clear)
+    let bgr = fade_channel(color, under, 0, strength, clear) | fade_channel(color, under, 8, strength, clear) |
+        fade_channel(color, under, 16, strength, clear)
+    // Over an opaque pixel alpha comes to exactly 255, and a framebuffer is nearly always opaque.
+    if solid(under) { return bgr | std.simd.u32x4.splat(OPAQUE) }
+    bgr | fade_channel(color, under, 24, strength, clear)
 }
 
 @inline(always)
@@ -209,6 +250,21 @@ priv fn fade_channel(color: simd<u32, 4>, under: simd<u32, 4>, shift: u32,
     strength: simd<u32, 4>, clear: simd<u32, 4>) -> simd<u32, 4> {
     let by = std.simd.u32x4.splat(shift)
     let byte = std.simd.u32x4.splat(255)
-    let sum = ((color >> by) & byte) * strength + ((under >> by) & byte) * clear + std.simd.u32x4.splat(32512)
-    (sum / std.simd.u32x4.splat(65025)).min(byte) << by
+    let sum = ((color >> by) & byte) * strength + ((under >> by) & byte) * clear
+    nearest(sum).min(byte) << by
+}
+
+/// `sum` / 65025 to the nearest, for a sum up to 2 * 255 * 65025. NEON and Wasm SIMD
+/// have no integer divide.
+///
+/// Take s = sum + 32512 and q = s / 65025, rounded down. As 65536 = 65025 + 511, s + 511 * (q + 1)
+/// lies in 65536 * q + 511 .. 65536 * (q + 1), so its top half is q. With q - 1 in place of q it
+/// lies in 65536 * q .. 65536 * (q + 1) - 511, so a guess that is one too low does just as well.
+/// `guess` is always one of the two. The tests try every sum.
+@inline(always)
+@overflow(wrap)
+fn nearest(sum: simd<u32, 4>) -> simd<u32, 4> {
+    let half = std.simd.u32x4.splat(16)
+    let guess = (sum + (sum >> std.simd.u32x4.splat(7))) >> half
+    (sum + guess * std.simd.u32x4.splat(511) + std.simd.u32x4.splat(32512 + 511)) >> half
 }
