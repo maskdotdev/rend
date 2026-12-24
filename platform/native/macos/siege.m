@@ -1039,6 +1039,18 @@ static struct rusage_info_v4 footprint(void) {
     return usage;
 }
 
+// The compositor can still hold a spare surface at the first trim. Wait for
+// the player's bounded retries to finish before checking the idle result.
+static void measure_idle(void (^check)(void)) {
+    NSTimer *probe = [[NSTimer alloc] initWithFireDate:[NSDate dateWithTimeIntervalSinceNow:1.5]
+                                             interval:0.125 repeats:YES block:^(NSTimer *timer) {
+        if (trim_timer) return;
+        [timer invalidate];
+        check();
+    }];
+    [NSRunLoop.mainRunLoop addTimer:probe forMode:NSDefaultRunLoopMode];
+}
+
 static void finish_proof(uint64_t end) {
     if (!active_samples) die(@"no active memory samples");
     struct rusage_info_v4 usage = footprint();
@@ -1081,8 +1093,7 @@ static void finish_proof(uint64_t end) {
     // Measure a settled victory screen separately, after the timed run.
     const IOSurfaceID front = IOSurfaceGetID(surfaces[0]);
     set_clock(false);
-    [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:NO block:^(NSTimer *timer) {
-        (void)timer;
+    measure_idle(^{
         if (!display_link.paused || dirty || surface_count != 1 || IOSurfaceGetID(surfaces[0]) != front ||
             picture.contents != (__bridge id)surfaces[0]) die(@"the result did not retain just its last picture");
         NSMutableDictionary *result = [receipt mutableCopy];
@@ -1091,7 +1102,7 @@ static void finish_proof(uint64_t end) {
         result[@"idle_physical_footprint_bytes"] = @(final.ri_phys_footprint);
         result[@"peak_physical_footprint_bytes"] = @(final.ri_lifetime_max_phys_footprint);
         write_proof(result);
-    }];
+    });
 }
 
 // Observe the ordinary display-link scheduler, including missed deadlines
@@ -1162,15 +1173,14 @@ static void prove_controls(void) {
     if (!fighting()) die(@"the game did not resume");
     if (frame == 420) {
         cover_window(true);
-        [NSTimer scheduledTimerWithTimeInterval:1.25 repeats:NO block:^(NSTimer *timer) {
-            (void)timer;
+        measure_idle(^{
             if (surface_count != 1 || !display_link.paused) die(@"covered window retained spare surfaces");
             struct rusage_info_v4 end = footprint();
             write_proof(@{@"frames": @(proof_frames), @"ticks": @(state[TICK]), @"brief_occlusions": @(frame / 30),
                           @"banded_frames": @(banded_frames), @"surface_allocations": @(allocations),
                           @"idle_physical_footprint_bytes": @(end.ri_phys_footprint),
                           @"peak_physical_footprint_bytes": @(end.ri_lifetime_max_phys_footprint)});
-        }];
+        });
         return;
     }
     advance(1);
