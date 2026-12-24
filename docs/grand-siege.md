@@ -228,6 +228,25 @@ node benchmarks/siege/schedule.mjs --worlds 120 --jobs 15 --repeats 2
 
 Use a job count no larger than the number of available CPUs. The optional comparison needs OpenMP (`libomp` with Apple Clang). The ordinary sweep and `--sweep-only` only need pthreads. On macOS, the benchmark also collects peak footprint and retired instructions for the worker program via `/usr/bin/time -l`. This excludes Node and the compiler. Compare `sweep_checksum` with the public CLI's `checksum` on the same seeds.
 
+### Same battles, less CPU work
+
+On December 24, 2026 we compared `85b18ff` with the optimized game at `7b05837`. Each release executable played the same 100 complete defenses twice on the 15-core M5 Pro with Low Power Mode on. We reversed the order on the second pass. Each run visited 36 billion fighter slots. All four runs produced identical results for every seed, including the final fighter digests. The table reports the worker interval, total worker CPU, process instructions and highest process footprint. The launcher and compiler are separate.
+
+| 100 Grand Siege defenses | Before | After |
+| --- | ---: | ---: |
+| First pass, original ran first | 64.98 s | 41.97 s |
+| Second pass, optimized ran first | 62.15 s | 41.89 s |
+| Mean elapsed time in workers | 63.57 s | 41.93 s |
+| Mean total worker CPU | 485.11 s | 325.00 s |
+| Mean instructions per fighter slot per tick | 128.2 | 86.1 |
+| Highest physical footprint for all workers | 21.36 MiB | 22.48 MiB |
+
+This is **33% less CPU time** for the same work. Instructions per slot divide all process instructions by 36 billion, including shared work and time spent on reinforcements. A separate public CLI run took 44.00 seconds in workers and 44.10 seconds end to end. Wall time depends on what else is running. An earlier build has also finished in under 41 seconds on a quieter machine.
+
+The largest changes are in Blood. The [commander](../examples/siege/src/control.blood) lets the simulation run to the next decision instead of returning every tick. The [crowd count](../examples/siege/src/muster.blood) combines fighters in four-pixel bins before distributing pressure. The [sight checks](../examples/siege/src/sight.blood) skip empty cells without changing which fighter a shot hits. During a [march](../examples/siege/src/grand_march.blood), the game groups four fighters' positions, conditions and orders in place to handle quiet movement and timers together. [Returning from the march](../examples/siege/src/grand_layout.blood) restores the original packed records. No duplicate roster is needed.
+
+Run `./tools/compare-siege 85b18ff` to check the more demanding case of stopping after every tick. The four campaigns matched all 301,056 words at the start and after every one of 13,074 ticks. With both executables called one tick at a time, the simulation used 13.46 and 9.47 thread CPU seconds respectively. This excludes setup and comparisons and gives the new version no advantage from larger calls.
+
 ### How many battles fit in a minute?
 
 The first two commands ran back to back on revision `06006f8`. Each run started ten million fighter slots across independent worlds. Every battle lasted all 3,600 ticks and every gate held. Each run visited 36 billion slots, including fighters waiting to respawn. The games have different rules, so the cost of one visit can vary.
@@ -249,7 +268,7 @@ All 100 gates held on seeds 1–100, totaling **360,000 world ticks**, or 6,000 
 | Optimized, cached executable | 58.670 s | 468.6 | 58.72 s | 102.3 |
 | Reference run above | 55.138 s | 473.8 | 55.21 s | 108.8 |
 
-The fastest run advanced 8,817 whole worlds by one tick per second across all workers. That is about 882 million fighter slots visited per second. A slot visit can be as simple as counting down a timer. The grid optimization reduced CPU time by about 7% in the first comparison. Most of the wall-time difference came from how much CPU time was available to the game on this shared machine.
+The fastest run in that table advanced 8,817 whole worlds by one tick per second across all workers. That is about 882 million fighter slots visited per second. A slot visit can be as simple as counting down a timer. The grid optimization reduced CPU time by about 7% in the first comparison. Most of the wall-time difference came from how much CPU time was available to the game on this shared machine.
 
 The independent `--sweep-only` run peaked at **21.33 MiB** for the worker process. The 15 workers kept 1.5 million fighter slots live at once. All five runs produced checksum `35661ec0358c881b81261d4e539287ce1835663756a0dd0b4f8b53ab149c5f57`.
 
