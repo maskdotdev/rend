@@ -71,7 +71,10 @@ function current(key, { out, app, page }) {
 }
 
 function compile(dir) {
+  // Apple clang consumes Blood's ThinLTO archive directly. Keep the
+  // portable headless helper independent of any particular host linker.
   run("./rend", ["blood", "build", "siege.reset", "--release", "--opt", "3", "--emit", "staticlib",
+    ...(mac ? ["--lto", "thin"] : []),
     "--rt-prefix", "game", "--emit-header", join(dir, "siege.h"), "-o", join(dir, "siege.a")])
 }
 
