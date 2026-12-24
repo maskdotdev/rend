@@ -149,6 +149,27 @@ if (legion && (!values.live || values.full)) {
   assert.equal(rival.gate, 304)
   assert.equal(rival.casts.length, summary.rescue.casts)
   assert.ok(summary.rescue.kills > rival.kills && summary.rescue.losses < rival.losses)
+
+  // Stop the actual recording one tick before the gate falls. The two
+  // futures start from the same bytes. Only the second gets an order.
+  const source = "examples/siege/cases/last-stand.json"
+  const rescue = cli("replay", "examples/siege/cases/one-hp.json")
+  const fork = world()
+  fork.watch(recording(files.agent, source, true), true)
+  fork.key(4)
+  fork.step(3571)
+  assert.deepEqual(Array.from(fork.words().slice(1, 5)), [5885, 3571, 0, 1])
+  assert.equal(fork.words()[20], 2)
+  fork.key(4)
+  const decision = fork.words().slice()
+  fork.step(29)
+  assert.deepEqual(Array.from(fork.words().slice(2, 5)), [3572, 2, 0])
+  fork.words().set(decision)
+  fork.step(29, 3, 199, 435)
+  assert.deepEqual(Array.from(fork.words().slice(1, 7)), [5885, 3600, 1, 1, rescue.kills, rescue.losses])
+  assert.deepEqual(rescue.casts, [{ tick: 3571, action: "frost", x: 199, y: 435 }])
+  fork.free()
+  summary.lastStand = { seed: rescue.seed, at: 3571, breach: 3572, held: rescue.gate, digest: rescue.digest }
 }
 if (!legion && (!values.live || values.full)) {
   const file = join(folder, "coach.json")

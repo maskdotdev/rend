@@ -1,0 +1,22 @@
+{
+  "version": 2,
+  "seed": 5885,
+  "ticks": 3600,
+  "casts": [
+    {
+      "tick": 3571,
+      "action": "frost",
+      "x": 199,
+      "y": 435
+    }
+  ],
+  "expect": {
+    "verdict": "held",
+    "tick": 3600,
+    "gate": 1,
+    "kills": 12020,
+    "losses": 10826
+  },
+  "digest": "91548926059d244d",
+  "checksum": "ab9248f70d3a412e6aa2bb45e4554ee0a2f4632e15e2712d54dd484bb217e1fa"
+}

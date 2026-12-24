@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "seed": 5885,
+  "ticks": 3571,
+  "casts": [],
+  "expect": {
+    "verdict": "fighting",
+    "tick": 3571,
+    "gate": 1,
+    "kills": 11920,
+    "losses": 10720
+  },
+  "digest": "2f4b5a83dfdd1fa0",
+  "checksum": "730a691859866ae90e1605c135c4e67b19a102b24730a036e6936784d36bc381"
+}
