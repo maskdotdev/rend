@@ -7,6 +7,7 @@
 // Options, in the query or the hash: seed=N, demo, test. Seeded and test sessions are reproducible,
 // so they neither read nor write the save. A demo starts from an empty profile and keeps nothing.
 const image = "@ART@";
+const recording = "@TAPE@";
 const module = "@WASM@";
 
 const WIDTH = 960, HEIGHT = 540, PIXELS = WIDTH * HEIGHT, WORDS = 16384;
@@ -16,7 +17,7 @@ const SAVE = "fractara.riftfall.profile";
 
 // State words and modes
 const MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, CUES = 12;
-const HOME = 0, PLAY = 1, PAUSE = 3, LOSS = 4, WIN = 5;
+const HOME = 0, PLAY = 1, DRAFT = 2, PAUSE = 3, LOSS = 4, WIN = 5;
 
 // Input bits
 const LEFT = 1, RIGHT = 2, UPWARD = 4, DOWN = 8, STRIKE = 16, EVADE = 32, FLARE = 64, ENTER = 128, BACK = 256;
@@ -25,7 +26,7 @@ const KEYS = {
   ArrowLeft: LEFT, KeyA: LEFT, ArrowRight: RIGHT, KeyD: RIGHT,
   ArrowUp: UPWARD, KeyW: UPWARD, ArrowDown: DOWN, KeyS: DOWN,
   KeyZ: STRIKE, KeyJ: STRIKE, KeyX: EVADE, KeyK: EVADE, Space: EVADE, KeyC: FLARE, KeyL: FLARE,
-  Enter: ENTER, NumpadEnter: ENTER, Escape: BACK, KeyP: BACK, KeyM: QUIET,
+  Enter: ENTER, NumpadEnter: ENTER, Escape: BACK, KeyP: BACK, KeyM: QUIET, KeyR: 16384, KeyB: 32768,
   Digit1: ONE, Digit2: TWO, Digit3: THREE, Numpad1: ONE, Numpad2: TWO, Numpad3: THREE,
 };
 
@@ -45,10 +46,13 @@ const query = new URLSearchParams(location.search), hash = new URLSearchParams(l
 const option = (name) => query.get(name) ?? hash.get(name);
 const seedText = option("seed") ?? "";
 const seeded = /^\d+$/.test(seedText) && Number(seedText) <= 0xffffffff;
-const seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
+let seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
 const testing = option("test") !== null;
-const persistent = !seeded && !testing;
-let demo = option("demo") !== null;
+let demo = option("demo") !== null || "@DEMO@" === "1";
+const persistent = !seeded && !testing && !demo && !recording;
+let watch, capture, played = 0;
+let exhausted = false;
+const navigatorKeys = new Set(["KeyF", "KeyV"]);
 
 // Memory
 
@@ -118,7 +122,7 @@ function load() {
 let saved = load();
 
 function save() {
-  if (demo) return;
+  if (demo || watch) return;
   const profile = ask("rf_profile", stateAt, WORDS);
   if (profile === saved) return;
   saved = profile;
@@ -188,7 +192,7 @@ function interrupt() {
   down.clear();
   release();
   last = -1;
-  if (!demo && state[MODE] === PLAY) tapped = BLUR;
+  if (!demo && !watch && state[MODE] === PLAY) tapped = BLUR;
 }
 
 // Eight directions, or 0 inside the dead zone.
@@ -199,7 +203,7 @@ function heading(x, y, dead) {
 }
 
 function readPads() {
-  if (demo || !focused) return 0;
+  if (demo || watch || !focused) return 0;
   let pads = [], pressed = 0, keys = 0;
   try { pads = navigator.getGamepads?.() ?? []; } catch { /* blocked by the embedding page */ }
   for (const pad of pads) {
@@ -265,7 +269,7 @@ function mouse(event) {
   if (!(buttons & 1)) striking = false;
   const point = locate(event);
   if (!point.inside && !striking) return;
-  if (demo) { if (fresh) endDemo(); return; }
+  if (demo || watch) { if (fresh) takeOver(); return; }
   if (point.x !== px || point.y !== py) {
     px = point.x;
     py = point.y;
@@ -289,7 +293,7 @@ function touch(event) {
   } else if (event.type === "pointerup") {
     contacts.delete(event.pointerId);
   } else if (point.inside) {
-    if (demo) return endDemo();
+    if (demo || watch) return takeOver();
     if (state[MODE] !== PLAY || (x >= 901 && y < 66)) return click(point);
     const onButtons = Math.abs(x - 480) <= 85 && Math.abs(y - 484) <= 34;
     const stick = !onButtons && x < WIDTH / 2;
@@ -304,28 +308,60 @@ function touch(event) {
 let raf = 0, last = -1, phase = START_PHASE; // ticks owed, including a fraction
 let interval = 1000 / 60; // smoothed ms between frames
 let dirty = true, unseen = 0, shownAlpha = 256, shownWall = -1;
-let frames = 0, ticks = 0, workMs = 0;
+let frames = 0, ticks = 0, workMs = 0, wholeAtTick = -1;
 
 function restart(profile) {
   call("rf_reset", seed, profile, stateAt, WORDS);
   previous.set(state);
+  played = sent = 0;
+  exhausted = false;
+  capture = new Tape(seed, ask("rf_profile", stateAt, WORDS));
   dirty = true;
 }
 
-function endDemo() {
+function takeOver(home = false) {
   demo = false;
-  restart(saved);
+  watch = null;
+  if (home) restart(saved);
   down.clear();
   release();
+  sent = state[11];
+}
+
+function download() {
+  if (!capture?.length || exhausted) return;
+  const blob = new Blob([capture.encode(state)], { type: "application/octet-stream" });
+  const link = document.createElement("a");
+  link.download = "Riftfall-" + seed + "-" + capture.length + ".rfr";
+  link.href = URL.createObjectURL(blob);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
 function step(delay) {
   const over = state[MODE] === LOSS || state[MODE] === WIN;
   if (demo && over && state[AGE] >= DEMO_HOLD) return restart(0);
   previous.set(state);
-  const keys = !demo ? nextKeys() : over ? 0 : ask("rf_agent", stateAt, WORDS, 1);
-  call("rf_tick", keys, demo ? 0 : px, demo ? 0 : py, stateAt, WORDS);
+  let keys, x = 0, y = 0;
+  if (watch) {
+    [keys, x, y] = watch.at(played++);
+  } else if (demo) {
+    // Let a spectator see each choice, without slowing headless runs.
+    const reading = state[MODE] === DRAFT && state[AGE] < 95;
+    keys = reading || over ? 0 : ask("rf_agent", stateAt, WORDS, 1);
+  } else {
+    keys = nextKeys();
+    x = px;
+    y = py;
+  }
+  call("rf_tick", keys, x, y, stateAt, WORDS);
+  if (!exhausted) exhausted = !capture.append(keys, x, y);
+  if (watch && played === watch.length) {
+    if (worldHash(state) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
+    takeOver();
+  }
   ticks++;
+  if (volume && state[MUTE] !== previous[MUTE]) volume.gain.value = state[MUTE] ? 0 : 0.6;
   play(state[CUES], delay);
   const moved = state[MODE] !== previous[MODE];
   if (moved) release();
@@ -363,7 +399,10 @@ const frame = guard((now) => {
   const fighting = state[MODE] === PLAY;
   const smooth = fighting && interval < SMOOTH_BELOW && previous[MODE] === PLAY
     && previous[ROOM] === state[ROOM] && state[TIME] - previous[TIME] === 1;
-  const alpha = smooth ? Math.floor(phase * 256) : 256;
+  // A display can move between refresh rates. Never re-interpolate a tick
+  // that has already been shown at its final position.
+  const alpha = smooth && ticks !== wholeAtTick ? Math.floor(phase * 256) : 256;
+  if (alpha === 256) wholeAtTick = ticks;
   if (dirty || (fighting ? count > 0 || alpha !== shownAlpha : unseen >= 2)) draw(alpha); // menus run at 30 Hz
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
@@ -411,12 +450,16 @@ function attach() {
 
   listen(window, "keydown", (event) => {
     const { code, repeat } = event, key = KEYS[code];
-    if (event.ctrlKey || event.metaKey || event.altKey || (!key && code !== "KeyF")) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || (!key && !navigatorKeys.has(code))) return;
     if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
     if (repeat || down.has(code)) return;
     if (code === "KeyF") return toggleFullscreen();
-    if (demo) { if (key === ENTER || code === "Escape") endDemo(); return; }
+    if (code === "KeyV") return download();
+    if (demo || watch) {
+      if (key === ENTER || code === "Escape") takeOver(code === "Escape");
+      return;
+    }
     down.add(code);
     tapped |= key;
   });
@@ -447,13 +490,18 @@ async function start() {
   look();
   new Uint8Array(buffer, artAt, art.length).set(art);
   call("rf_prepare", artAt, artWords, wallAt, PIXELS);
-  restart(demo ? 0 : saved);
+  if (recording) {
+    watch = openTape(await inflate(decode(recording)));
+    seed = watch.seed;
+    demo = false;
+  }
+  restart(watch ? watch.profile : demo ? 0 : saved);
   draw(256);
   attach();
   if (testing) {
     window.riftfall = Object.freeze({
       snapshot: () => state.slice(),
-      stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo }),
+      stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo, watching: !!watch, played }),
     });
   }
   raf = requestAnimationFrame(frame);

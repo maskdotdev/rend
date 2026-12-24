@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <zlib.h>
 #include "rift_devices.h"
+#include "rift_tape.h"
 #include "riftfall.h" // Generated from the Blood exports.
 #ifdef RIFT_QA
 #include "rift_qa.h"
@@ -28,7 +29,7 @@ enum {
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
 };
 enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, CUES = 12 }; // State words the host reads. It writes none.
-enum { HOME = 0, PLAY = 1, LOSS = 4, WIN = 5 };
+enum { HOME = 0, PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5 };
 enum {
     KEY_LEFT = 1 << 0, KEY_RIGHT = 1 << 1, KEY_UP = 1 << 2, KEY_DOWN = 1 << 3,
     KEY_STRIKE = 1 << 4, KEY_EVADE = 1 << 5, KEY_FLARE = 1 << 6, KEY_ENTER = 1 << 7, KEY_BACK = 1 << 8,
@@ -60,7 +61,9 @@ static uint32_t state[STATE_WORDS], previous[STATE_WORDS];
 static uint32_t wall[PIXELS], wall_index = UINT32_MAX;
 static uint32_t *art; // Kept until exit, because audio reads it too.
 static uint32_t art_words, seed, profile;
-static bool persistent = true, demo, fullscreen, closed, dirty;
+static bool persistent = true, demo, fullscreen, closed, dirty, watching;
+static RiftTape recording, replay;
+static uint32_t played;
 
 static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.
 static uint32_t tapped;                  // Edges since the last tick, so a quick tap is never lost.
@@ -129,7 +132,7 @@ static void trim_surfaces(void) {
 static unsigned next_surface(void) {
     if (surface_count >= 2) {
         if (IOSurfaceIsInUse(surfaces[1])) saw_second_in_use = true;
-        else if (saw_second_in_use) return 1;
+        else if (saw_second_in_use || IOSurfaceIsInUse(surfaces[0])) return 1;
     }
     for (unsigned i = 2; i < surface_count; i++) {
         if (!IOSurfaceIsInUse(surfaces[i])) return i;
@@ -164,7 +167,7 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     unsigned index = next_surface();
     // Give the compositor a bounded chance to return a surface before skipping.
     const CFTimeInterval until = MIN(target + 0.001, CACurrentMediaTime() + 0.0045);
-    while (index == SURFACES && CACurrentMediaTime() < until) {
+    while (index == SURFACES && !stage.inLiveResize && CACurrentMediaTime() < until) {
         usleep(100);
         index = next_surface();
     }
@@ -227,20 +230,43 @@ static void release_inputs(void) {
 
 static void reset_game(void) {
     must("rf_reset", rf_reset(seed, profile, state, STATE_WORDS));
+    tape_start(&recording, seed, rf_profile(state, STATE_WORDS));
     memcpy(previous, state, sizeof state);
     release_inputs();
     set_pace();
     dirty = true;
 }
 
-static void end_demo(void) {
-    demo = false;
-    reset_game();
+static void take_over(bool home) {
+    demo = watching = false;
+    release_inputs();
+    if (home) {
+        profile = 0;
+        reset_game();
+    }
+}
+
+// Use a system file chooser only on request. The display link may keep
+// running during the panel, so snapshot this exact tape before showing it.
+static void save_replay(void) {
+    size_t n;
+    const uint32_t *bytes = tape_bytes(&recording, state, &n);
+    if (!bytes) {
+        NSBeep();
+        return;
+    }
+    NSData *snapshot = [NSData dataWithBytes:bytes length:n];
+    NSSavePanel *panel = NSSavePanel.savePanel;
+    panel.nameFieldStringValue = [NSString stringWithFormat:@"Riftfall-%u-%u.rfr", seed, recording.length];
+    panel.title = @"Save a Riftfall replay";
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSError *error = nil;
+    if (![snapshot writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) [NSApp presentError:error];
 }
 
 static void lose_focus(void) {
     release_inputs();
-    if (!demo && state[MODE] == PLAY) tapped |= KEY_BLUR;
+    if (!demo && !watching && state[MODE] == PLAY) tapped |= KEY_BLUR;
 }
 
 static void save_profile(void) {
@@ -254,13 +280,16 @@ static void tick(void) {
     memcpy(previous, state, sizeof state);
     uint32_t keys = tapped, px = pointer_x, py = pointer_y;
     tapped = 0;
-    if (demo) {
+    if (watching) {
+        if (!tape_next(&replay, &keys, &px, &py)) die(@"Unexpected end of the replay.");
+    } else if (demo) {
         const bool finished = state[MODE] == LOSS || state[MODE] == WIN;
         if (finished && state[AGE] >= RESULT_HOLD) {
             reset_game();
             return;
         }
-        keys = finished ? 0 : rf_agent(state, STATE_WORDS, 1);
+        const bool reading = state[MODE] == DRAFT && state[AGE] < 95;
+        keys = finished || reading ? 0 : rf_agent(state, STATE_WORDS, 1);
         px = py = 0;
     } else {
         for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];
@@ -271,11 +300,20 @@ static void tick(void) {
     qa_input(state, &keys, &px, &py);
 #endif
     must("rf_tick", rf_tick(keys, px, py, state, STATE_WORDS));
+    tape_append(&recording, keys, px, py);
+    if (watching && ++played == replay.length) {
+        if (tape_hash(state, STATE_WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
+        take_over(false);
+    }
+    if (state[MUTE] && !previous[MUTE]) rift_audio_play(0);
     if (state[CUES] && !state[MUTE]) rift_audio_play(state[CUES]);
     save_profile();
 
     const bool changed = state[MODE] != previous[MODE];
-    if (changed) set_pace();
+    if (changed) {
+        mouse_held = false;
+        set_pace();
+    }
     // Quiet menus animate at 30 Hz. Input shows at once.
     if (keys || changed || state[MODE] == PLAY || state[AGE] % 2 == 0) dirty = true;
 }
@@ -292,15 +330,25 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #ifdef RIFT_QA
     const CFTimeInterval began = CACurrentMediaTime();
 #endif
-    const bool smooth = target - now < 0.0155; // The display outpaces the simulation.
+    // A transient ProMotion dip must never send the interpolated hero backwards.
+    static unsigned slow;
+    static bool smooth;
+    if (target - now < 0.0155) {
+        if (!smooth) backlog = MAX(backlog, 0.0);
+        slow = 0;
+        smooth = true;
+    } else if (smooth && ++slow >= 4) {
+        smooth = false;
+    }
     // A stopped clock resumes with exactly one tick, never the time it missed.
     backlog = last ? MIN(backlog + MAX(now - last, 0.0) * TICK_RATE, (double)MAX_TICKS) : 1;
     last = now;
     // Without interpolation, rounding up the last quarter keeps timestamp jitter from alternating 0 and 2 ticks.
     const double early = smooth ? 0 : 0.25;
+    const bool same_tick = backlog + early < 1;
     for (; backlog + early >= 1; backlog -= 1) tick();
 
-    const uint32_t alpha = blend(smooth);
+    const uint32_t alpha = same_tick && shown_alpha == WHOLE ? WHOLE : blend(smooth);
     if (alpha != shown_alpha) dirty = true;
     if (!dirty || !present(alpha, target)) return;
 #ifdef RIFT_QA
@@ -313,6 +361,7 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 
 static void set_visible(bool visible) {
     display_link.paused = !visible;
+    rift_audio_set_paused(!visible);
     last = 0;
     if (visible) return;
     lose_focus();
@@ -337,6 +386,8 @@ static uint32_t key_mask(unsigned short code) {
     case kVK_ANSI_2: case kVK_ANSI_Keypad2: return KEY_TWO;
     case kVK_ANSI_3: case kVK_ANSI_Keypad3: return KEY_THREE;
     case kVK_ANSI_M: return KEY_QUIET;
+    case kVK_ANSI_R: return 1 << 14;
+    case kVK_ANSI_B: return 1 << 15;
     default: return 0;
     }
 }
@@ -373,8 +424,8 @@ static uint32_t key_mask(unsigned short code) {
 
 // The click that activates the window never gets here, so it cannot strike.
 - (void)mouseDown:(NSEvent *)event {
-    if (demo) {
-        end_demo();
+    if (demo || watching) {
+        take_over(false);
         return;
     }
     const bool inside = [self point:event];
@@ -399,8 +450,9 @@ static uint32_t key_mask(unsigned short code) {
     const unsigned short code = event.keyCode;
     if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
     const uint32_t mask = key_mask(code);
-    if (demo) {
-        if (code == kVK_Escape || mask == KEY_ENTER) end_demo();
+    if (code == kVK_ANSI_V) { save_replay(); return; }
+    if (demo || watching) {
+        if (code == kVK_Escape || mask == KEY_ENTER) take_over(code == kVK_Escape);
         return;
     }
     // Escape has nothing to leave on the title screen except full screen.
@@ -538,6 +590,8 @@ static void load_profile(void) {
     closed = true;
     [display_link invalidate];
     rift_audio_stop();
+    tape_clear(&recording);
+    tape_clear(&replay);
 }
 - (void)applicationDidChangeScreenParameters:(NSNotification *)note {
     (void)note;
@@ -558,10 +612,19 @@ static void load_profile(void) {
 static bool read_launch(int argc, char **argv) {
     seed = arc4random();
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
-        if (!strcmp(argv[i], "--demo")) {
+        if (!strcmp(argv[i], "--replay")) {
+            if (++i >= argc || demo || watching) return false;
+            NSString *path = [NSString stringWithUTF8String:argv[i]];
+            NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+            if (!file || !tape_open(&replay, file.bytes, file.length)) return false;
+            seed = replay.seed;
+            profile = replay.profile;
+            watching = true;
+        } else if (!strcmp(argv[i], "--demo")) {
+            if (watching) return false;
             demo = true;
         } else if (!strcmp(argv[i], "--seed")) {
-            if (++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
+            if (watching || ++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
             char *end;
             const unsigned long long value = strtoull(argv[i], &end, 10);
             if (*end || value > UINT32_MAX) return false;
@@ -577,7 +640,7 @@ static bool read_launch(int argc, char **argv) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (!read_launch(argc, argv)) {
-            fputs("riftfall: --seed needs a whole number from 0 to 4294967295\n", stderr);
+            fputs("riftfall: expected a valid --replay file or [--demo] [--seed 0..4294967295]\n", stderr);
             return 2;
         }
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];

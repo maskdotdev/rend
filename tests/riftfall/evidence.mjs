@@ -1,0 +1,91 @@
+// Rebuild every world from its public inputs, then compare the *actual*
+// Mac pixel buffers, including the exact subframe, in WebAssembly.
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { machine, summary, Tape } from "../../tools/riftfall/world.mjs"
+
+const fixed = x => Math.round(x * 1000) / 1000
+export function percentile(values, p) {
+  assert.ok(values.length)
+  const a = values.slice().sort((l, r) => l - r)
+  return fixed(a[Math.max(0, Math.ceil(p * a.length) - 1)])
+}
+
+function rows(file) {
+  const [header, ...body] = readFileSync(file, "utf8").trim().split("\n")
+  const fields = header.split(",")
+  return body.map(line => {
+    const values = line.split(",").map(Number)
+    assert.equal(values.length, fields.length)
+    assert.ok(values.every(Number.isFinite))
+    return Object.fromEntries(fields.map((field, i) => [field, values[i]]))
+  })
+}
+
+export function analysis(frames) {
+  const play = frames.filter(frame => frame.mode === 1)
+  const work = play.map(f => f.work_ms)
+  let elapsed = 0, intervals = 0, above = 0, worst = 0
+  const longGaps = []
+  for (let i = 1; i < frames.length; i++) {
+    const a = frames[i - 1], b = frames[i]
+    assert.ok(b.submitted > a.submitted && b.input >= a.input)
+    if (a.mode !== 1 || b.mode !== 1 || a.room !== b.room) continue
+    const dt = b.submitted - a.submitted
+    elapsed += dt
+    intervals++
+    worst = Math.max(worst, dt)
+    if (dt > 1.5 / 120) {
+      above++
+      if (longGaps.length < 20) longGaps.push({ tick: b.tick, ms: fixed(dt * 1000),
+        previousCapture: !!a.shot, previousWorkMs: fixed(a.work_ms), workMs: fixed(b.work_ms) })
+    }
+  }
+  assert.ok(intervals > 0)
+  return { frames: play.length, combatSeconds: fixed(elapsed), intervals,
+    submissionsPerSecond: fixed(intervals / elapsed), gapsOver12_5ms: above, maxGapMs: fixed(worst * 1000),
+    workMs: { median: percentile(work, 0.5), p95: percentile(work, .95), p99: percentile(work, .99),
+      max: percentile(work, 1) },
+    medianPhysicalBytes: percentile(play.map(f => f.bytes), 0.5),
+    peakPhysicalBytes: Math.max(...frames.map(f => f.peak)), longGaps }
+}
+
+export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
+  const file = name => join(dir, name)
+  const read = name => readFileSync(file(name))
+  const frames = rows(file("frames.csv"))
+  const inputs = read("inputs.bin")
+  assert.equal(inputs.length, 12 * frames.at(-1).input)
+  const world = await machine(true)
+  const tape = new Tape(seed, profile)
+  world.reset(seed, profile)
+  const { s } = world
+  const shots = [], rooms = new Set()
+  let next = 0
+  for (const f of frames) {
+    while (next < f.input) {
+      const pos = next++ * 12
+      const input = [0, 4, 8].map(k => inputs.readUInt32LE(pos + k))
+      world.tick(...input)
+      assert.ok(tape.append(...input))
+    }
+    assert.deepEqual([s[0], s[5], s[3]], [f.mode, f.room, f.tick], "Displayed world at input " + f.input)
+    if (s[0] === 1) rooms.add(s[39])
+    if (!f.shot) continue
+    const name = f.input + "-" + f.alpha + ".bgra"
+    const bgra = world.draw(f.alpha, true)
+    assert.ok(bgra.equals(read(name)), "Mismatch between Wasm and Mac in " + name)
+    shots.push({ name, room: s[5] + 1, mode: s[0], hash: createHash("sha256").update(bgra).digest("hex") })
+  }
+  assert.ok(Buffer.from(s.buffer, s.byteOffset, s.byteLength).equals(read("final.bin")), "Final world differs")
+  const encoded = tape.encode(s)
+  if (record) writeFileSync(file("session.rfr"), encoded, { flag: "wx" })
+  else assert.ok(read("session.rfr").equals(encoded), "Input file differs from the receipt")
+  const result = { ...summary(s), rooms: [...rooms], inputs: next, tapeBytes: encoded.length,
+    wasmBytes: world.bytes, shots, ...analysis(frames) }
+  if (record) writeFileSync(file("evidence.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" })
+  else assert.deepEqual(JSON.parse(read("evidence.json").toString()), result, "Result differs from receipt")
+  return result
+}
