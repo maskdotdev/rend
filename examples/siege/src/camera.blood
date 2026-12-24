@@ -81,69 +81,6 @@ fn focus_on(cx: i32, cy: i32, mut s: [u32]) -> u32 {
     1
 }
 
-// Expand the visible 512 × 288 terrain samples directly in the final
-// surface. Leave the sprites at their native resolution. At three times
-// magnification each sample lands in the center of a three-pixel cell.
-@overflow(wrap)
-fn close_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
-    let indices = art[2].to_u64() + art[3].to_u64()
-    let bgra = (art[0] & FIELD_BGRA) != 0
-    let palette: [u32; 16] = [0; 16]
-    let left = cam.left.to_u64()
-    let top = cam.top.to_u64()
-    for row in top / 16..((top + 287) / 16 + 1) {
-        for col in left / 16..((left + 511) / 16 + 1) {
-            let tile = row * 96 + col
-            let source: [u32; 16] = [0; 16]
-            read_ground_tile(art, tile, mut source)
-            light_palette(s, source, (col * 16 + 8).to_i32(), (row * 16 + 8).to_i32(), bgra, mut palette)
-            for y in std.num.max(top, row * 16)..std.num.min(top + 288, row * 16 + 16) {
-                let line = indices + tile * 32 + (y % 16) * 2
-                let first = ((y - top) * 3 + 1) * 1536 + 1
-                for x in std.num.max(left, col * 16)..std.num.min(left + 512, col * 16 + 16) {
-                    let code = art[line + x % 16 / 8]
-                    let p = palette[((code >> (4 * (x % 8).to_u32())) & 15).to_u64()]
-                    let at = first + (x - left) * 3
-                    pixels[at] = p
-                    if x == left { pixels[at - 1] = p }
-                    else {
-                        let last = pixels[at - 3]
-                        let delta = ((last >> 2) & 0x003f3f3f) - ((p >> 2) & 0x003f3f3f)
-                        pixels[at - 2] = last - delta
-                        pixels[at - 1] = p + delta
-                    }
-                    if x == left + 511 { pixels[at + 1] = p }
-                }
-            }
-        }
-    }
-    fill_between(mut pixels)
-}
-
-// Exchange a quarter of each channel between neighbors. Leaving the
-// low bits with their original pixel keeps the combined energy exact.
-// A channel can never overflow after giving up its own quarter first.
-@overflow(wrap)
-priv fn fill_between(mut pixels: [u32]) {
-    let shift = std.simd.u32x4.splat(2)
-    let mask = std.simd.u32x4.splat(0x003f3f3f)
-    for y in 0..287u64 {
-        let begin = (3 * y + 1) * 1536
-        for j in 0..384u64 {
-            let i = begin + j * 4
-            let a = std.simd.u32x4.load_slice(pixels, i)
-            let b = std.simd.u32x4.load_slice(pixels, i + 4608)
-            let delta = ((a >> shift) & mask) - ((b >> shift) & mask)
-            (a - delta).store_slice(mut pixels, i + 1536)
-            (b + delta).store_slice(mut pixels, i + 3072)
-        }
-    }
-    for x in 0..1536u64 {
-        pixels[x] = pixels[x + 1536]
-        pixels[FRAME_PIXELS - 1536 + x] = pixels[FRAME_PIXELS - 3072 + x]
-    }
-}
-
 // The overview spans the field between the panels. Transform both input
 // and the markers in the same space. A tap targets the centre of its cell.
 const MAP_LEFT: u32 = 414

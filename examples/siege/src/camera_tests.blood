@@ -221,38 +221,85 @@ priv fn near_pixel(a: u32, b: u32) -> u32 {
     out
 }
 
-@tag("campaign")
-test "magnified terrain keeps sample centers, blends across tiles and extends the edges" {
-    let s = legion_world(99)
-    let art = test_field()
-    // Adjacent tiles differ in every channel. The camera starts off the grid.
-    for t in 0..(96u64 * 54) {
-        let base = GROUND_COLORS + 12 * t
-        art[base] = (t.to_u32() * 193) & 255
-        art[base + 4] = (t.to_u32() * 79) & 255
-        art[base + 8] = (t.to_u32() * 151) & 255
+// One scalar evaluation of the lit sample. This starts at the four world
+// vertices, with ordinary positive weights and separate color bytes. It shares
+// neither the scanline accumulators nor the packed exchange with the renderer.
+priv fn zoom_sample(s: [u32], art: [u32], x: u64, y: u64) -> u32 {
+    let bgra = (art[0] & FIELD_BGRA) != 0
+    let tile = (y / 16) * 96 + x / 16
+    let source: [u32; 16] = [0; 16]
+    read_ground_tile(art, tile, mut source)
+    let line = art[2].to_u64() + art[3].to_u64() + tile * 32 + y % 16 * 2
+    let code = art[line + x % 16 / 8]
+    let pixel = source[((code >> (4 * (x % 8).to_u32())) & 15).to_u64()]
+    let red = if bgra { (pixel >> 16) & 255 } else { pixel & 255 }
+    let blue = if bgra { pixel & 255 } else { (pixel >> 16) & 255 }
+    let luma = (red * 77 + ((pixel >> 8) & 255) * 150 + blue * 29) / 256
+    let total: [u32; 3] = [0; 3]
+    for j in 0..2u64 {
+        for i in 0..2u64 {
+            let vx = ((x / 16 + i) * 16).to_i32()
+            let vy = ((y / 16 + j) * 16).to_i32()
+            let params = light_params(s, vx, vy, bgra)
+            let wx = if i == 0 { 16 - x % 16 } else { x % 16 }
+            let wy = if j == 0 { 16 - y % 16 } else { y % 16 }
+            for c in 0..3u64 {
+                let old = (pixel >> (8 * c.to_u32())) & 255
+                total[c] += (old * params[c] + luma * params[c + 3]) * (wx * wy).to_u32()
+            }
+        }
     }
-    assert prepare_art(mut art, 0) == 1
-    let wide = Vec.with_capacity<u32>(FRAME_PIXELS)
-    for _ in 0..FRAME_PIXELS { wide.push(0) }
-    let zoom = wide.clone()
+    let out: u32 = 0xff000000
+    for c in 0..3u64 {
+        let v = (total[c] + 32768) / 65536
+        if v > 192 { v = 192 + (v - 192) / 4 }
+        out |= std.num.min(v, 240) << (8 * c.to_u32())
+    }
+    out
+}
+
+@tag("campaign")
+test "close lighting agrees with the four corners and extends the border in both byte orders" {
+    let s = legion_world(99)
+    // The crop touches 33 columns of tiles, including two partially visible edges.
     let cam = Camera { left: 7, top: 109, scale: 3 }
-    draw_ground(s, art, mut wide)
-    close_ground(s, art, cam, mut zoom)
-    for y in [0u64, 2, 3, 18, 287] {
-        for x in [0u64, 8, 9, 24, 511] {
-            let from = (y + 109) * 1536 + x + 7
-            let at = (y * 3 + 1) * 1536 + 3 * x + 1
-            let centre = wide[from]
-            let sx = if x == 511 { 0u64 } else { 1u64 }
-            let sy = if y == 287 { 0u64 } else { 1536u64 }
-            let edge = near_pixel(centre, wide[from + sx])
-            let next = near_pixel(wide[from + sy], wide[from + sx + sy])
-            assert zoom[at] == centre && zoom[at + 1] == edge
-            assert zoom[at + 1536] == near_pixel(centre, wide[from + sy])
-            assert zoom[at + 1537] == near_pixel(edge, next)
-            if x == 0 { assert zoom[at - 1] == centre }
-            if y == 0 { assert zoom[at - 1536] == centre }
+    let zoom = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { zoom.push(0) }
+    s[TICK] = 2145
+    s[FIRE_X] = 142
+    s[FIRE_Y] = 250
+    s[FIRE_LEFT] = 95
+    s[FROST_X] = 215
+    s[FROST_Y] = 320
+    s[FROST_LEFT] = 44
+    for order in [0u32, 1] {
+        let art = test_field()
+        for t in 0..(96u64 * 54) {
+            for i in 0..12u64 {
+                art[GROUND_COLORS + t * 12 + i] = battle_dice(s, t, i.to_u32())
+            }
+        }
+        let codes = art[2].to_u64() + art[3].to_u64()
+        for i in 0..INDEX_WORDS { art[codes + i] = battle_dice(s, i, 7) }
+        assert prepare_art(mut art, order) == 1
+        close_ground(s, art, cam, mut zoom)
+        for y in [0u64, 2, 3, 18, 140, 163, 206, 287] {
+            for x in [0u64, 8, 9, 24, 135, 205, 510, 511] {
+                let a = x + 7
+                let b = y + 109
+                let sx = std.num.min(518, a + 1)
+                let sy = std.num.min(396, b + 1)
+                let at = (y * 3 + 1) * 1536 + 3 * x + 1
+                let centre = zoom_sample(s, art, a, b)
+                let below = zoom_sample(s, art, a, sy)
+                let edge = near_pixel(centre, zoom_sample(s, art, sx, b))
+                let next = near_pixel(below, zoom_sample(s, art, sx, sy))
+                assert zoom[at] == centre && zoom[at + 1] == edge
+                assert zoom[at + 1536] == near_pixel(centre, below)
+                assert zoom[at + 1537] == near_pixel(edge, next)
+                if x == 0 { assert zoom[at - 1] == centre }
+                if y == 0 { assert zoom[at - 1536] == centre }
+            }
         }
     }
 }

@@ -59,6 +59,14 @@ fn prepare_indices(mut codes: [u32]) {
 // Restore alpha in registers for the one tile about to be shaded.
 @inline(always)
 fn read_ground_tile(art: [u32], tile: u64, mut source: [u32]) {
+    terrain_palette(art, tile, 0, mut source)
+}
+
+// The ground is opaque. At close range the unused alpha byte holds
+// luminance, so each sample needs only one lookup for color and light.
+@inline(always)
+@overflow(wrap)
+priv fn terrain_palette(art: [u32], tile: u64, weight: u32, mut source: [u32]) {
     let p = GROUND_COLORS + 12 * tile
     let first = std.simd.u32x4.load_slice(art, p)
     let green = std.simd.u32x4.load_slice(art, p + 4)
@@ -69,7 +77,13 @@ fn read_ground_tile(art: [u32], tile: u64, mut source: [u32]) {
         let a = (first >> shift) & mask
         let b = (green >> shift) & mask
         let c = (last >> shift) & mask
-        let color = std.simd.u32x4.splat(0xff000000) | a | (b << std.simd.u32x4.splat(8)) | (c << std.simd.u32x4.splat(16))
+        let alpha = std.simd.u32x4.splat(0xff000000)
+        if weight != 0 {
+            let luma = a * std.simd.u32x4.splat(weight) + b * std.simd.u32x4.splat(150)
+                + c * std.simd.u32x4.splat(106 - weight)
+            alpha = (luma >> std.simd.u32x4.splat(8)) << std.simd.u32x4.splat(24)
+        }
+        let color = alpha | (c << std.simd.u32x4.splat(16)) | (b << std.simd.u32x4.splat(8)) | a
         color.store_slice(mut source, i * 4)
     }
 }

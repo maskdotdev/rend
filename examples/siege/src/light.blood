@@ -1,8 +1,8 @@
 namespace siege
 
-// A software terrain shader. Shade the sixteen entries in a tile's
-// palette once, then let the 256 samples in that tile share the light.
-// No lighting buffer or temporal history is needed to reproduce a frame.
+// The overview lights a tile's 16 palette entries once. The close camera
+// uses the same shader at tile vertices and blends the light per sample.
+// All effects depend only on world coordinates and the current battle.
 const LIGHT_TORCH_X: i32 = 124
 const LIGHT_TORCH_TOP: i32 = 295
 const LIGHT_TORCH_LOW: i32 = 432
@@ -58,7 +58,9 @@ priv fn light_flame(t: u32) -> i32 {
     (196 + ((light_wave(t * 97) * 36 + light_wave(t * 59) * 24) >> 10)).to_i32()
 }
 
-fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
+// Gains for the first three bytes of a pixel, followed by three tints
+// proportional to luminance. Keep that order for RGBA and BGRA alike.
+priv fn light_params(s: [u32], x: i32, y: i32, bgra: bool) -> [u32; 6] {
     let tick = std.num.min(s[TICK], DURATION)
     let px = std.num.clamp(x, 0, STAGE_W.to_i32())
     let py = std.num.clamp(y, 0, STAGE_H.to_i32())
@@ -112,13 +114,18 @@ fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: 
     let glow_r = std.num.clamp(tint_r + sunset / 4 + (camp + torch) * night / 512, 0, 1023).to_u32()
     let glow_g = std.num.clamp(tint_g + moon / 7 + torch * night / 768, 0, 1023).to_u32()
     let glow_b = std.num.clamp(tint_b + night / 3 + moon / 3, 0, 1023).to_u32()
-    // Swap the lights rather than the colours, so the loop is the same for both byte orders.
+    // Swapping the lights keeps the inner loop independent of byte order.
     let gain_0 = if bgra { blue } else { red }
     let gain_2 = if bgra { red } else { blue }
     let glow_0 = if bgra { glow_b } else { glow_r }
     let glow_2 = if bgra { glow_r } else { glow_b }
+    [gain_0, green, gain_2, glow_0, glow_g, glow_2]
+}
+
+fn light_palette(s: [u32], source: [u32], x: i32, y: i32, bgra: bool, mut dest: [u32]) {
+    let p = light_params(s, x, y, bgra)
     let luma_0 = if bgra { 29u32 } else { 77u32 }
-    shade_palette(source, mut dest, [gain_0, green, gain_2], [glow_0, glow_g, glow_2], luma_0)
+    shade_palette(source, mut dest, [p[0], p[1], p[2]], [p[3], p[4], p[5]], luma_0)
 }
 
 // Eight fractional bits. Above 192 compress highlights by four before
