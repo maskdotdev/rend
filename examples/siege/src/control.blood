@@ -57,11 +57,14 @@ fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32
 
 /// One press or key. Returns 1 if it did something, 2 if it means nothing right now, or 0 if no host
 /// should send it. After 0 or 2 nothing changed.
-fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 { session_dispatch(kind, x, y, mut s, []) }
+
+/// `session_input` with a cache from history.blood, or an empty one. Only the speed of a rewind differs.
+fn session_dispatch(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if !session_valid(s) || kind > KEY_REWIND { return 0 }
-    if kind != KEY_PRESS { return if x == 0 && y == 0 { session_key(kind, mut s) } else { 0 } }
+    if kind != KEY_PRESS { return if x == 0 && y == 0 { session_key(kind, mut s, cache) } else { 0 } }
     if x >= STAGE_W || y >= STAGE_H { return 0 }
-    session_press(x, y, mut s)
+    session_press(x, y, mut s, cache)
 }
 
 priv fn session_valid(s: [u32]) -> bool {
@@ -70,32 +73,32 @@ priv fn session_valid(s: [u32]) -> bool {
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
 }
 
-priv fn session_press(x: u32, y: u32, mut s: [u32]) -> u32 {
+priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
     if s[SESSION_MODE] == 0 {
-        return session_key(if in_box(x, y, 1240, 742, 270, 100) { KEY_AGENT } else { KEY_GO }, mut s)
+        return session_key(if in_box(x, y, 1240, 742, 270, 100) { KEY_AGENT } else { KEY_GO }, mut s, cache)
     }
     let running = s[SESSION_MODE] == 1 && s[PHASE] == 0
-    if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s) }
+    if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s, cache) }
     if in_box(x, y, 1240, 742, 270, 100) {
-        return session_key(if running { KEY_AGENT } else { KEY_RESET }, mut s)
+        return session_key(if running { KEY_AGENT } else { KEY_RESET }, mut s, cache)
     }
     if running {
-        if in_box(x, y, 1440, 12, 82, 84) { return session_key(KEY_PAUSE, mut s) }
+        if in_box(x, y, 1440, 12, 82, 84) { return session_key(KEY_PAUSE, mut s, cache) }
         for k in 0..3u32 {
-            if in_box(x, y, 384 + k * 260, 742, 248, 100) { return session_key(k + 1, mut s) }
+            if in_box(x, y, 384 + k * 260, 742, 248, 100) { return session_key(k + 1, mut s, cache) }
         }
     } else if in_box(x, y, 570, 740, 396, 106) {
-        return session_key(KEY_GO, mut s)
+        return session_key(KEY_GO, mut s, cache)
     }
     if running && in_box(x, y, 0, 112, STAGE_W, 622) { return advance_session(0, s[SESSION_SPELL], x, y, mut s) }
     2
 }
 
-priv fn session_key(kind: u32, mut s: [u32]) -> u32 {
+priv fn session_key(kind: u32, mut s: [u32], cache: [u32]) -> u32 {
     let mode = s[SESSION_MODE]
     let over = s[PHASE] != 0
     if kind == KEY_RESET { return begin_session(s[SEED], mut s) }
-    if kind == KEY_REWIND { return if mode == 0 { 2 } else { session_rewind(mut s) } }
+    if kind == KEY_REWIND { return if mode == 0 { 2 } else { session_rewind(mut s, cache) } }
     if kind == KEY_GO {
         if over { begin_session(s[SEED], mut s) }
         s[SESSION_MODE] = if mode == 1 && !over { 2 } else { 1 }
@@ -133,7 +136,7 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 /// when that tick was reached: a cast made on that very tick is gone too, so it can be made again
 /// differently. Later casts leave the log. The selection stays. Returns 0 and changes nothing if
 /// the log is not one this battle could have written.
-priv fn session_rewind(mut s: [u32]) -> u32 {
+priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     let now = s[TICK]
     let until = now - std.num.min(now, REWIND_TICKS)
     let log: [u32; 744] = [0; 744]
@@ -154,8 +157,9 @@ priv fn session_rewind(mut s: [u32]) -> u32 {
         if tick < until { kept = i + 1 }
     }
     let spell = s[SESSION_SPELL]
-    begin_session(s[SEED], mut s)
-    for i in 0..kept {
+    if !history_restore(until, mut s, cache) { begin_session(s[SEED], mut s) }
+    // A restored log already holds its casts.
+    for i in s[SESSION_CASTS].to_u64()..kept {
         let cast = log[i * 2]
         let place = log[i * 2 + 1]
         siege_advance((cast & 0xffff) - s[TICK], 0, 0, 0, mut s)
@@ -164,6 +168,7 @@ priv fn session_rewind(mut s: [u32]) -> u32 {
     siege_advance(until - s[TICK], 0, 0, 0, mut s)
     s[SESSION_MODE] = 2
     s[SESSION_SPELL] = spell
+    s[SESSION_AUTO] = 0
     1
 }
 

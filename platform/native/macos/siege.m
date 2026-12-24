@@ -22,7 +22,7 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the atlas and pixels 
 
 enum {
     WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
-    ART_WORDS = 1536 * 1888, STATE_WORDS = 16384, FIRST_SEED = 1234,
+    ART_WORDS = 1536 * 1888, STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
     TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
     PLAYING = 1,
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
@@ -48,6 +48,7 @@ static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count, busy;
 
 static uint32_t state[STATE_WORDS];
+static uint32_t history[CACHE_WORDS];
 static uint32_t *art;
 static Spot aim = {UINT32_MAX, UINT32_MAX};
 static bool dirty, closed;
@@ -126,14 +127,14 @@ static bool fighting(void) { return state[MODE] == PLAYING && !state[RESULT]; }
 
 static void advance(uint32_t ticks) {
     LAP(NONE);
-    must("siege_play", siege_play(ticks, 0, 0, 0, state, STATE_WORDS));
+    must("siege_tick", siege_tick(ticks, state, STATE_WORDS, history, CACHE_WORDS));
     LAP(PLAY);
     dirty = true;
 }
 
 static uint32_t input(uint32_t kind, Spot at) {
-    uint32_t status = siege_input(kind, at.x, at.y, state, STATE_WORDS);
-    stop_on_trap("siege_input");
+    uint32_t status = siege_event(kind, at.x, at.y, state, STATE_WORDS, history, CACHE_WORDS);
+    stop_on_trap("siege_event");
     if (!status) NSLog(@"siege: input %u at %u, %u is invalid", kind, at.x, at.y);
     return status;
 }

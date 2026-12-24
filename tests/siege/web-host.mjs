@@ -87,18 +87,21 @@ function page() {
         s[21] = 1
         return hit("siege_reset") ?? 1
       },
-      siege_play(ticks, action, x, y, at, length) {
-        assert.deepEqual([action, x, y, length], [0, 0, 0, 16384])
+      siege_tick(ticks, at, length, history, capacity) {
+        assert.deepEqual([length, capacity], [16384, 11 * 16384])
+        assert.ok(history > 0 && history !== at)
         const s = words(at, length)
         p.plays.push(ticks)
         s[2] = Math.min(s[2] + ticks, 3600)
         if (s[2] === 3600) s[3] = 1
-        return hit("siege_play") ?? 1
+        return hit("siege_tick") ?? 1
       },
-      siege_input(kind, x, y, at, length) {
+      siege_event(kind, x, y, at, length, history, capacity) {
+        assert.deepEqual([length, capacity], [16384, 11 * 16384])
+        assert.ok(history > 0 && history !== at)
         const s = words(at, length)
         p.inputs.push([kind, x, y])
-        const status = hit("siege_input")
+        const status = hit("siege_event")
         if (status !== undefined) return status
         if (kind === 6 && s[20] !== 1) return 2
         if (kind === 7 && s[20] !== 2) return 2
@@ -135,7 +138,7 @@ test("shows the ready army once and then stays idle", async () => {
   assert.ok(Buffer.from(p.unpacked).equals(Buffer.from(art)))
   assert.equal(p.frames.size, 0)
   assert.equal(p.siege.snapshot().state[1], 1234)
-  assert.deepEqual(p.allocs, [65536, ART_BYTES, 1536 * 864 * 4])
+  assert.deepEqual(p.allocs, [65536, ART_BYTES, 1536 * 864 * 4, 11 * 65536])
 })
 
 test("rejects bad art and frees the buffers", async () => {
@@ -146,7 +149,7 @@ test("rejects bad art and frees the buffers", async () => {
   for (const [name, bytes] of Object.entries(bad)) {
     const p = page()
     await assert.rejects(startSiege(p.canvas, wasm, new Uint8Array(bytes)), undefined, name)
-    assert.equal(p.frees.length, 3, name)
+    assert.equal(p.frees.length, 4, name)
     assert.equal(p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0, name)
   }
 })
@@ -270,7 +273,7 @@ test("survives memory growth in every call", async () => {
   p.fault.grow = "siege_reset"
   await open(p)
   p.key(" ")
-  for (const name of ["siege_play", "siege_draw", "siege_input"]) {
+  for (const name of ["siege_tick", "siege_draw", "siege_event"]) {
     p.fault.grow = name
     p.key("q")
     for (let i = 0; i < 3; i++) p.tick()
@@ -300,7 +303,7 @@ test("finishes, idles, and rewinds without a jump", async () => {
 })
 
 test("stops for good after a failure", async () => {
-  for (const [fault, pattern] of [[{ siege_play: 0 }, /siege_play returned 0/], [{ trap: "siege_draw" }, /unreachable/]]) {
+  for (const [fault, pattern] of [[{ siege_tick: 0 }, /siege_tick returned 0/], [{ trap: "siege_draw" }, /unreachable/]]) {
     const p = await ready()
     p.key(" ")
     p.tick()
@@ -310,7 +313,7 @@ test("stops for good after a failure", async () => {
     assert.equal(p.frames.size + p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0)
     assert.equal(p.siege.snapshot().pixels.length, 1536 * 864 * 4)
     p.siege.destroy()
-    assert.equal(p.frees.length, fault.trap ? 0 : 3)
+    assert.equal(p.frees.length, fault.trap ? 0 : 4)
   }
 })
 

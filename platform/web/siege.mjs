@@ -14,13 +14,13 @@
 export async function startSiege(canvas, wasmBytes, compressedArt) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
-  const STATE_WORDS = 16384, ART_WORDS = WIDTH * 1888, PIXEL_WORDS = WIDTH * HEIGHT;
+  const STATE_WORDS = 16384, CACHE_WORDS = 11 * STATE_WORDS, ART_WORDS = WIDTH * 1888, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
   const SEED = 1234;
   const OFFSTAGE = 0xffffffff;
   const ARITIES = {
-    siege_reset: 3, siege_play: 6, siege_draw: 10, siege_input: 5, blood_alloc: 2, blood_free: 2,
+    siege_reset: 3, siege_tick: 5, siege_draw: 10, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
   const CLICK = 0, PAUSE = 6;
@@ -53,7 +53,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
 
   const blocks = []; // [address, bytes] of each buffer
   let error = null;
-  let stateAt, artAt, pixelsAt;
+  let stateAt, artAt, pixelsAt, cacheAt;
   let buffer, state, image; // the game's memory and our views of it
 
   function allocate(words) {
@@ -142,7 +142,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
     if (due === 0) return;
     phase -= due;
     const ticks = Math.min(due, MAX_BACKLOG);
-    check("siege_play", game.siege_play(ticks, 0, 0, 0, stateAt, STATE_WORDS));
+    check("siege_tick", game.siege_tick(ticks, stateAt, STATE_WORDS, cacheAt, CACHE_WORDS));
     dirty = true;
   }
 
@@ -182,11 +182,11 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
   // Input
 
   function send(kind, x = 0, y = 0) {
-    const status = game.siege_input(kind, x, y, stateAt, STATE_WORDS);
+    const status = game.siege_event(kind, x, y, stateAt, STATE_WORDS, cacheAt, CACHE_WORDS);
     if (status === 2) { // valid, with nothing to do
       look();
     } else {
-      check("siege_input", status);
+      check("siege_event", status);
       dirty = true;
     }
     wake();
@@ -264,6 +264,8 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
     stateAt = allocate(STATE_WORDS);
     artAt = allocate(ART_WORDS);
     pixelsAt = allocate(PIXEL_WORDS);
+    cacheAt = allocate(CACHE_WORDS);
+    new Uint32Array(game.memory.buffer, cacheAt, CACHE_WORDS).fill(0);
     look();
     await unpack(compressedArt);
     check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));

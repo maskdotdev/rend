@@ -1,0 +1,81 @@
+namespace siege
+
+// Fast rewinds for the players with a window. The cache is optional and a session never depends on it.
+//
+// Each slot is a whole session, copied when the battle reached that tick and before any cast on it. A
+// battle follows from its seed and its casts, so a slot fits any session with the same seed and the
+// same casts before that tick. That is checked when a slot is used. Nothing needs to be cleared after
+// a reset or a new branch, and zeros fit no session.
+
+priv const HISTORY_EVERY: u32 = 300
+/// Ticks 300, 600 and so on to 3300.
+priv const HISTORY_SLOTS: u32 = 11
+/// 704 KiB.
+const CACHE_WORDS: u64 = 180224
+
+/// `advance_session` without an action. A cache of any other length is left alone.
+fn cached_play(ticks: u32, mut s: [u32], mut cache: [u32]) -> u32 {
+    let left = ticks
+    // Stop at each slot's tick on the way.
+    while s.len() == STATE_WORDS && left <= DURATION {
+        let part = HISTORY_EVERY - s[TICK] % HISTORY_EVERY
+        if part >= left { break }
+        if advance_session(part, 0, 0, 0, mut s) != 1 { return 0 }
+        history_keep(s, mut cache)
+        left -= part
+    }
+    let code = advance_session(left, 0, 0, 0, mut s)
+    if code == 1 { history_keep(s, mut cache) }
+    code
+}
+
+/// `session_input`, with rewinds that start from the nearest slot.
+fn cached_input(kind: u32, x: u32, y: u32, mut s: [u32], mut cache: [u32]) -> u32 {
+    let code = session_dispatch(kind, x, y, mut s, cache)
+    if code == 1 { history_keep(s, mut cache) }
+    code
+}
+
+/// Copies a session that has just reached a slot's tick.
+priv fn history_keep(s: [u32], mut cache: [u32]) {
+    let slot = s[TICK] / HISTORY_EVERY
+    if cache.len() != CACHE_WORDS || s[TICK] % HISTORY_EVERY != 0 || slot < 1 || slot > HISTORY_SLOTS { return }
+    let end = SESSION_LOG + s[SESSION_CASTS].to_u64() * 2
+    if end > SESSION_LOG && (s[end - 2] & 0xffff) >= s[TICK] { return }
+    let at = (slot - 1).to_u64() * STATE_WORDS
+    for i in 0..STATE_WORDS { cache[at + i] = s[i] }
+}
+
+/// Puts `s` at the last slot up to `until` that fits it. Returns false and changes nothing without one.
+fn history_restore(until: u32, mut s: [u32], cache: [u32]) -> bool {
+    if cache.len() != CACHE_WORDS { return false }
+    let slot = std.num.min(until / HISTORY_EVERY, HISTORY_SLOTS)
+    while slot > 0 {
+        let at = (slot - 1).to_u64() * STATE_WORDS
+        if history_fits(cache[at..at + STATE_WORDS], s, slot * HISTORY_EVERY) {
+            for i in 0..STATE_WORDS { s[i] = cache[at + i] }
+            return true
+        }
+        slot -= 1
+    }
+    false
+}
+
+/// Whether `old` is how `s` stood on reaching `tick`: the same seed and the same casts before it.
+priv fn history_fits(old: [u32], s: [u32], tick: u32) -> bool {
+    if !session_valid(old) || old[SEED] != s[SEED] || old[TICK] != tick { return false }
+    if old[SESSION_CASTS] > s[SESSION_CASTS] { return false }
+    let end = SESSION_LOG + old[SESSION_CASTS].to_u64() * 2
+    if old[SESSION_CASTS] < s[SESSION_CASTS] && (s[end] & 0xffff) < tick { return false }
+    old[SESSION_LOG..end] == s[SESSION_LOG..end]
+}
+
+@export("siege_tick")
+pub fn tick_window(ticks: u32, mut state: [u32], mut cache: [u32]) -> u32 {
+    cached_play(ticks, mut state, mut cache)
+}
+
+@export("siege_event")
+pub fn window_input(kind: u32, x: u32, y: u32, mut state: [u32], mut cache: [u32]) -> u32 {
+    cached_input(kind, x, y, mut state, mut cache)
+}

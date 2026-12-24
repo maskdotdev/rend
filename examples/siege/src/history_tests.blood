@@ -1,0 +1,228 @@
+namespace siege
+
+// Every test drives a plain session and a cached one side by side. They must agree on every answer
+// and every word, whatever the cache holds.
+
+priv struct Pair { plain: Vec<u32>, fast: Vec<u32>, cache: Vec<u32> }
+
+priv fn pair(seed: u32) -> Pair {
+    let cache = Vec.with_capacity<u32>(CACHE_WORDS)
+    for _ in 0..CACHE_WORDS { cache.push(0) }
+    let plain = Vec.with_capacity<u32>(STATE_WORDS)
+    for _ in 0..STATE_WORDS { plain.push(0) }
+    assert begin_session(seed, mut plain) == 1
+    Pair { fast: plain.clone(), plain, cache }
+}
+
+priv fn both_play(mut p: Pair, ticks: u32) -> u32 {
+    let code = advance_session(ticks, 0, 0, 0, mut p.plain)
+    assert cached_play(ticks, mut p.fast, mut p.cache) == code
+    assert p.fast[..] == p.plain[..]
+    code
+}
+
+priv fn both_input(mut p: Pair, kind: u32, x: u32, y: u32) -> u32 {
+    let code = session_input(kind, x, y, mut p.plain)
+    assert cached_input(kind, x, y, mut p.fast, mut p.cache) == code
+    assert p.fast[..] == p.plain[..]
+    code
+}
+
+priv fn both_key(mut p: Pair, kind: u32) -> u32 { both_input(mut p, kind, 0, 0) }
+
+/// The tick a rewind to `until` would start from, or 0 for a replay from the start.
+priv fn starts_at(p: Pair, until: u32) -> u32 {
+    let s = p.fast.clone()
+    if history_restore(until, mut s, p.cache) { s[TICK] } else { 0 }
+}
+
+/// Changes one word of the slot for `tick`.
+priv fn spoil(mut p: Pair, tick: u32, word: u64, value: u32) {
+    p.cache[(tick / HISTORY_EVERY - 1).to_u64() * STATE_WORDS + word] = value
+}
+
+test "every frame of an autopilot battle matches, and so does a rewind from any part of it" {
+    let p = pair(1234)
+    both_key(mut p, KEY_AGENT)
+    let frame: u32 = 0
+    while p.plain[PHASE] == 0 {
+        both_play(mut p, frame % 5 + 1)
+        frame += 1
+        if frame % 90 != 0 { continue }
+        let until = p.plain[TICK] - std.num.min(p.plain[TICK], REWIND_TICKS)
+        assert starts_at(p, until) == until / HISTORY_EVERY * HISTORY_EVERY
+        let plain = p.plain.clone()
+        let fast = p.fast.clone()
+        assert session_input(KEY_REWIND, 0, 0, mut plain) == 1
+        assert cached_input(KEY_REWIND, 0, 0, mut fast, mut p.cache) == 1
+        assert fast[..] == plain[..]
+    }
+    // From the result all the way back, by key and by button.
+    while p.plain[TICK] > 0 {
+        assert both_key(mut p, KEY_REWIND) == 1
+        assert both_input(mut p, KEY_PRESS, 26, 742) == 1
+    }
+}
+
+test "one long call fills the same slots as many short ones" {
+    let long = pair(7)
+    let short = pair(7)
+    both_key(mut long, KEY_AGENT)
+    both_key(mut short, KEY_AGENT)
+    assert both_play(mut long, DURATION) == 1
+    while short.plain[PHASE] == 0 { both_play(mut short, 7) }
+    assert long.cache[..] == short.cache[..]
+    assert starts_at(long, 1000) == 900
+}
+
+test "a cast on a slot's own tick stays out of the slot" {
+    let p = pair(4)
+    both_play(mut p, 300)
+    assert both_input(mut p, KEY_PRESS, 800, 400) == 1
+    // The host may ask for no time, or the player may pause, before the next tick.
+    both_play(mut p, 0)
+    both_key(mut p, KEY_PAUSE)
+    both_key(mut p, KEY_GO)
+    both_play(mut p, 300)
+    let exact = p.plain.clone()
+    assert both_key(mut p, KEY_REWIND) == 1 && p.plain[TICK] == 300 && p.plain[SESSION_CASTS] == 0
+    // One tick later the cast is behind the rewind and is played again on top of the slot.
+    let late = pair(4)
+    late.plain = exact.clone()
+    late.fast = exact
+    late.cache = p.cache.clone()
+    both_play(mut late, 1)
+    assert starts_at(late, 301) == 300
+    assert both_key(mut late, KEY_REWIND) == 1 && late.plain[SESSION_CASTS] == 1
+}
+
+test "a step fills a slot too" {
+    let p = pair(9)
+    both_play(mut p, 299)
+    both_key(mut p, KEY_PAUSE)
+    assert starts_at(p, 300) == 0
+    assert both_key(mut p, KEY_STEP) == 1 && p.plain[TICK] == 300
+    assert starts_at(p, 300) == 300
+    for _ in 0..3 { both_key(mut p, KEY_STEP) }
+    both_key(mut p, KEY_GO)
+    both_play(mut p, 299)
+    assert both_key(mut p, KEY_REWIND) == 1 && p.plain[TICK] == 302
+}
+
+test "a new branch never uses the slots of the old one" {
+    let p = pair(21)
+    both_play(mut p, 550)
+    both_input(mut p, KEY_PRESS, 800, 300)
+    both_play(mut p, 700)
+    // Back to 350 through 950 and 650, then the same spell elsewhere on the same tick.
+    for _ in 0..3 { both_key(mut p, KEY_REWIND) }
+    assert p.plain[TICK] == 350
+    both_key(mut p, KEY_GO)
+    both_play(mut p, 200)
+    assert both_input(mut p, KEY_PRESS, 800, 560) == 1
+    both_play(mut p, 40)
+    // Slots 600 to 1200 still hold the old branch.
+    assert starts_at(p, 1300) == 300
+    both_play(mut p, 460)
+    assert starts_at(p, 1300) == 900
+    assert both_key(mut p, KEY_REWIND) == 1
+    // An idle branch has fewer casts than its old slots, so those must not fit either.
+    for _ in 0..2 { both_key(mut p, KEY_REWIND) }
+    both_play(mut p, 560)
+    assert p.plain[SESSION_CASTS] == 0
+    assert both_key(mut p, KEY_REWIND) == 1
+}
+
+test "a restart reuses only slots of its own battle" {
+    let p = pair(31)
+    both_input(mut p, KEY_PRESS, 1300, 800)
+    both_play(mut p, 1000)
+    assert both_key(mut p, KEY_RESET) == 1
+    both_key(mut p, KEY_GO)
+    both_play(mut p, 100)
+    both_input(mut p, KEY_PRESS, 900, 400)
+    both_play(mut p, 750)
+    assert both_key(mut p, KEY_REWIND) == 1
+    // Another seed with the same empty log.
+    let other = pair(32)
+    other.cache = p.cache.clone()
+    both_play(mut other, 250)
+    assert starts_at(other, 3300) == 0
+    both_play(mut other, 500)
+    assert both_key(mut other, KEY_REWIND) == 1
+    // After the result, Try again and Restart.
+    both_play(mut other, DURATION)
+    assert other.plain[PHASE] != 0 && both_input(mut other, KEY_PRESS, 700, 800) == 1
+    both_play(mut other, 700)
+    both_key(mut other, KEY_REWIND)
+    assert both_input(mut other, KEY_PRESS, 1300, 800) == 1 && other.plain[SESSION_MODE] == 0
+}
+
+test "a slot that does not fit is passed over" {
+    let p = pair(5)
+    both_play(mut p, 100)
+    both_input(mut p, KEY_PRESS, 800, 400)
+    both_play(mut p, 1150)
+    assert starts_at(p, 950) == 900
+    for bad in [(VERSION, 0u32), (SEED, 6), (TICK, 901), (SESSION_CASTS, 0), (SESSION_CASTS, 2),
+        (SESSION_CASTS, 0xffffffff), (SESSION_LOG, 101 | (2 << 16)), (SESSION_LOG + 1, 5)] {
+        let q = pair(5)
+        q.plain = p.plain.clone()
+        q.fast = p.fast.clone()
+        q.cache = p.cache.clone()
+        spoil(mut q, 900, bad.0, bad.1)
+        assert starts_at(q, 950) == 600
+        assert both_key(mut q, KEY_REWIND) == 1 && q.plain[TICK] == 950
+    }
+}
+
+test "a cache that is empty, wiped or of another length still plays the same" {
+    for size in [0u64, 1, STATE_WORDS, CACHE_WORDS - 1, CACHE_WORDS + 1] {
+        let p = pair(3)
+        let cache = Vec.with_capacity<u32>(size)
+        for _ in 0..size { cache.push(0xdeadbeef) }
+        p.cache = cache
+        both_play(mut p, 650)
+        assert both_key(mut p, KEY_REWIND) == 1 && p.plain[TICK] == 350
+        for word in p.cache { assert word == 0xdeadbeef }
+    }
+    let p = pair(3)
+    both_play(mut p, 650)
+    for i in 0..CACHE_WORDS { p.cache[i] = 0xdeadbeef }
+    assert both_key(mut p, KEY_REWIND) == 1
+}
+
+test "refused requests change neither the session nor the cache" {
+    let p = pair(8)
+    both_play(mut p, 300)
+    let cache = p.cache.clone()
+    for ticks in [DURATION + 1, 0xffffffff] { assert both_play(mut p, ticks) == 0 }
+    for bad in [(10u32, 0u32, 0u32), (KEY_GO, 1, 0), (KEY_PRESS, 1536, 400), (KEY_PRESS, 800, 864)] {
+        assert both_input(mut p, bad.0, bad.1, bad.2) == 0
+    }
+    assert both_key(mut p, KEY_STEP) == 2
+    assert p.cache[..] == cache[..]
+    p.plain[SESSION_MODE] = 3
+    p.fast[SESSION_MODE] = 3
+    for ticks in [0u32, 1, 900] { assert both_play(mut p, ticks) == 0 }
+    let short: Vec<u32> = [7, 7, 7]
+    assert cached_play(1, mut short, mut p.cache) == 0 && cached_input(KEY_GO, 0, 0, mut short, mut p.cache) == 0
+    assert short[..] == [7u32, 7, 7][..] && p.cache[..] == cache[..]
+}
+
+test "any mix of input is the same with a cache" (seed: u64) {
+    let p = pair(seed.to_u32())
+    let dice = seed % 1000003 * 7919 + 17
+    for _ in 0..120 {
+        dice = (dice * 48271) % 2147483647
+        let roll = (dice / 8).to_u32()
+        let kind = roll % 16
+        if kind >= 10 {
+            both_play(mut p, roll / 16 % 200)
+        } else if kind != KEY_RESET || roll % 5 == 0 {
+            let x = if kind == 0 { roll / 16 % 1536 } else { 0 }
+            let y = if kind == 0 { roll / 24576 % 864 } else { 0 }
+            both_input(mut p, kind, x, y)
+        }
+    }
+}
