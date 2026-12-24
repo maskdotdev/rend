@@ -115,20 +115,31 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
             let pose: u32 = if swing == 0 { 0 } else if swing > 10 { 1 } else { 2 }
             let sprite = SMALL + style * 18 + kind * 3 + pose
             let opacity = if lhp(body) == 0 { lhit(body) * 20 } else { 255 }
+            let moving = (order & 0x7ff80000) != LEGION_STILL
             let step = ((s[TICK] + i.to_u32() * 13) / 8) & 1
-            let rise = if frozen || s[SESSION_MODE] == 0 { 0 } else { step.to_i32() }
+            let rise = if frozen || !moving || s[SESSION_MODE] == 0 { 0 } else { step.to_i32() }
             let (px, _) = cam.place(s[u])
             let x = px - 16
             let y = row.to_i32() - 32 - rise
             if cam.scale == 3 {
+                let lean = army_lunge(kind.to_u64(), swing)
+                x += if i < LEGION_GUARDS { lean } else { -lean }
                 let frame = kind * 5 + fighter_pose(kind.to_u64(), swing)
                 let first = SPRITE_PIXELS + frame.to_u64() * 1024
-                if opacity == 255 && x >= 0 && y >= 0 && x <= 1504 && y <= rows_visible - 32 {
+                // Only the original poses are resident. Shade the active
+                // condition as each texel passes through the compositor.
+                if opacity == 255 && style != STYLE_PLAIN {
+                    let tint = if style == STYLE_FLASH { army_dim(army_color(art, 3), 157) }
+                        else if frozen { army_dim(army_color(art, 2), 94) }
+                        else if phased { army_dim(army_color(art, 5), 95) }
+                        else { army_dim(army_color(art, 0), 42) }
+                    let _ = rend.blit_tinted(art[first..first + 1024], 32, mut view, STAGE_W, x, y, tint)
+                } else if opacity == 255 && x >= 0 && y >= 0 && x <= 1504 && y <= rows_visible - 32 {
                     let _ = rend.blit_tile(art[first..first + 1024], 32, mut view, STAGE_W, x.to_u32(), y.to_u32())
                 } else {
                     sprite_rows(art, frame, 0, 32, 0, x, y, opacity, mut view)
                 }
-                if style != STYLE_PLAIN {
+                if style != STYLE_PLAIN && ((i.to_u32() * 37 + s[TICK]) & 127) < 6 {
                     let aura = if style == STYLE_FROST { SPARK_BLUE } else if phased { SPARK_EMBER } else { SPARK_GOLD }
                     draw_spark(art, mut view, aura, px, y + top + 10, if style == STYLE_FLASH { 240 } else { 132 })
                 }
