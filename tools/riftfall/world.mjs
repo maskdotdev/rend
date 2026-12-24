@@ -10,6 +10,8 @@ export const names = ["home", "play", "draft", "pause", "loss", "win", "armory",
 export const policies = ["idle", "scout", "rush", "kite", "breach"]
 const boons = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail",
   "Blink Step", "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
+export function draftCards(s) { return Array.from(s.slice(48, 51), b => boons[b]) }
+
 export function summary(s) {
   return { seed: s[1], mode: names[s[0]], room: s[5] + 1, ticks: s[3], health: s[18],
     maxHealth: s[19], kills: s[32], shards: s[33], bank: s[6], peakEnemies: s[43],
@@ -82,8 +84,9 @@ export function play(world, { seed = 1, policy = 1, limit = 14400, replay, fork,
     if ((!replay || changed) && (s[0] === 4 || s[0] === 5)) break
     let input
     if (s[0] === 2 && s[4] === 0) {
-      drafts.push({ room: s[5] + 1, tick: i, hash: worldHash(s), cards: Array.from(s.slice(48, 51), b => boons[b]) })
+      drafts.push({ room: s[5] + 1, tick: i, hash: worldHash(s), cards: draftCards(s) })
       if (fork && drafts.length === fork) {
+        if (i + 2 > limit) throw Error("Too few ticks to choose a card at draft " + fork + ".")
         // Release the key from the last swing before choosing the replacement card.
         changed = true
         input = [0, 0, 0]

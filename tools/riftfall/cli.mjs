@@ -6,6 +6,7 @@ import { basename, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { native, out, trials, web } from "./build.mjs"
+import { explore } from "./explore.mjs"
 import { machine, openTape, play, policies } from "./world.mjs"
 
 const onMac = process.platform === "darwin"
@@ -15,13 +16,15 @@ const usage = `Fractara · Riftfall
   ./rend riftfall build [--target both] [--out DIR]
   ./rend riftfall playtest [--seed N] [--policy scout] [--trials N] [--jobs N] [--ticks N] [--save FILE]
   ./rend riftfall replay FILE [--target headless|native|web|both] [--save GAME.html]
+  ./rend riftfall explore FILE [--draft 1] [--policy scout] [--save BEST.rfr]
   ./rend riftfall fork FILE --draft 1 --card 2 [--policy kite] [--save BRANCH.rfr]
 
 Use WASD or arrows, hold Z to swing, X to dash and C for Lantern Nova.
 Enter confirms, 1–3 pick cards, Escape pauses. M toggles sound, F toggles
 fullscreen and V saves a replay. A seeded launch leaves your profile alone.
 Policies: idle, scout, rush, kite, breach (1,000 enemies). A single playtest
-can save an input tape. Replay verifies every tape before opening a window.`
+can save an input tape. Replay verifies every tape before opening a window.
+Explore plays every card path from a draft, up to 81 futures for a single run.`
 
 const flags = Object.fromEntries(["seed", "target", "out", "trials", "jobs", "policy", "ticks", "save",
   "draft", "card"].map(name => [name, { type: "string" }]))
@@ -126,10 +129,10 @@ async function main() {
   const command = args[0] ?? (onMac ? "native" : "web")
   const allowed = { native: ["seed"], web: ["seed"], build: ["target", "out"], demo: ["target", "seed", "save"],
     playtest: ["seed", "trials", "jobs", "ticks", "policy", "save"], replay: ["target", "save"],
-    fork: ["draft", "card", "save", "ticks", "policy"] }
+    explore: ["draft", "save", "ticks", "policy"], fork: ["draft", "card", "save", "ticks", "policy"] }
   if (!Object.hasOwn(allowed, command)) throw Error("Unknown command. Try ./rend riftfall --help")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error("Unexpected --" + name)
-  const needsFile = ["replay", "fork"].includes(command)
+  const needsFile = ["replay", "fork", "explore"].includes(command)
   if (args.length !== (needsFile ? 2 : 1) && args.length !== 0) throw Error("Check the arguments with ./rend riftfall --help")
   const target = o.target ?? (command === "replay" ? "headless" : command === "build" && onMac ? "both" : onMac ? "native" : "web")
   if (!["web", "native", "both"].includes(target) && !(command === "replay" && target === "headless")) throw Error("Invalid --target")
@@ -157,6 +160,16 @@ async function main() {
   if (statSync(file).size > 24 + 216000 * 8) throw Error("Replay file is too long.")
   const data = readFileSync(file), replay = openTape(data), world = await machine()
   const { bytes: original, ...verified } = play(world, { replay })
+  if (command === "explore") {
+    const fork = number(o.draft ?? "1", "draft", 1, 4)
+    const begin = performance.now()
+    const { bytes, ...result } = explore(world, replay, { fork, policy, limit: ticks })
+    const searchMs = Math.round((performance.now() - begin) * 1000) / 1000
+    const best = play(world, { replay: openTape(bytes) })
+    if (best.hash !== result.best.hash || result.origin.hash !== verified.drafts[fork - 1]?.hash ||
+      best.drafts[fork - 1]?.hash !== result.origin.hash) throw Error("Could not reproduce best path.")
+    return report({ ...result, parent: verified.hash, searchMs, saved: o.save && write(o.save, bytes) })
+  }
   if (command === "fork") {
     const fork = number(o.draft, "draft", 1, 4), card = number(o.card, "card", 1, 3)
     const { bytes: branch, ...summary } = play(world, { replay, fork, card, policy, limit: ticks })
