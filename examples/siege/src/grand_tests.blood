@@ -8,6 +8,40 @@ fn grand_world(seed: u32) -> Vec<u32> {
 }
 
 @tag("campaign")
+test "the tail and shadow of a shot can remain in view after its head leaves" {
+    let s = grand_world(1234)
+    let u = soldier(0)
+    let target = soldier(GRAND_GUARDS)
+    s[u + 1] = legion_condition(1, 80, 0, 0, 0)
+    s[u + 2] = grand_order(GRAND_GUARDS.to_u32(), 6, 0, 0, false)
+    let cam = Camera { left: 600, top: 300, scale: 12 }
+    let art: [u32; 10] = [0; 10]
+    let screen = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { screen.push(0xffffffff) }
+
+    // The arrow is 64 pixels above the screen. Its shadow crosses row 84.
+    s[u] = legion_position(660 * 32, 305 * 32)
+    s[target] = legion_position(680 * 32, 305 * 32)
+    grand_volleys(s, art, cam, false, mut screen)
+    assert screen[84 * 1536 + 840] == 0xff808080
+
+    // The head is 36 pixels beyond the left edge. The tail still reaches x=18.
+    s[u] = legion_position(624 * 32, 344 * 32)
+    s[target] = legion_position(570 * 32, 344 * 32)
+    grand_volleys(s, art, cam, false, mut screen)
+    assert screen[339 * 1536 + 4] != 0xffffffff
+    assert screen[339 * 1536 + 20] == 0xffffffff
+
+    // When the shot crosses x=0 the shadow must clip, never wrap to another row.
+    s[u] = legion_position(612 * 32, 305 * 32)
+    s[target] = legion_position(588 * 32, 305 * 32)
+    grand_volleys(s, art, cam, false, mut screen)
+    assert screen[84 * 1536 - 1] == 0xffffffff
+    assert screen[84 * 1536 + 5] == 0xff808080
+    assert screen[84 * 1536 + 6] == 0xffffffff
+}
+
+@tag("campaign")
 test "100000 soldiers occupy separate pixels and begin moving in their own slots" {
     let s = grand_world(1234)
     let end = soldier(GRAND_SIZE)

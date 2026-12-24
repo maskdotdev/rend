@@ -18,6 +18,8 @@ fn grand_volleys(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32])
     let top = view_top(view)
     let bottom = top + view_rows(view)
     let scale = cam.scale
+    // A streak reaches five world units. A glow spans a 32-pixel tile.
+    let reach = std.num.max(16, 5 * scale)
     let gold = army_color(art, 3)
     let ember = army_color(art, 5)
     let feather = crowd_mix(army_color(art, 1), gold, 144)
@@ -33,7 +35,7 @@ fn grand_volleys(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32])
         if lhp(body) == 0 { continue }
         let held = i >= GRAND_GUARDS && ltime(body) > 0
         let (x, base) = grand_place(s, i, cam, half)
-        if rush && !held {
+        if rush && !held && x + 8 * scale > 0 && x + 3 * scale < STAGE_W.to_i32() && base >= top - 1 && base < bottom {
             // Embers trail behind a phased runner.
             for k in 0..(5 * scale) {
                 let level = 208 - (k * 36 / scale).to_u32()
@@ -63,6 +65,7 @@ fn grand_volleys(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32])
             if battle_abs(mx - x) > 24 * scale || battle_abs(my - base) > 24 * scale { continue }
             let cx = (x + mx) / 2
             let cy = (base + my) / 2 - scale
+            if cx < -16 || cx >= STAGE_W.to_i32() + 16 || cy < top - 16 || cy >= bottom + 16 { continue }
             crowd_star(mut view, cx, cy, scale, gold, (swing - 6) * 54)
             if scale == 3 && swing == 9 && i % 16 == 0 {
                 draw_spark(art, mut view, if kind == 0 { SPARK_COOL_SLASH } else { SPARK_AMBER_SLASH }, cx, cy, 164)
@@ -78,14 +81,15 @@ fn grand_volleys(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32])
             (5 + (i % 11).to_i32()) * scale + battle_abs(fx - x) / 6
         }
         let (px, py) = flight_at((x, y), (fx, fy), lift, t)
-        if px < -24 || px >= STAGE_W.to_i32() + 24 || py < top - 24 || py >= bottom + 24 { continue }
-        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 2, 0))
-        let color = if kind == 1 { feather } else if kind == 2 { magic } else { ember }
+        if px < -reach || px >= STAGE_W.to_i32() + reach { continue }
         if kind != 2 {
-            // Its shadow runs along the ground below.
+            // The ground can stay in view even when the arrow flies above it.
             let (_, ground) = flight_at((x, base), (fx, foot), 0, t)
             crowd_shadow(mut view, px - scale / 2, ground + 2 * scale - top, scale)
         }
+        if py < top - reach || py >= bottom + reach { continue }
+        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 2, 0))
+        let color = if kind == 1 { feather } else if kind == 2 { magic } else { ember }
         crowd_streak(mut view, (tx, ty), (px, py), 5 * scale, color, if i % 3 == 0 { 232 } else { 172 })
         if kind == 1 {
             crowd_spot(mut view, px, py, gold, 240)
@@ -244,9 +248,12 @@ fn grand_ranks(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
 @inline
 @overflow(wrap)
 priv fn crowd_shadow(mut view: [u32], x: i32, y: i32, width: i32) {
-    if x < 0 || x + width > STAGE_W.to_i32() || y < 0 || y >= view_rows(view) { return }
-    let at = y.to_u64() * STAGE_W.to_u64() + x.to_u64()
-    for col in 0..width.to_u64() {
+    if y < 0 || y >= view_rows(view) { return }
+    let left = std.num.max(x, 0)
+    let right = std.num.min(x + width, STAGE_W.to_i32())
+    if left >= right { return }
+    let at = y.to_u64() * STAGE_W.to_u64() + left.to_u64()
+    for col in 0..(right - left).to_u64() {
         let under = view[at + col]
         view[at + col] = under - ((under >> 1) & 0x007f7f7f)
     }
