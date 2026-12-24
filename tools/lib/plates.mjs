@@ -1,16 +1,15 @@
-// Lossless transcode of mural v1 streams into entropy-packed v2 plates.
+// Lossless transcode of mural v1 streams into entropy-packed v3 plates.
 //
 // words[0..127]  quantization steps, exactly as in v1
-// words[128..]   rANS stream with 22 shared tables:
+// words[128..]   rANS stream with 32 shared tables:
 //                0..1 DC category, 2..3 last high bits, 4..5 last low bits,
-//                6..13 luma AC category, 14..21 chroma AC category
+//                6..7 last AC, then 8..19 luma AC and 20..31 chroma AC
 
 import { Writer } from "./rans.mjs"
 
 const MAX_SIZE = 4096
 const HEADER_BYTES = 128 * 4
-const TABLE_COUNT = 22
-const AC_TABLES = 6
+const TABLE_COUNT = 32
 const MAX_CATEGORY = 11
 const MAX_LEVEL = 1023
 
@@ -95,11 +94,16 @@ function putBlock(w, levels, chroma, previousDc) {
   w.put(2 + chroma, last >> 4)
   w.put(4 + chroma, last & 15)
 
-  const tables = AC_TABLES + chroma * 8
-  let nonzero = 1
-  for (let i = last; i > 0; i--) {
-    putSigned(w, tables + 2 * band(i) + nonzero, levels[i])
-    nonzero = levels[i] !== 0 ? 1 : 0
+  if (last === 0) return
+  // The last nonzero coefficient needs no zero prediction. Inside a band,
+  // an up/down counter estimates how densely the block is textured.
+  putSigned(w, 6 + chroma, levels[last])
+  const base = 8 + chroma * 12
+  let density = 0
+  for (let i = last - 1; i > 0; i--) {
+    const activity = density < 2 ? 0 : density < 6 ? 1 : 2
+    putSigned(w, base + 3 * band(i) + activity, levels[i])
+    density = levels[i] ? Math.min(12, density + 1) : Math.max(0, density - 1)
   }
 }
 

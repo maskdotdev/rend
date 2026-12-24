@@ -104,7 +104,7 @@ function tile({ width, height, data }) {
 export async function pack() {
   const words = new Uint32Array(headerWords)
   words[0] = 0x31544652
-  words[2] = 3
+  words[2] = 4
   const parts = [Buffer.from(words.buffer)]
   let next = headerWords, index = 0
   function push(data) {

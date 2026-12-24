@@ -18,7 +18,7 @@ pub fn room(s: [u32]) -> u32 {
 }
 
 priv fn art_ready(a: [u32]) -> bool {
-    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 3
+    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 4
 }
 
 // The backdrop buffer is free until the first wall is decoded. Borrow

@@ -270,14 +270,15 @@ priv fn mural_channel(value: i32) -> u32 {
 }
 
 // Plate, a lossless repacking of a mural. Words 0..127 are the same quantization steps. An
-// rANS stream with 22 tables follows, holding the same blocks in the same order:
+// rANS stream with 32 tables follows, holding the same blocks in the same order:
 //   0..1   DC category, luma then chroma
 //   2..3   last coded zigzag slot, high four bits
 //   4..5   last coded zigzag slot, low four bits
-//   6..13  luma AC category, by frequency band and whether the previous AC was nonzero
-//   14..21 chroma AC category, likewise
+//   6..7   last nonzero AC category, luma then chroma
+//   8..19  luma AC category, by frequency band and local activity
+//   20..31 chroma AC category, likewise
 
-priv const PLATE_TABLES: u64 = 22
+priv const PLATE_TABLES: u64 = 32
 // Returned for an impossible category. Too large for any coefficient, even after adding a
 // previous DC, so the range checks refuse it.
 priv const PLATE_BAD: i32 = 4096
@@ -300,8 +301,8 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
         if src[i] == 0 || src[i] > 255 { return false }
     }
     let stream = src[128..src.len()]
-    let codes: [u32; 11264] = [0; 11264]
-    let spans: [u32; 352] = [0; 352]
+    let codes: [u32; 16384] = [0; 16384]
+    let spans: [u32; 512] = [0; 512]
     let reader = ans_open(stream, PLATE_TABLES, mut codes, mut spans)
     if !ans_ok(reader) { return false }
 
@@ -352,17 +353,19 @@ priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut r
     // One bit per column: any coefficient at all, and any below the top row.
     let coded: u32 = if base == 0 { 0 } else { 1 }
     let tall: u32 = 0
-    let nonzero: u64 = 1
+    let density: u64 = 0
     let slot = last
     for band in 0..4u64 {
         let floor = PLATE_FLOORS[band]
-        let tables = 12 + chroma * 8 - band * 2
+        let tables = 17 + chroma * 12 - band * 3
         while slot > floor {
-            let value = plate_signed(stream, codes, spans, mut reader, tables + nonzero)
+            let activity: u64 = if density < 2 { 0 } else if density < 6 { 1 } else { 2 }
+            let table = if slot == last { 6 + chroma } else { tables + activity }
+            let value = plate_signed(stream, codes, spans, mut reader, table)
             if value == 0 {
                 // The last coefficient is nonzero by definition.
                 if slot == last { return false }
-                nonzero = 0
+                if density > 0 { density -= 1 }
             } else {
                 if value < 0 - 1024 || value > 1023 { return false }
                 let place = MURAL_ZIGZAG[slot]
@@ -372,7 +375,7 @@ priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut r
                 let bit = 1u32 << (place % 8).to_u32()
                 coded |= bit
                 if place > 7 { tall |= bit }
-                nonzero = 1
+                if slot != last && density < 12 { density += 1 }
             }
             slot -= 1
         }
