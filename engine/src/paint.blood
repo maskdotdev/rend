@@ -46,6 +46,57 @@ pub fn blit_tile(src: [u32], width: u32, mut dst: [u32], pitch: u32, x: u32, y: 
     true
 }
 
+/// Tint a whole sprite and composite it in one pass, including at partially
+/// visible edges. Both the source and tint are premultiplied. The tint's alpha
+/// controls the color mix. Each texel retains its original coverage, so a
+/// fully opaque tint produces a silhouette with the sprite's soft edges.
+pub fn blit_tinted(src: [u32], width: u32, mut dst: [u32], pitch: u32, x: i32, y: i32, tint: u32) -> bool {
+    let height = rows(src.len(), width)
+    let target_h = rows(dst.len(), pitch)
+    let a = tint >> 24
+    if height == 0 || target_h == 0 || height > 0xffffffff { return false }
+    if tint & 255 > a || (tint >> 8) & 255 > a || (tint >> 16) & 255 > a { return false }
+    let across = on_screen(x, width, pitch.to_u64())
+    let down = on_screen(y, height.to_u32(), target_h)
+    if across.len == 0 || down.len == 0 { return true }
+    let keep = std.simd.u32x4.splat(255 - a)
+    let rb = std.simd.u32x4.splat(tint & RED_BLUE)
+    let ga = std.simd.u32x4.splat((tint >> 8) & RED_BLUE)
+    for row in 0..down.len {
+        let s = (row + down.skip) * width.to_u64() + across.skip
+        let d = (row + down.at) * pitch.to_u64() + across.at
+        let i: u64 = 0
+        while i + 4 <= across.len {
+            let ink = std.simd.u32x4.load_slice(src, s + i)
+            let back = std.simd.u32x4.load_slice(dst, d + i)
+            tinted_over(ink, back, keep, rb, ga).store_slice(mut dst, d + i)
+            i += 4
+        }
+        while i < across.len {
+            let ink = std.simd.u32x4.splat(src[s + i])
+            let back = std.simd.u32x4.splat(dst[d + i])
+            dst[d + i] = tinted_over(ink, back, keep, rb, ga).lane(0)
+            i += 1
+        }
+    }
+    true
+}
+
+// Mix at source coverage before compositing. Each product pair sums to
+// at most 255 * 255. Rounding once for the mix leaves alpha unchanged.
+@inline(always)
+@overflow(wrap)
+priv fn tinted_over(ink: simd<u32, 4>, back: simd<u32, 4>, keep: simd<u32, 4>,
+    rb: simd<u32, 4>, ga: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(RED_BLUE)
+    let eight = std.simd.u32x4.splat(8)
+    let one = std.simd.u32x4.splat(1)
+    let alpha = ink >> std.simd.u32x4.splat(24)
+    let low = scale((ink & pair) * keep + rb * alpha, one)
+    let high = scale(((ink >> eight) & pair) * keep + ga * alpha, one)
+    over_premultiplied(low | (high << eight), back)
+}
+
 /// Draws `w` by `h` source pixels from (`sx`, `sy`) with their corner at (`x`, `y`), which may be off
 /// screen. `flip` mirrors them left to right. `opacity` ranges from 0 to 255.
 /// Returns false and writes nothing for a buffer that is empty or has a partial row, an empty

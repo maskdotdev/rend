@@ -405,3 +405,52 @@ test "tightly packed tiles match source over at aligned and unaligned edges" {
         assert dst == reference
     }
 }
+
+priv fn mixed(ink: u32, tint: u32) -> u32 {
+    let a = ink >> 24
+    let out = a << 24
+    for shift in [0u32, 8, 16] {
+        let original = ((ink >> shift) & 255) * (255 - (tint >> 24))
+        let light = ((tint >> shift) & 255) * a
+        out |= ((original + light + 127) / 255) << shift
+    }
+    out
+}
+
+test "a tint preserves sprite coverage and clips all four edges" {
+    verify.property(seed: 832, trials: 128) { mut tape =>
+        let tint = premultiplied(tape.draw<u32>())
+        let src: Vec<u32> = [premultiplied(noise(i)) for i in 0..91u64]
+        let x = tape.pick(30).to_i32() - 12
+        let y = tape.pick(16).to_i32() - 6
+        let dst = screen(18, 10).words
+        let expected = dst.clone()
+        for row in 0..7i32 {
+            for col in 0..13i32 {
+                let dx = x + col
+                let dy = y + row
+                if dx < 0 || dx >= 18 || dy < 0 || dy >= 10 { continue }
+                let at = (dy * 18 + dx).to_u64()
+                let pixel = mixed(src[(row * 13 + col).to_u64()], tint)
+                expected[at] = model_pixel(pixel, expected[at], 255)
+            }
+        }
+        rend.blit_tinted(src, 13, mut dst, 18, x, y, tint) && dst == expected
+    }
+}
+
+test "solid tint recolors the mask while an invalid tint or layout cannot write" {
+    let src = [0x92010108u32, 0xff0d0401, 0, 0x81818181]
+    let dst = [0u32, 0, 0, 0]
+    assert rend.blit_tinted(src, 4, mut dst, 4, 0, 0, 0xff00ff00)
+    assert dst == [0x92009200, 0xff00ff00, 0, 0x81008100]
+    let before = dst
+    for tint in [0x77567832u32, 0x00000001, 0x00010000] {
+        assert !rend.blit_tinted(src, 4, mut dst, 4, 0, 0, tint)
+    }
+    assert !rend.blit_tinted(src, 0, mut dst, 4, 0, 0, 0)
+    assert !rend.blit_tinted(src, 4, mut dst, 0, 0, 0, 0)
+    assert !rend.blit_tinted(src, 3, mut dst, 4, 0, 0, 0)
+    assert !rend.blit_tinted(src, 4, mut dst, 3, 0, 0, 0)
+    assert before == dst
+}
