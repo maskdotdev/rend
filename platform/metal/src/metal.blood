@@ -1,0 +1,136 @@
+namespace metal
+
+// Direct Metal calls. Each `@objc` operation is one typed `objc_msgSend`, and nothing here is C.
+
+/// An object to `release` once. Only Metal can make one.
+@repr(transparent) pub linear struct Owned<T> { priv raw: u64 }
+
+/// A borrowed object. An autoreleased one lasts until the enclosing pool drains.
+@derive(Copy)
+@repr(transparent) pub struct Ref<T> { priv raw: u64 }
+
+@derive(Copy)
+pub struct Device {}
+@derive(Copy)
+pub struct Queue {}
+@derive(Copy)
+pub struct Data {}
+@derive(Copy)
+pub struct Library {}
+@derive(Copy)
+pub struct Text {}
+@derive(Copy)
+pub struct Function {}
+@derive(Copy)
+pub struct Pipeline {}
+@derive(Copy)
+pub struct Buffer {}
+@derive(Copy)
+pub struct Descriptor {}
+@derive(Copy)
+pub struct Surface {}
+@derive(Copy)
+pub struct Texture {}
+@derive(Copy)
+pub struct Commands {}
+@derive(Copy)
+pub struct Encoder {}
+
+/// The compiler refuses `@objc_class` if this handle is not `pub` with a `priv` field.
+@derive(Copy)
+@repr(transparent) pub struct Class { priv raw: u64 }
+
+/// `MTLSize`. Pass it with `move`: a plain parameter would arrive as a pointer to `const`.
+@derive(Copy)
+@repr(C)
+pub struct Size { pub width: u64, pub height: u64, pub depth: u64 }
+
+/// A plain slice fills two C arguments, its address and its length. Blood 0.0.19 refuses one in an
+/// `@objc` operation, so those take `@ptr` and a length in bytes. This code passes only null for
+/// the optional pointers: a dispatch queue, a destructor block and each `NSError **`.
+pub extern service Metal {
+    fn default_device() -> Option<Owned<Device>> = "MTLCreateSystemDefaultDevice";
+    fn width(surface: Ref<Surface>) -> u64 = "IOSurfaceGetWidth";
+    fn height(surface: Ref<Surface>) -> u64 = "IOSurfaceGetHeight";
+    fn element_size(surface: Ref<Surface>) -> u64 = "IOSurfaceGetBytesPerElement";
+    fn pixel_format(surface: Ref<Surface>) -> u32 = "IOSurfaceGetPixelFormat";
+    /// Copies the bytes when both of the others are null.
+    fn new_data(bytes: [u8], queue: Option<std.ffi.MutPtr<u64>>, destructor: Option<std.ffi.MutPtr<u64>>) -> Option<Owned<Data>> = "dispatch_data_create";
+    @objc_class("NSString")
+    fn text_class() -> Class;
+    @objc("stringWithUTF8String:")
+    fn text(class: Class, name: std.ffi.CStr) -> Option<Ref<Text>>;
+    @objc_class("MTLTextureDescriptor")
+    fn descriptor_class() -> Class;
+    @objc("texture2DDescriptorWithPixelFormat:width:height:mipmapped:")
+    fn describe(class: Class, format: u64, width: u64, height: u64, mipmapped: bool) -> Option<Ref<Descriptor>>;
+    @objc("setUsage:")
+    fn set_usage(descriptor: Ref<Descriptor>, usage: u64);
+    @objc("setStorageMode:")
+    fn set_storage(descriptor: Ref<Descriptor>, mode: u64);
+
+    @objc("newCommandQueueWithMaxCommandBufferCount:")
+    fn new_queue(device: Ref<Device>, most: u64) -> Option<Owned<Queue>>;
+    @objc("newLibraryWithData:error:")
+    fn new_library(device: Ref<Device>, data: Ref<Data>, error: Option<std.ffi.MutPtr<u64>>) -> Option<Owned<Library>>;
+    @objc("newFunctionWithName:")
+    fn new_function(library: Ref<Library>, name: Ref<Text>) -> Option<Owned<Function>>;
+    @objc("newComputePipelineStateWithFunction:error:")
+    fn new_pipeline(device: Ref<Device>, function: Ref<Function>, error: Option<std.ffi.MutPtr<u64>>) -> Option<Owned<Pipeline>>;
+    @objc("maxTotalThreadsPerThreadgroup")
+    fn thread_limit(pipeline: Ref<Pipeline>) -> u64;
+    @objc("newBufferWithBytes:length:options:")
+    fn new_buffer(device: Ref<Device>, @ptr bytes: [u8], length: u64, options: u64) -> Option<Owned<Buffer>>;
+    @objc("newTextureWithDescriptor:iosurface:plane:")
+    fn new_texture(device: Ref<Device>, descriptor: Ref<Descriptor>, surface: Ref<Surface>, plane: u64) -> Option<Owned<Texture>>;
+
+    @objc("commandBuffer")
+    fn commands(queue: Ref<Queue>) -> Option<Ref<Commands>>;
+    @objc("computeCommandEncoder")
+    fn encoder(commands: Ref<Commands>) -> Option<Ref<Encoder>>;
+    @objc("setComputePipelineState:")
+    fn set_pipeline(encoder: Ref<Encoder>, pipeline: Ref<Pipeline>);
+    /// `length` is in bytes, and at most 4096.
+    @objc("setBytes:length:atIndex:")
+    fn set_words(encoder: Ref<Encoder>, @ptr words: [u32], length: u64, index: u64);
+    @objc("setBuffer:offset:atIndex:")
+    fn set_buffer(encoder: Ref<Encoder>, buffer: Ref<Buffer>, offset: u64, index: u64);
+    @objc("setTexture:atIndex:")
+    fn set_texture(encoder: Ref<Encoder>, texture: Ref<Texture>, index: u64);
+    @objc("dispatchThreadgroups:threadsPerThreadgroup:")
+    fn dispatch(encoder: Ref<Encoder>, move groups: Size, move threads: Size);
+    @objc("endEncoding")
+    fn end_encoding(encoder: Ref<Encoder>);
+    @objc("commit")
+    fn commit(commands: Ref<Commands>);
+    @objc("waitUntilCompleted")
+    fn wait(commands: Ref<Commands>);
+    @objc("status")
+    fn status(commands: Ref<Commands>) -> u64;
+}
+
+@derive(Copy)
+@repr(transparent) struct Object { raw: u64 }
+
+/// An open autorelease pool. `drain` it once.
+@repr(transparent) pub linear struct Pool { priv raw: u64 }
+
+/// The Objective-C runtime's own C functions.
+pub extern service Runtime {
+    fn open_pool() -> Pool = "objc_autoreleasePoolPush";
+    priv fn pop(pool: Pool) = "objc_autoreleasePoolPop";
+    priv fn release(object: Object) = "objc_release";
+}
+
+pub fn drain(move pool: Pool) needs { Runtime } {
+    Runtime.pop(pool)
+    let Pool { raw: _ } = pool
+}
+
+/// The result must not outlive `object`.
+pub fn Owned.lend<T>(object: Owned<T>) -> Ref<T> { Ref<T> { raw: object.raw } }
+
+pub fn release<T>(move object: Owned<T>) needs { Runtime } {
+    let Owned { raw } = object
+    Runtime.release(Object { raw })
+}

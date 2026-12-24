@@ -1,0 +1,190 @@
+namespace metal
+
+// Draws a sprite game's frame on the GPU, straight into an IOSurface of 320 by 180 BGRA pixels.
+//
+// The caller lends 12 words of state, zeroed before the first `rp_metal_open` and otherwise left
+// alone. They hold every object that outlives a call. One thread at a time may use a renderer.
+// Each export returns 1, or the code of the `Fault` that stopped it.
+
+// The state. A zero word is empty, and the last two are spare.
+const STATE_WORDS: u64 = 12
+const DEVICE: u64 = 0
+const QUEUE: u64 = 1
+const PIPELINE: u64 = 2
+const ATLAS: u64 = 3
+const TEXTURES: u64 = 4
+/// The IOSurface behind each texture. The texture retains it, so its address stays unique.
+const SURFACES: u64 = 7
+const SURFACE_COUNT: u64 = 3
+
+// From docs/preview-protocol.md. 64 packets take 3232 bytes, inside Metal's 4096 for `setBytes`.
+const COUNT: u64 = 32
+const STAGE: u64 = 36
+const HEADER_WORDS: u64 = 40
+const PACKET_WORDS: u64 = 12
+const MAX_PACKETS: u32 = 64
+
+const ATLAS_BYTES: u64 = 132096
+const WIDTH: u64 = 320
+const HEIGHT: u64 = 180
+/// Together these cover the output exactly.
+const GROUPS: Size = Size { width: 20, height: 15, depth: 1 }
+const THREADS: Size = Size { width: 16, height: 12, depth: 1 }
+
+// The shader's arguments.
+const FRAME_BUFFER: u64 = 0
+const ATLAS_BUFFER: u64 = 1
+const OUTPUT_TEXTURE: u64 = 0
+
+/// `MTLPixelFormatBGRA8Unorm`.
+const BGRA8: u64 = 80
+/// `MTLTextureUsageShaderWrite`.
+const SHADER_WRITE: u64 = 2
+/// `MTLStorageModeShared`, and `MTLResourceStorageModeShared` with the default cache and hazard modes.
+const SHARED: u64 = 0
+/// `MTLCommandBufferStatusCompleted`.
+const COMPLETED: u64 = 4
+
+const SUCCESS: u32 = 1
+
+/// The step that failed. `Input` covers the arguments and a state that is not ready for the call.
+@derive(Copy, Eq)
+pub enum Fault { Input, Device, Queue, Library, Function, Pipeline, Atlas, Surfaces, Texture, Commands, Encoder, Status }
+
+fn Fault.code(f: Fault) -> u32 {
+    match f {
+        .Input => 0, .Device => 2, .Queue => 3, .Library => 4, .Function => 5, .Pipeline => 6,
+        .Atlas => 7, .Surfaces => 8, .Texture => 9, .Commands => 10, .Encoder => 11, .Status => 12,
+    }
+}
+
+/// Takes the bytes of a `.metallib` and of the atlas, and copies both. A failure leaves the state
+/// empty, except that an open renderer refuses a second open and stays as it was.
+@export("rp_metal_open")
+pub fn open(shader: [u8], atlas: [u8], mut state: [u64]) -> u32 {
+    if !can_open(shader, atlas, state) { return Fault.Input.code() }
+    provide { Metal, Runtime } {
+        try { prepare(shader, atlas, mut state)?; SUCCESS } catch {
+            fault => { release_all(mut state); fault.code() }
+        }
+    }
+}
+
+/// Returns once the GPU has drawn `frame` into `surface`, an `IOSurfaceRef`. A renderer keeps up to
+/// three surfaces until it closes. Reject any unsafe packet before submitting work.
+/// The renderer stays usable after a failure.
+@export("rp_metal_draw")
+pub fn draw(mut state: [u64], surface: u64, frame: [u32]) -> u32 {
+    if !is_open(state) || surface == 0 { return Fault.Input.code() }
+    let .Some(words) = used_words(frame) else { return Fault.Input.code() }
+    provide { Metal, Runtime } {
+        try { render(mut state, Ref<Surface> { raw: surface }, frame[..words])?; SUCCESS } catch { fault => fault.code() }
+    }
+}
+
+/// Releases everything and empties the state. Closing an empty state does nothing.
+@export("rp_metal_close")
+pub fn close(mut state: [u64]) -> u32 {
+    if state.len() != STATE_WORDS { return Fault.Input.code() }
+    provide { Runtime } { release_all(mut state) }
+    SUCCESS
+}
+
+fn can_open(shader: [u8], atlas: [u8], state: [u64]) -> bool {
+    if state.len() != STATE_WORDS || shader.len() == 0 || atlas.len() != ATLAS_BYTES { return false }
+    for word in state {
+        if word != 0 { return false }
+    }
+    true
+}
+
+/// `prepare` fills the atlas last, and a failure empties the state.
+fn is_open(state: [u64]) -> bool { state.len() == STATE_WORDS && state[ATLAS] != 0 }
+
+/// The words that the header and its packets take, or `.None` for a frame this renderer cannot draw.
+fn used_words(frame: [u32]) -> Option<u64> {
+    if frame.len() < HEADER_WORDS || frame[COUNT] > MAX_PACKETS || !raster.valid(frame) { return .None }
+    .Some(HEADER_WORDS + frame[COUNT].to_u64() * PACKET_WORDS)
+}
+
+fn prepare(shader: [u8], atlas: [u8], mut state: [u64]) needs { Metal, Runtime } fails { Fault } {
+    let pool = Runtime.open_pool()
+    defer drain(move pool)
+    let .Some(owned) = Metal.default_device() else { fail .Device }
+    store(mut state, DEVICE, move owned)
+    let device: Ref<Device> = stored(state, DEVICE)
+    let .Some(queue) = Metal.new_queue(device, 1) else { fail .Queue }
+    store(mut state, QUEUE, move queue)
+    store(mut state, PIPELINE, move new_pipeline(device, shader)?)
+    if Metal.thread_limit(stored(state, PIPELINE)) < THREADS.width * THREADS.height { fail .Pipeline }
+    let .Some(buffer) = Metal.new_buffer(device, atlas, ATLAS_BYTES, SHARED) else { fail .Atlas }
+    store(mut state, ATLAS, move buffer)
+}
+
+fn new_pipeline(device: Ref<Device>, shader: [u8]) -> Owned<Pipeline> needs { Metal, Runtime } fails { Fault } {
+    let .Some(data) = Metal.new_data(shader, .None, .None) else { fail .Library }
+    defer release(move data)
+    let .Some(library) = Metal.new_library(device, data.lend(), .None) else { fail .Library }
+    defer release(move library)
+    let .Some(name) = Metal.text(Metal.text_class(), c"rend_draw") else { fail .Function }
+    let .Some(function) = Metal.new_function(library.lend(), name) else { fail .Function }
+    defer release(move function)
+    let .Some(pipeline) = Metal.new_pipeline(device, function.lend(), .None) else { fail .Pipeline }
+    pipeline
+}
+
+fn render(mut state: [u64], surface: Ref<Surface>, frame: [u32]) needs { Metal, Runtime } fails { Fault } {
+    let pool = Runtime.open_pool()
+    defer drain(move pool)
+    let texture = texture_for(mut state, surface)?
+    let .Some(commands) = Metal.commands(stored(state, QUEUE)) else { fail .Commands }
+    let .Some(encoder) = Metal.encoder(commands) else { fail .Encoder }
+    Metal.set_pipeline(encoder, stored(state, PIPELINE))
+    Metal.set_words(encoder, frame, frame.len() * 4, FRAME_BUFFER)
+    Metal.set_buffer(encoder, stored(state, ATLAS), 0, ATLAS_BUFFER)
+    Metal.set_texture(encoder, texture, OUTPUT_TEXTURE)
+    Metal.dispatch(encoder, move GROUPS, move THREADS)
+    Metal.end_encoding(encoder)
+    Metal.commit(commands)
+    Metal.wait(commands)
+    if Metal.status(commands) != COMPLETED { fail .Status }
+}
+
+/// The texture over `surface`, made the first time the surface is seen.
+fn texture_for(mut state: [u64], surface: Ref<Surface>) -> Ref<Texture> needs { Metal } fails { Fault } {
+    for i in 0..SURFACE_COUNT {
+        if state[SURFACES + i] == 0 {
+            let texture = new_texture(stored(state, DEVICE), surface)?
+            store(mut state, TEXTURES + i, move texture)
+            state[SURFACES + i] = surface.raw
+        }
+        if state[SURFACES + i] == surface.raw { return stored(state, TEXTURES + i) }
+    }
+    fail .Surfaces
+}
+
+fn new_texture(device: Ref<Device>, surface: Ref<Surface>) -> Owned<Texture> needs { Metal } fails { Fault } {
+    // Check the host's allocation before making a texture over it. The four-character code is 'BGRA'.
+    if Metal.width(surface) != WIDTH || Metal.height(surface) != HEIGHT ||
+        Metal.element_size(surface) != 4 || Metal.pixel_format(surface) != 0x42475241 { fail .Texture }
+    let .Some(descriptor) = Metal.describe(Metal.descriptor_class(), BGRA8, WIDTH, HEIGHT, false) else { fail .Texture }
+    Metal.set_usage(descriptor, SHADER_WRITE)
+    Metal.set_storage(descriptor, SHARED)
+    let .Some(texture) = Metal.new_texture(device, descriptor, surface, 0) else { fail .Texture }
+    texture
+}
+
+/// Hands `object` to the state, which `release_all` empties.
+fn store<T>(mut state: [u64], slot: u64, move object: Owned<T>) {
+    let Owned { raw } = object
+    state[slot] = raw
+}
+
+/// The caller names the type that `store` put in this slot.
+fn stored<T>(state: [u64], slot: u64) -> Ref<T> { Ref<T> { raw: state[slot] } }
+
+/// The newest objects go first and the device last. `objc_release` ignores an empty slot.
+fn release_all(mut state: [u64]) needs { Runtime } {
+    for i in 0..SURFACES { Runtime.release(Object { raw: state[SURFACES - 1 - i] }) }
+    for word in mut state { word = 0 }
+}

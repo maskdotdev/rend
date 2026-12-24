@@ -1,0 +1,26 @@
+// Build it with `blood build metal.open --release --emit staticlib --rt-prefix gpu -o gpu.a`.
+// The host links Metal, Foundation, CoreGraphics, IOSurface and the Objective-C runtime.
+// Blood refuses to build a static library from a package that names the frameworks itself.
+Package {
+    name: "metal"
+    caps: []
+    deps: [Dep { name: "raster" }]
+    entry: "metal.open"
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "rp_metal_open", "rp_metal_draw", "rp_metal_close",
+            "MTLCreateSystemDefaultDevice", "dispatch_data_create", "maxTotalThreadsPerThreadgroup",
+            "IOSurfaceGetWidth", "IOSurfaceGetHeight", "IOSurfaceGetPixelFormat", "IOSurfaceGetBytesPerElement",
+            "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_release",
+            "NSString", "stringWithUTF8String:", "MTLTextureDescriptor",
+            "texture2DDescriptorWithPixelFormat:width:height:mipmapped:", "setUsage:", "setStorageMode:",
+            "newCommandQueueWithMaxCommandBufferCount:", "newLibraryWithData:error:", "newFunctionWithName:",
+            "newComputePipelineStateWithFunction:error:", "newBufferWithBytes:length:options:",
+            "newTextureWithDescriptor:iosurface:plane:",
+            "commandBuffer", "computeCommandEncoder", "setComputePipelineState:", "setBytes:length:atIndex:",
+            "setBuffer:offset:atIndex:", "setTexture:atIndex:", "dispatchThreadgroups:threadsPerThreadgroup:",
+            "endEncoding", "commit", "waitUntilCompleted", "status",
+        ]
+    }
+}

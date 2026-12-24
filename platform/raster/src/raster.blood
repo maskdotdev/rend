@@ -56,7 +56,8 @@ fn render_rows(frame: [u32], palette: [u32], texels: [u8], first_row: u32, mut d
     true
 }
 
-fn valid(frame: [u32]) -> bool {
+/// A complete frame on the 320 × 180 grid. Both the CPU and the Metal shader use this contract.
+pub fn valid(frame: [u32]) -> bool {
     if frame.len() < HEADER_WORDS { return false }
     let count = frame[COUNT]
     if count == 0 || count > MAX_PACKETS { return false }

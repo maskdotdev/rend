@@ -1,0 +1,89 @@
+namespace metal
+
+// The checks that run before any Metal call. Drawing needs a GPU and an IOSurface.
+
+fn frame_of(count: u32, words: u64) -> Vec<u32> {
+    let frame: Vec<u32> = []
+    for _ in 0..words { frame.push(0) }
+    for i in 0..((words - HEADER_WORDS) / PACKET_WORDS) {
+        let at = HEADER_WORDS + i * PACKET_WORDS
+        frame[at + 1] = 4096
+        frame[at + 2] = 4096
+        frame[at + 3] = 3
+        frame[at + 4] = 3
+    }
+    frame[COUNT] = count
+    frame[STAGE] = 960
+    frame[STAGE + 1] = 540
+    frame
+}
+
+test "a frame sends its header and packets but no spare words" {
+    assert used_words(frame_of(1, 52)) == .Some(52)
+    assert used_words(frame_of(1, 60)) == .Some(52)
+    assert used_words(frame_of(64, 808)) == .Some(808)
+}
+
+test "a frame needs 1 to 64 whole packets" {
+    assert used_words(frame_of(0, 808)) == .None
+    assert used_words(frame_of(65, 820)) == .None
+    assert used_words(frame_of(0xffffffff, 820)) == .None
+    assert used_words(frame_of(2, 63)) == .None
+    let empty: Vec<u32> = []
+    assert used_words(empty) == .None
+    assert used_words(frame_of(1, 52)[..39]) == .None
+}
+
+test "a bad final packet cannot reach the GPU" {
+    let frame = frame_of(64, 808)
+    let last: u64 = 808 - PACKET_WORDS
+    frame[last] = 1
+    frame[last + 7] = 1
+    frame[last + 8] = 1
+    assert used_words(frame) == .Some(808)
+    frame[last + 5] = 512
+    assert used_words(frame) == .None
+    frame[last + 5] = 0
+    frame[last + 7] = 0
+    assert used_words(frame) == .None
+    // The shader divides by the number of output pixels per source texel.
+    frame[last + 7] = 2
+    assert used_words(frame) == .None
+    frame[last + 7] = 1
+    frame[last + 3] = 4
+    assert used_words(frame) == .None
+}
+
+test "a frame needs the 960 by 540 stage" {
+    let narrow = frame_of(1, 52)
+    narrow[STAGE] = 959
+    assert used_words(narrow) == .None
+    let short = frame_of(1, 52)
+    short[STAGE + 1] = 541
+    assert used_words(short) == .None
+}
+
+test "open needs an empty state, a shader and a whole atlas" {
+    let shader: [u8; 1] = [1]
+    let atlas: [u8; 132096] = [0; 132096]
+    let state: [u64; 12] = [0; 12]
+    assert can_open(shader, atlas, state)
+    assert !can_open(shader[..0], atlas, state)
+    assert !can_open(shader, atlas[1..], state)
+    assert !can_open(shader, atlas, state[1..])
+    state[DEVICE] = 1
+    assert !can_open(shader, atlas, state)
+    state[DEVICE] = 0
+    state[SURFACES] = 1
+    assert !can_open(shader, atlas, state)
+}
+
+test "draw needs a state that finished opening" {
+    let state: [u64; 12] = [0; 12]
+    assert !is_open(state)
+    state[DEVICE] = 1
+    assert !is_open(state)
+    state[ATLAS] = 1
+    assert is_open(state)
+    assert !is_open(state[..11])
+}
