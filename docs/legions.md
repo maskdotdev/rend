@@ -21,6 +21,7 @@ The first command opens the native player on macOS and the web player elsewhere.
 | --- | --- |
 | Space | Begin, pause or resume. Press **.** to step one tick while paused. |
 | V or right-click | Zoom 3× at the pointer. Use the arrow keys to pan. Click the small map to jump to a formation. |
+| T | Follow the living fighter nearest the pointer. The **Track** button follows the fighter nearest the center. Press **T** again to return. |
 | H | Hide or restore the controls in combat. A click with them hidden only reveals the controls. |
 | 1, 2, 3 and click | Rally heals defenders. Firestorm breaks phase armor. Frost freezes invaders and doubles damage against them. |
 | D | Watch the commander with a roaming camera from the opening screen. This is also the **Watch demo** button. |
@@ -30,6 +31,8 @@ The first command opens the native player on macOS and the web player elsewhere.
 | F | Request extra frames on a fast display. The simulation always advances at 60 ticks per second. |
 
 Moving the camera in the demo ends its automatic tour. The commander keeps fighting. **H** leaves the tour running. When you take over a replay, the camera can be anywhere. Blood converts the pointer to world coordinates before it records your cast.
+
+Try **T** on an archer. The outline marks your fighter, the bar shows health and a dotted path leads to the target during a swing. Pause and tap **.** to see the attack develop. The number at the top matches the zero-based ID in the agent's roster. A fallen fighter leaves a marker until reinforcements take that slot. Rewinding follows the same slot back in time. Pan, zoom or use the map to leave tracking.
 
 Build both offline players on a Mac with `./rend siege --legion build --target both`. Look under `.rend/siege/legion/` for `Emberfall Legions.app` and `Emberfall Legions.html`. These builds use the same [dependencies and local artwork](milestone-9.md#build-once-and-play-offline) as the original. The Mac app is ad hoc signed for local use. The single HTML file needs no server or network. Opening both starts two independent copies.
 
@@ -104,6 +107,7 @@ Use `{"op":"observe","fighters":true}` when you need all 10,000 records. Ordinar
 - **Crowds.** The two teams share 32,256 bytes of temporary grid storage. Each cell holds density and a rotating target. Every fighter acts each tick. One sixth reconsider their heading. Target selection samples nearby representatives and, for ranged units, a corridor ahead. It does not scan every possible opponent.
 - **Terrain.** A 1,536 × 864 RGBA background alone costs 5.06 MiB. The [packer](../examples/siege/terrain.mjs) gives each 16 × 16 tile 16 local RGB colors and four bits per pixel, for 912,384 bytes total. Alpha is constant on the terrain. [Blood](../examples/siege/src/terrain.blood) restores neighboring color and index differences once at launch. Each frame it expands the visible tiles directly into the current display surface. This background is the only lossy part of packing. The [independent reader](../tests/siege/art.mjs) checks the entire foreground against the source and measures terrain error.
 - **Lighting.** The [software shader](../examples/siege/src/light.blood) lights 16 palette entries per tile for moving clouds, the setting sun, moonlight and spells. [Refraction](../examples/siege/src/impact.blood) visits the outside of a shockwave first, so it can read the original pixels nearer the center. Both effects run in Blood with no lighting texture or previous-frame buffer.
+- **Gate.** The [crystal](../examples/siege/src/ward.blood) and the arch above it fade with gate health. The crystal is drawn in the perspective of the gate, so its light stays on the wood when the camera moves.
 - **Fighters.** One set of small poses serves the whole field. At 3× the renderer uses 30 full poses and [tints them as it composites](../engine/src/paint.blood). [Spell circles](../examples/siege/src/seal.blood) come from the same radii the combat code uses. Rewinding reproduces the lighting, sparks, flags and impact waves from the tick.
 - **Presentation.** A single 1,536 × 864 surface is 5.0625 MiB. The Mac borrows a released surface or grows the pool up to five. It keeps the front surface untouched. The browser writes to a canvas. AppKit, the compositor, runtime, stack and browser each have costs outside the session. An art or session byte count is never the whole process footprint.
 

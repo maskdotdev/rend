@@ -1,0 +1,70 @@
+namespace siege
+
+test "a spectator can follow a fighter, return to the same view and keep the exact battle" {
+    let original = session(934)
+    assert session_input(KEY_TRACK, 400, 300, mut original) == 0
+    let s = legion_world(1234)
+    assert session_input(KEY_TRACK, 400, 300, mut s) == 2
+    assert session_input(KEY_AGENT, 0, 0, mut s) == 1
+    let other = s.clone()
+    assert session_input(KEY_TRACK, STAGE_W, 300, mut s) == 0
+    assert session_input(KEY_TRACK, 500, STAGE_H, mut s) == 0
+    assert s == other
+    for i in [0u64, 174, 3999, 4000, 9999] {
+        let pos = s[soldier(i)]
+        assert session_input(KEY_TRACK, lx(pos).to_u32(), ly(pos).to_u32(), mut s) == 1
+        assert s[TRACKED] == i.to_u32() + 1
+        let cam = camera(s)
+        assert cam.scale == 3 && cam.left == std.num.clamp(lx(pos) - 256, 0, 1024)
+        assert cam.top == std.num.clamp(ly(pos) - 144, 72, 484)
+        assert session_input(KEY_TRACK, 0, 0, mut s) == 1 && s == other
+    }
+    assert session_input(KEY_PRESS, 1087, 50, mut s) == 1
+    let chosen = s[TRACKED]
+    assert chosen != 0 && s[SESSION_AUTO] == 1
+    assert advance_session(160, 0, 0, 0, mut s) == 1
+    assert s[TRACKED] == chosen
+    assert advance_session(160, 0, 0, 0, mut other) == 1
+    assert session_input(KEY_PRESS, 997, 51, mut s) == 1 && s == other
+}
+
+test "pan, zoom and map clicks release a tracked fighter without taking command" {
+    let s = legion_world(345)
+    assert session_input(KEY_DEMO, 0, 0, mut s) == 1
+    assert session_input(KEY_TRACK, 380, 315, mut s) == 1
+    assert s[DIRECTED] == 0 && s[SESSION_AUTO] == 1
+    let view = camera(s)
+    assert session_input(KEY_EAST, 0, 0, mut s) == 1
+    assert !tracking(s) && camera(s).left == std.num.min(view.left + 80, 1024)
+    let prior = camera(s)
+    assert session_input(KEY_TRACK, 640, 300, mut s) == 1
+    assert session_input(KEY_TRACK, 640, 300, mut s) == 1 && camera(s) == prior
+    assert session_input(KEY_TRACK, 960, 420, mut s) == 1
+    assert session_input(KEY_ZOOM, 0, 0, mut s) == 1
+    assert !tracking(s) && camera(s).scale == 1
+    assert session_input(KEY_TRACK, 960, 420, mut s) == 1
+    assert session_input(KEY_PRESS, 500, 52, mut s) == 1 && !tracking(s)
+    assert s[SESSION_AUTO] == 1 && s[SESSION_CASTS] == 0
+    s[TRACKED] = LEGION_SIZE.to_u32() + 1
+    assert !session_valid(s) && !tracking(s)
+}
+
+@tag("campaign")
+test "a rewind keeps the selected fighter and cannot restart a cached camera tour" {
+    let s = legion_world(1234)
+    let cache = Vec.with_capacity<u32>(LEGION_WORDS * 11)
+    for _ in 0..LEGION_WORDS * 11 { cache.push(0) }
+    assert cached_input(KEY_DEMO, 0, 0, mut s, mut cache) == 1
+    assert cached_play(450, mut s, mut cache) == 1
+    assert cache[DIRECTED] == 1
+    assert cached_input(KEY_TRACK, 685, 322, mut s, mut cache) == 1
+    let selected = s[TRACKED]
+    assert selected == 1302
+    assert cached_play(155, mut s, mut cache) == 1
+    let cold = s.clone()
+    assert session_input(KEY_REWIND, 0, 0, mut cold) == 1
+    assert cached_input(KEY_REWIND, 0, 0, mut s, mut cache) == 1
+    assert s[TICK] == 305 && s[DIRECTED] == 0 && s[TRACKED] == selected
+    assert s == cold
+    assert session_input(KEY_RESET, 0, 0, mut s) == 1 && !tracking(s)
+}

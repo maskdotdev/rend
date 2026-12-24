@@ -36,6 +36,7 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
         let aiming = !clean && aim_shown(s, mode, selected, aim_x, aim_y)
         draw_legions(s, art, aiming, selected, aim_x, aim_y, mut pixels[first..end])
         if clean { return 1 }
+        if tracking(s) && s[PHASE] == 0 { trace_fighter(s, art, cam, s[TRACKED].to_u64() - 1, mut pixels) }
     } else {
         draw_armies(s, art, mode, selected, aim_x, aim_y, mut pixels)
     }
@@ -88,6 +89,10 @@ fn gate_percent(hp: u32) -> u32 {
 
 priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
     panel(art, 0, 1440, STAGE_W, 112, 0, 0, mut dst)
+    if tracking(s) && s[PHASE] == 0 {
+        panel(art, 0, 1024, 192, 60, 936, 21, mut dst)
+        number(art, s[TRACKED] - 1, 1104, 35, 916, mut dst)
+    }
     let hp = s[GATE]
     number(art, gate_percent(hp), 341, 21, 916, mut dst)
     panel(art, 1140, 916, 18, 32, 341, 21, mut dst)

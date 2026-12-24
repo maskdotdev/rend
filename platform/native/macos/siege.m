@@ -33,7 +33,7 @@ enum {
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
 };
-enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD }; // 1 to 3 select a power.
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND, ZOOM, WEST, EAST, NORTH, SOUTH, DEMO, HUD, TRACK }; // 1 to 3 select a power.
 
 typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
 
@@ -371,6 +371,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     if (letter > 127) { // Match the web player's physical shortcuts on non-Latin layouts.
         switch (event.keyCode) {
         case kVK_ANSI_A: letter = 'a'; break;
+        case kVK_ANSI_T: letter = 't'; break;
         case kVK_ANSI_V: letter = 'v'; break;
         case kVK_ANSI_H: letter = 'h'; break;
         case kVK_ANSI_D: letter = 'd'; break;
@@ -396,10 +397,12 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 #ifdef SIEGE_LEGION
     case 'h': press(HUD); break;
     case 'd': press(DEMO); break;
-    case 'v':
-        if (aim.x < WIDTH && aim.y < HEIGHT) act(ZOOM, aim);
-        else press(ZOOM);
+    case 't': case 'v': {
+        const uint32_t action = letter == 't' ? TRACK : ZOOM;
+        if (aim.x < WIDTH && aim.y < HEIGHT) act(action, aim);
+        else press(action);
         break;
+    }
 #endif
     case 'f':
         if (!closed && !PROVING) {
@@ -579,7 +582,7 @@ static bool recorded(void) {
     if (full_battle) return !halfway && (t == 0 || t == 600 || t == 1800 || t == 3600);
     if (halfway) return t == 60;
 #ifdef SIEGE_LEGION
-    if (!tape_words && t == 120) return true;
+    if (!tape_words && (t == 120 || t == 240)) return true;
 #endif
     return t == 0 || t == 60 || t == 300;
 }
@@ -687,6 +690,8 @@ static void prove(void) {
         input(ZOOM, (Spot){0, 0});
         cast(1, 594, 390);
         break;
+    case 200: input(TRACK, (Spot){681, 382}); break;
+    case 260: input(TRACK, (Spot){0, 0}); break;
 #else
     case 60: cast(3, 850, 500); break;
     case 180: cast(1, 594, 390); break;

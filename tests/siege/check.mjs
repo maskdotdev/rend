@@ -196,7 +196,7 @@ if (values.live) {
   const mac = JSON.parse(readFileSync(join(dir, "proof.json")))
   assert.equal(mac.ticks, 300)
   assert.equal(mac.frames_committed, 301)
-  assert.deepEqual(mac.captured_ticks, legion ? [0, 60, 120, 300] : [0, 60, 300])
+  assert.deepEqual(mac.captured_ticks, legion ? [0, 60, 120, 240, 300] : [0, 60, 300])
   const frames = macFrames(dir, mac.captured_ticks)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
   const field = join(files.native, "Contents/Resources/field.rpk")

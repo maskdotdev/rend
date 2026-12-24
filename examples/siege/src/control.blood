@@ -104,7 +104,7 @@ priv fn user_input(kind: u32, x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32
 
 priv fn session_valid(s: [u32]) -> bool {
     valid_battle(s) && s[TICK] <= DURATION && s[PHASE] <= 2
-        && (!is_legion(s) || s[HIDDEN] <= 1)
+        && (!is_legion(s) || (s[HIDDEN] <= 1 && s[TRACKED].to_u64() <= LEGION_SIZE))
         && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
         && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
         && watch_valid(s)
@@ -116,8 +116,10 @@ priv fn session_press(x: u32, y: u32, mut s: [u32], cache: [u32]) -> u32 {
         if !ready && s[PHASE] == 0 && !is_watching(s) && in_box(x, y, MAP_LEFT, MAP_TOP, MAP_WIDTH, MAP_HEIGHT) {
             return map_focus(x, y, mut s)
         }
-        if (ready && in_box(x, y, 1000, 768, 192, 60)) || (!ready && in_box(x, y, 936, 21, 192, 60)) {
-            return camera_input(KEY_ZOOM, 0, 0, mut s)
+        if ready && in_box(x, y, 1000, 768, 192, 60) { return camera_input(KEY_ZOOM, 0, 0, mut s) }
+        if !ready && in_box(x, y, 936, 21, 192, 60) {
+            let button = if tracking(s) || x >= 1032 { KEY_TRACK } else { KEY_ZOOM }
+            return camera_input(button, 0, 0, mut s)
         }
     }
     if s[SESSION_MODE] == 0 {
@@ -193,6 +195,7 @@ priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 /// the log is not one this battle could have written.
 priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     let focus = if is_legion(s) { s[CAMERA] } else { 0 }
+    let tracked = if is_legion(s) { s[TRACKED] } else { 0 }
     let hidden = field_only(s)
     let now = s[TICK]
     let until = now - std.num.min(now, REWIND_TICKS)
@@ -226,6 +229,10 @@ priv fn session_rewind(mut s: [u32], cache: [u32]) -> u32 {
     s[SESSION_MODE] = 2
     s[SESSION_SPELL] = spell
     if is_legion(s) {
+        // A checkpoint may have belonged to a camera tour or a different
+        // spectator. Keep the current manual view on the new branch.
+        s[DIRECTED] = 0
+        s[TRACKED] = tracked
         s[CAMERA] = focus
         s[HIDDEN] = if hidden { 1 } else { 0 }
     }

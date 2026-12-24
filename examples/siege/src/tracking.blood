@@ -1,0 +1,159 @@
+namespace siege
+
+// Store one roster number. Its position, health, target and eventual
+// replacement are already in the battle. Zero restores the previous view.
+const TRACKED: u64 = CAMERA + 3
+const KEY_TRACK: u32 = 17
+priv const OUTLINE: u32 = 0xff101010
+
+fn tracking(s: [u32]) -> bool {
+    is_legion(s) && s[TRACKED] != 0 && s[TRACKED].to_u64() <= LEGION_SIZE
+}
+
+fn track_input(x: u32, y: u32, mut s: [u32]) -> u32 {
+    if !is_legion(s) || x >= STAGE_W || y >= STAGE_H { return 0 }
+    if s[PHASE] != 0 || s[SESSION_MODE] == 0 { return 2 }
+    if tracking(s) {
+        s[TRACKED] = 0
+        return 1
+    }
+    // The HUD button follows the centre. The keyboard selects at the
+    // pointer. Screen-space distances include the visible subpixel motion.
+    let cam = camera(s)
+    let centre = (x == 0 && y == 0) || (!field_only(s) && (y < 112 || y >= 734))
+    let px = if centre { 768 } else { x.to_i32() }
+    let py = if centre { 432 } else { y.to_i32() }
+    let best: i32 = 0x7fffffff
+    let chosen: u32 = 0
+    for i in 0..LEGION_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let (cx, cy) = cam.place(s[u])
+        let dx = cx - px
+        let dy = cy - py
+        let d = dx * dx + dy * dy
+        if d < best { best = d; chosen = i.to_u32() + 1 }
+    }
+    if chosen == 0 { return 2 }
+    s[TRACKED] = chosen
+    1
+}
+
+fn trace_fighter(s: [u32], art: [u32], cam: Camera, i: u64, mut view: [u32]) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let order = s[u + 2]
+    let hp = lhp(body)
+    let (x, cy) = cam.place(s[u])
+    let y = cy + 14
+    let kind = lkind(body)
+    if kind >= CLASS_HEALTH.len() { return }
+    let blue = i < LEGION_GUARDS
+    let team = army_color(art, if blue { 1 } else { 5 })
+    let foe = army_color(art, if blue { 5 } else { 1 })
+
+    // Dim a feathered patch behind this fighter. Draw the live pose
+    // last, even when a closer rank or a spell would cover it completely.
+    if hp > 0 {
+        spotlight(x, cy, mut view)
+        let swing = lswing(order)
+        let lean = army_lunge(kind, swing)
+        let dx = x - 16 + (if blue { lean } else { -lean })
+        let frozen = !blue && ltime(body) > 0
+        let dy = cy - 16 - stride_rise(s, i, order, frozen)
+        let frame = kind.to_u32() * 5 + fighter_pose(kind, swing)
+        let edge = army_color(art, 0)
+        for step in [-1i32, 1] {
+            pose_rows(art, frame, dx + step, dy, edge, mut view)
+            pose_rows(art, frame, dx, dy + step, edge, mut view)
+        }
+        pose_rows(art, frame, dx, dy, army_dim(team, if frozen { 120 } else { 20 }), mut view)
+    }
+
+    // The fallen marker dims as the return timer drains, down to a visible floor.
+    let ink: u32 = if hp == 0 { army_color(art, 5) } else { team }
+    let level: u32 = if hp == 0 { 72 + std.num.min((body >> 8) & 255, 144) } else { 96 }
+
+    // Broken ground ellipse. Its far side stays open behind a living fighter's legs.
+    for n in 0..24u32 {
+        let (ax, ay) = polar(n * 16, 22)
+        let (bx, by) = polar((n * 16 + 16) % 384, 22)
+        if hp > 0 && ay < 0 && battle_abs(ax) < 16 { continue }
+        tracer(mut view, x + ax, y + ay / 3, x + bx, y + by / 3, ink, level)
+    }
+    if hp == 0 {
+        for dx in [-12i32, 12] {
+            for dy in [-4i32, 4] { tracer(mut view, x + dx, y + dy, x, y, ink, level) }
+        }
+        return
+    }
+
+    mark_target(s, art, cam, order, x, y, foe, mut view)
+    brackets(x, y, army_color(art, 0), mut view)
+
+    // Any living fighter keeps at least one lit pixel of health.
+    let fill = std.num.clamp(hp * 40 / CLASS_HEALTH[kind], 1, 40)
+    let _ = rend.wash(mut view, STAGE_W, x - 21, y - 47, 42, 6, OUTLINE)
+    let _ = rend.wash(mut view, STAGE_W, x - 20, y - 46, fill, 4, team)
+}
+
+priv fn spotlight(x: i32, cy: i32, mut view: [u32]) {
+    for row in std.num.max(0i32, cy - 40)..std.num.min(864i32, cy + 40) {
+        for col in std.num.max(0i32, x - 40)..std.num.min(1536i32, x + 40) {
+            let dim = light_pool(col - x, row - cy, 40).to_u32()
+            let gain = 256 - dim * 3 / 4
+            let at = (row * 1536 + col).to_u64()
+            view[at] = 0xff000000 | light_ink(view[at], gain)
+        }
+    }
+}
+
+priv fn mark_target(s: [u32], art: [u32], cam: Camera, order: u32, x: i32, y: i32, foe: u32, mut view: [u32]) {
+    let swing = lswing(order)
+    let target = order & 16383
+    let live = target == LEGION_GATE ||
+        (target < LEGION_GATE && lhp(s[soldier(target.to_u64()) + 1]) > 0)
+    if swing == 0 || !live { return }
+    let (tx, target_y) = if target < LEGION_GATE {
+        cam.place(s[soldier(target.to_u64())])
+    } else {
+        cam.screen(102, 394)
+    }
+    let ty = target_y + 14
+    // Flecks run chest to chest, 2 px a tick, starting outside the brackets.
+    // They brighten as the windup counts down to the strike.
+    let dx = tx - x
+    let dy = ty - y
+    let reach = std.num.max(std.num.max(battle_abs(dx), battle_abs(dy)), 1)
+    let phase = (s[TICK] % 8).to_i32() * 2
+    for n in 0..std.num.max((reach - 22 - phase) / 16, 0) {
+        let d = 34 + phase + n * 16
+        tracer(mut view, x + dx * d / reach, y - 13 + dy * d / reach,
+            x + dx * (d - 6) / reach, y - 13 + dy * (d - 6) / reach, army_color(art, 0), 240 - swing * 4)
+    }
+    // The pointer sits on the target's far side, clear of the followed fighter.
+    let out: i32 = if ty > y { 1 } else { -1 }
+    let tip = if ty > y { ty + 5 } else { ty - 33 }
+    for row in 0..7i32 {
+        let _ = rend.wash(mut view, STAGE_W, tx - row, tip + out * row, (row * 2 + 1).to_u32(), 1, OUTLINE)
+        if row == 0 || row == 6 { continue }
+        let _ = rend.wash(mut view, STAGE_W, tx - row + 1, tip + out * row, (row * 2 - 1).to_u32(), 1, foe)
+    }
+}
+
+priv fn brackets(x: i32, y: i32, gold: u32, mut view: [u32]) {
+    // A 50 px square of corners clears the 32 px sprite even at full reach.
+    for pad in [1i32, 0] {
+        let edge = if pad == 1 { OUTLINE } else { gold }
+        let long = (10 + pad * 2).to_u32()
+        let thin = (2 + pad * 2).to_u32()
+        for left in [x - 25, x + 15] {
+            for top in [y - 38, y + 2] {
+                let side = if left < x { left } else { left + 8 }
+                let rim = if top < y { top } else { top + 8 }
+                let _ = rend.wash(mut view, STAGE_W, left - pad, rim - pad, long, thin, edge)
+                let _ = rend.wash(mut view, STAGE_W, side - pad, top - pad, thin, long, edge)
+            }
+        }
+    }
+}

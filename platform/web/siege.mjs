@@ -30,7 +30,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     siege_reset: 3, siege_prepare: 3, siege_tick: 5, siege_draw: 10, siege_between: 8, siege_event: 7, blood_alloc: 2, blood_free: 2,
   };
 
-  const CLICK = 0, PAUSE = 6, ZOOM = 10, DEMO = 15, HUD = 16;
+  const CLICK = 0, PAUSE = 6, ZOOM = 10, DEMO = 15, HUD = 16, TRACK = 17;
   const KEYS = new Map([
     ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
     [" ", 4], ["enter", 4], ["p", 4],
@@ -38,6 +38,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   ]);
   if (legion) {
     KEYS.set("v", ZOOM);
+    KEYS.set("t", TRACK);
     KEYS.set("h", HUD);
     KEYS.set("d", DEMO);
     ["arrowleft", "arrowright", "arrowup", "arrowdown"].forEach((key, i) => KEYS.set(key, 11 + i));
@@ -295,8 +296,8 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
       if (kind === undefined) return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
       event.preventDefault();
-      if (event.repeat && (kind <= ZOOM || kind === HUD || kind === DEMO)) return;
-      if (kind === ZOOM && aimX !== OFFSTAGE) send(kind, aimX, aimY);
+      if (event.repeat && (kind <= ZOOM || kind >= DEMO)) return;
+      if ((kind === ZOOM || kind === TRACK) && aimX !== OFFSTAGE) send(kind, aimX, aimY);
       else send(kind);
     });
 

@@ -108,9 +108,7 @@ priv fn legion_ranks(s: [u32], art: [u32], mut view: [u32]) {
             let pose: u32 = if swing == 0 { 0 } else if swing > 10 { 1 } else { 2 }
             let sprite = SMALL + style * 18 + kind * 3 + pose
             let opacity = if lhp(body) == 0 { lhit(body) * 20 } else { 255 }
-            let moving = (order & 0x7ff80000) != LEGION_STILL
-            let step = ((s[TICK] + i.to_u32() * 13) / 8) & 1
-            let rise = if frozen || !moving || s[SESSION_MODE] == 0 { 0 } else { step.to_i32() }
+            let rise = stride_rise(s, i, order, frozen)
             let (px, _) = cam.place(s[u])
             let x = px - 16
             let y = row.to_i32() - 32 - rise
@@ -229,4 +227,11 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
         }
         army_wash(mut view, px - 1, py, 3, 1, army_color(art, 3))
     }
+}
+
+@inline
+fn stride_rise(s: [u32], i: u64, order: u32, frozen: bool) -> i32 {
+    let moving = (order & 0x7ff80000) != LEGION_STILL
+    let step = ((s[TICK] + i.to_u32() * 13) / 8) & 1
+    if frozen || !moving || s[SESSION_MODE] == 0 { 0 } else { step.to_i32() }
 }

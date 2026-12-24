@@ -159,7 +159,13 @@ export function paintInterface(c, images, sprite, legion = false) {
     }
     plate(628, 9, 280, 91)
     label(legion ? "HOLD EMBERFALL" : "HOLD THE GATE", 768, 31, 16, gold, "center", "body", 2)
-    if (legion) zoom(936, 21)
+    if (legion) place(936, 21, () => {
+      plate(0, 0, 192, 60, "#21304b")
+      key("V", 26, 30, 22)
+      label("Zoom", 64, 31, 17)
+      key("T", 112, 30, 22)
+      label("Track", 152, 31, 17)
+    })
     plate(1153, 13, 277, 79, "#492726")
     art("skull", 1197, 51, 53)
     label("SLAIN", 1235, 53, 16, red, "left", "body", 1.3)
@@ -219,6 +225,13 @@ export function paintInterface(c, images, sprite, legion = false) {
       label(caption, 73, 26, 16, blue, "center", "body", 1.3)
     })
   }
+  // The Legion spell circles are drawn in Blood. Use the vacant corner
+  // of their strip for the selected fighter's number.
+  if (legion) place(0, 1024, () => {
+    plate(0, 0, 192, 60, "#105366")
+    key("T", 28, 30, 24)
+    label("ID", 60, 31, 17, blue)
+  })
   const outcomes = [
     ["Battle paused", "Space to resume   ·   Period to step one tick", "#273344"],
     ["Emberfall stands", "You held the gate for a full minute", "#13564b"],

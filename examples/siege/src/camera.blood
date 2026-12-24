@@ -13,7 +13,12 @@ const KEY_SOUTH: u32 = 14
 struct Camera { left: i32 = 0, top: i32 = 0, scale: i32 = 1 }
 
 fn camera(s: [u32]) -> Camera {
-    if !is_legion(s) || s[CAMERA] == 0 { return Camera {} }
+    if !is_legion(s) { return Camera {} }
+    if tracking(s) {
+        let pos = s[soldier(s[TRACKED].to_u64() - 1)]
+        return Camera { left: std.num.clamp(lx(pos) - 256, 0, 1024), top: std.num.clamp(ly(pos) - 144, 72, 484), scale: 3 }
+    }
+    if s[CAMERA] == 0 { return Camera {} }
     let x = (s[CAMERA] & 65535).to_i32()
     let y = (s[CAMERA] >> 16).to_i32()
     Camera { left: x - 256, top: y - 144, scale: 3 }
@@ -38,6 +43,7 @@ fn Camera.field(cam: Camera, x: u32, y: u32) -> (u32, u32) {
 }
 
 fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if kind == KEY_TRACK { return track_input(x, y, mut s) }
     if !is_legion(s) || kind < KEY_ZOOM || kind > KEY_SOUTH { return 0 }
     if kind != KEY_ZOOM && (x != 0 || y != 0) { return 0 }
     if kind == KEY_ZOOM && (x >= STAGE_W || y >= STAGE_H) { return 0 }
@@ -45,7 +51,8 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     let cx: i32 = 768
     let cy: i32 = 432
     if kind == KEY_ZOOM {
-        if s[CAMERA] != 0 {
+        if s[CAMERA] != 0 || tracking(s) {
+            s[TRACKED] = 0
             s[CAMERA] = 0
             return 1
         }
@@ -54,9 +61,10 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
             cy = y.to_i32()
         }
     } else {
-        if s[CAMERA] == 0 { return 2 }
-        cx = (s[CAMERA] & 65535).to_i32()
-        cy = (s[CAMERA] >> 16).to_i32()
+        let cam = camera(s)
+        if cam.scale == 1 { return 2 }
+        cx = cam.left + 256
+        cy = cam.top + 144
         if kind == KEY_WEST { cx -= 80 }
         if kind == KEY_EAST { cx += 80 }
         if kind == KEY_NORTH { cy -= 48 }
@@ -67,7 +75,8 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
 
 fn focus_on(cx: i32, cy: i32, mut s: [u32]) -> u32 {
     let at = std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
-    if at == s[CAMERA] { return 2 }
+    if at == s[CAMERA] && !tracking(s) { return 2 }
+    s[TRACKED] = 0
     s[CAMERA] = at
     1
 }
@@ -193,6 +202,7 @@ fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {
     if !is_legion(s) || x != 0 || y != 0 { return 0 }
     if s[SESSION_MODE] != 0 || s[PHASE] != 0 || is_watching(s) { return 2 }
     s[DIRECTED] = 1
+    s[TRACKED] = 0
     s[CAMERA] = 0
     s[SESSION_AUTO] = 1
     s[SESSION_MODE] = 1
