@@ -49,30 +49,50 @@ priv fn grand_scout(s: [u32], other: [u32], guard: bool, mask: u32, mut sight: S
     }
 }
 
+// Compute four legion_gap values together. Leave four low bits free for
+// the tie breaker. The sentinel still yields a gap greater than 50.
+@inline(always)
+@overflow(wrap)
+priv fn grand_gaps(place: simd<u32, 4>, pos: u32) -> simd<u32, 4> {
+    let ax = (place & lanes(65535)) >> lanes(5)
+    let ay = place >> lanes(21)
+    let bx = lanes((pos & 65535) >> 5)
+    let by = lanes(pos >> 21)
+    let dx = std.simd.u32x4.max(ax, bx) - std.simd.u32x4.min(ax, bx)
+    let dy = std.simd.u32x4.max(ay, by) - std.simd.u32x4.min(ay, by)
+    let far = std.simd.u32x4.max(dx, dy)
+    let near = std.simd.u32x4.min(dx, dy)
+    (far + (near >> lanes(1))) * lanes(16)
+}
+
+// Return the winning ID, gap and position so pursuit can reuse all three.
 // Three loads settle that nobody is near, six more that a corridor is empty.
 @inline(always)
 @overflow(wrap)
-priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> u32 {
+priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: u64, guard: bool, reach: i32, roll: u32, mask: u32) -> (u32, i32, u32)
+    requires s.len() == GRAND_WORDS && other.len() == L_SIDE {
     let here = GRAND_PAD + cell
     let close = (sight.rows[here - L_WIDTH] | sight.rows[here] | sight.rows[here + L_WIDTH]) & 7
     if close != 0 {
         let corner = cell - L_WIDTH - 1
         loop {
-            // The smallest gap wins, then the first cell in reading order.
-            let best = GRAND_NEAR
-            for n in 0..9u64 {
-                let gap = legion_gap(sight.feet[corner + GRAND_AROUND[n]], pos)
-                best = std.num.min(best, (gap.to_u32() << 4) | n.to_u32())
-            }
-            if best == GRAND_NEAR { break }
+            // Key = gap * 16 + row * 3 + column. Lane 3 is never read.
+            let a = grand_gaps(std.simd.u32x4.load_slice(sight.feet, corner), pos)
+            let b = grand_gaps(std.simd.u32x4.load_slice(sight.feet, corner + L_WIDTH), pos) + lanes(3)
+            let c = grand_gaps(std.simd.u32x4.load_slice(sight.feet, corner + 2 * L_WIDTH), pos) + lanes(6)
+            let keys = std.simd.u32x4.min(std.simd.u32x4.min(a, b), c)
+            let best = std.num.min(std.num.min(keys.lane(0), keys.lane(1) + 1), keys.lane(2) + 2)
+            if best >= GRAND_NEAR { break }
             let at = corner + GRAND_AROUND[(best & 15).to_u64()]
             let id = (other[at] - 1) ^ mask
-            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return id }
-            // It fell earlier in this turn and cannot return before the end.
+            if lhp(s[soldier(id.to_u64()) + 1]) > 0 {
+                return (id, (best >> 4).to_i32(), sight.feet[at])
+            }
+            // A fallen target cannot return during this turn.
             sight.feet[at] = GRAND_FAR
         }
     }
-    if reach < 50 { return GRAND_NONE }
+    if reach < 50 { return (GRAND_NONE, 2048, pos) }
     let slope = ((roll >> 12) % 7).to_i32() - 3
     let steep = battle_abs(slope).to_u64()
     // Half the volleys reach past the first rank.
@@ -90,10 +110,12 @@ priv fn grand_acquire(s: [u32], other: [u32], mut sight: Sight, pos: u32, cell: 
         let shift = steep * j / 6 * L_WIDTH
         let line = if slope < 0 { cell - shift } else { cell + shift }
         let at = if guard { line + j } else { line - j }
-        if legion_gap(sight.feet[at], pos) <= reach {
+        let place = sight.feet[at]
+        let gap = legion_gap(place, pos)
+        if gap <= reach {
             let id = (other[at] - 1) ^ mask
-            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return id }
+            if lhp(s[soldier(id.to_u64()) + 1]) > 0 { return (id, gap, place) }
         }
     }
-    GRAND_NONE
+    (GRAND_NONE, 2048, pos)
 }

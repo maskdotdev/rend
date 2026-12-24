@@ -26,11 +26,11 @@ test "equal gaps use cell order and a death immediately changes the winner" {
     face[cell - 1] = 40002
     face[cell + 1] = 40001
     grand_scout(s, face, true, 0, mut sight)
-    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == 40001
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == (40001, 16, s[soldier(40001)])
     legion_hit(mut s, 40001, 256)
-    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == 40000
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == (40000, 16, s[soldier(40000)])
     legion_hit(mut s, 40000, 256)
-    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == GRAND_NONE
+    assert grand_acquire(s, face, mut sight, pos, cell, true, 16, 0, 0) == (GRAND_NONE, 2048, pos)
 }
 
 // Walk the actual cells and read every live position independently.
@@ -109,7 +109,13 @@ priv fn grand_scout_trial(mut tape: std.Tape) -> bool {
             let cell = legion_cell(pos)
             let reach = LEGION_RANGE[q % 6]
             let expected = direct_target(s, other, pos, cell, guard, reach, roll, mask)
-            assert grand_acquire(s, other, mut sight, pos, cell, guard, reach, roll, mask) == expected
+            let (target, gap, goal) = grand_acquire(s, other, mut sight, pos, cell, guard, reach, roll, mask)
+            assert target == expected
+            if expected == GRAND_NONE {
+                assert gap == 2048 && goal == pos
+            } else {
+                assert goal == s[soldier(expected.to_u64())] && gap == legion_gap(goal, pos)
+            }
             // Some targets fall before the next soldier looks.
             if expected != GRAND_NONE && roll % 3 == 0 { s[soldier(expected.to_u64()) + 1] &= 0xffffff00 }
         }

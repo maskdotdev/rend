@@ -182,8 +182,8 @@ test "one hundred thousand at one vertex cannot overflow mass or erase the last 
     assert mass[cell] == 40000 * 16 && mass[cell + L_SIDE] == 60000 * 16
     let sight = Sight {}
     grand_scout(s, face[L_SIDE..], true, 0, mut sight)
-    let target = grand_acquire(s, face[L_SIDE..], mut sight, spot, cell, true, 16, 0, 0)
-    assert target == 99999
+    let (target, gap, goal) = grand_acquire(s, face[L_SIDE..], mut sight, spot, cell, true, 16, 0, 0)
+    assert target == 99999 && gap == 0 && goal == spot
     let first = soldier(0)
     let last = soldier(99999)
     let other = soldier(99999 - 65536)

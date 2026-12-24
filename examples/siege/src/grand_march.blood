@@ -48,18 +48,24 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64
     let target = order & GRAND_NONE
     let swing = gswing(order)
     let phased = (order & LEGION_PHASE) != 0
-    if swing == 0 {
-        if !guard && x <= 207 { target = GRAND_GATE }
-        else if phased { target = GRAND_NONE }
-        else {
-            let enemy = face[L_SIDE - team..L_SIDE * 2 - team]
-            target = grand_acquire(s, enemy, mut sight, pos, cell, guard, reach, roll, mask)
-        }
-    }
     let goal = pos
     let gap: i32 = 2048
-    if target == GRAND_GATE { gap = x - 201 }
-    else if target < GRAND_GATE {
+    if swing == 0 {
+        if !guard && x <= 207 {
+            target = GRAND_GATE
+            gap = x - 201
+        } else if phased {
+            target = GRAND_NONE
+        } else {
+            let enemy = face[L_SIDE - team..L_SIDE * 2 - team]
+            let (id, distance, place) = grand_acquire(s, enemy, mut sight, pos, cell, guard, reach, roll, mask)
+            target = id
+            gap = distance
+            goal = place
+        }
+    } else if target == GRAND_GATE {
+        gap = x - 201
+    } else if target < GRAND_GATE {
         goal = s[soldier(target.to_u64())]
         gap = legion_gap(goal, pos)
     }
