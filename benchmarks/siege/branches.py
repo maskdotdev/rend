@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
+from statistics import median
 import subprocess
 import sys
 from time import perf_counter
@@ -57,23 +58,33 @@ def main():
     p.add_argument("--worlds", type=int, default=32)
     p.add_argument("--maps", action="store_true", help="also compute two dense population planes")
     p.add_argument("--session", action="store_true", help="also time the line-oriented JSON interface")
+    p.add_argument("--warmup", action="store_true", help="verify one first scan outside the median")
+    p.add_argument("--repeats", type=int, default=1, help="timed scans of the same prepared checkpoint per mode")
     args = p.parse_args()
+    if args.repeats < 1 or not 1 <= args.jobs <= len(AIMS):
+        p.error("Use a positive repeat count and 1 to 756 jobs")
     if not 1 <= args.ticks <= 3600 or not 0 <= args.at < 3600 or not 1 <= args.worlds <= len(AIMS):
         p.error("Invalid horizon, starting tick or pool size")
 
     reference = None
     def measure(name, run, jobs, storage):
         nonlocal reference
-        ready = perf_counter()
-        rows = run()
-        elapsed = perf_counter() - ready
-        if reference is None:
-            reference = rows
-        if reference != rows:
-            raise RuntimeError(f"Different outcomes for {name}")
+        setup = perf_counter() - start
+        times = []
+        for _ in range(args.repeats + int(args.warmup)):
+            begin = perf_counter()
+            rows = run()
+            times.append(perf_counter() - begin)
+            if reference is None:
+                reference = rows
+            if reference != rows:
+                raise RuntimeError(f"Different outcomes for {name} on scan {len(times)}")
+        warmup = times.pop(0) if args.warmup else None
+        elapsed = median(times)
         print(json.dumps(dict(mode=name, fighters=args.fighters, seed=args.seed, at=args.at,
                               ticks=args.ticks, spell=args.spell, jobs=jobs, storage_bytes=storage,
-                              setup_seconds=ready - start, scan_seconds=elapsed,
+                              setup_seconds=setup, warmup_seconds=warmup, samples_seconds=times,
+                              scan_seconds=elapsed,
                               placements=len(rows), placements_per_second=len(rows) / elapsed,
                               simulated_ticks=sum(r.tick - args.at for r in rows),
                               distinct_outcomes=len(set(rows)),
