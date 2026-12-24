@@ -1,0 +1,237 @@
+namespace siege
+
+// These look at what the drawing decides, so none of them needs the atlas or a frame.
+
+priv fn army_state(ticks: u32) -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(STATE_WORDS)
+    for _ in 0..STATE_WORDS { s.push(0) }
+    assert siege_begin(1234, mut s) == 1
+    if ticks > 0 { assert siege_advance(ticks, 0, 0, 0, mut s) == 1 }
+    s
+}
+
+/// A stamp that shows must come from the fighters or the sparks, never from the backdrop or a neighbor.
+priv fn on_sheet(a: Stamp) -> bool {
+    if a.opacity == 0 { return true }
+    if a.opacity > 255 || a.rise == 0 || a.rise > 32 || a.sx % 32 != 0 || a.sy % 32 != 0 { return false }
+    if a.sy == 992 { a.sx < 12 * 32 } else { a.sy >= 864 && a.sy < 992 && a.sx < 30 * 32 }
+}
+
+priv fn near(a: i32, b: i32, most: i32) -> bool { a - b <= most && b - a <= most }
+
+test "both armies stand still, solid and at rest before the first tick" {
+    let s = army_state(0)
+    for i in 0..FIGHTERS.to_u64() {
+        let u = fighter_at(i)
+        let look = fighter_look(s, i)
+        assert look == Stamp { sx: fighter_class(s, i).to_u32() * 160, sy: 864, x: s[u + UX].to_i32() / 256,
+            y: s[u + UY].to_i32() / 256, opacity: 255 }
+        assert health_bar(s, i) == 0
+        assert mark_level(s, i) == 0
+    }
+    for n in 0..16u32 { assert ember_look(0, n).opacity == 0 }
+    for k in 0..PROPS_EACH * 2 { assert prop_look(s, k).opacity == 0 }
+}
+
+test "rows hold everyone standing once, from the back to the front" {
+    let s = army_state(700)
+    s[FIRE_X] = 800
+    s[FIRE_Y] = 113
+    s[FIRE_LEFT] = 50
+    let heads: [u32; 622] = [7; 622]
+    let next: [u32; 1052] = [7; 1052]
+    army_file(s, mut heads, mut next)
+    let seen: [bool; 1052] = [false; 1052]
+    for row in 0..ARMY_ROWS {
+        let entry = heads[row]
+        let last: u32 = 0
+        while entry != 0 {
+            // Index order within a row keeps neighbors from flickering.
+            assert entry > last
+            last = entry
+            let i = entry.to_u64() - 1
+            assert !seen[i]
+            seen[i] = true
+            if i < FIGHTERS.to_u64() {
+                assert s[fighter_at(i) + UY] / 256 == row.to_u32() + 112
+            }
+            entry = next[i]
+        }
+    }
+    for i in 0..FIGHTERS.to_u64() {
+        let u = fighter_at(i)
+        assert seen[i] == (s[u + HP] > 0 || s[u + HIT] > 0)
+    }
+    // Part of this fire lies above the field. It is kept in the first row, not lost.
+    for k in 0..PROPS_EACH { assert seen[(FIGHTERS + k).to_u64()] == (prop_look(s, k).opacity > 0) }
+}
+
+test "every look of a long battle comes from its own part of the sheet" {
+    let s = army_state(0)
+    for step in 0..60u32 {
+        let action = step % 4
+        let _ = siege_advance(29, action, 500 + step * 7, 200 + step * 8, mut s)
+        for i in 0..FIGHTERS.to_u64() {
+            let u = fighter_at(i)
+            let look = fighter_look(s, i)
+            assert on_sheet(look)
+            assert near(look.x, s[u + UX].to_i32() / 256, 10)
+            assert near(look.y, s[u + UY].to_i32() / 256, 10)
+            if s[u + HP] > 0 { assert look.opacity >= 48 && look.rise == 32 }
+            assert health_bar(s, i) <= 12
+        }
+        for k in 0..PROPS_EACH * 2 { assert on_sheet(prop_look(s, k)) }
+        for n in 0..16u32 { assert on_sheet(ember_look(s[TICK], n)) }
+    }
+}
+
+test "drawing decisions leave a paused battle alone" {
+    let s = army_state(400)
+    let first = fighter_look(s, 3)
+    assert siege_advance(0, 0, 0, 0, mut s) == 1
+    assert fighter_look(s, 3) == first
+}
+
+test "each class strikes on the tick its blow lands or its shot leaves" {
+    for class in 0..6u64 {
+        let strike = if class == 1 || class == 2 || class == 4 { FLIGHT_FROM } else { CLASS_LANDS[class] }
+        assert fighter_pose(class, 0) == 0
+        assert fighter_pose(class, SWING_TICKS) == 1
+        assert fighter_pose(class, strike) == 3
+        assert fighter_pose(class, 1) == 4
+        for swing in 1..SWING_TICKS { assert fighter_pose(class, swing) >= fighter_pose(class, swing + 1) }
+    }
+    // Swords and claws reach furthest exactly then. They draw back first and end at home.
+    for class in [0u64, 3, 5] {
+        for swing in 0..=SWING_TICKS { assert army_lunge(class, swing) <= army_lunge(class, CLASS_LANDS[class]) }
+        assert army_lunge(class, SWING_TICKS) < 0
+        assert army_lunge(class, 0) == 0
+    }
+}
+
+test "a wound, frost and a rally each show, and a wound shows first" {
+    let s = army_state(0)
+    let guard = fighter_at(0)
+    let beast = fighter_at(400)
+    s[guard + AURA] = 300
+    assert fighter_style(s, 0) == STYLE_AURA
+    s[guard + HIT] = HIT_TICKS
+    assert fighter_style(s, 0) == STYLE_FLASH
+    s[guard + HIT] = 9
+    assert fighter_style(s, 0) == STYLE_AURA
+    s[beast + CHILL] = 30
+    assert fighter_style(s, 400) == STYLE_FROST
+    s[beast + HIT] = HIT_TICKS
+    assert fighter_style(s, 400) == STYLE_FLASH
+}
+
+test "the first blast lights beasts up and the burning ground does not strobe" {
+    let s = army_state(0)
+    let u = fighter_at(400)
+    assert siege_advance(0, SPELL_FIRE, s[u + UX] / 256, s[u + UY] / 256, mut s) == 1
+    // Tough enough to live through the whole fire.
+    s[u + HP] = 95
+    s[u + SHOVED] = STILL
+    s[u + HIT] = HIT_TICKS
+    assert fighter_style(s, 400) == STYLE_FLASH
+    for left in 1..80u32 {
+        s[FIRE_LEFT] = left
+        s[u + HIT] = HIT_TICKS
+        assert fighter_style(s, 400) == STYLE_PLAIN
+    }
+}
+
+test "frozen fighters do not step or lunge" {
+    let s = army_state(300)
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() {
+        s[fighter_at(i) + CHILL] = 5
+        assert fighter_shift(s, i) == (0, 0)
+    }
+}
+
+test "the fallen sink, fade and leave a mark that heals before the next one arrives" {
+    let s = army_state(0)
+    let u = fighter_at(9)
+    s[u + HP] = 0
+    s[u + WAIT] = 300
+    let last = Stamp { opacity: 256, rise: 33 }
+    for n in 0..HIT_TICKS {
+        s[u + HIT] = HIT_TICKS - n
+        let look = fighter_look(s, 9)
+        assert look.opacity < last.opacity && look.rise < last.rise
+        last = look
+    }
+    s[u + HIT] = 0
+    assert fighter_look(s, 9).opacity == 0
+    let level = mark_level(s, 9)
+    assert level > 0
+    for left in 0..=300u32 {
+        s[u + WAIT] = 300 - left
+        assert mark_level(s, 9) <= level
+        level = mark_level(s, 9)
+    }
+    assert level == 0
+}
+
+test "shots leave the hand, arc and arrive" {
+    let from: (i32, i32) = (300, 400)
+    let to: (i32, i32) = (480, 340)
+    assert flight_at(from, to, 30, 0) == from
+    assert flight_at(from, to, 30, 24) == to
+    assert flight_at(from, to, 30, 12) == (390, 340)
+    assert flight_at(to, from, 0, 12) == (390, 370)
+}
+
+test "spells build up, end softly and stay in range" {
+    for spell in [SPELL_RALLY, SPELL_FIRE, SPELL_FROST] {
+        let lasts = SPELL_LASTS[spell.to_u64()]
+        assert spell_age(spell, lasts) == 0
+        assert spell_level(spell, 0) == 0
+        assert spell_level(spell, 1) <= 9
+        assert spell_level(spell, lasts) > 180
+        for left in 0..=lasts { assert spell_level(spell, left) <= 255 }
+    }
+    for (x, y) in SCATTER { assert x * x + y * y <= 128 * 128 }
+    for k in 0..24u64 {
+        let (x, y) = SPOKES[k]
+        let (ox, oy) = SPOKES[(k + 12) % 24]
+        assert x == 0 - ox && y == 0 - oy
+        assert near(x * x + y * y, 128 * 128, 260)
+    }
+    assert army_burst(0, 28, 90) == 0
+    assert army_burst(28, 28, 90) == 90
+    assert army_burst(99, 28, 90) == 90
+}
+
+test "a target shows only where a click would cast" {
+    let s = army_state(0)
+    assert aim_shown(s, 1, 2, 700, 400)
+    assert aim_shown(s, 1, 2, 0, 112) && aim_shown(s, 1, 2, 1535, 733)
+    assert !aim_shown(s, 1, 2, 700, 111) && !aim_shown(s, 1, 2, 700, 734)
+    assert !aim_shown(s, 1, 2, 1536, 400)
+    assert !aim_shown(s, 1, 2, 0xffffffff, 0xffffffff)
+    assert !aim_shown(s, 0, 2, 700, 400) && !aim_shown(s, 2, 2, 700, 400)
+    assert !aim_shown(s, 1, 0, 700, 400) && !aim_shown(s, 1, 4, 700, 400)
+    s[FIRE_CD] = 1
+    assert !aim_shown(s, 1, 2, 700, 400) && aim_shown(s, 1, 3, 700, 400)
+    s[PHASE] = 1
+    assert !aim_shown(s, 1, 3, 700, 400)
+}
+
+test "blows at the wall land on the gate, which burns as it weakens" {
+    let s = army_state(0)
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() {
+        s[fighter_at(i) + TARGET] = GATE_TARGET
+        let (x, y) = foe_spot(s, i)
+        assert near(x, GATE_X, 20) && near(y, GATE_Y, 34)
+    }
+    assert gate_fires(GATE_MAX) == 0
+    assert gate_fires(0) == 6
+    for gate in 0..GATE_MAX { assert gate_fires(gate) >= gate_fires(gate + 1) }
+}
+
+test "a dimmed color keeps its hue and stays premultiplied" {
+    assert army_dim(0xff4080c0, 255) == 0xff4080c0
+    assert army_dim(0xff4080c0, 0) == 0
+    assert army_dim(0xff4080c0, 128) == 0x80204060
+}

@@ -1,0 +1,243 @@
+namespace siege
+
+// Play around the battle: modes, buttons, rewind and the autopilot.
+//
+// Everything is in the caller's buffer. `advance_session` is the only way time passes and spells are
+// cast, for clicks, scripts and the autopilot alike, so the same casts on the same ticks give the same
+// battle. It logs every accepted cast. A rewind plays the seed and that log again up to an earlier tick.
+
+const SESSION_MODE: u64 = 20 // 0 ready, 1 playing, 2 paused
+const SESSION_SPELL: u64 = 21 // the selected action
+const SESSION_AUTO: u64 = 22 // 1 while the autopilot casts
+const SESSION_CASTS: u64 = 23 // casts in the log
+
+/// Two words for each cast: tick | action << 16, then x | y << 16.
+const SESSION_LOG: u64 = 15640
+/// Far more than the cooldowns allow in one battle.
+const SESSION_LOG_MAX: u64 = 372
+const REWIND_TICKS: u32 = 300
+
+const KEY_PRESS: u32 = 0 // 1, 2 and 3 select that spell
+const KEY_GO: u32 = 4
+const KEY_RESET: u32 = 5
+const KEY_PAUSE: u32 = 6
+const KEY_STEP: u32 = 7
+const KEY_AGENT: u32 = 8
+const KEY_REWIND: u32 = 9
+
+@export("siege_input")
+pub fn input(kind: u32, x: u32, y: u32, mut state: [u32]) -> u32 { session_input(kind, x, y, mut state) }
+
+/// Lines up a fresh battle, ready to begin, with fire selected.
+fn begin_session(seed: u32, mut s: [u32]) -> u32 {
+    if siege_begin(seed, mut s) != 1 { return 0 }
+    s[SESSION_SPELL] = SPELL_FIRE
+    1
+}
+
+/// `siege_advance` for a session, with the same results. A cast or the first tick begins a ready
+/// battle. An accepted cast takes over from the autopilot. A paused battle advances but stays paused.
+fn advance_session(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if !session_valid(s) || ticks > DURATION { return 0 }
+    if action != 0 {
+        let code = session_cast(action, x, y, mut s)
+        if code != 1 { return code }
+        s[SESSION_AUTO] = 0
+    }
+    if s[SESSION_MODE] == 0 && (ticks > 0 || action != 0) { s[SESSION_MODE] = 1 }
+    if s[SESSION_AUTO] == 0 { return siege_advance(ticks, 0, 0, 0, mut s) }
+    // The autopilot decides before each tick, so it cannot tell how the host groups them.
+    for _ in 0..ticks {
+        if s[PHASE] != 0 { break }
+        agent_act(mut s)
+        siege_advance(1, 0, 0, 0, mut s)
+    }
+    1
+}
+
+/// One press or key. Returns 1 if it did something, 2 if it means nothing right now, or 0 if no host
+/// should send it. After 0 or 2 nothing changed.
+fn session_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if !session_valid(s) || kind > KEY_REWIND { return 0 }
+    if kind != KEY_PRESS { return if x == 0 && y == 0 { session_key(kind, mut s) } else { 0 } }
+    if x >= STAGE_W || y >= STAGE_H { return 0 }
+    session_press(x, y, mut s)
+}
+
+priv fn session_valid(s: [u32]) -> bool {
+    s.len() == STATE_WORDS && s[VERSION] == SIEGE_VERSION && s[TICK] <= DURATION && s[PHASE] <= 2
+        && s[GATE] <= GATE_MAX && s[SESSION_MODE] <= 2 && s[SESSION_SPELL] >= 1 && s[SESSION_SPELL] <= 3
+        && s[SESSION_AUTO] <= 1 && s[SESSION_CASTS].to_u64() <= SESSION_LOG_MAX
+}
+
+priv fn session_press(x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s[SESSION_MODE] == 0 {
+        return session_key(if in_box(x, y, 1240, 742, 270, 100) { KEY_AGENT } else { KEY_GO }, mut s)
+    }
+    let running = s[SESSION_MODE] == 1 && s[PHASE] == 0
+    if in_box(x, y, 26, 742, 270, 100) { return session_key(KEY_REWIND, mut s) }
+    if in_box(x, y, 1240, 742, 270, 100) {
+        return session_key(if running { KEY_AGENT } else { KEY_RESET }, mut s)
+    }
+    if running {
+        if in_box(x, y, 1440, 12, 82, 84) { return session_key(KEY_PAUSE, mut s) }
+        for k in 0..3u32 {
+            if in_box(x, y, 384 + k * 260, 742, 248, 100) { return session_key(k + 1, mut s) }
+        }
+    } else if in_box(x, y, 570, 740, 396, 106) {
+        return session_key(KEY_GO, mut s)
+    }
+    if in_box(x, y, 0, 112, STAGE_W, 622) { return advance_session(0, s[SESSION_SPELL], x, y, mut s) }
+    2
+}
+
+priv fn session_key(kind: u32, mut s: [u32]) -> u32 {
+    let mode = s[SESSION_MODE]
+    let over = s[PHASE] != 0
+    if kind == KEY_RESET { return begin_session(s[SEED], mut s) }
+    if kind == KEY_REWIND { return if mode == 0 { 2 } else { session_rewind(mut s) } }
+    if kind == KEY_GO {
+        if over { begin_session(s[SEED], mut s) }
+        s[SESSION_MODE] = if mode == 1 && !over { 2 } else { 1 }
+        return 1
+    }
+    if over { return 2 }
+    if kind == KEY_PAUSE {
+        if mode != 1 { return 2 }
+        s[SESSION_MODE] = 2
+    } else if kind == KEY_STEP {
+        if mode != 2 { return 2 }
+        return advance_session(1, 0, 0, 0, mut s)
+    } else if kind == KEY_AGENT {
+        s[SESSION_AUTO] = 1 - s[SESSION_AUTO]
+        if mode == 0 { s[SESSION_MODE] = 1 }
+    } else {
+        s[SESSION_SPELL] = kind
+    }
+    1
+}
+
+/// Casts now and logs it if the battle accepts.
+priv fn session_cast(action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    let casts = s[SESSION_CASTS].to_u64()
+    if casts == SESSION_LOG_MAX { return 2 }
+    let code = siege_advance(0, action, x, y, mut s)
+    if code != 1 { return code }
+    s[SESSION_LOG + casts * 2] = s[TICK] | (action << 16)
+    s[SESSION_LOG + casts * 2 + 1] = x | (y << 16)
+    s[SESSION_CASTS] += 1
+    1
+}
+
+/// Goes back 5 seconds, or to the start, and pauses with the autopilot off. The battle is as it was
+/// when that tick was reached: a cast made on that very tick is gone too, so it can be made again
+/// differently. Later casts leave the log. The selection stays. Returns 0 and changes nothing if
+/// the log is not one this battle could have written.
+priv fn session_rewind(mut s: [u32]) -> u32 {
+    let now = s[TICK]
+    let until = now - std.num.min(now, REWIND_TICKS)
+    let log: [u32; 744] = [0; 744]
+    let ready: [u32; 4] = [0; 4]
+    let last: u32 = 0
+    let kept: u64 = 0
+    for i in 0..s[SESSION_CASTS].to_u64() {
+        let cast = s[SESSION_LOG + i * 2]
+        let place = s[SESSION_LOG + i * 2 + 1]
+        let tick = cast & 0xffff
+        let action = (cast >> 16).to_u64()
+        if tick < last || tick > now || action < 1 || action > 3 { return 0 }
+        if tick < ready[action] || (place & 0xffff) >= STAGE_W || (place >> 16) >= STAGE_H { return 0 }
+        last = tick
+        ready[action] = tick + SPELL_WAITS[action]
+        log[i * 2] = cast
+        log[i * 2 + 1] = place
+        if tick < until { kept = i + 1 }
+    }
+    let spell = s[SESSION_SPELL]
+    begin_session(s[SEED], mut s)
+    for i in 0..kept {
+        let cast = log[i * 2]
+        let place = log[i * 2 + 1]
+        siege_advance((cast & 0xffff) - s[TICK], 0, 0, 0, mut s)
+        session_cast(cast >> 16, place & 0xffff, place >> 16, mut s)
+    }
+    siege_advance(until - s[TICK], 0, 0, 0, mut s)
+    s[SESSION_MODE] = 2
+    s[SESSION_SPELL] = spell
+    1
+}
+
+@inline
+priv fn in_box(x: u32, y: u32, left: u32, top: u32, w: u32, h: u32) -> bool {
+    x >= left && x < left + w && y >= top && y < top + h
+}
+
+// The autopilot sees what a player sees: where fighters stand, how hurt and how cold they are. Four
+// times a second it may cast one spell, at the 32 pixel cell where the circle covers the most worth.
+
+priv const AGENT_EVERY: u32 = 15
+priv const AGENT_COLS: i32 = 42
+priv const AGENT_ROWS: i32 = 18
+/// By action. Below this a spell is kept for later.
+priv const AGENT_WORTH: [u32; 4] = [0, 500, 1500, 3000]
+
+@derive(Copy)
+priv struct Aim { x: u32, y: u32, worth: u32 }
+
+priv fn agent_act(mut s: [u32]) {
+    if s[TICK] % AGENT_EVERY != 0 { return }
+    // Frost first: fire hits the frozen twice as hard.
+    for action in [SPELL_FROST, SPELL_FIRE, SPELL_RALLY] {
+        if s[RALLY_CD + action.to_u64() - 1] != 0 { continue }
+        let aim = agent_aim(s, action)
+        if aim.worth < AGENT_WORTH[action.to_u64()] { continue }
+        session_cast(action, aim.x, aim.y, mut s)
+        return
+    }
+}
+
+priv fn agent_aim(s: [u32], action: u32) -> Aim {
+    let field: [u32; 756] = [0; 756]
+    let guards = action == SPELL_RALLY
+    for i in (if guards { 0 } else { GUARDS })..(if guards { GUARDS } else { FIGHTERS }) {
+        let u = FIRST_UNIT + i.to_u64() * STRIDE
+        if s[u + HP] == 0 { continue }
+        let col = (s[u + UX] / 256 - 180) / 32
+        let row = (s[u + UY] / 256 - 144) / 32
+        field[(row * 42 + col).to_u64()] += agent_worth(s, u, action)
+    }
+    let best = Aim { x: 0, y: 0, worth: 0 }
+    let radius = SPELL_RADIUS[action.to_u64()].to_i32()
+    let span = radius / 32
+    for row in 0..AGENT_ROWS {
+        for col in 0..AGENT_COLS {
+            let worth: u32 = 0
+            for r in std.num.max(row - span, 0)..std.num.min(row + span + 1, AGENT_ROWS) {
+                for c in std.num.max(col - span, 0)..std.num.min(col + span + 1, AGENT_COLS) {
+                    let gap = (r - row) * (r - row) + (c - col) * (c - col)
+                    if gap * 1024 <= radius * radius { worth += field[(r * AGENT_COLS + c).to_u64()] }
+                }
+            }
+            if worth > best.worth {
+                best = Aim { x: 196 + col.to_u32() * 32, y: 160 + row.to_u32() * 32, worth }
+            }
+        }
+    }
+    best
+}
+
+/// What it is worth to have this fighter in the circle.
+priv fn agent_worth(s: [u32], u: u64, action: u32) -> u32 {
+    let hp = s[u + HP]
+    if action == SPELL_RALLY {
+        let full = CLASS_HEALTH[s[u + ROLE].to_u64()]
+        let fights = if s[u + TARGET] < FIGHTERS { 12 } else { 0 }
+        return std.num.min(full - hp, full / 2) + fights
+    }
+    let x = s[u + UX] / 256
+    // Beasts that slipped past the line come first, then those about to reach it.
+    let near = if x < 420 { 30 } else if x < 700 { 8 } else if x < 960 { 4 } else { 3 }
+    if action == SPELL_FROST { return hp * near }
+    let burn = if s[u + CHILL] > 0 { 80 } else { 40 }
+    (if hp <= burn { hp + 20 } else { burn }) * near
+}

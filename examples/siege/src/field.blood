@@ -1,0 +1,101 @@
+namespace siege
+
+// All positions in the atlas are fixed by art.mjs and interface.mjs. The top of the atlas is
+// the whole opaque field. No cache or renderer state needs to survive a replay or a rewind.
+const FRAME_PIXELS: u64 = 1536 * 864
+const SHEET_PIXELS: u64 = 1536 * 1888
+
+@export("siege_draw")
+pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
+    mut pixels: [u32]) -> u32 {
+    paint_field(state, art, mode, selected, aim_x, aim_y, mut pixels)
+}
+
+@export("siege_swap")
+pub fn swap(mut pixels: [u32]) -> u32 {
+    if pixels.len() != FRAME_PIXELS && pixels.len() != SHEET_PIXELS { return 0 }
+    rend.swap_rb(mut pixels)
+    1
+}
+
+fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
+    mut pixels: [u32]) -> u32 {
+    if s.len() != STATE_WORDS || pixels.len() != FRAME_PIXELS || art.len() != SHEET_PIXELS { return 0 }
+    if s[VERSION] != SIEGE_VERSION || s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return 0 }
+    if mode > 2 || selected < 1 || selected > 3 { return 0 }
+    for i in 0..FRAME_PIXELS { pixels[i] = art[i] }
+    draw_armies(s, art, mode, selected, aim_x, aim_y, mut pixels)
+    if mode == 0 {
+        panel(art, 0, 1328, STAGE_W, 112, 0, 0, mut pixels)
+        panel(art, 0, 1552, STAGE_W, 132, 0, 732, mut pixels)
+    } else {
+        scoreboard(s, art, mut pixels)
+        if s[PHASE] != 0 || mode == 2 {
+            intermission(s[PHASE], art, mut pixels)
+        } else {
+            orders(s, art, selected, aim_x, aim_y, mut pixels)
+        }
+    }
+    1
+}
+
+priv fn panel(art: [u32], sx: u32, sy: u32, w: u32, h: u32, x: u32, y: u32, mut dst: [u32]) {
+    let _ = rend.blit(art, STAGE_W, sx, sy, w, h, mut dst, STAGE_W, x.to_i32(), y.to_i32(), 255, false)
+}
+
+/// A decimal number, right aligned. The final glyph on the first row is a percent sign.
+priv fn number(art: [u32], value: u32, end: u32, y: u32, row: u32, mut dst: [u32]) {
+    let n = value
+    let at = end
+    loop {
+        at -= 18
+        panel(art, 960 + (n % 10) * 18, row, 18, 32, at, y, mut dst)
+        n /= 10
+        if n == 0 { break }
+    }
+}
+
+priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
+    panel(art, 0, 1440, STAGE_W, 112, 0, 0, mut dst)
+    let hp = s[GATE]
+    number(art, (hp * 100 + GATE_MAX - 1) / GATE_MAX, 341, 21, 916, mut dst)
+    panel(art, 1140, 916, 18, 32, 341, 21, mut dst)
+    if hp > 0 {
+        let fill = (hp * 234 + GATE_MAX - 1) / GATE_MAX
+        panel(art, 960, if hp < GATE_MAX / 4 { 1010 } else { 996 }, fill, 12, 126, 60, mut dst)
+    }
+    number(art, s[KILLS], 1408, 35, 916, mut dst)
+    let left = (DURATION - s[TICK] + 59) / 60
+    let digits = [left / 60, 10, left % 60 / 10, left % 10]
+    for i in 0..4u64 {
+        panel(art, 960 + digits[i] * 24, 864, 24, 48, 720 + i.to_u32() * 24, 41, mut dst)
+    }
+}
+
+priv fn orders(s: [u32], art: [u32], selected: u32, x: u32, y: u32, mut dst: [u32]) {
+    panel(art, 0, 1684, STAGE_W, 132, 0, 732, mut dst)
+    if s[SESSION_AUTO] == 1 { panel(art, 1062, 1816, 270, 72, 1240, 756, mut dst) }
+    for i in 0..3u32 {
+        let left = 384 + i * 260
+        let cooldown = s[RALLY_CD + i.to_u64()]
+        if cooldown > 0 {
+            let _ = rend.wash(mut dst, STAGE_W, (left + 8).to_i32(), 754, 232, 76, 0x72000000)
+            let count = (cooldown + 59) / 60
+            number(art, count, left + 55, 776, 952, mut dst)
+            panel(art, 1140, 952, 18, 32, left + 55, 776, mut dst)
+        }
+        if selected == i + 1 {
+            panel(art, 1250, 864, 248, 100, left, 742, mut dst)
+        } else if x >= left && x < left + 248 && y >= 742 && y < 842 {
+            let _ = rend.blit(art, STAGE_W, 1250, 864, 248, 100, mut dst, STAGE_W, left.to_i32(), 742, 128, false)
+        }
+    }
+}
+
+priv fn intermission(phase: u32, art: [u32], mut dst: [u32]) {
+    let _ = rend.wash(mut dst, STAGE_W, 0, 112, STAGE_W, STAGE_H - 112, 0x5c000000)
+    panel(art, 918, 1024 + phase * 100, 608, 100, 464, 382, mut dst)
+    panel(art, 26, 1708, 270, 72, 26, 756, mut dst)
+    panel(art, if phase == 0 { 0 } else { 396 }, 1816, 396, 72, 570, 762, mut dst)
+    panel(art, 792, 1816, 270, 72, 1240, 756, mut dst)
+}

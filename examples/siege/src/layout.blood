@@ -1,0 +1,42 @@
+namespace siege
+
+// Shared by the simulation, drawing and local playtests. Positions on screen are in pixels.
+const STAGE_W: u32 = 1536
+const STAGE_H: u32 = 864
+const STATE_WORDS: u64 = 16384
+const FIGHTERS: u32 = 1000
+const GUARDS: u32 = 400
+const DURATION: u32 = 3600
+const GATE_MAX: u32 = 1000
+const FIRST_UNIT: u64 = 128
+const STRIDE: u64 = 12
+
+// Header indexes. The rest of the buffer belongs to the simulation.
+const VERSION: u64 = 0
+const SEED: u64 = 1
+const TICK: u64 = 2
+const PHASE: u64 = 3 // 0 fighting, 1 held, 2 breached
+const GATE: u64 = 4
+const KILLS: u64 = 5
+const LOSSES: u64 = 6
+const RALLY_X: u64 = 7
+const RALLY_Y: u64 = 8
+const RALLY_LEFT: u64 = 9
+const FIRE_X: u64 = 10
+const FIRE_Y: u64 = 11
+const FIRE_LEFT: u64 = 12
+const FROST_X: u64 = 13
+const FROST_Y: u64 = 14
+const FROST_LEFT: u64 = 15
+const RALLY_CD: u64 = 16
+const FIRE_CD: u64 = 17
+const FROST_CD: u64 = 18
+
+// Unit positions are fixed-point with eight fractional bits.
+const UX: u64 = 0
+const UY: u64 = 1
+const HP: u64 = 2
+const ROLE: u64 = 3
+const HIT: u64 = 4
+const SWING: u64 = 5
+const TARGET: u64 = 6

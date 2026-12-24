@@ -1,1 +1,1 @@
-Workspace { members: ["engine", "examples/targets", "tools/cli", "platform/guest", "benchmarks/scene", "examples/wispwake", "examples/fractara", "examples/sunskip", "platform/native", "platform/raster", "platform/metal", "benchmarks/micro"] }
+Workspace { members: ["engine", "examples/targets", "tools/cli", "platform/guest", "benchmarks/scene", "examples/wispwake", "examples/fractara", "examples/sunskip", "platform/native", "platform/raster", "platform/metal", "benchmarks/micro", "examples/siege"] }

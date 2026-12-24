@@ -1,0 +1,168 @@
+namespace siege
+
+// Every order of casting, waiting and asking for nonsense in the last 12 seconds of a battle.
+//
+// `SpellBook` predicts by hand when a spell is ready and when time stops. `SpellHost` makes each call
+// to the real `siege_advance`, and `verify` compares the two after every reachable edge. Both armies
+// are down for good, which keeps the ticks short and changes nothing about spells or time.
+
+/// Ticks in one wait. Cooldowns of 480, 300 and 600 then end after 4, 3 and 5 waits.
+priv const BOOK_BEAT: u32 = 120
+priv const BOOK_BEATS: u32 = 6
+priv const BOOK_WAITS: [u32; 3] = [4, 3, 5]
+
+/// Waits until the battle ends and until each spell is ready.
+@derive(Copy, Eq, Hash)
+priv struct SpellBook { left: u32, waits: [u32; 3] }
+
+/// `beats` pass in the same call as the cast, or none do.
+@derive(Copy, Eq)
+priv enum SpellAct { Cast { spell: u64, beats: u32 }, Wait, Nonsense }
+
+@derive(Copy)
+priv struct SpellRules {}
+
+/// The status a host should see.
+priv fn SpellBook.answer(b: SpellBook, act: SpellAct) -> u32 {
+    match act {
+        .Cast { spell, .. } => if b.left == 0 || b.waits[spell] > 0 { 2 } else { 1 },
+        .Wait => 1,
+        .Nonsense => 0,
+    }
+}
+
+priv fn SpellBook.pass(mut b: SpellBook) {
+    if b.left == 0 { return }
+    b.left -= 1
+    for k in 0..3u64 { if b.waits[k] > 0 { b.waits[k] -= 1 } }
+}
+
+impl verify.Model<SpellBook, SpellAct> for SpellRules {
+    fn init(_r: Self, mut out: Vec<SpellBook>) { out.push(SpellBook { left: BOOK_BEATS, waits: [0; 3] }) }
+    fn actions(_r: Self, _b: SpellBook, mut out: Vec<SpellAct>) {
+        for spell in 0..3u64 {
+            for beats in 0..2u32 { out.push(SpellAct.Cast { spell, beats }) }
+        }
+        out.push(SpellAct.Wait)
+        out.push(SpellAct.Nonsense)
+    }
+    fn step(_r: Self, b: SpellBook, act: SpellAct) -> Option<SpellBook> {
+        let next = b
+        if b.answer(act) == 1 {
+            if act is .Cast { spell, beats } {
+                next.waits[spell] = BOOK_WAITS[spell]
+                if beats == 1 { next.pass() }
+            } else {
+                next.pass()
+            }
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<SpellAct> for SpellRules {
+    fn action_name(_r: Self, act: SpellAct) -> str {
+        match act {
+            .Cast { spell, beats } => "cast ${spell + 1} and wait $beats",
+            .Wait => "wait",
+            .Nonsense => "nonsense",
+        }
+    }
+}
+
+/// Planted bugs in the host.
+@derive(Copy, Eq)
+priv enum SpellSlip { None, WaitsAnyway, ForgetsFrost }
+
+/// The header is the whole difference between two of these battles.
+@derive(Eq)
+priv struct SpellSave { header: Vec<u32> }
+
+priv struct SpellHost { state: Vec<u32>, code: u32, kept: bool, slip: SpellSlip }
+
+priv fn SpellHost.rest(mut h: SpellHost) {
+    for i in 0..FIGHTERS.to_u64() {
+        h.state[FIRST_UNIT + i * STRIDE + HP] = 0
+        h.state[FIRST_UNIT + i * STRIDE + WAIT] = 0xffffffff
+    }
+}
+
+priv fn spell_host(slip: SpellSlip) -> SpellHost {
+    let h = SpellHost { state: drill_world(1), code: 1, kept: true, slip }
+    h.rest()
+    h.state[TICK] = DURATION - BOOK_BEATS * BOOK_BEAT
+    h
+}
+
+priv fn SpellHost.send(mut h: SpellHost, ticks: u32, action: u32) {
+    let before = h.state.clone()
+    h.code = siege_advance(ticks, action, 700, 400, mut h.state)
+    h.kept = h.code == 1 || h.state == before
+    if h.code == 2 && h.slip == SpellSlip.WaitsAnyway { siege_advance(ticks, 0, 0, 0, mut h.state) }
+    if h.slip == SpellSlip.ForgetsFrost && action == SPELL_FROST { h.state[FROST_CD] = 0 }
+}
+
+impl verify.Sut<SpellSave, SpellAct> for SpellHost {
+    fn reset(mut sut: Self) { sut.state = spell_host(sut.slip).state }
+    fn apply(mut sut: Self, act: SpellAct) fails { verify.Refused } {
+        match act {
+            .Cast { spell, beats } => sut.send(beats * BOOK_BEAT, spell.to_u32() + 1),
+            .Wait => sut.send(BOOK_BEAT, 0),
+            .Nonsense => sut.send(BOOK_BEAT, 4),
+        }
+    }
+    fn observe(sut: Self) -> SpellSave { verify.Snapshot.save(sut) }
+}
+
+impl verify.Snapshot<SpellSave> for SpellHost {
+    fn save(sut: Self) -> SpellSave { SpellSave { header: sut.state[..FIRST_UNIT].to_vec() } }
+    fn restore(mut sut: Self, move snap: SpellSave) {
+        for i in 0..FIRST_UNIT { sut.state[i] = snap.header[i] }
+        sut.rest()
+    }
+}
+
+priv fn spell_project(save: SpellSave) -> SpellBook {
+    let h = save.header
+    let waits: [u32; 3] = [0; 3]
+    for k in 0..3u64 { waits[k] = (h[RALLY_CD + k] + BOOK_BEAT - 1) / BOOK_BEAT }
+    SpellBook { left: (DURATION - h[TICK]) / BOOK_BEAT, waits }
+}
+
+priv fn spell_answered(b: SpellBook, act: SpellAct, h: SpellHost) -> bool {
+    h.kept && h.code == b.answer(act) && h.state[PHASE] == (if h.state[TICK] == DURATION { 1 } else { 0 })
+}
+
+test "every order of casts and waits follows the cooldowns and the clock" {
+    let spec = verify.spec<SpellRules, SpellBook, SpellAct>(SpellRules {})
+    let space = spec.explore(.{ name: "spell book" })
+    assert space.is_exhausted()
+    let real = spell_host(SpellSlip.None)
+    spec.refine_out(space, mut real, .{ name: "spell book" }, spell_project, spell_answered)
+    // The space holds battles that ended with every spell cooling and with every spell ready.
+    let ended: [bool; 2] = [false; 2]
+    for i in 0..space.states_len() {
+        let .Some(b) = space.get_cloned(i) else { return assert false }
+        if b.left == 0 && b.waits == [0; 3] { ended[0] = true }
+        if b.left == 0 && b.waits == [3, 2, 4] { ended[1] = true }
+    }
+    assert ended[0] && ended[1]
+}
+
+/// How many calls the shortest play needs to expose a planted bug, or 0 when none does.
+priv fn spell_caught(slip: SpellSlip) -> u64 {
+    let spec = verify.spec<SpellRules, SpellBook, SpellAct>(SpellRules {})
+    let explored = spec.try_explore(.{ name: "spell book" })
+    let broken = spell_host(slip)
+    let proof = spec.try_refine_out(explored.space, mut broken, .{ name: "spell book" }, spell_project, spell_answered)
+    match proof {
+        verify.Proof.Violated { witness: verify.Witness.Edge { steps, .. }, .. } => steps.len(),
+        _ => 0,
+    }
+}
+
+test "a host that waits after a refusal or forgets a cooldown is caught" {
+    // Cast, then cast again too soon.
+    assert spell_caught(SpellSlip.WaitsAnyway) == 2
+    assert spell_caught(SpellSlip.ForgetsFrost) == 1
+}

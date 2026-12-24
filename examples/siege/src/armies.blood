@@ -1,0 +1,588 @@
+namespace siege
+
+// Draws the battle in the space between the panels: ground marks, spells, both armies, their blows
+// and the air above them. A frame depends on the state and the pointer alone, so equal states look
+// the same however they were reached, and a stopped clock stops everything here.
+//
+// Fighters and the standing parts of spells share one list per stage row. Drawing the rows from the
+// top puts whoever stands lower in front, in one pass over everything that stands.
+
+/// Everything here is cut to these stage rows. The panels own the rest.
+const ARMY_TOP: i32 = 112
+const ARMY_BOTTOM: i32 = 734
+const ARMY_ROWS: u64 = 622
+
+// The atlas. Fighters have 5 poses of 32 pixels for each class, and a row for each style.
+priv const TILE: u32 = 32
+priv const FIGHTER_ART: u32 = 864
+priv const SPARK_ART: u32 = 992
+priv const SPELL_ART: u32 = 1024
+priv const SPELL_TILE: u32 = 304
+priv const PALETTE_AT: u64 = 1524112
+
+const STYLE_PLAIN: u32 = 0
+const STYLE_FLASH: u32 = 1
+const STYLE_FROST: u32 = 2
+const STYLE_AURA: u32 = 3
+
+priv const SPARK_GOLD: u32 = 3
+priv const SPARK_BLUE: u32 = 4
+priv const SPARK_EMBER: u32 = 5
+priv const SPARK_AMBER_SLASH: u32 = 6
+priv const SPARK_COOL_SLASH: u32 = 7
+priv const SPARK_STAR: u32 = 8
+priv const SPARK_FLAME: u32 = 9
+priv const SPARK_SHARD: u32 = 10
+priv const SPARK_CRATER: u32 = 11
+
+/// A fighter is lit up while HIT is at least this.
+priv const FLASH_FROM: u32 = 10
+/// SWING when an arrow or a bolt leaves the hand. It arrives at 0.
+const FLIGHT_FROM: u32 = 12
+/// A fallen fighter leaves a mark this strong.
+priv const MARK_LEVEL: u32 = 52
+
+const GATE_X: i32 = 111
+const GATE_Y: i32 = 390
+/// More sparks than this on the gate at once would hide it.
+priv const GATE_SPARKS: u32 = 18
+
+/// Flames, then shards. In the row lists they follow the fighters.
+const PROPS_EACH: u32 = 26
+const STANDING: u64 = 1052
+
+/// Evenly over a disc of radius 128, from the middle outward.
+const SCATTER: [(i32, i32); 26] = [
+    (10, -14), (-24, 12), (26, 24), (4, -48), (48, -8), (-46, -24), (-8, 50), (-60, 30), (44, 54),
+    (52, -50), (-26, -70), (78, 14), (-30, 82), (16, 86), (-84, -8), (12, -92), (88, -34), (-70, -64),
+    (-78, 66), (82, 62), (60, -90), (106, 10), (-36, -106), (-112, 28), (40, 110), (-108, -42),
+]
+
+/// Unit vectors scaled to 128, 15 degrees apart.
+const SPOKES: [(i32, i32); 24] = [
+    (128, 0), (124, 33), (111, 64), (91, 91), (64, 111), (33, 124),
+    (0, 128), (-33, 124), (-64, 111), (-91, 91), (-111, 64), (-124, 33),
+    (-128, 0), (-124, -33), (-111, -64), (-91, -91), (-64, -111), (-33, -124),
+    (0, -128), (33, -124), (64, -111), (91, -91), (111, -64), (124, -33),
+]
+
+/// Where the painted fires and torches let go of an ember.
+priv const EMBER_HOMES: [(i32, i32); 9] = [
+    (1497, 716), (152, 392), (1462, 728), (67, 444), (1518, 690), (76, 274), (1290, 732), (66, 546), (1530, 726),
+]
+
+/// What catches fire as the gate gives way, in this order.
+priv const GATE_FIRES: [(i32, i32); 6] = [(94, 424), (128, 404), (108, 372), (82, 396), (134, 436), (112, 344)]
+
+/// A 32 pixel sprite. `sx` and `sy` are its corner in the atlas, `x` and `y` its center on the stage.
+/// Only its top `rise` rows show, standing on the sprite's usual lower edge, so a growing `rise`
+/// lifts it out of the ground. Opacity 0 means there is nothing to draw.
+@derive(Copy, Eq)
+struct Stamp { sx: u32 = 0, sy: u32 = 0, x: i32 = 0, y: i32 = 0, opacity: u32 = 0, rise: u32 = 32 }
+
+/// Draws everything between the panels over a finished backdrop. The caller vouches for the state
+/// and for the size of both images.
+fn draw_armies(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32, mut pixels: [u32]) {
+    let from = ARMY_TOP.to_u64() * STAGE_W.to_u64()
+    let to = ARMY_BOTTOM.to_u64() * STAGE_W.to_u64()
+    army_scene(s, art, aim_shown(s, mode, selected, aim_x, aim_y), selected, aim_x, aim_y, mut pixels[from..to])
+}
+
+priv fn army_scene(s: [u32], art: [u32], aiming: bool, selected: u32, aim_x: u32, aim_y: u32, mut view: [u32]) {
+    draw_marks(s, art, mut view)
+    draw_spell_ground(s, art, mut view)
+    if aiming { draw_disc(art, mut view, selected, aim_x, aim_y, 150) }
+    draw_ranks(s, art, mut view)
+    // The crowd covers most of the ring on the ground, so a trace of it goes over them.
+    if aiming { draw_disc(art, mut view, selected, aim_x, aim_y, 60) }
+    draw_gate(s, art, mut view)
+    let sparks: u32 = 0
+    for i in 0..FIGHTERS.to_u64() {
+        draw_blow(s, art, mut view, i)
+        if sparks < GATE_SPARKS && draw_gate_hit(s, art, mut view, i) { sparks += 1 }
+    }
+    draw_spell_air(s, art, mut view)
+    draw_embers(s[TICK], art, mut view)
+}
+
+/// A target is worth showing only where and when a click would cast.
+fn aim_shown(s: [u32], mode: u32, selected: u32, x: u32, y: u32) -> bool {
+    if mode != 1 || s[PHASE] != 0 || selected < SPELL_RALLY || selected > SPELL_FROST { return false }
+    if x >= STAGE_W || y < ARMY_TOP.to_u32() || y >= ARMY_BOTTOM.to_u32() { return false }
+    s[RALLY_CD + selected.to_u64() - 1] == 0
+}
+
+// Standing things.
+
+/// Files everything that stands by stage row. A list runs in index order, so two in one row never
+/// trade places. Entries are index + 1 and 0 ends a list.
+fn army_file(s: [u32], mut heads: [u32], mut next: [u32]) {
+    for head in mut heads { head = 0 }
+    let first = if s[FIRE_LEFT] > 0 || s[FROST_LEFT] > 0 { STANDING } else { FIGHTERS.to_u64() }
+    for n in 0..first {
+        let i = first - 1 - n
+        let y: i32 = 0
+        if i < FIGHTERS.to_u64() {
+            let u = fighter_at(i)
+            if s[u + HP] == 0 && s[u + HIT] == 0 { continue }
+            y = s[u + UY].to_i32() / 256
+        } else {
+            let look = prop_look(s, i.to_u32() - FIGHTERS)
+            if look.opacity == 0 { continue }
+            y = look.y + 10
+        }
+        let row = std.num.clamp(y - ARMY_TOP, 0, ARMY_ROWS.to_i32() - 1).to_u64()
+        next[i] = heads[row]
+        heads[row] = i.to_u32() + 1
+    }
+}
+
+priv fn draw_ranks(s: [u32], art: [u32], mut view: [u32]) {
+    let heads: [u32; 622] = [0; 622]
+    let next: [u32; 1052] = [0; 1052]
+    army_file(s, mut heads, mut next)
+    for row in 0..ARMY_ROWS {
+        let entry = heads[row]
+        while entry != 0 {
+            let i = entry.to_u64() - 1
+            entry = next[i]
+            if i < FIGHTERS.to_u64() { draw_fighter(s, art, mut view, i) } else {
+                draw_stamp(art, mut view, prop_look(s, i.to_u32() - FIGHTERS))
+            }
+        }
+    }
+}
+
+priv fn draw_fighter(s: [u32], art: [u32], mut view: [u32], i: u64) {
+    let look = fighter_look(s, i)
+    let u = fighter_at(i)
+    // A phased skitterer leaves two fading copies on the path behind it.
+    if s[u + HP] > 0 && s[u + AURA] > 0 && s[u + CHILL] == 0 && i >= GUARDS.to_u64() {
+        draw_stamp(art, mut view, Stamp { x: look.x + 18, opacity: look.opacity / 5, ..look })
+        draw_stamp(art, mut view, Stamp { x: look.x + 9, opacity: look.opacity * 2 / 5, ..look })
+    }
+    draw_stamp(art, mut view, look)
+    let bar = health_bar(s, i)
+    if bar > 0 {
+        let color = army_color(art, if i < GUARDS.to_u64() { 1 } else { 4 })
+        army_wash(mut view, look.x - 7, look.y - 18, 14, 4, 0x78000000)
+        army_wash(mut view, look.x - 6, look.y - 17, bar, 2, color)
+    }
+}
+
+/// Pixels of health left out of 12, for the badly hurt. 0 hides the bar.
+fn health_bar(s: [u32], i: u64) -> u32 {
+    let hp = s[fighter_at(i) + HP]
+    let full = CLASS_HEALTH[fighter_class(s, i)]
+    if hp == 0 || hp * 3 > full { 0 } else { std.num.max(hp * 12 / full, 1) }
+}
+
+/// How a fighter looks now: its pose, its step or lunge, its condition, and its fall.
+fn fighter_look(s: [u32], i: u64) -> Stamp {
+    let u = fighter_at(i)
+    let class = fighter_class(s, i)
+    let guard = i < GUARDS.to_u64()
+    let sx = class.to_u32() * 5 * TILE
+    let x = s[u + UX].to_i32() / 256
+    let y = s[u + UY].to_i32() / 256
+    if s[u + HP] == 0 {
+        // Thrown back and gone into the grass while HIT runs out.
+        let hit = std.num.min(s[u + HIT], HIT_TICKS)
+        let gone = HIT_TICKS - hit
+        let back = gone.to_i32() / 2
+        let style = if hit >= FLASH_FROM { STYLE_FLASH } else { STYLE_PLAIN }
+        return Stamp { sx, sy: FIGHTER_ART + style * TILE, x: if guard { x - back } else { x + back }, y,
+            opacity: hit * 20, rise: TILE - gone }
+    }
+    let (dx, dy) = fighter_shift(s, i)
+    Stamp { sx: sx + fighter_pose(class, s[u + SWING]) * TILE, sy: FIGHTER_ART + fighter_style(s, i) * TILE,
+        x: x + dx, y: y + dy, opacity: edge_fade(guard, x) }
+}
+
+/// Poses 1 and 2 wind up, 3 strikes as the blow lands or the shot leaves, 4 recovers.
+fn fighter_pose(class: u64, swing: u32) -> u32 {
+    if swing == 0 { return 0 }
+    let strike = if army_shoots(class) { FLIGHT_FROM } else { CLASS_LANDS[class] }
+    let middle = (SWING_TICKS + strike) / 2 + 1
+    if swing > middle { 1 } else if swing > strike + 1 { 2 } else if swing + 3 > strike { 3 } else { 4 }
+}
+
+fn fighter_style(s: [u32], i: u64) -> u32 {
+    let u = fighter_at(i)
+    let guard = i < GUARDS.to_u64()
+    // Burning ground hurts everyone on it four times a second. Lighting them all up each time would strobe.
+    let left = s[FIRE_LEFT]
+    let burning = !guard && left > 0 && left + 8 < SPELL_LASTS[SPELL_FIRE.to_u64()] && in_spell(s, u, SPELL_FIRE)
+    if s[u + HIT] >= FLASH_FROM && !burning { return STYLE_FLASH }
+    if s[u + CHILL] > 0 { return STYLE_FROST }
+    let aura = s[u + AURA]
+    // A rally flickers before it runs out.
+    if aura == 0 || (guard && aura < 40 && aura / 5 % 2 == 1) { STYLE_PLAIN } else { STYLE_AURA }
+}
+
+/// Pixels a living fighter stands off its true position: a hop in its walk or a lunge in its swing.
+fn fighter_shift(s: [u32], i: u64) -> (i32, i32) {
+    let u = fighter_at(i)
+    if s[u + CHILL] > 0 { return (0, 0) }
+    let class = fighter_class(s, i)
+    let swing = s[u + SWING]
+    if swing > 0 {
+        let reach = army_lunge(class, swing)
+        let foe = s[u + TARGET]
+        if foe >= FIGHTERS { return (if i < GUARDS.to_u64() { reach } else { 0 - reach }, 0) }
+        let f = fighter_at(foe.to_u64())
+        let dx = s[f + UX].to_i32() - s[u + UX].to_i32()
+        let dy = s[f + UY].to_i32() - s[u + UY].to_i32()
+        let gap = std.num.max(battle_reach(dx, dy), 256)
+        return (dx * reach / gap, dy * reach / gap)
+    }
+    let stride = s[STRIDE_AT + i]
+    let pace = battle_reach(stride_x(stride), stride_y(stride))
+    if pace < 90 { return (0, 0) }
+    // Brutes stamp, skitterers scurry. The index keeps a rank from hopping as one.
+    let period: u32 = if class == 5 { 22 } else if class == 3 { 10 } else { 16 }
+    let height: i32 = if pace < 180 { 1 } else if class == 3 || class == 5 { 3 } else { 2 }
+    let step = s[TICK] + i.to_u32() * 7
+    let at = (step % period).to_i32()
+    let n = period.to_i32()
+    let lean: i32 = if step / period % 2 == 0 { 0 } else { 1 }
+    (lean, 0 - (4 * height * at * (n - at) + n * n / 2) / (n * n))
+}
+
+/// Pixels toward the foe. Melee draws back, strikes and returns. A shot only kicks.
+fn army_lunge(class: u64, swing: u32) -> i32 {
+    let at = swing.to_i32()
+    if army_shoots(class) { return if at > FLIGHT_FROM.to_i32() || at < 7 { 0 } else if at > 9 { -2 } else { -1 } }
+    let lands = CLASS_LANDS[class].to_i32()
+    let peak: i32 = if class == 5 { 9 } else { 7 }
+    if at > lands + 2 { 0 - std.num.min(SWING_TICKS.to_i32() + 1 - at, 3) } else if at >= lands {
+        peak - (at - lands) * peak / 3
+    } else { peak * at / lands }
+}
+
+priv fn army_shoots(class: u64) -> bool { class == 1 || class == 2 || class == 4 }
+
+/// Fresh fighters step out of the haze at their own edge. The opening ranks all stand clear of it.
+fn edge_fade(guard: bool, x: i32) -> u32 {
+    let inside = if guard { x - 180 } else { 1510 - x }
+    std.num.clamp(inside * 16, 48, 255).to_u32()
+}
+
+/// Flames of the firestorm, then shards of the frost. They stand among the fighters.
+fn prop_look(s: [u32], k: u32) -> Stamp {
+    let fire = k < PROPS_EACH
+    let n = k % PROPS_EACH
+    let left = s[if fire { FIRE_LEFT } else { FROST_LEFT }]
+    if left == 0 { return Stamp {} }
+    let spell = if fire { SPELL_FIRE } else { SPELL_FROST }
+    let age = spell_age(spell, left)
+    let (dx, dy) = SCATTER[n.to_u64()]
+    let radius = SPELL_RADIUS[spell.to_u64()].to_i32() - 8
+    let x = s[if fire { FIRE_X } else { FROST_X }].to_i32() + dx * radius / 128
+    let y = s[if fire { FIRE_Y } else { FROST_Y }].to_i32() + dy * radius / 128
+    // The scatter runs outward, so a later one also starts later.
+    let grown = age.to_i32() - n.to_i32() / 3
+    if grown < 0 { return Stamp {} }
+    if fire {
+        let beat = (age + n * 5) % 16
+        let flicker = if beat < 8 { beat } else { 16 - beat }
+        let fade = std.num.min(std.num.min(grown.to_u32() * 60 + 60, left * 9), 255)
+        return Stamp { sx: SPARK_FLAME * TILE, sy: SPARK_ART, x: x + flicker.to_i32() / 4, y: y - 10 - flicker.to_i32() / 2,
+            opacity: fade * (190 + flicker * 8) / 255 }
+    }
+    let rise = std.num.min(std.num.min(grown.to_u32() * 5 + 2, left * 2), TILE)
+    Stamp { sx: SPARK_SHARD * TILE, sy: SPARK_ART, x, y: y - 10, opacity: std.num.min(left * 12, 240), rise }
+}
+
+// The ground.
+
+/// Trampled grass where someone fell. It grows as they fall and is gone when the next one arrives.
+fn mark_level(s: [u32], i: u64) -> u32 {
+    let u = fighter_at(i)
+    if s[u + HP] > 0 { return 0 }
+    let hit = std.num.min(s[u + HIT], HIT_TICKS)
+    if hit > 0 { MARK_LEVEL * (HIT_TICKS - hit) / HIT_TICKS } else { std.num.min(s[u + WAIT], 60) * MARK_LEVEL / 60 }
+}
+
+priv fn draw_marks(s: [u32], art: [u32], mut view: [u32]) {
+    for i in 0..FIGHTERS.to_u64() {
+        let level = mark_level(s, i)
+        if level == 0 { continue }
+        let u = fighter_at(i)
+        draw_spark(art, mut view, SPARK_CRATER, s[u + UX].to_i32() / 256, s[u + UY].to_i32() / 256 + 7, level)
+    }
+}
+
+/// Ticks since a cast, from what is left of it.
+fn spell_age(spell: u32, left: u32) -> u32 {
+    let lasts = SPELL_LASTS[spell.to_u64()]
+    lasts - std.num.min(left, lasts)
+}
+
+/// How strongly the field of a spell shows on the ground.
+fn spell_level(spell: u32, left: u32) -> u32 {
+    if left == 0 { return 0 }
+    if spell == SPELL_RALLY { return std.num.min(left * 6, 255) }
+    if spell == SPELL_FROST { return std.num.min(left * 7, 235) }
+    // Fire swells each time it burns, which is when `left` is one past a multiple of 15.
+    std.num.min(left * 9, 185 + (left + 13) % 15 * 5)
+}
+
+priv fn draw_spell_ground(s: [u32], art: [u32], mut view: [u32]) {
+    // Scorched earth outlives the flames and heals before the next fire is ready.
+    let wait = s[FIRE_CD]
+    if wait > 0 && wait + 5 < SPELL_WAITS[SPELL_FIRE.to_u64()] {
+        for n in 0..18u64 {
+            let (dx, dy) = SCATTER[n]
+            draw_spark(art, mut view, SPARK_CRATER, s[FIRE_X].to_i32() + dx * 3 / 4, s[FIRE_Y].to_i32() + dy * 3 / 4,
+                std.num.min(wait, 140) * 120 / 140)
+        }
+    }
+    for k in 0..3u64 {
+        let spell = k.to_u32() + 1
+        draw_disc(art, mut view, spell, s[RALLY_X + 3 * k], s[RALLY_Y + 3 * k], spell_level(spell, s[RALLY_LEFT + 3 * k]))
+    }
+}
+
+// Blows and shots.
+
+/// The shot or slash of one attack, and the glint of a wound.
+priv fn draw_blow(s: [u32], art: [u32], mut view: [u32], i: u64) {
+    let u = fighter_at(i)
+    let guard = i < GUARDS.to_u64()
+    let x = s[u + UX].to_i32() / 256
+    let y = s[u + UY].to_i32() / 256
+    let hit = s[u + HIT]
+    if hit > 4 && hit < HIT_TICKS {
+        let up = (HIT_TICKS - hit).to_i32()
+        let spark = if s[u + CHILL] > 0 { SPARK_BLUE } else if guard { SPARK_EMBER } else { SPARK_GOLD }
+        let side: i32 = if i % 2 == 0 { up } else { 0 - up }
+        draw_spark(art, mut view, spark, x + side, y - 3 - up, hit * 21)
+    }
+    if s[u + HP] == 0 { return }
+    if guard && s[u + AURA] > 250 && i % 3 == 0 {
+        let up = 300 - std.num.min(s[u + AURA], 300)
+        draw_spark(art, mut view, SPARK_STAR, x, y - 8 - up.to_i32() / 2, 250 - up * 5)
+    }
+    let swing = s[u + SWING]
+    let foe = s[u + TARGET]
+    if swing == 0 || foe == NO_TARGET || foe > GATE_TARGET { return }
+    let class = fighter_class(s, i)
+    if army_shoots(class) {
+        if swing < FLIGHT_FROM { draw_flight(s, art, mut view, i, class) }
+        return
+    }
+    let lands = CLASS_LANDS[class]
+    // Frost holds a swing where it was. A slash hanging in the air would look like a blow.
+    if swing > lands || swing + 4 < lands || s[u + CHILL] > 0 { return }
+    let (tx, ty) = foe_spot(s, i)
+    let ahead: i32 = if guard { 14 } else { -14 }
+    let sx = if foe == GATE_TARGET { x + ahead } else { (x + tx * 2) / 3 }
+    let sy = if foe == GATE_TARGET { y } else { (y + ty * 2) / 3 }
+    draw_spark(art, mut view, if guard { SPARK_COOL_SLASH } else { SPARK_AMBER_SLASH }, sx, sy - 2, 250 - (lands - swing) * 45)
+}
+
+/// Where a blow is going. Those at the wall spread over the gate.
+fn foe_spot(s: [u32], i: u64) -> (i32, i32) {
+    let foe = s[fighter_at(i) + TARGET]
+    if foe >= FIGHTERS {
+        let n = i.to_i32()
+        return (GATE_X - 20 + n * 7 % 41, GATE_Y - 34 + n * 13 % 69)
+    }
+    let f = fighter_at(foe.to_u64())
+    (s[f + UX].to_i32() / 256, s[f + UY].to_i32() / 256)
+}
+
+priv fn draw_flight(s: [u32], art: [u32], mut view: [u32], i: u64, class: u64) {
+    let u = fighter_at(i)
+    let hand: i32 = if i < GUARDS.to_u64() { 9 } else { -9 }
+    let from = (s[u + UX].to_i32() / 256 + hand, s[u + UY].to_i32() / 256 - 4)
+    let to = foe_spot(s, i)
+    let at = (FLIGHT_FROM - s[u + SWING]).to_i32() * 2
+    // Arrows arc, spit lobs a little, a mage's bolt flies straight.
+    let far = battle_reach(to.0 - from.0, to.1 - from.1)
+    let lift = if class == 1 { far / 6 } else if class == 4 { far / 10 } else { 2 }
+    let color = army_color(art, if class == 1 { 0 } else if class == 2 { 1 } else { 4 })
+    for back in 1..=5i32 {
+        let tail = at - 6 + back
+        if tail < 0 { continue }
+        let (x, y) = flight_at(from, to, lift, tail)
+        army_wash(mut view, x - 1, y - 1, 2, 2, army_dim(color, 30 + back.to_u32() * 32))
+    }
+    let (x, y) = flight_at(from, to, lift, at)
+    draw_spark(art, mut view, if class == 1 { 0 } else if class == 2 { 1 } else { 2 }, x, y, 255)
+}
+
+/// A point on the way from `from` at 0 to `to` at 24, `lift` pixels higher halfway.
+fn flight_at(from: (i32, i32), to: (i32, i32), lift: i32, at: i32) -> (i32, i32) {
+    (from.0 + (to.0 - from.0) * at / 24, from.1 + (to.1 - from.1) * at / 24 - lift * at * (24 - at) / 144)
+}
+
+/// The gate burns harder the weaker it is.
+fn gate_fires(gate: u32) -> u64 {
+    if gate > 750 { 0 } else { std.num.min(((750 - gate) / 125 + 1).to_u64(), 6) }
+}
+
+priv fn draw_gate(s: [u32], art: [u32], mut view: [u32]) {
+    for n in 0..gate_fires(s[GATE]) {
+        let (x, y) = GATE_FIRES[n]
+        let beat = (s[TICK] / 2 + n.to_u32() * 5) % 12
+        let flicker = if beat < 6 { beat } else { 12 - beat }
+        draw_spark(art, mut view, SPARK_CRATER, x, y + 4, 110)
+        draw_spark(art, mut view, SPARK_FLAME, x, y - 7 - flicker.to_i32(), 90 + flicker * 12)
+        draw_spark(art, mut view, SPARK_FLAME, x, y - flicker.to_i32() / 3, 220 + flicker * 5)
+    }
+}
+
+/// A blow that reaches the gate knocks splinters off it. Returns whether it drew any.
+priv fn draw_gate_hit(s: [u32], art: [u32], mut view: [u32], i: u64) -> bool {
+    let u = fighter_at(i)
+    if s[u + TARGET] != GATE_TARGET || s[u + SWING] == 0 || s[u + CHILL] > 0 { return false }
+    let class = fighter_class(s, i)
+    let lands = if army_shoots(class) { 5 } else { CLASS_LANDS[class] }
+    if s[u + SWING] > lands { return false }
+    let age = lands - s[u + SWING]
+    if age > 5 { return false }
+    let (x, y) = foe_spot(s, i)
+    let out = age.to_i32() * 3
+    let level = 255 - age * 42
+    draw_spark(art, mut view, SPARK_GOLD, x, y, level)
+    draw_spark(art, mut view, SPARK_EMBER, x + out, y - out + age.to_i32() * age.to_i32() / 2, level)
+    if class == 5 { draw_spark(art, mut view, SPARK_AMBER_SLASH, x + 4, y - 2, level) }
+    true
+}
+
+// The air.
+
+/// Covers `far` over `lasts` ticks, fast at first.
+fn army_burst(age: u32, lasts: u32, far: i32) -> i32 {
+    let n = lasts.to_i32()
+    let to_go = n - std.num.min(age, lasts).to_i32()
+    far - far * to_go * to_go / (n * n)
+}
+
+priv fn draw_spell_air(s: [u32], art: [u32], mut view: [u32]) {
+    for k in 0..3u64 {
+        let left = s[RALLY_LEFT + 3 * k]
+        if left == 0 { continue }
+        let spell = k.to_u32() + 1
+        let age = spell_age(spell, left)
+        let x = s[RALLY_X + 3 * k].to_i32()
+        let y = s[RALLY_Y + 3 * k].to_i32()
+        // The field itself lights up over everyone for a moment.
+        if age < 9 { draw_disc(art, mut view, spell, s[RALLY_X + 3 * k], s[RALLY_Y + 3 * k], 225 - age * 25) }
+        if spell == SPELL_RALLY { draw_rally(art, mut view, x, y, age, left) }
+        if spell == SPELL_FIRE && age < 28 { draw_blast(art, mut view, x, y, age) }
+        if spell == SPELL_FROST { draw_flurry(art, mut view, x, y, age, left) }
+    }
+}
+
+/// Two rings of stars run outward and lift.
+priv fn draw_rally(art: [u32], mut view: [u32], x: i32, y: i32, age: u32, left: u32) {
+    let out = army_burst(age, 45, 146)
+    let up = age.to_i32() / 3
+    let level = std.num.min(left * 7, 255)
+    for n in 0..24u64 {
+        let (dx, dy) = SPOKES[n]
+        draw_spark(art, mut view, SPARK_STAR, x + dx * out / 128, y + dy * out / 128 - up, level)
+        if n % 2 == 1 {
+            draw_spark(art, mut view, SPARK_GOLD, x + dx * out / 230, y + dy * out / 230 - up * 2, level * 3 / 4)
+        }
+    }
+}
+
+/// Burning debris flies past the edge of the blast and falls back.
+priv fn draw_blast(art: [u32], mut view: [u32], x: i32, y: i32, age: u32) {
+    let at = age.to_i32()
+    for n in 0..24u64 {
+        let (dx, dy) = SPOKES[n]
+        let k = n.to_i32()
+        let out = army_burst(age, 28, 74 + k * 29 % 62)
+        let up = (18 + k * 17 % 30) * at * (28 - at) / 196
+        let spark = [SPARK_FLAME, SPARK_EMBER, SPARK_GOLD][n % 3]
+        draw_spark(art, mut view, spark, x + dx * out / 128, y + dy * out / 128 - up, 252 - age * 9)
+    }
+}
+
+/// Glints circle the rim and snow sinks inside it.
+priv fn draw_flurry(art: [u32], mut view: [u32], x: i32, y: i32, age: u32, left: u32) {
+    let level = std.num.min(left * 7, 220)
+    let out = army_burst(age, 16, 136)
+    for n in 0..12u32 {
+        let turn = age / 2 + n * 16
+        let part = (turn % 8).to_i32()
+        let (ax, ay) = SPOKES[(turn / 8 % 24).to_u64()]
+        let (bx, by) = SPOKES[((turn / 8 + 1) % 24).to_u64()]
+        let dx = ax + (bx - ax) * part / 8
+        let dy = ay + (by - ay) * part / 8
+        draw_spark(art, mut view, SPARK_BLUE, x + dx * out / 128, y + dy * out / 128, level)
+    }
+    for n in 0..13u32 {
+        let (dx, dy) = SCATTER[n.to_u64() * 2 + 1]
+        let fall = (age + n * 11) % 40
+        let glow = if fall < 20 { fall } else { 40 - fall }
+        draw_spark(art, mut view, SPARK_BLUE, x + dx * out / 140, y + dy * out / 140 - 30 + fall.to_i32(), level * glow / 26)
+    }
+}
+
+/// An ember from a painted fire: none at tick 0, then a few that rise, drift and go out.
+fn ember_look(tick: u32, n: u32) -> Stamp {
+    let life = 130 + n * 13
+    let age = (tick + n * 47) % life
+    let (x, y) = EMBER_HOMES[(n % 9).to_u64()]
+    let half = life / 2
+    let glow = if age < half { age } else { life - age }
+    let sway = ((age + n * 9) % 64).to_i32()
+    let drift = if sway < 32 { sway } else { 64 - sway }
+    let wind = if x > 768 { 0 - age.to_i32() / 5 } else { age.to_i32() / 9 }
+    Stamp { sx: SPARK_EMBER * TILE, sy: SPARK_ART, x: x + wind + drift / 4 - 4, y: y - age.to_i32() * 3 / 5,
+        opacity: glow * 190 / half * std.num.min(tick, 90) / 90 }
+}
+
+priv fn draw_embers(tick: u32, art: [u32], mut view: [u32]) {
+    for n in 0..16u32 {
+        let look = ember_look(tick, n)
+        draw_spark(art, mut view, SPARK_EMBER, look.x, look.y, look.opacity)
+    }
+}
+
+// Pixels. `view` holds the stage rows from ARMY_TOP, so everything past either panel is cut off.
+
+priv fn draw_stamp(art: [u32], mut view: [u32], a: Stamp) {
+    if a.opacity == 0 || a.rise == 0 { return }
+    let half = TILE.to_i32() / 2
+    let top = a.y + half - a.rise.to_i32() - ARMY_TOP
+    let _ = rend.blit(art, STAGE_W, a.sx, a.sy, TILE, a.rise, mut view, STAGE_W, a.x - half, top, a.opacity, false)
+}
+
+priv fn draw_spark(art: [u32], mut view: [u32], spark: u32, x: i32, y: i32, opacity: u32) {
+    if opacity == 0 { return }
+    if spark >= SPARK_GOLD && spark <= SPARK_EMBER {
+        // A glint is at most 12 pixels wide. Hundreds can show, so skip the empty rest of the tile.
+        let _ = rend.blit(art, STAGE_W, spark * TILE + 8, SPARK_ART + 8, 16, 16, mut view, STAGE_W,
+            x - 8, y - 8 - ARMY_TOP, opacity, false)
+        return
+    }
+    draw_stamp(art, mut view, Stamp { sx: spark * TILE, sy: SPARK_ART, x, y, opacity })
+}
+
+priv fn draw_disc(art: [u32], mut view: [u32], spell: u32, x: u32, y: u32, opacity: u32) {
+    if opacity == 0 { return }
+    let half = SPELL_TILE.to_i32() / 2
+    let _ = rend.blit(art, STAGE_W, (spell - 1) * SPELL_TILE, SPELL_ART, SPELL_TILE, SPELL_TILE, mut view, STAGE_W,
+        x.to_i32() - half, y.to_i32() - half - ARMY_TOP, opacity, false)
+}
+
+priv fn army_wash(mut view: [u32], x: i32, y: i32, w: u32, h: u32, color: u32) {
+    let _ = rend.wash(mut view, STAGE_W, x, y - ARMY_TOP, w, h, color)
+}
+
+/// 0 amber, 1 cyan, 2 cold blue, 3 pale gold, 4 deep red, 5 orange.
+priv fn army_color(art: [u32], index: u64) -> u32 { art[PALETTE_AT + index] }
+
+/// A premultiplied color at `level` / 255 of its strength.
+fn army_dim(color: u32, level: u32) -> u32 {
+    let out: u32 = 0
+    for k in 0..4u32 { out = out | ((((color >> (k * 8)) & 0xff) * level / 255) << (k * 8)) }
+    out
+}

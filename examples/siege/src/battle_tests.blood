@@ -1,0 +1,384 @@
+namespace siege
+
+// Whole battles, played the way a host plays them. Helpers start with `drill`.
+
+priv fn drill_blank() -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(STATE_WORDS)
+    for _ in 0..STATE_WORDS { s.push(0) }
+    s
+}
+
+priv fn drill_world(seed: u32) -> Vec<u32> {
+    let s = drill_blank()
+    assert siege_begin(seed, mut s) == 1
+    s
+}
+
+priv fn drill_unit(i: u64) -> u64 { FIRST_UNIT + i * STRIDE }
+
+priv fn drill_within(s: [u32], u: u64, x: u32, y: u32, r: i32) -> bool {
+    let dx = (s[u + UX] / 256).to_i32() - x.to_i32()
+    let dy = (s[u + UY] / 256).to_i32() - y.to_i32()
+    dx * dx + dy * dy <= r * r
+}
+
+/// The controls in the notes. The clock and the cooldowns are all this player looks at.
+/// Every 5 seconds the aim moves one lane down, through y 220, 360, 500 and 640.
+/// It casts frost and fire at x 560 and rally at x 480, each the moment it is ready.
+priv fn drill_rhythm(seed: u32) -> Vec<u32> {
+    let s = drill_world(seed)
+    while s[PHASE] == 0 {
+        let t = s[TICK]
+        let y = 220 + t / 300 % 4 * 140
+        if t % 600 == 0 { assert siege_advance(0, SPELL_FROST, 560, y, mut s) == 1 }
+        if t % 300 == 0 { assert siege_advance(0, SPELL_FIRE, 560, y, mut s) == 1 }
+        if t % 480 == 0 { assert siege_advance(0, SPELL_RALLY, 480, y, mut s) == 1 }
+        assert siege_advance(60, 0, 0, 0, mut s) == 1
+    }
+    s
+}
+
+/// Where on a coarse grid a spell reaches most. Beasts at the gate count four times.
+priv fn drill_aim(s: [u32], action: u32) -> (u32, u32) {
+    let best: (u32, u32, u32) = (0, 220, 194)
+    for spot in 0..66u32 {
+        let x = 220 + spot % 11 * 80
+        let y = 194 + spot / 11 * 94
+        let sum: u32 = 0
+        for i in 0..FIGHTERS.to_u64() {
+            let u = drill_unit(i)
+            let wanted = (i < GUARDS.to_u64()) == (action == SPELL_RALLY)
+            if !wanted || s[u + HP] == 0 { continue }
+            if !drill_within(s, u, x, y, SPELL_RADIUS[action.to_u64()].to_i32()) { continue }
+            sum += if s[u + UX] < 300 * 256 && action != SPELL_RALLY { 4 } else { 1 }
+        }
+        if sum > best.0 { best = (sum, x, y) }
+    }
+    (best.1, best.2)
+}
+
+/// Looks at the field twice a second and casts whatever is ready where it reaches most.
+priv fn drill_commander(seed: u32) -> Vec<u32> {
+    let s = drill_world(seed)
+    while s[PHASE] == 0 {
+        for action in [SPELL_FROST, SPELL_FIRE, SPELL_RALLY] {
+            if s[RALLY_CD + action.to_u64() - 1] != 0 { continue }
+            let aim = drill_aim(s, action)
+            assert siege_advance(0, action, aim.0, aim.1, mut s) == 1
+        }
+        assert siege_advance(30, 0, 0, 0, mut s) == 1
+    }
+    s
+}
+
+/// What must hold after any call.
+priv fn drill_sound(s: [u32]) -> bool {
+    let verdict = if s[GATE] == 0 { 2 } else if s[TICK] == DURATION { 1 } else { 0 }
+    if s[TICK] > DURATION || s[GATE] > GATE_MAX || s[PHASE] != verdict { return false }
+    for k in 0..3u64 {
+        if s[RALLY_LEFT + 3 * k] > SPELL_LASTS[k + 1] || s[RALLY_CD + k] > SPELL_WAITS[k + 1] { return false }
+    }
+    for i in 0..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        let guard = i < GUARDS.to_u64()
+        let x = s[u + UX]
+        let y = s[u + UY]
+        if x < 180 * 256 || x > 1510 * 256 || y < 144 * 256 || y > 714 * 256 || s[u + ROLE] > 2 { return false }
+        let full = CLASS_HEALTH[s[u + ROLE].to_u64() + if guard { 0 } else { 3 }]
+        if s[u + HP] > full || s[u + HIT] > HIT_TICKS || s[u + SWING] > SWING_TICKS { return false }
+        let foe = s[u + TARGET]
+        if foe < FIGHTERS && (foe < GUARDS) == guard { return false }
+        if foe > GATE_TARGET || (foe == GATE_TARGET && guard) || (guard && s[u + CHILL] > 0) { return false }
+        // The fallen neither fight nor stay down for good.
+        let down = s[u + HP] == 0
+        if down && (s[u + SWING] > 0 || foe != NO_TARGET || s[u + WAIT] == 0) { return false }
+    }
+    true
+}
+
+test "both armies start in even ranks on their own side" {
+    for seed in [0u32, 1, 77, 0xffffffff] {
+        let s = drill_world(seed)
+        assert s[SEED] == seed && s[GATE] == GATE_MAX && s[PHASE] == 0 && s[TICK] == 0
+        assert drill_sound(s)
+        let roles: [u32; 6] = [0; 6]
+        for i in 0..FIGHTERS.to_u64() {
+            let u = drill_unit(i)
+            let guard = i < GUARDS.to_u64()
+            let x = s[u + UX] / 256
+            assert if guard { x >= 230 && x <= 680 } else { x >= 825 && x <= 1495 }
+            roles[s[u + ROLE].to_u64() + if guard { 0 } else { 3 }] += 1
+            assert s[u + HP] == CLASS_HEALTH[s[u + ROLE].to_u64() + if guard { 0 } else { 3 }]
+            for j in 0..i { assert !drill_within(s, drill_unit(j), x, s[u + UY] / 256, 16) }
+        }
+        assert roles == [200, 125, 75, 300, 200, 100]
+    }
+    assert drill_world(1) != drill_world(2)
+}
+
+test "a buffer of another size is refused untouched" {
+    for size in [0u64, 1, STATE_WORDS - 1, STATE_WORDS + 1] {
+        let s = Vec.with_capacity<u32>(size)
+        for _ in 0..size { s.push(7) }
+        let before = s.clone()
+        assert siege_begin(1, mut s) == 0 && siege_advance(1, 0, 0, 0, mut s) == 0
+        assert s == before
+    }
+}
+
+test "impossible requests and headers are refused untouched" {
+    let requests: [(u32, u32, u32, u32); 6] = [
+        (3601, 0, 0, 0), (0xffffffff, 0, 0, 0), (1, 4, 700, 400), (1, 0xffffffff, 700, 400),
+        (1, SPELL_FIRE, STAGE_W, 400), (1, SPELL_FIRE, 700, STAGE_H),
+    ]
+    let s = drill_world(3)
+    let before = s.clone()
+    for r in requests {
+        assert siege_advance(r.0, r.1, r.2, r.3, mut s) == 0
+        assert s == before
+    }
+    let headers: [(u64, u32); 8] = [
+        (VERSION, 0), (VERSION, 2), (TICK, DURATION), (TICK, DURATION + 1), (PHASE, 1), (PHASE, 3), (GATE, 0),
+        (GATE, GATE_MAX + 1),
+    ]
+    for h in headers {
+        let bad = before.clone()
+        bad[h.0] = h.1
+        let kept = bad.clone()
+        assert siege_advance(1, SPELL_FIRE, 700, 400, mut bad) == 0
+        assert bad == kept
+    }
+    // Without an action the aim is ignored, and no ticks is a plain look.
+    assert siege_advance(0, 0, 0xffffffff, 0xffffffff, mut s) == 1
+    assert s == before
+}
+
+test "every spell works at tick 0, then exactly when its cooldown ends" {
+    for action in 1..=3u32 {
+        let s = drill_world(4)
+        let k = action.to_u64() - 1
+        assert siege_advance(0, action, 640, 400, mut s) == 1
+        assert s[TICK] == 0 && s[RALLY_X + 3 * k] == 640 && s[RALLY_Y + 3 * k] == 400
+        assert s[RALLY_LEFT + 3 * k] == SPELL_LASTS[action.to_u64()]
+        assert siege_advance(SPELL_WAITS[action.to_u64()] - 1, 0, 0, 0, mut s) == 1
+        assert s[RALLY_CD + k] == 1 && s[RALLY_LEFT + 3 * k] == 0
+        // Too soon: no spell and no time either.
+        let before = s.clone()
+        assert siege_advance(50, action, 640, 400, mut s) == 2
+        assert s == before
+        assert siege_advance(1, 0, 0, 0, mut s) == 1
+        assert siege_advance(5, action, 1535, 863, mut s) == 1
+        assert s[RALLY_CD + k] == SPELL_WAITS[action.to_u64()] - 5
+    }
+}
+
+test "fire burns only beasts in reach and throws them outward" {
+    let s = drill_world(5)
+    let before = s.clone()
+    assert siege_advance(0, SPELL_FIRE, 830, 400, mut s) == 1
+    let hit: u32 = 0
+    for i in 0..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        let reached = i >= GUARDS.to_u64() && drill_within(before, u, 830, 400, SPELL_RADIUS[2].to_i32())
+        assert (s[u + HP] < before[u + HP]) == reached
+        if reached { hit += 1 }
+        if i < GUARDS.to_u64() || !reached { assert s[drill_unit(i)..drill_unit(i + 1)] == before[u..u + STRIDE] }
+    }
+    // Skitterers and archers in the blast fall at once. Brutes survive it.
+    assert hit > 15 && s[KILLS] > 10 && s[KILLS] < hit
+    let brute: u32 = 0
+    assert siege_advance(4, 0, 0, 0, mut s) == 1
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        if before[u + ROLE] != 2 || s[u + HP] >= 95 || s[u + HP] == 0 { continue }
+        let was = (before[u + UX].to_i32() / 256 - 830).to_i64()
+        if was < 30 { continue }
+        assert s[u + UX] > before[u + UX]
+        brute += 1
+    }
+    assert brute > 0
+}
+
+test "frost holds beasts still and fire then hurts them twice" {
+    let s = drill_world(6)
+    let before = s.clone()
+    assert siege_advance(60, SPELL_FROST, 900, 400, mut s) == 1
+    let held: u32 = 0
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        if !drill_within(before, u, 900, 400, SPELL_RADIUS[3].to_i32() - 2) { continue }
+        held += 1
+        assert s[u + CHILL] > 0 && s[u + SWING] == 0
+        if s[u + HP] == before[u + HP] { assert s[u + UX] == before[u + UX] && s[u + UY] == before[u + UY] }
+    }
+    assert held > 60
+    // Brutes lose 40 warm and 80 frozen.
+    assert siege_advance(0, SPELL_FIRE, 900, 400, mut s) == 1
+    let shattered: u32 = 0
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        if s[u + ROLE] == 2 && s[u + HP] == CLASS_HEALTH[5] - 80 { shattered += 1 }
+    }
+    assert shattered > 3
+    // The frost is over 30 ticks after it stops spreading.
+    assert siege_advance(121, 0, 0, 0, mut s) == 1
+    for i in GUARDS.to_u64()..FIGHTERS.to_u64() { assert s[drill_unit(i) + CHILL] == 0 }
+}
+
+test "rally heals guards in reach up to full health" {
+    let s = drill_world(7)
+    assert siege_advance(480, 0, 0, 0, mut s) == 1
+    let before = s.clone()
+    assert siege_advance(0, SPELL_RALLY, 690, 400, mut s) == 1
+    let rallied: u32 = 0
+    let healed: u32 = 0
+    for i in 0..FIGHTERS.to_u64() {
+        let u = drill_unit(i)
+        let guard = i < GUARDS.to_u64()
+        let reached = guard && before[u + HP] > 0 && drill_within(before, u, 690, 400, SPELL_RADIUS[1].to_i32())
+        if !reached {
+            assert s[u..u + STRIDE] == before[u..u + STRIDE]
+            continue
+        }
+        let full = CLASS_HEALTH[before[u + ROLE].to_u64()]
+        assert s[u + HP] == std.num.min(before[u + HP] + full / 2, full) && s[u + AURA] == 300
+        rallied += 1
+        if s[u + HP] > before[u + HP] { healed += 1 }
+    }
+    // Most were unhurt this early and gain only the boost.
+    assert rallied > 30 && healed > 0
+}
+
+// In a sweep of 200 other seeds it fell after 39 to 56 seconds.
+test "left alone, the gate always falls" {
+    for seed in 100u32..108 {
+        let s = drill_world(seed)
+        // The first beasts are through in 15 seconds, and it is no landslide.
+        assert siege_advance(900, 0, 0, 0, mut s) == 1
+        assert s[GATE] < GATE_MAX && s[GATE] > GATE_MAX / 2
+        assert siege_advance(DURATION, 0, 0, 0, mut s) == 1
+        assert s[PHASE] == 2 && s[GATE] == 0 && s[TICK] > 2100 && s[TICK] < 3480
+        // Time has stopped. Waiting is fine and a spell comes too late.
+        let end = s.clone()
+        assert siege_advance(600, 0, 0, 0, mut s) == 1 && siege_advance(1, SPELL_FROST, 560, 400, mut s) == 2
+        assert s == end
+    }
+}
+
+// In a sweep of 200 other seeds it always won, with 132 to spare at worst and 432 on average.
+test "a steady rhythm of spells holds the gate" {
+    for seed in 200u32..208 {
+        let s = drill_rhythm(seed)
+        assert s[PHASE] == 1 && s[TICK] == DURATION && s[GATE] >= 100
+        let end = s.clone()
+        assert siege_advance(600, 0, 0, 0, mut s) == 1 && siege_advance(0, SPELL_RALLY, 560, 400, mut s) == 2
+        assert s == end
+    }
+}
+
+test "looking first holds the gate better" {
+    for seed in 200u32..204 {
+        let looked = drill_commander(seed)
+        assert looked[PHASE] == 1 && looked[GATE] >= 500
+        assert looked[GATE] > drill_rhythm(seed)[GATE]
+    }
+}
+
+test "the field stays full, busy and evenly spaced" {
+    let s = drill_world(9)
+    for _ in 0..8 {
+        let before = s.clone()
+        assert siege_advance(240, 0, 0, 0, mut s) == 1
+        let up: u32 = 0
+        let swinging: u32 = 0
+        let resting: u32 = 0
+        let crowded: u32 = 0
+        let thirds: [u32; 9] = [0; 9]
+        for i in 0..FIGHTERS.to_u64() {
+            let u = drill_unit(i)
+            if s[u + HP] == 0 { continue }
+            up += 1
+            let x = s[u + UX] / 256
+            let y = s[u + UY] / 256
+            thirds[(std.num.min((x - 180) / 444, 2) * 3 + std.num.min((y - 144) / 191, 2)).to_u64()] += 1
+            if s[u + SWING] > 0 { swinging += 1 }
+            if s[u + UX] == before[u + UX] && s[u + UY] == before[u + UY] && s[u + HP] == before[u + HP] { resting += 1 }
+            for j in 0..i {
+                let o = drill_unit(j)
+                if s[o + HP] > 0 && drill_within(s, o, x, y, 8) {
+                    crowded += 1
+                    break
+                }
+            }
+        }
+        assert up > 750 && swinging > 40 && resting < 100 && crowded < 60
+        for n in thirds { assert n >= 10 }
+    }
+}
+
+test "the fallen return from their own edge" {
+    let s = drill_world(10)
+    let returned: [u32; 2] = [0; 2]
+    for _ in 0..1200 {
+        let before = s.clone()
+        assert siege_advance(1, 0, 0, 0, mut s) == 1
+        for i in 0..FIGHTERS.to_u64() {
+            let u = drill_unit(i)
+            if before[u + HP] > 0 || s[u + HP] == 0 { continue }
+            let guard = i < GUARDS.to_u64()
+            assert s[u + UX] == if guard { 184 * 256 } else { 1510 * 256 }
+            assert s[u + ROLE] == before[u + ROLE] && s[u + HIT] == 0
+            returned[if guard { 0 } else { 1 }] += 1
+        }
+    }
+    assert returned[0] > 20 && returned[1] > 100
+}
+
+/// The budget traps on the first allocation or copy.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn drill_lean(mut s: [u32]) -> u32 {
+    let sum: u32 = siege_begin(11, mut s)
+    for action in 0..4u32 { sum += siege_advance(300, action, 640, 400, mut s) }
+    sum
+}
+
+test "a battle never touches the heap" {
+    let s = drill_blank()
+    assert drill_lean(mut s) == 5 && s[TICK] == 1200
+}
+
+/// Any calls keep the battle sound. The same time in other portions gives the same battle.
+priv fn drill_tape(mut t: std.Tape, calls: u64) -> bool {
+    let seed = t.draw<u32>()
+    let s = drill_world(seed)
+    // Half of the battles start late, so that some of them end.
+    if t.pick(2) == 1 { assert siege_advance(2300, 0, 0, 0, mut s) == 1 }
+    let twin = s.clone()
+    for _ in 0..calls {
+        let ticks = [0u32, 1, 7, 60, 200][t.pick(5)] + t.pick(5).to_u32()
+        let action = t.pick(5).to_u32()
+        let x = t.pick(1600).to_u32()
+        let y = t.pick(900).to_u32()
+        let before = s.clone()
+        let valid = action == 0 || (action <= 3 && x < STAGE_W && y < STAGE_H)
+        let ready = action == 0 || (action <= 3 && s[PHASE] == 0 && s[RALLY_CD + action.to_u64() - 1] == 0)
+        let code = siege_advance(ticks, action, x, y, mut s)
+        assert code == if !valid { 0 } else if !ready { 2 } else { 1 }
+        if code != 1 {
+            assert s == before
+            continue
+        }
+        assert drill_sound(s)
+        assert s[TICK] == before[TICK] + ticks || s[PHASE] != 0
+        assert s[GATE] <= before[GATE] && s[KILLS] >= before[KILLS] && s[LOSSES] >= before[LOSSES]
+        let first = t.pick(ticks.to_u64() + 1).to_u32()
+        assert siege_advance(first, action, x, y, mut twin) == 1
+        assert siege_advance(ticks - first, 0, 0, 0, mut twin) == 1
+        assert s == twin
+    }
+    true
+}
+
+test "any play keeps the battle sound, in any portions" {
+    verify.property(seed: 9, trials: 24) { mut t => drill_tape(mut t, 12) }
+}
