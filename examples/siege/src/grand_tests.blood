@@ -118,3 +118,25 @@ test "grand recordings reject older formats and replay across different time sli
     for n in [2u32, 7, 1, 9, 17] { assert advance_session(n, 0, 0, 0, mut twin) == 1 }
     assert s == twin && s[SESSION_CASTS] == 2
 }
+
+@tag("campaign")
+test "grand camera cycles through three scales and tracks the last invader without changing play" {
+    let s = grand_world(1234)
+    assert session_input(KEY_AGENT, 0, 0, mut s) == 1
+    let original = s.clone()
+    assert camera(s).scale == 1
+    let end = s[soldier(GRAND_SIZE - 1)]
+    assert session_input(KEY_TRACK, lx(end).to_u32(), ly(end).to_u32(), mut s) == 1
+    assert s[lens(s, TRACKED)] == 100000 && camera(s).scale == 12
+    assert session_input(KEY_TRACK, 0, 0, mut s) == 1 && s == original
+    assert session_input(KEY_ZOOM, 768, 432, mut s) == 1 && camera(s).scale == 3
+    assert session_input(KEY_ZOOM, 768, 432, mut s) == 1 && camera(s).scale == 12
+    let near = camera(s)
+    assert near.field(768, 432) == (768u32, 432u32)
+    assert session_input(KEY_WEST, 0, 0, mut s) == 1 && camera(s).left == near.left - 20
+    assert session_input(KEY_PRESS, MAP_LEFT + MAP_WIDTH - 1, MAP_TOP, mut s) == 1
+    let corner = camera(s)
+    assert corner.scale == 12 && corner.left == 1408
+    assert corner.field(1535, 432).0 == 1535
+    assert session_input(KEY_ZOOM, 768, 432, mut s) == 1 && s == original
+}

@@ -1,0 +1,388 @@
+namespace siege
+
+// The 12x close-up. One authored 32 x 32 pose per living slot, at native size.
+// Links pack a 17-bit fighter and a 15-bit successor. Heads, counts, links and
+// inks take 72 KiB. A larger crowd is split into bands of rows, and one
+// overfull row is drawn straight from the roster, so nobody is ever dropped.
+const GD_BATCH: u64 = 16384
+const GD_LANES: u64 = 912
+const GD_PAD: i32 = 24
+const GD_SIDE: i32 = 40
+
+// Colors worked out once per frame. Eight tones per army, then flash by HIT.
+const GD_FLASH: u64 = 16
+const GD_FROST: u64 = 32
+const GD_PHASE: u64 = 33
+const GD_RALLY: u64 = 34
+const GD_SUN: u64 = 35
+const GD_BAR: u64 = 36
+const GD_INKS: u64 = 38
+const GD_SHADOW: [i32; 6] = [20, 16, 18, 20, 20, 26]
+
+/// World bounds in 1/32 px, a little wider than the exact test on screen.
+@derive(Copy, Eq)
+struct GrandArea { left: i32 = 0, right: i32 = 0, top: i32 = 0, bottom: i32 = 0 }
+
+fn grand_detail(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
+    if !is_grand(s) { return }
+    let top = view_top(view)
+    let depth = view_rows(view)
+    let lanes = (depth + GD_PAD * 2).to_u64()
+    let area = gd_area(cam, top, depth)
+    let followed: u64 = if tracking(s) { s[lens(s, TRACKED)].to_u64() } else { 0 }
+    let ink: [u32; 38] = [0; 38]
+    gd_inks(art, mut ink)
+
+    let heads: [u32; 912] = [0; 912]
+    let crowd: [u32; 912] = [0; 912]
+    let links: [u32; 16384] = [0; 16384]
+    let total: u64 = 0
+
+    // Reverse order makes every list run forward. Shadows go down during
+    // this pass, so they darken the ground and never another fighter.
+    for n in 0..GRAND_SIZE {
+        let i = GRAND_SIZE - 1 - n
+        let lane = gd_lane(s, i, cam, half, area, top, depth)
+        if lane < 0 { continue }
+        gd_ground(s, art, cam, i, half, mut view)
+        if gd_gone(s, i) { continue }
+        let row = lane.to_u64()
+        crowd[row] += 1
+        if total < GD_BATCH {
+            links[total] = i.to_u32() | (heads[row] << 17)
+            heads[row] = total.to_u32() + 1
+        }
+        total += 1
+    }
+    if total <= GD_BATCH {
+        gd_rows(s, art, cam, half, followed, ink, links, heads, 0, lanes, mut view)
+        return
+    }
+
+    let first: u64 = 0
+    while first < lanes {
+        let end = first
+        let load: u64 = 0
+        while end < lanes && load + crowd[end].to_u64() <= GD_BATCH {
+            load += crowd[end].to_u64()
+            end += 1
+        }
+        if end == first {
+            // The roster is already in the order this row needs.
+            for i in 0..GRAND_SIZE {
+                let lane = gd_lane(s, i, cam, half, area, top, depth)
+                if lane != first.to_i32() || gd_gone(s, i) { continue }
+                gd_fighter(s, art, cam, i, half, followed, ink, mut view)
+            }
+            first += 1
+            continue
+        }
+        if load > 0 {
+            for head in mut heads { head = 0 }
+            let used: u64 = 0
+            for n in 0..GRAND_SIZE {
+                let i = GRAND_SIZE - 1 - n
+                let lane = gd_lane(s, i, cam, half, area, top, depth)
+                if lane < first.to_i32() || lane >= end.to_i32() || gd_gone(s, i) { continue }
+                let row = lane.to_u64()
+                links[used] = i.to_u32() | (heads[row] << 17)
+                used += 1
+                heads[row] = used.to_u32()
+            }
+            gd_rows(s, art, cam, half, followed, ink, links, heads, first, end, mut view)
+        }
+        first = end
+    }
+}
+
+priv fn gd_area(cam: Camera, top: i32, depth: i32) -> GrandArea {
+    // 48/32 px of slack covers half a tick of motion and camera rounding.
+    let (ox, oy) = cam.screen(0, 0)
+    GrandArea {
+        left: (0 - GD_SIDE - ox) * 32 / cam.scale - 48,
+        right: (STAGE_W.to_i32() + GD_SIDE - ox) * 32 / cam.scale + 48,
+        top: (top - GD_PAD - oy) * 32 / cam.scale - 48,
+        bottom: (top + depth + GD_PAD - oy) * 32 / cam.scale + 48,
+    }
+}
+
+priv fn gd_inks(art: [u32], mut ink: [u32]) {
+    let cool = army_color(art, 1)
+    let warm = army_color(art, 5)
+    for n in 0..8u64 {
+        let level = [0u32, 10, 18, 6, 0, 14, 22, 8][n]
+        ink[n] = army_dim(cool, level)
+        ink[n + 8] = army_dim(warm, level)
+    }
+    // One in eight stands a shade darker, which breaks up a solid block.
+    ink[4] = 0x18000000
+    ink[12] = 0x18000000
+    for hit in 7..16u32 {
+        ink[GD_FLASH + hit.to_u64()] = army_dim(army_color(art, 3), std.num.min((hit - 6) * 32, 190))
+    }
+    ink[GD_FROST] = army_dim(army_color(art, 2), 94)
+    ink[GD_PHASE] = army_dim(warm, 95)
+    ink[GD_RALLY] = army_dim(army_color(art, 0), 42)
+    ink[GD_SUN] = army_dim(army_color(art, 3), 150)
+    ink[GD_BAR] = cool
+    ink[GD_BAR + 1] = army_color(art, 4)
+}
+
+/// The depth row of a slot, or -1 outside the view.
+@inline(always)
+priv fn gd_lane(s: [u32], i: u64, cam: Camera, half: bool, area: GrandArea, top: i32, depth: i32) -> i32 {
+    let p = s[soldier(i)]
+    let wx = (p & 65535).to_i32()
+    if wx < area.left || wx > area.right { return -1 }
+    let wy = (p >> 16).to_i32()
+    if wy < area.top || wy > area.bottom { return -1 }
+    let (x, y) = grand_place(s, i, cam, half)
+    if x < 0 - GD_SIDE || x >= STAGE_W.to_i32() + GD_SIDE { return -1 }
+    let lane = y - top + GD_PAD
+    if lane < 0 || lane >= depth + GD_PAD * 2 { -1 } else { lane }
+}
+
+/// Fallen, faded and waiting to return. There is no body left to draw.
+@inline(always)
+priv fn gd_gone(s: [u32], i: u64) -> bool {
+    let body = s[soldier(i) + 1]
+    lhp(body) == 0 && lhit(body) == 0
+}
+
+priv fn gd_rows(s: [u32], art: [u32], cam: Camera, half: bool, followed: u64, ink: [u32],
+    links: [u32], heads: [u32], first: u64, end: u64, mut view: [u32]) {
+    for row in first..end {
+        let link = heads[row]
+        while link != 0 {
+            let entry = links[(link - 1).to_u64()]
+            link = entry >> 17
+            gd_fighter(s, art, cam, (entry & GRAND_NONE).to_u64(), half, followed, ink, mut view)
+        }
+    }
+}
+
+/// Lunge along the real line to the target, with less travel in depth.
+@inline
+priv fn gd_shift(s: [u32], i: u64, kind: u64, order: u32) -> (i32, i32) {
+    let swing = gswing(order)
+    if swing == 0 { return (0, 0) }
+    let reach = army_lunge(kind, swing)
+    if !army_shoots(kind) { reach += reach / 2 }
+    let target = order_target(s, order).to_u64()
+    if target >= GRAND_SIZE { return (if i < GRAND_GUARDS { reach } else { 0 - reach }, 0) }
+    let a = s[soldier(i)]
+    let b = s[soldier(target)]
+    let dx = (b & 65535).to_i32() - (a & 65535).to_i32()
+    let dy = (b >> 16).to_i32() - (a >> 16).to_i32()
+    let ax = battle_abs(dx)
+    let ay = battle_abs(dy)
+    let gap = std.num.max(std.num.max(ax, ay) + std.num.min(ax, ay) / 2, 1)
+    (dx * reach / gap, dy * reach / (gap * 2))
+}
+
+/// Contact shadows, the scuffs of the fallen and the brute's broken earth.
+priv fn gd_ground(s: [u32], art: [u32], cam: Camera, i: u64, half: bool, mut view: [u32]) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let order = s[u + 2]
+    let (px, py) = grand_place(s, i, cam, half)
+    if gd_gone(s, i) {
+        if (i & 1) == 0 {
+            let wait = (body >> 8) & 255
+            draw_spark(art, mut view, SPARK_CRATER, px, py + 9, std.num.min(wait, 45) * 2)
+        }
+        return
+    }
+    let kind = std.num.min(lkind(body), 5)
+    let (dx, dy) = gd_shift(s, i, kind, order)
+    let x = px + dx
+    let y = py + dy
+    let swing = gswing(order)
+    let lands = CLASS_LANDS[kind]
+    if kind == 5 && swing > 0 && swing <= lands && swing + 6 > lands {
+        draw_spark(art, mut view, SPARK_CRATER, x - 10, y + 12, 150 - (lands - swing) * 22)
+    }
+    // Two overlapping bars make an ellipse with a dark core, leaning from the sun.
+    let w = GD_SHADOW[kind]
+    let shade: u32 = if lhp(body) == 0 { 0x18000000 } else { 0x3a000000 }
+    army_wash(mut view, x - w / 2 + 2, y + 13, w.to_u32(), 3, shade)
+    army_wash(mut view, x - w / 2 + 5, y + 12, (w - 6).to_u32(), 5, shade)
+}
+
+priv fn gd_fighter(s: [u32], art: [u32], cam: Camera, i: u64, half: bool, followed: u64,
+    ink: [u32], mut view: [u32]) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let order = s[u + 2]
+    let hp = lhp(body)
+    let hit = lhit(body)
+    let time = ltime(body)
+    let kind = std.num.min(lkind(body), 5)
+    let guard = i < GRAND_GUARDS
+    let away: i32 = if guard { -1 } else { 1 }
+    let top = view_top(view)
+    let (px, py) = grand_place(s, i, cam, half)
+
+    if hp == 0 {
+        // Thrown back, then down into the grass.
+        let gone = HIT_TICKS - std.num.min(hit, HIT_TICKS)
+        let rise = 32 - gone
+        sprite_rows(art, kind.to_u32() * 5, 0, rise, 0, px - 16 + away * gone.to_i32(),
+            py + 16 - rise.to_i32() - top, std.num.min(hit * 20, 255), mut view)
+        return
+    }
+
+    let clock = s[TICK]
+    let seed = i.to_u32()
+    let swing = gswing(order)
+    let frozen = !guard && time > 0
+    let phased = (order & LEGION_PHASE) != 0
+    // A rally flickers before it runs out.
+    let rally = guard && time > 0 && (time >= 40 || time / 5 % 2 == 0)
+    // The tracker redraws its fighter on top. Match its pose exactly.
+    let plain = followed == i + 1
+    let (dx, dy) = gd_shift(s, i, kind, order)
+    if plain {
+        let lean = army_lunge(kind, swing)
+        dx = if guard { lean } else { 0 - lean }
+        dy = 0
+    }
+    let x = px - 16 + dx
+    let y = py - 16 - top + dy
+    let pose = fighter_pose(kind, swing)
+    let crest: i32 = 0
+    let squash: i32 = 0
+
+    if plain {
+        y -= stride_rise(s, i, order, frozen)
+    } else if frozen {
+        // The ice shudders just before it breaks.
+        if time < 9 { x += ((clock & 1) * 2).to_i32() - 1 }
+    } else {
+        if hit > 6 { x += away * ((hit - 6) / 2).to_i32() }
+        if swing == 0 {
+            if order_target(s, order) != GRAND_NONE {
+                // Hold the follow-through for the first ticks of rest.
+                let base = LEGION_REST[kind]
+                if kind < 3 && time > 0 { base = base / 2 }
+                let age = base.to_i32() - ((body >> 8) & 255).to_i32()
+                if age >= 0 && age < 7 { pose = 4 }
+            }
+            let beat = clock * 2 + if half { 1 } else { 0 }
+            let wind = (beat + seed * 11) % 96
+            if wind < 24 { crest = 1 } else if wind >= 48 && wind < 72 { crest = -1 }
+            let vx = gvx(order)
+            let pace = battle_abs(vx) + battle_abs(gvy(order))
+            if pace > 0 && s[SESSION_MODE] != 0 {
+                // Brutes stamp, skitterers scurry. Hair trails the march.
+                let span: u32 = if kind == 5 { 44 } else if kind == 3 { 20 } else { 32 }
+                let lift: i32 = if pace < 8 { 1 } else if kind == 3 || kind == 5 { 3 } else { 2 }
+                let at = ((beat + seed * 14) % span).to_i32()
+                let n = span.to_i32()
+                y -= (4 * lift * at * (n - at) + n * n / 2) / (n * n)
+                if at * 6 < n { squash = 1 }
+                if vx > 5 { crest -= 1 } else if vx < -5 { crest += 1 }
+            } else if (clock + seed * 19) % 72 < 26 {
+                squash = 1
+            }
+        }
+    }
+
+    let frame = kind.to_u32() * 5 + pose
+    let tone = (((seed * 37) ^ (seed >> 5)) & 7).to_u64() + if guard { 0 } else { 8 }
+    let tint = if hit >= 10 { ink[GD_FLASH + hit.to_u64()] }
+        else if frozen { ink[GD_FROST] }
+        else if phased { ink[GD_PHASE] }
+        else if rally { ink[GD_RALLY] }
+        else if hit >= 7 { ink[GD_FLASH + hit.to_u64()] }
+        else { ink[tone] }
+    if phased && !frozen {
+        sprite_rows(art, frame, 0, 32, 0, x + 18, y, 51, mut view)
+        sprite_rows(art, frame, 0, 32, 0, x + 9, y, 102, mut view)
+    }
+
+    // Plate catches the sun twice as often as cloth and hide.
+    let cycle: u32 = if kind == 0 || kind == 5 { 144 } else { 288 }
+    let ray = (clock + seed * 53) % cycle
+    let shine = ray < 20 && !frozen && !plain
+    if shine {
+        crest = 0
+        squash = 0
+    }
+    gd_pose(art, frame, x, y, crest, squash, tint, mut view)
+    if shine { gd_gleam(art, frame, x, y, ray, ink[GD_SUN], mut view) }
+
+    if frozen && i % 3 == 0 {
+        sprite_rows(art, 120 + SPARK_SHARD, 0, 13, 0, x, y + 19, 150, mut view)
+    }
+    if (frozen || phased || rally) && ((seed * 37 + clock) & 127) < 6 {
+        let mote = if frozen { SPARK_BLUE } else if phased { SPARK_EMBER } else { SPARK_GOLD }
+        draw_spark(art, mut view, mote, px, py - 6, 150)
+    }
+    if hit > 4 && hit < HIT_TICKS {
+        let up = (HIT_TICKS - hit).to_i32()
+        let chip = if frozen { SPARK_BLUE } else if guard { SPARK_EMBER } else { SPARK_GOLD }
+        let side = if i % 2 == 0 { up } else { 0 - up }
+        draw_spark(art, mut view, chip, px + side, py - 3 - up, std.num.min(hit * 21, 255))
+    }
+
+    // Shots gather light in the hand. Blades leave an arc as they land.
+    if swing > 0 && !frozen {
+        let hand = px + dx - away * 9
+        if army_shoots(kind) {
+            if swing > FLIGHT_FROM && swing <= LEGION_WINDUP {
+                let glow = if kind == 2 { SPARK_BLUE } else if kind == 4 { SPARK_EMBER } else { SPARK_GOLD }
+                draw_spark(art, mut view, glow, hand, py + dy - 4, (LEGION_WINDUP + 1 - swing) * 36)
+            }
+        } else {
+            let lands = CLASS_LANDS[kind]
+            if swing <= lands && swing + 4 > lands {
+                draw_spark(art, mut view, if guard { SPARK_COOL_SLASH } else { SPARK_AMBER_SLASH },
+                    hand - away * 6, py + dy - 2, 240 - (lands - swing) * 50)
+            }
+        }
+    }
+
+    let full = CLASS_HEALTH[kind]
+    if hp * 3 <= full && !plain {
+        let fill = std.num.max(hp * 12 / full, 1)
+        let bar = GD_BAR + if guard { 0 } else { 1 }
+        army_wash(mut view, x + 9, y + top - 2, 14, 4, 0x78000000)
+        army_wash(mut view, x + 10, y + top - 1, fill, 2, ink[bar])
+    }
+}
+
+/// Bend the crest over two seams and settle the torso onto the legs. Every
+/// texel comes from the original pose, and no seam can open a gap.
+@inline
+priv fn gd_pose(art: [u32], frame: u32, x: i32, y: i32, crest: i32, squash: i32,
+    tint: u32, mut view: [u32]) {
+    if crest == 0 && squash == 0 {
+        pose_rows(art, frame, x, y, tint, mut view)
+        return
+    }
+    stamp_rows(art, frame, 20, 32, 0, x, y, 255, tint, mut view)
+    stamp_rows(art, frame, 11, 20, 0, x, y + squash, 255, tint, mut view)
+    stamp_rows(art, frame, 6, 11, 0, x + crest / 2, y + squash, 255, tint, mut view)
+    stamp_rows(art, frame, 0, 6, 0, x + crest, y + squash, 255, tint, mut view)
+}
+
+/// A slanted sliver of sun crosses the fighter, masked by its own texels.
+priv fn gd_gleam(art: [u32], frame: u32, x: i32, y: i32, ray: u32, sun: u32, mut view: [u32]) {
+    let table = art[2].to_u64() + art[3].to_u64() + INDEX_WORDS + frame.to_u64() * 32
+    let first = std.num.max(3, -y)
+    let last = std.num.min(25, view_rows(view) - y)
+    if first >= last { return }
+    for row in first..last {
+        let desc = art[table + row.to_u64()]
+        let skip = (desc & 31).to_i32()
+        let col = ray.to_i32() * 2 + 4 - row / 2
+        let left = std.num.max(std.num.max(skip, col), -x)
+        let right = std.num.min(std.num.min(skip + ((desc >> 5) & 63).to_i32(), col + 3), STAGE_W.to_i32() - x)
+        if left >= right { continue }
+        let w = (right - left).to_u64()
+        let source = SPRITE_PIXELS + (desc >> 11).to_u64() + (left - skip).to_u64()
+        let dest = (y + row).to_u64() * 1536 + (x + left).to_u64()
+        let _ = rend.blit_tinted_span(art[source..source + w], mut view[dest..dest + w], sun)
+    }
+}

@@ -48,8 +48,11 @@ priv fn polar(phase: u32, r: i32) -> (i32, i32) {
     let b = 16 - a
     let (x, y) = SPOKES[n]
     let (dx, dy) = SPOKES[(n + 1) % 24]
-    let radius = r * (1024 + (a * b * 9 + 32) / 64)
-    ((x * b + dx * a) * radius / 2097152, (y * b + dy * a) * radius / 2097152)
+    // A 12× rally can put the outer tip 1,860 px from the origin.
+    // Keep the product wide until the fixed-point scale has been removed.
+    let radius = (r * (1024 + (a * b * 9 + 32) / 64)).to_i64()
+    (((x * b + dx * a).to_i64() * radius / 2097152).to_i32(),
+        ((y * b + dy * a).to_i64() * radius / 2097152).to_i32())
 }
 
 // Midpoint circle. Pair each major-axis step with two fainter

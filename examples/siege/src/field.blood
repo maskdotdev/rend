@@ -30,14 +30,15 @@ priv fn paint_at(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim
     if s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return 0 }
     if mode > 2 || selected < 1 || selected > 3 { return 0 }
     let cam = camera(s)
-    if cam.scale == 3 { close_ground(s, art, cam, mut pixels) }
+    if cam.scale == DETAIL_SCALE { detail_ground(s, art, cam, mut pixels) }
+    else if cam.scale == 3 { close_ground(s, art, cam, mut pixels) }
     else { draw_ground(s, art, mut pixels) }
     if is_legion(s) {
-        // At 3×, the camera can cut through a company. Continue the
+        // In close views, the camera can cut through a company. Continue the
         // ranks behind the translucent controls instead of clipping them.
         let clean = field_only(s)
-        let first = if cam.scale == 3 || clean { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
-        let end = if cam.scale == 3 || clean { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
+        let first = if cam.scale > 1 || clean { 0 } else { ARMY_TOP.to_u64() * STAGE_W.to_u64() }
+        let end = if cam.scale > 1 || clean { FRAME_PIXELS } else { ARMY_BOTTOM.to_u64() * STAGE_W.to_u64() }
         let aiming = !clean && aim_shown(s, mode, selected, aim_x, aim_y)
         draw_legions(s, art, aiming, selected, aim_x, aim_y, half, mut pixels[first..end])
         if clean { return 1 }
@@ -52,7 +53,7 @@ priv fn paint_at(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim
         scoreboard(s, art, mut pixels)
         if is_legion(s) && !is_watching(s) { map_draw(s, art, mut pixels) }
         if s[PHASE] != 0 || mode == 2 {
-            intermission(s[PHASE], cam.scale == 3, art, mut pixels)
+            intermission(s[PHASE], cam.scale > 1, art, mut pixels)
             if is_legion(s) && s[PHASE] != 0 { panel(art, 0, 1090, 248, 32, 1251, 776, mut pixels) }
         } else {
             orders(s, art, selected, aim_x, aim_y, mut pixels)

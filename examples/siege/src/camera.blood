@@ -18,15 +18,28 @@ const KEY_SOUTH: u32 = 14
 @derive(Copy, Eq)
 struct Camera { left: i32 = 0, top: i32 = 0, scale: i32 = 1 }
 
+// The free camera packs a field centre in the low halves. The high bit
+// selects a 128 x 72 detail window. Following a soldier temporarily
+// overrides the free camera and leaves its framing intact.
+priv const DETAIL_FLAG: u32 = 0x80000000
+priv const DETAIL_SCALE: i32 = 12
+
 fn camera(s: [u32]) -> Camera {
     if !is_legion(s) { return Camera {} }
     if tracking(s) {
         let pos = s[soldier(s[lens(s, TRACKED)].to_u64() - 1)]
+        if is_grand(s) {
+            return Camera { left: std.num.clamp(lx(pos) - 64, 0, 1408), top: ly(pos) - 36, scale: DETAIL_SCALE }
+        }
         return Camera { left: std.num.clamp(lx(pos) - 256, 0, 1024), top: std.num.clamp(ly(pos) - 144, 72, 484), scale: 3 }
     }
-    if s[lens(s, CAMERA)] == 0 { return Camera {} }
-    let x = (s[lens(s, CAMERA)] & 65535).to_i32()
-    let y = (s[lens(s, CAMERA)] >> 16).to_i32()
+    let focus = s[lens(s, CAMERA)]
+    if focus == 0 { return Camera {} }
+    let x = (focus & 65535).to_i32()
+    let y = ((focus >> 16) & 32767).to_i32()
+    if (focus & DETAIL_FLAG) != 0 && is_grand(s) {
+        return Camera { left: x - 64, top: y - 36, scale: DETAIL_SCALE }
+    }
     Camera { left: x - 256, top: y - 144, scale: 3 }
 }
 
@@ -54,33 +67,37 @@ fn camera_input(kind: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     if kind != KEY_ZOOM && (x != 0 || y != 0) { return 0 }
     if kind == KEY_ZOOM && (x >= STAGE_W || y >= STAGE_H) { return 0 }
     if s[PHASE] != 0 { return 2 }
-    let cx: i32 = 768
-    let cy: i32 = 432
+    let cam = camera(s)
     if kind == KEY_ZOOM {
-        if s[lens(s, CAMERA)] != 0 || tracking(s) {
-            s[lens(s, TRACKED)] = 0
-            s[lens(s, CAMERA)] = 0
-            return 1
+        if cam.scale == 1 || (is_grand(s) && cam.scale == 3) {
+            let (cx, cy) = if y >= 112 && y < 734 { cam.field(x, y) } else { cam.field(768, 432) }
+            return frame_at(cx.to_i32(), cy.to_i32(), cam.scale == 3, mut s)
         }
-        if y >= 112 && y < 734 {
-            cx = x.to_i32()
-            cy = y.to_i32()
-        }
-    } else {
-        let cam = camera(s)
-        if cam.scale == 1 { return 2 }
-        cx = cam.left + 256
-        cy = cam.top + 144
-        if kind == KEY_WEST { cx -= 80 }
-        if kind == KEY_EAST { cx += 80 }
-        if kind == KEY_NORTH { cy -= 48 }
-        if kind == KEY_SOUTH { cy += 48 }
+        s[lens(s, TRACKED)] = 0
+        s[lens(s, CAMERA)] = 0
+        return 1
     }
-    focus_on(cx, cy, mut s)
+    if cam.scale == 1 { return 2 }
+    let detail = cam.scale == DETAIL_SCALE
+    let cx = cam.left + 768 / cam.scale
+    let cy = cam.top + 432 / cam.scale
+    if kind == KEY_WEST { cx -= 240 / cam.scale }
+    if kind == KEY_EAST { cx += 240 / cam.scale }
+    if kind == KEY_NORTH { cy -= 144 / cam.scale }
+    if kind == KEY_SOUTH { cy += 144 / cam.scale }
+    frame_at(cx, cy, detail, mut s)
 }
 
 fn focus_on(cx: i32, cy: i32, mut s: [u32]) -> u32 {
-    let at = std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
+    frame_at(cx, cy, false, mut s)
+}
+
+priv fn frame_at(cx: i32, cy: i32, detail: bool, mut s: [u32]) -> u32 {
+    let at = if detail {
+        DETAIL_FLAG | std.num.clamp(cx, 64, 1472).to_u32() | (std.num.clamp(cy, 144, 716).to_u32() << 16)
+    } else {
+        std.num.clamp(cx, 256, 1280).to_u32() | (std.num.clamp(cy, 216, 628).to_u32() << 16)
+    }
     if at == s[lens(s, CAMERA)] && !tracking(s) { return 2 }
     s[lens(s, TRACKED)] = 0
     s[lens(s, CAMERA)] = at
@@ -95,7 +112,8 @@ const MAP_WIDTH: u32 = 192
 const MAP_HEIGHT: u32 = 62
 
 fn map_focus(x: u32, y: u32, mut s: [u32]) -> u32 {
-    focus_on((x - MAP_LEFT).to_i32() * 8 + 4, ARMY_TOP + (y - MAP_TOP).to_i32() * 10 + 5, mut s)
+    let detail = camera(s).scale == DETAIL_SCALE
+    frame_at((x - MAP_LEFT).to_i32() * 8 + 4, ARMY_TOP + (y - MAP_TOP).to_i32() * 10 + 5, detail, mut s)
 }
 
 fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
@@ -105,15 +123,17 @@ fn map_draw(s: [u32], art: [u32], mut pixels: [u32]) {
     if is_grand(s) { draw_density(s, art, base, mut pixels) }
     else { draw_blips(s, guard, foe, base, mut pixels) }
     let cam = camera(s)
-    if cam.scale != 3 { return }
+    if cam.scale == 1 { return }
     let left = MAP_LEFT.to_i32() + cam.left / 8
-    let top = MAP_TOP.to_i32() + (cam.top + ARMY_TOP / 3 - ARMY_TOP) / 10
+    let top = MAP_TOP.to_i32() + (cam.top + ARMY_TOP / cam.scale - ARMY_TOP) / 10
     let edge = army_color(art, 3)
-    let _ = rend.wash(mut pixels, STAGE_W, left, top, 64, 21, 0x55313131)
-    let _ = rend.wash(mut pixels, STAGE_W, left, top, 64, 1, edge)
-    let _ = rend.wash(mut pixels, STAGE_W, left, top + 20, 64, 1, edge)
-    let _ = rend.wash(mut pixels, STAGE_W, left, top, 1, 21, edge)
-    let _ = rend.wash(mut pixels, STAGE_W, left + 63, top, 1, 21, edge)
+    let w = MAP_WIDTH / cam.scale.to_u32()
+    let h = if cam.scale == DETAIL_SCALE { 5u32 } else { 21u32 }
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, w, h, 0x55313131)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, w, 1, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top + h.to_i32() - 1, w, 1, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left, top, 1, h, edge)
+    let _ = rend.wash(mut pixels, STAGE_W, left + w.to_i32() - 1, top, 1, h, edge)
 }
 
 // An opt-in spectator view. Cuts depend only on battle time and actual
@@ -164,7 +184,11 @@ fn begin_demo(x: u32, y: u32, mut s: [u32]) -> u32 {
 
 fn direct_view(mut s: [u32]) {
     let t = s[TICK]
-    if (t >= 210 && t < 415) || (t >= 1230 && t < 1470) {
+    if is_grand(s) && t >= 270 && t < 415 {
+        frame_at(752, 425, true, mut s)
+    } else if is_grand(s) && t >= 2521 && t < 2730 {
+        frame_at(s[FROST_X].to_i32(), s[FROST_Y].to_i32(), true, mut s)
+    } else if (t >= 210 && t < 415) || (t >= 1230 && t < 1470) {
         // The first collision and the late counterattack on the north flank.
         focus_on(755, if t < 415 { 448 } else { 272 }, mut s)
     } else if (t >= 721 && t < 930) || (t >= 1921 && t < 2130) || (t >= 2521 && t < 2730) {

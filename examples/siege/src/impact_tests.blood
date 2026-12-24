@@ -90,12 +90,14 @@ test "fire leaves a hot core inside an icy ring when the two spells overlap" {
 }
 
 test "moving compass points stay on the spell rim" {
-    for radius in [105i32, 140, 150, 315, 420, 450] {
+    for radius in [105i32, 140, 150, 315, 420, 450, 1260, 1680, 1800, 1860] {
+        // Spokes are quantized to 1/128 of the radius before rotation.
+        let error = std.num.max(4, radius / 128 + 1)
         for phase in 0..384u32 {
             let (x, y) = polar(phase, radius)
             let d = x * x + y * y
-            assert d >= (radius - 4) * (radius - 4)
-            assert d <= (radius + 4) * (radius + 4)
+            assert d >= (radius - error) * (radius - error)
+            assert d <= (radius + error) * (radius + error)
             let (a, b) = polar((phase + 96) % 384, radius)
             assert a == -y && b == x
         }

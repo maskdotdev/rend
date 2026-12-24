@@ -1,0 +1,176 @@
+namespace siege
+
+// Each close tile row keeps two guard samples at either end.
+priv const DETAIL_STRIDE: u64 = 168
+
+// Prefilter the samples so the soft curve below keeps its contrast:
+// 12/8 of the center minus 1/8 of each direct neighbor. Taking the
+// minimum before subtracting clamps at zero without signed lanes.
+@inline(always)
+@overflow(wrap)
+priv fn detail_samples(north: [u32], middle: [u32], south: [u32], mut samples: [u32]) {
+    let mask = std.simd.u32x4.splat(255)
+    for j in 0..33u64 {
+        let i = j * 4
+        let a = std.simd.u32x4.load_slice(north, i + 1)
+        let b = std.simd.u32x4.load_slice(south, i + 1)
+        let c = std.simd.u32x4.load_slice(middle, i)
+        let d = std.simd.u32x4.load_slice(middle, i + 2)
+        let p = std.simd.u32x4.load_slice(middle, i + 1)
+        let color = std.simd.u32x4.splat(0xff000000)
+        for k in 0..3u64 {
+            let shift = std.simd.u32x4.splat(k.to_u32() * 8)
+            let around = ((a >> shift) & mask) + ((b >> shift) & mask)
+                + ((c >> shift) & mask) + ((d >> shift) & mask)
+            let center = ((p >> shift) & mask) * std.simd.u32x4.splat(12) + std.simd.u32x4.splat(4)
+            let value = (center - center.min(around)) >> std.simd.u32x4.splat(3)
+            color = color | (value.min(mask) << shift)
+        }
+        color.store_slice(mut samples, i)
+    }
+}
+
+// Expand 128 samples to 1536 with a quadratic B-spline. The weights are
+// positive and sum to 256. Differences may wrap, but each finished field
+// is at most 255 * 256 + 128, so two channels fit safely in one word.
+@inline(always)
+@overflow(wrap)
+priv fn detail_row(samples: [u32], curve: [u32], mut dst: [u32]) {
+    let eight = std.simd.u32x4.splat(8)
+    let pair = std.simd.u32x4.splat(0x00ff00ff)
+    let high = std.simd.u32x4.splat(0x0000ff00)
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    for x in 0..128u64 {
+        let a = samples[x]
+        let p = samples[x + 1]
+        let b = samples[x + 2]
+        let p_rb = p & 0x00ff00ff
+        let p_g = (p >> 8) & 255
+        let base_rb = std.simd.u32x4.splat((p_rb << 8) + 0x00800080)
+        let base_g = std.simd.u32x4.splat((p_g << 8) + 128)
+        let west_rb = std.simd.u32x4.splat((a & 0x00ff00ff) - p_rb)
+        let west_g = std.simd.u32x4.splat(((a >> 8) & 255) - p_g)
+        let east_rb = std.simd.u32x4.splat((b & 0x00ff00ff) - p_rb)
+        let east_g = std.simd.u32x4.splat(((b >> 8) & 255) - p_g)
+        for k in 0..3u64 {
+            let rise = std.simd.u32x4.load_slice(curve, k * 4)
+            let fall = std.simd.u32x4.load_slice(curve, k * 4 + 12)
+            let rb = base_rb + west_rb * fall + east_rb * rise
+            let g = base_g + west_g * fall + east_g * rise
+            let color = alpha | ((rb >> eight) & pair) | (g & high)
+            color.store_slice(mut dst, x * 12 + k * 4)
+        }
+    }
+}
+
+// The same curve vertically. All twelve lines of a source row share three
+// inputs, so split the channels once and keep them in registers.
+@inline(always)
+@overflow(wrap)
+priv fn detail_band(north: [u32], middle: [u32], south: [u32], curve: [u32], mut band: [u32]) {
+    let eight = std.simd.u32x4.splat(8)
+    let mask = std.simd.u32x4.splat(255)
+    let pair = std.simd.u32x4.splat(0x00ff00ff)
+    let high = std.simd.u32x4.splat(0x0000ff00)
+    let alpha = std.simd.u32x4.splat(0xff000000)
+    for j in 0..384u64 {
+        let x = j * 4
+        let a = std.simd.u32x4.load_slice(north, x)
+        let p = std.simd.u32x4.load_slice(middle, x)
+        let b = std.simd.u32x4.load_slice(south, x)
+        let p_rb = p & pair
+        let p_g = (p >> eight) & mask
+        let base_rb = (p_rb << eight) + std.simd.u32x4.splat(0x00800080)
+        let base_g = (p_g << eight) + std.simd.u32x4.splat(128)
+        let up_rb = (a & pair) - p_rb
+        let up_g = ((a >> eight) & mask) - p_g
+        let down_rb = (b & pair) - p_rb
+        let down_g = ((b >> eight) & mask) - p_g
+        for y in 0..12u64 {
+            let rise = std.simd.u32x4.splat(curve[y])
+            let fall = std.simd.u32x4.splat(curve[y + 12])
+            let rb = base_rb + up_rb * fall + down_rb * rise
+            let g = base_g + up_g * fall + down_g * rise
+            let color = alpha | ((rb >> eight) & pair) | (g & high)
+            color.store_slice(mut band, y * 1536 + x)
+        }
+    }
+}
+
+// Stream 128 × 72 terrain samples to a 1536 × 864 surface. Light them at
+// field resolution, then let one smooth curve carry both color and light.
+// Three source rows and three wide rows are live, about 23 KiB in all.
+@overflow(wrap)
+fn detail_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
+    let indices = art[2].to_u64() + art[3].to_u64()
+    let bgra = (art[0] & FIELD_BGRA) != 0
+    let lit = s[lens(s, UNLIT)] == 0
+    let light = light_frame(s, lit)
+    let luma_0 = if !lit { 0u32 } else if bgra { 29u32 } else { 77u32 }
+    let left = std.num.clamp(cam.left, 0, 1408).to_u64()
+    let top = std.num.clamp(cam.top, 0, 792).to_u64()
+    // The filters reach two samples past the view on every side.
+    let col0 = (std.num.max(left, 2) - 2) / 16
+    let count = std.num.min(left + 129, 1535) / 16 + 1 - col0
+    let first = left - col0 * 16
+    // Pixel centers at (2i + 1) / 24: the rising weights, then the falling.
+    let curve: [u32; 24] = [0, 2, 6, 11, 18, 27, 38, 50, 64, 80, 98, 118,
+        118, 98, 80, 64, 50, 38, 27, 18, 11, 6, 2, 0]
+    let lights: [u32; 408] = [0; 408]
+    let colors: [u32; 160] = [0; 160]
+    let strips: [u32; 504] = [0; 504]
+    let samples: [u32; 132] = [0; 132]
+    let wide: [u32; 4608] = [0; 4608]
+    let ready: u64 = 54 // no such tile row
+    for n in 0..76u64 {
+        // Repeat the outermost row beyond the north and south edges.
+        let y = std.num.min(std.num.max(top + n, 2) - 2, 863)
+        let row = y / 16
+        let tile = row * 96 + col0
+        if row != ready {
+            if lit {
+                if n == 0 { light_row(light, row, col0, count + 1, bgra, mut lights) }
+                light_row(light, row + 1, col0, count + 1, bgra, mut lights)
+            }
+            for i in 0..count {
+                terrain_palette(art, tile + i, luma_0, mut colors[16 * i..16 * i + 16])
+            }
+            ready = row
+        }
+        let north = (row & 1) * LIGHT_ROW
+        let south = ((row + 1) & 1) * LIGHT_ROW
+        let strip = n % 3 * DETAIL_STRIDE
+        for i in 0..count {
+            let line = indices + (tile + i) * 32 + y % 16 * 2
+            let palette = colors[16 * i..16 * i + 16]
+            let codes = art[line..line + 2]
+            let dest = strip + 2 + i * 16
+            if lit {
+                lit_line(lights, north + i * 6, south + i * 6, y.to_u32() & 15,
+                    palette, codes, mut strips[dest..dest + 16])
+            } else { ground_line(palette, codes, mut strips[dest..dest + 16]) }
+        }
+        // These guards are only visible to the filters at the map's edges.
+        let end = strip + 2 + count * 16
+        strips[strip] = strips[strip + 2]
+        strips[strip + 1] = strips[strip + 2]
+        strips[end] = strips[end - 1]
+        strips[end + 1] = strips[end - 1]
+        if n < 2 { continue }
+
+        let above = (n + 1) % 3 * DETAIL_STRIDE + first
+        let here = (n + 2) % 3 * DETAIL_STRIDE + first
+        let below = strip + first
+        detail_samples(strips[above..above + 134], strips[here..here + 134],
+            strips[below..below + 134], mut samples)
+        let c = n % 3 * 1536
+        detail_row(samples, curve, mut wide[c..c + 1536])
+        if n < 4 { continue }
+
+        let a = (n + 1) % 3 * 1536
+        let b = (n + 2) % 3 * 1536
+        let out = (n - 4) * 18432
+        detail_band(wide[a..a + 1536], wide[b..b + 1536], wide[c..c + 1536],
+            curve, mut pixels[out..out + 18432])
+    }
+}

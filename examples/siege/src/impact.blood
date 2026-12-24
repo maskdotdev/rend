@@ -181,7 +181,7 @@ fn legion_impact(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
         let color = army_color(art, [0u64, 5, 2][k])
         if age < 32 {
             let radius = army_burst(age + 1, 32, SPELL_RADIUS[k + 1].to_i32() * cam.scale + 18)
-            let band = std.num.min(radius / 2, 12 * cam.scale)
+            let band = std.num.min(radius / 2, 12 * std.num.min(3, cam.scale))
             shockwave(mut view, x, y, radius, band, color, (32 - age) * 6)
         }
         if spell == SPELL_FIRE {

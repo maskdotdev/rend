@@ -15,7 +15,8 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
     gate_ward(s, art, cam, mut view)
     watchfires(s, art, cam, mut view)
     if is_grand(s) {
-        grand_ranks(s, art, cam, half, mut view)
+        if cam.scale == DETAIL_SCALE { grand_detail(s, art, cam, half, mut view) }
+        else { grand_ranks(s, art, cam, half, mut view) }
         legion_standards(s, art, half, mut view)
         grand_volleys(s, art, cam, half, mut view)
     } else {
@@ -177,7 +178,7 @@ priv fn legion_standards(s: [u32], art: [u32], half: bool, mut view: [u32]) {
         let sprite = STANDARD + side * 8 + sail
         let dx = if side == 0 { -24 } else { -8 }
         sprite_rows(art, sprite, 0, 32, 0, x + dx, y - 39 - top, 255, mut view)
-        if cam.scale == 3 { continue }
+        if cam.scale > 1 { continue }
         let pose = fighter_pose(kind, if is_grand(s) { gswing(s[u + 2]) } else { lswing(s[u + 2]) })
         sprite_rows(art, kind.to_u32() * 5 + pose, 0, 32, 0, x - 16, y - 24 - top, 255, mut view)
     }
