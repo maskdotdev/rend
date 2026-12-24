@@ -121,15 +121,51 @@ export function startLegions(programSize, tapes) {
     }
   }
   const library = $("library-dialog"), guide = $("guide")
+
+  // Prepare the download while the clock is stopped. Only the accepted
+  // orders up to this moment travel with it. Future replay orders stay here.
+  let revision = 0
+  function forgetDownload() {
+    revision++
+    const link = $("download")
+    if (link.href) URL.revokeObjectURL(link.href)
+    link.removeAttribute("href")
+    link.hidden = $("instruction").hidden = true
+  }
+  async function offerDownload() {
+    forgetDownload()
+    const current = revision
+    const { state } = player.snapshot({ pixels:false })
+    const file = "emberfall-" + state[1] + "-" + state[2] + ".json"
+    $("moment").hidden = false
+    $("checkpoint").textContent = "Siege " + state[1] + " · Tick " + state[2]
+    try {
+      const json = await saveBattle(state)
+      if (current !== revision || !library.open) return
+      const link = $("download")
+      link.href = URL.createObjectURL(new Blob([json], { type:"application/json" }))
+      link.download = file
+      link.hidden = false
+      link.onclick = () => {
+        $("instruction").textContent = "./rend siege --legion watch " + file
+        $("instruction").hidden = false
+      }
+    } catch (error) {
+      if (current === revision) $("checkpoint").textContent = "Could not save this replay. " + error.message
+    }
+  }
+
   function openDialog(dialog) {
     player?.suspend(true)
     dialog.showModal()
+    if (dialog === library && player) offerDownload()
   }
   $("help").onclick = () => openDialog(guide)
   $("library").onclick = () => openDialog(library)
   for (const dialog of [library, guide]) {
     dialog.querySelector(".close").onclick = () => dialog.close()
     dialog.onclose = () => {
+      if (dialog === library) forgetDownload()
       if (guide.open || library.open) return
       player?.suspend(false)
       if (player) $("battle").focus({ preventScroll:true })

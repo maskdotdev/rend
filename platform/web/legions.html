@@ -60,6 +60,11 @@
   .list span { font-weight:500; font-size:14px; color:#c5c4cd }
   .list b { color:var(--gold); font-weight:600 }
   #library-dialog .list~.caption { margin-top:24px }
+  #moment { display:flex; align-items:center; justify-content:space-between; gap:10px; border-top:1px solid #614b31; padding-top:16px }
+  #moment span { display:block; font-size:13px; color:var(--pale); margin-top:5px; font-variant-numeric:tabular-nums }
+  #download { color:#201b15; background:var(--gold); padding:10px 13px; font-size:14px; font-weight:600; white-space:nowrap }
+  #download:hover { background:var(--cream) }
+  #instruction { display:block; overflow-wrap:anywhere; color:#bfc5cc; font:12px/1.6 Menlo,monospace; margin-top:12px; user-select:all }
   body.spell nav button { white-space:nowrap }
   body.spell #bar button { font-weight:600 }
   #bar #help { font-weight:500 }
@@ -211,6 +216,11 @@
   <div class="caption">Siege 1234</div>
   <div class="list"><a href="#flawless">Flawless defense <i>1,000 HP</i></a></div>
   <div class="notes">Click the clock during a replay to jump ahead. Press A to take command.</div>
+  <div id="moment" hidden>
+    <div>Your battle<span id="checkpoint"></span></div>
+    <a id="download" hidden>Save replay ↓</a>
+  </div>
+  <code id="instruction" hidden></code>
 </dialog>
 <dialog id="guide" aria-labelledby="controls">
   <button class="close" aria-label="Close controls">×</button>
@@ -235,6 +245,7 @@
 <script>
 {{host}}
 {{challenge}}
+{{recorder}}
 {{controls}}
 startLegions({{codeBytes}}, {{replays}})
 </script>

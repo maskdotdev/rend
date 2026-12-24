@@ -21,6 +21,7 @@ export function showcase(wasm, agent, save) {
     ...webParts("siege", paths(true).out, wasm),
     drill, tape, replays: JSON.stringify(replays),
     challenge: web("drill.mjs").replace("export ", ""),
+    recorder: web("siege-case.mjs").replace("export ", ""),
     controls: web("legions.mjs").replace("export ", ""),
   }
   const page = web("legions.html").replace(/{{(\w+)}}/g, (_, key) => {

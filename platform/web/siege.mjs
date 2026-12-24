@@ -14,7 +14,8 @@
 // press(key) accepts a single normalized key from KEYS. Its boolean signals a recognized input,
 // even if the battle ignores it. suspend(true) freezes the host clock and input for a page dialog.
 // suspend(false) resumes without a catch-up burst. Neither changes the battle or camera.
-// snapshot() copies the state and picture. error reports a failure. destroy() releases the buffers.
+// snapshot() copies the state and picture. Pass { pixels: false } to skip the image and any pending
+// draw. error reports a failure. destroy() releases the buffers.
 // The offline page deflates its module and supplies the exact uncompressed size.
 // Callers with a raw module leave codeBytes out.
 export async function startSiege(canvas, wasmBytes, compressedArt, recording, codeBytes, onPresent) {
@@ -367,8 +368,9 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   return {
     get error() { return error; },
 
-    snapshot() {
+    snapshot({ pixels = true } = {}) {
       if (!game) throw new Error("the siege was destroyed");
+      if (!pixels) { look(); return { state: state.slice() }; }
       if (dirty && !error) guard(draw)(); // so that the pixels belong to the state
       look();
       return { state: state.slice(), pixels: new Uint8Array(buffer, pixelsAt, PIXEL_WORDS * 4).slice() };

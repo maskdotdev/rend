@@ -215,6 +215,19 @@ test("a modal freezes the display clock without sending a game command or accumu
   assert.equal(p.frames.size, 0)
 })
 
+test("a replay can borrow a copy of the current state without drawing or copying the screen", async () => {
+  const p = await ready()
+  p.siege.press("p")
+  p.siege.suspend(true)
+  const result = p.siege.snapshot({ pixels: false })
+  assert.deepEqual(Object.keys(result), ["state"])
+  assert.equal(result.state[20], 1)
+  result.state.fill(0)
+  assert.equal(p.siege.snapshot({ pixels: false }).state[20], 1)
+  assert.equal(p.puts, 1)
+  p.siege.destroy()
+})
+
 test("a failed control callback stops the player and cannot be resumed", async () => {
   const p = page()
   const player = await startSiege(p.canvas, wasm, packed, null, undefined, (_, smooth) => {

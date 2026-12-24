@@ -1,6 +1,7 @@
 // Drive the real, offline file. Only the full siege uses a controlled clock.
 // The one-spell fork starts from a different host with its own live clock.
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
@@ -52,7 +53,7 @@ export async function checkShowcase(file, proof) {
 }
 
 async function play(browser, name, file, { mac, web }) {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true })
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, hasTouch: true, acceptDownloads: true })
   const errors = []
   p.setDefaultTimeout(15000)
   p.on("pageerror", e => errors.push(e.message))
@@ -87,6 +88,28 @@ async function play(browser, name, file, { mac, web }) {
     return { tick: s[2], gate: s[4], kills: s[5], state: await hash(s), pixels: await hash(data) }
   })
 
+  // Verify the actual download through the native game, including the
+  // fingerprint of all 10,000 fighters. The browser owns the temporary file.
+  const downloads = []
+  const save = async () => {
+    const s = await state()
+    await p.locator("#library").click()
+    const [download] = await Promise.all([p.waitForEvent("download"), p.locator("#download").click()])
+    const path = await download.path()
+    assert.equal(download.suggestedFilename(), "emberfall-" + s[1] + "-" + s[2] + ".json")
+    const result = JSON.parse(execFileSync("./rend", ["siege", "--legion", "replay", path], { cwd: root }))
+    assert.equal(result.ok, true)
+    assert.deepEqual([result.seed, result.tick, result.gate, result.kills, result.losses, result.casts.length],
+      [s[1], s[2], s[4], s[5], s[6], s[23]])
+    const bytes = readFileSync(path)
+    downloads.push({ tick: s[2], bytes: bytes.length, digest: result.digest, sha256: sha(bytes) })
+    await p.keyboard.press("Escape")
+    await p.waitForFunction(() => document.activeElement.id === "battle", null, { polling: 25 })
+    await pulse()
+    assert.deepEqual(await state(), s)
+    return bytes
+  }
+
   await p.goto(pathToFileURL(file).href)
   await wait("watch")
   await key("f")
@@ -98,6 +121,7 @@ async function play(browser, name, file, { mac, web }) {
     assert.deepEqual(await frame(), { ...expected, tick: Math.floor(expected.tick) })
     last = expected.tick
     if (last === 160) {
+      await save()
       await p.locator("#help").click()
       await pulse(60)
       assert.deepEqual(await frame(), expected)
@@ -124,6 +148,7 @@ async function play(browser, name, file, { mac, web }) {
     assert.deepEqual(end.slice(1, 7), [example.seed, tick, 1, gate, kills, losses])
     assert.equal(end[23], example.casts.length)
     replays[id] = await frame()
+    if (id === "rescue") assert.deepEqual(await save(), readFileSync(join(root, "examples/siege/cases/rescue.json")))
   }
   await go("challenge")
   assert.deepEqual(await frame(), mac.seeded.ready)
@@ -143,6 +168,7 @@ async function play(browser, name, file, { mac, web }) {
   assert.equal(cast[21], 3)
   assert.equal(cast[23], 1)
   assert.ok(cast[18] > 0)
+  await save()
   assert.ok(await p.evaluate(() => document.documentElement.scrollWidth === innerWidth &&
     document.documentElement.scrollHeight === innerHeight))
   await p.locator('[data-key="z"]').tap()
@@ -172,5 +198,5 @@ async function play(browser, name, file, { mac, web }) {
   await go("watch")
   assert.deepEqual(await frame(), mac.demo.frames[0])
   assert.deepEqual(errors, [])
-  return { name, version: browser.version(), tour: mac.demo.frames.length, replays, touchCast: cast[21], restored: true }
+  return { name, version: browser.version(), tour: mac.demo.frames.length, replays, downloads, touchCast: cast[21], restored: true }
 }
