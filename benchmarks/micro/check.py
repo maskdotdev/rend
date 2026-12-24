@@ -148,7 +148,22 @@ def receive(child, master, title, interrupt):
     return dict(frames=count, differentImages=len(photos), wireBytes=transferred)
 
 
-def terminal(launcher, out, title, interrupt=False):
+def interrupt_write(child, master):
+    # On Darwin the first compressed title exceeds the PTY queue. Keep it full during shutdown.
+    require(select.select([master], [], [], 3)[0], "no title bytes to interrupt")
+    time.sleep(0.08)
+    child.send_signal(signal.SIGTERM)
+    child.wait(timeout=2)
+    tail = bytearray()
+    while select.select([master], [], [], 0)[0]:
+        block = os.read(master, 65536)
+        if not block:
+            break
+        tail.extend(block)
+    require(b"\033[?1049l" in tail, "partial write left the alternate screen active")
+
+
+def terminal(launcher, out, title, interrupt=None):
     log = out / "play.time"
     # With no time(1) parent, a login shell can claim the PTY and revoke it on exit.
     # Signal the game directly in that case so we can still inspect the terminal modes.
@@ -160,9 +175,14 @@ def terminal(launcher, out, title, interrupt=False):
         child = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
                                  env=dict(SHELL_ENV, TERM="xterm-ghostty"), start_new_session=True)
         try:
-            result = receive(child, master, title, interrupt)
+            if interrupt == "blocked":
+                interrupt_write(child, master)
+            else:
+                result = receive(child, master, title, interrupt)
             info = child.stderr.read().decode().strip()
             require(child.wait(timeout=2) == 0, f"terminal run failed. {info}")
+            if interrupt == "blocked":
+                require(info.startswith("Sunskip  frames=0 "), f"expected interruption during the title. {info}")
             require(settings(slave) == before, "terminal settings changed on exit")
         finally:
             if child.poll() is None:
@@ -313,7 +333,8 @@ def main():
     report["playtests"] = playtests(tmp, assets)
     report["sweep"] = jumps(tmp, out, assets, terminal_game)
     report["replay"], title = replay(tmp, out, [launcher, "--replay"], "replay")
-    terminal(launcher, out, title, interrupt=True)
+    terminal(launcher, out, title, interrupt="blocked")
+    terminal(launcher, out, title, interrupt="after")
     report["pty"] = terminal(launcher, out, title)
     if args.metal:
         apps.append("metal")

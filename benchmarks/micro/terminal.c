@@ -85,6 +85,8 @@ static void on_signal(int sig) {
     else stopping = 1;
 }
 
+bool term_stopping(void) { return stopping != 0; }
+
 static bool supported(void) {
     const char *term = getenv("TERM"), *program = getenv("TERM_PROGRAM");
     if (!term) return false;

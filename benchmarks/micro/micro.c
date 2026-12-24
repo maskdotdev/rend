@@ -83,7 +83,11 @@ uint32_t rp_show(void) {
             return RP_NOT_SHOWN;
         }
         bool ok = interactive ? term_band(band, row) : write_band();
-        if (!ok) { failed = true; return RP_NOT_SHOWN; }
+        if (!ok) {
+            // A signal can cut off even the title. Let the next event close the player and settle its save.
+            if (!interactive || !term_stopping()) failed = true;
+            return RP_NOT_SHOWN;
+        }
     }
     presented++;
     return RP_SHOWN;
@@ -141,7 +145,9 @@ int main(int argc, char **argv) {
     if (interactive && !term_begin()) return 1;
     int result = rp_run();
     if (interactive) term_end();
-    if (result || blood_last_trap_code() || failed || !presented || saved[0] != 3 || saved[4] || saved[5] || saved[10]) {
+    bool interrupted = interactive && term_stopping();
+    if (result || blood_last_trap_code() || failed || (!presented && !interrupted) ||
+        saved[0] != 3 || saved[4] || saved[5] || saved[10]) {
         fputs("Sunskip could not finish the run.\n", stderr);
         return 1;
     }
