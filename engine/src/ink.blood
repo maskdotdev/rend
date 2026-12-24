@@ -1,0 +1,309 @@
+namespace rend
+
+// Solid and glowing shapes for the framebuffer in paint.blood. Coordinates are pixels, x right and
+// y down. Colors are 0xRRGGBB, with any higher bits ignored. Opacity runs from 0 to 255.
+//
+// Every shape clips to the frame and touches each pixel at most once, so faded shapes stay even.
+// These draw nothing: a pitch or height over 32768, a partial last row, a coordinate outside
+// -32768..32767, a negative size, or an opacity over 255. Nothing here allocates or uses floats.
+
+const INK_PAIR: u32 = 0x00ff00ff
+
+/// Blend one pixel.
+pub fn dot(mut p: [u32], pitch: u32, x: i32, y: i32, rgb: u32, alpha: u32) {
+    let rows = ink_rows(p.len(), pitch)
+    let color = ink_color(rgb, alpha)
+    if rows == 0 || color == 0 || x < 0 || y < 0 { return }
+    if x.to_i64() >= pitch.to_i64() || y.to_i64() >= rows { return }
+    let at = y.to_u64() * pitch.to_u64() + x.to_u64()
+    p[at] = ink_over(color, p[at])
+}
+
+/// Fill `w` by `h` pixels with the top left corner at (`x`, `y`).
+pub fn rect(mut p: [u32], pitch: u32, x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+    let color = ink_color(rgb, alpha)
+    if ink_rows(p.len(), pitch) == 0 || color == 0 || !ink_fits(x, y) { return }
+    if w <= 0 || h <= 0 || !ink_fits(w, h) { return }
+    let _ = wash(mut p, pitch, x, y, w.to_u32(), h.to_u32(), color)
+}
+
+/// Draw a line one pixel thick, including both ends. Swapping the ends gives the same pixels, and
+/// clipping never shifts the visible part.
+pub fn line(mut p: [u32], pitch: u32, x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+    let rows = ink_rows(p.len(), pitch)
+    let color = ink_color(rgb, alpha)
+    if rows == 0 || color == 0 || !ink_fits(x, y) || !ink_fits(x2, y2) { return }
+
+    // u is the longer axis and always runs forward. v is the shorter one.
+    let steep = ink_gap(y, y2) > ink_gap(x, x2)
+    let u: i64 = if steep { y.to_i64() } else { x.to_i64() }
+    let v: i64 = if steep { x.to_i64() } else { y.to_i64() }
+    let u2: i64 = if steep { y2.to_i64() } else { x2.to_i64() }
+    let v2: i64 = if steep { x2.to_i64() } else { y2.to_i64() }
+    if u2 < u {
+        let old_u = u
+        let old_v = v
+        u = u2
+        v = v2
+        u2 = old_u
+        v2 = old_v
+    }
+    let run = u2 - u
+    let rise = if v2 < v { v - v2 } else { v2 - v }
+    if rise == 0 && !steep {
+        ink_span(mut p, pitch, rows, v, u, u2 + 1, color)
+        return
+    }
+
+    // After i steps, v has moved k = (2 * i * rise + run) / (2 * run) pixels. Find the steps whose
+    // u is on screen, then trim them to those whose k is between near and far.
+    let wide = pitch.to_i64()
+    let u_size = if steep { rows } else { wide }
+    let v_size = if steep { wide } else { rows }
+    let down = v2 >= v
+    let near = if down { 0 - v } else { v - v_size + 1 }
+    let far = if down { v_size - 1 - v } else { v }
+    if far < 0 || near > rise { return }
+    let step = std.num.max(0 - u, 0)
+    let last = std.num.min(run, u_size - 1 - u)
+    let climb = 2 * rise
+    let whole = 2 * run
+    if rise > 0 {
+        if near > 0 { step = std.num.max(step, ((2 * near - 1) * run + climb - 1) / climb) }
+        last = std.num.min(last, ((2 * far + 1) * run - 1) / climb)
+    }
+    if step > last { return }
+
+    let sum = step * climb + run
+    let moved = sum / whole
+    let part = sum % whole
+    let u_step = if steep { wide } else { 1 }
+    let v_step = if steep { 1 } else { wide }
+    let v_now = if down { v + moved } else { v - moved }
+    let at = (u + step) * u_step + v_now * v_step
+    let turn = if down { v_step } else { 0 - v_step }
+    while step <= last {
+        let i = at.to_u64()
+        p[i] = ink_over(color, p[i])
+        at += u_step
+        part += climb
+        if part >= whole {
+            part -= whole
+            at += turn
+        }
+        step += 1
+    }
+}
+
+/// Add a round glow, brightest at its center. It falls off as the square of 1 - d * d / (r * r),
+/// which fades to nothing at the rim. Channels stop at 255 and the frame's alpha is kept.
+/// The cost grows with the visible area, so prefer a radius of 60 or less.
+pub fn halo(mut p: [u32], pitch: u32, x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+    let rows = ink_rows(p.len(), pitch)
+    if rows == 0 || alpha == 0 || alpha > 255 { return }
+    if !ink_fits(x, y) || radius < 1 || radius > 32767 { return }
+
+    // 257 / 65536 stands in for 1 / 255. It is close enough for full strength to round to 255.
+    let force = alpha.to_u64() * 257
+    let red = ((rgb >> 16) & 255).to_u64() * force
+    let green = ((rgb >> 8) & 255).to_u64() * force
+    let blue = (rgb & 255).to_u64() * force
+    let wide = pitch.to_i64()
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    let r = radius.to_i64()
+    let full = r * r
+    let unit: u64 = 0x10000000000 / full.to_u64()
+
+    let row = std.num.max(cy - r + 1, 0)
+    let bottom = std.num.min(cy + r, rows)
+    while row < bottom {
+        let dy = row - cy
+        let room = full - dy * dy
+        // The farthest column still strictly inside the circle.
+        let half = ink_root((room - 1).to_u64()).to_i64()
+        let col = std.num.max(cx - half, 0)
+        let right = std.num.min(cx + half + 1, wide)
+        let dx = col - cx
+        let left = room - dx * dx
+        while col < right {
+            let near = (left.to_u64() * unit) >> 24
+            let glow = (near * near) >> 16
+            let i = (row * wide + col).to_u64()
+            p[i] = ink_add(p[i], ink_level(red, glow), ink_level(green, glow), ink_level(blue, glow))
+            left -= 2 * dx + 1
+            dx += 1
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Fill an ellipse centered on a pixel. It spans 2 * rx + 1 by 2 * ry + 1 pixels, so zero radii
+/// give a single pixel or a straight line.
+pub fn disc(mut p: [u32], pitch: u32, x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    let rows = ink_rows(p.len(), pitch)
+    let color = ink_color(rgb, alpha)
+    if rows == 0 || color == 0 || !ink_fits(x, y) || !ink_fits(rx, ry) || rx < 0 || ry < 0 { return }
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    // Rows above and below the center match, so each width is worked out once.
+    let dy = std.num.min(ry.to_i64(), std.num.max(cy, rows - 1 - cy))
+    let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    while dy >= nearest_row {
+        let half = ink_half(rx, ry, dy)
+        ink_span(mut p, pitch, rows, cy - dy, cx - half, cx + half + 1, color)
+        if dy != 0 { ink_span(mut p, pitch, rows, cy + dy, cx - half, cx + half + 1, color) }
+        dy -= 1
+    }
+}
+
+/// Outline the ellipse that `disc` fills with the same arguments, one pixel thick and without gaps.
+pub fn hoop(mut p: [u32], pitch: u32, x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+    let rows = ink_rows(p.len(), pitch)
+    let color = ink_color(rgb, alpha)
+    if rows == 0 || color == 0 || !ink_fits(x, y) || !ink_fits(rx, ry) || rx < 0 || ry < 0 { return }
+    let cx = x.to_i64()
+    let cy = y.to_i64()
+    let dy = std.num.min(ry.to_i64(), std.num.max(cy, rows - 1 - cy))
+    let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    // Each row starts where the next row out ended, or keeps just its end pixel.
+    let outer = ink_half(rx, ry, dy + 1)
+    while dy >= nearest_row {
+        let half = ink_half(rx, ry, dy)
+        let inner = std.num.min(half, outer + 1)
+        ink_ends(mut p, pitch, rows, cy - dy, cx, inner, half, color)
+        if dy != 0 { ink_ends(mut p, pitch, rows, cy + dy, cx, inner, half, color) }
+        outer = half
+        dy -= 1
+    }
+}
+
+/// The point `radius` pixels from the origin, as (x, y) rounded to the nearest pixel. A full turn
+/// is 256 steps, clockwise on screen from east. Any angle works, and a negative radius points the
+/// other way. A radius outside -32768..32767 gives (0, 0).
+pub fn orbit(angle: i32, radius: i32) -> (i32, i32) {
+    if !ink_fits(radius, 0) { return (0, 0) }
+    let step = ((angle % 256 + 256) % 256).to_i64()
+    (ink_project(radius, ink_sine((step + 64) % 256)), ink_project(radius, ink_sine(step)))
+}
+
+/// Sine of a step from 0 to 255, where 1 is 2^30. This is the Taylor series up to the ninth power,
+/// with the last term adjusted so that a quarter turn is exactly 1.
+priv fn ink_sine(step: i64) -> i64 {
+    let half = step % 128
+    let z = if half > 64 { 128 - half } else { half }
+    let zz = z * z
+    let sum = 5026995 - 168468 * zz / 4096
+    sum = 85569306 - sum * zz / 4096
+    sum = 693598668 - sum * zz / 4096
+    sum = 1686629713 - sum * zz / 4096
+    let value = sum * z / 64
+    if step >= 128 { 0 - value } else { value }
+}
+
+/// Rounds halves away from zero, so opposite angles mirror exactly.
+priv fn ink_project(radius: i32, sine: i64) -> i32 {
+    let far = radius.to_i64() * sine
+    let size = if far < 0 { 0 - far } else { far }
+    let whole = (size + 536870912) / 1073741824
+    if far < 0 { (0 - whole).to_i32() } else { whole.to_i32() }
+}
+
+/// The frame's height, or 0 if its shape is not supported.
+priv fn ink_rows(len: u64, pitch: u32) -> i64 {
+    if pitch == 0 || pitch > 32768 || len % pitch.to_u64() != 0 { return 0 }
+    let rows = len / pitch.to_u64()
+    if rows > 32768 { 0 } else { rows.to_i64() }
+}
+
+@inline(always)
+priv fn ink_fits(a: i32, b: i32) -> bool { a >= -32768 && a <= 32767 && b >= -32768 && b <= 32767 }
+
+priv fn ink_gap(a: i32, b: i32) -> i32 { if a < b { b - a } else { a - b } }
+
+/// 0xRRGGBB to a premultiplied 0xAABBGGRR pixel. 0 means there is nothing to draw.
+priv fn ink_color(rgb: u32, alpha: u32) -> u32 {
+    if alpha == 0 || alpha > 255 { return 0 }
+    let r = (((rgb >> 16) & 255) * alpha + 127) / 255
+    let g = (((rgb >> 8) & 255) * alpha + 127) / 255
+    let b = ((rgb & 255) * alpha + 127) / 255
+    (alpha << 24) | (b << 16) | (g << 8) | r
+}
+
+/// Source-over for one premultiplied pixel, with the same rounding as `wash_span`.
+@inline(always)
+priv fn ink_over(color: u32, under: u32) -> u32 {
+    let clear_by = 255 - (color >> 24)
+    let rb = (under & INK_PAIR) * clear_by + 0x00800080
+    let ga = ((under >> 8) & INK_PAIR) * clear_by + 0x00800080
+    let low = ((rb + ((rb >> 8) & INK_PAIR)) >> 8) & INK_PAIR
+    let high = (ga + ((ga >> 8) & INK_PAIR)) & 0xff00ff00
+    (low | high) + color
+}
+
+/// One channel of light, 0 to 255, for a glow of 0 to 65536.
+@inline(always)
+priv fn ink_level(channel: u64, glow: u64) -> u32 { ((channel * glow + 0x80000000) >> 32).to_u32() }
+
+@inline(always)
+priv fn ink_add(under: u32, r: u32, g: u32, b: u32) -> u32 {
+    let red = std.num.min((under & 255) + r, 255)
+    let green = std.num.min(((under >> 8) & 255) + g, 255)
+    let blue = std.num.min(((under >> 16) & 255) + b, 255)
+    (under & 0xff000000) | (blue << 16) | (green << 8) | red
+}
+
+/// Blend columns `from` to `to` - 1 of one row. Any part may be off screen.
+priv fn ink_span(mut p: [u32], pitch: u32, rows: i64, row: i64, from: i64, to: i64, color: u32) {
+    if row < 0 || row >= rows { return }
+    let first = std.num.max(from, 0)
+    let past = std.num.min(to, pitch.to_i64())
+    if past <= first { return }
+    let start = row.to_u64() * pitch.to_u64()
+    let at = start + first.to_u64()
+    let stop = start + past.to_u64()
+    if stop - at >= 4 {
+        wash_span(mut p[at..stop], color)
+        return
+    }
+    for i in at..stop { p[i] = ink_over(color, p[i]) }
+}
+
+/// Both ends of a hoop's row, `inner` to `half` pixels from its center. They join when `inner` is 0.
+priv fn ink_ends(mut p: [u32], pitch: u32, rows: i64, row: i64, cx: i64, inner: i64, half: i64, color: u32) {
+    if inner <= 0 {
+        ink_span(mut p, pitch, rows, row, cx - half, cx + half + 1, color)
+        return
+    }
+    ink_span(mut p, pitch, rows, row, cx - half, cx - inner + 1, color)
+    ink_span(mut p, pitch, rows, row, cx + inner, cx + half + 1, color)
+}
+
+/// How far an ellipse reaches to each side, `dy` rows from its center, or -1 past its end. Half a
+/// pixel is added to both radii, which rounds off the tips. The product stays below 2^64.
+priv fn ink_half(rx: i32, ry: i32, dy: i64) -> i64 {
+    let wide = rx.to_u64() * 2 + 1
+    let tall = ry.to_u64() * 2 + 1
+    let up = dy.to_u64() * 2
+    if up > tall { return -1 }
+    (ink_root(wide * wide * (tall * tall - up * up)) / tall / 2).to_i64()
+}
+
+/// Square root, rounded down.
+priv fn ink_root(n: u64) -> u64 {
+    let rest = n
+    let root: u64 = 0
+    let bit: u64 = 0x4000000000000000
+    while bit > rest { bit = bit >> 2 }
+    while bit != 0 {
+        let trial = root + bit
+        root = root >> 1
+        if rest >= trial {
+            rest -= trial
+            root += bit
+        }
+        bit = bit >> 2
+    }
+    root
+}
