@@ -51,6 +51,8 @@ static CALayer *picture; // Covers the viewport. The black layer behind it shows
 static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count, busy;
+static bool saw_second_in_use; // Was surfaces[1] held by the compositor while it was the newest?
+
 
 static uint32_t state[STATE_WORDS];
 static uint32_t history[CACHE_WORDS];
@@ -67,6 +69,7 @@ static double backlog;      // Ticks owed.
 enum { NONE, PLAY, DRAW, COMMIT, STAGES };
 static NSString *proof; // Nil in normal play.
 static bool full_battle;
+static unsigned early_reuse;
 static uint64_t started_at, first_picture;
 static void lap(int step);
 static void capture(uint32_t *pixels);
@@ -187,11 +190,20 @@ static void resubmit(void) {
 
 // Returns false while every surface is in use. The last picture stays up, so try again next refresh.
 static bool present(void) {
-    // Leave the newest pair alone. AppKit may still be queuing their transactions. Prefer reusing
-    // the oldest surface, growing the pool only if the display holds it beyond the next refresh.
+    // Prefer the oldest surface. Never write the front. A freshly queued
+    // surface can read "not in use" before the compositor acquires it.
+    // To reuse the runner-up we must have seen it held AND now released.
+    // Otherwise keep both recent frames and grow the pool as before.
+    const bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
     unsigned index = surface_count;
     for (unsigned i = surface_count; i > 2; --i) {
         if (!IOSurfaceIsInUse(surfaces[i - 1])) { index = i - 1; break; }
+    }
+    if (index == surface_count && index >= 2 && saw_second_in_use && !IOSurfaceIsInUse(surfaces[1])) {
+        index = 1;
+#ifdef SIEGE_PROOF
+        early_reuse++;
+#endif
     }
     if (index == SURFACES) {
         if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
@@ -217,6 +229,7 @@ static bool present(void) {
 
     memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
     surfaces[0] = surface;
+    saw_second_in_use = front_in_use;
     picture.contents = (__bridge id)surface;
     commit_picture();
     LAP(COMMIT);
@@ -514,7 +527,9 @@ static void load_art(void) {
 // Plays 300 fixed ticks, with optional half steps, and keeps samples from the submitted pictures. A frame counts once
 // its Core Animation transaction is flushed. That does not establish when, or whether, a panel lit up.
 
-static uint64_t lap_start, lap_total[STAGES], lap_worst[STAGES], proof_start;
+static uint64_t lap_start, lap_total[STAGES], proof_start;
+static uint64_t times[STAGES][3601]; // Only the proof app retains samples. One minute plus the opening frame.
+static unsigned samples_taken[STAGES];
 static unsigned proof_frames, proof_refreshes, proof_retries;
 
 static uint64_t uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -523,8 +538,25 @@ static uint64_t uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 static void lap(int step) {
     uint64_t now = uptime(), spent = now - lap_start;
     lap_start = now;
+    if (step == NONE) return;
+    if (samples_taken[step] >= 3601) die(@"proof sample limit exceeded");
     lap_total[step] += spent;
-    lap_worst[step] = MAX(lap_worst[step], spent);
+    times[step][samples_taken[step]++] = spent;
+}
+
+static int compare_ns(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static NSDictionary *distribution(unsigned step) {
+    unsigned n = samples_taken[step];
+    if (!n) die(@"no timing samples for this step");
+    uint64_t *ns = times[step];
+    qsort(ns, n, sizeof *ns, compare_ns);
+    return @{@"samples": @(n), @"total_ms": @(lap_total[step] / 1e6),
+             @"p50_ms": @(ns[(n * 50 - 1) / 100] / 1e6), @"p95_ms": @(ns[(n * 95 - 1) / 100] / 1e6),
+             @"p99_ms": @(ns[(n * 99 - 1) / 100] / 1e6), @"max_ms": @(ns[n - 1] / 1e6)};
 }
 
 static bool recorded(void) {
@@ -574,8 +606,9 @@ static _Noreturn void finish_proof(uint64_t end) {
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) die(@"could not read the footprint");
     NSArray *names = @[@"play", @"draw", @"commit"];
     NSMutableDictionary *steps = [NSMutableDictionary new];
-    for (unsigned i = PLAY; i < STAGES; i++)
-        steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
+    for (unsigned i = PLAY; i < STAGES; i++) steps[names[i - PLAY]] = distribution(i);
+    size_t allocated = 0;
+    for (unsigned i = 0; i < surface_count; i++) allocated += IOSurfaceGetAllocSize(surfaces[i]);
     NSArray *samples = full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300];
 #ifdef SIEGE_LEGION
     if (!full_battle && !tape_words) samples = @[@0, @60, @120, @300];
@@ -585,7 +618,9 @@ static _Noreturn void finish_proof(uint64_t end) {
         @"captured_ticks": samples,
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
-        @"art_bytes": @(art_words * sizeof *art), @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
+        @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
+        @"art_bytes": @(art_words * sizeof *art), @"state_bytes": @(sizeof state), @"history_capacity_bytes": @(sizeof history),
+        @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
     };
     const NSJSONWritingOptions style = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;

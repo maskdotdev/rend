@@ -125,6 +125,24 @@ if (!legion && (!values.live || values.full)) {
   )).map(c => c.action), ["frost", "rally", "frost", "frost"])
   summary.coach = { gate: defense.gate, kills: defense.kills, losses: defense.losses, digest: defense.digest }
 }
+// The surface allocation and checkpoint capacity describe what the
+// renderer owns. The OS footprint is an independent, measured high-water mark.
+function checkMac(mac) {
+  assert.ok(mac.surfaces >= 2 && mac.surfaces <= 5)
+  assert.ok(mac.surface_bytes >= mac.surfaces * 1536 * 864 * 4)
+  assert.equal(mac.state_bytes, legion ? 131072 : 65536)
+  assert.equal(mac.history_capacity_bytes, 11 * mac.state_bytes)
+  assert.ok(mac.early_reuse >= 0 && mac.early_reuse < mac.frames_committed)
+  assert.ok(mac.peak_physical_footprint_bytes > 0 && mac.peak_physical_footprint_bytes < 48 * 1024 ** 2,
+    "Mac process exceeded the 48 MiB peak budget")
+  for (const name of ["play", "draw", "commit"]) {
+    const t = mac.steps[name]
+    assert.equal(t.samples, name === "play" ? mac.ticks : mac.frames_committed)
+    assert.ok(t.total_ms >= t.max_ms && t.max_ms >= t.p99_ms && t.p99_ms >= t.p95_ms &&
+      t.p95_ms >= t.p50_ms && t.p50_ms >= 0)
+  }
+}
+
 if (values.live) {
   // A direct executable launch skips the environment that Finder and 'open' apply to the signed app.
   const launch = app => JSON.parse(execFileSync("plutil", ["-extract", "LSEnvironment", "json", "-o", "-",
@@ -147,7 +165,7 @@ if (values.live) {
   const field = join(files.native, "Contents/Resources/field.rpk")
   const shell = statSync(exe).size, content = statSync(field).size
   assert.equal(sha(field), sha(join(out, "field.rpk")))
-  assert.ok(mac.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac process exceeded 64 MiB")
+  checkMac(mac)
   assert.ok(shell < 1024 ** 2, "Mac executable exceeded 1 MiB")
   assert.ok(content < 1.5 * 1024 ** 2, "packed field exceeded 1.5 MiB")
   assert.equal(art.stored_bytes, content)
@@ -165,7 +183,7 @@ if (values.live) {
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
   assert.equal(replayStats.frames_committed, 601)
   assert.equal(replayStats.frames_committed + replayStats.busy_retries, replayStats.refreshes)
-  assert.ok(replayStats.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac replay exceeded 64 MiB")
+  checkMac(replayStats)
   summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
   if (values.full) {
     console.log("Playing all 3,600 ticks through the Mac display link.")
@@ -176,7 +194,7 @@ if (values.live) {
     assert.equal(report.ticks, 3600)
     assert.equal(report.frames_committed, 3601)
     assert.equal(report.frames_committed + report.busy_retries, report.refreshes)
-    assert.ok(report.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac full battle exceeded 64 MiB")
+    checkMac(report)
     const frames = macFrames(end, [0, 600, 1800, 3600])
     assert.equal(frames[3].gate, agent.gate)
     assert.equal(frames[3].kills, agent.kills)
