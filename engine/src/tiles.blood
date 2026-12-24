@@ -31,14 +31,15 @@ pub fn unpack_tiles(src: [u32], entries: [u32], mut pixels: [u32]) -> bool {
     }
     if pixels.len() != total { return false }
 
-    let coder: Ans = ans_open(src, TILE_TABLES)
+    let codes: [u32; 4608] = [0; 4608]
+    let coder: Ans = ans_open(src, TILE_TABLES, mut codes)
     if !ans_ok(coder) { return false }
     let start: u64 = 0
     for i in 0..count {
         let width = entries[i * 4 + 1].to_u64()
         let height = entries[i * 4 + 2].to_u64()
         let end = start + width * height
-        tile_decode(src, mut coder, mut pixels, start, width, height)
+        tile_decode(src, codes, mut coder, mut pixels, start, width, height)
         for at in start..end { pixels[at] = tile_premultiply(pixels[at]) }
         start = end
     }
@@ -46,7 +47,7 @@ pub fn unpack_tiles(src: [u32], entries: [u32], mut pixels: [u32]) -> bool {
 }
 
 /// Decodes one sprite into straight pixels. Neighbors outside of it count as transparent.
-priv fn tile_decode(src: [u32], mut coder: Ans, mut pixels: [u32], start: u64, width: u64, height: u64) {
+priv fn tile_decode(src: [u32], codes: [u32], mut coder: Ans, mut pixels: [u32], start: u64, width: u64, height: u64) {
     let last: u32 = 0
     for y in 0..height {
         let left: u32 = 0
@@ -54,9 +55,9 @@ priv fn tile_decode(src: [u32], mut coder: Ans, mut pixels: [u32], start: u64, w
         for x in 0..width {
             let at = start + y * width + x
             let up: u32 = if y == 0 { 0 } else { pixels[at - width] }
-            let pixel: u32 = ans_read(src, mut coder, tile_alpha_table(left >> 24, up >> 24)) << 24
+            let pixel: u32 = ans_read(src, codes, mut coder, tile_alpha_table(left >> 24, up >> 24)) << 24
             if pixel != 0 {
-                pixel |= tile_color(src, mut coder, left, up, corner, last)
+                pixel |= tile_color(src, codes, mut coder, left, up, corner, last)
                 last = pixel
             }
             pixels[at] = pixel
@@ -68,13 +69,13 @@ priv fn tile_decode(src: [u32], mut coder: Ans, mut pixels: [u32], start: u64, w
 
 /// Decodes the color of a visible pixel. No byte of the sum exceeds 45, so none carries over.
 @inline(always)
-priv fn tile_color(src: [u32], mut coder: Ans, left: u32, up: u32, corner: u32, last: u32) -> u32 {
+priv fn tile_color(src: [u32], codes: [u32], mut coder: Ans, left: u32, up: u32, corner: u32, last: u32) -> u32 {
     let guess: u32 = if left != 0 && up != 0 && corner != 0 {
         tile_median(left, up, corner, 0x0f) | tile_median(left, up, corner, 0x0f00) | tile_median(left, up, corner, 0x0f0000)
     } else if left != 0 { left } else if up != 0 { up } else { last }
-    let green: u32 = ans_read(src, mut coder, tile_green_table(left, up))
-    let red: u32 = ans_read(src, mut coder, TILE_RED)
-    let blue: u32 = ans_read(src, mut coder, TILE_BLUE)
+    let green: u32 = ans_read(src, codes, mut coder, tile_green_table(left, up))
+    let red: u32 = ans_read(src, codes, mut coder, TILE_RED)
+    let blue: u32 = ans_read(src, codes, mut coder, TILE_BLUE)
     (guess + green * 0x010101 + (blue << 16) + red) & 0x0f0f0f
 }
 

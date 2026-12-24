@@ -297,7 +297,8 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
         if src[i] == 0 || src[i] > 255 { return false }
     }
     let stream = src[128..src.len()]
-    let reader = ans_open(stream, PLATE_TABLES)
+    let codes: [u32; 11264] = [0; 11264]
+    let reader = ans_open(stream, PLATE_TABLES, mut codes)
     if !ans_ok(reader) { return false }
 
     let across = (wide + 15) / 16
@@ -310,7 +311,7 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
         for column in 0..across {
             for block in 0..6u64 {
                 let plane: u64 = if block < 4 { 0 } else { block - 3 }
-                if !plate_block(src, stream, mut reader, plane, mut previous, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
+                if !plate_block(src, stream, codes, mut reader, plane, mut previous, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
             }
             mural_tint(mut samples)
             mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
@@ -323,20 +324,20 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
 
 /// Decodes one block into `samples`. Returns false if it is malformed. `coefs` must be all zero
 /// on entry and is all zero again after a successful return.
-priv fn plate_block(src: [u32], stream: [u32], mut reader: Ans, plane: u64, mut previous: [i32], mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
+priv fn plate_block(src: [u32], stream: [u32], codes: [u32], mut reader: Ans, plane: u64, mut previous: [i32], mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
     let chroma: u64 = if plane == 0 { 0 } else { 1 }
     let steps = chroma * 64
     let stride = 16 - chroma * 8
 
-    let dc = previous[plane] + plate_signed(stream, mut reader, chroma)
+    let dc = previous[plane] + plate_signed(stream, codes, mut reader, chroma)
     if dc < 0 - 1024 || dc > 1023 { return false }
     previous[plane] = dc
     let base = dc * src[steps].to_i32()
     if base > MURAL_LIMIT || base < 0 - MURAL_LIMIT { return false }
     coefs[0] = base
 
-    let upper = ans_read(stream, mut reader, 2 + chroma)
-    let lower = ans_read(stream, mut reader, 4 + chroma)
+    let upper = ans_read(stream, codes, mut reader, 2 + chroma)
+    let lower = ans_read(stream, codes, mut reader, 4 + chroma)
     if upper > 3 { return false }
     let last = (upper * 16 + lower).to_u64()
     if last == 0 {
@@ -352,7 +353,7 @@ priv fn plate_block(src: [u32], stream: [u32], mut reader: Ans, plane: u64, mut 
     let slot = last
     while slot > 0 {
         let band: u64 = if slot <= 3 { 0 } else if slot <= 10 { 2 } else if slot <= 24 { 4 } else { 6 }
-        let value = plate_signed(stream, mut reader, tables + band + nonzero)
+        let value = plate_signed(stream, codes, mut reader, tables + band + nonzero)
         if value == 0 {
             // The last coefficient is nonzero by definition.
             if slot == last { return false }
@@ -377,8 +378,8 @@ priv fn plate_block(src: [u32], stream: [u32], mut reader: Ans, plane: u64, mut 
 /// Reads a bit-length category from `table`, then the magnitude below its leading one and the
 /// sign as raw bits. Returns -2047..2047, or PLATE_BAD for an impossible category.
 @inline(always)
-priv fn plate_signed(stream: [u32], mut reader: Ans, table: u64) -> i32 {
-    let category = ans_read(stream, mut reader, table)
+priv fn plate_signed(stream: [u32], codes: [u32], mut reader: Ans, table: u64) -> i32 {
+    let category = ans_read(stream, codes, mut reader, table)
     if category == 0 { return 0 }
     if category > 11 { return PLATE_BAD }
     let raw = ans_bits(stream, mut reader, category)

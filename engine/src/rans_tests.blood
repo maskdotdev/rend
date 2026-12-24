@@ -1,0 +1,54 @@
+namespace rend
+
+// Produced by tools/lib/rans.mjs with the same sequence as below. Keep
+// this fixture fixed so a coordinated writer and reader drift is visible.
+priv const INK_STREAM: [u32; 12] = [
+    35782929, 71566131, 107349333, 143132535, 178915737, 214698939, 250482141,
+    268439551, 205017151, 366301196, 718852909, 19695,
+]
+
+priv fn read_ink(src: [u32]) -> bool {
+    let codes: [u32; 512] = [0; 512]
+    let r = ans_open(src, 1, mut codes)
+    if !ans_ok(r) { return false }
+    for i in 0..15u32 {
+        if ans_read(src, codes, mut r, 0) != i { return false }
+        if ans_bits(src, mut r, i % 6) != i % 2 { return false }
+    }
+    ans_done(src, r)
+}
+
+test "rANS reads mixed model symbols and bypass bits including zero-width fields" {
+    let src = INK_STREAM
+    assert read_ink(src)
+    for end in 0..12u64 { assert !read_ink(src[0..end]) }
+    src[11] |= 0x10000
+    assert !read_ink(src)
+}
+
+test "rANS refuses missing slots, short lookup space and an unnormalized initial state" {
+    let src = INK_STREAM
+    let scratch: [u32; 511] = [0; 511]
+    assert !ans_ok(ans_open(src, 1, mut scratch))
+    src[0] = 0
+    assert !read_ink(src)
+    src = INK_STREAM
+    src[7] = 0x10010001
+    assert !read_ink(src)
+    src = INK_STREAM
+    src[8] = 65535
+    assert !read_ink(src)
+}
+
+test "plate and tile decoders reject mismatched geometry and incomplete data" {
+    let data: [u32; 512] = [1; 512]
+    let canvas: [u32; 1] = [0]
+    let tiles: [u32; 4] = [0, 1, 1, 0]
+    assert !unpack_tiles(data, tiles, mut canvas)
+    tiles[1] = 0xffffffff
+    assert !unpack_tiles(data, tiles, mut canvas)
+    assert !unpack_tiles(data, tiles[0..3], mut canvas)
+    assert !unpack_plate(data, 1, 1, mut canvas)
+    assert !unpack_plate(data, 2, 1, mut canvas)
+    assert !unpack_plate(data[0..128], 1, 1, mut canvas)
+}
