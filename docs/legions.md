@@ -186,23 +186,23 @@ Use `{"op":"observe","fighters":true}` when you need all 10,000 records. Ordinar
 
 ### Reference run on an Apple M5 Pro
 
-These observations come from revision `e088afb` on macOS 26.7.2. Use the checks below to measure another machine. The two native tests used a foreground proof build, a fixed 1,536 × 864 canvas and the same seed. Smooth mode draws an intermediate pose between simulation ticks.
+These observations come from revision `41b618c` on macOS 26.7.2. Use the checks below to measure another machine. The two native tests used a foreground proof build, a fixed 1,536 × 864 canvas and the same seed. Smooth mode draws an intermediate pose between simulation ticks.
 
 | Native run | Submissions | Elapsed | p95 draw | Active mean | Peak | Settled |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Commander | 3,601 | 60.04 s | 4.05 ms | 23.91 MiB | 29.09 MiB | 18.97 MiB |
-| Smooth camera tour | 7,201 | 60.08 s | 3.88 ms | 29.20 MiB | 33.61 MiB | 19.39 MiB |
+| Commander | 3,601 | 60.00 s | 5.09 ms | 23.83 MiB | 28.22 MiB | 18.86 MiB |
+| Smooth camera tour | 7,201 | 60.02 s | 3.89 ms | 28.79 MiB | 34.25 MiB | 19.17 MiB |
 
 Neither run needed a retry for a busy surface. Chromium 151 and WebKit 26.5 matched the Mac's pixels and full battle state at all 16 tour checkpoints, including two half ticks. The browser game kept a fixed 9,502,720-byte Wasm allocation. See the browser measurement limits below.
 
 | File or transfer | Bytes |
 | --- | ---: |
 | Apple silicon app, all files | 1,426,595 |
-| Plain game, one HTML file | 1,398,174 |
-| Showcase, single file inside the ZIP | 1,404,468 |
-| Whole showcase ZIP | 1,037,660 |
-| Website, both Brotli response bodies | 971,738 |
-| Website, both raw response bodies | 1,746,011 |
+| Plain game, one HTML file | 1,398,477 |
+| Showcase, single file inside the ZIP | 1,404,771 |
+| Whole showcase ZIP | 1,037,813 |
+| Website, both Brotli response bodies | 971,867 |
+| Website, both raw response bodies | 1,746,314 |
 
 The field used 968,844 bytes on disk and 1,509,168 in memory. The independent reader measured 39.06 dB RGB PSNR and 0.9931 average SSIM on the terrain. All 1,572,864 foreground pixels matched the source sheet. For a comparison within the original 1,000-fighter ruleset, the field at `675cbcf` used 11,599,872 decoded bytes. At `9bb412d` it used 1,783,700. The saved battle states at ticks 0, 60, 300, 600, 1,800 and 3,600 were byte-identical across those two builds.
 
