@@ -133,6 +133,7 @@ priv fn spell_answered(b: SpellBook, act: SpellAct, h: SpellHost) -> bool {
     h.kept && h.code == b.answer(act) && h.state[PHASE] == (if h.state[TICK] == DURATION { 1 } else { 0 })
 }
 
+@tag("campaign")
 test "every order of casts and waits follows the cooldowns and the clock" {
     let spec = verify.spec<SpellRules, SpellBook, SpellAct>(SpellRules {})
     let space = spec.explore(.{ name: "spell book" })

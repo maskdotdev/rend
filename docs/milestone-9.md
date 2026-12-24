@@ -136,6 +136,8 @@ npm install --prefix .rend/qa playwright@1.62.1
 
 The first command is headless. It runs the guarded Blood suite, browser host checks, public agent protocol and native versus Wasm comparisons. A generated property explores input sequences. A bounded [model check](../examples/siege/src/battle_model_tests.blood) compares spell answers and cooldowns for all reachable orders in a reduced final 12 seconds with no active fighters. The suite also checks that the model catches deliberately incorrect cooldown and refusal handling. The full 1,000-fighter game has separate scenario, replay and differential tests.
 
+For a quick edit, use `./rend blood test examples/siege --skip-tag campaign`. For every battle, use `./rend blood test examples/siege --release --guard`. Both `./tools/check` and `./tools/check --full` include the long campaigns with allocation guards. The unoptimized compiler can take more than its default 30 seconds per case for a multi-battle property. To debug one of those cases without optimizations, use `./rend blood test examples/siege -k 'any play keeps' --timeout 240`.
+
 Use `--live` for a shorter display check on a Mac with a visible desktop. Adding `--full` runs the unit suites and a complete one-minute defense. Keep the Mac window visible. The command prints a private evidence directory with the following files.
 
 | Receipt | What to inspect |

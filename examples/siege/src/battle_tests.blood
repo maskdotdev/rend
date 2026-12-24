@@ -153,6 +153,7 @@ test "impossible requests and headers are refused untouched" {
     assert s == before
 }
 
+@tag("campaign")
 test "every spell works at tick 0, then exactly when its cooldown ends" {
     for action in 1..=3u32 {
         let s = drill_world(4)
@@ -250,6 +251,7 @@ test "rally heals guards in reach up to full health" {
 }
 
 // In a sweep of 200 other seeds it fell after 39 to 56 seconds.
+@tag("campaign")
 test "left alone, the gate always falls" {
     for seed in 100u32..108 {
         let s = drill_world(seed)
@@ -266,6 +268,7 @@ test "left alone, the gate always falls" {
 }
 
 // In a sweep of 200 other seeds it always won, with 132 to spare at worst and 432 on average.
+@tag("campaign")
 test "a steady rhythm of spells holds the gate" {
     for seed in 200u32..208 {
         let s = drill_rhythm(seed)
@@ -276,6 +279,7 @@ test "a steady rhythm of spells holds the gate" {
     }
 }
 
+@tag("campaign")
 test "looking first holds the gate better" {
     for seed in 200u32..204 {
         let looked = drill_commander(seed)
@@ -284,6 +288,7 @@ test "looking first holds the gate better" {
     }
 }
 
+@tag("campaign")
 test "the field stays full, busy and evenly spaced" {
     let s = drill_world(9)
     for _ in 0..8 {
@@ -316,6 +321,7 @@ test "the field stays full, busy and evenly spaced" {
     }
 }
 
+@tag("campaign")
 test "the fallen return from their own edge" {
     let s = drill_world(10)
     let returned: [u32; 2] = [0; 2]
@@ -342,6 +348,7 @@ priv fn drill_lean(mut s: [u32]) -> u32 {
     sum
 }
 
+@tag("campaign")
 test "a battle never touches the heap" {
     let s = drill_blank()
     assert drill_lean(mut s) == 5 && s[TICK] == 1200
@@ -379,6 +386,7 @@ priv fn drill_tape(mut t: std.Tape, calls: u64) -> bool {
     true
 }
 
+@tag("campaign")
 test "any play keeps the battle sound, in any portions" {
     verify.property(seed: 9, trials: 24) { mut t => drill_tape(mut t, 12) }
 }

@@ -68,10 +68,16 @@ priv fn tape_chunks(seed: u32, ticks: u32) {
     }
 }
 
+@tag("campaign")
 test "cached and plain playback agree at a checkpoint in any chunks" { tape_chunks(1234, 1500) }
+
+@tag("campaign")
 test "cached and plain playback agree between checkpoints in any chunks" { tape_chunks(7, 1387) }
+
+@tag("campaign")
 test "cached and plain playback agree for the largest seed in any chunks" { tape_chunks(0xffffffff, 900) }
 
+@tag("campaign")
 test "every tick on the way matches a player making the same casts" {
     let r = tape_of(tape_fight(1234, 700))
     let seen = tape_begun(r)
@@ -90,6 +96,7 @@ test "every tick on the way matches a player making the same casts" {
     assert seen[TICK] == 700
 }
 
+@tag("campaign")
 test "casts on one tick keep their order, on the first and the last tick too" {
     for order in [[1u32, 2, 3], [3, 2, 1]] {
         let real = session(5)
@@ -123,6 +130,7 @@ test "a recording of no ticks stops at once and can be played on" {
     }
 }
 
+@tag("campaign")
 test "a battle that ends during the recording shows its result without a tape" {
     let real = running(1234, DURATION)
     // The recording may cover the whole minute even if the gate fell earlier.
@@ -177,6 +185,7 @@ test "bad recordings answer 0 and change nothing" {
     assert watch_begin(good, mut short) == 0 && short[..] == [7u32, 7, 7][..]
 }
 
+@tag("campaign")
 test "the busiest recording fits" {
     let real = session(1234)
     let r: Vec<u32> = [1, 1234, DURATION]
@@ -200,6 +209,7 @@ test "the busiest recording fits" {
     assert tape_same(s, real) && tape_gone(s)
 }
 
+@tag("campaign")
 test "a header no recording could have written is refused" {
     let s = tape_begun(tape_of(tape_fight(1234, 600)))
     wait(mut s, 400)
@@ -212,6 +222,7 @@ test "a header no recording could have written is refused" {
     }
 }
 
+@tag("campaign")
 test "pause, step, resume and choosing a spell leave the recording alone" {
     let real = tape_fight(1234, 900)
     let s = tape_loaded(tape_of(real))
@@ -226,6 +237,7 @@ test "pause, step, resume and choosing a spell leave the recording alone" {
     assert tape_same(s, real) && s[SESSION_MODE] == 2 && is_watching(s)
 }
 
+@tag("campaign")
 test "taking over keeps the battle and the mode" {
     let r = tape_of(tape_fight(1234, 900))
     let ready = tape_loaded(r)
@@ -250,6 +262,7 @@ test "taking over keeps the battle and the mode" {
     }
 }
 
+@tag("campaign")
 test "a player's cast takes over only if the battle accepts it" {
     let place = 800u32 | (400 << 16)
     let s = tape_begun([1u32, 6, 900, 100 | (2 << 16), place, 400 | (2 << 16), place, 401 | (3 << 16), place])
@@ -270,6 +283,7 @@ test "a player's cast takes over only if the battle accepts it" {
     assert s[SESSION_CASTS] == 2 && s[SESSION_LOG + 3] == 700 | (300 << 16) && tape_gone(s)
 }
 
+@tag("campaign")
 test "a rewind gives the player the recorded battle and no tape, from a slot or from the seed" {
     let r = tape_of(tape_fight(1234, 1700))
     for at in [100u32, 900, 1111, 1700] {

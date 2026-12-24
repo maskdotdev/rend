@@ -145,6 +145,7 @@ test "impossible requests answer 0 and change nothing" {
     }
 }
 
+@tag("campaign")
 test "a click and a scripted action are the same cast" {
     for action in 1..4u32 {
         let click = running(77, 200)
@@ -158,6 +159,7 @@ test "a click and a scripted action are the same cast" {
     }
 }
 
+@tag("campaign")
 test "a cooling spell refuses until its last tick but can be selected" {
     for action in 1..4u32 {
         let s = running(5, 10)
@@ -195,6 +197,7 @@ test "reset returns to the same ready battle" {
     assert s[..] == session(31)[..]
 }
 
+@tag("campaign")
 test "how the host groups ticks changes nothing for the autopilot" {
     for seed in [1u32, 1234, 0xfffffff0] {
         let whole = session(seed)
@@ -212,6 +215,7 @@ test "how the host groups ticks changes nothing for the autopilot" {
     }
 }
 
+@tag("campaign")
 test "the autopilot's log plays back as a script" {
     let agent = session(1234)
     key(mut agent, KEY_AGENT)
@@ -229,6 +233,7 @@ test "the autopilot's log plays back as a script" {
     assert same_battle(agent, script) && script[SESSION_AUTO] == 0
 }
 
+@tag("campaign")
 test "the autopilot beats doing nothing with every spell" {
     for seed in [2u32, 1234, 99999] {
         let idle = running(seed, DURATION)
@@ -257,6 +262,7 @@ test "the autopilot goes for beasts that slipped through" {
     }
 }
 
+@tag("campaign")
 test "a player's cast takes over from the autopilot" {
     let s = session(8)
     key(mut s, KEY_AGENT)
@@ -278,6 +284,7 @@ test "a player's cast takes over from the autopilot" {
     assert key(mut s, KEY_AGENT) == 1 && s[SESSION_AUTO] == 0
 }
 
+@tag("campaign")
 test "rewind returns to the battle of 300 ticks ago and hands it to the player" {
     let s = session(1234)
     key(mut s, KEY_AGENT)
@@ -308,6 +315,7 @@ test "a cast on the tick a rewind reaches can be made again" {
     assert key(mut s, KEY_REWIND) == 1 && same_battle(s, after) && s[SESSION_CASTS] == 1
 }
 
+@tag("campaign")
 test "rewinding again and again reaches the start" {
     let s = session(6)
     assert advance_session(650, 2, 900, 400, mut s) == 1
@@ -317,6 +325,7 @@ test "rewinding again and again reaches the start" {
     assert same_battle(s, session(6))
 }
 
+@tag("campaign")
 test "after a rewind the same order repeats the past and another one does not" {
     let first = running(21, 400)
     assert advance_session(300, 2, 800, 300, mut first) == 1
@@ -332,6 +341,7 @@ test "after a rewind the same order repeats the past and another one does not" {
     assert same_battle(other, direct)
 }
 
+@tag("campaign")
 test "a battle that ended can be rewound, retried or reset" {
     let s = running(1234, DURATION)
     assert s[PHASE] != 0
@@ -354,6 +364,7 @@ test "a battle that ended can be rewound, retried or reset" {
     assert press(mut s, 1300, LOW_Y) == 1 && s[..] == session(1234)[..]
 }
 
+@tag("campaign")
 test "a breached gate ends the session and can be rewound" {
     let s = running(1234, 900)
     // Nearly down, with a crowd of beasts at it. A tuning cannot save this one.
@@ -392,6 +403,7 @@ test "a log no battle could have written is never replayed" {
     assert key(mut s, KEY_REWIND) == 1
 }
 
+@tag("campaign")
 test "the log holds every cast a whole battle allows" {
     let s = running(1234, 0)
     let casts: u32 = 0

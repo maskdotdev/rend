@@ -64,10 +64,16 @@ priv fn history_frames(first: u32, last: u32) {
     assert p.plain[TICK] == last * 3
 }
 
+@tag("campaign")
 test "cached frames and rewinds match through the opening" { history_frames(0, 540) }
+
+@tag("campaign")
 test "cached frames and rewinds match through the middle" { history_frames(540, 900) }
+
+@tag("campaign")
 test "cached frames and rewinds match through victory" { history_frames(900, 1200) }
 
+@tag("campaign")
 test "rewind from victory all the way back by key and by button" {
     let p = pair(1234)
     both_key(mut p, KEY_AGENT)
@@ -78,6 +84,7 @@ test "rewind from victory all the way back by key and by button" {
     }
 }
 
+@tag("campaign")
 test "one long call fills the same slots as many short ones" {
     let long = pair(7)
     let short = pair(7)
@@ -89,6 +96,7 @@ test "one long call fills the same slots as many short ones" {
     assert starts_at(long, 1000) == 900
 }
 
+@tag("campaign")
 test "a cast on a slot's own tick stays out of the slot" {
     let p = pair(4)
     both_play(mut p, 300)
@@ -110,6 +118,7 @@ test "a cast on a slot's own tick stays out of the slot" {
     assert both_key(mut late, KEY_REWIND) == 1 && late.plain[SESSION_CASTS] == 1
 }
 
+@tag("campaign")
 test "a step fills a slot too" {
     let p = pair(9)
     both_play(mut p, 299)
@@ -123,6 +132,7 @@ test "a step fills a slot too" {
     assert both_key(mut p, KEY_REWIND) == 1 && p.plain[TICK] == 302
 }
 
+@tag("campaign")
 test "a new branch never uses the slots of the old one" {
     let p = pair(21)
     both_play(mut p, 550)
@@ -147,6 +157,7 @@ test "a new branch never uses the slots of the old one" {
     assert both_key(mut p, KEY_REWIND) == 1
 }
 
+@tag("campaign")
 test "a restart reuses only slots of its own battle" {
     let p = pair(31)
     both_input(mut p, KEY_PRESS, 1300, 800)
@@ -173,6 +184,7 @@ test "a restart reuses only slots of its own battle" {
     assert both_input(mut other, KEY_PRESS, 1300, 800) == 1 && other.plain[SESSION_MODE] == 0
 }
 
+@tag("campaign")
 test "a slot that does not fit is passed over" {
     let p = pair(5)
     both_play(mut p, 100)
@@ -191,6 +203,7 @@ test "a slot that does not fit is passed over" {
     }
 }
 
+@tag("campaign")
 test "a slot that already holds a cast on its own tick is passed over" {
     let p = pair(4)
     both_play(mut p, 100)
@@ -205,6 +218,7 @@ test "a slot that already holds a cast on its own tick is passed over" {
     assert p.fast[TICK] == 600 && p.fast[SESSION_CASTS] == 1
 }
 
+@tag("campaign")
 test "a cache that is empty, wiped or of another length still plays the same" {
     for size in [0u64, 1, STATE_WORDS, CACHE_WORDS - 1, CACHE_WORDS + 1] {
         let p = pair(3)
@@ -239,6 +253,7 @@ test "refused requests change neither the session nor the cache" {
     assert short[..] == [7u32, 7, 7][..] && p.cache[..] == cache[..]
 }
 
+@tag("campaign")
 test "any mix of input is the same with a cache" (seed: u64) {
     let p = pair(seed.to_u32())
     let dice = seed % 1000003 * 7919 + 17
