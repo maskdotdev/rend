@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { build, demoPage, paths, replayPage, run, seedPage } from "../../tools/siege/build.mjs"
@@ -201,6 +201,13 @@ if (values.live) {
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
   const field = join(files.native, "Contents/Resources/field.rpk")
   const shell = statSync(exe).size, content = statSync(field).size
+  // Include the icon, Info.plist and ad hoc signature. Count uncompressed
+  // file lengths, independent of the filesystem's allocation unit.
+  const bundle = readdirSync(files.native, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .reduce((size, entry) => size + statSync(join(entry.parentPath, entry.name)).size, 0)
+  const budget = (legion ? 1.5 : 1.75) * 1024 ** 2
+  assert.ok(bundle < budget, `Mac bundle is ${bundle} bytes, budget ${budget}`)
   assert.equal(sha(field), sha(join(out, "field.rpk")))
   checkMac(mac)
   assert.ok(shell < 512 * 1024, "Mac executable exceeded 512 KiB")
@@ -225,7 +232,8 @@ if (values.live) {
   assert.equal(replayStats.frames_committed, 601)
   assert.deepEqual(replayStats.captured_ticks, [0, 60, 60.5, 300])
   checkMac(replayStats)
-  summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+  summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bundle_bytes: bundle,
+    bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
   if (values.full) {
     console.log("Playing all 3,600 ticks through the Mac display link.")
     const end = join(dir, "agent")
@@ -283,7 +291,8 @@ if (values.live) {
     summary.mac.demo = { ...report, frames: demo.frames, page_sha256: sha(demo.file) }
   }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
-  assert.ok(summary.web.bytes < (legion ? 2 : 2.25) * 1024 ** 2, "offline page exceeded its budget")
+  assert.ok(summary.web.bytes < budget, `Offline page is ${summary.web.bytes} bytes, budget ${budget}`)
+  console.log(`Whole Mac app ${bundle} bytes, offline web page ${summary.web.bytes} bytes. Both below ${budget}.`)
   for (const name of ["chromium", "webkit"]) {
     const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames, demo, seeded)
     summary.web.browsers.push(result)
