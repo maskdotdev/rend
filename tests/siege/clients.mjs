@@ -59,8 +59,7 @@ async function capture(p, folder, tick) {
   return { tick, state: hash(state), pixels: Buffer.from(digest).toString("hex"), gate: words[4], kills: words[5] }
 }
 
-export function macFrames(folder, smooth = false) {
-  const samples = smooth ? [0, 60, 60.5, 300] : [0, 60, 300]
+export function macFrames(folder, samples = [0, 60, 300]) {
   return samples.map(tick => {
     const base = join(folder, "frame-" + tick)
     const state = readFileSync(base + ".bin")
@@ -82,7 +81,7 @@ export function macFrames(folder, smooth = false) {
   })
 }
 
-export async function browserProof(name, file, folder, reference, playback) {
+export async function browserProof(name, file, folder, reference, playback, fullBattle) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
   const errors = [], requests = []
@@ -138,6 +137,21 @@ export async function browserProof(name, file, folder, reference, playback) {
     assert.equal(playing[22], 1)
     assert.ok(playing[23] > 0)
     const agent = await capture(p, folder, 600)
+    const campaign = []
+    if (fullBattle) {
+      campaign.push(frames[0], agent)
+      await pulse(1200)
+      campaign.push(await capture(p, folder, 1800))
+      await pulse(1800)
+      campaign.push(await capture(p, folder, 3600))
+      assert.deepEqual(campaign, fullBattle, name + " must match the full native defense")
+      assert.equal((await header())[3], 1, "held the gate for a minute")
+      // Traverse all eleven checkpoint slots, including a rewind from the victory screen.
+      for (let tick = 3300; tick >= 600; tick -= 300) {
+        await p.keyboard.press("z")
+        assert.equal((await header())[2], tick)
+      }
+    }
     await p.keyboard.press("z")
     await pulse(0)
     const handoff = await header()
@@ -181,7 +195,7 @@ export async function browserProof(name, file, folder, reference, playback) {
     assert.deepEqual(requests, [])
     await p.close()
     const rate = await cadence(browser, file, folder)
-    return { name, version: browser.version(), frames, replay, agent, branch: handoff[2], rate }
+    return { name, version: browser.version(), frames, replay, agent, campaign, branch: handoff[2], rate }
   } finally {
     await browser.close()
   }

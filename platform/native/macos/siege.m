@@ -60,6 +60,7 @@ static double backlog;      // Ticks owed.
 #ifdef SIEGE_PROOF
 enum { NONE, PLAY, DRAW, COMMIT, STAGES };
 static NSString *proof; // Nil in normal play.
+static bool full_battle;
 static uint64_t started_at, first_picture;
 static void lap(int step);
 static void capture(uint32_t *pixels);
@@ -443,7 +444,7 @@ static void load_art(void) {
     [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal or Xcode, it opens behind otherwise.
 #ifdef SIEGE_PROOF
     if (PROVING) {
-        [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *limit) {
+        [NSTimer scheduledTimerWithTimeInterval:(full_battle ? 180 : 60) repeats:NO block:^(NSTimer *limit) {
             (void)limit;
             die(@"the proof timed out. Keep the window visible.");
         }];
@@ -487,6 +488,7 @@ static void lap(int step) {
 }
 
 static bool recorded(void) {
+    if (full_battle) return state[TICK] == 0 || state[TICK] == 600 || state[TICK] == 1800 || state[TICK] == 3600;
     if (halfway) return state[TICK] == 60;
     return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300;
 }
@@ -532,7 +534,8 @@ static _Noreturn void finish_proof(uint64_t end) {
     for (unsigned i = PLAY; i < STAGES; i++)
         steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
     NSDictionary *receipt = @{
-        @"seed": @(state[1]), @"ticks": @(state[TICK]), @"captured_ticks": smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300],
+        @"seed": @(state[1]), @"ticks": @(state[TICK]),
+        @"captured_ticks": full_battle ? @[@0, @600, @1800, @3600] : smooth ? @[@0, @60, @60.5, @300] : @[@0, @60, @300],
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -563,7 +566,11 @@ static void prove(void) {
         advance(1);
         return;
     }
-    if (tape_words) {
+    if (full_battle) {
+        if (state[TICK] == 3600) finish_proof(end);
+        if (!state[TICK]) input(AUTOPILOT, (Spot){0, 0});
+        if (!fighting()) die(@"agent failed to defend the gate");
+    } else if (tape_words) {
         if (state[TICK] == 300) finish_proof(end);
         if (!state[TICK]) input(BEGIN_OR_PAUSE, (Spot){0, 0});
     } else switch (state[TICK]) {
@@ -581,7 +588,8 @@ static void prove(void) {
 
 static bool parse_arguments(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
-        if (strcmp(argv[i], "--proof")) continue;
+        full_battle = !strcmp(argv[i], "--proof-agent");
+        if (!full_battle && strcmp(argv[i], "--proof")) continue;
         NSString *folder = i + 1 < argc ? @(argv[i + 1]) : nil;
         NSArray *files = folder.length ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil] : nil;
         if (!files || files.count) {
@@ -589,8 +597,6 @@ static bool parse_arguments(int argc, char **argv) {
             return false;
         }
         proof = folder;
-        // Not a document for AppKit to open. Registered defaults are never saved.
-        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
         return true;
     }
     return true;

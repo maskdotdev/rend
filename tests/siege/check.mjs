@@ -9,13 +9,14 @@ import { recording } from "../../tools/siege/search.mjs"
 import { browserProof, macFrames } from "./clients.mjs"
 
 const { values } = parseArgs({ options: {
-  live: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
+  live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
   jobs: { type: "string", default: "6" }, help: { type: "boolean" },
 } })
 if (values.help) {
-  console.log("Usage: ./tools/check-siege [--live] [--evidence DIR] [--trials N] [--jobs N]")
+  console.log("Usage: ./tools/check-siege [--live [--full]] [--evidence DIR] [--trials N] [--jobs N]")
   process.exit(0)
 }
+if (values.full && !values.live) throw new Error("Use --live --full to test the full minute in both players.")
 const base = resolve(values.evidence ?? ".rend/qa/milestone-9")
 mkdirSync(base, { recursive: true })
 const folder = mkdtempSync(join(base, "siege-"))
@@ -64,6 +65,7 @@ for (const cast of agent.casts) {
 }
 script.step(agent.ticks - script.words()[2])
 const words = auto.words().slice()
+const agentHash = createHash("sha256").update(words).digest("hex")
 assert.deepEqual(Array.from(words.slice(2, 7)), [3600, 1, agent.gate, agent.kills, agent.losses])
 assert.equal(words[22], 1)
 assert.equal(words[23], agent.casts.length)
@@ -115,16 +117,32 @@ if (values.live) {
   const nativeReplay = join(dir, "replay")
   mkdirSync(nativeReplay)
   run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof", nativeReplay, "--smooth", "--watch", tape.toString("base64")])
-  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay, true) }
+  const playback = { file: replayPage(tape), frames: macFrames(nativeReplay, [0, 60, 60.5, 300]) }
   assert.equal(playback.frames.at(-1).kills, five.kills)
   const replayStats = JSON.parse(readFileSync(join(nativeReplay, "proof.json")))
   assert.equal(replayStats.frames_committed, 601)
   assert.equal(replayStats.frames_committed + replayStats.busy_retries, replayStats.refreshes)
   assert.ok(replayStats.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac replay exceeded 64 MiB")
   summary.mac = { ...mac, frames, smooth: replayStats, replay: playback.frames, bytes: shell, sha256: sha(exe), field_bytes: content, field_sha256: sha(field) }
+  if (values.full) {
+    console.log("Playing all 3,600 ticks through the Mac display link.")
+    const end = join(dir, "agent")
+    mkdirSync(end)
+    run(join(files.proof, "Contents/MacOS/FractaraSiege"), ["--proof-agent", end])
+    const report = JSON.parse(readFileSync(join(end, "proof.json")))
+    assert.equal(report.ticks, 3600)
+    assert.equal(report.frames_committed, 3601)
+    assert.equal(report.frames_committed + report.busy_retries, report.refreshes)
+    assert.ok(report.peak_physical_footprint_bytes < 64 * 1024 ** 2, "Mac full battle exceeded 64 MiB")
+    const frames = macFrames(end, [0, 600, 1800, 3600])
+    assert.equal(frames[3].gate, agent.gate)
+    assert.equal(frames[3].kills, agent.kills)
+    assert.equal(frames[3].state, agentHash, "full native defense must end in the headless agent's exact state")
+    summary.mac.campaign = { ...report, frames }
+  }
   summary.web = { bytes: statSync(files.web).size, sha256: sha(files.web), browsers: [] }
   for (const name of ["chromium", "webkit"]) {
-    const result = await browserProof(name, files.web, join(folder, name), frames, playback)
+    const result = await browserProof(name, files.web, join(folder, name), frames, playback, summary.mac.campaign?.frames)
     summary.web.browsers.push(result)
     console.log(name + " matched native state and pixels at 0, 60 and 300 ticks in both battles and branched from the agent.")
   }
