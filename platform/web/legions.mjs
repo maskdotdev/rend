@@ -37,7 +37,7 @@ export function startLegions(programSize, tapes, load) {
 
   async function startBattle(stream) {
     const canvas = $("battle")
-    const portrait = matchMedia("(max-width:760px) and (orientation:portrait)")
+    const portrait = matchMedia("(max-width:1024px) and (orientation:portrait)")
     const controls = Object.fromEntries(Array.from(document.querySelectorAll("[data-key]"), b => [b.dataset.key, b]))
     const run = controls.p.querySelector("span")
     const spells = Array.from(document.querySelectorAll(".spells span"), node => ({ node, hint:node.textContent }))
@@ -101,13 +101,9 @@ export function startLegions(programSize, tapes, load) {
     if (mode === "challenge") canvas.dataset.seed = "2545"
     $("match").textContent = replay ? "Replay  /  " + link(mode).firstChild.textContent.trim() :
       mode === "challenge" ? "Siege 2545  /  Your turn" : "10,000 fighters  /  Rend"
-    if (portrait.matches) $("screen").prepend($("match"))
     portrait.onchange = () => {
       compact = portrait.matches
-      if (compact) {
-        $("screen").prepend($("match"))
-        showDetails(header)
-      } else $("keys").prepend($("match"))
+      if (compact) showDetails(header)
     }
     if (!$("screen").requestFullscreen || !document.fullscreenEnabled) $("expand").hidden = true
     $("expand").onclick = () => $("screen").requestFullscreen().catch(() => { $("expand").hidden = true })

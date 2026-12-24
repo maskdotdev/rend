@@ -31,14 +31,15 @@
   .actions button { min-height:38px; min-width:28px; justify-content:center }
   .actions svg { width:19px; height:19px; stroke:currentColor; stroke-width:1.6; fill:none }
   #arena { display:grid; justify-items:center; align-content:center; min-height:calc(100vh - var(--bar)); min-height:calc(100dvh - var(--bar)) }
-  #screen { width:min(100vw,calc((100vh - var(--bar) - var(--strip)) * 16 / 9));
+  #screen { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    width:min(100vw,calc((100vh - var(--bar) - var(--strip)) * 16 / 9));
     width:min(100vw,calc((100dvh - var(--bar) - var(--strip)) * 16 / 9)); user-select:none }
-  #battle { display:block; width:100%; height:auto; aspect-ratio:16 / 9; touch-action:none; outline:none }
+  #battle { display:block; grid-column:1 / -1; width:100%; height:auto; aspect-ratio:16 / 9; touch-action:none; outline:none }
   #screen:fullscreen { display:grid; place-items:center; padding:0; background:#030507 }
   #screen:fullscreen #battle { width:min(100vw,177.777778vh); width:min(100vw,177.777778dvh) }
   #screen:fullscreen :is(#keys,.touch,#match) { display:none }
   #keys { width:100%; min-height:var(--strip); justify-content:center; gap:clamp(14px,2vw,38px); color:#bebfc5; font-size:13px }
-  #match { margin-right:auto; padding-left:12px; letter-spacing:.1em }
+  #match { padding-inline:12px; letter-spacing:.1em; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
   #keys button { gap:7px; min-height:38px }
   #keys button[data-key=f] { padding-right:12px }
   #keys button:disabled { cursor:default; opacity:.52 }
@@ -95,8 +96,10 @@
     #bar button,.links { font-size:13px }
     body.spell main { width:100vw }
   }
-  @media(max-width:760px) and (orientation:portrait) {
-    #screen { display:flex; flex-direction:column; align-items:center; padding-block:14px }
+  @media(max-width:1024px) and (orientation:portrait) {
+    #screen { --controls:360px; display:flex; flex-direction:column; align-items:center; padding-block:14px }
+    #battle { width:min(100%,max(320px,calc((100dvh - var(--bar) - var(--controls)) * 16 / 9))) }
+    #keys kbd { display:none }
     #match { order:-2; margin:0 auto; text-align:center; padding:0; font-size:11px; margin-bottom:10px; letter-spacing:.14em }
     #metrics { width:100%; max-width:480px; display:flex; align-items:center; justify-content:space-between; padding:0 5vw 13px; font-size:12px; color:var(--pale) }
     #metrics b { font:22px/1.15 var(--book); color:var(--cream); font-variant-numeric:tabular-nums }
@@ -126,7 +129,7 @@
   }
   @media(max-height:550px) and (orientation:landscape) {
     :root { --bar:39px; --strip:0px }
-    #keys,.mark span { display:none }
+    #keys,#match,.mark span { display:none }
     #bar { padding-inline:max(18px,env(safe-area-inset-left)) }
     .mark { font-size:22px }
     .links { gap:3vw }
@@ -138,7 +141,7 @@
     #bar { padding:3px 4vw 0 }
     .mark,.actions { display:none }
     .links { height:46px }
-    #screen { padding:8px 0 }
+    #screen { --controls:290px; padding:8px 0 }
     #match { margin:0 auto 6px; font-size:10px }
     #metrics { padding-bottom:7px }
     #metrics b { font-size:18px }
@@ -181,6 +184,7 @@
       <div>Slain &nbsp; <b id="slain"></b></div>
     </div>
     <canvas id="battle" width="1536" height="864" tabindex="0" data-legion aria-label="Emberfall Legions. Press Space to start or pause. Press ? for controls."></canvas>
+    <div id="match"></div>
     <div id="tip" class="touch"></div>
     <div class="touch spells" role="group" aria-label="Choose a spell">
       <button data-key="1" style="--tone:#9fe7b5;--ink:#183a34">Rally<span>Heal allies</span></button>
@@ -188,7 +192,6 @@
       <button data-key="3" style="--tone:#99dffe;--ink:#173655">Frost<span>Freeze foes</span></button>
     </div>
     <div id="keys">
-      <div id="match"></div>
       <button data-key="p"><kbd>Space</kbd><span>Start</span></button>
       <button data-key="z" class="touch">Rewind 5s</button>
       <button data-key="a" class="touch">Agent</button>

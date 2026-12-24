@@ -179,6 +179,24 @@ export async function playShowcase(browser, name, url, { mac, web }) {
   const rewind = await state()
   assert.deepEqual([rewind[2], rewind[20], rewind[23]], [0, 2, 0])
 
+  // Rotating a paused game must not require a new tick. The match title
+  // stays in one place in the document even as the layouts change.
+  for (const [width, height] of [[844, 390], [768, 1024], [390, 844]]) {
+    await p.setViewportSize({ width, height })
+    const portrait = height > width
+    await p.waitForFunction(portrait => {
+      const gate = document.getElementById("gate")
+      return portrait ? gate.offsetWidth > 0 && gate.textContent === "1000" : !gate.offsetWidth
+    }, portrait, { polling: 25 })
+    assert.ok(await p.evaluate(() => {
+      const box = document.getElementById("battle").getBoundingClientRect()
+      return box.top >= 0 && box.bottom <= innerHeight + 0.5 &&
+        document.documentElement.scrollWidth === innerWidth && document.documentElement.scrollHeight === innerHeight
+    }), "Game did not fit " + width + "×" + height)
+    assert.equal(await p.locator('[data-key="3"]').isVisible(), portrait)
+    assert.deepEqual(await state(), rewind)
+  }
+
   await go("spell")
   const drill = web.drill.browsers.find(b => b.name === name)
   const compare = async reference => {
