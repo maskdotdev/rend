@@ -3,25 +3,28 @@
 set -euo pipefail
 usage() {
     cat <<'HELP'
-Usage: ./tools/check-micro [--metal] [--live] [--evidence DIR]
+Usage: ./tools/check-micro [--metal] [--live] [--pairs] [--evidence DIR]
 
 Build a fixed Sunskip for Apple silicon. Test the native game, CPU renderer, terminal and interpreter.
   --metal         Also build the direct Blood Metal renderer and check it on a real GPU.
                   Requires the Xcode Metal Toolchain.
   --live          Play each windowed build three times in temporary homes. Leave the Mac
                   unlocked and idle for about a minute. Requires Accessibility permission.
+  --pairs         Compare all 45,150 two-jump checkpoints, including fresh process startup.
+                  Three exhaustive interpreter runs take around a minute on an M5 Pro.
   --evidence DIR  Keep a new folder with the playable ZIPs, measurements and report.json.
                   Without this option the temporary products are removed on exit.
 HELP
 }
 fail() { echo "check-micro: $*" >&2; exit 1; }
 misuse() { usage >&2; exit 2; }
-metal=false live=false evidence=''
+metal=false live=false pairs=false evidence=''
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --help|-h) usage; exit 0 ;;
         --metal) metal=true ;;
         --live) live=true ;;
+        --pairs) pairs=true ;;
         --evidence) [ "$#" -ge 2 ] && [ -n "$2" ] || misuse; evidence=$2; shift ;;
         *) misuse ;;
     esac
@@ -115,6 +118,10 @@ Each launch starts fresh and leaves your desktop saves alone.
 These commands work in any terminal.
   ./play --sweep            Find every winning first jump in a five-second round.
   ./play --sweep --states   Include every final checkpoint in the JSON.
+  ./play --pairs            Find every pair of taps that clears both crabs.
+  ./play --pairs --raw > pairs.bin
+                            Write all 45,150 saves in first-tick, second-tick order.
+                            Each save has 32 little-endian unsigned 32-bit words.
   ./play --replay > run.bgra
                             Write 303 raw BGRA frames, 320 by 180 each.
 
@@ -145,6 +152,7 @@ build_window() {
 }
 build_window cpu "$base/libraster.a"
 args=()
+if "$pairs"; then args+=(--pairs); fi
 if "$metal"; then
     library metal.open gpu gpu
     build_window metal -DREND_METAL "$tmp/gpu.a" -framework Metal \

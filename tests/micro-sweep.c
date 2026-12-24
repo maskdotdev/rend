@@ -40,8 +40,35 @@ static void tap(uint32_t pointer) {
     send_input(0, 2, pointer);
 }
 
+static void advance(uint32_t ticks, uint32_t batch) {
+    while (ticks) {
+        uint32_t delta = ticks < batch ? ticks : batch;
+        send_input(delta, 0, 0);
+        ticks -= delta;
+    }
+}
+
+// Start over for every trial, with no knowledge of which jumps succeed.
+static void trial(uint32_t first, uint32_t last, uint32_t batch, uint32_t *save) {
+    memset(request, 0, sizeof request);
+    request[0] = 2;
+    request[3] = 480;
+    request[4] = 270;
+    request[6] = UINT32_MAX;
+    tap(3);
+    advance(first, batch);
+    tap(4);
+    if (first != last) {
+        advance(last - first, batch);
+        tap(4);
+    }
+    advance(END - last, batch);
+    memcpy(save, frame, sizeof outcomes[0]);
+}
+
 int main(int argc, char **argv) {
-    if (argc != 2 || isatty(STDOUT_FILENO)) return 2;
+    const bool pairs = argc == 3 && !strcmp(argv[2], "--pairs");
+    if ((!pairs && argc != 2) || isatty(STDOUT_FILENO)) return 2;
     uint32_t batch = 1;
 #ifdef REND_LINKED
     if (!strcmp(argv[1], "batch")) batch = 8;
@@ -52,26 +79,19 @@ int main(int argc, char **argv) {
     if (!game) { fprintf(stderr, "%s\n", error); return 1; }
 #endif
     uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
-    for (uint32_t jump = 0; jump < CASES; ++jump) {
-        memset(request, 0, sizeof request);
-        request[0] = 2;
-        request[3] = 480;
-        request[4] = 270;
-        request[6] = UINT32_MAX;
-        tap(3);
-        for (uint32_t tick = 0;;) {
-            if (tick == jump) tap(4);
-            if (tick == END) break;
-            uint32_t left = (tick < jump ? jump : END) - tick;
-            uint32_t delta = left < batch ? left : batch;
-            send_input(delta, 0, 0);
-            tick += delta;
+    if (pairs) {
+        for (uint32_t first = 0; first < END; ++first) {
+            for (uint32_t last = first + 1; last <= END; ++last)
+                trial(first, last, batch, outcomes[last - first - 1]);
+            if (fwrite(outcomes, sizeof outcomes[0], END - first, stdout) != END - first) return 1;
         }
-        memcpy(outcomes[jump], frame, sizeof outcomes[0]);
+    } else {
+        for (uint32_t jump = 0; jump < CASES; ++jump) trial(jump, jump, batch, outcomes[jump]);
+        fprintf(stderr, "%llu\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start);
+        if (fwrite(outcomes, sizeof outcomes, 1, stdout) != 1) return 1;
     }
-    fprintf(stderr, "%llu\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start);
 #ifndef REND_LINKED
     game_destroy(game);
 #endif
-    return fwrite(outcomes, sizeof outcomes, 1, stdout) == 1 && !fflush(stdout) ? 0 : 1;
+    return fflush(stdout) ? 1 : 0;
 }

@@ -24,7 +24,7 @@ fn Branch.tap(mut b: Branch, pointer: u32) -> bool {
     b.send(0, 1, pointer) && b.send(0, 2, pointer)
 }
 
-fn Branch.finish(mut b: Branch, ticks: u32) -> bool {
+fn Branch.wait(mut b: Branch, ticks: u32) -> bool {
     let left = ticks
     while left > 0 {
         let step = std.num.min(left, 8)
@@ -34,24 +34,54 @@ fn Branch.finish(mut b: Branch, ticks: u32) -> bool {
     true
 }
 
+/// Taps Space on a new title, so the round begins at tick 0.
+fn new_round() -> Option<Branch> {
+    let b = Branch { request: [0; 40] }
+    b.request[0] = 2
+    b.request[3] = 480
+    b.request[4] = 270
+    b.request[6] = 0xffffffff
+    if b.tap(3) { .Some(b) } else { .None }
+}
+
+/// Copies `prefix`, which is at tick `at`, taps Up and writes the checkpoint at the end of five seconds.
+/// No draw packets or pixels are needed to settle a branch.
+fn settle_tap(prefix: Branch, at: u32, mut outcome: [u32]) -> bool {
+    let branch = Branch { request: prefix.request }
+    if !branch.tap(4) || !branch.wait(END - at) { return false }
+    for i in 0..WORDS { outcome[i] = branch.request[8 + i] }
+    true
+}
+
 /// Tap Space to start, then try an Up tap at every tick through the end of five seconds.
-/// Copy the pre-jump checkpoint. No draw packets or pixels are needed to settle a branch.
 @export("rp_sweep")
 pub fn sweep(mut outcomes: [u32]) -> u32 { search(mut outcomes) }
 
 fn search(mut outcomes: [u32]) -> u32 {
     if outcomes.len() != (END.to_u64() + 1) * WORDS { return 0 }
-    let prefix = Branch { request: [0; 40] }
-    prefix.request[0] = 2
-    prefix.request[3] = 480
-    prefix.request[4] = 270
-    prefix.request[6] = 0xffffffff
-    if !prefix.tap(3) { return 0 }
+    let .Some(prefix) = new_round() else { return 0 }
     for at in 0..END + 1 {
-        if at > 0 && !prefix.send(1, 0, 0) { return 0 }
-        let branch = Branch { request: prefix.request }
-        if !branch.tap(4) || !branch.finish(END - at) { return 0 }
-        for i in 0..WORDS { outcomes[at.to_u64() * WORDS + i] = branch.request[8 + i] }
+        if at > 0 && !prefix.wait(1) { return 0 }
+        let start = at.to_u64() * WORDS
+        if !settle_tap(prefix, at, mut outcomes[start..start + WORDS]) { return 0 }
+    }
+    1
+}
+
+/// Tap Up at tick `first`, then try a second Up tap at every later tick through the end of five seconds.
+/// Writes 32 checkpoint words for each second tick, in ascending order. Both ticks count from the start.
+/// Refuses, without writing, a `first` with no later tick or a buffer that is not exactly one row.
+@export("rp_pair_row")
+pub fn pair_row(first: u32, mut outcomes: [u32]) -> u32 { search_pairs(first, mut outcomes) }
+
+fn search_pairs(first: u32, mut outcomes: [u32]) -> u32 {
+    if first >= END || outcomes.len() != (END - first).to_u64() * WORDS { return 0 }
+    let .Some(prefix) = new_round() else { return 0 }
+    if !prefix.wait(first) || !prefix.tap(4) { return 0 }
+    for i in 0..END - first {
+        if !prefix.wait(1) { return 0 }
+        let start = i.to_u64() * WORDS
+        if !settle_tap(prefix, first + 1 + i, mut outcomes[start..start + WORDS]) { return 0 }
     }
     1
 }

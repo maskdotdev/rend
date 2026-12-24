@@ -18,3 +18,72 @@ test "all final saves are settled, including at the first and last possible tap"
         assert saved[2] == score && saved[3] == score
     }
 }
+
+test "a pair row is refused without writing when its first tick or length is wrong" {
+    let words: [u32; 9632] = [77; 9632]
+    // Tick 300 leaves no second tap. Its row would be empty, so the length alone cannot refuse it.
+    for first in [300u32, 301, 0xffffffff] {
+        for length in [0u64, 32, 9600, 9632] { assert search_pairs(first, mut words[..length]) == 0 }
+    }
+    for first in [0u32, 1, 117, 298, 299] {
+        let exact = (END - first).to_u64() * WORDS
+        for length in [0u64, exact - WORDS, exact - 1, exact + 1, exact + WORDS] {
+            assert search_pairs(first, mut words[..length]) == 0
+        }
+    }
+    for word in words { assert word == 77 }
+}
+
+/// One request to the game, keeping its checkpoint. Separate from `Branch`, which is under test.
+fn replay_step(mut request: [u32], ticks: u32, op: u32, pointer: u32) {
+    request[1] = ticks
+    request[2] = op
+    request[5] = pointer
+    let header: [u32; 40] = [0; 40]
+    assert rend.step<sunskip.Run>(request, mut header) == 1
+    for i in 0..WORDS { request[8 + i] = header[i] }
+}
+
+fn replay_tap(mut request: [u32], pointer: u32) {
+    replay_step(mut request, 0, 1, pointer)
+    replay_step(mut request, 0, 2, pointer)
+}
+
+/// Plays one pair from the title in single ticks, with no fork, shared prefix or batched wait.
+fn replay_pair(first: u32, second: u32) -> [u32; 40] {
+    let request: [u32; 40] = [0; 40]
+    request[0] = 2
+    request[3] = 480
+    request[4] = 270
+    request[6] = 0xffffffff
+    replay_tap(mut request, 3)
+    for tick in 0..END + 1 {
+        if tick > 0 { replay_step(mut request, 1, 0, 0) }
+        if tick == first || tick == second { replay_tap(mut request, 4) }
+    }
+    request
+}
+
+test "all 45150 ordered pairs settle to the checkpoint of their own replay" {
+    let results: [u32; 9600] = [0; 9600]
+    let restarted: u32 = 0
+    // Pairs by best score.
+    let scores: [u32; 3] = [0; 3]
+    for first in 0..END {
+        let length = (END - first).to_u64() * WORDS
+        assert search_pairs(first, mut results[..length]) == 1
+        for i in 0..END - first {
+            let start = i.to_u64() * WORDS
+            let saved = results[start..start + WORDS]
+            let replayed = replay_pair(first, first + 1 + i)
+            for word in 0..WORDS { assert saved[word] == replayed[8 + word] }
+            assert saved[0] == 3 && saved[1] == END
+            assert saved[4] == 0 && saved[5] == 0 && saved[10] == 0
+            scores[saved[3].to_u64()] += 1
+            if saved[6] == 1 && saved[7] < END { restarted += 1 }
+        }
+    }
+    // The comparison covers taps that restart after a death, and runs that pass no, one and two crabs.
+    assert restarted > 0
+    assert scores[0] > 0 && scores[1] > 0 && scores[2] > 0
+}

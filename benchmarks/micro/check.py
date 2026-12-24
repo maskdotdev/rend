@@ -3,6 +3,7 @@ import argparse
 import base64
 import fcntl
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -267,6 +268,45 @@ def jumps(tmp, out, assets, player):
                 elapsedNs=elapsed, processNs=wall, medianNs=medians, **measure(log))
 
 
+def jump_pairs(tmp, out, assets, launcher, thorough):
+    """Compare full commands with identical binary results, including pipe transfer and process exit."""
+    commands = {
+        "wasmFrame": [tmp / "light-sweep", assets / "game.wasm", "--pairs"],
+        "linkedFrame": [tmp / "linked-sweep", "frame", "--pairs"],
+        "linkedStep": [tmp / "linked-sweep", "step", "--pairs"],
+        "batchedStep": [tmp / "linked-sweep", "batch", "--pairs"],
+        "bloodFork": [launcher, "--pairs", "--raw"],
+    }
+    # Always test the new command against independent runs. --pairs adds the slow reference and timings.
+    order = list(commands) if thorough else ["batchedStep", "bloodFork"]
+    wall = {mode: [] for mode in order}
+    reference = None
+    for i in range(3 if thorough else 1):
+        for name in order[i:] + order[:i]:
+            start = time.monotonic_ns()
+            result = subprocess.run(commands[name], env=SHELL_ENV if name == "bloodFork" else ENV,
+                                    capture_output=True, timeout=240, check=True)
+            wall[name].append(time.monotonic_ns() - start)
+            require(len(result.stdout) == 45150 * 128, f"{name} did not return 45,150 complete saves")
+            if reference is None:
+                reference = result.stdout
+            elif result.stdout != reference:
+                at = next(j for j, (a, b) in enumerate(zip(result.stdout, reference)) if a != b)
+                pair = next(itertools.islice(itertools.combinations(range(301), 2), at // 128, None))
+                raise RuntimeError(f"{name} differed at jumps {pair}, checkpoint word {at % 128 // 4}")
+    log = out / "pairs.time"
+    summary = json.loads(subprocess.check_output(timed(log, launcher, "--pairs"), env=SHELL_ENV, timeout=10))
+    saves = struct.iter_unpack("<32I", reference)
+    winners = [list(pair) for pair, save in zip(itertools.combinations(range(301), 2), saves) if save[2] >= 2]
+    require(summary == dict(cases=45150, winningPairs=winners) and len(winners) == 324, "wrong two-jump summary")
+    (out / "pairs.bin").write_bytes(reference)
+    medians = {name: statistics.median(times) for name, times in wall.items()}
+    print("45,150 jump pairs matched. Complete command in ms", {k: round(v / 1e6, 2) for k, v in medians.items()},
+          flush=True)
+    return dict(cases=45150, winners=len(winners), statesSha256=hashlib.sha256(reference).hexdigest(),
+                processNs=wall, medianProcessNs=medians, **measure(log))
+
+
 def metal(tmp, out, assets):
     program = [tmp / "metal-test", tmp / "arcade.metallib", assets / "atlas.r8"]
     path = out / "metal.json"
@@ -309,6 +349,7 @@ def main():
     parser.add_argument("tmp", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--metal", action="store_true")
+    parser.add_argument("--pairs", action="store_true")
     parser.add_argument("--live", action="store_true")
     args = parser.parse_args()
     tmp, out = args.tmp.resolve(), args.out.resolve()
@@ -332,6 +373,7 @@ def main():
     report["empty"] = measure(log, enforce=False)
     report["playtests"] = playtests(tmp, assets)
     report["sweep"] = jumps(tmp, out, assets, terminal_game)
+    report["pairs"] = jump_pairs(tmp, out, assets, launcher, args.pairs)
     report["replay"], title = replay(tmp, out, [launcher, "--replay"], "replay")
     terminal(launcher, out, title, interrupt="blocked")
     terminal(launcher, out, title, interrupt="after")

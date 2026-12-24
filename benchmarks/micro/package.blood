@@ -4,5 +4,5 @@ Package {
     deps: [Dep { name: "rend" }, Dep { name: "sunskip" }]
     entry: "micro.frame"
     test_caps: []
-    ffi: Ffi { symbols: ["rend_frame", "rp_sweep"] }
+    ffi: Ffi { symbols: ["rend_frame", "rp_sweep", "rp_pair_row"] }
 }

@@ -1,5 +1,5 @@
 // Native Sunskip without a window server client. Blood owns game, input rules, player and pixels.
-// --replay writes 303 BGRA frames. --play sends pictures to a terminal. --sweep tries every jump.
+// --replay writes 303 BGRA frames. --play sends pictures to a terminal. --sweep and --pairs explore jumps.
 #include "../../platform/native/bridge.h"
 #include "../../platform/raster/raster.h"
 #include "../../platform/desktop/stage.h"
@@ -131,14 +131,45 @@ static int sweep(bool states) {
     return ferror(stdout) || fflush(stdout);
 }
 
+// Keep only one row of the triangular search in memory. Both taps use absolute game ticks.
+static int pairs(bool raw) {
+    enum { END = 300 };
+    uint32_t row[END * REND_STATE];
+    const char *separator = "";
+    if (!raw) printf("{\"cases\":%u,\"winningPairs\":[", END * (END + 1u) / 2);
+    for (unsigned first = 0; first < END; first++) {
+        size_t words = (END - first) * REND_STATE;
+        if (rp_pair_row(first, row, words) != 1 || game_last_trap_code()) {
+            fprintf(stderr, "Sunskip stopped at first jump %u.\n", first);
+            return 1;
+        }
+        if (raw) {
+            if (fwrite(row, sizeof *row, words, stdout) != words) return 1;
+        } else {
+            for (unsigned i = 0; i < END - first; i++) {
+                if (row[i * REND_STATE + 2] < 2) continue;
+                printf("%s[%u,%u]", separator, first, first + i + 1);
+                separator = ",";
+            }
+        }
+    }
+    if (!raw) puts("]}");
+    return ferror(stdout) || fflush(stdout);
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 2 && !strcmp(argv[1], "--pairs")) {
+        if (argc == 2) return pairs(false);
+        if (argc == 3 && !strcmp(argv[2], "--raw") && !isatty(STDOUT_FILENO)) return pairs(true);
+    }
     if (argc >= 2 && !strcmp(argv[1], "--sweep")) {
         if (argc == 2) return sweep(false);
         if (argc == 3 && !strcmp(argv[2], "--states")) return sweep(true);
     }
     interactive = argc == 2 && !strcmp(argv[1], "--play");
     if (!interactive && (argc != 2 || strcmp(argv[1], "--replay") || isatty(STDOUT_FILENO))) {
-        fputs("Use --play in Ghostty or Kitty, --sweep [--states] for jump timings, or redirect --replay to a BGRA file.\n", stderr);
+        fputs("Use --play in Ghostty or Kitty, --sweep [--states] or --pairs for jump timings,\n"
+              "or redirect --replay or --pairs --raw to a file.\n", stderr);
         return 2;
     }
     if ((uintptr_t)atlas_end - (uintptr_t)palette != 4 * RP_RASTER_COLORS + RP_RASTER_TEXELS) return 1;
