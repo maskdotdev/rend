@@ -66,6 +66,8 @@ priv fn history_fits(old: [u32], s: [u32], tick: u32) -> bool {
     if !session_valid(old) || old[SEED] != s[SEED] || old[TICK] != tick { return false }
     if old[SESSION_CASTS] > s[SESSION_CASTS] { return false }
     let end = SESSION_LOG + old[SESSION_CASTS].to_u64() * 2
+    // A rewind to this very tick must not keep a cast made on it.
+    if end > SESSION_LOG && (old[end - 2] & 0xffff) >= tick { return false }
     if old[SESSION_CASTS] < s[SESSION_CASTS] && (s[end] & 0xffff) < tick { return false }
     old[SESSION_LOG..end] == s[SESSION_LOG..end]
 }

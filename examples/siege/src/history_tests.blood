@@ -177,6 +177,20 @@ test "a slot that does not fit is passed over" {
     }
 }
 
+test "a slot that already holds a cast on its own tick is passed over" {
+    let p = pair(4)
+    both_play(mut p, 100)
+    assert both_input(mut p, KEY_PRESS, 800, 400) == 1
+    both_play(mut p, 500)
+    assert p.plain[TICK] == 600 && both_input(mut p, KEY_PRESS, 700, 300) == 1
+    // `history_keep` never writes this. Its casts and seed are the session's own.
+    for i in 0..STATE_WORDS { p.cache[STATE_WORDS + i] = p.fast[i] }
+    assert starts_at(p, 600) == 300
+    both_play(mut p, 300)
+    assert both_key(mut p, KEY_REWIND) == 1
+    assert p.fast[TICK] == 600 && p.fast[SESSION_CASTS] == 1
+}
+
 test "a cache that is empty, wiped or of another length still plays the same" {
     for size in [0u64, 1, STATE_WORDS, CACHE_WORDS - 1, CACHE_WORDS + 1] {
         let p = pair(3)
