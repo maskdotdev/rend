@@ -1,0 +1,333 @@
+// Drives platform/web/siege.mjs with a stub DOM. Memory, constructors and the allocator come from a real
+// Blood module. The four siege entries are stand-ins written here.
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { test } from "node:test"
+import { deflateSync, gzipSync } from "node:zlib"
+
+const wasm = new Uint8Array(readFileSync(new URL("../../.rend/siege/siege.wasm", import.meta.url)))
+const source = readFileSync(new URL("../../platform/web/siege.mjs", import.meta.url), "utf8")
+// The same transformation as the page builder. A sloppy classic script, without modules.
+const startSiege = new Function(`${source.replace("export ", "")}\nreturn startSiege`)()
+
+const OFF = 0xffffffff
+const ART_BYTES = 1536 * 1888 * 4
+const art = new Uint8Array(ART_BYTES)
+for (let i = 0; i < art.length; i++) art[i] = (i + (i >>> 12)) & 255
+const packed = new Uint8Array(deflateSync(art, { level: 1 }))
+
+class Target {
+  handlers = []
+  addEventListener(type, run, { signal }) {
+    const entry = { type, run }
+    this.handlers.push(entry)
+    signal.addEventListener("abort", () => { this.handlers = this.handlers.filter((h) => h !== entry) })
+  }
+  fire(type, props = {}) {
+    const event = { type, target: this, defaultPrevented: false, preventDefault() { this.defaultPrevented = true }, ...props }
+    for (const h of [...this.handlers]) if (h.type === type) h.run(event)
+    return event
+  }
+}
+
+globalThis.ImageData = class {
+  constructor(data, width, height) {
+    assert.equal(data.length, width * height * 4)
+    images++
+    this.data = data
+  }
+}
+let images = 0
+
+const realInstantiate = WebAssembly.instantiate
+
+// Everything a page has, plus the calls the game saw.
+function page() {
+  const p = {
+    window: new Target(), document: Object.assign(new Target(), { hidden: false }),
+    frames: new Map(), nextFrame: 1, now: 1000, puts: 0, focused: 0,
+    plays: [], inputs: [], draws: [], allocs: [], frees: [], fault: {},
+  }
+  p.canvas = Object.assign(new Target(), {
+    style: {}, focus() { p.focused++ },
+    getBoundingClientRect: () => ({ left: 10, top: 20, width: 768, height: 432 }),
+    getContext: () => ({ putImageData(image) { p.puts++; p.shown = image.data; assert.ok(image.data.length > 0) } }),
+  })
+  globalThis.window = p.window
+  globalThis.document = p.document
+  globalThis.requestAnimationFrame = (run) => { p.frames.set(p.nextFrame, run); return p.nextFrame++ }
+  globalThis.cancelAnimationFrame = (id) => { p.frames.delete(id) }
+  p.tick = (ms = 1000 / 60) => {
+    p.now += ms
+    const due = [...p.frames.values()]
+    p.frames.clear()
+    for (const run of due) run(p.now)
+    return due.length
+  }
+  p.at = (x, y, more) => ({ clientX: 10 + x / 2, clientY: 20 + y / 2, button: 0, isPrimary: true, ...more })
+  p.key = (key, more = {}) => p.window.fire("keydown", { key, code: "", ...more })
+
+  WebAssembly.instantiate = async (module, imports) => {
+    const { exports: real } = await realInstantiate(module, imports)
+    const { memory } = real
+    p.memory = memory
+    const words = (at, count) => new Uint32Array(memory.buffer, at, count)
+    const hit = (name) => {
+      if (p.fault.grow === name) { p.fault.grow = null; memory.grow(16) }
+      if (p.fault.trap === name) throw new WebAssembly.RuntimeError("unreachable")
+      return p.fault[name]
+    }
+    return { exports: {
+      memory, __wasm_call_ctors: real.__wasm_call_ctors,
+      blood_alloc(bytes, align) { p.allocs.push(bytes); assert.equal(align, 16); return real.blood_alloc(bytes, align) },
+      blood_free(at, bytes) { p.frees.push(bytes); real.blood_free(at, bytes) },
+      siege_reset(seed, at, length) {
+        const s = words(at, length).fill(0)
+        s[1] = seed
+        s[21] = 1
+        return hit("siege_reset") ?? 1
+      },
+      siege_play(ticks, action, x, y, at, length) {
+        assert.deepEqual([action, x, y, length], [0, 0, 0, 16384])
+        const s = words(at, length)
+        p.plays.push(ticks)
+        s[2] = Math.min(s[2] + ticks, 3600)
+        if (s[2] === 3600) s[3] = 1
+        return hit("siege_play") ?? 1
+      },
+      siege_input(kind, x, y, at, length) {
+        const s = words(at, length)
+        p.inputs.push([kind, x, y])
+        const status = hit("siege_input")
+        if (status !== undefined) return status
+        if (kind === 6 && s[20] !== 1) return 2
+        if (kind === 7 && s[20] !== 2) return 2
+        if (kind === 0 && s[20] === 0) s[20] = 1
+        if (kind === 4) s[20] = s[20] === 1 ? 2 : 1
+        if (kind === 5) { s[20] = 0; s[2] = 0; s[3] = 0 }
+        if (kind === 6) s[20] = 2
+        if (kind === 7) s[2]++
+        if (kind === 9) { s[2] = Math.max(s[2], 300) - 300; s[3] = 0 }
+        return 1
+      },
+      siege_draw(stateAt, stateLength, artAt, artLength, mode, selected, aimX, aimY, pixelsAt, pixelsLength) {
+        assert.deepEqual([stateLength, artLength, pixelsLength], [16384, ART_BYTES / 4, 1536 * 864])
+        assert.equal(selected, 1)
+        p.draws.push([mode, aimX, aimY])
+        const pixels = words(pixelsAt, pixelsLength)
+        pixels[0] = words(stateAt, stateLength)[2]
+        if (!p.unpacked) p.unpacked = new Uint8Array(memory.buffer, artAt, artLength * 4).slice()
+        return hit("siege_draw") ?? 1
+      },
+    } }
+  }
+  return p
+}
+
+const open = async (p) => (p.siege = await startSiege(p.canvas, wasm, packed))
+const ready = async () => { const p = page(); await open(p); return p }
+const tickOf = (p) => p.siege.snapshot().state[2]
+
+test("shows the ready army once and then stays idle", async () => {
+  const p = await ready()
+  assert.deepEqual([p.canvas.width, p.canvas.height, p.puts], [1536, 864, 1])
+  assert.deepEqual(p.draws, [[0, OFF, OFF]])
+  assert.ok(Buffer.from(p.unpacked).equals(Buffer.from(art)))
+  assert.equal(p.frames.size, 0)
+  assert.equal(p.siege.snapshot().state[1], 1234)
+  assert.deepEqual(p.allocs, [65536, ART_BYTES, 1536 * 864 * 4])
+})
+
+test("rejects bad art and frees the buffers", async () => {
+  const bad = {
+    short: deflateSync(art.subarray(1)), long: deflateSync(Buffer.concat([art, art])),
+    cut: packed.subarray(0, packed.length - 9), gzip: gzipSync(art, { level: 1 }), empty: [],
+  }
+  for (const [name, bytes] of Object.entries(bad)) {
+    const p = page()
+    await assert.rejects(startSiege(p.canvas, wasm, new Uint8Array(bytes)), undefined, name)
+    assert.equal(p.frees.length, 3, name)
+    assert.equal(p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0, name)
+  }
+})
+
+test("rejects bad modules and a failed reset", async () => {
+  const p = page()
+  await assert.rejects(startSiege(p.canvas, new Uint8Array(4), packed), WebAssembly.CompileError)
+  p.fault.siege_reset = 0
+  await assert.rejects(startSiege(p.canvas, wasm, packed), /siege_reset returned 0/)
+  WebAssembly.instantiate = async () => ({ exports: { memory: new WebAssembly.Memory({initial: 1}) } })
+  await assert.rejects(startSiege(p.canvas, wasm, packed), /game has no siege_reset/)
+})
+
+test("one click starts the battle at its stage pixel", async () => {
+  const p = await ready()
+  const event = p.canvas.fire("pointerdown", p.at(700, 400))
+  assert.ok(event.defaultPrevented)
+  assert.equal(p.focused, 1)
+  assert.deepEqual(p.inputs, [[0, 700, 400]])
+  for (const more of [{ button: 2 }, { isPrimary: false }, { ctrlKey: true }]) p.canvas.fire("pointerdown", p.at(9, 9, more))
+  p.canvas.fire("pointerdown", p.at(1536, 100))
+  assert.equal(p.inputs.length, 1)
+})
+
+test("runs 60 ticks a second at any refresh rate", async () => {
+  for (const hz of [30, 60, 75, 120, 144, 240]) {
+    const p = await ready()
+    p.key(" ")
+    for (let i = 0; i <= hz * 10; i++) p.tick(1000 / hz)
+    assert.equal(tickOf(p), 600, `${hz} Hz`)
+    if (hz === 60) assert.ok(p.plays.every((ticks) => ticks === 1))
+    if (hz === 240) assert.ok(p.puts < 610, "draws only when a tick passes")
+  }
+})
+
+test("drops the rest of a long stall", async () => {
+  const p = await ready()
+  p.key("Enter")
+  p.tick()
+  p.tick(60000)
+  assert.deepEqual(p.plays, [5])
+})
+
+test("pauses once when hidden and blurred, and never resumes or skips by itself", async () => {
+  const p = await ready()
+  p.window.fire("blur")
+  assert.equal(p.inputs.length, 0, "ready needs no pause")
+  p.key("p")
+  for (let i = 0; i < 10; i++) p.tick()
+  const before = tickOf(p)
+  p.document.hidden = true
+  p.document.fire("visibilitychange")
+  p.window.fire("blur")
+  assert.deepEqual(p.inputs, [[4, 0, 0], [6, 0, 0]])
+  p.document.hidden = false
+  p.document.fire("visibilitychange")
+  p.window.fire("focus")
+  // Resumed before the first frame after a minute away.
+  p.now += 60000
+  p.key(" ")
+  p.tick()
+  assert.equal(tickOf(p), before)
+  p.key(" ")
+  p.tick()
+  assert.equal(p.tick(), 0, "a paused game is idle")
+})
+
+test("maps keys, once per press and without chords", async () => {
+  const p = await ready()
+  const sent = (key, more) => { const n = p.inputs.length; p.key(key, more); return p.inputs.slice(n).map(([kind]) => kind) }
+  const map = { 1: 1, q: 1, Q: 1, 2: 2, w: 2, 3: 3, e: 3, " ": 4, Enter: 4, P: 4, r: 5, Escape: 6, ".": 7, a: 8, z: 9 }
+  for (const [key, kind] of Object.entries(map)) assert.deepEqual(sent(key), [kind], key)
+  for (const more of [{ repeat: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
+    assert.deepEqual(sent("q", more), [])
+  }
+  assert.deepEqual(sent("x"), [])
+  assert.deepEqual(sent("&", { code: "Digit1" }), [1], "French digit row")
+  assert.deepEqual(sent("\u0439", { code: "KeyQ" }), [1], "Russian")
+  assert.deepEqual(sent("a", { code: "KeyQ" }), [8], "French A")
+  assert.ok(p.key(" ", { repeat: true }).defaultPrevented, "a held Space must not scroll")
+})
+
+test("leaves page controls alone", async () => {
+  const p = await ready()
+  const inside = (part) => ({ closest: (selector) => selector.split(", ").includes(part) ? {} : null })
+  assert.equal(p.key(" ", { target: inside("button") }).defaultPrevented, false)
+  p.key("Enter", { target: inside("a") })
+  p.key("q", { target: inside("input") })
+  assert.equal(p.inputs.length, 0)
+  p.key("q", { target: inside("button") })
+  assert.equal(p.inputs.length, 1)
+})
+
+test("follows the pointer with one redraw per frame", async () => {
+  const p = await ready()
+  p.canvas.fire("pointermove", p.at(100, 200))
+  p.canvas.fire("pointermove", p.at(102, 204))
+  assert.equal(p.tick(), 1)
+  assert.deepEqual(p.draws.slice(1), [[0, 102, 204]])
+  p.canvas.fire("pointermove", p.at(102, 204))
+  assert.equal(p.tick(), 0)
+  for (const type of ["pointerleave", "pointercancel", "lostpointercapture"]) {
+    p.canvas.fire("pointermove", p.at(50, 60))
+    p.canvas.fire(type, p.at(50, 60))
+    p.tick()
+    assert.deepEqual(p.draws.at(-1), [0, OFF, OFF], type)
+  }
+  p.canvas.fire("pointermove", p.at(-4, 60))
+  assert.equal(p.tick(), 0)
+  assert.equal(p.inputs.length, 0)
+})
+
+test("survives memory growth in every call", async () => {
+  const p = page()
+  p.fault.grow = "siege_reset"
+  await open(p)
+  p.key(" ")
+  for (const name of ["siege_play", "siege_draw", "siege_input"]) {
+    p.fault.grow = name
+    p.key("q")
+    for (let i = 0; i < 3; i++) p.tick()
+    assert.equal(p.fault.grow, null, name)
+    assert.equal(p.shown.buffer, p.memory.buffer, name)
+  }
+  const before = images
+  for (let i = 0; i < 100; i++) p.tick()
+  assert.equal(images, before, "no new image without growth")
+  assert.equal(p.siege.error, null)
+})
+
+test("finishes, idles, and rewinds without a jump", async () => {
+  const p = await ready()
+  p.key(" ")
+  for (let i = 0; i < 3700; i++) p.tick()
+  assert.equal(tickOf(p), 3600)
+  assert.equal(p.frames.size, 0)
+  p.window.fire("blur")
+  assert.equal(p.inputs.length, 1, "a finished game needs no pause")
+  p.now += 60000
+  p.key("z")
+  p.tick()
+  assert.equal(tickOf(p), 3300)
+  p.tick()
+  assert.equal(tickOf(p), 3301)
+})
+
+test("stops for good after a failure", async () => {
+  for (const [fault, pattern] of [[{ siege_play: 0 }, /siege_play returned 0/], [{ trap: "siege_draw" }, /unreachable/]]) {
+    const p = await ready()
+    p.key(" ")
+    p.tick()
+    Object.assign(p.fault, fault)
+    assert.throws(() => { p.key("q"); p.tick() }, pattern)
+    assert.match(p.siege.error.message, pattern)
+    assert.equal(p.frames.size + p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0)
+    assert.equal(p.siege.snapshot().pixels.length, 1536 * 864 * 4)
+    p.siege.destroy()
+    assert.equal(p.frees.length, fault.trap ? 0 : 3)
+  }
+})
+
+test("snapshots match their state and are copies", async () => {
+  const p = await ready()
+  p.key(" ")
+  p.key("p")
+  p.key(".")
+  const { state, pixels } = p.siege.snapshot()
+  assert.ok(state instanceof Uint32Array && pixels instanceof Uint8Array)
+  assert.deepEqual([state[2], pixels[0]], [1, 1])
+  p.key(".")
+  p.tick()
+  assert.deepEqual([state[2], pixels[0]], [1, 1])
+})
+
+test("destroy cleans up once", async () => {
+  const p = await ready()
+  p.key(" ")
+  p.siege.destroy()
+  p.siege.destroy()
+  assert.deepEqual(p.frees, p.allocs)
+  assert.equal(p.frames.size + p.canvas.handlers.length + p.window.handlers.length + p.document.handlers.length, 0)
+  assert.throws(() => p.siege.snapshot(), /destroyed/)
+  assert.equal(p.siege.error, null)
+})

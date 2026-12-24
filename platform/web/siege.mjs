@@ -1,0 +1,294 @@
+// Runs The Siege of Emberfall in a canvas. The rules, hit testing and every pixel belong to the Blood
+// module. This file owns its memory, the 60 Hz clock and browser input. Like game.mjs it accepts only a
+// module without imports, and like host.mjs it stops the clock whenever nothing is moving.
+//
+// The page builder strips the one module keyword below and inlines the rest as a classic script, so
+// everything stays inside this function. The page's CSP needs `wasm-unsafe-eval` for the game.
+//
+// `canvas` is focusable, 16:9 and has no border or padding. The byte arrays are only read, and only until
+// the promise settles. It rejects if the game cannot start. A later failure stops the game on its last
+// picture and is rethrown, so the page can show it from the window's "error" event.
+//
+// The result is for tests. `snapshot()` copies the state and its picture, `error` is null or the failure
+// that stopped the game, and `destroy()` removes the listeners and frees the buffers.
+export async function startSiege(canvas, wasmBytes, compressedArt) {
+  "use strict";
+  const WIDTH = 1536, HEIGHT = 864;
+  const STATE_WORDS = 16384, ART_WORDS = WIDTH * 1888, PIXEL_WORDS = WIDTH * HEIGHT;
+  const RESULT = 3, MODE = 20, SELECTED = 21; // state words
+  const PLAYING = 1;
+  const SEED = 1234;
+  const OFFSTAGE = 0xffffffff;
+  const ARITIES = {
+    siege_reset: 3, siege_play: 6, siege_draw: 10, siege_input: 5, blood_alloc: 2, blood_free: 2,
+  };
+
+  const CLICK = 0, PAUSE = 6;
+  const KEYS = new Map([
+    ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
+    [" ", 4], ["enter", 4], ["p", 4],
+    ["r", 5], ["escape", PAUSE], [".", 7], ["a", 8], ["z", 9],
+  ]);
+  const EDITABLE = "input, select, textarea, [contenteditable]"; // these keep every key
+  const PRESSABLE = "button, a, summary"; // these keep Space and Enter
+
+  const TICKS_PER_MS = 60 / 1000;
+  const MAX_BACKLOG = 5; // ticks, the rest of a long stall is dropped
+  const START_PHASE = 5 / 12; // keeps tick boundaries away from common refresh rates, see host.mjs
+
+  // Memory
+
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new Error("this browser cannot draw to the canvas");
+  if (typeof DecompressionStream === "undefined") throw new Error("this browser is too old to unpack the game");
+
+  const module = await WebAssembly.compile(wasmBytes);
+  const imports = WebAssembly.Module.imports(module);
+  if (imports.length > 0) throw new Error(`game must import nothing, found ${imports[0].module}.${imports[0].name}`);
+  let game = (await WebAssembly.instantiate(module, {})).exports; // null once released
+  if (!(game.memory instanceof WebAssembly.Memory)) throw new Error("game has no memory");
+  for (const [name, arity] of Object.entries(ARITIES)) {
+    if (game[name]?.length !== arity) throw new Error(`game has no ${name} with ${arity} parameters`);
+  }
+
+  const blocks = []; // [address, bytes] of each buffer
+  let error = null;
+  let stateAt, artAt, pixelsAt;
+  let buffer, state, image; // the game's memory and our views of it
+
+  function allocate(words) {
+    const bytes = words * 4;
+    const at = game.blood_alloc(bytes, 16) >>> 0;
+    if (at === 0) throw new Error(`game could not allocate ${bytes} bytes`);
+    blocks.push([at, bytes]);
+    if (at % 16 !== 0 || at + bytes > game.memory.buffer.byteLength) {
+      throw new Error(`game placed a buffer at ${at}, unaligned or outside memory`);
+    }
+    return at;
+  }
+
+  function release(cause) {
+    // A trap leaves the allocator in an unknown state. The whole instance goes away regardless.
+    if (!(cause instanceof WebAssembly.RuntimeError)) {
+      for (const [at, bytes] of blocks) game.blood_free(at, bytes);
+    }
+    game = buffer = state = image = null;
+  }
+
+  // Growing memory detaches every earlier view, so look again after each call.
+  function look() {
+    if (game.memory.buffer === buffer) return;
+    buffer = game.memory.buffer;
+    state = new Uint32Array(buffer, stateAt, STATE_WORDS);
+    image = new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXEL_WORDS * 4), WIDTH, HEIGHT);
+  }
+
+  function check(name, status) {
+    look();
+    if (status !== 1) throw new Error(`${name} returned ${status}`);
+  }
+
+  // Unpacks straight into the game's memory. Small slices keep the decoder from queueing the whole atlas.
+  async function unpack(packed) {
+    const SLICE = 65536;
+    let from = 0;
+    const slices = new ReadableStream({
+      pull(controller) {
+        if (from >= packed.length) return controller.close();
+        controller.enqueue(packed.subarray(from, from + SLICE));
+        from += SLICE;
+      },
+    });
+    const reader = slices.pipeThrough(new DecompressionStream("deflate")).getReader();
+    const art = new Uint8Array(game.memory.buffer, artAt, ART_WORDS * 4);
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (size + value.length > art.length) {
+        reader.cancel().catch(() => {});
+        throw new Error(`art is larger than ${art.length} bytes`);
+      }
+      art.set(value, size);
+      size += value.length;
+    }
+    if (size !== art.length) throw new Error(`art has ${size} bytes, expected ${art.length}`);
+  }
+
+  // Clock
+
+  let raf = 0;
+  let last = -1; // time of the last running frame, or -1 to start without elapsed time
+  let phase = START_PHASE; // ticks owed, including a fraction
+  let dirty = true; // the canvas is behind the state or the pointer
+  let aimX = OFFSTAGE, aimY = OFFSTAGE;
+
+  const running = () => state[MODE] === PLAYING && state[RESULT] === 0;
+
+  function wake() {
+    if (!running()) {
+      last = -1;
+      phase = START_PHASE;
+    }
+    if (!raf && (dirty || running())) raf = requestAnimationFrame(frame);
+  }
+
+  function advance(now) {
+    if (last < 0) last = now;
+    phase = Math.min(phase + Math.max(now - last, 0) * TICKS_PER_MS, MAX_BACKLOG);
+    last = now;
+    const ticks = Math.floor(phase);
+    if (ticks === 0) return;
+    phase -= ticks;
+    check("siege_play", game.siege_play(ticks, 0, 0, 0, stateAt, STATE_WORDS));
+    dirty = true;
+  }
+
+  function draw() {
+    check("siege_draw", game.siege_draw(stateAt, STATE_WORDS, artAt, ART_WORDS,
+      state[MODE], state[SELECTED], aimX, aimY, pixelsAt, PIXEL_WORDS));
+    context.putImageData(image, 0, 0);
+    dirty = false;
+  }
+
+  const listeners = new AbortController();
+
+  function stop() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    listeners.abort();
+  }
+
+  // Wraps everything that runs after the start. The first failure ends the game.
+  const guard = (work) => (argument) => {
+    try {
+      work(argument);
+    } catch (cause) {
+      error = cause;
+      stop();
+      throw cause;
+    }
+  };
+
+  const frame = guard((now) => {
+    raf = 0;
+    if (running()) advance(now);
+    if (dirty) draw();
+    wake();
+  });
+
+  // Input
+
+  function send(kind, x = 0, y = 0) {
+    const status = game.siege_input(kind, x, y, stateAt, STATE_WORDS);
+    if (status === 2) { // valid, with nothing to do
+      look();
+    } else {
+      check("siege_input", status);
+      dirty = true;
+    }
+    wake();
+  }
+
+  function aim(x, y) {
+    if (x === aimX && y === aimY) return;
+    aimX = x;
+    aimY = y;
+    dirty = true;
+    wake();
+  }
+
+  // Aims at the pointer. Returns whether it is on the stage, which a captured touch can leave.
+  function follow(event) {
+    const box = canvas.getBoundingClientRect();
+    const x = Math.floor((event.clientX - box.left) * WIDTH / box.width);
+    const y = Math.floor((event.clientY - box.top) * HEIGHT / box.height);
+    const inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+    if (inside) aim(x, y);
+    else aim(OFFSTAGE, OFFSTAGE);
+    return inside;
+  }
+
+  // The letter a key types, or the key's position when the layout has no such letter or digit there.
+  function keyName({ key, code }) {
+    if (/^Digit[123]$/.test(code) || key > "\u007f") return code.replace(/^(Key|Digit)/, "").toLowerCase();
+    return key.toLowerCase();
+  }
+
+  function attach() {
+    const listen = (target, type, handler) =>
+      target.addEventListener(type, guard(handler), { signal: listeners.signal });
+
+    // Presses count on the way down. Nothing is ever held, so a lost pointer only clears the aim.
+    // Extra fingers are not primary. Control-click is the secondary button on a Mac.
+    listen(canvas, "pointerdown", (event) => {
+      if (event.button !== 0 || !event.isPrimary || event.ctrlKey) return;
+      event.preventDefault();
+      canvas.focus({ preventScroll: true }); // takes Space and Enter back from a page button
+      if (follow(event)) send(CLICK, aimX, aimY);
+    });
+    listen(canvas, "pointermove", (event) => { if (event.isPrimary) follow(event); });
+    for (const type of ["pointerleave", "pointercancel", "lostpointercapture"]) {
+      listen(canvas, type, (event) => { if (event.isPrimary) aim(OFFSTAGE, OFFSTAGE); });
+    }
+    listen(canvas, "contextmenu", (event) => event.preventDefault()); // also a long press
+
+    listen(window, "keydown", (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const kind = KEYS.get(keyName(event));
+      if (kind === undefined || event.target.closest?.(EDITABLE)) return;
+      if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
+      event.preventDefault();
+      if (!event.repeat) send(kind);
+    });
+
+    const pause = () => { if (running()) send(PAUSE); };
+    listen(window, "blur", pause);
+    listen(document, "visibilitychange", () => { if (document.hidden) pause(); });
+
+    // The browser may lose the picture while the game is idle.
+    listen(canvas, "contextrestored", () => {
+      dirty = true;
+      wake();
+    });
+  }
+
+  // Start
+
+  try {
+    game.__wasm_call_ctors?.();
+    stateAt = allocate(STATE_WORDS);
+    artAt = allocate(ART_WORDS);
+    pixelsAt = allocate(PIXEL_WORDS);
+    look();
+    await unpack(compressedArt);
+    check("siege_reset", game.siege_reset(SEED, stateAt, STATE_WORDS));
+    canvas.width = WIDTH;
+    canvas.height = HEIGHT;
+    canvas.style.touchAction = "none"; // otherwise a drag scrolls the page and cancels the touch
+    draw();
+    attach();
+  } catch (cause) {
+    stop();
+    release(cause);
+    throw cause;
+  }
+
+  return {
+    get error() { return error; },
+
+    snapshot() {
+      if (!game) throw new Error("the siege was destroyed");
+      if (dirty && !error) guard(draw)(); // so that the pixels belong to the state
+      look();
+      return { state: state.slice(), pixels: new Uint8Array(buffer, pixelsAt, PIXEL_WORDS * 4).slice() };
+    },
+
+    destroy() {
+      if (!game) return;
+      stop();
+      release(error);
+    },
+  };
+}
