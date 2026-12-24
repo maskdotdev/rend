@@ -49,9 +49,8 @@ priv const HURT_LASTS: u32 = 20
 priv const HURT_GRACE: u32 = 40
 priv const THORN_RANGE: i32 = 90
 
-/// KIND values with special rules.
 /// Shards by KIND.
-priv const SPOILS: [u32; 5] = [2, 2, 4, 30, 1]
+priv const SPOILS: [u32; 5] = [1, 1, 2, 15, 0]
 
 /// One active tick of the hero. `pressed` holds only the keys that went down on this tick.
 fn hero(mut s: [u32], keys: u32, pressed: u32, px: u32, py: u32) {
@@ -341,9 +340,9 @@ priv fn nova_cast(mut s: [u32]) {
         let wide = radius + blade_girth(s[u + KIND])
         if !blade_within(s[u + EX].to_i32() - hx, s[u + EY].to_i32() - hy, wide) { continue }
         wound(mut s, u, power, 30)
-        if s[u + LIFE] == 0 { continue }
-        let daze: u32 = if s[u + KIND] == PHASE_LORD { 30 } else { 45 }
-        s[u + STUN] = std.num.max(s[u + STUN], daze)
+        // A boss or committed charge never delays an already visible warning.
+        if s[u + LIFE] == 0 || s[u + KIND] == PHASE_LORD { continue }
+        if s[u + KIND] != SENTINEL || s[u + WIND] == 0 { s[u + STUN] = std.num.max(s[u + STUN], 32) }
     }
 }
 
@@ -384,7 +383,12 @@ priv fn wound_kill(mut s: [u32], u: u64) {
     s[u + STUN] = 0
     s[KILLS] += 1
     s[ALIVE] -= std.num.min(s[ALIVE], 1)
-    s[SHARDS] += SPOILS[std.num.min(s[u + KIND], 4).to_u64()]
+    // The Breach has a thousand one-hit skitterers. Pay a shard per full brood.
+    if s[BREACH] == 1 {
+        if s[KILLS] % 25 == 0 { s[SHARDS] += 1 }
+    } else {
+        s[SHARDS] += SPOILS[std.num.min(s[u + KIND], 4).to_u64()]
+    }
     s[CUES] |= LOOT
     // Thorns may kill on the blow that fells the hero. That must not revive them.
     if s[HP] > 0 { s[HP] = std.num.min(s[HP] + 2 * blade_stack(s, FEAST), s[MAX_HP]) }

@@ -23,7 +23,7 @@ priv const SCOUT_LOOK: u32 = 6 // ticks a move is imagined ahead
 priv const SCOUT_STRIDE: u32 = 24 // pixels walked in that time
 priv const SCOUT_LEAP: u32 = 112 // pixels in one dodge
 priv const SCOUT_LEAP_TICKS: u32 = 8
-priv const SCOUT_COVER: u32 = 6 // impacts this soon land during a dodge's iframes
+priv const SCOUT_COVER: u32 = 15 // impacts this soon land during a dodge's iframes
 priv const SCOUT_LAST_CALL: u32 = 4 // dodge an inescapable impact at this many ticks
 priv const SCOUT_MARGIN: u32 = 10 // extra distance kept from an impact
 
@@ -193,7 +193,7 @@ priv fn scout_look(s: [u32], style: ScoutStyle, mut cost: [i32], mut impact: [u3
             pull_x += x.to_i32() - hx.to_i32()
             pull_y += y.to_i32() - hy.to_i32()
         }
-        if s[u + WIND] > 0 { scout_threat(s, u, style.slack, mut cost, mut impact) }
+        if !style.rush && s[u + WIND] > 0 { scout_threat(s, u, style.slack, mut cost, mut impact) }
     }
     let share = std.num.max(pack, 1).to_i32()
     ScoutView {
@@ -241,6 +241,7 @@ priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, mut cost: [i32
         let (x, y) = scout_spot(s, dir, SCOUT_STRIDE)
         // Range outweighs walls, so a foe in a corner is still reached.
         cost[dir] += (scout_misfit(style, view, x, y) * 2 + scout_cramped(x, y)).to_i32()
+        if !style.rush && s[ARENA] >= 2 && s[BREACH] == 0 && flaming(s, x, y, 18) { cost[dir] += 900 }
         if crowded { cost[dir] += scout_toward(view, dir) * weight / 96 }
     }
 }

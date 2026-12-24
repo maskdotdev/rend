@@ -18,7 +18,7 @@ priv const CENTER_Y: u32 = 243
 /// Quiet ticks after the last kill of a wave.
 priv const BREATHER: u32 = 35
 /// Health regained between chambers.
-priv const REST_HEAL: u32 = 12
+priv const REST_HEAL: u32 = 8
 priv const DENY_HINT: u32 = 90
 /// Draft and result screens ignore the strike key and clicks this long, so a last swing picks nothing.
 /// Enter, the digits and the directions work at once.
@@ -315,6 +315,7 @@ priv fn enter_room(mut s: [u32]) {
     s[WAVE] = 0
     s[DELAY] = 0
     s[ROUND] = 0
+    quiet_omens(mut s)
     s[HOLD] = 0
     s[SHAKE] = 0
     s[FLASH] = 0
@@ -391,6 +392,7 @@ priv fn boon_available(boon: u32, slot: u64, s: [u32]) -> bool {
     for earlier in 0..slot {
         if s[CHOICES + earlier] == boon { return false }
     }
+    if boon.to_u64() == TEMPO && s[KIT] == 1 && s[UP + TEMPO] >= 2 { return false }
     s[UP + boon.to_u64()] < BOON_STACKS
 }
 
@@ -432,6 +434,7 @@ priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
     s[ROUND] += 1
     hero(mut s, keys, pressed, px, py)
     monsters(mut s)
+    omens(mut s)
     judge_battle(mut s)
 }
 

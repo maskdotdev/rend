@@ -58,7 +58,11 @@ pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]
     let age = if index == 0 { s[AGE] } else { s[ROUND] }
     for i in 0..FRAME { p[i] = bg[i] }
     atmosphere(s, mut p, index, age % 1000000, sub)
-    if index != 0 { troupe(s, prev, a, mut p, sub) }
+    if index != 0 {
+        omen_floor(s, mut p)
+        troupe(s, prev, a, mut p, sub)
+        omen_burst(s, mut p)
+    }
     if live { hud(s, a, mut p) } else { menus(s, a, mut p) }
     1
 }

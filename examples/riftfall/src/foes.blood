@@ -21,15 +21,15 @@ priv const CHARGE: u32 = 2
 priv const SHOCK: u32 = 3
 
 /// Indexed by KIND. The Phase Lord has his own tables where a 0 stands here.
-priv const FOE_LIFE: [u32; 5] = [34, 24, 100, 1350, 1]
-priv const FOE_POWER: [u32; 5] = [8, 9, 12, 0, 8]
-priv const FOE_RADIUS: [u32; 5] = [28, 38, 50, 0, 22]
-priv const FOE_WARNING: [u32; 5] = [32, 56, 58, 0, 40]
+priv const FOE_LIFE: [u32; 5] = [42, 32, 135, 2200, 1]
+priv const FOE_POWER: [u32; 5] = [10, 12, 16, 0, 8]
+priv const FOE_RADIUS: [u32; 5] = [37, 56, 74, 0, 26]
+priv const FOE_WARNING: [u32; 5] = [24, 39, 42, 0, 30]
 priv const FOE_REST: [u32; 5] = [70, 130, 130, 0, 150]
 /// Ticks before the first attack after arriving.
-priv const FOE_FIRST: [u32; 5] = [50, 100, 110, 120, 90]
+priv const FOE_FIRST: [u32; 5] = [28, 32, 52, 46, 74]
 /// A foe may start a windup when the hero is this close.
-priv const FOE_REACH: [i32; 5] = [40, 340, 280, 2000, 32]
+priv const FOE_REACH: [i32; 5] = [59, 440, 340, 2000, 36]
 /// Room a foe wants around itself.
 priv const FOE_SPACING: [i32; 5] = [30, 36, 40, 30, 15]
 
@@ -39,20 +39,20 @@ priv const STOMP_RADIUS: u32 = 84
 priv const STOMP_WARNING: u32 = 54
 
 /// Indexed by PATTERN. Even the last phase leaves time to walk out of every circle.
-priv const BOSS_POWER: [u32; 4] = [10, 10, 13, 12]
-priv const BOSS_RADIUS: [u32; 4] = [66, 58, 74, 150]
-priv const BOSS_WARNING: [u32; 4] = [44, 54, 60, 78]
+priv const BOSS_POWER: [u32; 4] = [14, 15, 18, 21]
+priv const BOSS_RADIUS: [u32; 4] = [99, 93, 114, 164]
+priv const BOSS_WARNING: [u32; 4] = [38, 43, 49, 57]
 /// Each phase shortens the warnings by this much.
-priv const BOSS_HASTE: u32 = 6
+priv const BOSS_HASTE: u32 = 4
 /// Indexed by BOSS_PHASE.
-priv const BOSS_REST: [u32; 3] = [62, 50, 38]
+priv const BOSS_REST: [u32; 3] = [42, 32, 23]
 /// Four attacks per phase, repeated in order.
 priv const BOSS_CYCLE: u32 = 4
 priv const BOSS_SCRIPT: [u32; 12] = [1, 2, 1, 3, 2, 1, 3, 1, 2, 2, 3, 1]
 /// A burst at arm's length becomes a cleave.
 priv const CLEAVE_REACH: i32 = 90
 /// Pause when a phase breaks.
-priv const BOSS_STAGGER: u32 = 75
+priv const BOSS_STAGGER: u32 = 34
 /// Summons stop while this many foes live, the boss included.
 priv const SUMMON_LIMIT: u32 = 8
 /// The boss calls stragglers only when at most this many foes live.
@@ -62,14 +62,11 @@ priv const LONELY: u32 = 4
 priv const BOSS_ROOM: u32 = 4
 priv const ROSTER_WAVES: u32 = 3
 priv const ROOM_WAVES: [u32; 4] = [2, 2, 3, 3]
-priv const ROSTER_SKITTERERS: [u32; 12] = [4, 5, 0, 5, 5, 0, 6, 6, 7, 8, 8, 9]
-priv const ROSTER_MOTHS: [u32; 12] = [0, 2, 0, 2, 3, 0, 3, 3, 3, 3, 4, 4]
-priv const ROSTER_SENTINELS: [u32; 12] = [0, 0, 0, 0, 1, 0, 0, 1, 2, 1, 2, 3]
+priv const ROSTER_SKITTERERS: [u32; 12] = [8, 10, 0, 11, 12, 0, 12, 13, 15, 16, 19, 22]
+priv const ROSTER_MOTHS: [u32; 12] = [2, 2, 0, 3, 4, 0, 4, 4, 5, 5, 5, 6]
+priv const ROSTER_SENTINELS: [u32; 12] = [0, 0, 0, 1, 1, 0, 1, 2, 2, 2, 3, 4]
 
-/// The swarm starts on a loose grid of 40 by 25, with a clearing around the hero.
-priv const SWARM_COLUMNS: u32 = 40
-priv const SWARM_STEP_X: u32 = 20
-priv const SWARM_STEP_Y: u32 = 18
+/// Leave enough space for a full dodge at the start.
 priv const SWARM_CLEARING: u32 = 130
 /// A tenth of the swarm joins the hunt every 3 seconds. The rest circle until the hero comes near.
 priv const SWARM_COHORTS: u32 = 10
@@ -84,8 +81,8 @@ priv const FOE_WORDS: u64 = 15
 priv const IMPACT_TICKS: u32 = 12
 /// A charge crosses its line in the last ticks of the windup.
 priv const LUNGE_TICKS: u32 = 9
-/// Only one lesser foe may start a windup, and only on every 12th tick.
-priv const ATTACK_BEAT: u32 = 12
+/// Only one lesser foe may start a windup, and only on every eighth tick.
+priv const ATTACK_BEAT: u32 = 8
 
 priv const BIN: i32 = 32
 priv const BIN_COLS: i32 = 28
@@ -156,15 +153,21 @@ priv fn deploy_boss(mut s: [u32]) {
     s[BOSS_PHASE] = 0
 }
 
+// Stratified samples of a rectangle look like rows of soldiers. Scatter the
+// brood using two coprime strides. The same stream fills the clearing's
+// missing spots and a little jitter breaks up the repeat.
 priv fn deploy_swarm(mut s: [u32]) {
-    for n in 0..CAP {
-        let x = 78 + n % SWARM_COLUMNS * SWARM_STEP_X + toss(mut s, 9)
-        let y = 26 + n / SWARM_COLUMNS * SWARM_STEP_Y + toss(mut s, 5)
-        if metric(x, y, s[HX], s[HY]) < SWARM_CLEARING * SWARM_CLEARING {
-            deploy_far(mut s, INSECT)
-        } else {
-            deploy(mut s, INSECT, x, y)
+    let j = toss(mut s, 10007)
+    for _ in 0..CAP {
+        let x: u32 = 0
+        let y: u32 = 0
+        loop {
+            j += 1
+            x = 87 + (j * 7549 % 10007) * 770 / 10007 + toss(mut s, 17)
+            y = 33 + (j * 5698 % 10007) * 406 / 10007 + toss(mut s, 15)
+            if metric(x, y, s[HX], s[HY]) >= SWARM_CLEARING * SWARM_CLEARING { break }
         }
+        deploy(mut s, INSECT, x, y)
     }
 }
 
@@ -261,7 +264,7 @@ priv fn survey(s: [u32], mut pack: Pack) {
 priv fn attack_budget(s: [u32]) -> u32 {
     if s[BREACH] == 1 { return 5 }
     if s[ROOM] >= BOSS_ROOM { return 2 }
-    2 + s[ROOM] / 2
+    3 + s[ROOM]
 }
 
 /// Most foes, and every settled corpse, have nothing left to count down.
@@ -278,10 +281,9 @@ priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32, u: u64) {
     let kind = s[u + KIND]
     if kind == PHASE_LORD && boss_shift(mut s, u) { return }
 
-    // The boss shrugs off stuns, and so does a sentinel once it commits to an attack.
+    // Once marked, an impact cannot drift later than the danger ring.
     let winding = s[u + WIND] > 0
-    let steady = kind == PHASE_LORD || (kind == SENTINEL && winding)
-    if s[u + STUN] > 0 && !steady { return }
+    if s[u + STUN] > 0 && !winding && kind != PHASE_LORD { return }
     if winding {
         foe_windup(mut s, u)
         return

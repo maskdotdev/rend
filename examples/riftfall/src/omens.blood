@@ -1,0 +1,431 @@
+namespace riftfall
+
+// Arena omens: ground marks that wind up, burst once and fade.
+//
+// A volley plants its marks one beat apart. Each arena sets its own movement puzzle:
+//   garden  a ring of blossoms, open toward the arena's middle, then its heart: slip out in time
+//   forge   molten strikes marching along a line: step off the line
+//   moon    three strikes that follow the hero: keep moving and do not turn back
+//   void    a fan that cuts off the retreat from the Phase Lord: go sideways or past him
+// A planted mark never moves, and only its burst hurts. Rolls use a private hash, never RNG.
+
+priv const OMEN_BASE: u64 = 80
+priv const OMEN_END: u64 = 156
+priv const OMEN_SLOTS: u64 = 8
+priv const OMEN_WORDS: u64 = 8
+
+// Fields of a slot. It is free when FUSE and BLAST are both 0.
+priv const OMEN_X: u64 = 0
+priv const OMEN_Y: u64 = 1
+priv const OMEN_SIZE: u64 = 2
+priv const OMEN_FUSE: u64 = 3 // ticks until the burst
+priv const OMEN_SPAN: u64 = 4 // full windup
+priv const OMEN_BLAST: u64 = 5 // burst animation left
+priv const OMEN_STYLE: u64 = 6
+priv const OMEN_WAY: u64 = 7 // angle of the art, 256 to a turn
+
+// The volley in progress.
+priv const OMEN_REST: u64 = 144 // ticks until the next volley
+priv const OMEN_LEFT: u64 = 145 // marks still to plant
+priv const OMEN_WAIT: u64 = 146 // ticks until the next mark
+priv const OMEN_COUNT: u64 = 147 // volleys so far in this room
+priv const OMEN_CX: u64 = 148
+priv const OMEN_CY: u64 = 149
+priv const OMEN_AIM: u64 = 150
+
+priv const OMEN_GARDEN: u64 = 0
+priv const OMEN_FORGE: u64 = 1
+priv const OMEN_MOON: u64 = 2
+priv const OMEN_VOID: u64 = 3
+
+/// Indexed by style.
+priv const OMEN_MARKS: [u32; 4] = [6, 7, 3, 6]
+priv const OMEN_BEATS: [u32; 4] = [3, 5, 16, 4]
+priv const OMEN_WINDUPS: [u32; 4] = [44, 40, 38, 48]
+priv const OMEN_RADII: [u32; 4] = [38, 36, 46, 40]
+priv const OMEN_POWERS: [u32; 4] = [8, 9, 8, 10]
+priv const OMEN_PAUSES: [u32; 4] = [300, 270, 240, 330]
+
+priv const OMEN_GRACE: u32 = 150
+priv const OMEN_FLASH: u32 = 14
+/// Each volley shortens the next pause, a few times.
+priv const OMEN_HASTE: u32 = 15
+priv const OMEN_HASTE_STEPS: u32 = 4
+
+/// Five blossoms on a ring of six places, then the heart, which bursts well after them.
+priv const OMEN_RING: i32 = 88
+priv const OMEN_HEART: i32 = 5
+priv const OMEN_HEART_RADIUS: u32 = 52
+priv const OMEN_HEART_WINDUP: u32 = 55
+priv const OMEN_STRIDE: i32 = 62
+priv const OMEN_FORGE_LEAD: i32 = 40
+priv const OMEN_MOON_LEAD: i32 = 22
+priv const OMEN_FAN: i32 = 104
+
+priv const OMEN_LEAF: u32 = 0x8be86b
+priv const OMEN_SHADE: u32 = 0x16091f
+
+// The combat tick
+
+fn omens(mut s: [u32]) {
+    if s[BREACH] == 1 || s[ARENA] < 2 { return }
+    if s[ALIVE] == 0 { omen_hush(mut s) }
+    let power = omen_tick(mut s)
+    if s[ALIVE] > 0 && s[ARENA] <= 5 { omen_volley(mut s) }
+    // Last, because a fatal hit may leave the room. Bursts that land together hurt once.
+    if power > 0 && s[HP] > 0 { hurt(mut s, power) }
+}
+
+fn quiet_omens(mut s: [u32]) {
+    for at in OMEN_BASE..OMEN_END { s[at] = 0 }
+}
+
+/// Whether a mark covering x/y bursts within that many ticks.
+fn flaming(s: [u32], x: u32, y: u32, within: u32) -> bool {
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        let fuse = s[o + OMEN_FUSE]
+        if fuse > 0 && fuse <= within && omen_covers(s, o, x, y) { return true }
+    }
+    false
+}
+
+/// A cleared wave snuffs every windup, and the next wave starts with a grace period.
+priv fn omen_hush(mut s: [u32]) {
+    for n in 0..OMEN_SLOTS { s[omen_slot(n) + OMEN_FUSE] = 0 }
+    s[OMEN_LEFT] = 0
+    s[OMEN_REST] = OMEN_GRACE
+}
+
+/// Runs every slot down. Returns the strongest burst that caught the hero, or 0.
+priv fn omen_tick(mut s: [u32]) -> u32 {
+    let power: u32 = 0
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        if s[o + OMEN_BLAST] > 0 { s[o + OMEN_BLAST] -= 1 }
+        if s[o + OMEN_FUSE] == 0 { continue }
+        s[o + OMEN_FUSE] -= 1
+        if s[o + OMEN_FUSE] > 0 { continue }
+        s[o + OMEN_BLAST] = OMEN_FLASH
+        s[CUES] = s[CUES] | BOOM
+        if omen_covers(s, o, s[HX], s[HY]) {
+            power = std.num.max(power, OMEN_POWERS[s[o + OMEN_STYLE].to_u64()])
+        }
+    }
+    power
+}
+
+priv fn omen_volley(mut s: [u32]) {
+    let style = (s[ARENA] - 2).to_u64()
+    if s[OMEN_LEFT] == 0 {
+        if s[OMEN_REST] > 0 {
+            s[OMEN_REST] -= 1
+            return
+        }
+        if s[ROUND] < OMEN_GRACE || omen_crowded(s) { return }
+        omen_begin(mut s, style)
+    }
+    if s[OMEN_WAIT] > 0 {
+        s[OMEN_WAIT] -= 1
+        return
+    }
+    omen_place(mut s, style)
+}
+
+/// A volley waits for a calm moment, so it never piles onto the monsters' own telegraphs.
+priv fn omen_crowded(s: [u32]) -> bool {
+    let limit: u32 = if s[ARENA] == 5 { 1 } else { 2 }
+    let winding: u32 = 0
+    let last = std.num.min(s[LIMIT], CAP)
+    for n in 0..last {
+        if s[foe(n) + WIND] > 0 { winding += 1 }
+    }
+    winding >= limit
+}
+
+priv fn omen_begin(mut s: [u32], style: u64) {
+    let (x, y) = omen_lead(s, if style == OMEN_FORGE { OMEN_FORGE_LEAD } else { 0i32 })
+    let aim = omen_roll(s)
+    if style == OMEN_GARDEN {
+        aim = omen_toward(x, y, 480, 243, aim % 43, 6)
+    } else if style == OMEN_FORGE {
+        aim = aim % 8 * 32
+    } else if style == OMEN_VOID {
+        let u = foe(0)
+        let lord = s[LIMIT] > 0 && s[u + KIND] == PHASE_LORD
+        let tx = if lord { s[u + EX].to_i32() } else { 480i32 }
+        let ty = if lord { s[u + EY].to_i32() } else { 243i32 }
+        aim = omen_toward(x, y, tx, ty, 0, 8) + 128
+    }
+    s[OMEN_CX] = clamp_x(x)
+    s[OMEN_CY] = clamp_y(y)
+    s[OMEN_AIM] = (aim % 256).to_u32()
+    s[OMEN_LEFT] = OMEN_MARKS[style]
+    s[OMEN_WAIT] = 0
+    s[OMEN_REST] = OMEN_PAUSES[style] - std.num.min(s[OMEN_COUNT], OMEN_HASTE_STEPS) * OMEN_HASTE
+    s[OMEN_COUNT] += 1
+    s[CUES] = s[CUES] | WARN
+}
+
+priv fn omen_place(mut s: [u32], style: u64) {
+    let n = (OMEN_MARKS[style] - s[OMEN_LEFT]).to_i32()
+    s[OMEN_LEFT] -= 1
+    s[OMEN_WAIT] = OMEN_BEATS[style] - 1
+    let (x, y) = omen_spot(s, style, n)
+    // Places beyond the walls stay empty.
+    if x < 76 || x > 884 || y < 24 || y > 462 { return }
+    let heart = style == OMEN_GARDEN && n == OMEN_HEART
+    let span = if heart { OMEN_HEART_WINDUP } else { OMEN_WINDUPS[style] }
+    for k in 0..OMEN_SLOTS {
+        let o = omen_slot(k)
+        if s[o + OMEN_FUSE] > 0 || s[o + OMEN_BLAST] > 0 { continue }
+        s[o + OMEN_X] = x.to_u32()
+        s[o + OMEN_Y] = y.to_u32()
+        s[o + OMEN_SIZE] = if heart { OMEN_HEART_RADIUS } else { OMEN_RADII[style] }
+        s[o + OMEN_FUSE] = span
+        s[o + OMEN_SPAN] = span
+        s[o + OMEN_STYLE] = style.to_u32()
+        s[o + OMEN_WAY] = s[OMEN_AIM]
+        return
+    }
+}
+
+/// Where mark `n` of the volley belongs.
+priv fn omen_spot(s: [u32], style: u64, n: i32) -> (i32, i32) {
+    if style == OMEN_MOON { return omen_lead(s, n * OMEN_MOON_LEAD) }
+    let turn = s[OMEN_AIM].to_i32()
+    let far: i32 = 0
+    if style == OMEN_GARDEN && n < OMEN_HEART {
+        turn += (n + 1) * 256 / 6
+        far = OMEN_RING
+    } else if style == OMEN_FORGE {
+        far = (n - 3) * OMEN_STRIDE
+    } else if style == OMEN_VOID && n > 0 {
+        turn += (n - 3) * 32
+        far = OMEN_FAN
+    }
+    let (dx, dy) = orbit(turn, far)
+    (s[OMEN_CX].to_i32() + dx, s[OMEN_CY].to_i32() + dy)
+}
+
+/// The hero's place, or `far` pixels ahead while running.
+priv fn omen_lead(s: [u32], far: i32) -> (i32, i32) {
+    let ahead = if s[TRAVEL] > 0 { far } else { 0i32 }
+    let (dx, dy) = orbit((s[FACING] % 8).to_i32() * 32, ahead)
+    (clamp_x(s[HX].to_i32() + dx).to_i32(), clamp_y(s[HY].to_i32() + dy).to_i32())
+}
+
+/// Of evenly spaced directions from x/y, the one that leads closest to the target.
+priv fn omen_toward(x: i32, y: i32, tx: i32, ty: i32, twist: i32, spokes: i32) -> i32 {
+    let best = twist
+    let nearest: i32 = 9000000
+    for n in 0..spokes {
+        let turn = twist + n * 256 / spokes
+        let (dx, dy) = orbit(turn, 64)
+        let ex = x + dx - tx
+        let ey = y + dy - ty
+        let gap = ex * ex + ey * ey
+        if gap < nearest {
+            nearest = gap
+            best = turn
+        }
+    }
+    best
+}
+
+/// 0..255, fixed by the seed, the room and the volley.
+@overflow(wrap)
+priv fn omen_roll(s: [u32]) -> i32 {
+    let mix = (s[SEED] + s[ROOM] * 7919 + s[OMEN_COUNT] * 2654435) * 1664525 + 1013904223
+    mix = (mix ^ (mix >> 15)) * 1103515245
+    ((mix >> 16) % 256).to_i32()
+}
+
+@inline
+priv fn omen_slot(n: u64) -> u64 { OMEN_BASE + n * OMEN_WORDS }
+
+priv fn omen_covers(s: [u32], o: u64, x: u32, y: u32) -> bool {
+    let size = s[o + OMEN_SIZE]
+    metric(x, y, s[o + OMEN_X], s[o + OMEN_Y]) <= size * size
+}
+
+// The view
+
+fn omen_floor(s: [u32], mut p: [u32]) {
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        if s[o + OMEN_FUSE] > 0 {
+            omen_sigil(s, o, mut p)
+        } else if s[o + OMEN_BLAST] > 0 {
+            let x = s[o + OMEN_X].to_i32()
+            let y = floor_y(s[o + OMEN_Y])
+            let size = s[o + OMEN_SIZE].to_i32()
+            let ink = omen_ink(s[o + OMEN_STYLE].to_u64())
+            let level = omen_glow(s, o)
+            disc(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(level / 3))
+            hoop(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(level))
+        }
+    }
+}
+
+fn omen_burst(s: [u32], mut p: [u32]) {
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        if s[o + OMEN_BLAST] > 0 { omen_eruption(s, o, mut p) }
+    }
+}
+
+/// The outer rim is the exact reach. The inner one meets it as the mark bursts.
+priv fn omen_sigil(s: [u32], o: u64, mut p: [u32]) {
+    let x = s[o + OMEN_X].to_i32()
+    let y = floor_y(s[o + OMEN_Y])
+    let size = s[o + OMEN_SIZE].to_i32()
+    let style = s[o + OMEN_STYLE].to_u64()
+    let ink = omen_ink(style)
+    let span = std.num.max(s[o + OMEN_SPAN].to_i32(), 1)
+    let t = std.num.clamp(256 - s[o + OMEN_FUSE].to_i32() * 256 / span, 0, 256)
+    let grow = size * t / 256
+    disc(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(22 + t / 8))
+    disc(mut p, x, y, grow, grow * 5 / 8, ink, omen_alpha(26 + t / 6))
+    omen_motif(mut p, style, x, y, size, s[o + OMEN_WAY].to_i32(), t)
+    hoop(mut p, x, y, grow, grow * 5 / 8, FX_IVORY, omen_alpha(80 + t / 3))
+    hoop(mut p, x, y, size + 1, size * 5 / 8 + 1, OMEN_SHADE, 170)
+    hoop(mut p, x, y, size, size * 5 / 8, if t > 200 { FX_IVORY } else { ink }, 240)
+}
+
+priv fn omen_motif(mut p: [u32], style: u64, x: i32, y: i32, size: i32, way: i32, t: i32) {
+    let ink = omen_ink(style)
+    let level = 90 + t / 2
+    let open = size * (96 + t * 5 / 8) / 256
+    if style == OMEN_GARDEN {
+        for n in 0..5i32 {
+            let turn = way + n * 256 / 5
+            omen_shard(mut p, x, y, turn + 26, size / 5, open * 3 / 4, size / 10, OMEN_LEAF, level)
+            omen_shard(mut p, x, y, turn, size / 6, open * 15 / 16, size / 5, ink, level)
+        }
+        disc(mut p, x, y, 3 + t / 64, 2 + t / 96, FX_GOLD, omen_alpha(level))
+    } else if style == OMEN_FORGE {
+        // Uneven cracks. The longest one points the way the strikes march.
+        for n in 0..6i32 {
+            let far = if n == 0 { open } else { open * (4 + n % 3) / 8 }
+            omen_shard(mut p, x, y, way + n * 256 / 6, 2, far, 4, FX_EMBER, level)
+            omen_shard(mut p, x, y, way + n * 256 / 6, 2, far * 3 / 4, 2, FX_IVORY, level)
+        }
+        disc(mut p, x, y, 2 + t / 32, 1 + t / 50, FX_GOLD, omen_alpha(level))
+    } else if style == OMEN_MOON {
+        for n in 0..2i32 {
+            let ripple = size - size * ((t * 2 + n * 128) % 256) / 256
+            hoop(mut p, x, y, ripple, ripple * 5 / 8, FX_IVORY, 100)
+        }
+        let moon = size / 3
+        disc(mut p, x, y, moon, moon * 5 / 8, FX_IVORY, omen_alpha(level))
+        disc(mut p, x + moon / 2, y - 1, moon * 3 / 4, moon * 15 / 32, OMEN_SHADE, omen_alpha(level))
+    } else {
+        for n in 0..8i32 {
+            let far = if n % 2 == 0 { open } else { open * 5 / 8 }
+            omen_shard(mut p, x, y, way + n * 32, size / 5, far, 4, if n % 2 == 0 { FX_IVORY } else { ink }, level)
+        }
+        let core = size / 8 + size * t / 1024
+        disc(mut p, x, y, core, core * 5 / 8, OMEN_SHADE, omen_alpha(level))
+        hoop(mut p, x, y, core, core * 5 / 8, ink, omen_alpha(level))
+    }
+}
+
+priv fn omen_eruption(s: [u32], o: u64, mut p: [u32]) {
+    let x = s[o + OMEN_X].to_i32()
+    let y = floor_y(s[o + OMEN_Y])
+    let size = s[o + OMEN_SIZE].to_i32()
+    let style = s[o + OMEN_STYLE].to_u64()
+    let way = s[o + OMEN_WAY].to_i32()
+    let ink = omen_ink(style)
+    let level = omen_glow(s, o)
+    let age = 256 - level
+    let r = size * (256 - level * level / 410) / 256
+    halo(mut p, x, y - 8, std.num.clamp(size, 12, 48), ink, omen_alpha(level * 3 / 4))
+    hoop(mut p, x, y, r, r * 5 / 8, FX_IVORY, omen_alpha(level))
+
+    if style == OMEN_GARDEN {
+        for n in 0..8i32 {
+            let rgb = if n % 2 == 0 { ink } else { OMEN_LEAF }
+            omen_shard(mut p, x, y - age / 10, way + n * 32 + age / 16, r / 2, r, 5, rgb, level)
+        }
+    } else if style == OMEN_FORGE {
+        for n in 0..6i32 {
+            let (dx, dy) = orbit(way + n * 256 / 6, r * 5 / 8)
+            omen_flame(mut p, x + dx, y + dy * 5 / 8, 5, size * level / 384, FX_EMBER, level * 3 / 4)
+        }
+        omen_flame(mut p, x, y, 10, size * level / 160, FX_GOLD, level * 7 / 8)
+        omen_flame(mut p, x, y, 5, size * level / 256, FX_IVORY, level)
+    } else if style == OMEN_MOON {
+        let half = 1 + level / 26
+        rect(mut p, x - half, y - 150, half * 2, 150, ink, omen_alpha(level / 3))
+        rect(mut p, x - half / 3, y - 150, half * 2 / 3 + 1, 150, FX_IVORY, omen_alpha(level * 3 / 4))
+        hoop(mut p, x, y, r * 5 / 8, r * 25 / 64, ink, omen_alpha(level))
+    } else {
+        for n in 0..8i32 {
+            let rgb = if n % 2 == 0 { FX_IVORY } else { ink }
+            omen_shard(mut p, x, y - 6, way + n * 32, r / 4, r, 1 + level / 50, rgb, level * 7 / 8)
+        }
+        omen_flame(mut p, x, y, 1 + level / 40, 20 + level / 5, ink, level * 3 / 4)
+    }
+
+    // Embers hop up and settle on the rim.
+    let hop = age * level / 900
+    for n in 0..8i32 {
+        let (dx, dy) = orbit(way + n * 32 + 13, r - n % 3 * 6)
+        rect(mut p, x + dx - 1, y + dy * 5 / 8 - hop - n % 2 * 4, 2, 2, FX_IVORY, omen_alpha(level))
+    }
+}
+
+priv fn omen_ink(style: u64) -> u32 {
+    if style == OMEN_GARDEN { 0xff5fae } else if style == OMEN_FORGE { FX_GOLD } else if style == OMEN_MOON { 0x9cc4ff } else { FX_VIOLET }
+}
+
+/// Strength of a burst, 256 as it lands and fading from there.
+priv fn omen_glow(s: [u32], o: u64) -> i32 {
+    (std.num.min(s[o + OMEN_BLAST], OMEN_FLASH) * 256 / OMEN_FLASH).to_i32()
+}
+
+priv fn omen_alpha(level: i32) -> u32 { std.num.clamp(level, 0, 255).to_u32() }
+
+/// An upright flame standing on x/y.
+priv fn omen_flame(mut p: [u32], x: i32, y: i32, half: i32, height: i32, rgb: u32, level: i32) {
+    let waist = y - height / 4
+    omen_quad(mut p, x, y - height, x + half, waist, x, y + half / 2, x - half, waist, rgb, level)
+}
+
+/// A diamond lying on the ground and pointing outward. `half` is half its breadth.
+priv fn omen_shard(mut p: [u32], x: i32, y: i32, turn: i32, inner: i32, outer: i32, half: i32, rgb: u32, level: i32) {
+    if outer <= inner { return }
+    let (ux, uy) = orbit(turn, 1024)
+    let mid = (inner + outer) / 2
+    let mx = x + ux * mid / 1024
+    let my = y + uy * mid * 5 / 8192
+    let wx = (0 - uy) * half / 1024
+    let wy = ux * half * 5 / 8192
+    omen_quad(mut p, x + ux * inner / 1024, y + uy * inner * 5 / 8192, mx + wx, my + wy,
+        x + ux * outer / 1024, y + uy * outer * 5 / 8192, mx - wx, my - wy, rgb, level)
+}
+
+/// Convex fill, one span per row.
+priv fn omen_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
+    let alpha = omen_alpha(level)
+    if alpha == 0 { return }
+    let row = std.num.clamp(std.num.min(std.num.min(ay, by), std.num.min(cy, dy)), 0, 540)
+    let stop = std.num.clamp(std.num.max(std.num.max(ay, by), std.num.max(cy, dy)), 0, 540)
+    while row < stop {
+        let (l0, r0) = omen_edge(ax, ay, bx, by, row, 99999, -99999)
+        let (l1, r1) = omen_edge(bx, by, cx, cy, row, l0, r0)
+        let (l2, r2) = omen_edge(cx, cy, dx, dy, row, l1, r1)
+        let (l3, r3) = omen_edge(dx, dy, ax, ay, row, l2, r2)
+        if r3 > l3 { rect(mut p, l3, row, r3 - l3, 1, rgb, alpha) }
+        row += 1
+    }
+}
+
+/// Widens a row's span to include one edge, if the edge crosses that row.
+priv fn omen_edge(x0: i32, y0: i32, x1: i32, y1: i32, row: i32, low: i32, high: i32) -> (i32, i32) {
+    if (y0 <= row) == (y1 <= row) { return (low, high) }
+    let x = x0 + (x1 - x0) * (row - y0) / (y1 - y0)
+    (std.num.min(low, x), std.num.max(high, x))
+}
