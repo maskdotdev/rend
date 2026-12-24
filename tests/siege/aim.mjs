@@ -57,3 +57,36 @@ test("both armies agree with all 7,560,000 range tests including edges and death
   assert.deepEqual(result.crowds.guards, reference(roster.slice(0, 4000), 150))
   assert.deepEqual(result.crowds.beasts, reference(roster.slice(4000), 105))
 })
+
+test("equal crowds in distant rows keep the most centered circle in each region", () => {
+  const guards = [[197, 160, 1], [196, 704, 1], [580, 385, 1], [580, 608, 1], [1508, 703, 1]]
+  const beasts = [[195, 160, 1], [196, 704, 1], [579, 608, 1], [580, 384, 1], [1508, 608, 1]]
+  const field = [...guards, ...beasts]
+  const run = makeSurvey({ ...layout, guards: guards.length, count: field.length }, 0)
+  const expected = { guards: reference(guards, 150), beasts: reference(beasts, 105) }
+  assert.deepEqual(run(field).crowds, expected)
+  assert.deepEqual(run(field.map(([x, y]) => [x, y, 0])).crowds, { guards: [], beasts: [] })
+  assert.deepEqual(run(field).crowds, expected)
+})
+
+test("padded aim rows handle both edges, empty ranges and off-field troops", () => {
+  let key = 0x7af3
+  function roll(n) {
+    key = (Math.imul(1664525, key) + 1013904223) >>> 0
+    return (key >>> 8) % n
+  }
+  const run = makeSurvey({ ...layout, count: 26, guards: 13 }, 0)
+  for (let trial = 0; trial < 64; trial++) {
+    const team = radius => {
+      const x = 196 + 32 * roll(42), y = 160 + 32 * roll(18)
+      const field = [[196 - radius, y, 1], [1508 + radius, y, 1], [x + 1, 160 - radius, 1],
+        [x, 704 + radius, 1], [0, -1, 1], [1900, 539, 1], [x, y, 0]]
+      while (field.length < 13) field.push([roll(1840) - 100, roll(1024) - 80, roll(4)])
+      return field
+    }
+    const guards = team(150), beasts = team(105)
+    const result = run([...guards, ...beasts])
+    assert.deepEqual(result.living, { guards: guards.filter(p => p[2]).length, beasts: beasts.filter(p => p[2]).length })
+    assert.deepEqual(result.crowds, { guards: reference(guards, 150), beasts: reference(beasts, 105) })
+  }
+})
