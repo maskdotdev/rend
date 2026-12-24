@@ -1,0 +1,189 @@
+// Keep parity and display pacing separate. The parity run waits for each
+// half step. The second run uses the shipped clock and can miss half steps.
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { gzipSync } from "node:zlib"
+import { demoPage, paths, root } from "../../tools/siege/build.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
+import { driveClock, macFrames } from "./clients.mjs"
+
+const MiB = 1024 ** 2
+const { words, count } = roster("grand")
+const bytes = 4 * words, top = 128 + count * 3
+const sha = b => createHash("sha256").update(b).digest("hex")
+const read = (dir, name) => readFileSync(join(dir, name))
+const fighterHash = state => sha(state.subarray(128 * 4, top * 4))
+
+function checkMemory(report) {
+  assert.equal(report.state_bytes, bytes)
+  assert.equal(report.history_capacity_bytes, 11 * bytes)
+  assert.equal(report.history_storage, "temporary_file")
+  assert.equal(report.frames_by_pool_size.length, 3)
+  assert.equal(report.frames_by_pool_size[0], 1)
+  assert.ok(report.surfaces >= 2 && report.surfaces <= 3)
+  assert.equal(report.surface_allocations, report.surfaces)
+  assert.equal(report.surface_bytes, report.surfaces * 1536 * 864 * 4)
+  assert.ok(report.mean_active_footprint_bytes >= report.surface_bytes + report.art_bytes + bytes)
+  assert.ok(report.mean_active_footprint_bytes <= report.peak_physical_footprint_bytes)
+  assert.ok(report.peak_physical_footprint_bytes < 30 * MiB,
+    "Grand Siege exceeded 30 MiB of physical footprint. Peak " + report.peak_physical_footprint_bytes)
+  assert.equal(report.steps.draw.samples, report.frames_committed)
+  assert.equal(report.steps.commit.samples, report.frames_committed)
+  assert.equal(report.active_samples, report.ticks / 60)
+  if (report.ticks === 3600) {
+    assert.equal(report.idle_surface_bytes, 1536 * 864 * 4)
+    assert.ok(report.idle_physical_footprint_bytes < 21 * MiB)
+  }
+}
+
+function paced(dir, prove, enforce) {
+  mkdirSync(dir)
+  prove("--demo", "--smooth", "--proof-realtime", dir)
+  const r = JSON.parse(read(dir, "proof.json"))
+  assert.equal(r.clock, "display_timestamps")
+  assert.equal(r.ticks, 3600)
+  assert.deepEqual(r.captured_ticks, [])
+  assert.ok(r.frames_committed <= 7201 && r.frames_committed + r.busy_retries <= r.refreshes)
+  assert.equal(r.steps.interval.samples, r.frames_committed - 1)
+  assert.equal(r.steps.work.samples, r.frames_committed)
+  assert.ok(Math.abs(r.steps.interval.total_ms - r.wall_ms) < 0.001)
+  checkMemory(r)
+  const rate = 1000 * (r.frames_committed - 1) / r.wall_ms
+  console.log(rate.toFixed(3) + " unique frame submissions/s, " + (7201 - r.frames_committed) +
+    " missed half steps, " + (r.peak_physical_footprint_bytes / MiB).toFixed(3) + " MiB peak.")
+  if (enforce) {
+    assert.ok(Math.abs(r.wall_ms - 60000) < 100, "play the full minute in real time")
+    assert.ok(rate >= 119.4 && rate <= 120.2, "require at least 99.5% of a 120 Hz display")
+    assert.ok(r.steps.work.p95_ms < 1000 / 120, "95th percentile processing time exceeds one refresh")
+  }
+  return { ...r, submitted_per_second: rate, missed_half_steps: 7201 - r.frames_committed }
+}
+
+// Save the actual canvas and hash state inside the page instead of sending
+// an array of 301,056 numbers to Playwright for each picture.
+async function compareBrowser(name, file, folder, reference, rewound) {
+  const require = createRequire(import.meta.url)
+  const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
+  const browser = await playwright[name].launch({ headless: true })
+  const errors = []
+  mkdirSync(folder)
+  try {
+    const page = await browser.newPage({ viewport: { width: 1536, height: 864 } })
+    page.on("pageerror", error => errors.push(error.message))
+    page.on("request", request => { if (/^https?:/.test(request.url())) errors.push(request.url()) })
+    await page.addInitScript(driveClock)
+    await page.goto(pathToFileURL(file).href)
+    await page.waitForFunction(() => window.battle && window.battle()[22] === 1, null, { polling: 25, timeout: 15000 })
+    const linear = await page.evaluate(() => window.battle().buffer.byteLength)
+    assert.ok(linear > bytes && linear < 24 * MiB)
+    let previous = 0
+    for (const { tick, pixels, state } of reference) {
+      const frame = await page.evaluate(async elapsed => {
+        window.pulse(elapsed)
+        const s = window.battle()
+        const c = document.querySelector("canvas")
+        const image = c.getContext("2d").getImageData(0, 0, c.width, c.height).data
+        const hash = async data => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", data)))
+        return { tick: s[2], bytes: s.buffer.byteLength, state: await hash(s), pixels: await hash(image),
+          image: c.toDataURL().split(",")[1] }
+      }, tick - previous)
+      writeFileSync(join(folder, "frame-" + tick + ".png"), Buffer.from(frame.image, "base64"))
+      assert.equal(frame.tick, Math.floor(tick))
+      assert.equal(frame.bytes, linear)
+      assert.equal(Buffer.from(frame.state).toString("hex"), state, name + " state at " + tick)
+      assert.equal(Buffer.from(frame.pixels).toString("hex"), pixels, name + " pixels at " + tick)
+      previous = tick
+    }
+
+    // Both hosts must reach the exact same branch through the public
+    // rewind control, whether their checkpoints live in a file or in Wasm.
+    await page.keyboard.press("z")
+    const restored = await page.evaluate(async () => {
+      window.pulse()
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", window.battle())))
+    })
+    assert.equal(Buffer.from(restored).toString("hex"), rewound)
+    // A detail view, tracking an ID above 65535 and panning near the
+    // right boundary must not modify any of the three words per fighter.
+    await page.keyboard.press("r")
+    await page.keyboard.press("Space")
+    const rosterAt = () => page.evaluate(async end => {
+      window.pulse()
+      const s = window.battle()
+      return { bytes: s.buffer.byteLength, lens: s[end], tracked: s[end + 3], tick: s[2],
+        hash: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", s.subarray(128, end)))) }
+    }, top)
+    const original = await rosterAt()
+    const last = await page.evaluate(end => window.battle()[end - 3], top)
+    await page.mouse.move((last & 65535) >>> 5, last >>> 21)
+    await page.keyboard.press("t")
+    assert.equal((await rosterAt()).tracked, count)
+    await page.keyboard.press("t")
+    await page.keyboard.press("v")
+    assert.ok((await rosterAt()).lens > 0)
+    await page.keyboard.press("v")
+    assert.ok((await rosterAt()).lens >= 0x80000000)
+    await page.keyboard.press("ArrowRight")
+    await page.mouse.click(605, 21)
+    assert.equal((await rosterAt()).lens & 65535, 1472)
+    await page.keyboard.press("v")
+    assert.deepEqual(await rosterAt(), original)
+    assert.deepEqual(errors, [])
+    return { name, linear_bytes: linear, checkpoints: reference.length, rewind: rewound, tracked_id: count }
+  } finally { await browser.close() }
+}
+
+export async function checkGrand({ values, files, folder, summary, art, prove }) {
+  const dir = join(folder, "native")
+  mkdirSync(dir)
+  prove("--demo", "--smooth", values.full ? "--proof-agent" : "--proof", dir)
+  const r = JSON.parse(read(dir, "proof.json"))
+  assert.equal(r.clock, "one_frame_per_refresh")
+  assert.equal(r.ticks, values.full ? 3600 : 900)
+  assert.equal(r.frames_committed, 1 + 2 * r.ticks)
+  assert.equal(r.steps.play.samples, r.ticks)
+  assert.equal(r.frames_committed + r.busy_retries, r.refreshes)
+  assert.deepEqual(r.captured_ticks, [0, 145, 160, 300, 300.5, 600, 748, 748.5, 900,
+    ...(values.full ? [1650, 1950, 2540, 3100, 3159, 3159.5, 3300, 3445, 3600] : [])])
+  checkMemory(r)
+  const frames = macFrames(dir, r.captured_ticks)
+  const restored = read(dir, "rewound.bin")
+  assert.equal(restored.length, bytes)
+  assert.equal(restored.readUInt32LE(2 * 4), r.ticks - 300)
+  assert.equal(restored.readUInt32LE(20 * 4), 2)
+  assert.equal(fighterHash(restored), fighterHash(read(dir, "frame-" + (r.ticks - 300) + ".bin")))
+  for (const frame of frames.filter(f => f.tick % 1)) {
+    const full = frames.find(f => f.tick === Math.floor(frame.tick))
+    assert.equal(frame.state, full.state)
+    assert.notEqual(frame.pixels, full.pixels)
+  }
+  if (values.full) {
+    const { gate, kills } = frames.at(-1)
+    assert.deepEqual([gate, kills], [summary.agent.gate, summary.agent.kills])
+    summary.realtime = paced(join(folder, "realtime"), prove, values.performance)
+  }
+  const field = read(files.native, "Contents/Resources/field.rpk")
+  assert.ok(field.equals(read(paths("grand").out, "field.rpk")))
+  assert.equal(field.length, art.stored_bytes)
+  assert.equal(r.art_bytes, art.resident_bytes)
+  assert.ok(field.length < MiB && r.art_bytes < 1.5 * MiB)
+  const bundle = readdirSync(files.native, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile()).reduce((n, x) => n + statSync(join(x.parentPath, x.name)).size, 0)
+  const shell = statSync(join(files.native, "Contents/MacOS/FractaraSiege")).size
+  const page = readFileSync(files.web)
+  const transfer = gzipSync(page, { level: 9 }).length
+  assert.ok(shell < MiB / 2 && bundle < 1.5 * MiB && page.length < 1.5 * MiB)
+  summary.art = art
+  summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames }
+  summary.web = { bytes: page.length, sha256: sha(page), gzip_bytes: transfer, browsers: [] }
+  const demo = demoPage("grand")
+  for (const name of ["chromium", "webkit"]) {
+    const result = await compareBrowser(name, demo, join(folder, name), frames, sha(restored))
+    summary.web.browsers.push(result)
+    console.log(name + " matched the Mac at " + result.checkpoints + " checkpoints, including half steps and rewind.")
+  }
+}

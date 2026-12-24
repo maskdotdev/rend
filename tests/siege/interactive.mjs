@@ -4,6 +4,7 @@ import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
 import { once } from "node:events"
 import { createInterface } from "node:readline"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 function percentiles(samples) {
   const sorted = [...samples].sort((a, b) => a - b)
@@ -13,7 +14,8 @@ function percentiles(samples) {
 
 export async function interactive(saveTo, legion = false) {
   const began = performance.now()
-  const child = spawn("./rend", ["siege", "session", ...(legion ? ["--legion"] : [])], { stdio: ["pipe", "pipe", "inherit"] })
+  const { folder, guards, count } = roster(legion)
+  const child = spawn("./rend", ["siege", "session", ...(legion ? ["--" + folder] : [])], { stdio: ["pipe", "pipe", "inherit"] })
   const finished = once(child, "exit")
   const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   async function ask(op, args = {}, samples) {
@@ -31,19 +33,19 @@ export async function interactive(saveTo, legion = false) {
   try {
     const opening = await ask("observe")
     const first = performance.now() - began
-    assert.deepEqual(opening.living, legion ? { guards: 4000, beasts: 6000 } : { guards: 400, beasts: 600 })
+    assert.deepEqual(opening.living, { guards, beasts: count - guards })
     if (legion) {
       const { fighters } = await ask("observe", { fighters: true })
-      assert.equal(fighters.length, 10000)
+      assert.equal(fighters.length, count)
       const positions = new Set()
       for (let i = 0; i < fighters.length; i++) {
         const [id, team, role, x, y, hp] = fighters[i]
         assert.equal(i, id)
-        assert.equal(team, i < 4000 ? "guard" : "beast")
+        assert.equal(team, i < guards ? "guard" : "beast")
         assert.ok(role && hp > 0 && x >= 180 && x <= 1510 && y >= 144 && y <= 714)
         positions.add(y * 1536 + x)
       }
-      assert.equal(positions.size, 10000)
+      assert.equal(positions.size, count)
     }
     const base = await ask("advance", { ticks: 600 })
     const mark = { name: "line" }

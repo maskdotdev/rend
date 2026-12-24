@@ -14,24 +14,30 @@ import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkField } from "./art.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
+import { checkGrand } from "./grand.mjs"
 
 const { values } = parseArgs({ options: {
+  grand: { type: "boolean" }, performance: { type: "boolean" },
   legion: { type: "boolean" }, live: { type: "boolean" }, full: { type: "boolean" }, evidence: { type: "string" }, trials: { type: "string", default: "100" },
   jobs: { type: "string", default: "6" }, help: { type: "boolean" },
 } })
 if (values.help) {
-  console.log("Usage: ./tools/check-siege [--legion] [--live [--full]] [--evidence DIR] [--trials N] [--jobs N]")
+  console.log("Usage: ./tools/check-siege [--legion | --grand] [--live [--full [--performance]]] [--evidence DIR] [--trials N] [--jobs N]")
   process.exit(0)
 }
 if (values.full && !values.live) throw new Error("Use --live --full to test the full minute in both players.")
-const legion = !!values.legion
+if (values.grand && values.legion) throw new Error("Choose one siege size.")
+if (values.performance && !(values.grand && values.full)) throw new Error("Use --grand --live --full --performance with a 120 Hz display.")
+const legion = values.grand ? "grand" : !!values.legion
+const layout = roster(legion)
 const { out } = paths(legion)
 const base = resolve(values.evidence ?? ".rend/qa/milestone-9")
 mkdirSync(base, { recursive: true })
-const folder = mkdtempSync(join(base, legion ? "legion-" : "siege-"))
+const folder = mkdtempSync(join(base, (layout.folder || "siege") + "-"))
 console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
-const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--legion"] : []), ...args], { encoding: "utf8" }))
+const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--" + layout.folder] : []), ...args], { encoding: "utf8" }))
 let art
 const files = await build(values.live ? "both" : "session", {
   proof: values.live, legion,
@@ -43,7 +49,7 @@ if (!values.live || values.full) {
   run(process.execPath, ["tests/siege/pack.mjs"])
   run(process.execPath, ["tests/siege/aim.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
-  if (legion) run(process.execPath, ["tests/siege/stream.mjs"])
+  if (legion === true) run(process.execPath, ["tests/siege/stream.mjs"])
   checkSweeps(cli, folder, files.agent, legion)
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
@@ -55,6 +61,7 @@ const agentCase = join(folder, "agent.json")
 const agent = cli("playtest", "--agent", "--save", agentCase)
 assert.equal(agent.verdict, "held")
 assert.equal(cli("replay", agentCase).digest, agent.digest)
+if (values.grand) assert.deepEqual(readFileSync(agentCase), readFileSync("examples/siege/cases/grand.json"))
 const idle = cli("playtest")
 assert.equal(idle.verdict, "breached")
 
@@ -63,7 +70,7 @@ assert.equal(idle.verdict, "breached")
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
 function world() {
-  const length = legion ? 32768 : 16384
+  const length = layout.words
   const address = game.blood_alloc(4 * length, 16)
   assert.ok(address)
   assert.equal(game.siege_reset(agent.seed, address, length), 1)
@@ -120,13 +127,13 @@ console.log(search.trials.ran + " forks, " + search.timing.ms + " ms in workers,
 
 const sha = path => createHash("sha256").update(readFileSync(path)).digest("hex")
 const summary = {
-  fighters: legion ? 10000 : 1000,
+  fighters: layout.count,
   commit: execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim(),
   wasm: { bytes: statSync(wasm).size, sha256: sha(wasm) },
   helper: { bytes: statSync(files.agent).size, sha256: sha(files.agent) },
   idle, agent, session, timing: search.timing, trials: search.trials,
 }
-if (legion && (!values.live || values.full)) {
+if (legion === true && (!values.live || values.full)) {
   // Play both externally chosen defenses through the browser's tape reader.
   function checkDefense(name, seed, kills, losses) {
     const file = "examples/siege/cases/" + name + ".json"
@@ -222,15 +229,21 @@ function checkMac(mac) {
   }
 }
 
-if (values.live) {
+function macRunner() {
   // A direct executable launch skips the environment that Finder and 'open' apply to the signed app.
   const launch = app => JSON.parse(execFileSync("plutil", ["-extract", "LSEnvironment", "json", "-o", "-",
     join(app, "Contents/Info.plist")], { encoding: "utf8" }))
   const environment = launch(files.native)
   assert.deepEqual(environment, { MallocSpaceEfficient: "1", MallocMaxMagazines: "1" })
   assert.deepEqual(launch(files.proof), environment)
-  const prove = (...args) => execFileSync(join(files.proof, "Contents/MacOS/FractaraSiege"), args,
+  return (...args) => execFileSync(join(files.proof, "Contents/MacOS/FractaraSiege"), args,
     { env: { ...process.env, ...environment }, stdio: ["ignore", 2, 2] })
+}
+
+if (values.live && values.grand) {
+  await checkGrand({ values, files, folder, summary, art, prove: macRunner() })
+} else if (values.live) {
+  const prove = macRunner()
   const dir = join(folder, "native")
   mkdirSync(dir)
   prove("--proof", dir)

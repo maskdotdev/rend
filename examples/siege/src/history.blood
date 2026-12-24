@@ -85,5 +85,9 @@ pub fn tick_window(ticks: u32, mut state: [u32], mut cache: [u32]) -> u32 {
 
 @export("siege_event")
 pub fn window_input(kind: u32, x: u32, y: u32, mut state: [u32], mut cache: [u32]) -> u32 {
+    // Grand Siege populates checkpoints on forward play. Its Mac player
+    // maps them read-only for a seek. Never copy the restored 1.15 MiB
+    // straight back into that slot or replace it on an unrelated click.
+    if is_grand(state) { return session_dispatch(kind, x, y, mut state, cache) }
     cached_input(kind, x, y, mut state, mut cache)
 }

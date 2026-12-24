@@ -83,14 +83,16 @@ static CFTimeInterval last; // The refresh the battle has reached, or 0 while it
 static double backlog;      // Ticks owed.
 
 #ifdef SIEGE_PROOF
-enum { NONE, PLAY, DRAW, COMMIT, STAGES };
+enum { NONE, PLAY, DRAW, COMMIT, INTERVAL, WORK, STAGES };
 static NSString *proof; // Nil in normal play.
-static bool full_battle;
+static bool full_battle, realtime;
 static unsigned early_reuse, allocations;
 static uint64_t started_at, first_picture;
 static void lap(int step);
 static void capture(uint32_t *pixels);
 static void prove(void);
+static uint64_t uptime(void);
+static void observe(uint64_t start, bool requested, bool committed);
 #define PROVING (proof != nil)
 #define LAP(step) lap(step)
 #else
@@ -212,7 +214,7 @@ static uint32_t input(uint32_t kind, Spot at) {
 #ifdef SIEGE_GRAND
     const bool can_seek = kind == REWIND || kind == CLICK || kind == DEMO || kind == BEGIN_OR_PAUSE;
     const size_t bytes = CACHE_WORDS * sizeof(uint32_t);
-    void *cache = can_seek && snapshots ? mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE,
+    void *cache = can_seek && snapshots ? mmap(NULL, bytes, PROT_READ, MAP_PRIVATE,
                                                fileno(snapshots), 0) : MAP_FAILED;
     uint32_t status = siege_event(kind, at.x, at.y, state, STATE_WORDS,
                                   cache == MAP_FAILED ? &no_cache : cache, cache == MAP_FAILED ? 0 : CACHE_WORDS);
@@ -288,8 +290,9 @@ static bool present(void) {
     unsigned index = next_surface();
 #ifdef SIEGE_GRAND
     // A retiring surface can be in use briefly after the callback. Give
-    // it part of this interval, preserving 5 ms to finish the picture.
-    while (index == SURFACES && CACurrentMediaTime() + 0.005 < deadline) {
+    // it part of this interval. Even a late frame can meet the deadline
+    // on the wide view, without creating a fourth 5 MiB surface.
+    while (index == SURFACES && CACurrentMediaTime() + 0.0025 < deadline) {
         usleep(100);
         index = next_surface();
     }
@@ -360,10 +363,11 @@ static void set_smooth(bool enabled) {
 static void refresh(CFTimeInterval now) {
     if (closed) return;
 #ifdef SIEGE_PROOF
-    if (PROVING) {
+    if (PROVING && !realtime) {
         if (!display_link.paused) prove();
         return;
     }
+    uint64_t start = realtime ? uptime() : 0;
 #endif
     if (fighting()) {
         backlog = last ? MIN(backlog + MAX(now - last, 0.0) * TICK_RATE, MAX_TICKS) : 0;
@@ -379,7 +383,13 @@ static void refresh(CFTimeInterval now) {
             dirty = true;
         }
     }
-    if (dirty) present();
+    bool requested = dirty;
+    bool committed = requested && present();
+#ifdef SIEGE_PROOF
+    if (realtime) return observe(start, requested, committed);
+#else
+    (void)committed;
+#endif
     if (fighting()) return;
     last = 0;
     if (!dirty) set_clock(false); // Settled. Input wakes it.
@@ -668,13 +678,16 @@ static uint64_t active_bytes, active_samples;
 static uint64_t uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 // Charges the time since the last lap to a step.
-static void lap(int step) {
-    uint64_t now = uptime(), spent = now - lap_start;
-    lap_start = now;
-    if (step == NONE) return;
+static void sample(int step, uint64_t spent) {
     if (samples_taken[step] >= MAX_SAMPLES) die(@"proof sample limit exceeded");
     lap_total[step] += spent;
     times[step][samples_taken[step]++] = spent;
+}
+
+static void lap(int step) {
+    uint64_t now = uptime(), spent = now - lap_start;
+    lap_start = now;
+    if (step != NONE) sample(step, spent);
 }
 
 static int compare_ns(const void *a, const void *b) {
@@ -693,10 +706,15 @@ static NSDictionary *distribution(unsigned step) {
 }
 
 static bool recorded(void) {
+    if (realtime) return false;
     uint32_t t = state[TICK];
     if (demo) {
+#ifdef SIEGE_GRAND
+        if (halfway && t == 300) return true;
+        if (!halfway && t == 3300) return true;
+#endif
         if (halfway) return t == 748 || t == 3159;
-        // Both scales, from the opening charge through the last moonlit counterattack.
+        // From the opening charge through the last moonlit counterattack.
         return t == 0 || t == 145 || t == 160 || t == 300 || t == 600 || t == 748 || t == 900 ||
                t == 1650 || t == 1950 || t == 2540 || t == 3100 || t == 3159 || t == 3445 || t == 3600;
     }
@@ -761,16 +779,17 @@ static struct rusage_info_v4 footprint(void) {
 static void finish_proof(uint64_t end) {
     if (!active_samples) die(@"no active memory samples");
     struct rusage_info_v4 usage = footprint();
-    NSArray *names = @[@"play", @"draw", @"commit"];
+    NSArray *names = @[@"play", @"draw", @"commit", @"interval", @"work"];
     NSMutableDictionary *steps = [NSMutableDictionary new];
-    for (unsigned i = PLAY; i < STAGES; i++) steps[names[i - PLAY]] = distribution(i);
+    for (unsigned i = PLAY; i < (realtime ? STAGES : INTERVAL); i++) steps[names[i - PLAY]] = distribution(i);
     size_t allocated = 0;
     for (unsigned i = 0; i < surface_count; i++) allocated += IOSurfaceGetAllocSize(surfaces[i]);
     NSMutableArray *counts = [NSMutableArray new];
     for (unsigned i = 0; i < SURFACES; i++) [counts addObject:@(pool_frames[i])];
     NSDictionary *receipt = @{
         @"seed": @(state[1]), @"ticks": @(state[TICK]),
-        @"captured_ticks": captured_ticks,
+        @"captured_ticks": captured_ticks ?: @[],
+        @"clock": realtime ? @"display_timestamps" : @"one_frame_per_refresh",
         @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
         @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
         @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
@@ -783,6 +802,16 @@ static void finish_proof(uint64_t end) {
         @"mean_active_footprint_bytes": @(active_bytes / active_samples), @"active_samples": @(active_samples),
         @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
     };
+#ifdef SIEGE_GRAND
+    // Exercise the actual file-backed seek after the last capture. Tests
+    // compare every soldier with the earlier frame, before any new order.
+    if (demo && !realtime) {
+        uint32_t before = state[TICK];
+        must("rewind", input(REWIND, (Spot){0, 0}));
+        if (state[TICK] + 300 != before) die(@"rewound to the wrong tick");
+        save([proof stringByAppendingPathComponent:@"rewound.bin"], state, sizeof state);
+    }
+#endif
     if (!full_battle) write_proof(receipt);
 
     // Measure a settled victory screen separately, after the timed run.
@@ -794,9 +823,44 @@ static void finish_proof(uint64_t end) {
             picture.contents != (__bridge id)surfaces[0]) die(@"the result did not retain just its last picture");
         NSMutableDictionary *result = [receipt mutableCopy];
         result[@"idle_surface_bytes"] = @(IOSurfaceGetAllocSize(surfaces[0]));
-        result[@"idle_physical_footprint_bytes"] = @(footprint().ri_phys_footprint);
+        struct rusage_info_v4 final = footprint();
+        result[@"idle_physical_footprint_bytes"] = @(final.ri_phys_footprint);
+        result[@"peak_physical_footprint_bytes"] = @(final.ri_lifetime_max_phys_footprint);
         write_proof(result);
     }];
+}
+
+// Observe the ordinary display-link scheduler, including missed deadlines
+// and catch-up ticks. Never ask it to retry an elapsed half step. Measure
+// commit-to-commit intervals separately from the work inside the callback.
+static void observe(uint64_t start, bool requested, bool committed) {
+    static uint64_t previous;
+    static unsigned last_slot;
+    proof_refreshes++;
+    if (!committed) {
+        if (requested) proof_retries++;
+        return;
+    }
+    uint64_t end = uptime();
+    unsigned slot = state[TICK] * 2 + halfway;
+    if (!proof_frames) {
+        if (slot != 0) die(@"missed the opening frame");
+        first_picture = proof_start = end;
+    } else {
+        if (slot <= last_slot) die(@"duplicate or out-of-order presentation");
+        sample(INTERVAL, end - previous);
+    }
+    sample(WORK, end - start);
+    if (slot >= active_samples * 120 + 60) {
+        active_bytes += footprint().ri_phys_footprint;
+        active_samples++;
+    }
+    proof_frames++;
+    pool_frames[surface_count - 1]++;
+    previous = end;
+    last_slot = slot;
+    if (state[TICK] == 3600) return finish_proof(end);
+    if (!fighting()) die(@"the demonstration stopped early");
 }
 
 static void prove(void) {
@@ -864,7 +928,8 @@ static void prove(void) {
 
 static bool parse_arguments(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
-        full_battle = !strcmp(argv[i], "--proof-agent");
+        realtime = !strcmp(argv[i], "--proof-realtime");
+        full_battle = realtime || !strcmp(argv[i], "--proof-agent");
         if (!full_battle && strcmp(argv[i], "--proof")) continue;
         NSString *folder = i + 1 < argc ? @(argv[i + 1]) : nil;
         NSArray *files = folder.length ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil] : nil;
@@ -908,6 +973,9 @@ static bool read_launch(int argc, char **argv) {
         [data getBytes:tape length:data.length];
         tape_words = data.length / sizeof *tape;
     }
+#ifdef SIEGE_PROOF
+    if (realtime && (!demo || !smooth)) return false;
+#endif
     return !tape_words || (!demo && !seeded);
 }
 

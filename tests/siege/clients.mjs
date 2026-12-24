@@ -7,6 +7,7 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/siege/build.mjs"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 const hash = bytes => createHash("sha256").update(bytes).digest("hex")
 const require = createRequire(import.meta.url)
@@ -64,13 +65,15 @@ export function macFrames(folder, samples = [0, 60, 300]) {
     const base = join(folder, "frame-" + tick)
     const state = readFileSync(base + ".bin")
     const pixels = readFileSync(base + ".rgba")
-    const legion = state.readUInt32LE(0) === 2
-    assert.equal(state.length, legion ? 131072 : 65536)
+    const version = state.readUInt32LE(0)
+    const legion = version > 1
+    const { count, words, version: expected } = roster(version === 3 ? "grand" : legion)
+    assert.equal(version, expected)
+    assert.equal(state.length, words * 4)
     assert.equal(state.readUInt32LE(8), Math.floor(tick))
     assert.equal(pixels.length, 1536 * 864 * 4)
     const units = new Set()
     if (!tick) {
-      const count = legion ? 10000 : 1000
       for (let i = 0; i < count; ++i) {
         const u = (128 + i * (legion ? 3 : 12)) * 4
         const p = state.readUInt32LE(u)

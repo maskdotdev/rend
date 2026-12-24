@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { spawnSync } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { roster } from "../../tools/siege/rosters.mjs"
 
 export function checkSweeps(cli, folder, helper, legion) {
   const path = join(folder, "hardest.json")
@@ -43,7 +44,7 @@ export function checkSweeps(cli, folder, helper, legion) {
   const before = readFileSync(path)
   for (const invalid of [["--jobs", 0], ["--trials", 100001], ["--ticks", 0], ["--seed", 0xffffffff, "--trials", 2],
     ["--cast", "0:fire:500:400"], ["--save", path]]) {
-    const child = spawnSync("./rend", ["siege", ...(legion ? ["--legion"] : []), "sweep", ...invalid], { encoding: "utf8" })
+    const child = spawnSync("./rend", ["siege", ...(legion ? ["--" + roster(legion).folder] : []), "sweep", ...invalid], { encoding: "utf8" })
     assert.equal(child.status, 2, invalid.join(" "))
     assert.equal(JSON.parse(child.stdout).ok, false)
   }
