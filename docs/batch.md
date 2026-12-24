@@ -198,7 +198,7 @@ The second group used the scripts fixed before testing. To repeat it, generate d
 
 ## What we took from PufferLib
 
-[PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1110-L1134) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
+[PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1162-L1198) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
 
 We use a queue because some orders end a battle earlier than others. A worker takes the next available option, restores the common checkpoint and writes the answer to the original index. There is no global wait between ticks or between small groups of alternatives. This keeps ties deterministic even if the last choice finishes first.
 
