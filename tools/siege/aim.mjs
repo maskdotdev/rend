@@ -6,8 +6,9 @@
 const columns = 42, rows = 18, left = 196, top = 160
 const shift = 5, step = 1 << shift, right = (columns - 1) * step
 // A fighter in reach of the grid is at most 150 px outside it, so its range ends
-// at most 300 px outside. These spare columns take both ends without clamping.
-const pad = 10, width = 64
+// at most 300 px outside. Pad for nine extra rows on each side and
+// room for both range ends, including the cell just past the right end.
+const pad = 10, width = 64, margin = 9
 // Half the width of the circle at each dy from -radius to radius.
 const reach = radius => Int16Array.from({ length: 2 * radius + 1 },
   (_, i) => Math.floor(Math.sqrt(radius * radius - (i - radius) ** 2)))
@@ -15,11 +16,18 @@ const reach = radius => Int16Array.from({ length: 2 * radius + 1 },
 const rally = reach(150), fire = reach(105)
 const sector = x => x < 420 ? 0 : x < 960 ? 1 : 2
 
-// One scratch area per session, 22.5 KiB. Float64 holds the integer sums exactly,
+// One scratch area per session, 27 KiB. Float64 holds the integer sums exactly,
 // since a large crowd's sum of x² exceeds 32 bits.
 export function makeSurvey(layout, start) {
-  const cells = new Int32Array(rows * width)
+  const cells = new Int32Array((rows + 2 * margin) * width)
   const sums = new Float64Array(rows * width * 2)
+
+  // Mark the inclusive interval ceil((x - h) / step) .. floor((x + h) / step).
+  // The caller has already added the padding and step - 1 to x.
+  function mark(row, from, h) {
+    cells[row + ((from - h) >> shift)]++
+    cells[row + ((from + 1 + h) >> shift)]--
+  }
 
   // Count each range with two integer writes. If the range is empty
   // the two cancel. Keep the distance work out of this inner loop.
@@ -32,16 +40,26 @@ export function makeSurvey(layout, start) {
       if (!layout.hp(s, u)) continue
       ++living
       const x = layout.x(s, u) - left, y = layout.y(s, u) - top
-      if (x < -radius || x > right + radius) continue
-      const y0 = Math.max(0, (y - radius + step - 1) >> shift)
-      const y1 = Math.min(rows - 1, (y + radius) >> shift)
+      if (x < -radius || x > right + radius || y < -radius || y > (rows - 1) * step + radius) continue
+      const firstRow = (y - radius + step - 1) >> shift
+      const row = (firstRow + margin) * width
       const from = x + pad * step + step - 1
-      const last = y1 * width
-      for (let row = y0 * width, r = y + radius - y0 * step; row <= last; row += width, r -= step) {
-        // ceil((x - h) / step) through floor((x + h) / step), inclusive.
-        const h = span[r]
-        cells[row + ((from - h) >> shift)]++
-        cells[row + ((from + 1 + h) >> shift)]--
+      // r measures the remaining distance from this row to the bottom
+      // of the circle. At 32 px spacing, a 210 px diameter covers 6 or
+      // 7 rows. A 300 px diameter covers 9 or 10. Unrolling these short
+      // runs removes a loop branch per row per living fighter.
+      const r = y + radius - firstRow * step
+      mark(row, from, span[r])
+      mark(row + width, from, span[r - step])
+      mark(row + 2 * width, from, span[r - 2 * step])
+      mark(row + 3 * width, from, span[r - 3 * step])
+      mark(row + 4 * width, from, span[r - 4 * step])
+      mark(row + 5 * width, from, span[r - 5 * step])
+      if (r >= 6 * step) mark(row + 6 * width, from, span[r - 6 * step])
+      if (span === rally) {
+        mark(row + 7 * width, from, span[r - 7 * step])
+        mark(row + 8 * width, from, span[r - 8 * step])
+        if (r >= 9 * step) mark(row + 9 * width, from, span[r - 9 * step])
       }
     }
     return living
@@ -79,7 +97,7 @@ export function makeSurvey(layout, start) {
     const tied = [-1, -1, -1] // the last row that equals each sector's best
     for (let j = 0; j < rows; ++j) {
       let n = 0
-      for (let c = 0, k = j * width; c < pad + columns; ++c, ++k) {
+      for (let c = 0, k = (j + margin) * width; c < pad + columns; ++c, ++k) {
         n += cells[k]
         cells[k] = n // the tie-break reads the counts back
         if (c < pad || n === 0) continue
@@ -109,7 +127,7 @@ export function makeSurvey(layout, start) {
           squares += sums[2 * k + 1]
           if (c < pad) continue
           const px = (c - pad) * step, x = left + px
-          const part = sector(x), winner = best[part], n = cells[k]
+          const part = sector(x), winner = best[part], n = cells[k + margin * width]
           if (tied[part] < 0 || n !== winner[2]) continue
           // Sum of (x - px)² + dy² for the fighters in range.
           const distance = squares - px * (2 * sumX - px * n)

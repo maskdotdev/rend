@@ -90,3 +90,20 @@ test("padded aim rows handle both edges, empty ranges and off-field troops", () 
     assert.deepEqual(result.crowds, { guards: reference(guards, 150), beasts: reference(beasts, 105) })
   }
 })
+
+test("every pixel offset within an aim cell preserves both circle sizes", () => {
+  const run = makeSurvey({ ...layout, count: 6, guards: 3 }, 0)
+  for (let y = 0; y < 32; y++) for (let x = 0; x < 32; x++) {
+    const rank = [[180 + x, 144 + y, 1], [740 + x, 352 + y, 1], [1479 + x, 683 + y, 1]]
+    const result = run([...rank, ...rank])
+    assert.deepEqual(result.crowds, { guards: reference(rank, 150), beasts: reference(rank, 105) })
+  }
+})
+
+test("a sector with 60,000 coincident invaders breaks score ties exactly", () => {
+  const run = makeSurvey({ ...layout, count: 100000, guards: 40000 }, 0)
+  const army = Array(100000).fill([1508, 704, 1])
+  const { living, crowds } = run(army)
+  assert.deepEqual(living, { guards: 40000, beasts: 60000 })
+  assert.deepEqual(crowds, { guards: [[1508, 704, 40000]], beasts: [[1508, 704, 60000]] })
+})
