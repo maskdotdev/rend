@@ -1,5 +1,5 @@
 // One warm siege for an agent. Each line in is a JSON request, each line out is its JSON reply.
-// The clock moves only on `advance`. A fork is one copy of the game's 64 KiB, with no replay.
+// The clock moves only on `advance`. A fork copies the 64 or 128 KiB session once, with no replay.
 //
 //   {"op":"observe"}                              add "fighters":true for all fighters
 //   {"op":"reset","seed":1234}                    a new siege, marks stay
@@ -17,11 +17,12 @@
 // A failure is {"ok":false,"message":...} and leaves the siege as it was.
 import { once } from "node:events"
 import { readFile } from "node:fs/promises"
+import { makeSurvey } from "./aim.mjs"
 import { saveSession } from "./search.mjs"
 
 // From examples/siege/src/layout.blood, control.blood and battle.blood.
 const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16, Casts = 23
-const Fighters = 128, rallyRadius = 150, fireRadius = 105
+const Fighters = 128
 // Decode either Blood layout without inflating the roster for ordinary observations.
 const small = { words: 16384, stride: 12, guards: 400, count: 1000,
   hp: (s, u) => s[u + 2], role: (s, u) => s[u + 3], x: (s, u) => s[u] >>> 8, y: (s, u) => s[u + 1] >>> 8 }
@@ -60,40 +61,6 @@ function parse(line) {
   return request
 }
 
-// Each living fighter contributes only to aim points within a spell's radius. Compute the
-// same score as scanning every fighter at every point, in fighter ID order to preserve ties.
-const columns = 42, rows = 18, step = 32, left = 196, top = 160
-function survey(s, layout, first, end, radius, weights) {
-  weights.fill(0)
-  let living = 0
-  const r2 = radius * radius
-  for (let id = first; id < end; id++) {
-    const u = Fighters + id * layout.stride
-    if (!layout.hp(s, u)) continue
-    ++living
-    const x = layout.x(s, u) - left, y = layout.y(s, u) - top
-    const x0 = Math.max(0, Math.ceil((x - radius) / step))
-    const x1 = Math.min(columns - 1, Math.floor((x + radius) / step))
-    const y0 = Math.max(0, Math.ceil((y - radius) / step))
-    const y1 = Math.min(rows - 1, Math.floor((y + radius) / step))
-    for (let j = y0; j <= y1; ++j) {
-      const dy2 = (y - j * step) ** 2
-      for (let i = x0; i <= x1; ++i) {
-        const d2 = (x - i * step) ** 2 + dy2
-        // One point per fighter, with a fraction to favor the better centered circle on ties.
-        if (d2 <= r2) weights[j * columns + i] += 1 + (1 - d2 / r2) / 1000
-      }
-    }
-  }
-  const best = [[0, 0, 0], [0, 0, 0], [0, 0, 0]]
-  for (let i = 0; i < weights.length; i++) {
-    const x = left + (i % columns) * step
-    const part = x < 420 ? 0 : x < 960 ? 1 : 2
-    if (weights[i] > best[part][2]) best[part] = [x, top + Math.floor(i / columns) * step, weights[i]]
-  }
-  return { living, crowds: best.filter(([, , w]) => w).map(([x, y, w]) => [x, y, Math.floor(w)]) }
-}
-
 const accept = (status) => { if (status !== 1) throw new Error("the game refused it") }
 const score = (s) => ({ verdict: verdicts[s[Phase]], tick: s[Tick], gate: s[Gate], kills: s[Kills], losses: s[Losses] })
 
@@ -104,14 +71,11 @@ function roster(s, layout) {
   })
 }
 
-function describe(s, layout, weights) {
-  const guards = survey(s, layout, 0, layout.guards, rallyRadius, weights)
-  const beasts = survey(s, layout, layout.guards, layout.count, fireRadius, weights)
+function describe(s, survey) {
   return {
     seed: s[Seed], ...score(s), casts: s[Casts],
     cooldowns: Object.fromEntries(spells.map((spell, i) => [spell, s[Cooldowns + i]])),
-    living: { guards: guards.living, beasts: beasts.living },
-    crowds: { guards: guards.crowds, beasts: beasts.crowds },
+    ...survey(s),
   }
 }
 
@@ -128,7 +92,7 @@ export async function serve(wasmPath, agentPath, legion = false) {
   const Words = layout.words
   const module = await WebAssembly.compile(await readFile(wasmPath))
   const marks = new Map()
-  const weights = new Float64Array(columns * rows)
+  const survey = makeSurvey(layout, Fighters)
   const backup = new Uint32Array(Words)
   let game, address, summary
   // The memory can grow and detach older views, so take a new one for each use.
@@ -180,7 +144,7 @@ export async function serve(wasmPath, agentPath, legion = false) {
       if (changing) backup.set(state())
       const result = run[op](request)
       if (changing) summary = undefined
-      summary ??= describe(state(), layout, weights)
+      summary ??= describe(state(), survey)
       answer = { ok: true, op, ...result, ...summary }
       if (request.fighters) answer.fighters = roster(state(), layout)
     } catch (error) {

@@ -36,6 +36,7 @@ const wasm = files.wasm ?? join(out, "siege.wasm")
 if (!values.live || values.full) {
   run("./rend", ["blood", "test", "examples/siege", "--release", "--guard", "--format=compact"])
   run(process.execPath, ["tests/siege/pack.mjs"])
+  run(process.execPath, ["tests/siege/aim.mjs"])
   run(process.execPath, ["tests/siege/web-host.mjs", wasm])
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
