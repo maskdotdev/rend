@@ -97,10 +97,21 @@ export async function browserProof(name, file, folder, reference, playback, full
     p.on("pageerror", error => errors.push(error.message))
     p.on("request", request => { if (request.url().startsWith("http")) requests.push(request.url()) })
     await p.addInitScript(driveClock)
+    // Wasm memory can only grow. Check each game before navigating
+    // away, including the half-tick renderer and replay cache.
+    const linearBytes = () => p.evaluate(() => window.battle().buffer.byteLength)
+    let initial = 0, largest = 0
+    const checkMemory = async () => {
+      if (initial) assert.equal(await linearBytes(), initial, "Wasm memory grew during play")
+    }
     const open = async path => {
+      await checkMemory()
       await p.goto(pathToFileURL(path).href)
       await p.waitForFunction(() => document.querySelector("#message").hidden, null, { polling: 25, timeout: 15000 })
         .catch(async error => { throw new Error(await p.locator("#message").innerText() + " " + errors + error.message) })
+      initial = await linearBytes()
+      largest = Math.max(largest, initial)
+      assert.ok(initial > 0 && initial < 10 * 1024 ** 2, "Wasm exceeded the 10 MiB linear memory budget")
     }
     await open(file)
 
@@ -318,9 +329,11 @@ export async function browserProof(name, file, folder, reference, playback, full
     }
     assert.deepEqual(errors, [])
     assert.deepEqual(requests, [])
+    await checkMemory()
     await p.close()
     const rate = await cadence(browser, file, folder)
-    return { name, version: browser.version(), frames, replay, agent, campaign, tour, branch: handoff[2], rate }
+    return { name, version: browser.version(), frames, replay, agent, campaign, tour, branch: handoff[2],
+      wasm_linear_bytes: largest, rate }
   } finally {
     await browser.close()
   }

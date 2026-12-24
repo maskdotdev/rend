@@ -128,3 +128,5 @@ The commands print a private folder containing `summary.json`, `search.json`, st
 For Legions, both the signed Mac bundle and the standalone web page must fit under 1.5 MiB each. Both battle sizes have a 48 MiB peak Mac process budget. After the final frame, the full check waits 1.5 seconds outside the timed run. It verifies that the display clock has stopped, the last picture is still visible, only one surface remains and the Mac process is below 24 MiB.
 
 The Mac proof records the mean physical footprint from one sample in the middle of each simulated second and a separate high-water mark from macOS. The five counts in `frames_by_pool_size` show how many frames had one through five allocated surfaces. The last pool size alone can hide temporary allocations.
+
+Each browser check caps the game's WebAssembly linear memory at 10 MiB and verifies that it never grows after the first picture. This includes the stack, one RGBA image, packed art, the live battle and all eleven rewind slots. Browser code, compiled machine code, canvas backing stores and compositing use separate memory. The browser process and the Mac process cannot be compared using this number.
