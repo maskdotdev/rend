@@ -10,6 +10,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege web [--seed N]        Open the offline browser game
   ./rend siege demo [--target native|web] [--seed N]   Watch 10,000 fighters and take command
   ./rend siege drill [FILE] [--gate] [--save PAGE]    Play one spell from an unfinished Legions recording
+  ./rend siege showcase [--save FILE.html|FILE.zip]   Play every Legions mode in one offline page
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -33,7 +34,8 @@ H hides or shows the controls. Clicking with them hidden just brings them back.
 L toggles terrain lighting. Both H and L let the demo keep directing the camera.
 Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.
 Drill starts at 1 HP by default. Use --gate to zoom in on a custom case.
-With --save it writes a new offline HTML page and prints JSON without opening a window.
+With --save, drill and showcase write a new file and print JSON without opening a window.
+The smaller showcase ZIP needs Python 3 with zopfli at build time.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
@@ -48,23 +50,33 @@ const defaults = process.platform === "darwin" ? "both" : "web"
 if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
-const legion = selected || demo || command === "drill"
+const preview = command === "drill" || command === "showcase"
+const legion = selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
 const headless = ["playtest", "search", "sweep", "replay", "session"].includes(command) ||
-  (command === "drill" && args.some(arg => arg === "--save" || arg.startsWith("--save=")))
+  (preview && args.some(arg => arg === "--save" || arg.startsWith("--save=")))
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
     console.log(help)
-  } else if (command === "drill") {
-    const { positionals, values } = parseArgs({
-      args, allowPositionals: true, options: { save: { type: "string" }, gate: { type: "boolean" } },
-    })
+  } else if (preview) {
+    const drill = command === "drill"
+    const options = { save: { type: "string" }, ...(drill && { gate: { type: "boolean" } }) }
+    const { positionals, values } = parseArgs({ args, allowPositionals: drill, options })
     if (positionals.length > 1) throw new Error("Usage: ./rend siege drill [FILE] [--gate] [--save PAGE]")
-    const example = positionals.length === 0
+    if (!drill && values.save !== undefined && !/\.(html|zip)$/i.test(values.save))
+      throw new Error("Use --save FILE.html or --save FILE.zip")
     const { agent, wasm } = await build("session")
-    const tape = drillTape(agent, example ? join(root, "examples/siege/cases/last-stand.json") : positionals[0])
-    await build("web")
-    const file = drillPage(wasm, tape, { gate: example || !!values.gate, save: values.save })
+    let file
+    if (drill) {
+      const example = positionals.length === 0
+      const tape = drillTape(agent, example ? join(root, "examples/siege/cases/last-stand.json") : positionals[0])
+      await build("web")
+      file = drillPage(wasm, tape, { gate: example || !!values.gate, save: values.save })
+    } else {
+      const { showcase } = await import("./showcase.mjs")
+      await build("web")
+      file = showcase(wasm, agent, values.save)
+    }
     if (values.save !== undefined) console.log(JSON.stringify({ ok: true, file }))
     else run(process.platform === "darwin" ? "open" : "xdg-open", [file])
   } else if (command === "session") {

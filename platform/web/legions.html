@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c0f16">
+<link rel="icon" href="data:,">
+<title>Emberfall · Legions</title>
+<style>
+  * { box-sizing:border-box }
+  :root { color-scheme:dark; --cream:#fff1d5; --gold:#e8bc79; --pale:#bdb9b2; --line:#504334; --bar:64px; --strip:46px;
+    --book:"Iowan Old Style","Baskerville","Palatino Linotype",Georgia,serif }
+  body { margin:0; color:var(--cream); background:#0c0f16; -webkit-font-smoothing:antialiased;
+    font:500 15px/1.35 "Avenir Next","Segoe UI",sans-serif }
+  [hidden] { display:none!important }
+  a,button { font:inherit; color:inherit; text-decoration:none; border:0; padding:0; background:none; cursor:pointer }
+  :focus-visible { outline:2px solid var(--gold); outline-offset:3px }
+  a:hover,button:hover { color:#fff }
+  #bar,#keys,.links,.mark,.actions,#bar button,#keys button,.close { display:flex; align-items:center }
+  #bar { position:relative; height:var(--bar); width:100%; justify-content:space-between; padding-inline:max(3vw,env(safe-area-inset-left));
+    color:var(--pale); border-bottom:1px solid #38302a; background:#10131b; z-index:1 }
+  .mark { gap:12px; color:var(--cream); font:26px/1 var(--book); letter-spacing:-.03em }
+  .mark span,.caption,#match { font:600 10px/1.4 "Avenir Next","Segoe UI",sans-serif; letter-spacing:.19em; text-transform:uppercase; color:var(--gold) }
+  .mark span { padding:3px 0 0 12px; border-left:1px solid #786348 }
+  .links { position:absolute; left:50%; transform:translateX(-50%); gap:clamp(20px,2.5vw,48px); height:100%; white-space:nowrap }
+  .links>* { color:#c2c1c4; display:flex; height:100%; align-items:center; justify-content:center; position:relative; font-weight:600 }
+  #bar button { gap:8px; padding:0; font-size:inherit }
+  #library:after { content:""; width:6px; height:6px; border-right:1.5px solid; border-bottom:1.5px solid; transform:translateY(-2px) rotate(45deg) }
+  .links [aria-current] { color:var(--gold) }
+  .links [aria-current]:before { content:""; position:absolute; width:100%; bottom:0; left:0; border-bottom:3px solid var(--gold) }
+  .actions { gap:26px }
+  .actions button { min-height:38px; min-width:28px; justify-content:center }
+  .actions svg { width:19px; height:19px; stroke:currentColor; stroke-width:1.6; fill:none }
+  #arena { display:grid; justify-items:center; align-content:center; min-height:calc(100vh - var(--bar)); min-height:calc(100dvh - var(--bar)) }
+  #screen { width:min(100vw,calc((100vh - var(--bar) - var(--strip)) * 16 / 9));
+    width:min(100vw,calc((100dvh - var(--bar) - var(--strip)) * 16 / 9)); user-select:none }
+  #battle { display:block; width:100%; height:auto; aspect-ratio:16 / 9; touch-action:none; outline:none }
+  #screen:fullscreen { display:grid; place-items:center; padding:0; background:#030507 }
+  #screen:fullscreen #battle { width:min(100vw,177.777778vh); width:min(100vw,177.777778dvh) }
+  #screen:fullscreen :is(#keys,.touch,#match) { display:none }
+  #keys { width:100%; min-height:var(--strip); justify-content:center; gap:clamp(14px,2vw,38px); color:#bebfc5; font-size:13px }
+  #match { margin-right:auto; padding-left:12px; letter-spacing:.1em }
+  #keys button { gap:7px; min-height:38px }
+  #keys button[data-key=f] { padding-right:12px }
+  #keys button:disabled { cursor:default; opacity:.52 }
+  #keys [aria-pressed=true] { color:var(--gold) }
+  #keys [aria-pressed=true] kbd { background:#322717; border-color:#ac8549 }
+  .touch,#keys .touch { display:none }
+  #keys kbd { font:500 12px/1.55 Menlo,monospace; min-width:21px; padding-inline:4px; color:#dcc99f; border:1px solid #514942; border-radius:3px }
+  #message { position:fixed; inset:50% auto auto 50%; transform:translate(-50%,-50%); background:#0c0f16; color:var(--cream); padding:24px; max-width:38rem; text-align:center }
+  dialog { width:min(92vw,555px); padding:clamp(20px,4vw,38px); background:#121620; color:var(--cream);
+    border:1px solid #79603a; border-top:2px solid var(--gold); box-shadow:0 14px 80px #0009 }
+  dialog::backdrop { background:#060810c9 }
+  dialog h2 { margin:8px 0 18px; font:normal clamp(30px,5vw,40px)/1 var(--book); letter-spacing:-.02em }
+  .notes { font-size:14px; color:#bdc1cb; text-wrap:pretty; margin-bottom:20px }
+  .close { position:absolute; top:12px; right:12px; width:36px; height:36px; justify-content:center; font:25px/1.1 system-ui; color:var(--pale) }
+  .list { display:grid; margin:12px 0 }
+  .list a,.list>div { display:grid; gap:6px 14px; grid-template-columns:1fr auto; align-items:center; padding-block:15px; border-top:1px solid #373641; font-weight:600 }
+  .list a:hover { color:var(--gold) }
+  .list i { color:#96e4ea; font-style:normal; font-variant-numeric:tabular-nums }
+  .list span { font-weight:500; font-size:14px; color:#c5c4cd }
+  .list b { color:var(--gold); font-weight:600 }
+  #library-dialog .list~.caption { margin-top:24px }
+  body.spell nav button { white-space:nowrap }
+  body.spell #bar button { font-weight:600 }
+  #bar #help { font-weight:500 }
+  #guide .list { gap:0 }
+  #guide .list>div { padding-block:10px }
+  #guide .list span { text-align:right }
+  .spell #arena,.spell .actions { display:none }
+  body.spell { display:block }
+  body.spell main { padding-top:16px; width:min(94vw,max(60vw,calc((100svh - 350px) * 1536 / 620)),1536px) }
+  body.spell .eyebrow { display:none }
+  #bar .links [aria-current]:hover { color:var(--cream) }
+  @media(max-width:1010px) {
+    :root { --bar:52px; --strip:42px }
+    .mark span,.actions span,#keys kbd { display:none }
+    .links { gap:22px }
+    #bar button,.links { font-size:14px }
+    .actions { gap:12px }
+    #keys { font-size:13px }
+  }
+  @media(max-width:760px) {
+    .mark { display:none }
+    .links { position:static; transform:none; gap:4vw }
+    .actions { gap:6px }
+    .actions button { min-width:26px }
+    .actions svg { width:17px }
+    #match { font-size:9px }
+    #keys { gap:3vw }
+    #bar button,.links { font-size:13px }
+    body.spell main { width:100vw }
+  }
+  @media(max-width:760px) and (orientation:portrait) {
+    #screen { display:flex; flex-direction:column; align-items:center; padding-block:14px }
+    #match { order:-2; margin:0 auto; text-align:center; padding:0; font-size:11px; margin-bottom:10px; letter-spacing:.14em }
+    #metrics { width:100%; max-width:480px; display:flex; align-items:center; justify-content:space-between; padding:0 5vw 13px; font-size:12px; color:var(--pale) }
+    #metrics b { font:22px/1.15 var(--book); color:var(--cream); font-variant-numeric:tabular-nums }
+    #metrics #gate { color:#9fe4e8 }
+    #keys,.spells { display:grid; width:94%; max-width:500px; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; padding:0 }
+    #keys button,#keys .touch { display:flex; justify-content:center; align-items:center; min-height:41px; border-bottom:1px solid #2a2e36; font-size:14px }
+    #keys button[data-key=f] { padding:0 }
+    #keys button[data-key=p] { background:#edc585; font-weight:600; color:#21190e; border:0 }
+    .spells button { display:grid; place-items:center; gap:5px; padding:11px 0; line-height:1.15; min-height:60px; font-weight:600; color:var(--cream);
+      background:linear-gradient(130deg,var(--ink),#151822 90%); border:1px solid #444959 }
+    .spells span { font-size:12px; font-weight:500; color:var(--tone) }
+    .spells [aria-pressed=true] { border-color:var(--gold); box-shadow:inset 0 0 0 2px #18171d,inset 0 0 0 3px #997543 }
+    #tip { display:block; text-wrap:balance; font-size:13px; text-align:center; color:var(--pale); padding:12px 4vw; min-height:52px; align-content:center }
+    .spells { margin-bottom:14px }
+    #keys { border-top:1px solid #3c3b45 }
+  }
+  @media(max-width:580px) and (orientation:portrait) {
+    :root { --bar:98px }
+    #bar { align-content:space-between; flex-wrap:wrap; padding:6px 4vw 0 }
+    .mark { display:flex; font-size:23px }
+    .mark span { display:block; font-size:9px }
+    .actions { gap:14px }
+    .links { width:100%; order:3; justify-content:space-between; gap:0; height:44px }
+    #bar button,.links { font-size:14px }
+    body.spell.gate #field { height:clamp(210px,calc(100svh - 450px),83vw) }
+    body.spell main { padding-top:9px }
+  }
+  @media(max-height:550px) and (orientation:landscape) {
+    :root { --bar:39px; --strip:0px }
+    #keys,.mark span { display:none }
+    #bar { padding-inline:max(18px,env(safe-area-inset-left)) }
+    .mark { font-size:22px }
+    .links { gap:3vw }
+    body.spell main { width:min(98vw,calc((100svh - 178px) * 1536 / 620)); padding:4px 0 }
+    body.spell header { margin:0 0 5px }
+  }
+  @media(max-height:670px) and (orientation:portrait) {
+    :root { --bar:49px }
+    #bar { padding:3px 4vw 0 }
+    .mark,.actions { display:none }
+    .links { height:46px }
+    #screen { padding:8px 0 }
+    #match { margin:0 auto 6px; font-size:10px }
+    #metrics { padding-bottom:7px }
+    #metrics b { font-size:18px }
+    #tip { min-height:38px; padding:6px 4vw }
+    .spells { margin-bottom:8px }
+    .spells button { min-height:50px; padding:7px 0; font-size:14px }
+    .spells span { font-size:11px }
+    #keys button,#keys .touch { min-height:36px; font-size:13px }
+    body.spell.gate #field { height:clamp(184px,calc(100svh - 386px),83vw); min-height:184px }
+  }
+  @media(max-width:380px) {
+    #bar button,.links { font-size:12px }
+    #keys { font-size:12px }
+  }
+</style>
+<body>
+<div id="bar">
+  <div class="mark">Emberfall <span>Legions</span></div>
+  <div class="links" role="navigation" aria-label="Battle modes">
+    <a href="#watch">Watch</a>
+    <a href="#play">Play</a>
+    <a href="#spell">One last spell</a>
+    <button id="library" aria-haspopup="dialog">Replays</button>
+  </div>
+  <div class="actions">
+    <button id="help" aria-label="Controls" aria-haspopup="dialog" title="Controls (?)">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8.4"/><path d="M7.3 7.4a2.7 2.7 0 1 1 4.1 2.3Q10 10.5 10 12M10 13.5V15"/></svg>
+      <span>Controls</span>
+    </button>
+    <button id="expand" aria-label="Full screen" title="Full screen">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 8V2H8M12 2H18V8M18 12V18H12M8 18H2V12"/></svg>
+    </button>
+  </div>
+</div>
+<div id="arena">
+  <div id="screen">
+    <div class="touch" id="metrics">
+      <div>Gate &nbsp; <b id="gate"></b></div>
+      <div>Time &nbsp; <b id="left"></b></div>
+      <div>Slain &nbsp; <b id="slain"></b></div>
+    </div>
+    <canvas id="battle" width="1536" height="864" tabindex="0" data-legion aria-label="Emberfall Legions. Press Space to start or pause. Press ? for controls."></canvas>
+    <div id="tip" class="touch"></div>
+    <div class="touch spells" role="group" aria-label="Choose a spell">
+      <button data-key="1" style="--tone:#9fe7b5;--ink:#183a34">Rally<span>Heal allies</span></button>
+      <button data-key="2" style="--tone:#ffa573;--ink:#47281f">Firestorm<span>Break armor</span></button>
+      <button data-key="3" style="--tone:#99dffe;--ink:#173655">Frost<span>Freeze foes</span></button>
+    </div>
+    <div id="keys">
+      <div id="match"></div>
+      <button data-key="p"><kbd>Space</kbd><span>Start</span></button>
+      <button data-key="z" class="touch">Rewind 5s</button>
+      <button data-key="a" class="touch">Agent</button>
+      <button data-key="v"><kbd>V</kbd>Zoom</button>
+      <button data-key="t"><kbd>T</kbd>Track</button>
+      <button data-key="r" class="touch">Restart</button>
+      <button data-key="l"><kbd>L</kbd>Lighting</button>
+      <button data-key="h"><kbd>H</kbd>Interface</button>
+      <button data-key="f"><kbd>F</kbd>Smooth</button>
+    </div>
+  </div>
+  <div id="message" role="status">Preparing Emberfall…</div>
+</div>
+<dialog id="library-dialog" aria-labelledby="replays">
+  <button class="close" aria-label="Close replays">×</button>
+  <div class="caption">Emberfall &nbsp; / &nbsp; Replays</div>
+  <h2 id="replays">Two ways to hold the gate</h2>
+  <p class="notes">The commander barely survived this battle. A second agent tried different orders. Watch either defense or try it yourself.</p>
+  <div class="caption">Siege 2545 &nbsp; · &nbsp; 26 orders</div>
+  <div class="list">
+    <a href="#commander">The commander <i>304 HP</i></a>
+    <a href="#rescue">The rescue <i>1,000 HP</i></a>
+    <a href="#challenge">Play this siege <b>Your turn &nbsp; →</b></a>
+  </div>
+  <div class="caption">Siege 1234</div>
+  <div class="list"><a href="#flawless">Flawless defense <i>1,000 HP</i></a></div>
+  <div class="notes">Click the clock during a replay to jump ahead. Press A to take command.</div>
+</dialog>
+<dialog id="guide" aria-labelledby="controls">
+  <button class="close" aria-label="Close controls">×</button>
+  <div class="caption">10,000 fighters &nbsp; / &nbsp; One minute</div>
+  <h2 id="controls">Hold the western gate</h2>
+  <p class="notes">You lead the blue army. Pick a spell, then click the field. Freeze a crowd with Frost before you drop Firestorm. Rally heals nearby defenders.</p>
+  <div class="list">
+    <div>Space &nbsp; / &nbsp; .<span>Play or pause &nbsp; / &nbsp; Step one tick</span></div>
+    <div>1, 2, 3<span>Rally, Firestorm, Frost</span></div>
+    <div>A &nbsp; / &nbsp; Z<span>Hand off or take over &nbsp; / &nbsp; Rewind 5s</span></div>
+    <div>V &nbsp; / &nbsp; T<span>Zoom or track under the pointer</span></div>
+    <div>Arrows<span>Move the camera while zoomed</span></div>
+    <div>H &nbsp; / &nbsp; L<span>Toggle the interface or lighting</span></div>
+    <div>F<span>Extra frames on fast displays</span></div>
+    <div>R &nbsp; / &nbsp; D<span>Restart &nbsp; / &nbsp; Replay a finished battle</span></div>
+  </div>
+</dialog>
+<template id="drill">{{drill}}</template>
+<script type="application/octet-stream" id="program">{{wasm}}</script>
+<script type="application/octet-stream" id="art">{{art}}</script>
+<script type="application/octet-stream" id="recording">{{tape}}</script>
+<script>
+{{host}}
+{{challenge}}
+{{controls}}
+startLegions({{codeBytes}}, {{replays}})
+</script>
+</body>
+</html>

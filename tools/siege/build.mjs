@@ -154,7 +154,7 @@ function portable(dir, key, fresh, { out }) {
   return cached
 }
 
-function webParts(name, dir, wasm) {
+export function webParts(name, dir, wasm) {
   const code = readFileSync(wasm)
   return {
     host: text("platform/web/" + name + ".mjs").replace("export ", ""),
@@ -164,21 +164,23 @@ function webParts(name, dir, wasm) {
   }
 }
 
-// This host is only bundled on request. Give agents an exclusive output
-// path and replace the local preview atomically on each interactive run.
-export function drillPage(wasm, tape, { gate, save }) {
-  const { out } = paths(true)
-  const parts = { ...webParts("drill", out, wasm), gate, tape: tape.toString("base64") }
-  const html = text("platform/web/drill.html").replace(/{{(host|wasm|codeBytes|art|tape|gate)}}/g, (_, key) => parts[key])
+// Give agents an exclusive output path and replace local previews atomically.
+export function savePreview(name, data, save) {
   if (save !== undefined) {
-    writeFileSync(save, html, { flag: "wx" })
+    writeFileSync(save, data, { flag: "wx" })
     return save
   }
-  const file = join(out, "Emberfall Drill.html")
+  const file = join(paths(true).out, name)
   const staged = file + "." + process.pid
-  writeFileSync(staged, html)
+  writeFileSync(staged, data)
   renameSync(staged, file)
   return file
+}
+
+export function drillPage(wasm, tape, { gate, save }) {
+  const parts = { ...webParts("drill", paths(true).out, wasm), gate, tape: tape.toString("base64") }
+  const html = text("platform/web/drill.html").replace(/{{(host|wasm|codeBytes|art|tape|gate)}}/g, (_, key) => parts[key])
+  return savePreview("Emberfall Drill.html", html, save)
 }
 
 function buildWeb(dir, wasm, { page, out, legion }) {
