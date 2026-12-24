@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "n
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { gzipSync } from "node:zlib"
+import { gzipSync, inflateSync } from "node:zlib"
 import { demoPage, paths, root } from "../../tools/siege/build.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 import { driveClock, macFrames } from "./clients.mjs"
@@ -70,7 +70,7 @@ async function compareBrowser(name, file, folder, reference, rewound) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const browser = await playwright[name].launch({ headless: true })
   const errors = []
-  mkdirSync(folder)
+  if (folder) mkdirSync(folder)
   try {
     const page = await browser.newPage({ viewport: { width: 1536, height: 864 } })
     page.on("pageerror", error => errors.push(error.message))
@@ -78,6 +78,7 @@ async function compareBrowser(name, file, folder, reference, rewound) {
     await page.addInitScript(driveClock)
     await page.goto(pathToFileURL(file).href)
     await page.waitForFunction(() => window.battle && window.battle()[22] === 1, null, { polling: 25, timeout: 15000 })
+    assert.match(await page.title(), /Grand Siege · Smooth$/)
     const linear = await page.evaluate(() => window.battle().buffer.byteLength)
     assert.ok(linear > bytes && linear < 24 * MiB)
     let previous = 0
@@ -91,7 +92,7 @@ async function compareBrowser(name, file, folder, reference, rewound) {
         return { tick: s[2], bytes: s.buffer.byteLength, state: await hash(s), pixels: await hash(image),
           image: c.toDataURL().split(",")[1] }
       }, tick - previous)
-      writeFileSync(join(folder, "frame-" + tick + ".png"), Buffer.from(frame.image, "base64"))
+      if (folder) writeFileSync(join(folder, "frame-" + tick + ".png"), Buffer.from(frame.image, "base64"))
       assert.equal(frame.tick, Math.floor(tick))
       assert.equal(frame.bytes, linear)
       assert.equal(Buffer.from(frame.state).toString("hex"), state, name + " state at " + tick)
@@ -137,7 +138,7 @@ async function compareBrowser(name, file, folder, reference, rewound) {
   } finally { await browser.close() }
 }
 
-export async function checkGrand({ values, files, folder, summary, art, prove }) {
+export async function checkGrand({ values, files, folder, summary, art, cli, prove }) {
   const dir = join(folder, "native")
   mkdirSync(dir)
   prove("--demo", "--smooth", values.full ? "--proof-agent" : "--proof", dir)
@@ -178,7 +179,10 @@ export async function checkGrand({ values, files, folder, summary, art, prove })
   const transfer = gzipSync(page, { level: 9 }).length
   assert.ok(shell < MiB / 2 && bundle < 1.5 * MiB && page.length < 1.5 * MiB)
   assert.ok(transfer < MiB, "Grand Siege exceeds 1 MiB compressed")
-  const demo = demoPage("grand")
+  const demo = join(folder, "tour.html")
+  const saved = cli("demo", "--save", demo)
+  assert.deepEqual(saved, { ok: true, file: demo, bytes: statSync(demo).size })
+  assert.deepEqual(readFileSync(demo), readFileSync(demoPage("grand")))
   summary.art = art
   summary.native = { ...r, shell_bytes: shell, bundle_bytes: bundle, frames,
     field_sha256: sha(field), page_sha256: sha(readFileSync(demo)) }
@@ -187,5 +191,30 @@ export async function checkGrand({ values, files, folder, summary, art, prove })
     const result = await compareBrowser(name, demo, join(folder, name), frames, sha(restored))
     summary.web.browsers.push(result)
     console.log(name + " matched the Mac at " + result.checkpoints + " checkpoints, including half steps and rewind.")
+  }
+}
+
+// An extracted ZIP can use different deflate streams. Compare both decoded
+// payloads with the tested game, then exercise the actual file in each engine.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [page, folder] = process.argv.slice(2)
+  if (!folder || process.argv.length !== 4) throw new Error("Usage: node tests/siege/grand.mjs PAGE RUN_DIR")
+  const proof = JSON.parse(read(folder, "summary.json"))
+  assert.ok(proof.fighters === count && proof.native?.frames?.at(-1).tick === 3600, "Use a full Grand Siege run")
+  const html = readFileSync(page, "utf8")
+  const payload = name => {
+    const tag = '<script type="application/octet-stream" id="' + name + '">'
+    const body = html.split(tag)
+    assert.equal(body.length, 2, "expected one " + name + " payload")
+    return Buffer.from(body[1].split("</script>")[0], "base64")
+  }
+  const field = read(paths("grand").out, "field.rpk")
+  const shipped = payload("field")
+  assert.equal(sha(field), proof.native.field_sha256)
+  assert.equal(sha(inflateSync(payload("battle"), { maxOutputLength: 512 * 1024 })), proof.wasm.sha256)
+  assert.equal(shipped.readUInt32LE(), field.readUInt32LE())
+  assert.equal(sha(inflateSync(shipped.subarray(4), { maxOutputLength: 2 * MiB })), sha(inflateSync(field.subarray(4))))
+  for (const { name, rewind } of proof.web.browsers) {
+    console.log(JSON.stringify(await compareBrowser(name, page, null, proof.native.frames, rewind)))
   }
 }

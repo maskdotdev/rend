@@ -244,7 +244,7 @@ function macRunner() {
 }
 
 if (values.live && values.grand) {
-  await checkGrand({ values, files, folder, summary, art, prove: macRunner() })
+  await checkGrand({ values, files, folder, summary, art, cli, prove: macRunner() })
 } else if (values.live) {
   const prove = macRunner()
   const dir = join(folder, "native")

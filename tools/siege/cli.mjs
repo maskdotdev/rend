@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { build as buildPlayer, demoPage, drillPage, replayPage, root, run, seedPage } from "./build.mjs"
+import { build as buildPlayer, demoPage, drillPage, replayPage, root, run, savePreview, seedPage } from "./build.mjs"
 import { drillTape, recording, runAgent } from "./search.mjs"
 
 const help = `Fractara · The Siege of Emberfall
@@ -13,6 +14,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege showcase [--save FILE.html|FILE.zip]   Play every Legions mode in one offline page
   ./rend siege showcase --site DIR     Export a static website with Brotli and raw files
   ./rend siege --grand demo          Watch 100,000 fighters and take command
+  ./rend siege --grand demo --save FILE.html|FILE.zip   Export an offline playable tour
   ./rend siege --legion              Play with 4,000 defenders and 6,000 invaders
   ./rend siege build [--target both|web|native|agent|session]
 
@@ -28,7 +30,7 @@ fighters, including sessions, search, sweeps and replays. The default is 1,000.
 Space begins or pauses. A lets the agent play. 1, 2 and 3 pick Rally, Firestorm and Frost.
 Click to cast. Z rewinds five seconds. Period steps a paused battle. R resets.
 F toggles extra frames for displays faster than 60 Hz.
-In Legions, D starts the tour at the opening screen or replays your finished battle.
+In Legions and Grand Siege, D starts the tour at the opening screen or replays your finished battle.
 Click the clock on the result screen or during a replay to jump to a moment.
 V or a right-click zooms at the pointer. Pan with the arrows or click the map.
 T follows the nearest fighter under the pointer. Press T again to stop following.
@@ -36,8 +38,8 @@ H hides or shows the controls. Clicking with them hidden just brings them back.
 L toggles terrain lighting. Both H and L let the demo keep directing the camera.
 Try ./rend siege --legion watch examples/siege/cases/legions.json for a flawless defense.
 Drill starts at 1 HP by default. Use --gate to zoom in on a custom case.
-With --save, drill and showcase write a new file and print JSON without opening a window.
-The smaller showcase ZIP needs Python 3 with zopfli at build time.
+With --save, demo, drill and showcase write a new file and print JSON without opening a window.
+The smaller ZIP needs Python 3 with zopfli at build time.
 
 In a script use rally, fire or frost. Time is in ticks at 60 Hz. The default seed is 1234.
 Example: ./rend siege playtest --cast 60:fire:790:420 --ticks 300 --save first.json
@@ -53,6 +55,7 @@ const defaults = process.platform === "darwin" ? "both" : "web"
 if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
+const savingDemo = demo && args.some(arg => /^--save(=|$)/.test(arg))
 const preview = command === "drill" || command === "showcase"
 const legion = grand ? "grand" : selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
@@ -98,6 +101,7 @@ try {
     console.log(JSON.stringify({ ok: true, ...await build(values.target, { fresh: true }) }))
   } else {
     let target = command || defaults
+    let save
     let tape
     let seed
     if (command === "watch") {
@@ -111,9 +115,18 @@ try {
       tape = recording((await build("agent")).agent, positionals[0], legion)
     } else {
       const options = { seed: { type: "string" } }
-      if (demo) options.target = { type: "string", default: process.platform === "darwin" ? "native" : "web" }
+      if (demo) {
+        options.target = { type: "string" }
+        options.save = { type: "string" }
+      }
       const { values } = parseArgs({ args, options })
-      if (demo) target = values.target
+      if (demo) {
+        save = values.save
+        target = values.target ?? (save === undefined && process.platform === "darwin" ? "native" : "web")
+        if (save !== undefined && (target !== "web" || !/\.(html|zip)$/i.test(save))) {
+          throw new Error("Use --save FILE.html or FILE.zip for a web demo")
+        }
+      }
       if (!["native", "web", "both"].includes(target) || (demo && target === "both")) throw new Error("See ./rend help siege")
       if (values.seed !== undefined) {
         if (!/^\d+$/.test(values.seed) || Number(values.seed) > 0xffffffff) throw new Error("--seed must be an integer in 0..4294967295")
@@ -131,15 +144,22 @@ try {
       if (files.web) files.web = replayPage(tape, legion)
       launch.push("--watch", tape.toString("base64"))
     }
-    for (const target of ["web", "native"]) {
-      if (!files[target]) continue
-      console.log(files[target])
-      if (target === "native" && launch.length) run("open", ["-n", files.native, "--args", ...launch])
-      else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
+    if (save !== undefined) {
+      const page = readFileSync(files.web)
+      const bytes = /\.zip$/i.test(save) ? (await import("./compact.mjs")).compress(page) : page
+      const file = savePreview("Emberfall.html", bytes, save)
+      console.log(JSON.stringify({ ok: true, file, bytes: bytes.length }))
+    } else {
+      for (const target of ["web", "native"]) {
+        if (!files[target]) continue
+        console.log(files[target])
+        if (target === "native" && launch.length) run("open", ["-n", files.native, "--args", ...launch])
+        else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
+      }
     }
   }
 } catch (error) {
-  if (headless) console.log(JSON.stringify({ ok: false, mode: command, message: error.message }))
+  if (headless || savingDemo) console.log(JSON.stringify({ ok: false, mode: command, message: error.message }))
   else console.error("rend siege: " + error.message)
   process.exitCode = 2
 }

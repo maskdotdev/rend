@@ -58,8 +58,10 @@ try:
     # Drain the pipe before reporting a missing build dependency.
     from zopfli.zlib import compress as zopfli_compress
 
-    html = repack(html, b"program", 0, 512 * 1024)
-    html = repack(html, b"art", 4, 2 * 1024 * 1024)
+    # The standalone player and the showcase have different element names.
+    player = b'<script type="application/octet-stream" id="battle">' in html
+    html = repack(html, b"battle" if player else b"program", 0, 512 * 1024)
+    html = repack(html, b"field" if player else b"art", 4, 2 * 1024 * 1024)
     result = make_zip(html)
     if len(result) >= MAX_ZIP:
         raise ValueError(f"ZIP is {len(result)} bytes and must be under {MAX_ZIP}")

@@ -1,8 +1,8 @@
 // The showcase shares one game and one field among the tour, free play,
 // the one-spell drill and the replay library. No menu ships by default.
-import { spawnSync } from "node:child_process"
+import { compress } from "./compact.mjs"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { brotliCompressSync, brotliDecompressSync, inflateSync } from "node:zlib"
 import { paths, root, savePreview, webParts } from "./build.mjs"
@@ -77,15 +77,4 @@ function writeSite(site, page, { name, body }) {
   mkdirSync(site)
   for (const [file, data] of [...files, ...compressed]) writeFileSync(join(site, file), data, { flag: "wx" })
   return { file: join(site, "index.html"), asset: name, raw_bytes: total(files), brotli_bytes: bytes }
-}
-
-function compress(page) {
-  const local = join(root, ".rend/deps/legions-zip", process.platform === "win32" ? "Scripts/python.exe" : "bin/python3")
-  const python = process.env.REND_PYTHON || (existsSync(local) ? local : "python3")
-  const result = spawnSync(python, [join(root, "tools/siege/compact.py")],
-    { input: page, maxBuffer: 1536 * 1024 })
-  if (result.error) throw result.error
-  if (result.status !== 0) throw new Error(result.stderr.toString().trim() || "The ZIP builder stopped")
-  if (!result.stdout.length || result.stdout.length >= 1024 ** 2) throw new Error("Invalid showcase ZIP size")
-  return result.stdout
 }
