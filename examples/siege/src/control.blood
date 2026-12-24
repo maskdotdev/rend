@@ -87,7 +87,7 @@ priv fn session_press(x: u32, y: u32, mut s: [u32]) -> u32 {
     } else if in_box(x, y, 570, 740, 396, 106) {
         return session_key(KEY_GO, mut s)
     }
-    if in_box(x, y, 0, 112, STAGE_W, 622) { return advance_session(0, s[SESSION_SPELL], x, y, mut s) }
+    if running && in_box(x, y, 0, 112, STAGE_W, 622) { return advance_session(0, s[SESSION_SPELL], x, y, mut s) }
     2
 }
 

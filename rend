@@ -4,6 +4,7 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
+#   ./rend siege          play Fractara on Mac and web, or search from the terminal
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
 #   ./rend ota ARGS...     install two shells and test signed local updates
@@ -31,9 +32,14 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export|help/siege) shift; set -- "$1" --help ;;
 esac
 case ${1:-} in
+    siege)
+        command -v node >/dev/null 2>&1 || die 'Siege commands require Node.js 20 or newer.'
+        shift
+        exec node "$root/tools/siege/cli.mjs" "$@"
+        ;;
     ota)
         command -v node >/dev/null 2>&1 || die 'OTA commands require Node.js 22.16 or newer.'
         shift

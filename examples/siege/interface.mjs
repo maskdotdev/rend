@@ -142,10 +142,12 @@ export function paintInterface(c, images, sprite) {
     plate(1153, 13, 277, 79, "#492726")
     art("skull", 1197, 51, 53)
     label("SLAIN", 1235, 53, 16, red, "left", "body", 1.3)
-    plate(1446, 15, 64, 73)
+  })
+  place(1332, 1816, () => {
+    plate(4, 2, 64, 68)
     c.fillStyle = ivory
-    c.fillRect(1467, 37, 7, 28)
-    c.fillRect(1482, 37, 7, 28)
+    c.fillRect(25, 22, 7, 28)
+    c.fillRect(40, 22, 7, 28)
   })
   place(0, 1552, () => {
     edgeShade(132, false)
@@ -177,7 +179,7 @@ export function paintInterface(c, images, sprite) {
     sideButton(1062, 0, "Agent on", "A", true)
   })
   const outcomes = [
-    ["Battle paused", "Select Resume or press Space to continue", "#273344"],
+    ["Battle paused", "Space to resume   ·   Period to step one tick", "#273344"],
     ["Emberfall stands", "You held the gate for a full minute", "#13564b"],
     ["The gate has fallen", "Rewind five seconds to change your orders", "#60272b"],
   ]

@@ -1,0 +1,127 @@
+// Build the three players. A headless agent never needs Fractara assets, a browser, AppKit or a GPU.
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+  rmSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+
+export const root = fileURLToPath(new URL("../../", import.meta.url))
+export const out = join(root, ".rend/siege")
+export const page = join(out, "Fractara Siege.html")
+export const app = join(out, "Fractara Siege.app")
+const bytes = file => readFileSync(join(root, file))
+const text = file => bytes(file).toString("utf8")
+const mac = process.platform === "darwin"
+
+export function run(command, args) {
+  // Keep stdout clean for the caller's single agent response.
+  execFileSync(command, args, { cwd: root, stdio: ["ignore", 2, 2] })
+}
+
+// CLI calls reuse their compiled helper, including across agents. Build in a private directory and
+// publish a complete executable in one rename. An existing process keeps the old executable.
+function revision() {
+  const hash = createHash("sha256")
+  hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
+  for (const file of ["rend", "workspace.blood", "tools/siege/build.mjs", "tools/siege/play.c",
+    "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
+  for (const dir of ["examples/siege/src", "engine/src"]) {
+    for (const name of readdirSync(join(root, dir)).sort()) {
+      if (name.endsWith(".blood") && !name.endsWith("_tests.blood")) hash.update(name).update(bytes(join(dir, name)))
+    }
+  }
+  return hash.digest("hex").substring(0, 24)
+}
+
+function compile(dir) {
+  run("./rend", ["blood", "build", "siege.reset", "--release", "--opt", "3", "--emit", "staticlib",
+    "--rt-prefix", "game", "--emit-header", join(dir, "siege.h"), "-o", join(dir, "siege.a")])
+}
+
+function buildAgent(dir, key) {
+  const binary = join(dir, "play")
+  run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+    ...(mac ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections"]),
+    "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
+  if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
+  const path = join(out, "bin", key, "play")
+  mkdirSync(join(out, "bin", key), { recursive: true })
+  renameSync(binary, path)
+  return path
+}
+
+function buildMac(dir, proof) {
+  const name = proof ? "Siege Proof.app" : "Fractara Siege.app"
+  const bundle = join(dir, name)
+  const contents = join(bundle, "Contents")
+  mkdirSync(join(contents, "MacOS"), { recursive: true })
+  mkdirSync(join(contents, "Resources"))
+  copyFileSync(join(root, "platform/native/macos/siege.plist"), join(contents, "Info.plist"))
+  for (const file of ["field.z", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
+  const exe = join(contents, "MacOS", "FractaraSiege")
+  run("xcrun", ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
+    "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []), "-I", dir,
+    "platform/native/macos/siege.m", join(dir, "siege.a"), "-framework", "Cocoa", "-framework", "QuartzCore",
+    "-framework", "IOSurface", "-lz", "-o", exe])
+  run("xcrun", ["strip", "-x", exe])
+  run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle])
+  run("codesign", ["--verify", "--strict", bundle])
+  const path = join(out, name)
+  const previous = join(dir, "previous.app")
+  if (existsSync(path)) renameSync(path, previous)
+  try { renameSync(bundle, path) } catch (error) {
+    if (existsSync(previous)) renameSync(previous, path)
+    throw error
+  }
+  return path
+}
+
+function buildWeb(dir) {
+  const wasm = join(dir, "siege.wasm")
+  run("./tools/build-wasm", ["siege.reset", wasm])
+  const parts = {
+    host: text("platform/web/siege.mjs").replace("export ", ""),
+    wasm: readFileSync(wasm).toString("base64"),
+    art: readFileSync(join(dir, "field.z")).toString("base64"),
+  }
+  const html = text("platform/web/siege.html").replace(/{{(host|wasm|art)}}/g, (_, name) => parts[name])
+  writeFileSync(join(dir, "index.html"), html)
+  renameSync(wasm, join(out, "siege.wasm"))
+  renameSync(join(dir, "index.html"), page)
+  return page
+}
+
+export async function build(target, { proof = false, fresh = false } = {}) {
+  const web = target === "web" || target === "both"
+  const native = target === "native" || target === "both"
+  const agent = target === "agent" || target === "both"
+  if (!web && !native && !agent) throw new Error("Choose web, native, both or agent")
+  if (native && !mac) throw new Error("The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest.")
+  const key = revision()
+  const cached = join(out, "bin", key, "play")
+  if (target === "agent" && !fresh && existsSync(cached)) return { agent: cached }
+  mkdirSync(out, { recursive: true })
+  const dir = mkdtempSync(join(out, "build-"))
+  try {
+    const files = {}
+    if (native || web) {
+      if (!existsSync(join(root, "examples/fractara/node_modules/@napi-rs/canvas"))) {
+        run("npm", ["ci", "--prefix", "examples/fractara", "--no-audit", "--no-fund"])
+      }
+      const { packArt } = await import("../../examples/siege/art.mjs")
+      try { await packArt(dir) } catch (error) {
+        throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
+      }
+    }
+    if (agent || native) compile(dir)
+    if (agent) files.agent = buildAgent(dir, key)
+    if (native) files.native = buildMac(dir, false)
+    if (native && proof) files.proof = buildMac(dir, true)
+    if (web) files.web = buildWeb(dir)
+    if (native || web) renameSync(join(dir, "field.z"), join(out, "field.z"))
+    return files
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}

@@ -203,6 +203,24 @@ function aura(c, i, radius, color, shade) {
   c.restore()
 }
 
+// PNG entries keep the local Mac icon independent of an installed icon compiler.
+async function icon(out, tower) {
+  const chunk = (type, bytes) => {
+    const header = Buffer.alloc(8)
+    header.write(type)
+    header.writeUInt32BE(bytes.length + 8, 4)
+    return Buffer.concat([header, bytes])
+  }
+  const entries = []
+  for (const [type, size] of [["icp5", 32], ["icp6", 64], ["ic07", 128], ["ic08", 256]]) {
+    const c = sheet(size, size)
+    const building = sprite(tower, size, size)
+    c.drawImage(building, Math.floor((size - building.width) / 2), Math.floor((size - building.height) / 2))
+    entries.push(chunk(type, await c.canvas.encode("png")))
+  }
+  await writeFile(join(out, "Citadel.icns"), chunk("icns", Buffer.concat(entries)))
+}
+
 export async function packArt(out, preview = false) {
   await mkdir(out, { recursive: true })
   for (const face of ["cinzel", "fira-sans"]) {
@@ -223,6 +241,7 @@ export async function packArt(out, preview = false) {
   aura(c, 1, 105, "#ffcc63", "#ff4400")
   aura(c, 2, 140, "#a4fbff", "#177cff")
   paintInterface(c, { banner, fire, ice, tower, skull, guards: units.fighters[0], beasts: units.fighters[5] }, sprite)
+  await icon(out, tower)
   if (preview) await writeFile(join(out, "atlas.png"), await c.canvas.encode("png"))
   const { data } = c.getImageData(0, 0, c.canvas.width, c.canvas.height)
   // Bake the alpha once. Both targets receive identical pixel bytes, including translucent edges.

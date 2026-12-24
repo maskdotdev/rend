@@ -1,0 +1,567 @@
+// The macOS window for the siege: display, clock and input. Blood owns the game, its controls and every
+// pixel. The compositor scales one fixed stage, so nothing here is window sized. Main thread only.
+// Define SIEGE_PROOF for the developer build, which also accepts --proof FOLDER.
+#import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h> // Virtual key constants only.
+#import <IOSurface/IOSurface.h>
+#import <QuartzCore/QuartzCore.h>
+#import <QuartzCore/CADisplayLink.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+#include "siege.h" // Generated from the Blood exports with --rt-prefix game.
+#ifdef SIEGE_PROOF
+#include <libproc.h>
+#include <stdio.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the atlas and pixels are little endian");
+
+enum {
+    WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
+    ART_WORDS = 1536 * 1888, STATE_WORDS = 16384, FIRST_SEED = 1234,
+    TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
+    PLAYING = 1,
+    TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
+    SURFACES = 5, FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // The last two count busy refreshes in a row.
+};
+enum { CLICK, BEGIN_OR_PAUSE = 4, RESTART, PAUSE, STEP, AUTOPILOT, REWIND }; // 1 to 3 select a power.
+
+typedef struct { uint32_t x, y; } Spot; // Stage pixels from the top left, or UINT32_MAX twice for none.
+
+@interface Stage : NSView
+- (void)fit;
+@end
+
+@interface Host : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@end
+
+static Host *host; // AppKit's delegate references are weak.
+static NSWindow *window;
+static Stage *stage;
+static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
+static CADisplayLink *display_link;
+static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
+static unsigned surface_count, busy;
+
+static uint32_t state[STATE_WORDS];
+static uint32_t *art;
+static Spot aim = {UINT32_MAX, UINT32_MAX};
+static bool dirty, closed;
+static CFTimeInterval last; // The refresh the battle has reached, or 0 while its clock is stopped.
+static double backlog;      // Ticks owed.
+
+#ifdef SIEGE_PROOF
+enum { NONE, PLAY, DRAW, COMMIT, STAGES };
+static NSString *proof; // Nil in normal play.
+static uint64_t started_at, first_picture;
+static void lap(int step);
+static void capture(uint32_t *pixels);
+static void prove(void);
+#define PROVING (proof != nil)
+#define LAP(step) lap(step)
+#else
+#define PROVING false
+#define LAP(step) ((void)0)
+#endif
+
+// Lifetime
+
+static void set_clock(bool on) {
+    display_link.paused = !on;
+}
+
+static void close_game(void) {
+    static bool done;
+    closed = true;
+    if (done) return;
+    done = true;
+    set_clock(false);
+    [display_link invalidate];
+    display_link = nil;
+    picture.contents = nil;
+    [CATransaction flush];
+    while (surface_count) CFRelease(surfaces[--surface_count]);
+    free(art);
+    art = NULL;
+    game_thread_leave();
+}
+
+static _Noreturn void die(NSString *why) {
+    closed = true; // An alert runs its own event loop. Keep the game out of it.
+    set_clock(false);
+#ifdef SIEGE_PROOF
+    if (PROVING) {
+        fprintf(stderr, "siege: %s\n", why.UTF8String);
+        close_game();
+        exit(1);
+    }
+#endif
+    NSLog(@"siege: %@", why);
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleCritical;
+    alert.messageText = @"The game has to close.";
+    alert.informativeText = why;
+    [alert runModal];
+    close_game();
+    exit(1);
+}
+
+// Blood
+
+static void stop_on_trap(const char *entry) {
+    if (!game_last_trap_code()) return;
+    die([NSString stringWithFormat:@"%s: %s", entry, game_last_trap_msg() ?: "Blood trap"]);
+}
+
+static void must(const char *entry, uint32_t status) {
+    stop_on_trap(entry);
+    if (status != 1) die([NSString stringWithFormat:@"%s returned %u", entry, status]);
+}
+
+static bool fighting(void) { return state[MODE] == PLAYING && !state[RESULT]; }
+
+static void advance(uint32_t ticks) {
+    LAP(NONE);
+    must("siege_play", siege_play(ticks, 0, 0, 0, state, STATE_WORDS));
+    LAP(PLAY);
+    dirty = true;
+}
+
+static uint32_t input(uint32_t kind, Spot at) {
+    uint32_t status = siege_input(kind, at.x, at.y, state, STATE_WORDS);
+    stop_on_trap("siege_input");
+    if (!status) NSLog(@"siege: input %u at %u, %u is invalid", kind, at.x, at.y);
+    return status;
+}
+
+// Screen
+
+static IOSurfaceRef create_surface(void) {
+    NSDictionary *layout = @{
+        (__bridge NSString *)kIOSurfaceWidth: @(WIDTH),
+        (__bridge NSString *)kIOSurfaceHeight: @(HEIGHT),
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+        (__bridge NSString *)kIOSurfaceBytesPerRow: @(PITCH),
+        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+    };
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)layout);
+    if (!surface || IOSurfaceGetBytesPerRow(surface) != PITCH) die(@"could not create a surface");
+    // A wide display would oversaturate untagged colors.
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFPropertyListRef profile = space ? CGColorSpaceCopyPropertyList(space) : NULL;
+    if (profile) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, profile);
+        CFRelease(profile);
+    }
+    if (space) CGColorSpaceRelease(space);
+    return surface;
+}
+
+// During a live resize AppKit commits the picture along with the window.
+static void commit_picture(void) {
+    if (!stage.inLiveResize) [CATransaction flush];
+}
+
+// The compositor can hold every surface until it gets the picture again. Setting the same contents may not
+// count as a change. Both assignments share a transaction, so the screen never goes blank.
+static void resubmit(void) {
+    id current = picture.contents;
+    picture.contents = nil;
+    picture.contents = current;
+    commit_picture();
+}
+
+// Returns false while every surface is in use. The last picture stays up, so try again next refresh.
+static bool present(void) {
+    // Leave the newest pair alone. AppKit may still be queuing their transactions. Prefer reusing
+    // the oldest surface, growing the pool only if the display holds it beyond the next refresh.
+    IOSurfaceRef surface = surface_count >= 3 ? surfaces[surface_count - 1] : NULL;
+    if (!surface || IOSurfaceIsInUse(surface)) {
+        if (surface_count < SURFACES) {
+            surface = create_surface();
+            surface_count++;
+        } else {
+            if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
+            return false;
+        }
+    }
+    busy = 0;
+    if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
+    uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
+    LAP(NONE);
+    must("siege_draw", siege_draw(state, STATE_WORDS, art, ART_WORDS, state[MODE], state[SELECTED],
+                                  aim.x, aim.y, pixels, PIXELS));
+    LAP(DRAW);
+#ifdef SIEGE_PROOF
+    capture(pixels);
+#endif
+    if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
+
+    memmove(surfaces + 1, surfaces, (surface_count - 1) * sizeof *surfaces);
+    surfaces[0] = surface;
+    picture.contents = (__bridge id)surface;
+    commit_picture();
+    LAP(COMMIT);
+    dirty = false;
+    return true;
+}
+
+// Clock
+
+static void wake(void) {
+    dirty = true;
+    set_clock(true);
+}
+
+static void refresh(CFTimeInterval now) {
+    if (closed) return;
+#ifdef SIEGE_PROOF
+    if (PROVING) {
+        prove();
+        return;
+    }
+#endif
+    if (fighting()) {
+        backlog = last ? MIN(backlog + MAX(now - last, 0.0) * TICK_RATE, MAX_TICKS) : 0;
+        last = now;
+        // Rounding up the last quarter keeps timestamp jitter at 60 Hz from alternating 0 and 2 ticks.
+        uint32_t ticks = backlog >= 0.75 ? (uint32_t)(backlog + 0.25) : 0;
+        if (ticks) {
+            backlog -= ticks;
+            advance(ticks);
+        }
+    }
+    if (dirty) present();
+    if (fighting()) return;
+    last = 0;
+    if (!dirty) set_clock(false); // Settled. Input wakes it.
+}
+
+static void act(uint32_t kind, Spot at) {
+    if (closed || PROVING || input(kind, at) != 1) return;
+    if (!fighting()) last = 0; // Time stops here, even if no refresh comes before play resumes.
+    wake();
+}
+
+static void press(uint32_t kind) { act(kind, (Spot){0, 0}); }
+
+static void aim_at(Spot at) {
+    if (closed || PROVING || (at.x == aim.x && at.y == aim.y)) return;
+    aim = at;
+    if (fighting()) wake();
+}
+
+static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
+
+@implementation Stage
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)fit {
+    NSSize size = [self convertSizeToBacking:self.bounds.size];
+    CGFloat scale = MIN(size.width / WIDTH, size.height / HEIGHT);
+    CGFloat w = MAX(1, round(WIDTH * scale)), h = MAX(1, round(HEIGHT * scale));
+    // Whole backing pixels, so the edges stay sharp.
+    picture.frame = [self convertRectFromBacking:NSMakeRect(floor((size.width - w) / 2),
+                                                            floor((size.height - h) / 2), w, h)];
+}
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
+- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
+
+// Follows the pointer. Returns false in the bars. AppKit starts at the bottom left.
+- (bool)point:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect area = picture.frame;
+    CGFloat x = floor((p.x - NSMinX(area)) * WIDTH / area.size.width);
+    CGFloat y = floor((NSMaxY(area) - p.y) * HEIGHT / area.size.height);
+    bool inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+    if (inside) aim_at((Spot){(uint32_t)x, (uint32_t)y});
+    else aim_away();
+    return inside;
+}
+
+// The click that activates the window never gets here, so it cannot cast a power.
+- (void)mouseDown:(NSEvent *)event { if ([self point:event]) act(CLICK, aim); }
+- (void)mouseEntered:(NSEvent *)event { [self point:event]; }
+- (void)mouseMoved:(NSEvent *)event { [self point:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self point:event]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; aim_away(); }
+
+- (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
+    const NSEventModifierFlags chord =
+        NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
+    if (event.ARepeat || (event.modifierFlags & chord)) return;
+    NSString *key = event.charactersIgnoringModifiers.lowercaseString; // Follows the keyboard layout.
+    unichar letter = key.length ? [key characterAtIndex:0] : 0;
+    if (letter > 127) { // Match the web player's physical shortcuts on non-Latin layouts.
+        switch (event.keyCode) {
+        case kVK_ANSI_A: letter = 'a'; break;
+        case kVK_ANSI_Z: letter = 'z'; break;
+        case kVK_ANSI_Q: letter = 'q'; break;
+        case kVK_ANSI_W: letter = 'w'; break;
+        case kVK_ANSI_E: letter = 'e'; break;
+        case kVK_ANSI_R: letter = 'r'; break;
+        case kVK_ANSI_P: letter = 'p'; break;
+        case kVK_ANSI_Period: letter = '.'; break;
+        }
+    }
+    switch (letter) {
+    case '1': case 'q': press(1); break;
+    case '2': case 'w': press(2); break;
+    case '3': case 'e': press(3); break;
+    case ' ': case 'p': case NSCarriageReturnCharacter: case NSEnterCharacter: press(BEGIN_OR_PAUSE); break;
+    case 'r': press(RESTART); break;
+    case 0x1b: press(PAUSE); break; // Escape
+    case '.': press(STEP); break;
+    case 'a': press(AUTOPILOT); break;
+    case 'z': press(REWIND); break;
+    }
+}
+@end
+
+// Window
+
+static void open_menus(void) {
+    NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
+    NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
+    [bar addItemWithTitle:@"Fractara" action:nil keyEquivalent:@""].submenu = app;
+    [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = view;
+    [app addItemWithTitle:@"Quit Fractara" action:@selector(terminate:) keyEquivalent:@"q"];
+    [view addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSApp.mainMenu = bar;
+}
+
+static void open_window(void) {
+    const NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                    NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    NSScreen *screen = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    NSRect content = NSMakeRect(0, 0, 1190, 669);
+    if (screen) {
+        NSSize room = [NSWindow contentRectForFrameRect:screen.visibleFrame styleMask:style].size;
+        CGFloat scale = MIN(1, MIN(room.width / content.size.width, room.height / content.size.height));
+        content.size = NSMakeSize(floor(content.size.width * scale), floor(content.size.height * scale));
+    }
+    window = [[NSWindow alloc] initWithContentRect:content styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO; // ARC owns it.
+    window.restorable = NO;
+    window.title = @"Fractara · The Siege of Emberfall";
+    window.contentMinSize = NSMakeSize(WIDTH / 4, HEIGHT / 4);
+    window.backgroundColor = NSColor.blackColor;
+    window.colorSpace = NSColorSpace.sRGBColorSpace;
+
+    CALayer *bars = [CALayer layer];
+    bars.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    bars.opaque = YES;
+    picture = [CALayer layer];
+    picture.opaque = YES;
+    picture.actions = @{@"contents": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null}; // No fades.
+    [bars addSublayer:picture];
+    stage = [[Stage alloc] initWithFrame:content];
+    // Set in this order, the view hosts our layer and AppKit makes no bitmap for it.
+    stage.layer = bars;
+    stage.wantsLayer = YES;
+    const NSTrackingAreaOptions tracking = NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited |
+                                           NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+    [stage addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking owner:stage userInfo:nil]];
+    window.contentView = stage;
+    [stage fit]; // The view has no display scale until it joins the window.
+    [window makeFirstResponder:stage];
+    [window center];
+    window.delegate = host;
+
+    display_link = [stage displayLinkWithTarget:host selector:@selector(displayRefreshed:)];
+    display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, TICK_RATE, TICK_RATE);
+    display_link.paused = YES;
+    // Common modes keep the battle moving while AppKit tracks a resize.
+    [display_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+static void load_art(void) {
+    NSString *path = [NSBundle.mainBundle pathForResource:@"field" ofType:@"z"];
+    NSData *packed = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+    if (!packed) die(@"field.z is missing from the app or unreadable");
+    const uLongf expected = ART_WORDS * sizeof *art;
+    uLongf size = expected;
+    art = malloc(expected);
+    if (!art) die(@"not enough memory for the artwork");
+    if (uncompress((Bytef *)art, &size, packed.bytes, packed.length) != Z_OK || size != expected)
+        die(@"field.z is damaged or has the wrong size");
+    // The Blood compositor uses the atlas channel order throughout. Do this once, not on every frame.
+    must("siege_swap", siege_swap(art, ART_WORDS));
+}
+
+@implementation Host
+- (void)displayRefreshed:(CADisplayLink *)sender { refresh(sender.timestamp); }
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    (void)game_thread_enter(); // Registers cleanup only. Its result is undocumented.
+    @autoreleasepool { load_art(); }
+    must("siege_reset", siege_reset(FIRST_SEED, state, STATE_WORDS));
+    open_menus();
+    open_window();
+    if (!PROVING) present(); // The window opens on the army. A proof waits for a real refresh.
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal or Xcode, it opens behind otherwise.
+#ifdef SIEGE_PROOF
+    if (PROVING) {
+        [NSTimer scheduledTimerWithTimeInterval:60 repeats:NO block:^(NSTimer *limit) {
+            (void)limit;
+            die(@"the proof timed out. Keep the window visible.");
+        }];
+        wake();
+    }
+#endif
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { (void)app; return YES; }
+- (void)applicationWillTerminate:(NSNotification *)note {
+    (void)note;
+#ifdef SIEGE_PROOF
+    if (PROVING) die(@"the app closed before the proof finished"); // AppKit would exit with 0.
+#endif
+    close_game();
+}
+
+- (void)windowDidResignKey:(NSNotification *)note { (void)note; press(PAUSE); aim_away(); }
+- (void)windowDidChangeOcclusionState:(NSNotification *)note { // A covered window gets no refreshes.
+    (void)note;
+    if (!(window.occlusionState & NSWindowOcclusionStateVisible)) press(PAUSE);
+}
+@end
+
+#ifdef SIEGE_PROOF
+// Plays 300 ticks of a fixed battle, one per presented frame, and keeps three of them. A frame counts once
+// its Core Animation transaction is flushed. That does not establish when, or whether, a panel lit up.
+
+static uint64_t lap_start, lap_total[STAGES], lap_worst[STAGES], proof_start;
+static unsigned proof_frames, proof_refreshes, proof_retries;
+
+static uint64_t uptime(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+// Charges the time since the last lap to a step.
+static void lap(int step) {
+    uint64_t now = uptime(), spent = now - lap_start;
+    lap_start = now;
+    lap_total[step] += spent;
+    lap_worst[step] = MAX(lap_worst[step], spent);
+}
+
+static bool recorded(void) { return state[TICK] == 0 || state[TICK] == 60 || state[TICK] == 300; }
+
+static NSString *proof_file(NSString *type) {
+    return [proof stringByAppendingPathComponent:[NSString stringWithFormat:@"frame-%u.%@", state[TICK], type]];
+}
+
+static void save(NSString *path, const void *bytes, size_t size) {
+    NSData *data = [NSData dataWithBytesNoCopy:(void *)bytes length:size freeWhenDone:NO];
+    if (![data writeToFile:path options:0 error:nil]) die([@"could not write " stringByAppendingString:path]);
+}
+
+// Normalize only the three proof captures to the same RGBA as a browser canvas.
+// The file gets its real name after the commit.
+static void capture(uint32_t *pixels) {
+    if (PROVING && recorded()) {
+        must("siege_swap", siege_swap(pixels, PIXELS));
+        save(proof_file(@"part"), pixels, PIXELS * sizeof *pixels);
+        must("siege_swap", siege_swap(pixels, PIXELS));
+    }
+    LAP(NONE);
+}
+
+static void keep(void) {
+    save(proof_file(@"bin"), state, sizeof state);
+    if (rename(proof_file(@"part").fileSystemRepresentation, proof_file(@"rgba").fileSystemRepresentation))
+        die(@"could not name a captured frame");
+}
+
+static void cast(uint32_t power, uint32_t x, uint32_t y) {
+    input(power, (Spot){0, 0});
+    if (state[MODE] != PLAYING || state[SELECTED] != power || input(CLICK, (Spot){x, y}) != 1)
+        die([NSString stringWithFormat:@"power %u was refused at tick %u", power, state[TICK]]);
+}
+
+static _Noreturn void finish_proof(uint64_t end) {
+    struct rusage_info_v4 usage;
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) die(@"could not read the footprint");
+    NSArray *names = @[@"play", @"draw", @"commit"];
+    NSMutableDictionary *steps = [NSMutableDictionary new];
+    for (unsigned i = PLAY; i < STAGES; i++)
+        steps[names[i - PLAY]] = @{@"total_ms": @(lap_total[i] / 1e6), @"max_ms": @(lap_worst[i] / 1e6)};
+    NSDictionary *receipt = @{
+        @"seed": @(FIRST_SEED), @"ticks": @(state[TICK]), @"captured_ticks": @[@0, @60, @300],
+        @"frames_committed": @(proof_frames), @"refreshes": @(proof_refreshes), @"busy_retries": @(proof_retries),
+        @"main_to_first_commit_ms": @((first_picture - started_at) / 1e6),
+        @"surfaces": @(surface_count), @"wall_ms": @((end - proof_start) / 1e6), // Includes saving the captures.
+        @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
+    };
+    const NSJSONWritingOptions style = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:receipt options:style error:nil];
+    if (!json) die(@"could not encode the receipt");
+    save([proof stringByAppendingPathComponent:@"proof.json"], json.bytes, json.length);
+    close_game();
+    exit(0);
+}
+
+static void prove(void) {
+    if (!proof_start) proof_start = uptime();
+    proof_refreshes++;
+    if (!present()) {
+        proof_retries++;
+        return; // The same tick again next refresh.
+    }
+    uint64_t end = uptime();
+    if (!proof_frames) first_picture = end;
+    if (state[TICK] != proof_frames++) die(@"the battle left the proof's schedule");
+    if (recorded()) keep();
+    switch (state[TICK]) {
+    case 0:
+        input(BEGIN_OR_PAUSE, (Spot){0, 0});
+        cast(2, 790, 420);
+        break;
+    case 60: cast(3, 850, 500); break;
+    case 180: cast(1, 594, 390); break;
+    case 300: finish_proof(end);
+    }
+    advance(1);
+}
+
+static bool parse_arguments(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
+        if (strcmp(argv[i], "--proof")) continue;
+        NSString *folder = i + 1 < argc ? @(argv[i + 1]) : nil;
+        NSArray *files = folder.length ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil] : nil;
+        if (!files || files.count) {
+            fputs("siege: --proof needs an existing empty folder\n", stderr);
+            return false;
+        }
+        proof = folder;
+        // Not a document for AppKit to open. Registered defaults are never saved.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @"NO"}];
+        return true;
+    }
+    return true;
+}
+#endif
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+#ifdef SIEGE_PROOF
+        started_at = uptime();
+        if (!parse_arguments(argc, argv)) return 2;
+#else
+        (void)argc, (void)argv;
+#endif
+        [NSApplication sharedApplication];
+        host = [Host new];
+        NSApp.delegate = host;
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; // Also outside an app bundle.
+        [NSApp run];
+    }
+    return 0;
+}

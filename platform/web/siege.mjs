@@ -60,10 +60,10 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
     const bytes = words * 4;
     const at = game.blood_alloc(bytes, 16) >>> 0;
     if (at === 0) throw new Error(`game could not allocate ${bytes} bytes`);
-    blocks.push([at, bytes]);
     if (at % 16 !== 0 || at + bytes > game.memory.buffer.byteLength) {
       throw new Error(`game placed a buffer at ${at}, unaligned or outside memory`);
     }
+    blocks.push([at, bytes]);
     return at;
   }
 
@@ -135,11 +135,13 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
 
   function advance(now) {
     if (last < 0) last = now;
-    phase = Math.min(phase + Math.max(now - last, 0) * TICKS_PER_MS, MAX_BACKLOG);
+    phase += Math.max(now - last, 0) * TICKS_PER_MS;
     last = now;
-    const ticks = Math.floor(phase);
-    if (ticks === 0) return;
-    phase -= ticks;
+    // Cap whole ticks only. Clamping the fraction causes the clock to drift at exactly 12 Hz.
+    const due = Math.floor(phase);
+    if (due === 0) return;
+    phase -= due;
+    const ticks = Math.min(due, MAX_BACKLOG);
     check("siege_play", game.siege_play(ticks, 0, 0, 0, stateAt, STATE_WORDS));
     dirty = true;
   }
@@ -194,6 +196,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt) {
     if (x === aimX && y === aimY) return;
     aimX = x;
     aimY = y;
+    if (!running()) return; // Menus and intermissions have no target marker.
     dirty = true;
     wake();
   }

@@ -172,7 +172,7 @@ test("one click starts the battle at its stage pixel", async () => {
 })
 
 test("runs 60 ticks a second at any refresh rate", async () => {
-  for (const hz of [30, 60, 75, 120, 144, 240]) {
+  for (const hz of [12, 24, 30, 60, 75, 120, 144, 240]) {
     const p = await ready()
     p.key(" ")
     for (let i = 0; i <= hz * 10; i++) p.tick(1000 / hz)
@@ -240,23 +240,29 @@ test("leaves page controls alone", async () => {
   assert.equal(p.inputs.length, 1)
 })
 
-test("follows the pointer with one redraw per frame", async () => {
+test("pointer activity wakes a running battle only, once per frame", async () => {
   const p = await ready()
   p.canvas.fire("pointermove", p.at(100, 200))
+  assert.equal(p.tick(), 0)
+  p.key(" ")
+  p.canvas.fire("pointermove", p.at(101, 202))
   p.canvas.fire("pointermove", p.at(102, 204))
   assert.equal(p.tick(), 1)
-  assert.deepEqual(p.draws.slice(1), [[0, 102, 204]])
+  assert.deepEqual(p.draws.slice(1), [[1, 102, 204]])
   p.canvas.fire("pointermove", p.at(102, 204))
-  assert.equal(p.tick(), 0)
+  p.tick(0)
+  assert.equal(p.puts, 2)
   for (const type of ["pointerleave", "pointercancel", "lostpointercapture"]) {
     p.canvas.fire("pointermove", p.at(50, 60))
     p.canvas.fire(type, p.at(50, 60))
-    p.tick()
-    assert.deepEqual(p.draws.at(-1), [0, OFF, OFF], type)
+    p.tick(0)
+    assert.deepEqual(p.draws.at(-1), [1, OFF, OFF], type)
   }
-  p.canvas.fire("pointermove", p.at(-4, 60))
+  p.key("p")
+  p.tick()
+  p.canvas.fire("pointermove", p.at(222, 333))
   assert.equal(p.tick(), 0)
-  assert.equal(p.inputs.length, 0)
+  assert.deepEqual(p.inputs, [[4, 0, 0], [4, 0, 0]])
 })
 
 test("survives memory growth in every call", async () => {

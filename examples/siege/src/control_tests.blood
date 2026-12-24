@@ -179,8 +179,8 @@ test "pause, step and resume" {
     // Losing focus while paused must not resume.
     assert refuses(s, KEY_PAUSE, 0, 0, 2)
     assert key(mut s, KEY_STEP) == 1 && s[TICK] == 51 && s[SESSION_MODE] == 2
-    // Orders work while paused and let no time pass.
-    assert press(mut s, 800, 400) == 1 && s[TICK] == 51 && s[SESSION_MODE] == 2
+    // A click on the pause banner cannot spend a spell.
+    assert refuses(s, KEY_PRESS, 800, 400, 2)
     assert press(mut s, GO_X, LOW_Y) == 1 && s[SESSION_MODE] == 1
     assert key(mut s, KEY_GO) == 1 && s[SESSION_MODE] == 2
     assert key(mut s, KEY_GO) == 1 && s[SESSION_MODE] == 1

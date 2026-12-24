@@ -73,6 +73,7 @@ priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
 }
 
 priv fn orders(s: [u32], art: [u32], selected: u32, x: u32, y: u32, mut dst: [u32]) {
+    panel(art, 1332, 1816, 72, 72, 1442, 15, mut dst)
     panel(art, 0, 1684, STAGE_W, 132, 0, 732, mut dst)
     if s[SESSION_AUTO] == 1 { panel(art, 1062, 1816, 270, 72, 1240, 756, mut dst) }
     for i in 0..3u32 {
