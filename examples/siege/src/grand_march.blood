@@ -28,7 +28,10 @@ priv fn grand_pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
     (dx / 640, dy / 640)
 }
 
+// Coordinates are 11-bit pixels. The largest pursuit product is 2047 * 21,
+// and the wave clock stays nonnegative for all 3600 ticks.
 @inline(always)
+@overflow(wrap)
 priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64, body: u32, order: u32, roll: u32, mask: u32) -> u32 {
     let guard = i < GRAND_GUARDS
     let kind = lkind(body)
@@ -111,6 +114,7 @@ priv fn grand_strike(mut s: [u32], i: u64, body: u32, order: u32) {
 }
 
 // The exact path: decisions, blows, returns and soldiers near a spell.
+@inline(always)
 priv fn grand_act(mut s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64, mask: u32, fire: bool, ice: bool, think: bool) {
     let u = soldier(i)
     let original = s[u + 1]
@@ -202,13 +206,15 @@ priv fn grand_quiet(mut s: [u32], first: u64, freeze: u32, spell: bool, left: u3
     }
 
     let alive = (body & lanes(255)) != zero
-    let timers = std.simd.u32x4.select((body & lanes(0xff00)) != zero, lanes(1 << 8), zero)
-        | std.simd.u32x4.select((body & lanes(511 << 16)) != zero, lanes(1 << 16), zero)
-        | std.simd.u32x4.select((body & lanes(15 << 25)) != zero, lanes(1 << 25), zero)
-    let decayed = body - timers
-    let condition = decayed - std.simd.u32x4.select(alive, zero, decayed & lanes(511 << 16))
+    // Clamping a timer to its low bit gives its decrement without a
+    // comparison and a select. A fallen fighter loses the whole status.
+    let time = body & lanes(511 << 16)
+    let expired = std.simd.u32x4.clamp(body & lanes(0xff00), 0, 1 << 8)
+        | std.simd.u32x4.clamp(body & lanes(15 << 25), 0, 1 << 25)
+        | std.simd.u32x4.select(alive, std.simd.u32x4.clamp(time, 0, 1 << 16), time)
+    let condition = body - expired
     let moving = alive & ((condition & lanes(freeze)) == zero)
-    let next = order - std.simd.u32x4.select(moving & (swing != zero), lanes(1 << 17), zero)
+    let next = order - std.simd.u32x4.select(moving, std.simd.u32x4.clamp(swing, 0, 1 << 17), zero)
 
     // X moves in steps of 4 and Y in steps of 6. Their biases are 64 and 48.
     // The field margins rule out a carry or borrow between the two axes.

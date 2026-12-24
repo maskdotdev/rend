@@ -28,7 +28,10 @@ fn gvx(order: u32) -> i32 { (((order >> 22) & 31).to_i32() - 16) * 2 }
 @inline
 fn gvy(order: u32) -> i32 { (((order >> 27) & 15).to_i32() - 8) * 3 }
 
+// Movement, crowd pressure and edge corrections each contribute at most
+// a few dozen subpixels before rounding into the two bounded fields.
 @inline
+@overflow(wrap)
 fn grand_order(target: u32, swing: u32, vx: i32, vy: i32, phase: bool) -> u32 {
     // Round away from zero at a half-step so the two armies have no
     // preferred direction. Clamp after rounding to the representable grid.

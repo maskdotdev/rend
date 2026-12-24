@@ -160,7 +160,9 @@ priv fn muster(s: [u32], mut field: [u32]) {
     }
 }
 
+// Both pixel coordinates, including the sentinel, fit in eleven bits.
 @inline(always)
+@overflow(wrap)
 priv fn legion_gap(a: u32, b: u32) -> i32 {
     let x = battle_abs(lx(a) - lx(b))
     let y = battle_abs(ly(a) - ly(b))
@@ -280,7 +282,9 @@ priv fn pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
 
 // Offset a company's orders in waves. Individual soldiers still have to
 // reach that line on foot, engage, make room and return if they fall.
+// The mask bounds the ramp to ±256.
 @inline
+@overflow(wrap)
 priv fn advance_wave(at: u32) -> i32 {
     let ramp = battle_abs((at & 1023).to_i32() - 512) - 256
     ramp * (512 - battle_abs(ramp)) / 512
