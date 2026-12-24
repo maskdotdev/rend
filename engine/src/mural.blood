@@ -1,0 +1,270 @@
+namespace rend
+
+// Mural, a lossy painting format. Words 0..63 are luma quantization steps and words 64..127
+// chroma steps, both row-major. A little-endian byte stream follows, holding six 8x8 DCT blocks
+// for every 16x16 tile: four luma, then Cb and Cr at half size.
+//
+// Every value fits an i32, even for hostile input. A coefficient is at most 2048 after
+// dequantization, and one transform pass multiplies the largest input by at most 10822:
+//   pass 1: 2048 * 10822 = 22163456, kept with 4 fractional bits as at most 86576
+//   pass 2: 86576 * 10822 = 936925472, kept with 2 fractional bits as at most 57186
+// Both stay below the 2^30 bias, so only non-negative numbers are ever shifted.
+
+priv const MURAL_SIDE: u32 = 4096
+priv const MURAL_LIMIT: i32 = 2048
+
+// 2048 * cos(k * pi / 16), the orthonormal DCT basis with 12 fractional bits.
+priv const MURAL_C1: i32 = 2009
+priv const MURAL_C2: i32 = 1892
+priv const MURAL_C3: i32 = 1703
+priv const MURAL_C4: i32 = 1448
+priv const MURAL_C5: i32 = 1138
+priv const MURAL_C6: i32 = 784
+priv const MURAL_C7: i32 = 400
+
+// 2^30 plus half of the unit that each pass rounds to.
+priv const MURAL_COLUMN_BIAS: i32 = 0x40000080
+priv const MURAL_COLUMN_SHIFT: u32 = 8
+priv const MURAL_ROW_BIAS: i32 = 0x40002000
+priv const MURAL_ROW_SHIFT: u32 = 14
+
+// Full-swing BT.601 with 12 fractional bits. Samples carry 2 more, so colors have 14.
+priv const MURAL_RED_CR: i32 = 5743
+priv const MURAL_GREEN_CB: i32 = 1410
+priv const MURAL_GREEN_CR: i32 = 2925
+priv const MURAL_BLUE_CB: i32 = 7258
+// The level shift of 128 plus one half for rounding.
+priv const MURAL_LEVEL: i32 = 2105344
+priv const MURAL_WHITE: i32 = 4177920
+
+priv const MURAL_ZIGZAG: [u64; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10,
+    17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34,
+    27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36,
+    29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46,
+    53, 60, 61, 54, 47, 55, 62, 63
+]
+
+// Where each block of a tile starts in the sample buffer. Luma fills 0..255 in rows of 16.
+// Cb starts at 256 and Cr at 320, both in rows of 8.
+priv const MURAL_ORIGIN: [u64; 6] = [0, 8, 128, 136, 256, 320]
+
+/// Decodes a mural into opaque 0xffBBGGRR pixels. `src` must hold exactly the encoded words
+/// and `dst` exactly `width * height` pixels. Returns false for malformed input, in which case
+/// `dst` may already hold some decoded tiles.
+pub fn unpack_mural(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool {
+    if width == 0 || width > MURAL_SIDE || height == 0 || height > MURAL_SIDE { return false }
+    let wide = width.to_u64()
+    let high = height.to_u64()
+    if dst.len() != wide * high { return false }
+
+    // Every block takes at least its end byte.
+    let across = (wide + 15) / 16
+    let down = (high + 15) / 16
+    if src.len() < 128 + (across * down * 6 + 3) / 4 { return false }
+    for i in 0..128u64 {
+        if src[i] == 0 || src[i] > 255 { return false }
+    }
+
+    let coefs: [i32; 64] = [0; 64]
+    let samples: [i32; 448] = [0; 448]
+    let at: u64 = 512
+    for row in 0..down {
+        for column in 0..across {
+            for block in 0..6u64 {
+                let steps: u64 = if block < 4 { 0 } else { 64 }
+                let stride: u64 = if block < 4 { 16 } else { 8 }
+                at = mural_block(src, at, steps, mut coefs, mut samples, MURAL_ORIGIN[block], stride)
+                if at == 0 { return false }
+            }
+            mural_tint(mut samples)
+            mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
+        }
+    }
+
+    // Only the zero padding of the last word may remain.
+    let end = src.len() * 4
+    if end - at > 3 { return false }
+    while at < end {
+        if mural_byte(src, at) != 0 { return false }
+        at += 1
+    }
+    true
+}
+
+/// Reads past the end as 0, which ends a block. mural_block then refuses the position.
+@inline(always)
+priv fn mural_byte(src: [u32], at: u64) -> u32 {
+    let word = at / 4
+    if word >= src.len() { return 0 }
+    (src[word] >> (8 * (at % 4).to_u32())) & 255
+}
+
+/// Decodes one block into `samples` and returns the position after it, or 0 if it is malformed.
+/// `coefs` must be all zero on entry and is all zero again after a successful return.
+priv fn mural_block(src: [u32], start: u64, steps: u64, mut coefs: [i32], mut samples: [i32], origin: u64, stride: u64) -> u64 {
+    let at = start + 1
+    let slot: u64 = 0
+    // One bit per column: any coefficient at all, and any below the top row.
+    let coded: u32 = 0
+    let tall: u32 = 0
+    let code = mural_byte(src, start)
+    while code != 0 {
+        if code > 192 && code < 255 {
+            slot += (code - 187).to_u64()
+            if slot > 64 { return 0 }
+        } else {
+            let value: i32 = 0
+            if code == 255 {
+                let raw = mural_byte(src, at) | (mural_byte(src, at + 1) << 8)
+                if raw > 2047 { return 0 }
+                value = raw.to_i32() - 1024
+                at += 2
+            } else {
+                let low = (code - 1) & 31
+                slot += ((code - 1) >> 5).to_u64()
+                value = (low / 2 + 1).to_i32()
+                if (low & 1) == 1 { value = 0 - value }
+            }
+            if slot > 63 { return 0 }
+            let place = MURAL_ZIGZAG[slot]
+            let level = value * src[steps + place].to_i32()
+            if level > MURAL_LIMIT || level < 0 - MURAL_LIMIT { return 0 }
+            coefs[place] = level
+            let bit = 1u32 << (place % 8).to_u32()
+            coded |= bit
+            if place > 7 { tall |= bit }
+            slot += 1
+        }
+        code = mural_byte(src, at)
+        at += 1
+    }
+    if at > src.len() * 4 { return 0 }
+
+    if tall == 0 && coded < 2 {
+        mural_flat(mut coefs, mut samples, origin, stride)
+    } else {
+        mural_inverse(mut coefs, mut samples, origin, stride, coded, tall)
+    }
+    at
+}
+
+/// A block with nothing but DC. Rounds exactly like the full transform.
+priv fn mural_flat(mut coefs: [i32], mut samples: [i32], origin: u64, stride: u64) {
+    let middle = mural_settle(coefs[0] * MURAL_C4 + MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
+        - mural_settle(MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
+    let level = mural_settle(middle * MURAL_C4 + MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
+        - mural_settle(MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
+    coefs[0] = 0
+    for row in 0..8u64 {
+        let to = origin + row * stride
+        for k in 0..8u64 { samples[to + k] = level }
+    }
+}
+
+/// Transforms the columns, then the rows, in place. Moves the result out and clears `coefs`.
+priv fn mural_inverse(mut coefs: [i32], mut samples: [i32], origin: u64, stride: u64, coded: u32, tall: u32) {
+    for column in 0..8u64 {
+        let bit = 1u32 << column.to_u32()
+        // A column without coefficients is already its own transform.
+        if (coded & bit) != 0 {
+            mural_line(mut coefs, column, 8, (tall & bit) == 0, MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
+        }
+    }
+    for row in 0..8u64 {
+        let from = row * 8
+        let to = origin + row * stride
+        mural_line(mut coefs, from, 1, coded == 1, MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
+        for k in 0..8u64 {
+            samples[to + k] = coefs[from + k]
+            coefs[from + k] = 0
+        }
+    }
+}
+
+/// One 8-point inverse DCT over `line[at]`, `line[at + step]` and so on. `flat` promises that
+/// only the first value is nonzero. The bias rides along in the even half, so each of the
+/// eight sums is non-negative when it is shifted.
+@inline(always)
+priv fn mural_line(mut line: [i32], at: u64, step: u64, flat: bool, bias: i32, shift: u32) {
+    let zero = mural_settle(bias, shift)
+    let base = line[at] * MURAL_C4 + bias
+    if flat {
+        let level = mural_settle(base, shift) - zero
+        for k in 0..8u64 { line[at + k * step] = level }
+        return
+    }
+
+    let f1 = line[at + step]
+    let f2 = line[at + 2 * step]
+    let f3 = line[at + 3 * step]
+    let f4 = line[at + 4 * step] * MURAL_C4
+    let f5 = line[at + 5 * step]
+    let f6 = line[at + 6 * step]
+    let f7 = line[at + 7 * step]
+
+    let outer = f2 * MURAL_C2 + f6 * MURAL_C6
+    let inner = f2 * MURAL_C6 - f6 * MURAL_C2
+    let e0 = base + f4 + outer
+    let e1 = base - f4 + inner
+    let e2 = base - f4 - inner
+    let e3 = base + f4 - outer
+
+    let o0 = f1 * MURAL_C1 + f3 * MURAL_C3 + f5 * MURAL_C5 + f7 * MURAL_C7
+    let o1 = f1 * MURAL_C3 - f3 * MURAL_C7 - f5 * MURAL_C1 - f7 * MURAL_C5
+    let o2 = f1 * MURAL_C5 - f3 * MURAL_C1 + f5 * MURAL_C7 + f7 * MURAL_C3
+    let o3 = f1 * MURAL_C7 - f3 * MURAL_C5 + f5 * MURAL_C3 - f7 * MURAL_C1
+
+    line[at] = mural_settle(e0 + o0, shift) - zero
+    line[at + step] = mural_settle(e1 + o1, shift) - zero
+    line[at + 2 * step] = mural_settle(e2 + o2, shift) - zero
+    line[at + 3 * step] = mural_settle(e3 + o3, shift) - zero
+    line[at + 4 * step] = mural_settle(e3 - o3, shift) - zero
+    line[at + 5 * step] = mural_settle(e2 - o2, shift) - zero
+    line[at + 6 * step] = mural_settle(e1 - o1, shift) - zero
+    line[at + 7 * step] = mural_settle(e0 - o0, shift) - zero
+}
+
+/// Shifts a biased, and so non-negative, value.
+@inline(always)
+priv fn mural_settle(value: i32, shift: u32) -> i32 { (value.to_u32() >> shift).to_i32() }
+
+/// Replaces the Cb and Cr planes with what each chroma sample adds to red (256..319),
+/// green (320..383) and blue (384..447), so its four pixels share the multiplications.
+priv fn mural_tint(mut samples: [i32]) {
+    for i in 256..320u64 {
+        let cb = samples[i]
+        let cr = samples[i + 64]
+        samples[i] = MURAL_LEVEL + cr * MURAL_RED_CR
+        samples[i + 64] = MURAL_LEVEL - cb * MURAL_GREEN_CB - cr * MURAL_GREEN_CR
+        samples[i + 128] = MURAL_LEVEL + cb * MURAL_BLUE_CB
+    }
+}
+
+/// Writes the part of a tile that lies inside the picture.
+priv fn mural_paint(samples: [i32], mut dst: [u32], left: u64, top: u64, width: u64, height: u64) {
+    let wide = std.num.min(16, width - left)
+    let high = std.num.min(16, height - top)
+    for y in 0..high {
+        let light_row = y * 16
+        let tint_row = 256 + y / 2 * 8
+        let to = (top + y) * width + left
+        for x in 0..wide {
+            let light = samples[light_row + x] * 4096
+            let tint = tint_row + x / 2
+            let red = mural_channel(light + samples[tint])
+            let green = mural_channel(light + samples[tint + 64])
+            let blue = mural_channel(light + samples[tint + 128])
+            dst[to + x] = 0xff000000 | (blue << 16) | (green << 8) | red
+        }
+    }
+}
+
+/// Clamps before shifting, so a negative value never reaches the shift.
+@inline(always)
+priv fn mural_channel(value: i32) -> u32 {
+    if value <= 0 { 0 } else if value >= MURAL_WHITE { 255 } else { value.to_u32() >> 14 }
+}
