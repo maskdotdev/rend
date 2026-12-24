@@ -300,18 +300,26 @@ def jump_pairs(tmp, out, assets, launcher, thorough):
         "linkedFrame": [tmp / "linked-sweep", "frame", "--pairs"],
         "linkedStep": [tmp / "linked-sweep", "step", "--pairs"],
         "batchedStep": [tmp / "linked-sweep", "batch", "--pairs"],
+        "wasmFork": [tmp / "light-sweep", assets / "game.wasm", "--forks"],
+        "linkedFork": [tmp / "linked-sweep", "batch", "--forks"],
+        "bloodDirect": [launcher.with_name("Sunskip"), "--pairs", "--raw"],
         "bloodFork": [launcher, "--pairs", "--raw"],
     }
     # Always test the new command against independent runs. --pairs adds the slow reference and timings.
-    order = list(commands) if thorough else ["batchedStep", "bloodFork"]
+    order = list(commands) if thorough else ["batchedStep", "wasmFork", "linkedFork", "bloodFork"]
     wall = {mode: [] for mode in order}
+    simulation = {mode: [] for mode in order}
     reference = None
-    for i in range(3 if thorough else 1):
-        for name in order[i:] + order[:i]:
+    for i in range(5 if thorough else 1):
+        shift = i * 3 % len(order)
+        for name in order[shift:] + order[:shift]:
             start = time.monotonic_ns()
             result = subprocess.run(commands[name], env=SHELL_ENV if name == "bloodFork" else ENV,
                                     capture_output=True, timeout=240, check=True)
             wall[name].append(time.monotonic_ns() - start)
+            timing = re.fullmatch(rb"simulationNs=(\d+)\s*", result.stderr)
+            require(timing and 0 < int(timing[1]) <= wall[name][-1], f"invalid {name} timing")
+            simulation[name].append(int(timing[1]))
             require(len(result.stdout) == 45150 * 128, f"{name} did not return 45,150 complete saves")
             if reference is None:
                 reference = result.stdout
@@ -323,13 +331,19 @@ def jump_pairs(tmp, out, assets, launcher, thorough):
     summary = json.loads(subprocess.check_output(timed(log, launcher, "--pairs"), env=SHELL_ENV, timeout=10))
     saves = struct.iter_unpack("<32I", reference)
     winners = [list(pair) for pair, save in zip(itertools.combinations(range(301), 2), saves) if save[2] >= 2]
-    require(summary == dict(cases=45150, winningPairs=winners) and len(winners) == 324, "wrong two-jump summary")
+    require(summary.pop("simulationNs", 0) > 0 and summary == dict(cases=45150, winningPairs=winners)
+            and len(winners) == 324, "wrong two-jump summary")
+    raw_log = out / "pairs-raw.time"
+    raw = subprocess.run(timed(raw_log, launcher, "--pairs", "--raw"), env=SHELL_ENV,
+                         timeout=15, check=True, capture_output=True)
+    require(raw.stdout == reference, "measured binary pair stream diverged")
     (out / "pairs.bin").write_bytes(reference)
     medians = {name: statistics.median(times) for name, times in wall.items()}
     print("45,150 jump pairs matched. Complete command in ms", {k: round(v / 1e6, 2) for k, v in medians.items()},
           flush=True)
     return dict(cases=45150, winners=len(winners), statesSha256=hashlib.sha256(reference).hexdigest(),
-                processNs=wall, medianProcessNs=medians, **measure(log))
+                processNs=wall, medianProcessNs=medians, simulationNs=simulation, raw=measure(raw_log),
+                summary=measure(log))
 
 
 def metal(tmp, out, assets):

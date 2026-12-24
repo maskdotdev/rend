@@ -135,14 +135,17 @@ static int sweep(bool states) {
 static int pairs(bool raw) {
     enum { END = 300 };
     uint32_t row[END * REND_STATE];
+    uint64_t elapsed = 0;
     const char *separator = "";
     if (!raw) printf("{\"cases\":%u,\"winningPairs\":[", END * (END + 1u) / 2);
     for (unsigned first = 0; first < END; first++) {
         size_t words = (END - first) * REND_STATE;
+        uint64_t start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (rp_pair_row(first, row, words) != 1 || game_last_trap_code()) {
             fprintf(stderr, "Sunskip stopped at first jump %u.\n", first);
             return 1;
         }
+        elapsed += clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start;
         if (raw) {
             if (fwrite(row, sizeof *row, words, stdout) != words) return 1;
         } else {
@@ -153,7 +156,8 @@ static int pairs(bool raw) {
             }
         }
     }
-    if (!raw) puts("]}");
+    if (raw) fprintf(stderr, "simulationNs=%llu\n", elapsed);
+    else printf("],\"simulationNs\":%llu}\n", elapsed);
     return ferror(stdout) || fflush(stdout);
 }
 

@@ -11,7 +11,7 @@ Build a fixed Sunskip for Apple silicon. Test the native game, CPU renderer, ter
   --live          Play each windowed build three times in temporary homes. Leave the Mac
                   unlocked and idle for about a minute. Requires Accessibility permission.
   --pairs         Compare all 45,150 two-jump checkpoints, including fresh process startup.
-                  Three exhaustive interpreter runs take around a minute on an M5 Pro.
+                  Five exhaustive interpreter runs can take several minutes.
   --evidence DIR  Keep a new folder with the playable ZIPs, measurements and report.json.
                   Without this option the temporary products are removed on exit.
 HELP
@@ -80,16 +80,18 @@ c=(-std=c11 -D_DARWIN_C_SOURCE)
 "$tmp/input"
 "${cc[@]}" -Os tests/micro-base.m -o "$tmp/empty"
 portable=(-DREND_LIGHT_POOL_BYTES="$pool" -Iplatform/portable -I"$wamr/core/iwasm/include"
-          platform/portable/interpreter.c "$base/wamr/librend_wamr.a")
+          "$base/wamr/librend_wamr.a")
 comparison() {
     local name=$1
     shift
-    local common=("${cc[@]}" "${c[@]}" "${native[@]}" -O2 -Iplatform/desktop platform/desktop/frame.c)
+    local common=("${cc[@]}" "${c[@]}" "${native[@]}" -Iplatform/desktop platform/desktop/frame.c)
     "${common[@]}" "$@" -DREND_LINKED "$tmp/game.a" -o "$tmp/linked-$name"
+    # The sweep test includes the interpreter directly to bind the step-only entry point.
+    if [ "$name" = loop ]; then set -- "$@" platform/portable/interpreter.c; fi
     "${common[@]}" "$@" "${portable[@]}" -o "$tmp/light-$name"
 }
-comparison loop tests/native-loop.c "$base/libplayer.a"
-comparison sweep tests/micro-sweep.c
+comparison loop -O2 tests/native-loop.c "$base/libplayer.a"
+comparison sweep -Os tests/micro-sweep.c
 
 # The executable reads indexed art from a clean, read-only section. A terminal never opens an app window.
 mkdir "$tmp/build/terminal"
