@@ -150,6 +150,17 @@ With macOS Low Power Mode active, the same Mac measured 30.005 Hz in WebKit 26.5
 
 The full browser benchmark records `blank_refresh_hz`, `idle_refresh_hz`, game submissions and the Mac's effective `low_power_mode` (null if unavailable). A blank page isolates the browser limit. A separate run with Low Power Mode off would isolate its contribution. Plugging in can leave that setting active. Rend keeps advancing the battle at 60 ticks per second even when the browser provides only 30 drawing opportunities.
 
+In a separate test we alternated WebKit’s [near-60 preference](https://github.com/WebKit/WebKit/blob/main/Source/WTF/Scripts/Preferences/UnifiedWebPreferences.yaml#L4981-L4989) in fresh, nonpersistent developer web views. Low Power Mode stayed on and the display reported a maximum of 120 Hz. With the preference on, off, on and off, the blank page measured 29.98, 59.82, 30.21 and 59.55 Hz in the bundled framework. System WebKit showed the same pattern. A full tour in the bundled framework went from 30.01 to 49.74 writes/s under load. Both finished on identical pixels and state. This isolates the preference in those views. A normal webpage cannot set that preference. No setting on the Mac or in Safari changed.
+
+To see how much of a drawing opportunity the game actually uses, run the tour again with profiling. This separate run puts timers around the game in the browser. The game file stays unchanged.
+
+```sh
+node benchmarks/siege/measure.mjs RUN_DIR --browser webkit --profile
+node benchmarks/siege/measure.mjs RUN_DIR --browser chromium --profile
+```
+
+Look under `cadence.smooth.work`. For each picture after the opening, `play` covers the ticks since the last picture, `draw` covers producing the pixels, and `canvas` measures the synchronous write. The total runs from the first game call through the return from `putImageData`. It excludes waiting for the callback, later browser compositing and scanout. `ticks_per_picture` counts pictures by the number of simulation ticks they contain. A zero is an intermediate pose and a two is typical on a 30 Hz clock. The browser can round the timer to whole milliseconds. Use means across the run for short stages.
+
 ## Memory per game
 
 | Component | Allocation |

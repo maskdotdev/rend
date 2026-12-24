@@ -11,17 +11,20 @@ import { parseArgs } from "node:util"
 import { compile, demoPage, paths, run } from "../../tools/siege/build.mjs"
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  browser: { type: "string" }, clock: { type: "boolean" }, footprint: { type: "boolean" }, help: { type: "boolean" },
+  browser: { type: "string" }, clock: { type: "boolean" },
+  profile: { type: "boolean" }, footprint: { type: "boolean" }, help: { type: "boolean" },
 } })
-const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit [--footprint]]" +
+const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit [--footprint | --profile]]" +
   "\n       node benchmarks/siege/measure.mjs --clock --browser chromium|webkit"
 if (values.help) {
   console.log(usage + "\nRUN_DIR is the output of ./tools/check-siege (--legion | --grand) --live --full." +
     "\n--clock measures a focused blank page without loading a game." +
+    "\n--profile measures work inside each frame. Run separately from cadence and footprint measurements." +
     "\nOn macOS, --footprint samples a dedicated browser during a blank launch and during the smooth tour.")
   process.exit(0)
 }
 if (values.browser !== undefined && !["chromium", "webkit"].includes(values.browser)) throw new Error(usage)
+if (values.profile && (!values.browser || values.footprint || values.clock)) throw new Error(usage)
 if (values.clock) {
   if (positionals.length || values.footprint || !values.browser) throw new Error(usage)
   const { measureBrowser } = await import("./visible.mjs")
@@ -50,7 +53,8 @@ if (values.browser) {
   const tour = demoPage(profile)
   verified(tour, demo.page_sha256)
   report.page_sha256 = demo.page_sha256
-  const runTour = start => measureBrowser(values.browser, page, tour, demo.frames.at(-1), start)
+  const runTour = startSmooth => measureBrowser(values.browser, page, tour, demo.frames.at(-1),
+    { startSmooth, profile: values.profile })
   if (values.footprint) {
     const { measureFootprint } = await import("./footprint.mjs")
     Object.assign(report, await measureFootprint(browserType(values.browser), runTour))

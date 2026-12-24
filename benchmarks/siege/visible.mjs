@@ -46,7 +46,7 @@ async function refreshRate(page) {
   return round(hz)
 }
 
-export async function measureBrowser(name, ready, tour, reference, startSmooth) {
+export async function measureBrowser(name, ready, tour, reference, { startSmooth, profile = false } = {}) {
   const low_power_mode = lowPowerMode()
   const browser = await browserType(name).launch({ headless: false })
   try {
@@ -59,7 +59,7 @@ export async function measureBrowser(name, ready, tour, reference, startSmooth) 
     assert.equal(p.url(), "about:blank")
     const result = { name, version: browser.version(), low_power_mode, blank_refresh_hz: await refreshRate(p) }
     if (!ready) return result
-    await p.addInitScript(observe)
+    await p.addInitScript(observe, profile)
     const open = async path => {
       await p.goto(pathToFileURL(path).href)
       await p.waitForFunction(() => window.submitted.length, null, { timeout: 15000 })
@@ -93,6 +93,7 @@ export async function measureBrowser(name, ready, tour, reference, startSmooth) 
       await p.waitForTimeout(600)
       assert.equal(await p.evaluate(() => window.submitted.length), times.length, "redraw after the result")
       result[mode] = { ...statistics(times), ...(grand && checkSlots(times)), wasm_linear_bytes: bytes, frame }
+      if (profile) result[mode].work = frameWork(times)
     }
     assert.deepEqual(errors, [])
     return result
@@ -101,35 +102,51 @@ export async function measureBrowser(name, ready, tour, reference, startSmooth) 
   }
 }
 
-function observe() {
-  let half = false
+function observe(profile) {
+  let half = false, play, paint
   const instantiate = WebAssembly.instantiate
   WebAssembly.instantiate = async (module, imports) => {
     const { exports } = await instantiate(module, imports)
-    return { exports: {
+    const game = {
       ...exports,
       // Keep the exact signatures checked by the player at startup.
       siege_draw(s, n, art, size, mode, selected, x, y, pixels, length) {
         half = false
+        if (profile) paint = performance.now()
         return exports.siege_draw(s, n, art, size, mode, selected, x, y, pixels, length)
       },
       siege_between(s, n, art, size, x, y, pixels, length) {
         half = true
+        if (profile) paint = performance.now()
         return exports.siege_between(s, n, art, size, x, y, pixels, length)
       },
       siege_reset(seed, at, length) {
         window.battle = () => new Uint32Array(exports.memory.buffer, at, length)
         return exports.siege_reset(seed, at, length)
       },
-    } }
+    }
+    if (profile) {
+      game.siege_tick = function (ticks, s, n, cache, size) {
+        play = performance.now()
+        return exports.siege_tick(ticks, s, n, cache, size)
+      }
+    }
+    return { exports: game }
   }
   const ctx = CanvasRenderingContext2D.prototype
   const submit = ctx.putImageData
   window.submitted = []
   ctx.putImageData = function (...args) {
+    const write = profile && performance.now()
     const result = submit.apply(this, args)
+    const end = performance.now()
     const state = window.battle()
-    window.submitted.push([performance.now(), state[2], half])
+    const row = [end, state[2], half]
+    if (profile) {
+      row.push(paint - (play ?? paint), write - paint, end - write)
+      play = paint = undefined
+    }
+    window.submitted.push(row)
     if (state[0] === 3 && state[20] === 1 && !state[3] && !state[22]) window.takenOver = true
     if (state[3]) window.finished = true
     return result
@@ -161,6 +178,28 @@ function checkSlots(times) {
   }
   const elapsed = times.at(-1)[0] - times[0][0]
   return { missed_half_steps: 7201 - slots.length, full_run_submissions_per_second: round((slots.length - 1) * 1000 / elapsed) }
+}
+
+// A browser may advance multiple ticks before a picture, or paint a half
+// step with no simulation. Attribute the work to the picture it produced.
+// No extra callbacks or canvas reads. Exclude the initial canvas setup.
+function frameWork(times) {
+  const tickCounts = {}
+  const rows = times.slice(1).map(([, tick, , play, draw, write], i) => {
+    const n = tick - times[i][1]
+    assert.ok(Number.isInteger(n) && n >= 0)
+    tickCounts[n] = (tickCounts[n] || 0) + 1
+    assert.ok(play >= 0 && draw >= 0 && write >= 0)
+    return [play, draw, write, play + draw + write]
+  })
+  const summary = i => {
+    const xs = rows.map(r => r[i]).sort((a, b) => a - b)
+    const quantile = p => round(xs[Math.ceil(p * xs.length) - 1])
+    return { mean_ms: round(xs.reduce((a, x) => a + x, 0) / xs.length),
+      p50_ms: quantile(0.5), p95_ms: quantile(0.95), p99_ms: quantile(0.99), max_ms: quantile(1) }
+  }
+  return { samples: rows.length, ticks_per_picture: tickCounts,
+    play: summary(0), draw: summary(1), canvas: summary(2), total: summary(3) }
 }
 
 function statistics(times) {
