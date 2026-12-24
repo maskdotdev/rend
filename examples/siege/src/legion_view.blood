@@ -9,7 +9,7 @@ priv const CINDER: u32 = 0
 priv const SPLINTER: u32 = 1
 priv const TORCH: u32 = 2
 
-fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, half: bool, mut view: [u32]) {
+priv fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, half: bool, mut view: [u32]) {
     let cam = camera(s)
     if cam.scale == 1 { draw_spell_ground(s, art, mut view) }
     gate_ward(s, art, cam, mut view)
