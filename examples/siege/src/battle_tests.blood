@@ -382,3 +382,46 @@ priv fn drill_tape(mut t: std.Tape, calls: u64) -> bool {
 test "any play keeps the battle sound, in any portions" {
     verify.property(seed: 9, trials: 24) { mut t => drill_tape(mut t, 12) }
 }
+
+test "four-at-a-time crowd pushes match individual neighbors at the very end of a row" {
+    let crowd = empty_crowd()
+    // Include the fighter itself, overlapping neighbors, fighters out of reach, and a nearby
+    // fighter in every padding slot. The last load may see padding but must ignore it.
+    for k in 980u64..1004 {
+        crowd.x[k] = 200000 + (k.to_i32() % 7 - 3) * 1270
+        crowd.y[k] = 150000 + (k.to_i32() % 5 - 2) * 853
+        crowd.who[k] = k.to_i32() % 1000
+        crowd.role[k] = k.to_i32() % 3
+    }
+    crowd.x[983] = 240000
+    crowd.x[989] = 200000
+    crowd.y[989] = 150000
+    let zero = std.simd.i32x4.splat(0)
+    for heading in [-1i32, 1] {
+        let me = Mover { i: 993, x: 200000, y: 150000, role: 1, heading }
+        for first in 980u64..=1000 {
+            let push = Push { x: zero, y: zero, ahead: zero, alike: zero }
+            crowd_push(crowd, Run { first, last: 1000 }, me, mut push)
+            let px: i32 = 0
+            let py: i32 = 0
+            let ahead: i32 = 0
+            let alike: i32 = 0
+            for k in first..1000 {
+                if crowd.who[k] == me.i { continue }
+                let dx = me.x - crowd.x[k]
+                let dy = me.y - crowd.y[k]
+                let near = (PERSONAL - battle_reach(dx, dy)) / NEAR_STEP
+                if near <= 0 { continue }
+                let side: i32 = if me.i < crowd.who[k] { 256 } else { -256 }
+                px += (dx + side / 4) * near / 384
+                py += (dy + side) * near / 384
+                if 0 - dx * heading > PERSONAL / 2 {
+                    ahead += 1
+                    if crowd.role[k] == me.role { alike += 1 }
+                }
+            }
+            assert std.simd.i32x4.reduce_add(push.x) == px && std.simd.i32x4.reduce_add(push.y) == py
+            assert std.simd.i32x4.reduce_add(push.ahead) == ahead && std.simd.i32x4.reduce_add(push.alike) == alike
+        }
+    }
+}

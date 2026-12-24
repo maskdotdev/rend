@@ -87,7 +87,9 @@ priv const CELL_WALK: u32 = 10
 
 /// The lists once more, packed for looking around quickly. Rebuilt every tick and never saved.
 /// Cells follow each other row by row, guards before beasts, so a run of cells is one range of slots.
-/// Sizes are CELLS * 2 + 1 and FIGHTERS + 1, which a type must spell out.
+/// Cell offsets need one end marker. Slots need one spare for omitted fighters. The arrays read
+/// in groups of four have padding so even the last single fighter can be loaded safely. A mask
+/// in crowd_push excludes every slot past the end of the requested run.
 priv struct Crowd {
     /// How many the list of each cell holds, and the cell of each living fighter.
     count: [u32; 1513],
@@ -98,19 +100,33 @@ priv struct Crowd {
     living: [u32; 1001],
     up: u64,
     /// Column and ROLE of each slot, its position as fighters move, and who stands there.
-    col: [i32; 1001],
-    role: [u32; 1001],
-    x: [i32; 1001],
-    y: [i32; 1001],
-    who: [u32; 1001],
+    col: [i32; 1004],
+    role: [i32; 1004],
+    x: [i32; 1004],
+    y: [i32; 1004],
+    who: [i32; 1004],
     /// Slot of each fighter, or SPARE_SLOT.
     slot: [u32; 1001],
 }
+
+@inline
+priv fn empty_crowd() -> Crowd {
+    Crowd {
+        count: [0; 1513], cell: [0; 1001], living: [0; 1001], up: 0, from: [0; 1513], col: [0; 1004], role: [0; 1004],
+        x: [0; 1004], y: [0; 1004], who: [0; 1004], slot: [0; 1001],
+    }
+}
+
 /// Slots `first` up to but not including `last`.
 @derive(Copy)
 priv struct Run { first: u64, last: u64 }
+priv const LANES: u64 = 4
+/// The fighter that is looking for room. `heading` is 1 to the right and -1 to the left.
 @derive(Copy)
-priv struct Push { x: i32, y: i32, ahead: u32, alike: u32 }
+priv struct Mover { i: i32, x: i32, y: i32, role: i32, heading: i32 }
+/// In four parts to add up: the push from others, how many are ahead, and how many of those share its role.
+@derive(Copy)
+priv struct Push { x: simd<i32, 4>, y: simd<i32, 4>, ahead: simd<i32, 4>, alike: simd<i32, 4> }
 /// The push between two fighters grows by one step for every half pixel they are too close.
 priv const NEAR_STEP: i32 = 128
 /// More than any gap on the field, so that a foe's ring of cells counts before its gap.
@@ -176,10 +192,7 @@ fn siege_advance(ticks: u32, action: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
         battle_cast(mut s, action, x, y)
     }
     if ticks == 0 || s[PHASE] != 0 { return 1 }
-    let crowd = Crowd {
-        count: [0; 1513], cell: [0; 1001], from: [0; 1513], col: [0; 1001], x: [0; 1001], y: [0; 1001], who: [0; 1001],
-        slot: [0; 1001], living: [0; 1001], up: 0, role: [0; 1001],
-    }
+    let crowd = empty_crowd()
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
         march_tick(mut s, mut crowd)
@@ -249,8 +262,8 @@ priv fn crowd_pack(s: [u32], mut crowd: Crowd) requires s.len() == STATE_WORDS {
         if slot == crowd.from[c + 1] { continue }
         free[c] = slot + 1
         crowd.slot[i] = slot
-        crowd.who[slot.to_u64()] = i.to_u32()
-        crowd.role[slot.to_u64()] = s[u + ROLE]
+        crowd.who[slot.to_u64()] = i.to_i32()
+        crowd.role[slot.to_u64()] = s[u + ROLE].to_i32()
         crowd.col[slot.to_u64()] = c.to_i32() % CELL_COLS
         crowd.x[slot.to_u64()] = s[u + UX].to_i32()
         crowd.y[slot.to_u64()] = s[u + UY].to_i32()
@@ -363,24 +376,26 @@ priv fn fighter_think(mut s: [u32], crowd: Crowd, i: u64) requires s.len() == ST
     let right = std.num.min(x - FIELD_LEFT + PERSONAL, FIELD_RIGHT - FIELD_LEFT) / CELL
     let top = std.num.max(y - FIELD_TOP - PERSONAL, 0) / CELL
     let bottom = std.num.min(y - FIELD_TOP + PERSONAL, FIELD_BOTTOM - FIELD_TOP) / CELL
-    let px: i32 = 0
-    let py: i32 = 0
-    let queued = false
+    let zero = std.simd.i32x4.splat(0)
+    let foes = Push { x: zero, y: zero, ahead: zero, alike: zero }
+    let comrades = foes
+    let me = Mover { i: i.to_i32(), x, y, role: s[u + ROLE].to_i32(), heading: if vx > 0 { 1 } else { -1 } }
     for cy in top..=bottom {
-        let foes = crowd_run(crowd, guard, left, right, cy)
-        let push = crowd_push(crowd, foes, i, x, y, s[u + ROLE], vx > 0)
-        px += push.x
-        py += push.y
-        let comrades = crowd_run(crowd, !guard, left, right, cy)
-        push = crowd_push(crowd, comrades, i, x, y, s[u + ROLE], vx > 0)
-        px += push.x
-        py += push.y
-        if push.alike > 0 { queued = true }
-        if queued || push.ahead == 0 || foe != NO_TARGET { continue }
-        for k in comrades.first..comrades.last {
-            let dx = x - crowd.x[k]
-            if battle_reach(dx, y - crowd.y[k]) > PERSONAL - NEAR_STEP || !is_ahead(dx, vx > 0) { continue }
-            if s[fighter_at(crowd.who[k].to_u64()) + TARGET] == NO_TARGET { queued = true }
+        crowd_push(crowd, crowd_run(crowd, guard, left, right, cy), me, mut foes)
+        crowd_push(crowd, crowd_run(crowd, !guard, left, right, cy), me, mut comrades)
+    }
+    let px = std.simd.i32x4.reduce_add(foes.x + comrades.x)
+    let py = std.simd.i32x4.reduce_add(foes.y + comrades.y)
+    let queued = std.simd.i32x4.reduce_add(comrades.alike) > 0
+    if !queued && foe == NO_TARGET && std.simd.i32x4.reduce_add(comrades.ahead) > 0 {
+        for cy in top..=bottom {
+            let run = crowd_run(crowd, !guard, left, right, cy)
+            for k in run.first..run.last {
+                let dx = x - crowd.x[k]
+                let near = battle_reach(dx, y - crowd.y[k]) <= PERSONAL - NEAR_STEP
+                if !near || 0 - dx * me.heading <= PERSONAL / 2 { continue }
+                if s[fighter_at(crowd.who[k].to_u64()) + TARGET] == NO_TARGET { queued = true }
+            }
         }
     }
     if queued {
@@ -399,36 +414,41 @@ priv fn crowd_run(crowd: Crowd, beasts: bool, left: i32, right: i32, row: i32) -
     }
 }
 
-/// How hard everyone in a run pushes fighter `i` at (`x`, `y`) away, how many of them are ahead,
-/// and how many of those share its role.
-/// Whoever is out of reach adds 0, as does the fighter itself. That costs less than a branch for each.
-/// Offsets that count are within PERSONAL and `near` is at most 48, so nothing here can wrap.
+/// Adds what everyone in a run does to `me`, four at a time. A run is about two fighters long, so one
+/// step often covers it. Whoever is out of reach or not in the run adds 0, as does the fighter itself.
+/// Offsets are at most a few cells and `near` is at most 48, so nothing here can wrap.
 @overflow(wrap)
 @inline
-priv fn crowd_push(crowd: Crowd, run: Run, i: u64, x: i32, y: i32, role: u32, rightward: bool) -> Push
-    requires run.last <= FIGHTERS.to_u64() {
-    let push = Push { x: 0, y: 0, ahead: 0, alike: 0 }
-    for k in run.first..run.last {
-        let j = crowd.who[k].to_u64()
-        let dx = x - crowd.x[k]
-        let dy = y - crowd.y[k]
-        let room = std.num.max(PERSONAL - battle_reach(dx, dy), 0) / NEAR_STEP
-        let near = if j == i { 0 } else { room }
+priv fn crowd_push(crowd: Crowd, run: Run, me: Mover, mut push: Push) requires run.last <= FIGHTERS.to_u64() {
+    let zero = std.simd.i32x4.splat(0)
+    let k = run.first
+    while k < run.last {
+        let who = std.simd.i32x4.load_slice(crowd.who, k)
+        let dx = std.simd.i32x4.splat(me.x) - std.simd.i32x4.load_slice(crowd.x, k)
+        let dy = std.simd.i32x4.splat(me.y) - std.simd.i32x4.load_slice(crowd.y, k)
+        let a = std.simd.i32x4.max(dx, zero - dx)
+        let b = std.simd.i32x4.max(dy, zero - dy)
+        // The same length as `battle_reach`.
+        let reach = std.simd.i32x4.max(a, b) + std.simd.i32x4.min(a, b) * std.simd.i32x4.splat(3) / std.simd.i32x4.splat(8)
+        let room = std.simd.i32x4.max(std.simd.i32x4.splat(PERSONAL) - reach, zero) / std.simd.i32x4.splat(NEAR_STEP)
+        let others = std.simd.i32x4.select(who == std.simd.i32x4.splat(me.i), zero, room)
+        let left = std.simd.i32x4.splat((run.last - k).to_i32())
+        let near = std.simd.i32x4.select(left > std.simd.i32x4.from_array([0, 1, 2, 3]), others, zero)
         // Two in one spot part by index.
-        let side: i32 = if i < j { 256 } else { -256 }
-        push.x += (dx + side / 4) * near / 384
-        push.y += (dy + side) * near / 384
-        let ahead: u32 = if near > 0 && is_ahead(dx, rightward) { 1 } else { 0 }
-        push.ahead += ahead
-        push.alike += if crowd.role[k] == role { ahead } else { 0 }
+        let after = who > std.simd.i32x4.splat(me.i)
+        let side_x = std.simd.i32x4.select(after, std.simd.i32x4.splat(64), std.simd.i32x4.splat(-64))
+        let side_y = std.simd.i32x4.select(after, std.simd.i32x4.splat(256), std.simd.i32x4.splat(-256))
+        push.x = push.x + (dx + side_x) * near / std.simd.i32x4.splat(384)
+        push.y = push.y + (dy + side_y) * near / std.simd.i32x4.splat(384)
+        let forward = (zero - dx) * std.simd.i32x4.splat(me.heading)
+        let one = std.simd.i32x4.select(near > zero, std.simd.i32x4.splat(1), zero)
+        let ahead = std.simd.i32x4.select(forward > std.simd.i32x4.splat(PERSONAL / 2), one, zero)
+        let alike = std.simd.i32x4.load_slice(crowd.role, k) == std.simd.i32x4.splat(me.role)
+        push.ahead = push.ahead + ahead
+        push.alike = push.alike + std.simd.i32x4.select(alike, ahead, zero)
+        k += LANES
     }
-    push
 }
-
-/// `dx` is from the other fighter to this one.
-@overflow(wrap)
-@inline
-priv fn is_ahead(dx: i32, rightward: bool) -> bool { if rightward { dx < 0 - PERSONAL / 2 } else { dx > PERSONAL / 2 } }
 
 /// The nearest foe in the first ring of cells that has one, or NO_TARGET.
 priv fn nearest_foe(s: [u32], crowd: Crowd, i: u64, class: u64) -> u32
@@ -455,7 +475,7 @@ priv fn nearest_foe(s: [u32], crowd: Crowd, i: u64, class: u64) -> u32
             let ring = std.num.max(battle_abs(cy - row), battle_abs(crowd.col[k] - col))
             let rank = ring * RING_RANK + gap
             if gap >= farthest || rank >= best_rank { continue }
-            let j = crowd.who[k]
+            let j = crowd.who[k].to_u32()
             let f = fighter_at(j.to_u64())
             // Some fell this tick. A sword cannot catch a phased skitterer. An arrow can.
             if s[f + HP] == 0 || (class == 0 && s[f + AURA] > 0) { continue }
