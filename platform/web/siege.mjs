@@ -9,11 +9,15 @@
 // the promise settles. It rejects if the game cannot start. A later failure stops the game on its last
 // picture and is rethrown, so the page can show it from the window's "error" event.
 //
-// The result is for tests. `snapshot()` copies the state and its picture, `error` is null or the failure
-// that stopped the game, and `destroy()` removes the listeners and frees the buffers.
+// Optional onPresent(state, smooth) runs after drawing (including the first frame) and when smooth
+// motion changes. Treat the Wasm view as read-only. Do not retain it or call back into the player.
+// press(key) accepts a single normalized key from KEYS. Its boolean signals a recognized input,
+// even if the battle ignores it. suspend(true) freezes the host clock and input for a page dialog.
+// suspend(false) resumes without a catch-up burst. Neither changes the battle or camera.
+// snapshot() copies the state and picture. error reports a failure. destroy() releases the buffers.
 // The offline page deflates its module and supplies the exact uncompressed size.
 // Callers with a raw module leave codeBytes out.
-export async function startSiege(canvas, wasmBytes, compressedArt, recording, codeBytes) {
+export async function startSiege(canvas, wasmBytes, compressedArt, recording, codeBytes, onPresent) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
   const legion = canvas.dataset?.legion !== undefined;
@@ -31,10 +35,11 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   };
 
   const CLICK = 0, PAUSE = 6, ZOOM = 10, DEMO = 15, HUD = 16, TRACK = 17, LIGHT = 18;
+  const SMOOTH = -1; // handled here, never sent to the module
   const KEYS = new Map([
     ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
     [" ", 4], ["enter", 4], ["p", 4],
-    ["r", 5], ["escape", PAUSE], [".", 7], ["a", 8], ["z", 9],
+    ["r", 5], ["escape", PAUSE], [".", 7], ["a", 8], ["z", 9], ["f", SMOOTH],
   ]);
   if (legion) {
     KEYS.set("v", ZOOM);
@@ -143,7 +148,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   let phase = START_PHASE; // ticks owed, including a fraction
   let dirty = true; // the canvas is behind the state or the pointer
   let aimX = OFFSTAGE, aimY = OFFSTAGE;
-  let smooth = false, halfway = false;
+  let smooth = false, halfway = false, suspended = false;
   const title = document.title;
 
   const running = () => state[MODE] === PLAYING && state[RESULT] === 0;
@@ -154,7 +159,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
       halfway = false;
       phase = START_PHASE;
     }
-    if (!raf && (dirty || running())) raf = requestAnimationFrame(frame);
+    if (!raf && !suspended && (dirty || running())) raf = requestAnimationFrame(frame);
   }
 
   function advance(now) {
@@ -188,6 +193,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     }
     context.putImageData(image, 0, 0);
     dirty = false;
+    onPresent?.(state, smooth);
   }
 
   const listeners = new AbortController();
@@ -219,6 +225,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
   // Input
 
   function send(kind, x = 0, y = 0) {
+    if (suspended) return;
     const status = game.siege_event(kind, x, y, stateAt, STATE_WORDS, cacheAt, CACHE_WORDS);
     if (status === 2) { // valid, with nothing to do
       look();
@@ -228,6 +235,20 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     }
     wake();
   }
+
+  function act(kind) {
+    if (kind === SMOOTH) {
+      smooth = !smooth;
+      document.title = smooth ? title + " · Smooth" : title;
+      if (halfway) { halfway = false; dirty = true; wake(); }
+      onPresent?.(state, smooth);
+      return;
+    }
+    if ((kind === ZOOM || kind === TRACK) && aimX !== OFFSTAGE) send(kind, aimX, aimY);
+    else send(kind);
+  }
+
+  const pressKey = guard(act);
 
   function aim(x, y) {
     if (x === aimX && y === aimY) return;
@@ -263,7 +284,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
     // Presses count on the way down. Nothing is ever held, so a lost pointer only clears the aim.
     // Extra fingers are not primary. Control-click is the secondary button on a Mac.
     listen(canvas, "pointerdown", (event) => {
-      if (!event.isPrimary) return;
+      if (suspended || !event.isPrimary) return;
       if (legion && (event.button === 2 || (event.button === 0 && event.ctrlKey))) {
         event.preventDefault();
         if (follow(event)) send(ZOOM, aimX, aimY);
@@ -274,32 +295,22 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
       canvas.focus({ preventScroll: true }); // takes Space and Enter back from a page button
       if (follow(event)) send(CLICK, aimX, aimY);
     });
-    listen(canvas, "pointermove", (event) => { if (event.isPrimary) follow(event); });
+    listen(canvas, "pointermove", (event) => { if (!suspended && event.isPrimary) follow(event); });
     for (const type of ["pointerleave", "pointercancel", "lostpointercapture"]) {
       listen(canvas, type, (event) => { if (event.isPrimary) aim(OFFSTAGE, OFFSTAGE); });
     }
     listen(canvas, "contextmenu", (event) => event.preventDefault()); // also a long press
 
     listen(window, "keydown", (event) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      if (suspended || event.defaultPrevented || event.isComposing) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.target.closest?.(EDITABLE)) return;
-      const key = keyName(event);
-      if (key === "f") {
-        event.preventDefault();
-        if (event.repeat) return;
-        smooth = !smooth;
-        document.title = smooth ? title + " · Smooth" : title;
-        if (halfway) { halfway = false; dirty = true; wake(); }
-        return;
-      }
-      const kind = KEYS.get(key);
+      const kind = KEYS.get(keyName(event));
       if (kind === undefined) return;
       if ((event.key === " " || event.key === "Enter") && event.target.closest?.(PRESSABLE)) return;
       event.preventDefault();
       if (event.repeat && (kind <= ZOOM || kind >= DEMO)) return;
-      if ((kind === ZOOM || kind === TRACK) && aimX !== OFFSTAGE) send(kind, aimX, aimY);
-      else send(kind);
+      act(kind);
     });
 
     const pause = () => { if (running()) send(PAUSE); };
@@ -361,6 +372,22 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording, co
       if (dirty && !error) guard(draw)(); // so that the pixels belong to the state
       look();
       return { state: state.slice(), pixels: new Uint8Array(buffer, pixelsAt, PIXEL_WORDS * 4).slice() };
+    },
+
+    press(key) {
+      const kind = KEYS.get(key);
+      if (kind === undefined || suspended || listeners.signal.aborted) return false;
+      pressKey(kind);
+      return true;
+    },
+
+    suspend(on) {
+      if (suspended === !!on || listeners.signal.aborted) return;
+      suspended = !!on;
+      cancelAnimationFrame(raf);
+      raf = 0;
+      last = -1; // time spent suspended does not count
+      wake();
     },
 
     destroy() {

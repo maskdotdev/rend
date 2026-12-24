@@ -163,6 +163,73 @@ test("the offline page expands only the declared module before starting the game
 const ready = async () => { const p = page(); await open(p); return p }
 const tickOf = (p) => p.siege.snapshot().state[2]
 
+test("page controls see the live frame and share the keyboard actions", async () => {
+  const p = page(), frames = []
+  const player = await startSiege(p.canvas, wasm, packed, null, undefined, (s, smooth) => {
+    assert.equal(s.buffer, p.memory.buffer)
+    frames.push([p.puts, s[2], s[20], smooth])
+  })
+  assert.deepEqual(frames, [[1, 0, 0, false]])
+  assert.equal(player.press("made-up"), false)
+  assert.equal(player.press("v"), false, "zoom is for Legions only")
+  assert.equal(player.press("f"), true)
+  assert.deepEqual(frames.at(-1), [1, 0, 0, true])
+  assert.equal(p.tick(), 0, "changing smooth mode while idle does not need another draw")
+  p.key("f")
+  assert.deepEqual(frames.at(-1), [1, 0, 0, false])
+  player.press("p")
+  p.tick()
+  p.fault.grow = "siege_draw"
+  p.tick()
+  assert.deepEqual(frames.at(-1), [3, 1, 1, false])
+  p.key("p")
+  p.tick()
+  assert.deepEqual(p.inputs, [[4, 0, 0], [4, 0, 0]])
+  assert.deepEqual(frames.at(-1), [4, 1, 2, false])
+  player.destroy()
+  assert.equal(player.press("p"), false)
+  player.suspend(false)
+  assert.equal(p.tick(), 0)
+})
+
+test("a modal freezes the display clock without sending a game command or accumulating elapsed time", async () => {
+  const p = await ready()
+  p.siege.press("p")
+  p.tick()
+  p.tick()
+  p.siege.suspend(true)
+  p.siege.suspend(true)
+  assert.equal(p.siege.press("p"), false)
+  p.key("1")
+  p.canvas.fire("pointerdown", p.at(700, 400))
+  p.window.fire("blur")
+  assert.equal(p.tick(60000), 0)
+  assert.deepEqual(p.inputs, [[4, 0, 0]])
+  p.siege.suspend(false)
+  p.siege.suspend(false)
+  assert.equal(p.tick(60000), 1)
+  assert.deepEqual(p.plays, [1])
+  p.tick()
+  assert.deepEqual(p.plays, [1, 1])
+  p.siege.destroy()
+  assert.equal(p.frames.size, 0)
+})
+
+test("a failed control callback stops the player and cannot be resumed", async () => {
+  const p = page()
+  const player = await startSiege(p.canvas, wasm, packed, null, undefined, (_, smooth) => {
+    if (smooth) throw new Error("bad control")
+  })
+  player.press("p")
+  assert.throws(() => player.press("f"), /bad control/)
+  assert.match(player.error.message, /bad control/)
+  player.suspend(false)
+  assert.equal(player.press("p"), false)
+  assert.equal(p.frames.size, 0)
+  player.destroy()
+  assert.equal(p.frees.length, 4)
+})
+
 test("shows the ready army once and then stays idle", async () => {
   const p = await ready()
   assert.deepEqual([p.canvas.width, p.canvas.height, p.puts], [1536, 864, 1])
