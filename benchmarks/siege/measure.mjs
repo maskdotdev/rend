@@ -11,14 +11,16 @@ import { parseArgs } from "node:util"
 import { compile, demoPage, paths, run } from "../../tools/siege/build.mjs"
 
 const { positionals, values } = parseArgs({ allowPositionals: true, options: {
-  browser: { type: "string" }, help: { type: "boolean" },
+  browser: { type: "string" }, footprint: { type: "boolean" }, help: { type: "boolean" },
 } })
-const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit]"
+const usage = "Usage: node benchmarks/siege/measure.mjs RUN_DIR [--browser chromium|webkit [--footprint]]"
 if (values.help) {
-  console.log(usage + "\nRUN_DIR is the output of ./tools/check-siege (--legion | --grand) --live --full.")
+  console.log(usage + "\nRUN_DIR is the output of ./tools/check-siege (--legion | --grand) --live --full." +
+    "\nOn macOS, --footprint samples a dedicated browser during a blank launch and during the smooth tour.")
   process.exit(0)
 }
-if (positionals.length !== 1 || values.browser !== undefined && !["chromium", "webkit"].includes(values.browser)) {
+if (positionals.length !== 1 || (values.footprint && !values.browser) ||
+    (values.browser !== undefined && !["chromium", "webkit"].includes(values.browser))) {
   throw new Error(usage)
 }
 const folder = resolve(positionals[0])
@@ -37,12 +39,16 @@ function verified(path, expected) {
 }
 
 if (values.browser) {
-  const { measureBrowser } = await import("./visible.mjs")
+  const { browserType, measureBrowser } = await import("./visible.mjs")
   verified(page, proof.web.sha256)
   const tour = demoPage(profile)
   verified(tour, demo.page_sha256)
   report.page_sha256 = demo.page_sha256
-  report.cadence = await measureBrowser(values.browser, page, tour, demo.frames.at(-1))
+  const runTour = start => measureBrowser(values.browser, page, tour, demo.frames.at(-1), start)
+  if (values.footprint) {
+    const { measureFootprint } = await import("./footprint.mjs")
+    Object.assign(report, await measureFootprint(browserType(values.browser), runTour))
+  } else report.cadence = await runTour()
 } else {
   if (process.platform !== "darwin") throw new Error("The native lighting benchmark requires macOS")
   const samples = demo.frames.filter(({ tick }) => Number.isInteger(tick) && tick > 0 && tick < 3600)

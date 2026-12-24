@@ -6,12 +6,17 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/siege/build.mjs"
 
-export async function measureBrowser(name, ready, tour, reference) {
+export const pageOptions = { viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1 }
+
+export function browserType(name) {
   const require = createRequire(import.meta.url)
-  const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
-  const browser = await playwright[name].launch({ headless: false })
+  return require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))[name]
+}
+
+export async function measureBrowser(name, ready, tour, reference, startSmooth) {
+  const browser = await browserType(name).launch({ headless: false })
   try {
-    const p = await browser.newPage({ viewport: { width: 1152, height: 720 }, deviceScaleFactor: 1 })
+    const p = await browser.newPage(pageOptions)
     const errors = []
     p.on("pageerror", e => errors.push(e.message))
     p.on("request", r => { if (r.url().startsWith("http")) errors.push(r.url()) })
@@ -45,6 +50,7 @@ export async function measureBrowser(name, ready, tour, reference) {
     const grand = await p.evaluate(() => window.battle()[0] === 3)
     for (const mode of grand ? ["smooth"] : ["normal", "smooth"]) {
       console.error("Playing the " + mode + " tour in " + name + ". Keep its window in focus for one minute.")
+      if (mode === "smooth") startSmooth?.()
       await open(tour)
       if (mode === "smooth") {
         if (!grand) await p.keyboard.press("f")
