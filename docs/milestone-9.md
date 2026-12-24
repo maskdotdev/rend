@@ -108,6 +108,23 @@ A name has 1–32 letters, digits, underscores or hyphens. A request can contain
 - [Drawing](../examples/siege/src/armies.blood) orders fighters by screen row and paints through [Rend's Blood pixel operations](../engine/src/paint.blood). The [Mac host](../platform/native/macos/siege.m) presents shared surfaces through AppKit. The [browser](../platform/web/siege.mjs) presents the portable game through a 2D canvas. Both hosts stop requesting frames when settled.
 - [Search](../tools/siege/search.mjs) generates scripts and ranks the native [worker results](../tools/siege/play.c). An [interactive session](../tools/siege/session.mjs) runs the same Blood module used by the browser, without loading art or creating a display.
 
+## What we measured
+
+These are local results for revision `675cbcf` on an Apple M5 Pro running macOS 26.7.2. The field is 1,536 × 864. All three players used seed 1234.
+
+| Check | Result |
+| --- | --- |
+| Mac, complete agent defense | 3,601 frames submitted in 60.01 s including the opening frame. The process peaked at 50.02 MiB. |
+| Mac, smooth replay | 601 submissions in 5.02 s. The process peaked at 49.67 MiB. |
+| Chromium 151, normal and smooth | 60 and 120 canvas submissions per second. Idle callbacks ran at 119.9 Hz. |
+| WebKit 26.5, normal and smooth | 30 and 30 submissions per second. The headless browser also ran at 29.6 Hz when idle. |
+| Game files | 234.5 KiB Mac executable, 4.30 MiB compressed field, 69.7 KiB Wasm. The complete offline HTML was 5.84 MiB. |
+| Interactive agent | Of 200 warm restores, 95% took at most 0.073 ms including JSON and pipe I/O. Each restored a 64 KiB battle. |
+
+Seven consecutive searches each compared 1,000 five-second branches from tick 600 on ten workers. Each produced 1,000 distinct outcomes and saved the identical winning file. Median worker time was 1.13 s. Total command time including verification and saving ranged from 0.70 to 1.50 s with a median of 1.31 s. All commands reused the compiled game. Sharing the wait before each first cast reduced the work to about 210,260 simulated ticks per search.
+
+At tick 900, the winning branch left the gate at 988 HP versus 940 with no casts. In separate full battles, the gate fell at tick 3,107 without intervention, held at 936 HP with the built-in agent and held at 1,000 HP with the external agent's four changes.
+
 ## Reproduce the checks
 
 ```sh
