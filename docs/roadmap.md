@@ -123,6 +123,8 @@ The [Fractara siege](milestone-9.md) brings 400 guards and 600 invaders to one f
 
 **Exit check** requires 1,000 distinct living fighters at the start, the same state and pixels at the sampled ticks across macOS, Chromium and WebKit, a replayable search result, a branch under human control and a peak Mac footprint below 64 MiB. Report actual search time separately from display pacing.
 
+The [Legions stress test](legions.md) extends that check to 10,000 fighters, a camera tour, per-fighter tracking, terrain lighting and replay seeking. Both sizes now enforce 48 MiB peak and 24 MiB settled Mac budgets. Legions also caps the signed Mac bundle and offline HTML at 1.5 MiB each.
+
 ## Proposed budgets to test
 
 Use these initial thresholds for design reviews. The hard requirement is to budget all three dimensions of slimness. Pick an actual modest phone, reference workstation, browser version, screen resolution, and fixed scene before converting these numbers into release gates. Record device temperature, power mode, toolchain, and revision.

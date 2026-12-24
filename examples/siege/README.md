@@ -1,6 +1,23 @@
 # Fractara · The Siege of Emberfall
 
-A local battle for the native Mac player, browser and command line. Four hundred Citadel defenders have one minute to hold the western gate against six hundred invaders. The player commands the defenders with three area abilities.
+A local battle for the native Mac player, browser and command line. You have one minute and three spells to hold the western gate.
+
+## Watch 10,000 fighters
+
+From the Rend root, start [Emberfall Legions](../../docs/legions.md) with a roaming camera or take on the hardest seed from the first 10,000 commanded battles.
+
+```sh
+./rend siege demo
+./rend siege demo --target web
+./rend siege --legion native --seed 2545
+./rend siege --legion watch examples/siege/cases/rescue.json
+```
+
+The demo opens on 4,000 guards and 6,000 invaders. **T** follows a fighter near the pointer. **H** hides the controls. Press **Space** to pause and **L** to compare the lighting. Click the clock after the battle to replay a moment, then press **A** to take command. The [agent guide](../../docs/legions.md#test-a-defense-without-graphics) covers fast headless searches and sweeps.
+
+## Play the original 1,000-fighter siege
+
+Four hundred Citadel defenders face six hundred invaders. Their recordings and the Legions recordings use separate versions.
 
 Run these from the Rend root. The first opens the two players on a Mac. The second shows a complete winning defense. The last runs a batch without loading any graphics.
 
@@ -14,7 +31,7 @@ Press **Space** to begin. **1** rallies guards, **2** calls down fire and **3** 
 
 ## What counts as a siege
 
-- Each of the 1,000 fighters has a position, health and combat state. The opening view shows both formations at the same time. A battlefield effect or a reserve in a queue does not count as a fighter.
+- Every fighter has a position, health and combat state. The opening view shows both formations at the same time. A battlefield effect or a reserve in a queue does not count as a fighter.
 - Blood runs the same encounter in all three players. An agent can advance a fight without a window or a clock, compare decisions from the same state and reproduce a selected outcome.
 - Compare identical inputs in native and WebAssembly builds. Check both game state and the rendered images. Keep host submission timing separate from display refresh.
 - Record launch, steady-state work, peak physical footprint and package size independently. Time headless decisions separately from drawing.
