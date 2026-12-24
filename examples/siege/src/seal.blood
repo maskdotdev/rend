@@ -1,0 +1,86 @@
+namespace siege
+
+// A compass rose set in two true circles. The outer rim stays exactly
+// on the cast boundary. All motion is a function of the simulation tick.
+fn inscribe(art: [u32], mut view: [u32], spell: u64, x: i32, y: i32, t: u32, level: u32) {
+    let r = SPELL_RADIUS[spell].to_i32() * 3
+    if x + r < -24 || x - r > 1559 || y + r < -24 || y - r > 887 { return }
+    let ink = army_color(art, [0u64, 1, 0, 2][spell])
+    let flare = army_color(art, [0u64, 3, 5, 1][spell])
+    let shift = if spell == 3 { (384 - t % 384) % 384 } else { t % 384 }
+    circle_light(mut view, x, y, r, ink, level)
+    circle_light(mut view, x, y, r - 16, ink, level / 3)
+    for n in 0..24u32 {
+        let phase = (n * 16 + shift) % 384
+        let (ux, uy) = polar(phase, r - 8)
+        let px = x + ux
+        let py = y + uy
+        if n % 2 == 1 {
+            let (ax, ay) = polar(phase, r + 5)
+            tracer(mut view, px, py, x + ax, y + ay, ink, level)
+            continue
+        }
+        let long = n % 6 == 0
+        let (ax, ay) = polar(phase, r + if long { 16 } else { 6 })
+        let (bx, by) = polar(phase, r - if long { 40 } else { 23 })
+        let dx = uy * (if long { 12 } else { 7 }) / r
+        let dy = ux * (if long { 12 } else { 7 }) / r
+        for sign in [-1i32, 1] {
+            tracer(mut view, x + ax, y + ay, px + dx * sign, py - dy * sign, ink, level)
+            tracer(mut view, px + dx * sign, py - dy * sign, x + bx, y + by, ink, level)
+        }
+        let (cx, cy) = polar((phase + 377) % 384, r - 8)
+        tracer(mut view, px, py, x + cx, y + cy, flare, level)
+        draw_spark(art, mut view, if spell == 3 { SPARK_BLUE } else { SPARK_GOLD }, px, py, level)
+        if long {
+            tracer(mut view, px, py, x + bx, y + by, ink, level)
+            tracer(mut view, px, py, x + ax, y + ay, ink, level)
+        }
+    }
+}
+
+// Keep the sagitta when interpolating neighbouring points 15 degrees
+// apart. The longest chord here would cut four pixels inside the rim.
+priv fn polar(phase: u32, r: i32) -> (i32, i32) {
+    let n = (phase / 16).to_u64()
+    let a = (phase % 16).to_i32()
+    let b = 16 - a
+    let (x, y) = SPOKES[n]
+    let (dx, dy) = SPOKES[(n + 1) % 24]
+    let radius = r * (1024 + (a * b * 9 + 32) / 64)
+    ((x * b + dx * a) * radius / 2097152, (y * b + dy * a) * radius / 2097152)
+}
+
+// Midpoint circle. Pair each major-axis step with two fainter
+// neighbours for a continuous highlight without a full-screen pass.
+fn circle_light(mut view: [u32], cx: i32, cy: i32, r: i32, ink: u32, level: u32) {
+    let light = light_ink(ink, level)
+    let glow = light_ink(ink, level / 3)
+    let u = r
+    let v: i32 = 0
+    let d = 1 - r
+    while v <= u {
+        for side in [-1i32, 1] {
+            for sign in [-1i32, 1] {
+                if v == 0 && sign < 0 { continue }
+                rim(mut view, cx + side * u, cy + sign * v, 1, light, glow)
+                if v < u { rim(mut view, cx + sign * v, cy + side * u, 1536, light, glow) }
+            }
+        }
+        v += 1
+        if d >= 0 {
+            u -= 1
+            d -= 2 * u
+        }
+        d += 2 * v + 1
+    }
+}
+
+@inline(always)
+priv fn rim(mut view: [u32], x: i32, y: i32, step: u64, light: u32, glow: u32) {
+    if x < 1 || x >= 1535 || y < 1 || y >= 863 { return }
+    let at = (y * 1536 + x).to_u64()
+    view[at - step] = add_light(view[at - step], glow)
+    view[at] = add_light(view[at], light)
+    view[at + step] = add_light(view[at + step], glow)
+}

@@ -88,3 +88,34 @@ test "fire leaves a hot core inside an icy ring when the two spells overlap" {
     light_palette(state, ground, 910, 435, false, mut out)
     assert (out[0] & 255) < ((out[0] >> 16) & 255)
 }
+
+test "moving compass points stay on the spell rim" {
+    for radius in [315i32, 420, 450] {
+        for phase in 0..384u32 {
+            let (x, y) = polar(phase, radius)
+            let d = x * x + y * y
+            assert d >= (radius - 4) * (radius - 4)
+            assert d <= (radius + 4) * (radius + 4)
+            let (a, b) = polar((phase + 96) % 384, radius)
+            assert a == -y && b == x
+        }
+    }
+}
+
+@tag("campaign")
+test "seal rings have a one-pixel halo and clip at all four edges" {
+    let frame = Vec.with_capacity<u32>(FRAME_PIXELS)
+    for _ in 0..FRAME_PIXELS { frame.push(0xff000000) }
+    let ink: u32 = 0xffe7a753
+    for (x, y) in [(0i32, 0i32), (1535, 0), (0, 863), (1535, 863), (2390, 350)] {
+        circle_light(mut frame, x, y, 315, ink, 220)
+    }
+    circle_light(mut frame, 768, 432, 315, ink, 220)
+    let center: u64 = 432 * 1536 + 768
+    for stride in [1u64, 1536] {
+        assert frame[center + stride * 315] == lit_pixel(0xff000000, ink, 220)
+        assert frame[center - stride * 315] == frame[center + stride * 315]
+        assert frame[center + stride * 314] == lit_pixel(0xff000000, ink, 73)
+        assert frame[center + stride * 317] == 0xff000000
+    }
+}

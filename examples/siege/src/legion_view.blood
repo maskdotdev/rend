@@ -30,9 +30,9 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
             let left = s[RALLY_LEFT + 3 * k]
             if left == 0 { continue }
             let (x, y) = cam.screen(s[RALLY_X + 3 * k].to_i32(), s[RALLY_Y + 3 * k].to_i32())
-            range_circle(art, mut view, k + 1, x, y, 175)
+            inscribe(art, mut view, k + 1, x, y, s[TICK], std.num.min(16, left) * 11)
         }
-        if aiming { range_circle(art, mut view, selected.to_u64(), ax.to_i32(), ay.to_i32(), 232) }
+        if aiming { inscribe(art, mut view, selected.to_u64(), ax.to_i32(), ay.to_i32(), s[TICK], 240) }
     }
 }
 
@@ -236,19 +236,5 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
             sprite_rows(art, GLOW + side, 0, 32, 0, px - 16, py - 16 - top, 143, mut view)
         }
         army_wash(mut view, px - 1, py, 3, 1, army_color(art, 3))
-    }
-}
-
-priv fn range_circle(art: [u32], mut view: [u32], spell: u64, x: i32, y: i32, level: u32) {
-    let color = army_dim(army_color(art, [0u64, 1, 0, 2][spell]), level)
-    let r = SPELL_RADIUS[spell].to_i32() * 3
-    for i in 0..24u64 {
-        let (ax, ay) = SPOKES[i]
-        let (bx, by) = SPOKES[(i + 1) % 24]
-        for step in 0..64i32 {
-            let px = x + (ax * (64 - step) + bx * step) * r / 8192
-            let py = y + (ay * (64 - step) + by * step) * r / 8192
-            army_wash(mut view, px, py, 3, 3, color)
-        }
     }
 }
