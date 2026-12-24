@@ -86,7 +86,7 @@ priv fn grand_scout_trial(mut tape: std.Tape) -> bool {
     }
     let mass: [u32; 8064] = [0; 8064]
     let face: [u32; 8064] = [0; 8064]
-    let pack: [u64; 8064] = [0; 8064]
+    let pack: [u16; 55296] = [0; 55296]
     grand_muster(s, mask, mut pack, mut mass, mut face)
     let sight = Sight {}
     for turn in 0..2u64 {

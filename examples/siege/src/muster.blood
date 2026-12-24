@@ -1,0 +1,121 @@
+namespace siege
+
+// Sixteen 4 px bins per cell, for rows 3..38 of one army at a time. A live
+// bin holds at most 60,000. Including partial batches, a graveyard bin
+// can never see more than 59 * 1024 entries. Both fit in a u16.
+// Bin = cell * 16 + x * 4 + y. Cell 0 here is column 0 of row 3, which no
+// clamped position can reach. Its first four bins collect the fallen.
+priv const GRAND_TOP: u64 = 288
+priv const GRAND_INNER: u64 = 3456
+priv const GRAND_BATCH: u64 = 1024
+
+// Turn one aligned batch of IDs into bins, four at a time and without
+// branches. IDs outside this army count as fallen.
+@inline(always)
+@overflow(wrap)
+priv fn grand_bins(s: [u32], first: u64, start: u64, limit: u64, mut bins: [u32]) {
+    if first < start || first + GRAND_BATCH > limit {
+        for n in 0..GRAND_BATCH { bins[n] = 0 }
+    }
+    let i = std.num.max(first, start)
+    let end = std.num.min(first + GRAND_BATCH, limit)
+    let u = soldier(i)
+    let fallen = std.simd.u32x4.from_array([0u32, 1, 2, 3])
+    while i < end {
+        let a = std.simd.u32x4.load_slice(s, u)
+        let b = std.simd.u32x4.load_slice(s, u + 4)
+        let c = std.simd.u32x4.load_slice(s, u + 8)
+        let pos = std.simd.u32x4.from_array([a.lane(0), a.lane(3), b.lane(2), c.lane(1)])
+        let body = std.simd.u32x4.from_array([a.lane(1), b.lane(0), b.lane(3), c.lane(2)])
+        // pos >> 23 is row * 4 + y. Adding row * 1532 gives row * 1536 + y.
+        // The first usable row is 9 before the field offset: 9 * 1536 = 13824.
+        let down = (pos >> lanes(23)) + (pos >> lanes(25)) * lanes(1532)
+        let across = (pos >> lanes(5)) & lanes(0x7fc)
+        let bin = down + across - lanes(13824)
+        let alive = (body & lanes(255)) != lanes(0)
+        std.simd.u32x4.select(alive, bin, fallen).store_slice(mut bins, i - first)
+        i += 4
+        u += 12
+    }
+}
+
+// Keys only ever rise, so the last store is the maximum.
+@inline(always)
+@overflow(wrap)
+priv fn grand_tally(bins: [u32], at: u64, key: u32, base: u64, mut pack: [u16], mut face: [u32]) {
+    let bin = bins[at].to_u64()
+    pack[bin] += 1
+    face[base + (bin >> 4)] = key
+}
+
+// Expand the occupied cells into bilinear corners and clear their bins.
+@inline(always)
+@overflow(wrap)
+priv fn grand_spread(base: u64, mut pack: [u16], mut mass: [u32], face: [u32]) {
+    for c in 0..GRAND_INNER {
+        let at = base + c
+        if face[at] == 0 { continue }
+        let n: u32 = 0
+        let sx: u32 = 0
+        let sy: u32 = 0
+        let xy: u32 = 0
+        for x in 0..4u64 {
+            let k = c * 16 + x * 4
+            let h0 = pack[k].to_u32()
+            let h1 = pack[k + 1].to_u32()
+            let h2 = pack[k + 2].to_u32()
+            let h3 = pack[k + 3].to_u32()
+            pack[k] = 0
+            pack[k + 1] = 0
+            pack[k + 2] = 0
+            pack[k + 3] = 0
+            let count = h0 + h1 + h2 + h3
+            let south = h1 + h2 * 2 + h3 * 3
+            n += count
+            sx += x.to_u32() * count
+            sy += south
+            xy += x.to_u32() * south
+        }
+        mass[at] += (n << 4) + xy - ((sx + sy) << 2)
+        mass[at + 1] += (sx << 2) - xy
+        mass[at + L_WIDTH] += (sy << 2) - xy
+        mass[at + L_WIDTH + 1] += xy
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn grand_census(s: [u32], start: u64, limit: u64, side: u64, mask: u32, mut bins: [u32], mut pack: [u16], mut mass: [u32], mut face: [u32]) {
+    let base = side + GRAND_TOP
+    let high = (mask >> 10).to_u64()
+    let low = (mask & 1023).to_u64()
+    // q * 1024 + n is ID xor mask. Walk it upwards through all 17 bits.
+    for q in 0..128u64 {
+        let first = (q ^ high) * GRAND_BATCH
+        if first >= limit || first + GRAND_BATCH <= start { continue }
+        grand_bins(s, first, start, limit, mut bins)
+        let key = (q * GRAND_BATCH).to_u32() + 1
+        for g in 0..256u64 {
+            // Masking once proves that all four indices are in bounds.
+            let at = ((g * 4) ^ low) & 1023
+            grand_tally(bins, at, key, base, mut pack, mut face)
+            grand_tally(bins, at ^ 1, key + 1, base, mut pack, mut face)
+            grand_tally(bins, at ^ 2, key + 2, base, mut pack, mut face)
+            grand_tally(bins, at ^ 3, key + 3, base, mut pack, mut face)
+            key += 4
+        }
+    }
+    // Forget the fallen before anything reads the counts.
+    for n in 0..4u64 { pack[n] = 0 }
+    face[base] = 0
+    grand_spread(base, mut pack, mut mass, face)
+}
+
+// Start with empty mass, face and pack. The next turn can reuse pack as is.
+@inline(always)
+@overflow(wrap)
+priv fn grand_muster(s: [u32], mask: u32, mut pack: [u16], mut mass: [u32], mut face: [u32]) {
+    let bins: [u32; 1024] = [0; 1024]
+    grand_census(s, 0, GRAND_GUARDS, 0, mask, mut bins, mut pack, mut mass, mut face)
+    grand_census(s, GRAND_GUARDS, GRAND_SIZE, L_SIDE, mask, mut bins, mut pack, mut mass, mut face)
+}
