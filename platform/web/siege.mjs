@@ -230,6 +230,7 @@ export async function startSiege(canvas, wasmBytes, compressedArt, recording) {
 
   // The letter a key types, or the key's position when the layout has no such letter or digit there.
   function keyName({ key, code }) {
+    if (code === "Period" && key > "\u007f") return ".";
     if (/^Digit[123]$/.test(code) || key > "\u007f") return code.replace(/^(Key|Digit)/, "").toLowerCase();
     return key.toLowerCase();
   }

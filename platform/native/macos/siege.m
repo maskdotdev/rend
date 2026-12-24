@@ -182,16 +182,16 @@ static void resubmit(void) {
 static bool present(void) {
     // Leave the newest pair alone. AppKit may still be queuing their transactions. Prefer reusing
     // the oldest surface, growing the pool only if the display holds it beyond the next refresh.
-    IOSurfaceRef surface = surface_count >= 3 ? surfaces[surface_count - 1] : NULL;
-    if (!surface || IOSurfaceIsInUse(surface)) {
-        if (surface_count < SURFACES) {
-            surface = create_surface();
-            surface_count++;
-        } else {
-            if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
-            return false;
-        }
+    unsigned index = surface_count;
+    for (unsigned i = surface_count; i > 2; --i) {
+        if (!IOSurfaceIsInUse(surfaces[i - 1])) { index = i - 1; break; }
     }
+    if (index == SURFACES) {
+        if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
+        return false;
+    }
+    IOSurfaceRef surface = index < surface_count ? surfaces[index] : create_surface();
+    if (index == surface_count) surface_count++;
     busy = 0;
     if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
@@ -208,7 +208,7 @@ static bool present(void) {
 #endif
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
-    memmove(surfaces + 1, surfaces, (surface_count - 1) * sizeof *surfaces);
+    memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
     surfaces[0] = surface;
     picture.contents = (__bridge id)surface;
     commit_picture();
@@ -320,6 +320,10 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     if (event.ARepeat || (event.modifierFlags & chord)) return;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString; // Follows the keyboard layout.
     unichar letter = key.length ? [key characterAtIndex:0] : 0;
+    // The number row is also usable on layouts that need Shift to type those numbers.
+    if (event.keyCode == kVK_ANSI_1) letter = '1';
+    if (event.keyCode == kVK_ANSI_2) letter = '2';
+    if (event.keyCode == kVK_ANSI_3) letter = '3';
     if (letter > 127) { // Match the web player's physical shortcuts on non-Latin layouts.
         switch (event.keyCode) {
         case kVK_ANSI_A: letter = 'a'; break;
@@ -618,6 +622,7 @@ int main(int argc, char **argv) {
             fputs("siege: invalid recording\n", stderr);
             return 2;
         }
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];
         [NSApplication sharedApplication];
         host = [Host new];
         NSApp.delegate = host;

@@ -246,6 +246,7 @@ test("maps keys, once per press and without chords", async () => {
   }
   assert.deepEqual(sent("x"), [])
   assert.deepEqual(sent("&", { code: "Digit1" }), [1], "French digit row")
+  assert.deepEqual(sent("ю", { code: "Period" }), [7], "step on a non-Latin keyboard")
   assert.deepEqual(sent("\u0439", { code: "KeyQ" }), [1], "Russian")
   assert.deepEqual(sent("a", { code: "KeyQ" }), [8], "French A")
   assert.ok(p.key(" ", { repeat: true }).defaultPrevented, "a held Space must not scroll")
