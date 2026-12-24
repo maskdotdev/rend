@@ -15,6 +15,7 @@ fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: 
     legion_ranks(s, art, mut view)
     legion_standards(s, art, mut view)
     legion_volleys(s, art, mut view)
+    legion_impact(s, art, cam, mut view)
     if cam.scale == 1 { draw_gate(s, art, mut view) }
     for k in 0..(PROPS_EACH * 2) {
         let prop = prop_look(s, k)
@@ -169,15 +170,11 @@ priv fn legion_volleys(s: [u32], art: [u32], mut view: [u32]) {
         let lift = 8 + battle_abs(fx - x) / 5 + (i % 17).to_i32()
         let t = (FLIGHT_FROM - swing).to_i32() * 2
         let (px, py) = flight_at((x, y), (fx, fy), lift, t)
-        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 2, 0))
+        let (tx, ty) = flight_at((x, y), (fx, fy), lift, std.num.max(t - 4, 0))
         if px < -40 || px >= 1576 || py < ARMY_TOP - 40 || py >= ARMY_BOTTOM + 40 { continue }
         let side: u32 = if kind == 4 { 1 } else { 0 }
         let color = army_color(art, if side == 1 { 5 } else { 1 })
-        for j in 0..7i32 {
-            let xx = px + (tx - px) * j / 7
-            let yy = py + (ty - py) * j / 7
-            army_wash(mut view, xx, yy, 2, 1, army_dim(color, 210 - j.to_u32() * 27))
-        }
+        tracer(mut view, px, py, tx, ty, color, if i % 3 == 0 { 212 } else { 124 })
         if i % 4 == 0 || cam.scale == 3 {
             sprite_rows(art, GLOW + side, 0, 32, 0, px - 16, py - 16 - ARMY_TOP, 143, mut view)
         }

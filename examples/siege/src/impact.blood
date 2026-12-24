@@ -1,0 +1,165 @@
+namespace siege
+
+// A few screen-space effects, all functions of the current battle. The
+// stage is opaque. Red and blue can trade places without changing the math.
+@inline(always)
+fn emit_light(under: u32, ink: u32, strength: u32) -> u32 {
+    let mask: u32 = 0x00ff00ff
+    let rb = (under & mask) + ((((ink & mask) * strength) >> 8) & mask)
+    let g = ((under >> 8) & 255) + ((((ink >> 8) & 255) * strength) >> 8)
+    let carry = (rb >> 8) & 0x00010001
+    let saturated = (rb | (0x01000100 - carry)) & mask
+    0xff000000 | saturated | (std.num.min(g, 255) << 8)
+}
+
+@inline
+priv fn add_at(mut view: [u32], at: u64, ink: u32, strength: u32) {
+    view[at] = emit_light(view[at], ink, strength)
+}
+
+// Draw a tapered streak with a hot centre. The two neighbours across its
+// narrow axis catch the light, so even very fast projectiles stay visible.
+fn tracer(mut view: [u32], x: i32, y: i32, tx: i32, ty: i32, ink: u32, level: u32) {
+    let dx = tx - x
+    let dy = ty - y
+    let along = battle_abs(dx) > battle_abs(dy)
+    let step: u64 = if along { 1536 } else { 1 }
+    let count = std.num.clamp(std.num.max(battle_abs(dx), battle_abs(dy)), 1, 240)
+    for j in 0..count {
+        let px = x + dx * j / count
+        let py = y + dy * j / count - ARMY_TOP
+        if px < 1 || px >= 1535 || py < 1 || py >= 621 { continue }
+        let at = (py * 1536 + px).to_u64()
+        let glow = level * (count - j).to_u32() / count.to_u32()
+        add_at(mut view, at - step, ink, glow / 3)
+        add_at(mut view, at, ink, glow)
+        add_at(mut view, at + step, ink, glow / 3)
+    }
+}
+
+// The expanding front bends the image toward its origin. Visit the four
+// quadrants outside-in so every sample still contains the original scene.
+// This costs the affected patch of pixels and no second framebuffer.
+fn shockwave(mut view: [u32], x: i32, y: i32, radius: i32, width: i32, ink: u32, strength: u32) {
+    if radius <= 0 || width <= 0 || strength == 0 { return }
+    let extent = radius + width
+    if x + extent < 0 || x - extent >= 1536 || y + extent < ARMY_TOP || y - extent >= ARMY_BOTTOM { return }
+    let r2 = radius * radius
+    let range = 2 * radius * width
+    for sy in [-1i32, 1] {
+        let dy = extent
+        while dy >= (if sy < 0 { 1 } else { 0 }) {
+            let py = y + sy * dy - ARMY_TOP
+            let yy = dy * dy
+            dy -= 1
+            if py < 0 || py >= 622 { continue }
+            for sx in [-1i32, 1] {
+                // Only visit the band's two ends on long rows. The
+                // squared distance decreases monotonically on each side.
+                let edge = if sx < 0 { x } else { 1535 - x }
+                let dx = std.num.min(edge, extent)
+                while dx >= (if sx < 0 { 1 } else { 0 }) {
+                    let px = x + sx * dx
+                    let offset = dx * dx + yy - r2
+                    if offset <= 0 - range { break }
+                    let delta = battle_abs(offset)
+                    dx -= 1
+                    if px < 0 || px >= 1536 || delta >= range { continue }
+                    let power = 256 - delta * 256 / range
+                    let push = power * width / 640
+                    let ax = px - (px - x) * push / radius
+                    let ay = py - (py + ARMY_TOP - y) * push / radius
+                    if ax < 0 || ax >= 1536 || ay < 0 || ay >= 622 { continue }
+                    let source = view[(ay * 1536 + ax).to_u64()]
+                    let flare = power.to_u32() * power.to_u32() * strength / 65536
+                    view[(py * 1536 + px).to_u64()] = emit_light(source, ink, flare)
+                }
+            }
+        }
+    }
+}
+
+priv fn heat_burst(art: [u32], mut view: [u32], x: i32, y: i32, age: u32, scale: i32) {
+    let amber = army_color(art, 0)
+    let red = army_color(art, 5)
+    let size = std.num.min(scale, 2)
+    // A shower of sparks with independent speeds, falloff and gravity.
+    for i in 0..84u32 {
+        let roll = i * i * 133 + i * 71
+        let life = 18 + roll % 32
+        let lag = (roll >> 3) % 7
+        if age < lag || age - lag >= life { continue }
+        let t = age - lag
+        let (ax, ay) = SPOKES[(i % 24).to_u64()]
+        let speed = (62 + (roll >> 9) % 103).to_i32() * size
+        let travel = army_burst(t, life, speed)
+        let tail = army_burst(t - std.num.min(t, 3), life, speed)
+        let fall = t.to_i32() * t.to_i32() / 30 - t.to_i32()
+        let bend = ((roll >> 7) % 47).to_i32() - 23
+        let px = x + (ax + bend) * travel / 128
+        let py = y + ay * travel / 128 + fall
+        let tx = x + (ax + bend) * tail / 128
+        let ty = y + ay * tail / 128 + fall
+        let level = (life - t) * 246 / life
+        tracer(mut view, px, py, tx, ty, if i % 3 == 0 { amber } else { red }, level)
+        if i % 4 == 0 { draw_spark(art, mut view, SPARK_EMBER, px, py, level) }
+    }
+}
+
+// Split each bolt at two joints. A new fork appears every four ticks.
+priv fn crystal_arc(art: [u32], mut view: [u32], x: i32, y: i32, age: u32, scale: i32) {
+    let ink = army_color(art, 2)
+    let size = army_burst(age, 24, 135 * scale)
+    let level = 210 - age * 5
+    for i in 0..12u32 {
+        let (ax, ay) = SPOKES[(i * 2).to_u64()]
+        let roll = (i * 71 + age / 4 * 379) % 103
+        let reach = size * (84 + (roll % 17).to_i32()) / 100
+        let last_x = x + ax * reach / 512
+        let last_y = y + ay * reach / 512
+        for j in 2..5i32 {
+            let side = ((j * 37 + roll.to_i32()) % 23 - 11) * scale
+            let px = x + ax * reach * j / 512 + ay * side / 128
+            let py = y + ay * reach * j / 512 - ax * side / 128
+            tracer(mut view, px, py, last_x, last_y, ink, level)
+            if j == 3 {
+                tracer(mut view, px, py, px + (ax - ay) * scale / 6, py + (ax + ay) * scale / 6, ink, level)
+            }
+            last_x = px
+            last_y = py
+        }
+        draw_spark(art, mut view, SPARK_BLUE, last_x, last_y, level)
+    }
+}
+
+priv fn rally_beams(art: [u32], mut view: [u32], x: i32, y: i32, age: u32, scale: i32) {
+    let amber = army_color(art, 0)
+    let level = 232 - std.num.min(age, 45) * 5
+    for i in 0..23u32 {
+        let (ax, ay) = SCATTER[i.to_u64()]
+        let tall = ((i * 73) % 98 + 34).to_i32()
+        let px = x + ax * scale
+        let py = y + ay * scale - age.to_i32()
+        tracer(mut view, px, py, px + tall / 10, py - tall, amber, level)
+        draw_spark(art, mut view, SPARK_GOLD, px, py, level)
+    }
+}
+
+fn legion_impact(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
+    for k in 0..3u64 {
+        let left = s[RALLY_LEFT + k * 3]
+        if left == 0 { continue }
+        let (x, y) = cam.screen(s[RALLY_X + k * 3].to_i32(), s[RALLY_Y + k * 3].to_i32())
+        let spell = k.to_u32() + 1
+        let age = spell_age(spell, left)
+        let color = army_color(art, [0u64, 5, 2][k])
+        if age < 32 {
+            let radius = army_burst(age + 1, 32, SPELL_RADIUS[k + 1].to_i32() * cam.scale + 18)
+            let band = std.num.min(radius / 2, 12 * cam.scale)
+            shockwave(mut view, x, y, radius, band, color, (32 - age) * 6)
+        }
+        if spell == SPELL_FIRE && age < 57 { heat_burst(art, mut view, x, y, age, cam.scale) }
+        if spell == SPELL_FROST && age < 39 { crystal_arc(art, mut view, x, y, age, cam.scale) }
+        if spell == SPELL_RALLY { rally_beams(art, mut view, x, y, age, cam.scale) }
+    }
+}

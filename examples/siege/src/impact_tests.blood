@@ -1,0 +1,78 @@
+namespace siege
+
+priv fn lit_pixel(base: u32, ink: u32, strength: u32) -> u32 {
+    let result: u32 = 0xff000000
+    for shift in [0u32, 8, 16] {
+        let amount = ((ink >> shift) & 255) * strength / 256
+        let added = ((base >> shift) & 255) + amount
+        result |= std.num.min(255, added) << shift
+    }
+    result
+}
+
+test "impact light saturates each channel independently" {
+    verify.property(seed: 63, trials: 4096) { mut t =>
+        let base = t.draw<u32>()
+        let ink = t.draw<u32>()
+        let power = t.pick(256).to_u32()
+        emit_light(base, ink, power) == lit_pixel(base, ink, power)
+    }
+}
+
+// Unlike the real shader this reads exclusively from an unmodified scene.
+// Walk in scanline order, including the interior, exterior and both axes.
+priv fn ripple_sample(scene: [u32], x: i32, y: i32, cx: i32, cy: i32, r: i32, w: i32) -> u32 {
+    let original = scene[(y * 1536 + x).to_u64()]
+    let dx = x - cx
+    let dy = y - cy
+    let error = battle_abs(r * r - dx * dx - dy * dy)
+    if error >= 2 * r * w { return original }
+    let light = 256 - 128 * error / (r * w)
+    let displacement = w * light / 640
+    let u = x - dx * displacement / r
+    let v = y - dy * displacement / r
+    if u < 0 || u >= 1536 || v < 0 || v >= 622 { return original }
+    let power = (light * light * 191 / 65536).to_u32()
+    lit_pixel(scene[(v * 1536 + u).to_u64()], 0xff34cb7a, power)
+}
+
+@tag("campaign")
+test "impact refraction matches a second framebuffer at both scales and over all four edges" {
+    let scene = Vec.with_capacity<u32>(ARMY_ROWS * 1536)
+    for i in 0..(ARMY_ROWS * 1536) { scene.push(0xff000000 | ((i * 4039 % 16777216).to_u32())) }
+    for (x, y, r, w) in [(717i32, 277i32, 173i32, 12i32), (0, 0, 36, 12), (1556, 638, 489, 36),
+            (673, -40, 309, 36), (-12, 592, 80, 9), (1706, 219, 99, 9), (550, 323, 1, 0)] {
+        let frame = scene.clone()
+        shockwave(mut frame, x, y + ARMY_TOP, r, w, 0xff34cb7a, 191)
+        for row in 0..622i32 {
+            for col in 0..1536i32 {
+                assert frame[(row * 1536 + col).to_u64()] == ripple_sample(scene, col, row, x, y, r, w)
+            }
+        }
+    }
+}
+
+test "legion sunlight, drifting shadow and live fire agree in RGBA and BGRA" {
+    let state = legion_world(1234)
+    let rgba: [u32; 16] = [0; 16]
+    let bgra: [u32; 16] = [0; 16]
+    let day: [u32; 16] = [0; 16]
+    let copy: [u32; 16] = [0; 16]
+    for i in 0..16u64 { rgba[i] = 0xff000000 | (i.to_u32() * 0x0f0d05) }
+    bgra = rgba
+    rend.swap_rb(mut bgra)
+    light_palette(state, rgba, 450, 304, false, mut day)
+    let dawn = day
+    state[TICK] = 898
+    light_palette(state, rgba, 450, 304, false, mut day)
+    assert day != dawn
+    let plain = day
+    state[FIRE_LEFT] = 46
+    state[FIRE_X] = 450
+    state[FIRE_Y] = 304
+    light_palette(state, rgba, 450, 304, false, mut day)
+    assert (day[10] & 255) > (plain[10] & 255)
+    light_palette(state, bgra, 450, 304, true, mut copy)
+    rend.swap_rb(mut copy)
+    assert copy == day
+}
