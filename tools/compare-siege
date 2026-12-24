@@ -1,0 +1,25 @@
+#!/bin/bash
+# Compare two local Grand Siege builds without switching the user's checkout.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $# != 1 || $1 == --help ]]; then
+    echo 'Usage: ./tools/compare-siege LOCAL_REVISION' >&2
+    exit 2
+fi
+base=$(git rev-parse --verify --end-of-options "$1^{commit}")
+work=$(mktemp -d "${TMPDIR:-/tmp}/rend-compare.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/old"
+git archive "$base" | tar -xf - -C "$work/old"
+BLOOD="$(./rend blood-path --prepare)"
+export BLOOD
+flags=(-O3 -Wall -Wextra -Werror -std=c11)
+build_flags=(--release --opt 3 --emit cdylib --rt-prefix game)
+if [[ $(uname -s) == Darwin ]]; then build_flags+=(--lto thin); fi
+build_library() {
+    (cd "$1" && ./rend blood build siege.reset "${build_flags[@]}" -o "$work/$2") >&2
+}
+build_library "$work/old" previous
+build_library . current
+"${CC:-cc}" "${flags[@]}" benchmarks/siege/compare.c -ldl -o "$work/compare"
+"$work/compare" "$base" "$work/previous" "$work/current"

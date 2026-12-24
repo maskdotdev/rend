@@ -46,6 +46,15 @@ The original 1,000-fighter game, the 10,000-fighter `--legion` game and this `--
 
 ## Playtest without a display
 
+[Play from Python](batch.md) for live decisions in many worlds, or [try every spell placement](batch.md#try-every-aiming-position) from one checkpoint. Add `--page lab.html` to open all 756 choices on a playable map.
+
+```sh
+./tools/compare-siege 85b18ff
+```
+
+This compares the current checkout against a local revision without switching branches. It builds both versions with the pinned compiler, runs three agent victories and one unattended loss, and compares all 301,056 words on every tick including tick zero. A difference stops the test and prints the seed, tick and word. Only time spent in the simulation calls counts towards each thread CPU measurement. First-to-run alternates each tick. Neither player loads art or renders during this test.
+
+
 ```sh
 ./rend siege --grand playtest --agent --save defended.json
 ./rend siege --grand replay defended.json
