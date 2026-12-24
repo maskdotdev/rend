@@ -126,6 +126,22 @@ The command verifies each input through the public native replay, then rejects d
 
 The timer for each strategy covers resetting and playing all the games, reading outcomes and crossing the policy boundary. Setup, teaching, verification and saving are separate. Each worker keeps one world. Reports include every seed, even if its gate fell early. Compare total ticks alongside elapsed time. A script that always loses halfway can appear to play twice as many games per second.
 
+### What the 100-battle tests revealed
+
+Each row below uses the 100 integer seeds shown. Every defense begins with 100,000 fighters and a 1,000 HP gate. The numbers measure strategy outcomes. The commander and the planner both reached the end in the first group. The planner had higher gate health and lost fewer defenders on every seed. On average it also killed 13,529 fewer invaders.
+
+| Seeds | Orders | Mean gate HP | Lowest HP | Full gates | Mean defenders lost |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 1–100 | Built-in commander | 818.15 | 651 | 0 | 70,221 |
+| 1–100 | Lookahead planner | 998.94 | 988 | 67 | 65,820 |
+| 101–200 | Built-in commander | 817.68 | 615 | 0 | 70,103 |
+| 101–200 | Voted orders | 978.64 | 929 | 1 | 66,317 |
+| 101–200 | Orders from seed 1 | 999.77 | 995 | 88 | 65,097 |
+
+The planner ran 18,639 trials over 3,437,580 additional ticks on the first 100 seeds. This cost about 9.55 extra ticks per tick played. Seed 74 informed the planner's design. Excluding it, the mean was 998.93 HP versus 819.84. Every saved defense passed a separate native replay.
+
+The second group used the scripts fixed before testing. To repeat it, generate demonstrations 1 through 32 and run the command above with `--games 100`. Making those 32 demonstrations required 1,098,720 forecast ticks. Twenty-nine shared the same spell schedule. The single script uses the lowest seed by design. Both scripts held every gate without extra simulations on the new seeds. Waiting lost all 100. The success of the single script shows that these variations on one map can be solved without responding to the enemy. Vary formations, timing or opponents to test adaptability.
+
 ## What we took from PufferLib
 
 [PufferLib's buffer design](https://puffer.ai/blog/2.0/) lets environments fill arrays that a policy can read directly. Its [CPU worker loop](https://github.com/PufferAI/PufferLib/blob/64e45702080a4fd60873ba0fbd0de6f08a16520b/src/pufferl.cu#L1110-L1134) groups environments and overlaps simulation and transfers. In Rend the Blood rules write straight into the caller's result rows. Python can submit a whole batch and work on another policy while native workers advance it. These interfaces are optional development tools. No Python, PufferLib or training runtime ships with the game.
