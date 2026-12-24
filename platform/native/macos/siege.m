@@ -52,7 +52,7 @@ static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count, busy;
 static bool saw_second_in_use; // Was surfaces[1] held by the compositor while it was the newest?
-
+static NSTimer *trim_timer;
 
 static uint32_t state[STATE_WORDS];
 static uint32_t history[CACHE_WORDS];
@@ -84,8 +84,27 @@ static void prove(void);
 
 // Lifetime
 
+// Keep the visible picture. The compositor holds its own references to
+// any earlier surfaces it still needs. We won't touch those again.
+static void trim_surfaces(void) {
+    while (surface_count > 1) CFRelease(surfaces[--surface_count]);
+    saw_second_in_use = false;
+    busy = 0;
+}
+
 static void set_clock(bool on) {
     display_link.paused = !on;
+    if (on || closed) {
+        [trim_timer invalidate];
+        trim_timer = nil;
+    } else if (!trim_timer && surface_count > 1) {
+        // Stepping several ticks by hand should reuse the same surfaces.
+        trim_timer = [NSTimer scheduledTimerWithTimeInterval:0.75 repeats:NO block:^(NSTimer *timer) {
+            if (timer != trim_timer) return;
+            trim_timer = nil;
+            if (!closed && display_link.paused && !dirty) trim_surfaces();
+        }];
+    }
 }
 
 static void close_game(void) {
@@ -263,7 +282,7 @@ static void refresh(CFTimeInterval now) {
     if (closed) return;
 #ifdef SIEGE_PROOF
     if (PROVING) {
-        prove();
+        if (!display_link.paused) prove();
         return;
     }
 #endif
@@ -529,7 +548,10 @@ static void load_art(void) {
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; press(PAUSE); aim_away(); }
 - (void)windowDidChangeOcclusionState:(NSNotification *)note { // A covered window gets no refreshes.
     (void)note;
-    if (!(window.occlusionState & NSWindowOcclusionStateVisible)) press(PAUSE);
+    if (!(window.occlusionState & NSWindowOcclusionStateVisible)) {
+        press(PAUSE);
+        if (!closed && !PROVING) trim_surfaces();
+    }
 }
 @end
 
@@ -622,9 +644,23 @@ static void cast(uint32_t power, uint32_t x, uint32_t y) {
         die([NSString stringWithFormat:@"power %u was refused at tick %u", power, state[TICK]]);
 }
 
-static _Noreturn void finish_proof(uint64_t end) {
+static _Noreturn void write_proof(NSDictionary *receipt) {
+    const NSJSONWritingOptions style = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:receipt options:style error:nil];
+    if (!json) die(@"could not encode the receipt");
+    save([proof stringByAppendingPathComponent:@"proof.json"], json.bytes, json.length);
+    close_game();
+    exit(0);
+}
+
+static struct rusage_info_v4 footprint(void) {
     struct rusage_info_v4 usage;
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) die(@"could not read the footprint");
+    return usage;
+}
+
+static void finish_proof(uint64_t end) {
+    struct rusage_info_v4 usage = footprint();
     NSArray *names = @[@"play", @"draw", @"commit"];
     NSMutableDictionary *steps = [NSMutableDictionary new];
     for (unsigned i = PLAY; i < STAGES; i++) steps[names[i - PLAY]] = distribution(i);
@@ -640,12 +676,20 @@ static _Noreturn void finish_proof(uint64_t end) {
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"peak_physical_footprint_bytes": @(usage.ri_lifetime_max_phys_footprint), @"steps": steps,
     };
-    const NSJSONWritingOptions style = NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys;
-    NSData *json = [NSJSONSerialization dataWithJSONObject:receipt options:style error:nil];
-    if (!json) die(@"could not encode the receipt");
-    save([proof stringByAppendingPathComponent:@"proof.json"], json.bytes, json.length);
-    close_game();
-    exit(0);
+    if (!full_battle) write_proof(receipt);
+
+    // Measure a settled victory screen separately, after the timed run.
+    const IOSurfaceID front = IOSurfaceGetID(surfaces[0]);
+    set_clock(false);
+    [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
+        if (!display_link.paused || dirty || surface_count != 1 || IOSurfaceGetID(surfaces[0]) != front ||
+            picture.contents != (__bridge id)surfaces[0]) die(@"the result did not retain just its last picture");
+        NSMutableDictionary *result = [receipt mutableCopy];
+        result[@"idle_surface_bytes"] = @(IOSurfaceGetAllocSize(surfaces[0]));
+        result[@"idle_physical_footprint_bytes"] = @(footprint().ri_phys_footprint);
+        write_proof(result);
+    }];
 }
 
 static void prove(void) {
@@ -666,14 +710,14 @@ static void prove(void) {
         return;
     }
     if (demo) {
-        if (state[TICK] == (full_battle ? 3600 : 900)) finish_proof(end);
+        if (state[TICK] == (full_battle ? 3600 : 900)) return finish_proof(end);
         if (!fighting()) die(@"demo stopped unexpectedly");
     } else if (full_battle) {
-        if (state[TICK] == 3600) finish_proof(end);
+        if (state[TICK] == 3600) return finish_proof(end);
         if (!state[TICK]) input(AUTOPILOT, (Spot){0, 0});
         if (!fighting()) die(@"agent failed to defend the gate");
     } else if (tape_words) {
-        if (state[TICK] == 300) finish_proof(end);
+        if (state[TICK] == 300) return finish_proof(end);
         if (!state[TICK]) input(BEGIN_OR_PAUSE, (Spot){0, 0});
     } else switch (state[TICK]) {
     case 0:
@@ -696,7 +740,7 @@ static void prove(void) {
     case 60: cast(3, 850, 500); break;
     case 180: cast(1, 594, 390); break;
 #endif
-    case 300: finish_proof(end);
+    case 300: return finish_proof(end);
     }
     if (smooth) halfway = true;
     else advance(1);

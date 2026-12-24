@@ -173,6 +173,11 @@ function checkMac(mac) {
   assert.ok(mac.early_reuse >= 0 && mac.early_reuse < mac.frames_committed)
   assert.ok(mac.peak_physical_footprint_bytes > 0 && mac.peak_physical_footprint_bytes < 48 * 1024 ** 2,
     "Mac process exceeded the 48 MiB peak budget")
+  if (mac.ticks === 3600) {
+    assert.equal(mac.idle_surface_bytes * mac.surfaces, mac.surface_bytes, "keep only the visible surface at rest")
+    assert.ok(mac.idle_physical_footprint_bytes >= mac.idle_surface_bytes &&
+      mac.idle_physical_footprint_bytes < 24 * 1024 ** 2, "Mac result screen exceeded the 24 MiB idle budget")
+  }
   for (const name of ["play", "draw", "commit"]) {
     const t = mac.steps[name]
     assert.equal(t.samples, name === "play" ? mac.ticks : mac.frames_committed)
