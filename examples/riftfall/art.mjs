@@ -7,6 +7,7 @@ import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { deflateSync, inflateSync } from "node:zlib"
 import { packPlate } from "../../tools/lib/plates.mjs"
+import { decodeCue, encodeCue } from "../../tools/lib/cue.mjs"
 import { packTiles } from "../../tools/lib/tiles.mjs"
 import { assets, sheets, murals } from "./layout.mjs"
 
@@ -29,6 +30,26 @@ function samples(name, duration) {
   const fade = "afade=t=out:st=" + (duration - .08) + ":d=0.08"
   return execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-i", original,
     "-af", fade, "-t", String(duration), "-ac", "1", "-ar", "22050", "-f", "s16le", "-"])
+}
+
+// Keep the original PCM whenever the predictor misses a sharp transient.
+// Test every clip against the actual 16-bit signal before including it.
+export function soundBlock(pcm) {
+  for (const width of [5, 6, 7]) {
+    const stream = encodeCue(pcm, width)
+    if (stream.length >= pcm.length) break
+    const decoded = decodeCue(stream, pcm.length / 2, width)
+    let noise = 0, energy = 0, peak = 0
+    for (let at = 0; at < pcm.length; at += 2) {
+      const x = pcm.readInt16LE(at)
+      const error = x - decoded.readInt16LE(at)
+      peak = Math.max(peak, Math.abs(error))
+      noise += error * error
+      energy += x * x
+    }
+    if (peak < 1000 && noise * 1585 <= energy) return { stream, width, decoded }
+  }
+  return { stream: pcm, width: 0, decoded: pcm }
 }
 
 function glyphs(add) {
@@ -83,7 +104,7 @@ function tile({ width, height, data }) {
 export async function pack() {
   const words = new Uint32Array(headerWords)
   words[0] = 0x31544652
-  words[2] = 2
+  words[2] = 3
   const parts = [Buffer.from(words.buffer)]
   let next = headerWords, index = 0
   function push(data) {
@@ -134,7 +155,11 @@ export async function pack() {
   measured("type")
   for (const [i, cue] of cues.entries()) {
     const pcm = samples(...cue)
-    words.set([push(pcm), pcm.length / 2], 24 + 2 * i)
+    const { stream, width } = soundBlock(pcm)
+    const region = Buffer.alloc(pcm.length)
+    stream.copy(region)
+    words.set([push(region), pcm.length / 2], 24 + 2 * i)
+    words[48 + i] = width
   }
   measured("effects")
   words[1] = next

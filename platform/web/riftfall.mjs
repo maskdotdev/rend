@@ -11,7 +11,7 @@ const recording = "@TAPE@";
 const module = "@WASM@";
 
 const WIDTH = 960, HEIGHT = 540, PIXELS = WIDTH * HEIGHT, WORDS = 16384;
-const ART_MAGIC = 0x31544652, ART_VERSION = 2, ART_LIMIT = 6 * 1024 * 1024;
+const ART_MAGIC = 0x31544652, ART_VERSION = 3, ART_LIMIT = 6 * 1024 * 1024;
 const SOUND_TABLE = 24, SOUND_COUNT = 12, SOUND_RATE = 22050, MAX_VOICES = 16;
 const SAVE = "fractara.riftfall.profile";
 

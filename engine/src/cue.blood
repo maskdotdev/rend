@@ -1,0 +1,41 @@
+namespace rend
+
+// Block-free, adaptive differential PCM. Each cue starts at an exact
+// sample and an unsigned step, followed by little-endian signed differences.
+// No decoder state or work is required on the real-time mixer thread.
+priv const CUE_SCALE: [u32; 16] = [
+    242, 242, 243, 244, 246, 248, 251, 254, 264, 274, 290, 320, 360, 430, 510, 620,
+]
+
+pub fn unpack_cue(src: [u32], width: u32, samples: u32, mut pcm: [u32]) -> bool {
+    if samples == 0 || width < 5 || width > 7 { return false }
+    let count = samples.to_u64()
+    if src.len() != 1 + ((count - 1) * width.to_u64() + 31) / 32 || pcm.len() != (count + 1) / 2 { return false }
+    let sign = 1u32 << (width - 1)
+    let step = src[0] >> 16
+    if step < sign { return false }
+    let x = ((src[0] & 65535) ^ 32768).to_i32() - 32768
+    pcm[0] = src[0] & 65535
+    let bits: u32 = 0
+    let pending: u64 = 0
+    let pos: u64 = 1
+    for i in 1..count {
+        if bits < width {
+            pending |= src[pos].to_u64() << bits
+            bits += 32
+            pos += 1
+        }
+        let code = (pending & 127).to_u32()
+        let mag = code & (sign - 1)
+        let d = (((mag * 2 + 1) * step) >> width).to_i32()
+        let next = if (code & sign) == 0 { x + d } else { x - d }
+        x = std.num.clamp(next, -32768, 32767)
+        let value = (x + 32768).to_u32() ^ 32768
+        if i % 2 == 0 { pcm[i / 2] = value } else { pcm[i / 2] |= value << 16 }
+        let scale = CUE_SCALE[(mag >> (width - 5)).to_u64()]
+        step = std.num.clamp((step * scale + 128) >> 8, sign, 65535)
+        pending >>= width
+        bits -= width
+    }
+    pending == 0
+}

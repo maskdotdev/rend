@@ -18,7 +18,7 @@ pub fn room(s: [u32]) -> u32 {
 }
 
 priv fn art_ready(a: [u32]) -> bool {
-    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 2
+    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 3
 }
 
 // The backdrop buffer is free until the first wall is decoded. Borrow
@@ -46,6 +46,20 @@ pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
     for i in 0..256u64 { scratch[i] = a[64 + i] }
     for i in 0..packed { scratch[256 + i] = a[first + i] }
     if !rend.unpack_tiles(scratch[256..256 + packed], scratch[0..256], mut a[first..cursor]) { return 0 }
+    for cue in 0..12u64 {
+        let at = a[24 + cue * 2].to_u64()
+        let n = a[25 + cue * 2]
+        let words = (n.to_u64() + 1) / 2
+        let width = a[48 + cue]
+        if at < cursor || at + words > a.len() || n == 0 { return 0 }
+        cursor = at + words
+        if width == 0 { continue }
+        if width < 5 || width > 7 { return 0 }
+        let src = 1 + ((n.to_u64() - 1) * width.to_u64() + 31) / 32
+        if src > words || src > FRAME { return 0 }
+        for j in 0..src { scratch[j] = a[at + j] }
+        if !rend.unpack_cue(scratch[0..src], width, n, mut a[at..cursor]) { return 0 }
+    }
     a[3] = 1
     1
 }

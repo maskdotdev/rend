@@ -23,7 +23,7 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixel
 enum {
     WIDTH = 960, HEIGHT = 540, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
     STATE_WORDS = 16384, SURFACES = 3, HARDWARE_KEYS = 128,
-    ART_MAGIC = 0x31544652, ART_VERSION = 2, ART_HEADER = 48, ART_LIMIT = 6 * 1024 * 1024, // Words, then bytes.
+    ART_MAGIC = 0x31544652, ART_VERSION = 3, ART_HEADER = 48, ART_LIMIT = 6 * 1024 * 1024, // Words, then bytes.
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
     WHOLE = 256, RESULT_HOLD = 3 * TICK_RATE,
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.

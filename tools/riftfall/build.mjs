@@ -90,7 +90,7 @@ export async function artwork() {
   }
   const { pack, recordings } = await import("../../examples/riftfall/art.mjs")
   const key = () => digest(["examples/fractara/package-lock.json", "examples/riftfall/art.mjs",
-    "examples/riftfall/layout.mjs", "tools/lib/rans.mjs", "tools/lib/plates.mjs", "tools/lib/tiles.mjs", ...list(assets, /\.(webp|mrl)$/), ...recordings])
+    "examples/riftfall/layout.mjs", "tools/lib/rans.mjs", "tools/lib/plates.mjs", "tools/lib/tiles.mjs", "tools/lib/cue.mjs", ...list(assets, /\.(webp|mrl)$/), ...recordings])
   const dir = await cached("art", key, async dir => {
     const { bytes, report } = await pack()
     writeFileSync(join(dir, "game.rpk"), bytes)
