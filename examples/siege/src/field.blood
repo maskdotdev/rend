@@ -79,13 +79,20 @@ priv fn number(art: [u32], value: u32, end: u32, y: u32, row: u32, mut dst: [u32
     }
 }
 
+// Reserve 100% for an untouched gate and 0% for a breach. A single
+// hit from a skitterer removes less than one percentage point.
+fn gate_percent(hp: u32) -> u32 {
+    if hp == 0 || hp == GATE_MAX { return hp * 100 / GATE_MAX }
+    std.num.clamp((hp * 100 + GATE_MAX / 2) / GATE_MAX, 1, 99)
+}
+
 priv fn scoreboard(s: [u32], art: [u32], mut dst: [u32]) {
     panel(art, 0, 1440, STAGE_W, 112, 0, 0, mut dst)
     let hp = s[GATE]
-    number(art, (hp * 100 + GATE_MAX - 1) / GATE_MAX, 341, 21, 916, mut dst)
+    number(art, gate_percent(hp), 341, 21, 916, mut dst)
     panel(art, 1140, 916, 18, 32, 341, 21, mut dst)
     if hp > 0 {
-        let fill = (hp * 234 + GATE_MAX - 1) / GATE_MAX
+        let fill = std.num.max(hp * 234 / GATE_MAX, 1)
         panel(art, 960, if hp < GATE_MAX / 4 { 1010 } else { 996 }, fill, 12, 126, 60, mut dst)
     }
     number(art, s[KILLS], 1408, 35, 916, mut dst)

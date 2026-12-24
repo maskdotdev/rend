@@ -235,3 +235,14 @@ test "a dimmed color keeps its hue and stays premultiplied" {
     assert army_dim(0xff4080c0, 0) == 0
     assert army_dim(0xff4080c0, 128) == 0x80204060
 }
+
+test "a flawless defense is distinct from surviving one small hit" {
+    let last: u32 = 0
+    for hp in 0..=GATE_MAX {
+        let shown = gate_percent(hp)
+        assert (hp == 0) == (shown == 0)
+        assert (hp == GATE_MAX) == (shown == 100)
+        assert shown >= last && shown <= 100
+        last = shown
+    }
+}
