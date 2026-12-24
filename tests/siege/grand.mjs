@@ -16,10 +16,74 @@ const { words, count } = roster("grand")
 const bytes = 4 * words, top = 128 + count * 3
 const sha = b => createHash("sha256").update(b).digest("hex")
 const read = (dir, name) => readFileSync(join(dir, name))
+
+// Bind the two strips in reverse order to independent slices of a single
+// framebuffer. A task writing outside its slice must fail even if the next
+// task would cover the mistake. Compare the joined result with a normal draw.
+export function checkBands(game, packed) {
+  const field = inflateSync(packed.subarray(4), { maxOutputLength: 2 * MiB })
+  const n = 1536 * 864, band = n / 2
+  const allocations = []
+  const allocate = size => {
+    const p = game.blood_alloc(size, 16)
+    assert.ok(p)
+    allocations.push([p, size])
+    return p
+  }
+  try {
+    const state = allocate(bytes), art = allocate(field.length), screen = allocate(4 * n)
+    const memory = (at, size) => Buffer.from(game.memory.buffer, at, size)
+    const frame = memory(screen, n * 4)
+    field.copy(memory(art, field.length))
+    assert.equal(game.siege_prepare(art, field.length / 4, 0), 1)
+    const scene = [state, words, art, field.length / 4]
+    const aim = [762, 434]
+    assert.equal(game.siege_reset(1234, state, words), 1)
+    assert.equal(game.siege_play(180, 0, 0, 0, state, words), 1)
+    assert.equal(game.siege_bands(state, words), 1)
+    assert.equal(game.siege_band(...scene, 0, 0, 0, screen, band), 0)
+    for (const [x, y] of [[756, 424], [102, 394], [1472, 716]]) {
+      for (const point of [[x, y], [768, 432]]) {
+        assert.equal(game.siege_input(10, ...point, state, words), 1)
+      }
+      assert.equal(game.siege_bands(state, words), 2)
+      const before = Buffer.from(memory(state, bytes))
+      for (const half of [0, 1]) {
+        const whole = half
+          ? game.siege_between(...scene, ...aim, screen, n)
+          : game.siege_draw(...scene, before.readUInt32LE(80), before.readUInt32LE(84), ...aim, screen, n)
+        assert.equal(whole, 1)
+        const expected = Buffer.from(frame)
+        frame.fill(0x35)
+        for (const layer of [0, 1]) {
+          for (const part of [1, 0]) {
+            const other = frame.subarray((1 - part) * band * 4, (2 - part) * band * 4)
+            const untouched = Buffer.from(other)
+            assert.equal(game.siege_band(...scene, half, layer, part, screen + part * band * 4, band), 1)
+            assert.ok(untouched.equals(other), "a band changed its neighbor")
+          }
+          assert.equal(game.siege_finish(...scene, half, layer, ...aim, screen, n), 1)
+        }
+        assert.ok(expected.equals(frame), "split frame changed pixels at " + [x, y, half])
+        assert.ok(before.equals(memory(state, bytes)), "drawing modified the battle")
+      }
+      for (const bad of [[2, 0, 0, band], [0, 2, 0, band], [0, 0, 2, band], [0, 0, 0, band - 1]]) {
+        const [half, layer, part, length] = bad
+        assert.equal(game.siege_band(...scene, half, layer, part, screen, length), 0)
+      }
+      assert.equal(game.siege_finish(...scene, 0, 0, ...aim, screen, band), 0)
+      assert.equal(game.siege_input(10, 768, 432, state, words), 1)
+    }
+  } finally {
+    for (const [p, size] of allocations.reverse()) game.blood_free(p, size)
+  }
+}
 const fighterHash = state => sha(state.subarray(128 * 4, top * 4))
 
 function checkMemory(report) {
   assert.equal(report.state_bytes, bytes)
+  assert.ok(report.banded_frames > 0 && report.banded_frames < report.frames_committed,
+    "the tour must exercise both the full-frame and two-thread draw paths")
   assert.equal(report.history_capacity_bytes, 11 * bytes)
   assert.equal(report.history_storage, "temporary_file")
   assert.equal(report.frames_by_pool_size.length, 3)

@@ -7,6 +7,9 @@ namespace siege
 const GD_BATCH: u64 = 16384
 const GD_LANES: u64 = 912
 const GD_PAD: i32 = 24
+// A brute's crater can reach 34 px below its position. Where two halves
+// meet, look further out so that neither one loses a neighbor's pixels.
+const GD_SEAM: i32 = 40
 const GD_SIDE: i32 = 40
 
 // Colors worked out once per frame. Eight tones per army, then flash by HIT.
@@ -23,11 +26,14 @@ const GD_SHADOW: [i32; 6] = [20, 16, 18, 20, 20, 26]
 @derive(Copy, Eq)
 struct GrandArea { left: i32 = 0, right: i32 = 0, top: i32 = 0, bottom: i32 = 0 }
 
-fn grand_detail(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32]) {
+fn grand_detail(s: [u32], art: [u32], cam: Camera, half: bool, mut view: [u32], lower: bool = false) {
     if !is_grand(s) { return }
-    let top = view_top(view)
-    let depth = view_rows(view)
-    let lanes = (depth + GD_PAD * 2).to_u64()
+    // Top and depth include the margins. The frame's outer edges keep GD_PAD.
+    let above = if lower { GD_SEAM } else { GD_PAD }
+    let below = if !lower && view.len() == BAND_PIXELS { GD_SEAM } else { GD_PAD }
+    let top = view_top(view) - above
+    let depth = view_rows(view) + above + below
+    let lanes = depth.to_u64()
     let area = gd_area(cam, top, depth)
     let followed: u64 = if tracking(s) { s[lens(s, TRACKED)].to_u64() } else { 0 }
     let ink: [u32; 38] = [0; 38]
@@ -101,8 +107,8 @@ priv fn gd_area(cam: Camera, top: i32, depth: i32) -> GrandArea {
     GrandArea {
         left: (0 - GD_SIDE - ox) * 32 / cam.scale - 48,
         right: (STAGE_W.to_i32() + GD_SIDE - ox) * 32 / cam.scale + 48,
-        top: (top - GD_PAD - oy) * 32 / cam.scale - 48,
-        bottom: (top + depth + GD_PAD - oy) * 32 / cam.scale + 48,
+        top: (top - oy) * 32 / cam.scale - 48,
+        bottom: (top + depth - oy) * 32 / cam.scale + 48,
     }
 }
 
@@ -138,8 +144,8 @@ priv fn gd_lane(s: [u32], i: u64, cam: Camera, half: bool, area: GrandArea, top:
     if wy < area.top || wy > area.bottom { return -1 }
     let (x, y) = grand_place(s, i, cam, half)
     if x < 0 - GD_SIDE || x >= STAGE_W.to_i32() + GD_SIDE { return -1 }
-    let lane = y - top + GD_PAD
-    if lane < 0 || lane >= depth + GD_PAD * 2 { -1 } else { lane }
+    let lane = y - top
+    if lane < 0 || lane >= depth { -1 } else { lane }
 }
 
 /// Fallen, faded and waiting to return. There is no body left to draw.

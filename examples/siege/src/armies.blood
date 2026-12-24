@@ -13,10 +13,12 @@ const ARMY_BOTTOM: i32 = 734
 const ARMY_ROWS: u64 = 622
 
 @inline(always)
-fn view_top(view: [u32]) -> i32 { if view.len() == FRAME_PIXELS { 0 } else { ARMY_TOP } }
+fn view_top(view: [u32]) -> i32 {
+    if view.len() == ARMY_ROWS * STAGE_W.to_u64() { ARMY_TOP } else { 0 }
+}
 
 @inline(always)
-fn view_rows(view: [u32]) -> i32 { if view.len() == FRAME_PIXELS { STAGE_H.to_i32() } else { ARMY_ROWS.to_i32() } }
+fn view_rows(view: [u32]) -> i32 { (view.len() / STAGE_W.to_u64()).to_i32() }
 
 // The atlas. Fighters have 5 poses of 32 pixels for each class, and a row for each style.
 priv const TILE: u32 = 32

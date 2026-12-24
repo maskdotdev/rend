@@ -3,6 +3,9 @@ namespace siege
 // All positions in the atlas are fixed by art.mjs and interface.mjs. The top of the atlas is
 // the whole opaque field. No cache or renderer state needs to survive a replay or a rewind.
 const FRAME_PIXELS: u64 = 1536 * 864
+/// Half of a split 12x frame: 36 field rows at 12 pixels each.
+const BAND_PIXELS: u64 = FRAME_PIXELS / 2
+priv const BAND_FIELD_ROWS: i32 = 36
 
 @export("siege_draw")
 pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
@@ -17,6 +20,53 @@ pub fn swap(mut pixels: [u32]) -> u32 {
     1
 }
 
+/// Return the number of horizontal bands this frame supports. In the 12x
+/// view, render both bands of layer 0 (terrain), call siege_finish once,
+/// then do the same for layer 1 (fighters). Read the same state throughout.
+/// Other views take a single siege_draw or siege_between call.
+@export("siege_bands")
+pub fn draw_bands(state: [u32]) -> u32 {
+    if is_grand(state) && valid_battle(state) && camera(state).scale == DETAIL_SCALE { 2 } else { 1 }
+}
+
+/// Draw 432 rows. Choose the terrain or the fighters. A task only ever
+/// holds its own part of the destination, even when a sprite crosses it.
+@export("siege_band")
+pub fn draw_band(state: [u32], art: [u32], half: u32, layer: u32, part: u32, mut pixels: [u32]) -> u32 {
+    if half > 1 || layer > 1 || part > 1 || pixels.len() != BAND_PIXELS || !band_ready(state, art) { return 0 }
+    let cam = camera(state)
+    if layer == 0 {
+        detail_ground(state, art, cam, mut pixels, part.to_u64() * BAND_FIELD_ROWS.to_u64())
+    } else {
+        if part == 1 { cam = Camera { top: cam.top + BAND_FIELD_ROWS, left: cam.left, scale: DETAIL_SCALE } }
+        grand_detail(state, art, cam, half_tick(state, half), mut pixels, part == 1)
+    }
+    1
+}
+
+/// Light streaks and effects cross the split. Paint them once, on the
+/// whole surface, after both tasks have completed their part of a layer.
+@export("siege_finish")
+pub fn draw_finish(state: [u32], art: [u32], half: u32, layer: u32, aim_x: u32, aim_y: u32,
+    mut pixels: [u32]) -> u32 {
+    if half > 1 || layer > 1 || pixels.len() != FRAME_PIXELS || !band_ready(state, art) { return 0 }
+    if layer == 0 {
+        detail_lights(state, art, camera(state), mut pixels)
+        return 1
+    }
+    paint_over(state, art, state[SESSION_MODE], state[SESSION_SPELL], aim_x, aim_y,
+        half_tick(state, half), mut pixels)
+}
+
+priv fn band_ready(s: [u32], art: [u32]) -> bool {
+    is_grand(s) && paint_ready(s, art, s[SESSION_MODE], s[SESSION_SPELL]) && camera(s).scale == DETAIL_SCALE
+}
+
+/// The same rule as siege_between: only a running battle moves ahead.
+priv fn half_tick(s: [u32], half: u32) -> bool {
+    half == 1 && s[SESSION_MODE] == 1 && s[PHASE] == 0
+}
+
 fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
     mut pixels: [u32]) -> u32 {
     paint_at(s, art, mode, selected, aim_x, aim_y, false, mut pixels)
@@ -24,15 +74,35 @@ fn paint_field(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y
 
 priv fn paint_at(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
     half: bool, mut pixels: [u32]) -> u32 {
-    if !valid_battle(s) || pixels.len() != FRAME_PIXELS { return 0 }
-    let tag = if is_legion(s) { READY_LEGIONS } else { FIELD_READY }
-    if art.len() < 4 || (art[0] & 0x7fffffff) != tag || art[1].to_u64() != art.len() { return 0 }
-    if s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return 0 }
-    if mode > 2 || selected < 1 || selected > 3 { return 0 }
+    if pixels.len() != FRAME_PIXELS || !paint_ready(s, art, mode, selected) { return 0 }
     let cam = camera(s)
-    if cam.scale == DETAIL_SCALE { detail_ground(s, art, cam, mut pixels) }
+    if cam.scale == DETAIL_SCALE {
+        detail_ground(s, art, cam, mut pixels)
+        detail_lights(s, art, cam, mut pixels)
+        grand_detail(s, art, cam, half, mut pixels)
+    }
     else if cam.scale == 3 { close_ground(s, art, cam, mut pixels) }
     else { draw_ground(s, art, mut pixels) }
+    paint_over(s, art, mode, selected, aim_x, aim_y, half, mut pixels)
+}
+
+priv fn paint_ready(s: [u32], art: [u32], mode: u32, selected: u32) -> bool {
+    if !valid_battle(s) { return false }
+    let tag = if is_legion(s) { READY_LEGIONS } else { FIELD_READY }
+    if art.len() < 4 || (art[0] & 0x7fffffff) != tag || art[1].to_u64() != art.len() { return false }
+    if s[PHASE] > 2 || s[TICK] > DURATION || s[GATE] > GATE_MAX { return false }
+    mode <= 2 && selected >= 1 && selected <= 3
+}
+
+priv fn detail_lights(s: [u32], art: [u32], cam: Camera, mut view: [u32]) {
+    gate_ward(s, art, cam, mut view)
+    watchfires(s, art, cam, mut view)
+}
+
+/// The foreground and interface, on the complete surface.
+priv fn paint_over(s: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
+    half: bool, mut pixels: [u32]) -> u32 {
+    let cam = camera(s)
     if is_legion(s) {
         // In close views, the camera can cut through a company. Continue the
         // ranks behind the translucent controls instead of clipping them.

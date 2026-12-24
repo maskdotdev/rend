@@ -101,14 +101,14 @@ priv fn detail_band(north: [u32], middle: [u32], south: [u32], curve: [u32], mut
 // field resolution, then let one smooth curve carry both color and light.
 // Three source rows and three wide rows are live, about 23 KiB in all.
 @overflow(wrap)
-fn detail_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
+fn detail_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32], skip: u64 = 0) {
     let indices = art[2].to_u64() + art[3].to_u64()
     let bgra = (art[0] & FIELD_BGRA) != 0
     let lit = s[lens(s, UNLIT)] == 0
     let light = light_frame(s, lit)
     let luma_0 = if !lit { 0u32 } else if bgra { 29u32 } else { 77u32 }
     let left = std.num.clamp(cam.left, 0, 1408).to_u64()
-    let top = std.num.clamp(cam.top, 0, 792).to_u64()
+    let top = std.num.clamp(cam.top, 0, 792).to_u64() + skip
     // The filters reach two samples past the view on every side.
     let col0 = (std.num.max(left, 2) - 2) / 16
     let count = std.num.min(left + 129, 1535) / 16 + 1 - col0
@@ -122,7 +122,8 @@ fn detail_ground(s: [u32], art: [u32], cam: Camera, mut pixels: [u32]) {
     let samples: [u32; 132] = [0; 132]
     let wide: [u32; 4608] = [0; 4608]
     let ready: u64 = 54 // no such tile row
-    for n in 0..76u64 {
+    let rows = pixels.len() / 18432 + 4
+    for n in 0..rows {
         // Repeat the outermost row beyond the north and south edges.
         let y = std.num.min(std.num.max(top + n, 2) - 2, 863)
         let row = y / 16

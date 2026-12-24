@@ -15,7 +15,7 @@ import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
 import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
-import { checkGrand, requireCadence } from "./grand.mjs"
+import { checkBands, checkGrand, requireCadence } from "./grand.mjs"
 
 const { values } = parseArgs({ options: {
   grand: { type: "boolean" }, performance: { type: "boolean" },
@@ -72,6 +72,7 @@ assert.equal(idle.verdict, "breached")
 const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(wasm))
 game.__wasm_call_ctors()
 if (codec) checkCodec(game, codec.field, codec.reference)
+if (codec && values.grand) checkBands(game, codec.field)
 function world() {
   const length = layout.words
   const address = game.blood_alloc(4 * length, 16)

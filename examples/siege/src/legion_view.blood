@@ -12,11 +12,13 @@ priv const TORCH: u32 = 2
 priv fn draw_legions(s: [u32], art: [u32], aiming: bool, selected: u32, ax: u32, ay: u32, half: bool, mut view: [u32]) {
     let cam = camera(s)
     if cam.scale == 1 { draw_spell_ground(s, art, mut view) }
-    gate_ward(s, art, cam, mut view)
-    watchfires(s, art, cam, mut view)
+    // At 12x, the terrain, lights and fighters are already in place.
+    if cam.scale != DETAIL_SCALE {
+        gate_ward(s, art, cam, mut view)
+        watchfires(s, art, cam, mut view)
+    }
     if is_grand(s) {
-        if cam.scale == DETAIL_SCALE { grand_detail(s, art, cam, half, mut view) }
-        else { grand_ranks(s, art, cam, half, mut view) }
+        if cam.scale != DETAIL_SCALE { grand_ranks(s, art, cam, half, mut view) }
         legion_standards(s, art, half, mut view)
         grand_volleys(s, art, cam, half, mut view)
     } else {

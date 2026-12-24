@@ -1,5 +1,6 @@
 // The macOS window for the siege: display, clock and input. Blood owns the game, its controls and every
-// pixel. The compositor scales one fixed stage, so nothing here is window sized. Main thread only.
+// pixel. The compositor scales one fixed stage, so nothing here is window sized. Main thread only,
+// except for the grand siege's worker, which does nothing but call Blood to fill pixels.
 // Define SIEGE_PROOF for the developer build, which also accepts --proof FOLDER.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h> // Virtual key constants only.
@@ -8,6 +9,7 @@
 #import <QuartzCore/CADisplayLink.h>
 #ifdef SIEGE_GRAND
 #include <malloc/malloc.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
@@ -69,6 +71,16 @@ static uint32_t state[STATE_WORDS];
 static FILE *snapshots;
 static uint32_t no_cache;
 static CFTimeInterval deadline;
+// One worker draws the lower half of a close view. Main owns these while it is parked. The worker
+// owns them from band_go until band_done. Null pixels tell it to leave.
+enum { HALF_PIXELS = PIXELS / 2, BAND_STACK = 256 * 1024 };
+_Static_assert(HEIGHT % 2 == 0, "each half must be whole rows");
+static pthread_t band_thread;
+static dispatch_semaphore_t band_go, band_done;
+static bool band_ready; // Main only.
+static uint32_t *band_pixels;
+static uint32_t band_half, band_layer, band_status;
+static char band_trap[160]; // Copied on the worker, since Blood's trap state may be per thread.
 #else
 static uint32_t history[CACHE_WORDS];
 #endif
@@ -87,6 +99,9 @@ enum { NONE, PLAY, DRAW, COMMIT, INTERVAL, WORK, STAGES };
 static NSString *proof; // Nil in normal play.
 static bool full_battle, realtime;
 static unsigned early_reuse, allocations;
+#ifdef SIEGE_GRAND
+static unsigned banded_frames;
+#endif
 static uint64_t started_at, first_picture;
 static void lap(int step);
 static void capture(uint32_t *pixels);
@@ -138,6 +153,52 @@ static void set_clock(bool on) {
     }
 }
 
+#ifdef SIEGE_GRAND
+// Reads the battle and the artwork, and writes only its own half of the pixels.
+static void *draw_lower_half(void *unused) {
+    (void)unused;
+    pthread_setname_np("siege band");
+    (void)game_thread_enter();
+    for (;;) {
+        dispatch_semaphore_wait(band_go, DISPATCH_TIME_FOREVER);
+        if (!band_pixels) break;
+        band_status = siege_band(state, STATE_WORDS, art, art_words, band_half, band_layer, 1, band_pixels, HALF_PIXELS);
+        if (game_last_trap_code())
+            strlcpy(band_trap, game_last_trap_msg() ?: "Blood trap", sizeof band_trap);
+        dispatch_semaphore_signal(band_done);
+    }
+    game_thread_leave();
+    return NULL;
+}
+
+// Optional. Without the worker every frame is drawn on the main thread.
+static void start_worker(void) {
+    pthread_attr_t attr;
+    if (NSProcessInfo.processInfo.activeProcessorCount < 2 || pthread_attr_init(&attr)) return;
+    band_go = dispatch_semaphore_create(0);
+    band_done = dispatch_semaphore_create(0);
+    // Semaphores do not lend priority, so the worker needs the same class as the main thread.
+    band_ready = band_go && band_done && !pthread_attr_setstacksize(&attr, BAND_STACK) &&
+                 !pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0) &&
+                 !pthread_create(&band_thread, &attr, draw_lower_half, NULL);
+    pthread_attr_destroy(&attr);
+    if (!band_ready) {
+        band_go = band_done = nil;
+        NSLog(@"siege: no drawing worker, using one thread");
+    }
+}
+
+// draw_bands always collects the worker before returning, so it is parked here and leaves at once.
+static void stop_worker(void) {
+    if (!band_ready) return;
+    band_ready = false;
+    band_pixels = NULL;
+    dispatch_semaphore_signal(band_go);
+    pthread_join(band_thread, NULL);
+    band_go = band_done = nil;
+}
+#endif
+
 static void close_game(void) {
     static bool done;
     closed = true;
@@ -150,6 +211,7 @@ static void close_game(void) {
     [CATransaction flush];
     while (surface_count) CFRelease(surfaces[--surface_count]);
 #ifdef SIEGE_GRAND
+    stop_worker(); // Before the artwork goes away.
     if (snapshots) fclose(snapshots);
     snapshots = NULL;
 #endif
@@ -300,6 +362,55 @@ static unsigned next_surface(void) {
     return surface_count;
 }
 
+#ifdef SIEGE_GRAND
+// Draws a close view as two halves at once. Returns false if the caller should draw the whole frame.
+// Never return or die between the signal and the wait. The worker is still using the pixels.
+static bool draw_bands(uint32_t *pixels) {
+    if (!band_ready) return false;
+    uint32_t bands = siege_bands(state, STATE_WORDS);
+    stop_on_trap("siege_bands");
+    if (bands != 2) return false;
+
+    band_pixels = pixels + HALF_PIXELS;
+    band_half = halfway;
+    for (unsigned layer = 0; layer < 2; layer++) {
+        band_layer = layer;
+        dispatch_semaphore_signal(band_go);
+        uint32_t upper = siege_band(state, STATE_WORDS, art, art_words, halfway, layer, 0, pixels, HALF_PIXELS);
+        dispatch_semaphore_wait(band_done, DISPATCH_TIME_FOREVER);
+
+        stop_on_trap("siege_band");
+        if (*band_trap) die([NSString stringWithFormat:@"siege_band on the worker: %s", band_trap]);
+        uint32_t finished = 0;
+        if (upper == 1 && band_status == 1) {
+            finished = siege_finish(state, STATE_WORDS, art, art_words, halfway, layer, aim.x, aim.y, pixels, PIXELS);
+            stop_on_trap("siege_finish");
+        }
+        if (finished != 1) {
+            NSLog(@"siege: split drawing refused (%u, %u, %u), using one thread", upper, band_status, finished);
+            stop_worker();
+            return false;
+        }
+    }
+#ifdef SIEGE_PROOF
+    banded_frames++;
+#endif
+    return true;
+}
+#endif
+
+static void draw_picture(uint32_t *pixels) {
+#ifdef SIEGE_GRAND
+    if (draw_bands(pixels)) return;
+#endif
+    if (halfway) {
+        must("siege_between", siege_between(state, STATE_WORDS, art, art_words, aim.x, aim.y, pixels, PIXELS));
+    } else {
+        must("siege_draw", siege_draw(state, STATE_WORDS, art, art_words, state[MODE], state[SELECTED],
+                                      aim.x, aim.y, pixels, PIXELS));
+    }
+}
+
 // Returns false while every surface is in use. The last picture stays up, so try again next refresh.
 static bool present(void) {
     bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
@@ -332,12 +443,7 @@ static bool present(void) {
     if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
     LAP(NONE);
-    if (halfway) {
-        must("siege_between", siege_between(state, STATE_WORDS, art, art_words, aim.x, aim.y, pixels, PIXELS));
-    } else {
-        must("siege_draw", siege_draw(state, STATE_WORDS, art, art_words, state[MODE], state[SELECTED],
-                                      aim.x, aim.y, pixels, PIXELS));
-    }
+    draw_picture(pixels);
     LAP(DRAW);
 #ifdef SIEGE_PROOF
     capture(pixels);
@@ -642,6 +748,7 @@ static void load_art(void) {
         fclose(snapshots);
         snapshots = NULL;
     }
+    start_worker();
 #endif
     if (tape_words) must("siege_watch", siege_watch(tape, tape_words, state, STATE_WORDS));
     else must("siege_reset", siege_reset(seed, state, STATE_WORDS));
@@ -821,6 +928,7 @@ static void finish_proof(uint64_t end) {
         @"art_bytes": @(art_words * sizeof *art), @"state_bytes": @(sizeof state), @"history_capacity_bytes": @(CACHE_WORDS * sizeof(uint32_t)),
 #ifdef SIEGE_GRAND
         @"history_storage": snapshots ? @"temporary_file" : @"seed",
+        @"banded_frames": @(banded_frames),
 #endif
         @"surfaces": @(surface_count), @"surface_bytes": @(allocated), @"early_reuse": @(early_reuse),
         @"surface_allocations": @(allocations), @"frames_by_pool_size": counts,
