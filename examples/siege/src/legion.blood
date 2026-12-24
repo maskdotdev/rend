@@ -109,32 +109,40 @@ fn legion_begin(seed: u32, mut s: [u32]) -> u32 {
 priv const L_WIDTH: u64 = 96
 priv const L_SIDE: u64 = 4032
 
-@inline
+@inline(always)
 priv fn legion_cell(p: u32) -> u64 {
     ((p >> 25) - 6).to_u64() * L_WIDTH + ((p & 65535) >> 9).to_u64()
 }
 
+// At most 10,000 × 16 = 160,000 units of mass fit in the upper
+// 18 bits, even with the entire army piled on one vertex. The last
+// usable cell leaves room for the neighbour one row down and right.
+@inline(always)
+@overflow(wrap)
 priv fn muster(s: [u32], mut field: [u32]) {
     for cell in mut field { cell = 0 }
     for i in 0..LEGION_SIZE {
         let u = soldier(i)
         if lhp(s[u + 1]) == 0 { continue }
-        let c = legion_cell(s[u]) + if i < LEGION_GUARDS { 0 } else { L_SIDE }
-        let old = field[c]
-        let choose = (old & 16383) == 0 || ((i.to_u32() + s[TICK]) & 7) == 0
-        let id = if choose { i.to_u32() + 1 } else { old & 16383 }
-        // Deposit sixteen units of mass on the four surrounding vertices.
-        // Even a pile of 10,000 in one corner fits above the 14-bit ID.
-        let wx = (s[u] >> 7) & 3
-        let wy = (s[u] >> 23) & 3
-        field[c] = (old & 0xffffc000) + (((4 - wx) * (4 - wy)) << 14) + id
-        field[c + 1] += (wx * (4 - wy)) << 14
-        field[c + L_WIDTH] += ((4 - wx) * wy) << 14
-        field[c + L_WIDTH + 1] += (wx * wy) << 14
+        let p = s[u]
+        let c = std.num.min(legion_cell(p), L_SIDE - L_WIDTH - 2) + if i < LEGION_GUARDS { 0 } else { L_SIDE }
+        // Deposit a mass of 16 over four vertices. Only the high 18 bits
+        // carry mass, so an addition can never change a representative.
+        let right = (p >> 7) & 3
+        let bottom = ((p >> 23) & 3) << 14
+        let top: u32 = (4 << 14) - bottom
+        let ne = right * top
+        let se = right * bottom
+        let nw = field[c] + ((top << 2) - ne)
+        let keep = (nw & 16383) != 0 && ((i.to_u32() + s[TICK]) & 7) != 0
+        field[c] = if keep { nw } else { (nw & 0xffffc000) | (i.to_u32() + 1) }
+        field[c + 1] += ne
+        field[c + L_WIDTH] += (bottom << 2) - se
+        field[c + L_WIDTH + 1] += se
     }
 }
 
-@inline
+@inline(always)
 priv fn legion_gap(a: u32, b: u32) -> i32 {
     let x = battle_abs(lx(a) - lx(b))
     let y = battle_abs(ly(a) - ly(b))
@@ -161,7 +169,7 @@ priv fn legion_hit(mut s: [u32], i: u64, damage: u32) {
     s[u + 2] = LEGION_STILL | LEGION_NONE
 }
 
-@inline
+@inline(always)
 priv fn legion_inside(s: [u32], p: u32, action: u32) -> bool {
     let k = (action - 1).to_u64() * 3
     let dx = lx(p) - s[RALLY_X + k].to_i32()
@@ -193,6 +201,7 @@ fn legion_cast(mut s: [u32], action: u32) {
 // Search the nearest nine cells first. Bows and staves can also fire down
 // a corridor in front of them. A slightly different angle on each volley
 // lets one formation support the two fighting on its flanks.
+@inline(always)
 priv fn acquire(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach: i32, roll: u32) -> u32 {
     let target = LEGION_NONE
     let near: i32 = 50
@@ -227,18 +236,28 @@ priv fn acquire(s: [u32], other: [u32], pos: u32, cell: u64, guard: bool, reach:
     LEGION_NONE
 }
 
-@inline
-priv fn density(field: [u32], at: u64) -> i32 { (field[at] >> 14).to_i32() }
-
-// Sample the central differences with the same weights used to deposit
-// mass. A soldier never repels itself and no force jumps at a cell edge.
-@inline
-priv fn pressure(field: [u32], c: u64, step: u64, wx: i32, wy: i32) -> i32 {
-    let a = density(field, c - step) - density(field, c + step)
-    let b = density(field, c + 1 - step) - density(field, c + 1 + step)
-    let d = density(field, c + L_WIDTH - step) - density(field, c + L_WIDTH + step)
-    let e = density(field, c + L_WIDTH + 1 - step) - density(field, c + L_WIDTH + 1 + step)
-    ((a * (4 - wx) + b * wx) * (4 - wy) + (d * (4 - wx) + e * wx) * wy) / 16
+// Sample a 4 × 4 patch once for both axes. Reuse the bilinear
+// weights from muster so isolated soldiers never push themselves.
+// Each signed weighted difference is bounded by 16 × 160,000.
+// Division by 64 combines the weight denominator and movement scale.
+@inline(always)
+@overflow(wrap)
+priv fn pressure(own: [u32], c: u64, wx: i32, wy: i32) -> (i32, i32) {
+    let nx = 4 - wx
+    let ny = 4 - wy
+    let shift = std.simd.u32x4.splat(14)
+    let above = std.simd.u32x4.load_slice(own, c - L_WIDTH - 1) >> shift
+    let first = std.simd.u32x4.load_slice(own, c - 1) >> shift
+    let next = std.simd.u32x4.load_slice(own, c + L_WIDTH - 1) >> shift
+    let below = std.simd.u32x4.load_slice(own, c + 2 * L_WIDTH - 1) >> shift
+    let top = std.simd.u32x4.splat(ny.to_u32())
+    let low = std.simd.u32x4.splat(wy.to_u32())
+    let v = first * top + next * low
+    let dx = (v.lane(0).to_i32() - v.lane(2).to_i32()) * nx + (v.lane(1).to_i32() - v.lane(3).to_i32()) * wx
+    let up = above * top + first * low
+    let down = next * top + below * low
+    let dy = (up.lane(1).to_i32() - down.lane(1).to_i32()) * nx + (up.lane(2).to_i32() - down.lane(2).to_i32()) * wx
+    (dx / 64, dy / 64)
 }
 
 // Offset a company's orders in waves. Individual soldiers still have to
@@ -251,19 +270,20 @@ priv fn advance_wave(at: u32) -> i32 {
 
 // One sixth of the army picks a heading per tick. A soldier follows the
 // slope away from a crowd, plus its own objective. No pair list is needed.
-priv fn legion_think(s: [u32], field: [u32], i: u64, body: u32, order: u32) -> u32 {
+@inline(always)
+priv fn legion_think(s: [u32], field: [u32], i: u64, body: u32, order: u32, roll: u32) -> u32 {
     let guard = i < LEGION_GUARDS
     let kind = lkind(body)
     let pos = s[soldier(i)]
     let x = lx(pos)
     let y = ly(pos)
-    let cell = legion_cell(pos)
+    // Leave one cell above and left, two below and right.
+    let cell = std.num.clamp(legion_cell(pos), L_WIDTH + 1, L_SIDE - 2 * L_WIDTH - 3)
     let team = if guard { 0 } else { L_SIDE }
     let own = field[team..team + L_SIDE]
     let enemy = field[L_SIDE - team..L_SIDE * 2 - team]
     let speed = LEGION_SPEED[kind]
     let reach = LEGION_RANGE[kind]
-    let roll = battle_dice(s, i, s[TICK])
     let vx: i32 = 0
     let vy: i32 = 0
     let target = order & 16383
@@ -290,7 +310,7 @@ priv fn legion_think(s: [u32], field: [u32], i: u64, body: u32, order: u32) -> u
         let flank = advance_wave(y.to_u32() * 3 + s[TICK]) + advance_wave(y.to_u32() * 6 + 7200 - s[TICK] * 2) / 3
         // Keep the opening advance in formation. Phase in the turning
         // orders over four seconds, after both lines have stepped off.
-        let lean = flank * std.num.min(s[TICK], 240).to_i32() / 240
+        let lean = if s[TICK] >= 240 { flank } else { flank * s[TICK].to_i32() / 240 }
         vx = std.num.clamp(LEGION_LIMIT[kind] + lean - x, -9, speed)
     } else {
         vx = -speed
@@ -301,10 +321,9 @@ priv fn legion_think(s: [u32], field: [u32], i: u64, body: u32, order: u32) -> u
         if s[TICK] > 80 {
             let wx = (x >> 2) & 3
             let wy = (y >> 2) & 3
-            let dx = pressure(own, cell, 1, wx, wy)
-            let dy = pressure(own, cell, L_WIDTH, wx, wy)
-            vx += std.num.clamp(dx / 4, -20, 20)
-            vy += std.num.clamp(dy / 4, -16, 16)
+            let (dx, dy) = pressure(own, cell, wx, wy)
+            vx += std.num.clamp(dx, -20, 20)
+            vy += std.num.clamp(dy, -16, 16)
             vx += (roll & 7).to_i32() - 3
             vy += ((roll >> 8) & 7).to_i32() - 3
             if y < 157 { vy += 157 - y }
@@ -332,7 +351,8 @@ priv fn legion_strike(mut s: [u32], u: u64, body: u32, order: u32) {
     }
 }
 
-priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool) {
+@inline(always)
+priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool, turn: u32) {
     let u = soldier(i)
     let body = s[u + 1]
     let kind = lkind(body)
@@ -381,17 +401,18 @@ priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool) {
         }
         order -= 1 << 14
     }
-    if i.to_u32() % 6 == s[TICK] % 6 {
+    if i.to_u32() % 6 == turn {
+        let roll = battle_dice(s, i, s[TICK])
         // A skitterer can don armor and sprint through the ranks. This
         // becomes more likely every 7.5 seconds. Frost exposes it to arrows.
         if kind == 3 && lx(s[u]) < 895 && swing == 0 && (order & LEGION_PHASE) == 0 {
-            if battle_dice(s, i, s[TICK]) % 12000 < 1 + s[TICK] / 450 {
+            if roll % 12000 < 1 + s[TICK] / 450 {
                 order |= LEGION_PHASE
                 body = (body & 0xffffff00) | 180
                 wait = 0
             }
         }
-        order = legion_think(s, field, i, legion_condition(kind, lhp(body), wait, time, hit), order)
+        order = legion_think(s, field, i, legion_condition(kind, lhp(body), wait, time, hit), order, roll)
     }
     let p = s[u]
     let x = (p & 65535).to_i32() + lvx(order) * 2
@@ -401,7 +422,7 @@ priv fn legion_act(mut s: [u32], field: [u32], i: u64, fire: bool, ice: bool) {
     s[u + 2] = order
 }
 
-fn legion_march(ticks: u32, mut s: [u32]) {
+fn legion_march(ticks: u32, mut s: [u32]) requires s.len() == LEGION_WORDS {
     let field: [u32; 8064] = [0; 8064]
     for _ in 0..ticks {
         if s[PHASE] != 0 { break }
@@ -409,7 +430,10 @@ fn legion_march(ticks: u32, mut s: [u32]) {
         muster(s, mut field)
         let fire = s[FIRE_LEFT] % 15 == 1
         let ice = s[FROST_LEFT] > 0 && s[TICK] % 6 == 0
-        for i in 0..LEGION_SIZE { legion_act(mut s, field, i, fire, ice) }
+        // Keep ID order and specialize away enemy-only spells for the guards.
+        let turn = s[TICK] % 6
+        for i in 0..LEGION_GUARDS { legion_act(mut s, field, i, false, false, turn) }
+        for i in LEGION_GUARDS..LEGION_SIZE { legion_act(mut s, field, i, fire, ice, turn) }
         s[PHASE] = siege_verdict(s)
     }
 }

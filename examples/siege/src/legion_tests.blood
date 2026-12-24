@@ -100,3 +100,49 @@ priv fn legion_trial(mut tape: std.Tape) -> bool {
 test "legion commands are independent of the frame rate for any formation" {
     verify.property(seed: 41, trials: 12) { mut tape => legion_trial(mut tape) }
 }
+
+// Independent scalar sampling of each corner before weighting, with
+// positive and negative gradients and unrelated target IDs in the low bits.
+priv fn pressure_sample(field: [u32], cell: u64, step: u64, x: i32, y: i32) -> i32 {
+    let sum: i32 = 0
+    for j in 0..2u64 {
+        for i in 0..2u64 {
+            let at = cell + j * L_WIDTH + i
+            let d = (field[at - step] >> 14).to_i32() - (field[at + step] >> 14).to_i32()
+            sum += d * (if i == 0 { 4 - x } else { x }) * (if j == 0 { 4 - y } else { y })
+        }
+    }
+    sum / 16 / 4
+}
+
+test "both axes agree with scalar sampling at all sixteen subcell positions" {
+    verify.property(seed: 891, trials: 128) { mut t =>
+        let field: [u32; 384] = [0; 384]
+        let cell = 1 + L_WIDTH
+        for j in 0..4u64 {
+            for i in 0..4u64 { field[j * L_WIDTH + i] = t.draw<u32>() }
+        }
+        for x in 0..4i32 {
+            for y in 0..4i32 {
+                let (dx, dy) = pressure(field, cell, x, y)
+                assert dx == pressure_sample(field, cell, 1, x, y)
+                assert dy == pressure_sample(field, cell, L_WIDTH, x, y)
+            }
+        }
+        true
+    }
+}
+
+@tag("campaign")
+test "even a whole roster in one cell cannot corrupt the rotating target" {
+    let state = legion_world(42)
+    let field: [u32; 8064] = [0; 8064]
+    let pos = legion_position(720 * 32, 400 * 32)
+    let cell = legion_cell(pos)
+    for i in 0..LEGION_SIZE { state[soldier(i)] = pos }
+    muster(state, mut field)
+    assert field[cell] >> 14 == 4000 * 16
+    assert field[cell + L_SIDE] >> 14 == 6000 * 16
+    assert field[cell] & 16383 == 3993
+    assert field[cell + L_SIDE] & 16383 == 9993
+}
