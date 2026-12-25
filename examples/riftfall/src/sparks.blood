@@ -144,7 +144,8 @@ priv fn spark_perfect(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, part: i3
         spark_crown(mut p, x, y - 30, 12, 0, ring * 5 / 8, ring, back)
     }
     let top = y - 104 - std.num.min(age / 320, 8)
-    label(a, mut p, "Perfect dodge", SPARK_TEXT, std.num.clamp(x, 98, 862), std.num.clamp(top, 120, 400), SPARK_ICE, 0)
+    let notice = if eclipse_turned(s) { "Echo turned" } else { "Perfect dodge" }
+    label(a, mut p, notice, SPARK_TEXT, std.num.clamp(x, 98, 862), std.num.clamp(top, 120, 400), SPARK_ICE, 0)
 }
 
 /// The riposte breaks outward to the full reach of the blade.

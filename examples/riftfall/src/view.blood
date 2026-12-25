@@ -98,6 +98,7 @@ pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]
         if s[ECLIPSE] != 0 { eclipse_paint(s, prev, a, mut p, sub) }
         troupe(s, prev, a, mut p, sub)
         omen_burst(s, mut p)
+        if live && s[ECLIPSE] != 0 { eclipse_aim(s, mut p) }
     }
     if live { hud(s, a, mut p) } else { menus(s, a, mut p) }
     1

@@ -1,0 +1,108 @@
+namespace riftfall
+
+// Record a real nova, then wait for its echo. Two stunned skitterers
+// stand just on either side of the marked edge. Dash away from both.
+priv fn turn_setup(age: u32) -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(WORDS)
+    for _ in 0..WORDS { s.push(0) }
+    assert reset(4, 1 << 22, mut s) == 1
+    for input in [UPWARD, 0, ENTER] { assert tick(input, 0, 0, mut s) == 1 }
+    assert s[ECLIPSE] == 1 && s[MODE] == PLAY && s[ALIVE] >= 2
+    for n in 2..s[LIMIT] { wound(mut s, foe(n), 100000, 0) }
+    for n in 0..2u32 {
+        let u = foe(n)
+        s[u + EX] = s[HX] + 350
+        s[u + EY] = s[HY]
+        s[u + LIFE] = 100
+        s[u + STUN] = 400
+    }
+    s[FOCUS] = 100
+    assert tick(FLARE, 0, 0, mut s) == 1
+    for _ in 0..age { assert tick(0, 0, 0, mut s) == 1 }
+    assert s[ROUND] == age + 1
+    for n in 0..2u32 { s[foe(n) + EX] = s[HX] + 64 + n }
+    s
+}
+
+priv fn turn_step(key: u32, mut s: [u32]) { assert tick(key, 0, 0, mut s) == 1 }
+
+test "a perfect echo dodge turns the original circle exactly once on its scheduled tick" {
+    let s = turn_setup(82)
+    assert eclipse_danger(s)
+    let hits = s[TOTAL_HITS]
+    turn_step(LEFT | EVADE, mut s)
+    assert s[PARRIES] == 1
+    for _ in 0..6 { turn_step(0, mut s) }
+    assert s[foe(0) + LIFE] == 100
+    turn_step(0, mut s)
+    assert s[ROUND] == 91 && s[HP] == 100
+    assert s[foe(0) + LIFE] == 76 && s[foe(1) + LIFE] == 100
+    for _ in 0..18 { turn_step(0, mut s) }
+    assert s[TOTAL_HITS] == hits + 1 && s[foe(0) + LIFE] == 76
+}
+
+test "a late echo reversal resolves kills and pays for each foe only once" {
+    let s = turn_setup(89)
+    s[foe(0) + LIFE] = 24
+    s[foe(1) + LIFE] = 1
+    s[foe(1) + EX] = s[HX] + 63
+    let kills = s[KILLS]
+    let shards = s[SHARDS]
+    turn_step(LEFT | EVADE, mut s)
+    assert s[KILLS] == kills + 2 && s[ALIVE] == 0 && s[SHARDS] == shards + 2
+    for _ in 0..12 { turn_step(0, mut s) }
+    assert s[SHARDS] == shards + 2
+}
+
+test "a dodge before the white rim or outside the echo cannot turn it" {
+    let early = turn_setup(81)
+    assert !eclipse_danger(early)
+    turn_step(LEFT | EVADE, mut early)
+    for _ in 0..8 { turn_step(0, mut early) }
+    assert early[PARRIES] == 0 && early[foe(0) + LIFE] == 100
+    let outside = turn_setup(89)
+    outside[HX] -= 65
+    // An unrelated attack can still award a perfect dodge.
+    let u = foe(1)
+    outside[u + WIND] = 1
+    outside[u + AX] = outside[HX]
+    outside[u + AY] = outside[HY]
+    assert !eclipse_danger(outside)
+    turn_step(LEFT | EVADE, mut outside)
+    assert outside[PARRIES] == 1 && outside[foe(0) + LIFE] == 100
+}
+
+test "a turned echo respects hit stop and a room change cancels it" {
+    let s = turn_setup(82)
+    turn_step(LEFT | EVADE, mut s)
+    let gone = s.clone()
+    eclipse_clear(mut gone)
+    for _ in 0..8 { turn_step(0, mut gone) }
+    assert gone[foe(0) + LIFE] == 100
+    s[HOLD] = 2
+    for _ in 0..8 { turn_step(0, mut s) }
+    assert s[ROUND] == 90 && s[foe(0) + LIFE] == 100
+    turn_step(0, mut s)
+    assert s[foe(0) + LIFE] == 76
+}
+
+test "brackets show a live target and close only for a ready echo dodge" {
+    let s = turn_setup(81)
+    assert eclipse_brackets(s) == 1
+    turn_step(0, mut s)
+    assert eclipse_brackets(s) == 2
+    s[DASH_CD] = 2
+    assert eclipse_brackets(s) == 1
+    s[DASH_CD] = 0
+    s[IFRAME] = 2
+    assert eclipse_brackets(s) == 1
+    s[IFRAME] = 0
+    let copy = s.clone()
+    copy[foe(0) + LIFE] = 0
+    assert eclipse_brackets(copy) == 0
+    s[foe(0) + EX] += 1
+    assert eclipse_brackets(s) == 0
+    s[foe(0) + EX] -= 1
+    turn_step(LEFT | EVADE, mut s)
+    assert eclipse_brackets(s) == 0
+}

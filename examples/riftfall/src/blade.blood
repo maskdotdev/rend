@@ -204,6 +204,7 @@ priv fn last_moment(s: [u32]) -> bool {
 
 priv fn dash_begin(mut s: [u32], dir: u32) {
     if last_moment(s) {
+        if s[ECLIPSE] != 0 { eclipse_turn(mut s) }
         s[PERFECT] = 40
         s[RIPOSTE] = 90
         s[PARRIES] += 1

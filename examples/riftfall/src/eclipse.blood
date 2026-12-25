@@ -3,13 +3,14 @@ namespace riftfall
 // Eclipse: a violet echo of the hero walks their path 90 combat ticks later. Where the hero once
 // landed a finisher, a riposte or a nova, the echo strikes the same ground after a marked warning.
 //
-// Words 156..289 belong to this file. 290..511 stay free.
+// Words 156..290 belong to this file. 291..511 stay free.
 //   156       ticks left before the marked strike, 0 without one
 //   157, 158  ground center of the marked strike
 //   159       ticks left of the burst after a strike
 //   160       ROUND of the last recorded attack, 0 before the first
 //   161       how far the echo has faded in, 0..16
 //   162..289  one packed pose per tick, at ROUND % 128
+//   290       1 for a turned mark, until its cue fades or another mark opens
 //
 // A pose packs x in bits 0..9, y in 10..18, the sprite in 19..22, facing left in 23 and an attack
 // in 24. The arena never reaches x = 0, so an empty word always means nothing was recorded.
@@ -20,7 +21,8 @@ priv const ECLIPSE_BURST: u64 = 159
 priv const ECLIPSE_LAST: u64 = 160
 priv const ECLIPSE_SEEN: u64 = 161
 priv const ECLIPSE_RING: u64 = 162
-priv const ECLIPSE_END: u64 = 290
+priv const ECLIPSE_TURNED: u64 = 290
+priv const ECLIPSE_END: u64 = 291
 
 priv const ECLIPSE_POSES: u32 = 128
 priv const ECLIPSE_LEFTWARD: u32 = 0x00800000
@@ -34,6 +36,7 @@ priv const ECLIPSE_BURST_LASTS: u32 = 12
 priv const ECLIPSE_PERFECT: u32 = 8
 priv const ECLIPSE_RADIUS: u32 = 64
 priv const ECLIPSE_POWER: u32 = 11
+priv const ECLIPSE_RETURN_POWER: u32 = 24
 priv const ECLIPSE_FADE_IN: u32 = 16
 
 /// What SWORD, COUNTER and NOVA hold on the very tick each move begins.
@@ -58,10 +61,13 @@ fn eclipse_tick(mut s: [u32]) {
     s[eclipse_slot(now)] = eclipse_pack(s, attack)
     s[ECLIPSE_BURST] -= std.num.min(s[ECLIPSE_BURST], 1)
 
+    if s[PERFECT] == 0 && s[ECLIPSE_WARN] == 0 { s[ECLIPSE_TURNED] = 0 }
+
     // A cleared floor is safe. A strike dropped here never returns without its full warning.
     if s[ALIVE] == 0 {
         s[ECLIPSE_WARN] = 0
         s[ECLIPSE_SEEN] = 0
+        s[ECLIPSE_TURNED] = 0
         return
     }
     if eclipse_past(s, ECLIPSE_DELAY) != 0 {
@@ -74,6 +80,7 @@ fn eclipse_tick(mut s: [u32]) {
     }
     let coming = eclipse_past(s, ECLIPSE_DELAY - ECLIPSE_LEAD)
     if (coming & ECLIPSE_ATTACK) != 0 {
+        s[ECLIPSE_TURNED] = 0
         s[ECLIPSE_WARN] = ECLIPSE_LEAD
         s[ECLIPSE_X] = eclipse_px(coming)
         s[ECLIPSE_Y] = eclipse_py(coming)
@@ -86,6 +93,14 @@ fn eclipse_danger(s: [u32]) -> bool {
     let left = s[ECLIPSE_WARN]
     left > 0 && left <= ECLIPSE_PERFECT && s[ALIVE] > 0 && eclipse_inside(s)
 }
+
+/// Called at the start of a perfect dodge, before the knight moves. Only the
+/// matching violet mark can turn. A perfect dodge elsewhere leaves it hostile.
+fn eclipse_turn(mut s: [u32]) {
+    s[ECLIPSE_TURNED] = if eclipse_danger(s) { 1 } else { 0 }
+}
+
+fn eclipse_turned(s: [u32]) -> bool { s[ECLIPSE] != 0 && s[ECLIPSE_TURNED] != 0 }
 
 /// Draws the marks, the trail and the echo. Everything here lies beneath the living.
 fn eclipse_paint(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
@@ -117,7 +132,70 @@ priv fn eclipse_attacked(s: [u32]) -> bool {
 priv fn eclipse_strike(mut s: [u32]) {
     s[ECLIPSE_BURST] = ECLIPSE_BURST_LASTS
     s[CUES] |= SWISH
-    if eclipse_inside(s) { hurt(mut s, ECLIPSE_POWER) }
+    if s[ECLIPSE_TURNED] == 0 {
+        if eclipse_inside(s) { hurt(mut s, ECLIPSE_POWER) }
+        return
+    }
+    // The converted blast stays on the original mark. Count each living center
+    // once, using the same radius as the warning. Kills use ordinary game rules.
+    for n in 0..std.num.min(s[LIMIT], CAP) {
+        let u = foe(n)
+        if eclipse_target(s, u) {
+            wound(mut s, u, ECLIPSE_RETURN_POWER, 0)
+        }
+    }
+}
+
+priv fn eclipse_target(s: [u32], u: u64) -> bool {
+    s[u + LIFE] > 0 && metric(s[ECLIPSE_X], s[ECLIPSE_Y], s[u + EX], s[u + EY]) <= ECLIPSE_RADIUS * ECLIPSE_RADIUS
+}
+
+/// The gold brackets mean a live foe stands inside now. They close and
+/// turn white when dodging can turn the blast. Foes can still walk out.
+fn eclipse_brackets(s: [u32]) -> u32 {
+    if s[ECLIPSE] == 0 || s[ECLIPSE_WARN] == 0 || s[ECLIPSE_TURNED] != 0 { return 0 }
+    for n in 0..std.num.min(s[LIMIT], CAP) {
+        if eclipse_target(s, foe(n)) {
+            let ready = s[DASH_CD] <= 1 && s[IFRAME] <= 1 && eclipse_danger(s)
+            return if ready { 2 } else { 1 }
+        }
+    }
+    0
+}
+
+/// Paint only the two brackets above the crowd. The floor can be hidden by
+/// a finisher, several enemies or an overlapping ground attack.
+fn eclipse_aim(s: [u32], mut p: [u32]) {
+    if s[ECLIPSE_WARN] == 0 { return }
+    let x = s[ECLIPSE_X].to_i32()
+    let y = floor_y(s[ECLIPSE_Y])
+    let wide = ECLIPSE_RADIUS.to_i32()
+    if s[ECLIPSE_TURNED] != 0 {
+        hoop(mut p, x, y, wide, wide * 5 / 8, 0x78fff0, 210)
+        return
+    }
+    let cue = eclipse_brackets(s)
+    if cue == 0 { return }
+    let hot = cue == 2
+    let ink: u32 = if hot { 0xffffff } else { 0xffd184 }
+    let gap: i32 = if hot { 3 } else { 10 }
+    if hot { hoop(mut p, x, y, wide, wide * 5 / 8, 0xffffff, 190) }
+    for sign in [-1i32, 1] {
+        let ax = x + sign * (wide + gap)
+        halo(mut p, ax + sign * 5, y, 16, ink, if hot { 128 } else { 54 })
+        for side in [-1i32, 1] {
+            for t in 0..10i32 {
+                let u = ax + sign * t
+                let v = y + side * t
+                rect(mut p, u - 3, v - 2, 7, 5, 0x170d33, 225)
+            }
+        }
+        for side in [-1i32, 1] {
+            for t in 0..10i32 {
+                rect(mut p, ax + sign * t - 1, y + side * t - 1, 3, 3, ink, 255)
+            }
+        }
+    }
 }
 
 priv fn eclipse_inside(s: [u32]) -> bool {
@@ -176,6 +254,20 @@ priv fn eclipse_warning(s: [u32], mut p: [u32], flow: u32) {
     let spent = total - std.num.min(s[ECLIPSE_WARN] * 256 + 256 - flow, total)
     let wide = ECLIPSE_RADIUS.to_i32()
     let fill = (ECLIPSE_RADIUS * spent / total).to_i32()
+    if s[ECLIPSE_TURNED] != 0 {
+        // The inward teeth also distinguish a turned mark without relying on hue.
+        disc(mut p, x, y, wide, wide * 5 / 8, 0x098487, 115)
+        hoop(mut p, x, y, wide, wide * 5 / 8, 0x8affef, 255)
+        hoop(mut p, x, y, wide - 4, wide * 5 / 8 - 3, 0x32e9e7, 210)
+        for i in 0..8i32 {
+            let (ix, iy) = orbit(i * 32, wide - 13)
+            let (ax, ay) = orbit((i * 32 + 252) % 256, wide)
+            let (bx, by) = orbit(i * 32 + 4, wide)
+            line(mut p, x + ax, y + ay * 5 / 8, x + ix, y + iy * 5 / 8, 0xfff2b6, 255)
+            line(mut p, x + bx, y + by * 5 / 8, x + ix, y + iy * 5 / 8, 0xfff2b6, 255)
+        }
+        return
+    }
     disc(mut p, x, y, wide, wide * 5 / 8, 0x5b21b6, 70)
     if fill > 1 { disc(mut p, x, y, fill, fill * 5 / 8, 0xa855f7, 75) }
     hoop(mut p, x, y, wide + 2, wide * 5 / 8 + 2, 0x12061f, 170)
@@ -197,6 +289,18 @@ priv fn eclipse_burst(s: [u32], mut p: [u32], flow: u32) {
     let age = std.num.min((ECLIPSE_BURST_LASTS - s[ECLIPSE_BURST]) * 256 + flow, total)
     let fade = 255 - age * 255 / total
     let size = (44 + 36 * age / total).to_i32()
+    if s[ECLIPSE_TURNED] != 0 {
+        halo(mut p, x, y, 86, 0x18e2dc, fade * 2 / 3)
+        disc(mut p, x, y, size, size * 5 / 8, 0x77f7e7, fade / 3)
+        hoop(mut p, x, y, size, size * 5 / 8, 0xffefac, fade)
+        hoop(mut p, x, y, size - 3, size * 5 / 8 - 2, 0x64fff4, fade)
+        for i in 0..12i32 {
+            let (ix, iy) = orbit(i * 256 / 12, size - 26)
+            let (ox, oy) = orbit(i * 256 / 12, size + 16)
+            line(mut p, x + ix, y + iy * 5 / 8, x + ox, y + oy * 5 / 8, 0xfff1ac, fade)
+        }
+        return
+    }
     halo(mut p, x, y, 76, 0xa855f7, fade / 2)
     disc(mut p, x, y, size, size * 5 / 8, 0xc084fc, fade / 4)
     hoop(mut p, x, y, size, size * 5 / 8, 0xffffff, fade)

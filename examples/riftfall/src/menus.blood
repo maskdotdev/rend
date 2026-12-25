@@ -136,7 +136,7 @@ fn menu_home(s: [u32], a: [u32], mut p: [u32]) {
         let y: i32 = if s[WON] == 0 { 478 } else { 517 }
         label(a, mut p, "One wave. One thousand foes.", 0, 142, y, MENU_IVORY, -1)
     } else if s[HIGHLIGHT] == 4 {
-        label(a, mut p, "Your shadow repeats your attacks.", 0, 96, 517, 0xe2baff, -1)
+        label(a, mut p, "Lure foes into the ring. Dodge when it turns white.", 0, 78, 517, 0xe2baff, -1)
     }
     let hover = option_at(HOME, s[HOVER_X], s[HOVER_Y])
     menu_sound(mut p, s[MUTE] != 0, hover == 9)
