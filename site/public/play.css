@@ -580,7 +580,7 @@ footer span {
   #deck header {
     height: 42px;
   }
-  #deck #pad,
+  #deck:not(.expanded, :fullscreen) #pad,
   #hint {
     display: none !important;
   }
@@ -780,10 +780,7 @@ body:has(#deck.expanded) {
   font-size: 16px;
 }
 /* In full screen the pad lies over the picture and the page's own buttons make room for it. */
-:is(#deck:fullscreen, #deck.expanded) #pad:not(.two) {
-  display: none;
-}
-:is(#deck:fullscreen, #deck.expanded) #pad.two {
+:is(#deck:fullscreen, #deck.expanded) #pad {
   position: absolute;
   inset: auto 14px 14px;
   margin: 0;
@@ -791,7 +788,7 @@ body:has(#deck.expanded) {
   z-index: 2;
   pointer-events: none;
 }
-:is(#deck:fullscreen, #deck.expanded) #pad.two button {
+:is(#deck:fullscreen, #deck.expanded) #pad button {
   flex: 0 0 clamp(72px, 12%, 130px);
   height: clamp(72px, 24vmin, 120px);
   border-radius: 14px;
@@ -804,17 +801,20 @@ body:has(#deck.expanded) {
 :is(#deck:fullscreen, #deck.expanded) #pad.two #right {
   margin-right: auto;
 }
-:is(#deck:fullscreen, #deck.expanded) #pad.two button:active {
+:is(#deck:fullscreen, #deck.expanded) #pad button:active {
   background: #ffffff66;
+}
+#deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) header {
+  inset: 56px 6px auto auto;
 }
 #deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) header {
   inset: 56px auto auto 6px;
 }
-#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) #speed {
+#deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) #speed {
   bottom: auto;
   top: 13%;
 }
-#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) #watching {
+#deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) #watching {
   bottom: auto;
   top: 34%;
 }

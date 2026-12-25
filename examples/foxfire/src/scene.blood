@@ -43,20 +43,36 @@ priv fn wind(mut c: rend.Canvas, a: cabinet.Round<Fox>, near: bool) {
     }
 }
 
+/// A post of a gate from its lit side to its dark one.
+const POST: [u32; 6] = [0xd8603aff, 0xcf4a2cff, 0xb8371fff, 0x9a281cff, 0x741a1aff, 0x531218ff]
+
 priv fn torii(mut c: rend.Canvas, x: i32, floor: i32, grand: bool) {
     let top = if grand { 96 } else { 142 }
     let reach = if grand { 190 } else { 132 }
     c.glow(cabinet.area(x - reach * 2, top - 60, reach * 4, floor - top + 120), 0xff8a3a48)
     for side in 0..2 {
         let post = x + (side.to_i32() * 2 - 1) * (reach - 44)
-        c.solid(cabinet.area(post - 11, top + 14, 22, floor - top - 10), 0x7e1420ff)
-        c.solid(cabinet.area(post - 11, top + 14, 13, floor - top - 10), 0xc92a2cff)
-        c.solid(cabinet.area(post - 15, floor - 16, 30, 20), 0x261420ff)
+        // Round posts: lit from the left, dark at the far edge.
+        for k in 0..6 {
+            c.solid(cabinet.area(post - 12 + k.to_i32() * 4, top + 14, 5, floor - top - 10), POST[k])
+        }
+        c.solid(cabinet.area(post - 16, floor - 22, 32, 26), 0x1d1019ff)
+        c.solid(cabinet.area(post - 16, floor - 22, 9, 26), 0x3a2230ff)
     }
-    c.solid(cabinet.area(x - reach + 14, top + 58, reach * 2 - 28, 16), 0xb52228ff)
-    c.solid(cabinet.area(x - reach + 14, top + 70, reach * 2 - 28, 5), 0x6e101cff)
-    c.solid(cabinet.area(x - reach, top + 10, reach * 2, 20), 0xd63430ff)
-    c.solid(cabinet.area(x - reach - 12, top, reach * 2 + 24, 13), 0x2b1722ff)
+    c.solid(cabinet.area(x - reach + 14, top + 58, reach * 2 - 28, 17), 0xa8301fff)
+    c.solid(cabinet.area(x - reach + 14, top + 58, reach * 2 - 28, 4), 0xdc6a3cff)
+    c.solid(cabinet.area(x - reach + 14, top + 71, reach * 2 - 28, 5), 0x5e1216ff)
+    // The top beam curves up towards its ends.
+    let part = (reach * 2 + 32) / 18
+    for k in 0..19 {
+        let i = k.to_i32() - 9
+        let lift = i * i * 15 / 81
+        let px = x + i * part - part / 2
+        c.solid(cabinet.area(px, top + 11 - lift, part + 1, 19), 0xb8371fff)
+        c.solid(cabinet.area(px, top + 25 - lift, part + 1, 6), 0x6a1518ff)
+        c.solid(cabinet.area(px, top - 3 - lift, part + 1, 15), 0x24121dff)
+        c.solid(cabinet.area(px, top - 5 - lift, part + 1, 4), 0x6b4a5cff)
+    }
     // A straw rope with paper streamers.
     let wide = reach - 62
     for k in 0..25 {
@@ -126,10 +142,6 @@ priv fn trail(mut c: rend.Canvas, a: cabinet.Round<Fox>, v: View) {
         let index = col / COLUMNS
         let id = phrase(a.seed, index)
         if col % STAGE_COLUMNS == 0 && s > 0 { torii(mut c, x, v.floor, false) }
-        if id < 8 && col % COLUMNS == 8 {
-            // Words keep up with the fox for a moment, so there is time to read them.
-            caption(mut c, LESSONS[id.to_u64()], x - 40, 112, 27, 0xfff1cfff)
-        }
         for row in 0..ROWS {
             let kind = cell(id, col, row)
             if kind == 46 { continue }
@@ -265,19 +277,34 @@ priv fn runner(mut c: rend.Canvas, a: cabinet.Round<Fox>, v: View) {
     }
 }
 
+/// The words over each lesson. They pass in front of the boughs.
+priv fn lessons(mut c: rend.Canvas, a: cabinet.Round<Fox>, v: View) {
+    let here = column(a.distance)
+    let index = here / COLUMNS
+    for n in index..std.num.min(index + 2, STAGES * STAGE_COLUMNS / COLUMNS) {
+        let id = phrase(a.seed, n)
+        if id < 8 {
+            let x = v.x + place(n * COLUMNS + 8) - a.distance.to_i32()
+            // Gone before they would reach the counter on the left.
+            let level = std.num.min(1000, std.num.max(0i32, x - 300) * 9).to_u32()
+            if level > 0 { caption(mut c, LESSONS[id.to_u64()], x - 40, 128, 34, rend.fade(0xfff1cfff, level)) }
+        }
+    }
+}
+
 /// The tails: what a wisp is worth and how many dashes are left. The next one fills up.
 priv fn counter(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
     let g = a.game
     for k in 0..TAILS {
         let lit: u32 = if k < g.tails { 1000 } else { 0 }
-        wisp(mut c, 102 + k.to_i32() * 23, 74, 18, lit)
+        wisp(mut c, 110 + k.to_i32() * 24, 90, 20, lit)
     }
-    if g.tails < TAILS && g.sparks > 0 { wisp(mut c, 102 + g.tails.to_i32() * 23, 74, 6 + (g.sparks * 10 / price(g.tails)).to_i32(), g.sparks * 600 / price(g.tails)) }
-    let x = c.text(FACE, "X", 33, 62, 20, 0xffe9a8ff)
-    let _ = c.number(FACE, g.tails, x, 58, 26, 0xffe9a8ff)
+    if g.tails < TAILS && g.sparks > 0 { wisp(mut c, 110 + g.tails.to_i32() * 24, 90, 6 + (g.sparks * 10 / price(g.tails)).to_i32(), g.sparks * 600 / price(g.tails)) }
+    let x = c.text(FACE, "X", 33, 77, 24, 0xffe9a8ff)
+    let _ = c.number(FACE, g.tails, x, 71, 33, 0xffe9a8ff)
     if g.chain > 1 {
-        let x = c.text(FACE, "CHAIN ", 33, 96, 20, 0x9cf2ffff)
-        let _ = c.number(FACE, g.chain, x, 92, 26, 0x9cf2ffff)
+        let x = c.text(FACE, "CHAIN ", 33, 116, 22, 0x9cf2ffff)
+        let _ = c.number(FACE, g.chain, x, 110, 30, 0x9cf2ffff)
     }
 }
 
@@ -307,6 +334,7 @@ fn woods(a: cabinet.Round<Fox>, mut c: rend.Canvas) {
             if i % 2 == 0 { 0 } else { 1000 })
     }
     wind(mut c, a, true)
+    lessons(mut c, a, v)
     counter(mut c, a)
     // The name of a stage, for its first two seconds.
     let since = d - opening(s).to_i32()

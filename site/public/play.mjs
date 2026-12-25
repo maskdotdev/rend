@@ -367,6 +367,7 @@ async function setup() {
   modeTo("ready")
   $("start").onclick = start
   $("pilotStart").onclick = pilot
+  if (spec.routes) label("reroute", "New " + spec.routes.toLowerCase())
   $("reroute").onclick = () => begin(false, 1 + Math.floor(Math.random() * 9998))
   $("toggle").onclick = toggle
   $("widePause").onclick = toggle
