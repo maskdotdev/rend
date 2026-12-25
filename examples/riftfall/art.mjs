@@ -169,11 +169,14 @@ export async function pack() {
     }
     words.set([offset, image.width, image.height, advance], 64 + 4 * index++)
   }
+  // Smaller deflate blocks adapt to the different distributions of the
+  // entropy-coded plates, sprites, type masks and sound samples.
+  const compress = bytes => deflateSync(bytes, { level: 9, memLevel: 6 })
   const report = {}
   let part = 1
   function measured(name) {
     const bytes = Buffer.concat(parts.slice(part))
-    report[name] = { bytes: bytes.length, compressed: deflateSync(bytes, { level: 9 }).length }
+    report[name] = { bytes: bytes.length, compressed: compress(bytes).length }
     part = parts.length
   }
 
@@ -214,5 +217,5 @@ export async function pack() {
   if (raw.length > 6 * 1024 * 1024) throw Error("Art grew beyond the player limit.")
   const size = Buffer.alloc(4)
   size.writeUInt32LE(raw.length)
-  return { bytes: Buffer.concat([size, deflateSync(raw, { level: 9 })]), report }
+  return { bytes: Buffer.concat([size, compress(raw)]), report }
 }
