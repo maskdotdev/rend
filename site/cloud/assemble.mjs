@@ -66,6 +66,7 @@ for (const name of [
   "pixel-preview.mjs",
   "renderer.mjs",
   "game.mjs",
+  "buttons.mjs",
   "clash.blood",
   "scene.blood",
   "art/atlas.png",

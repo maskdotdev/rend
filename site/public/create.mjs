@@ -1,6 +1,7 @@
 import { $, download } from "./common.mjs"
 import { sourceEditor, archive } from "./editor.mjs"
 import { cartridge, games } from "./arcade.mjs"
+import { createButtons } from "./buttons.mjs"
 import { projects, variant, match } from "./edits.mjs"
 import { createGame, INPUT_WORDS } from "./game.mjs"
 import { portable } from "./offline.mjs"
@@ -95,13 +96,14 @@ function motion() {
   }
   frame = requestAnimationFrame(draw)
 }
-function press(right) {
-  if (!current) return
-  const doc = current
-  if (doc.game.state[3]) doc.game.send(0, 4)
-  doc.game.send(0, right ? 11 : 10)
-  doc.paused = false
-  doc.canvas.focus({ preventScroll: true })
+function hold(doc, mask) {
+  if (current !== doc || $("goRight").disabled) return
+  if (mask) {
+    if (doc.game.state[3]) doc.game.send(0, 4)
+    doc.paused = false
+    doc.canvas.focus({ preventScroll: true })
+  } else if (doc.game.state[8]) return
+  doc.game.send(0, 14, mask)
   display(doc)
   motion()
 }
@@ -192,22 +194,20 @@ async function load(name) {
     projects[name].locate,
   )
   game.preview()
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || !e.isPrimary) return
+  const { keys, pads, touch } = games[name]
+  const buttons = (doc.buttons = createButtons({ keys, change: (mask) => hold(doc, mask) }))
+  buttons.touch(canvas, (e) => {
     const box = canvas.getBoundingClientRect()
-    press(name === "driftline" && e.clientX > box.left + box.width / 2)
+    return touch((e.clientX - box.left) / box.width)
   })
-  canvas.addEventListener("keydown", (e) => {
-    if (e.repeat) return
-    if (
-      name === "foxfire"
-        ? ["Space", "ArrowUp"].includes(e.code)
-        : ["ArrowLeft", "ArrowRight"].includes(e.code)
-    ) {
-      e.preventDefault()
-      press(e.code === "ArrowRight")
-    }
-  })
+  for (const [id, pad] of [
+    ["goLeft", pads.left],
+    ["goRight", pads.right],
+  ])
+    if (pad) buttons.touch($(id), () => (current === doc ? pad[0] : 0))
+  canvas.addEventListener("keydown", buttons.keydown)
+  canvas.addEventListener("keyup", buttons.keyup)
+  canvas.addEventListener("blur", () => buttons.clear())
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault()
     doc.lost = true
@@ -229,6 +229,7 @@ async function choose(name) {
   const request = ++selection
   project = name
   cancel()
+  current?.buttons.clear()
   current = null
   for (const tab of tabs) tab.setAttribute("aria-pressed", String(name === tab.dataset.project))
   const workshop = name === "quiver"
@@ -237,15 +238,16 @@ async function choose(name) {
   if (kit) (workshop ? kitHome : $("featureLaunch")).append(kit)
   if (workshop || !nearby) return
   const fox = name === "foxfire"
-  const title = games[name].title
+  const { title, pads } = games[name]
   $("cartTitle").textContent = title + " / Play here"
   $("cartRules").textContent = projects[name].file
   $("applyCart").textContent = local ? "Apply changes ↻" : "Apply preset ↻"
   $("applyCart").title = local
     ? "Compile your Blood edits and update the game"
     : "Apply either preset or both together. Download Studio to compile other edits."
-  $("goLeft").hidden = fox
-  $("goRight").textContent = fox ? "Jump ↑" : "Right →"
+  $("goLeft").hidden = !pads.left
+  if (pads.left) $("goLeft").textContent = pads.left[1]
+  $("goRight").textContent = pads.right[1]
   $("tweakIntro").textContent =
     (fox
       ? "Try Lower gravity and tap the fox to jump. "
@@ -292,6 +294,7 @@ async function apply(doc) {
       : -1
     : match(doc.name, doc.stock, files)
   const wasPaused = doc.paused
+  doc.buttons.clear()
   doc.paused = true
   cancel()
   setBusy(true)
@@ -370,6 +373,7 @@ $("cartScene").onclick = () => focus(current, "scene")
 $("applyCart").onclick = () => apply(current)
 $("cartPause").onclick = () => {
   const doc = current
+  doc.buttons.clear()
   if (doc.game.state[3]) {
     doc.game.preview()
     doc.paused = false
@@ -392,8 +396,6 @@ $("cartBot").onclick = () => {
   display(doc)
   motion()
 }
-$("goLeft").onclick = () => press(false)
-$("goRight").onclick = () => press(true)
 $("saveCart").onclick = () => {
   const doc = current
   const files = { ["src/" + projects[doc.name].file]: doc.files.rules, "src/scene.blood": doc.files.scene }

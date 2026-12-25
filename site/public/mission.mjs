@@ -115,6 +115,7 @@ near("build", () =>
 // the same 328 steps, and each link replays the exact run in the player.
 async function forkFox() {
   const { cartridge, timeline } = await import("./arcade.mjs")
+  const { ACTION } = await import("./buttons.mjs")
   const canvas = $("foxBranch")
   const fox = await cartridge(canvas, "foxfire")
   const run = timeline(fox)
@@ -133,7 +134,7 @@ async function forkFox() {
     run.reset()
     run.advance(decision)
     if (fox.state[4] !== 1) throw Error("The saved run no longer reaches the same decision.")
-    if (move) run.record(10)
+    if (move) run.record(14, ACTION)
     $("viewBranch").hidden = true
     card.dataset.branch = "running"
     $("jump").setAttribute("aria-pressed", String(move))

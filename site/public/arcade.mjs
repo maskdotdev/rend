@@ -2,7 +2,10 @@
 // checkpoint and draw packet comes from the two Blood cartridges.
 import { createRenderer } from "./renderer.mjs"
 import { createGame, frameHash, INPUT_WORDS, readEvents } from "./game.mjs"
+import { LEFT, RIGHT, ACTION } from "./buttons.mjs"
 
+// `keys`, `pads` and `touch` say which button of the game a key, an on-screen button or a finger holds
+// down. `touch` gets the place on the picture, 0 at the left edge and 1 at the right.
 // `cues` gives a sound to each event a game reports. The ids are named at the top of its rules.
 export const games = {
   foxfire: {
@@ -13,6 +16,9 @@ export const games = {
     unit: "px/tick",
     score: "wisps",
     preview: 98,
+    keys: { Space: ACTION, ArrowUp: ACTION, KeyW: ACTION },
+    pads: { right: [ACTION, "↑ Jump"] },
+    touch: () => ACTION,
     cues: {
       1: { sound: "jump", pitch: [1, 1.21] },
       2: { sound: "wisp", pitch: [0.9, 0.96, 1.02, 1.08, 1.14] },
@@ -27,6 +33,9 @@ export const games = {
     unit: "% lane/tick",
     score: "cars passed",
     preview: 23,
+    keys: { ArrowLeft: LEFT, KeyA: LEFT, ArrowRight: RIGHT, KeyD: RIGHT },
+    pads: { left: [LEFT, "← Left"], right: [RIGHT, "Right →"] },
+    touch: (x) => (x < 0.5 ? LEFT : RIGHT),
     cues: {
       1: { sound: "pass" },
       2: { sound: "impact", gain: 0.58 },
@@ -146,7 +155,9 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
 // 2.<last tick>.<checksum>.<seed>.<inputs>, numbers after the first in base 36.
 // Each input is the ticks since the one before it, seven bits to a byte with
 // the lowest first, then a byte with the operation - 10 and its argument.
+// Operations are 12 setting, 13 bot on or off and 14 the buttons now held.
 const LIMIT = { ticks: 20000, inputs: 8192, text: 16000 }
+const ARGUMENTS = { 12: 4, 13: 1, 14: 15 }
 function digest(state) {
   let hash = 2166136261
   for (const word of state) hash = Math.imul(hash ^ word, 16777619)
@@ -185,10 +196,15 @@ export function timeline(game) {
       frames[state[1]] = state.slice()
     }
   }
+  // Nobody's fingers are on the buttons that a recording, the bot or an earlier moment held.
+  function release() {
+    if (state[8]) record(13, 0)
+    else if (state[29]) record(14, 0)
+  }
   function fork() {
     if (!replay) return
     replay = null
-    if (state[8]) record(13, 0)
+    release()
   }
   function rewind() {
     fork()
@@ -196,7 +212,7 @@ export function timeline(game) {
     state.set(frames[tick])
     frames.length = tick + 1
     while (tape.at(-1)?.[0] > tick) tape.pop()
-    if (state[8]) record(13, 0)
+    release()
     send(0, 6)
     game.drain()
   }
@@ -244,8 +260,7 @@ export function timeline(game) {
       const op = 10 + (code >> 4),
         arg = code & 15
       if (
-        !(byte <= 127 && i <= bytes.length && tick <= end && op <= 13) ||
-        arg > (op === 12 ? 4 : op === 13 ? 1 : 0) ||
+        !(byte <= 127 && i <= bytes.length && tick <= end && arg <= ARGUMENTS[op]) ||
         moves.length === LIMIT.inputs
       )
         throw Error("Invalid recorded input.")

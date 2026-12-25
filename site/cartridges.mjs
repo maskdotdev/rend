@@ -94,7 +94,7 @@ export async function arcadeAssets(file, value) {
     // HTML. Only the cartridge's textures, program and sounds vary by export.
     for (const module of ["arcade", "play"])
       copyFileSync("site/public/" + module + ".mjs", join(dir, module + ".mjs"))
-    for (const module of ["game", "renderer"])
+    for (const module of ["game", "renderer", "buttons"])
       copyFileSync("platform/web/" + module + ".mjs", join(dir, module + ".mjs"))
     const dest = join(dir, "standalone.js")
     execFileSync("bun", [

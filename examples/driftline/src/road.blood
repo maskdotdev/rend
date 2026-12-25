@@ -30,12 +30,6 @@ fn Car.steer(mut g: Car, right: bool) {
     if right { g.target = std.num.min(200, g.target + 100) }
     else if g.target >= 100 { g.target -= 100 }
 }
-priv fn Car.avoid(mut g: Car, mask: u32) {
-    if clear(mask, g.target) { return }
-    if clear(mask, 100) { g.target = 100 }
-    else if clear(mask, 0) { g.target = 0 }
-    else { g.target = 200 }
-}
 @export("rend_frame")
 pub fn frame(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Car>(input, mut output, true) }
 @export("rend_step")
@@ -51,11 +45,23 @@ impl cabinet.Cartridge for Car {
         .Some(Car { lane: w[0], target: w[1], speed: w[2], chain: w[3], skid: w[4], wave: w[5] })
     }
     fn save(g: Self) -> [u32; 16] { [g.lane, g.target, g.speed, g.chain, g.skid, g.wave, 0,0,0,0,0,0,0,0,0,0] }
-    fn press(mut a: cabinet.Round<Self>, right: bool) { a.game.steer(right) }
+    fn input(mut a: cabinet.Round<Self>, was: u32) {
+        let down = rend.buttons.pressed(a.held, was)
+        if down & rend.buttons.LEFT != 0 { a.game.steer(false) }
+        if down & rend.buttons.RIGHT != 0 { a.game.steer(true) }
+    }
+    fn pilot(mut a: cabinet.Round<Self>) -> u32 {
+        let car = a.game
+        // Let go between two lanes, or the second press is no press at all.
+        if a.held != 0 || car.wave >= WAVES || mark(car.wave) >= a.distance + 595 { return 0 }
+        let mask = lanes(car.wave)
+        if clear(mask, car.target) { return 0 }
+        let free: u32 = if clear(mask, 100) { 100 } else if clear(mask, 0) { 0 } else { 200 }
+        if free > car.target { rend.buttons.RIGHT } else { rend.buttons.LEFT }
+    }
     fn update(mut a: cabinet.Round<Self>) {
         let car = a.game
         let wave = car.wave
-        if a.pilot && wave < WAVES && mark(wave) < a.distance + 595 { car.avoid(lanes(wave)) }
         let step = 4 + a.setting * 2
         if car.lane < car.target { car.lane += std.num.min(step, car.target - car.lane) }
         else if car.lane > car.target { car.lane -= std.num.min(step, car.lane - car.target) }

@@ -1,4 +1,5 @@
 import { cartridge, games, timeline } from "./arcade.mjs"
+import { createButtons } from "./buttons.mjs"
 const $ = (id) => document.getElementById(id)
 const packed = $("packed") && JSON.parse($("packed").textContent)
 const query = new URL(location.href).searchParams
@@ -25,7 +26,7 @@ const canvas = $("game"),
 const touch = matchMedia("(any-pointer:coarse)")
 const hud = document.querySelector(".hud")
 const choice = document.querySelector(".choice")
-const actionKeys = fox ? ["Space", "ArrowUp", "KeyW"] : ["ArrowLeft", "KeyA", "ArrowRight", "KeyD"]
+const buttons = createButtons({ keys: spec?.keys, change: hold })
 const help = fox ? "Jump over thorns and collect the wisps." : "Dodge traffic and reach the finish."
 const controls = () =>
   fox
@@ -43,6 +44,7 @@ let game,
   previous = 0,
   bank = 0,
   link = "",
+  endedAt = 0,
   contextLost = false
 let audioContext,
   sound = false
@@ -188,6 +190,7 @@ function modeTo(value) {
           : "End of replay",
     )
     label("help", state[2] + " " + spec.score + " · " + (state[1] / 60).toFixed(2) + " seconds")
+    endedAt = performance.now()
     label("start", "Play again")
     label("pilotStart", "↶ Rewind")
   }
@@ -214,6 +217,7 @@ function begin(pilot = false) {
 function toggle() {
   if (contextLost) return
   if (mode === "playing") {
+    letGo()
     game.send(0, 6, 0, false)
     modeTo("paused")
   } else if (mode === "paused") {
@@ -241,6 +245,7 @@ function pilot() {
   const on = !(run.playing || state[8])
   run.fork()
   abandon()
+  buttons.clear(true)
   run.record(13, on ? 1 : 0)
   if (mode === "paused") toggle()
   else {
@@ -252,19 +257,31 @@ function rewind() {
   if (!game || contextLost || mode === "ready" || !state[1]) return
   abandon()
   run.rewind()
+  buttons.clear(true)
   modeTo("paused")
   reveal()
 }
-function action(right) {
+// The last press of a lost run must not also start the next one.
+const settling = () => mode === "ended" && performance.now() - endedAt < 500
+// Every change of the held buttons, from keys, fingers and the pad.
+function hold(mask) {
   if (!game || contextLost || mode === "error") return
-  if (mode === "ready" || mode === "ended") begin()
-  if (mode === "paused") toggle()
-  run.fork()
-  abandon()
-  run.record(right ? 11 : 10)
+  if (mask) {
+    if (settling()) return
+    if (mode === "ready" || mode === "ended") begin()
+    if (mode === "paused") toggle()
+    run.fork()
+    abandon()
+  } else if (mode !== "playing" || run.playing || state[8]) return
+  run.record(14, mask)
   playEvents()
   paint()
   canvas.focus({ preventScroll: true })
+}
+// Before a pause or a blur, while the player's fingers may leave without telling the page.
+function letGo() {
+  if (mode === "playing" && state[29] && !run.playing && !state[8]) run.record(14, 0)
+  buttons.clear(true)
 }
 function advance(ticks) {
   run.advance(ticks)
@@ -316,8 +333,13 @@ async function setup() {
   label("next", "Play " + games[other].title + " →")
   $("next").href = "/play.html?game=" + other
   $("speed").hidden = fox
-  $("left").hidden = fox
-  if (fox) label("right", "↑ Jump")
+  for (const id of ["left", "right"]) {
+    const [button, text] = spec.pads[id] || []
+    $(id).hidden = !button
+    if (!button) continue
+    label(id, text)
+    buttons.touch($(id), () => button)
+  }
   const base = "/art/" + name
   $("rules").href = base + ".blood"
   $("draws").href = base + "-scene.blood"
@@ -357,8 +379,6 @@ async function setup() {
   }
   if (!link) game.preview()
   modeTo("ready")
-  $("left").onclick = () => action(false)
-  $("right").onclick = () => action(true)
   $("start").onclick = start
   $("pilotStart").onclick = pilot
   $("toggle").onclick = toggle
@@ -405,16 +425,16 @@ async function setup() {
       label("notice", url || e.message)
     }
   }
-  canvas.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0 || !e.isPrimary) return
-    e.preventDefault()
+  buttons.touch(canvas, (e) => {
     if (mode !== "playing") {
-      start()
-      return
+      e.preventDefault()
+      if (!settling()) start()
+      return 0
     }
     const box = canvas.getBoundingClientRect()
-    const right = rotated() ? e.clientY > box.top + box.height / 2 : e.clientX > box.left + box.width / 2
-    action(!fox && right)
+    return spec.touch(
+      rotated() ? (e.clientY - box.top) / box.height : (e.clientX - box.left) / box.width,
+    )
   })
   canvas.addEventListener("webglcontextlost", (e) => {
     e.preventDefault()
@@ -433,12 +453,10 @@ async function setup() {
     }
   })
   addEventListener("keydown", (e) => {
-    if (e.metaKey || e.altKey || e.ctrlKey || e.repeat || e.target.matches("input,textarea,select")) return
+    if (e.metaKey || e.altKey || e.ctrlKey || e.target.matches("input,textarea,select")) return
     if (e.code === "Space" && e.target.matches("button,summary,a")) return
-    if (actionKeys.includes(e.code)) {
-      e.preventDefault()
-      action(e.code === "ArrowRight" || e.code === "KeyD")
-    } else if (e.code === "KeyP" || e.code === "Escape") {
+    if (buttons.keydown(e) || e.repeat) return
+    if (e.code === "KeyP" || e.code === "Escape") {
       e.preventDefault()
       toggle()
     } else if (e.code === "KeyR") {
@@ -449,6 +467,8 @@ async function setup() {
       start()
     }
   })
+  addEventListener("keyup", buttons.keyup)
+  addEventListener("blur", letGo)
   const background = () => {
     if (mode === "playing") toggle()
   }

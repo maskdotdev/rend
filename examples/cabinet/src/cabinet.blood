@@ -5,15 +5,18 @@ namespace cabinet
 //
 // Checkpoint words: 0 schema, 1 tick, 2 points, 3 outcome (1 lost, 2 won), 4 hearts, 5 distance,
 // 6 length, 7 setting, 8 pilot, 9 hurt, 10 paused, 11 flash, 12 to 27 the game's own, 28 seed.
-// 29 is reserved for held buttons. 30 and 31 are zero. Header words 38 and 39 carry the events of
-// this call. Operation 4 starts over with the seed in input[3].
+// 29 the held buttons. 30 and 31 are zero. Header words 38 and 39 carry the events of this call.
+//
+// Operations: 4 start over with the seed in input[3], 6 pause, 7 resume, 12 setting, 13 pilot on or
+// off, 14 hold exactly the buttons in input[3] (see engine/src/buttons.blood).
 const SCHEMA: u32 = 4
 const POINTS_MAX: u32 = 999999
 
 pub struct Round<G> {
     game: G, tick: u32 = 0, points: u32 = 0, outcome: u32 = 0, hearts: u32 = 3,
     distance: u32 = 0, setting: u32 = 2, pilot: bool = false, hurt: u32 = 0,
-    paused: bool = false, flash: u32 = 0, seed: u32 = 0, events: rend.Events = rend.Events {}
+    paused: bool = false, flash: u32 = 0, seed: u32 = 0, held: u32 = 0,
+    events: rend.Events = rend.Events {}
 }
 pub trait Cartridge {
     /// The same seed must always give the same game.
@@ -22,8 +25,19 @@ pub trait Cartridge {
     fn restore(w: [u32]) -> Option<Self>
     fn save(g: Self) -> [u32; 16]
     fn update(mut a: Round<Self>)
-    fn press(mut a: Round<Self>, right: bool)
+    /// Runs once for every change, with the new buttons in `a.held` and the old ones in `was`.
+    fn input(mut a: Round<Self>, was: u32)
+    /// The buttons the bot holds this tick. It plays through `input` like anyone else, so it can
+    /// do nothing a player can't. It may only change its own notes in `a.game`.
+    fn pilot(mut a: Round<Self>) -> u32
     fn draw(a: Round<Self>, mut c: rend.Canvas)
+}
+
+priv fn hold<G: Cartridge>(mut a: Round<G>, mask: u32) {
+    if mask == a.held { return }
+    let was = a.held
+    a.held = mask
+    G.input(mut a, was)
 }
 
 pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
@@ -31,8 +45,8 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
     if input.len() != 40 || output.len() != size || input[0] != 2 { return 2 }
     let op = input[2]
     if input[1] > 8 || input[7] > 1 { return 6 }
-    if op != 0 && op != 4 && op != 6 && op != 7 && (op < 10 || op > 13) { return 6 }
-    if (op == 12 && input[3] > 4) || (op == 13 && input[3] > 1) { return 6 }
+    if op != 0 && op != 4 && op != 6 && op != 7 && (op < 12 || op > 14) { return 6 }
+    if (op == 12 && input[3] > 4) || (op == 13 && input[3] > 1) || (op == 14 && input[3] > rend.buttons.ALL) { return 6 }
     let w = input[8..]
     let a = Round { game: G.start(0) }
     if w[0] == 0 {
@@ -41,13 +55,13 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         if w[0] != SCHEMA || w[6] != G.length() { return 3 }
         if w[1] > 20000 || w[2] > POINTS_MAX || w[3] > 2 || w[4] > 3 || w[5] > G.length() { return 4 }
         if w[7] > 4 || w[8] > 1 || w[9] > 80 || w[10] > 1 || w[11] > 40 { return 4 }
-        if (w[3] == 1) != (w[4] == 0) || (w[3] == 2) != (w[5] == G.length()) { return 4 }
-        for word in w[29..] { if word != 0 { return 4 } }
+        if (w[4] == 0 && w[3] != 1) || (w[3] == 2) != (w[5] == G.length()) { return 4 }
+        if w[29] > rend.buttons.ALL || w[30] != 0 || w[31] != 0 { return 4 }
         let saved = G.restore(w[12..28])
         if saved is .Some(game) {
             a = Round { game, tick: w[1], points: w[2], outcome: w[3], hearts: w[4],
                 distance: w[5], setting: w[7], pilot: w[8] == 1, hurt: w[9],
-                paused: w[10] == 1, flash: w[11], seed: w[28] }
+                paused: w[10] == 1, flash: w[11], seed: w[28], held: w[29] }
         } else { return 4 }
     }
     if input[6] != 0xffffffff && input[6] != a.tick { return 5 }
@@ -57,9 +71,15 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         a.tick += 1
         if a.hurt > 0 { a.hurt -= 1 }
         if a.flash > 0 { a.flash -= 1 }
+        if a.pilot {
+            let mask = G.pilot(mut a)
+            hold(mut a, mask & rend.buttons.ALL)
+        }
         G.update(mut a)
         a.points = std.num.min(a.points, POINTS_MAX)
+        // A game may also end a run itself, for example when time runs out.
         if a.hearts == 0 { a.outcome = 1 }
+        if a.outcome == 1 { a.distance = std.num.min(a.distance, G.length() - 1) }
         else if a.distance >= G.length() {
             a.distance = G.length()
             a.outcome = 2
@@ -69,14 +89,20 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         4 => { a = Round { game: G.start(input[3]), setting: a.setting, seed: input[3] } },
         6 => { a.paused = true },
         7 => { a.paused = false },
-        10 | 11 => {
-            if !a.paused && a.outcome == 0 {
+        12 => { a.setting = input[3] },
+        13 => {
+            // Whoever takes over starts with empty hands.
+            if a.outcome == 0 { hold(mut a, 0) }
+            a.pilot = input[3] == 1
+        },
+        14 => {
+            // Touching a button takes over from the bot. Letting go of one does not.
+            if a.outcome == 0 && (!a.pilot || input[3] != 0) {
+                if a.pilot { hold(mut a, 0) }
                 a.pilot = false
-                G.press(mut a, op == 11)
+                hold(mut a, input[3])
             }
         },
-        12 => { a.setting = input[3] },
-        13 => { a.pilot = input[3] == 1 },
         _ => {},
     }
     let count: u32 = 0
@@ -95,6 +121,7 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
     for i in 0..16 { output[12 + i] = data[i] }
     for i in 28..40 { output[i] = 0 }
     output[28] = a.seed
+    output[29] = a.held
     output[32] = count
     output[36] = 960
     output[37] = 540

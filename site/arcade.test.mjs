@@ -12,10 +12,12 @@ mkdirSync(".rend/site", { recursive: true })
 const out = mkdtempSync(".rend/site/arcade-proof-")
 console.log(out)
 // The page's own table, without its imports of the served renderer.
+const { LEFT, RIGHT, ACTION, ALTERNATE } = await import("../platform/web/buttons.mjs")
 const { games } = await import(
   "data:text/javascript," +
     encodeURIComponent(
-      readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
+      `const [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
+        readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
     )
 )
 const names = ["foxfire", "driftline"]
@@ -61,6 +63,24 @@ for (const name of names) {
     assert.throws(() => game.step(input), /invalid checkpoint/)
   }
   assert.deepEqual([...heard].sort(), Object.keys(games[name].cues).map(Number), "every event has a sound")
+  // Held buttons live in the checkpoint. A press takes over from the bot and a release does not.
+  const held = new Uint32Array(INPUT_WORDS)
+  const say = (ticks, op, arg) => {
+    held.set([2, ticks, op, arg, 0, 0, held[9], 0])
+    held.set(game.step(held).subarray(0, 32), 8)
+    return [held[16], held[37]]
+  }
+  assert.deepEqual(say(0, 13, 1), [1, 0])
+  assert.deepEqual(say(4, 14, 0), [1, 0])
+  assert.deepEqual(say(4, 14, ACTION | RIGHT), [0, ACTION | RIGHT])
+  assert.deepEqual(say(1, 6, 0), [0, ACTION | RIGHT])
+  assert.deepEqual(say(0, 14, RIGHT), [0, RIGHT], "letting go works while paused")
+  assert.deepEqual(say(0, 13, 1), [1, 0], "the bot starts with nothing held")
+  for (const [op, arg] of [[10, 0], [11, 0], [14, 16], [15, 0]])
+    assert.throws(() => say(0, op, arg), /invalid request/)
+  held[2] = held[3] = 0
+  held[37] = 16
+  assert.throws(() => game.step(held), /invalid checkpoint/)
   // A seed is part of the checkpoint and survives everything but a new game.
   const seeded = new Uint32Array(INPUT_WORDS)
   for (const [ticks, op, arg] of [[0, 4, 0xfffffff7], [8, 0, 0], [0, 12, 3], [0, 13, 1]]) {
@@ -84,6 +104,8 @@ for (const [browser, width, height] of [
   [chromium, 1440, 900],
   [webkit, 390, 844],
 ]) {
+  // "chromium" or "webkit" runs that browser alone, so two servers can share the work.
+  if (process.argv[2] && process.argv[2] !== browser.name()) continue
   const b = await browser.launch()
   const touch = width < 600
   try {

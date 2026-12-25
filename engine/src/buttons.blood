@@ -1,0 +1,38 @@
+namespace rend.buttons
+
+// Held buttons for games that own their whole state. The host sends one mask whenever a key, a
+// finger or a pad button changes. The game compares it with the mask it saved, so a press, a hold
+// and a release all survive a checkpoint, a rewind and a replay.
+
+pub const LEFT: u32 = 1
+pub const RIGHT: u32 = 2
+pub const ACTION: u32 = 4
+pub const ALTERNATE: u32 = 8
+pub const ALL: u32 = 15
+
+/// Buttons that went down between two masks.
+pub fn pressed(now: u32, was: u32) -> u32 { now & (ALL ^ (was & ALL)) }
+
+/// Buttons that came up between two masks.
+pub fn released(now: u32, was: u32) -> u32 { was & (ALL ^ (now & ALL)) }
+
+/// Remembers a press that came a little too early, so it still counts when the game can use it.
+/// Save `left` in the checkpoint. A few ticks is enough: players blame the game for a jump that
+/// was 80 ms early, and never notice one that was accepted.
+@derive(Copy, Eq)
+pub struct Early { left: u32 = 0 }
+
+pub fn Early.ask(mut e: Early, ticks: u32) { e.left = ticks }
+
+pub fn Early.forget(mut e: Early) { e.left = 0 }
+
+/// Call once a tick, after the game had its chance to `take` the press.
+pub fn Early.tick(mut e: Early) { if e.left > 0 { e.left -= 1 } }
+
+/// True once for a press that is still waiting. Test `ready` first: a press is only spent by a
+/// game that can act on it.
+pub fn Early.take(mut e: Early, ready: bool) -> bool {
+    if !ready || e.left == 0 { return false }
+    e.left = 0
+    true
+}

@@ -1,0 +1,44 @@
+namespace rend.buttons
+
+test "edges name only the buttons that changed" {
+    assert pressed(LEFT | ACTION, LEFT) == ACTION
+    assert released(LEFT | ACTION, LEFT) == 0
+    assert pressed(RIGHT, LEFT) == RIGHT
+    assert released(RIGHT, LEFT) == LEFT
+    for mask in 0..16 {
+        let now = mask.to_u32()
+        assert pressed(now, now) == 0
+        assert released(now, now) == 0
+        assert pressed(now, 0) == now
+        assert released(0, now) == now
+    }
+}
+
+test "every pair of masks is explained by its edges" {
+    for a in 0..16 {
+        for b in 0..16 {
+            let was = a.to_u32()
+            let now = b.to_u32()
+            assert (was | pressed(now, was)) & (ALL ^ released(now, was)) == now
+        }
+    }
+}
+
+test "an early press waits, is spent once and then expires" {
+    let e = Early {}
+    assert !e.take(true)
+    e.ask(3)
+    assert !e.take(false)
+    e.tick()
+    e.tick()
+    assert e.take(true)
+    assert !e.take(true)
+    e.ask(3)
+    for _ in 0..3 { e.tick() }
+    assert !e.take(true)
+    e.ask(3)
+    e.forget()
+    assert !e.take(true)
+    e.tick()
+    assert e.left == 0
+}

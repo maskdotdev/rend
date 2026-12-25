@@ -59,7 +59,16 @@ impl cabinet.Cartridge for Fox {
         [g.height.to_u32(), (g.velocity + 256).to_u32(), g.jumps,
             g.gathered[0],g.gathered[1],g.gathered[2],g.last,g.launch,g.scar, 0,0,0,0,0,0,0]
     }
-    fn press(mut a: cabinet.Round<Self>, right: bool) {
+    fn pilot(mut a: cabinet.Round<Self>) -> u32 {
+        if a.game.jumps > 0 || a.held != 0 { return 0 }
+        for i in 0..HEDGES {
+            let delta = hedge(i) - a.distance.to_i32()
+            if delta > 0 && delta <= pace(a.distance) * 22 { return rend.buttons.ACTION }
+        }
+        0
+    }
+    fn input(mut a: cabinet.Round<Self>, was: u32) {
+        if rend.buttons.pressed(a.held, was) & rend.buttons.ACTION == 0 { return }
         let jumps = a.game.jumps
         a.game.jump(a.setting)
         if a.game.jumps > jumps { a.events.emit(JUMP, jumps) }
@@ -68,15 +77,6 @@ impl cabinet.Cartridge for Fox {
         let g = a.game
         let speed = pace(a.distance)
         if g.launch > 0 { g.launch -= 1 }
-        if a.pilot && g.jumps == 0 {
-            for i in 0..HEDGES {
-                let delta = hedge(i) - a.distance.to_i32()
-                if delta > 0 && delta <= speed * 22 {
-                    g.jump(a.setting)
-                    a.events.emit(JUMP)
-                }
-            }
-        }
         a.distance += speed.to_u32()
         g.height += g.velocity
         g.velocity -= GRAVITY

@@ -14,6 +14,8 @@ for (const [b, width, height] of [
   [chromium, 1440, 900],
   [webkit, 390, 844],
 ]) {
+  // "chromium" or "webkit" runs that browser alone, so two servers can share the work.
+  if (process.argv[2] && process.argv[2] !== b.name()) continue
   const browser = await b.launch()
   const phone = width < 600
   try {

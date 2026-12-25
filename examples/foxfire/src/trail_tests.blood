@@ -9,7 +9,8 @@ test "jumping once at tick 328 saves the last heart" {
     }
     assert a.hearts == 1
     let stay = cabinet.Round { game: a.game, hearts: a.hearts, distance: a.distance }
-    Fox.press(mut a, false)
+    a.held = rend.buttons.ACTION
+    Fox.input(mut a, 0)
     for _ in 0..11 {
         Fox.update(mut stay)
         Fox.update(mut a)
