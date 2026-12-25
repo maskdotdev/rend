@@ -176,7 +176,7 @@ async function main() {
   const report = { version: 1, live, full, performance }
   const run = (...args) => execFileSync("./rend", args.map(String), { encoding: "utf8" })
   execFileSync("./rend", ["blood", "test", "riftfall", "--format=compact"], { stdio: "inherit" })
-  checkEmbedding()
+  await checkEmbedding()
   await checkLastLight()
   const agent = join(dir, "agent")
   mkdirSync(agent)

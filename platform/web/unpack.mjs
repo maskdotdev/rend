@@ -47,3 +47,31 @@ export function unpack(text, length) {
   for (let i = length; i < bytes.length; i++) if (bytes[i] !== 0) fail()
   return bytes.subarray(0, length)
 }
+
+export async function inflate(packed, target) {
+  let at = 0, length = 0
+  // Small slices keep the decompressor from queueing the whole output at once.
+  const source = new ReadableStream({
+    pull(controller) {
+      if (at === packed.length) return controller.close()
+      const chunk = packed.subarray(at, at + 32768)
+      at += chunk.length
+      controller.enqueue(chunk)
+    },
+  }, { highWaterMark: 0 })
+  const stream = source.pipeThrough(new DecompressionStream("deflate"))
+  if (!target) return new Uint8Array(await new Response(stream).arrayBuffer())
+  const reader = stream.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (value.length > target.length - length) {
+      reader.cancel().catch(() => {})
+      throw new Error(`data exceeds the expected ${target.length} bytes`)
+    }
+    target.set(value, length)
+    length += value.length
+  }
+  if (length !== target.length) throw new Error(`data has ${length} bytes, expected ${target.length}`)
+  return target
+}

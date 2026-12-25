@@ -102,20 +102,16 @@ function decode(text) {
   return bytes;
 }
 
-async function inflate(packed) {
-  const stream = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
+// Streams the art straight into the game's memory, which must not grow until this settles.
 async function unpackArt(packed) {
   const size = packed.length > 4 ? new DataView(packed.buffer, packed.byteOffset).getUint32(0, true) : 0;
   const smallest = (SOUND_TABLE + 2 * SOUND_COUNT) * 4;
   if (size < smallest || size > ART_LIMIT || size % 4 !== 0) throw new Error("invalid art size");
-  const raw = await inflate(packed.subarray(4));
-  if (raw.length !== size) throw new Error(`art has ${raw.length} bytes, expected ${size}`);
-  const [magic, words, version] = new Uint32Array(raw.buffer, 0, 3);
-  if (magic !== ART_MAGIC || words !== size / 4 || version !== ART_VERSION) throw new Error("invalid art header");
-  return raw;
+  artWords = size / 4;
+  artAt = allocate(artWords);
+  await inflate(packed.subarray(4), new Uint8Array(game.memory.buffer, artAt, size));
+  const [magic, words, version] = new Uint32Array(game.memory.buffer, artAt, 3);
+  if (magic !== ART_MAGIC || words !== artWords || version !== ART_VERSION) throw new Error("invalid art header");
 }
 
 // Save
@@ -520,16 +516,14 @@ async function start() {
   const el = document.getElementById("bundle");
   const data = unpack(el.textContent, packedLength);
   el.remove();
-  const [code, art] = await Promise.all([inflate(data.subarray(0, codeLength)), unpackArt(data.subarray(codeLength))]);
-  game = (await WebAssembly.instantiate(code, {})).instance.exports;
+  game = (await WebAssembly.instantiate(await inflate(data.subarray(0, codeLength)), {})).instance.exports;
   game.__wasm_call_ctors();
-  artWords = art.length / 4;
   journalWords = game.rf_log_words();
-  [runAt, previousAt, artAt, wallAt, pixelsAt, journalAt] =
-    [WORDS, WORDS, artWords, PIXELS, PIXELS, journalWords].map(allocate);
+  // The art comes last, so no later allocation can grow memory and detach or copy it.
+  [runAt, previousAt, wallAt, pixelsAt, journalAt] = [WORDS, WORDS, PIXELS, PIXELS, journalWords].map(allocate);
+  await unpackArt(data.subarray(codeLength));
   stateAt = runAt;
   look();
-  new Uint8Array(buffer, artAt, art.length).set(art);
   call("rf_prepare", artAt, artWords, wallAt, PIXELS);
   if (recording) {
     watch = openTape(await inflate(decode(recording)));

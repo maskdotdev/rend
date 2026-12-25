@@ -1,10 +1,11 @@
 // The writer must never emit markup, bidi controls or a partial UTF-8 character.
 import assert from "node:assert/strict"
+import { deflateSync } from "node:zlib"
 import { embed } from "../../tools/lib/embed.mjs"
-import { unpack } from "../../platform/web/unpack.mjs"
+import { inflate, unpack } from "../../platform/web/unpack.mjs"
 
-export function checkEmbedding() {
-  const data = Buffer.alloc(8192)
+export async function checkEmbedding() {
+  const data = Buffer.alloc(65539)
   let x = 0x5f56799
   for (let i = 0; i < data.length; i++) {
     x = (Math.imul(1664525, x) + 1013904223) >>> 0
@@ -30,4 +31,18 @@ export function checkEmbedding() {
   assert.throws(() => unpack("\ufaaf".repeat(2) + "~", 6))
   assert.throws(() => unpack("\t".repeat(6) + "\u00a1", 6))
   assert.throws(() => unpack(embed(Buffer.from([0, 1])), 1))
+
+  // Cross two input chunks and exercise both the code and direct-to-Wasm paths.
+  const packed = deflateSync(data)
+  assert.ok(packed.length > 65536)
+  assert.ok(data.equals(await inflate(packed)))
+  const guarded = Buffer.alloc(data.length + 2, 0x55)
+  const target = guarded.subarray(1, -1)
+  assert.equal(await inflate(packed, target), target)
+  assert.ok(data.equals(target))
+  assert.equal(guarded[0], 0x55)
+  assert.equal(guarded.at(-1), 0x55)
+  await assert.rejects(inflate(packed, Buffer.alloc(data.length - 1)), /exceeds/)
+  await assert.rejects(inflate(packed, Buffer.alloc(data.length + 1)), /expected/)
+  await assert.rejects(inflate(packed.subarray(0, -1), target))
 }
