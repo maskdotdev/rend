@@ -65,6 +65,8 @@ let context, game, artWords;
 let stateAt, previousAt, artAt, wallAt, pixelsAt;
 let runAt, journalAt, journalWords, run, fork;
 let buffer, state, previous, picture; // the game's memory and our views of it
+let light = 0; // rf_light packs a rewind generation, history length and practice mode.
+const waiting = () => (light & 255) === 2;
 
 function allocate(words) {
   const at = game.blood_alloc(words * 4, 16) >>> 0;
@@ -300,7 +302,8 @@ function touch(event) {
     contacts.delete(event.pointerId);
   } else if (point.inside) {
     if (demo || watch) return takeOver();
-    if (state[MODE] !== PLAY || (x >= 901 && y < 66)) return click(point);
+    if (state[MODE] !== PLAY || (x >= 901 && y < 66) ||
+        (state === fork && x >= 664 && x < 940 && y >= 484 && y < 526)) return click(point);
     const onButtons = Math.abs(x - 480) <= 85 && Math.abs(y - 484) <= 34;
     const stick = !onButtons && x < WIDTH / 2;
     const keys = onButtons ? [STRIKE, EVADE, FLARE][Math.round((x - 423) / 57)] : stick ? 0 : STRIKE;
@@ -317,6 +320,7 @@ let dirty = true, unseen = 0, shownAlpha = 256, shownWall = -1, loadedWall = fal
 let frames = 0, ticks = 0, workMs = 0, wholeAtTick = -1;
 
 function restart(profile) {
+  light = 0;
   stateAt = runAt;
   state = run;
   const version = watch?.version ?? 2;
@@ -355,7 +359,8 @@ function download() {
 function step(delay) {
   const over = state[MODE] === LOSS || state[MODE] === WIN;
   if (demo && over && state[AGE] >= DEMO_HOLD) return restart(0);
-  previous.set(state);
+  const before = light, wasMuted = state[MUTE];
+  if (!waiting()) previous.set(state);
   let keys, x = 0, y = 0;
   if (watch) {
     [keys, x, y] = watch.at(played++);
@@ -374,17 +379,21 @@ function step(delay) {
   // is disposable even when the player wins the entire run there.
   state = result === 2 ? fork : run;
   stateAt = state.byteOffset;
+  light = result === 2 ? ask("rf_light", journalAt, journalWords) : 0;
   if (result === 1 && !exhausted) exhausted = !capture.append(keys, x, y);
   if (watch && played === watch.length) {
     if (worldHash(state) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
   }
   ticks++;
-  if (volume && state[MUTE] !== previous[MUTE]) volume.gain.value = state[MUTE] ? 0 : 0.6;
+  if (volume && state[MUTE] !== wasMuted) volume.gain.value = state[MUTE] ? 0 : 0.6;
   if (result !== 3) play(state[CUES], delay);
-  const moved = state[MODE] !== previous[MODE];
+  // Even two positions in the same room can belong to unrelated timelines.
+  const jumped = (light === 0) !== (before === 0) || (before >>> 16) !== (light >>> 16);
+  const moved = jumped || state[MODE] !== previous[MODE];
+  if (jumped) previous.set(state);
   if (moved) release();
-  if (moved || keys !== 0) dirty = true;
+  if (moved || (!waiting() && keys !== 0)) dirty = true;
 }
 
 function draw(alpha) {
@@ -419,7 +428,7 @@ const frame = guard((now) => {
   const due = Math.floor(phase), count = Math.min(due, MAX_TICKS);
   phase -= due;
   for (let i = 0; i < count; i++) step(i / 60);
-  if (count > 0) save();
+  if (count > 0 && state === run) save();
   unseen += count;
 
   const fighting = state[MODE] === PLAY;
@@ -429,7 +438,7 @@ const frame = guard((now) => {
   // that has already been shown at its final position.
   const alpha = smooth && ticks !== wholeAtTick ? Math.floor(phase * 256) : 256;
   if (alpha === 256) wholeAtTick = ticks;
-  if (dirty || (fighting ? count > 0 || alpha !== shownAlpha : unseen >= 2)) draw(alpha); // menus run at 30 Hz
+  if (dirty || (!waiting() && (fighting ? count > 0 || alpha !== shownAlpha : unseen >= 2))) draw(alpha);
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
 });

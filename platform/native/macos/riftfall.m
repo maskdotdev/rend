@@ -56,7 +56,7 @@ static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since 
 
 static uint32_t run[STATE_WORDS], previous[STATE_WORDS];
 static uint32_t *state = run; // Display either the real run or its disposable practice copy.
-static uint32_t *journal, journal_words, sent;
+static uint32_t *journal, journal_words, sent, light;
 static uint32_t wall[PIXELS], wall_index = UINT32_MAX;
 static uint32_t *art; // Kept until exit, because audio reads it too.
 static uint32_t art_words, seed, profile;
@@ -207,9 +207,12 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
 }
 
 // Only play asks for the display's full rate. The simulation always runs at 60 Hz.
+// rf_light packs a rewind generation, history length and practice mode.
+static bool waiting(void) { return (light & 255) == 2; }
+
 static void set_pace(void) {
     const float most = MAX((window.screen ?: NSScreen.mainScreen).maximumFramesPerSecond, TICK_RATE);
-    const float rate = state[MODE] == PLAY ? most : TICK_RATE;
+    const float rate = state[MODE] == PLAY && !waiting() ? most : TICK_RATE;
     display_link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
 }
 
@@ -237,6 +240,7 @@ static void release_inputs(void) {
 
 static void reset_game(void) {
     state = run;
+    light = 0;
     sent = 0;
     must("rf_reset", rf_reset(seed, profile, state, STATE_WORDS));
     tape_start(&recording, seed, rf_profile(state, STATE_WORDS));
@@ -298,7 +302,9 @@ static void tick(void) {
     if (qa_finished || calls >= stop_at) { dirty = true; return; }
     if (qa_controls) qa_events();
 #endif
-    memcpy(previous, state, sizeof previous);
+    const bool frozen = waiting();
+    const uint32_t before = light, was_muted = state[MUTE];
+    if (!frozen) memcpy(previous, state, sizeof previous);
     // A very quick re-press still needs one release tick to create an edge.
     const uint32_t again = tapped & sent & ~KEY_POINT;
     uint32_t keys = tapped, px = pointer_x, py = pointer_y;
@@ -328,27 +334,28 @@ static void tick(void) {
     const uint32_t result = rf_live(keys, px, py, !watching && !demo, run, STATE_WORDS, journal, journal_words);
     if (!result || result > 3) die(@"The game refused an input.");
     state = result == 2 ? journal + STATE_WORDS : run;
+    light = result == 2 ? rf_light(journal, journal_words) : 0;
     if (result == 1) tape_append(&recording, keys, px, py);
     if (watching && ++played == replay.length) {
         if (tape_hash(state, STATE_WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
         take_over(false);
     }
     if (!rematch) {
-        if (state[MUTE] && !previous[MUTE]) rift_audio_play(0);
+        if (state[MUTE] && !was_muted) rift_audio_play(0);
         if (result != 3 && state[CUES] && !state[MUTE]) rift_audio_play(state[CUES]);
     }
     if (result == 1) save_profile();
 
-    const bool changed = state[MODE] != previous[MODE];
-    if (changed) {
-        mouse_held = false;
-        set_pace();
-    }
+    const bool jumped = (before == 0) != (light == 0) || (before >> 16) != (light >> 16);
+    const bool changed = jumped || state[MODE] != previous[MODE];
+    if (jumped) memcpy(previous, state, sizeof previous);
+    if (changed) mouse_held = false;
+    if (changed || frozen != waiting()) set_pace();
     // Quiet menus animate at 30 Hz. Input shows at once.
 #ifdef RIFT_QA
     if (calls == stop_at) dirty = true;
 #endif
-    if (keys || changed || state[MODE] == PLAY || state[AGE] % 2 == 0) dirty = true;
+    if (changed || (!waiting() && (keys || state[MODE] == PLAY || state[AGE] % 2 == 0))) dirty = true;
 }
 
 // How far to draw from the previous tick to the current one.

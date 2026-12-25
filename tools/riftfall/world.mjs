@@ -43,7 +43,7 @@ export async function machine(visual = false, interactive = false) {
   const previous = visual && new Uint32Array(memory, before, words)
   const journal = interactive && new Uint32Array(memory, log, journalWords)
   const fork = interactive && journal.subarray(words, 2 * words)
-  let visible = s
+  let visible = s, light = 0
   if (visual) new Uint8Array(memory, art, raw.length).set(raw)
   let cached = -1, advance = "rf_tick"
   function check(name, ...args) {
@@ -61,6 +61,7 @@ export async function machine(visual = false, interactive = false) {
       if (visual) previous.set(s)
       if (interactive) check("rf_log_reset", version, log, journalWords)
       visible = s
+      light = 0
     },
     tick(keys, x = 0, y = 0, allow = true) {
       if (visual) previous.set(visible)
@@ -71,6 +72,11 @@ export async function machine(visual = false, interactive = false) {
       const status = game.rf_live(keys, x, y, Number(allow), current, words, log, journalWords)
       if (status < 1 || status > 3 || memory !== game.memory.buffer) throw Error("Wasm refused rf_live")
       visible = status === 2 ? fork : s
+      if (visual) {
+        const next = status === 2 ? game.rf_light(log, journalWords) : 0
+        if ((light === 0) !== (next === 0) || (light >>> 16) !== (next >>> 16)) previous.set(visible)
+        light = next
+      }
       return status
     },
     agent: policy => game.rf_agent(current, words, policy),
