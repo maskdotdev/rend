@@ -41,8 +41,24 @@ test "ellipses reject invalid geometry, and opposite spokes meet" {
 
 // The fast paths skip invisible rims and share work between clipped, mirrored rows.
 // Compare both shapes to a point-by-point coverage calculation, including tiny lights.
+/// One channel of light, 0 to 255, for a glow of 0 to 65536.
+@inline(always)
+priv fn ink_level(channel: u64, glow: u64) -> u32 { ((channel * glow + 0x80000000) >> 32).to_u32() }
+
+@inline(always)
+priv fn ink_add(under: u32, r: u32, g: u32, b: u32) -> u32 {
+    let red = std.num.min((under & 255) + r, 255)
+    let green = std.num.min(((under >> 8) & 255) + g, 255)
+    let blue = std.num.min(((under >> 16) & 255) + b, 255)
+    (under & 0xff000000) | (blue << 16) | (green << 8) | red
+}
+
 priv fn ink_check_light(x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) -> bool {
     let p: [u32; 35] = [0xff7a03f6; 35]
+    // Different underlays in each lane, including non-opaque pixels, make
+    // swapped columns, double hits and accidental alpha carries observable.
+    for i in 0..35u64 { p[i] ^= rgb ^ (i.to_u32() * 0x06210423) }
+    let original = p
     halo(mut p, 7, x, y, radius, rgb, alpha)
     let full = radius.to_i64() * radius.to_i64()
     let unit: u64 = 0x10000000000 / full.to_u64()
@@ -56,7 +72,7 @@ priv fn ink_check_light(x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) -> bo
         let r = ink_level(((rgb >> 16) & 255).to_u64() * power, glow)
         let g = ink_level(((rgb >> 8) & 255).to_u64() * power, glow)
         let b = ink_level((rgb & 255).to_u64() * power, glow)
-        if p[i] != ink_add(0xff7a03f6, r, g, b) { return false }
+        if p[i] != ink_add(original[i], r, g, b) { return false }
     }
     true
 }
@@ -74,6 +90,14 @@ test "clipped mirrored halos and widening discs match their scalar definitions" 
             && ink_check_light(x, y, rx + 1, rgb, alpha)
     }
     assert ink_check_light(0, 0, 32767, 0xffffff, 255)
+    for col in 0..14 {
+        let x = col.to_i32() - 4
+        for row in 0..9 {
+            let y = row.to_i32() - 2
+            assert ink_check_light(x, y, 8, 0xffffff, 255)
+            assert ink_check_light(x, y, 1, 0x35fe71, 227)
+        }
+    }
     assert ink_check_light(9, -5, 23, 0x010101, 1)
     assert ink_widen(32767, 32767, 32767, 0) == 32767
 }

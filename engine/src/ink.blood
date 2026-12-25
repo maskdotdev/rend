@@ -103,6 +103,7 @@ pub fn line(mut p: [u32], pitch: u32, x: i32, y: i32, x2: i32, y2: i32, rgb: u32
 /// Add a round glow, brightest at its center. It falls off as the square of 1 - d * d / (r * r),
 /// which fades to nothing at the rim. Channels stop at 255 and the frame's alpha is kept.
 /// The cost grows with the visible area, so prefer a radius of 60 or less.
+@overflow(wrap)
 pub fn halo(mut p: [u32], pitch: u32, x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
     let rows = ink_rows(p.len(), pitch)
     if rows == 0 || alpha == 0 || alpha > 255 { return }
@@ -111,59 +112,111 @@ pub fn halo(mut p: [u32], pitch: u32, x: i32, y: i32, radius: i32, rgb: u32, alp
     let cx = x.to_i64()
     let cy = y.to_i64()
     let r = radius.to_i64()
-    if cx + r <= 0 || cx - r >= wide || cy + r <= 0 || cy - r >= rows { return }
+    // The visible column and row nearest to the center, as distances from it.
+    let col = std.num.max(0, std.num.max(0 - cx, cx - wide + 1))
+    let dy = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
+    if col >= r || dy >= r { return }
 
+    let red = ((rgb >> 16) & 255) * alpha
+    let green = ((rgb >> 8) & 255) * alpha
+    let blue = (rgb & 255) * alpha
     // 257 / 65536 stands in for 1 / 255. It is close enough for full strength to round to 255.
-    let force = alpha.to_u64() * 257
-    let red = ((rgb >> 16) & 255).to_u64() * force
-    let green = ((rgb >> 8) & 255).to_u64() * force
-    let blue = (rgb & 255).to_u64() * force
-    let peak = std.num.max(red, std.num.max(green, blue))
+    let peak = std.num.max(red, std.num.max(green, blue)).to_u64() * 257
     if peak == 0 { return }
-    let full = r * r
-    let unit: u64 = 0x10000000000 / full.to_u64()
-
-    // Light near the rim rounds to nothing. Work back from the least light that shows in the
-    // strongest channel, through glow and near below, to the least `left` that needs drawing.
+    // The least light that shows in the strongest channel. Anything dimmer rounds to nothing.
     let least_glow = (0x80000000 + peak - 1) / peak
-    let least_near = ink_root((least_glow << 16) - 1) + 1
-    let least_left = ((least_near << 24) + unit - 1) / unit
-    if least_left > full.to_u64() { return }
-    // The square of the radius that shows.
-    let lit = full - least_left.to_i64()
+    let dim = ((ink_root((least_glow << 16) - 1) + 1) << 24).to_i64()
 
-    // Rows above and below the center match, so they share their light. Moving toward the center,
-    // a row is never narrower than the one before it.
-    let dy = std.num.min(ink_root(lit.to_u64()).to_i64(), std.num.max(cy, rows - 1 - cy))
-    let nearest_row = std.num.max(0, std.num.max(0 - cy, cy - rows + 1))
-    let half = ink_root((lit - dy * dy).to_u64()).to_i64()
-    while dy >= nearest_row {
-        let room = lit - dy * dy
-        while (half + 1) * (half + 1) <= room { half += 1 }
-        let col = std.num.max(cx - half, 0)
-        let right = std.num.min(cx + half + 1, wide)
-        let dx = col - cx
-        let left = full - dy * dy - dx * dx
+    let full = r * r
+    let unit: i64 = 0x10000000000 / full
+    let last_col = std.num.max(cx, wide - 1 - cx)
+    let last_row = std.num.max(cy, rows - 1 - cy)
+    // Work outward from the center. All four quadrants share their light.
+    while dy <= last_row {
+        let light = (full - dy * dy - col * col) * unit
+        if light < dim { return }
         // At least one of the two rows is on screen. If the other is not, both name the same row.
         let above = if dy <= cy { cy - dy } else { cy + dy }
         let below = if cy + dy < rows { cy + dy } else { cy - dy }
-        let i = (above * wide + col).to_u64()
-        let twin = ((below - above) * wide).to_u64()
-        while col < right {
-            let near = (left.to_u64() * unit) >> 24
-            let glow = (near * near) >> 16
-            let add_r = ink_level(red, glow)
-            let add_g = ink_level(green, glow)
-            let add_b = ink_level(blue, glow)
-            p[i] = ink_add(p[i], add_r, add_g, add_b)
-            if twin != 0 { p[i + twin] = ink_add(p[i + twin], add_r, add_g, add_b) }
-            left -= 2 * dx + 1
-            dx += 1
-            col += 1
-            i += 1
+        let row = above * wide
+        let twin = (below - above) * wide
+        let dx = col
+        let drop = (2 * dx + 1) * unit
+        while dx <= last_col && light >= dim {
+            // Lanes past the rim add 0, which leaves their pixels as they are.
+            let near = std.simd.u32x4.from_array([ink_near(light), ink_near(light - drop),
+                ink_near(light - 2 * drop - 2 * unit), ink_near(light - 3 * drop - 6 * unit)])
+            // The square of 65536 wraps to 0, so put that one back.
+            let glow = ((near * near) >> std.simd.u32x4.splat(16)) | (near & std.simd.u32x4.splat(65536))
+            let add = (ink_light(red, glow) >> std.simd.u32x4.splat(24)) |
+                ((ink_light(green, glow) >> std.simd.u32x4.splat(16)) & std.simd.u32x4.splat(0xff00)) |
+                ((ink_light(blue, glow) >> std.simd.u32x4.splat(8)) & std.simd.u32x4.splat(0xff0000))
+            ink_shine_four(mut p, row, twin, wide, cx + dx, add)
+            let back = std.simd.u32x4.from_array([add.lane(3), add.lane(2), add.lane(1), add.lane(0)])
+            // The center column is already done.
+            if dx == 0 { back = back & std.simd.u32x4.from_array([0xffffffff, 0xffffffff, 0xffffffff, 0]) }
+            ink_shine_four(mut p, row, twin, wide, cx - dx - 3, back)
+            light -= 4 * drop + 12 * unit
+            drop += 8 * unit
+            dx += 4
         }
-        dy -= 1
+        dy += 1
     }
+}
+
+@inline(always)
+priv fn ink_near(light: i64) -> u32 { (std.num.max(light, 0).to_u64() >> 24).to_u32() }
+
+/// One channel of light in the top byte of each lane, for a glow of 0 to 65536. With t at most
+/// 65025 * 65536, this is t * 257 / 2^32 to the nearest, and the sum stays below 2^32.
+@inline(always)
+@overflow(wrap)
+priv fn ink_light(channel: u32, glow: simd<u32, 4>) -> simd<u32, 4> {
+    let t = glow * std.simd.u32x4.splat(channel)
+    t + (t >> std.simd.u32x4.splat(8)) + std.simd.u32x4.splat(0x800000)
+}
+
+/// Add light to four columns of a row and of its twin, `twin` pixels later. Any may be off screen.
+@inline(always)
+@overflow(wrap)
+priv fn ink_shine_four(mut p: [u32], row: i64, twin: i64, wide: i64, col: i64, add: simd<u32, 4>) {
+    if col >= 0 && col + 4 <= wide {
+        let i = (row + col).to_u64()
+        ink_shine(std.simd.u32x4.load_slice(p, i), add).store_slice(mut p, i)
+        if twin != 0 {
+            let j = (row + col + twin).to_u64()
+            ink_shine(std.simd.u32x4.load_slice(p, j), add).store_slice(mut p, j)
+        }
+    } else if col > -4 && col < wide {
+        ink_shine_one(mut p, row, twin, wide, col, add.lane(0))
+        ink_shine_one(mut p, row, twin, wide, col + 1, add.lane(1))
+        ink_shine_one(mut p, row, twin, wide, col + 2, add.lane(2))
+        ink_shine_one(mut p, row, twin, wide, col + 3, add.lane(3))
+    }
+}
+
+priv fn ink_shine_one(mut p: [u32], row: i64, twin: i64, wide: i64, col: i64, add: u32) {
+    if col < 0 || col >= wide { return }
+    let light = std.simd.u32x4.splat(add)
+    let i = (row + col).to_u64()
+    p[i] = ink_shine(std.simd.u32x4.splat(p[i]), light).lane(0)
+    if twin != 0 {
+        let j = (row + col + twin).to_u64()
+        p[j] = ink_shine(std.simd.u32x4.splat(p[j]), light).lane(0)
+    }
+}
+
+/// Add light with no alpha, holding each channel at 255. Neighboring channels are summed apart, so
+/// each carry lands in a clear bit and then fills the byte below it.
+@inline(always)
+@overflow(wrap)
+priv fn ink_shine(under: simd<u32, 4>, add: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(INK_PAIR)
+    let rest = std.simd.u32x4.splat(0xff00ff00)
+    let low = (under & pair) + (add & pair)
+    let high = (under & rest) + (add & rest)
+    let carry = (low & std.simd.u32x4.splat(0x01000100)) | (high & std.simd.u32x4.splat(0x00010000))
+    (low & pair) | (high & rest) | (carry - (carry >> std.simd.u32x4.splat(8)))
 }
 
 /// Fill an ellipse centered on a pixel. It spans 2 * rx + 1 by 2 * ry + 1 pixels, so zero radii
@@ -275,18 +328,6 @@ priv fn ink_over(color: u32, under: u32) -> u32 {
     let low = ((rb + ((rb >> 8) & INK_PAIR)) >> 8) & INK_PAIR
     let high = (ga + ((ga >> 8) & INK_PAIR)) & 0xff00ff00
     (low | high) + color
-}
-
-/// One channel of light, 0 to 255, for a glow of 0 to 65536.
-@inline(always)
-priv fn ink_level(channel: u64, glow: u64) -> u32 { ((channel * glow + 0x80000000) >> 32).to_u32() }
-
-@inline(always)
-priv fn ink_add(under: u32, r: u32, g: u32, b: u32) -> u32 {
-    let red = std.num.min((under & 255) + r, 255)
-    let green = std.num.min(((under >> 8) & 255) + g, 255)
-    let blue = std.num.min(((under >> 16) & 255) + b, 255)
-    (under & 0xff000000) | (blue << 16) | (green << 8) | red
 }
 
 /// Blend columns `from` to `to` - 1 of one row. Any part may be off screen.
