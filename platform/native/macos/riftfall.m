@@ -402,6 +402,9 @@ static void set_visible(bool visible) {
     rift_audio_set_paused(!visible);
     last = 0;
     if (visible) return;
+#ifdef RIFT_QA
+    qa_hidden();
+#endif
     lose_focus();
     trim_surfaces();
 }

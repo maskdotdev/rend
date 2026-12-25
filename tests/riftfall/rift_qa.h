@@ -197,6 +197,18 @@ static void qa_write(const char *file, const void *data, size_t bytes) {
     if (!out || !data || fwrite(data, 1, bytes, out) != bytes || fclose(out)) exit(2);
 }
 
+// A hidden window stops the real display link. Keep the full trace, including
+// the gap, and mark the first interruption of the capture-free timing pass.
+static void qa_hidden(void) {
+    static bool reported;
+    if (reported || all_frames || qa_finished || calls < 2) return;
+    char message[96];
+    int n = snprintf(message, sizeof message, "Mac timing window hidden after input %u", calls);
+    qa_write("hidden.txt", message, (size_t)n);
+    fprintf(stderr, "%s\n", message);
+    reported = true;
+}
+
 static void qa_frame(const uint32_t *s, IOSurfaceRef surface, uint32_t alpha, double work, double target) {
     if (qa_finished) return;
     const double submitted = CACurrentMediaTime();

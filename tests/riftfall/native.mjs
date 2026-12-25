@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdirSync, readFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { native } from "../../tools/riftfall/build.mjs"
@@ -103,7 +103,10 @@ export async function macSessions(base, { record, full, performance }) {
     const pace = await session("pace", { demo: true, mode: "win", shots: 0 })
     assert.equal(pace.shots.length, 0)
     assert.equal(pace.ticks, campaign.ticks)
-    assert.ok(pace.submissionsPerSecond >= 115, "Needs a visible 120 Hz display")
+    const interruption = join(base, "pace", "hidden.txt")
+    if (existsSync(interruption)) assert.fail(readFileSync(interruption, "utf8") + ". Repeat with the window visible.")
+    assert.ok(pace.submissionsPerSecond >= 115,
+      `Expected 115 submissions/s on a 120 Hz display. Measured ${pace.submissionsPerSecond}, longest gap ${pace.maxGapMs} ms.`)
     assert.ok(pace.workMs.p95 <= 1000 / 120, "p95 work exceeded one 120 Hz interval")
     assert.ok(pace.combatSeconds < pace.ticks / 60 + 2, "Timing trace stalled")
   }
