@@ -8,6 +8,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync } from "node:zlib"
 import { embed } from "../lib/embed.mjs"
+import { tapeHeader, tapeScript } from "../pixels/tape.mjs"
 import { assets } from "../../examples/riftfall/layout.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -15,6 +16,7 @@ export const out = join(root, ".rend/riftfall")
 const here = (...parts) => resolve(root, ...parts)
 const read = file => readFileSync(here(file))
 const source = file => read(file).toString("utf8")
+export const project = JSON.parse(source("examples/riftfall/export.json"))
 const mac = process.platform === "darwin"
 const compiler = process.env.CC || "cc"
 const warnings = ["-Wall", "-Wextra", "-Werror"]
@@ -118,14 +120,15 @@ function minifyHost(dir, source) {
 
 export async function web({ demo = false, tape = null, rematch = false } = {}) {
   const [module, art] = await Promise.all([wasm(), artwork()])
-  const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs", "platform/web/rift-tape.mjs",
+  const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs",
     "platform/web/unpack.mjs", "tools/lib/embed.mjs"]
-  const key = () => digest(sources, module + art + demo + rematch + (tape ? pack(tape) : ""))
+  const codec = tapeScript(project)
+  const key = () => digest(sources, module + art + demo + rematch + (tape ? pack(tape) : "") + codec)
   const dir = await cached("web", key, dir => {
-    const [template, host, replay, unpacker] = sources.map(source)
+    const [template, host, unpacker] = sources.map(source)
     const code = deflateSync(read(module), { level: 9 })
     const payload = Buffer.concat([code, read(art)])
-    const helpers = (replay + "\n" + unpacker).replace(/^export /gm, "")
+    const helpers = codec + unpacker.replace(/^export /gm, "")
     const inline = helpers + "\n" + host.replace("@DEMO@", String(Number(demo)))
       .replace("@TAPE@", tape ? pack(tape) : "").replace("@CODE@", code.length)
       .replace("@LENGTH@", payload.length).replace("@REMATCH@", String(Number(rematch)))
@@ -143,8 +146,9 @@ export async function native({ qa = false } = {}) {
   if (!mac || process.arch !== "arm64") throw Error("Riftfall native requires macOS 15 on Apple silicon. Try ./rend riftfall web.")
   const [lib, art] = await Promise.all([library(), artwork()])
   const name = qa ? "Riftfall Test.app" : "Fractara Riftfall.app"
-  const key = () => digest([...list(host, /^rift.*\.(m|h|plist)$/), "tools/riftfall/lantern.mjs",
-    ...(qa ? ["tests/riftfall/rift_qa.h"] : [])], lib + art)
+  const format = tapeHeader(project)
+  const key = () => digest([...list(host, /^(rift.*|pixel_tape)\.(m|h|plist)$/), "tools/riftfall/lantern.mjs",
+    ...(qa ? ["tests/riftfall/rift_qa.h"] : [])], lib + art + format)
   const dir = await cached(qa ? "qa" : "mac", key, async dir => {
     const bundle = join(dir, name)
     const contents = join(bundle, "Contents"), resources = join(contents, "Resources")
@@ -153,9 +157,10 @@ export async function native({ qa = false } = {}) {
     mkdirSync(resources)
     writeFileSync(join(contents, "Info.plist"), read(join(host, "riftfall.plist")))
     writeFileSync(join(resources, "game.rpk"), read(art))
+    writeFileSync(join(dir, "pixel_tape_format.h"), format)
     const { lantern } = await import("./lantern.mjs")
     writeFileSync(join(resources, "Lantern.icns"), await lantern())
-    run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", ...warnings, ...platform, "-I", lib,
+    run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", ...warnings, ...platform, "-I", lib, "-I", dir,
       ...(qa ? ["-DRIFT_QA", "-I", "tests/riftfall"] : []),
       join(host, "riftfall.m"), join(host, "rift_devices.m"), join(lib, "riftfall.a"),
       "-framework", "Cocoa", "-framework", "QuartzCore", "-framework", "IOSurface",

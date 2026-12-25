@@ -1,0 +1,10 @@
+{
+  "words": 16384,
+  "width": 960,
+  "height": 540,
+  "keys": 262143,
+  "tape": {
+    "magic": ["RFR1", "RFR2"],
+    "profile": 16777215
+  }
+}

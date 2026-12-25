@@ -1,4 +1,7 @@
-// RFR1 and RFR2 replay tapes: run-length encoded gameplay input with regression hashes.
+// The original RFR1 and RFR2 codec, frozen as an independent check on the shared players.
+// Do not import it outside tests or update it along with platform/web/pixel-tape.mjs.
+//
+// Replay tapes: run-length encoded gameplay input with regression hashes.
 // The FNV-1a hashes catch corruption and simulation drift. They are not
 // cryptographic and give no protection against deliberate tampering.
 

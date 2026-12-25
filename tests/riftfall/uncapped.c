@@ -16,7 +16,7 @@
 #include <time.h>
 #include <zlib.h>
 
-#include "rift_tape.h"
+#include "pixel_tape.h"
 #include "riftfall.h"
 
 enum { WORDS = TAPE_WORLD_WORDS, FRAME = TAPE_WIDTH * TAPE_HEIGHT, PHASES = 2, SAMPLES = 32 };
@@ -80,7 +80,7 @@ static uint32_t *load_art(const char *path, size_t *words) {
     return art;
 }
 
-static void load_tape(const char *path, RiftTape *tape) {
+static void load_tape(const char *path, PixelTape *tape) {
     size_t size = 0;
     uint8_t *file = read_file(path, &size);
     if (!tape_open(tape, file, size)) fail(path, "invalid replay tape");
@@ -94,7 +94,7 @@ static uint32_t fingerprint(const uint32_t *frame, uint32_t input, uint32_t phas
     return tape_hash(sample, SAMPLES);
 }
 
-static void play(RiftTape *tape, const uint32_t *art, size_t art_words, Row *rows) {
+static void play(PixelTape *tape, const uint32_t *art, size_t art_words, Row *rows) {
     uint32_t shown = UINT32_MAX; /* no backdrop yet, so the first input decodes one */
     for (uint32_t i = 0; i < tape->length; i++) {
         Row *row = &rows[i];
@@ -132,7 +132,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: uncapped game.rpk run.rfr\n");
         return 2;
     }
-    RiftTape tape = {0};
+    PixelTape tape = {0};
     size_t art_words = 0;
     uint32_t *art = load_art(argv[1], &art_words);
     load_tape(argv[2], &tape);

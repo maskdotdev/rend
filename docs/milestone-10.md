@@ -88,7 +88,7 @@ An unseeded launch uses the local profile. Browser storage permissions and the f
 
 Riftfall uses a dedicated player on each target. The [standard export interface](../platform/web/game.mjs) passes a 32-word checkpoint and up to 1,024 drawing commands per frame. Riftfall keeps a 16,384-word world in Blood and draws directly into a pixel buffer. Its two players call [`rf_live`](../examples/riftfall/src/last_light.blood) to advance play and [`rf_screen`](../examples/riftfall/src/view.blood) to fill that buffer. This is why the build command is `./rend riftfall build`.
 
-The platform code currently mixes two responsibilities. Window events, audio output, storage and presenting a buffer depend on the device. Picking the Duelist, waiting 95 ticks at a draft and choosing which world to display after a rewind depend on the game. Both players know those rules and read offsets in the game state. The [Mac](../platform/native/macos/rift_tape.h) and [web](../platform/web/rift-tape.mjs) replay codecs also implement the same file format separately. Changing these conventions requires checking both players and the headless runner. A second game cannot use these players unchanged just by providing a pixel buffer.
+[Demo pacing](../examples/riftfall/src/spectator.blood) picks the Duelist, waits 95 ticks at a draft, holds a result for 180 ticks and requests a restart. The Mac player, browser and command line use the same [recording format](../tools/pixels/tape.mjs). The [project](../examples/riftfall/export.json) sets the world size, input bounds and accepted replay versions.
 
 ## Inside one frame
 

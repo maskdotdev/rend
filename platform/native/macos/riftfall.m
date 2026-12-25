@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include <zlib.h>
 #include "rift_devices.h"
-#include "rift_tape.h"
+#include "pixel_tape.h"
 #include "riftfall.h" // Generated from the Blood exports.
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixels are little endian");
@@ -63,7 +63,7 @@ static uint32_t wall[PIXELS], wall_index = UINT32_MAX;
 static uint32_t *art; // Kept until exit, because audio reads it too.
 static uint32_t art_words, seed, profile;
 static bool persistent = true, demo, fullscreen, closed, dirty, watching, rematch;
-static RiftTape recording, replay;
+static PixelTape recording, replay;
 static uint32_t played;
 
 static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.

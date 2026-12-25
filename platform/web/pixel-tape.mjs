@@ -1,0 +1,194 @@
+// Run-length encoded input recordings for games that draw pixels. The FNV-1a hashes
+// catch corruption and simulation drift. They are not cryptographic and give no
+// protection against deliberate tampering.
+//
+// tools/pixels/tape.mjs supplies the format. For web players it copies this function's
+// source and writes each setting in place, so the body must read them as format.name
+// and cannot use anything declared outside it.
+export function pixelTape(format) {
+  const magics = format.magics; // One for each version of the rules, oldest first.
+  const magicWord = format.magicWord, seedWord = format.seedWord, profileWord = format.profileWord;
+  const lengthWord = format.lengthWord, finalHashWord = format.finalHashWord;
+  const checksumWord = format.checksumWord, headerWords = format.headerWords;
+  const worldWords = format.words;
+  const maxTicks = format.ticks;
+  const maxBytes = (headerWords + maxTicks * 2) * 4;
+  const maxKeys = format.keys;
+  const maxProfile = format.profile;
+  const maxX = format.width - 1;
+  const maxY = format.height - 1;
+
+  // Second word of a run: x, then y from yShift, then run length - 1 from runShift.
+  const yShift = format.yShift, runShift = format.runShift;
+  const xMask = (1 << yShift) - 1;
+  const yMask = (1 << (runShift - yShift)) - 1;
+  const eventMask = (1 << runShift) - 1;
+  const runUnit = 1 << runShift;
+  const maxRun = 1 << (32 - runShift);
+
+  function fail(message) {
+    throw new Error(`Replay ${message}`);
+  }
+
+  function integer(name, value, max) {
+    if (!Number.isInteger(value) || value < 0 || value > max) {
+      fail(`${name} must be an integer from 0 to ${max}`);
+    }
+    return value;
+  }
+
+  // Checks the type by tag so arrays from another realm (iframe, vm) also work.
+  function array(name, value, type) {
+    if (!ArrayBuffer.isView(value) || value[Symbol.toStringTag] !== type) {
+      fail(`${name} must be a ${type}`);
+    }
+    return value;
+  }
+
+  function worldHash(words) {
+    array("hash input", words, "Uint32Array");
+    let hash = 2166136261;
+    for (let i = 0; i < words.length; i++) {
+      hash = Math.imul(hash ^ words[i], 16777619) >>> 0;
+    }
+    return hash;
+  }
+
+  class Tape {
+    #seed;
+    #magic;
+    #profile;
+    #length = 0;
+    // Grow only on a new input run. A long pause fits in a handful of words
+    // and every duration up to maxRun ticks occupies the same number of bytes.
+    #runs = new Uint32Array(128);
+    #used = 0;
+
+    constructor(seed, profile, version = magics.length) {
+      if (!Number.isInteger(version) || version < 1 || version > magics.length) fail("unsupported rules");
+      this.#magic = magics[version - 1];
+      this.#seed = integer("seed", seed, 0xffffffff);
+      this.#profile = integer("profile", profile, maxProfile);
+    }
+
+    get length() {
+      return this.#length;
+    }
+
+    // Records one tick. Returns false, recording nothing, once the tape is full.
+    append(keys, x, y) {
+      integer("keys", keys, maxKeys);
+      if (keys & ~maxKeys) fail("reserved key bits");
+      integer("x", x, maxX);
+      integer("y", y, maxY);
+      if (this.#length >= maxTicks) return false;
+
+      const runs = this.#runs;
+      const event = x | (y << yShift);
+      const last = this.#used - 1;
+      const extendsLast = last > 0 && runs[last - 1] === keys &&
+        (runs[last] & eventMask) === event && (runs[last] >>> runShift) + 1 < maxRun;
+      if (extendsLast) runs[last] += runUnit;
+      else {
+        if (this.#used === runs.length) {
+          this.#runs = new Uint32Array(Math.min(maxTicks * 2, runs.length * 2));
+          this.#runs.set(runs);
+        }
+        this.#runs[this.#used++] = keys;
+        this.#runs[this.#used++] = event;
+      }
+      this.#length++;
+      return true;
+    }
+
+    encode(world) {
+      array("world", world, "Uint32Array");
+      if (world.length !== worldWords) fail(`world must have ${worldWords} words`);
+      if (this.#length === 0) fail("has no ticks to encode");
+
+      const words = new Uint32Array(headerWords + this.#used);
+      words[magicWord] = this.#magic;
+      words[seedWord] = this.#seed;
+      words[profileWord] = this.#profile;
+      words[lengthWord] = this.#length;
+      words[finalHashWord] = worldHash(world);
+      words.set(this.#runs.subarray(0, this.#used), headerWords);
+      words[checksumWord] = worldHash(words);
+
+      const view = new DataView(new ArrayBuffer(words.length * 4));
+      words.forEach((word, i) => view.setUint32(i * 4, word, true));
+      return new Uint8Array(view.buffer);
+    }
+  }
+
+  // Reads little-endian words into a private copy, leaving the caller's bytes alone.
+  function readWords(bytes) {
+    array("file", bytes, "Uint8Array");
+    const size = bytes.byteLength;
+    if (size < (headerWords + 2) * 4) fail("file is too short");
+    if (size > maxBytes) fail("file is too long");
+    if ((size - headerWords * 4) % 8 !== 0) fail("file ends with an incomplete run");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, size);
+    return Uint32Array.from({ length: size / 4 }, (_, i) => view.getUint32(i * 4, true));
+  }
+
+  // Validates every run and returns the tick at which each one ends (exclusive).
+  function indexRuns(words, length) {
+    const ends = new Uint32Array((words.length - headerWords) / 2);
+    let total = 0;
+    for (let run = 0; run < ends.length; run++) {
+      const keys = words[headerWords + run * 2];
+      const packed = words[headerWords + run * 2 + 1];
+      if (keys & ~maxKeys) fail(`run ${run} uses reserved key bits`);
+      if ((packed & xMask) > maxX) fail(`run ${run} has x out of range`);
+      if (((packed >>> yShift) & yMask) > maxY) fail(`run ${run} has y out of range`);
+      total += (packed >>> runShift) + 1;
+      if (total > length) fail("runs exceed the tick count");
+      ends[run] = total;
+    }
+    if (total !== length) fail("runs do not fill the tick count");
+    return ends;
+  }
+
+  function openTape(bytes) {
+    const words = readWords(bytes);
+    const seed = words[seedWord], profile = words[profileWord], length = words[lengthWord];
+    const finalHash = words[finalHashWord], checksum = words[checksumWord];
+    const version = magics.indexOf(words[magicWord]) + 1;
+    if (!version) fail("file is not in " + format.names + " format");
+    words[checksumWord] = 0;
+    if (worldHash(words) !== checksum) fail("checksum does not match");
+    if (profile > maxProfile) fail("profile is out of range");
+    if (length < 1 || length > maxTicks) fail("tick count is out of range");
+
+    const ends = indexRuns(words, length);
+    const startOf = (run) => (run === 0 ? 0 : ends[run - 1]);
+    let current = 0; // Last run read, so sequential playback rarely searches.
+
+    function findRun(tick) {
+      if (tick >= startOf(current)) {
+        if (tick < ends[current]) return current;
+        if (tick < ends[current + 1]) return current + 1;
+      }
+      let low = 0;
+      let high = ends.length - 1;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (tick < ends[middle]) high = middle;
+        else low = middle + 1;
+      }
+      return low;
+    }
+
+    function at(tick) {
+      current = findRun(integer("tick", tick, length - 1));
+      const word = headerWords + current * 2;
+      const packed = words[word + 1];
+      return [words[word], packed & xMask, (packed >>> yShift) & yMask];
+    }
+
+    return Object.freeze({ version, seed, profile, length, finalHash, at });
+  }
+
+  return { Tape, openTape, worldHash };
+}

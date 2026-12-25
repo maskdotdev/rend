@@ -2,10 +2,10 @@
 // and player inputs. No untrusted state, drawing or persistent profile access.
 import { readFileSync } from "node:fs"
 import { inflateSync } from "node:zlib"
-import { wasm, artwork } from "./build.mjs"
-import { Tape, openTape, worldHash } from "../../platform/web/rift-tape.mjs"
+import { wasm, artwork, project } from "./build.mjs"
+import { tapeCodec } from "../pixels/tape.mjs"
 
-export { Tape, openTape, worldHash }
+export const { Tape, openTape, worldHash } = tapeCodec(project)
 export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide"]
 export const policies = ["idle", "scout", "rush", "kite", "breach", "eclipse", "duelist"]
 // The optional challenge needs a previous victory, never the user's actual save.
@@ -22,7 +22,7 @@ export function summary(s) {
     hash: worldHash(s) }
 }
 
-const words = 16384, pixels = 960 * 540
+const { words } = project, pixels = project.width * project.height
 export async function machine(visual = false, interactive = false) {
   const files = await Promise.all([wasm(), visual && artwork()])
   const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(files[0]), {})

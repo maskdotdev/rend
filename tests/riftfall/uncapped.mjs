@@ -4,7 +4,8 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { artwork, library, out, root } from "../../tools/riftfall/build.mjs"
+import { tapeHeader } from "../../tools/pixels/tape.mjs"
+import { artwork, library, out, project, root } from "../../tools/riftfall/build.mjs"
 import { machine, openTape, worldHash } from "../../tools/riftfall/world.mjs"
 import { percentile } from "./evidence.mjs"
 
@@ -13,10 +14,11 @@ async function capture(file, tape) {
   const dir = mkdtempSync(join(out, ".render-"))
   try {
     const exe = join(dir, "uncapped")
+    writeFileSync(join(dir, "pixel_tape_format.h"), tapeHeader(project))
     const platform = process.platform === "darwin"
       ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections", "-ldl", "-lm"]
     execFileSync(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror",
-      "-I", lib, "-Iplatform/native/macos", "tests/riftfall/uncapped.c", join(lib, "riftfall.a"),
+      "-I", lib, "-I", dir, "-Iplatform/native/macos", "tests/riftfall/uncapped.c", join(lib, "riftfall.a"),
       "-lz", "-pthread", ...platform, "-o", exe], { cwd: root, stdio: "inherit" })
     const trace = execFileSync(exe, [await artwork(), tape], { maxBuffer: 24 << 20 })
     writeFileSync(file, trace, { flag: "wx" })
