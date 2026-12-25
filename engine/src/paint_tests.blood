@@ -507,6 +507,21 @@ test "solid tint recolors the mask while an invalid tint or layout cannot write"
     assert before == dst
 }
 
+test "overlapping four-pixel span tails never blend the same pixel twice" {
+    for width in 0..=17u64 {
+        for color in [0u32, 0x1007030f, 0x80304050, 0xffffbb75, 0x734a55f8] {
+            let before = screen(19, 1)
+            let to = screen(19, 1)
+            rend.wash_span(mut to.words[1..1 + width], color)
+            for i in 0..19u64 {
+                let at = before.words[i]
+                let expected = if i == 0 || i > width { at } else { model_pixel(color, at, 255) }
+                assert to.words[i] == expected
+            }
+        }
+    }
+}
+
 test "washing a clipped span covers its exact bounds, including the scalar tail" {
     verify.property(seed: 562, trials: 600) { mut t =>
         let to = screen(80, 1)

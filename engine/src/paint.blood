@@ -280,26 +280,85 @@ priv fn blend(color: simd<u32, 4>, under: simd<u32, 4>, opacity: u32) -> simd<u3
 /// Blend a single color across an already clipped span. Empty spans
 /// and transparent black leave the destination alone.
 pub fn wash_span(mut dst: [u32], color: u32) {
-    if color == 0 { return }
+    let n = dst.len()
+    if color == 0 || n == 0 { return }
     if color >= OPAQUE {
+        if n < 4 {
+            for i in 0..n { dst[i] = color }
+            return
+        }
         let v = std.simd.u32x4.splat(color)
-        let whole = dst.len() - dst.len() % 4
-        for i in 0..whole / 4 { v.store_slice(mut dst, i * 4) }
-        for i in whole..dst.len() { dst[i] = color }
+        let at: u64 = 0
+        while n - at > 4 {
+            v.store_slice(mut dst, at)
+            at += 4
+        }
+        v.store_slice(mut dst, n - 4)
         return
     }
-    let a = color >> 24
-    let premultiplied = color & 255 <= a && (color >> 8) & 255 <= a && (color >> 16) & 255 <= a
-    if premultiplied { tint_row(mut dst, color, false) } else { tint_row(mut dst, color, true) }
+    if valid_tint(color) { wash_premultiplied(mut dst, color) } else { wash_bright(mut dst, color) }
+}
+
+/// No channel of `color` may exceed its alpha a. Then under * (255 - a) + color * 255 is at most
+/// 65025, so a channel fits 16 bits, never needs holding at 255, and color * 255 can share one
+/// constant with the rounding half. The color contribution is an integer.
+@overflow(wrap)
+priv fn wash_premultiplied(mut dst: [u32], color: u32) {
+    let n = dst.len()
+    let pairs: u64 = 0x00ff00ff00ff00ff
+    let clear = 255 - (color >> 24)
+    let bias = spread(color) * 255 + 0x0080008000800080
+    if n < 4 {
+        // The same sum as wash_four, with all four channels of a pixel in one word.
+        for i in 0..n {
+            let sum = spread(dst[i]) * clear.to_u64() + bias
+            let out = ((sum + ((sum >> 8) & pairs)) >> 8) & pairs
+            dst[i] = ((out | (out >> 24)) & 0xffffffff).to_u32()
+        }
+        return
+    }
+    let by = std.simd.u32x4.splat(clear)
+    let rb = std.simd.u32x4.splat((bias & 0xffffffff).to_u32())
+    let ga = std.simd.u32x4.splat((bias >> 32).to_u32())
+    // Blend the last four from their original pixels, before the loop can touch them. Where the two
+    // overlap, both write the same result, so no pixel is blended twice and no tail is left over.
+    let last = wash_four(std.simd.u32x4.load_slice(dst, n - 4), by, rb, ga)
+    let at: u64 = 0
+    while n - at > 4 {
+        wash_four(std.simd.u32x4.load_slice(dst, at), by, rb, ga).store_slice(mut dst, at)
+        at += 4
+    }
+    last.store_slice(mut dst, n - 4)
+}
+
+/// Red, blue, green and alpha, from the low end up, in 16 bits each.
+@inline(always)
+priv fn spread(pixel: u32) -> u64 {
+    let wide = pixel.to_u64()
+    (wide | (wide << 24)) & 0x00ff00ff00ff00ff
+}
+
+/// `rb` and `ga` hold color * 255 + 128 for each channel. Divides by 255 as `scale` does, but leaves
+/// green and alpha in the high bytes, where they belong.
+@inline(always)
+@overflow(wrap)
+priv fn wash_four(under: simd<u32, 4>, by: simd<u32, 4>, rb: simd<u32, 4>, ga: simd<u32, 4>) -> simd<u32, 4> {
+    let pair = std.simd.u32x4.splat(RED_BLUE)
+    let eight = std.simd.u32x4.splat(8)
+    let low = (under & pair) * by + rb
+    let high = ((under >> eight) & pair) * by + ga
+    low += (low >> eight) & pair
+    high += (high >> eight) & pair
+    ((low >> eight) & pair) | (high & std.simd.u32x4.splat(GREEN_ALPHA))
 }
 
 @inline(always)
-priv fn tint_row(mut dst: [u32], color: u32, bright: bool) {
+priv fn wash_bright(mut dst: [u32], color: u32) {
     let four = std.simd.u32x4.splat(color)
     let whole = dst.len() - dst.len() % 4
     for i in 0..whole / 4 {
         let under = std.simd.u32x4.load_slice(dst, i * 4)
-        let out = if bright { over(four, under) } else { over_premultiplied(four, under) }
+        let out = over(four, under)
         out.store_slice(mut dst, i * 4)
     }
     for i in whole..dst.len() { dst[i] = over(four, std.simd.u32x4.splat(dst[i])).lane(0) }
