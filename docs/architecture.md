@@ -8,6 +8,21 @@ The [Wispwake preview](preview.md) implements a second, visible loop. The macOS 
 
 The [two-player Fractara preview](milestone-4.md) connects two Blood clients to one disposable Go server. The client game consumes private facts. The development adapter owns credentials, maps handles, snapshots local storage and coordinates the switch. Each real host has to render its own checkpoint again before the new server becomes active. A server fork is optional for a game. It requires a verifiable restore point from that game's server.
 
+## What every game should get from Rend
+
+A game author writes Blood gameplay, supplies assets and declares the capabilities the game needs. Rend should make that game playable, testable and shippable through the same commands as any other game. **A feature counts as reusable when a second game can use it without changing Rend.** The [Riftfall example](milestone-10.md) puts these goals to the test in a full game.
+
+| Author provides | Rend should provide |
+| --- | --- |
+| Rules, input meanings, drawing and content | Native and web preview with hot reload, device input, presentation and measured exports for each supported target |
+| A deterministic starting state and game actions | Headless execution of the same rules, seeded runs, recording, replay, inspection and disposable forks |
+| Optional agent strategies, goals and observations | Fast parallel simulation, repeatable comparisons, failure cases and takeover in a real client |
+| Game identity, save compatibility and selected capabilities | Packaging, size and memory checks, signed code and asset updates where supported, recovery and rollback |
+
+The convenience should cost the author no per-game infrastructure. The runtime cost stays visible. Keep playtest workers and development tools out of exports. Account for every included capability and any reserved headroom. A small offline game can leave out the updater entirely. An update-enabled game should use Rend's installer without writing its own.
+
+When a sample needs a missing capability, implement it in Rend, demonstrate it with the sample and exercise it independently in another project. Keep a platform-specific limitation visible until that path passes on the target. A one-off demo establishes feasibility.
+
 ## What ships and what stays on the development machine
 
 | Artifact | Contents | Reason to change it |
