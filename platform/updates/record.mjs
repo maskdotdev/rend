@@ -35,11 +35,11 @@ export function encodeRecord({ highest, active, previous }) {
 /// Authenticates every head in a stored document. A damaged document is an error, never a fresh
 /// install, because that would forget the highest sequence and lose the save.
 export async function openRecord(stored, key, profile, { verify, readSave = checkSave } = {}) {
-  const openEntry = entry => openInstalled(entry, checkHighest(stored.highest), key, profile, verify, readSave)
   try {
     checkKeys('the record', stored, ['format', 'highest', 'active', 'previous'])
     if (stored.format !== FORMAT) throw new Error(`the format must be ${FORMAT}`)
     const highest = checkHighest(stored.highest)
+    const openEntry = entry => openInstalled(entry, highest, key, profile, verify, readSave)
     const active = await openEntry(stored.active)
     const previous = stored.previous === null ? null : await openEntry(stored.previous)
     return { highest, active, previous }
