@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/site.css" />
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/edition.css" />
+    <link rel="stylesheet" href="/showcase.css" />
+    <title>Grand Siege</title>
+    <script type="module" src="/field.mjs"></script>
+  </head>
+  <body class="field dark">
+    <div id="fieldShell">
+      <div class="kicker fieldtop">
+        <div class="switch" id="lenses">
+          <button data-zoom="12">12× Fighter</button><button data-zoom="3">3× Formation</button
+          ><button data-zoom="1">1× Army</button>
+        </div>
+        <button class="link" id="full">Full screen ⛶</button>
+      </div>
+      <div id="roster" class="mono" title="Fighters with health and fighters waiting for reinforcements">
+        <strong id="armyTotal">Counting fighters…</strong>
+        <span id="alive"></span><span id="returning"></span>
+      </div>
+      <div id="clock" class="mono" role="group" aria-label="Battle status">
+        <span id="gate"></span>
+        <span id="elapsed"></span>
+        <span id="slain"></span>
+      </div>
+      <div class="battleframe">
+        <canvas
+          width="1536"
+          height="864"
+          id="army"
+          data-legion
+          data-grand
+          tabindex="0"
+          aria-label="Grand Siege. Select a spell, then click the battlefield to cast."
+        ></canvas>
+        <div id="opening"><button class="btn light" disabled id="begin">Preparing the field…</button></div>
+      </div>
+      <div class="battlebar" id="battlebar" hidden>
+        <button class="btn light" id="toggle" disabled>Play</button>
+        <button data-key="z" class="link">↶ 5 sec</button>
+        <button data-key="a" id="auto" class="link">Bot off</button>
+        <div class="switch spells">
+          <button data-key="1">Rally</button><button data-key="2">Firestorm</button
+          ><button data-key="3">Frost</button>
+        </div>
+      </div>
+      <div id="pan" hidden role="group" aria-label="Pan the battlefield">
+        <span class="mono">Pan</span>
+        <button data-key="arrowleft" aria-label="Pan left">←</button>
+        <button data-key="arrowup" aria-label="Pan up">↑</button>
+        <button data-key="arrowdown" aria-label="Pan down">↓</button>
+        <button data-key="arrowright" aria-label="Pan right">→</button>
+      </div>
+      <div class="guide">
+        <span id="help" role="status">Follow a single fighter or switch to the whole battlefield.</span>
+        <div class="displayTools">
+          <button data-key="r" class="link">Reset</button>
+          <button class="link" id="largeControls" aria-controls="battlebar" aria-pressed="false">
+            Large controls
+          </button>
+          <button class="link" id="hud">Hide game UI</button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

@@ -194,10 +194,14 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
     return { object: texture, url, refs: 1, free: () => gl.deleteTexture(texture) };
   }
 
-  async function prepare(manifest) {
+  // An embedded game may share the page's already decoded background. The
+  // manifest and its same-origin art URL remain authoritative. Installed
+  // games always load their verified blobs, and sprites need no background.
+  async function prepare(manifest, { lakeImage = null } = {}) {
     const epoch = generation;
     assertUsable(epoch);
     const { urls, material } = readManifest(manifest, installed, profile);
+    if (lakeImage && (installed || sprites)) throw new Error("this player cannot use a page background");
     if (!ready) setup();
 
     const order = ++prepareOrder;
@@ -209,7 +213,7 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
       if (pieces.vert && pieces.frag) pieces.program = retain(current.program);
     }
 
-    const changed = profile.assets.filter((name) => !pieces[name]);
+    const changed = profile.assets.filter((name) => !pieces[name] && !(lakeImage && name === "lake"));
     const maxSide = Math.min(LAKE_MAX_SIDE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const controller = new AbortController();
     downloads.add(controller);
@@ -224,6 +228,19 @@ export function createRenderer(canvas, { installed = false, sprites = false } = 
         await compilationFinished(pieces.program.object);
         assertUsable(epoch);
         validateProgram(pieces.vert, pieces.frag, pieces.program);
+      }
+      if (lakeImage && !pieces.lake) {
+        // Check immediately before upload. An image can change its source
+        // while the other assets load or the shader program compiles.
+        if (!(lakeImage instanceof HTMLImageElement) || !lakeImage.complete || lakeImage.currentSrc !== urls.lake ||
+            lakeImage.src !== urls.lake || lakeImage.srcset) {
+          throw new Error("page background must be the decoded lake image");
+        }
+        const { naturalWidth: width, naturalHeight: height } = lakeImage;
+        if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
+          throw new Error(`lake is ${width}x${height}, each side must be 1 to ${maxSide}`);
+        }
+        sources.lake = { image: lakeImage, width, height };
       }
       if (sources.lake) {
         const filter = pieces.program.uniforms.uStage === undefined ? gl.NEAREST : gl.LINEAR;

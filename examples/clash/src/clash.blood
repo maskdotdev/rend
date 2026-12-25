@@ -1,0 +1,150 @@
+namespace clash
+
+// Five incoming blows at 60 ticks per second. The demonstration uses the
+// same parry as a player. The host never decides whether a strike landed.
+const BEAT: u32 = 120
+const CONTACT: u32 = 78
+const WINDOW: u32 = 11
+const END: u32 = 5 * BEAT
+const BLADE: [rend.Region; 1] = [
+    rend.Region { id: 1, bounds: rend.Rect { x: 408, y: 148, w: 170, h: 170 } },
+]
+
+@derive(Copy, Eq)
+struct Duel {
+    tick: u32 = 0, score: u32 = 0, mode: u32 = 0,
+    held: u32 = 0, pointer: u32 = 0, suspended: bool = false,
+    result: u32 = 0, age: u32 = 60,
+    glow: u32 = 100, sparks: u32 = 40, warmth: u32 = 100
+}
+
+fn Duel.phase(d: Duel) -> u32 { d.tick % BEAT }
+
+fn Duel.ready(d: Duel) -> bool {
+    d.result == 0 && d.phase() >= CONTACT - WINDOW && d.phase() <= CONTACT + WINDOW
+}
+
+priv fn Duel.parry(mut d: Duel) {
+    if d.suspended { return }
+    if d.mode != 1 {
+        d = Duel { mode: 1, glow: d.glow, sparks: d.sparks, warmth: d.warmth }
+        return
+    }
+    d.strike()
+}
+
+priv fn Duel.strike(mut d: Duel) {
+    if d.result != 0 { return }
+    d.age = 0
+    if d.ready() {
+        d.result = 1
+        d.score += 1
+    } else {
+        d.result = 2
+    }
+}
+
+priv fn Duel.advance(mut d: Duel, ticks: u32) {
+    if d.suspended { return }
+    for _ in 0..ticks {
+        if d.mode == 2 { return }
+        d.tick += 1
+        if d.age < 60 { d.age += 1 }
+        if d.tick == END {
+            if d.mode == 1 { d.mode = 2 }
+            else { d.tick = 0; d.score = 0 }
+        }
+        if d.phase() == 0 { d.result = 0 }
+        if d.mode == 0 && d.phase() == CONTACT {
+            // Feed the same timing and scoring rule to the demo player.
+            d.strike()
+        }
+        if d.phase() > CONTACT + WINDOW && d.result == 0 {
+            d.result = 3
+            d.age = 0
+        }
+    }
+}
+
+priv fn Duel.operate(mut d: Duel, input: [u32]) -> u32 {
+    let ui = rend.open(rend.View { width: 960, height: 540 })
+    ui.held = d.held
+    ui.pointer = d.pointer
+    ui.suspended = d.suspended
+    ui.present(1, BLADE)
+    let at = rend.Contact { frame: ui.frame, pointer: input[5], x: input[3], y: input[4] }
+    let control: u32 = 0
+    match input[2] {
+        1 => { ui.step(.Press { at }) },
+        2 => { control = ui.step(.Release { at }).activated },
+        3 => { if at.pointer == 0 || at.pointer == ui.pointer { ui.step(.Cancel) } },
+        4 => {
+            ui.step(.Cancel)
+            ui.step(.Resume)
+            d = Duel { glow: d.glow, sparks: d.sparks, warmth: d.warmth }
+        },
+        6 => { ui.step(.Suspend) },
+        7 => { ui.step(.Resume) },
+        10 => { if !ui.suspended { control = 1 } },
+        11 => {
+            d.glow = input[3]
+            d.sparks = input[4]
+            d.warmth = input[5]
+        },
+        _ => {},
+    }
+    if control == 1 { d.parry() }
+    d.held = ui.held
+    d.pointer = ui.pointer
+    d.suspended = ui.suspended
+    control
+}
+
+// ABI 2. Operations 10 and 11 are the parry key and the lighting controls.
+// A checkpoint includes all three lights, so a rewind reproduces the draws too.
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { play(input, mut output, true) }
+
+@export("rend_step")
+pub fn headless(input: [u32], mut output: [u32]) -> u32 { play(input, mut output, false) }
+
+pub fn play(input: [u32], mut output: [u32], draw: bool) -> u32 {
+    let size: u64 = if draw { 12328 } else { 40 }
+    if input.len() != 40 || output.len() != size || input[0] != 2 { return 2 }
+    let op = input[2]
+    if input[1] > 8 || input[7] > 1 || op == 5 || (op > 7 && op != 10 && op != 11) { return 6 }
+    if (op == 1 || op == 2) && input[5] == 0 { return 6 }
+    if op == 11 && (input[3] > 200 || input[4] > 80 || input[5] > 200) { return 6 }
+    let w = input[8..40]
+    let d = Duel {}
+    if w[0] == 0 {
+        for word in w { if word != 0 { return 4 } }
+    } else {
+        if w[0] != 1 { return 3 }
+        if w[6] != 0 || w[9] != 0 || w[10] > 1 { return 4 }
+        for word in w[14..] { if word != 0 { return 4 } }
+        d = Duel {
+            tick: w[1], score: w[2], mode: w[3], held: w[4], pointer: w[5],
+            result: w[7], age: w[8], suspended: w[10] == 1,
+            glow: w[11], sparks: w[12], warmth: w[13]
+        }
+        if d.mode > 2 || d.tick > END || (d.mode == 2) != (d.tick == END) { return 4 }
+        if d.held > 1 || (d.held == 0) != (d.pointer == 0) || (d.suspended && d.held != 0) { return 4 }
+        if d.age > 60 || d.result > 3 || d.score > 5 || d.score > d.tick / BEAT + 1 { return 4 }
+        if d.glow > 200 || d.sparks > 80 || d.warmth > 200 { return 4 }
+    }
+    if input[6] != 0xffffffff && input[6] != d.tick { return 5 }
+    d.advance(input[1])
+    let control = if op == 0 { 0 } else { d.operate(input) }
+    let count = if draw { paint(d, mut output[40..]) } else { 0 }
+    if draw && count == 0 { return 2 }
+    let state: [u32; 14] = [
+        1, d.tick, d.score, d.mode, d.held, d.pointer, 0, d.result, d.age, 0,
+        if d.suspended { 1 } else { 0 }, d.glow, d.sparks, d.warmth,
+    ]
+    for i in 0..state.len() { output[i] = state[i] }
+    for i in state.len()..40 { output[i] = 0 }
+    output[32] = count
+    output[33] = control
+    1
+}

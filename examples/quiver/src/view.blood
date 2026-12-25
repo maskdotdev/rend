@@ -185,10 +185,11 @@ priv fn hud(s: [u32], mut p: [u32]) {
         let won = s[RESULT] == WIN
         rend.rect(mut p, WIDTH, 0, 58, 320, 42, rend.pixels.color(INK), 170)
         text(mut p, if won { "THREE RINGS" } else { "TOO MANY MISSES" }, 66, 3, if won { GOLD } else { CREAM })
-        if s[AGE] >= REST { text(mut p, if won { "SPACE FOR NEW RINGS" } else { "SPACE TO TRY AGAIN" }, 88, 1, CREAM) }
+        if s[AGE] >= REST { text(mut p, if won { "TAP OR PRESS SPACE FOR NEW RINGS" } else { "TAP OR PRESS SPACE TO TRY AGAIN" }, 88, 1, CREAM) }
     } else if s[SHOTS] == 0 {
         let ready = s[DRAW] >= MIN_DRAW
-        text(mut p, if ready { "RELEASE TO SHOOT" } else { "HOLD SPACE TO DRAW" }, 163, 2, if ready { GOLD } else { CREAM })
+        text(mut p, if ready { "RELEASE TO SHOOT" } else { "HOLD TO DRAW" }, 155, 2, if ready { GOLD } else { CREAM })
+        if !ready { text(mut p, "TOUCH OR HOLD SPACE", 170, 1, CREAM) }
         text(mut p, "HIT THREE RINGS", 12, 1, CREAM)
     }
 }

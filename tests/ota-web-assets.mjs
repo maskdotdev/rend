@@ -78,6 +78,7 @@ function browser() {
     window: new EventTarget(), devicePixelRatio: 1,
     document: Object.assign(new EventTarget(), { hidden: false, title: "", hasFocus: () => true }),
     location: { search: "", href: `${ORIGIN}/`, origin: ORIGIN },
+    HTMLImageElement: class {},
     fetch: async (url) => {
       const { href } = new URL(url, ORIGIN);
       requests.push(href);
@@ -147,6 +148,31 @@ for (const [mode, [options, kind, refused, expected]] of Object.entries(RULES)) 
     renderer.destroy();
   });
 }
+
+test("a decoded page background must match the art URL and cannot replace a signed asset", async () => {
+  const page = browser();
+  const manifest = page.served();
+  const url = new URL(manifest.lake, ORIGIN).href;
+  const image = (changes) => Object.assign(new HTMLImageElement(), {
+    complete: true, src: url, currentSrc: url, srcset: "", naturalWidth: 16, naturalHeight: 16,
+  }, changes);
+  const installed = createRenderer(page.canvas, INSTALLED);
+  await assert.rejects(installed.prepare(page.blobs(), { lakeImage: image() }), /cannot use a page background/);
+  assert.deepEqual(page.fetched(), []);
+  installed.destroy();
+
+  const preview = createRenderer(page.canvas);
+  const lakeImage = image();
+  await assert.rejects(preview.prepare({ ...manifest, lake: "/outside" }, { lakeImage }), /same-origin/);
+  for (const change of [{ complete: false }, { srcset: "other" }, { currentSrc: url + "other" }]) {
+    await assert.rejects(preview.prepare(manifest, { lakeImage: image(change) }), /decoded lake image/);
+  }
+  await assert.rejects(preview.prepare(manifest, { lakeImage: image({ naturalWidth: 4097 }) }), /each side/);
+  page.fetched();
+  (await preview.prepare(manifest, { lakeImage })).commit();
+  assert.deepEqual(page.fetched(), urls(manifest, ART.filter((name) => name !== "lake")));
+  preview.destroy();
+});
 
 test("blobs need an explicit installed flag", async () => {
   for (const options of [[], [{}], [{ installed: undefined }], [{ installed: false }]]) {

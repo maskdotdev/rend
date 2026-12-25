@@ -1,0 +1,1101 @@
+/* The live scene shares its stage with the opening illustration. */
+#strike {
+  width: var(--target);
+  touch-action: manipulation;
+}
+#strike:focus-visible {
+  outline-color: #ffcc67;
+}
+.sceneBar,
+#fx,
+#clashHint {
+  color: var(--text);
+  border: 1px solid color-mix(in srgb, var(--text) 29%, transparent);
+  background: color-mix(in srgb, var(--page) 94%, transparent);
+  backdrop-filter: blur(16px);
+}
+.sceneBar {
+  display: flex;
+  align-items: center;
+  padding: 5px 6px 5px 15px;
+  gap: 12px;
+}
+.clashMeter {
+  text-transform: uppercase;
+  display: grid;
+  gap: 2px;
+  font: 12px/1.25 var(--mono);
+  min-width: 95px;
+}
+#clashState {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+#clashTick {
+  font-size: 11px;
+  color: var(--soft);
+  letter-spacing: 0.055em;
+}
+#clashState:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: block;
+  background: var(--soft);
+}
+[data-state="live"] #clashState:before {
+  background: #2ac786;
+  box-shadow: 0 0 9px #2ac78670;
+}
+#parry,
+#leaveClash,
+#lighting {
+  border: 0;
+  font-size: 14px;
+  font-weight: 800;
+  padding: 0;
+  height: 40px;
+}
+#parry {
+  background: var(--text);
+  color: var(--page);
+  padding: 0 18px;
+  min-width: 118px;
+}
+#parry:hover,
+#parry:focus-visible {
+  background: #dd1932;
+  color: white;
+}
+#lighting,
+#leaveClash {
+  background: none;
+  color: inherit;
+  width: 36px;
+  display: grid;
+  place-items: center;
+}
+#leaveClash {
+  font-size: 23px;
+}
+#lighting:hover,
+#lighting[aria-expanded="true"],
+#leaveClash:hover {
+  color: var(--ruby);
+}
+#clashHint {
+  text-align: center;
+  font:
+    700 14px/1.5 Manrope,
+    sans-serif;
+  padding: 8px;
+  border-bottom: 0;
+}
+#fx {
+  width: min(350px, 90vw);
+}
+#fx label {
+  color: var(--text);
+  grid-template-columns: 92px minmax(0, 1fr) 56px;
+}
+#fx output {
+  text-align: right;
+  font: 12px var(--mono);
+}
+#fx p {
+  color: var(--soft);
+  font: 12px/1.55 var(--mono);
+}
+#fx fieldset .row {
+  border-color: var(--border);
+  font-weight: 750;
+}
+#fx button:hover,
+#fx a:hover {
+  color: var(--ruby);
+}
+.clashTransport {
+  display: flex;
+  gap: 6px;
+}
+.clashTransport button {
+  background: var(--panel);
+  font: 13px/1.3 var(--mono);
+  flex: 1;
+  padding: 9px 3px;
+}
+#fx #hue {
+  accent-color: #e77731;
+}
+@media (max-width: 850px) {
+  #play:not(.playing) .hero {
+    min-height: calc(var(--depth) - var(--picture));
+    padding: 22px 0 27px;
+  }
+  #shaderUI {
+    position: relative;
+    inset: auto;
+    width: min(89%, 450px);
+    margin: 0 auto;
+    padding-top: calc(var(--picture) - 48px);
+    pointer-events: none;
+  }
+  #shaderUI > * {
+    pointer-events: auto;
+  }
+  .sceneBar {
+    gap: 6px;
+    justify-content: space-between;
+    padding: 4px 6px 4px 13px;
+  }
+  #parry {
+    min-width: 98px;
+    flex: 1;
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  #lighting,
+  #leaveClash {
+    width: 32px;
+  }
+  .clashMeter {
+    font-size: 11px;
+    min-width: 87px;
+  }
+  #clashTick {
+    font-size: 10px;
+  }
+  #fx {
+    position: relative;
+    inset: auto;
+    width: 100%;
+    background: var(--page);
+    margin-top: 4px;
+  }
+  #play:has(#fx:not([hidden])) #intro > :not(.actions) {
+    visibility: visible;
+  }
+  #clashHint {
+    position: absolute;
+    top: calc(var(--picture) - 87px);
+    left: 0;
+    right: 0;
+  }
+  #fx fieldset .row {
+    font-size: 12px;
+  }
+}
+@media (max-width: 365px) {
+  .sceneBar {
+    padding-left: 8px;
+    gap: 2px;
+  }
+  #parry {
+    min-width: 80px;
+    padding: 0 3px;
+    font-size: 12px;
+  }
+  #fx {
+    padding-inline: 12px;
+  }
+  #fx label {
+    grid-template-columns: 86px minmax(0, 1fr) 50px;
+  }
+}
+
+/* The goals sit in the Engine chapter. Its two recordings are the same
+   ones that the command-line player saved, down to each input. */
+#mission {
+  padding: clamp(30px, 4vh, 62px) 0;
+  border-top: 1px solid var(--border);
+}
+.manifesto {
+  margin-top: clamp(16px, 2.3vh, 30px);
+  display: grid;
+  grid-template-columns: 1fr 1.13fr;
+  grid-template-areas: "vision demo" "targets targets" "measure measure";
+  column-gap: clamp(28px, 5.2vw, 98px);
+  align-items: center;
+}
+.vision {
+  grid-area: vision;
+}
+.vision h2 {
+  font: 400 min(5.9vw, 101px)/1.12 var(--display);
+  letter-spacing: -0.035em;
+}
+.vision h2 em {
+  color: var(--ruby);
+  transform: skew(-9deg);
+  display: inline-block;
+  font-style: normal;
+}
+.vision p {
+  font-size: clamp(16px, 1.24vw, 21px);
+  line-height: 1.56;
+  margin-block: 18px 27px;
+  text-wrap: pretty;
+}
+.goals a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 15px;
+  border-top: 1px solid var(--border);
+  font-size: clamp(14px, 1.12vw, 19px);
+  font-weight: 725;
+}
+.goals b {
+  white-space: nowrap;
+  font: 12px var(--mono);
+  text-transform: uppercase;
+  color: var(--soft);
+}
+.goals a:hover b {
+  color: var(--ruby);
+}
+.agentExample {
+  grid-area: demo;
+  min-width: 0;
+  background: var(--panel);
+  padding: clamp(16px, 1.35vw, 25px);
+}
+.agentExample .kicker strong {
+  font-size: clamp(17px, 1.38vw, 24px);
+  letter-spacing: -0.03em;
+}
+.agentExample .kicker span {
+  color: var(--soft);
+}
+#duet {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin-block: 12px 3px;
+}
+#duet figure {
+  margin: 0;
+  background: #141317;
+  color: #fff8ed;
+  min-width: 0;
+}
+#duet canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+#duet figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font: 12px var(--mono);
+  text-transform: uppercase;
+}
+#duet button {
+  padding: 5px;
+  font-weight: 700;
+}
+#getLoss {
+  color: #ff9095;
+}
+#getWin {
+  color: #7df0ca;
+}
+#duet button:hover {
+  text-decoration: underline;
+}
+.replayLine {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 800;
+}
+.replayLine button {
+  min-width: 72px;
+  min-height: 38px;
+  text-align: left;
+}
+#forkTime {
+  width: auto;
+  min-width: 0;
+  flex: 1;
+}
+#forkTick {
+  min-width: 8ch;
+  text-align: right;
+}
+#forkEvidence {
+  font-size: 14px;
+  line-height: 1.55;
+  margin-block: 6px 14px;
+}
+.agentCode {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: #fff9f2;
+  background: #16151b;
+  padding: 8px 10px 8px 14px;
+}
+.agentCode code {
+  font: 12px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+.agentCode button {
+  font-weight: 800;
+  font-size: 12px;
+  white-space: nowrap;
+  background: #fff8ed;
+  color: #1e181c;
+  padding: 8px 10px;
+}
+.agentCode button:hover {
+  background: #dd1932;
+  color: white;
+}
+#protocol {
+  margin-top: 13px;
+  font-size: 13px;
+}
+#protocol summary {
+  font-size: 13px;
+}
+#agentTask {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.destinations {
+  grid-area: targets;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5vw;
+  border-block: 1px solid var(--border);
+  padding: 18px 0;
+  margin-top: clamp(20px, 2.7vh, 38px);
+}
+.destinations strong {
+  display: block;
+  font-size: clamp(21px, 1.9vw, 32px);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  margin: 6px 0;
+}
+.destinations p {
+  font-size: clamp(14px, 1.06vw, 18px);
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+.destinations .mono {
+  color: var(--soft);
+  font-size: 12px;
+}
+.destinations div:last-child .mono {
+  color: var(--ruby);
+}
+.vitalsLine {
+  grid-area: measure;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 20px;
+  padding-top: 17px;
+  font-size: clamp(13px, 1vw, 16px);
+}
+.vitalsLine strong {
+  font: clamp(16px, 1.3vw, 21px) var(--mono);
+  margin-right: 3px;
+  letter-spacing: -0.025em;
+}
+.vitalsLine a {
+  font-weight: 800;
+}
+@media (min-width: 851px) and (max-width: 1100px) {
+  .agentCode {
+    flex-wrap: wrap;
+  }
+  .manifesto {
+    column-gap: 3vw;
+  }
+  .agentExample .kicker .mono {
+    font-size: 10px;
+  }
+}
+@media (max-width: 850px) {
+  .manifesto {
+    grid-template-columns: 100%;
+    grid-template-areas: "vision" "targets" "demo" "measure";
+  }
+  .vision h2 {
+    font-size: clamp(38px, 11vw, 76px);
+  }
+  .vision p {
+    font-size: 15px;
+    margin-block: 12px 17px;
+  }
+  .goals a {
+    padding-block: 11px;
+    line-height: 1.4;
+  }
+  .goals b {
+    font-size: 10px;
+  }
+  .destinations {
+    margin: 14px 0 22px;
+    gap: 18px;
+    padding: 18px 0;
+  }
+  .destinations strong {
+    font-size: 19px;
+  }
+  .destinations .mono {
+    font-size: 10px;
+  }
+  .agentExample .kicker {
+    gap: 10px;
+  }
+  .agentExample .kicker .mono {
+    font-size: 10px;
+  }
+  #duet figcaption {
+    padding: 4px 6px;
+    font-size: 10px;
+  }
+  #mission .kicker a {
+    font-size: 12px;
+  }
+  .replayLine {
+    gap: 8px;
+  }
+  .agentCode code {
+    font-size: 11px;
+  }
+}
+@media (max-width: 620px) {
+  .destinations {
+    grid-template-columns: 1fr;
+  }
+  .destinations strong {
+    display: block;
+    font-size: 18px;
+    margin: 0 0 4px;
+  }
+  .destinations p {
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .agentCode {
+    flex-wrap: wrap;
+    padding: 12px;
+  }
+  .agentExample {
+    margin-inline: -2vw;
+    padding: 14px;
+  }
+}
+
+/* Keep the next working action in view, even on a laptop. */
+#build {
+  padding-top: clamp(28px, 4.2svh, 72px);
+}
+#build .lead {
+  align-items: center;
+  margin: clamp(14px, 2.35svh, 30px) 0 clamp(19px, 2.6svh, 34px);
+}
+#build .lead h2 {
+  font-size: min(6.25vw, 9.8svh, 120px);
+}
+#build .lead p {
+  max-width: 53ch;
+  font-size: clamp(15px, 1.15vw, 20px);
+  line-height: 1.56;
+}
+.workSteps {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 1.9vw, 36px);
+  counter-reset: step;
+}
+.workSteps button {
+  counter-increment: step;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: clamp(13px, 0.96vw, 18px);
+  font-weight: 800;
+  white-space: nowrap;
+  border-bottom: 2px solid transparent;
+}
+.workSteps button:before {
+  content: "0" counter(step);
+  font: 11px var(--mono);
+  color: var(--soft);
+}
+.workSteps button[aria-current] {
+  border-color: var(--ruby);
+}
+.workSteps button:hover:enabled {
+  color: var(--ruby);
+}
+.workSteps button:disabled {
+  cursor: default;
+  opacity: 0.62;
+}
+#exports {
+  padding: 24px 0 10px;
+}
+#exports .below {
+  margin: 0;
+  flex-wrap: wrap;
+}
+#exportSource {
+  font: 13px/1.5 var(--mono);
+  margin-top: 8px;
+}
+#exports .exportNote {
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--soft);
+  margin-top: 13px;
+}
+#exports a {
+  color: var(--text);
+  font-weight: 800;
+  white-space: nowrap;
+}
+#exports .btn {
+  font-size: 14px;
+  white-space: nowrap;
+  min-height: 48px;
+}
+#exportProof {
+  padding: 18px 0 8px;
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+#receiptList {
+  font: 13px/1.75 var(--mono);
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+#saveReceipts {
+  font-size: 14px;
+}
+#build .presets {
+  margin-bottom: 12px;
+}
+#build .filenames,
+#build .preview .instrument {
+  height: 43px;
+}
+#build .workbench {
+  min-height: 0;
+}
+#build .testing {
+  padding-block: 12px;
+}
+#build .playbuttons,
+#build .editorbar {
+  padding-block: 11px;
+}
+#build #editor {
+  min-height: 260px;
+}
+@media (min-width: 851px) {
+  #build .workbench {
+    grid-template-columns: minmax(0, 1fr) clamp(41%, calc((100svh - clamp(428px, 34vw, 508px)) * 16 / 9), 52%);
+  }
+}
+@media (min-width: 851px) and (max-height: 800px) {
+  #build {
+    padding-top: 20px;
+  }
+  #build .lead {
+    margin: 10px 0 15px;
+  }
+  #build .workbench {
+    grid-template-columns: minmax(0, 1fr) clamp(44%, calc((100svh - 417px) * 16 / 9), 52%);
+  }
+  #build .presets button {
+    padding-block: 9px;
+  }
+  #build .preview .instrument,
+  #build .filenames {
+    height: 37px;
+  }
+  #build .testing {
+    padding-block: 10px;
+  }
+}
+@media (max-width: 850px) {
+  #build .wrap > .kicker {
+    display: block;
+  }
+  #build .workSteps {
+    gap: 0;
+    justify-content: space-between;
+    margin-top: 14px;
+  }
+  .workSteps button {
+    font-size: clamp(11px, 3vw, 15px);
+    gap: 4px;
+  }
+  .workSteps button:before {
+    display: none;
+  }
+  #build .lead h2 {
+    font-size: 10.6vw;
+  }
+  #build .lead p {
+    margin-top: 12px;
+    width: auto;
+  }
+  #exports .below {
+    gap: 12px;
+  }
+  #exports .downloads {
+    justify-content: flex-start;
+    gap: 12px;
+  }
+  #exports .downloads button {
+    font-size: 13px;
+  }
+  #exports .downloads .btn {
+    padding-inline: 13px;
+    min-height: 44px;
+  }
+  #receiptList {
+    font-size: 11px;
+  }
+}
+@media (max-width: 379px) {
+  #exports .downloads button,
+  #exports .downloads .btn {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  #exports .downloads {
+    gap: 6px;
+  }
+}
+#trialLog:has(p) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(12px, 2vw, 30px);
+  padding-top: 10px;
+}
+#trialLog p {
+  font: clamp(11px, 1vw, 15px)/1.6 var(--mono);
+  min-width: 0;
+}
+#trialLog p strong {
+  display: block;
+  font:
+    800 16px Manrope,
+    sans-serif;
+}
+#trialLog img {
+  display: block;
+  max-width: 100%;
+  image-rendering: pixelated;
+  width: 100%;
+  margin-block: 12px;
+}
+#trialResult {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+}
+#trialResult strong {
+  color: #007254;
+}
+[data-theme="dark"] #trialResult strong {
+  color: #7ceaca;
+}
+@media (max-width: 700px) {
+  #trialLog:has(p) {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  #trialLog p {
+    font-size: 11px;
+    display: block;
+  }
+  #trialLog p strong {
+    font-size: 13px;
+    margin-bottom: 6px;
+  }
+  #trialLog img {
+    float: left;
+    width: 40%;
+    margin: 0 10px 0 0;
+  }
+  #trialResult {
+    font-size: 14px;
+  }
+}
+input[type="range"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--text) 40%, transparent);
+  border-radius: 10px;
+  outline-offset: 4px;
+}
+#forks button:after {
+  background: linear-gradient(#080609de, transparent 30%, transparent 66%, #080609ed);
+}
+#forks button span,
+#forks button b {
+  font-size: clamp(10px, 1.65cqw, 18px);
+  color: #fff9f0;
+}
+@media (max-width: 470px) {
+  #forks button span,
+  #forks button b {
+    font-size: 10px;
+  }
+  #forks button span {
+    top: 4%;
+  }
+  #forks button b {
+    bottom: 4%;
+  }
+}
+#guideTabs,
+#guide .kicker,
+#guide h2 {
+  flex: none;
+}
+#lesson {
+  min-height: 0;
+  scrollbar-gutter: stable;
+}
+#lesson > h4 {
+  margin: 12px 0 5px;
+}
+#lesson p {
+  margin: 0 0 5px;
+  line-height: 1.52;
+}
+#lesson a {
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+#lesson pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 520px) {
+  #guide h2 {
+    font-size: 32px;
+    margin: 14px 0;
+  }
+  #lesson {
+    font-size: 14px;
+    padding-right: 4px;
+  }
+  #lesson > h4 {
+    font-size: 17px;
+  }
+  #lesson a {
+    font-size: 13px;
+    margin: 8px 9px 4px 0;
+  }
+  #toStudio {
+    min-height: 44px;
+  }
+}
+#play:has(#forks:not([hidden])) .screen {
+  height: min(47vw, calc(var(--depth) - 40px), 800px);
+  overflow: hidden;
+}
+#forks {
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+}
+#forks .won:after {
+  border-width: 3px;
+}
+#forks button span,
+#forks button b {
+  letter-spacing: 0.01em;
+}
+@media (max-width: 850px) {
+  #play:has(#forks:not([hidden])) .screen {
+    height: 74vw;
+  }
+  #play:has(#forks:not([hidden])) .hero {
+    padding-top: calc(74vw + 16px);
+    min-height: 0;
+  }
+  #play:has(#forks:not([hidden])) .playbody .compass {
+    display: none;
+  }
+  #play:has(#forks:not([hidden])) .playbody {
+    display: block;
+  }
+}
+@media (max-width: 620px) {
+  .destinations {
+    gap: 12px;
+    padding-block: 13px;
+  }
+  .vision p {
+    margin-bottom: 13px;
+  }
+  .vision .goals a {
+    padding-block: 9px;
+    font-size: 13px;
+  }
+}
+/* Large controls replace the 112px scoreboard and the bottom 132px orders
+   in field.blood. Keep the full canvas rect for the player's input mapping. */
+#fieldShell .displayTools {
+  display: flex;
+  gap: 18px;
+  align-items: center;
+}
+#fieldShell.large.hasHud .battleframe {
+  aspect-ratio: 1536/620;
+  overflow: hidden;
+}
+#fieldShell.large.hasHud #army {
+  position: absolute;
+  inset: calc(-11200% / 620) 0 auto;
+  width: 100%;
+  height: auto;
+}
+#fieldShell .guide button:hover {
+  color: var(--ruby);
+}
+@media (max-width: 760px) {
+  #fieldShell .guide {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 0;
+  }
+  #fieldShell .displayTools {
+    gap: 8px;
+    justify-content: space-between;
+  }
+  #fieldShell .displayTools button {
+    font-size: 12px;
+    min-height: 34px;
+  }
+}
+#fieldShell .fieldtop {
+  margin-bottom: 11px;
+}
+#roster {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 21px;
+  padding-bottom: 12px;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+#roster strong {
+  font-weight: 500;
+  margin-right: auto;
+}
+#roster span {
+  color: color-mix(in srgb, var(--text) 82%, var(--panel));
+}
+#alive:before,
+#returning:before {
+  content: "";
+  display: inline-block;
+  vertical-align: 1px;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  background: #11bc8c;
+}
+#returning:before {
+  background: #f2934a;
+}
+#fieldShell #clock {
+  display: none;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 9px 12px;
+  color: #fdf5e7;
+  background: #17161c;
+  white-space: nowrap;
+  align-items: center;
+  grid-template-columns: 1fr auto 1fr;
+  font-size: clamp(10px, 2.85vw, 14px);
+}
+#fieldShell.large.hasHud #clock {
+  display: grid;
+}
+#elapsed {
+  font-size: 1.25em;
+  color: #ffdf90;
+}
+#slain {
+  text-align: right;
+}
+#pan {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 10px 0;
+}
+#pan button {
+  width: 42px;
+  height: 36px;
+  font-size: 21px;
+  background: var(--page);
+  border: 1px solid var(--border);
+}
+#pan button:hover {
+  border-color: var(--ruby);
+}
+#fieldShell .displayTools .link {
+  font-weight: 750;
+}
+#fieldShell:fullscreen .battleframe {
+  max-width: calc((100dvh - 282px) * 16 / 9);
+}
+@media (max-width: 760px) {
+  #roster {
+    font-size: 10px;
+    gap: 4px 10px;
+  }
+  #roster span:before {
+    display: none;
+  }
+  #fieldShell .battlebar {
+    justify-content: space-between;
+    gap: 9px;
+    padding: 12px 0;
+  }
+  #fieldShell .battlebar .spells {
+    order: 6;
+  }
+  #fieldShell .battlebar .spells button {
+    padding: 10px;
+  }
+  #fieldShell #auto {
+    margin-left: auto;
+  }
+}
+@media (max-width: 620px) {
+  #fieldShell .battlebar {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+  }
+  #fieldShell .battlebar .spells {
+    grid-column: 1/-1;
+    justify-self: stretch;
+    display: flex;
+  }
+  #fieldShell .battlebar .spells button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 350px) {
+  #roster {
+    font-size: 9px;
+    gap: 3px 5px;
+  }
+  #fieldShell .battlebar .spells button {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+}
+#fx .clashTransport button {
+  color: var(--text);
+}
+#fx .clashTransport button:hover:enabled {
+  background: var(--text);
+  color: var(--page);
+}
+#forks .tried canvas,
+#forks .won canvas {
+  filter: brightness(1.25);
+}
+#forks .tried b {
+  color: #ffbbbb;
+}
+#forks .won b {
+  color: #8dffd8;
+}
+#forks button span,
+#forks button b {
+  text-shadow: 0 1px 4px #000;
+}
+#forks button:hover canvas {
+  filter: brightness(1.4);
+}
+.workSteps button:not([aria-current]):enabled:not(:hover) {
+  color: var(--text);
+}
+/* The draw window changes only the selected samples on the chart. */
+.chartActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-top: 22px;
+}
+.chartActions .btn {
+  margin-top: 0;
+}
+#firstDraw {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  min-height: 40px;
+  font-size: 14px;
+  font-weight: 700;
+}
+#firstDraw input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--ruby);
+  cursor: pointer;
+}
+#firstTime {
+  font: 12px var(--mono);
+  color: var(--soft);
+}
+@media (max-width: 850px) {
+  .chartActions {
+    margin-top: 0;
+    gap: 8px 16px;
+  }
+}
+@media (max-width: 560px) {
+  #firstDraw {
+    order: -1;
+    width: 100%;
+    min-height: 34px;
+  }
+}

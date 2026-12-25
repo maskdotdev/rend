@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <script src="/theme.js"></script>
+    <title>Rend — Cross-platform game engine</title>
+    <meta
+      name="description"
+      content="Rend is a game engine for developers and coding agents. Edit a live game, test 10,000 rounds and replay a loss. Explore our goal of reaching every platform, including Steam and consoles."
+    />
+    <link rel="icon" href="/logo.svg" />
+    <link rel="preload" href="/anton.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/base.css" />
+    <link rel="stylesheet" href="/site.css" />
+    <link rel="stylesheet" href="/edition.css" />
+    <link rel="stylesheet" href="/engine.css" />
+    <link rel="stylesheet" href="/showcase.css" />
+    <script type="module" src="/site.mjs"></script>
+  </head>
+  <body id="top">
+    <div class="mast">
+      <header class="wrap">
+        <a href="#top" aria-label="Rend home" id="home"
+          ><svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="360"
+            height="72"
+            viewBox="0 0 500 100"
+            role="img"
+            aria-label="Rend"
+          >
+            <title>Rend</title>
+
+            <g fill="currentColor" fill-rule="evenodd" transform="matrix(1 0 -.32 1 32 0)">
+              <path
+                fill="#ff2338"
+                d="M0 0H106L124 17V44L108 61H96L130 100H88L58 70L48 100H0L68 41H92V24H20L53 40L0 93Z"
+              />
+              <path transform="translate(138)" d="M0 0H96V24H35V37H89V60H35V76H96V100H0Z" />
+              <path transform="translate(244)" d="M0 0H28L60 33V43H73V0H109V100H75V85H62V71H49V55H36V100H0Z" />
+              <path transform="translate(364)" d="M0 0H88L108 18V82L88 100H0ZM36 24V76H65L72 70V30L65 24Z" />
+            </g>
+          </svg>
+        </a>
+        <nav aria-label="Chapters" id="chapters">
+          <a href="#play">Engine</a><a href="#build">Studio</a><a href="#agents">Playtesting</a
+          ><a href="#siege">Siege</a><a href="#lab">Lab</a>
+        </nav>
+        <div class="utilities">
+          <a class="quick" href="#guide">Quickstart ↗</a
+          ><a class="github" href="https://github.com/maskdotdev/rend" aria-label="Rend on GitHub"
+            ><svg viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M12 .6a11.7 11.7 0 0 0-3.7 22.8c.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.4-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.1.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.3 1 .1-.8.4-1.3.7-1.5-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.3-3.2-.2-.3-.6-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.6 11.6 0 0 1 6 0c2.2-1.5 3.2-1.2 3.2-1.2.7 1.7.3 2.9.1 3.2.8.9 1.3 1.9 1.3 3.2 0 4.5-2.7 5.5-5.4 5.8.5.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A11.7 11.7 0 0 0 12 .6Z"
+              /></svg
+          ></a>
+          <button id="theme" aria-label="Switch color theme" title="Switch color theme">
+            <svg
+              class="sun"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              fill="none"
+              stroke-width="1.8"
+              stroke-linecap="round"
+            >
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
+            </svg>
+            <svg
+              class="moon"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              fill="none"
+              stroke-width="1.9"
+              stroke-linejoin="round"
+            >
+              <path d="M21 14A9.5 9.5 0 0 1 10 3a9.3 9.3 0 1 0 11 11Z" />
+            </svg>
+          </button>
+          <button id="menu" aria-controls="chapters" aria-expanded="false" aria-label="Menu">
+            <span></span><span></span>
+          </button>
+        </div>
+      </header>
+    </div>
+    <main id="play">
+      <div class="artwork" aria-hidden="true">
+        <div class="sheet top-half"></div>
+        <div class="sheet bottom-half"></div>
+        <div id="renderLayer" hidden><canvas width="1672" height="941" id="embers"></canvas></div>
+        <div class="slash"></div>
+      </div>
+      <div id="shaderUI">
+        <div id="clashHint" hidden role="status"></div>
+        <div class="sceneBar">
+          <div class="clashMeter">
+            <span id="clashState">Loading Clash</span>
+            <span id="clashTick"></span>
+          </div>
+          <button id="parry" disabled>▶ Play Clash</button>
+          <button id="leaveClash" hidden aria-label="Stop playing Clash" title="Back to the demo">×</button>
+          <button
+            id="lighting"
+            aria-expanded="false"
+            aria-controls="fx"
+            title="Inspect the live scene"
+            aria-label="Inspect Clash and adjust lighting"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              width="19"
+              height="19"
+            >
+              <path d="M2 6h4m4 0h12M2 17h12m4 0h4" />
+              <circle cx="8" cy="6" r="2.5" />
+              <circle cx="16" cy="17" r="2.5" />
+            </svg>
+          </button>
+        </div>
+        <div id="fx" hidden>
+          <div class="row">
+            <strong>Clash / Inside the scene</strong
+            ><button id="fxClose" aria-label="Close inspector">×</button>
+          </div>
+          <p id="gpuStatus">Loading the Rend WebGL 2 presenter…</p>
+          <fieldset id="knobs" disabled>
+            <div class="clashTransport">
+              <button id="freeze">Pause</button>
+              <button id="rewindClash" disabled>↶ 1 sec</button>
+              <button id="stepClash">+1 tick</button>
+            </div>
+            <label
+              >Glow<input id="glow" type="range" min="0" max="200" value="100" /><output for="glow"
+                >100%</output
+              ></label
+            >
+            <label
+              >Sparks<input id="sparks" type="range" min="0" max="80" value="40" /><output for="sparks"
+                >40</output
+              ></label
+            >
+            <label
+              >Fire color<input id="hue" type="range" min="0" max="200" value="100" /><output for="hue"
+                >100</output
+              ></label
+            >
+            <div class="row">
+              <a href="/clash.blood" target="_blank" rel="noopener">Rules ↗</a>
+              <a href="/scene.blood" target="_blank" rel="noopener">Lights ↗</a>
+              <a href="/art/stage.frag" target="_blank" rel="noopener">GLSL ↗</a>
+              <button id="fxReset">Reset</button>
+            </div>
+          </fieldset>
+        </div>
+      </div>
+      <div class="wrap hero">
+        <div class="copy" id="intro">
+          <div class="tag"><i class="slashes"></i> A cross-platform game engine</div>
+          <h1><span>One game.</span> <em>Every screen.</em></h1>
+          <p>
+            Build games solo or with a coding agent. Edit as you play. Let bots test 10,000 rounds. Our goal is
+            every platform, including Steam and consoles.
+          </p>
+          <div class="actions">
+            <a href="#build" id="make" class="btn">
+              <span>Edit game code</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
+                <path d="M2 12h18m-8-8 8 8-8 8" /></svg></a
+            ><button class="link" id="take" disabled>
+              Play Riftfall
+              <svg
+                viewBox="0 0 24 24"
+                width="20"
+                height="20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.3"
+              >
+                <path fill="currentColor" stroke="none" d="M6 3.5 19 12 6 20.5Z" />
+              </svg>
+            </button>
+          </div>
+          <a href="#mission" id="platformLink">Our goals &amp; platform support ↓</a>
+        </div>
+        <button id="strike" title="Play Clash" aria-label="Play Clash at the sword strike" disabled></button>
+        <div class="stage" id="stage" hidden>
+          <div class="row top">
+            <div class="tag"><i class="slashes"></i> Riftfall / Made with Rend</div>
+            <button class="link" id="back">← Back</button>
+          </div>
+          <div class="vitals mono"><span>Phase Lord</span><span id="health"></span></div>
+          <div class="playbody">
+            <div aria-live="polite">
+              <h2 id="headline" tabindex="-1">Pick a dodge</h2>
+              <p id="hint"></p>
+            </div>
+            <div class="compass" role="group" aria-label="Dodge direction" id="compass"></div>
+          </div>
+          <div class="actions">
+            <button class="link" id="again">↺ Original loss</button
+            ><button class="link" id="search">Test all eight ↗</button
+            ><button class="link" hidden id="save">Save replay ↓</button
+            ><button class="link" id="share" hidden>Copy local link</button>
+          </div>
+          <code id="command" hidden></code>
+        </div>
+      </div>
+      <section class="console" aria-label="Riftfall replay">
+        <div class="screen">
+          <canvas
+            width="960"
+            height="540"
+            id="scene"
+            role="img"
+            aria-label="Riftfall replay of a knight fighting the Phase Lord in a crystal arena"
+          ></canvas>
+          <div id="forks" hidden role="group" aria-label="Eight simulated dodges"></div>
+          <div id="end" hidden>
+            <h2 id="verdict"></h2>
+            <span class="mono" id="receipt"></span><button id="retry" class="btn">↺ Try another dodge</button>
+          </div>
+        </div>
+        <div class="foot wrap">
+          <button id="frameLink" disabled aria-label="Open the game at this frame">
+            <canvas width="240" height="135" id="thumbnail"></canvas><span>↗</span>
+          </button>
+          <div class="shot">
+            <b>Riftfall <span>/ Boss fight</span></b
+            ><span id="status">Loading</span>
+          </div>
+
+          <button disabled id="watch" class="link" title="Watch replay" aria-label="Watch replay">
+            <svg width="17" height="17" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2v14l12-7z" /></svg
+            >Watch replay
+          </button>
+          <div class="inputCount"><b>Input</b><span id="count">4,987</span></div>
+          <div class="rail">
+            <svg class="track" viewBox="0 0 440 42" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <pattern id="ruler" width="8" height="10" patternUnits="userSpaceOnUse">
+                  <path d="M0 0v5" stroke="#737276" stroke-width="1.5" />
+                </pattern>
+              </defs>
+              <rect width="310" height="8" y="0" fill="url(#ruler)" />
+              <path d="M0 24H289L308 10H440" fill="none" stroke="#827e82" stroke-width="2" />
+              <path d="M0 24H289L308 38H440" fill="none" stroke="#ff4655" stroke-width="2.5" id="branch" />
+              <path d="M289 17l7 7-7 7-7-7z" fill="#fff" stroke="#141416" stroke-width="2" /></svg
+            ><input
+              type="range"
+              id="scrub"
+              disabled
+              min="0"
+              max="180"
+              value="180"
+              aria-label="Rewind up to three seconds before the dodge"
+              title="Rewind up to three seconds before the dodge"
+            /><i id="needle"></i>
+          </div>
+          <div class="ticks"><b id="label">Last chance</b><span id="delta">6 ticks</span></div>
+          <a class="down" href="#mission" aria-label="Read our goals"
+            ><svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.6" fill="none">
+              <path d="M12 2v19m-8-8 8 8 8-8" /></svg
+          ></a>
+        </div>
+      </section>
+    </main>
+    <section id="mission" aria-labelledby="goalsTitle">
+      <div class="wrap">
+        <div class="kicker">
+          <div class="tag"><i class="slashes"></i> 01 / Our goals</div>
+          <a id="platforms" href="#guide" data-section="ship" aria-haspopup="dialog">Platform details ↗</a>
+        </div>
+        <div class="manifesto">
+          <div class="vision">
+            <h2 id="goalsTitle">Build <em>together.</em></h2>
+            <p>
+              You and your coding agent can work on one game from prototype to release. You edit the same Blood
+              files and run the same tests. Blood is Rend’s programming language.
+            </p>
+            <div class="goals">
+              <a href="#build"><span>Edit as you play. Test 10,000 rounds.</span> <b>Studio ↘</b></a>
+              <a href="#agents"><span>Replay a loss. Fork it to try a new move.</span> <b>Playtesting ↘</b></a>
+              <a href="#siege"><span>Run a battle with 100,000 fighters.</span> <b>Siege ↘</b></a>
+              <a href="#lab"><span>Ship small, fast games. Roll back a bad update.</span> <b>Lab ↘</b></a>
+            </div>
+          </div>
+          <div class="agentExample">
+            <div class="kicker">
+              <strong>Can you save this round?</strong><span class="mono">Quiver / Seed 2</span>
+            </div>
+            <div id="duet">
+              <figure>
+                <canvas id="originalRun" width="320" height="180" aria-label="Original Quiver round"></canvas>
+                <figcaption>Original <button id="getLoss" disabled>Loss ↓</button></figcaption>
+              </figure>
+              <figure>
+                <canvas
+                  id="forkedRun"
+                  width="320"
+                  height="180"
+                  aria-label="Quiver after changing the release"
+                ></canvas>
+                <figcaption>Fork <button id="getWin" disabled>Win ↓</button></figcaption>
+              </figure>
+            </div>
+            <div class="replayLine">
+              <button class="link" id="playFork" disabled>▶ Replay</button>
+              <input
+                id="forkTime"
+                aria-label="Compare the original and changed round by tick"
+                type="range"
+                value="57"
+                min="0"
+                max="580"
+                disabled
+              />
+              <span class="mono" id="forkTick">Tick 57</span>
+            </div>
+            <p id="forkEvidence" role="status">Checking both recordings against the game in your browser…</p>
+            <div class="agentCode">
+              <code>./rend playtest quiver --seed 2 --policy snap</code>
+              <button id="copyTask" disabled>Copy agent task</button>
+            </div>
+            <details id="protocol">
+              <summary>See the task and commands</summary>
+              <pre id="agentTask"></pre>
+            </details>
+          </div>
+          <div class="destinations">
+            <div>
+              <span class="mono">Builds today</span><strong>Web &amp; desktop</strong>
+              <p>
+                Sunskip and Wispwake run on the web, macOS, Windows and Linux. Studio exports Quiver for the web
+                and Apple silicon Macs.
+              </p>
+            </div>
+            <div>
+              <span class="mono">Simulator &amp; emulator tested</span><strong>Mobile</strong>
+              <p>Sunskip and Wispwake build for iOS and Android. Testing on physical devices is next.</p>
+            </div>
+            <div>
+              <span class="mono">Our goal · Every platform</span><strong>Steam &amp; consoles</strong>
+              <p>Steam publishing and exports for PlayStation, Xbox and Nintendo are on the roadmap.</p>
+            </div>
+          </div>
+          <div class="vitalsLine" aria-label="Measured evidence">
+            <span><strong id="worldRate">Measuring…</strong> Riftfall updates/s without drawing</span>
+            <span><strong id="moduleSize">…</strong> Riftfall game module</span>
+            <span><strong id="realSize">Checking…</strong> Quiver offline web game</span>
+            <a href="#lab">Inspect in Lab ↘</a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="build" class="chapter">
+      <div class="wrap">
+        <div class="kicker">
+          <div class="tag"><i class="slashes"></i> 02 / Game studio</div>
+          <div class="workSteps" role="group" aria-label="Studio workflow">
+            <button id="editStep" aria-current="step">Edit</button>
+            <button id="testStep" disabled>Test 10,000</button>
+            <button id="fixStep" disabled title="Run the tests to find a missed shot first">Fix aim</button>
+            <button id="compareStep" disabled title="Compare two tested builds">Compare</button>
+            <button id="exportStep">Export</button>
+          </div>
+        </div>
+        <div class="lead">
+          <h2>Make it <em>yours.</em></h2>
+          <p>
+            Change Quiver’s code while you play. Choose <strong>Larger rings</strong> to make the targets easier
+            to hit. Hold to draw the bow, then release to shoot.
+          </p>
+        </div>
+        <div class="presets">
+          <span class="mono">Change the game</span><button id="bigger">Larger rings</button
+          ><button id="blue">Blue sky</button><button id="aim">Tighter aim</button
+          ><button id="restore">↺ Reset code</button>
+        </div>
+        <div class="workbench">
+          <div class="source">
+            <div class="filenames">
+              <button id="rules" aria-pressed="true">quiver.blood</button
+              ><button id="view" aria-pressed="false">view.blood</button>
+            </div>
+            <div id="editor"></div>
+            <div class="editorbar">
+              <button disabled class="btn light" id="compile">Apply changes ↻</button
+              ><span id="revision" role="status" class="mono">Loading</span>
+            </div>
+          </div>
+          <div class="preview">
+            <div class="instrument"><span>Quiver / Play now</span><span id="quiverState">Ready</span></div>
+            <canvas
+              width="320"
+              height="180"
+              id="quiver"
+              tabindex="0"
+              aria-label="Hold Space or touch the game to draw your bow, release to shoot"
+            ></canvas>
+            <div class="playbuttons">
+              <button class="btn" id="draw">Hold to draw</button
+              ><button id="restart" class="link">↺ Restart</button
+              ><button class="link" id="pilot">Watch a bot ▶</button>
+            </div>
+            <div class="testing">
+              <button id="testAgents" class="link">Compare bots →</button
+              ><span id="summary" aria-live="polite">100 rounds per bot</span>
+            </div>
+          </div>
+        </div>
+        <pre class="error" role="alert" id="buildError"></pre>
+        <div id="exports">
+          <div class="below">
+            <div>
+              <div class="tag"><i class="slashes"></i> Export your build</div>
+              <p id="exportSource" role="status">Reading the project…</p>
+            </div>
+            <div class="downloads">
+              <button class="link" id="project" disabled>Save code ↓</button>
+              <button class="btn" id="offline" disabled>Web HTML ↓</button>
+              <button class="btn" id="exportMac" disabled>Mac app ↓</button>
+            </div>
+          </div>
+          <p class="exportNote">
+            Both downloads use the code in the preview. The Mac app needs Apple silicon.
+            <a href="#guide" data-section="ship">Other platforms ↗</a>
+          </p>
+          <div id="exportProof" hidden>
+            <div id="receiptList" aria-live="polite"></div>
+            <button class="link" id="saveReceipts">Save build report ↓</button>
+          </div>
+          <p id="packageError" role="alert" class="error"></p>
+        </div>
+        <details>
+          <summary>How to play your game or keep editing</summary>
+          <p>
+            Choose Apply changes to compile your Blood code without restarting the round. Open the exported HTML
+            in a browser to play offline, or unzip the Mac app on Apple silicon. Save code includes your unbuilt
+            changes. When you’ve selected a verified replay, the ZIP also includes that recording and
+            instructions for a coding agent. In a fresh Rend checkout, replace the example’s
+            <code>examples/quiver</code> folder with the extracted <code>quiver</code> folder.
+            <a href="https://github.com/maskdotdev/rend/blob/main/docs/pixels.md">Game guide ↗</a>
+          </p>
+          <pre>
+./rend run quiver --target web
+./rend playtest quiver --policy lead --trials 100</pre>
+        </details>
+        <div class="botTest">
+          <h3>Can a bot <em>beat it?</em></h3>
+          <div class="journey">
+            <div class="mission">
+              <span id="phase" class="mono">01 / Playtest</span>
+              <p id="task" aria-live="polite">
+                Snap is a bot that aims straight at the ring. How often can it hit three rings with five arrows?
+              </p>
+            </div>
+            <div class="journeyButtons">
+              <button id="batch" class="btn" disabled>Test 10,000 rounds →</button
+              ><button id="fix" class="btn" hidden>Fix the bot’s aim →</button
+              ><button id="exportRun" class="btn" hidden>Export game ↓</button
+              ><button id="cancelRun" class="link" hidden>Cancel</button>
+            </div>
+          </div>
+          <div id="progress" hidden><i></i></div>
+          <div id="results" hidden>
+            <div id="counts"></div>
+            <p id="deltaRuns"></p>
+            <p id="holdout" hidden></p>
+            <div id="change" hidden>
+              <p id="explainAim"></p>
+              <code id="oldLine"></code><code id="newLine"></code>
+            </div>
+            <div class="seedKey">
+              <span>Win</span><span>Loss</span><span id="wonKey">Fixed</span
+              ><span id="idleKey">Unfinished</span>
+            </div>
+            <div class="seedline">
+              <canvas id="map" width="1400" height="60"></canvas
+              ><input
+                id="caseSeed"
+                aria-label="Choose a round to replay"
+                type="range"
+                min="1"
+                max="10000"
+                value="1"
+              /><i></i>
+            </div>
+            <div class="caseRow">
+              <strong class="mono" id="picked"></strong><button class="link" id="nextLoss">Next loss →</button
+              ><button class="link" id="changedSeed" hidden>First fix →</button
+              ><button class="link" id="regression" hidden>Lost win →</button
+              ><button class="link" id="report">Save report ↓</button>
+            </div>
+            <div class="comparison">
+              <div>
+                <div class="instrument" id="firstTitle"></div>
+                <canvas id="beforeShot" width="320" height="180"></canvas>
+              </div>
+              <div>
+                <div class="instrument" id="secondTitle"></div>
+                <canvas id="afterShot" width="320" height="180"></canvas>
+              </div>
+            </div>
+            <div class="caseRow">
+              <button id="casePlay" class="link">▶ Replay</button
+              ><input type="range" min="0" value="0" id="caseTime" aria-label="Scrub test replay" /><span
+                id="caseTick"
+                class="mono"
+              ></span
+              ><button id="tape" class="link">Save replay ↓</button>
+            </div>
+            <small id="caseNote"></small>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="chapter" id="agents">
+      <div class="wrap">
+        <div class="kicker">
+          <div class="tag"><i class="slashes"></i> 03 / Automated playtesting</div>
+          <span class="mono">Riftfall / Combat</span>
+        </div>
+        <div class="lead">
+          <h2>Same fight.<br /><em>Two bots.</em></h2>
+          <p>
+            Check your game’s balance across thousands of fights. Give two Riftfall bots the same starting
+            conditions, called a seed, then replay the rounds where their strategies differ most.
+          </p>
+        </div>
+        <div class="bench-controls">
+          <label>Bot A<select id="policyA"></select></label><span class="duel">VS</span
+          ><label>Bot B<select id="policyB"></select></label>
+          <label>First seed<input type="number" min="1" max="999999" value="1" id="first" /></label>
+          <label
+            >Fights each<select id="runs">
+              <option value="100">100</option>
+              <option value="1000" selected>1,000</option>
+              <option value="5000">5,000</option>
+            </select></label
+          >
+          <button class="btn" id="compare" disabled>Run comparison →</button>
+        </div>
+        <p class="error" id="agentsError" role="alert"></p>
+        <div class="insight">
+          <p id="finding" aria-live="polite">Loading local runs…</p>
+          <button class="link" id="reports" disabled>Download results ↓</button>
+        </div>
+        <div class="statgrid" id="stats"></div>
+        <div class="seeds">
+          <div class="kicker">
+            <span class="mono" id="seedSpan">Dodge gap by seed</span
+            ><button class="link" id="widest">Largest gap →</button>
+          </div>
+          <div class="strip">
+            <canvas id="gaps" width="1800" height="84" aria-hidden="true"></canvas
+            ><input type="range" id="pick" aria-label="Pick a seed by difference in perfect dodges" /><i></i>
+          </div>
+          <div id="seedDetail" class="mono"></div>
+        </div>
+        <div class="views" aria-label="Bot view">
+          <button aria-pressed="true" data-side="both">Both</button
+          ><button aria-pressed="false" data-side="a">Bot A</button
+          ><button aria-pressed="false" data-side="b">Bot B</button>
+        </div>
+        <div class="two-up" id="players">
+          <div>
+            <div class="instrument">
+              <span id="agentA"></span><span id="stateA"></span
+              ><button class="tapedl" id="runA" aria-label="Save bot A recording" title="Save recording">
+                ↓
+              </button>
+            </div>
+            <canvas id="left" width="960" height="540" aria-label="Bot A gameplay"></canvas>
+          </div>
+          <div>
+            <div class="instrument">
+              <span id="agentB"></span><span id="stateB"></span
+              ><button class="tapedl" id="runB" aria-label="Save bot B recording" title="Save recording">
+                ↓
+              </button>
+            </div>
+            <canvas id="right" width="960" height="540" aria-label="Bot B gameplay"></canvas>
+          </div>
+        </div>
+        <div class="transport">
+          <button id="match" class="btn" disabled>▶ Watch both</button
+          ><label>Seed <input id="seed" type="number" min="1" value="1" /></label
+          ><button class="link" id="next">Next →</button>
+          <input type="range" min="0" max="100" value="0" id="seek" aria-label="Seek both recordings" />
+          <output class="mono" id="position"></output
+          ><select id="speed" aria-label="Playback speed">
+            <option value="1">1×</option>
+            <option value="3">3×</option>
+            <option value="8">8×</option>
+          </select>
+        </div>
+        <details>
+          <summary>Reproduce this comparison</summary>
+          <pre id="commands"></pre>
+          <p>
+            Rend gives both bots the same starting conditions. The browser checks that each replay ends exactly
+            as it did in the original test.
+          </p>
+        </details>
+        <div class="trialRow diagnostic">
+          <div>
+            <h4>Can Rend catch a wrong tap?</h4>
+            <p>
+              The Targets sample has a deliberately faulty input rule. Let Rend find a failure, remove
+              unnecessary events and retry the corrected rule.
+            </p>
+          </div>
+          <button id="diagnose" class="btn">Find the bug →</button>
+        </div>
+        <div id="diagnosis" role="status"></div>
+        <div id="failureLinks" hidden>
+          <button class="link" id="saveCase">Save failing case ↓</button
+          ><a href="#guide" data-section="engine">Show CLI commands ↗</a>
+        </div>
+      </div>
+    </section>
+    <section class="chapter" id="siege">
+      <div class="fortress">
+        <div class="wrap">
+          <div class="kicker">
+            <div class="tag"><i class="slashes"></i> 04 / Grand Siege</div>
+            <a href="/Grand-Siege.html" download>Download offline game ↓</a>
+          </div>
+          <div class="lead">
+            <h2>One gate.<br /><em>100,000 fighters.</em></h2>
+            <p>
+              See how Rend handles a whole army in your browser. Defend the gate for a minute, follow one
+              soldier or rewind five seconds to change an order.
+            </p>
+          </div>
+          <div class="orders">
+            <button class="btn" id="commandSiege">Command the army <span>↘</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="wrap battlefield">
+        <iframe
+          loading="lazy"
+          src="/field.html"
+          title="Emberfall Grand Siege"
+          id="battle"
+          allowfullscreen
+        ></iframe>
+      </div>
+    </section>
+    <section class="chapter" id="lab">
+      <div class="wrap">
+        <div class="kicker">
+          <div class="tag"><i class="slashes"></i> 05 / Performance lab</div>
+          <button class="link" id="saveBench" disabled>Save measurements ↓</button>
+        </div>
+        <div class="lead">
+          <h2>How <em>fast?</em></h2>
+          <p>
+            Keep your game fast and your downloads small. Measure how quickly the rules run in this browser,
+            then inspect the slowest frames and the size of each build.
+          </p>
+        </div>
+        <div class="labstage">
+          <div class="chart">
+            <div class="kicker">
+              <div class="switch" id="labGame">
+                <button aria-pressed="true" data-game="riftfall">Riftfall</button
+                ><button aria-pressed="false" data-game="quiver">Quiver</button>
+              </div>
+              <span id="labStatus" class="mono" role="status">Ready</span>
+            </div>
+            <div class="readout">
+              <strong id="rate">—</strong>
+              <div class="mono">Game updates per second</div>
+            </div>
+            <div class="sample-track">
+              <svg
+                id="plot"
+                viewBox="0 0 610 165"
+                preserveAspectRatio="none"
+                role="img"
+                aria-label="Average time per draw for each sampled tick"
+              ></svg
+              ><input
+                id="sample"
+                type="range"
+                aria-label="Inspect a sampled tick"
+                min="1"
+                max="120"
+                value="60"
+                disabled
+              /><i id="cursor" hidden></i>
+            </div>
+            <div class="kicker axis mono"><span id="samples">Frame time · ms</span><span id="peak"></span></div>
+            <div class="chartActions">
+              <button id="measure" class="btn light">Run benchmark →</button>
+              <label id="firstDraw" hidden>
+                <input type="checkbox" id="skipFirst" />
+                <span>Exclude first sample <span id="firstTime"></span></span>
+              </label>
+            </div>
+          </div>
+          <div class="measurements">
+            <figure id="sampleView" hidden>
+              <canvas
+                id="sampleFrame"
+                aria-label="Game state at the selected sample"
+                width="960"
+                height="540"
+              ></canvas>
+              <figcaption class="mono">
+                <span id="sampleTick"></span><output id="sampleTime"></output>
+              </figcaption>
+            </figure>
+            <dl id="numbers"></dl>
+            <p id="labError" class="error" role="alert"></p>
+            <details>
+              <summary>What does this measure?</summary>
+              <p>
+                After a warmup, a bot plays for 750 ms without drawing any frames. Each bar shows the average
+                time to draw one game state offscreen. We sample 120 consecutive ticks, drawing each state 6
+                times for Riftfall or 32 times for Quiver to reduce timer rounding. The frame times exclude
+                canvas copies and display refresh. The memory figure covers the space WebAssembly reserves for
+                the game, including its art and screen buffers. Browser memory use is separate.
+              </p>
+            </details>
+          </div>
+        </div>
+        <details class="native">
+          <summary>Inside a tiny Mac game <span>Sunskip · CPU vs Metal</span></summary>
+          <div class="native-grid">
+            <div>
+              <h3>Same 303 frames.</h3>
+              <p>
+                Sunskip matched pixel for pixel on both renderers. Its small scene favored the CPU once GPU
+                submission was included.
+              </p>
+              <a class="link" href="https://github.com/maskdotdev/rend/blob/main/docs/micro.md"
+                >Read the experiment ↗</a
+              >
+            </div>
+            <div>
+              <div class="switch">
+                <button id="memory" aria-pressed="true">Active footprint</button
+                ><button id="render" aria-pressed="false">Frame cost</button>
+              </div>
+              <div id="nativeBars"></div>
+              <small>Recorded on Apple M5 Pro · macOS 26.7.2</small>
+            </div>
+          </div>
+          <pre>./tools/check-micro --metal --live --evidence .rend/qa/runs</pre>
+        </details>
+        <div class="delivery">
+          <div class="kicker">
+            <div class="tag"><i class="slashes"></i> Quiver / Packaged builds</div>
+            <button class="link" id="proofRefresh">Download report ↓</button>
+          </div>
+          <h3>Check the <em>downloads.</em></h3>
+          <p>
+            These are the original Quiver builds. Rend tests each finished download on the same 100 seeds.
+            <a href="#exports">Export your Studio build ↑</a>
+          </p>
+          <div id="packages" aria-live="polite">Preparing local packages…</div>
+          <p class="mono" id="checked"></p>
+          <details>
+            <summary>How to reproduce the check</summary>
+            <pre id="checkCode"></pre>
+            <p>
+              Rend compares simulation and drawing checkpoints in the packaged executables. This test runs
+              without opening a game window.
+            </p>
+          </details>
+          <div class="trialRow">
+            <div>
+              <h4>Try a signed update</h4>
+              <p>
+                Install Quiver, try your Studio build and withdraw the update. Rend checks each launch in
+                Chromium, then compares the installed files and the picture at seed 2, tick 30. The temporary
+                installation is deleted afterward.
+              </p>
+            </div>
+            <button class="btn" disabled id="trial">Run update &amp; rollback →</button>
+          </div>
+          <div id="trialLog" role="status"></div>
+          <div id="trialResult" hidden>
+            <strong>Restored · File and frame both match the original.</strong>
+            <button class="link" id="trialProof">Save rollback report ↓</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <dialog id="guide" aria-labelledby="guideTitle">
+      <div class="kicker">
+        <div class="tag"><i class="slashes"></i> Rend / Quickstart</div>
+        <button aria-label="Close guide" id="closeGuide">×</button>
+      </div>
+      <h2 id="guideTitle">Your first <em>game.</em></h2>
+      <div class="switch" id="guideTabs">
+        <button data-doc="start" aria-pressed="true">Start</button><button data-doc="blood">Blood</button
+        ><button data-doc="engine">Engine</button><button data-doc="ship">Platforms</button>
+      </div>
+      <div id="lesson"></div>
+      <a class="btn" id="toStudio" href="#build">Open Studio →</a>
+    </dialog>
+    <footer class="dark">
+      <div class="wrap">
+        <a href="#top" aria-label="Rend home"><img width="156" height="32" src="/logo.svg" alt="Rend" /></a
+        ><a href="#guide">Quickstart ↗</a><a href="#guide" data-section="engine">Architecture ↗</a
+        ><a href="#top">Back to top ↑</a>
+      </div>
+    </footer>
+  </body>
+</html>

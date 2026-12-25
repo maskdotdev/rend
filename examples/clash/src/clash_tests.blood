@@ -1,0 +1,119 @@
+namespace clash
+
+priv struct Player { request: [u32; 40] = [0; 40], reply: [u32; 40] = [0; 40] }
+
+priv fn Player.send(mut p: Player, ticks: u32, op: u32, x: u32 = 493, y: u32 = 233, id: u32 = 1) -> u32 {
+    p.request[0] = 2
+    p.request[1] = ticks
+    p.request[2] = op
+    p.request[3] = x
+    p.request[4] = y
+    p.request[5] = id
+    p.request[6] = p.request[9]
+    let status = play(p.request, mut p.reply, false)
+    if status == 1 {
+        for i in 0..32 { p.request[8 + i] = p.reply[i] }
+    }
+    status
+}
+
+priv fn Player.wait(mut p: Player, ticks: u32) {
+    let remaining = ticks
+    while remaining > 0 {
+        let run = std.num.min(remaining, 8)
+        assert p.send(run, 0) == 1
+        remaining -= run
+    }
+}
+
+test "a demo, a perfect game and a late game all use the same clock" {
+    let demo = Player {}
+    let perfect = Player {}
+    let late = Player {}
+    assert perfect.send(0, 10) == 1
+    assert late.send(0, 10) == 1
+    for _ in 0..5 {
+        demo.wait(78)
+        perfect.wait(78)
+        assert perfect.send(0, 10) == 1
+        assert demo.reply[2] == perfect.reply[2]
+        assert perfect.reply[7] == 1
+        late.wait(90)
+        assert late.send(0, 10) == 1
+        assert late.reply[7] == 3
+        demo.wait(42)
+        perfect.wait(42)
+        late.wait(30)
+    }
+    assert demo.reply[1..4] == [0, 0, 0]
+    assert perfect.reply[1..4] == [600, 5, 2]
+    assert late.reply[1..4] == [600, 0, 2]
+    assert perfect.send(8, 0) == 1
+    assert perfect.reply[1..4] == [600, 5, 2]
+    assert perfect.send(0, 10) == 1
+    assert perfect.reply[1..4] == [0, 0, 1]
+}
+
+test "only a matching release on the sword or a key can parry, once per blow" {
+    let p = Player {}
+    assert p.send(0, 1) == 1
+    assert p.send(0, 2, 0, 0) == 1
+    assert p.reply[3] == 0
+    assert p.send(0, 1) == 1
+    assert p.send(0, 3) == 1
+    assert p.send(0, 2) == 1
+    assert p.reply[3] == 0
+    assert p.send(0, 1) == 1
+    assert p.send(0, 2) == 1
+    assert p.reply[3] == 1 && p.reply[33] == 1
+    p.wait(67)
+    assert p.send(0, 1) == 1
+    assert p.send(0, 2) == 1
+    assert p.send(0, 10) == 1
+    assert p.reply[2] == 1
+    p.wait(120)
+    assert p.send(0, 1) == 1
+    assert p.send(0, 6) == 1
+    assert p.send(8, 2) == 1
+    assert p.reply[1] == 187 && p.reply[4] == 0 && p.reply[2] == 1
+    assert p.send(0, 7) == 1
+    p.wait(22)
+    assert p.send(0, 10) == 1
+    assert p.reply[2] == 2
+    p.wait(31)
+    assert p.send(0, 10) == 1
+    assert p.reply[7] == 2 && p.reply[2] == 2
+}
+
+test "lighting and hit timing survive a preview frame and match a headless step" {
+    let p = Player {}
+    assert p.send(0, 11, 200, 80, 200) == 1
+    p.wait(77)
+    let request = p.request
+    request[1] = 7
+    request[6] = 77
+    let shown: [u32; 12328] = [0; 12328]
+    assert play(request, mut shown, true) == 1
+    assert p.send(7, 0) == 1
+    assert shown[..32] == p.reply[..32]
+    assert shown[11..14] == [200, 80, 200]
+    assert shown[32] > 200 && shown[32] < 1024 && shown[40] == 2
+    let replay: [u32; 12328] = [0; 12328]
+    assert play(request, mut replay, true) == 1
+    assert replay == shown
+}
+
+test "refuse stale input, invalid tuning and corrupt checkpoints without overwriting a frame" {
+    let p = Player {}
+    assert p.send(1, 0) == 1
+    let before = p.reply
+    assert play(p.request, mut p.reply, false) == 5
+    assert p.send(9, 0) == 6
+    assert p.send(0, 11, 100, 81, 25) == 6
+    assert p.send(0, 1, 0, 0, 0) == 6
+    p.request[39] = 1
+    assert p.send(0, 0) == 4
+    p.request[8] = 2
+    assert p.send(0, 0) == 3
+    assert p.reply == before
+}

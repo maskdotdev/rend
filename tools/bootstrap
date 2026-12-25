@@ -81,9 +81,15 @@ else
         if ! fetch_range --speed-limit 49152 --speed-time 8 "$url" 2>"$stage/reason"; then
             # GitHub serves the same pinned file through both release endpoints.
             printf 'Retrying Blood download from byte %s\n' "$start" >&2
-            fetch_range --retry 2 -H 'Accept: application/octet-stream' \
-                "https://api.github.com/repos/anomalyco/blood/releases/assets/$asset" ||
-                { cat "$stage/reason" >&2; die "download failed: $url"; }
+            if ! fetch_range --retry 2 --speed-limit 49152 --speed-time 15 \
+                -H 'Accept: application/octet-stream' \
+                "https://api.github.com/repos/anomalyco/blood/releases/assets/$asset"; then
+                # A TLS connection can fail before curl's normal retry policy
+                # applies. Keep the completed ranges and try the release again.
+                printf 'Reconnecting to the release at byte %s\n' "$start" >&2
+                fetch_range --retry 2 --retry-all-errors --speed-limit 49152 --speed-time 15 "$url" ||
+                    { cat "$stage/reason" >&2; die "download failed: $url"; }
+            fi
         fi
         received=$(wc -c < "$stage/part")
         if [ "$received" -eq "$size" ]; then

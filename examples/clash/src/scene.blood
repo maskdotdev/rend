@@ -1,0 +1,92 @@
+namespace clash
+
+// The texture and the lights share a 960 x 540 stage. The tip of the
+// dragon's claw meets the blade at (493, 233) in both painted skies.
+const X: i32 = 493
+const Y: i32 = 233
+
+priv fn disc(x: i32, y: i32, r: i32) -> rend.Area {
+    rend.Area { x: x - r, y: y - r, w: 2 * r, h: 2 * r }
+}
+
+priv fn light(mut c: rend.Canvas, x: i32, y: i32, r: i32, color: u32, strength: u32) {
+    c.glow(disc(x, y, r), rend.fade(color, strength))
+}
+
+// Ember to white gold. Tint only emitted light. The painted sky and steel
+// retain their own colors even when a visitor changes the fire.
+priv fn fire(warmth: u32) -> u32 {
+    0xff0000ff | ((43 + warmth) << 16) | ((6 + warmth * warmth / 255) << 8)
+}
+
+priv fn burst(mut c: rend.Canvas, d: Duel, color: u32) {
+    let t = d.tick.to_i32()
+    let struck = d.result == 1
+    for index in 0..d.sparks {
+        let i = index.to_i32()
+        let span = 34 + i * 7 % 35
+        let age = if struck { d.age.to_i32() } else { (t + i * 23) % span }
+        if age < span {
+            let strength = (span - age) * d.glow.to_i32() * 10 / span
+            let velocity = if struck { 92 + i * 29 % 115 } else { 27 + i * 31 % 64 }
+            // Integrate the path at three shutter times. Gravity acts down
+            // even for sparks whose initial velocity points up the blade.
+            for shutter in 0..3 {
+                let j = shutter.to_i32()
+                let u = std.num.max(0, age * 3 - j * 2)
+                let length = velocity * u / (span * 3)
+                let (dx, dy) = rend.orbit(i * 97, length)
+                let fall = u * u / 325
+                light(mut c, X + dx, Y + dy + fall, 2 + i % 2, color, (strength * (4 - j) / 4).to_u32())
+            }
+        }
+    }
+}
+
+priv fn guide(mut c: rend.Canvas, d: Duel) {
+    if d.mode == 2 { return }
+    let player = d.mode == 1
+    let radius = 30 + (CONTACT.to_i32() - d.phase().to_i32())
+    let rim: u32 = if player { 0xfff0b8ff } else { 0xffe5b372 }
+    if d.result == 0 {
+        if player {
+            c.ring(disc(X, Y, 32), 0x240b10c0, 170)
+            c.ring(disc(X, Y, 30), if d.ready() { 0x99ffdfff } else { 0xffb32fff }, 96)
+        }
+        if player || radius < 91 {
+            if player { c.ring(disc(X, Y, radius + 2), 0x210a1080, 68) }
+            c.ring(disc(X, Y, radius), rim, if player { 57 } else { 23 })
+        }
+    } else if d.age < 26 {
+        let r = 30 + d.age.to_i32() * 3
+        let result: u32 = if d.result == 1 { rim } else { 0xff302dff }
+        c.ring(disc(X, Y, r), rend.fade(result, (26 - d.age) * 34), 42)
+    }
+}
+
+fn paint(d: Duel, mut output: [u32]) -> u32 {
+    let c = rend.Canvas.open()
+    c.backdrop(rend.Area { x: 0, y: 0, w: 960, h: 540 }, 0xffffffff)
+    let t = d.tick.to_i32()
+    let flicker = (820 + rend.orbit(t * 11, 93).1 + rend.orbit(t * 6, 65).1).to_u32()
+    let heat = d.glow * flicker / 100
+    let color = fire(d.warmth)
+    light(mut c, 551, 426, 34, color, heat * 4 / 10)
+    light(mut c, 551, 426, 11, 0xffedacff, heat)
+    light(mut c, 675, 146, 15, 0xff148bff, heat / 3)
+    let flash: i32 = if d.result == 1 && d.age < 20 { 20 - d.age.to_i32() } else { 0 }
+    light(mut c, X, Y, 41 + flash * 3, color, heat / 2)
+    light(mut c, X, Y, 16 + flash, color, heat)
+    light(mut c, X, Y, 8 + flash / 2, 0xffffdfff, d.glow * 10)
+    burst(mut c, d, color)
+    for index in 0..21 {
+        let i = index.to_i32()
+        let age = (t + i * 133) % 300
+        let x = 603 + i * 137 % 336 + rend.orbit(t + i, 10).1
+        let y = 511 - age * (130 + i * 73 % 220) / 300
+        let level = std.num.min(age, 300 - age).to_u32() * d.glow / 20
+        light(mut c, x, y, 2 + i % 3, color, level)
+    }
+    guide(mut c, d)
+    c.write(mut output)
+}

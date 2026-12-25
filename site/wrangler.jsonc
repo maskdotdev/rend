@@ -1,0 +1,14 @@
+{
+  "name": "rend-unyth",
+  "compatibility_date": "2026-08-27",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "rend.unyth.com", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "../.rend/site/release/public",
+    "html_handling": "none",
+    "not_found_handling": "none"
+  }
+}
