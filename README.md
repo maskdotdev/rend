@@ -2,7 +2,7 @@
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 
-[Build a game](docs/milestone-6.md) · [Hot reload](docs/preview.md) · [Playtesting](docs/playtesting.md) · [Signed updates](docs/milestone-5.md) · [Architecture](docs/architecture.md)
+[Build a game](docs/pixels.md) · [Hot reload](docs/preview.md) · [Playtesting](docs/playtesting.md) · [Signed updates](docs/milestone-5.md) · [Architecture](docs/architecture.md)
 
 [![Riftfall in the Lost Conservatory. The knight swings as the moths mark the floor.](docs/riftfall.webp)](docs/milestone-10.md)
 
@@ -18,13 +18,13 @@ cd rend
 ./rend test
 ```
 
-For Riftfall, add Node.js 22.16+ with npm. Web exports also use Bun, Clang with wasm32 support and `wasm-ld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
+For the examples below, add Node.js 22.16+ with npm, Clang with wasm32 support and `wasm-ld`. Web exports also use Bun. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
 
 ## Play the game or let an agent try it
 
 ```sh
 ./rend riftfall demo --target web
-./rend riftfall playtest --policy duelist --trials 1000
+./rend playtest riftfall --policy duelist --trials 1000
 ```
 
 In the demo, press **Enter** to take over. Move with **WASD**, hold **Z** to swing, dodge with **X** and press **C** for Lantern Nova. On a Mac, use `--target both` to open native and web players together.
@@ -38,16 +38,32 @@ One run ends with a knight on two health, six ticks from a lethal attack. Load t
 
 The [Riftfall guide](docs/milestone-10.md) covers offline builds, controls, branch searches, save isolation and performance checks.
 
-## Build a small game
+## Turn a loss into a win
 
-[Sunskip](examples/sunskip/src/sunskip.blood) is a complete one-button game. Start with its [project file](examples/sunskip/export.json), then follow the [new game walkthrough](docs/milestone-6.md#make-another-game). The web export is a single offline HTML file.
+[Quiver](examples/quiver/src) gives you five arrows to hit three moving rings. The `snap` agent aims at the ring’s current position. The `lead` agent predicts where the ring will be when the arrow arrives.
 
 ```sh
-./rend export sunskip --target web
-./rend export check sunskip --runs 100
+run=$(mktemp -d)
+./rend playtest quiver --seed 2 --policy snap --save "$run/miss.qvr"
+./rend replay quiver "$run/miss.qvr" --at 57
+./rend fork quiver "$run/miss.qvr" --at 57 --keys none --policy lead --save "$run/hit.qvr"
+./rend replay quiver "$run/hit.qvr" --target web
 ```
 
-For live editing, run `./rend dev --targets web`. Save a change to [Wispwake's scoring rule](examples/wispwake/src/rules.blood) or [water and lighting](examples/wispwake/assets/material.json) while the game is running. Use `./rend live status` to inspect the session and `./rend dev --stop` to close it. Add [SDL 3.4](docs/preview.md#set-up-a-workstation) for the native preview.
+The first run loses. The fork releases Space one tick earlier, then hands the remaining shots to `lead`. It wins. Replay either recording at any time.
+
+## Build your own game
+
+Start with [Quiver’s project](examples/quiver/export.json), [rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood). Follow the [Blood game guide](docs/pixels.md) to add your own. Rend provides the players, input timing, recording, replay, and parallel simulation.
+
+```sh
+./rend export quiver --target web
+./rend export check quiver --runs 2
+./rend export riftfall --target web
+./rend export check riftfall --runs 2
+```
+
+Each web download is a single offline HTML file. On Apple silicon, use `--targets macos,web` to build both formats. The check runs the code inside the downloads and compares results across targets. For mobile, Windows or Linux, start with [Sunskip and the drawing commands API](docs/milestone-6.md#make-another-game).
 
 ## Find and replay a bug without a display
 
@@ -66,7 +82,8 @@ The [Targets example](docs/playtesting.md) has two overlapping controls. A press
 | Example | What to try |
 | --- | --- |
 | [Sunskip](docs/milestone-8.md) | Compare [desktop, browser and mobile exports](docs/milestone-6.md), the [Blood player](docs/milestone-7.md) and [direct Metal](docs/micro.md). |
-| [Wispwake](docs/preview.md) | Reload a shader while playing. Install a [signed game update](docs/milestone-5.md) and recover from a bad one. |
+| [Wispwake](docs/preview.md) | Run `./rend dev --targets web` and reload a shader while playing. Install a [signed game update](docs/milestone-5.md) and recover from a bad one. |
+| [Quiver](examples/quiver/src) | Hold Space to draw the bow and release to shoot. Try the [recording and fork test](tests/pixels/quiver.mjs). |
 | [Riftfall](docs/milestone-10.md) | Fight through five rooms, fork a card choice, replay a death and take over. |
 | [Siege](docs/milestone-9.md) | Run `./rend siege --grand playtest --agent` for 100,000 fighters or [compare orders from Python](docs/batch.md). [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need Fractara source artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |

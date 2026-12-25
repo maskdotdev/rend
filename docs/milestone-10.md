@@ -59,40 +59,43 @@ The launcher installs the pinned Blood compiler. Headless play needs Node.js and
 The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../tools/art/pack.mjs) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
 
 ```sh
-./rend riftfall build --target both --out .rend/riftfall-export
+./rend export riftfall --targets macos,web
+./rend export check riftfall --runs 2
 ./rend riftfall demo --save .rend/duelist.html
 ./rend riftfall replay tests/riftfall/cases/all-three.rfr --rematch --save .rend/turn.html
 ```
 
-Use new destinations. The build produces `Fractara Riftfall.app` and `Riftfall.html`. Use `--target web` for just the HTML file. It contains the host, Wasm, artwork, fonts and sound, with no network requests. The Mac bundle is ad hoc signed for local testing. Store signing and notarization are separate.
+The exporter prints the paths to a Mac ZIP and an offline HTML page. The check plays the packaged builds on the same seeds and compares their worlds and pixels. The last two commands save standalone pages at new destinations. Use `--target web` for just the HTML file. It contains the host, Wasm, artwork, fonts and sound, with no network requests. The Mac bundle is ad hoc signed for local testing. Store signing and notarization are separate.
 
 An unseeded launch uses the local profile. Browser storage permissions and the file URL affect whether the save is available on reopening. Explicit seeds, replays, rematches and demos leave that profile untouched. A saved game recording contains a seed, starting profile, run-length encoded inputs, final world hash and checksum. The limit is 216,000 inputs, one hour at 60 Hz. Historical RFR1 recordings retain the old rules. RFR2 records the new dodge and Echo rules. Invalid recordings fail verification before playback.
 
 ## Let an agent play
 
 ```sh
-./rend riftfall playtest --seed 1 --policy scout --save .rend/scout.rfr
-./rend riftfall replay .rend/scout.rfr
+./rend playtest riftfall --seed 1 --policy scout --save .rend/scout.rfr
+./rend replay riftfall .rend/scout.rfr
 ./rend riftfall fork .rend/scout.rfr --draft 1 --card 2 --policy kite --save .rend/kite.rfr
 ./rend riftfall explore .rend/scout.rfr --draft 1 --save .rend/best.rfr
 ./rend riftfall rescue tests/riftfall/cases/46-loss.rfr
-./rend riftfall playtest --policy duelist --trials 1000 --jobs 8
-./rend riftfall playtest --policy scout --trials 100000 --jobs 15
+./rend playtest riftfall --policy duelist --trials 1000 --jobs 8
+./rend playtest riftfall --policy scout --trials 100000 --jobs 15
 ```
 
-* **Playtest** runs ordinary inputs at full speed. Choose `idle`, `scout`, `rush`, `kite`, `breach`, `eclipse` or `duelist`. The Eclipse policy receives a disposable unlocked profile. Each worker reuses a single world. One call enters Blood for an entire campaign. Workers keep running totals, then combine them after the last seed. The first win and first loss always use the lowest qualifying seed. The CLI prints one JSON report and verifies single saved cases in Wasm. QA can still request every row and hash in seed order. No JSON, window, sound, artwork or journal is needed inside the simulation loop.
-* **Fork** verifies the original, keeps the exact prefix up to a draft, and lets the requested policy continue from the selected card. **Explore** tries up to 81 combinations, saves work by sharing common prefixes, then reproduces the best path from the start before saving.
+* **Playtest** runs ordinary inputs at full speed. Choose `idle`, `scout`, `rush`, `kite`, `breach`, `eclipse` or `duelist`. The Eclipse policy receives a disposable unlocked profile. Each worker reuses a single world. The [Blood task pool](../tools/pixels/worker/src/run.blood) runs complete campaigns. Workers keep running totals, then combine them after the last seed. The first win and first loss always use the lowest qualifying seed. The CLI prints one JSON report and verifies single saved cases in Wasm. QA can still request every row and hash in seed order. No JSON, window, sound, artwork or journal is needed inside the simulation loop.
+* **Fork** can change an input in any pixel game with `./rend fork GAME FILE --at N --keys KEYS --policy NAME`. The card shortcut above verifies the original, keeps the exact prefix up to a draft, and lets the requested policy continue from the selected card. **Explore** tries up to 81 combinations, saves work by sharing common prefixes, then reproduces the best path from the start before saving.
 * **Rescue** verifies a loss and tries eight dodge directions and a strike at each of the last eight input boundaries, where available. Each attempt follows up by holding strike. The result includes the actual dash direction and tick, even if the first press was buffered. A survivor at the time limit is still playing. Only a victory counts as a win.
 
 ## How Riftfall connects to Rend
 
-Riftfall uses a dedicated player on each target. The [standard export interface](../platform/web/game.mjs) passes a 32-word checkpoint and up to 1,024 drawing commands per frame. Riftfall keeps a 16,384-word world in Blood and draws directly into a pixel buffer. Its two players call [`rf_live`](../examples/riftfall/src/last_light.blood) to advance play and [`rf_screen`](../examples/riftfall/src/view.blood) to fill that buffer. This is why the build command is `./rend riftfall build`.
+[Riftfall’s project](../examples/riftfall/export.json) chooses the pixel renderer and declares resources, input bindings, observations and policies. Its [game code](../examples/riftfall/src) supplies Blood functions. Rend generates the platform bindings and uses the same players, recorder and playtest worker as [Quiver](../examples/quiver). See the [game interface](pixels.md) to make a new project.
 
-[Demo pacing](../examples/riftfall/src/spectator.blood) picks the Duelist, waits 95 ticks at a draft, holds a result for 180 ticks and requests a restart. The Mac player, browser and command line use the same [recording format](../tools/pixels/tape.mjs). The [project](../examples/riftfall/export.json) sets the world size, input bounds and accepted replay versions.
+For example, [the spectator](../examples/riftfall/src/spectator.blood) chooses the Duelist and waits 95 ticks at a draft. Neither player has to understand a draft. The [session](../engine/src/pixels.blood) calls the spectator, sends its inputs to the game and keeps the demo out of the player’s save. Changing the delay only changes Blood code.
+
+The [shared commands](../tools/pixels/cli.mjs) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards, rematches and dodge searches. Their [search decisions](../examples/riftfall/src/search.blood) and observations live in the game.
 
 ## Inside one frame
 
-The [Blood game](../examples/riftfall/src) owns combat, enemies, menu logic, drawing, the agent and practice. The [Mac host](../platform/native/macos/riftfall.m) uses AppKit, a display link and IOSurfaces. The [browser](../platform/web/riftfall.mjs) uses Wasm and a 2D canvas. Both advance at 60 fixed ticks per second. Drawing can interpolate between two positions at a higher display rate. The renderer draws a 960 × 540 scene with depth-sorted actors, animated shadows, ground warnings, sparks, trails and lighting. It uses Blood software rasterization.
+The [Blood game](../examples/riftfall/src) owns combat, enemies, menu logic, drawing, the agent and practice. The [Mac host](../platform/native/macos/pixels.m) uses AppKit, a display link and IOSurfaces. The [browser](../platform/web/pixels.mjs) uses Wasm and a 2D canvas. Both advance at 60 fixed ticks per second. Drawing can interpolate between two positions at a higher display rate. The renderer draws a 960 × 540 scene with depth-sorted actors, animated shadows, ground warnings, sparks, trails and lighting. It uses Blood software rasterization.
 
 * The game state is **65,536 bytes**. A normal room indexes up to 32 enemy slots with 43 words of row and column masks. Larger groups use bounded lists. Both select the same neighbors, including the eight highest slots in an overfull bin.
 * The [practice journal](../examples/riftfall/src/recall.blood) adds **209,696 bytes** to an interactive game. It stores a snapshot every 90 combat inputs. After defeat the same three pages hold the rewind point, the last dodge point and the disposable world. A retry copies a single page. Pauses consume no combat history. Manual takeover at a resume boundary still clears canceled actions.

@@ -1,8 +1,12 @@
 # How Rend runs a game
 
-[Plan](../README.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Roadmap](roadmap.md)
+[Quickstart](../README.md) · [Verification](verification.md) · [Delivery](delivery.md) · [Roadmap](roadmap.md)
 
-The game author should be able to make a new enemy, change an input rule, and test both without touching a platform project. The same sources must run with a window, in the browser, on mobile, and with no display. This page describes the intended runtime. Today the [interaction core](../engine/src/interaction.blood) owns presentation and contact routing, the [sample](../examples/targets/src/world.blood) owns state and commands, and the [driver](playtesting.md) owns time, inputs, and history. The [portable check](milestone-1.md) calls the same game through a bounded buffer.
+Add an enemy or change an input rule in the game’s Blood sources. Run a seeded playtest, inspect the result and take over a recording in a player. These operations share the same game rules.
+
+[Riftfall](milestone-10.md) and [Quiver](../examples/quiver) use the [pixel game interface](pixels.md). The [session](../engine/src/pixels.blood) runs game callbacks and reports which inputs to record, what to display, and whether a save is allowed. The [clock](../engine/src/pacing.blood) turns display refreshes into fixed steps. The [Mac](../platform/native/macos/pixels.m) and [web](../platform/web/pixels.mjs) players present a surface without reading a game’s state. The [headless worker](../tools/pixels/worker/src/run.blood) reuses a world for each successive seed and skips drawing.
+
+The smaller [Targets sample](../examples/targets/src/world.blood) tests input routing. The [interaction core](../engine/src/interaction.blood) tracks what the player saw, the game owns state and commands, and the [driver](playtesting.md) owns time, inputs and history. The [portable check](milestone-1.md) calls the same game through a bounded buffer.
 
 The [Wispwake preview](preview.md) implements a second, visible loop. The macOS and Linux hosts dynamically load a native Blood library. The browser loads WebAssembly. The mobile and Windows shells interpret the same scalar Wasm module used by the browser in a session with those targets. Each host sends time and player input to Blood, validates the returned [checkpoint and draw packets](preview-protocol.md), then displays them. The development service never generates a game result itself. A fork may skip intermediate paint work and use the same Blood step that the live frame uses.
 

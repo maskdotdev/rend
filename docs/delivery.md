@@ -1,6 +1,6 @@
 # Exports, hot reload, and OTA
 
-[Plan](../README.md) · [Runtime design](architecture.md) · [Blood evidence](blood-feasibility.md) · [Roadmap](roadmap.md)
+[Quickstart](../README.md) · [Runtime design](architecture.md) · [Blood evidence](blood-feasibility.md) · [Roadmap](roadmap.md)
 
 Author one Blood game. Export the game and its capabilities for each platform. Choose the delivery route separately for each change. The game package can contain all client logic, even on a target where that package must ship inside the reviewed app.
 
@@ -13,6 +13,8 @@ The launcher's session token controls local commands. Content hashes identify bu
 The [installed Wispwake demo](milestone-5.md) has its own signed feed, independent of the development preview. Native and browser shells pin the publisher key and a playable base, verify downloaded Blood modules and assets, and keep a local record of the trial and the confirmed game. A publisher can withdraw a release under a newer sequence. Run `./rend ota report` for the route by target. This proves local behavior on an internal channel. The production requirements below still apply.
 
 [Offline exports](milestone-6.md) are a third route. `./rend export sunskip` makes a self-contained page. A native target packages the same Blood module in a platform application with a local save. A version replaces the whole game. There is no service, signing key or OTA client inside. A local receipt lists the artifact, packed files and byte counts. Use `./rend export check sunskip` to exercise the code from the actual download.
+
+[Pixel games](pixels.md) share the export command. Both [Quiver](../examples/quiver) and [Riftfall](milestone-10.md) build as self-contained web pages or local Apple silicon Mac applications. `./rend export check GAME` plays the packaged code. Use the [live checks](../AGENTS.md#before-handing-off) to verify actual input and display. The other targets below use different rendering interfaces.
 
 ## Production export goals
 
