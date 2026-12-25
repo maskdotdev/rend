@@ -3,7 +3,7 @@
 // also read by the codec that wrote them, kept in riftfall/reference-tape.mjs.
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
@@ -100,7 +100,18 @@ async function build(dir, name, project) {
   await promisify(execFile)(process.env.CC || "cc", ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", own, "-Iplatform/native/macos",
     "tests/pixel-tape.c", "-o", exe], { cwd: root })
-  return (mode, input = Buffer.alloc(0)) => execFileSync(exe, [mode], { input, maxBuffer: 256 << 20 })
+  // The native reader can hang waiting for EOF on a large stdin pipe. Give each project its own file.
+  const records = join(own, "input")
+  return (mode, input = Buffer.alloc(0)) => {
+    writeFileSync(records, input, { mode: 0o600 })
+    const stdin = openSync(records, "r")
+    try {
+      return execFileSync(exe, [mode], { stdio: [stdin, "pipe", "inherit"], maxBuffer: 256 << 20,
+        timeout: 60_000, killSignal: "SIGKILL" })
+    } finally {
+      closeSync(stdin)
+    }
+  }
 }
 
 function writeAll(native, runs) {
