@@ -14,10 +14,10 @@ These hooks belong to the checkout. Install them on another publishing Mac befor
 
 | Feature | Public site | [Local Studio](../README.md) |
 | --- | --- | --- |
-| Clash, Riftfall, Quiver, Grand Siege and Lab | Rend modules run in the browser | Same browser players |
-| Studio edits | Match the two source files to 24 precompiled versions. Custom edits stay in the browser and can be saved. | Compile arbitrary edits on loopback |
+| Foxfire, Driftline, Riftfall, the sword scene, Quiver, Grand Siege and Lab | Rend modules run in the browser | Same browser players |
+| Studio edits | Match both source files against four compiled combinations for each stage game and 24 for Quiver. Other edits can be saved in the browser. | Compile arbitrary edits on loopback |
 | Bot comparison | Browser workers play new campaigns. The opening comparison is a recorded native run. | Native campaign worker |
-| Game downloads | Verify the matching web or Apple silicon build before saving it | Package the edited project |
+| Game downloads | Create a single offline HTML file for each stage game. Verify the matching Quiver web or Apple silicon build before saving it | Package the running stage game or compile the edited Quiver project |
 | Rollback | Recheck the game and frame hashes from three recorded launches | Sign, install, update, withdraw and launch in a disposable environment |
 
 The public build has no compiler service, credentials or key store. Keep the development server on loopback. The public game and the Studio kit use the self-contained Grand Siege player. Keep the separate source artwork and generated packing workspace private.

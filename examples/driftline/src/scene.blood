@@ -1,0 +1,134 @@
+namespace driftline
+
+// One perspective for the road, the traffic, the passing lights and the
+// shoulder trees. q is a scale in thousandths, 1000 at the player's axle.
+fn scale(gap: i32) -> i32 { 170000 / (170 + gap) }
+fn bend(distance: u32) -> i32 {
+    let t = (distance % 6400).to_i32()
+    let triangle = if t < 3200 { t - 1600 } else { 4800 - t }
+    triangle * (3200 - cabinet.abs(triangle)) / 26000
+}
+priv fn screen(q: i32, lane: i32, camera: i32, turn: i32) -> i32 {
+    480 + (lane - camera) * q / 1000 + turn * (1000 - q) * (1000 - q) / 1000000
+}
+priv fn line(q: i32) -> i32 { 248 + 240 * q / 1000 }
+
+priv fn shoulder(mut c: rend.Canvas, a: cabinet.Round<Car>, camera: i32, turn: i32) {
+    let distance = a.distance.to_i32()
+    for j in 0..20 {
+        let i = 19 - j.to_i32()
+        let gap = i * 200 + 154 - distance % 200
+        if gap < -30 { continue }
+        let q = scale(gap)
+        let y = line(q)
+        let lamp = (distance / 200 + i) % 2 == 0
+        for side in 0..2 {
+            let sign: i32 = if side == 0 { -1 } else { 1 }
+            let x = screen(q, sign * 535, camera, turn)
+            if x < -330 || x > 1290 { continue }
+            let h = q * 640 / 1000
+            let w = q * 356 / 1000
+            c.ellipse(cabinet.area(x - w / 8, y - h / 80, w / 4, 1 + h / 40), 0x0b041bbc)
+            if !lamp && (side == 0 || (distance / 200 + i) % 3 != 2) {
+                let flip: u32 = if side == 0 { 0 } else { 1000 }
+                let root = if side == 0 { w * 15 / 100 } else { w * 85 / 100 }
+                c.sprite(cabinet.area(x - root, y - h, w, h), rend.Rect { x: 610, y: 0, w: 273, h: 492 }, 0xffffffff, 0, flip)
+            } else {
+                if x < 0 || x > 960 { continue }
+                let high = y - q * 334 / 1000
+                let width = 1 + q * 7 / 1000
+                let reach = q * 82 / 1000
+                let end = x - sign * reach
+                c.solid(cabinet.area(x, high, width, y - high), 0x241633ff)
+                c.solid(cabinet.area(if sign > 0 { end } else { x }, high, reach + width, width), 0x241633ff)
+                c.glow(cabinet.disc(end, high, 3 + q * 55 / 1000), 0xff763380)
+                c.solid(cabinet.area(end - 2 * width, high + width, 5 * width, width), 0xffefa2ff)
+            }
+        }
+    }
+    for j in 0..42 {
+        let gap = j.to_i32() * 58 + 28 - distance % 58
+        let q = scale(gap)
+        for side in 0..2 {
+            let offset: i32 = if side == 0 { -461 } else { 461 }
+            let x = screen(q, offset, camera, turn)
+            if x < -40 || x > 1000 { continue }
+            let y = line(q) - q * 28 / 1000
+            let r = 1 + q * 9 / 1000
+            c.solid(cabinet.area(x - r / 2, y - r, r + 1, 1 + q * 30 / 1000), 0x241a33ee)
+            c.glow(cabinet.disc(x, y, r * 5), 0x36cffff0)
+            c.solid(cabinet.area(x - r, y - r / 2, r * 2, r), 0xceffffff)
+        }
+    }
+}
+
+priv fn rivals(mut c: rend.Canvas, a: cabinet.Round<Car>, camera: i32, turn: i32) {
+    for j in 0..WAVES {
+        let i = WAVES - 1 - j
+        let gap = mark(i).to_i32() - a.distance.to_i32()
+        if gap < -48 || gap > 3600 { continue }
+        let q = scale(gap)
+        let mask = lanes(i)
+        for n in 0..3 {
+            if mask & (1 << n.to_u32()) == 0 { continue }
+            let x = screen(q, (n.to_i32() - 1) * 298, camera, turn)
+            let y = line(q)
+            let w = q * 192 / 1000
+            let dark = (i + n.to_u32()) % 2 == 0
+            let h = if dark { w * 54 / 100 } else { w * 67 / 100 }
+            let rect = if dark { rend.Rect { x: 268, y: 337, w: 309, h: 168 } }
+                       else { rend.Rect { x: 0, y: 337, w: 250, h: 168 } }
+            c.ellipse(cabinet.area(x - w / 2, y - h / 6, w, 1 + h / 4), 0x080412d9)
+            c.sprite(cabinet.area(x - w / 2, y - h, w, h), rect, 0xffffffff)
+            for k in 0..2 {
+                let light = x + if k == 0 { 0 - w / 3 } else { w / 3 }
+                c.glow(cabinet.disc(light, y - h / 3, w / 6 + 2), 0xff1244b0)
+                c.glow(cabinet.area(light - w / 8, y, 1 + w / 4, h), 0xff213843)
+            }
+        }
+    }
+}
+
+priv fn player(mut c: rend.Canvas, a: cabinet.Round<Car>, camera: i32) {
+    let car = a.game
+    let sway = car.target.to_i32() - car.lane.to_i32()
+    let shake = if a.hurt > 24 { rend.orbit(a.tick.to_i32() * 77, 5).1 } else { 0 }
+    let x = screen(1000, (car.lane.to_i32() - 100) * 298 / 100, camera, 0) + shake
+    let y = 490 + rend.orbit(a.tick.to_i32() * 9, 1).1
+    c.ellipse(cabinet.area(x - 113, y - 13, 226, 26), 0x0d051adb)
+    c.glow(cabinet.area(x - 130, y - 10, 260, 32), 0xbd24ffbd)
+    if cabinet.abs(sway) > 6 || car.skid > 0 {
+        for k in 0..16 {
+            let age = (a.tick.to_i32() + 7 * k.to_i32()) % 16
+            let tire = if k % 2 == 0 { x + 85 } else { x - 85 }
+            let dust = tire - age * sway / 15 + shake + rend.orbit(age * 39, age).1
+            c.glow(cabinet.disc(dust, y + 2 * age, 5 + age), rend.fade(0xecc7ffff, (16 - age).to_u32() * 19))
+        }
+    }
+    let spin = (500 + sway * 2).to_u32()
+    let flash = if a.hurt > 32 { (a.hurt - 32) * 12 } else { 0 }
+    c.sprite(cabinet.area(x - 107, y - 117, 214, 117), rend.Rect { x: 0, y: 0, w: 594, h: 326 }, 0xffffffff, flash, spin)
+    for i in 0..2 {
+        let sign: i32 = if i == 0 { -1 } else { 1 }
+        let lamp = x + sign * 61
+        c.glow(cabinet.area(lamp - 44, y - 74, 88, 51), 0xff194652)
+        if a.flash > 0 {
+            let size = a.flash.to_i32()
+            let pipe = lamp - sign * 10
+            c.glow(cabinet.disc(pipe, y - 10, 2 * size), 0x4deaffec)
+            c.ellipse(cabinet.area(pipe - 6, y - 13, 12, 5 + size), 0xeeffffff)
+        }
+    }
+}
+
+fn landscape(a: cabinet.Round<Car>, mut c: rend.Canvas) {
+    let camera = (a.game.lane.to_i32() - 100) * 156 / 100
+    let turn = bend(a.distance)
+    // The road material reads the two bytes of course distance and one of
+    // camera steering. Its projected lane edges share screen()'s coordinates.
+    let road = (a.distance << 16) | (a.game.lane << 8) | 255
+    c.backdrop(cabinet.area(0, 0, 960, 540), road)
+    shoulder(mut c, a, camera, turn)
+    rivals(mut c, a, camera, turn)
+    player(mut c, a, camera)
+}

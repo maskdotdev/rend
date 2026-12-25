@@ -14,6 +14,7 @@ for (const engine of [chromium, webkit]) {
       if (r.method() !== "GET") writes.push(r.method() + " " + r.url())
     })
     await page.goto(base + "/#build")
+    await page.click("#advancedStudio")
     await page.waitForSelector("#compile:enabled")
     const runs = await page.evaluate(async () => {
       const { game, request } = await import("/common.mjs")

@@ -84,11 +84,19 @@ for (const [browser, width, height, theme] of [
     await p.waitForFunction((first) => document.getElementById("clashTick").textContent !== first, first)
     await grab("live")
     await p.click("#strike")
+    await p.waitForSelector("#fx:visible")
+    await p.locator("#wipe").press("Home")
+    await p.locator("#wipe").press("ArrowRight")
+    await p.waitForSelector("#curtain:visible")
+    await p.locator("#wipe").press("End")
+    assert.equal(await p.isVisible("#curtain"), false)
+    await p.click("#parry")
     await p.waitForSelector("#clashHint:visible")
     await grab("challenge")
     await p.click("#leaveClash")
+    await p.click("#fxClose")
     await p.click("#lighting")
-    const loaded = fetched.length
+    const loaded = fetched.filter((u) => !u.includes("/foxfire") && !u.includes("/driftline")).length
     // Pause on the first controllable tick. Use only the site's controls, not
     // internal game state, to repeat the last second and then change a blow.
     await p.evaluate(() => {
@@ -123,7 +131,11 @@ for (const [browser, width, height, theme] of [
     await p.locator("#glow").press("End")
     await p.click("#fxReset")
     assert.equal(await hash(), saved)
-    assert.equal(fetched.length, loaded, "Sliders refetched a texture, shader or game")
+    assert.equal(
+      fetched.filter((u) => !u.includes("/foxfire") && !u.includes("/driftline")).length,
+      loaded,
+      "Sliders refetched a texture, shader or game",
+    )
     await p.click("#fxClose")
     await p.click("#theme")
     const other = theme === "light" ? "dark" : "light"
@@ -134,8 +146,8 @@ for (const [browser, width, height, theme] of [
       await p.locator("#hue").press(key)
       await grab(other + "-" + key)
     }
-    assert.equal(fetched.filter((u) => u.endsWith(".wasm")).length, 1)
-    assert.equal(fetched.filter((u) => u.endsWith(".frag")).length, 1)
+    assert.equal(fetched.filter((u) => u.endsWith("/clash.wasm")).length, 1)
+    assert.equal(fetched.filter((u) => u.endsWith("/art/stage.frag")).length, 1)
     for (const sky of ["night", "day"]) {
       assert.equal(fetched.filter((u) => u.endsWith("/art/" + sky + ".webp")).length, 1)
       assert(!fetched.some((u) => u.endsWith("/art/" + sky + ".png")), "Redundant background transfer")
@@ -163,7 +175,7 @@ for (const [browser, width, height, theme] of [
       await slow.clock.install({ time: new Date("2026-01-01T12:00:00Z") })
       await slow.clock.pauseAt(new Date("2026-01-01T12:00:02Z"))
       await slow.goto(origin)
-      await slow.waitForSelector("#parry:enabled")
+      await slow.waitForSelector("#strike:enabled")
       for (const ms of [25, 83, 83, 84, 83, 83, 84, 83, 83, 84]) await slow.clock.fastForward(ms)
       const shown = await slow.textContent("#clashTick")
       await slow.locator("#lighting").evaluate((button) => button.click())

@@ -13,7 +13,7 @@
   "name": "rend-site",
   "scripts": {
     "start": "node server.mjs",
-    "test": "node riftfall.test.mjs && node clash.test.mjs && node test.mjs && node developer.test.mjs && node export.test.mjs"
+    "test": "node arcade.test.mjs && node creator.test.mjs && node riftfall.test.mjs && node clash.test.mjs && node test.mjs && node developer.test.mjs && node export.test.mjs"
   },
   "private": true,
   "devDependencies": {

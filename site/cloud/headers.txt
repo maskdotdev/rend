@@ -21,7 +21,9 @@
   Content-Type: text/plain; charset=utf-8
 /scene.blood
   Content-Type: text/plain; charset=utf-8
-/art/stage.frag
-  Content-Type: text/plain; charset=utf-8
 /art/stage.vert
+  Content-Type: text/plain; charset=utf-8
+/art/*.blood
+  Content-Type: text/plain; charset=utf-8
+/art/*.frag
   Content-Type: text/plain; charset=utf-8

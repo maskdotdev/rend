@@ -367,6 +367,13 @@ h1 em {
   image-rendering: pixelated;
   transition: transform 0.25s;
 }
+#frameLink:disabled {
+  opacity: 1;
+  background: url("/riftfall-poster.webp") center / cover;
+}
+#frameLink:disabled #thumbnail {
+  visibility: hidden;
+}
 #frameLink:hover #thumbnail {
   transform: scale(1.15);
 }

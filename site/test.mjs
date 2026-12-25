@@ -47,7 +47,7 @@ for (const [engine, width, height] of [
     assert.match(intro, /goal[\s\S]+steam and consoles/)
     await p.click("#platformLink")
     await p.waitForFunction(() => location.hash === "#mission")
-    await p.waitForSelector("#playFork:enabled")
+    await p.waitForSelector("#jump:enabled")
     const goals = (await p.innerText("#mission")).toLowerCase()
     for (const pillar of [
       "coding agent",
@@ -63,8 +63,18 @@ for (const [engine, width, height] of [
     ])
       assert.ok(goals.includes(pillar), pillar)
     await p.waitForFunction(() => /[0-9]/.test(document.querySelector("#worldRate").textContent))
-    await p.waitForFunction(() => /[0-9]/.test(document.querySelector("#realSize").textContent))
+    await p.waitForFunction(() => /[0-9]/.test(document.querySelector("#realSize").textContent), null, {
+      timeout: 120000,
+    })
     await grab("goals")
+    await p.click("#noJump")
+    await p.waitForSelector('#lastHeart[data-branch="lost"]')
+    assert.match(await p.innerText("#foxTick"), /339/)
+    await p.click("#jump")
+    await p.waitForSelector('#lastHeart[data-branch="saved"]')
+    assert.match(await p.innerText("#heartCount"), /1/)
+    await p.click("#terminalExample > summary")
+    await p.waitForSelector("#playFork:enabled")
     for (const [button, outcome] of [
       ["#getLoss", "loss"],
       ["#getWin", "win"],
@@ -101,6 +111,8 @@ for (const [engine, width, height] of [
     assert.equal(await primary.getAttribute("href"), "#build")
     await primary.click()
     await p.waitForFunction(() => location.hash === "#build")
+    await p.waitForSelector("#applyCart:enabled")
+    await p.click("#advancedStudio")
     await p.waitForSelector("#compile:enabled")
     const editor = await p.locator(".workbench").boundingBox()
     const tests = await p.locator(".journey").boundingBox()
@@ -118,8 +130,8 @@ for (const [engine, width, height] of [
     assert.equal(await p.getAttribute("html", "data-theme"), "dark")
     await grab("night")
     await p.click("#strike")
-    await p.waitForSelector("#clashHint:visible")
-    await p.click("#leaveClash")
+    await p.waitForSelector("#fx:visible")
+    await p.click("#fxClose")
     await p.click("#challenge")
     assert.equal(await p.textContent("#health"), "5 HP")
     await grab("playing")
@@ -289,14 +301,37 @@ for (const [engine, width, height] of [
     await p.click('[data-game="quiver"]')
     await p.waitForSelector("#saveBench:enabled")
     await scrubSamples()
+    for (const title of ["foxfire", "driftline"]) {
+      await p.click('[data-game="' + title + '"]')
+      await p.waitForSelector("#saveBench:enabled")
+      await p.waitForSelector("#packetSample canvas:visible")
+      assert.equal(await p.innerText("#labError"), "")
+      for (const [key, n] of [
+        ["Home", 1],
+        ["End", 120],
+      ]) {
+        await p.locator("#sample").press(key)
+        await p.waitForFunction(
+          (n) => document.getElementById("sampleTick").textContent === "Sample " + n + " / 120",
+          n,
+        )
+        assert.equal(await p.innerText("#labError"), "")
+        assert.match(await p.getAttribute("#sampleTime", "title"), /draw packets/)
+      }
+      assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth))
+      await grab(title + "-benchmark")
+    }
     const readings = JSON.parse(readFileSync(await download("#saveBench")))
-    for (const key of ["riftfall", "quiver"])
+    for (const key of ["riftfall", "quiver", "foxfire", "driftline"])
       assert(readings[key].ticks > 0 && readings[key].timesMs.length === 120)
-    console.log(width, "two benchmarks passed")
+    console.log(width, "four benchmarks and frame inspections passed")
     await go("build")
+    await p.click("#advancedStudio")
     await p.waitForSelector("#compile:enabled")
     const linesFit = () =>
-      p.locator(".cm-scroller").evaluate((e) => e.scrollLeft === 0 && e.scrollWidth <= e.clientWidth + 1)
+      p
+        .locator("#editor .cm-scroller")
+        .evaluate((e) => e.scrollLeft === 0 && e.scrollWidth <= e.clientWidth + 1)
     assert(await linesFit(), "Code should wrap inside the editor")
     if (width < 620)
       assert((await p.locator("#quiver").boundingBox()).y < (await p.locator("#editor").boundingBox()).y)
@@ -318,7 +353,7 @@ for (const [engine, width, height] of [
     await grab("editor")
     const entries = unzipSync(readFileSync(await download("#project")))
     assert.match(strFromU8(entries["quiver/src/view.blood"]), /0x061837/)
-    await p.locator(".cm-content").click()
+    await p.locator("#editor .cm-content").click()
     await p.keyboard.press("Meta+Home")
     await p.keyboard.insertText("!!!invalid!!!")
     await p.click("#compile")

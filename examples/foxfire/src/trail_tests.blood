@@ -1,0 +1,48 @@
+namespace foxfire
+
+test "jumping once at tick 328 saves the last heart" {
+    let a = cabinet.Round { game: Fox.start() }
+    for tick in 1..329 {
+        a.tick = tick.to_u32()
+        if a.hurt > 0 { a.hurt -= 1 }
+        Fox.update(mut a)
+    }
+    assert a.hearts == 1
+    let stay = cabinet.Round { game: a.game, hearts: a.hearts, distance: a.distance }
+    Fox.press(mut a, false)
+    for _ in 0..11 {
+        Fox.update(mut stay)
+        Fox.update(mut a)
+    }
+    assert stay.hearts == 0
+    assert a.hearts == 1
+    assert a.game.height > 440
+}
+
+test "jump strength and two presses affect the real fox" {
+    let g = Fox.start()
+    g.jump(2)
+    assert g.velocity == 154
+    g.jump(2)
+    assert g.velocity == 123
+    g.jump(4)
+    assert g.velocity == 123
+    assert g.jumps == 2
+    let high = Fox.start()
+    high.jump(4)
+    assert high.velocity == 178
+    assert Fox.restore(high.save()) == .Some(high)
+}
+
+test "an old request and a third jump in a checkpoint fail" {
+    let input: [u32; 40] = [0; 40]
+    let output: [u32; 40] = [0; 40]
+    input[0] = 2
+    input[6] = 99
+    assert headless(input,mut output) == 5
+    input[6] = 0
+    assert headless(input,mut output) == 1
+    for i in 0..32 { input[i+8] = output[i] }
+    input[22] = 3
+    assert headless(input,mut output) == 4
+}

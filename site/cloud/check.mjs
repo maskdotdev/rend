@@ -28,6 +28,8 @@ async function verify(name) {
     "Different file contents. Expected " + expected.bytes + " bytes, received " + bytes.length,
   )
   if (name.endsWith(".mjs")) assert.match(res.headers.get("content-type") || "", /javascript/)
+  if (/\.(?:frag|vert|blood)$/.test(name)) assert.match(res.headers.get("content-type") || "", /text\/plain/)
+  if (name.endsWith(".mp3")) assert.match(res.headers.get("content-type") || "", /audio\/mpeg/)
   if (name.endsWith(".wasm")) assert.match(res.headers.get("content-type") || "", /^application\/wasm/)
   if (["Grand-Siege.html", "Quiver.zip", "Quiver.html", "Rend-Studio.zip"].includes(name))
     assert.match(res.headers.get("content-disposition") || "", /attachment/)
@@ -54,7 +56,16 @@ await Promise.all(
 console.log(origin.origin, checked, "matched assets and root,", received, "bytes")
 for (const problem of problems.slice(0, 12)) console.error(problem)
 assert.equal(problems.length, 0)
-for (const n of ["compile", "mac", "trial", "offline", "field.rpk", "server.mjs", "field-source.png"]) {
+for (const n of [
+  "compile",
+  "compile-game",
+  "mac",
+  "trial",
+  "offline",
+  "field.rpk",
+  "server.mjs",
+  "field-source.png",
+]) {
   const response = await fetch(new URL("/" + n, origin))
   assert.equal(response.status, 404, n)
   await response.body?.cancel()

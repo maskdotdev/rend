@@ -21,7 +21,14 @@ const blood = StreamLanguage.define({
     return null
   },
 })
-export function sourceEditor(parent, initial, changed, build) {
+export function sourceEditor(
+  parent,
+  initial,
+  changed,
+  build,
+  file = "src/quiver.blood",
+  focus = "const GOAL",
+) {
   const states = new Map()
   const theme = new Compartment()
   const light = []
@@ -68,7 +75,7 @@ export function sourceEditor(parent, initial, changed, build) {
     }
   }
   const view = new EditorView({ parent })
-  open("src/quiver.blood", initial, "const GOAL")
+  open(file, initial, focus)
   new MutationObserver(() => {
     if (theme.get(view.state) !== palette()) view.dispatch({ effects: theme.reconfigure(palette()) })
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
@@ -81,11 +88,11 @@ export function sourceEditor(parent, initial, changed, build) {
     },
   }
 }
-export function archive(files) {
+export function archive(files, folder = "quiver") {
   return zipSync(
     Object.fromEntries(
       Object.entries(files).map(([name, value]) => [
-        "quiver/" + name,
+        folder + "/" + name,
         typeof value === "string" ? strToU8(value) : value,
       ]),
     ),

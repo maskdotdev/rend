@@ -15,6 +15,7 @@ const copy = {
     <meta property="og:description" content="Edit a game, test 10,000 rounds, replay a loss and command 100,000 fighters. Try the Rend game engine in your browser." />
     <meta name="twitter:card" content="summary_large_image" />`,
     ],
+    ['data-studio="local"', 'data-studio="public"'],
     ["Copy local link", "Copy replay link"],
     [
       /<p>\s*Change Quiver’s code while you play\.[\s\S]*?then release to shoot\.\s*<\/p>/,
@@ -23,10 +24,10 @@ const copy = {
             <div class="kitLinks">
               <a class="kit" href="/Rend-Studio.zip" download>Download Studio ↓ <span>{{kitSize}}</span></a>
               <details id="kitSetup">
-                <summary>Mac &amp; Linux setup</summary>
+                <summary>Setup &amp; Windows options</summary>
                 <p>Use an Apple silicon Mac with macOS 15+ and Xcode Command Line Tools or Linux on x86-64 or arm64. You’ll need Node.js 22.16+ with npm, Git, Bun, Clang with WebAssembly support and <code>wasm-ld</code>.</p>
                 <p>Unzip Studio and open a terminal in the folder. Run <code>./studio --check</code> to find missing tools, then <code>./studio</code> to start. <strong>START HERE.md</strong> includes installation instructions. On Windows, use Studio in your browser.</p>
-                <p>To continue your game, choose <strong>Save code</strong> below and replace <code>examples/quiver</code> in the kit with your saved <code>quiver</code> folder before you start.</p>
+                <p>To keep your edits, choose <strong>Save code</strong> and unzip it. Put the two Blood files in <code>examples/foxfire/src</code> or <code>examples/driftline/src</code> in the kit. For Quiver, replace <code>examples/quiver</code> with the saved folder.</p>
               </details>
             </div>
           </div>`,

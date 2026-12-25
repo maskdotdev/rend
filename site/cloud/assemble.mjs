@@ -4,6 +4,8 @@ import { resolve, join, dirname } from "node:path"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import { publicFiles } from "./sources.mjs"
+import { variant } from "../public/edits.mjs"
+import { cartridges, compileArcade } from "../cartridges.mjs"
 import { cached } from "./cache.mjs"
 import { published } from "./publish-files.mjs"
 process.chdir(fileURLToPath(new URL("../..", import.meta.url)))
@@ -70,6 +72,12 @@ for (const name of [
   "art/stage.vert",
   "art/stage.frag",
   "clash.wasm",
+  "standalone.js",
+  "art/cabinet.blood",
+  ...Object.keys(cartridges).flatMap((name) =>
+    [".wasm", ".frag", ".webp", ".png", ".blood", "-scene.blood"].map((s) => "art/" + name + s),
+  ),
+
   "siege-player.mjs",
   "tape.mjs",
   "loss.rfr",
@@ -95,6 +103,24 @@ for (const name of [
   "Quiver.zip",
 ])
   send(name, await local(name), name === "Quiver.html" ? webHash : null)
+// A kit with user edits starts without compiling the guided public builds.
+// Only this publishing pass needs all four combinations of each game's code.
+await Promise.all(
+  Object.keys(cartridges).map(async (name) => {
+    const base = join(scratch, "art", name)
+    const stock = {
+      rules: readFileSync(base + ".blood", "utf8"),
+      scene: readFileSync(base + "-scene.blood", "utf8"),
+    }
+    for (let i = 1; i < 4; i++) {
+      const path = "art/" + name + "-" + i + ".wasm"
+      const data = process.env.REND_SITE_VERIFIED
+        ? cached(path)
+        : await compileArcade(name, variant(name, stock, i))
+      send(path, data)
+    }
+  }),
+)
 assert(builds[files["source.json"].sha256], "The source has changed. Run variants.mjs again.")
 const stock = JSON.parse(readFileSync(join(scratch, "platforms.json")))
 assert.equal(stock.builds.find((b) => b.target === "macos").sha256, files["Quiver.zip"].sha256)

@@ -6,13 +6,13 @@ Unzip **Rend-Studio.zip** and open a terminal in the extracted folder. If a mini
 ./studio --check
 ```
 
-If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. Replace `examples/quiver` in a fresh copy of this kit with the saved `quiver` folder before starting. Otherwise, start with the included game.
+If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. For Foxfire or Driftline, copy the two saved Blood files into `examples/foxfire/src` or `examples/driftline/src`. For Quiver, replace `examples/quiver` in a fresh copy of this kit with the saved `quiver` folder before starting. Otherwise, start with the included game.
 
 ```sh
 ./studio
 ```
 
-The first start installs the project's npm dependencies, headless Chromium for update testing, and the pinned Blood compiler and packages. Once the terminal prints a link, open [Studio](http://127.0.0.1:4317/#build). Find `RING` in `quiver.blood`, change 13 to 27 and press **Apply changes**. The target should grow. Hold to draw the bow and release to shoot. Press Ctrl+C in the terminal to stop Studio.
+The first start installs the project's npm dependencies, headless Chromium for update testing, and the pinned Blood compiler and packages. Once the terminal prints a link, open [Studio](http://127.0.0.1:4317/#build). Foxfire opens first. Try lowering `GRAVITY` from 7 to 6, choose **Apply changes** and tap to jump. Pick Driftline to edit the race. Both games export to a single HTML file. For the Quiver workshop, choose **Quiver** and find `RING` in `quiver.blood`, change 13 to 27 and press **Apply changes**. The target should grow. Hold to draw the bow and release to shoot. Press Ctrl+C in the terminal to stop Studio.
 
 ## Install missing tools
 

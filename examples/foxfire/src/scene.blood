@@ -1,0 +1,112 @@
+namespace foxfire
+
+priv fn wind(mut c: rend.Canvas, a: cabinet.Round<Fox>, near: bool) {
+    let t = a.tick.to_i32()
+    for k in 0..42 {
+        let i = k.to_i32()
+        let phase = t * (1 + i % 3) + i * 211
+        let speed = if near { 13 } else { 3 }
+        let x = 1030 - (i * 234 + a.distance.to_i32() * speed / 10 + phase / 5) % 1120
+        let y = (phase / 3 + i * 79) % 565 - 8 + rend.orbit(phase * 2, 15).1
+        if near {
+            let s = 3 + i % 6
+            c.sprite(cabinet.area(x, y, s * 2, s * 2), rend.Rect {x: 0, y: 0, w: 20, h: 20}, 0xffffffc0, 0, 500)
+        } else {
+            c.glow(cabinet.disc(x, y, 7), 0xffb32a75)
+            c.ellipse(cabinet.disc(x, y, 1 + i % 2), 0xffeba7bd)
+        }
+    }
+}
+
+priv fn wisps(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
+    let t = a.tick.to_i32()
+    for i in 0..HEDGES {
+        let gap = hedge(i) - a.distance.to_i32()
+        let middle = PAWS + gap
+        if middle < -240 || middle > 1200 { continue }
+        let width = if i % 3 == 1 { 176 } else { 151 }
+        c.sprite(cabinet.area(middle - width / 2, FLOOR - 58, width, 63),
+            rend.Rect { x: 352, y: 0, w: 312, h: 100 }, 0xffffffff)
+        for j in 0..5 {
+            let slot = j.to_u32()
+            let x = PAWS + wispX(gap,slot)
+            let y = FLOOR - rise(slot) + rend.orbit(t * 5 + 41 * j.to_i32(), 4).1
+            if a.game.took(i,slot) {
+                if a.game.last == i * 5 + slot + 1 && a.flash > 0 {
+                    for n in 0..9 {
+                        let (dx, dy) = rend.orbit(n.to_i32() * 40 + t, 4 + (16 - a.flash.to_i32()) * 3)
+                        c.glow(cabinet.disc(x + dx, y + dy, 6), rend.fade(0xffde55ff, a.flash * 66))
+                    }
+                }
+            } else {
+                c.glow(cabinet.disc(x, y, 40), 0xff9c139c)
+                c.ring(cabinet.area(x - 15, y - 28, 30, 44), 0xffd080ff, 1000)
+            }
+        }
+    }
+}
+
+priv fn runner(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
+    let g = a.game
+    let t = a.tick.to_i32()
+    let y = FLOOR - g.height / 10
+    let bob = if g.jumps == 0 { rend.orbit(t * 30,3).1 } else { 0 }
+    let stride = if g.jumps == 0 { (a.tick / 3) % 6 } else if g.velocity >= 0 { 5 } else { 0 }
+    let scarfY = y - 64 + bob
+    c.ellipse(cabinet.area(PAWS - 80, FLOOR - 5, 128, 10), rend.fade(0x14111bfc, 850 - g.height.to_u32() / 4))
+    // Ribbon spans are reconstructed from the saved tick and velocity. A
+    // rewind can redraw the entire tail without keeping a second history.
+    for j in 0..80 {
+        let i = 79 - j.to_i32()
+        let fall = i * g.velocity / 187
+        let dy = rend.orbit(t * 8 - i * 7, i / 5).1 + rend.orbit(t * 4 - i * 11, i / 15).1
+        let x = PAWS + 5 - i * 3
+        let height = scarfY + dy + fall - i / 3
+        let w = 12 - i / 9
+        c.ellipse(cabinet.area(x - w / 2, height, w + 3, w), rend.fade(0xe22818ff, 1000 - i.to_u32() * 7))
+        c.ellipse(cabinet.area(x - 2, height + w / 5, 5, 2), 0xffcd6ea0)
+        if i % 4 == 0 { c.glow(cabinet.disc(x, height, w + 3), 0xff591f85) }
+    }
+    if g.launch > 0 {
+        let r = 36 - g.launch.to_i32() * 2
+        c.ring(cabinet.area(PAWS - r, y + (15 - g.launch.to_i32()) * 6 - 7, 2 * r, r), rend.fade(0xffcb64ff,g.launch * 50),120)
+    }
+    for index in 0..19 {
+        let k = index.to_i32()
+        let age = (t + k * 23) % 28
+        let x = PAWS - 42 - age * (4 + k % 5)
+        let h = y - 5 - age * (4 + k % 4) + age * age / 6
+        c.glow(cabinet.disc(x,h,5 + k % 5), 0xff651996)
+        c.ellipse(cabinet.disc(x,h,1 + k % 2), 0xffcc72db)
+    }
+    let flash = if a.hurt > 38 { (a.hurt - 38) * 42 } else { 0 }
+    c.glow(cabinet.area(PAWS - 126, y - 99, 206, 109), 0xffd19a5a)
+    c.sprite(cabinet.area(PAWS - 139, y - 93 + bob, 194, 93),
+        rend.Rect { x: 350 + (stride % 3) * 220, y: 112 + (stride / 3) * 104, w: 208, h: 100 },
+        0xffffffff, flash)
+}
+
+fn woods(a: cabinet.Round<Fox>, mut c: rend.Canvas) {
+    let d = a.distance.to_i32()
+    let t = a.tick.to_i32()
+    c.backdrop(cabinet.area(-33 + rend.orbit(d / 55, 33).1,-9,1026,560),0xffffffff)
+    wind(mut c, a, false)
+    for j in 0..3 {
+        let x = j.to_i32() * 880 - d % 880
+        let flip: u32 = if (j.to_i32() + d / 880) % 2 == 0 { 0 } else { 1000 }
+        c.sprite(cabinet.area(x, 365, 881, 179), rend.Rect { x: 8, y: 322, w: 1008, h: 190 }, 0xffffffff, 0, flip)
+    }
+    wisps(mut c, a)
+    runner(mut c, a)
+    // Passing boughs and lanterns parallax in front of the skyline.
+    for j in 0..3 {
+        let x = j.to_i32() * 823 - (d / 5 + 6) % 823
+        let y = -30 + rend.orbit(t * 2, 4).1
+        let flipped = (j.to_i32() + (d / 5 + 6) / 823) % 2 == 1
+        let flip: u32 = if flipped { 1000 } else { 0 }
+        let left = if flipped { x - 176 } else { x }
+        c.sprite(cabinet.area(left, y, 314, 221), rend.Rect { x: 0, y: 0, w: 342, h: 242 }, 0xffffffff, 0, flip)
+        c.glow(cabinet.disc(if flipped { left + 253 } else { left + 61 }, y + 139, 88), 0xff922560)
+    }
+    wind(mut c, a, true)
+}

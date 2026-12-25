@@ -1,3 +1,4 @@
+import { cartridge } from "./arcade.mjs"
 import { $, fmt, download, game, paint } from "./common.mjs"
 export async function init() {
   let selected = "riftfall",
@@ -30,20 +31,37 @@ export async function init() {
     const world = players.get(selected)
     if (!world || !info || running) return
     const index = Number(sample.value)
-    const profile = world.startProfile(world.project.policies.indexOf(info.agent))
-    let seed = 1
-    world.reset(seed, profile)
-    for (let tick = 0; tick < index; tick++) {
-      if (world.outcome() !== "running") world.reset(++seed, profile)
-      world.tick(info.inputs[tick])
+    $("sampleFrame").hidden = Boolean(info.packetCounts)
+    $("packetSample").hidden = !info.packetCounts
+    if (info.packetCounts) {
+      if (world.canvas.parentElement !== $("packetSample")) $("packetSample").replaceChildren(world.canvas)
+      const game = world.game
+      game.send(0, 4, 0, false)
+      game.send(0, 13, 1, false)
+      for (let left = index; left > 0; left -= 8) game.send(Math.min(left, 8), 0, 0, false)
+      game.send()
+      if (game.hash !== info.hashes[index - 1]) {
+        $("labError").textContent = "This frame does not match the measured run."
+        return
+      }
+      $("sampleTime").title = game.packets + " draw packets · " + game.hash
+    } else {
+      $("sampleTime").title = ""
+      const profile = world.startProfile(world.project.policies.indexOf(info.agent))
+      let seed = 1
+      world.reset(seed, profile)
+      for (let tick = 0; tick < index; tick++) {
+        if (world.outcome() !== "running") world.reset(++seed, profile)
+        world.tick(info.inputs[tick])
+      }
+      if (index === info.inputs.length && world.codec.worldHash(world.s) !== info.finalHash) {
+        $("labError").textContent = "The replay does not match the measured run."
+        return
+      }
+      const canvas = $("sampleFrame")
+      if (canvas.width !== info.resolution[0]) [canvas.width, canvas.height] = info.resolution
+      paint(canvas, world)
     }
-    if (index === info.inputs.length && world.codec.worldHash(world.s) !== info.finalHash) {
-      $("labError").textContent = "The replay does not match the measured run."
-      return
-    }
-    const canvas = $("sampleFrame")
-    if (canvas.width !== info.resolution[0]) [canvas.width, canvas.height] = info.resolution
-    paint(canvas, world)
     $("sampleTick").textContent = "Sample " + index + " / 120"
     $("sampleTime").textContent = info.timesMs[index - 1]
       ? fmt(info.timesMs[index - 1], 3) + " ms"
@@ -112,13 +130,28 @@ export async function init() {
     $("measure").disabled = Boolean(running)
     const size = (n) => (n ? fmt(n / 1024, 1) + " KiB" : "None")
     const ms = (n) => (n === 0 ? "Below timer resolution" : fmt(n, 3) + " ms")
+    const packets = selected === "foxfire" || selected === "driftline"
+    if (packets)
+      $("samples").textContent = $("samples").textContent.replace("ms per draw", "ms to build draw list")
+    $("plot").setAttribute(
+      "aria-label",
+      packets ? "CPU time to build a draw list at each tick" : "Time per offscreen draw at each tick",
+    )
     const numbers = [
       ["Wasm module", info ? size(info.moduleBytes) : "—"],
       ["Packed artwork", info ? size(info.packedArtBytes) : "—"],
-      ["Wasm memory", info ? fmt(info.memoryBytes / 1048576, 2) + " MiB" : "—"],
-      ["Frame size", selected === "riftfall" ? "960 × 540" : "320 × 180"],
-      ["Median draw time", info ? ms((sorted[59] + sorted[60]) / 2) : "—"],
-      ["Draw time, 95th percentile", info ? ms(sorted[113]) : "—"],
+      packets
+        ? ["Most draws in one frame", info ? fmt(Math.max(...info.packetCounts)) : "—"]
+        : ["Wasm memory", info ? fmt(info.memoryBytes / 1048576, 2) + " MiB" : "—"],
+      ["Frame size", selected === "quiver" ? "320 × 180" : "960 × 540"],
+      [
+        packets ? "Median draw list time" : "Median draw time",
+        info ? ms((sorted[59] + sorted[60]) / 2) : "—",
+      ],
+      [
+        packets ? "Draw list time, 95th percentile" : "Draw time, 95th percentile",
+        info ? ms(sorted[113]) : "—",
+      ],
     ]
     $("numbers").innerHTML = numbers
       .map(([label, value]) => "<div><dt>" + label + "</dt><dd>" + value + "</dd></div>")
@@ -138,7 +171,20 @@ export async function init() {
       worker.terminate()
       try {
         if (info.error) throw Error(info.error)
-        if (!players.has(selected)) players.set(selected, await game(selected))
+        if (!players.has(selected)) {
+          if (info.packetCounts) {
+            const canvas = document.createElement("canvas")
+            canvas.width = 960
+            canvas.height = 540
+            canvas.setAttribute("aria-label", selected + " at the selected sample")
+            const compiled = await cartridge(canvas, selected)
+            canvas.addEventListener("webglcontextrestored", async () => {
+              await compiled.prepare()
+              inspect()
+            })
+            players.set(selected, { game: compiled, canvas })
+          } else players.set(selected, await game(selected))
+        }
         results.set(selected, info)
         if (selected === "riftfall") {
           $("worldRate").textContent = fmt((info.ticks * 1000) / info.elapsedMs)

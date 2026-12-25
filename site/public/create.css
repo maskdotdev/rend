@@ -1,0 +1,358 @@
+#workshop[hidden],
+#gameStudio[hidden],
+#cartBench [hidden] {
+  display: none !important;
+}
+.studioPick,
+.editActions,
+#cartFiles,
+.cartInputs,
+.cartEnd,
+.cartDownloads {
+  display: flex;
+  align-items: center;
+  gap: clamp(12px, 1.4vw, 27px);
+}
+.studioPick button {
+  font-weight: 820;
+  font-size: clamp(14px, 1.03vw, 19px);
+  border-bottom: 2px solid transparent;
+  padding: 10px 0;
+  white-space: nowrap;
+}
+.studioPick button span {
+  font-weight: 650;
+  color: var(--soft);
+}
+.studioPick button[aria-pressed="true"] {
+  border-color: var(--ruby);
+}
+.studioPick button:hover,
+#moreStudio:hover,
+#runCartTest:hover,
+.cartInputs button:not(.btn):hover {
+  color: var(--ruby);
+}
+#workshop > .kicker {
+  margin: 18px 0 0;
+}
+#studioLead {
+  width: 46%;
+}
+#build .lead #tweakIntro {
+  width: auto;
+}
+#cartBench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+  border: 1px solid var(--border);
+  background: var(--panel);
+}
+.editPane,
+.cartPreview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.editPane {
+  border-right: 1px solid var(--border);
+}
+#cartFiles {
+  gap: 0;
+  height: 44px;
+}
+#cartFiles button {
+  height: 100%;
+  padding: 0 17px;
+  border-top: 3px solid transparent;
+  font: 13px var(--mono);
+  color: var(--soft);
+}
+#cartFiles button[aria-pressed="true"] {
+  border-top-color: var(--ruby);
+  background: var(--page);
+  color: var(--text);
+}
+#cartEditor {
+  position: relative;
+  min-height: 254px;
+  flex: 1;
+  overflow: hidden;
+}
+#cartEditor .cm-editor {
+  position: absolute;
+  inset: 0;
+  font-size: clamp(13px, 1vw, 16px);
+  background: var(--page);
+  color: var(--text);
+}
+#cartEditor .cm-scroller {
+  font-family: var(--mono);
+  line-height: 1.7;
+}
+#cartEditor .cm-gutters {
+  background: var(--page);
+  border-right: 1px solid var(--border);
+  color: var(--soft);
+}
+#cartEditor .cm-activeLine,
+#cartEditor .cm-activeLineGutter {
+  background: color-mix(in srgb, var(--ruby) 8%, transparent);
+}
+#cartEditor .cm-focused {
+  outline: 0;
+}
+#cartEditor .cm-cursor {
+  border-color: var(--text);
+}
+.editActions,
+.cartInputs {
+  padding: 12px 18px;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 800;
+  min-height: 65px;
+}
+#buildFlag {
+  color: var(--soft);
+  font-size: 12px;
+}
+#gameStudio .btn {
+  min-height: 42px;
+  padding: 10px 19px;
+  font-size: 14px;
+}
+.cartPreview .instrument {
+  height: 44px;
+  padding: 0 15px;
+  justify-content: space-between;
+  color: var(--text);
+  background: transparent;
+}
+#cartStage {
+  background: #15101a;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+}
+#cartStage canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline-offset: -4px;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+#cartStage canvas:focus-visible {
+  outline: 3px solid white;
+}
+.cartInputs {
+  flex: 1;
+  gap: 7px;
+}
+.cartInputs button {
+  white-space: nowrap;
+  padding: 10px 4px;
+}
+.cartEnd {
+  justify-content: space-between;
+  gap: 24px;
+  padding: 20px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 14px;
+}
+#cartReport,
+#cartNotice {
+  display: block;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--soft);
+  margin-top: 6px;
+}
+#cartNotice:empty,
+#cartError:empty {
+  display: none;
+}
+#cartError {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.cartDownloads {
+  flex-shrink: 0;
+  font-weight: 790;
+}
+#moreStudio {
+  display: inline-block;
+  margin-top: 18px;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.45;
+}
+#build #gameStudio .presets button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--page);
+}
+#gameStudio .presets {
+  flex-wrap: wrap;
+}
+#build button:disabled {
+  cursor: default;
+}
+@media (max-width: 1020px) {
+  .cartInputs {
+    font-size: 13px;
+    padding-inline: 8px;
+    gap: 3px;
+  }
+  #gameStudio .cartInputs .btn {
+    padding-inline: 11px;
+  }
+}
+@media (max-width: 850px) {
+  #build > .wrap > .kicker {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 11px;
+  }
+  .studioPick {
+    gap: 20px;
+  }
+  .studioPick button {
+    font-size: 14px;
+  }
+  #studioLead {
+    width: 100%;
+  }
+  #cartBench {
+    grid-template-columns: 1fr;
+  }
+  .cartPreview {
+    grid-row: 1;
+    border-bottom: 1px solid var(--border);
+  }
+  .editPane {
+    border-right: none;
+  }
+  .cartEnd {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 15px;
+  }
+  .cartDownloads {
+    width: 100%;
+    justify-content: space-between;
+  }
+  #cartEditor {
+    min-height: 237px;
+  }
+  .cartPreview .instrument,
+  #cartFiles {
+    height: 39px;
+  }
+  #cartFiles button {
+    font-size: 12px;
+  }
+  .editActions,
+  .cartInputs {
+    padding-block: 8px;
+    min-height: 54px;
+  }
+  .cartInputs {
+    padding-inline: 13px;
+  }
+  #workshop > .kicker {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}
+@media (max-width: 520px) {
+  .studioPick {
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .studioPick button,
+  .cartInputs {
+    font-size: 13px;
+  }
+  #gameStudio .btn {
+    font-size: 13px;
+    padding: 10px 14px;
+    min-height: 39px;
+  }
+  #buildFlag {
+    font-size: 10px;
+  }
+  .editActions {
+    padding-inline: 12px;
+  }
+  #gameStudio .presets {
+    gap: 6px;
+  }
+  #gameStudio .presets > span,
+  .studioPick button span {
+    display: none;
+  }
+  #gameStudio .presets button {
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+  .cartInputs {
+    padding-inline: 7px;
+    font-size: 12px;
+  }
+  .cartInputs button {
+    padding: 8px 3px;
+  }
+  #gameStudio .cartInputs .btn {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 365px) {
+  .cartInputs {
+    flex-wrap: wrap;
+    justify-content: space-around;
+  }
+  .cartPreview .instrument {
+    font-size: 10px;
+  }
+}
+#cartEditor {
+  contain: strict;
+}
+#cartEditor .cm-editor {
+  position: absolute !important;
+  height: 100%;
+}
+#cartEditor .cm-scroller {
+  overflow: auto;
+}
+#cartStage canvas {
+  height: auto;
+}
+#packetSample canvas {
+  display: block;
+  aspect-ratio: 16/9;
+  width: 100%;
+  height: auto;
+}
+#sampleFrame[hidden],
+#packetSample[hidden] {
+  display: none !important;
+}
+#lab .chart > .kicker:has(#labGame) {
+  gap: 9px;
+  flex-wrap: wrap;
+}
+#labGame button {
+  padding-inline: clamp(10px, 1.2vw, 20px);
+}
+@media (max-width: 560px) {
+  #labGame {
+    width: 100%;
+  }
+  #labGame button {
+    padding: 10px 5px;
+    font-size: 12px;
+    flex: 1;
+  }
+}

@@ -88,13 +88,19 @@ function describe(output) {
     $("shaderUI").dataset.state = done ? "done" : paused ? "paused" : "live"
     $("clashHint").hidden = !playing && !done
     $("leaveClash").hidden = !playing && !done
-    $("strike").setAttribute("aria-label", playing ? "Parry at the sword" : "Play Clash at the sword strike")
-    $("strike").title = playing ? "Parry" : "Play Clash"
+    const host = playing || done ? document.querySelector(".sceneBar") : $("knobs")
+    if ($("parry").parentNode !== host)
+      host.insertBefore($("parry"), playing || done ? $("leaveClash") : host.querySelector(".row"))
+    $("strike").setAttribute(
+      "aria-label",
+      playing ? "Parry at the sword" : done ? "Restart timing test" : "Inspect the sword strike",
+    )
+    $("strike").title = playing ? "Parry" : done ? "Try again" : "Inspect the sword strike"
     set(
       "clashState",
-      playing || done ? "Clash · " + output[score] + "/5" : paused ? "Rend paused" : "Live in Rend",
+      playing || done ? "Timing · " + output[score] + "/5" : paused ? "Rend · paused" : "Live in Rend",
     )
-    set("parry", done ? "Play again" : playing ? "Parry" : "▶ Play Clash")
+    set("parry", done ? "Play again" : playing ? "Parry" : "Try the timing test")
     set(
       "clashHint",
       done
@@ -161,6 +167,7 @@ function motion() {
 }
 function unavailable(error) {
   ready = false
+  compare()
   motion()
   layer.hidden = sword.hidden = $("clashHint").hidden = $("parry").hidden = $("leaveClash").hidden = true
   $("knobs").disabled = true
@@ -169,7 +176,10 @@ function unavailable(error) {
   $("shaderUI").dataset.state = "static"
   set("clashState", "Illustration")
   set("clashTick", "Offline")
-  set("gpuStatus", "Static illustration. Clash needs WebGL 2 and WebAssembly. " + (error?.message ?? ""))
+  set(
+    "gpuStatus",
+    "Static illustration. Live effects need WebGL 2 and WebAssembly. " + (error?.message ?? ""),
+  )
 }
 async function prepare() {
   const id = ++revision
@@ -198,6 +208,7 @@ async function prepare() {
     scene.commit()
     game = player
     ready = true
+    compare()
     if (checkpoint[4]) send(0, 3)
     send()
     layer.hidden = sword.hidden = $("parry").hidden = false
@@ -228,8 +239,17 @@ reduced.onchange = () => {
   motion()
 }
 
+function compare() {
+  const value = Number($("wipe").value)
+  $("wipe").nextElementSibling.value = value + "%"
+  const extent = $("fx").hidden ? 100 : value
+  art.style.setProperty("--wipe", (extent === 100 ? 110 : extent === 0 ? -10 : extent) + "%")
+  $("curtain").hidden = extent === 100 || extent === 0 || !ready
+}
+$("wipe").oninput = compare
 function panel(open) {
   $("fx").hidden = !open
+  compare()
   $("lighting").setAttribute("aria-expanded", open)
   if (ready && open) send()
 }
@@ -239,7 +259,7 @@ $("fxClose").onclick = () => {
   $("lighting").focus({ preventScroll: true })
 }
 document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest("#shaderUI")) panel(false)
+  if (!e.target.closest("#shaderUI,#strike") && !$("fx").hidden) panel(false)
 })
 function press() {
   if (!ready) return
@@ -253,7 +273,7 @@ $("leaveClash").onclick = () => {
   paused = reduced.matches
   send(0, 4)
   motion()
-  $("parry").focus({ preventScroll: true })
+  $("lighting").focus({ preventScroll: true })
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -282,7 +302,7 @@ function contact(op, e) {
   )
 }
 sword.onpointerdown = (e) => {
-  if (!ready || e.button !== 0 || pointer !== undefined) return
+  if (!ready || checkpoint[mode] === 0 || e.button !== 0 || pointer !== undefined) return
   pointer = e.pointerId
   sword.setPointerCapture(pointer)
   contact(1, e)
@@ -301,6 +321,7 @@ sword.onlostpointercapture = sword.onpointercancel = (e) => {
   if (ready) send(0, 3)
 }
 sword.onclick = (e) => {
+  if (!checkpoint[mode]) return panel($("fx").hidden)
   if (!e.detail) press()
 }
 $("freeze").onclick = () => {
@@ -332,6 +353,8 @@ function tune() {
 }
 for (const name of tuning) $(name).oninput = tune
 $("fxReset").onclick = () => {
+  $("wipe").value = "100"
+  compare()
   for (const name of tuning) $(name).value = $(name).defaultValue
   tune()
 }

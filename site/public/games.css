@@ -1,0 +1,437 @@
+#games {
+  padding: clamp(32px, 4.65vw, 83px) 0 clamp(38px, 4.85vw, 92px);
+  scroll-margin-top: var(--header);
+}
+#games .kicker {
+  margin: 0 0 clamp(20px, 2.1vw, 36px);
+}
+#previewMotion {
+  font: 600 13px var(--mono);
+  color: var(--soft);
+  min-height: 36px;
+}
+#previewMotion:hover {
+  color: var(--ruby);
+}
+#games h2 {
+  font: 400 clamp(45px, 6.4vw, 116px)/1.08 var(--display);
+  text-transform: uppercase;
+  letter-spacing: -0.035em;
+}
+#games h2 em {
+  font-style: normal;
+  color: var(--ruby);
+  display: inline-block;
+  transform: skewX(-8deg);
+}
+.gamesHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 3%;
+  align-items: flex-end;
+  margin-bottom: clamp(22px, 2.65vw, 46px);
+}
+.gamesHead p {
+  max-width: 34%;
+  font-size: clamp(15px, 1.24vw, 22px);
+  line-height: 1.56;
+  text-wrap: pretty;
+  letter-spacing: -0.02em;
+}
+.carts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: clamp(20px, 2.1vw, 42px);
+}
+.gameCard {
+  min-width: 0;
+  display: block;
+}
+.gameCard:hover {
+  text-decoration: none;
+}
+.gameCard figure {
+  position: relative;
+  margin: 0;
+  aspect-ratio: 16/9;
+  overflow: hidden;
+  isolation: isolate;
+  background: var(--panel);
+}
+.gameCard figure::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  background: center/cover var(--scene);
+  z-index: -1;
+}
+.gameCard canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.gameCard canvas[hidden] {
+  display: none;
+}
+.gameCard small {
+  position: absolute;
+  top: 15px;
+  left: 15px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: #fff;
+  background: #100e17d6;
+  font: clamp(10px, 0.8vw, 14px) var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 7px 11px;
+}
+.gameCard small::before {
+  content: "";
+  height: 6px;
+  width: 6px;
+  background: #aca7a7;
+  border-radius: 50%;
+}
+#games:has(#previewMotion[aria-pressed="true"]) .gameCard[data-loaded] small::before {
+  background: #49efae;
+  box-shadow: 0 0 10px #49efae91;
+}
+.gameCard[data-cartridge="foxfire"] {
+  --scene: url(/art/foxfire.webp);
+}
+.gameCard[data-cartridge="driftline"] {
+  --scene: url(/art/driftline.webp);
+}
+.gameCard figure::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 16%;
+  background: linear-gradient(90deg, transparent, #ff1f3c99 97%, #fff 97%);
+  transform: skew(-20deg) translateX(-800%);
+  pointer-events: none;
+}
+.gameRow {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding-top: clamp(14px, 1.7vw, 30px);
+}
+.gameRow h3 {
+  font: 400 clamp(34px, 3.58vw, 64px)/1.1 var(--display);
+  letter-spacing: -0.025em;
+  text-transform: uppercase;
+}
+.gameRow p {
+  font-size: clamp(14px, 1.08vw, 19px);
+  color: var(--soft);
+  margin-top: 7px;
+  line-height: 1.45;
+  letter-spacing: -0.015em;
+}
+.gameRow b {
+  display: flex;
+  gap: 0.63em;
+  align-items: center;
+  background: var(--text);
+  color: var(--page);
+  padding: 1em 1.98em;
+  font-size: clamp(14px, 1.12vw, 20px);
+  font-weight: 850;
+  clip-path: polygon(13% 0, 100% 0, 87% 100%, 0 100%);
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+.gameRow b::before {
+  content: "";
+  border: solid transparent;
+  border-width: 0.38em 0 0.38em 0.62em;
+  border-left-color: currentColor;
+}
+.gameCard:hover b,
+.gameCard:focus-visible b {
+  background: #e71e36;
+  color: #fff;
+}
+@keyframes rendPlay {
+  to {
+    transform: skew(-20deg) translateX(200%);
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .gameCard:hover figure::after,
+  .gameCard:focus-visible figure::after {
+    animation: rendPlay 0.55s cubic-bezier(0.27, 0.6, 0.33, 0.95);
+  }
+}
+#seeGames {
+  min-height: 40px;
+  min-width: 111px;
+  padding-inline: 15px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  color: var(--page);
+  background: var(--text);
+  font-size: 14px;
+  font-weight: 800;
+}
+#seeGames:hover {
+  color: white;
+  background: #de1732;
+  text-decoration: none;
+}
+#shaderUI:has(#leaveClash:not([hidden])) #seeGames,
+#shaderUI:has(#leaveClash[hidden]) .sceneBar #parry {
+  display: none;
+}
+#fx #parry {
+  width: 100%;
+  height: 36px;
+  margin-top: 12px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13px;
+}
+#fx #parry:hover {
+  background: var(--text);
+  color: var(--page);
+}
+#renderLayer {
+  clip-path: polygon(0 0, calc(var(--wipe, 112%) + 8%) 0, calc(var(--wipe, 112%) - 8%) 100%, 0 100%);
+}
+#curtain {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(
+    calc(var(--wipe) + 8%) 0,
+    calc(var(--wipe) + 8% + 2px) 0,
+    calc(var(--wipe) - 8% + 2px) 100%,
+    calc(var(--wipe) - 8%) 100%
+  );
+  background: #fff;
+  filter: drop-shadow(0 0 4px #ff2841);
+  pointer-events: none;
+}
+#curtain[hidden],
+.playing #curtain {
+  display: none;
+}
+@media (max-width: 850px) {
+  .gamesHead {
+    flex-direction: column;
+    gap: 15px;
+    align-items: flex-start;
+  }
+  .gamesHead p {
+    max-width: 520px;
+  }
+  .carts {
+    grid-template-columns: 1fr;
+    gap: 33px;
+  }
+  .gameCard small {
+    top: 10px;
+    left: 10px;
+    padding: 6px 9px;
+    font-size: 10px;
+  }
+  .gameRow b {
+    padding: 0.9em 1.6em;
+  }
+  .gameRow p {
+    font-size: 13px;
+  }
+  #seeGames {
+    padding-inline: 8px;
+    flex: 1;
+    min-width: 87px;
+    font-size: 13px;
+  }
+  #fx #parry {
+    height: 34px;
+    margin-top: 8px;
+  }
+}
+@media (max-width: 480px) {
+  #games h2 {
+    font-size: 11vw;
+  }
+  #games .kicker {
+    margin-bottom: 14px;
+  }
+  #previewMotion {
+    font-size: 11px;
+  }
+  #games .kicker .tag {
+    font-size: 11px;
+  }
+}
+#terminalExample {
+  margin: 18px 0 0;
+  border-top: 1px solid var(--border);
+  padding: 15px 0;
+}
+#terminalExample > summary {
+  font-weight: 780;
+  width: fit-content;
+  cursor: pointer;
+}
+#terminalExample .agentExample {
+  max-width: 820px;
+  margin: 18px auto 0;
+}
+.forkScreen {
+  position: relative;
+  margin: 14px 0 10px;
+  background: #15121a;
+}
+#foxBranch {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.forkScreen span {
+  position: absolute;
+  top: 12px;
+  background: #0c0a14d9;
+  color: white;
+  font: 12px/1.4 var(--mono);
+  text-transform: uppercase;
+  padding: 5px 10px;
+}
+#foxTick {
+  left: 12px;
+}
+#heartCount {
+  right: 12px;
+}
+#heartCount:before {
+  content: "";
+  display: inline-block;
+  height: 0.91em;
+  width: 0.54em;
+  transform: skew(-19deg);
+  background: #ff3945;
+  margin-right: 0.6em;
+}
+#heartCount.lost:before {
+  background: #999;
+}
+.forkActions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.forkActions button {
+  padding: 12px 5px;
+  font-size: 14px;
+  font-weight: 810;
+  background: var(--page);
+  color: var(--text);
+}
+.forkActions button[aria-pressed="true"],
+.forkActions button:hover {
+  background: var(--text);
+  color: var(--page);
+}
+#jump:not([aria-pressed]) {
+  background: #de1932;
+  color: white;
+}
+#forkText {
+  margin-top: 13px;
+  font-size: clamp(14px, 1.02vw, 18px);
+  line-height: 1.55;
+}
+#viewBranch:not([hidden]) {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 14px;
+  font-weight: 800;
+}
+@media (max-width: 520px) {
+  .forkActions button {
+    font-size: 12px;
+  }
+  .forkScreen span {
+    font-size: 10px;
+    top: 7px;
+  }
+  #foxTick {
+    left: 7px;
+  }
+  #heartCount {
+    right: 7px;
+  }
+}
+
+#shaderUI #lighting {
+  width: auto;
+  padding-inline: 9px;
+  gap: 8px;
+  display: inline-flex;
+  align-items: center;
+  text-transform: none;
+  font:
+    800 14px Manrope,
+    sans-serif;
+  letter-spacing: 0;
+}
+#strike span {
+  position: absolute;
+  white-space: nowrap;
+  top: 75%;
+  left: 50%;
+  transform: translate(-50%, 8px);
+  background: #19131bd9;
+  color: #fff;
+  padding: 7px 11px;
+  font: 12px var(--mono);
+  opacity: 0;
+  transition:
+    opacity 0.16s,
+    transform 0.2s;
+}
+#strike:hover span,
+#strike:focus-visible span {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+#play:has(#leaveClash:not([hidden])) #strike span {
+  visibility: hidden;
+}
+@media (max-width: 850px) {
+  #shaderUI #lighting {
+    gap: 5px;
+    font-size: 12px;
+    padding-inline: 6px;
+  }
+  #shaderUI #lighting svg {
+    width: 16px;
+  }
+  #seeGames {
+    font-size: 12px;
+  }
+}
+@media (max-width: 385px) {
+  #shaderUI #lighting svg {
+    display: none;
+  }
+  #shaderUI #lighting {
+    font-size: 11px;
+    padding-inline: 2px;
+  }
+  #seeGames {
+    min-width: 0;
+    padding: 0 6px;
+  }
+  #shaderUI .sceneBar {
+    padding-left: 7px;
+    gap: 3px;
+  }
+}

@@ -1,3 +1,4 @@
+import { arcadeAssets, compileArcade } from "./cartridges.mjs"
 import { hostedRiftfall } from "./hosted.mjs"
 import { forkExample } from "./fork.mjs"
 import { packages, trial } from "./delivery.mjs"
@@ -28,6 +29,7 @@ const value = (url, bytes) => allowed.set(url, () => bytes)
 const json = (url, data) => value(url, JSON.stringify(data))
 const media = {
   ".mjs": "text/javascript",
+  ".mp3": "audio/mpeg",
   ".js": "text/javascript",
   ".png": "image/png",
   ".blood": "text/plain; charset=utf-8",
@@ -57,6 +59,7 @@ json("/tools.json", {
   compiler: execFileSync("./rend", ["blood", "--version"], { encoding: "utf8" }).trim(),
   mac,
 })
+await arcadeAssets(file, value)
 const clashDir = mkdtempSync(join(output, "clash-"))
 try {
   const module = join(clashDir, "clash.wasm")
@@ -308,7 +311,7 @@ createServer(async (req, res) => {
   }
   if (
     req.method !== "POST" ||
-    !["/compare", "/compile", "/offline", "/mac", "/trial", "/diagnose"].includes(path)
+    !["/compare", "/compile-game", "/compile", "/offline", "/mac", "/trial", "/diagnose"].includes(path)
   )
     return end(404, "Not found")
   if (
@@ -339,6 +342,8 @@ createServer(async (req, res) => {
       const { bytes: revision } = await compile(body, "web")
       return end(200, JSON.stringify(await trial(games.quiver, base, revision)), "application/json")
     }
+    if (path === "/compile-game")
+      return end(200, await compileArcade(body.name, body.files), "application/wasm")
     if (path === "/compile") return end(200, (await compile(body)).bytes, "application/wasm")
     const abort = new AbortController()
     res.on("close", () => abort.abort())

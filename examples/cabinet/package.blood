@@ -1,0 +1,1 @@
+Package { name: "cabinet", caps: [], deps: [Dep { name: "rend" }] }

@@ -1,0 +1,222 @@
+// Exercise the shipped games, including the host that records, forks and
+// verifies real input histories. No local compiler required for this test.
+import assert from "node:assert/strict"
+import { mkdirSync, mkdtempSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { chromium, webkit } from "playwright"
+import { createGame, INPUT_WORDS, frameHash } from "../platform/web/game.mjs"
+
+process.chdir(fileURLToPath(new URL("../", import.meta.url)))
+const origin = process.env.REND_SITE_URL || "http://127.0.0.1:" + (process.env.PORT || 4317)
+mkdirSync(".rend/site", { recursive: true })
+const out = mkdtempSync(".rend/site/arcade-proof-")
+console.log(out)
+const names = ["foxfire", "driftline"]
+for (const name of names) {
+  const bytes = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
+  const game = await createGame(bytes)
+  assert(game.canStep)
+  let frames = 0,
+    peak = 0
+  for (let bot = 0; bot <= 1; bot++) {
+    const input = new Uint32Array(INPUT_WORDS)
+    let checkpoint, mark
+    for (let n = 0; n < 3000; n++) {
+      input.set([2, n ? 1 : 0, n ? 0 : 13, bot, 0, 0, input[9], 0])
+      const headless = game.step(input).slice()
+      const drawn = game.frame(input)
+      headless[32] = drawn[32]
+      assert.deepEqual(drawn.subarray(0, 40), headless)
+      assert(drawn[32] > 0 && drawn[32] <= 1024)
+      if (n === 240) {
+        checkpoint = input.slice()
+        mark = frameHash(drawn)
+      }
+      peak = Math.max(peak, drawn[32])
+      input.set(drawn.subarray(0, 32), 8)
+      frames++
+      if (drawn[3]) break
+    }
+    assert.equal(input[11], bot ? 2 : 1)
+    assert.equal(input[12], bot ? 3 : 0)
+    if (bot) assert.equal(input[10], name === "foxfire" ? 90 : 33)
+    assert.equal(frameHash(game.frame(checkpoint)), mark)
+    input[6] = 99999
+    assert.throws(() => game.step(input), /stale input/)
+    input[6] = input[9]
+    input[2] = 12
+    input[3] = 5
+    assert.throws(() => game.frame(input), /invalid request/)
+    input[2] = 0
+    input[39] = 1
+    assert.throws(() => game.step(input), /invalid checkpoint/)
+  }
+  game.destroy()
+  console.log(
+    name,
+    bytes.byteLength,
+    "bytes,",
+    frames,
+    "matching steps and frames, peak",
+    peak,
+    "draws, both outcomes, seeks and refusals passed",
+  )
+}
+
+for (const [browser, width, height] of [
+  [chromium, 1440, 900],
+  [webkit, 390, 844],
+]) {
+  const b = await browser.launch()
+  const touch = width < 600
+  try {
+    const p = await b.newPage({
+      viewport: { width, height },
+      hasTouch: touch,
+      isMobile: touch,
+      colorScheme: touch ? "light" : "dark",
+      reducedMotion: "reduce",
+    })
+    p.setDefaultTimeout(18000)
+    const errors = []
+    p.on("pageerror", (error) => errors.push(error.message))
+    const snap = async (label) => p.screenshot({ path: out + "/" + width + "-" + label + ".png" })
+    const wait = async (mode) => p.waitForSelector('[data-mode="' + mode + '"]')
+    const numbers = () =>
+      p
+        .locator("#game")
+        .evaluate((e) =>
+          Object.fromEntries(Object.entries(e.dataset).map(([k, v]) => [k, k === "hash" ? v : Number(v)])),
+        )
+    const tick = async (n) =>
+      p.waitForFunction((n) => Number(document.querySelector("#game").dataset.tick) >= n, n)
+    await p.goto(origin + "/#games")
+    await p.waitForSelector("[data-cartridge=foxfire][data-loaded=true]")
+    assert.equal(await p.getAttribute("#previewMotion", "aria-pressed"), "false")
+    const first = await p.innerText("[data-cartridge=foxfire] small")
+    await snap("games")
+    await p.click("#previewMotion")
+    await p.waitForFunction(
+      (first) =>
+        document.querySelector("[data-cartridge=foxfire] small").textContent.split(" / ")[1] !==
+        first.split(" / ")[1],
+      first,
+    )
+    await p.click("#previewMotion")
+    for (const name of names) {
+      const fox = name === "foxfire"
+      if (!fox) await p.goto(origin + "/#games")
+      const card = p.locator("[data-cartridge=" + name + "]")
+      await card.scrollIntoViewIfNeeded()
+      await p.waitForSelector("[data-cartridge=" + name + "][data-loaded=true]")
+      await card.click()
+      await wait("ready")
+      assert.equal(await p.textContent("h1"), fox ? "Foxfire" : "Driftline")
+      assert(await p.evaluate(() => document.body.scrollWidth <= innerWidth))
+      await p.evaluate(() => document.fonts.ready)
+      await snap(name + "-ready")
+      // Open, pause and leave the actual player in landscape and the
+      // portrait touch fallback. The three actions must remain reachable.
+      await p.click("#expand")
+      await p.waitForSelector('#expand[aria-label="Exit full screen"]')
+      await p.click("#pilotStart")
+      await tick(4)
+      assert.match(await p.innerText("#watching"), fox ? /jump/i : /steer/i)
+      if (!fox) {
+        const speed = await p.locator("#speed").boundingBox()
+        const pause = await p.locator("#widePause").boundingBox()
+        assert(
+          touch ? speed.x >= pause.x + pause.width : speed.y + speed.height <= pause.y,
+          "Pause must leave the speedometer clear",
+        )
+      }
+      await p.click("#widePause")
+      await wait("paused")
+      const pausedAt = (await numbers()).tick
+      await p.click("#wideRewind")
+      assert.equal((await numbers()).tick, Math.max(0, pausedAt - 120))
+      await p.click("#expand")
+      await p.waitForSelector('#expand[aria-label="Full screen"]')
+      await p.reload()
+      await wait("ready")
+      if (touch) {
+        await p.tap("#start")
+        await p.tap(fox ? "#right" : "#left")
+        if (fox) await p.tap("#right")
+      } else {
+        await p.click("#start")
+        await p.keyboard.press(fox ? "Space" : "ArrowLeft")
+      }
+      await wait("playing")
+      await tick(5)
+      assert.equal((await numbers()).agent, 0)
+      await p.click("#toggle")
+      await wait("paused")
+      const before = await numbers()
+      await p.click("#engine summary")
+      await p.click("#step")
+      assert.equal((await numbers()).tick, before.tick + 1)
+      await p.locator("#setting").press("End")
+      assert.equal((await numbers()).setting, 4)
+      await p.locator("#setting").press("ArrowLeft")
+      await p.locator("#setting").press("ArrowLeft")
+      assert.equal((await numbers()).setting, 2)
+      await p.click("#sound")
+      await p.waitForSelector("#sound[aria-pressed=true]")
+      await p.click("#sound")
+      await p.waitForSelector("#sound[aria-pressed=false]")
+      await p.click("#engine summary")
+      await p.click("#restart")
+      await p.click("#pilot")
+      await tick(128)
+      await snap(name + "-agent")
+      await p.click("#toggle")
+      const history = await numbers()
+      assert.equal(history.agent, 1)
+      await p.click("#rewind")
+      const saved = await numbers()
+      assert.equal(saved.tick, history.tick - 120)
+      assert.equal(saved.agent, 0)
+      assert.equal(saved.hearts, 3)
+      await p.click("#toggle")
+      if (touch) await p.tap("#right")
+      else await p.keyboard.press(fox ? "ArrowUp" : "KeyD")
+      await tick(saved.tick + 9)
+      await p.click("#toggle")
+      await p.click("#engine summary")
+      await snap(name + "-inspect")
+      const end = await numbers()
+      if (!touch) {
+        await p.context().grantPermissions(["clipboard-write", "clipboard-read"], { origin })
+        await p.click("#copy")
+        await p.waitForFunction(() => document.getElementById("notice").textContent.startsWith("Copied"))
+        const url = await p.evaluate(() => navigator.clipboard.readText())
+        assert(url.startsWith(origin + "/play.html?game=" + name + "#run=1."))
+        await p.goto("about:blank")
+        await p.goto(url)
+        await wait("ready")
+        assert.equal(await p.textContent("#start"), "Play replay")
+        await p.click("#start")
+        await wait("ended")
+        const replay = await numbers()
+        assert.equal(replay.tick, end.tick)
+        assert.equal(replay.hearts, end.hearts)
+        assert.equal(replay.score, end.score)
+        await p.goto("about:blank")
+        await p.goto(url.replace(/(run=1\.\d+\.)[^.]+/, "$1invalid"))
+        await wait("ready")
+        assert.match(await p.innerText("#notice"), /Replay rejected/)
+        assert.notEqual(await p.textContent("#start"), "Play replay")
+      }
+      console.log(
+        width,
+        name,
+        "play, manual input, pause, step, tune, sound, restart, bot, rewind and takeover passed",
+        touch ? "on touch" : "with replay links and rejection",
+      )
+    }
+    assert.deepEqual(errors, [])
+  } finally {
+    await b.close()
+  }
+}

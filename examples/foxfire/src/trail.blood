@@ -1,0 +1,99 @@
+namespace foxfire
+
+// Positions are measured from the fox's paws. Height and vertical velocity
+// use tenths of a pixel so tapping at the same tick always makes the same leap.
+@derive(Copy, Eq)
+struct Fox {
+    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, gathered: [u32; 3] = [0; 3],
+    last: u32 = 0, launch: u32 = 0, scar: u32 = 0
+}
+const FINISH: u32 = 13200
+const HEDGES: u32 = 18
+const GRAVITY: i32 = 7
+const PAWS: i32 = 262
+const FLOOR: i32 = 428
+
+fn hedge(i: u32) -> i32 {
+    let gaps: [i32; 18] = [660, 1420, 2100, 2960, 3480, 4030, 4900, 5600, 6270,
+        7170, 7740, 8430, 9170, 9790, 10380, 11230, 11800, 12560]
+    gaps[i.to_u64()]
+}
+fn pace(distance: u32) -> i32 { 6 + distance.to_i32() / 4100 }
+fn rise(i: u32) -> i32 {
+    let heights: [i32; 5] = [46, 126, 173, 126, 46]
+    heights[i.to_u64()]
+}
+fn wispX(gap: i32, j: u32) -> i32 { gap + (j.to_i32() - 2) * 80 }
+fn Fox.took(g: Fox, i: u32, j: u32) -> bool {
+    g.gathered[(i / 6).to_u64()] & (1 << ((i % 6) * 5 + j)) != 0
+}
+fn Fox.jump(mut g: Fox, setting: u32) {
+    if g.jumps == 2 { return }
+    g.velocity = 130 + setting.to_i32() * 12
+    if g.jumps == 1 { g.velocity = g.velocity * 4 / 5 }
+    g.jumps += 1
+    g.launch = 15
+}
+
+@export("rend_frame")
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, mut output, true) }
+@export("rend_step")
+pub fn headless(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, mut output, false) }
+
+impl cabinet.Cartridge for Fox {
+    fn start() -> Self { Fox {} }
+    fn length() -> u32 { FINISH }
+    fn restore(w: [u32]) -> Option<Self> {
+        if w[0] > 2950 || w[1] > 448 || w[2] > 2 || w[6] > 90 || w[7] > 15 || w[8] > HEDGES { return .None }
+        for word in w[3..6] { if word >= (1 << 30) { return .None } }
+        for word in w[9..] { if word != 0 { return .None } }
+        .Some(Fox { height: w[0].to_i32(), velocity: w[1].to_i32() - 256,
+            jumps: w[2], gathered: [w[3],w[4],w[5]], last: w[6], launch: w[7], scar: w[8] })
+    }
+    fn save(g: Self) -> [u32; 16] {
+        [g.height.to_u32(), (g.velocity + 256).to_u32(), g.jumps,
+            g.gathered[0],g.gathered[1],g.gathered[2],g.last,g.launch,g.scar, 0,0,0,0,0,0,0]
+    }
+    fn press(mut a: cabinet.Round<Self>, right: bool) { a.game.jump(a.setting) }
+    fn update(mut a: cabinet.Round<Self>) {
+        let g = a.game
+        let speed = pace(a.distance)
+        if g.launch > 0 { g.launch -= 1 }
+        if a.pilot && g.jumps == 0 {
+            for i in 0..HEDGES {
+                let delta = hedge(i) - a.distance.to_i32()
+                if delta > 0 && delta <= speed * 22 { g.jump(a.setting) }
+            }
+        }
+        a.distance += speed.to_u32()
+        g.height += g.velocity
+        g.velocity -= GRAVITY
+        if g.height > 2950 { g.height = 2950; g.velocity = 0 }
+        if g.height <= 0 { g.height = 0; g.velocity = 0; g.jumps = 0 }
+        for i in 0..HEDGES {
+            let gap = hedge(i) - a.distance.to_i32()
+            if cabinet.abs(gap) > 245 { continue }
+            if cabinet.abs(gap) < 72 && g.height < 440 && a.hurt == 0 && g.scar != i + 1 {
+                a.hearts -= 1
+                g.scar = i + 1
+                a.hurt = 55
+                g.velocity = 82
+                g.jumps = 1
+            }
+            for j in 0..5 {
+                let slot = j.to_u32()
+                if g.took(i,slot) { continue }
+                let dx = cabinet.abs(wispX(gap,slot))
+                let dy = cabinet.abs(g.height / 10 + 27 - rise(slot))
+                if dx < 43 && dy < 44 {
+                    g.gathered[(i / 6).to_u64()] |= 1 << ((i % 6) * 5 + slot)
+                    a.points += 1
+                    a.flash = 16
+                    g.last = 1 + i * 5 + slot
+                }
+            }
+        }
+        a.game = g
+    }
+    fn draw(a: cabinet.Round<Self>, mut c: rend.Canvas) { woods(a, mut c) }
+}

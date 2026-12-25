@@ -1,3 +1,5 @@
+import "./create.mjs"
+import "./games.mjs"
 import "./atmosphere.mjs"
 import "./fight.mjs"
 import "./mission.mjs"
@@ -18,10 +20,12 @@ for (const id of ["agents", "lab"])
   )
 const sections = [...document.querySelectorAll('nav a[href^="#"]')]
 function active() {
-  const current =
+  let current =
     sections
       .filter((a) => document.querySelector(a.hash).getBoundingClientRect().top < innerHeight * 0.35)
       .at(-1) ?? sections[0]
+  if (current?.hash === "#games" && $("mission").getBoundingClientRect().top < innerHeight * 0.35)
+    current = null
   for (const a of sections) {
     if (a === current) a.setAttribute("aria-current", "location")
     else a.removeAttribute("aria-current")

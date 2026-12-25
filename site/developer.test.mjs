@@ -67,6 +67,7 @@ for (const [engine, width, height] of [
     }
     await capture("guide")
     await p.click("#toStudio")
+    await p.click("#advancedStudio")
     await p.waitForSelector("#batch:enabled")
     assert.equal(await p.getAttribute("#editStep", "aria-current"), "step")
     await p.evaluate(() => {

@@ -26,7 +26,7 @@ const lessons = {
     ["code", "pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32"],
     [
       "Try a rule",
-      "In Studio, open quiver.blood. Change RING from 13 to 22 to make hits easier. Choose Apply changes. This is called hot reload. Your round keeps going with bigger targets.",
+      "In Studio, choose the Quiver workshop and open quiver.blood. Change RING from 13 to 22 to make hits easier. Choose Apply changes. This is called hot reload. Your round keeps going with bigger targets.",
     ],
     ["code", "const RING: i32 = 22"],
     [

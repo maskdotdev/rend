@@ -31,6 +31,7 @@ async function download(id) {
 }
 try {
   await p.goto(origin + "/#build")
+  await p.click("#advancedStudio")
   await p.waitForSelector("#compile:enabled")
   const pixels = () => p.locator("#quiver").evaluate((c) => c.toDataURL())
   const old = await pixels()

@@ -17,15 +17,23 @@ The site follows the system theme until you choose light or dark. Reduced motion
 
 ## Try the five sections
 
-1. **Engine**. Click the sword or choose **Play Clash**. Time five parries with taps or Space. Open the sliders to pause, advance one tick, rewind one second, change the light or inspect the Blood and GLSL. **Play Riftfall** launches the full game with local saves. Use Enter to select, WASD to move, Z to attack, X to dodge, C to cast and V to download a replay. On a touchscreen, tap the menu and drag on the left. **Try a dodge** on the replay strip opens the seed 46 boss fight. Try all eight dodges, then download the winning replay. In **Our goals**, scrub Quiver’s two recordings across tick 57 or copy the task for a coding agent. The local CLI generated both runs. The browser verifies their common inputs, outcomes and final game states.
-2. **Studio**. Hold to draw and release to shoot. Change either Blood file or choose **Larger rings**. Build with Command+Enter or Control+Enter. A compile or adoption failure keeps the working preview. Test the game, fix the bot, compare results and export a playable copy as described below.
+1. **Engine**. Choose **Inspect scene** or click the sword. Move **Live layer** to compare the painting with the WebGL frame. The optional timing test lets you try five parries. Use the sliders to pause, advance one tick, rewind one second, change the light or inspect the Blood and GLSL. **Play Riftfall** launches the full game with local saves. Use Enter to select, WASD to move, Z to attack, X to dodge, C to cast and V to download a replay. On a touchscreen, tap the menu and drag on the left. **Try a dodge** on the replay strip opens the seed 46 boss fight. Try all eight dodges, then download the winning replay. In **Our goals**, try the two choices from Foxfire’s tick 328 and open either recording in the full player.
+2. **Studio**. Start with [Foxfire](http://127.0.0.1:4317/?edit=foxfire#build) or [Driftline](http://127.0.0.1:4317/?edit=driftline#build). Apply changes to the rules or drawing code, test the bot with five settings and save an offline HTML game. Choose **Quiver** for the full workshop. Hold to draw and release to shoot. Change either Blood file or choose **Larger rings**. Build with Command+Enter or Control+Enter. A compile or adoption failure keeps the working preview. Test the game, fix the bot, compare results and export a playable copy as described below.
 3. **Playtesting**. Compare two Riftfall bots on the same seeds. A native Blood worker runs the campaigns. The browser verifies the selected recordings and shows both fights. Use the separate Targets example to find a faulty input rule, shrink the failing case and check the corrected rule.
 4. **Siege**. Command 100,000 fighters with the Grand Siege web player. Zoom to a formation, pan, track a fighter, cast a spell, switch to the bot or rewind. The roster samples the current fighters’ health every 15 simulation ticks. Fallen troops return as reinforcements. Use **Large controls** for touch. Gate health, time left, enemy kills and spell cooldowns come directly from the game. **In-game controls** restores the original interface. Keep the offline game and its Fractara artwork local.
 5. **Lab**. Measure simulation and offscreen drawing separately. The sample chart replays the measured inputs. **Exclude first sample** rescales the plot to samples 2–120. Summary values and downloads always include all 120 samples. Memory here is the Wasm reservation. The Sunskip comparison uses the [recorded Mac experiment](../docs/micro.md). Lab also checks downloads of the original Quiver project and lets you try a signed update and rollback.
 
+## Play and edit the two stage games
+
+[Foxfire](http://127.0.0.1:4317/play.html?game=foxfire) jumps with Space, Up or a tap. Press again to jump in midair. [Driftline](http://127.0.0.1:4317/play.html?game=driftline) changes lanes with A and D, the arrows or a tap on either side. Select **Watch bot** and play a move to take over. P pauses and R rewinds up to two seconds. In **Inside the engine**, tune the live game, advance a tick or copy a replay link. Replay links carry the moves. The player checks them against a fresh run before playback.
+
+The [Blood interface](../examples/cabinet/src/cabinet.blood) shares the checkpoint format and input commands. Each game provides its own rules, bot, drawing code, material and assets. The gallery and player use the same Rend WebGL 2 presenter. Performance Lab measures CPU generation of the draw commands for these two games. It verifies the selected frame against the measured run and excludes GPU rendering and monitor refresh.
+
+Studio compiles free-form edits only on loopback. The public editor matches both full source files against the four published combinations for each game. **Save code** includes the two Blood files for the selected game. Copy them to `examples/foxfire/src` or `examples/driftline/src` in a fresh kit before launching. **Offline game** packages the running build, shaders, textures, sound effects and player as one HTML file. Open it in a WebGL 2 browser.
+
 ## Follow a failure through to a release
 
-- In Studio, choose **Test 10,000 rounds**. Up to four browser workers run Snap on seeds 1–10,000. The first loss opens automatically. Scrub to inspect another seed. Before playback the worker checks the recording against the final world hash.
+- In Studio, select **Quiver**, then choose **Test 10,000 rounds**. Up to four browser workers run Snap on seeds 1–10,000. The first loss opens automatically. Scrub to inspect another seed. Before playback the worker checks the recording against the final world hash.
 - Choose **Fix the bot’s aim**. A one-line change in `quiver.blood` predicts where the ring will be when the arrow arrives. The hit test stays the same. Compare the same tick before and after the edit. Check recovered losses, lost wins and another 1,000 seeds. Save the JSON report to keep the inputs, source hashes, compiler version, timings and results.
 - **Save code** includes both files, even unbuilt changes. When a matching verified round is selected, the ZIP also includes its recording and replay instructions in `PLAYTEST.md`. Follow the instructions in a fresh Rend checkout to work with the same project and recordings as a coding agent.
 - Studio exports the current successful build as a standalone web page and, on Apple silicon, a Mac application. Both receipts identify the source used. The browser verifies the downloaded bytes. Editing invalidates the receipts and hides the old test report. Lab’s stock Quiver downloads are separate and cached for the server’s lifetime.
@@ -44,14 +52,17 @@ The [public Studio](https://rend.unyth.com/#build) loads one of 24 precompiled v
 With the server running, open a second terminal at the Rend root.
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/clash examples/quiver --format=compact
+BLOOD_NO_VERDICT_CACHE=1 ./rend blood test examples/clash examples/foxfire examples/driftline examples/quiver --format=compact
 npm test --prefix site
 ```
 
-The four suites write to fresh folders under `.rend/site/`.
+The suites write to fresh folders under `.rend/site/`.
 
 | Folder prefix | Checks |
 | --- | --- |
+| `arcade-proof-` | Foxfire and Driftline frame parity, bot wins, losses, touch and keyboard, rewind, replay links and invalid recordings |
+| `creator-proof-` | Compiled source changes, both editor presets, error recovery, bot settings, source archives and offline HTML play |
+| `riftfall-check-` | Full game launch, movement, actions, pause, save and downloaded replay |
 | `clash-proof-` | Wasm frame and headless parity, input, exact replay, lighting, theme and WebGL recovery |
 | `check-` | Navigation, goals, CLI recordings, the battle roster and controls, bot comparisons and benchmarks |
 | `studio-` | Real edits, recovery after invalid code, playtesting, project handoff, offline play, stock downloads and installation |

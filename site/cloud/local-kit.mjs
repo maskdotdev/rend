@@ -66,6 +66,7 @@ try {
     "platform/web/renderer.mjs",
     "tests/ota-web-assets.mjs",
     ...[
+      "cartridges.mjs",
       "compile.mjs",
       "delivery.mjs",
       "editor.mjs",
@@ -75,6 +76,8 @@ try {
       "package.json",
       "package-lock.json",
       "README.md",
+      "arcade.test.mjs",
+      "creator.test.mjs",
       "clash.test.mjs",
       "riftfall.test.mjs",
       "test.mjs",

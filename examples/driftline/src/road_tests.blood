@@ -1,0 +1,41 @@
+namespace driftline
+
+test "changing steering speed in the middle of a lane change affects travel time" {
+    let a = cabinet.Round { game: Car.start(), setting: 0 }
+    Car.press(mut a, false)
+    for _ in 0..5 { Car.update(mut a) }
+    assert a.game.lane == 80
+    a.setting = 4
+    for _ in 0..7 { Car.update(mut a) }
+    assert a.game.lane == 0
+    assert Car.restore(a.game.save()) == .Some(a.game)
+    Car.press(mut a, false)
+    assert a.game.target == 0
+    for _ in 0..3 { Car.press(mut a, true) }
+    assert a.game.target == 200
+}
+
+test "the collision band and the far shoulder agree" {
+    assert !clear(2, 100)
+    assert !clear(2, 43)
+    assert clear(2, 42)
+    assert clear(5, 100)
+    for wave in 0..WAVES {
+        let a = cabinet.Round { game: Car { wave }, distance: mark(wave) - 300, pilot: true }
+        Car.update(mut a)
+        assert clear(lanes(wave),a.game.target)
+    }
+}
+
+test "the car rejects a checkpoint from another track and an invalid lane" {
+    let input: [u32; 40] = [0; 40]
+    let output: [u32; 40] = [0; 40]
+    input[0] = 2
+    assert headless(input,mut output) == 1
+    for i in 0..32 { input[i+8] = output[i] }
+    input[14] = 13200
+    assert headless(input,mut output) == 3
+    input[14] = FINISH
+    input[20] = 201
+    assert headless(input,mut output) == 4
+}
