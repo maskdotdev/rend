@@ -39,6 +39,29 @@ test "the stone brightens in the dodge window without outlining the hit circle" 
     }
 }
 
+test "the warning separates the two sides of the hit without closing every gap" {
+    // The smallest swarm bite, flowers, a moth, an Echo, and two boss strikes.
+    for r in [26i32, 38, 56, 64, 99, 164] {
+        for age in [0i32, 192] {
+            let p = stone()
+            brand(mut p, 480, 300, r, threat_color(BURST), age, age == 192)
+            let clear: u32 = 0
+            let gaps: u32 = 0
+            for i in 0..64i32 {
+                let (ax, ay) = orbit(i * 4, r - 2)
+                let (bx, by) = orbit(i * 4, r + 4)
+                let (cx, cy) = orbit(i * 4, r)
+                let near = light_at(p, 480 + ax, 300 + ay * 5 / 8)
+                let far = light_at(p, 480 + bx, 300 + by * 5 / 8)
+                if near >= far + 50 { clear += 1 }
+                if light_at(p, 480 + cx, 300 + cy * 5 / 8) < 150 { gaps += 1 }
+            }
+            assert clear >= 40
+            assert gaps >= 8
+        }
+    }
+}
+
 test "a spent shockwave leaves no frame history and clips at the arena edges" {
     let p = stone()
     brand(mut p, 76, 168, 164, threat_color(SHOCK), 512, false)

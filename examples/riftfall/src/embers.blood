@@ -121,6 +121,13 @@ fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent
     // Clamp before scaling so even the smallest mark cannot wrap at its corners.
     let limit = splat4(full * 2)
     let fading = splat4(fade)
+    // Windup light grazes the stone just inside the hit radius. Let the
+    // edge die away over the first sixth of the blast as the sparks fly.
+    let charge = if burst { std.num.max(0, 256 - (age - 256) * 6) } else { 174 + (t >> 2) + flash }
+    let scale = splat4(radius)
+    let pulse = splat4(charge)
+    let width = 344 // In 32nds of a ground pixel near the boundary.
+    let inner = splat4(256 - (width * 16) / radius)
     for y in top..bottom {
         let dy = y - cy
         let row = splat4(dy * dy * 64)
@@ -141,9 +148,24 @@ fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent
             let n = vein4(column + splat4(y / 2), splat4(y * 2)) - middle
             let f = vein4(column * three + splat4(1024 - y), column + splat4(y * 4)) - middle
             let rock = n + (f >> one) + (z >> three)
-            let ramp = splat4(86) + (splat4(256) - pos) * two + ((rock * three) >> two)
-            let mix = std.simd.i32x4.clamp(ramp, 0, 256)
-            let touched = inside & (mix > zero)
+            let gap = splat4(256) - pos
+            let ramp = splat4(86) + gap * two + ((rock * three) >> two)
+            let shade = zero
+            let rim = zero
+            if charge > 0 && (pos > inner).any() {
+                // pos is 256 at impact range. Close to it, d increases by
+                // about 32 per ground pixel toward the centre, at any radius.
+                let d = (gap * scale) >> splat4(4)
+                // Feather inward, break the light on the grain, then let a
+                // faint shadow fall on the far side of the same boundary.
+                let crest = std.simd.i32x4.max(zero, std.simd.i32x4.min(d * two + splat4(88), splat4(width) - d))
+                let grain = std.simd.i32x4.clamp(splat4(134) + n - f + (z >> two), 0, 226)
+                rim = (((crest * crest) >> eight) * grain * pulse) >> splat4(16)
+                let lip = std.simd.i32x4.min(zero - d, splat4(136) + d)
+                shade = (std.simd.i32x4.max(zero, lip) * pulse) >> nine
+            }
+            let mix = std.simd.i32x4.clamp(ramp - (shade << two), 0, 256)
+            let touched = inside & ((mix | rim | shade) > zero)
             if !touched.any() { continue }
             let cover = (mix * mix * (splat4(768) - two * mix)) >> splat4(16)
             let heat = std.simd.i32x4.clamp(splat4(121) + rock, 42, 233)
@@ -169,7 +191,8 @@ fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent
             let excess = std.simd.i32x4.max(zero, power - splat4(211)) >> one
             white = ((white + excess) * light) >> eight
             let under = ember_signed4(std.simd.u32x4.load_slice(p, at))
-            let hot = ignite4(under, color, splat4(256) - soot, (power * light) >> eight, white)
+            let glow = std.simd.i32x4.max((power * light) >> eight, rim)
+            let hot = ignite4(under, color, splat4(256) - soot - shade, glow, white + (rim >> two))
             ember_pixels4(std.simd.i32x4.select(touched, hot, under)).store_slice(mut p, at)
         }
     }
