@@ -73,24 +73,6 @@ async function load(file) {
   return import(pathToFileURL(here(file)).href)
 }
 
-/** The Blood sources of a workspace package and of every workspace package it depends on. */
-function sources(name) {
-  const members = [...read("workspace.blood").toString().matchAll(/"([^"]+)"/g)].map(match => match[1])
-  const packages = new Map(members.map(dir => {
-    const text = read(join(dir, "package.blood")).toString()
-    return [text.match(/\bname:\s*"([^"]+)"/)?.[1], { dir, text }]
-  }))
-  if (!packages.has(name)) throw Error(`Add examples/${name} to workspace.blood`)
-  const seen = new Set([name])
-  for (const next of seen) {
-    for (const [, dep] of packages.get(next).text.matchAll(/\bDep\s*\{\s*name:\s*"([^"]+)"/g)) {
-      if (packages.has(dep)) seen.add(dep) // package.lock covers the others
-    }
-  }
-  return [...seen].map(next => packages.get(next).dir).flatMap(dir => [join(dir, "package.blood"),
-    ...list(join(dir, "src"), /\.(blood|[chm])$/).filter(path => !path.endsWith("_tests.blood"))]).sort()
-}
-
 // Publish an immutable directory with one rename. A simultaneous build of
 // the same revision can win the race without invalidating a running client.
 async function cached(project, kind, key, write) {
@@ -109,11 +91,11 @@ async function cached(project, kind, key, write) {
   }
 }
 
-function blood(project, target, files, tools, developer = false) {
-  const key = () => digest(["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/pixels/session.mjs", "tools/pixels/session.blood.in",
-    ...sources(project.name)], JSON.stringify([target, project, developer]) + toolchain("./rend blood --version", ...tools()))
+async function blood(project, target, files, tools, developer = false) {
+  const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
+    JSON.stringify([target, project, developer, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
-    const { compile } = await load("tools/pixels/session.mjs")
     await compile(project, dir, target, developer)
     for (const file of files) {
       if (!existsSync(join(dir, file)) || !readFileSync(join(dir, file)).length) throw Error(`The compiler wrote no ${file}`)

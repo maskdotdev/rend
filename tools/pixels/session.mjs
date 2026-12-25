@@ -1,12 +1,15 @@
 // Compiles a game that draws its own pixels behind the interface every player shares.
 //
-// The game stays a set of ordinary Blood functions. This copies it and the engine into a private
+// The game stays a set of ordinary Blood functions. This copies it and its packages into a private
 // workspace and adds the one generated file that joins them. A function the game does not define is
 // left out of the build, along with everything only it would need.
 import { spawn } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
+
+export { sources }
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const template = new URL("session.blood.in", import.meta.url)
@@ -31,18 +34,6 @@ function run(command, args, { cwd, env, capture = false }) {
       }
     })
   })
-}
-
-// Exports for private tools live in exports.blood. Tests never ship.
-const ships = name => name.endsWith(".blood") && !/(^|[/_])(tests|spec)\.blood$/.test(name) && name !== "exports.blood"
-
-function copySources(from, to) {
-  for (const name of readdirSync(from, { recursive: true })) {
-    if (!ships(name)) continue
-    const file = join(to, name)
-    mkdirSync(dirname(file), { recursive: true })
-    copyFileSync(join(from, name), file)
-  }
 }
 
 function integer(project, key, fallback, max) {
@@ -116,10 +107,9 @@ function hooks(project, defines) {
 /** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. */
 export async function compile(project, dir, target, developer = false) {
   if (target !== "native" && target !== "web") throw Error(`Cannot compile a session for '${target}'`)
-  const { name } = project
-  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
-  const source = resolve(root, project.home, "src")
-  if (existsSync(join(source, generated))) throw Error(`${generated} is reserved for the generated session`)
+  const { name, home } = project, { packages, files } = sources(project)
+  if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
+  if (files.has(join(home, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const out = resolve(dir)
   const env = { ...process.env }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
@@ -129,17 +119,13 @@ export async function compile(project, dir, target, developer = false) {
   try {
     // The stage has the launcher but no toolchain, so point it at ours.
     env.BLOOD = (await run(join(root, "rend"), ["blood-path"], { cwd: root, env, capture: true })).trim()
-    const home = join("examples", name), entry = name + ".rend_open"
-    const manifest = extra => writeFileSync(join(stage, home, "package.blood"),
-      `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }]${extra} }\n`)
-    copySources(join(root, "engine/src"), join(stage, "engine/src"))
-    copySources(source, join(stage, home, "src"))
+    const entry = name + ".rend_open"
+    files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
+    // Admits the generated exports and no others.
+    files.set(join(home, "package.blood"), manifest(packages[0], `, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`))
+    writeFiles(stage, files)
     mkdirSync(join(stage, "tools"))
     for (const file of ["rend", "tools/build-wasm"]) copyFileSync(join(root, file), join(stage, file))
-    writeFileSync(join(stage, "workspace.blood"), `Workspace { members: ["engine", "${home}"] }\n`)
-    writeFileSync(join(stage, "engine/package.blood"), 'Package { name: "rend", caps: [] }\n')
-    // Admits the generated exports and no others.
-    manifest(`, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`)
 
     const needed = required(project)
     if (developer && project.policies.length) needed.push("start_profile", "outcome")
@@ -151,7 +137,7 @@ export async function compile(project, dir, target, developer = false) {
     if (!Array.isArray(report.items)) throw Error(`Blood could not read ${project.home}`)
     const defines = new Set(report.items.map(item => item.name.slice(name.length + 1)))
     const missing = needed.filter(hook => !defines.has(hook))
-    if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")}`)
+    if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}`)
 
     let session = readFileSync(template, "utf8")
       .replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines))

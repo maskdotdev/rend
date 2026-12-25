@@ -2,13 +2,14 @@
 // project names the policies and metrics. The scheduler in worker/ is shared.
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
-  writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { dirname, join, relative } from "node:path"
+import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { bloodFiles, sources, workspace, writeFiles } from "./sources.mjs"
 
+export { writeFiles }
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const exec = promisify(execFile)
 const library = "tools/pixels/worker"
@@ -70,56 +71,22 @@ function entry({ name, words, policies, fields, observations, maxTicks, text }) 
   })[key])
 }
 
-const manifest = folder => readFileSync(join(root, folder, "package.blood"), "utf8")
-
-// The game and the workspace packages it needs, found by the names in their manifests.
-function packages(home, name) {
-  const named = folder => manifest(folder).match(/\bname:\s*"([^"]+)"/)?.[1]
-  const members = [...readFileSync(join(root, "workspace.blood"), "utf8").matchAll(/"([^"]+)"/g)].map(match => match[1])
-  if (named(home) !== name) throw Error(`${home}/package.blood does not name '${name}'`)
-  const found = new Map([[name, home]])
-  for (const folder of found.values()) {
-    const wanted = manifest(folder).replace(/\btest_deps:\s*\[[^\]]*\]/, "").match(/\bdeps:\s*\[([^\]]*)\]/)?.[1] ?? ""
-    for (const [, dependency] of wanted.matchAll(/\bname:\s*"([^"]+)"/g)) {
-      if (found.has(dependency)) continue
-      const member = members.find(path => existsSync(join(root, path, "package.blood")) && named(path) === dependency)
-      if (!member) throw Error(`${folder} depends on '${dependency}', which is not in workspace.blood`)
-      found.set(dependency, member)
-    }
-  }
-  return [...found.values()]
-}
-
 /** Every file of the private workspace that builds this worker, by relative path. */
 export function workerFiles(project, { tests = false } = {}) {
-  const worker = readWorker(project)
-  const files = new Map()
-  const folders = [library, ...packages(worker.home, worker.name)]
-  for (const folder of folders) {
-    files.set(join(folder, "package.blood"), manifest(folder))
-    for (const name of readdirSync(join(root, folder, "src"), { recursive: true }).sort()) {
-      if (!name.endsWith(".blood") || name.endsWith("_tests.blood") && !(tests && folder === library)) continue
-      files.set(join(folder, "src", name), readFileSync(join(root, folder, "src", name), "utf8"))
-    }
-  }
-  files.set("workspace.blood", `Workspace { members: [${quote([...folders, "worker_entry"])}] }\n`)
-  files.set("package.lock", readFileSync(join(root, "package.lock"), "utf8"))
+  const worker = readWorker(project), { packages, files } = sources(worker)
+  const settings = join(library, "package.blood")
+  files.set(settings, readFileSync(join(root, settings), "utf8"))
+  for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
+  files.set("workspace.blood", workspace([library, ...packages.map(({ home }) => home), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }] }\n`)
   files.set("worker_entry/src/main.blood", entry(worker))
   return files
 }
 
-export function writeFiles(dir, files) {
-  for (const [name, text] of files) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true })
-    writeFileSync(join(dir, name), text)
-  }
-}
-
 let compiler
 async function blood() {
-  const path = (await exec("./rend", ["blood-path", "--prepare"], { cwd: root })).stdout.trim()
+  const path = (await exec("./rend", ["blood-path"], { cwd: root })).stdout.trim()
   return { path, version: (await exec(path, ["--version"])).stdout }
 }
 

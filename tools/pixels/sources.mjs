@@ -1,0 +1,130 @@
+// Finds the Blood code a pixel game is built from. The players and the campaign worker compile exactly
+// these files, and hash them to name their output. The game is found by its folder. Its dependencies are
+// members of workspace.blood, or folders given with .Path.
+import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = fileURLToPath(new URL("../../", import.meta.url))
+const realRoot = realpathSync(root)
+const read = file => readFileSync(join(root, file), "utf8")
+// The compiler gets a manifest written here, so a setting it would lose is refused.
+const settings = ["name", "caps", "deps", "entry", "version", "test_caps", "test_deps"]
+
+/** Refuses a path that leaves the repository, directly or through a link. */
+function inside(path) {
+  let real
+  try { real = realpathSync(join(root, path)) } catch { throw Error(`There is no ${path}`) }
+  if (path.startsWith("..") || real !== join(realRoot, path)) throw Error(`${path} must be in this repository, without links`)
+}
+
+/** Reads the one record in a Blood manifest, such as Package { name: "game" }. */
+function record(file, type) {
+  const tokens = read(file).match(/\/\/.*|"[^"\\\n]*"|\.?\w+|\S/g)?.filter(token => !token.startsWith("//")) ?? []
+  let at = 0
+  const fail = () => { throw Error(`${file} is not a valid ${type} near '${tokens[at - 1] ?? "the end"}'`) }
+  function take(token) {
+    if (tokens[at] !== token) return false
+    at++
+    return true
+  }
+  function value() {
+    const token = tokens[at++] ?? fail()
+    if (/^".*"$/.test(token)) return token.slice(1, -1)
+    if (token === "[") {
+      const list = []
+      while (!take("]")) { list.push(value()); take(",") }
+      return list
+    }
+    if (!/^\.?\w+$/.test(token)) fail()
+    if (!take("{")) return token
+    const fields = new Map()
+    while (!take("}")) {
+      const key = tokens[at++]
+      if (!/^\w+$/.test(key) || key === "type" || fields.has(key) || !take(":")) fail()
+      fields.set(key, value())
+      take(",")
+    }
+    return { type: token, ...Object.fromEntries(fields) }
+  }
+  const { type: found, ...fields } = value()
+  if (found !== type || at !== tokens.length) fail()
+  return fields
+}
+
+/** Reads a package that a game may use. It gets no capabilities and no native code. */
+function open(name, home) {
+  const file = join(home, "package.blood")
+  const fail = message => { throw Error(`${file} ${message}`) }
+  inside(file)
+  const fields = record(file, "Package")
+  if (fields.name !== name) fail(`must name its package '${name}', not '${fields.name}'`)
+  const extra = Object.keys(fields).find(key => !settings.includes(key))
+  if (extra) fail(`sets '${extra}', which pixel games do not support`)
+  const none = caps => Array.isArray(caps) && !caps.length
+  if (!none(fields.caps)) fail("must set caps: []. Pixel games get no capabilities")
+  const deps = fields.deps ?? []
+  if (!Array.isArray(deps)) fail("needs a list of deps")
+  for (const { type, name: dep, source, caps = [], ...rest } of deps) {
+    if (type !== "Dep" || typeof dep !== "string") fail("needs a name for every Dep")
+    if (dep === name) fail("depends on itself")
+    if (!none(caps) || Object.keys(rest).length) fail(`must not grant '${dep}' capabilities or native code`)
+    if (source && (source.type !== ".Path" || typeof source.path !== "string")) fail(`depends on '${dep}', which is not in this repository`)
+  }
+  return { name, home, deps }
+}
+
+// Other manifests are only searched for their names.
+function member(name, from) {
+  const home = record("workspace.blood", "Workspace").members?.find(home => {
+    try { return read(join(home, "package.blood")).match(/\bname:\s*"([^"]*)"/)?.[1] === name }
+    catch (error) { if (error.code !== "ENOENT") throw error }
+  })
+  if (!home) throw Error(`${join(from, "package.blood")} depends on '${name}', which is not in workspace.blood`)
+  return home
+}
+
+/** The Blood files in a package's src folder, by path. exports.blood is for private tools. */
+export function bloodFiles(home, tests = false) {
+  const src = join(home, "src"), paths = []
+  inside(src)
+  for (const entry of readdirSync(join(root, src), { recursive: true, withFileTypes: true })) {
+    const path = relative(root, join(entry.parentPath, entry.name))
+    if (!path.endsWith(".blood") || entry.name.startsWith(".") || path === join(src, "exports.blood")) continue
+    if (tests || !/[/_](tests|spec)\.blood$/.test(path)) paths.push(path)
+  }
+  return new Map(paths.sort().map(path => {
+    inside(path)
+    return [path, read(path)]
+  }))
+}
+
+export const manifest = ({ name, deps }, extra = "") =>
+  `Package { name: "${name}", caps: [], deps: [${deps.map(dep => `Dep { name: "${dep.name}" }`).join(", ")}]${extra} }\n`
+export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
+
+/** The game, the packages it needs, and every file of theirs that a build reads. */
+export function sources({ name, home }) {
+  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
+  const packages = new Map([[name, open(name, home)]])
+  for (const { home, deps } of packages.values()) {
+    for (const { name, source } of deps) {
+      const folder = source ? join(home, source.path) : member(name, home), known = packages.get(name)
+      if (!known) packages.set(name, open(name, folder))
+      else if (known.home !== folder) throw Error(`${home} and another package disagree about '${name}': ${folder} or ${known.home}`)
+    }
+  }
+  const files = new Map()
+  for (const found of packages.values()) {
+    files.set(join(found.home, "package.blood"), manifest(found))
+    for (const [path, text] of bloodFiles(found.home)) files.set(path, text)
+  }
+  return { packages: [...packages.values()], files }
+}
+
+export function writeFiles(dir, files) {
+  for (const [name, text] of files) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true })
+    writeFileSync(join(dir, name), text)
+  }
+}
