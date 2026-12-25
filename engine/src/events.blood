@@ -1,0 +1,47 @@
+namespace rend
+
+// What happened during one call, for the host to turn into sound, haptics or anything else outside
+// the picture. A game reports facts such as "landed" with a strength. It never names a file, and the
+// host never guesses from the state. Events are output only. They are not part of a checkpoint, so
+// restoring one repeats nothing.
+//
+// Wire format: two words of four bytes, first event in the lowest byte. A byte is `id << 3 | level`.
+// The first zero byte ends the list.
+
+pub const EVENT_WORDS: u64 = 2
+priv const EVENT_SLOTS: u32 = 8
+
+/// Up to eight events, in the order they were first reported.
+@derive(Copy, Eq)
+pub struct Events { low: u32 = 0, high: u32 = 0 }
+
+/// Reports event `id`, 1 to 31, with a level up to 7. A call can run several ticks, and an event
+/// repeated in it is kept once with its highest level. Other ids and a ninth event are dropped.
+pub fn Events.emit(mut e: Events, id: u32, level: u32 = 0) {
+    if id == 0 || id > 31 { return }
+    let strength = std.num.min(level, 7)
+    for slot in 0..EVENT_SLOTS {
+        let old = e.at(slot)
+        if old != 0 && old >> 3 != id { continue }
+        let code = id << 3 | std.num.max(strength, old & 7)
+        let shift = slot % 4 * 8
+        if slot < 4 { e.low = e.low & (0xffffffff ^ (255 << shift)) | code << shift }
+        else { e.high = e.high & (0xffffffff ^ (255 << shift)) | code << shift }
+        return
+    }
+}
+
+/// The level of event `id`, or `.None` if it was not reported.
+pub fn Events.level(e: Events, id: u32) -> Option<u32> {
+    for slot in 0..EVENT_SLOTS {
+        let code = e.at(slot)
+        if code != 0 && code >> 3 == id { return .Some(code & 7) }
+    }
+    .None
+}
+
+pub fn Events.words(e: Events) -> [u32; 2] { [e.low, e.high] }
+
+priv fn Events.at(e: Events, slot: u32) -> u32 {
+    (if slot < 4 { e.low } else { e.high }) >> (slot % 4 * 8) & 255
+}

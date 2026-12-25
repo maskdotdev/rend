@@ -13,6 +13,11 @@ const GRAVITY: i32 = 7
 const PAWS: i32 = 262
 const FLOOR: i32 = 428
 
+// Events for the host. The table in site/public/arcade.mjs gives each one a sound.
+const JUMP: u32 = 1 // level 1 in midair
+const WISP: u32 = 2 // level rises through each arc of five
+const HIT: u32 = 3
+
 fn hedge(i: u32) -> i32 {
     let gaps: [i32; 18] = [660, 1420, 2100, 2960, 3480, 4030, 4900, 5600, 6270,
         7170, 7740, 8430, 9170, 9790, 10380, 11230, 11800, 12560]
@@ -41,7 +46,7 @@ pub fn frame(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, 
 pub fn headless(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, mut output, false) }
 
 impl cabinet.Cartridge for Fox {
-    fn start() -> Self { Fox {} }
+    fn start(seed: u32) -> Self { Fox {} }
     fn length() -> u32 { FINISH }
     fn restore(w: [u32]) -> Option<Self> {
         if w[0] > 2950 || w[1] > 448 || w[2] > 2 || w[6] > 90 || w[7] > 15 || w[8] > HEDGES { return .None }
@@ -54,7 +59,11 @@ impl cabinet.Cartridge for Fox {
         [g.height.to_u32(), (g.velocity + 256).to_u32(), g.jumps,
             g.gathered[0],g.gathered[1],g.gathered[2],g.last,g.launch,g.scar, 0,0,0,0,0,0,0]
     }
-    fn press(mut a: cabinet.Round<Self>, right: bool) { a.game.jump(a.setting) }
+    fn press(mut a: cabinet.Round<Self>, right: bool) {
+        let jumps = a.game.jumps
+        a.game.jump(a.setting)
+        if a.game.jumps > jumps { a.events.emit(JUMP, jumps) }
+    }
     fn update(mut a: cabinet.Round<Self>) {
         let g = a.game
         let speed = pace(a.distance)
@@ -62,7 +71,10 @@ impl cabinet.Cartridge for Fox {
         if a.pilot && g.jumps == 0 {
             for i in 0..HEDGES {
                 let delta = hedge(i) - a.distance.to_i32()
-                if delta > 0 && delta <= speed * 22 { g.jump(a.setting) }
+                if delta > 0 && delta <= speed * 22 {
+                    g.jump(a.setting)
+                    a.events.emit(JUMP)
+                }
             }
         }
         a.distance += speed.to_u32()
@@ -75,6 +87,7 @@ impl cabinet.Cartridge for Fox {
             if cabinet.abs(gap) > 245 { continue }
             if cabinet.abs(gap) < 72 && g.height < 440 && a.hurt == 0 && g.scar != i + 1 {
                 a.hearts -= 1
+                a.events.emit(HIT)
                 g.scar = i + 1
                 a.hurt = 55
                 g.velocity = 82
@@ -88,6 +101,7 @@ impl cabinet.Cartridge for Fox {
                 if dx < 43 && dy < 44 {
                     g.gathered[(i / 6).to_u64()] |= 1 << ((i % 6) * 5 + slot)
                     a.points += 1
+                    a.events.emit(WISP, a.points % 5)
                     a.flash = 16
                     g.last = 1 + i * 5 + slot
                 }

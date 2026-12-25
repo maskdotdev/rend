@@ -1,7 +1,7 @@
 namespace foxfire
 
 test "jumping once at tick 328 saves the last heart" {
-    let a = cabinet.Round { game: Fox.start() }
+    let a = cabinet.Round { game: Fox.start(0) }
     for tick in 1..329 {
         a.tick = tick.to_u32()
         if a.hurt > 0 { a.hurt -= 1 }
@@ -20,7 +20,7 @@ test "jumping once at tick 328 saves the last heart" {
 }
 
 test "jump strength and two presses affect the real fox" {
-    let g = Fox.start()
+    let g = Fox.start(0)
     g.jump(2)
     assert g.velocity == 154
     g.jump(2)
@@ -28,7 +28,7 @@ test "jump strength and two presses affect the real fox" {
     g.jump(4)
     assert g.velocity == 123
     assert g.jumps == 2
-    let high = Fox.start()
+    let high = Fox.start(0)
     high.jump(4)
     assert high.velocity == 178
     assert Fox.restore(high.save()) == .Some(high)

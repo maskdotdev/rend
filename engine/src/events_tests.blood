@@ -1,0 +1,37 @@
+namespace rend
+
+test "events keep their order and pack from the lowest byte" {
+    let e = Events {}
+    assert e.words() == [0, 0]
+    e.emit(3, 5)
+    e.emit(31)
+    e.emit(1, 7)
+    e.emit(2)
+    e.emit(9, 1)
+    assert e.words() == [0x100ff81d, 0x49]
+    assert e.level(3) == .Some(5)
+    assert e.level(31) == .Some(0)
+    assert e.level(4) == .None
+}
+
+test "a repeated event stays in place with its highest level" {
+    let e = Events {}
+    e.emit(4, 2)
+    e.emit(5, 3)
+    e.emit(4, 6)
+    e.emit(4, 1)
+    e.emit(5, 90)
+    assert e.words() == [0x2f26, 0]
+}
+
+test "invalid ids and a ninth event leave the list alone" {
+    let e = Events {}
+    for id in 0..9u32 { e.emit(id) }
+    let full = e.words()
+    assert full == [0x20181008, 0x40383028]
+    e.emit(9, 7)
+    e.emit(32, 7)
+    assert e.words() == full
+    e.emit(8, 7)
+    assert e.level(8) == .Some(7)
+}

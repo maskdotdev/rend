@@ -9,8 +9,9 @@ const STATE_WORDS = 32;
 const STATE_IN_INPUT = 8;
 const FIXED_STAGE = 1; // schema of games on the 960 x 540 stage
 const DYNAMIC_STAGE = 3; // schema of games that report their own stage size
+const EVENT_STAGE = 4; // the same with events in the last two header words
 const [TICK, HELD, HELD_POINTER, HELP, SUSPENDED] = [1, 4, 5, 6, 10];
-const [COUNT, ACTIVATED, COMMAND, PAUSE, STAGE, DRAWS] = [32, 33, 34, 35, 36, 40];
+const [COUNT, ACTIVATED, COMMAND, PAUSE, STAGE, EVENTS, DRAWS] = [32, 33, 34, 35, 36, 38, 40];
 const MAX_STAGE_SIDE = 4096;
 const RESIZE = 9;
 const DRAW_WORDS = 12;
@@ -69,6 +70,21 @@ export function frameHash(output) {
   let hash = 2166136261;
   for (let i = 0; i < end; i += 1) hash = Math.imul(hash ^ output[i], 16777619);
   return hash >>> 0;
+}
+
+/**
+ * The events of a call in the order the game reported them, as `{ id, level }`. Only games with
+ * checkpoint schema 4 have any. engine/src/events.blood packs them.
+ */
+export function readEvents(output) {
+  const events = [];
+  if (output[0] !== EVENT_STAGE) return events;
+  for (let slot = 0; slot < 8; slot += 1) {
+    const code = (output[EVENTS + (slot >> 2)] >>> ((slot & 3) * 8)) & 255;
+    if (code === 0) break;
+    events.push({ id: code >> 3, level: code & 7 });
+  }
+  return events;
 }
 
 class Game {
@@ -231,10 +247,10 @@ export function checkOutput(output, { sprites = false } = {}) {
 /** Checks the words before the draws, except the draw count. */
 function checkHeader(output) {
   if (output[0] === 0) throw new Error("game reported success without a checkpoint");
-  const dynamic = output[0] === DYNAMIC_STAGE;
+  const dynamic = output[0] === DYNAMIC_STAGE || output[0] === EVENT_STAGE;
   if (!dynamic && output[0] !== FIXED_STAGE) {
     throw refusal(RESTART,
-      `restart required: checkpoint schema is ${output[0]}, expected ${FIXED_STAGE} or ${DYNAMIC_STAGE}`);
+      `restart required: checkpoint schema is ${output[0]}, expected ${FIXED_STAGE}, ${DYNAMIC_STAGE} or ${EVENT_STAGE}`);
   }
   // With a dynamic stage, the help word belongs to the game.
   if (!dynamic && output[HELP] > 1) throw new Error(`help flag is ${output[HELP]}, expected 0 or 1`);
@@ -248,8 +264,21 @@ function checkHeader(output) {
       throw new Error(`stage ${width} x ${height} is outside 1 to ${MAX_STAGE_SIDE}`);
     }
   }
+  if (output[0] === EVENT_STAGE) return checkEvents(output);
   for (let i = dynamic ? STAGE + 2 : STAGE; i < DRAWS; i += 1) {
     if (output[i] !== 0) throw new Error(`reserved word ${i} is ${output[i]}, expected 0`);
+  }
+}
+
+/** Every used byte has an id, no id repeats and nothing follows the first empty byte. */
+function checkEvents(output) {
+  const events = readEvents(output);
+  const ids = new Set(events.map((event) => event.id));
+  const rest = events.length < 4
+    ? (output[EVENTS] >>> (events.length * 8)) | output[EVENTS + 1]
+    : events.length < 8 ? output[EVENTS + 1] >>> ((events.length - 4) * 8) : 0;
+  if (rest !== 0 || ids.has(0) || ids.size !== events.length) {
+    throw new Error(`malformed events ${output[EVENTS]}, ${output[EVENTS + 1]}`);
   }
 }
 
@@ -302,6 +331,7 @@ export function checkRender(input, output) {
   if (input[1] !== 0) return;
   if (input[2] === RESIZE) checkResize(input, output);
   if (input[2] !== 0) return;
+  if (schema === EVENT_STAGE && (output[EVENTS] | output[EVENTS + 1]) !== 0) throw new Error("render reported events");
   for (let i = 0; i < STATE_WORDS; i += 1) {
     const before = input[STATE_IN_INPUT + i];
     if (output[i] !== before) throw new Error(`render changed state word ${i} from ${before} to ${output[i]}`);

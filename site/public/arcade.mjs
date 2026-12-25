@@ -1,8 +1,9 @@
 // Browser input and presentation only. Every rule, pilot decision, score,
 // checkpoint and draw packet comes from the two Blood cartridges.
 import { createRenderer } from "./renderer.mjs"
-import { createGame, frameHash, INPUT_WORDS } from "./game.mjs"
+import { createGame, frameHash, INPUT_WORDS, readEvents } from "./game.mjs"
 
+// `cues` gives a sound to each event a game reports. The ids are named at the top of its rules.
 export const games = {
   foxfire: {
     title: "Foxfire",
@@ -12,6 +13,11 @@ export const games = {
     unit: "px/tick",
     score: "wisps",
     preview: 98,
+    cues: {
+      1: { sound: "jump", pitch: [1, 1.21] },
+      2: { sound: "wisp", pitch: [0.9, 0.96, 1.02, 1.08, 1.14] },
+      3: { sound: "impact", gain: 0.58 },
+    },
   },
   driftline: {
     title: "Driftline",
@@ -21,6 +27,10 @@ export const games = {
     unit: "% lane/tick",
     score: "cars passed",
     preview: 23,
+    cues: {
+      1: { sound: "pass" },
+      2: { sound: "impact", gain: 0.58 },
+    },
   },
 }
 
@@ -54,12 +64,14 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
   let activeBytes = bytes
   const request = new Uint32Array(INPUT_WORDS)
   const state = request.subarray(8)
+  const events = new Map()
   let packets = 0,
     hash = 0
   function send(ticks = 0, op = 0, argument = 0, show = true) {
     request.set([2, ticks, op, argument, 0, 0, state[1], 0])
     const out = show ? program.frame(request) : program.step(request)
     state.set(out.subarray(0, 32))
+    for (const { id, level } of readEvents(out)) events.set(id, Math.max(level, events.get(id) ?? 0))
     if (show) {
       packets = out[32]
       hash = frameHash(out)
@@ -96,8 +108,15 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
     program = next
     activeBytes = bytes
   }
+  // What happened since the last call, as [id, level]. Discard it after a jump in time.
+  function drain() {
+    const list = [...events]
+    events.clear()
+    return list
+  }
   return {
     send,
+    drain,
     state,
     preview,
     replace,
@@ -121,8 +140,13 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
   }
 }
 
-// Replays carry inputs and a final state checksum only. Never restore state
-// supplied by a URL. Re-simulate it with the same Blood cartridge first.
+// Replays carry the seed, the inputs and a final state checksum. Never restore
+// state supplied by a URL. Re-simulate it with the same Blood cartridge first.
+//
+// 2.<last tick>.<checksum>.<seed>.<inputs>, numbers after the first in base 36.
+// Each input is the ticks since the one before it, seven bits to a byte with
+// the lowest first, then a byte with the operation - 10 and its argument.
+const LIMIT = { ticks: 20000, inputs: 8192, text: 16000 }
 function digest(state) {
   let hash = 2166136261
   for (const word of state) hash = Math.imul(hash ^ word, 16777619)
@@ -139,12 +163,13 @@ export function timeline(game) {
     tape.push([state[1], op, arg])
     frames[state[1]] = state.slice()
   }
-  function reset(setting = 2) {
+  function reset(setting = 2, seed = 0) {
     tape.length = frames.length = 0
     replay = null
     cursor = 0
-    send(0, 4, 0, false)
+    send(0, 4, seed, false)
     record(12, setting)
+    game.drain()
   }
   function apply() {
     while (replay && replay.moves[cursor]?.[0] === state[1]) {
@@ -173,47 +198,69 @@ export function timeline(game) {
     while (tape.at(-1)?.[0] > tick) tape.pop()
     if (state[8]) record(13, 0)
     send(0, 6)
+    game.drain()
   }
   function encode() {
     const end = state.slice()
     end[10] = 0
-    if (tape.length > 1024) throw Error("This run has too many inputs to share in a link.")
-    const bytes = tape
-      .map(([tick, op, arg]) => String.fromCharCode(tick >> 8, tick & 255, ((op - 10) << 4) | arg))
-      .join("")
-    return ["1", state[1], digest(end), btoa(bytes).replaceAll("+", "-").replaceAll("/", "_")].join(".")
+    if (tape.length > LIMIT.inputs) throw Error("This run has too many inputs to share in a link.")
+    let bytes = "",
+      last = 0
+    for (const [tick, op, arg] of tape) {
+      let wait = tick - last
+      last = tick
+      for (; wait > 127; wait >>= 7) bytes += String.fromCharCode((wait & 127) | 128)
+      bytes += String.fromCharCode(wait, ((op - 10) << 4) | arg)
+    }
+    const text = btoa(bytes).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")
+    const code = ["2", state[1], digest(end), state[28].toString(36), text].join(".")
+    if (code.length > LIMIT.text) throw Error("This run is too long to share in a link.")
+    return code
   }
   function open(code) {
-    if (code.length > 4200 || !/^1\.[0-9]{1,4}\.[a-z0-9]{1,7}\.[A-Za-z0-9_-]+$/.test(code))
+    if (code.startsWith("1.")) throw Error("It was made with an earlier version of this game.")
+    if (code.length > LIMIT.text || !/^2\.[0-9]{1,5}\.[a-z0-9]{1,7}\.[a-z0-9]{1,7}\.[A-Za-z0-9_-]+$/.test(code))
       throw Error("Invalid recording.")
-    const [, endText, checksum, encoded] = code.split(".")
+    const [, endText, checksum, seedText, encoded] = code.split(".")
     const end = Number(endText),
+      seed = parseInt(seedText, 36),
       moves = []
-    const bytes = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"))
-    if (end < 1 || end > 5000 || bytes.length % 3 || bytes.length > 3072)
-      throw Error("Invalid recording length.")
-    for (let i = 0; i < bytes.length; i += 3) {
-      const tick = (bytes.charCodeAt(i) << 8) + bytes.charCodeAt(i + 1)
-      const op = 10 + (bytes.charCodeAt(i + 2) >> 4),
-        arg = bytes.charCodeAt(i + 2) & 15
+    let bytes
+    try {
+      bytes = atob(encoded.replaceAll("-", "+").replaceAll("_", "/"))
+    } catch {
+      throw Error("Invalid recording.")
+    }
+    if (end < 1 || end > LIMIT.ticks || seed > 0xffffffff) throw Error("Invalid recording length.")
+    for (let i = 0, tick = 0; i < bytes.length; ) {
+      let byte,
+        shift = 0
+      do {
+        byte = bytes.charCodeAt(i++)
+        tick += (byte & 127) << shift
+        shift += 7
+      } while (byte > 127 && shift < 21)
+      const code = bytes.charCodeAt(i++)
+      const op = 10 + (code >> 4),
+        arg = code & 15
       if (
-        tick < (moves.at(-1)?.[0] ?? 0) ||
-        tick > end ||
-        op > 13 ||
-        arg > (op === 12 ? 4 : op === 13 ? 1 : 0)
+        !(byte <= 127 && i <= bytes.length && tick <= end && op <= 13) ||
+        arg > (op === 12 ? 4 : op === 13 ? 1 : 0) ||
+        moves.length === LIMIT.inputs
       )
         throw Error("Invalid recorded input.")
       moves.push([tick, op, arg])
     }
     if (moves[0][0] !== 0 || moves[0][1] !== 12) throw Error("Missing game settings.")
     function start() {
-      reset(moves[0][2])
+      reset(moves[0][2], seed)
       cursor = 1
       replay = { moves, end }
       apply()
     }
     start()
     advance(end)
+    game.drain()
     if (state[1] !== end || cursor !== moves.length || digest(state) !== checksum) {
       reset()
       throw Error("This recording doesn't match the game.")

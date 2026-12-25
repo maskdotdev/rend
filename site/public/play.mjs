@@ -47,13 +47,20 @@ let game,
 let audioContext,
   sound = false
 const samples = {}
-function playSample(id, pitch = 1) {
+// The game reports what happened. Its table says how that sounds.
+function playEvents() {
+  for (const [id, level] of game.drain()) {
+    const cue = spec.cues[id]
+    if (cue) playSample(cue.sound, cue.pitch?.[Math.min(level, cue.pitch.length - 1)], cue.gain)
+  }
+}
+function playSample(id, pitch = 1, volume = 0.39) {
   if (!sound || !samples[id] || document.hidden) return
   const effect = audioContext.createBufferSource(),
     gain = audioContext.createGain()
   effect.buffer = samples[id]
   effect.playbackRate.value = pitch
-  gain.gain.value = id === "impact" ? 0.58 : 0.39
+  gain.gain.value = volume
   effect.connect(gain).connect(audioContext.destination)
   effect.start()
 }
@@ -254,20 +261,14 @@ function action(right) {
   if (mode === "paused") toggle()
   run.fork()
   abandon()
-  const jumps = state[14]
   run.record(right ? 11 : 10)
-  if (fox && state[14] > jumps) playSample("jump", jumps ? 1.21 : 1)
+  playEvents()
   paint()
   canvas.focus({ preventScroll: true })
 }
 function advance(ticks) {
-  const lives = state[4],
-    score = state[2],
-    jumps = state[14]
   run.advance(ticks)
-  if (state[4] < lives) playSample("impact")
-  else if (state[2] > score) playSample(fox ? "wisp" : "pass", fox ? 0.9 + (state[2] % 5) * 0.06 : 1)
-  else if (fox && state[14] > jumps) playSample("jump")
+  playEvents()
   if (state[3] || run.finished) {
     modeTo("ended")
     return false

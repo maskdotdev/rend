@@ -1,16 +1,23 @@
 // Exercise the shipped games, including the host that records, forks and
 // verifies real input histories. No local compiler required for this test.
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 import { chromium, webkit } from "playwright"
-import { createGame, INPUT_WORDS, frameHash } from "../platform/web/game.mjs"
+import { createGame, INPUT_WORDS, frameHash, readEvents } from "../platform/web/game.mjs"
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)))
 const origin = process.env.REND_SITE_URL || "http://127.0.0.1:" + (process.env.PORT || 4317)
 mkdirSync(".rend/site", { recursive: true })
 const out = mkdtempSync(".rend/site/arcade-proof-")
 console.log(out)
+// The page's own table, without its imports of the served renderer.
+const { games } = await import(
+  "data:text/javascript," +
+    encodeURIComponent(
+      readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
+    )
+)
 const names = ["foxfire", "driftline"]
 for (const name of names) {
   const bytes = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
@@ -18,6 +25,7 @@ for (const name of names) {
   assert(game.canStep)
   let frames = 0,
     peak = 0
+  const heard = new Set()
   for (let bot = 0; bot <= 1; bot++) {
     const input = new Uint32Array(INPUT_WORDS)
     let checkpoint, mark
@@ -32,6 +40,7 @@ for (const name of names) {
         checkpoint = input.slice()
         mark = frameHash(drawn)
       }
+      for (const { id } of readEvents(drawn)) heard.add(id)
       peak = Math.max(peak, drawn[32])
       input.set(drawn.subarray(0, 32), 8)
       frames++
@@ -50,6 +59,14 @@ for (const name of names) {
     input[2] = 0
     input[39] = 1
     assert.throws(() => game.step(input), /invalid checkpoint/)
+  }
+  assert.deepEqual([...heard].sort(), Object.keys(games[name].cues).map(Number), "every event has a sound")
+  // A seed is part of the checkpoint and survives everything but a new game.
+  const seeded = new Uint32Array(INPUT_WORDS)
+  for (const [ticks, op, arg] of [[0, 4, 0xfffffff7], [8, 0, 0], [0, 12, 3], [0, 13, 1]]) {
+    seeded.set([2, ticks, op, arg, 0, 0, seeded[9], 0])
+    seeded.set(game.step(seeded).subarray(0, 32), 8)
+    assert.equal(seeded[36], 0xfffffff7)
   }
   game.destroy()
   console.log(
@@ -191,7 +208,7 @@ for (const [browser, width, height] of [
         await p.click("#copy")
         await p.waitForFunction(() => document.getElementById("notice").textContent.startsWith("Copied"))
         const url = await p.evaluate(() => navigator.clipboard.readText())
-        assert(url.startsWith(origin + "/play.html?game=" + name + "#run=1."))
+        assert(url.startsWith(origin + "/play.html?game=" + name + "#run=2."))
         await p.goto("about:blank")
         await p.goto(url)
         await wait("ready")
@@ -203,10 +220,14 @@ for (const [browser, width, height] of [
         assert.equal(replay.hearts, end.hearts)
         assert.equal(replay.score, end.score)
         await p.goto("about:blank")
-        await p.goto(url.replace(/(run=1\.\d+\.)[^.]+/, "$1invalid"))
+        await p.goto(url.replace(/(run=2\.\d+\.)[^.]+/, "$1invalid"))
         await wait("ready")
         assert.match(await p.innerText("#notice"), /Replay rejected/)
         assert.notEqual(await p.textContent("#start"), "Play replay")
+        await p.goto("about:blank")
+        await p.goto(url.replace(/run=.*/, "run=1.90.abc.AAAg"))
+        await wait("ready")
+        assert.match(await p.innerText("#notice"), /earlier version/)
       }
       console.log(
         width,

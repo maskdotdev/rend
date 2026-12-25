@@ -1,0 +1,40 @@
+namespace rend
+
+// Repeatable chance. Every value is a pure function of a seed and an index, so a game can ask for
+// the hundredth section of a level without building the first ninety-nine, and a checkpoint needs
+// the seed alone. Give each use its own range of `n`, or two of them will rise and fall together.
+
+/// 32 well mixed bits.
+@overflow(wrap)
+pub fn roll(seed: u32, n: u32) -> u32 {
+    let h = seed ^ (n * 0x9e3779b9 + 0x6d2b79f5)
+    h = (h ^ (h >> 16)) * 0x85ebca6b
+    h = (h ^ (h >> 13)) * 0xc2b2ae35
+    h = (h ^ (h >> 16)) + seed
+    h = (h ^ (h >> 15)) * 0x2c1b3c6d
+    h ^ (h >> 14)
+}
+
+/// A value from 0 to `limit` - 1, or 0 when `limit` is 0.
+pub fn below(seed: u32, n: u32, limit: u32) -> u32 {
+    ((roll(seed, n).to_u64() * limit.to_u64()) >> 32).to_u32()
+}
+
+/// Draw `n` from a shuffled bag of `size` cards, 0 to `size` - 1. The bag is refilled and shuffled
+/// again whenever it is empty, so each run of `size` draws holds every card exactly once. This keeps
+/// a random level varied, where `below` may repeat itself or leave something out. `size` is 1 to 32.
+pub fn deal(seed: u32, n: u32, size: u32) -> u32 {
+    let cards = std.num.clamp(size, 1, 32)
+    let bag: [u32; 32] = [0; 32]
+    for i in 0..cards { bag[i.to_u64()] = i }
+    let shuffle = roll(seed, n / cards)
+    let slot = n % cards
+    // Fisher-Yates, only as far as the wanted card.
+    for i in 0..slot + 1 {
+        let other = i + below(shuffle, i, cards - i)
+        let card = bag[other.to_u64()]
+        bag[other.to_u64()] = bag[i.to_u64()]
+        bag[i.to_u64()] = card
+    }
+    bag[slot.to_u64()]
+}

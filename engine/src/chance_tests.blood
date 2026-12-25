@@ -1,0 +1,45 @@
+namespace rend
+
+test "a roll depends on the seed and the index" {
+    assert roll(7, 3) == roll(7, 3)
+    assert roll(7, 3) != roll(7, 4)
+    assert roll(7, 3) != roll(8, 3)
+    assert roll(0, 0) != 0
+    // Neighboring seeds must not produce the same sequence one step apart.
+    for i in 0..64u32 { assert roll(1, i) != roll(0, i + 1) }
+}
+
+test "below fills its range evenly and stays inside it" {
+    let counts: [u32; 6] = [0; 6]
+    for i in 0..6000u32 { counts[below(41, i, 6).to_u64()] += 1 }
+    for n in counts { assert n > 880 && n < 1120 }
+    // Consecutive seeds are what players see first.
+    let first: [u32; 6] = [0; 6]
+    for seed in 0..6000u32 { first[below(seed, 0, 6).to_u64()] += 1 }
+    for n in first { assert n > 880 && n < 1120 }
+    assert below(9, 9, 1) == 0
+    assert below(9, 9, 0) == 0
+}
+
+test "each bag holds every card once" {
+    for seed in 0..20u32 {
+        for bag in 0..4u32 {
+            let seen: u32 = 0
+            for i in 0..7u32 { seen |= 1 << deal(seed, bag * 7 + i, 7) }
+            assert seen == 127
+        }
+    }
+    let all: u64 = 0
+    for i in 0..32u32 { all |= 1u64 << deal(3, i, 32).to_u64() }
+    assert all == 0xffffffff
+    assert deal(3, 12, 1) == 0
+}
+
+test "bags are shuffled differently and favor no card" {
+    let first: [u32; 5] = [0; 5]
+    for bag in 0..5000u32 { first[deal(77, bag * 5, 5).to_u64()] += 1 }
+    for n in first { assert n > 880 && n < 1120 }
+    let last: [u32; 5] = [0; 5]
+    for bag in 0..5000u32 { last[deal(77, bag * 5 + 4, 5).to_u64()] += 1 }
+    for n in last { assert n > 880 && n < 1120 }
+}

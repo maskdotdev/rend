@@ -1,7 +1,7 @@
 namespace driftline
 
 test "changing steering speed in the middle of a lane change affects travel time" {
-    let a = cabinet.Round { game: Car.start(), setting: 0 }
+    let a = cabinet.Round { game: Car.start(0), setting: 0 }
     Car.press(mut a, false)
     for _ in 0..5 { Car.update(mut a) }
     assert a.game.lane == 80

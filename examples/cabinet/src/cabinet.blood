@@ -2,13 +2,22 @@ namespace cabinet
 
 // One 60 Hz preview contract for the two site games. The same checkpoint
 // starts the next drawn frame, a headless replay or a branch after a rewind.
+//
+// Checkpoint words: 0 schema, 1 tick, 2 points, 3 outcome (1 lost, 2 won), 4 hearts, 5 distance,
+// 6 length, 7 setting, 8 pilot, 9 hurt, 10 paused, 11 flash, 12 to 27 the game's own, 28 seed.
+// 29 is reserved for held buttons. 30 and 31 are zero. Header words 38 and 39 carry the events of
+// this call. Operation 4 starts over with the seed in input[3].
+const SCHEMA: u32 = 4
+const POINTS_MAX: u32 = 999999
+
 pub struct Round<G> {
     game: G, tick: u32 = 0, points: u32 = 0, outcome: u32 = 0, hearts: u32 = 3,
     distance: u32 = 0, setting: u32 = 2, pilot: bool = false, hurt: u32 = 0,
-    paused: bool = false, flash: u32 = 0
+    paused: bool = false, flash: u32 = 0, seed: u32 = 0, events: rend.Events = rend.Events {}
 }
 pub trait Cartridge {
-    fn start() -> Self
+    /// The same seed must always give the same game.
+    fn start(seed: u32) -> Self
     fn length() -> u32
     fn restore(w: [u32]) -> Option<Self>
     fn save(g: Self) -> [u32; 16]
@@ -25,20 +34,20 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
     if op != 0 && op != 4 && op != 6 && op != 7 && (op < 10 || op > 13) { return 6 }
     if (op == 12 && input[3] > 4) || (op == 13 && input[3] > 1) { return 6 }
     let w = input[8..]
-    let a = Round { game: G.start() }
+    let a = Round { game: G.start(0) }
     if w[0] == 0 {
         for word in w { if word != 0 { return 4 } }
     } else {
-        if w[0] != 3 || w[6] != G.length() { return 3 }
-        if w[1] > 20000 || w[2] > 200 || w[3] > 2 || w[4] > 3 || w[5] > G.length() { return 4 }
+        if w[0] != SCHEMA || w[6] != G.length() { return 3 }
+        if w[1] > 20000 || w[2] > POINTS_MAX || w[3] > 2 || w[4] > 3 || w[5] > G.length() { return 4 }
         if w[7] > 4 || w[8] > 1 || w[9] > 80 || w[10] > 1 || w[11] > 40 { return 4 }
         if (w[3] == 1) != (w[4] == 0) || (w[3] == 2) != (w[5] == G.length()) { return 4 }
-        for word in w[28..] { if word != 0 { return 4 } }
+        for word in w[29..] { if word != 0 { return 4 } }
         let saved = G.restore(w[12..28])
         if saved is .Some(game) {
             a = Round { game, tick: w[1], points: w[2], outcome: w[3], hearts: w[4],
                 distance: w[5], setting: w[7], pilot: w[8] == 1, hurt: w[9],
-                paused: w[10] == 1, flash: w[11] }
+                paused: w[10] == 1, flash: w[11], seed: w[28] }
         } else { return 4 }
     }
     if input[6] != 0xffffffff && input[6] != a.tick { return 5 }
@@ -49,6 +58,7 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         if a.hurt > 0 { a.hurt -= 1 }
         if a.flash > 0 { a.flash -= 1 }
         G.update(mut a)
+        a.points = std.num.min(a.points, POINTS_MAX)
         if a.hearts == 0 { a.outcome = 1 }
         else if a.distance >= G.length() {
             a.distance = G.length()
@@ -56,7 +66,7 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         }
     }
     match op {
-        4 => { a = Round { game: G.start(), setting: a.setting } },
+        4 => { a = Round { game: G.start(input[3]), setting: a.setting, seed: input[3] } },
         6 => { a.paused = true },
         7 => { a.paused = false },
         10 | 11 => {
@@ -77,16 +87,20 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
         if count == 0 { return 2 }
     }
     let common: [u32; 12] = [
-        3, a.tick, a.points, a.outcome, a.hearts, a.distance, G.length(), a.setting,
+        SCHEMA, a.tick, a.points, a.outcome, a.hearts, a.distance, G.length(), a.setting,
         if a.pilot { 1 } else { 0 }, a.hurt, if a.paused { 1 } else { 0 }, a.flash,
     ]
     let data = G.save(a.game)
     for i in 0..12 { output[i] = common[i] }
     for i in 0..16 { output[12 + i] = data[i] }
     for i in 28..40 { output[i] = 0 }
+    output[28] = a.seed
     output[32] = count
     output[36] = 960
     output[37] = 540
+    let events = a.events.words()
+    output[38] = events[0]
+    output[39] = events[1]
     1
 }
 

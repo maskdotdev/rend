@@ -8,6 +8,10 @@ struct Car { lane: u32 = 100, target: u32 = 100, speed: u32 = START_SPEED, chain
 const FINISH: u32 = 24000
 const WAVES: u32 = 21
 
+// Events for the host. The table in site/public/arcade.mjs gives each one a sound.
+const PASS: u32 = 1
+const CRASH: u32 = 2
+
 // Depth here is distance along the course. Crossing a car and rendering
 // its tail lamps both use this position. A lane is exactly 100 units wide.
 fn mark(index: u32) -> u32 { 1240 + index * 1060 + index * 149 % 240 }
@@ -38,7 +42,7 @@ pub fn frame(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Car>(input, 
 pub fn headless(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Car>(input, mut output, false) }
 
 impl cabinet.Cartridge for Car {
-    fn start() -> Self { Car {} }
+    fn start(seed: u32) -> Self { Car {} }
     fn length() -> u32 { FINISH }
     fn restore(w: [u32]) -> Option<Self> {
         if w[0] > 200 || w[1] > 200 || w[1] % 100 != 0 || w[2] < 96 || w[2] > 266 { return .None }
@@ -65,8 +69,10 @@ impl cabinet.Cartridge for Car {
                 a.points += if mask == 1 || mask == 2 || mask == 4 { 1 } else { 2 }
                 car.chain += 1
                 a.flash = 22
+                a.events.emit(PASS)
             } else {
                 a.hearts -= 1
+                a.events.emit(CRASH)
                 a.hurt = 48
                 car.skid = 44
                 car.speed = 96

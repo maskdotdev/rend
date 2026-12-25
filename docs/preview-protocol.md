@@ -37,6 +37,12 @@ Request codes 1–5 mean throw, attack, pickup, reconnect and reset. The [fixtur
 
 In [duo mode](milestone-4.md), hero handles 4 and 5 mean Rowan and Briar together, 6 and 7 mean the same heroes waiting for their partner. Tag 14 reports the partner's drop (1) or pickup (2). The partner's item identifier and quantity stay private. The two clients keep separate receipt and request counters. A shared reset advances the world even if only one player asked for it.
 
+## Events and seeds
+
+Schema 4 is schema 3 with events. Header words 38 and 39 hold up to eight of them, one per byte from the lowest, as `id * 8 + level`. Ids are 1 to 31, levels 0 to 7, no id repeats and the first zero byte ends the list. They describe what happened during this call, so a render with no ticks and no operation has none. They are not in the checkpoint, and restoring one repeats nothing. A game calls [`Events.emit`](../engine/src/events.blood). A web host calls `readEvents` in [the adapter](../platform/web/game.mjs) and decides how each id sounds. Only the web host accepts schema 4. The desktop, mobile and Windows players refuse it.
+
+[Chance](../engine/src/chance.blood) has no state of its own. `roll`, `below` and `deal` derive every value from a seed and an index, so a checkpoint and a recording need only the seed. The [two stage games](../examples/cabinet/src/cabinet.blood) keep it in checkpoint word 28 and take a new one as the argument of operation 4.
+
 ## Renderer
 
 Use one ordered instanced triangle strip with 4 vertices per instance. Wispwake uses `engine/shaders/stage.vert` and `stage.frag`. Fractara uses its own pair under `examples/fractara/shaders`. Supply sources without version directives. Prepend `#version 150` and a newline on desktop, `#version 300 es`, precision highp float and int, and newlines on WebGL 2 and OpenGL ES 3. Bind uvec4 attributes aRect, aSource, aStyle to locations 0, 1, 2 before link. They read consecutive groups of 4 uints in the packet, stride 48 bytes. Uniforms are sampler2D uLake (unit 0), sampler2D uAtlas (unit 1), float uTime (tick / 60), vec4 uMaterial (water, glow, exposure, hue). Require all attributes and uniforms and their types. Use straight alpha, SRC_ALPHA and ONE_MINUS_SRC_ALPHA, no sRGB conversion, CLAMP_TO_EDGE and NEAREST (LINEAR for the Fractara background), RGBA8 texture data in top-to-bottom order. Validate a whole revision before presenting any part of it.
