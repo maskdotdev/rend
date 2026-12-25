@@ -23,8 +23,7 @@ enum {
     WORDS = 16384,
     MODE = 0, TIME = 3, ROOM = 5, HP = 18, KILLS = 32, SHARDS = 33, HIGH = 43,
     PICKED = 73, /* chosen boons, one nibble each (id + 1), most recent lowest */
-    PARRIES = 77,
-    LOSS = 4, WIN = 5
+    PARRIES = 77
 };
 
 enum { MAX_COUNT = 100000, MAX_JOBS = 64, ECLIPSE = 5, DUELIST = 6, MAX_POLICY = DUELIST, MAX_TICKS = 36000 };
@@ -77,11 +76,11 @@ static uint32_t hash_world(const uint32_t *s) {
 }
 
 /* Trap records are per thread, so this must run on the worker that was refused. */
-static bool refuse(Worker *w, const char *call, uint32_t seed, uint32_t frame) {
+static bool refuse(Worker *w, const char *call, uint32_t seed, uint32_t combat_tick) {
     const char *msg = game_last_trap_msg();
     snprintf(w->error, sizeof w->error,
-             "%s refused (seed %" PRIu32 ", frame %" PRIu32 ", trap %" PRId32 "): %s",
-             call, seed, frame, game_last_trap_code(), msg != NULL ? msg : "no message");
+             "%s refused (seed %" PRIu32 ", combat tick %" PRIu32 ", trap %" PRId32 "): %s",
+             call, seed, combat_tick, game_last_trap_code(), msg != NULL ? msg : "no message");
     atomic_store(&w->batch->failed, true);
     return false;
 }
@@ -89,16 +88,10 @@ static bool refuse(Worker *w, const char *call, uint32_t seed, uint32_t frame) {
 static bool play(Worker *w, uint32_t seed, Row *row) {
     const Batch *b = w->batch;
     uint32_t *s = w->world;
-    uint32_t frames = 0;
     const uint32_t profile = b->policy == ECLIPSE ? 1u << 22 : 0;
-    if (rf_reset(seed, profile, s, WORDS) != 1) return refuse(w, "rf_reset", seed, 0);
-    while (frames < b->ticks && s[MODE] != WIN && s[MODE] != LOSS) {
-        uint32_t keys = rf_agent(s, WORDS, b->policy);
-        /* Zero is both "no keys" and the refusal sentinel; the trap record decides. */
-        if (keys == 0 && game_last_trap_code() != 0) return refuse(w, "rf_agent", seed, frames);
-        if (rf_tick(keys, 0, 0, s, WORDS) != 1) return refuse(w, "rf_tick", seed, frames);
-        frames++;
-    }
+    const uint32_t result = rf_trial(seed, profile, b->policy, b->ticks, s, WORDS);
+    if (!result || result > b->ticks + 1) return refuse(w, "rf_trial", seed, s[TIME]);
+    const uint32_t frames = result - 1;
     *row = (Row){
         .mode = s[MODE], .room = s[ROOM], .frames = frames, .time = s[TIME],
         .hp = s[HP], .kills = s[KILLS], .shards = s[SHARDS], .high = s[HIGH],

@@ -1,0 +1,24 @@
+namespace riftfall
+
+test "one batch call and individual input ticks leave identical worlds in reused buffers" {
+    let whole: [u32; 16384] = [7; 16384]
+    let steps: [u32; 16384] = [0; 16384]
+    for policy in 0..=6u32 {
+        let profile: u32 = if policy == SCOUT_ECLIPSE { 1 << 22 } else { 0 }
+        let seed = 243 + policy
+        assert reset(seed, profile, mut steps) == 1
+        let bound: u32 = if policy == SCOUT_BREACH { 14 } else { 999 }
+        let frames: u32 = 0
+        while frames < bound && steps[MODE] != WIN && steps[MODE] != LOSS {
+            let key = agent(steps, policy)
+            assert tick(key, 0, 0, mut steps) == 1
+            frames += 1
+        }
+        assert export_trial(seed, profile, policy, bound, mut whole) == frames + 1
+        assert whole == steps
+    }
+    assert export_trial(1, 0, 0, 0, mut whole) == 1
+    assert export_trial(1, 0, 0, 36001, mut whole) == 0
+    assert export_trial(1, 0, 7, 1, mut whole) == 0
+    assert export_trial(1, 0, 1, 1, mut whole[0..32]) == 0
+}

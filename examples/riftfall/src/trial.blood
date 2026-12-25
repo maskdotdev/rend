@@ -1,0 +1,15 @@
+namespace riftfall
+
+// A batch worker crosses into Blood once for a whole campaign. Leave the
+// final world intact for full-state hashing. Zero means refusal or trap.
+@export("rf_trial")
+pub fn export_trial(seed: u32, profile: u32, policy: u32, limit: u32, mut s: [u32]) -> u32 {
+    if limit > 36000 || policy > SCOUT_DUELIST || reset(seed, profile, mut s) != 1 { return 0 }
+    let frames: u32 = 0
+    while frames < limit && s[MODE] != WIN && s[MODE] != LOSS {
+        let keys = agent(s, policy)
+        if tick(keys, 0, 0, mut s) != 1 { return 0 }
+        frames += 1
+    }
+    frames + 1
+}
