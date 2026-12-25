@@ -1,0 +1,229 @@
+namespace rend
+
+// An atlas is one block of words holding a game's sprites, fonts, backdrops and sounds. The game
+// declares what it expects in an `Atlas` constant. Nothing here allocates or knows a title.
+//
+//   0        ATLAS_MAGIC
+//   1        words in the whole block
+//   2        ATLAS_VERSION
+//   3        0 as packed, 1 once prepared
+//   4..16    six backdrops: start, words
+//   16..19   sprites: start, words of the packed stream, words of the stored rows
+//   24..48   twelve sounds: start, samples
+//   48..60   bits per sample of each sound, or 0 for plain 16-bit PCM
+//   64..     every sprite, then 95 glyphs per font: start, width, height, advance
+//
+// Entries past the declared backdrops and sounds are ignored, like the words left out above.
+// Sprites lie back to back, and glyphs and then the sounds in order come after them. The packed
+// stream shares its place with the stored rows and may not be longer than they are.
+
+priv const ATLAS_MAGIC: u32 = 0x31544652
+priv const ATLAS_VERSION: u32 = 6
+priv const ATLAS_BACKDROPS: u32 = 6
+priv const ATLAS_CUES: u32 = 12
+priv const ATLAS_HEADER: u64 = 64
+priv const ATLAS_GLYPHS: u32 = 95
+priv const ATLAS_SIDE: u32 = 256
+
+/// What a game expects in its atlas. The frame is 1 to 4096 pixels each way, and every backdrop
+/// fills it. At most 6 backdrops and 12 cues. Any count may be 0. Set `bgra` when the frame wants
+/// blue in the low byte. The same values must go into every call.
+@derive(Copy)
+pub struct Atlas {
+    width: u32, height: u32, backdrops: u32 = 0, sprites: u32 = 0, fonts: u32 = 0, cues: u32 = 0,
+    bgra: bool = false
+}
+
+/// A sprite or glyph. `at` is its first word in the atlas. A glyph's mask holds 4-bit coverage,
+/// eight pixels to a word from the lowest nibble, without padding between rows.
+@derive(Copy)
+pub struct Art { at: u64 = 0, w: u32 = 0, h: u32 = 0, advance: i32 = 0 }
+
+/// One row of a sprite from its first visible texel to its last: `len` words from `at`, the first
+/// in column `left`. An empty row has no length.
+@derive(Copy)
+pub struct Texels { at: u64 = 0, left: u32 = 0, len: u32 = 0 }
+
+/// The part of a row on screen: `len` texels from `from` in the atlas, at `to` in the frame. When
+/// flipped, the last texel goes first.
+@derive(Copy)
+pub struct Clip { from: u64 = 0, to: u64 = 0, len: u64 = 0 }
+
+priv fn Atlas.frame(atlas: Atlas) -> u64 { atlas.width.to_u64() * atlas.height.to_u64() }
+
+priv fn Atlas.images(atlas: Atlas) -> u64 { atlas.sprites.to_u64() + atlas.fonts.to_u64() * ATLAS_GLYPHS.to_u64() }
+
+/// Whether `a` is an atlas of this version and holds the whole table of images. `prepare` checks
+/// the rest.
+pub fn Atlas.fits(atlas: Atlas, a: [u32]) -> bool {
+    if atlas.width == 0 || atlas.width > MURAL_SIDE || atlas.height == 0 || atlas.height > MURAL_SIDE { return false }
+    if atlas.backdrops > ATLAS_BACKDROPS || atlas.cues > ATLAS_CUES { return false }
+    a.len() >= ATLAS_HEADER + 4 * atlas.images() && a[0] == ATLAS_MAGIC && a[1].to_u64() == a.len() && a[2] == ATLAS_VERSION
+}
+
+/// Checks sprites, glyphs and sounds and unpacks them in place, once per atlas. `scratch` holds
+/// exactly one frame, so the first backdrop's buffer will do. All sprites together, and any one
+/// packed sound, must fit in it. After a refusal `a` may be partly unpacked and must be reloaded.
+pub fn Atlas.prepare(atlas: Atlas, mut a: [u32], mut scratch: [u32]) -> bool {
+    let frame = atlas.frame()
+    if !atlas.fits(a) || scratch.len() != frame || a[3] != 0 { return false }
+    let sprites = atlas.sprites.to_u64()
+    let images = atlas.images()
+    let table = ATLAS_HEADER + 4 * images
+    let first = a[16].to_u64()
+    let packed = a[17].to_u64()
+    let end = first + a[18].to_u64()
+    if sprites == 0 {
+        // Without sprites there is no region, wherever it claims to start.
+        if end != first || packed != 0 { return false }
+        if first == 0 {
+            first = table
+            end = table
+        }
+    }
+    if first < table || end > a.len() || first + packed > end { return false }
+    let dense: u64 = 0
+    for k in 0..images {
+        let i = ATLAS_HEADER + k * 4
+        let w = a[i + 1].to_u64()
+        let h = a[i + 2].to_u64()
+        if w == 0 || w > ATLAS_SIDE.to_u64() || h == 0 || h > ATLAS_SIDE.to_u64() || a[i + 3] > 256 { return false }
+        if k < sprites {
+            dense += w * h
+        } else {
+            let start = a[i].to_u64()
+            if start < end || start + (w * h + 7) / 8 > a.len() { return false }
+        }
+    }
+    if dense > frame { return false }
+    if sprites != 0 {
+        if !unpack_tiles(a[first..first + packed], a[ATLAS_HEADER..ATLAS_HEADER + 4 * sprites], mut scratch[0..dense]) { return false }
+        if atlas.bgra { swap_rb(mut scratch[0..dense]) }
+    }
+    let cursor = first
+    let from: u64 = 0
+    for k in 0..sprites {
+        let i = ATLAS_HEADER + k * 4
+        let size = a[i + 1].to_u64() * a[i + 2].to_u64()
+        if a[i].to_u64() != cursor { return false }
+        let used = store_rows(scratch[from..from + size], a[i + 1].to_u64(), mut a[cursor..end])
+        if used == 0 { return false }
+        cursor += used
+        from += size
+    }
+    if cursor != end { return false }
+    for cue in 0..atlas.cues.to_u64() {
+        let at = a[24 + cue * 2].to_u64()
+        let n = a[25 + cue * 2]
+        let words = (n.to_u64() + 1) / 2
+        let width = a[48 + cue]
+        if at < cursor || at + words > a.len() || n == 0 { return false }
+        cursor = at + words
+        if width == 0 { continue }
+        if width < 5 || width > 7 { return false }
+        let src = 1 + ((n.to_u64() - 1) * width.to_u64() + 31) / 32
+        if src > words || src > frame { return false }
+        for j in 0..src { scratch[j] = a[at + j] }
+        if !unpack_cue(scratch[0..src], width, n, mut a[at..cursor]) { return false }
+    }
+    a[3] = 1
+    true
+}
+
+/// Packs a sprite of `width` columns, at most 256, into `out`: one header per row, then each row's
+/// texels from its first visible one to its last. A header is 0 for an empty row. Otherwise it
+/// holds the start of the texels within the sprite << 16, their left column << 8 and their count
+/// - 1. Returns the words used, or 0 if the sprite does not fit.
+pub fn store_rows(src: [u32], width: u64, mut out: [u32]) -> u64 {
+    if width == 0 || width > ATLAS_SIDE.to_u64() || src.len() % width != 0 { return 0 }
+    let height = src.len() / width
+    if height > out.len() { return 0 }
+    let used = height
+    for y in 0..height {
+        let row = y * width
+        let left: u64 = 0
+        while left < width && src[row + left] == 0 { left += 1 }
+        if left == width {
+            out[y] = 0
+            continue
+        }
+        let right = width
+        while src[row + right - 1] == 0 { right -= 1 }
+        let n = right - left
+        if used + n > out.len() || used + n > 65535 { return 0 }
+        out[y] = (used.to_u32() << 16) | (left.to_u32() << 8) | (n.to_u32() - 1)
+        for i in 0..n { out[used + i] = src[row + left + i] }
+        used += n
+    }
+    used
+}
+
+/// Decodes a backdrop of a prepared atlas into `dst`, which holds exactly one frame. After a
+/// refusal `dst` may already hold some of it.
+pub fn Atlas.backdrop(atlas: Atlas, a: [u32], index: u32, mut dst: [u32]) -> bool {
+    if index >= atlas.backdrops || !atlas.fits(a) || a[3] != 1 || dst.len() != atlas.frame() { return false }
+    let slot = 4 + 2 * index.to_u64()
+    let start = a[slot].to_u64()
+    let end = start + a[slot + 1].to_u64()
+    if start < ATLAS_HEADER + 4 * atlas.images() || end > a.len() { return false }
+    if !unpack_plate(a[start..end], atlas.width, atlas.height, mut dst) { return false }
+    if atlas.bgra { swap_rb(mut dst) }
+    true
+}
+
+// The calls below run for every sprite, letter or row of a frame. They expect a prepared atlas and
+// do not check it again.
+
+/// An undeclared sprite is empty.
+pub fn Atlas.sprite(atlas: Atlas, a: [u32], id: u32) -> Art {
+    if id >= atlas.sprites { return Art {} }
+    atlas_art(a, id.to_u64())
+}
+
+/// Anything outside printable ASCII becomes a question mark. An undeclared font is empty.
+pub fn Atlas.glyph(atlas: Atlas, a: [u32], font: u32, code: u32) -> Art {
+    if font >= atlas.fonts { return Art {} }
+    let shown = if code < 32 || code > 126 { 63 } else { code }
+    atlas_art(a, atlas.sprites.to_u64() + (font * ATLAS_GLYPHS + shown - 32).to_u64())
+}
+
+priv fn atlas_art(a: [u32], image: u64) -> Art {
+    let i = ATLAS_HEADER + image * 4
+    Art { at: a[i].to_u64(), w: a[i + 1], h: a[i + 2], advance: a[i + 3].to_i32() }
+}
+
+/// Row `j` of a sprite, which must be below its height.
+@inline
+pub fn Art.row(art: Art, a: [u32], j: u32) -> Texels {
+    let head = a[art.at + j.to_u64()]
+    if head == 0 { return Texels {} }
+    Texels { at: art.at + (head >> 16).to_u64(), left: (head >> 8) & 255, len: (head & 255) + 1 }
+}
+
+/// The texel in a column, which is clear on both sides of the row.
+@inline
+pub fn Texels.get(row: Texels, a: [u32], column: u32) -> u32 {
+    if column < row.left || column - row.left >= row.len { return 0 }
+    a[row.at + (column - row.left).to_u64()]
+}
+
+/// Clips row `j` of a sprite to the frame, with the sprite's corner at (`left`, `top`).
+@inline
+pub fn Atlas.clip(atlas: Atlas, a: [u32], art: Art, j: u32, left: i32, top: i32, flip: bool) -> Clip {
+    let row = art.row(a, j)
+    let y = top + j.to_i32()
+    if row.len == 0 || y < 0 || y >= atlas.height.to_i32() { return Clip {} }
+    let n = row.len.to_i32()
+    let inset: i32 = if flip { art.w.to_i32() - row.left.to_i32() - n } else { row.left.to_i32() }
+    let x = left + inset
+    let first = std.num.max(x, 0)
+    let last = std.num.min(x + n, atlas.width.to_i32())
+    if first >= last { return Clip {} }
+    // A mirrored row loses its hidden pixels from the other end.
+    let skip: i32 = if flip { x + n - last } else { first - x }
+    Clip {
+        from: row.at + skip.to_u64(),
+        to: (y * atlas.width.to_i32() + first).to_u64(),
+        len: (last - first).to_u64()
+    }
+}

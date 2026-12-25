@@ -3,8 +3,11 @@ namespace riftfall
 // A scene change replaces the backdrop in place. Both hosts keep the same art
 // and 960 × 540 workspace from the first frame to the end of a run.
 const FRAME: u64 = 518400
-priv const IMAGES: u64 = 539
-priv const DATA_START: u64 = 64 + 4 * IMAGES
+
+/// Six rooms, the sheets listed in art.mjs, five faces and the recorded effects.
+const ART: rend.Atlas = rend.Atlas {
+    width: 960, height: 540, backdrops: 6, sprites: 64, fonts: 5, cues: 12, bgra: uses_bgra()
+}
 
 fn scene(s: [u32]) -> u32 {
     let mode = s[MODE]
@@ -17,103 +20,18 @@ pub fn room(s: [u32]) -> u32 {
     scene(s)
 }
 
-priv fn art_ready(a: [u32]) -> bool {
-    a.len() >= DATA_START && a[0] == 0x31544652 && a[1].to_u64() == a.len() && a[2] == 6
-}
-
-// The backdrop buffer is free until the first wall is decoded. Expand the
-// sprites there, then store their trimmed rows over the packed stream.
+// The backdrop buffer is free until the first wall is decoded, so the art
+// unpacks through it.
 @export("rf_prepare")
 pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
-    if !art_ready(a) || scratch.len() != FRAME || a[3] != 0 { return 0 }
-    let first = a[16].to_u64()
-    let packed = a[17].to_u64()
-    let end = first + a[18].to_u64()
-    if first < DATA_START || end > a.len() || first + packed > end { return 0 }
-    let dense: u64 = 0
-    for k in 0..IMAGES {
-        let i = 64 + k * 4
-        let w = a[i + 1].to_u64()
-        let h = a[i + 2].to_u64()
-        if w == 0 || w > 256 || h == 0 || h > 256 || a[i + 3] > 256 { return 0 }
-        if k < 64 {
-            dense += w * h
-        } else {
-            let start = a[i].to_u64()
-            if start < end || start + (w * h + 7) / 8 > a.len() { return 0 }
-        }
-    }
-    if dense > FRAME { return 0 }
-    if !rend.unpack_tiles(a[first..first + packed], a[64..320], mut scratch[0..dense]) { return 0 }
-    if uses_bgra() { rend.swap_rb(mut scratch[0..dense]) }
-    let cursor = first
-    let from: u64 = 0
-    for k in 0..64u64 {
-        let i = 64 + k * 4
-        let w = a[i + 1].to_u64()
-        let size = w * a[i + 2].to_u64()
-        if a[i].to_u64() != cursor { return 0 }
-        let used = store_rows(scratch[from..from + size], w, mut a[cursor..end])
-        if used == 0 { return 0 }
-        cursor += used
-        from += size
-    }
-    if cursor != end { return 0 }
-    for cue in 0..12u64 {
-        let at = a[24 + cue * 2].to_u64()
-        let n = a[25 + cue * 2]
-        let words = (n.to_u64() + 1) / 2
-        let width = a[48 + cue]
-        if at < cursor || at + words > a.len() || n == 0 { return 0 }
-        cursor = at + words
-        if width == 0 { continue }
-        if width < 5 || width > 7 { return 0 }
-        let src = 1 + ((n.to_u64() - 1) * width.to_u64() + 31) / 32
-        if src > words || src > FRAME { return 0 }
-        for j in 0..src { scratch[j] = a[at + j] }
-        if !rend.unpack_cue(scratch[0..src], width, n, mut a[at..cursor]) { return 0 }
-    }
-    a[3] = 1
-    1
+    if ART.prepare(mut a, mut scratch) { 1 } else { 0 }
 }
 
-// A stored sprite is one header per row, then each row's texels from its first
-// visible one to its last. A header is 0 for an empty row. Otherwise it holds
-// the span's start within the sprite << 16, its left column << 8 and its
-// length - 1. Returns the words used, or 0 if the sprite does not fit.
-priv fn store_rows(src: [u32], width: u64, mut out: [u32]) -> u64 {
-    let height = src.len() / width
-    if height > out.len() { return 0 }
-    let used = height
-    for y in 0..height {
-        let row = y * width
-        let left: u64 = 0
-        while left < width && src[row + left] == 0 { left += 1 }
-        if left == width {
-            out[y] = 0
-            continue
-        }
-        let right = width
-        while src[row + right - 1] == 0 { right -= 1 }
-        let n = right - left
-        if used + n > out.len() || used + n > 65535 { return 0 }
-        out[y] = (used.to_u32() << 16) | (left.to_u32() << 8) | (n.to_u32() - 1)
-        for i in 0..n { out[used + i] = src[row + left + i] }
-        used += n
-    }
-    used
-}
+priv fn store_rows(src: [u32], width: u64, mut out: [u32]) -> u64 { rend.store_rows(src, width, mut out) }
 
 @export("rf_wall")
 pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
-    if index > 5 || !art_ready(a) || a[3] != 1 || bg.len() != FRAME { return 0 }
-    let slot = 4 + 2 * index.to_u64()
-    let start = a[slot].to_u64()
-    let end = start + a[slot + 1].to_u64()
-    if start < DATA_START || end > a.len() { return 0 }
-    if !rend.unpack_plate(a[start..end], 960, 540, mut bg) { return 0 }
-    if uses_bgra() { rend.swap_rb(mut bg) }
-    1
+    if ART.backdrop(a, index, mut bg) { 1 } else { 0 }
 }
 
 // Offline comparisons ask Wasm for the same byte order as the native host.
@@ -140,7 +58,7 @@ pub fn export_screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: 
 
 priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32], mut p: [u32]) -> u32 {
     if h.len() != 0 && h.len() != LOG_WORDS { return 0 }
-    if s.len() != WORDS || prev.len() != WORDS || !art_ready(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
+    if s.len() != WORDS || prev.len() != WORDS || !ART.fits(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
     if s[MODE] > GUIDE || s[LIMIT] > CAP || s[ARENA] > 5 || alpha > 256 { return 0 }
     let live = s[MODE] == PLAY
     let sub = if live && prev[MODE] == PLAY && s[ROOM] == prev[ROOM] { alpha } else { 256u32 }

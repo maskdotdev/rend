@@ -1,0 +1,301 @@
+namespace rend
+
+// A second game: another frame, one backdrop, two sprites, one font and two sounds, one of them
+// packed. The words are in atlas order without gaps, so every limit below is exact.
+priv const PETITE: Atlas = Atlas { width: 17, height: 16, backdrops: 1, sprites: 2, fonts: 1, cues: 2 }
+priv const PETITE_WORDS: u64 = 1301
+priv const PETITE_PLATE: u64 = 452
+priv const PETITE_TILES: u64 = 1053
+priv const PETITE_MASK: u64 = 1286
+priv const PETITE_PCM: u64 = 1289
+priv const PETITE_CUE: u64 = 1295
+
+/// Eleven samples, plain and at five bits, from cue_tests.blood.
+priv const PETITE_SOUND: [u32; 6] = [0x00020001, 0xfffe0006, 0x0008fffd, 0x000b0004, 0x0004000a, 0x0000ffff]
+priv const PETITE_FIVE: [u32; 3] = [0x00100001, 0xa6b8e081, 0x0002b589]
+
+/// 601 words that decode to the same picture at 17 by 1 and 17 by 16. See rans_tests.blood.
+priv fn petite_plate(mut to: [u32]) {
+    for i in 0..128u64 { to[i] = 7 }
+    test_models(mut to[128..592])
+    let payload: [u32; 9] = [
+        0x20273ff2, 0x0a1b5c00, 0x1fa63f8b, 0x01102ffa, 0x4f8c298d, 0x4f931b16,
+        0xfbb3f053, 0x01f5f000, 0x0a0c0100,
+    ]
+    for i in 0..9u64 { to[592 + i] = payload[i] }
+}
+
+/// 207 words holding the texels of `petite_texel`. One symbol of each table owns 4081 slots and the
+/// others one each. Keep this fixed so that a change to the format shows.
+priv fn petite_tiles(mut to: [u32]) {
+    let likely: [u32; 24] = [0, 0, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 7]
+    for i in 0..192u64 {
+        let first = (i % 8).to_u32() * 2
+        let best = likely[i / 8]
+        let low = first + 1 + if first >= best { 4080 } else { 0 }
+        let high = first + 2 + if first + 1 >= best { 4080 } else { 0 }
+        to[i] = low | (high << 16)
+    }
+    let payload: [u32; 15] = [
+        0x1c343910, 0x7ffd3ff6, 0x1e0924ad, 0, 0, 0, 0, 0, 0, 0xf000f000, 0x1ff3f000, 0x7e6ca9d2,
+        0x13bf5ff9, 0x2ff8052d, 0x0000dff8,
+    ]
+    for i in 0..15u64 { to[192 + i] = payload[i] }
+}
+
+/// Sprite 0 is 20 by 12 with an empty row, a short row and a hole. Sprite 1 is 5 by 3.
+priv fn petite_texel(id: u32, x: i32, y: i32) -> u32 {
+    if id == 0 {
+        if x < 0 || x >= 20 || y < 0 || y >= 12 || y == 5 || (y == 0 && (x < 2 || x > 16)) || (x == 9 && y == 7) { return 0 }
+        return if y < 5 { 0xff3366cc } else { 0xffdd9922 }
+    }
+    if y == 1 && (x == 2 || x == 3) { 0x990a5299 } else if y == 2 && x == 0 { 0xff332211 } else { 0 }
+}
+
+priv fn petite() -> [u32; 1301] {
+    let a: [u32; 1301] = [0; 1301]
+    let head: [u32; 4] = [0x31544652, 1301, 6, 0]
+    for i in 0..4u64 { a[i] = head[i] }
+    let places: [(u64, u32); 18] = [
+        (4, 452), (5, 601), (16, 1053), (17, 207), (18, 233), (24, 1289), (25, 11), (26, 1295),
+        (27, 11), (49, 5), (64, 1053), (65, 20), (66, 12), (68, 1280), (69, 5), (70, 3), (71, 0), (67, 0),
+    ]
+    for (at, word) in places { a[at] = word }
+    // Every glyph shares one mask. The advance tells them apart.
+    for k in 0..95u64 {
+        a[72 + 4 * k] = PETITE_MASK.to_u32()
+        a[73 + 4 * k] = 9
+        a[74 + 4 * k] = 2
+        a[75 + 4 * k] = k.to_u32()
+    }
+    petite_plate(mut a[PETITE_PLATE..PETITE_TILES])
+    petite_tiles(mut a[PETITE_TILES..PETITE_TILES + 207])
+    a[PETITE_MASK] = 0x76543210
+    for i in 0..6u64 { a[PETITE_PCM + i] = PETITE_SOUND[i] }
+    for i in 0..3u64 { a[PETITE_CUE + i] = PETITE_FIVE[i] }
+    a
+}
+
+/// A block with nothing but a header and `n` more words.
+priv fn bare(n: u64) -> Vec<u32> {
+    let a: Vec<u32> = [0 for _ in 0..n]
+    a[0] = 0x31544652
+    a[1] = n.to_u32()
+    a[2] = 6
+    a
+}
+
+priv fn swapped(p: u32) -> u32 { (p & 0xff00ff00) | ((p & 255) << 16) | ((p >> 16) & 255) }
+
+test "a second game unpacks every group without allocating, in either byte order" {
+    for bgra in [false, true] {
+        let game = Atlas { bgra, ..PETITE }
+        let a = petite()
+        let packed = petite()
+        let frame: [u32; 272] = [0xdeadbeef; 272]
+        let made = std.perf.heap_allocs()
+        let early = game.backdrop(a, 0, mut frame)
+        let ready = game.prepare(mut a, mut frame)
+        let after = a
+        let again = game.prepare(mut a, mut frame)
+        let shown = game.backdrop(a, 0, mut frame)
+        made = std.perf.heap_allocs() - made
+        assert !early && ready && !again && shown && made == 0
+        assert a == after && a[3] == 1
+        // Only the sprites, the packed sound and the mark have changed.
+        for i in 0..PETITE_WORDS {
+            let moved = i == 3 || (i >= PETITE_TILES && i < PETITE_MASK) || i >= PETITE_CUE
+            assert moved || a[i] == packed[i]
+        }
+        for id in 0..2u32 {
+            let art = game.sprite(a, id)
+            for y in 0..art.h {
+                let row = art.row(a, y)
+                for x in 0..24u32 {
+                    let want = petite_texel(id, x.to_i32(), y.to_i32())
+                    assert row.get(a, x) == if bgra { swapped(want) } else { want }
+                }
+            }
+        }
+        for i in 0..6u64 { assert a[PETITE_PCM + i] == PETITE_SOUND[i] && a[PETITE_CUE + i] == PETITE_SOUND[i] }
+        let want: [u32; 272] = [0; 272]
+        assert unpack_plate(packed[PETITE_PLATE..PETITE_TILES], 17, 16, mut want)
+        for i in 0..272u64 { assert frame[i] == if bgra { swapped(want[i]) } else { want[i] } }
+    }
+}
+
+test "lookups stop at the declared sprites and fonts and replace unknown letters" {
+    let a = petite()
+    let frame: [u32; 272] = [0; 272]
+    assert PETITE.prepare(mut a, mut frame)
+    let art = PETITE.sprite(a, 1)
+    assert art.at == 1280 && art.w == 5 && art.h == 3 && art.advance == 0
+    for code in 32..127u32 {
+        let glyph = PETITE.glyph(a, 0, code)
+        assert glyph.at == PETITE_MASK && glyph.w == 9 && glyph.h == 2 && glyph.advance == code.to_i32() - 32
+    }
+    for code in [0u32, 31, 127, 255, 0xffffffff] { assert PETITE.glyph(a, 0, code).advance == 31 }
+    for id in [2u32, 0xffffffff] {
+        assert PETITE.sprite(a, id).h == 0
+        assert PETITE.glyph(a, id - 1, 65).h == 0
+    }
+}
+
+test "clipped rows match a picture drawn pixel by pixel on a small frame" {
+    let a = petite()
+    let frame: [u32; 272] = [0; 272]
+    assert PETITE.prepare(mut a, mut frame)
+    for id in 0..2u32 {
+        let art = PETITE.sprite(a, id)
+        for flip in [false, true] {
+            for top in [-12i32, -3, 0, 9, 15, 16] {
+                for left in [-20i32, -19, -7, -1, 0, 3, 14, 16, 17] {
+                    let got: [u32; 272] = [0; 272]
+                    for j in 0..art.h {
+                        let c = PETITE.clip(a, art, j, left, top, flip)
+                        for i in 0..c.len { got[c.to + i] = a[c.from + if flip { c.len - 1 - i } else { i }] }
+                    }
+                    for i in 0..272i32 {
+                        let x = i % 17 - left
+                        let column = if flip { art.w.to_i32() - 1 - x } else { x }
+                        assert got[i.to_u64()] == petite_texel(id, column, i / 17 - top)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "one workspace serves games of any shape, whatever it held before" {
+    let work: Vec<u32> = [0xa5a5a5a5 for _ in 0..272u64]
+    let clean = petite()
+    let fresh: [u32; 272] = [0; 272]
+    assert PETITE.prepare(mut clean, mut fresh)
+    for _ in 0..2 {
+        let a = petite()
+        assert PETITE.prepare(mut a, mut work)
+        assert a == clean
+        // A backdrop alone, on a frame of 17 by 1. It starts right after the header.
+        let game = Atlas { width: 17, height: 1, backdrops: 1 }
+        let b = bare(665)
+        b[4] = 64
+        b[5] = 601
+        petite_plate(mut b[64..665])
+        assert game.prepare(mut b, mut work[0..17])
+        assert game.backdrop(b, 0, mut work[0..17])
+        let want: [u32; 17] = [0; 17]
+        assert unpack_plate(b[64..665], 17, 1, mut want)
+        assert work[0..17] == want[..]
+        assert !game.backdrop(b, 1, mut work[0..17])
+        assert !game.backdrop(b, 0, mut work[0..16])
+        b[4] = 63
+        assert !game.backdrop(b, 0, mut work[0..17])
+        b[4] = 65
+        assert !game.backdrop(b, 0, mut work[0..17])
+        b[5] = 0xffffffff
+        assert !game.backdrop(b, 0, mut work[0..17])
+    }
+}
+
+test "every group is optional and an absent sprite region needs no place" {
+    let work: [u32; 272] = [7; 272]
+    let game = Atlas { width: 17, height: 16 }
+    for start in [0u32, 64] {
+        let a = bare(64)
+        a[16] = start
+        assert game.prepare(mut a, mut work)
+        assert !game.backdrop(a, 0, mut work)
+        assert game.sprite(a, 0).h == 0 && game.glyph(a, 0, 65).h == 0
+    }
+    for (at, word) in [(16u64, 63u32), (16, 65), (16, 0xffffffff), (17, 1), (18, 1), (18, 0xffffffff)] {
+        for start in [0u32, 64] {
+            let a = bare(64)
+            a[16] = start
+            a[at] = word
+            assert !game.prepare(mut a, mut work)
+        }
+    }
+    // A font alone. Its masks may not reach back into the table.
+    let font = Atlas { width: 1, height: 1, fonts: 1 }
+    for start in [443u32, 444, 445] {
+        let a = bare(445)
+        for k in 0..95u64 {
+            a[64 + 4 * k] = start
+            a[65 + 4 * k] = 8
+            a[66 + 4 * k] = 1
+        }
+        assert font.prepare(mut a, mut work[0..1]) == (start == 444)
+    }
+    // Sounds alone. The packed words of a sound must fit in the frame.
+    for width in [2u32, 3] {
+        let a = bare(70)
+        a[24] = 64
+        a[25] = 11
+        a[48] = 5
+        for i in 0..3u64 { a[64 + i] = PETITE_FIVE[i] }
+        let sound = Atlas { width, height: 1, cues: 1 }
+        assert sound.prepare(mut a, mut work[0..width.to_u64()]) == (width == 3)
+        if width == 3 { assert a[64..70] == PETITE_SOUND[..] }
+    }
+}
+
+test "damaged words in any group are refused and never marked as prepared" {
+    let damage: [(u64, u32); 50] = [
+        (0, 0), (1, 1300), (1, 1302), (2, 5), (2, 7), (3, 1), (3, 2),
+        (16, 0), (16, 451), (16, 1052), (16, 1054), (16, 0xffffffff),
+        (17, 0), (17, 206), (17, 208), (17, 234), (17, 0xffffffff),
+        (18, 0), (18, 232), (18, 234), (18, 0xffffffff),
+        (64, 1052), (65, 0), (65, 19), (65, 257), (65, 0xffffffff), (66, 0), (66, 257), (67, 257), (68, 1279),
+        (72, 1285), (72, 1299), (72, 0xffffffff), (73, 0), (73, 257), (74, 257), (75, 257), (448, 0),
+        (24, 1285), (24, 0xffffffff), (25, 0), (25, 13), (25, 0xffffffff), (26, 1294), (26, 1296),
+        (48, 4), (49, 6), (49, 8), (1053, 0), (1259, 0x0001dff8),
+    ]
+    let frame: [u32; 272] = [0; 272]
+    for (at, word) in damage {
+        let a = petite()
+        a[at] = word
+        assert !PETITE.prepare(mut a, mut frame)
+        assert a[3] == if at == 3 { word } else { 0 }
+        if at != 3 { assert !PETITE.backdrop(a, 0, mut frame) }
+    }
+}
+
+test "short blocks and a workspace of another size change nothing" {
+    let frame: [u32; 273] = [0; 273]
+    for n in [0u64, 1, 3, 63, 64, 451, 452, 1285, 1286, 1288, 1289, 1294, 1300] {
+        let a = petite()
+        a[1] = n.to_u32()
+        assert !PETITE.prepare(mut a[..n], mut frame[..272])
+    }
+    for n in [0u64, 17, 271, 273] {
+        let a = petite()
+        assert !PETITE.prepare(mut a, mut frame[..n])
+        assert a == petite()
+    }
+    // The two sprites have 255 texels between them.
+    for height in [14u32, 15] {
+        let a = petite()
+        let game = Atlas { height, ..PETITE }
+        assert game.prepare(mut a, mut frame[..17 * height.to_u64()]) == (height == 15)
+    }
+}
+
+test "impossible declarations are refused without overflow" {
+    let a = petite()
+    let none: [u32; 1] = [0]
+    for game in [
+        Atlas { width: 0, ..PETITE }, Atlas { height: 0, ..PETITE }, Atlas { width: 4097, ..PETITE },
+        Atlas { height: 0xffffffff, width: 0xffffffff, ..PETITE }, Atlas { backdrops: 7, ..PETITE },
+        Atlas { cues: 13, ..PETITE }, Atlas { sprites: 0xffffffff, ..PETITE }, Atlas { fonts: 0xffffffff, ..PETITE },
+        Atlas { sprites: 0xffffffff, fonts: 0xffffffff, ..PETITE },
+    ] {
+        assert !game.fits(a)
+        assert !game.prepare(mut a, mut none[..0])
+    }
+    assert PETITE.fits(a)
+    let out: [u32; 4] = [9; 4]
+    assert store_rows(a[0..4], 0, mut out) == 0
+    assert store_rows(a[0..4], 3, mut out) == 0
+    assert store_rows(a[0..257], 257, mut out) == 0
+    assert out == [9u32; 4]
+}
