@@ -352,7 +352,7 @@ impl verify.Named<RouteKey> for RouteRules {
 }
 
 /// The battle is left out. A restored run starts afresh, which must not matter to navigation.
-@derive(Eq)
+@derive(Copy, Eq)
 priv struct RouteSave { mode: u32, option: u32, kit: u32, breach: u32 }
 
 priv struct RouteHost { state: Vec<u32>, code: u32, cues: u32 }

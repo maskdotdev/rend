@@ -170,7 +170,7 @@ fn menu_tile(mut p: [u32], x: i32, hot: bool) -> u32 {
     rgb
 }
 
-fn menu_sound(mut p: [u32], muted: bool, hot: bool) {
+priv fn menu_sound(mut p: [u32], muted: bool, hot: bool) {
     let rgb = menu_tile(mut p, 873, hot)
     rect(mut p, 863, 27, 4, 7, rgb, 255)
     for i in 0..6i32 {
@@ -201,7 +201,7 @@ fn menu_expand(mut p: [u32], hot: bool) {
 
 // Cards
 
-fn menu_card(a: [u32], mut p: [u32], i: u32, icon: u32, title: str, lit: bool, open: bool) -> i32 {
+priv fn menu_card(a: [u32], mut p: [u32], i: u32, icon: u32, title: str, lit: bool, open: bool) -> i32 {
     let x = 96 + i.to_i32() * 260
     let mid = x + 124
     let keys = ["1", "2", "3"]
