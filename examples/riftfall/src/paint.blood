@@ -158,12 +158,13 @@ priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool,
 /// Draws one line centered vertically on `y`. `align` is -1 for left, 0 for center, 1 for right.
 fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
     let left = ink_left(x, measure(a, value, style), align)
-    let tint = ink_premultiply(rgb, 255)
+    let inks: [u32; 16] = [0; 16]
+    ink_ramp(mut inks, rgb)
     // Every shadow goes down first, so none of them darkens a neighboring letter.
     for pass in 0..2u32 {
         let pen = left
         for i in 0..value.len() {
-            pen += ink_glyph(a, mut p, value.byte(i).to_u32(), style, pen, y, tint, pass == 0)
+            pen += ink_glyph(a, mut p, value.byte(i).to_u32(), style, pen, y, inks, pass == 0)
         }
     }
 }
@@ -177,12 +178,13 @@ fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: 
         width += ink_glyph_art(a, 48 + value / first % 10, style).advance
     }
     let left = ink_left(x, width, align)
-    let tint = ink_premultiply(rgb, 255)
+    let inks: [u32; 16] = [0; 16]
+    ink_ramp(mut inks, rgb)
     for pass in 0..2u32 {
         let pen = left
         let unit = first
         while unit > 0 {
-            pen += ink_glyph(a, mut p, 48 + value / unit % 10, style, pen, y, tint, pass == 0)
+            pen += ink_glyph(a, mut p, 48 + value / unit % 10, style, pen, y, inks, pass == 0)
             unit /= 10
         }
     }
@@ -199,28 +201,57 @@ priv fn ink_left(x: i32, width: i32, align: i32) -> i32 {
     if align < 0 { x } else if align == 0 { x - width / 2 } else { x - width }
 }
 
+/// Fills `inks` with the premultiplied text color at each of the 16 mask levels. Level k covers
+/// k * 17 / 255, so entry 0 is clear and entry 15 is the solid color.
+priv fn ink_ramp(mut inks: [u32], rgb: u32) {
+    let tint = ink_premultiply(rgb, 255)
+    for k in 0..16u32 { inks[k.to_u64()] = ink_mix(k * 0x11111111, tint) }
+}
+
 /// Draws a glyph or its shadow with the pen at `x`. Returns how far the pen moves.
-priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32, tint: u32, shadow: bool) -> i32 {
+///
+/// A mask packs its pixels eight to a word, lowest nibble first. Rows follow each other without
+/// padding, so a row may start or end inside a word that it shares with its neighbor.
+priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32, inks: [u32], shadow: bool) -> i32 {
     let art = ink_glyph_art(a, code, style)
-    if code == 32 { return art.advance }
-    let left = x - INK_GLYPH_PAD
-    let top = y - art.h.to_i32() / 2
+    if code == 32 || inks.len() != 16 { return art.advance }
     let off: i32 = if shadow { 1 } else { 0 }
+    let left = x - INK_GLYPH_PAD
+    let top = y - art.h.to_i32() / 2 + off
     let w = art.w.to_i32()
-    let last = std.num.min(w, INK_WIDTH - left)
     let first = std.num.max(0, 0 - left)
-    if first >= last { return art.advance }
-    for row in 0..art.h.to_i32() {
-        let dy = top + row + off
-        if dy < 0 || dy >= INK_HEIGHT { continue }
-        let pos = row * w
-        for col in first..last {
-            let i = (pos + col).to_u32()
-            let cover = ((a[art.at + (i / 8).to_u64()] >> (i % 8 * 4)) & 15) * 17
-            if cover == 0 { continue }
-            let d = (dy * INK_WIDTH + left + col).to_u64()
-            let ink = if shadow { ((cover * INK_SHADOW + 127) / 255) << 24 } else { ink_mix(cover * 0x01010101, tint) }
-            p[d] = ink_over(ink, p[d])
+    let last = std.num.min(w, INK_WIDTH - left)
+    let upper = std.num.max(0, 0 - top)
+    let lower = std.num.min(art.h.to_i32(), INK_HEIGHT - top)
+    if first >= last || upper >= lower { return art.advance }
+    for row in upper..lower {
+        // The visible nibbles are from..end, and nibble `from` lands on pixel `to`.
+        let from = (row * w + first).to_u64()
+        let end = (row * w + last).to_u64()
+        let to = ((top + row) * INK_WIDTH + left + first).to_u64()
+        let head = from / 8
+        for index in head..(end + 7) / 8 {
+            let word = a[art.at + index]
+            if word == 0 { continue }
+            // Clear the nibbles that are off screen or belong to another row.
+            if index == head {
+                let before = (from % 8).to_u32() * 4
+                word = (word >> before) << before
+            }
+            let rest = end - index * 8
+            if rest < 8 { word = word & (0xffffffff >> (32 - rest.to_u32() * 4)) }
+            let base = to + index * 8
+            // Each turn removes the lowest nibble that is set, so clear pixels cost nothing.
+            while word != 0 {
+                let slot = std.u32.trailing_zeros(word) & 28
+                let k = (word >> slot) & 15
+                word = word - (k << slot)
+                // No earlier than `to`, because every nibble before `from` is clear.
+                let d = base + (slot / 4).to_u64() - from
+                // The mask is 4-bit coverage, ranging from 0 to 15.
+                let ink = if shadow { ((k * INK_SHADOW + 7) / 15) << 24 } else { inks[k.to_u64()] }
+                p[d] = ink_over(ink, p[d])
+            }
         }
     }
     art.advance

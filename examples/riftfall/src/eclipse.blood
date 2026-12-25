@@ -44,9 +44,6 @@ priv const ECLIPSE_SWING: u32 = 12
 priv const ECLIPSE_RIPOSTE: u32 = 15
 priv const ECLIPSE_NOVA: u32 = 24
 
-/// The atlas header starts here: offset, width, height and advance per sprite.
-priv const ECLIPSE_ATLAS: u32 = 64
-
 /// Forgets the last room.
 fn eclipse_clear(mut s: [u32]) {
     for i in ECLIPSE_WARN..ECLIPSE_END { s[i] = 0 }
@@ -341,29 +338,21 @@ priv fn eclipse_trail(s: [u32], a: [u32], mut p: [u32], flow: u32, shown: u32) {
 priv fn eclipse_knight(a: [u32], mut p: [u32], word: u32, x: i32, y: i32, alpha: u32) {
     let pose = (word >> 19) & 15
     let flip = (word & ECLIPSE_LEFTWARD) != 0
-    let art = (ECLIPSE_ATLAS + pose * 4).to_u64()
-    let start = a[art].to_u64()
-    let w = a[art + 1]
-    let h = a[art + 2]
+    let art = ink_art(a, pose)
     // The painted body stands 5 pixels ahead of the middle of its tile, and a dash floats by 3.
     let lean: i32 = if flip { 5 } else { -5 }
     let lift: i32 = if pose == 2 { 42 } else { 39 }
-    let left = x + lean - w.to_i32() / 2
-    let top = y - lift - h.to_i32() / 2
-    for row in 0..h {
-        // Start of the span << 16, left column << 8, length - 1. An empty row is 0.
-        let head = a[start + row.to_u64()]
-        if head == 0 { continue }
-        let from = start + (head >> 16).to_u64()
-        let indent = (head >> 8) & 255
-        let n = (head & 255) + 1
-        for i in 0..n {
-            let ink = a[from + i.to_u64()]
+    let left = x + lean - art.w.to_i32() / 2
+    let top = y - lift - art.h.to_i32() / 2
+    for j in 0..art.h {
+        let row = ink_row(a, art, j, left, top, flip)
+        for i in 0..row.len {
+            let ink = a[row.from + i]
             let cover = ink >> 24
             if cover == 0 { continue }
-            let col = indent + i
-            let across = if flip { w - 1 - col } else { col }
-            dot(mut p, left + across.to_i32(), top + row.to_i32(), eclipse_amethyst(ink), cover * alpha / 255)
+            let color = ink_premultiply(eclipse_amethyst(ink), cover * alpha / 255)
+            let at = if flip { row.to + row.len - 1 - i } else { row.to + i }
+            p[at] = ink_over(color, p[at])
         }
     }
 }

@@ -26,3 +26,38 @@ test "both end columns and a full 256 pixel row fit sprite headers" {
     assert store_rows(src, 256, mut out) == 259
     assert out[0] == 0x000200ff && out[1] == 0x0102ff00
 }
+
+test "shared glyph words clip to the row even when the next row starts in the same word" {
+    let a: [u32; 336] = [0; 336]
+    // Exclamation mark. Deliberately leave the last word full of visible pixels.
+    a[324] = 328
+    a[326] = 3
+    a[327] = 12
+    for i in 328..336u64 { a[i] = if i % 2 == 0 { 0x76543210 } else { 0xfedcba98 } }
+    let inks: [u32; 16] = [0; 16]
+    ink_ramp(mut inks, 0x12ff80)
+    let under = 0xff113355u32
+    for width in [1u32, 5, 7, 8, 9, 13, 16, 17] {
+        a[325] = width
+        for pen in [-4i32, 2, 19, 947, 956, 964] {
+            for shadow in [false, true] {
+                let dst: [u32; 3840] = [under; 3840]
+                assert ink_glyph(a, mut dst, 33, 0, pen, 0, inks, shadow) == 12
+                let x0 = pen - INK_GLYPH_PAD
+                let y0: i32 = if shadow { 0 } else { -1 }
+                for i in 0..3840i32 {
+                    let row = i / 960 - y0
+                    let col = i % 960 - x0
+                    let expected = under
+                    if row < 3 && col >= 0 && col < width.to_i32() {
+                        let k = (row.to_u32() * width + col.to_u32()) % 16
+                        let alpha = if shadow { (k * 17 * INK_SHADOW + 127) / 255 } else { k * 17 }
+                        let color: u32 = if shadow { 0 } else { 0x12ff80 }
+                        expected = ink_over(ink_premultiply(color, alpha), under)
+                    }
+                    assert dst[i.to_u64()] == expected
+                }
+            }
+        }
+    }
+}
