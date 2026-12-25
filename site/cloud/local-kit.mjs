@@ -7,6 +7,7 @@ import { dirname, resolve, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { strict as assert } from "node:assert"
 import { inflateSync } from "node:zlib"
+import { cached } from "./cache.mjs"
 import { publicFiles, replaceOnce } from "./sources.mjs"
 
 process.chdir(fileURLToPath(new URL("../..", import.meta.url)))
@@ -16,16 +17,21 @@ const scratch = mkdtempSync(join(release, "kit-"))
 const root = join(scratch, "Rend-Studio")
 const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()
 const local = "http://127.0.0.1:" + (process.env.PORT || 4317)
-const game = await fetch(local + "/Grand-Siege.html")
-if (!game.ok) throw Error("Start the local Rend server to prepare the shareable game.")
-const page = await game.text()
-const parts = (key) =>
-  Buffer.from(page.match(new RegExp('id="' + key + '">([a-z0-9+/=]+)</script>', "i"))[1], "base64")
-assert.deepEqual(
-  inflateSync(parts("battle")),
-  Buffer.from(await (await fetch(local + "/siege.wasm")).arrayBuffer()),
-)
-assert.deepEqual(parts("field"), Buffer.from(await (await fetch(local + "/field.rpk")).arrayBuffer()))
+let page
+if (process.env.REND_SITE_VERIFIED) page = cached("Grand-Siege.html").toString()
+else {
+  const game = await fetch(local + "/Grand-Siege.html")
+  if (!game.ok) throw Error("Start the local Rend server to prepare the shareable game.")
+  page = await game.text()
+  const parts = (key) =>
+    Buffer.from(page.match(new RegExp('id="' + key + '">([a-z0-9+/=]+)</script>', "i"))[1], "base64")
+  assert.deepEqual(
+    inflateSync(parts("battle")),
+    Buffer.from(await (await fetch(local + "/siege.wasm")).arrayBuffer()),
+  )
+  assert.deepEqual(parts("field"), Buffer.from(await (await fetch(local + "/field.rpk")).arrayBuffer()))
+}
+
 try {
   mkdirSync(root)
   const tar = execFileSync(

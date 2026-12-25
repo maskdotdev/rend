@@ -2,6 +2,14 @@
 
 [rend.unyth.com](https://rend.unyth.com/) runs on the `rend-unyth` Worker. [Wrangler](../wrangler.jsonc) attaches only that hostname. It serves files from `.rend/site/release/public`. The root domain and the other subdomains have separate deployments.
 
+## Publish on push
+
+For an Apple silicon checkout with the prerequisites below and a signed-in Wrangler, run `node site/cloud/push.mjs install` once. A push of site or engine inputs to `origin/main` arms the local Git hooks. After Git confirms the matching remote update, they build that exact commit in a temporary clone, deploy to Cloudflare and check the public file hashes. An unpushed edit cannot appear in the upload. The remote branch is checked again immediately before deployment.
+
+No GitHub runner is involved. A change to CSS, HTML or browser JavaScript reuses the checked engine outputs and refreshes the Studio archive. Engine changes rebuild the local exhibits. Changes to the Quiver export inputs also rebuild its verified catalog. `https://rend.unyth.com/release.json` names the live revision.
+
+These hooks belong to the checkout. Install them on another publishing Mac before pushing from it. A merge on the GitHub website does not run local hooks. After a failed deployment or an external merge, fetch the latest main and run `node site/cloud/push.mjs retry`. A failed delivery does not undo a successful Git push. Rerun the installer when changing the hook implementation. It preserves unrelated hooks.
+
 ## What runs where
 
 | Feature | Public site | [Local Studio](../README.md) |
@@ -27,7 +35,7 @@ node site/cloud/assemble.mjs
 ```
 
 - [Variants](variants.mjs) compiles each supported combination. It compares both exports over 100 seeds and records three Chromium launches. A completed entry can be reused. If the compiler, platform tools or packaging dependencies change, move `.rend/site/release/verified` aside before rebuilding.
-- [Local kit](local-kit.mjs) starts from the pinned public Git revision in that script and copies selected Studio files. Confirm that revision is available when building from a shallow checkout. The ZIP includes `START HERE.md`. Extract it to a clean folder and follow those instructions to test the actual download.
+- [Local kit](local-kit.mjs) starts from the checked-out Git revision and copies selected Studio files. Confirm that revision is available when building from a shallow checkout. The ZIP includes `START HERE.md`. Extract it to a clean folder and follow those instructions to test the actual download.
 - [Assembly](assemble.mjs) writes only the listed files, checks the build receipts, and saves the asset hashes in `.rend/site/release/assets.json` outside the web root. Review the manifest before deploying. Earlier outputs stay under `.rend/site/release/previous-*/`.
 
 ## Check the exact upload

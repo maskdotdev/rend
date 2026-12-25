@@ -17,7 +17,6 @@
   },
   "private": true,
   "devDependencies": {
-    "jose": "6.3.1",
     "playwright": "^1.62.1",
     "prettier": "^3.10.3"
   }

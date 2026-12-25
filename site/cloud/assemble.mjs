@@ -4,6 +4,7 @@ import { resolve, join, dirname } from "node:path"
 import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import { publicFiles } from "./sources.mjs"
+import { cached } from "./cache.mjs"
 import { published } from "./publish-files.mjs"
 process.chdir(fileURLToPath(new URL("../..", import.meta.url)))
 const base = "http://127.0.0.1:" + (process.env.PORT || 4317)
@@ -15,6 +16,7 @@ const scratch = mkdtempSync(join(home, "assemble-"))
 const files = {}
 const digest = (content) => createHash("sha256").update(content).digest("hex")
 const local = async (name, data) => {
+  if (process.env.REND_SITE_VERIFIED) return cached(name === "diagnose" ? "case.json" : name)
   const response = await fetch(
     base + "/" + name,
     data
@@ -109,6 +111,10 @@ for (const [id, item] of Object.entries(builds)) {
   send(path + "trial.json", readFileSync(join(folder, "trial.json")), item.trial)
 }
 send("Rend-Studio.zip", kit)
+if (process.env.REND_COMMIT) {
+  assert(/^[0-9a-f]{40}$/.test(process.env.REND_COMMIT))
+  send("release.json", JSON.stringify({ commit: process.env.REND_COMMIT }))
+}
 send("robots.txt", "User-agent: *\nAllow: /\nSitemap: https://rend.unyth.com/sitemap.xml\n")
 send(
   "sitemap.xml",
