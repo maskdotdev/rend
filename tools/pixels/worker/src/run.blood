@@ -1,0 +1,242 @@
+namespace trials
+
+/// The four decisions a game makes. Every call is direct, so a whole campaign
+/// runs without crossing a foreign boundary.
+pub trait Game {
+    /// Builds the starting world for one seed, including any profile the policy needs.
+    /// The world still holds the previous campaign, so overwrite all of it.
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool
+    /// Chooses the policy's next input and advances one tick.
+    fn step(policy: u32, mut world: [u32]) -> bool
+    /// RUNNING, WON or LOST.
+    fn outcome(world: [u32]) -> u32
+    /// Fills every field for this version and returns how many there are.
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32
+}
+
+pub const RUNNING: u32 = 0
+pub const WON: u32 = 1
+pub const LOST: u32 = 2
+
+@derive(Copy, Eq)
+pub enum Reduction { Sum, Max, Last }
+
+pub struct Plan {
+    pub seed: u32,
+    pub count: u32,
+    pub jobs: u32,
+    pub policy: u32,
+    pub ticks: u32,
+    pub words: u64,
+    pub version: u32,
+    pub reductions: Vec<Reduction>,
+    pub detail: bool,
+}
+
+/// `last` is the index of the latest campaign included, so a Last metric
+/// follows seed order whichever worker finishes first.
+pub struct Totals {
+    pub runs: u32 = 0,
+    pub wins: u32 = 0,
+    pub losses: u32 = 0,
+    pub first_win: u32 = 0,
+    pub first_loss: u32 = 0,
+    pub longest: u32 = 0,
+    pub inputs: u64 = 0,
+    pub hash: u32 = 0,
+    pub last: u32 = 0,
+    pub metrics: Vec<u64>,
+}
+
+/// Each row holds the outcome, inputs, world hash and then the fields.
+pub const ROW: u64 = 3
+
+pub struct Report { pub totals: Totals, pub rows: Vec<u32> }
+
+@derive(Copy, Eq)
+pub enum Call { Start, Step, Outcome, Observe }
+
+@derive(Copy, Eq)
+pub struct Refusal { pub seed: u32, pub tick: u32, pub call: Call, pub value: u32 = 0 }
+
+/// A refusal names the lowest failing seed. `value` is what outcome or observe returned.
+@derive(Copy, Eq)
+pub enum Stopped {
+    Refused { seed: u32, tick: u32, call: Call, value: u32 },
+    Cancelled { completed: u32 },
+}
+
+priv struct Lane {
+    totals: Totals,
+    order: Vec<u32>,
+    rows: Vec<u32>,
+    refused: Option<Refusal>,
+    cancelled: bool,
+}
+
+// Campaigns at or past `end` stop. Seeds are claimed in order, so lowering it
+// to a refused index still lets every earlier seed finish. The same failure is
+// reported for any number of workers.
+priv struct Board {
+    next: std.sync.Atomic<u32>,
+    end: std.sync.Atomic<u32>,
+}
+
+/// Plays `count` consecutive seeds, one reusable world per worker. Cancelling the
+/// surrounding task scope stops every worker within POLL ticks.
+pub fn run<G: Game>(plan: Plan) -> Report needs { std.tasks.Tasks } fails { Stopped } {
+    let board = Board { next: std.sync.Atomic.new(0u32), end: std.sync.Atomic.new(plan.count) }
+    let numbers = [i for i in 0..plan.jobs]
+    let lanes = std.tasks.par_map_dynamic(numbers, 1, { _ => work<G>(plan, board) })
+
+    let refused: Option<Refusal> = .None
+    let cancelled = false
+    let totals = Totals { metrics: [0u64 for _ in plan.reductions] }
+    for lane in lanes {
+        if lane.refused is .Some(r) {
+            let earlier = if refused is .Some(old) { r.seed < old.seed } else { true }
+            if earlier { refused = .Some(r) }
+        }
+        cancelled = cancelled || lane.cancelled
+        merge(mut totals, lane.totals, plan.reductions)
+    }
+    if refused is .Some(r) { fail .Refused { seed: r.seed, tick: r.tick, call: r.call, value: r.value } }
+    if cancelled { fail .Cancelled { completed: totals.runs } }
+
+    let rows: Vec<u32> = []
+    if plan.detail {
+        let stride = ROW + plan.reductions.len()
+        rows = [0u32 for _ in 0..plan.count.to_u64() * stride]
+        for lane in lanes {
+            for n in 0..lane.order.len() {
+                let to = lane.order[n].to_u64() * stride
+                for word in 0..stride { rows[to + word] = lane.rows[n * stride + word] }
+            }
+        }
+    }
+    Report { totals, rows }
+}
+
+priv const POLL: u32 = 256
+
+priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
+    let size = plan.reductions.len()
+    let lane = Lane {
+        totals: Totals { metrics: [0u64 for _ in 0..size] }, order: [], rows: [], refused: .None, cancelled: false,
+    }
+    let world: Vec<u32> = []
+    let part = Totals { metrics: [0u64 for _ in 0..size] }
+    let fields = [0u32 for _ in 0..size]
+    let hashed = plan.detail || plan.count == 1
+    loop {
+        let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+        if index >= board.end.load(std.sync.Ordering.Relaxed) { break }
+        // A worker that never gets a seed needs no world.
+        if world.is_empty() { world = [0u32 for _ in 0..plan.words] }
+        let seed = plan.seed + index
+        let frames: u32 = 0
+        let outcome = RUNNING
+        let stopped = false
+        let refusal: Option<Refusal> = .None
+        if !G.start(seed, plan.policy, mut world) {
+            refusal = .Some(Refusal { seed, tick: 0, call: .Start })
+        } else {
+            outcome = G.outcome(world)
+            while outcome == RUNNING && frames < plan.ticks {
+                if frames % POLL == 0 {
+                    if std.tasks.scope_cancelled() {
+                        lane.cancelled = true
+                        board.end.store(0, std.sync.Ordering.Relaxed)
+                    }
+                    if index >= board.end.load(std.sync.Ordering.Relaxed) {
+                        stopped = true
+                        break
+                    }
+                }
+                if !G.step(plan.policy, mut world) {
+                    refusal = .Some(Refusal { seed, tick: frames, call: .Step })
+                    break
+                }
+                frames += 1
+                outcome = G.outcome(world)
+            }
+        }
+        if stopped { break }
+        if refusal.is_none() {
+            let count = G.observe(plan.version, world, mut fields)
+            if outcome > LOST {
+                refusal = .Some(Refusal { seed, tick: frames, call: .Outcome, value: outcome })
+            } else if count.to_u64() != size {
+                refusal = .Some(Refusal { seed, tick: frames, call: .Observe, value: count })
+            }
+        }
+        if refusal is .Some(r) {
+            lane.refused = .Some(r)
+            lower(board.end, index)
+            break
+        }
+
+        let hash = if hashed { digest(world) } else { 0 }
+        part.runs = 1
+        part.wins = if outcome == WON { 1 } else { 0 }
+        part.losses = if outcome == LOST { 1 } else { 0 }
+        part.first_win = seed
+        part.first_loss = seed
+        part.longest = frames
+        part.inputs = frames.to_u64()
+        part.hash = hash
+        part.last = index
+        for i in 0..size { part.metrics[i] = fields[i].to_u64() }
+        merge(mut lane.totals, part, plan.reductions)
+        if plan.detail {
+            lane.order.push(index)
+            lane.rows.push(outcome)
+            lane.rows.push(frames)
+            lane.rows.push(hash)
+            for field in fields { lane.rows.push(field) }
+        }
+    }
+    lane
+}
+
+priv fn lower(end: std.sync.Atomic<u32>, to: u32) {
+    let seen = end.load(std.sync.Ordering.Relaxed)
+    while to < seen {
+        let (now, done) = end.compare_exchange(seen, to, std.sync.Ordering.Relaxed, std.sync.Ordering.Relaxed)
+        if done { break }
+        seen = now
+    }
+}
+
+/// Combines one campaign or a whole worker. Counts guard the seed fields, so
+/// every u32 seed is valid, including zero.
+pub fn merge(mut sum: Totals, part: Totals, reductions: [Reduction]) {
+    if part.runs == 0 { return }
+    let later = sum.runs == 0 || part.last >= sum.last
+    if part.wins > 0 && (sum.wins == 0 || part.first_win < sum.first_win) { sum.first_win = part.first_win }
+    if part.losses > 0 && (sum.losses == 0 || part.first_loss < sum.first_loss) { sum.first_loss = part.first_loss }
+    if part.longest > sum.longest { sum.longest = part.longest }
+    for i in 0..reductions.len() {
+        let value = part.metrics[i]
+        match reductions[i] {
+            .Sum => { sum.metrics[i] += value },
+            .Max => { if value > sum.metrics[i] { sum.metrics[i] = value } },
+            .Last => { if later { sum.metrics[i] = value } },
+        }
+    }
+    if later {
+        sum.last = part.last
+        sum.hash = part.hash
+    }
+    sum.runs += part.runs
+    sum.wins += part.wins
+    sum.losses += part.losses
+    sum.inputs += part.inputs
+}
+
+/// 32-bit FNV-1a over whole words, the hash saved recordings use.
+pub fn digest(world: [u32]) -> u32 {
+    let hash: u32 = 2166136261
+    for word in world { hash = (hash ^ word).wrapping_mul(16777619) }
+    hash
+}

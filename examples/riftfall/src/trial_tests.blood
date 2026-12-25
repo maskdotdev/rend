@@ -1,24 +1,46 @@
 namespace riftfall
 
-test "one batch call and individual input ticks leave identical worlds in reused buffers" {
+test "campaign hooks and individual input ticks leave identical worlds in reused buffers" {
     let whole: [u32; 16384] = [7; 16384]
     let steps: [u32; 16384] = [0; 16384]
     for policy in 0..=6u32 {
         let profile: u32 = if policy == SCOUT_ECLIPSE { 1 << 22 } else { 0 }
         let seed = 243 + policy
-        assert reset(seed, profile, mut steps) == 1
         let bound: u32 = if policy == SCOUT_BREACH { 14 } else { 999 }
-        let frames: u32 = 0
-        while frames < bound && steps[MODE] != WIN && steps[MODE] != LOSS {
+        assert reset(seed, profile, mut steps) == 1
+        assert trial_start(seed, policy, mut whole)
+        for _ in 0..bound {
+            let ended = steps[MODE] == WIN || steps[MODE] == LOSS
+            assert (trial_outcome(whole) != 0) == ended
+            if ended { break }
             let key = agent(steps, policy)
             assert tick(key, 0, 0, mut steps) == 1
-            frames += 1
+            assert trial_step(policy, mut whole)
         }
-        assert export_trial(seed, profile, policy, bound, mut whole) == frames + 1
         assert whole == steps
     }
-    assert export_trial(1, 0, 0, 0, mut whole) == 1
-    assert export_trial(1, 0, 0, 36001, mut whole) == 0
-    assert export_trial(1, 0, 7, 1, mut whole) == 0
-    assert export_trial(1, 0, 1, 1, mut whole[0..32]) == 0
+    assert !trial_start(1, 7, mut whole)
+    assert !trial_start(1, 1, mut whole[0..32])
+}
+
+test "campaign observations keep their published order and refuse other versions" {
+    let world: [u32; 16384] = [0; 16384]
+    assert trial_start(5, SCOUT_DUELIST, mut world)
+    world[MODE] = WIN
+    assert trial_outcome(world) == 1
+    world[MODE] = LOSS
+    assert trial_outcome(world) == 2
+    world[ROOM] = 11
+    world[TIME] = 12
+    world[HP] = 13
+    world[KILLS] = 14
+    world[SHARDS] = 15
+    world[HIGH] = 16
+    world[PICKED] = 17
+    world[PARRIES] = 18
+    let fields: [u32; 9] = [0; 9]
+    assert trial_observe(1, world, mut fields) == 9
+    assert fields == [LOSS, 11, 12, 13, 14, 15, 16, 17, 18]
+    assert trial_observe(2, world, mut fields) == 0
+    assert trial_observe(1, world, mut fields[0..8]) == 0
 }

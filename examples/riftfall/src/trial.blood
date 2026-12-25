@@ -1,15 +1,27 @@
 namespace riftfall
 
-// A batch worker crosses into Blood once for a whole campaign. Leave the
-// final world intact for full-state hashing. Zero means refusal or trap.
-@export("rf_trial")
-pub fn export_trial(seed: u32, profile: u32, policy: u32, limit: u32, mut s: [u32]) -> u32 {
-    if limit > 36000 || policy > SCOUT_DUELIST || reset(seed, profile, mut s) != 1 { return 0 }
-    let frames: u32 = 0
-    while frames < limit && s[MODE] != WIN && s[MODE] != LOSS {
-        let keys = agent(s, policy)
-        if tick(keys, 0, 0, mut s) != 1 { return 0 }
-        frames += 1
-    }
-    frames + 1
+// Headless campaigns for Rend's worker, which owns the loop, threads and totals.
+
+pub fn trial_start(seed: u32, policy: u32, mut world: [u32]) -> bool {
+    // Eclipse needs a past victory. Use a disposable profile, never the player's save.
+    let profile: u32 = if policy == SCOUT_ECLIPSE { 1 << 22 } else { 0 }
+    policy <= SCOUT_DUELIST && reset(seed, profile, mut world) == 1
+}
+
+pub fn trial_step(policy: u32, mut world: [u32]) -> bool {
+    let keys = agent(world, policy)
+    tick(keys, 0, 0, mut world) == 1
+}
+
+pub fn trial_outcome(world: [u32]) -> u32 {
+    if world[MODE] == WIN { 1 } else if world[MODE] == LOSS { 2 } else { 0 }
+}
+
+// Version 1. Keep this order in step with the metrics in tools/riftfall/build.mjs.
+priv const OBSERVED: [u64; 9] = [MODE, ROOM, TIME, HP, KILLS, SHARDS, HIGH, PICKED, PARRIES]
+
+pub fn trial_observe(version: u32, world: [u32], mut fields: [u32]) -> u32 {
+    if version != 1 || fields.len() != 9 { return 0 }
+    for i in 0..9u64 { fields[i] = world[OBSERVED[i]] }
+    9
 }

@@ -1,0 +1,91 @@
+namespace trials
+
+pub extern service Cpu { fn clock() -> i64 = "clock"; }
+
+pub struct Field { pub name: str, pub reduction: Reduction }
+
+/// Fixed when the worker is built. `row` and `summary` name the columns of a
+/// plain text report. Leave both empty for JSON.
+pub struct Setup {
+    pub game: str,
+    pub words: u64,
+    pub version: u32,
+    pub ticks: u32,
+    pub policies: Vec<str>,
+    pub fields: Vec<Field>,
+    pub row: Vec<str> = [],
+    pub summary: Vec<str> = [],
+}
+
+pub const FORMAT: u32 = 1
+pub const MAX_COUNT: u32 = 100000
+pub const MAX_JOBS: u32 = 64
+
+/// The whole program. Returns 0 for a finished batch, 1 for a failed one and 2 for bad arguments.
+pub fn launch<G: Game>(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock, Cpu, std.os.ExitCleanup, std.tasks.Tasks } {
+    let args = std.os.args()
+    let .Some(plan) = parse(setup, args) else {
+        std.sys.Stdio.eprintln(usage(setup))
+        return 2
+    }
+    // A trap prints its source line and ends the process. Leave the range beside it.
+    // The message is a courtesy, so a host without exit hooks still plays.
+    let last = plan.seed + (plan.count - 1)
+    let _ = std.os.ExitCleanup.register(2, "trials: stopped while playing seeds ${plan.seed} to $last\n", -1, 0) ?? 0
+    let wall = std.sys.Clock.now()
+    let cpu = Cpu.clock()
+    let result = try { run<G>(plan)? }
+    cpu = Cpu.clock() - cpu
+    wall = std.sys.Clock.now() - wall
+    let _ = std.os.ExitCleanup.clear()
+    match result {
+        .Ok(report) => {
+            let time = Time { wall, cpu: cpu.to_u64() * 1000 }
+            let text = if setup.row.is_empty() { json(setup, plan, report, time) } else { plain(setup, plan, report, time) }
+            try {
+                std.sys.Stdio.write_out(text)?
+                0
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("trials: cannot write results")
+                    1
+                },
+            }
+        },
+        .Err(error) => {
+            std.sys.Stdio.eprintln("trials: ${explain(setup, plan, error)}")
+            1
+        },
+    }
+}
+
+fn usage(setup: Setup) -> str {
+    "usage: trials seed count(1..$MAX_COUNT) jobs(1..$MAX_JOBS, <=count) policy(0..${setup.policies.len() - 1}) ticks(1..${setup.ticks}) [--summary]; seeds must fit in u32"
+}
+
+/// Arguments are seed, count, jobs, policy, ticks and an optional --summary.
+pub fn parse(setup: Setup, args: [str]) -> Option<Plan> {
+    if args.len() != 5 && !(args.len() == 6 && args[5] == "--summary") { return .None }
+    let seed = whole(args[0], 0, 0xffffffff)?
+    let count = whole(args[1], 1, MAX_COUNT)?
+    let jobs = whole(args[2], 1, MAX_JOBS)?
+    let policy = whole(args[3], 0, setup.policies.len().to_u32() - 1)?
+    let ticks = whole(args[4], 1, setup.ticks)?
+    if jobs > count || count - 1 > 0xffffffff - seed { return .None }
+    .Some(Plan {
+        seed, count, jobs, policy, ticks, words: setup.words, version: setup.version,
+        reductions: [field.reduction for field in setup.fields], detail: args.len() == 5,
+    })
+}
+
+priv fn whole(text: str, min: u32, max: u32) -> Option<u32> {
+    if text.is_empty() { return .None }
+    let value: u64 = 0
+    for i in 0..text.len() {
+        let digit = text.byte(i)
+        if digit < 48 || digit > 57 { return .None }
+        value = value * 10 + (digit - 48).to_u64()
+        if value > max.to_u64() { return .None }
+    }
+    if value < min.to_u64() { .None } else { .Some(value.to_u32()) }
+}

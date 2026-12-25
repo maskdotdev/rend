@@ -80,12 +80,20 @@ export async function wasm() {
 }
 
 export async function trials() {
-  const lib = await library()
-  const dir = await cached("agents", () => digest(["tools/riftfall/trials.c"], lib), dir => {
-    run(compiler, ["-std=c11", "-O3", ...warnings, ...platform, "-pthread", "-I", lib,
-      "tools/riftfall/trials.c", join(lib, "riftfall.a"), ...(mac ? [] : ["-ldl", "-lm"]), "-o", join(dir, "trials")])
+  const [{ trials: worker }, { policies }] = await Promise.all([import("../pixels/worker.mjs"), import("./world.mjs")])
+  // Metrics follow trial_observe in examples/riftfall/src/trial.blood. The text
+  // layout is the one the CLI and saved scripts have always read.
+  return worker({
+    name: "riftfall", home: "examples/riftfall", words: 16384, policies, observations: 1, maxTicks: 36000,
+    metrics: { mode: "last", room: "last", ticks: "sum", health: "last", kills: "sum", shards: "sum",
+      peakEnemies: "max", picked: "last", perfectDodges: "sum" },
+    text: {
+      row: ["seed", "mode", "room", "inputs", "ticks", "health", "kills", "shards", "peakEnemies", "picked",
+        "perfectDodges", "hash"],
+      summary: ["runs", "wins", "losses", "firstWin", "firstLoss", "kills", "peakEnemies", "perfectDodges",
+        "longest", "hash"],
+    },
   })
-  return join(dir, "trials")
 }
 
 export async function artwork() {

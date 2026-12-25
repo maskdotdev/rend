@@ -1,0 +1,136 @@
+namespace trials
+
+// The world is [seed, ticks played, length]. Policies 1 to 4 each break one hook.
+struct Clockwork {}
+
+impl Game for Clockwork {
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool {
+        if policy == 1 && seed % 10 == 9 { return false }
+        world[0] = seed
+        world[1] = 0
+        world[2] = 1 + seed % 700
+        true
+    }
+    fn step(policy: u32, mut world: [u32]) -> bool {
+        if policy == 2 && world[0] % 10 == 9 && world[1] == 3 { return false }
+        world[1] += 1
+        true
+    }
+    fn outcome(world: [u32]) -> u32 {
+        if world[1] < world[2] { RUNNING } else if world[0] % 3 == 0 { WON } else if world[0] % 10 == 8 { 7 } else { LOST }
+    }
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 {
+        for i in 0..fields.len() { fields[i] = world[0] }
+        if version == 1 { fields.len().to_u32() } else { 1 }
+    }
+}
+
+// Never ends by itself.
+struct Endless {}
+
+impl Game for Endless {
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool { world[0] = seed + policy; true }
+    fn step(policy: u32, mut world: [u32]) -> bool { world[0] = world[0].wrapping_add(policy); true }
+    fn outcome(world: [u32]) -> u32 { RUNNING }
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 { 0 }
+}
+
+priv fn plan(seed: u32, count: u32, jobs: u32, policy: u32) -> Plan {
+    Plan { seed, count, jobs, policy, ticks: 5000, words: 3, version: 1, reductions: [.Sum, .Max, .Last], detail: true }
+}
+
+priv fn stopped(p: Plan) -> Stopped needs { std.tasks.Tasks } {
+    match try { run<Clockwork>(p)? } {
+        .Ok(_) => .Cancelled { completed: 0xffffffff },
+        .Err(error) => error,
+    }
+}
+
+test "totals and rows are the same for any number of workers" {
+    provide { std.tasks.PoolTasks } {
+        // Seeds 0 to 7 avoid the invalid outcome.
+        let one = run<Clockwork>(plan(0, 8, 1, 0))?
+        assert one.totals.metrics == [28, 7, 7]
+        assert one.totals.runs == 8 && one.totals.wins == 3 && one.totals.losses == 5
+        assert one.totals.first_win == 0 && one.totals.first_loss == 1
+        assert one.totals.longest == 8 && one.totals.inputs == 36
+        assert one.rows[0..6] == [WON, 1, digest([0, 1, 1]), 0, 0, 0]
+        for jobs in 2..=8u32 {
+            let many = run<Clockwork>(plan(0, 8, jobs, 0))?
+            assert many.rows == one.rows
+            assert many.totals.metrics == one.totals.metrics
+            assert many.totals.first_win == 0 && many.totals.first_loss == 1
+            assert many.totals.hash == one.totals.hash && many.totals.inputs == 36
+        }
+        let edge = run<Clockwork>(plan(0xffffffff, 1, 1, 0))?
+        assert edge.totals.metrics == [0xffffffff, 0xffffffff, 0xffffffff]
+        assert edge.totals.first_win == 0xffffffff && edge.totals.wins == 1
+    }
+}
+
+test "the lowest failing seed is reported for any number of workers" {
+    provide { std.tasks.PoolTasks } {
+        for jobs in 1..=12u32 {
+            assert stopped(plan(9, 60, jobs, 1)) == .Refused { seed: 9, tick: 0, call: .Start, value: 0 }
+            assert stopped(plan(19, 60, jobs, 2)) == .Refused { seed: 19, tick: 3, call: .Step, value: 0 }
+            assert stopped(plan(0, 60, jobs, 0)) == .Refused { seed: 8, tick: 9, call: .Outcome, value: 7 }
+        }
+        let old = plan(0, 4, 2, 0)
+        old.version = 2
+        assert stopped(old) == .Refused { seed: 0, tick: 1, call: .Observe, value: 1 }
+    }
+}
+
+test "a cancelled scope stops campaigns that would never end" {
+    provide { std.tasks.PoolTasks } {
+        for jobs in [1u32, 4] {
+            let endless = plan(0, 4, jobs, 1)
+            endless.ticks = 0xffffffff
+            endless.reductions = []
+            let late = try {
+                with_timeout(std.time.millis(30)) { let _ = run<Endless>(endless)? }
+                false
+            } catch {
+                std.tasks.Timeout { .. } => true,
+                Stopped.Cancelled { completed } => completed == 0,
+                Stopped.Refused { .. } => false,
+            }
+            assert late
+        }
+    }
+}
+
+test "reductions combine partial results in any order" {
+    let kinds: Vec<Reduction> = [.Sum, .Max, .Last]
+    let first = Totals { runs: 1, losses: 1, first_loss: 0, last: 0, hash: 5, longest: 9, inputs: 9, metrics: [10, 10, 10] }
+    let second = Totals { runs: 1, wins: 1, first_win: 1, last: 1, hash: 6, longest: 4, inputs: 4, metrics: [3, 3, 3] }
+    let forward = Totals { metrics: [0, 0, 0] }
+    merge(mut forward, first, kinds)
+    merge(mut forward, second, kinds)
+    let backward = Totals { metrics: [0, 0, 0] }
+    merge(mut backward, second, kinds)
+    merge(mut backward, first, kinds)
+    for sum in [move forward, move backward] {
+        assert sum.metrics == [13, 10, 3]
+        assert sum.hash == 6 && sum.last == 1 && sum.longest == 9 && sum.inputs == 13
+        assert sum.first_loss == 0 && sum.first_win == 1
+    }
+}
+
+priv fn sample() -> Setup {
+    Setup { game: "clockwork", words: 3, version: 1, ticks: 600, policies: ["calm", "wild"], fields: [] }
+}
+
+test "arguments accept the whole seed range and refuse anything past it" {
+    let setup = sample()
+    for good in ["0 1 1 0 1", "4294967295 1 1 1 600", "4294867296 100000 64 1 600", "7 1 1 0 1 --summary"] {
+        assert parse(setup, good.split(" ")) is .Some(_)
+    }
+    for bad in [
+        "4294967296 1 1 0 1", "4294967295 2 1 0 1", "4294867297 100000 1 0 1", "1 0 1 0 1", "1 100001 1 0 1",
+        "1 2 3 0 1", "1 100 65 0 1", "1 1 1 2 1", "1 1 1 0 0", "1 1 1 0 601", " 1 1 0 1", "-1 1 1 0 1",
+        "1 1 1 0 1 --rows", "1 1 1 0", "99999999999999999999999 1 1 0 1",
+    ] {
+        assert parse(setup, bad.split(" ")) is .None
+    }
+}
