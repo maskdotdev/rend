@@ -4,8 +4,6 @@ namespace riftfall
 // recorded fall is replayed or replayed differently, and the practice result.
 // Everything here only reads state. The original run is never touched.
 
-/// The final moment fork starts this many ticks before the fall.
-priv const LIGHT_VIEW_CLOSE: u32 = 6
 /// Left end and length of the timeline.
 priv const LIGHT_VIEW_BAR_X: i32 = 36
 priv const LIGHT_VIEW_BAR_W: u32 = 244
@@ -87,7 +85,7 @@ priv fn light_view_left(h: [u32]) -> u32 {
 priv fn light_view_status(h: [u32], a: [u32], mut p: [u32]) {
     let mode = h[LIGHT_MODE]
     let left = light_view_left(h)
-    let last = mode == LIGHT_WAIT && left <= LIGHT_VIEW_CLOSE
+    let last = mode == LIGHT_WAIT && left <= RECALL_DODGE_LEAD
     let ink: u32 = if last { MENU_RUBY } else { MENU_IVORY }
     let kind = if mode == LIGHT_REPLAY { "Original" } else { "Practice" }
     menu_plate(mut p, 20, 464, 276, 62, 9, false)
@@ -97,7 +95,7 @@ priv fn light_view_status(h: [u32], a: [u32], mut p: [u32]) {
     light_view_timeline(h, mut p, last)
     label(a, mut p, kind, 4, 36, 513, MENU_QUIET, -1)
     if left == 0 {
-        label(a, mut p, "Past the original", 4, 280, 513, MENU_TEAL, 1)
+        label(a, mut p, "No shards banked", 4, 280, 513, MENU_TEAL, 1)
     } else {
         light_view_countdown(a, mut p, left, if last { MENU_RUBY } else { MENU_IVORY })
     }
@@ -106,7 +104,7 @@ priv fn light_view_status(h: [u32], a: [u32], mut p: [u32]) {
 priv fn light_view_phase(mode: u32, left: u32) -> str {
     if mode == LIGHT_REPLAY { return "Watching your fall" }
     if mode == LIGHT_WAIT {
-        if left <= LIGHT_VIEW_CLOSE { return "One last dodge" }
+        if left <= RECALL_DODGE_LEAD { return "One last dodge" }
         return "Frozen in time"
     }
     if left == 0 { return "Beyond your fall" }
@@ -124,7 +122,7 @@ priv fn light_view_timeline(h: [u32], mut p: [u32], last: bool) {
     rect(mut p, x, y - 2, end - x, 5, 0x2b3d6b, 255)
     if count == 0 { return }
     let done = light_view_span(h[LIGHT_POS], count)
-    let tail = light_view_span(LIGHT_VIEW_CLOSE, count)
+    let tail = light_view_span(RECALL_DODGE_LEAD, count)
     rect(mut p, end - tail, y - 2, tail, 5, MENU_RUBY, 255)
     if done > 0 { rect(mut p, x, y - 2, done, 5, rgb, 255) }
     if last { halo(mut p, x + done, y, 18, MENU_RUBY, 150) }
@@ -162,7 +160,7 @@ priv fn light_view_hints(h: [u32], a: [u32], mut p: [u32]) {
     menu_diamond(mut p, 802, 464, 4, MENU_TEAL, 255)
     if mode == LIGHT_PLAY {
         label(a, mut p, "Change the ending", 0, 802, 479, MENU_IVORY, 0)
-        menu_key(a, mut p, "2", 706, 505, 24, false)
+        menu_key(a, mut p, "R", 706, 505, 24, false)
         label(a, mut p, "Retry", 4, 738, 505, MENU_IVORY, -1)
         menu_key(a, mut p, "Esc", 804, 505, 40, false)
         label(a, mut p, "Return", 4, 852, 505, MENU_IVORY, -1)

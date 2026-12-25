@@ -118,7 +118,9 @@ priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32],
     } else if !live {
         let recall = s[MODE] == LOSS && h.len() == LOG_WORDS && h[RECALL_COUNT] != 0
         menus(s, a, if recall { h[LIGHT_CAUSE] } else { 0 }, mut p)
-        if recall { light_buttons(h, a, mut p) }
+        if recall && recall_broken(h) {
+            label(a, mut p, "Last Light could not replay this fight.", 0, 480, 480, MENU_RUBY, 0)
+        } else if recall { light_buttons(h, a, mut p) }
     }
     1
 }
