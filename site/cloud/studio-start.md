@@ -69,4 +69,4 @@ Use [online Studio](https://rend.unyth.com/#build) to play, try the preset build
 
 ## Inside the kit
 
-The kit includes [Rend at the pinned revision](https://github.com/maskdotdev/rend/tree/{{revision}}), Studio, the embedded web renderer, editable Quiver and the finished Grand Siege player. No external game checkout or account is required. See the [developer guide](site/README.md) for manual startup and test commands.
+The kit includes [Rend at the pinned revision](https://github.com/maskdotdev/rend/tree/{{revision}}), Studio, the web renderer, editable Foxfire, Driftline and Quiver projects, and the finished Grand Siege player. No external game checkout or account is required. See the [developer guide](site/README.md) for manual startup and test commands.

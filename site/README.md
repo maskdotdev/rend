@@ -45,7 +45,7 @@ Studio compiles free-form edits only on loopback. The public editor matches both
 
 Keep the server on loopback. It accepts the developer’s two Blood files under fixed names and a fixed manifest. Editable previews run as Wasm. Packaging checks the Mac signature without running the edited native app. Temporary builds and local evidence live under `.rend/site/`.
 
-The [public Studio](https://rend.unyth.com/#build) loads one of 24 precompiled versions and runs tests in the browser. Choose **Save code** to keep a custom edit, then replace `examples/quiver` with the saved `quiver` folder before starting local Studio. Only the local server compiles arbitrary changes and signs test releases. The public Lab lets visitors verify the files and frames from a recorded installation. The publishing tools live in `site/cloud/` in the development checkout.
+The Quiver workshop in [public Studio](https://rend.unyth.com/?edit=quiver#build) loads one of 24 precompiled versions and runs tests in the browser. Choose **Save code** to keep a custom edit, then replace `examples/quiver` with the saved `quiver` folder before starting local Studio. Only the local server compiles arbitrary changes and signs test releases. The public Lab lets visitors verify the files and frames from a recorded installation. The publishing tools live in `site/cloud/` in the development checkout.
 
 ## Reproduce the checks
 

@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { fileURLToPath } from "node:url"
+import { verifyFiles } from "./verify.mjs"
 const origin = new URL(process.env.REND_SITE_URL || "http://127.0.0.1:8789")
 assert(["127.0.0.1", "rend.unyth.com"].includes(origin.hostname))
 if (origin.hostname === "rend.unyth.com") assert.equal(origin.protocol, "https:")
@@ -11,7 +12,6 @@ const assets = JSON.parse(
 )
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex")
 const paths = Object.keys(assets).filter((name) => !name.startsWith("_"))
-const problems = []
 let checked = 0
 let received = 0
 async function verify(name) {
@@ -20,7 +20,10 @@ async function verify(name) {
     signal: AbortSignal.timeout(45000),
   })
   const expected = assets[name || "index.html"]
-  assert.equal(res.status, 200)
+  if (res.status !== 200) {
+    await res.body?.cancel()
+    throw Error("HTTP " + res.status)
+  }
   const bytes = Buffer.from(await res.arrayBuffer())
   assert.equal(
     hash(bytes),
@@ -40,22 +43,9 @@ async function verify(name) {
   checked++
   received += bytes.length
 }
-const queue = ["", ...paths]
-await Promise.all(
-  Array.from({ length: 4 }, async () => {
-    while (queue.length) {
-      const name = queue.shift()
-      try {
-        await verify(name)
-      } catch (e) {
-        problems.push([name, e.message.slice(0, 150), e.cause?.code])
-      }
-    }
-  }),
-)
+const retries = origin.hostname === "rend.unyth.com" ? [500, 1500, 3000, 6000] : []
+await verifyFiles(["", ...paths], verify, retries)
 console.log(origin.origin, checked, "matched assets and root,", received, "bytes")
-for (const problem of problems.slice(0, 12)) console.error(problem)
-assert.equal(problems.length, 0)
 for (const n of [
   "compile",
   "compile-game",

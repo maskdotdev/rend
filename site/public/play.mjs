@@ -121,7 +121,8 @@ function paint() {
     : fox
       ? "Space to jump"
       : "← → to steer"
-  label("watching", (run.playing ? "Replay" : "Bot playing") + (live ? " · " + takeover : ""))
+  const wide = document.fullscreenElement || deck.classList.contains("expanded")
+  label("watching", (run.playing ? "Replay" : "Bot playing") + (live && wide ? " · " + takeover : ""))
   $("toggle").disabled = !active
   label("toggle", live ? "Pause" : "Resume")
   $("restart").disabled = ready && !link

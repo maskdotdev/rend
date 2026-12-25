@@ -6,7 +6,7 @@
 
 For an Apple silicon checkout with the prerequisites below and a signed-in Wrangler, run `node site/cloud/push.mjs install` once. A push of site or engine inputs to `origin/main` arms the local Git hooks. After Git confirms the matching remote update, they build that exact commit in a temporary clone, deploy to Cloudflare and check the public file hashes. An unpushed edit cannot appear in the upload. The remote branch is checked again immediately before deployment.
 
-No GitHub runner is involved. A change to CSS, HTML or browser JavaScript reuses the checked engine outputs and refreshes the Studio archive. Engine changes rebuild the local exhibits. Changes to the Quiver export inputs also rebuild its verified catalog. `https://rend.unyth.com/release.json` names the live revision.
+No GitHub runner is involved. Changes to CSS, HTML and unbundled browser scripts reuse the checked game outputs and refresh the Studio archive. Changes to the engine, games, bundled player or build tools rebuild the local exhibits. Changes to the Quiver export inputs also rebuild its verified catalog. `https://rend.unyth.com/release.json` names the revision served on that request. Wait for the final `Live and verified` message. During a rollout some connections can still return older files. The verifier rechecks only the failed URLs, up to four times, and saves the cache only when every file matches.
 
 These hooks belong to the checkout. Install them on another publishing Mac before pushing from it. A merge on the GitHub website does not run local hooks. After a failed deployment or an external merge, fetch the latest main and run `node site/cloud/push.mjs retry`. A failed delivery does not undo a successful Git push. Rerun the installer when changing the hook implementation. It preserves unrelated hooks.
 
@@ -28,7 +28,7 @@ Use the [local setup](../README.md) in a full Rend checkout on an Apple silicon 
 
 ```sh
 npm test --prefix site
-node --test site/cloud/launcher.test.mjs
+node --test site/cloud/launcher.test.mjs site/cloud/verify.test.mjs
 node site/cloud/variants.mjs
 node site/cloud/local-kit.mjs
 node site/cloud/assemble.mjs

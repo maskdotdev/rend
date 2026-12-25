@@ -104,8 +104,9 @@ for (let i = 0; i <= 18; i++) {
   if (i === 18) throw Error("The deployed commit has not reached the hostname")
   await delay(1000)
 }
-console.log("Live at", env.REND_SITE_URL, "in", elapsed())
+console.log("Release marker reached", env.REND_SITE_URL, "in", elapsed())
 script("check")
+assert.equal(upstream(), sha, "Origin moved during verification, skipping stale cache")
 mkdirSync(base, { recursive: true })
 // Publish the verified cache only after the live hashes match. Keep one prior upload.
 const previous = join(base, "last-good")
@@ -119,4 +120,4 @@ if (existsSync(join(base, "public"))) {
 for (const name of ["public", "Rend-Studio.zip", "assets.json", "verified"])
   cpSync(join(root, name), join(base, name), { recursive: true })
 writeFileSync(join(base, "verified-inputs.json"), JSON.stringify({ ...current, sha }))
-console.log("Verified", sha.slice(0, 12), "in", elapsed())
+console.log("Live and verified at", env.REND_SITE_URL, sha.slice(0, 12), "in", elapsed())
