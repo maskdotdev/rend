@@ -50,7 +50,10 @@ export class Tape {
   #seed;
   #profile;
   #length = 0;
-  #runs = []; // Flat pairs of file words: keys, packed event and run length.
+  // Grow only on a new input run. A long pause fits in a handful of words
+  // and all durations, including 4096 ticks, occupy the same number of bytes.
+  #runs = new Uint32Array(128);
+  #used = 0;
 
   constructor(seed, profile) {
     this.#seed = tapeInteger("seed", seed, 0xffffffff);
@@ -70,11 +73,18 @@ export class Tape {
 
     const runs = this.#runs;
     const event = x | (y << 10);
-    const last = runs.length - 1;
+    const last = this.#used - 1;
     const extendsLast = last > 0 && runs[last - 1] === keys &&
       (runs[last] & tapeEventMask) === event && (runs[last] >>> 20) + 1 < tapeMaxRun;
     if (extendsLast) runs[last] += tapeRunUnit;
-    else runs.push(keys, event);
+    else {
+      if (this.#used === runs.length) {
+        this.#runs = new Uint32Array(Math.min(tapeMaxTicks * 2, runs.length * 2));
+        this.#runs.set(runs);
+      }
+      this.#runs[this.#used++] = keys;
+      this.#runs[this.#used++] = event;
+    }
     this.#length++;
     return true;
   }
@@ -84,9 +94,9 @@ export class Tape {
     if (world.length !== tapeWorldWords) tapeFail(`world must have ${tapeWorldWords} words`);
     if (this.#length === 0) tapeFail("has no ticks to encode");
 
-    const words = new Uint32Array(tapeHeaderWords + this.#runs.length);
+    const words = new Uint32Array(tapeHeaderWords + this.#used);
     words.set([tapeMagic, this.#seed, this.#profile, this.#length, worldHash(world), 0]);
-    words.set(this.#runs, tapeHeaderWords);
+    words.set(this.#runs.subarray(0, this.#used), tapeHeaderWords);
     words[tapeChecksumWord] = worldHash(words);
 
     const view = new DataView(new ArrayBuffer(words.length * 4));

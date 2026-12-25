@@ -25,7 +25,7 @@ enum {
     WHOLE = 256, RESULT_HOLD = 3 * TICK_RATE,
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
 };
-enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, CUES = 12 }; // State words the host reads. It writes none.
+enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, HELD = 11, CUES = 12 }; // State words the host reads. It writes none.
 enum { HOME = 0, PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5 };
 enum {
     KEY_LEFT = 1 << 0, KEY_RIGHT = 1 << 1, KEY_UP = 1 << 2, KEY_DOWN = 1 << 3,
@@ -241,6 +241,7 @@ static void reset_game(void) {
 }
 
 static void take_over(bool home) {
+    if (watching) tape_clear(&replay);
     demo = watching = false;
     release_inputs();
     if (home) {
@@ -255,7 +256,12 @@ static void save_replay(void) {
     size_t n;
     const uint32_t *bytes = tape_bytes(&recording, state, &n);
     if (!bytes) {
-        NSBeep();
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"No replay available";
+        alert.informativeText = recording.length >= TAPE_MAX_TICKS
+            ? @"This session exceeded the one-hour replay limit. Reopen the game to start another recording."
+            : @"Riftfall could not record all of this session.";
+        [alert runModal];
         return;
     }
     NSData *snapshot = [NSData dataWithBytes:bytes length:n];
@@ -285,6 +291,8 @@ static void tick(void) {
     if (qa_controls) qa_events();
 #endif
     memcpy(previous, state, sizeof state);
+    // A very quick re-press still needs one release tick to create an edge.
+    const uint32_t again = tapped & state[HELD] & ~KEY_POINT;
     uint32_t keys = tapped, px = pointer_x, py = pointer_y;
     tapped = 0;
     if (watching) {
@@ -302,6 +310,8 @@ static void tick(void) {
         for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];
         if (mouse_held) keys |= KEY_MOUSE;
         if (window.keyWindow) keys |= rift_pad();
+        keys &= ~again;
+        tapped = again;
     }
 #ifdef RIFT_QA
     qa_input(state, &keys, &px, &py);
@@ -424,11 +434,12 @@ static uint32_t key_mask(unsigned short code) {
     double x = floor((p.x - NSMinX(area)) * WIDTH / NSWidth(area));
     double y = floor((NSMaxY(area) - p.y) * HEIGHT / NSHeight(area)); // AppKit starts at the bottom.
     bool inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+    const bool moved = x != pointer_x || y != pointer_y;
     if (inside || mouse_held) {
         pointer_x = (uint32_t)MIN(MAX(x, 0.0), WIDTH - 1.0);
         pointer_y = (uint32_t)MIN(MAX(y, 0.0), HEIGHT - 1.0);
     }
-    if (inside) tapped |= KEY_POINT;
+    if (inside && (moved || event.type == NSEventTypeLeftMouseDown)) tapped |= KEY_POINT;
     return inside;
 }
 
@@ -627,9 +638,11 @@ static bool read_launch(int argc, char **argv) {
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
         if (!strcmp(argv[i], "--replay")) {
             if (++i >= argc || demo || watching) return false;
-            NSString *path = [NSString stringWithUTF8String:argv[i]];
-            NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-            if (!file || !tape_open(&replay, file.bytes, file.length)) return false;
+            @autoreleasepool {
+                NSString *path = [NSString stringWithUTF8String:argv[i]];
+                NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+                if (!file || !tape_open(&replay, file.bytes, file.length)) return false;
+            }
             seed = replay.seed;
             profile = replay.profile;
             watching = true;

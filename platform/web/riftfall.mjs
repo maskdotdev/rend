@@ -137,7 +137,8 @@ function readSound(index) {
   if (count === 0 || offset + Math.ceil(count / 2) > artWords) return null;
   const samples = new Int16Array(art.buffer, artAt + offset * 4, count);
   const sound = audio.createBuffer(1, count, SOUND_RATE);
-  sound.getChannelData(0).set(Float32Array.from(samples, (sample) => sample / 32768));
+  const output = sound.getChannelData(0);
+  for (let i = 0; i < count; i++) output[i] = samples[i] / 32768;
   return sound;
 }
 
@@ -202,8 +203,9 @@ function heading(x, y, dead) {
 
 function readPads() {
   if (demo || watch || !focused) return 0;
-  let pads = [], pressed = 0, keys = 0;
-  try { pads = navigator.getGamepads?.() ?? []; } catch { /* blocked by the embedding page */ }
+  let pads, pressed = 0, keys = 0;
+  try { pads = navigator.getGamepads?.(); } catch { return 0; }
+  if (!pads) return 0;
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
     for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) pressed |= 1 << i;
@@ -211,12 +213,13 @@ function readPads() {
   }
   padLock &= pressed;
   pressed &= ~padLock;
+  if (!pressed) return keys;
   const mode = state[MODE], fighting = mode === PLAY;
   const map = [
     fighting ? EVADE : ENTER, fighting ? FLARE : BACK, STRIKE, FLARE, FLARE, EVADE, FLARE, STRIKE,
     0, fighting || mode === PAUSE ? BACK : ENTER, 0, 0, UPWARD, DOWN, LEFT, RIGHT,
   ];
-  map.forEach((key, i) => { if (pressed >> i & 1) keys |= key; });
+  for (let i = 0; i < map.length; i++) if (pressed >> i & 1) keys |= map[i];
   return keys;
 }
 
@@ -327,7 +330,11 @@ function takeOver(home = false) {
 }
 
 function download() {
-  if (!capture?.length || exhausted) return;
+  if (exhausted) {
+    window.alert("This session exceeded the one-hour replay limit. Reopen the game to start another recording.");
+    return;
+  }
+  if (!capture?.length) return;
   const blob = new Blob([capture.encode(state)], { type: "application/octet-stream" });
   const link = document.createElement("a");
   link.download = "Riftfall-" + seed + "-" + capture.length + ".rfr";
