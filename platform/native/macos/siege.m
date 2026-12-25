@@ -31,10 +31,8 @@ enum {
     WIDTH = 1536, HEIGHT = 864, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
 #ifdef SIEGE_GRAND
     STATE_WORDS = 301056, SURFACES = 3,
-#elif defined SIEGE_LEGION
-    STATE_WORDS = 32768, SURFACES = 5,
 #else
-    STATE_WORDS = 16384, SURFACES = 5,
+    STATE_WORDS = 32768, SURFACES = 5,
 #endif
     ART_LIMIT = 512 * 1024, CACHE_WORDS = 11 * STATE_WORDS, FIRST_SEED = 1234,
     TICK = 2, RESULT = 3, MODE = 20, SELECTED = 21, // State words the host reads. It writes none.
@@ -522,10 +520,8 @@ static void set_smooth(bool enabled) {
     display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, target, target);
 #ifdef SIEGE_GRAND
     NSString *title = @"Fractara · Emberfall Grand Siege";
-#elif defined SIEGE_LEGION
-    NSString *title = @"Fractara · Emberfall Legions";
 #else
-    NSString *title = @"Fractara · The Siege of Emberfall";
+    NSString *title = @"Fractara · Emberfall Legions";
 #endif
     window.title = smooth ? [title stringByAppendingString:@" · Smooth"] : title;
 }
@@ -649,9 +645,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 #endif
         return;
     }
-#ifdef SIEGE_LEGION
     if (event.modifierFlags & NSEventModifierFlagControl) { act(ZOOM, aim); return; }
-#endif
 #ifdef SIEGE_GRAND
     if (NSPointInRect(NSMakePoint(aim.x, aim.y), score)) {
         title_press = event;
@@ -660,9 +654,7 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
 #endif
     act(CLICK, aim);
 }
-#ifdef SIEGE_LEGION
 - (void)rightMouseDown:(NSEvent *)event { if ([self point:event]) act(ZOOM, aim); }
-#endif
 - (void)mouseEntered:(NSEvent *)event { [self point:event]; }
 - (void)mouseMoved:(NSEvent *)event { [self point:event]; }
 - (void)mouseDragged:(NSEvent *)event {
@@ -692,14 +684,12 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     const NSEventModifierFlags chord =
         NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption;
     if (event.modifierFlags & chord) return;
-#ifdef SIEGE_LEGION
     switch (event.keyCode) {
         case kVK_LeftArrow: press(WEST); return;
         case kVK_RightArrow: press(EAST); return;
         case kVK_UpArrow: press(NORTH); return;
         case kVK_DownArrow: press(SOUTH); return;
     }
-#endif
     if (event.ARepeat) return;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString; // Follows the keyboard layout.
     unichar letter = key.length ? [key characterAtIndex:0] : 0;
@@ -734,7 +724,6 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
     case 0x1b: press(PAUSE); break; // Escape
     case '.': press(STEP); break;
     case 'a': press(AUTOPILOT); break;
-#ifdef SIEGE_LEGION
     case 'h': press(HUD); break;
     case 'l': press(LIGHT); break;
     case 'd': press(DEMO); break;
@@ -744,7 +733,6 @@ static void aim_away(void) { aim_at((Spot){UINT32_MAX, UINT32_MAX}); }
         else press(action);
         break;
     }
-#endif
     case 'f':
         if (!closed && !PROVING) {
             set_smooth(!smooth);
@@ -1010,9 +998,7 @@ static bool recorded(void) {
     }
     if (full_battle) return !halfway && (t == 0 || t == 600 || t == 1800 || t == 3600);
     if (halfway) return t == 60;
-#ifdef SIEGE_LEGION
     if (!tape_words && (t == 120 || t == 240)) return true;
-#endif
     return t == 0 || t == 60 || t == 300;
 }
 
@@ -1288,7 +1274,6 @@ static void prove(void) {
         input(BEGIN_OR_PAUSE, (Spot){0, 0});
         cast(2, 790, 420);
         break;
-#ifdef SIEGE_LEGION
     case 60:
         input(ZOOM, (Spot){0, 0});
         input(EAST, (Spot){0, 0});
@@ -1301,10 +1286,6 @@ static void prove(void) {
     case 200: input(TRACK, (Spot){681, 382}); break;
     case 220: case 245: input(LIGHT, (Spot){0, 0}); break;
     case 260: input(TRACK, (Spot){0, 0}); break;
-#else
-    case 60: cast(3, 850, 500); break;
-    case 180: cast(1, 594, 390); break;
-#endif
     case 300: return finish_proof(end);
     }
     if (smooth) halfway = true;
@@ -1341,9 +1322,7 @@ static bool read_launch(int argc, char **argv) {
 #endif
     bool seeded = false;
     for (int i = 1; i < argc; i++) {
-#ifdef SIEGE_LEGION
         if (!strcmp(argv[i], "--demo")) { demo = true; continue; }
-#endif
         if (!strcmp(argv[i], "--smooth")) { smooth = true; continue; }
         if (!strcmp(argv[i], "--standard")) { smooth = false; continue; }
         if (!strcmp(argv[i], "--seed")) {

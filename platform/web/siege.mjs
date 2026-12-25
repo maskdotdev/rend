@@ -1,4 +1,4 @@
-// Runs The Siege of Emberfall in a canvas. The rules, hit testing and every pixel belong to the Blood
+// Runs the Legions and Grand sieges in a canvas. The rules, hit testing and every pixel belong to the Blood
 // module. This file owns its memory, the 60 Hz clock and browser input. Like game.mjs it accepts only a
 // module without imports, and like host.mjs it stops the clock whenever nothing is moving.
 //
@@ -21,9 +21,8 @@
 export async function startSiege(canvas, wasmBytes, field, recording, codeBytes, onPresent) {
   "use strict";
   const WIDTH = 1536, HEIGHT = 864;
-  const legion = canvas.dataset?.legion !== undefined;
   const grand = canvas.dataset?.grand !== undefined;
-  const STATE_WORDS = grand ? 301056 : legion ? 32768 : 16384;
+  const STATE_WORDS = grand ? 301056 : 32768;
   const CACHE_WORDS = 11 * STATE_WORDS, ART_LIMIT = 512 * 1024, PIXEL_WORDS = WIDTH * HEIGHT;
   const RESULT = 3, MODE = 20, SELECTED = 21; // state words
   const PLAYING = 1;
@@ -42,15 +41,9 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
     ["1", 1], ["q", 1], ["2", 2], ["w", 2], ["3", 3], ["e", 3],
     [" ", 4], ["enter", 4], ["p", 4],
     ["r", 5], ["escape", PAUSE], [".", 7], ["a", 8], ["z", 9], ["f", SMOOTH],
+    ["v", ZOOM], ["arrowleft", 11], ["arrowright", 12], ["arrowup", 13], ["arrowdown", 14],
+    ["d", DEMO], ["h", HUD], ["t", TRACK], ["l", LIGHT],
   ]);
-  if (legion) {
-    KEYS.set("v", ZOOM);
-    KEYS.set("t", TRACK);
-    KEYS.set("h", HUD);
-    KEYS.set("l", LIGHT);
-    KEYS.set("d", DEMO);
-    ["arrowleft", "arrowright", "arrowup", "arrowdown"].forEach((key, i) => KEYS.set(key, 11 + i));
-  }
   const EDITABLE = "input, select, textarea, [contenteditable]"; // these keep every key
   const PRESSABLE = "button, a, summary"; // these keep Space and Enter
 
@@ -295,7 +288,7 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
     // Extra fingers are not primary. Control-click is the secondary button on a Mac.
     listen(canvas, "pointerdown", (event) => {
       if (suspended || !event.isPrimary) return;
-      if (legion && (event.button === 2 || (event.button === 0 && event.ctrlKey))) {
+      if (event.button === 2 || (event.button === 0 && event.ctrlKey)) {
         event.preventDefault();
         if (follow(event)) send(ZOOM, aimX, aimY);
         return;
@@ -365,7 +358,7 @@ export async function startSiege(canvas, wasmBytes, field, recording, codeBytes,
     canvas.height = HEIGHT;
     canvas.style.touchAction = "none"; // otherwise a drag scrolls the page and cancels the touch
     if (canvas.dataset?.demo !== undefined) {
-      if (!legion || recording != null) throw new Error("the demo needs a fresh Legion battle");
+      if (recording != null) throw new Error("the demo needs a fresh battle");
       send(DEMO);
     }
     draw();

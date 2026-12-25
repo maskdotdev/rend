@@ -100,7 +100,7 @@ function page() {
         return hit("siege_reset") ?? 1
       },
       siege_tick(ticks, at, length, history, capacity) {
-        assert.deepEqual([length, capacity], [16384, 11 * 16384])
+        assert.deepEqual([length, capacity], [32768, 11 * 32768])
         assert.ok(history > 0 && history !== at)
         const s = words(at, length)
         p.plays.push(ticks)
@@ -109,7 +109,7 @@ function page() {
         return hit("siege_tick") ?? 1
       },
       siege_event(kind, x, y, at, length, history, capacity) {
-        assert.deepEqual([length, capacity], [16384, 11 * 16384])
+        assert.deepEqual([length, capacity], [32768, 11 * 32768])
         assert.ok(history > 0 && history !== at)
         const s = words(at, length)
         p.inputs.push([kind, x, y])
@@ -126,12 +126,12 @@ function page() {
         return 1
       },
       siege_between(at, count, artAt, artLength, aimX, aimY, pixelsAt, pixelsLength) {
-        assert.deepEqual([count, artLength, pixelsLength], [16384, ART_BYTES / 4, 1536 * 864])
+        assert.deepEqual([count, artLength, pixelsLength], [32768, ART_BYTES / 4, 1536 * 864])
         p.between.push(words(at, count)[2])
         return hit("siege_between") ?? 1
       },
       siege_draw(stateAt, stateLength, artAt, artLength, mode, selected, aimX, aimY, pixelsAt, pixelsLength) {
-        assert.deepEqual([stateLength, artLength, pixelsLength], [16384, ART_BYTES / 4, 1536 * 864])
+        assert.deepEqual([stateLength, artLength, pixelsLength], [32768, ART_BYTES / 4, 1536 * 864])
         assert.equal(selected, 1)
         p.draws.push([mode, aimX, aimY])
         const pixels = words(pixelsAt, pixelsLength)
@@ -208,7 +208,6 @@ test("page controls see the live frame and share the keyboard actions", async ()
   })
   assert.deepEqual(frames, [[1, 0, 0, false]])
   assert.equal(player.press("made-up"), false)
-  assert.equal(player.press("v"), false, "zoom is for Legions only")
   assert.equal(player.press("f"), true)
   assert.deepEqual(frames.at(-1), [1, 0, 0, true])
   assert.equal(p.tick(), 0, "changing smooth mode while idle does not need another draw")
@@ -223,6 +222,8 @@ test("page controls see the live frame and share the keyboard actions", async ()
   p.tick()
   assert.deepEqual(p.inputs, [[4, 0, 0], [4, 0, 0]])
   assert.deepEqual(frames.at(-1), [4, 1, 2, false])
+  assert.equal(player.press("v"), true)
+  assert.deepEqual(p.inputs.at(-1), [10, 0, 0])
   player.destroy()
   assert.equal(player.press("p"), false)
   player.suspend(false)
@@ -287,7 +288,7 @@ test("shows the ready army once and then stays idle", async () => {
   assert.ok(Buffer.from(p.unpacked).equals(Buffer.from(art)))
   assert.equal(p.frames.size, 0)
   assert.equal(p.siege.snapshot().state[1], 1234)
-  assert.deepEqual(p.allocs, [65536, ART_BYTES, 1536 * 864 * 4, 11 * 65536])
+  assert.deepEqual(p.allocs, [131072, ART_BYTES, 1536 * 864 * 4, 11 * 131072])
 })
 
 test("a standalone game can start at any unsigned seed and refuses ambiguous launches", async () => {
@@ -350,9 +351,14 @@ test("one click starts the battle at its stage pixel", async () => {
   assert.ok(event.defaultPrevented)
   assert.equal(p.focused, 1)
   assert.deepEqual(p.inputs, [[0, 700, 400]])
-  for (const more of [{ button: 2 }, { isPrimary: false }, { ctrlKey: true }]) p.canvas.fire("pointerdown", p.at(9, 9, more))
-  p.canvas.fire("pointerdown", p.at(1536, 100))
+  for (const more of [{ button: 1 }, { isPrimary: false }, { button: 1, ctrlKey: true }]) p.canvas.fire("pointerdown", p.at(9, 9, more))
+  for (const more of [{}, { button: 2 }, { ctrlKey: true }]) p.canvas.fire("pointerdown", p.at(1536, 100, more))
   assert.equal(p.inputs.length, 1)
+  for (const more of [{ button: 2 }, { ctrlKey: true }]) {
+    assert.ok(p.canvas.fire("pointerdown", p.at(8, 10, more)).defaultPrevented)
+    assert.deepEqual(p.inputs.at(-1), [10, 8, 10], "secondary click zooms")
+  }
+  assert.equal(p.inputs.length, 3)
 })
 
 test("runs 60 ticks a second at any refresh rate", async () => {
@@ -415,11 +421,14 @@ test("pauses once when hidden and blurred, and never resumes or skips by itself"
 test("maps keys, once per press and without chords", async () => {
   const p = await ready()
   const sent = (key, more) => { const n = p.inputs.length; p.key(key, more); return p.inputs.slice(n).map(([kind]) => kind) }
-  const map = { 1: 1, q: 1, Q: 1, 2: 2, w: 2, 3: 3, e: 3, " ": 4, Enter: 4, P: 4, r: 5, Escape: 6, ".": 7, a: 8, z: 9 }
+  const map = { 1: 1, q: 1, Q: 1, 2: 2, w: 2, 3: 3, e: 3, " ": 4, Enter: 4, P: 4, r: 5, Escape: 6, ".": 7, a: 8, z: 9,
+    v: 10, ArrowLeft: 11, ArrowRight: 12, ArrowUp: 13, ArrowDown: 14, d: 15, h: 16, t: 17, l: 18 }
   for (const [key, kind] of Object.entries(map)) assert.deepEqual(sent(key), [kind], key)
   for (const more of [{ repeat: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }, { isComposing: true }, { defaultPrevented: true }]) {
     assert.deepEqual(sent("q", more), [])
   }
+  assert.deepEqual(sent("v", { repeat: true }), [])
+  assert.deepEqual(sent("ArrowLeft", { repeat: true }), [11], "a held arrow keeps panning")
   assert.deepEqual(sent("x"), [])
   assert.deepEqual(sent("&", { code: "Digit1" }), [1], "French digit row")
   assert.deepEqual(sent("ю", { code: "Period" }), [7], "step on a non-Latin keyboard")

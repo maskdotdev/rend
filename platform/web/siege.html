@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#0f1218">
 <meta name="color-scheme" content="dark">
 <link rel="icon" href="data:,">
-<title>Fractara · The Siege of Emberfall</title>
+<title>Fractara · {{title}}</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; background: #090c11; color: #f1e7ce; display: grid; place-items: center;
@@ -14,7 +14,7 @@
     height: auto; aspect-ratio: 16 / 9; outline: none; touch-action: none; user-select: none; }
   #message { position: absolute; text-align: center; max-width: 32rem; padding: 1.2rem; background: #090c11; }
 </style>
-<canvas width="1536" height="864" tabindex="0" aria-label="The Siege of Emberfall. Hold the gate for one minute. Space to play or pause, A for the agent, 1 to 3 to pick a spell, click to cast. Z rewinds five seconds, R restarts and F toggles smooth motion."></canvas>
+<canvas {{mode}}width="1536" height="864" tabindex="0" aria-label="{{title}}. Hold the gate for one minute. Space to play or pause, A for the agent, 1 to 3 to pick a spell, click to cast. Z rewinds five seconds, R restarts and F toggles smooth motion. Press D to watch the demo, H to hide controls or L to toggle terrain lighting. T tracks a fighter, V or right-click zooms, arrow keys pan and clicking the map refocuses."></canvas>
 <div role="status" id="message">Preparing the Citadel…</div>
 <script type="application/octet-stream" id="battle">{{wasm}}</script>
 <script type="application/octet-stream" id="field">{{art}}</script>

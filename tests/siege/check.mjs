@@ -220,7 +220,7 @@ function checkMac(mac) {
     mac.surface_allocations <= mac.surfaces + Math.floor(mac.ticks / 120), "excess surface churn")
   assert.equal(mac.active_samples, mac.ticks / 60)
   assert.ok(mac.mean_active_footprint_bytes > 0 && mac.mean_active_footprint_bytes <= mac.peak_physical_footprint_bytes)
-  assert.equal(mac.state_bytes, legion ? 131072 : 65536)
+  assert.equal(mac.state_bytes, 131072)
   assert.equal(mac.history_capacity_bytes, 11 * mac.state_bytes)
   assert.ok(mac.early_reuse >= 0 && mac.early_reuse < mac.frames_committed)
   assert.ok(mac.peak_physical_footprint_bytes > 0 && mac.peak_physical_footprint_bytes < 48 * 1024 ** 2,
@@ -281,14 +281,10 @@ if (!legion) {
   assert.equal(sha(field), sha(join(out, "field.rpk")))
   checkMac(mac)
   assert.ok(shell < 512 * 1024, "Mac executable exceeded 512 KiB")
-  assert.ok(content < 1.5 * 1024 ** 2, "packed field exceeded 1.5 MiB")
   assert.equal(art.stored_bytes, content)
   assert.equal(art.resident_bytes, mac.art_bytes)
-  assert.ok(mac.art_bytes <= 2 * 1024 ** 2, "art in memory exceeded 2 MiB")
-  if (legion) {
-    assert.ok(mac.art_bytes <= 1.5 * 1024 ** 2, "Legion art exceeded 1.5 MiB in memory")
-    assert.ok(content < 1024 ** 2, "Legion field exceeded 1 MiB on disk")
-  }
+  assert.ok(mac.art_bytes <= 1.5 * 1024 ** 2, "Legion art exceeded 1.5 MiB in memory")
+  assert.ok(content < 1024 ** 2, "Legion field exceeded 1 MiB on disk")
   summary.art = art
   const short = join(folder, "first-five-seconds.json")
   const five = cli("playtest", "--agent", "--ticks", 300, "--save", short)
@@ -336,7 +332,7 @@ if (!legion) {
     summary.mac.seeded = { ...report, ready, page_sha256: sha(seeded.file) }
   }
   let demo
-  if (legion) {
+  {
     const path = join(dir, "demo")
     mkdirSync(path)
     if (values.full) {
@@ -362,7 +358,7 @@ if (!legion) {
   }
   const transfer = gzipSync(readFileSync(files.web), { level: 9 }).length
   summary.web = { bytes: statSync(files.web).size, gzip_bytes: transfer, sha256: sha(files.web), browsers: [] }
-  if (legion) assert.ok(transfer < 1024 ** 2, `Legions page is ${transfer} bytes with gzip, over 1 MiB`)
+  assert.ok(transfer < 1024 ** 2, `Legions page is ${transfer} bytes with gzip, over 1 MiB`)
   assert.ok(summary.web.bytes < budget, `Offline page is ${summary.web.bytes} bytes, budget ${budget}`)
   console.log(`Whole Mac app ${bundle} bytes, offline web page ${summary.web.bytes} bytes. Both below ${budget}.`)
   for (const name of ["chromium", "webkit"]) {
@@ -372,7 +368,7 @@ if (!legion) {
   }
   const [chrome, safari] = summary.web.browsers
   assert.deepEqual(chrome.agent, safari.agent)
-  if (values.full && legion) {
+  if (values.full) {
     summary.web.drill = await checkDrill(folder, cli)
     const page = join(folder, "Emberfall.html")
     assert.deepEqual(cli("showcase", "--save", page), { ok: true, file: page })

@@ -138,14 +138,13 @@ function buildMac(dir, proof, { out, name: title, legion }) {
   mkdirSync(join(contents, "MacOS"), { recursive: true })
   mkdirSync(join(contents, "Resources"))
   const plist = text("platform/native/macos/siege.plist")
-  writeFileSync(join(contents, "Info.plist"), legion
-    ? plist.replace("games.rend.emberfall", legion === "grand" ? "games.rend.emberfall.grand" : "games.rend.emberfall.legions").replaceAll("Fractara Siege", title)
-    : plist)
+  const id = legion === "grand" ? "games.rend.emberfall.grand" : "games.rend.emberfall.legions"
+  writeFileSync(join(contents, "Info.plist"), plist.replace("games.rend.emberfall", id).replaceAll("Fractara Siege", title))
   for (const file of ["field.rpk", "Citadel.icns"]) copyFileSync(join(dir, file), join(contents, "Resources", file))
   const exe = join(contents, "MacOS", "FractaraSiege")
   run("xcrun", ["clang", "-std=gnu11", "-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc",
     "-mmacosx-version-min=15.0", "-Wl,-dead_strip", ...(proof ? ["-DSIEGE_PROOF"] : []),
-    ...roster(legion).flags, "-I", dir,
+    ...(legion === "grand" ? ["-DSIEGE_GRAND"] : []), "-I", dir,
     "platform/native/macos/siege.m", join(dir, "siege.a"), "-framework", "Cocoa", "-framework", "QuartzCore",
     "-framework", "IOSurface", "-lz", "-o", exe])
   run("xcrun", ["strip", "-x", exe])
@@ -227,10 +226,8 @@ export function drillPage(wasm, tape, { gate, save }) {
 
 function buildWeb(dir, wasm, { page, out, legion }) {
   const parts = webParts("siege", dir, wasm)
-  let template = text("platform/web/siege.html")
-  if (legion) template = template.replace("<canvas ", legion === "grand" ? "<canvas data-legion data-grand " : "<canvas data-legion ")
-    .replaceAll("The Siege of Emberfall", roster(legion).title)
-    .replace("smooth motion.", "smooth motion. Press D to watch the demo, H to hide controls or L to toggle terrain lighting. T tracks a fighter, V or right-click zooms, arrow keys pan and clicking the map refocuses.")
+  const template = text("platform/web/siege.html").replaceAll("{{title}}", roster(legion).title)
+    .replace("{{mode}}", legion === "grand" ? "data-grand " : "")
   const html = template.replace(/{{(host|wasm|codeBytes|art)}}/g, (_, name) => parts[name])
   writeFileSync(join(dir, "index.html"), html)
   copyFileSync(wasm, join(dir, "siege.wasm"))
