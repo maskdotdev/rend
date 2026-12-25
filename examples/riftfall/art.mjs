@@ -101,6 +101,27 @@ function tile({ width, height, data }) {
   return { width, height, rgba }
 }
 
+// Sprites are centered on the same point facing left or right. Removing
+// matching transparent margins keeps both origins and every texel exact.
+function trim(sprite) {
+  const { width, height, rgba } = sprite
+  let left = width >> 1, top = height >> 1
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (!rgba[4 * (y * width + x) + 3]) continue
+    left = Math.min(left, x, width - 1 - x)
+    top = Math.min(top, y, height - 1 - y)
+  }
+  const w = width - left * 2, h = height - top * 2
+  if (!w || !h) throw Error("Empty sprite")
+  if (!(left || top)) return sprite
+  const pixels = new Uint8Array(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    const from = 4 * ((y + top) * width + left)
+    pixels.set(rgba.subarray(from, from + w * 4), y * w * 4)
+  }
+  return { width: w, height: h, rgba: pixels }
+}
+
 export async function pack() {
   const words = new Uint32Array(headerWords)
   words[0] = 0x31544652
@@ -126,7 +147,8 @@ export async function pack() {
           if (Math.abs(x - 27.5) + Math.abs(y - 27.5) > 35) sprite.rgba[(y * 56 + x) * 4 + 3] = 0
         }
       }
-      tiles.push(sprite)
+      image = trim(sprite)
+      tiles.push(image)
       decoded += image.width * image.height
     }
     words.set([offset, image.width, image.height, advance], 64 + 4 * index++)
