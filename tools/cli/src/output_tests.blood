@@ -124,6 +124,16 @@ test "help succeeds as text and JSON" {
     }
 }
 
+test "help distinguishes a game recording from a saved case" {
+    let root = help_text(.Help)
+    for cmd in ["playtest quiver", "replay quiver", "fork quiver", "export quiver", "help playtest"] {
+        assert root.contains("./rend ${cmd}")
+    }
+    let topic = help_text(.Replay)
+    assert topic.contains("./rend replay FILE") && topic.contains("./rend replay GAME FILE")
+    assert topic.contains("./rend help playtest")
+}
+
 /// Sends help lines to a real session and counts the answers that worked.
 priv fn accepted_lines(lines: Vec<str>) -> u64
     needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Clock, std.test.Asserts }
