@@ -603,8 +603,16 @@ static void load_profile(void) {
     rift_audio_start(art, art_words);
     const CFTimeInterval now = CACurrentMediaTime();
     refresh(now, now + 1.0 / TICK_RATE); // The window opens on the title, not on black.
+#ifdef RIFT_QA
+    // A hidden window stops the real display link. Keep the trial visible
+    // without taking the keyboard, pointer or focus from another application.
+    window.ignoresMouseEvents = YES;
+    window.level = NSFloatingWindowLevel;
+    [window orderFrontRegardless];
+#else
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal, it opens behind otherwise.
+#endif
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Check the released game, agent tools, offline browser and signed Mac player.
+set -eu
+export BLOOD_NO_VERDICT_CACHE=1
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+exec node tests/riftfall/check.mjs "$@"

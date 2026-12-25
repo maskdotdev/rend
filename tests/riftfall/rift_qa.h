@@ -78,6 +78,11 @@ static void qa_events(void) {
         case 62: qa_key(kVK_ANSI_Z, true); break;
         case 73: qa_tap(kVK_ANSI_C); break;
         case 78: qa_key(kVK_ANSI_Z, false); break;
+        case 84: // pause on lost focus
+            [host windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification
+                object:window]];
+            break;
+        case 89: qa_tap(kVK_Escape); break; // resume
         case 98: qa_tap(kVK_Escape); break;
     }
 }

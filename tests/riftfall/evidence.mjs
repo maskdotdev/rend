@@ -25,7 +25,7 @@ function rows(file) {
     const [input, mode, room, tick, alpha, work, target, submitted, bytes, peak, shot] = values
     assert.ok([input, mode, room, tick, alpha, bytes, peak, shot].every(Number.isSafeInteger))
     assert.ok(input >= 1 && input <= 216000 && alpha >= 0 && alpha <= 256 && (shot === 0 || shot === 1))
-    assert.ok(work > 0 && target > 0 && submitted > 0 && bytes > 0 && peak >= bytes)
+    assert.ok(work > 0 && target > 0 && submitted > 0 && bytes > 0 && peak > 0)
     return Object.fromEntries(fields.map((field, i) => [field, values[i]]))
   })
 }
@@ -55,7 +55,9 @@ export function analysis(frames) {
     workMs: { median: percentile(work, 0.5), p95: percentile(work, .95), p99: percentile(work, .99),
       max: percentile(work, 1) },
     medianPhysicalBytes: percentile(play.map(f => f.bytes), 0.5),
-    peakPhysicalBytes: Math.max(...frames.map(f => f.peak)), longGaps }
+    // proc_pid_rusage can return a current value a page or two above its
+    // lifetime counter in the same sample. Never understate either reading.
+    peakPhysicalBytes: frames.reduce((high, f) => Math.max(high, f.bytes, f.peak), 0), longGaps }
 }
 
 export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
