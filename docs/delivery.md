@@ -16,6 +16,8 @@ The [installed Wispwake demo](milestone-5.md) has its own signed feed, independe
 
 [Pixel games](pixels.md) share the export command. Both [Quiver](../examples/quiver) and [Riftfall](milestone-10.md) build as self-contained web pages or local Apple silicon Mac applications. `./rend export check GAME` plays the packaged code. Use the [live checks](../AGENTS.md#before-handing-off) to verify actual input and display. The other targets below use different rendering interfaces.
 
+For these games, `./rend dev GAME` [reloads rules and artwork](pixels.md#edit-a-running-game) in a disposable session. `./rend ota pixels` [tests signed updates and rollback](pixels.md#test-a-signed-update-locally) locally. It installs complete builds, trials each in a real player and retains the last good installation. Offline exports contain no updater. Distribution to other devices still needs a delivery service and platform approval where required.
+
 ## Production export goals
 
 An export builds from a locked source revision, asset inventory, Blood toolchain, selected modules, shader toolchain, target SDK, and distribution profile. It reports per-module size, shared dependencies, required permissions, unresolved features, compatible shell versions, and the exact output IDs. Keep platform signing separate from compiling and testing.

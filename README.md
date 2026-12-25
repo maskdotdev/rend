@@ -2,7 +2,7 @@
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 
-[Build a game](docs/pixels.md) · [Hot reload](docs/preview.md) · [Playtesting](docs/playtesting.md) · [Signed updates](docs/milestone-5.md) · [Architecture](docs/architecture.md)
+[Build a game](docs/pixels.md#start-a-project) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-shot) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
 
 [![Riftfall in the Lost Conservatory. The knight swings as the moths mark the floor.](docs/riftfall.webp)](docs/milestone-10.md)
 
@@ -23,7 +23,7 @@ For the examples below, add Node.js 22.16+ with npm, Clang with wasm32 support a
 ## Play the game or let an agent try it
 
 ```sh
-./rend riftfall demo --target web
+./rend run riftfall --demo --target web
 ./rend playtest riftfall --policy duelist --trials 1000
 ```
 
@@ -32,7 +32,7 @@ In the demo, press **Enter** to take over. Move with **WASD**, hold **Z** to swi
 One run ends with a knight on two health, six ticks from a lethal attack. Load the recording, press **3** for the last dodge, then tap **Left + X** during the swing. You can try again without changing the original loss or the player's profile.
 
 ```sh
-./rend riftfall replay tests/riftfall/cases/all-three.rfr --rematch --target web
+./rend replay riftfall tests/riftfall/cases/all-three.rfr --rematch --target web
 ./rend riftfall rescue tests/riftfall/cases/all-three.rfr --ticks 60
 ```
 
@@ -45,18 +45,19 @@ The [Riftfall guide](docs/milestone-10.md) covers offline builds, controls, bran
 ```sh
 run=$(mktemp -d)
 ./rend playtest quiver --seed 2 --policy snap --save "$run/miss.qvr"
-./rend replay quiver "$run/miss.qvr" --at 57
+./rend replay quiver "$run/miss.qvr" --at 57 --frame "$run/before.png"
 ./rend fork quiver "$run/miss.qvr" --at 57 --keys none --policy lead --save "$run/hit.qvr"
 ./rend replay quiver "$run/hit.qvr" --target web
 ```
 
-The first run loses. The fork releases Space one tick earlier, then hands the remaining shots to `lead`. It wins. Replay either recording at any time.
+The first run loses. Open `before.png` to see the shot just before input 57. The fork releases Space one tick earlier, then hands the remaining shots to `lead`. It wins. Use [player comparisons](docs/pixels.md#compare-the-players) to check a recording against Mac, Chromium and WebKit.
 
 ## Build your own game
 
-Start with [Quiver’s project](examples/quiver/export.json), [rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood). Follow the [Blood game guide](docs/pixels.md) to add your own. Rend provides the players, input timing, recording, replay, and parallel simulation.
+Start with [three files in your own folder](docs/pixels.md#start-a-project). Use [Quiver’s rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood) for a larger example. Run `./rend dev quiver --target web`, change the charge rate and watch the next shot. The same commands work with your game's name.
 
 ```sh
+./rend test quiver
 ./rend export quiver --target web
 ./rend export check quiver --runs 2
 ./rend export riftfall --target web
@@ -94,7 +95,8 @@ Platform coverage varies by game. The [delivery guide](docs/delivery.md) separat
 
 ```sh
 ./tools/check
+./tools/check-pixels
 ./tools/check-riftfall
 ```
 
-The first command checks the Blood workspace and exercises the public executable from Python 3.10+. The second compares Riftfall's native simulations, Wasm, historical recordings and forks. Add `--full` to `./tools/check` for generated histories, release guards and longer runs. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
+The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. The pixel checks build two games, run their agents and exercise an unregistered project. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.

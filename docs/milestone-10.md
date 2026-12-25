@@ -7,10 +7,10 @@ The game runs offline. Your knight, equipment and progress live on that device. 
 ## Start with a fight
 
 ```sh
-./rend riftfall demo --target both
+./rend run riftfall --demo --target both
 ```
 
-Watch the duelist time a counterstrike. **Enter** hands the fight to you. **Esc** during the demo opens the main menu. The demo uses a disposable save even after takeover. To keep your progress, play an ordinary session with `./rend riftfall native` or `./rend riftfall web`.
+Watch the duelist time a counterstrike. **Enter** hands the fight to you. **Esc** during the demo opens the main menu. The demo uses a disposable save even after takeover. To keep your progress, play an ordinary session with `./rend run riftfall --target macos` or `./rend run riftfall --target web`.
 
 | Action | Controls |
 | --- | --- |
@@ -45,8 +45,8 @@ Even a practice victory leaves the original result, recording, bank, unlocks and
 Two small [recordings](../tests/riftfall/cases/README.md) make this easy to try.
 
 ```sh
-./rend riftfall replay tests/riftfall/cases/all-three.rfr --rematch --target both
-./rend riftfall replay tests/riftfall/cases/46-loss.rfr --rematch --target web
+./rend replay riftfall tests/riftfall/cases/all-three.rfr --rematch --target both
+./rend replay riftfall tests/riftfall/cases/46-loss.rfr --rematch --target web
 ```
 
 * **Two health left**. On the first loss press **3**, then tap **Left + X** together. The sword is still swinging. The queued westward dodge turns the fatal Echo into two kills.
@@ -91,7 +91,7 @@ An unseeded launch uses the local profile. Browser storage permissions and the f
 
 For example, [the spectator](../examples/riftfall/src/spectator.blood) chooses the Duelist and waits 95 ticks at a draft. Neither player has to understand a draft. The [session](../engine/src/pixels.blood) calls the spectator, sends its inputs to the game and keeps the demo out of the player’s save. Changing the delay only changes Blood code.
 
-The [shared commands](../tools/pixels/cli.mjs) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards, rematches and dodge searches. Their [search decisions](../examples/riftfall/src/search.blood) and observations live in the game.
+The [shared commands](../tools/pixels/cli.mjs) work with either game. The `./rend riftfall` shortcuts add terms specific to this game, including drafts, cards and dodge searches. Their [search decisions](../examples/riftfall/src/search.blood) and observations live in the game. Both games also support [live edits](pixels.md#edit-a-running-game) and [local signed updates](pixels.md#test-a-signed-update-locally).
 
 ## Inside one frame
 
