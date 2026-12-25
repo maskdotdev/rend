@@ -27,8 +27,6 @@ pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
     if ART.prepare(mut a, mut scratch) { 1 } else { 0 }
 }
 
-priv fn store_rows(src: [u32], width: u64, mut out: [u32]) -> u64 { rend.store_rows(src, width, mut out) }
-
 @export("rf_wall")
 pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
     if ART.backdrop(a, index, mut bg) { 1 } else { 0 }

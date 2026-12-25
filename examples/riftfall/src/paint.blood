@@ -11,9 +11,6 @@ priv const INK_GLYPH_PAD: i32 = 2
 priv const INK_SHADOW: u32 = 165
 priv const INK_PAIR: u32 = 0x00ff00ff
 
-@derive(Copy)
-priv struct InkArt { at: u64 = 0, w: u32 = 0, h: u32 = 0, advance: i32 = 0 }
-
 // Use the byte order of the destination throughout the draw. Web's
 // ImageData is RGBA. The native player and CPU benchmark write BGRA.
 // The target is known when compiling. No per-pixel format flag is needed.
@@ -57,24 +54,24 @@ fn orbit(angle: i32, radius: i32) -> (i32, i32) { rend.orbit(angle, radius) }
 
 /// Draws a sprite with the center of its art at (`x`, `y`).
 fn stamp(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
-    let art = ink_art(a, id)
+    let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     let opacity = std.num.min(alpha, 255)
     for j in 0..art.h {
-        let row = ink_row(a, art, j, left, top, flip)
+        let row = ART.clip(a, art, j, left, top, flip)
         let _ = rend.blit_span(a[row.from..row.from + row.len], mut p[row.to..row.to + row.len], opacity, flip)
     }
 }
 
 /// `stamp` at full opacity, with the sprite's colors mixed toward `rgb` by `strength` / 255.
 fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
-    let art = ink_art(a, id)
+    let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     let tint = ink_premultiply(rgb, std.num.min(strength, 255))
     for j in 0..art.h {
-        let row = ink_row(a, art, j, left, top, flip)
+        let row = ART.clip(a, art, j, left, top, flip)
         if flip {
             ink_mirror_row(a[row.from..row.from + row.len], mut p[row.to..row.to + row.len], tint)
         } else {
@@ -106,15 +103,15 @@ fn lit_actor(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, shade:
     let hit = red > 0
     let strength = if hit { 26 + std.num.min(red, 8) * 33 } else { charge * 5 / 7 }
     let rgb = display_rgb(if hit { 0xff4124 } else { shade })
-    let art = ink_art(a, id)
+    let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     for j in 0..art.h {
-        let row = ink_row(a, art, j, left, top, flip)
+        let row = ART.clip(a, art, j, left, top, flip)
         if row.len == 0 { continue }
-        let whole = ink_texels(a, art, j)
-        let above = if j == 0 { rend.Texels {} } else { ink_texels(a, art, j - 1) }
-        let below = if j + 1 == art.h { rend.Texels {} } else { ink_texels(a, art, j + 1) }
+        let whole = art.row(a, j)
+        let above = if j == 0 { rend.Texels {} } else { art.row(a, j - 1) }
+        let below = if j + 1 == art.h { rend.Texels {} } else { art.row(a, j + 1) }
         // A clipped row starts inside the whole one, including when mirrored.
         let skip = (row.from - whole.at).to_u32()
         let indent = whole.left + skip
@@ -160,7 +157,7 @@ fn lantern_rim(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit:
 }
 
 priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32, rim: bool) {
-    let art = ink_art(a, id)
+    let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     if left < 0 || top < 0 || left + art.w.to_i32() > 960 || top + art.h.to_i32() > 540 {
@@ -170,10 +167,10 @@ priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool,
     let gold = ink_premultiply(0xffdf82, 177)
     for j in 0..art.h {
         // The whole sprite is on screen, so this is the whole span.
-        let row = ink_row(a, art, j, left, top, flip)
-        let indent = ink_texels(a, art, j).left
-        let above = if j == 0 { rend.Texels {} } else { ink_texels(a, art, j - 1) }
-        let below = if j + 1 == art.h { rend.Texels {} } else { ink_texels(a, art, j + 1) }
+        let row = ART.clip(a, art, j, left, top, flip)
+        let indent = art.row(a, j).left
+        let above = if j == 0 { rend.Texels {} } else { art.row(a, j - 1) }
+        let below = if j + 1 == art.h { rend.Texels {} } else { art.row(a, j + 1) }
         for i in 0..row.len {
             let k = row.from + i
             let ink = a[k]
@@ -214,10 +211,10 @@ fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u3
 /// `label` for a number.
 fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
     let first: u32 = 1
-    let width = ink_glyph_art(a, 48 + value % 10, style).advance
+    let width = ART.glyph(a, style, 48 + value % 10).advance
     while value / first >= 10 {
         first *= 10
-        width += ink_glyph_art(a, 48 + value / first % 10, style).advance
+        width += ART.glyph(a, style, 48 + value / first % 10).advance
     }
     let left = ink_left(x, width, align)
     let inks: [u32; 16] = [0; 16]
@@ -236,7 +233,7 @@ fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: 
 /// The width `label` takes, in pixels.
 fn measure(a: [u32], value: str, style: u32) -> i32 {
     let width: i32 = 0
-    for i in 0..value.len() { width += ink_glyph_art(a, value.byte(i).to_u32(), style).advance }
+    for i in 0..value.len() { width += ART.glyph(a, style, value.byte(i).to_u32()).advance }
     width
 }
 
@@ -260,7 +257,7 @@ priv fn ink_ramp(mut inks: [u32], rgb: u32, shadow: bool) {
 /// A mask packs its pixels eight to a word, lowest nibble first. Rows follow each other without
 /// padding, so a row may start or end inside a word that it shares with its neighbor.
 priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32, inks: [u32], shadow: bool) -> i32 {
-    let art = ink_glyph_art(a, code, style)
+    let art = ART.glyph(a, style, code)
     if code == 32 || inks.len() != 16 { return art.advance }
     let off: i32 = if shadow { 1 } else { 0 }
     let left = x - INK_GLYPH_PAD
@@ -303,32 +300,11 @@ priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32,
     art.advance
 }
 
-// Atlas
-
-priv fn ink_art(a: [u32], id: u32) -> InkArt { ink_from(ART.sprite(a, id)) }
-
-priv fn ink_glyph_art(a: [u32], code: u32, style: u32) -> InkArt { ink_from(ART.glyph(a, style, code)) }
-
-@inline(always)
-priv fn ink_from(art: rend.Art) -> InkArt { InkArt { at: art.at, w: art.w, h: art.h, advance: art.advance } }
-
-@inline(always)
-priv fn ink_source(art: InkArt) -> rend.Art { rend.Art { at: art.at, w: art.w, h: art.h, advance: art.advance } }
-
-@inline
-priv fn ink_texels(a: [u32], art: InkArt, j: u32) -> rend.Texels { ink_source(art).row(a, j) }
-
-/// The part of row `j` on screen, for a sprite with its corner at (`left`, `top`).
-@inline
-priv fn ink_row(a: [u32], art: InkArt, j: u32, left: i32, top: i32, flip: bool) -> rend.Clip {
-    ART.clip(a, ink_source(art), j, left, top, flip)
-}
+// Pixels
 
 /// Whether a row is mostly clear at column `col`.
 @inline
 priv fn ink_faint(a: [u32], row: rend.Texels, col: u32) -> bool { row.get(a, col) < 0x50000000 }
-
-// Pixels
 
 priv fn ink_mirror_row(src: [u32], mut dst: [u32], tint: u32) {
     let n = dst.len()

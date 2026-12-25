@@ -3,17 +3,17 @@ namespace riftfall
 test "trimmed sprite rows keep transparent holes and refuse a short destination" {
     let src: [u32; 12] = [0, 0, 0, 0, 0, 0, 0, 0xff008866, 0, 0xff00ff00, 0, 0]
     let out: [u32; 6] = [999; 6]
-    assert store_rows(src, 6, mut out[0..1]) == 0
-    assert store_rows(src, 6, mut out[0..4]) == 0
-    assert store_rows(src, 6, mut out) == 5
+    assert rend.store_rows(src, 6, mut out[0..1]) == 0
+    assert rend.store_rows(src, 6, mut out[0..4]) == 0
+    assert rend.store_rows(src, 6, mut out) == 5
     assert out[0] == 0 && out[1] == 0x00020102
     assert out[2] == src[7] && out[3] == 0 && out[4] == src[9] && out[5] == 999
-    let art = InkArt { w: 6, h: 2 }
-    assert ink_row(out, art, 0, 10, 10, false).len == 0
-    assert ink_row(out, art, 1, 10, 539, true).len == 0
-    let west = ink_row(out, art, 1, -2, 0, false)
+    let art = rend.Art { w: 6, h: 2 }
+    assert ART.clip(out, art, 0, 10, 10, false).len == 0
+    assert ART.clip(out, art, 1, 10, 539, true).len == 0
+    let west = ART.clip(out, art, 1, -2, 0, false)
     assert west.from == 3 && west.to == 960 && west.len == 2
-    let east = ink_row(out, art, 1, 956, 0, true)
+    let east = ART.clip(out, art, 1, 956, 0, true)
     assert east.from == 3 && east.to == 1918 && east.len == 2
 }
 
@@ -23,7 +23,7 @@ test "both end columns and a full 256 pixel row fit sprite headers" {
     src[255] = 0xffffffff
     src[511] = 0xffffffff
     let out: [u32; 259] = [0; 259]
-    assert store_rows(src, 256, mut out) == 259
+    assert rend.store_rows(src, 256, mut out) == 259
     assert out[0] == 0x000200ff && out[1] == 0x0102ff00
 }
 
