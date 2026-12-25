@@ -174,6 +174,52 @@ export async function lastLight(context, game, dir, errors, rematchFile) {
   return { seed: result.seed, original: result.hash, practiceHp: win[2], recorded: tape.length, fresh: recent.hash }
 }
 
+// The same 111 inputs resolve in opposite directions under RFR1 and RFR2.
+// Then combine Last Light, queued direction and turning a mark in one fight.
+export async function turnTheEcho(context, dir, errors, playable) {
+  const page = await stepper(context, errors)
+  const step = n => page.evaluate(n => window.advance(n), n)
+  const state = () => page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  const shot = name => page.screenshot({ path: join(dir, name + ".png") })
+  for (const [name, heading] of [["left-before", 0], ["left-after", 4]]) {
+    const tape = fixture(name)
+    await ready(page, test(await web({ tape })))
+    await step(openTape(tape).length)
+    assert.equal((await state())[70], heading)
+    const download = page.waitForEvent("download", { timeout: 10000 })
+    await page.keyboard.press("KeyV")
+    const file = join(dir, name + ".rfr")
+    await (await download).saveAs(file)
+    assert.ok(tape.equals(readFileSync(file)), name + " altered by the player")
+  }
+  const tape = fixture("all-three")
+  await ready(page, test(playable ?? await web({ tape, rematch: true })))
+  const end = await state()
+  assert.equal(worldHash(new Uint32Array(end)), openTape(tape).finalHash)
+  await shot("echo-defeat")
+  await page.keyboard.press("Digit3")
+  await step(2)
+  const start = await state()
+  assert.deepEqual([start[18], start[156], start[25]], [2, 6, 5])
+  await shot("echo-ready")
+  await page.keyboard.down("ArrowLeft")
+  await page.keyboard.press("KeyX")
+  await step(1)
+  await page.keyboard.up("ArrowLeft")
+  assert.equal((await state())[79], 4)
+  await step(5)
+  const turned = await state()
+  const kills = turned[32] - start[32]
+  assert.deepEqual([turned[18], turned[70], kills, turned[290], turned[33]], [2, 4, 2, 1, start[33]])
+  await shot("echo-turned")
+  await step(65)
+  await page.keyboard.press("Escape")
+  await step(1)
+  assert.deepEqual(await state(), end)
+  await page.close()
+  return { hp: turned[18], kills, seed: end[1] }
+}
+
 async function replayFile(context, file, tape, dir, errors) {
   const page = await stepper(context, errors)
   await ready(page, test(file))
@@ -401,10 +447,11 @@ export async function browsers(dir, tape, { full = false, names = ["chromium", "
       const input = await devices(context, file, errors)
       const replay = await replayFile(context, playable, tape, folder, errors)
       const practice = await lastLight(context, file, folder, errors)
+      const echo = await turnTheEcho(context, folder, errors)
       const realtime = await cadence(context, file, errors)
       const demo = full && await showcase(context, await web({ demo: true }), folder, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, profile, input, replay, practice, realtime, demo }
+      result[name] = { version: browser.version(), manual, profile, input, replay, practice, echo, realtime, demo }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }

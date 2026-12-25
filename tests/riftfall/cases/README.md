@@ -7,4 +7,6 @@ Each file contains only the initial seed, the starting profile, run-length encod
 * `left-before` and `left-after` contain the same inputs. The old dodge follows the sword east. The new one goes west.
 * `echo-before` and `echo-after` contain the same Eclipse encounter. At 97 HP, turning the mark reduces the number of survivors from 13 to 11.
 
-The two `before` recordings retain their original RFR1 header and result. The other six recordings were verified under the new rules, then encoded as RFR2 with their existing inputs and final world hashes. Keep both versions. The automated comparison lives in [last-light.mjs](../last-light.mjs).
+* `all-three` and `echo-fall` are RFR2 losses on seeds 3 and 21. Both can turn a lethal Echo back on the attackers six ticks before impact. Seed 3 also requires holding the queued westward dodge through a swing.
+
+The two `before` recordings retain their original RFR1 header and result. Six recordings from the prototypes were verified under the new rules, then encoded as RFR2 with their existing inputs and final world hashes. Keep both versions. The automated comparison lives in [last-light.mjs](../last-light.mjs).

@@ -6,7 +6,7 @@
 
 static FILE *record, *times;
 static uint32_t policy, qa_fall, calls, stop_at, old_mode = UINT32_MAX, old_wave, old_round;
-static bool all_frames, qa_finished, qa_playback, qa_controls, qa_load;
+static bool all_frames, qa_finished, qa_playback, qa_controls, qa_load, qa_turn, qa_turned;
 static NSUserDefaults *preferences;
 static NSString *suite;
 
@@ -24,7 +24,8 @@ static void qa_start(void) {
     if (rematch) {
         if (!qa_controls || !qa_playback) exit(2);
         qa_fall = stop_at;
-        stop_at += 640;
+        qa_turn = getenv("RIFT_TURN") != NULL;
+        stop_at += qa_turn ? 175 : 640;
     }
     if (!qa_playback && policy == 5) profile = 1u << 22;
     fprintf(times, "input,mode,room,tick,alpha,work_ms,target,submitted,bytes,peak,shot\n");
@@ -76,11 +77,41 @@ static void qa_snapshot(const char *name) {
     const void *encoded = tape_bytes(&recording, run, &bytes);
     qa_write(name, encoded, bytes);
     const NSInteger saved = [preferences integerForKey:save_key];
-    if (run[MODE] != LOSS || saved != 219 || rf_profile(run, STATE_WORDS) != 219) exit(2);
+    const uint32_t expected = qa_turn ? (1u << 22) + 6 : 219;
+    if (run[MODE] != LOSS || saved != expected || rf_profile(run, STATE_WORDS) != expected) exit(2);
+}
+
+// The second defeat is a real Eclipse run. Release the direction four
+// ticks early, while the old swing is still pointing northwest.
+static void qa_turn_events(uint32_t frame) {
+    switch (frame) {
+        case 25:
+            qa_snapshot("fall.rfr");
+            qa_click(681, 504);
+            break;
+        case 40:
+            if (state == run || state[18] != 2 || state[156] != 6) exit(2);
+            qa_tap(kVK_LeftArrow);
+            qa_tap(kVK_ANSI_X);
+            break;
+        case 41:
+            if (state[67] != 5 || state[79] != 4) exit(2);
+            break;
+        case 46:
+            if (state[18] != 2 || state[70] != 4 || state[32] != 8 || state[290] != 1) exit(2);
+            qa_snapshot("during-turn.rfr");
+            break;
+        case 128: qa_tap(kVK_Escape); break;
+        case 140:
+            if (state != run || state[MODE] != LOSS) exit(2);
+            qa_tap(kVK_ANSI_R);
+            break;
+    }
 }
 
 static void qa_practice_events(void) {
     if (calls < qa_fall) return;
+    if (qa_turn) { qa_turn_events(calls - qa_fall); return; }
     switch (calls - qa_fall) {
         case 25:
             qa_snapshot("fall.rfr");
@@ -173,7 +204,8 @@ static void qa_frame(const uint32_t *s, IOSurfaceRef surface, uint32_t alpha, do
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) exit(2);
     const bool done = calls >= stop_at ||
         (!qa_playback && !qa_controls && (s[0] == 4 || s[0] == 5) && s[4] >= 20);
-    const bool shot = all_frames && (done || old_mode != s[0] || old_wave != s[13] ||
+    const bool turned = qa_turn && s[290] != 0;
+    const bool shot = all_frames && (done || old_mode != s[0] || old_wave != s[13] || (turned && !qa_turned) ||
                      (s[0] == 1 && old_round < 85 && s[41] >= 85));
     if (shot) {
         char file[80];
@@ -182,6 +214,7 @@ static void qa_frame(const uint32_t *s, IOSurfaceRef surface, uint32_t alpha, do
         qa_write(file, IOSurfaceGetBaseAddress(surface), 4 * WIDTH * HEIGHT);
         if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL)) exit(2);
     }
+    qa_turned = turned;
     old_mode = s[0];
     old_wave = s[13];
     old_round = s[41];

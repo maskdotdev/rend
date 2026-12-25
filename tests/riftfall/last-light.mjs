@@ -98,5 +98,39 @@ export async function checkLastLight() {
   assert.deepEqual([s[18], s[34]], [97, 13])
   assert.equal(load("echo-after").version, 2)
   assert.deepEqual([s[18], s[34]], [97, 11])
-  console.log("Last Light replay, takeover, retries and profile isolation passed. Two blur boundaries, both boss endings and Eclipse agree.")
+  // Use both full histories. In seed 3 the knight is midway through a
+  // northwest swing and still has five ticks of dodge cooldown. Releasing
+  // left early has to carry the choice all the way to the white ring.
+  let reversals = 0
+  for (const [name, hp, kills] of [["all-three", 2, 2], ["echo-fall", 6, 4]]) {
+    const tape = load(name)
+    const saved = s.slice(), profile = world.profile()
+    const resume = (option, delay, hold) => {
+      input(option)
+      if (option === WATCH) for (let i = 0; i < 174; ++i) input(0)
+      const p = world.visible, before = p.slice()
+      assert.deepEqual([p[18], p[156]], [hp, 6])
+      if (hold) assert.deepEqual([p[21], p[22], p[25]], [5, 9, 5])
+      for (let i = 0; i < 6; ++i) input((i === delay ? EVADE : 0) | Number(i < hold))
+      assert.deepEqual([p[18], p[32] - before[32], p[46] - before[46], p[77] - before[77], p[290]],
+        [hp, kills, kills, 1, 1])
+      if (hold) assert.equal(p[70], 4, "the buffered dodge lost its westward heading")
+      assert.equal(p[33], before[33])
+      for (let i = 0; i < 75; ++i) input(0)
+      assert.equal(p[0], 1)
+      assert.equal(world.tick(BACK), 3)
+      assert.deepEqual(s, saved)
+      assert.equal(worldHash(s), tape.finalHash)
+      assert.equal(world.profile(), profile)
+      reversals++
+    }
+    for (const option of [WATCH, LAST_DODGE]) {
+      if (name === "echo-fall") resume(option, 0, 0)
+      else for (let delay = 0; delay <= 4; delay++) {
+        for (let hold = delay + 1; hold <= 6; hold++) resume(option, delay, hold)
+      }
+    }
+  }
+  assert.equal(reversals, 42)
+  console.log("Last Light passed both blur boundaries, both boss endings, practice isolation and 42 Echo reversals.")
 }

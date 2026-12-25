@@ -25,11 +25,14 @@ function checkInputs(dir) {
 
 export async function macSessions(base, { record, full, performance }) {
   const sessions = {}
+  const fixture = name => fileURLToPath(new URL("./cases/" + name + ".rfr", import.meta.url))
   const uuid = randomUUID()
   const exe = record && join(await native({ qa: true }), "Contents/MacOS/Riftfall")
 
   async function session(name, { policy = 1, profile = 0, seed = 1, limit = 16000, mode, controls, replay, demo, shots = 1 }) {
     const dir = join(base, name)
+    const movie = replay && openTape(readFileSync(replay))
+    if (movie) ({ seed, profile } = movie)
     if (record) {
       mkdirSync(dir, { recursive: true })
       const env = { ...process.env }
@@ -39,11 +42,12 @@ export async function macSessions(base, { record, full, performance }) {
       if (shots) env.RIFT_CAPTURE = "1"
       if (controls) Object.assign(env, { RIFT_CONTROLS: "1", RIFT_SUITE: uuid })
       if (controls === "read") env.RIFT_RESTORE = "1"
+      if (name === "turn") env.RIFT_TURN = "1"
       const args = replay ? [controls === "practice" ? "--rematch" : "--replay", replay] : [demo ? "--demo" : "--fresh", "--seed", "1"]
       console.log("Mac", name, "· keep the window visible")
       execFileSync(exe, args, { env, stdio: "inherit", timeout: 240000, killSignal: "SIGKILL" })
     }
-    const r = await verifyNative(dir, seed, profile, record)
+    const r = await verifyNative(dir, seed, profile, record, movie)
     assert.equal(r.mode, mode, name)
     assert.ok(r.shots.length >= shots, name + " is missing capture evidence")
     if (record) console.log(" ", r.mode, r.kills, "kills,", r.shots.length, "matching frames,",
@@ -62,12 +66,21 @@ export async function macSessions(base, { record, full, performance }) {
   assert.ok(readFileSync(replay).equals(readFileSync(join(base, "playback/native.rfr"))))
   await session("defeat", { policy: 0, mode: "loss", shots: 3 })
   const rematch = await session("last-light", { controls: "practice", mode: "play", shots: 7,
-    seed: 46, replay: fileURLToPath(new URL("./cases/46-loss.rfr", import.meta.url)) })
+    replay: fixture("46-loss") })
   const lost = readFileSync(join(base, "last-light/fall.rfr"))
   assert.ok(lost.equals(readFileSync(join(base, "last-light/during-victory.rfr"))))
   assert.equal(openTape(lost).length, 4993 + 25)
   assert.equal(rematch.bank, 219)
   assert.ok(rematch.shots.some(f => f.mode === 5), "No practice victory on screen")
+  const turn = await session("turn", { controls: "practice", mode: "play", shots: 5, replay: fixture("all-three") })
+  const echoLoss = readFileSync(join(base, "turn/fall.rfr"))
+  assert.ok(echoLoss.equals(readFileSync(join(base, "turn/during-turn.rfr"))))
+  assert.deepEqual([turn.bank, turn.challenge], [6, "eclipse"])
+  for (const name of ["left-before", "left-after"]) {
+    const source = fixture(name)
+    await session(name, { replay: source, mode: "play", shots: 2 })
+    assert.ok(readFileSync(source).equals(readFileSync(join(base, name, "native.rfr"))))
+  }
   const swarm = await session("breach", { policy: 4, mode: "win", shots: 3 })
   assert.deepEqual([swarm.kills, swarm.peakEnemies, swarm.challenge], [1000, 1000, "breach"])
   const shadow = await session("eclipse", { policy: 5, profile: 1 << 22, limit: full ? 16000 : 420,

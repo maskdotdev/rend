@@ -9,7 +9,7 @@ import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.m
 import { browsers } from "./browser.mjs"
 import { contracts } from "./contracts.mjs"
 import { checkEmbedding } from "./embed.mjs"
-import { checkLastLight } from "./last-light.mjs"
+import { checkLastLight, fixture } from "./last-light.mjs"
 import { macSessions } from "./native.mjs"
 import { uncapped } from "./uncapped.mjs"
 
@@ -103,6 +103,10 @@ async function portableProof(dir, report) {
       assert.equal(fall.mode, "loss")
       assert.equal(test(name + "/fresh.rfr").hash, evidence.practice.fresh)
       assert.ok(readFileSync(join(dir, name, "fall.rfr")).equals(readFileSync(join(dir, name, "during-victory.rfr"))))
+      for (const run of ["left-before", "left-after"]) {
+        assert.ok(fixture(run).equals(readFileSync(join(dir, name, run + ".rfr"))))
+      }
+      assert.deepEqual(evidence.echo, { hp: 2, kills: 2, seed: 3 })
       assert.ok(evidence.replay.wasmBytes <= 8 << 20)
       if (report.full) {
         const file = name + "/duelist.rfr"

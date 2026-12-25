@@ -60,22 +60,24 @@ export function analysis(frames) {
     peakPhysicalBytes: frames.reduce((high, f) => Math.max(high, f.bytes, f.peak), 0), longGaps }
 }
 
-export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
+export async function verifyNative(dir, seed = 1, profile = 0, record = true, replay = null) {
   const file = name => join(dir, name)
   const read = name => readFileSync(file(name))
   const frames = rows(file("frames.csv"))
   const inputs = read("inputs.bin")
   assert.equal(inputs.length, 12 * frames.at(-1).input)
   const world = await machine(true, true)
-  const tape = new Tape(seed, profile)
-  world.reset(seed, profile)
+  const tape = new Tape(seed, profile, replay?.version)
+  world.reset(seed, profile, replay?.version)
   const shots = [], rooms = new Set()
   let next = 0
   for (const f of frames) {
     while (next < f.input) {
       const pos = next++ * 12
       const input = [0, 4, 8].map(k => inputs.readUInt32LE(pos + k))
-      if (world.tick(...input) === 1) assert.ok(tape.append(...input))
+      const watching = replay && next <= replay.length
+      if (watching) assert.deepEqual(input, replay.at(next - 1))
+      if (world.tick(...input, !watching) === 1) assert.ok(tape.append(...input))
     }
     const s = world.visible
     assert.deepEqual([s[0], s[5], s[3]], [f.mode, f.room, f.tick], "Displayed world at input " + f.input)
