@@ -272,17 +272,25 @@ pub fn orbit(angle: i32, radius: i32) -> (i32, i32) {
     (ink_project(radius, ink_sine((step + 64) % 256)), ink_project(radius, ink_sine(step)))
 }
 
-/// Sine of a step from 0 to 255, where 1 is 2^30. This is the Taylor series up to the ninth power,
-/// with the last term adjusted so that a quarter turn is exactly 1.
+// The positive quarter of one turn, in units of 2^-30. The independent
+// polynomial in the tests pins the rounding of all 256 steps.
+priv const INK_SINE: [i32; 65] = [
+    0, 26350943, 52686014, 78989348, 105245103, 131437461, 157550647, 183568930,
+    209476638, 235258165, 260897981, 286380642, 311690799, 336813204, 361732725, 386434353,
+    410903206, 435124547, 459083786, 482766489, 506158392, 529245403, 552013618, 574449319,
+    596538994, 618269337, 639627256, 660599889, 681174600, 701338997, 721080934, 740388518,
+    759250119, 777654376, 795590203, 813046796, 830013639, 846480513, 862437497, 877874981,
+    892783664, 907154568, 920979033, 934248735, 946955679, 959092210, 970651019, 981625143,
+    992007970, 1001793249, 1010975082, 1019547943, 1027506664, 1034846454, 1041562892, 1047651933,
+    1053109911, 1057933538, 1062119913, 1065666515, 1068571209, 1070832251, 1072448281, 1073418332,
+    1073741824,
+]
+
+@inline(always)
 priv fn ink_sine(step: i64) -> i64 {
-    let half = step % 128
+    let half = step.to_u64() & 127
     let z = if half > 64 { 128 - half } else { half }
-    let zz = z * z
-    let sum = 5026995 - 168468 * zz / 4096
-    sum = 85569306 - sum * zz / 4096
-    sum = 693598668 - sum * zz / 4096
-    sum = 1686629713 - sum * zz / 4096
-    let value = sum * z / 64
+    let value = INK_SINE[z].to_i64()
     if step >= 128 { 0 - value } else { value }
 }
 
@@ -404,4 +412,108 @@ priv fn ink_root(n: u64) -> u64 {
         bit = bit >> 2
     }
     root
+}
+
+/// Fill a convex quad, given its corners in order around the outline, in either direction. Each
+/// row runs from its leftmost edge up to, but not including, its rightmost, and the lowest row is
+/// left out. Quads that share an edge therefore meet with no gap or overlap. If the outline is not
+/// convex, each row is filled between its outermost edges. Rows wider than 32767 are skipped.
+///
+/// Edges round toward their upper corner, so direction does not matter. Set `ordered` to round each
+/// edge toward whichever of its corners comes first instead. Direction then matters, and shared
+/// edges may not meet.
+pub fn quad(mut p: [u32], pitch: u32, ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32,
+    dx: i32, dy: i32, rgb: u32, alpha: u32, ordered: bool = false) {
+    let rows = ink_rows(p.len(), pitch)
+    let color = ink_color(rgb, alpha)
+    if rows == 0 || color == 0 { return }
+    if !ink_fits(ax, ay) || !ink_fits(bx, by) || !ink_fits(cx, cy) || !ink_fits(dx, dy) { return }
+
+    let near = std.num.min(std.num.min(ax, bx), std.num.min(cx, dx))
+    let far = std.num.max(std.num.max(ax, bx), std.num.max(cx, dx))
+    if far <= 0 || near >= pitch.to_i32() { return }
+    let row = std.num.max(std.num.min(std.num.min(ay, by), std.num.min(cy, dy)), 0)
+    let stop = std.num.min(std.num.max(std.num.max(ay, by), std.num.max(cy, dy)), rows.to_i32())
+    if row >= stop { return }
+
+    let ab = ink_edge(ax, ay, bx, by, row, ordered)
+    let bc = ink_edge(bx, by, cx, cy, row, ordered)
+    let cd = ink_edge(cx, cy, dx, dy, row, ordered)
+    let da = ink_edge(dx, dy, ax, ay, row, ordered)
+    while row < stop {
+        let (l0, r0) = ink_cross(mut ab, row, 32767, -32768)
+        let (l1, r1) = ink_cross(mut bc, row, l0, r0)
+        let (l2, r2) = ink_cross(mut cd, row, l1, r1)
+        let (left, right) = ink_cross(mut da, row, l2, r2)
+        if right > left && right - left <= 32767 {
+            ink_span(mut p, pitch, rows, row.to_i64(), left.to_i64(), right.to_i64(), color)
+        }
+        row += 1
+    }
+}
+
+/// One edge of a quad, walked down a row at a time without dividing. The default crosses no rows.
+@derive(Copy)
+priv struct InkEdge {
+    top: i32 = 0,   // first row crossed
+    stop: i32 = 0,  // row after the last one crossed
+    x: i32 = 0,     // column on the next row to be crossed
+    step: i32 = 0,  // whole columns moved per row, signed
+    turn: i32 = 0,  // 1 when heading right, -1 when heading left
+    part: u32 = 0,  // the rest of the move per row, in units of 1 / tall
+    rest: u32 = 0,  // how much of the next column has built up, always below tall
+    tall: u32 = 0   // rows from end to end
+}
+
+/// Set up an edge to be walked from row `first`, which is at least 0. Coordinates must pass
+/// `ink_fits`.
+///
+/// `j` rows below its upper end, the edge has moved run * j / tall columns. Rounding that down
+/// rounds x toward the upper end. Rounding it up, by starting `rest` at tall - 1, rounds x toward
+/// the lower end. The sum is at most 65535 * 65534 + 65534, which is below 2^32.
+priv fn ink_edge(x0: i32, y0: i32, x1: i32, y1: i32, first: i32, ordered: bool) -> InkEdge {
+    let falls = y0 < y1
+    let top = if falls { y0 } else { y1 }
+    let stop = if falls { y1 } else { y0 }
+    if top == stop || stop <= first { return InkEdge {} }
+    let from = if falls { x0 } else { x1 }
+    let to = if falls { x1 } else { x0 }
+    let tall = (stop - top).to_u32()
+    let run = ink_gap(from, to).to_u32()
+    let turn = if to < from { -1i32 } else { 1i32 }
+
+    let moved: u32 = 0
+    let rest: u32 = if ordered && !falls { tall - 1 } else { 0 }
+    if top < first {
+        let sum = run * (first - top).to_u32() + rest
+        moved = sum / tall
+        rest = sum % tall
+    }
+    // Steep edges, the common case in small shapes, need no division here.
+    let whole: u32 = if run < tall { 0 } else { run / tall }
+    InkEdge {
+        top: top,
+        stop: stop,
+        x: from + turn * moved.to_i32(),
+        step: turn * whole.to_i32(),
+        turn: turn,
+        part: run - whole * tall,
+        rest: rest,
+        tall: tall
+    }
+}
+
+/// Widen a row's span to include one edge, if the edge crosses that row, and move the edge down to
+/// the next. Call it once for every row, in order. x never passes the edge's lower end.
+@inline(always)
+priv fn ink_cross(mut e: InkEdge, row: i32, low: i32, high: i32) -> (i32, i32) {
+    if row < e.top || row >= e.stop { return (low, high) }
+    let x = e.x
+    e.x += e.step
+    e.rest += e.part
+    if e.rest >= e.tall {
+        e.rest -= e.tall
+        e.x += e.turn
+    }
+    (std.num.min(low, x), std.num.max(high, x))
 }

@@ -355,21 +355,24 @@ priv fn ground_spot(cx: i32, cy: i32, turn: i32, radius: i32) -> (i32, i32) {
 // A band inside radius. Tapered bands swell from a faint tail and close to a point.
 priv fn ribbon_arc(mut p: [u32], cx: i32, cy: i32, first: i32, last: i32, steps: i32, radius: i32, width: i32, rgb: u32, level: i32, taper: bool) {
     if radius < 2 || level < 1 { return }
+    // Consecutive segments share both ends of their common edge.
+    let start_width = if taper { blade_width(width, 0) } else { width }
+    let (ax, ay) = ground_spot(cx, cy, first, radius)
+    let (ex, ey) = ground_spot(cx, cy, first, std.num.clamp(radius - start_width, 0, radius))
     let i: i32 = 0
     while i < steps {
-        let t0 = i * 256 / steps
-        let t1 = (i + 1) * 256 / steps
-        let a0 = first + (last - first) * t0 / 256
-        let a1 = first + (last - first) * t1 / 256
-        let w0 = if taper { blade_width(width, t0) } else { width }
-        let w1 = if taper { blade_width(width, t1) } else { width }
-        let (ax, ay) = ground_spot(cx, cy, a0, radius)
-        let (bx, by) = ground_spot(cx, cy, a1, radius)
-        let (dx, dy) = ground_spot(cx, cy, a1, std.num.clamp(radius - w1, 0, radius))
-        let (ex, ey) = ground_spot(cx, cy, a0, std.num.clamp(radius - w0, 0, radius))
-        let glow = if taper { level * (t1 + 24) / 280 } else { level }
-        trace_quad(mut p, ax, ay, bx, by, dx, dy, ex, ey, rgb, glow)
         i += 1
+        let t = i * 256 / steps
+        let angle = first + (last - first) * t / 256
+        let w = if taper { blade_width(width, t) } else { width }
+        let (bx, by) = ground_spot(cx, cy, angle, radius)
+        let (dx, dy) = ground_spot(cx, cy, angle, std.num.clamp(radius - w, 0, radius))
+        let glow = if taper { level * (t + 24) / 280 } else { level }
+        trace_quad(mut p, ax, ay, bx, by, dx, dy, ex, ey, rgb, glow)
+        ax = bx
+        ay = by
+        ex = dx
+        ey = dy
     }
 }
 
@@ -396,26 +399,5 @@ priv fn gem_chip(mut p: [u32], x: i32, y: i32, size: i32, rgb: u32, level: i32) 
 
 // Convex fill. Half-open spans let neighbours share an edge with no seam or double blend.
 priv fn trace_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
-    if level < 1 { return }
-    let alpha = fx_alpha(level)
-    let row = std.num.clamp(lesser(lesser(ay, by), lesser(cy, dy)), 0, 540)
-    let stop = std.num.clamp(greater(greater(ay, by), greater(cy, dy)), 0, 540)
-    while row < stop {
-        let (l0, r0) = edge_span(ax, ay, bx, by, row, 99999, -99999)
-        let (l1, r1) = edge_span(bx, by, cx, cy, row, l0, r0)
-        let (l2, r2) = edge_span(cx, cy, dx, dy, row, l1, r1)
-        let (l3, r3) = edge_span(dx, dy, ax, ay, row, l2, r2)
-        if r3 > l3 { rect(mut p, l3, row, r3 - l3, 1, rgb, alpha) }
-        row += 1
-    }
+    rend.quad(mut p, 960, ax, ay, bx, by, cx, cy, dx, dy, display_rgb(rgb), fx_alpha(level))
 }
-
-priv fn edge_span(x0: i32, y0: i32, x1: i32, y1: i32, row: i32, low: i32, high: i32) -> (i32, i32) {
-    if (y0 <= row) == (y1 <= row) { return (low, high) }
-    let x = if y0 < y1 { x0 + (x1 - x0) * (row - y0) / (y1 - y0) } else { x1 + (x0 - x1) * (row - y1) / (y0 - y1) }
-    (lesser(low, x), greater(high, x))
-}
-
-priv fn lesser(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
-
-priv fn greater(a: i32, b: i32) -> i32 { if a > b { a } else { b } }

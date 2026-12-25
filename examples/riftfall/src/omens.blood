@@ -409,23 +409,5 @@ priv fn omen_shard(mut p: [u32], x: i32, y: i32, turn: i32, inner: i32, outer: i
 
 /// Convex fill, one span per row.
 priv fn omen_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
-    let alpha = omen_alpha(level)
-    if alpha == 0 { return }
-    let row = std.num.clamp(std.num.min(std.num.min(ay, by), std.num.min(cy, dy)), 0, 540)
-    let stop = std.num.clamp(std.num.max(std.num.max(ay, by), std.num.max(cy, dy)), 0, 540)
-    while row < stop {
-        let (l0, r0) = omen_edge(ax, ay, bx, by, row, 99999, -99999)
-        let (l1, r1) = omen_edge(bx, by, cx, cy, row, l0, r0)
-        let (l2, r2) = omen_edge(cx, cy, dx, dy, row, l1, r1)
-        let (l3, r3) = omen_edge(dx, dy, ax, ay, row, l2, r2)
-        if r3 > l3 { rect(mut p, l3, row, r3 - l3, 1, rgb, alpha) }
-        row += 1
-    }
-}
-
-/// Widens a row's span to include one edge, if the edge crosses that row.
-priv fn omen_edge(x0: i32, y0: i32, x1: i32, y1: i32, row: i32, low: i32, high: i32) -> (i32, i32) {
-    if (y0 <= row) == (y1 <= row) { return (low, high) }
-    let x = x0 + (x1 - x0) * (row - y0) / (y1 - y0)
-    (std.num.min(low, x), std.num.max(high, x))
+    rend.quad(mut p, 960, ax, ay, bx, by, cx, cy, dx, dy, display_rgb(rgb), omen_alpha(level), true)
 }

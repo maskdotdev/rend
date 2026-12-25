@@ -101,3 +101,66 @@ test "clipped mirrored halos and widening discs match their scalar definitions" 
     assert ink_check_light(9, -5, 23, 0x010101, 1)
     assert ink_widen(32767, 32767, 32767, 0) == 32767
 }
+
+test "each direction matches the original fixed point orbit polynomial" {
+    for n in 0..256u64 {
+        let step = n.to_i64()
+        let half = step % 128
+        let z = if half > 64 { 128 - half } else { half }
+        let zz = z * z
+        let sum = 5026995 - 168468 * zz / 4096
+        sum = 85569306 - sum * zz / 4096
+        sum = 693598668 - sum * zz / 4096
+        sum = 1686629713 - sum * zz / 4096
+        let value = sum * z / 64
+        let signed = if step >= 128 { 0 - value } else { value }
+        assert ink_sine(step) == signed
+    }
+}
+
+// Check the incremental edge walk against the direct intersection
+// formula. The two rounding rules differ when an edge points upward.
+priv fn quad_matches(x: [i32], y: [i32], ordered: bool) -> bool {
+    let p: [u32; 48] = [0xff001122; 48]
+    quad(mut p, 8, x[0], y[0], x[1], y[1], x[2], y[2], x[3], y[3], 0xf83290, 154, ordered)
+    let want: [u32; 48] = [0xff001122; 48]
+    for r in 0..6u64 {
+        let row = r.to_i64()
+        let first: i64 = 32767
+        let last: i64 = -32768
+        for a in 0..4u64 {
+            let b = (a + 1) % 4
+            if (y[a].to_i64() <= row) == (y[b].to_i64() <= row) { continue }
+            let lower = !ordered && y[a] > y[b]
+            let start = if lower { b } else { a }
+            let end = if lower { a } else { b }
+            let dx = (x[end] - x[start]).to_i64()
+            let dy = (y[end] - y[start]).to_i64()
+            let at = x[start].to_i64() + dx * (row - y[start].to_i64()) / dy
+            first = std.num.min(first, at)
+            last = std.num.max(last, at)
+        }
+        if last > first && last - first <= 32767 {
+            rect(mut want, 8, first.to_i32(), row.to_i32(), (last - first).to_i32(), 1, 0xf83290, 154)
+        }
+    }
+    p == want
+}
+
+test "edge walking matches direct intersections after clipping in either direction" {
+    verify.property(seed: 31320, trials: 384) { mut tape =>
+        let x: [i32; 4] = [0; 4]
+        let y: [i32; 4] = [0; 4]
+        for n in 0..4u64 {
+            x[n] = tape.pick(35).to_i32() - 14
+            y[n] = tape.pick(29).to_i32() - 12
+        }
+        quad_matches(x, y, false) && quad_matches(x, y, true)
+    }
+    let extreme: [i32; 4] = [-32768, 32767, 7, 0]
+    let tall: [i32; 4] = [-32768, 32767, 6, 0]
+    assert quad_matches(extreme, tall, true) && quad_matches(extreme, tall, false)
+    let p: [u32; 6] = [1; 6]
+    quad(mut p, 3, 0, 0, 3, 0, 3, 32768, 0, 2, 0xffffff, 255)
+    assert p == [1; 6]
+}

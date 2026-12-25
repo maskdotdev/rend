@@ -25,7 +25,7 @@ priv struct InkArt { at: u64 = 0, w: u32 = 0, h: u32 = 0, advance: i32 = 0 }
 fn uses_bgra() -> bool { !(std.os.target() is .Wasm) }
 
 @inline(always)
-priv fn display_rgb(rgb: u32) -> u32 {
+fn display_rgb(rgb: u32) -> u32 {
     if uses_bgra() { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) } else { rgb }
 }
 
