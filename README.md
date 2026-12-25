@@ -1,4 +1,4 @@
-# Rend
+# ![Rend](docs/rend.svg)
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 

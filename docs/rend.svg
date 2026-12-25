@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="72" viewBox="0 0 500 100" role="img" aria-label="Rend">
+  <title>Rend</title>
+  <style>@media (prefers-color-scheme:dark){g{fill:#fffdf5}}</style>
+  <g fill="#10121a" fill-rule="evenodd" transform="matrix(1 0 -.32 1 32 0)">
+    <path fill="#ff2338" d="M0 0H106L124 17V44L108 61H96L130 100H88L58 70L48 100H0L68 41H92V24H20L53 40L0 93Z"/>
+    <path transform="translate(138)" d="M0 0H96V24H35V37H89V60H35V76H96V100H0Z"/>
+    <path transform="translate(244)" d="M0 0H28L60 33V43H73V0H109V100H75V85H62V71H49V55H36V100H0Z"/>
+    <path transform="translate(364)" d="M0 0H88L108 18V82L88 100H0ZM36 24V76H65L72 70V30L65 24Z"/>
+  </g>
+</svg>
