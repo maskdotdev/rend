@@ -16,7 +16,7 @@ node tests/worker/check.mjs
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
-node --test tests/art.mjs tests/riftfall/art.mjs
+node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then

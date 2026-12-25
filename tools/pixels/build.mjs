@@ -2,8 +2,8 @@
 // readProject. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
-  writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
+  renameSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
@@ -114,13 +114,61 @@ export async function wasm(project, developer = false) {
   return file
 }
 
+/** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
+ *  version of the module, the environment variables it names and the files it read. */
+export async function prepared(project) {
+  const recipe = (await load("tools/art/pack.mjs")).preparation(project.home)
+  if (!recipe) return null
+  const { from, art, icon } = recipe, module = `examples/${from}/art.mjs`, runner = "tools/art/prepare.mjs"
+  if (!existsSync(here(module)) || realpathSync(here(module)) !== join(realpathSync(root), module)) {
+    throw Error(`${project.home}/assets/pack.json needs ${module}, in this repository and without links`)
+  }
+  const code = () => [...modules(module), runner, "tools/art/package-lock.json"]
+  const variables = () => [...new Set(code().flatMap(file =>
+    [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
+  const version = () => digest(code(), JSON.stringify(variables().map(name => [name, process.env[name]])) + toolchain())
+  const revision = version(), home = join(root, ".rend/art", from, revision), list = join(home, "inputs.json")
+  const find = () => {
+    try { return join(home, digest(JSON.parse(readFileSync(list, "utf8")))) }
+    catch (error) { if (error.code === "ENOENT") return null; throw error }
+  }
+  let dir = find()
+  if (!dir || !existsSync(dir)) {
+    mkdirSync(home, { recursive: true })
+    const stage = mkdtempSync(join(home, ".build-"))
+    try {
+      try { run(process.execPath, [runner, module, stage]) }
+      catch (error) {
+        const names = variables()
+        throw Error(`${module} could not make the art for ${project.title}.` +
+          (names.length ? ` It reads ${names.join(", ")} from the environment.` : ""), { cause: error })
+      }
+      if (revision !== version()) throw Error(`${module} changed during the build. Run it again.`)
+      renameSync(join(stage, "inputs.json"), list)
+      dir = find()
+      if (!dir) throw Error(`A file that ${module} read is gone. Run it again.`)
+      try { renameSync(stage, dir) }
+      catch (error) { if (!existsSync(dir)) throw error }
+    } finally {
+      rmSync(stage, { recursive: true, force: true })
+    }
+  }
+  const made = name => {
+    const file = join(dir, name)
+    if (!existsSync(file) || !lstatSync(file).isFile()) throw Error(`${module} made no ${name}`)
+    return file
+  }
+  return { art: made(art), icon: icon && made(icon) }
+}
+
 /** The path of game.rpk, or null for a game without art. */
 export async function artwork(project) {
   if (!project.art) return null
   const { pack, artInputs } = await load("tools/art/pack.mjs")
-  const key = () => digest(artInputs(project), JSON.stringify(project) + toolchain())
+  const source = (await prepared(project))?.art
+  const key = () => digest(artInputs(project, source), JSON.stringify(project) + toolchain())
   const dir = await cached(project, "art", key, async dir => {
-    const { bytes, report } = await pack(project)
+    const { bytes, report } = await pack(project, source)
     const size = bytes.length > 4 ? bytes.readUInt32LE(0) : 0
     if (!size || size % 4 || size > ART_LIMIT) throw Error("game.rpk must unpack to whole words and at most 16 MiB")
     writeFileSync(join(dir, "game.rpk"), bytes)
@@ -201,7 +249,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   if ([qa, preview, updates].filter(Boolean).length > 1) throw Error("Choose only one of QA, preview and updates")
   if (!Number.isInteger(version) || version < 1 || version > 99999999) throw Error("version must be from 1 to 99999999")
   const lib = await library(project), art = await artwork(project)
-  const recipe = project.icon && join(project.home, "assets/icon.icns")
+  const recipe = project.icon && ((await prepared(project))?.icon ?? join(project.home, "assets/icon.icns"))
   const inputs = recipe ? [recipe] : []
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],

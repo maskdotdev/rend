@@ -14,6 +14,17 @@
 // and sounds in their own lists, then every sprite frame followed by the
 // characters 32 to 126 of each font.
 //
+// A game with its own art format lists "prepared" instead of these four:
+//
+//   from       a folder under examples/ whose art.mjs exports packArt(out). It
+//              writes files to that folder and returns every path it read.
+//   art        the .rpk file it writes. A length in bytes or words, then one
+//              zlib stream, which the game receives unchanged.
+//   icon       an optional .icns file it writes, used when export.json has "icon"
+//
+// prepare.mjs runs that module in its own process, and build.mjs keeps the
+// files in .rend/art until the module or anything it read changes.
+//
 // The block is a run of 32-bit words. All offsets are absolute.
 //   0..3    magic, length, version, and a flag the player sets
 //   4..15   offset and length of each backdrop
@@ -76,7 +87,8 @@ function locate(assets, name, where, types) {
   return path
 }
 
-// A game without an assets folder has an empty recipe.
+// A game without an assets folder has an empty recipe. Nothing here runs or
+// opens what the recipe names.
 function readRecipe(home) {
   check(typeof home === "string" && home, "project.home", "must be the game's folder")
   const folder = resolve(root, home), assets = join(folder, "assets"), path = join(assets, "pack.json")
@@ -88,9 +100,25 @@ function readRecipe(home) {
     try { recipe = JSON.parse(readFileSync(path, "utf8")) }
     catch (error) { throw Error(`${path} is not valid JSON: ${error.message}`, { cause: error }) }
   }
-  object(recipe, path, [], ["backdrops", "sprites", "fonts", "sounds"])
+  const prepared = recipe?.prepared, where = path + ": prepared"
+  object(recipe, path, [], prepared === undefined ? ["backdrops", "sprites", "fonts", "sounds"] : ["prepared"])
+  if (prepared !== undefined) {
+    object(prepared, where, ["from", "art"], ["icon"])
+    check(typeof prepared.from === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(prepared.from), where + ".from",
+      "must be the name of a folder under examples/")
+    output(prepared.art, where + ".art", ".rpk")
+    if (prepared.icon !== undefined) output(prepared.icon, where + ".icon", ".icns")
+  }
   return { assets, path, recipe }
 }
+
+function output(name, where, type) {
+  check(typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*\.[a-z]+$/.test(name) && extname(name) === type, where,
+    `must be a plain ${type} file name`)
+}
+
+/** The checked "prepared" entry of a game's recipe, or null. */
+export const preparation = home => readRecipe(home).recipe.prepared ?? null
 
 function readList({ path, recipe }, key, max, read) {
   const entries = Object.hasOwn(recipe, key) ? recipe[key] : []
@@ -162,8 +190,9 @@ function load({ home, width, height, audio } = {}) {
 }
 
 // Every file that can change the packed bytes. The lockfile covers fonts and the canvas.
-export function artInputs(project) {
-  return [...new Set([...tools, ...load(project).files])]
+// `prepared` is the file made for a recipe that asks for one.
+export function artInputs(project, prepared) {
+  return [...new Set([...tools, ...load(project).files, ...(prepared ? [prepared] : [])])]
 }
 
 // Games without sprites or letters never need the canvas library.
@@ -317,8 +346,23 @@ function letters({ createCanvas }, { where, family, size }) {
   })
 }
 
-export async function pack(project) {
+// The game receives the stream as it was compressed. Only the length in front becomes a count of bytes.
+function repack(path) {
+  const bytes = readFileSync(path)
+  const { buffer: raw, engine } = inflateSync(bytes.subarray(4), { info: true, maxOutputLength: MAX_BYTES })
+  const length = bytes.readUInt32LE(0)
+  if (!raw.length || raw.length % 4 || ![raw.length, raw.length / 4].includes(length)) throw Error("its length is wrong")
+  if (engine.bytesWritten !== bytes.length - 4) throw Error("it has data after the art")
+  bytes.writeUInt32LE(raw.length)
+  return { bytes, report: { prepared: { bytes: raw.length, compressed: bytes.length - 4 } } }
+}
+
+export async function pack(project, prepared) {
   const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
+  if (preparation(project.home)) {
+    check(prepared, recipe, "needs its prepared art")
+    return reading(prepared, repack)
+  }
   const canvas = sprites.length || fonts.length ? loadCanvas() : null
   const sheets = new Map()
   for (const { path } of sprites) if (!sheets.has(path)) sheets.set(path, await reading(path, canvas.loadImage))
