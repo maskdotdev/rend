@@ -15,7 +15,7 @@ namespace rend
 //
 // Entries past the declared backdrops and sounds are ignored, like the words left out above.
 // Sprites lie back to back, and glyphs and then the sounds in order come after them. The packed
-// stream shares its place with the stored rows and may not be longer than they are.
+// stream shares its place with the stored rows. Whichever is longer sets the size of the region.
 
 priv const ATLAS_MAGIC: u32 = 0x31544652
 priv const ATLAS_VERSION: u32 = 6
@@ -72,16 +72,17 @@ pub fn Atlas.prepare(atlas: Atlas, mut a: [u32], mut scratch: [u32]) -> bool {
     let table = ATLAS_HEADER + 4 * images
     let first = a[16].to_u64()
     let packed = a[17].to_u64()
-    let end = first + a[18].to_u64()
+    let rows = first + a[18].to_u64()
+    let end = std.num.max(first + packed, rows)
     if sprites == 0 {
         // Without sprites there is no region, wherever it claims to start.
-        if end != first || packed != 0 { return false }
+        if end != first { return false }
         if first == 0 {
             first = table
             end = table
         }
     }
-    if first < table || end > a.len() || first + packed > end { return false }
+    if first < table || end > a.len() { return false }
     let dense: u64 = 0
     for k in 0..images {
         let i = ATLAS_HEADER + k * 4
@@ -106,12 +107,13 @@ pub fn Atlas.prepare(atlas: Atlas, mut a: [u32], mut scratch: [u32]) -> bool {
         let i = ATLAS_HEADER + k * 4
         let size = a[i + 1].to_u64() * a[i + 2].to_u64()
         if a[i].to_u64() != cursor { return false }
-        let used = store_rows(scratch[from..from + size], a[i + 1].to_u64(), mut a[cursor..end])
+        let used = store_rows(scratch[from..from + size], a[i + 1].to_u64(), mut a[cursor..rows])
         if used == 0 { return false }
         cursor += used
         from += size
     }
-    if cursor != end { return false }
+    if sprites != 0 && cursor != rows { return false }
+    cursor = end
     for cue in 0..atlas.cues.to_u64() {
         let at = a[24 + cue * 2].to_u64()
         let n = a[25 + cue * 2]

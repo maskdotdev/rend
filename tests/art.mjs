@@ -235,12 +235,11 @@ test("a different game gets its own layout, sizes and pixels", drawing, async ()
   const [at, length, stored] = words.subarray(16, 19)
   assert.equal(at, first + plate.length / 4)
   assert.equal(words[64], at)
-  assert.ok(length <= stored)
   const stream = packTiles(expected)
   assert.ok(raw.subarray(at * 4, (at + length) * 4).equals(stream), "every texel matches the sheet")
   // The first letter follows the sprites, and the letters end the block.
   const letters = Array.from({ length: 95 }, (_, i) => words.subarray(64 + 4 * (7 + i), 68 + 4 * (7 + i)))
-  assert.equal(letters[0][0], at + stored)
+  assert.equal(letters[0][0], at + Math.max(length, stored))
   for (const [i, [offset, w, h, advance]] of letters.entries()) {
     assert.deepEqual([w, h], [advance + 4, 16])
     assert.equal(offset + Math.ceil(w * h / 8), letters[i + 1]?.[0] ?? words.length)
@@ -249,6 +248,50 @@ test("a different game gets its own layout, sizes and pixels", drawing, async ()
   // Smoothing filters even an unscaled frame, which leaves a faint edge.
   const soft = open((await pack(game({ sprites: [{ ...sheet, smooth: true }] }, { "a.png": png }))).bytes)
   assert.deepEqual([...soft.words.subarray(65, 67)], [10, 10])
+})
+
+const block = (width, height, [r, g, b]) => {
+  const { createCanvas } = createRequire(join(root, "tools/art/package.json"))("@napi-rs/canvas")
+  const c = createCanvas(width, height).getContext("2d")
+  c.fillStyle = `rgb(${[r, g, b]})`
+  c.fillRect(0, 0, width, height)
+  return c.canvas.toBuffer("image/png")
+}
+
+test("one tiny sprite is enough, alone or before letters and sounds", drawing, async () => {
+  const color = [51, 102, 204], samples = tone(4)
+  const more = { fonts: [{ family: "fira-sans", size: 11 }], sounds: ["s.wav"] }
+  for (const [side, extra] of [[1, {}], [8, {}], [1, more]]) {
+    const { raw, words } = open((await pack(game({ sprites: [{ file: "a.png", width: side, height: side }], ...extra },
+      { "a.png": block(side, side, color), "s.wav": wav(samples) }, extra.sounds ? audio(1) : {}))).bytes)
+    const stream = packTiles([solid(side, side, color)]), length = stream.length / 4, stored = side + side * side
+    const at = extra.fonts ? 68 + 4 * 95 : 68
+    assert.ok(length > stored)
+    assert.deepEqual([...words.subarray(16, 19)], [at, length, stored])
+    assert.deepEqual([...words.subarray(64, 68)], [at, side, side, 0])
+    assert.ok(raw.subarray(at * 4, (at + length) * 4).equals(stream))
+    // The block that engine/src/atlas_tests.blood unpacks. The other words of its stream are code tables.
+    if (side === 1) assert.deepEqual([length, words[at + 192]], [193, 0x000103e8])
+    if (!extra.fonts) {
+      assert.equal(words.length, at + length)
+      continue
+    }
+    assert.equal(words[68], at + length, "letters start after the stream")
+    assert.equal(words[24] + samples.length / 2, words.length, "the sound ends the block")
+  }
+})
+
+test("a font alone starts right after the table", drawing, async () => {
+  const { words } = open((await pack(game({ fonts: [{ family: "fira-sans", size: 11 }] }))).bytes)
+  assert.deepEqual([...words.subarray(16, 19)], [444, 0, 0])
+  assert.equal(words[64], 444)
+})
+
+test("a sprite's rows stay within reach of their headers", drawing, async () => {
+  const one = (width, height) => pack(game({ sprites: [{ file: "a.png", width, height }] },
+    { "a.png": block(width, height, [255, 0, 0]) }, { height: 256 }))
+  assert.equal(open((await one(256, 255)).bytes).words[18], 65535)
+  await assert.rejects(one(255, 256), /pack\.json: sprites\[0\] frame 0 needs 65536 words for its rows.*"scaled"/)
 })
 
 test("sheets must fit their grid and the player", drawing, async () => {
@@ -261,7 +304,6 @@ test("sheets must fit their grid and the player", drawing, async () => {
   await refuse({ count: undefined }, /sprites\[0\] frame 3 is empty/)
   await refuse({ diamond: { frame: 3, radius: 5 } }, /diamond\.frame must be below 3/)
   await refuse({ scaled: [800, 600] }, /The limit is 256 × 256/)
-  await refuse({ scaled: [160, 120] }, /32 × 32 scratch frame holds 1024/, { width: 32, height: 32 })
-  await refuse({ count: 1 }, /Use more or larger sprites/)
+  await refuse({ scaled: [160, 120] }, /pack\.json: sprites have .* 32 × 32 scratch frame holds 1024\. Use fewer/, { width: 32, height: 32 })
   await assert.rejects(pack(game({ sprites: [sheet] }, { "a.png": "not a picture" })), /Cannot read .*a\.png/)
 })

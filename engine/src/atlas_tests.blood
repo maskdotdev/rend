@@ -25,10 +25,8 @@ priv fn petite_plate(mut to: [u32]) {
     for i in 0..9u64 { to[592 + i] = payload[i] }
 }
 
-/// 207 words holding the texels of `petite_texel`. One symbol of each table owns 4081 slots and the
-/// others one each. Keep this fixed so that a change to the format shows.
-priv fn petite_tiles(mut to: [u32]) {
-    let likely: [u32; 24] = [0, 0, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 7]
+/// 192 words of code tables. The likely symbol of each table owns 4081 slots and the others one each.
+priv fn tile_codes(likely: [u32], mut to: [u32]) {
     for i in 0..192u64 {
         let first = (i % 8).to_u32() * 2
         let best = likely[i / 8]
@@ -36,6 +34,12 @@ priv fn petite_tiles(mut to: [u32]) {
         let high = first + 2 + if first + 1 >= best { 4080 } else { 0 }
         to[i] = low | (high << 16)
     }
+}
+
+/// 207 words holding the texels of `petite_texel`. Keep this fixed so that a change to the format shows.
+priv fn petite_tiles(mut to: [u32]) {
+    let likely: [u32; 24] = [0, 0, 15, 15, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 7]
+    tile_codes(likely, mut to)
     let payload: [u32; 15] = [
         0x1c343910, 0x7ffd3ff6, 0x1e0924ad, 0, 0, 0, 0, 0, 0, 0xf000f000, 0x1ff3f000, 0x7e6ca9d2,
         0x13bf5ff9, 0x2ff8052d, 0x0000dff8,
@@ -82,6 +86,24 @@ priv fn bare(n: u64) -> Vec<u32> {
     a[0] = 0x31544652
     a[1] = n.to_u32()
     a[2] = 6
+    a
+}
+
+/// One opaque texel, as tests/art.mjs packs it: 193 words for 2 words of rows. With `more`, a font
+/// of one-word masks and a sound of one word follow.
+priv fn lone_texel(more: bool) -> Vec<u32> {
+    let first: u64 = if more { 448 } else { 68 }
+    let a = bare(first + if more { 195 } else { 193 })
+    for (at, word) in [(16u64, first.to_u32()), (17, 193), (18, 2), (64, first.to_u32()), (65, 1), (66, 1)] { a[at] = word }
+    let likely: [u32; 24] = [15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 13, 0, 0, 0, 0, 0, 6]
+    tile_codes(likely, mut a[first..first + 192])
+    a[first + 192] = 0x000103e8
+    if more {
+        for i in 68..448u64 { a[i] = if i % 4 == 0 { 641 } else { 1 } }
+        a[24] = 642
+        a[25] = 2
+        a[642] = 0x00020001
+    }
     a
 }
 
@@ -239,6 +261,51 @@ test "every group is optional and an absent sprite region needs no place" {
     }
 }
 
+test "a stream longer than its rows needs room for both, and later groups start after it" {
+    let work: [u32; 1] = [7]
+    for groups in [0u32, 1] {
+        let more = groups == 1
+        let first: u64 = if more { 448 } else { 68 }
+        for bgra in [false, true] {
+            let game = Atlas { width: 1, height: 1, sprites: 1, fonts: groups, cues: groups, bgra }
+            let a = lone_texel(more)
+            let made = std.perf.heap_allocs()
+            let ready = game.prepare(mut a, mut work)
+            made = std.perf.heap_allocs() - made
+            assert ready && made == 0
+            let row = game.sprite(a, 0).row(a, 0)
+            assert row.at == first + 1 && row.len == 1
+            assert row.get(a, 0) == if bgra { 0xff3366cc } else { 0xffcc6633 }
+            if more { assert game.glyph(a, 0, 32).at == 641 && a[642] == 0x00020001 }
+        }
+        let game = Atlas { width: 1, height: 1, sprites: 1, fonts: groups, cues: groups }
+        let start = first.to_u32()
+        for (at, word) in [
+            (16u64, 0u32), (16, start - 1), (16, start + 1), (16, 0xffffffff),
+            (17, 0), (17, 1), (17, 192), (17, 194), (17, 0xffffffff),
+            (18, 0), (18, 1), (18, 3), (18, 193), (18, 194), (18, 0xffffffff),
+        ] {
+            let a = lone_texel(more)
+            a[at] = word
+            assert !game.prepare(mut a, mut work) && a[3] == 0
+        }
+        for n in [first, first + 1, first + 2, first + 192] {
+            let a = lone_texel(more)
+            a[1] = n.to_u32()
+            assert !game.prepare(mut a[..n], mut work) && a[3] == 0
+        }
+    }
+    // Right after the rows is still inside the stream.
+    let game = Atlas { width: 1, height: 1, sprites: 1, fonts: 1, cues: 1 }
+    for at in [68u64, 24] {
+        for word in [448u32, 450, 640, 643, 0xffffffff] {
+            let a = lone_texel(true)
+            a[at] = word
+            assert !game.prepare(mut a, mut work) && a[3] == 0
+        }
+    }
+}
+
 test "damaged words in any group are refused and never marked as prepared" {
     let damage: [(u64, u32); 50] = [
         (0, 0), (1, 1300), (1, 1302), (2, 5), (2, 7), (3, 1), (3, 2),
@@ -298,4 +365,9 @@ test "impossible declarations are refused without overflow" {
     assert store_rows(a[0..4], 3, mut out) == 0
     assert store_rows(a[0..257], 257, mut out) == 0
     assert out == [9u32; 4]
+    // Row headers reach 65535 words. The packer refuses the same sprites.
+    let texels: Vec<u32> = [1 for _ in 0..65280u64]
+    let rows: Vec<u32> = [0 for _ in 0..65536u64]
+    assert store_rows(texels, 256, mut rows) == 65535
+    assert store_rows(texels, 255, mut rows) == 0
 }

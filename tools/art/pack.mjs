@@ -17,7 +17,8 @@
 // The block is a run of 32-bit words. All offsets are absolute.
 //   0..3    magic, length, version, and a flag the player sets
 //   4..15   offset and length of each backdrop
-//   16..18  sprite stream offset, its length, and the length of the area it expands into
+//   16..18  sprite stream offset, its length, and the length of the rows it expands into.
+//           Both start at the same offset, and the longer one sets the size of the area.
 //   24..47  offset and sample count of each sound
 //   48..59  code width of each sound, or 0 for PCM
 //   64..    offset, width, height and advance of each image
@@ -87,6 +88,7 @@ function load({ home, width, height, audio } = {}) {
     catch (error) { throw Error(`${path} is not valid JSON: ${error.message}`, { cause: error }) }
     result.files.push(path)
   }
+  result.path = path
   object(recipe, path, [], ["backdrops", "sprites", "fonts", "sounds"])
 
   function list(key, max, read) {
@@ -224,7 +226,9 @@ function frames({ createCanvas }, sheet, { where, path, width, height, count, sc
         if (Math.abs(x - (w - 1) / 2) + Math.abs(y - (h - 1) / 2) > diamond.radius) rgba[(y * w + x) * 4 + 3] = 0
       }
     }
-    return sized(trim({ width: w, height: h, rgba }, `${where} frame ${n}`), where)
+    const name = `${where} frame ${n}`
+    const tile = sized(trim({ width: w, height: h, rgba }, name), where)
+    return { ...tile, stored: storedWords(tile, name) }
   })
 }
 
@@ -251,7 +255,7 @@ function trim(sprite, where) {
 
 // The player keeps one header word per row, then only the texels between
 // the row's first and last visible ones. A header has 16 bits for the start.
-function storedWords({ width, height, rgba }) {
+function storedWords({ width, height, rgba }, where) {
   let words = height
   for (let y = 0; y < height; y++) {
     const visible = x => rgba[4 * (y * width + x) + 3]
@@ -260,7 +264,7 @@ function storedWords({ width, height, rgba }) {
     while (right > left && !visible(right - 1)) right--
     words += right - left
   }
-  if (words > 65535) throw Error("Sprite is too large for its row headers.")
+  check(words <= 65535, where, `needs ${words} words for its rows. The limit is 65535. Make it smaller with "scaled".`)
   return words
 }
 
@@ -294,7 +298,7 @@ function letters({ createCanvas }, { where, family, size }) {
 }
 
 export async function pack(project) {
-  const { width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
+  const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
   const canvas = sprites.length || fonts.length ? loadCanvas() : null
   const sheets = new Map()
   for (const { path } of sprites) if (!sheets.has(path)) sheets.set(path, await reading(path, canvas.loadImage))
@@ -339,22 +343,20 @@ export async function pack(project) {
   for (const tile of tiles) {
     add(next + stored, tile)
     decoded += tile.width * tile.height
-    stored += storedWords(tile)
+    stored += tile.stored
   }
   if (decoded > width * height) {
-    throw Error(`Sprites have ${decoded} texels. The player's ${width} × ${height} scratch frame holds ${width * height}.`)
+    throw Error(`${recipe}: sprites have ${decoded} texels. The player's ${width} × ${height} scratch frame holds ` +
+      `${width * height}. Use fewer or smaller sprites.`)
   }
   const stream = tiles.length ? packTiles(tiles) : Buffer.alloc(0)
-  // The code tables alone take 772 bytes.
-  if (stream.length > stored * 4) {
-    throw Error(`Sprites need ${stream.length} bytes packed but only ${stored * 4} unpacked. Use more or larger sprites.`)
-  }
   // The player expands the entropy-coded stream in its scratch frame, then
-  // writes the trimmed rows over this region once. Deflate represents the
-  // empty tail at ~1 byte per KiB.
+  // writes the trimmed rows over this region once. The code tables alone take
+  // 772 bytes, so the stream of a tiny sprite is longer than its rows. Deflate
+  // represents the empty tail at ~1 byte per KiB.
   words.set([next, stream.length / 4, stored], SPRITES)
   push(stream)
-  push(Buffer.alloc(stored * 4 - stream.length))
+  push(Buffer.alloc(Math.max(0, stored * 4 - stream.length)))
   measured("fightersAndItems")
 
   for (const letter of type) add(push(letter.mask), letter)
@@ -375,7 +377,9 @@ export async function pack(project) {
 
   words[1] = next
   const raw = Buffer.concat(parts)
-  if (raw.length > MAX_BYTES) throw Error(`Art takes ${raw.length} bytes unpacked. The player's limit is ${MAX_BYTES}.`)
+  if (raw.length > MAX_BYTES) {
+    throw Error(`${recipe}: assets take ${raw.length} bytes unpacked. The player's limit is ${MAX_BYTES}. Use fewer or smaller ones.`)
+  }
   const size = Buffer.alloc(4)
   size.writeUInt32LE(raw.length)
   return { bytes: Buffer.concat([size, compress(raw)]), report }
