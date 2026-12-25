@@ -14,11 +14,11 @@ test "a spectator reads a draft through age 94 and sees the duelist choose at 95
     let s: [u32; 16384] = [0; 16384]
     play_until(DRAFT, SCOUT_DUELIST, mut s)
     while s[AGE] < 95 {
-        assert spectate(s) == 0
+        assert spectator(s) == 0
         assert tick(0, 0, 0, mut s) == 1
         assert s[MODE] == DRAFT
     }
-    let choice = spectate(s)
+    let choice = spectator(s)
     assert s[AGE] == 95 && choice == agent(s, SCOUT_DUELIST)
     assert choice == ONE || choice == TWO || choice == THREE
     assert tick(choice, 0, 0, mut s) == 1
@@ -29,7 +29,7 @@ test "the headless duelist and a player who takes over choose without the specta
     let s: [u32; 16384] = [0; 16384]
     play_until(DRAFT, SCOUT_DUELIST, mut s)
     assert tick(0, 0, 0, mut s) == 1
-    assert s[AGE] < 94 && spectate(s) == 0
+    assert s[AGE] < 94 && spectator(s) == 0
     let player = s
     assert agent(s, SCOUT_DUELIST) != 0
     assert tick(agent(s, SCOUT_DUELIST), 0, 0, mut s) == 1
@@ -42,13 +42,13 @@ test "a spectator holds either outcome through age 179 and restarts at 180" {
     for outcome in [WIN, LOSS] {
         play_until(outcome, if outcome == WIN { SCOUT_DUELIST } else { SCOUT_WAIT }, mut s)
         while s[AGE] < 180 {
-            assert spectate(s) == 0
+            assert spectator(s) == 0
             assert tick(0, 0, 0, mut s) == 1
             assert s[MODE] == outcome
         }
-        assert s[AGE] == 180 && spectate(s) == SPECTATOR_RESTART
+        assert s[AGE] == 180 && spectator(s) == SPECTATOR_RESTART
         assert tick(0, 0, 0, mut s) == 1
-        assert spectate(s) == SPECTATOR_RESTART
+        assert spectator(s) == SPECTATOR_RESTART
     }
 }
 
@@ -57,9 +57,9 @@ test "a spectator watches the duelist everywhere else and refuses a short world"
     assert reset(1, 0, mut s) == 1
     for _ in 0..14400 {
         if s[MODE] == DRAFT { break }
-        assert spectate(s) == agent(s, SCOUT_DUELIST)
-        assert tick(spectate(s), 0, 0, mut s) == 1
+        assert spectator(s) == agent(s, SCOUT_DUELIST)
+        assert tick(spectator(s), 0, 0, mut s) == 1
     }
     assert s[MODE] == DRAFT && s[TIME] > 0
-    assert spectate(s[0..32]) == 0
+    assert spectator(s[0..32]) == 0
 }

@@ -1,0 +1,120 @@
+namespace riftfall
+
+// What offline searches may know about a run, and every choice they make in it. Tools enumerate
+// scenarios and format reports. Players never call this file.
+
+// ---- Observations ----
+
+const SEARCH_FIELDS: u64 = 23
+
+/// Fills one row of metrics from a live world, a practice world or a snapshot, and returns its
+/// length. Zero refuses a world or a row of the wrong size. The order is public, so only append.
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    if version != 1 || s.len() != WORDS || fields.len() != SEARCH_FIELDS { return 0 }
+    let drafting = s[MODE] == DRAFT
+    let row: [u32; 23] = [
+        s[MODE], s[ROOM], s[TIME], s[HP], s[KILLS], s[SHARDS], s[HIGH], s[PICKED], s[PARRIES],
+        s[SEED],
+        s[MAX_HP],
+        s[BANK],
+        if s[ECLIPSE] != 0 { 2 } else if s[BREACH] != 0 { 1 } else { 0 }, // challenge
+        if s[MODE] == WIN || s[MODE] == LOSS { 1 } else { 0 }, // ended
+        if drafting && s[AGE] == 0 { 1 } else { 0 }, // opened a draft on this tick
+        if drafting { search_cards(s) } else { 0 },
+        LAST_ROOM - std.num.min(s[ROOM], LAST_ROOM), // drafts a run can still open, this one included
+        search_progress(s),
+        s[DASH],
+        s[BURST_DIR],
+        s[DASH_CD],
+        search_stance(s),
+        s[ECLIPSE_TURNED],
+    ]
+    for i in 0..SEARCH_FIELDS { fields[i] = row[i] }
+    SEARCH_FIELDS.to_u32()
+}
+
+/// Three nibbles of id + 1 with the first card highest, like PICKED.
+priv fn search_cards(s: [u32]) -> u32 {
+    ((s[CHOICES] + 1) << 8) | ((s[CHOICES + 1] + 1) << 4) | (s[CHOICES + 2] + 1)
+}
+
+/// What the hero is committed to: 0 nothing, 1 a swing, 2 a queued action, 3 a dash.
+priv fn search_stance(s: [u32]) -> u32 {
+    if s[DASH] != 0 { return 3 }
+    if s[QUEUE] != 0 || s[BUFFERED] != 0 { return 2 }
+    if s[SWORD] != 0 { 1 } else { 0 }
+}
+
+// ---- Choices ----
+
+// Indices of `search_action`. Append only.
+const SEARCH_PROFILE: u32 = 0
+const SEARCH_CARD: u32 = 1
+const SEARCH_SCORE: u32 = 2
+const RESCUE_WATCH: u32 = 3
+const RESCUE_LEAVE: u32 = 4
+const RESCUE_KEYS: u32 = 5
+const RESCUE_RESULT: u32 = 6
+const RESCUE_TIMING: u32 = 7
+const RESCUE_BUTTON: u32 = 8
+
+/// One choice, from numbers alone. An unknown index or option answers 0, which presses nothing.
+fn search_action(index: u32, a: u32, b: u32, c: u32) -> u32 {
+    if index == SEARCH_PROFILE { return start_profile(a) }
+    if index == SEARCH_CARD { return if a < 3 { ONE << a } else { 0 } }
+    if index == SEARCH_SCORE { return search_score(a, b) }
+    if index == RESCUE_WATCH { return ONE }
+    if index == RESCUE_LEAVE { return BACK }
+    if index == RESCUE_KEYS { return rescue_keys(a, b) }
+    if index == RESCUE_RESULT { return rescue_result(a, b, c) }
+    if index == RESCUE_TIMING { return rescue_timing(a, b, c) }
+    if index == RESCUE_BUTTON { return if a == RECALL_DODGE_LEAD { 3 } else { 1 } }
+    0
+}
+
+
+// ---- Ranking whole runs ----
+
+priv const SEARCH_WON: u32 = 0x80000000
+priv const SEARCH_INPUTS: u32 = 0x3ffff // the longest tape has 216,000
+
+/// How far a run got: a win and its health, or else the chamber, kills and health in that order.
+priv fn search_progress(s: [u32]) -> u32 {
+    let health = std.num.min(s[HP], 255)
+    if s[MODE] == WIN { return SEARCH_WON | health }
+    (s[ROOM] << 28) | (std.num.min(s[KILLS], 0xfffff) << 8) | health
+}
+
+/// Higher is better. The earliest win leads, then the healthiest. Other runs rank by progress alone.
+priv fn search_score(progress: u32, inputs: u32) -> u32 {
+    if (progress & SEARCH_WON) == 0 { return progress }
+    progress | ((SEARCH_INPUTS - std.num.min(inputs, SEARCH_INPUTS)) << 8)
+}
+
+// ---- Last-second rescues ----
+
+/// Dodges to try, in FACING order. Any later option strikes without a dodge.
+priv const RESCUE_DODGES: [u32; 8] = [RIGHT, DOWN | RIGHT, DOWN, DOWN | LEFT, LEFT, UPWARD | LEFT, UPWARD, UPWARD | RIGHT]
+priv const RESCUE_TICKS: u32 = 3600
+priv const RESCUE_LEADS: u32 = 8
+
+/// One tick of the dodge, then the sword alone.
+priv fn rescue_keys(option: u32, tick: u32) -> u32 {
+    if tick == 0 && option < 8 { RESCUE_DODGES[option.to_u64()] | EVADE } else { STRIKE }
+}
+
+/// Higher is better: a win, a draft, still fighting, then a loss. Health and kills break ties.
+priv fn rescue_result(mode: u32, health: u32, kills: u32) -> u32 {
+    let rank: u32 = if mode == WIN { 3 } else if mode == DRAFT { 2 } else if mode == PLAY { 1 } else { 0 }
+    (rank << 30) | (std.num.min(health, 255) << 22) | std.num.min(kills, 0x3fffff)
+}
+
+/// Orders equal results, higher first: a quick win or a late death, then the lead nearest to the Last
+/// dodge button. The recorded death is the clock, so taking over early gains nothing.
+priv fn rescue_timing(mode: u32, ticks: u32, lead: u32) -> u32 {
+    let start = std.num.min(lead, RESCUE_LEADS)
+    let spent = std.num.min(ticks, RESCUE_TICKS)
+    let time = if mode == PLAY { 0 } else if mode == LOSS { spent + RESCUE_LEADS - start } else { RESCUE_TICKS + start - spent }
+    let apart = std.num.max(start, RECALL_DODGE_LEAD) - std.num.min(start, RECALL_DODGE_LEAD)
+    time * 8 + 7 - apart
+}

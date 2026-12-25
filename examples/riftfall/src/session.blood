@@ -1,0 +1,49 @@
+namespace riftfall
+
+// What the shared players ask of Riftfall besides its rules and pictures. Tokens name the mode that
+// was on screen, so none of these read the world of a later tick.
+
+fn describe(s: [u32]) -> rend.pixels.Scene {
+    rend.pixels.Scene { id: s[MODE], clock: s[TIME], action: s[MODE] == PLAY, home: s[MODE] == HOME }
+}
+
+fn sound(s: [u32]) -> u32 { if s[MUTE] != 0 { rend.pixels.SILENT } else { s[CUES] } }
+
+/// The corner icon toggles full screen. The rest of the title strip moves the window.
+fn pointer(mode: u32, x: u32, y: u32) -> u32 {
+    if mode != HOME || y >= 60 { return 0 }
+    if x >= 900 { 1 } else if x < 849 { 2 } else { 0 }
+}
+
+/// Three buttons under the arena, a stick on the left and the sword on the right. Every menu, the
+/// pause icon and the practice buttons take an ordinary click.
+fn touch(mode: u32, practice: bool, x: u32, y: u32) -> u32 {
+    if mode != PLAY || (x >= 901 && y < 66) { return 0 }
+    if practice && x >= 664 && x < 940 && y >= 484 && y < 526 { return 0 }
+    if x >= 395 && x <= 565 && y >= 450 && y <= 518 {
+        let button = (2 * x - 789) / 114
+        return if button == 0 { STRIKE } else if button == 1 { EVADE } else { FLARE }
+    }
+    if x < 480 { rend.pixels.STICK } else { STRIKE }
+}
+
+/// The Mac and the web have always mapped the face and left shoulder buttons differently.
+fn pad(mode: u32, button: u32, layout: rend.pixels.Pad) -> u32 {
+    if button == 12 { return UPWARD }
+    if button == 13 { return DOWN }
+    if button == 14 { return LEFT }
+    if button == 15 { return RIGHT }
+    if button == 2 || button == 7 { return STRIKE }
+    if button == 5 { return EVADE }
+    if button == 3 { return FLARE }
+    if layout is .MacHid {
+        if button == 0 { return ENTER }
+        if button == 1 || button == 4 { return EVADE }
+        return if button == 9 { BACK } else { 0 }
+    }
+    if button == 4 || button == 6 { return FLARE }
+    if button == 0 { return if mode == PLAY { EVADE } else { ENTER } }
+    if button == 1 { return if mode == PLAY { FLARE } else { BACK } }
+    if button == 9 { return if mode == PLAY || mode == PAUSE { BACK } else { ENTER } }
+    0
+}

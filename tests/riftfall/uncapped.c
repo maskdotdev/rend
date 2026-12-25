@@ -17,7 +17,7 @@
 #include <zlib.h>
 
 #include "pixel_tape.h"
-#include "riftfall.h"
+#include "game.h"
 
 enum { WORDS = TAPE_WORLD_WORDS, FRAME = TAPE_WIDTH * TAPE_HEIGHT, PHASES = 2, SAMPLES = 32 };
 
@@ -26,7 +26,7 @@ typedef struct {
     uint64_t wall_ns, decode_ns;
 } Row;
 
-static alignas(16) uint32_t world[WORDS], previous[WORDS];
+static alignas(16) uint32_t world[WORDS], previous[WORDS], output[16], empty;
 static alignas(16) uint32_t backdrop[FRAME], pixels[PHASES][FRAME];
 
 static _Noreturn void fail(const char *what, const char *why) {
@@ -95,29 +95,23 @@ static uint32_t fingerprint(const uint32_t *frame, uint32_t input, uint32_t phas
 }
 
 static void play(PixelTape *tape, const uint32_t *art, size_t art_words, Row *rows) {
-    uint32_t shown = UINT32_MAX; /* no backdrop yet, so the first input decodes one */
     for (uint32_t i = 0; i < tape->length; i++) {
         Row *row = &rows[i];
         uint32_t keys = 0, x = 0, y = 0;
         uint64_t start = nanoseconds(CLOCK_MONOTONIC);
         if (!tape_next(tape, &keys, &x, &y)) fail("tape", "ended early");
         memcpy(previous, world, sizeof world);
-        uint32_t stepped = tape->version == 1 ? rf_tick_v1(keys, x, y, world, WORDS)
-                                              : rf_tick(keys, x, y, world, WORDS);
-        if (stepped != 1) refuse("rf_tick", i);
-
-        row->room = rf_room(world, WORDS);
-        /* Zero is both the menu backdrop and the refusal sentinel. */
-        if (row->room == 0 && game_last_trap_code() != 0) refuse("rf_room", i);
-        if (row->room != shown) {
-            uint64_t decode = nanoseconds(CLOCK_MONOTONIC);
-            if (rf_wall(row->room, art, art_words, backdrop, FRAME) != 1) refuse("rf_wall", i);
-            row->decode_ns = nanoseconds(CLOCK_MONOTONIC) - decode;
-            shown = row->room;
-        }
+        if (rend_advance(keys, x, y, 3, world, WORDS, &empty, 0, &empty, 0, output, 16) != 1)
+            refuse("rend_advance", i);
+        /* Measure backdrop expansion separately, before the first surface is ready. */
+        uint64_t decode = nanoseconds(CLOCK_MONOTONIC);
+        if (rend_draw(world, WORDS, &empty, 0, previous, WORDS, art, art_words, backdrop, FRAME,
+                      256, &empty, 0, output, 16) != 1) refuse("load backdrop", i);
+        if (output[0] & 8192) row->decode_ns = nanoseconds(CLOCK_MONOTONIC) - decode;
+        row->room = world[39]; /* ARENA, checked against the historical traversal */
         for (uint32_t phase = 0; phase < PHASES; phase++) {
-            if (rf_draw(world, WORDS, previous, WORDS, art, art_words, backdrop, FRAME,
-                        128 * (phase + 1), pixels[phase], FRAME) != 1) refuse("rf_draw", i);
+            if (rend_draw(world, WORDS, &empty, 0, previous, WORDS, art, art_words, backdrop, FRAME,
+                          128 * (phase + 1), pixels[phase], FRAME, output, 16) != 1) refuse("rend_draw", i);
         }
         row->wall_ns = nanoseconds(CLOCK_MONOTONIC) - start;
 
@@ -140,8 +134,8 @@ int main(int argc, char **argv) {
     if (rows == NULL) fail("results", "out of memory");
 
     if (game_thread_enter() < 0 || game_last_trap_code() != 0) refuse("game_thread_enter", 0);
-    if (rf_prepare(art, art_words, backdrop, FRAME) != 1) refuse("rf_prepare", 0);
-    if (rf_reset(tape.seed, tape.profile, world, WORDS) != 1) refuse("rf_reset", 0);
+    if (rend_prepare(art, art_words, backdrop, FRAME) != 1) refuse("rend_prepare", 0);
+    if (rend_open(tape.seed, tape.profile, tape.version, 0, world, WORDS, &empty, 0, &empty, 0, output, 16) != 1) refuse("rend_open", 0);
 
     uint64_t wall = nanoseconds(CLOCK_MONOTONIC);
     uint64_t cpu = nanoseconds(CLOCK_PROCESS_CPUTIME_ID);

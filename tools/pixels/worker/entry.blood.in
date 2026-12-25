@@ -3,10 +3,13 @@ namespace worker_entry
 struct Entry {}
 
 impl trials.Game for Entry {
-    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool { @GAME@.trial_start(seed, policy, mut world) }
-    fn step(policy: u32, mut world: [u32]) -> bool { @GAME@.trial_step(policy, mut world) }
-    fn outcome(world: [u32]) -> u32 { @GAME@.trial_outcome(world) }
-    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 { @GAME@.trial_observe(version, world, mut fields) }
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool { @GAME@.reset(seed, @GAME@.start_profile(policy), mut world) == 1 }
+    fn step(policy: u32, mut world: [u32]) -> bool {
+        let keys = @GAME@.agent(world, policy)
+        @GAME@.tick(keys, 0, 0, mut world) == 1
+    }
+    fn outcome(world: [u32]) -> u32 { @GAME@.outcome(world) }
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 { @OBSERVE@ }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {

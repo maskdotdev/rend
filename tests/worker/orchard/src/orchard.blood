@@ -22,19 +22,22 @@ fn roll(mut world: [u32], sides: u32) -> u32 {
     (world[RNG] >> 16) % sides
 }
 
-pub fn trial_start(seed: u32, policy: u32, mut world: [u32]) -> bool {
-    if policy > WAITING { return false }
+pub fn start_profile(policy: u32) -> u32 { 0 }
+
+pub fn agent(world: [u32], policy: u32) -> u32 { policy }
+
+pub fn reset(seed: u32, profile: u32, mut world: [u32]) -> u32 {
     for i in 0..world.len() { world[i] = 0 }
     world[SEED] = seed
     world[RNG] = seed
     for i in ROWS..world.len() { world[i] = 3 + roll(mut world, 5) }
-    true
+    1
 }
 
-pub fn trial_step(policy: u32, mut world: [u32]) -> bool {
-    if policy == WAITING { return true }
+pub fn tick(policy: u32, x: u32, y: u32, mut world: [u32]) -> u32 {
+    if policy == WAITING { return 1 }
     let clock = world[CLOCK]
-    if policy == BROKEN && world[SEED] % 5 == 0 && clock == 10 + world[SEED] % 3 { return false }
+    if policy == BROKEN && world[SEED] % 5 == 0 && clock == 10 + world[SEED] % 3 { return 0 }
     if policy == CRASHING && world[SEED] % 7 == 0 && clock == 8 { world[CLOCK] = clock - 9 }
     let row = ROWS + roll(mut world, world.len().to_u32() - 8).to_u64()
     let ripe = if policy == GREEDY { 1 } else { 3 }
@@ -51,14 +54,14 @@ pub fn trial_step(policy: u32, mut world: [u32]) -> bool {
         world[FROST] += 1
     }
     world[CLOCK] = clock + 1
-    true
+    1
 }
 
-pub fn trial_outcome(world: [u32]) -> u32 {
+pub fn outcome(world: [u32]) -> u32 {
     if world[BASKET] >= 90 { 1 } else if world[FROST].to_u64() + ROWS >= world.len() { 2 } else { 0 }
 }
 
-pub fn trial_observe(version: u32, world: [u32], mut fields: [u32]) -> u32 {
+pub fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 {
     if version != 3 || fields.len() != 4 { return 0 }
     fields[0] = world[BASKET]
     fields[1] = world[BEST]

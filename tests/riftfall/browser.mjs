@@ -13,6 +13,12 @@ const require = createRequire(import.meta.url)
 const url = file => pathToFileURL(file).href
 const test = file => url(file) + "?test&seed=1"
 
+// The players report nothing about the rules. Read Riftfall's own words here.
+const inspect = page => page.evaluate(() => {
+  const s = window.riftfall.snapshot()
+  return { ...window.riftfall.stats(), mode: s[0], combat: s[3], room: s[5] }
+})
+
 async function ready(page, file) {
   await page.goto(file)
   await page.waitForFunction(() => window.riftfall || !document.querySelector("output").hidden,
@@ -101,7 +107,7 @@ async function controls(context, file, dir, errors) {
 // practice victory is still on screen, and test a fresh loss with no recording.
 export async function lastLight(context, game, dir, errors, rematchFile) {
   const page = await stepper(context, errors)
-  const stats = () => page.evaluate(() => window.riftfall.stats())
+  const stats = () => inspect(page)
   const step = n => page.evaluate(n => window.advance(n), n)
   const press = async key => { await page.keyboard.press(key); return step(2) }
   const shot = name => page.screenshot({ path: join(dir, name + ".png") })
@@ -435,7 +441,8 @@ async function showcase(context, file, dir, errors) {
     let last, then, frames = 0, ticks = 0, elapsed = 0, work = 0, maxVoices = 0, longest = 0
     const rooms = new Set()
     function sample(now) {
-      const cur = window.riftfall.stats()
+      const s = window.riftfall.snapshot()
+      const cur = { ...window.riftfall.stats(), mode: s[0], combat: s[3], room: s[5] }
       maxVoices = Math.max(maxVoices, cur.voices)
       if (cur.mode === 1) {
         rooms.add(cur.room)

@@ -1,5 +1,4 @@
-// Builds and runs a game's headless campaign worker. The game exports four Blood
-// functions (trial_start, trial_step, trial_outcome and trial_observe) and its
+// Builds and runs a game's headless campaign worker. The game supplies the rules and an agent. Its
 // project names the policies and metrics. The scheduler in worker/ is shared.
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -13,6 +12,7 @@ import { promisify } from "node:util"
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const exec = promisify(execFile)
 const library = "tools/pixels/worker"
+const flags = ["--release", "--opt", "3", ...(process.platform === "darwin" ? ["--lto", "full"] : [])]
 const reductions = { sum: ".Sum", max: ".Max", last: ".Last" }
 const rowColumns = ["seed", "outcome", "inputs", "hash"]
 const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longest", "inputs", "hash"]
@@ -23,8 +23,8 @@ const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longes
  *   home          its folder, relative to the repository
  *   words         world size in u32 words
  *   policies      names, in the order the game numbers them
- *   metrics       observation name to "sum", "max" or "last", in the order trial_observe writes them
- *   observations  version passed to trial_observe, default 1
+ *   metrics       observation name to "sum", "max" or "last", in the order observe writes them
+ *   observations  version passed to observe, default 1
  *   maxTicks      longest campaign, default 36000
  *   text          { row, summary } column names for a plain text report, default JSON
  */
@@ -40,7 +40,7 @@ export function readWorker(project) {
   if (!whole(words, 1 << 26)) fail("words must be a whole number up to 67108864")
   if (!whole(observations, 0xffffffff)) fail("observations must be a version number from 1")
   if (!whole(maxTicks, 0xfffffffe)) fail("maxTicks must be a positive whole number")
-  if (!Array.isArray(policies) || !policies.length || !policies.every(identifier) ||
+  if (!Array.isArray(policies) || !policies.length || !policies.every(name => typeof name === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name)) ||
       new Set(policies).size !== policies.length) fail("policies must be a list of distinct names")
   if (!metrics || typeof metrics !== "object" || Array.isArray(metrics)) fail("metrics must map names to sum, max or last")
   const fields = Object.entries(metrics)
@@ -52,8 +52,6 @@ export function readWorker(project) {
   if (text) {
     for (const [kind, own] of [["row", rowColumns], ["summary", totalColumns]]) {
       if (!Array.isArray(text[kind]) || !text[kind].length) fail(`text.${kind} must list columns`)
-      const clash = own.find(column => Object.hasOwn(metrics, column))
-      if (clash) fail(`metric '${clash}' hides a built-in text column`)
       const unknown = text[kind].find(column => !own.includes(column) && !Object.hasOwn(metrics, column))
       if (unknown !== undefined) fail(`text.${kind} has no column '${unknown}'`)
     }
@@ -65,6 +63,7 @@ const quote = names => names.map(name => JSON.stringify(name)).join(", ")
 
 function entry({ name, words, policies, fields, observations, maxTicks, text }) {
   return readFileSync(join(root, library, "entry.blood.in"), "utf8").replace(/@([A-Z]+)@/g, (_, key) => ({
+    OBSERVE: fields.length ? name + ".observe(version, world, mut fields)" : "0",
     GAME: name, WORDS: words, VERSION: observations, TICKS: maxTicks, POLICIES: quote(policies),
     FIELDS: fields.map(([key, kind]) => `trials.Field { name: "${key}", reduction: ${reductions[kind]} }`).join(", "),
     ROW: quote(text?.row ?? []), SUMMARY: quote(text?.summary ?? []),
@@ -135,33 +134,42 @@ export async function compile(dir, args) {
   }
 }
 
+function fingerprint(version, files) {
+  const hash = createHash("sha256").update([version, process.platform, process.arch, process.env.BLOOD_CPU, ...flags].join("\0"))
+  for (const [name, text] of files) hash.update(`\0${name}\0${text.length}\0`).update(text)
+  return hash.digest("hex").slice(0, 24)
+}
+
+const building = new Map()
+
 /** Builds the worker if anything it depends on changed. Returns the executable's path. */
 export async function trials(project) {
   compiler ??= blood()
   const { version } = await compiler
-  const key = files => {
-    const hash = createHash("sha256").update([version, process.platform, process.arch, process.env.BLOOD_CPU].join("\0"))
-    for (const [name, text] of files) hash.update(`\0${name}\0${text.length}\0`).update(text)
-    return hash.digest("hex").slice(0, 24)
-  }
   const files = workerFiles(project)
-  const revision = key(files)
+  const revision = fingerprint(version, files)
   const parent = join(root, ".rend/workers", project.name)
-  const to = join(parent, revision)
-  if (existsSync(join(to, "trials"))) return join(to, "trials")
-  mkdirSync(parent, { recursive: true })
-  const stage = mkdtempSync(join(parent, ".build-"))
-  try {
-    const source = join(stage, "source"), result = join(stage, "result")
-    mkdirSync(result)
-    writeFiles(source, files)
-    await compile(source, ["build", "worker_entry.main", "--release", "--opt", "3", "-o", join(result, "trials")])
-    if (key(workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
-    try { renameSync(result, to) }
-    catch (error) { if (!existsSync(join(to, "trials"))) throw error }
-    return join(to, "trials")
-  } finally {
-    rmSync(stage, { recursive: true, force: true })
+  const to = join(parent, revision), exe = join(to, "trials")
+  if (existsSync(exe)) return exe
+  if (!building.has(to)) building.set(to, build().finally(() => building.delete(to)))
+  return building.get(to)
+
+  // Publish with one rename. Another process building the same revision can win.
+  async function build() {
+    mkdirSync(parent, { recursive: true })
+    const stage = mkdtempSync(join(parent, ".build-"))
+    try {
+      const source = join(stage, "source"), result = join(stage, "result")
+      mkdirSync(result)
+      writeFiles(source, files)
+      await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
+      if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
+      try { renameSync(result, to) }
+      catch (error) { if (!existsSync(exe)) throw error }
+      return exe
+    } finally {
+      rmSync(stage, { recursive: true, force: true })
+    }
   }
 }
 

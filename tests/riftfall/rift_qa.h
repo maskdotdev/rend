@@ -1,14 +1,21 @@
 // Test-only hooks for the ad hoc signed player. Inject AppKit events into
 // this process, or ask Blood's agent for keys just before the normal tick.
 // Record what actually reached Blood and sample actual submitted surfaces.
+// The build copies this file to pixel_qa.h. Only a test may read Riftfall's state.
 #include <libproc.h>
 #include <sys/resource.h>
+
+enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5 };
+enum { PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5 };
 
 static FILE *record, *times;
 static uint32_t policy, qa_fall, calls, stop_at, old_mode = UINT32_MAX, old_wave, old_round;
 static bool all_frames, qa_finished, qa_playback, qa_controls, qa_load, qa_turn, qa_turned;
 static NSUserDefaults *preferences;
 static NSString *suite;
+
+// The world on screen, which is a disposable copy during practice.
+static const uint32_t *qa_state(void) { return flags & DISPOSABLE ? history + out[VISIBLE] : run; }
 
 static void qa_start(void) {
     const char *path = getenv("RIFT_PROOF");
@@ -78,12 +85,13 @@ static void qa_snapshot(const char *name) {
     qa_write(name, encoded, bytes);
     const NSInteger saved = [preferences integerForKey:save_key];
     const uint32_t expected = qa_turn ? (1u << 22) + 6 : 219;
-    if (run[MODE] != LOSS || saved != expected || rf_profile(run, STATE_WORDS) != expected) exit(2);
+    if (run[MODE] != LOSS || saved != expected || rend_profile(run, WORDS) != expected) exit(2);
 }
 
 // The second defeat is a real Eclipse run. Release the direction four
 // ticks early, while the old swing is still pointing northwest.
 static void qa_turn_events(uint32_t frame) {
+    const uint32_t *state = qa_state();
     switch (frame) {
         case 25:
             qa_snapshot("fall.rfr");
@@ -112,6 +120,7 @@ static void qa_turn_events(uint32_t frame) {
 static void qa_practice_events(void) {
     if (calls < qa_fall) return;
     if (qa_turn) { qa_turn_events(calls - qa_fall); return; }
+    const uint32_t *state = qa_state();
     switch (calls - qa_fall) {
         case 25:
             qa_snapshot("fall.rfr");
@@ -139,7 +148,7 @@ static void qa_practice_events(void) {
         case 550:
             qa_key(kVK_ANSI_Z, false);
             if (state == run || state[MODE] != WIN || state[18] != 13 ||
-                rf_profile(state, STATE_WORDS) != 219) exit(2);
+                rend_profile(state, WORDS) != 219) exit(2);
             qa_snapshot("during-victory.rfr");
             break;
         case 565: qa_tap(kVK_ANSI_3); break;
@@ -181,13 +190,16 @@ static void qa_events(void) {
     }
 }
 
-static void qa_input(const uint32_t *s, uint32_t *keys, uint32_t *px, uint32_t *py) {
-    if (!qa_playback && !qa_controls && !demo) {
-        *px = *py = 0;
-        const bool draft = s[0] == 2 && s[4] < 40;
-        *keys = calls >= 20 && !draft ? rf_agent(s, 16384, policy) : 0;
-    }
-    uint32_t input[] = {*keys, *px, *py};
+static void qa_input(uint32_t *keys, uint32_t *px, uint32_t *py) {
+    if (qa_playback || qa_controls || demo) return;
+    *px = *py = 0;
+    const bool draft = run[MODE] == DRAFT && run[AGE] < 40;
+    *keys = calls >= 20 && !draft ? rend_agent(run, WORDS, policy) : 0;
+}
+
+// The demo chooses its keys during the tick, so log them afterwards.
+static void qa_ticked(uint32_t keys, uint32_t px, uint32_t py) {
+    const uint32_t input[] = {keys, px, py};
     if (fwrite(input, sizeof(input), 1, record) != 1) exit(2);
     ++calls;
 }
@@ -209,8 +221,9 @@ static void qa_hidden(void) {
     reported = true;
 }
 
-static void qa_frame(const uint32_t *s, IOSurfaceRef surface, uint32_t alpha, double work, double target) {
+static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double target) {
     if (qa_finished) return;
+    const uint32_t *s = qa_state();
     const double submitted = CACurrentMediaTime();
     struct rusage_info_v4 usage;
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) exit(2);

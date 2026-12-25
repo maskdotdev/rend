@@ -88,10 +88,7 @@ priv struct ScoutView {
 
 /// Keys for the next tick, for a cursor at 0,0. Policies: 0 waits, 1 competent, 2 reckless,
 /// 3 kiter, 4 breach challenge, 5 eclipse, 6 duelist. A finished run always gets no keys.
-@export("rf_agent")
-pub fn export_agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }
-
-fn agent(s: [u32], policy: u32) -> u32 {
+pub fn agent(s: [u32], policy: u32) -> u32 {
     if s.len() < WORDS || policy > SCOUT_DUELIST { return 0 }
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return 0 }

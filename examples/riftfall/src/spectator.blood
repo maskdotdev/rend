@@ -6,10 +6,7 @@ priv const SPECTATOR_HOLD: u32 = 180 // ticks to show a result
 const SPECTATOR_RESTART: u32 = 0xffffffff // never a valid key mask
 
 /// Keys for the next demo tick with the cursor at 0,0, or 0xffffffff to start a new run instead.
-@export("rf_spectate")
-pub fn export_spectate(s: [u32]) -> u32 { spectate(s) }
-
-fn spectate(s: [u32]) -> u32 {
+fn spectator(s: [u32]) -> u32 {
     if s.len() < WORDS { return 0 }
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return if s[AGE] >= SPECTATOR_HOLD { SPECTATOR_RESTART } else { 0 } }

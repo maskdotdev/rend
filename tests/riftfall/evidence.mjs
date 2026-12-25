@@ -98,7 +98,7 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true, re
   assert.ok(read("native.rfr").equals(encoded), "Mac and JS tape writers disagree")
   if (record) writeFileSync(file("session.rfr"), encoded, { flag: "wx" })
   else assert.ok(read("session.rfr").equals(encoded), "Input file differs from the receipt")
-  const result = { ...summary(s), rooms: [...rooms], inputs: next, tapeBytes: encoded.length,
+  const result = { ...summary(world, s), rooms: [...rooms], inputs: next, tapeBytes: encoded.length,
     wasmBytes: world.bytes, shots, ...analysis(frames) }
   if (record) writeFileSync(file("evidence.json"), JSON.stringify(result, null, 2) + "\n", { flag: "wx" })
   else assert.deepEqual(JSON.parse(read("evidence.json").toString()), result, "Result differs from receipt")

@@ -1,0 +1,169 @@
+namespace riftfall
+
+priv fn metrics(s: [u32]) -> [u32; 23] {
+    let row: [u32; 23] = [0; 23]
+    assert observe(1, s, mut row) == 23
+    row
+}
+
+test "an observation follows a run without changing it and refuses a wrong size" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(1, 0, mut s) == 1
+    assert metrics(s)[14] == 0 && metrics(s)[15] == 0
+    let opened: u32 = 0
+    for _ in 0..14400 {
+        if s[MODE] == WIN || s[MODE] == LOSS { break }
+        assert tick(agent(s, SCOUT_STEADY), 0, 0, mut s) == 1
+        let before = s
+        let row = metrics(s)
+        assert s == before
+        assert row[0] == s[MODE] && row[1] == s[ROOM] && row[3] == s[HP] && row[8] == s[PARRIES]
+        if row[14] == 1 {
+            opened += 1
+            assert row[16] == 5 - opened
+            assert row[15] == (s[CHOICES] + 1) * 256 + (s[CHOICES + 1] + 1) * 16 + s[CHOICES + 2] + 1
+        }
+    }
+    assert opened == 4 && metrics(s)[13] == 1
+
+    let row: [u32; 23] = [7; 23]
+    assert observe(1, s[0..32], mut row) == 0
+    assert observe(1, s, mut row[0..22]) == 0
+    assert row == [7; 23]
+}
+
+test "stance reports the strongest commitment first" {
+    let s: [u32; 16384] = [0; 16384]
+    assert metrics(s)[21] == 0
+    s[SWORD] = 1
+    assert metrics(s)[21] == 1
+    s[BUFFERED] = EVADE
+    assert metrics(s)[21] == 2
+    s[BUFFERED] = 0
+    s[QUEUE] = 1
+    assert metrics(s)[21] == 2
+    s[DASH] = 1
+    assert metrics(s)[21] == 3
+}
+
+test "a card choice takes the boon shown in its place" {
+    let draft: [u32; 16384] = [0; 16384]
+    assert reset(1, 0, mut draft) == 1
+    for _ in 0..14400 {
+        if draft[MODE] == DRAFT { break }
+        assert tick(agent(draft, SCOUT_STEADY), 0, 0, mut draft) == 1
+    }
+    assert tick(0, 0, 0, mut draft) == 1
+    for card in 0..3u32 {
+        let s = draft
+        assert tick(search_action(SEARCH_CARD, card, 0, 0), 0, 0, mut s) == 1
+        assert s[MODE] == PLAY && s[PICKED] == draft[CHOICES + card.to_u64()] + 1
+    }
+    assert search_action(SEARCH_CARD, 3, 0, 0) == 0
+    assert search_action(99, 0, 0, 0) == 0
+}
+
+test "only the Eclipse policy starts with a past victory" {
+    for policy in 0..=6u32 {
+        let s: [u32; 16384] = [0; 16384]
+        assert reset(1, search_action(SEARCH_PROFILE, policy, 0, 0), mut s) == 1
+        assert s[WON] == (if policy == SCOUT_ECLIPSE { 1 } else { 0 })
+    }
+}
+
+// The rules as a person would state them, on either side of every packed boundary.
+priv fn leads(a: [u32; 5], b: [u32; 5]) -> bool {
+    let won = a[0] == WIN
+    if won != (b[0] == WIN) { return won }
+    if won { return if a[4] != b[4] { a[4] < b[4] } else { a[3] > b[3] } }
+    for i in 1..4u64 {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    false
+}
+
+priv fn score(run: [u32; 5]) -> u32 {
+    let s: [u32; 16384] = [0; 16384]
+    s[MODE] = run[0]
+    s[ROOM] = run[1]
+    s[KILLS] = run[2]
+    s[HP] = run[3]
+    search_action(SEARCH_SCORE, metrics(s)[17], run[4], 0)
+}
+
+test "a run score orders wins by time then health and other runs by progress" {
+    let runs: [[u32; 5]; 96] = [[0; 5]; 96]
+    let scores: [u32; 96] = [0; 96]
+    let n: u64 = 0
+    for mode in [WIN, LOSS, PLAY] {
+        for room in [0u32, 4] {
+            for kills in [0u32, 1, 255, 1000] {
+                for health in [1u32, 235] {
+                    for inputs in [1u32, 216000] {
+                        runs[n] = [mode, room, kills, health, inputs]
+                        scores[n] = score(runs[n])
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+    assert n == 96
+    for i in 0..96u64 {
+        for j in 0..96u64 { assert (scores[i] > scores[j]) == leads(runs[i], runs[j]) }
+    }
+}
+
+// Mode, health, kills, ticks, lead.
+priv fn rescued(a: [u32; 5], b: [u32; 5]) -> bool {
+    let rank: [u32; 6] = [0, 1, 2, 0, 0, 3]
+    if a[0] != b[0] { return rank[a[0].to_u64()] > rank[b[0].to_u64()] }
+    if a[1] != b[1] { return a[1] > b[1] }
+    if a[2] != b[2] { return a[2] > b[2] }
+    let late = a[3].to_i32() - a[4].to_i32()
+    let other = b[3].to_i32() - b[4].to_i32()
+    if a[0] != PLAY && late != other { return if a[0] == LOSS { late > other } else { late < other } }
+    let near: [u32; 9] = [6, 5, 4, 3, 2, 1, 0, 1, 2]
+    near[a[4].to_u64()] < near[b[4].to_u64()]
+}
+
+test "a rescue ranks its outcome before health, kills, time and lead" {
+    let rows: [[u32; 5]; 256] = [[0; 5]; 256]
+    let n: u64 = 0
+    for mode in [WIN, DRAFT, PLAY, LOSS] {
+        for health in [0u32, 235] {
+            for kills in [0u32, 1000] {
+                for ticks in [1u32, 2, 3599, 3600] {
+                    for lead in [1u32, 5, 6, 8] {
+                        rows[n] = [mode, health, kills, ticks, lead]
+                        n += 1
+                    }
+                }
+            }
+        }
+    }
+    assert n == 256
+    for a in rows {
+        for b in rows {
+            let x = search_action(RESCUE_RESULT, a[0], a[1], a[2])
+            let y = search_action(RESCUE_RESULT, b[0], b[1], b[2])
+            let first = search_action(RESCUE_TIMING, a[0], a[3], a[4])
+            let second = search_action(RESCUE_TIMING, b[0], b[3], b[4])
+            assert (x > y || (x == y && first > second)) == rescued(a, b)
+        }
+    }
+}
+
+test "a rescue dodges in each facing order direction once and then only strikes" {
+    for option in 0..8u32 {
+        let s: [u32; 16384] = [0; 16384]
+        assert reset(1, 0, mut s) == 1
+        launch(mut s, false)
+        assert tick(search_action(RESCUE_KEYS, option, 0, 0), 0, 0, mut s) == 1
+        assert s[DASH] > 0 && metrics(s)[19] == option
+        assert search_action(RESCUE_KEYS, option, 1, 0) == STRIKE
+    }
+    assert search_action(RESCUE_KEYS, 8, 0, 0) == STRIKE
+    assert search_action(RESCUE_BUTTON, 6, 0, 0) == 3
+    for lead in [1u32, 5, 7, 8] { assert search_action(RESCUE_BUTTON, lead, 0, 0) == 1 }
+}

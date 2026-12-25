@@ -199,7 +199,7 @@ function brokenRule(world, seed, policy, limit) {
       rules["a draft offers three different open boons"] = new Set(cards).size === 3 &&
         cards.every(card => card < boonCount && s[UP + card] < 3)
       const stacks = s.slice(UP, UP + boonCount).reduce((sum, n) => sum + n, 0)
-      rules["every pick adds one stack"] = stacks === summary(s).boons.length
+      rules["every pick adds one stack"] = stacks === summary(world).boons.length
     }
     for (const [name, holds] of Object.entries(rules)) if (!holds) return `${name} (tick ${i})`
   }
@@ -229,7 +229,7 @@ function testState(check, world) {
   world.reset(3)
   const before = worldHash(s)
   for (const input of [[0x40000, 0, 0], [0, 960, 0], [0, 0, 540]]) {
-    check.fails(() => world.tick(...input), "Wasm refused rf_tick")
+    check.fails(() => world.tick(...input), "Wasm refused rend_advance")
     check.same(worldHash(s), before, "a refused tick changes nothing")
   }
 }

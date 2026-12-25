@@ -4,63 +4,33 @@ namespace riftfall
 // and 960 × 540 workspace from the first frame to the end of a run.
 const FRAME: u64 = 518400
 
-/// Six rooms, the sheets listed in art.mjs, five faces and the recorded effects.
+/// Six rooms, the sheets listed in assets/pack.json, five faces and the recorded effects.
 const ART: rend.Atlas = rend.Atlas {
-    width: 960, height: 540, backdrops: 6, sprites: 64, fonts: 5, cues: 12, bgra: uses_bgra()
+    width: 960, height: 540, backdrops: 6, sprites: 64, fonts: 5, cues: 12, bgra: rend.pixels.bgra()
 }
 
-fn scene(s: [u32]) -> u32 {
+fn backdrop(s: [u32]) -> u32 {
     let mode = s[MODE]
     if mode == HOME || mode == ARMORY || mode == GUIDE { 0 } else { s[ARENA] }
 }
 
-@export("rf_room")
-pub fn room(s: [u32]) -> u32 {
-    if s.len() != WORDS { return 6 }
-    scene(s)
-}
-
 // The backdrop buffer is free until the first wall is decoded, so the art
 // unpacks through it.
-@export("rf_prepare")
-pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
+fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
     if ART.prepare(mut a, mut scratch) { 1 } else { 0 }
 }
 
-@export("rf_wall")
-pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
+fn load_backdrop(index: u32, a: [u32], mut bg: [u32]) -> u32 {
     if ART.backdrop(a, index, mut bg) { 1 } else { 0 }
 }
 
-// Offline comparisons ask Wasm for the same byte order as the native host.
-@export("rf_swap")
-pub fn swap(mut p: [u32]) -> u32 {
-    if p.len() != FRAME { return 0 }
-    rend.swap_rb(mut p)
-    1
-}
-
-// Interpolate in the presentation path only. No render ever advances a clock,
-// creates a drop, or rolls a random value for the next wave.
-@export("rf_draw")
-pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]) -> u32 {
-    screen(s, prev, a, bg, alpha, s[0..0], mut p)
-}
-
-// Clients with a combat journal can draw the practice overlay. The ordinary
-// renderer and headless players never need to allocate a journal.
-@export("rf_screen")
-pub fn export_screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32], mut p: [u32]) -> u32 {
-    screen(s, prev, a, bg, alpha, h, mut p)
-}
-
-priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32], mut p: [u32]) -> u32 {
+fn paint(s: [u32], prev: [u32], alpha: u32, a: [u32], bg: [u32], h: [u32], mut p: [u32]) -> u32 {
     if h.len() != 0 && h.len() != LOG_WORDS { return 0 }
     if s.len() != WORDS || prev.len() != WORDS || !ART.fits(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
     if s[MODE] > GUIDE || s[LIMIT] > CAP || s[ARENA] > 5 || alpha > 256 { return 0 }
     let live = s[MODE] == PLAY
     let sub = if live && prev[MODE] == PLAY && s[ROOM] == prev[ROOM] { alpha } else { 256u32 }
-    let index = scene(s)
+    let index = backdrop(s)
     let age = if index == 0 { s[AGE] } else { s[ROUND] }
     for i in 0..FRAME { p[i] = bg[i] }
     atmosphere(s, mut p, index, age % 1000000, sub)

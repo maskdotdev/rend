@@ -11,16 +11,8 @@ priv const INK_GLYPH_PAD: i32 = 2
 priv const INK_SHADOW: u32 = 165
 priv const INK_PAIR: u32 = 0x00ff00ff
 
-// Use the byte order of the destination throughout the draw. Web's
-// ImageData is RGBA. The native player and CPU benchmark write BGRA.
-// The target is known when compiling. No per-pixel format flag is needed.
 @inline(always)
-fn uses_bgra() -> bool { !(std.os.target() is .Wasm) }
-
-@inline(always)
-fn display_rgb(rgb: u32) -> u32 {
-    if uses_bgra() { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) } else { rgb }
-}
+fn display_rgb(rgb: u32) -> u32 { rend.pixels.color(rgb) }
 
 // Shapes
 
@@ -317,7 +309,7 @@ priv fn ink_mirror_row(src: [u32], mut dst: [u32], tint: u32) {
 
 /// Turns 0xRRGGBB into a premultiplied pixel.
 priv fn ink_premultiply(rgb: u32, alpha: u32) -> u32 {
-    let rb = if uses_bgra() { rgb & INK_PAIR } else { ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
+    let rb = if rend.pixels.bgra() { rgb & INK_PAIR } else { ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
     let g = (rgb >> 8) & 255
     ink_scale(rb * alpha) | (ink_scale(g * alpha) << 8) | (alpha << 24)
 }

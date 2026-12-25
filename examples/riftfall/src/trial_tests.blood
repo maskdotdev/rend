@@ -8,28 +8,28 @@ test "campaign hooks and individual input ticks leave identical worlds in reused
         let seed = 243 + policy
         let bound: u32 = if policy == SCOUT_BREACH { 14 } else { 999 }
         assert reset(seed, profile, mut steps) == 1
-        assert trial_start(seed, policy, mut whole)
+        assert reset(seed, start_profile(policy), mut whole) == 1
         for _ in 0..bound {
             let ended = steps[MODE] == WIN || steps[MODE] == LOSS
-            assert (trial_outcome(whole) != 0) == ended
+            assert (outcome(whole) != 0) == ended
             if ended { break }
             let key = agent(steps, policy)
             assert tick(key, 0, 0, mut steps) == 1
-            assert trial_step(policy, mut whole)
+            let decision = agent(whole, policy)
+            assert tick(decision, 0, 0, mut whole) == 1
         }
         assert whole == steps
     }
-    assert !trial_start(1, 7, mut whole)
-    assert !trial_start(1, 1, mut whole[0..32])
+    assert reset(1, 0, mut whole[0..32]) == 0
 }
 
 test "campaign observations keep their published order and refuse other versions" {
     let world: [u32; 16384] = [0; 16384]
-    assert trial_start(5, SCOUT_DUELIST, mut world)
+    assert reset(5, start_profile(SCOUT_DUELIST), mut world) == 1
     world[MODE] = WIN
-    assert trial_outcome(world) == 1
+    assert outcome(world) == 1
     world[MODE] = LOSS
-    assert trial_outcome(world) == 2
+    assert outcome(world) == 2
     world[ROOM] = 11
     world[TIME] = 12
     world[HP] = 13
@@ -38,9 +38,9 @@ test "campaign observations keep their published order and refuse other versions
     world[HIGH] = 16
     world[PICKED] = 17
     world[PARRIES] = 18
-    let fields: [u32; 9] = [0; 9]
-    assert trial_observe(1, world, mut fields) == 9
-    assert fields == [LOSS, 11, 12, 13, 14, 15, 16, 17, 18]
-    assert trial_observe(2, world, mut fields) == 0
-    assert trial_observe(1, world, mut fields[0..8]) == 0
+    let fields: [u32; 23] = [0; 23]
+    assert observe(1, world, mut fields) == 23
+    assert fields[0..9] == [LOSS, 11, 12, 13, 14, 15, 16, 17, 18]
+    assert observe(2, world, mut fields) == 0
+    assert observe(1, world, mut fields[0..8]) == 0
 }
