@@ -16,7 +16,7 @@ const MAX_STAGE_SIDE = 4096;
 const RESIZE = 9;
 const DRAW_WORDS = 12;
 const MAX_DRAWS = 1024;
-const [SPRITE, RING, LAST_KIND] = [1, 4, 5];
+const [SPRITE, BACKDROP, RING, LAST_KIND] = [1, 2, 4, 5];
 const [ATLAS_WIDTH, ATLAS_HEIGHT] = [1024, 512];
 const [SPRITES_ATLAS_WIDTH, SPRITES_ATLAS_HEIGHT] = [512, 256];
 
@@ -241,7 +241,7 @@ export function checkOutput(output, { sprites = false } = {}) {
   if (sprites && output[0] !== DYNAMIC_STAGE) throw new Error("a sprite-only game must report its stage");
   const count = output[COUNT];
   if (count < 1 || count > MAX_DRAWS) throw new Error(`draw count is ${count}, expected 1 to ${MAX_DRAWS}`);
-  for (let i = 0; i < count; i += 1) checkDraw(output, i, sprites);
+  for (let i = 0; i < count; i += 1) checkDraw(output, i, sprites, output[0] === EVENT_STAGE);
 }
 
 /** Checks the words before the draws, except the draw count. */
@@ -282,7 +282,7 @@ function checkEvents(output) {
   }
 }
 
-function checkDraw(output, index, sprites) {
+function checkDraw(output, index, sprites, backdrops) {
   const at = DRAWS + index * DRAW_WORDS;
   const kind = output[at];
   if (kind > LAST_KIND) throw new Error(`draw ${index}: unknown kind ${kind}`);
@@ -311,8 +311,10 @@ function checkDraw(output, index, sprites) {
     throw new Error(`draw ${index}: kind ${kind} must not have a source`);
   }
 
-  const maxEffect = !sprites && (kind === SPRITE || kind === RING) ? 1000 : 0;
-  const maxExtra = !sprites && kind === SPRITE ? 1000 : 0;
+  // A schema 4 game may also pass two values to its own backdrop material.
+  const backdrop = backdrops && kind === BACKDROP;
+  const maxEffect = !sprites && (kind === SPRITE || kind === RING || backdrop) ? 1000 : 0;
+  const maxExtra = !sprites && (kind === SPRITE || backdrop) ? 1000 : 0;
   if (output[at + 10] > maxEffect || output[at + 11] > maxExtra) {
     throw new Error(`draw ${index}: effect ${output[at + 10]}, extra ${output[at + 11]} is over ${maxEffect}, ${maxExtra}`);
   }

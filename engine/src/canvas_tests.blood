@@ -33,6 +33,16 @@ test "packets keep wire order and draw order" {
     assert out[72..84] == blank(PACKET_WORDS)
 }
 
+test "a backdrop carries two values for its material" {
+    let c = Canvas.open()
+    c.backdrop(DOT, 0xffffffff, 1000, 7)
+    let out = blank(PACKET_WORDS)
+    assert c.write(mut out) == 1
+    assert out[..] == [2, 4096, 4096, 1, 1, 0, 0, 0, 0, 0xffffffff, 1000, 7]
+    c.backdrop(DOT, 0xffffffff, 1001)
+    assert c.write(mut out) == 0
+}
+
 test "geometry outside the wire range refuses the frame" {
     assert accepts(DOT)
     assert accepts(Area { x: 0 - 4096, y: 4095, w: 4096, h: 4096 })

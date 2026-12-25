@@ -40,8 +40,11 @@ pub fn Canvas.open() -> Canvas {
 
 pub fn Canvas.solid(mut c: Canvas, to: Area, color: u32) { c.shape(SOLID, to, color, 0) }
 
-/// The scene's background image, stretched over `to`.
-pub fn Canvas.backdrop(mut c: Canvas, to: Area, color: u32) { c.shape(BACKDROP, to, color, 0) }
+/// The scene's background image, stretched over `to`. A game with its own backdrop material can
+/// pass it `effect` and `extra`, 0 to 1000 each. The shader reads them as 0 to 1 in `vEffect`.
+pub fn Canvas.backdrop(mut c: Canvas, to: Area, color: u32, effect: u32 = 0, extra: u32 = 0) {
+    c.push(to, Packet { kind: BACKDROP, x: 0, y: 0, w: 0, h: 0, color, effect, extra })
+}
 
 pub fn Canvas.glow(mut c: Canvas, to: Area, color: u32) { c.shape(GLOW, to, color, 0) }
 
