@@ -495,7 +495,7 @@ static void set_visible(bool visible) {
         return;
     }
     // On the title screen, Escape has nothing to leave except full screen.
-    if (code == kVK_ANSI_F || (code == kVK_Escape && fullscreen && (flags & HOME))) {
+    if ((code == kVK_ANSI_F && !mask) || (code == kVK_Escape && fullscreen && (flags & HOME))) {
         toggle_fullscreen();
         return;
     }

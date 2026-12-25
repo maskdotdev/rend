@@ -467,7 +467,7 @@ function attach() {
     if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
     if (repeat || down.has(code)) return;
-    if (code === "KeyF") return toggleFullscreen();
+    if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
     if (idle) {
       if ((key && key === confirm) || code === "Escape") takeOver(code === "Escape");

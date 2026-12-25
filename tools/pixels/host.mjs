@@ -16,12 +16,11 @@ const macKeys = {
   Delete: 117, F4: 118, End: 119, F2: 120, PageDown: 121, F1: 122, ArrowLeft: 123,
   ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
 }
-const reserved = { KeyF: "full screen", KeyV: "saving a replay" }
 const controls = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const options = ["art", "backdrop", "demo", "pad", "touch"]
 
 export function keyCode(code) {
-  if (Object.hasOwn(reserved, code)) throw Error(`${code} is reserved for ${reserved[code]}`)
+  if (code === "KeyV") throw Error("KeyV is reserved for saving a replay")
   if (!Object.hasOwn(macKeys, code)) throw Error(`${code} is not a key every player can bind`)
   return macKeys[code]
 }

@@ -14,6 +14,7 @@ export BLOOD_NO_VERDICT_CACHE=1
 node tests/pixels/sources.mjs
 node tests/worker/check.mjs
 node tests/pixel-tape.mjs
+node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node --test tests/art.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"

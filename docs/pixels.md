@@ -56,7 +56,9 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
 }
 ```
 
-Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/pixels/host.mjs) lists the codes both players understand. Rend reserves `KeyF` for full screen and `KeyV` for saving a recording.
+Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/pixels/host.mjs) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
+
+`KeyF` toggles full screen unless the game binds it. A bound F reaches `tick` like any other key. Full screen then stays on Control-Command-F on the Mac. To offer it with the mouse in both players, define `pub fn pointer(screen: u32, x: u32, y: u32) -> u32` and return 1 over your own button.
 
 In `src/game.blood`, supply three functions. They return 1 on success and 0 on refusal. Rend generates the player bindings under `.rend/`.
 
