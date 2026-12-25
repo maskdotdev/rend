@@ -35,12 +35,12 @@ test "shared glyph words clip to the row even when the next row starts in the sa
     a[327] = 12
     for i in 328..336u64 { a[i] = if i % 2 == 0 { 0x76543210 } else { 0xfedcba98 } }
     let inks: [u32; 16] = [0; 16]
-    ink_ramp(mut inks, 0x12ff80)
     let under = 0xff113355u32
     for width in [1u32, 5, 7, 8, 9, 13, 16, 17] {
         a[325] = width
-        for pen in [-4i32, 2, 19, 947, 956, 964] {
+        for pen in [-4i32, 0, 1, 2, 19, 947, 956, 964] {
             for shadow in [false, true] {
+                ink_ramp(mut inks, 0x12ff80, shadow)
                 let dst: [u32; 3840] = [under; 3840]
                 assert ink_glyph(a, mut dst, 33, 0, pen, 0, inks, shadow) == 12
                 let x0 = pen - INK_GLYPH_PAD
@@ -58,6 +58,33 @@ test "shared glyph words clip to the row even when the next row starts in the sa
                     assert dst[i.to_u64()] == expected
                 }
             }
+        }
+    }
+}
+
+test "letter masks clip the shadow independently at the bottom of every font" {
+    let a: [u32; 1924] = [0; 1924]
+    let dst: Vec<u32> = [0xff331155u32 for _ in 0..FRAME]
+    let inks: [u32; 16] = [0; 16]
+    for style in 0..5u32 {
+        let header = 324 + 380 * style.to_u64()
+        a[header] = 1920
+        a[header + 1] = 9
+        a[header + 2] = 3
+        // At y = 540 only the first row of the face fits and the shadow lies below the frame.
+        a[1920] = 0xffffffff
+        a[1921] = 0xffffffff
+        a[1922] = 0xffffffff
+        a[1923] = 0xffffffff
+        ink_ramp(mut inks, 0xffffff, true)
+        let _ = ink_glyph(a, mut dst, 33, style, 959, 540, inks, true)
+        for i in FRAME - 4..FRAME { assert dst[i] == 0xff331155 }
+        ink_ramp(mut inks, 0xffffff, false)
+        let _ = ink_glyph(a, mut dst, 33, style, 959, 540, inks, false)
+        assert dst[FRAME - 4] == 0xff331155
+        for i in FRAME - 3..FRAME {
+            assert dst[i] == 0xffffffff
+            dst[i] = 0xff331155
         }
     }
 }

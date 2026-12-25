@@ -159,12 +159,13 @@ priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool,
 fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
     let left = ink_left(x, measure(a, value, style), align)
     let inks: [u32; 16] = [0; 16]
-    ink_ramp(mut inks, rgb)
     // Every shadow goes down first, so none of them darkens a neighboring letter.
     for pass in 0..2u32 {
+        let shadow = pass == 0
+        ink_ramp(mut inks, rgb, shadow)
         let pen = left
         for i in 0..value.len() {
-            pen += ink_glyph(a, mut p, value.byte(i).to_u32(), style, pen, y, inks, pass == 0)
+            pen += ink_glyph(a, mut p, value.byte(i).to_u32(), style, pen, y, inks, shadow)
         }
     }
 }
@@ -179,12 +180,13 @@ fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: 
     }
     let left = ink_left(x, width, align)
     let inks: [u32; 16] = [0; 16]
-    ink_ramp(mut inks, rgb)
     for pass in 0..2u32 {
+        let shadow = pass == 0
+        ink_ramp(mut inks, rgb, shadow)
         let pen = left
         let unit = first
         while unit > 0 {
-            pen += ink_glyph(a, mut p, 48 + value / unit % 10, style, pen, y, inks, pass == 0)
+            pen += ink_glyph(a, mut p, 48 + value / unit % 10, style, pen, y, inks, shadow)
             unit /= 10
         }
     }
@@ -201,9 +203,13 @@ priv fn ink_left(x: i32, width: i32, align: i32) -> i32 {
     if align < 0 { x } else if align == 0 { x - width / 2 } else { x - width }
 }
 
-/// Fills `inks` with the premultiplied text color at each of the 16 mask levels. Level k covers
-/// k * 17 / 255, so entry 0 is clear and entry 15 is the solid color.
-priv fn ink_ramp(mut inks: [u32], rgb: u32) {
+/// Precompute 16 coverage levels once per pass. Full coverage uses either
+/// the solid text color or black at the shadow's reduced opacity.
+priv fn ink_ramp(mut inks: [u32], rgb: u32, shadow: bool) {
+    if shadow {
+        for k in 0..16u32 { inks[k.to_u64()] = ((k * INK_SHADOW + 7) / 15) << 24 }
+        return
+    }
     let tint = ink_premultiply(rgb, 255)
     for k in 0..16u32 { inks[k.to_u64()] = ink_mix(k * 0x11111111, tint) }
 }
@@ -249,8 +255,7 @@ priv fn ink_glyph(a: [u32], mut p: [u32], code: u32, style: u32, x: i32, y: i32,
                 // No earlier than `to`, because every nibble before `from` is clear.
                 let d = base + (slot / 4).to_u64() - from
                 // The mask is 4-bit coverage, ranging from 0 to 15.
-                let ink = if shadow { ((k * INK_SHADOW + 7) / 15) << 24 } else { inks[k.to_u64()] }
-                p[d] = ink_over(ink, p[d])
+                p[d] = ink_over(inks[k.to_u64()], p[d])
             }
         }
     }
