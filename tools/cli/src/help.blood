@@ -227,6 +227,7 @@ pub fn help_text(topic: Verb) -> str {
     if topic != .Help { return topic_text(topic) }
     let out = "Rend runs Blood games and records bugs you can replay.\n\n"
     out.push("Play a game\n  ./rend run quiver\n  ./rend run riftfall --demo --target web\n\n")
+    out.push("Edit and test a game\n  ./rend dev quiver --target web\n  ./rend test quiver --format=compact\n\n")
     out.push("Let an agent play, then change one input\n")
     out.push("  ./rend playtest quiver --seed 2 --policy snap --save miss.qvr\n")
     out.push("  ./rend replay quiver miss.qvr --at 57\n")

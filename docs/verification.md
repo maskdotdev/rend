@@ -6,6 +6,8 @@
 
 ## Run the checks today
 
+For a pixel game, run `./rend test GAME` to execute its Blood tests. Use [Quiver's missed shot](pixels.md#change-one-shot) to practice recording and changing one input. The [shared checks](../tools/check-pixels) cover game tests, package discovery, worker results, recording formats, frame capture, launch arguments and art. Run `./tools/check-pixels --live` on Apple silicon with [both browsers installed](pixels.md#compare-the-players) to add real player comparisons, hot reload, signed installations and rollback. Keep the Mac window visible.
+
 Use `./rend test` while editing, `./rend explore --seed 42 --trials 10000` to vary the play, and `./rend play` for an agent that chooses its next input based on the response. `./tools/check --full` adds uncached Blood tests, generated schedules in the VM, guarded release tests, and an external command-line player. The [playtesting guide](playtesting.md) gives exact commands and verdicts. See the [headless results](milestone-1.md) and [live preview results](milestone-2.md) for the scope of each check.
 
 ## Check an exported game

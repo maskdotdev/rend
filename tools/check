@@ -10,7 +10,7 @@ esac
 
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
-./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/riftfall tools/siege/lab tools/cli platform/guest platform/native platform/raster platform/metal benchmarks/micro benchmarks/scene
+./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/quiver examples/riftfall tools/siege/lab tools/cli platform/guest platform/native platform/raster platform/metal benchmarks/micro benchmarks/scene
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
 ./rend blood test --skip-tag campaign --format=compact

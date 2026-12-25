@@ -1,0 +1,26 @@
+#!/bin/sh
+# Exercise the public interface with two games and an unregistered project.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+case "$*" in
+    ''|--live) ;;
+    -h|--help) echo 'Usage: ./tools/check-pixels [--live]' ; exit 0 ;;
+    *) echo 'Usage: ./tools/check-pixels [--live]' >&2; exit 2 ;;
+esac
+
+export BLOOD_NO_VERDICT_CACHE=1
+./rend test quiver --format=compact
+./rend test riftfall --format=compact
+node tests/pixels/sources.mjs
+node tests/worker/check.mjs
+node tests/pixel-tape.mjs
+node tests/pixels/agent.mjs --players quiver riftfall
+node --test tests/art.mjs tests/riftfall/art.mjs
+node tests/pixels/quiver.mjs "$@"
+
+if [ "${1:-}" = --live ]; then
+    node tests/pixels/preview.mjs both
+    node --test --test-timeout=120000 tests/pixels/updates.mjs
+    node tests/pixels/updates-real.mjs --target web
+    node tests/pixels/updates-real.mjs --target macos
+fi
