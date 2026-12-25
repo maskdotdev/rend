@@ -137,3 +137,40 @@ The [generated session](../tools/pixels/session.blood.in) is the only part of th
 | `rend_profile` and `rend_agent` | Read the save value or request a policy's next input. |
 
 The host owns the storage and keeps it alive for the entire call. State, history, previous state and output are distinct slices. Counts are in 32-bit words. The web player refreshes its views when Wasm memory grows. Open, advance, prepare and draw return 1 for success. A refusal stops the operation. Handle effects only after a successful tick, even if the surface is busy. The [Mac host](../platform/native/macos/pixels.m) and [web host](../platform/web/pixels.mjs) deliver those effects without reading game fields.
+
+## Test a signed update locally
+
+This opt-in workflow installs complete builds on the developer's computer. It works with either sample. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
+
+```sh
+npm install --prefix .rend/qa playwright
+.rend/qa/node_modules/.bin/playwright install chromium
+./rend ota pixels create quiver
+./rend ota pixels sign quiver --targets web,macos
+./rend ota pixels activate quiver --target web
+./rend ota pixels activate quiver --target macos
+./rend ota pixels status quiver --target web
+./rend ota pixels play quiver --target web
+```
+
+Create the keys once. Keep `.rend/updates/GAME/publisher` private. Each target has its own installation and save under `.rend/updates/GAME/installed`. The Mac trial uses a separate bundle identifier. A normal `./rend export` contains no installer or signing key.
+
+With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
+
+Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
+
+```sh
+./rend ota pixels rollback quiver 1
+./rend ota pixels activate quiver --target web
+```
+
+A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
+
+To repeat the failure and recovery tests in disposable folders, install WebKit alongside Chromium and run the following.
+
+```sh
+.rend/qa/node_modules/.bin/playwright install webkit
+node --test tests/pixels/updates.mjs
+node tests/pixels/updates-real.mjs --target web
+node tests/pixels/updates-real.mjs --target macos
+```

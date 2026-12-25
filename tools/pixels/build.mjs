@@ -195,19 +195,19 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   return join(dir, name)
 }
 
-export async function native(project, { qa = false, version = 1, qaHeader, preview = false } = {}) {
+export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
   if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
   if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")
-  if (qa && preview) throw Error("Choose a QA build or a preview")
+  if ([qa, preview, updates].filter(Boolean).length > 1) throw Error("Choose only one of QA, preview and updates")
   if (!Number.isInteger(version) || version < 1 || version > 99999999) throw Error("version must be from 1 to 99999999")
   const lib = await library(project), art = await artwork(project)
   const recipe = project.icon && join(project.home, "assets/icon.icns")
   const inputs = recipe ? [recipe] : []
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
-  JSON.stringify([project, version, qa, preview]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
+  JSON.stringify([project, version, qa, preview, updates]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
   const name = (qa ? project.title + " Test" : project.display) + ".app"
-  const dir = await cached(project, qa ? "qa" : "mac", key, async dir => {
+  const dir = await cached(project, qa ? "qa" : updates ? "updates" : "mac", key, async dir => {
     const bundle = join(dir, name), contents = join(bundle, "Contents"), resources = join(contents, "Resources")
     const include = join(dir, "include"), exe = join(contents, "MacOS", project.title)
     for (const folder of [dirname(exe), resources, include]) mkdirSync(folder, { recursive: true })
@@ -222,12 +222,12 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
       writeFileSync(join(resources, "Game.icns"), icon)
     }
     writeFileSync(join(contents, "Info.plist"), fill(join(macos, "pixels.plist"), {
-      DISPLAY: escape(project.display), TITLE: project.title, ID: project.id, VERSION: String(version),
+      DISPLAY: escape(project.display), TITLE: project.title, ID: project.id + (updates ? ".updates" : ""), VERSION: String(version),
       ICON: recipe ? "<key>CFBundleIconFile</key><string>Game.icns</string>" : "",
     }))
     // Export the session so that a finished app can be replayed without opening its window.
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
-      "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : []),
+      "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
       join(macos, "pixels.m"), join(macos, "pixel_devices.m"), join(lib, "game.a"),
       ...["Cocoa", "QuartzCore", "IOSurface", ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
         .flatMap(name => ["-framework", name]),

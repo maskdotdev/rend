@@ -1,7 +1,6 @@
 // The native Mac host for games that draw their own pixels: display, clock, input and storage. Blood owns
 // the game, its interface and every pixel. The compositor scales one fixed picture. Main thread only.
-// Define REND_QA for the developer build, which adds the hooks in pixel_qa.h, or REND_PREVIEW for ./rend dev,
-// which can replace the game while it runs.
+// Only developer builds enable REND_QA for tests, REND_PREVIEW for reload or REND_TRIAL for signed updates.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h> // Virtual key constants only.
 #import <IOSurface/IOSurface.h>
@@ -84,6 +83,8 @@ static uint32_t shown_alpha = WHOLE;
 
 #ifdef REND_QA
 #include "pixel_qa.h"
+#elif defined REND_TRIAL
+#include "pixel_trial.h"
 #else
 #define preferences NSUserDefaults.standardUserDefaults
 #endif
@@ -92,6 +93,9 @@ static _Noreturn void die(NSString *why) {
     closed = true; // An alert runs its own event loop. Keep the game out of it.
     display_link.paused = YES;
     NSLog(@"%s: %@", REND_NAME, why);
+#ifdef REND_TRIAL
+    if (trial_pending()) trial_fail(why, 1);
+#endif
 #ifndef REND_QA
     NSAlert *alert = [NSAlert new];
     alert.alertStyle = NSAlertStyleCritical;
@@ -357,6 +361,9 @@ static void tick(void) {
 
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
+#ifdef REND_TRIAL
+    trial_refresh();
+#endif
 #ifdef REND_QA
     const CFTimeInterval began = CACurrentMediaTime();
 #endif
@@ -611,6 +618,8 @@ static void load_profile(void) {
     @autoreleasepool { load_art(); }
 #ifdef REND_QA
     qa_start();
+#elif defined REND_TRIAL
+    trial_start();
 #endif
     load_profile();
     open_window();
@@ -631,6 +640,9 @@ static void load_profile(void) {
     window.level = NSFloatingWindowLevel;
     [window orderFrontRegardless];
 #else
+#ifdef REND_TRIAL
+    if (trial_show()) return;
+#endif
     [window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal, it opens behind otherwise.
 #endif

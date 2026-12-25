@@ -1,0 +1,98 @@
+// Confirms one launch of an updater build for tools/pixels/updates.mjs. Exported games are compiled
+// without this file, and updater builds have a bundle id of their own.
+//
+//   REND_TRIAL_FILE   where to write {path, presented, save}. Every hook is idle without it.
+//   REND_TRIAL_SAVE   the profile to start from, absent before the first save
+//   REND_TRIAL_KEEP   stay open for the player and keep `save` current. Otherwise quit once confirmed.
+//
+// `presented` is the SHA-256 of a surface the compositor was holding for a visible window. Saves go to
+// the file, never to preferences. A failed trial prints one "trial: " line and exits.
+#include <CommonCrypto/CommonDigest.h>
+
+enum { TRIAL_REFRESHES = 60, TRIAL_SECONDS = 15, TRIAL_UNSEEN = 75 }; // UNSEEN is an exit status.
+
+static NSString *trial_file, *trial_presented;
+static NSNumber *trial_saved;
+static unsigned trial_refreshes; // Those that found the window visible and its picture acquired.
+static id preferences;
+
+static _Noreturn void die(NSString *why);
+
+static bool trial_pending(void) { return getenv("REND_TRIAL_FILE") && !trial_presented; }
+
+static _Noreturn void trial_fail(NSString *why, int status) {
+    fprintf(stderr, "trial: %s\n", why.UTF8String);
+    exit(status);
+}
+
+static void trial_write(void) {
+    NSDictionary *receipt = @{@"path": NSBundle.mainBundle.bundlePath, @"presented": trial_presented,
+                              @"save": trial_saved ?: NSNull.null};
+    NSData *json = [NSJSONSerialization dataWithJSONObject:receipt options:0 error:nil];
+    NSError *error = nil;
+    if (![json writeToFile:trial_file options:NSDataWritingAtomic error:&error]) die(error.localizedDescription);
+}
+
+// Stands in for NSUserDefaults.
+@interface TrialSave : NSObject
+@end
+@implementation TrialSave
+- (NSInteger)integerForKey:(NSString *)key { (void)key; return trial_saved.integerValue; }
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key {
+    (void)key;
+    trial_saved = @(value);
+    if (trial_presented) trial_write();
+}
+@end
+
+static void trial_start(void) {
+    const char *file = getenv("REND_TRIAL_FILE"), *save = getenv("REND_TRIAL_SAVE");
+    if (!file) {
+        preferences = NSUserDefaults.standardUserDefaults;
+        return;
+    }
+    trial_file = @(file);
+    if (save) trial_saved = @(strtoull(save, NULL, 10));
+    preferences = [TrialSave new];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TRIAL_SECONDS * (int64_t)NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (trial_presented) return;
+        if (trial_refreshes) trial_fail(@"the game drew nothing", 1);
+        trial_fail(@"the window was never visible", TRIAL_UNSEEN);
+    });
+}
+
+// Shows a trial small and in a corner, so it neither takes focus from a running game nor covers it.
+static bool trial_show(void) {
+    if (!trial_file || getenv("REND_TRIAL_KEEP")) return false;
+    const NSRect area = (window.screen ?: NSScreen.mainScreen).visibleFrame;
+    [window setFrame:NSMakeRect(NSMinX(area) + 20, NSMinY(area) + 20, WIDTH / 2, HEIGHT / 2) display:YES];
+    window.ignoresMouseEvents = YES;
+    window.level = NSFloatingWindowLevel;
+    [window orderFrontRegardless];
+    return true;
+}
+
+// Called at the start of each refresh, before anything can draw over a surface on screen.
+static void trial_refresh(void) {
+    if (!trial_file || trial_presented || !(window.occlusionState & NSWindowOcclusionStateVisible)) return;
+    IOSurfaceRef shown = NULL;
+    for (unsigned i = 0; i < MIN(surface_count, 2u) && !shown; i++) {
+        if (IOSurfaceIsInUse(surfaces[i])) shown = surfaces[i];
+    }
+    if (!shown || ++trial_refreshes < TRIAL_REFRESHES) return;
+
+    if (IOSurfaceLock(shown, kIOSurfaceLockReadOnly, NULL)) die(@"could not read a surface");
+    const uint32_t *pixels = IOSurfaceGetBaseAddress(shown);
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(pixels, PIXELS * 4, digest);
+    bool flat = true;
+    for (unsigned i = 1; i < PIXELS && flat; i++) flat = pixels[i] == pixels[0];
+    IOSurfaceUnlock(shown, kIOSurfaceLockReadOnly, NULL);
+    if (flat) return;
+
+    NSMutableString *hex = [NSMutableString string];
+    for (unsigned i = 0; i < sizeof digest; i++) [hex appendFormat:@"%02x", digest[i]];
+    trial_presented = hex;
+    trial_write();
+    if (!getenv("REND_TRIAL_KEEP")) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+}

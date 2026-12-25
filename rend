@@ -13,6 +13,7 @@
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
 #   ./rend ota ARGS...     install two shells and test signed local updates
+#   ./rend ota pixels ...  sign and activate updates of a game that draws its own pixels
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
 #
@@ -63,6 +64,10 @@ case ${1:-} in
     ota)
         command -v node >/dev/null 2>&1 || die 'OTA commands require Node.js 22.16 or newer.'
         shift
+        if [ "${1:-}" = pixels ]; then
+            shift
+            exec node "$root/tools/pixels/updates.mjs" "$@"
+        fi
         exec node "$root/tools/ota/cli.mjs" "$@"
         ;;
     dev|live)
