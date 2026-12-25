@@ -1,31 +1,49 @@
-// Inverse of tools/lib/embed.mjs. A single leading tag represents 7, 12 or 13 bits.
-// The final character may contain zero padding. Both deflate streams carry checksums.
+// Inverse of tools/lib/embed.mjs. Each character holds as many base-116 digits as it
+// has UTF-8 bytes, and seven digits hold six bytes. All padding must be zero.
+// Both deflate streams carry checksums.
 export function unpack(text, length) {
   const fail = () => { throw new Error("Invalid embedded data") }
-  if (!Number.isInteger(length) || length < 0 || length > text.length * 2) fail()
-  const bytes = new Uint8Array(length)
-  let bits = 0, count = 0, at = 0
+  if (!Number.isInteger(length) || length < 0 || length > text.length * 3) fail()
+  const blocks = Math.ceil(length / 6), total = blocks * 7
+  const digits = new Uint8Array(total + 2)
+  let at = 0
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i)
-    if (at === length) fail()
+    if (at >= total) fail()
     if (c < 128) {
       if (c !== 9 && c !== 10 && (c < 32 || c === 60 || c > 126)) fail()
-      bits |= (c - (c < 11 ? 9 : c < 60 ? 30 : 31)) << count
-      count += 7
-    } else {
-      if (c < 160 || (c >= 1536 && c < 1568) || c >= 1984) fail()
+      digits[at++] = c - (c < 11 ? 9 : c < 60 ? 30 : 31)
+    } else if (c < 2048) {
+      if (c < 160 || (c >= 1536 && c < 1568)) fail()
       const value = c - (c < 1536 ? 160 : 192)
-      const long = value < 1536
-      const tag = long ? (value >> 6) + 96 : ((value - 1536) >> 5) + 120
-      bits |= (tag | ((value & (long ? 63 : 31)) << 7)) << count
-      count += long ? 13 : 12
-    }
-    while (count >= 8 && at < length) {
-      bytes[at++] = bits & 255
-      bits >>>= 8
-      count -= 8
+      digits[at++] = 96 + (value / 116 | 0)
+      digits[at++] = value % 116
+    } else {
+      if (c < 8304 || (c >= 55296 && c < 57344) || c >= 64176) fail()
+      const value = c - (c < 55296 ? 8304 : 10352)
+      const upper = value / 116 | 0
+      digits[at++] = 112 + (upper / 116 | 0)
+      digits[at++] = upper % 116
+      digits[at++] = value % 116
     }
   }
-  if (at !== length || bits !== 0) fail()
-  return bytes
+  if (at < total || digits[total] !== 0 || digits[total + 1] !== 0) fail()
+  // Reading seven digits frees space for the six output bytes. Reuse that scratch.
+  const bytes = digits.subarray(0, blocks * 6)
+  for (let i = 0, j = 0; i < total; i += 7, j += 6) {
+    const high = ((digits[i] * 116 + digits[i + 1]) * 116 + digits[i + 2]) * 116 + digits[i + 3]
+    const low = (digits[i + 4] * 116 + digits[i + 5]) * 116 + digits[i + 6]
+    const value = high * 1560896 + low // At most 116^7 - 1, so exact in a double.
+    const top = value / 16777216 | 0
+    const rest = value - top * 16777216 | 0
+    if (top > 16777215) fail()
+    bytes[j] = top >> 16
+    bytes[j + 1] = top >> 8
+    bytes[j + 2] = top
+    bytes[j + 3] = rest >> 16
+    bytes[j + 4] = rest >> 8
+    bytes[j + 5] = rest
+  }
+  for (let i = length; i < bytes.length; i++) if (bytes[i] !== 0) fail()
+  return bytes.subarray(0, length)
 }
