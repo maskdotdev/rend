@@ -479,19 +479,8 @@ priv fn scout_steer(dir: u64) -> u32 {
 @inline(always)
 priv fn scout_less(a: u32, b: u32) -> u32 { a - std.num.min(a, b) }
 
-/// Integer square root, rounded down, for values below 4194304. The room's diagonal is far smaller.
-priv fn scout_root(n: u32) -> u32 {
-    let rest = n
-    let result: u32 = 0
-    let bit: u32 = 1048576
-    while bit > 0 {
-        let trial = result + bit
-        result = result >> 1
-        if rest >= trial {
-            rest -= trial
-            result += bit
-        }
-        bit = bit >> 2
-    }
-    result
-}
+/// All u32 inputs are exact in f64. Adjacent squares are at least one unit
+/// away, so a rounded square root cannot cross the next integer before
+/// truncation. No floating point value is kept in the simulation.
+@inline(always)
+priv fn scout_root(n: u32) -> u32 { std.f64.sqrt(n.to_f64()).to_u32() }

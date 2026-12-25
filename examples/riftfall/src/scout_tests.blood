@@ -1,0 +1,17 @@
+namespace riftfall
+
+priv fn root_fits(n: u32) -> bool {
+    let r = scout_root(n).to_u64()
+    r * r <= n.to_u64() && (r + 1) * (r + 1) > n.to_u64()
+}
+
+test "scout distances round down on either side of perfect squares" {
+    for i in 1..=2048u32 {
+        let square = i * i
+        assert root_fits(square - 1) && root_fits(square) && root_fits(square + 1)
+    }
+    assert root_fits(4294967295)
+    verify.property(seed: 141, trials: 512) { mut tape =>
+        root_fits(tape.draw<u32>())
+    }
+}
