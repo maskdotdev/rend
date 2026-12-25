@@ -86,7 +86,7 @@ async function picture(path, name, label) {
       window.advance = frames => { while (frames--) next(now += 1000 / 60) }
     })
     await page.goto(pathToFileURL(path).href + '?seed=7&test')
-    await page.waitForFunction(name => window[name], name, { polling: 30 })
+    await page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
     const url = await page.evaluate(() => {
       window.advance(61)
       return document.querySelector('canvas').toDataURL()

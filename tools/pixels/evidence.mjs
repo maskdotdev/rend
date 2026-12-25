@@ -118,16 +118,16 @@ export async function playWeb(project, engine, signal, play) {
     })
 
     const advance = ticks => page.evaluate(ticks => window.advance(ticks), ticks)
-    const stats = () => page.evaluate(name => window[name].stats(), project.name)
+    const stats = () => page.evaluate(() => window.rendTest.stats())
     async function open(file) {
       await page.goto(pathToFileURL(file).href + "?test")
-      await page.waitForFunction(name => window[name] || !document.getElementById("failure").hidden, project.name, { polling: 30 })
+      await page.waitForFunction(() => window.rendTest || !document.getElementById("failure").hidden, undefined, { polling: 30 })
       assert.equal(await page.locator("#failure").textContent(), "")
       await advance(1) // the first frame only starts the clock
     }
     /** Compares the whole world and every canvas pixel. */
     async function check(world, label) {
-      const shown = await page.evaluate(name => {
+      const shown = await page.evaluate(() => {
         const pack = ({ buffer, byteOffset, byteLength }) => {
           const bytes = new Uint8Array(buffer, byteOffset, byteLength)
           let text = ""
@@ -137,8 +137,8 @@ export async function playWeb(project, engine, signal, play) {
         window.redraw()
         const canvas = document.getElementById("game")
         const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
-        return { world: pack(window[name].snapshot()), pixels: pack(data) }
-      }, project.name)
+        return { world: pack(window.rendTest.snapshot()), pixels: pack(data) }
+      })
       const { buffer, byteOffset, byteLength } = world.s
       assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
       assert.ok(world.draw(256).equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)

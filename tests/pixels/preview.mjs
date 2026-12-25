@@ -90,12 +90,12 @@ async function play(name, browser) {
 
   // The world and every 97th pixel, as each player has them now.
   const see = {
-    web: () => page.evaluate(name => {
+    web: () => page.evaluate(() => {
       const { width, height } = document.getElementById("game")
       const { data } = document.getElementById("game").getContext("2d").getImageData(0, 0, width, height)
-      return { world: Array.from(window[name].snapshot()),
+      return { world: Array.from(window.rendTest.snapshot()),
         picture: Array.from(new Uint32Array(data.buffer).filter((_, i) => i % 97 === 0)) }
-    }, name),
+    }),
     async native() {
       const file = join(exchange, "state")
       writeFileSync(join(exchange, "ask"), "")
@@ -149,8 +149,8 @@ async function play(name, browser) {
 
   // How far a word moves in each tick while a key is down.
   async function rate({ key, clock, word }) {
-    const measured = page.evaluate(([name, clock, word]) => new Promise((done, fail) => {
-      const read = () => { const s = window[name].snapshot(); return [s[clock], s[word]] }
+    const measured = page.evaluate(([clock, word]) => new Promise((done, fail) => {
+      const read = () => { const s = window.rendTest.snapshot(); return [s[clock], s[word]] }
       const still = read()[1], end = performance.now() + 10000
       let first
       requestAnimationFrame(function sample() {
@@ -160,7 +160,7 @@ async function play(name, browser) {
         if (performance.now() > end) return fail(Error("The held key did nothing"))
         requestAnimationFrame(sample)
       })
-    }), [name, clock, word])
+    }), [clock, word])
     await page.keyboard.down(key)
     try { return await measured }
     finally { await page.keyboard.up(key) }
@@ -207,7 +207,7 @@ async function play(name, browser) {
       page = await browser.newPage()
       page.on("pageerror", error => events.push({ target: "web", error: error.message }))
       await page.goto(address + "&test")
-      await page.waitForFunction(name => window[name], name)
+      await page.waitForFunction(() => window.rendTest)
       if (game.start) {
         await page.keyboard.press(game.start)
         await until("a run", async () => (await see.web()).world[0] === 1) // MODE is PLAY

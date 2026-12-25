@@ -524,7 +524,8 @@ async function start() {
   draw(256);
   attach();
   if (testing) {
-    window[project.name] = Object.freeze({
+    // A valid project name can also be a browser property, such as history.
+    window.rendTest = Object.freeze({
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),

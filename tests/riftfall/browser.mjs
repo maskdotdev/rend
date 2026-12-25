@@ -15,13 +15,13 @@ const test = file => url(file) + "?test&seed=1"
 
 // The players report nothing about the rules. Read Riftfall's own words here.
 const inspect = page => page.evaluate(() => {
-  const s = window.riftfall.snapshot()
-  return { ...window.riftfall.stats(), mode: s[0], combat: s[3], room: s[5] }
+  const s = window.rendTest.snapshot()
+  return { ...window.rendTest.stats(), mode: s[0], combat: s[3], room: s[5] }
 })
 
 async function ready(page, file) {
   await page.goto(file)
-  await page.waitForFunction(() => window.riftfall || !document.querySelector("output").hidden,
+  await page.waitForFunction(() => window.rendTest || !document.querySelector("output").hidden,
     null, { polling: 30, timeout: 12000 })
   const error = await page.locator("output").textContent()
   assert.equal(error, "")
@@ -46,8 +46,8 @@ async function stepper(context, errors) {
         if (!next) throw Error(document.querySelector("output").textContent)
         next(now)
       }
-      if (!window.riftfall) return
-      const s = window.riftfall.snapshot()
+      if (!window.rendTest) return
+      const s = window.rendTest.snapshot()
       return [s[0], s[3], s[18], s[34], s[9], s[6], s[7], s[24], s[26]]
     }
   })
@@ -192,7 +192,7 @@ export async function lastLight(context, game, dir, errors, rematchFile) {
 export async function turnTheEcho(context, dir, errors, playable) {
   const page = await stepper(context, errors)
   const step = n => page.evaluate(n => window.advance(n), n)
-  const state = () => page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  const state = () => page.evaluate(() => Array.from(window.rendTest.snapshot()))
   const shot = name => page.screenshot({ path: join(dir, name + ".png") })
   for (const [name, heading] of [["left-before", 0], ["left-after", 4]]) {
     const tape = fixture(name)
@@ -237,17 +237,17 @@ async function replayFile(context, file, tape, dir, errors) {
   const page = await stepper(context, errors)
   await ready(page, test(file))
   const loaded = openTape(tape)
-  const stats = await page.evaluate(n => { window.advance(n); return window.riftfall.stats() }, loaded.length)
+  const stats = await page.evaluate(n => { window.advance(n); return window.rendTest.stats() }, loaded.length)
   assert.equal(stats.played, loaded.length)
   assert.equal(stats.watching, false)
-  const state = await page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  const state = await page.evaluate(() => Array.from(window.rendTest.snapshot()))
   assert.equal(worldHash(new Uint32Array(state)), loaded.finalHash)
   assert.equal(await page.locator("output").textContent(), "")
   await page.screenshot({ path: join(dir, "finish.png") })
   await ready(page, test(file))
   await page.evaluate(() => window.advance(52))
   await page.keyboard.press("Enter")
-  const control = await page.evaluate(() => { window.advance(4); return window.riftfall.stats() })
+  const control = await page.evaluate(() => { window.advance(4); return window.rendTest.stats() })
   assert.equal(control.played, 52)
   assert.equal(control.watching, false)
   await page.close()
@@ -314,7 +314,7 @@ async function devices(context, file, errors) {
   await touch("pointerdown", 32, 740, 300)
   await advance(4)
   const sample = () => page.evaluate(() => {
-    const s = window.riftfall.snapshot()
+    const s = window.rendTest.snapshot()
     return { x: s[16], swing: s[22], dash: s[24], nova: s[26] }
   })
   const moving = await sample()
@@ -353,14 +353,14 @@ export async function spectator(context, file, errors) {
   const page = await stepper(context, errors)
   const step = n => page.evaluate(n => {
     window.advance(n)
-    const s = window.riftfall.snapshot()
+    const s = window.rendTest.snapshot()
     return [s[0], s[4]]
   }, n)
   const reach = goal => page.evaluate(goal => {
-    let s = window.riftfall.snapshot()
+    let s = window.rendTest.snapshot()
     for (let i = 0; i < 4000 && s[0] !== goal; i++) {
       window.advance(4)
-      s = window.riftfall.snapshot()
+      s = window.rendTest.snapshot()
     }
     return [s[0], s[4]]
   }, goal)
@@ -375,11 +375,11 @@ export async function spectator(context, file, errors) {
   assert.equal((await step(1))[0], 1, "the duelist missed its choice")
   const [mode, age] = await reach(5)
   assert.equal(mode, 5)
-  const won = await page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  const won = await page.evaluate(() => Array.from(window.rendTest.snapshot()))
   assert.deepEqual(await step(179 - age), [5, 179])
   assert.deepEqual(await step(1), [5, 180])
   assert.deepEqual(await step(1), [0, 0], "the demo did not restart")
-  const stats = () => page.evaluate(() => window.riftfall.stats())
+  const stats = () => page.evaluate(() => window.rendTest.stats())
   assert.deepEqual([(await stats()).demo, (await stats()).recorded], [true, 0])
   await demo()
   await page.keyboard.press("Enter")
@@ -410,15 +410,15 @@ async function cadence(context, file, errors) {
   page.on("pageerror", e => errors.push(e.message))
   const idle = await baseline(page)
   await ready(page, test(file) + "&demo")
-  const stats = () => page.evaluate(() => ({ ...window.riftfall.stats(), ms: performance.now() }))
-  await page.waitForFunction(() => window.riftfall.stats().ticks > 35)
+  const stats = () => page.evaluate(() => ({ ...window.rendTest.stats(), ms: performance.now() }))
+  await page.waitForFunction(() => window.rendTest.stats().ticks > 35)
   const a = await stats()
   await page.waitForFunction(start => performance.now() > start + 3500, a.ms)
   const b = await stats()
   await page.keyboard.press("Enter")
-  await page.waitForFunction(() => !window.riftfall.stats().demo)
+  await page.waitForFunction(() => !window.rendTest.stats().demo)
   await page.keyboard.press("Escape")
-  await page.waitForFunction(() => window.riftfall.snapshot()[0] === 3, null, { timeout: 3000 })
+  await page.waitForFunction(() => window.rendTest.snapshot()[0] === 3, null, { timeout: 3000 })
   const seconds = (b.ms - a.ms) / 1000
   const fps = (b.frames - a.frames) / seconds, hz = (b.ticks - a.ticks) / seconds
   assert.ok(hz > 52 && hz < 68, "Real time ticks per second: " + hz)
@@ -441,8 +441,8 @@ async function showcase(context, file, dir, errors) {
     let last, then, frames = 0, ticks = 0, elapsed = 0, work = 0, maxVoices = 0, longest = 0
     const rooms = new Set()
     function sample(now) {
-      const s = window.riftfall.snapshot()
-      const cur = { ...window.riftfall.stats(), mode: s[0], combat: s[3], room: s[5] }
+      const s = window.rendTest.snapshot()
+      const cur = { ...window.rendTest.stats(), mode: s[0], combat: s[3], room: s[5] }
       maxVoices = Math.max(maxVoices, cur.voices)
       if (cur.mode === 1) {
         rooms.add(cur.room)
