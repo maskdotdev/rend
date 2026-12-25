@@ -261,6 +261,7 @@ fn menu_draft(s: [u32], a: [u32], mut p: [u32]) {
     let cleared = ["First chamber cleared", "Second chamber cleared", "Third chamber cleared", "Fourth chamber cleared"]
     let room: u32 = if s[ROOM] < 3 { s[ROOM] } else { 3 }
     menu_dim(s, mut p, 165)
+    menu_slab(mut p, 356, 95, 248, 26, 12, MENU_INK, 174)
     menu_heading(a, mut p, "Choose a boon", cleared[room.to_u64()], 58)
     for i in 0..3u32 { menu_boon(s, a, mut p, i) }
 }
@@ -367,9 +368,9 @@ fn menu_verdict(s: [u32]) -> str {
 
 fn menu_epitaph(s: [u32]) -> str {
     if s[MODE] == WIN {
+        if (s[EARLY] & 0x400000) == 0 { return "Eclipse is open in the main menu." }
         if s[BREACH] != 0 { return "One knight stands where a thousand fell." }
         if s[ECLIPSE] != 0 { return "You outlived your shadow." }
-        if (s[EARLY] & 0x400000) == 0 { return "Eclipse unlocked in the main menu." }
         return "The Phase Lord has fallen."
     }
     if s[BREACH] != 0 {

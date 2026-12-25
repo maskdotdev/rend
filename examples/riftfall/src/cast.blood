@@ -64,6 +64,7 @@ fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
 
     let met: bool = false
     let covered: bool = false
+    let behind_lord = false
     for row in 0..CAST_ROWS {
         let entry: u32 = heads[row]
         while entry != 0 {
@@ -80,10 +81,13 @@ fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
             let x = (spot & 0xffff).to_i32()
             let y = floor_y(spot >> 16)
             foe_actor(s, a, mut p, n, x, y, clock, part)
-            if met && !covered {
+            if met && (!covered || (!behind_lord && s[u + KIND] == 3)) {
                 let k = foe_kind(s, u).to_u64()
                 let near = CAST_WIDE[k] + 24
-                covered = x - hx < near && hx - x < near && y - CAST_REST[k] * 2 < hy
+                if x - hx < near && hx - x < near && y - CAST_REST[k] * 2 < hy {
+                    covered = true
+                    if k == 3 && s[u + LIFE] > 0 { behind_lord = true }
+                }
             }
         }
     }
@@ -92,11 +96,16 @@ fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
     if covered && !hero_down(s) {
         let left = hero_left(s)
         let pose = hero_pose(s, clock)
-        stamp(a, mut p, pose, hero_center(hx, left), hy - 39 - hero_lift(s, pose), left,
-            if s[BREACH] > 0 { 165 } else { 105 })
+        let cx = hero_center(hx, left)
+        let cy = hy - 39 - hero_lift(s, pose)
+        if behind_lord {
+            lantern_rim(a, mut p, pose, cx, cy, left, s[KIT])
+        } else {
+            stamp(a, mut p, pose, cx, cy, left, if s[BREACH] > 0 { 165 } else { 105 })
+        }
     }
     strikes(s, a, mut p, hx, hy, part)
-    if s[BREACH] > 0 && !hero_down(s) { hero_marker(mut p, hx, hy, clock) }
+    if (s[BREACH] > 0 || behind_lord) && !hero_down(s) { hero_marker(mut p, hx, hy, clock) }
 }
 
 @inline(always)

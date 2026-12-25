@@ -72,10 +72,31 @@ fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32,
     }
 }
 
-// The cape and brass have different hues. Change only the red fabric
-// and reuse the knight's cloth animation for every blade. Hero tiles are
-// centered inside the fight bounds, including the apex of a dodge.
+// Change only the red fabric. The brass and the knight's cloth animation
+// are shared by all three blades.
+@inline
+priv fn fabric(ink: u32, kit: u32) -> u32 {
+    let r = ink & 255
+    let g = (ink >> 8) & 255
+    let b = (ink >> 16) & 255
+    if r <= g + 15 || b <= g || kit == 0 { return ink }
+    // Turquoise for Glassfang, royal purple for Hearthguard.
+    let blue = r << 16
+    let cloth = if kit == 1 { blue | ((r * 3 + b) / 4 << 8) | g } else { blue | (g << 8) | ((r + b) / 2) }
+    (ink & 0xff000000) | cloth
+}
+
 fn cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+    cloth_layer(a, mut p, id, x, y, flip, kit, false)
+}
+
+// When the Phase Lord would hide the knight completely, trace the sprite
+// silhouette in warm light. The boss still shows through the cloak.
+fn lantern_rim(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+    cloth_layer(a, mut p, id, x, y, flip, kit, true)
+}
+
+priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32, rim: bool) {
     let art = ink_art(a, id)
     let w = art.w.to_u64()
     let h = art.h.to_u64()
@@ -85,20 +106,22 @@ fn cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) 
         stamp(a, mut p, id, x, y, flip, 255)
         return
     }
+    let gold = ink_premultiply(0xffdf82, 177)
     for j in 0..h {
         let src = art.at + j * w
         let dst = (top.to_u64() + j) * 960 + left.to_u64()
         for i in 0..w {
             let ink = a[src + i]
             if ink == 0 { continue }
-            let r = ink & 255
-            let g = (ink >> 8) & 255
-            let b = (ink >> 16) & 255
-            if r > g + 15 && b > g {
-                // Turquoise for Glassfang, royal purple for Hearthguard.
-                let blue = r << 16
-                let cloth = if kit == 1 { blue | ((r * 3 + b) / 4 << 8) | g } else { blue | (g << 8) | ((r + b) / 2) }
-                ink = (ink & 0xff000000) | cloth
+            ink = fabric(ink, kit)
+            if rim {
+                let k = src + i
+                if i == 0 || i + 1 == w || j == 0 || j + 1 == h || a[k - 1] < 0x50000000
+                    || a[k + 1] < 0x50000000 || a[k - w] < 0x50000000 || a[k + w] < 0x50000000 {
+                    ink = ink_mix(ink, gold)
+                } else {
+                    ink = ink_scale((ink & INK_PAIR) * 190) | (ink_scale(((ink >> 8) & INK_PAIR) * 190) << 8)
+                }
             }
             let at = if flip { dst + w - 1 - i } else { dst + i }
             p[at] = ink_over(ink, p[at])
