@@ -77,6 +77,8 @@ for (const name of [
   "machine.mjs",
   "editor.mjs",
   "riftfall.wasm",
+  "riftfall.html",
+  "riftfall-player.mjs",
   "riftfall.rpk",
   "riftfall.json",
   "quiver.wasm",

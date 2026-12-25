@@ -1,0 +1,319 @@
+@font-face {
+  font-family: Manrope;
+  src: url(/manrope.woff2);
+  font-weight: 200 800;
+}
+@font-face {
+  font-family: Plex;
+  src: url(/ibm-plex-mono.woff2);
+}
+:root {
+  color-scheme: dark;
+  --bar: 52px;
+  --help: 58px;
+  --safe: max(10px, env(safe-area-inset-top));
+}
+body {
+  background: #070709;
+  color: #f6f2e9;
+  font:
+    700 14px Manrope,
+    system-ui,
+    sans-serif;
+}
+header,
+footer {
+  position: fixed;
+  left: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding-inline: max(20px, env(safe-area-inset-left), env(safe-area-inset-right));
+}
+header {
+  top: 0;
+  height: var(--bar);
+  justify-content: space-between;
+  border-bottom: 1px solid #26252b;
+}
+header b {
+  font:
+    13px Plex,
+    monospace;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+}
+header b::before {
+  content: "";
+  display: inline-block;
+  background: #ff263d;
+  width: 5px;
+  height: 12px;
+  transform: skew(-20deg);
+  margin-right: 10px;
+  box-shadow: -7px 0 #ff263d;
+}
+header a {
+  padding-block: 10px;
+  color: inherit;
+  text-decoration: none;
+}
+header a:hover {
+  color: #ff5360;
+}
+#app {
+  inset: var(--bar) 0 var(--help);
+  background: #070709;
+  overflow: hidden;
+}
+#app canvas {
+  position: relative;
+  width: min(100vw, (100vh - var(--bar) - var(--help)) * 16 / 9);
+  width: min(100vw, (100dvh - var(--bar) - var(--help)) * 16 / 9);
+}
+#loading {
+  position: absolute;
+  color: #e6dfea;
+  font-family: Plex, monospace;
+}
+#app:fullscreen {
+  inset: 0;
+}
+#app:fullscreen canvas {
+  width: min(100vw, 177.77778dvh);
+}
+#failure {
+  z-index: 2;
+}
+footer {
+  bottom: 0;
+  height: var(--help);
+  justify-content: center;
+  font-size: 13px;
+  color: #c4c1c9;
+  border-top: 1px solid #26252b;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.keys {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px clamp(12px, 2vw, 40px);
+}
+kbd {
+  display: inline-block;
+  font:
+    12px Plex,
+    monospace;
+  padding: 2px 6px;
+  color: #faf8f0;
+  border: 1px solid #44434b;
+  border-radius: 4px;
+  margin-right: 3px;
+}
+.touch {
+  display: none;
+}
+@media (max-width: 950px) {
+  :root {
+    --help: 84px;
+  }
+}
+@media (max-width: 520px) {
+  header {
+    font-size: 12px;
+    padding-inline: 12px;
+  }
+  header b {
+    font-size: 11px;
+  }
+}
+@media (max-width: 480px) {
+  :root {
+    --help: calc(146px + env(safe-area-inset-bottom));
+  }
+}
+@media (orientation: landscape) and (max-height: 560px) {
+  :root {
+    --bar: 0px;
+    --help: 0px;
+  }
+  header,
+  footer {
+    display: none;
+  }
+  #app canvas {
+    max-width: calc(100vw - env(safe-area-inset-left) - env(safe-area-inset-right));
+  }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  :root {
+    --help: min(48vh, 365px);
+    --help: min(48dvh, 365px);
+    --bar: calc(44px + var(--safe));
+  }
+  body {
+    background: radial-gradient(ellipse at 50% 50%, #201924, #0b0a10 60%);
+  }
+  #app {
+    background: transparent;
+  }
+  #app canvas {
+    box-shadow: 0 10px 40px #06040b;
+  }
+  header {
+    padding-top: var(--safe);
+  }
+  footer {
+    border: none;
+    padding-inline: 4%;
+    align-items: flex-start;
+  }
+  .keys {
+    display: none;
+  }
+  .touch {
+    width: min(100%, 490px);
+    display: flex;
+    flex-direction: column;
+    gap: clamp(12px, 4dvh, 28px);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+  }
+  .padNav,
+  .grip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .padNav {
+    border-block: 1px solid #3b333e;
+  }
+  .touch button {
+    touch-action: none;
+    min-height: 44px;
+    background: none;
+    border: 0;
+    font:
+      750 13px Manrope,
+      system-ui;
+    color: #e9ddcc;
+    padding: 5px 1.5%;
+  }
+  .padNav .held {
+    color: #ff646b;
+  }
+  .grip {
+    --size: min(40vw, 23dvh, 180px);
+    padding-inline: 1%;
+  }
+  .stick {
+    display: grid;
+    place-items: center;
+    width: var(--size);
+    height: var(--size);
+    border-radius: 50%;
+    border: 1px solid #796578;
+    position: relative;
+    background: radial-gradient(
+      circle,
+      #494259 1%,
+      #1a1824 51%,
+      #352c40 52%,
+      #13131c 54%,
+      #15131b 67%,
+      #655264 68%,
+      #2a2332 71%
+    );
+  }
+  .stick:before {
+    content: "";
+    position: absolute;
+    inset: 5%;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from -5deg, #a699a7 0deg 10deg, transparent 10deg 90deg);
+    mask: radial-gradient(circle, transparent 56%, black 58%);
+    pointer-events: none;
+  }
+  .stick i {
+    width: 43%;
+    height: 43%;
+    border-radius: 50%;
+    border: 1px solid #a18b88;
+    background: linear-gradient(#554553, #2d2638);
+    box-shadow:
+      0 3px 18px #07050c,
+      inset 0 0 0 3px #27202c;
+    pointer-events: none;
+  }
+  .stick.held i {
+    border-color: #f6c77c;
+  }
+  .moves {
+    width: calc(var(--size) * 1.14);
+    height: var(--size);
+    position: relative;
+  }
+  .moves button {
+    width: 40%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    border: 1px solid #816e6d;
+    background: linear-gradient(#3c303f, #211e2a);
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    font-size: clamp(10px, 2.8vw, 13px);
+    position: absolute;
+    box-shadow: inset 0 0 0 3px #17141d;
+  }
+  .moves button:nth-child(1) {
+    top: 0;
+    left: 20%;
+    color: #96dfda;
+  }
+  .moves button:nth-child(2) {
+    bottom: 0;
+    left: 0;
+  }
+  .moves button:nth-child(3) {
+    top: 32%;
+    right: 0;
+    width: 50%;
+    border-color: #d5a258;
+    color: #ffdb93;
+    background: linear-gradient(#633733, #301e28);
+  }
+  .moves button.held {
+    color: white;
+    background: #922939;
+    transform: scale(0.94);
+  }
+  .moves svg {
+    width: calc(var(--size) * 0.16);
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2;
+    stroke-linecap: round;
+    pointer-events: none;
+  }
+  .touch p {
+    font-size: 12px;
+    text-align: center;
+    margin: 0 auto;
+    max-width: 28ch;
+    line-height: 1.6;
+    font-weight: 550;
+  }
+}
+@media (pointer: coarse) and (orientation: portrait) and (max-height: 665px) {
+  .touch p {
+    display: none;
+  }
+}

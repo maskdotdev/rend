@@ -1227,3 +1227,5 @@ footer .wrap {
     font-size: 8px;
   }
 }
+#challenge { text-transform: inherit; text-align: left; letter-spacing: inherit; min-height: 44px; }
+#challenge:hover #status { text-decoration: underline; text-underline-offset: 3px; }

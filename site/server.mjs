@@ -1,3 +1,4 @@
+import { hostedRiftfall } from "./hosted.mjs"
 import { forkExample } from "./fork.mjs"
 import { packages, trial } from "./delivery.mjs"
 import { createServer } from "node:http"
@@ -110,6 +111,9 @@ for (const [name, game] of Object.entries(games)) {
     artBytes: art ? readFileSync(art).length : 0,
   })
 }
+const riftfall = await hostedRiftfall(games.riftfall)
+value("/riftfall.html", riftfall.html)
+value("/riftfall-player.mjs", riftfall.host)
 await build("web", { legion: "grand" })
 const grand = paths("grand")
 for (const name of ["siege.wasm", "field.rpk"]) file("/" + name, join(grand.out, name))

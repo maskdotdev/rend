@@ -20,6 +20,8 @@ export const publicFiles = [
   "mission.mjs",
   "night.webp",
   "preview.mjs",
+  "player.css",
+  "riftfall-pad.mjs",
   "showcase.css",
   "site.css",
   "site.mjs",

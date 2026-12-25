@@ -170,7 +170,7 @@
               <span>Edit game code</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3">
                 <path d="M2 12h18m-8-8 8 8-8 8" /></svg></a
-            ><button class="link" id="take" disabled>
+            ><a class="link" id="take" href="/riftfall.html">
               Play Riftfall
               <svg
                 viewBox="0 0 24 24"
@@ -182,7 +182,7 @@
               >
                 <path fill="currentColor" stroke="none" d="M6 3.5 19 12 6 20.5Z" />
               </svg>
-            </button>
+            </a>
           </div>
           <a href="#mission" id="platformLink">Our goals &amp; platform support ↓</a>
         </div>
@@ -225,13 +225,13 @@
           </div>
         </div>
         <div class="foot wrap">
-          <button id="frameLink" disabled aria-label="Open the game at this frame">
+          <button id="frameLink" disabled aria-label="Open the replay at this frame">
             <canvas width="240" height="135" id="thumbnail"></canvas><span>↗</span>
           </button>
-          <div class="shot">
+          <button class="shot" id="challenge" disabled aria-label="Try a dodge in the Riftfall replay">
             <b>Riftfall <span>/ Boss fight</span></b
             ><span id="status">Loading</span>
-          </div>
+          </button>
 
           <button disabled id="watch" class="link" title="Watch replay" aria-label="Watch replay">
             <svg width="17" height="17" viewBox="0 0 18 18" fill="currentColor"><path d="M4 2v14l12-7z" /></svg

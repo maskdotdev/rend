@@ -97,9 +97,9 @@ async function ready() {
     pause()
     $("stage").hidden = true
     $("intro").hidden = false
-    $("frameLink").setAttribute("aria-label", "Open the game at this frame")
+    $("frameLink").setAttribute("aria-label", "Open the replay at this frame")
     $("play").classList.remove("playing")
-    $("take").focus({ preventScroll: true })
+    $("challenge").focus({ preventScroll: true })
   }
   function run(dir) {
     clear()
@@ -282,7 +282,7 @@ async function ready() {
     pause()
     buttons[0].focus({ preventScroll: true })
   }
-  $("take").onclick = () => {
+  $("challenge").onclick = () => {
     pause()
     open()
   }
@@ -290,7 +290,7 @@ async function ready() {
     if (!$("stage").hidden) return close()
     const currentInput = Number($("scrub").value)
     if (currentInput < 180) $("scrub").oninput()
-    else $("take").click()
+    else $("challenge").click()
   }
   $("watch").onclick = () => {
     open()
@@ -321,10 +321,12 @@ async function ready() {
     if (e.key === "Escape" && !$("stage").hidden) close()
   })
   pause()
-  for (const id of ["take", "watch", "frameLink", "scrub"]) $(id).disabled = false
+  for (const id of ["challenge", "watch", "frameLink", "scrub"]) $(id).disabled = false
   const choice = new URLSearchParams(location.search).get("dodge")
   const selected = dirs.find((d) => d && d[1].toLowerCase() === choice)
-  if (selected) {
+  if (choice === "choose") {
+    open()
+  } else if (selected) {
     open()
     run(selected)
   } else if (!reduced.matches && (!location.hash || location.hash === "#play" || location.hash === "#top")) {
@@ -348,7 +350,7 @@ async function ready() {
 }
 ready().catch((e) => {
   $("status").textContent = "Unavailable"
-  $("take").textContent = "Demo unavailable"
-  $("take").title = "Riftfall could not load. Refresh to try again."
+  $("challenge").disabled = true
+  $("challenge").title = "Riftfall could not load. Refresh to try again."
   console.error(e)
 })
