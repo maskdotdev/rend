@@ -4,6 +4,9 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
+#   ./rend playtest GAME   let a game's agent play, one seed or thousands
+#   ./rend replay GAME F   verify a recording, then watch it in a player
+#   ./rend fork GAME F     replace one recorded input and play on from there
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
 #   ./rend live ARGS...    drive the running previews and verify their frames
@@ -33,8 +36,18 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/playtest|help/fork) shift; set -- "$1" --help ;;
 esac
+pixels=
+case ${1:-} in
+    playtest|fork) pixels=1 ;;
+    # A saved case is a file. Only the name of a game selects its recordings.
+    replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || pixels=1 ;;
+esac
+if [ -n "$pixels" ]; then
+    command -v node >/dev/null 2>&1 || die 'Playtests and recordings require Node.js 20 or newer.'
+    exec node "$root/tools/pixels/cli.mjs" "$@"
+fi
 case ${1:-} in
     riftfall)
         command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'

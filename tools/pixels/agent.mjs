@@ -1,0 +1,71 @@
+// Plays, verifies and branches runs of any pixel game. Every result comes from public
+// inputs and the measurements the game names in its project.
+import { playTrials } from "./worker.mjs"
+
+export const maxTicks = 216000 // one hour at 60 ticks per second
+export const defaultTicks = 14400
+
+function whole(name, value, min, max) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw Error(`${name} must be a whole number from ${min} to ${max}.`)
+  }
+}
+
+const observe = world => ({
+  outcome: world.outcome(), metrics: world.observe(), hash: world.codec.worldHash(world.s),
+})
+
+// `next` receives the tick index and returns [keys, x, y], or nothing to stop.
+function record(world, { seed, profile, version }, next) {
+  world.reset(seed, profile, version)
+  const tape = new world.codec.Tape(seed, profile, version)
+  for (let input; (input = next(tape.length));) {
+    world.tick(...input)
+    if (!tape.append(...input)) throw Error("The run exceeds the one-hour recording limit.")
+  }
+  return { seed, inputs: tape.length, ...observe(world), bytes: tape.encode(world.s) }
+}
+
+export function playtest(world, { seed = 1, policy = 0, limit = defaultTicks } = {}) {
+  whole("The tick limit", limit, 1, maxTicks)
+  return record(world, { seed, profile: world.startProfile(policy) }, tick =>
+    tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0])
+}
+
+// Repeats the whole recording and requires its final world. `at` also reports the
+// world just before that input.
+export function replay(world, tape, at) {
+  if (at !== undefined) whole("The input index", at, 0, tape.length - 1)
+  world.reset(tape.seed, tape.profile, tape.version)
+  let moment
+  for (let tick = 0; tick < tape.length; tick++) {
+    const input = tape.at(tick)
+    if (tick === at) moment = { tick, input, ...observe(world) }
+    world.tick(...input)
+  }
+  const end = observe(world)
+  if (end.hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
+  return { seed: tape.seed, inputs: tape.length, ...end, ...(moment && { at: moment }) }
+}
+
+// Verifies the recording, repeats its exact inputs before `at`, replaces that one input
+// and lets the policy finish. The branch keeps the seed, profile and rules it came from.
+export function fork(world, parent, { at, input, policy = 0, limit = Math.min(at + defaultTicks, maxTicks) }) {
+  const original = replay(world, parent, at)
+  whole("The tick limit", limit, at + 1, maxTicks)
+  const branch = record(world, parent, tick => {
+    if (tick < at) return parent.at(tick)
+    if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
+    if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
+    return input
+  })
+  return { ...branch, parent: original.hash, at: { ...original.at, replacement: input } }
+}
+
+export async function batch(project, { seed, count, jobs, policy, limit }) {
+  const { wallNs, cpuNs, ...result } = await playTrials(project, {
+    seed, count, jobs, policy: project.policies[policy], ticks: limit,
+  })
+  return { ...result, wallMs: wallNs / 1e6, cpuMs: cpuNs / 1e6,
+    inputsPerSecond: Math.round(result.inputs * 1e9 / Math.max(wallNs, 1)) }
+}
