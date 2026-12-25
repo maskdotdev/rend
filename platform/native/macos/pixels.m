@@ -387,9 +387,10 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     last = now;
     for (uint32_t i = 0; i < ticks; i++) tick();
 
-    // Quiet screens draw at 30 Hz, which two surfaces can carry. The third returns with the action.
+    // A quiet screen normally needs two surfaces. If the compositor holds both,
+    // allow a third on the next refresh, even while the game is still quiet.
     static uint32_t quiet;
-    if (flags & FAST) quiet = 0;
+    if (busy || (flags & (FAST | SMOOTH))) quiet = 0;
     else if (quiet < QUIET_TICKS) quiet += ticks;
     surface_limit = quiet < QUIET_TICKS ? SURFACES : QUIET_SURFACES;
     if (surface_count > surface_limit) trim_surfaces(surface_limit);
