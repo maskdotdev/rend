@@ -5,20 +5,43 @@ float noise(vec2 p){
     h+=dot(h,h.yzx+33.33);
     return fract((h.x+h.y)*h.z);
 }
+// The same six hours as daylight() in scene.blood.
+vec3 daylight(float hour){
+    vec3 hours[6]=vec3[6](vec3(1.),vec3(.957,.749,.816),vec3(.647,.561,.847),
+        vec3(.498,.525,.812),vec3(.561,.624,.91),vec3(1.,.851,.761));
+    float t=clamp(hour,0.,1.)*5.;
+    int i=int(min(floor(t),4.));
+    return mix(hours[i],hours[i+1],t-float(i));
+}
 vec3 road(vec2 uv){
-    vec3 params=floor(vColor.rgb*255.+.5);
-    float d=params.r*256.+params.g;
-    float steering=(params.b-100.)*1.56;
-    float triangle=1600.-abs(mod(d,6400.)-3200.);
-    float bend=triangle*(3200.-abs(triangle))/26000.;
+    uvec4 b=uvec4(vColor*255.+.5);
+    uint word=b.r<<24|b.g<<16|b.b<<8|b.a;
+    float d=float(word>>18);
+    float steering=float(word>>9&511u)-256.;
+    float rush=float(word>>7&3u)/3.;
+    float hour=(float(word&127u)-1.)/126.;
+    vec3 light=daylight(hour);
+    float night=1.-smoothstep(.5,.95,light.r);
+    float near=vEffect.x*1000.-500.;
+    float far=vEffect.y*1000.-500.;
     vec2 p=uv*vec2(960.,540.);
     float q=(p.y-248.)/240.;
-    float skyX=uv.x*.88+.06+.00025*steering-.0005*bend;
+    float skyX=uv.x*.80+.10+.0002*steering-.00016*(near+far);
     vec2 sky=vec2(skyX,q<0. ? uv.y*1.35+.083 : .703+q*.235);
     sky.x+=smoothstep(.71,.78,sky.y)*.0016*sin(sky.y*290.+uTime*1.8);
-    vec3 horizon=texture(uLake,clamp(sky,.0,.999)).rgb;
+    vec3 horizon=texture(uLake,clamp(sky,.0,.999)).rgb*light*mix(1.,.8,night);
+    // At speed the edges of the view smear away from the vanishing point.
+    vec2 out2=(p-vec2(480.+near+far,250.))/vec2(480.,290.);
+    float spoke=atan(out2.y,out2.x)*70.;
+    float ray=noise(vec2(floor(spoke),floor(uTime*20.)));
+    float thin=1.-abs(fract(spoke)*2.-1.);
+    float streak=rush*smoothstep(.9,1.,ray)*thin*thin*smoothstep(.55,1.5,length(out2))*.26;
+    horizon+=streak*vec3(.55,.8,1.);
     if(q<=.002) return horizon;
-    float x=((p.x-480.-bend*(1.-q)*(1.-q))/q+steering);
+    float far4=(1.-q)*(1.-q);
+    far4*=far4;
+    float shift=near*(1.-q)*(1.-q)+far*far4*far4;
+    float x=((p.x-480.-shift)/q+steering);
     float z=170.*(1./q-1.)+d;
     float a=abs(x);
     float aa=.8/q;
@@ -48,6 +71,11 @@ vec3 road(vec2 uv){
         metal*=1.-.27*(1.-smoothstep(.8,2.5+aa,abs(mod(z,49.)-24.5)));
         base=mix(metal,horizon,smoothstep(218.-aa,218.+aa,edgeX));
     }
+    base*=light;
+    // Headlights take over as the sun goes.
+    float beam=exp(-pow((x-steering*1.92)/(120.+230.*(1.-q)),2.))*smoothstep(1.02,.6,q)*smoothstep(.06,.3,q);
+    base+=night*beam*vec3(.34,.29,.2)*(.7+grain2);
+    base+=streak*vec3(.55,.8,1.);
     return mix(horizon,base,smoothstep(0.,.035,q));
 }
 void main(){
@@ -56,8 +84,8 @@ void main(){
         vec2 uv=vLocal;
         if(vRegion.x==0&&vRegion.y==0) {
             float steer=vEffect.y-.5;
-            uv.x += steer*(.42-uv.y)*.4;
-            uv.y += steer*(uv.x-.5)*.12;
+            uv.x += steer*(.42-uv.y)*.5;
+            uv.y += steer*(uv.x-.5)*.3;
             if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1)))) discard;
         }
         oColor=sampleSprite(uv);

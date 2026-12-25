@@ -1,0 +1,39 @@
+
+// ---- Other drivers, for benchmarks/driftline/run.mjs ----
+
+/// Holds nothing.
+priv fn idle(a: cabinet.Round<Car>) -> u32 { 0 }
+
+/// Sees everything the bot sees, but only steers.
+priv fn dodger(a: cabinet.Round<Car>) -> u32 {
+    let g = a.game
+    let goal = plan(a, 96)
+    let coming = g.x / 16 + (g.vx + push(turn(a.seed, a.distance), g.speed)) * 5 / 16
+    if coming < goal - 12 { RIGHT } else if coming > goal + 12 { LEFT } else { 0 }
+}
+
+/// Passes as close as it dares, waits in the slipstream, holds long drifts and burns every boost.
+priv fn daring(a: cabinet.Round<Car>) -> u32 {
+    let g = a.game
+    let goal = plan(a, 24)
+    // Tuck in behind the next car while there is time to pull out, unless something hides behind it.
+    let first: u32 = 0
+    for index in g.next..CARS {
+        let .Some(r) = rival(a.seed, index) else { continue }
+        if r.meet <= a.distance { continue }
+        if first != 0 {
+            if r.meet < first + 700 { goal = plan(a, 24) }
+            break
+        }
+        first = r.meet
+        if r.meet > a.distance + 1000 || r.from != r.to || r.kind == Kind.Works || turn(a.seed, a.distance) != 0 { break }
+        if span(a.distance, r.meet, g.speed) > r.reach() + 100 { goal = r.to }
+    }
+    let keys = hands(a, goal, 230)
+    let close: u32 = 0
+    for index in g.next..std.num.min(g.next + 6, CARS) {
+        if rival(a.seed, index) is .Some(r) { if r.meet > a.distance && r.meet < a.distance + 1500 { close += 1 } }
+    }
+    if close < 2 && (g.burning || g.boost > 300) { keys |= BOOST }
+    keys
+}
