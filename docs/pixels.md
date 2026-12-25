@@ -1,6 +1,6 @@
 # Make a pixel game
 
-[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history.
+[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
 ## Change one shot
 
@@ -181,7 +181,7 @@ The host owns the storage and keeps it alive for the entire call. State, history
 
 ## Test a signed update locally
 
-This opt-in workflow installs complete builds on the developer's computer. It works with either sample. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
+This opt-in workflow installs complete builds on the developer's computer. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
 
 ```sh
 npm install --prefix .rend/qa playwright

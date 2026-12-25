@@ -86,7 +86,7 @@ The [Targets example](docs/playtesting.md) has two overlapping controls. A press
 | [Wispwake](docs/preview.md) | Run `./rend dev --targets web` and reload a shader while playing. Install a [signed game update](docs/milestone-5.md) and recover from a bad one. |
 | [Quiver](examples/quiver/src) | Hold Space to draw the bow and release to shoot. Try the [recording and fork test](tests/pixels/quiver.mjs). |
 | [Riftfall](docs/milestone-10.md) | Fight through five rooms, fork a card choice, replay a death and take over. |
-| [Siege](docs/milestone-9.md) | Run `./rend siege --grand playtest --agent` for 100,000 fighters or [compare orders from Python](docs/batch.md). [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need Fractara source artwork for graphics. |
+| [Emberfall](docs/milestone-9.md) | Run `./rend playtest emberfall --policy defend --seed 1234` or [compare orders from Python](docs/batch.md). The original game, [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need local Fractara artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |
 
 Platform coverage varies by game. The [delivery guide](docs/delivery.md) separates compiled exports, tested devices and planned targets.

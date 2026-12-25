@@ -8,12 +8,12 @@ For the larger encounter, see [Emberfall Legions](legions.md). Run `./rend siege
 
 ## Play
 
-On an Apple silicon Mac with the [Rend toolchain](preview.md#set-up-a-workstation) and a local Fractara checkout, run the following commands from Rend. The first opens both windows. The others open one player at a time.
+The [game](../examples/emberfall/) uses Rend’s [pixel game interface](pixels.md). To play on an Apple silicon Mac or in a browser, set up the [toolchain](preview.md#set-up-a-workstation) and an authorized local Fractara checkout for the artwork. Run the following from Rend.
 
 ```sh
-./rend siege
-./rend siege native
-./rend siege web
+./rend run emberfall --seed 1234
+./rend run emberfall --seed 1234 --target web
+./rend dev emberfall --seed 1234 --target both
 ```
 
 Press **A** on the opening screen to watch the agent or **Space** to command the defense yourself. Use **1**, **2** or **3** and click the field. You can also tap the ability and the target. The ring shows which fighters will be in range.
@@ -31,19 +31,35 @@ Try casting Frost and then Firestorm on the same group. Watch for skitterers tha
 - **Z** returns to five seconds earlier and pauses, even after a victory or a breach. The agent stops and later orders are discarded. Press **Space** to try a different defense.
 - **F** toggles extra poses on fast displays. At most one halfway pose is drawn between ticks. Blood predicts the next tick on a copy and interpolates the positions of fighters alive in both. Commands and attack timing stay at 60 Hz.
 
+## Compare two defenses without artwork
+
+The public playtest and replay commands work without a display or Fractara checkout. On seed 1234 the commander holds the gate with 936 HP. At input 600, press A to turn the commander off and leave the guards to fight on their own. The gate survives with just 12 HP.
+
+```sh
+mkdir -p .rend/runs
+run=$(mktemp -d .rend/runs/defense.XXXXXXXX)
+./rend playtest emberfall --seed 1234 --policy defend --save "$run/defend.emb"
+./rend fork emberfall "$run/defend.emb" --at 600 --keys KeyA --policy idle --save "$run/branch.emb"
+./rend replay emberfall "$run/branch.emb"
+./rend playtest emberfall --seed 1234 --policy defend --trials 100 --jobs 4
+```
+
+Each result reports the battle tick, gate HP, kills, losses, casts, phase and two halves of the original case digest. Input numbers start at zero. A pause, rewind or extra cast at the same moment can make the input number differ from the battle tick. With artwork available, add `--target both` to replay in the players or `--frame "$run/branch.png"` to save a picture.
+
 ## Build once and play offline
 
 ```sh
-./rend siege build --target both
+./rend export emberfall --version 1 --targets macos,web
+./rend export check emberfall --version 1 --runs 100
 ```
 
-- **Mac** opens `.rend/siege/Fractara Siege.app`. Build with macOS 15 or later and the Xcode command line tools. The local build is ad hoc signed. It has no distribution signature or notarization.
-- **Web** opens `.rend/siege/Fractara Siege.html`. The single file embeds WebAssembly and compressed art. Open it directly from disk in a current browser. It makes no HTTP requests.
+- **Mac** unpacks from `.rend/exports/emberfall/v1/macos-arm64/Emberfall.zip`. The local build requires Apple silicon, macOS 15 or later and Xcode command line tools. It is ad hoc signed for local use.
+- **Web** opens directly from `.rend/exports/emberfall/v1/web/index.html`. The single file embeds WebAssembly and compressed art.
 - **Agent** needs Node.js 20+, a C compiler with POSIX threads and the pinned Blood compiler. The launcher prepares Blood. The `session` and web builds also need Clang with Wasm support and `wasm-ld`. An agent using only `playtest`, `search` and `replay` needs no graphics, browser, Wasm or Fractara assets.
 
 The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. It uses npm to install the locked image and font dependencies under `tools/art` if needed. Only the terrain and the code to pack the art are here. The [packer](../examples/siege/art.mjs) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
 
-Normal launches reuse a matching build. An explicit `build` forces a fresh compile. Use `--target native`, `web`, `agent` or `session` for one target. Rebuild and reopen Emberfall after a source edit. The [hot-reload preview](preview.md) has a separate host.
+The original shortcuts `./rend siege`, `./rend siege native` and `./rend siege web` open the same players with seed 1234 by default. `./rend siege build --target both` prints the cached player paths. Use `./rend dev emberfall` to preview edits. Press **V** during play to save a recording.
 
 ## Compare decisions
 
@@ -65,6 +81,8 @@ The search includes a separate no-cast baseline. It ranks more gate health first
 Try [the original winning case](../examples/siege/cases/hold.json), [the breach](../examples/siege/cases/breach.json) or [the perfect defense](../examples/siege/cases/perfect.json) without generating new files. In the last case, an external agent changed four of the built-in controller's 26 orders. The first change moves Frost to the lower approach 30 seconds into the battle. The gate takes no damage.
 
 ```sh
+./rend siege convert examples/siege/cases/perfect.json --save perfect.emb
+./rend replay emberfall perfect.emb
 ./rend siege watch examples/siege/cases/perfect.json --target web
 ./rend siege replay examples/siege/cases/breach.json
 ```
@@ -117,13 +135,13 @@ A name has 1–32 letters, digits, underscores or hyphens. A request can contain
 ## Where the work happens
 
 - [Battle rules](../examples/siege/src/battle.blood) use fixed-point positions. Each tick builds rows of nearby fighters. Agents and players run the same combat and cooldown rules.
-- [Commands and the built-in agent](../examples/siege/src/control.blood) own every accepted cast. The agent examines the field up to four times a second. A [recording](../examples/siege/src/watch.blood) stores decisions. [Eleven checkpoints](../examples/siege/src/history.blood) accelerate visual rewinds. A slot can be used only when the seed and earlier orders agree.
-- [Drawing](../examples/siege/src/armies.blood) orders fighters by screen row and paints through [Rend's Blood pixel operations](../engine/src/paint.blood). The [Mac host](../platform/native/macos/siege.m) presents shared surfaces through AppKit. The [browser](../platform/web/siege.mjs) presents the portable game through a 2D canvas. Both hosts stop requesting frames when settled.
-- [Search](../tools/siege/search.mjs) generates scripts and ranks the native [worker results](../tools/siege/play.c). An [interactive session](../tools/siege/session.mjs) runs the same Blood module used by the browser, without loading art or creating a display.
+- [Commands and the built-in agent](../examples/siege/src/control.blood) own every accepted cast. [Eleven checkpoints](../examples/siege/src/history.blood) accelerate rewinds. The [game](../examples/emberfall/src/emberfall.blood) maps key presses, clicks and recorded orders into these same commands. The [case importer](../tools/siege/recording.mjs) checks the original checksum, replays the converted tape and verifies the final score and digest.
+- [Drawing](../examples/siege/src/armies.blood) orders fighters by screen row and paints through [Rend’s pixel operations](../engine/src/paint.blood). The [Mac](../platform/native/macos/pixels.m) and [web](../platform/web/pixels.mjs) players receive the same field. The [asset recipe](../examples/emberfall/assets/pack.json) selects the shared field packer.
+- [Search](../tools/siege/search.mjs) generates scripts and ranks [native results](../tools/siege/play.c). The [interactive session](../tools/siege/session.mjs) uses Wasm. Both call the same [Blood world entry point](../tools/siege/lab/src/main.blood) and read [observations](../examples/siege/src/rollout.blood). Neither needs artwork.
 
 ## Original measurements
 
-The table records the original milestone before art compression and surface reuse. [Current measurements and the comparison](legions.md#measurements) cover both battles.
+The table records the original milestone before art compression, surface reuse and the move to the public pixel players. See [Legions](legions.md#measurements) for the earlier comparison with the larger battle.
 
 These are local results for revision `675cbcf` on an Apple M5 Pro running macOS 26.7.2. The field is 1,536 × 864. All three players used seed 1234.
 
@@ -160,8 +178,8 @@ Use `--live` for a shorter display check on a Mac with a visible desktop. Adding
 | `summary.json` | Revision, file hashes, bytes, gate outcomes, warm interactive latencies, browser versions, frame hashes and peak process footprint. |
 | `search.json`, `winner.json` | Wall time from the CLI call through verification and saving, worker time, actual simulated ticks and the winning case. |
 | `session.json`, `agent.json`, `coach.json` | One external agent fork, the built-in defense and the Python agent's saved solution. The last runs in headless and full checks. Pass any case to `./rend siege watch`. |
-| `native/`, `chromium/`, `webkit/` | State and pixel captures. Browser folders include real canvas PNGs. Native captures normalize the Mac surface to RGBA. |
+| `emberfall/` | Public tapes, Mac surface captures, browser comparisons, memory measurements and takeover recordings. |
 
-The display test compares a hand-played opening and a saved five-second script at ticks 0, 60 and 300. The smooth replay also checks 60.5 for changed pixels and unchanged state. A full run compares the agent defense at 0, 600, 1,800 and 3,600, then rewinds from the result and plays a different future. It verifies all 1,000 fighters start alive at distinct positions.
+The [display test](../tests/siege/emberfall.mjs) replays 300 inputs in the shared Mac player, Chromium and WebKit. With `--full` it plays the entire defense and the undefended breach. It compares sampled pictures and recordings, then takes over from a replay through player input. The browsers use a controlled clock. The Mac reports submissions and process footprint. Neither measures physical panel refresh.
 
-The Mac proof build uses the regular renderer and an instrumented display loop with one submission per scheduled frame. The [current checks](../tests/siege/check.mjs) require a process peak below 48 MiB and a settled result screen below 24 MiB. For the original siege the shipped executable must stay under 512 KiB, the packed field under 1.5 MiB and the complete signed app under 1.75 MiB. The browser parity passes control the clock. Separate normally paced browser pages count canvas submissions and idle refresh callbacks. Neither a submitted frame nor a callback proves the panel displayed a frame.
+The Mac process must peak below 48 MiB and rest below 24 MiB on the result screen. The executable must stay under 512 KiB, the packed field under 1.5 MiB and both the installed app and offline page under 1.75 MiB.

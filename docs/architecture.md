@@ -4,7 +4,7 @@
 
 Add an enemy or change an input rule in the game’s Blood sources. Run a seeded playtest, inspect the result and take over a recording in a player. These operations share the same game rules.
 
-[Riftfall](milestone-10.md) and [Quiver](../examples/quiver) use the [pixel game interface](pixels.md). The [session](../engine/src/pixels.blood) runs game callbacks and reports which inputs to record, what to display, and whether a save is allowed. The [clock](../engine/src/pacing.blood) turns display refreshes into fixed steps. The [Mac](../platform/native/macos/pixels.m) and [web](../platform/web/pixels.mjs) players present a surface without reading a game’s state. The [headless worker](../tools/pixels/worker/src/run.blood) reuses a world for each successive seed and skips drawing.
+[Emberfall](milestone-9.md), [Riftfall](milestone-10.md) and [Quiver](../examples/quiver) use the [pixel game interface](pixels.md). The [session](../engine/src/pixels.blood) runs game callbacks and reports which inputs to record, what to display, and whether a save is allowed. The [clock](../engine/src/pacing.blood) turns display refreshes into fixed steps. The [Mac](../platform/native/macos/pixels.m) and [web](../platform/web/pixels.mjs) players present a surface without reading a game’s state. The [headless worker](../tools/pixels/worker/src/run.blood) reuses a world for each successive seed and skips drawing.
 
 The smaller [Targets sample](../examples/targets/src/world.blood) tests input routing. The [interaction core](../engine/src/interaction.blood) tracks what the player saw, the game owns state and commands, and the [driver](playtesting.md) owns time, inputs and history. The [portable check](milestone-1.md) calls the same game through a bounded buffer.
 
