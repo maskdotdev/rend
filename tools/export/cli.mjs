@@ -93,8 +93,9 @@ function options() {
   const check = positionals[0] === "check"
   if (check) positionals.shift()
   if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
-  if (check && ["target", "targets", "arch", "player"].some(key => values[key] !== undefined)) {
-    throw Error("export check reads every target and player in the game’s version folder")
+  if (check) {
+    const flag = ["target", "targets", "arch", "player"].find(key => values[key] !== undefined)
+    if (flag) throw Error(`Remove --${flag}. export check reads every target and player in the game’s version folder`)
   }
   if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
   if (positionals.length !== 1) throw Error("Choose one game. Try ./rend export sunskip")
