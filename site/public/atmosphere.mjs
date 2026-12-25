@@ -62,3 +62,13 @@ $("commandSiege").onclick = () => {
 }
 
 import "./guide.mjs"
+
+// Reveal each section marker once. No animation hides the section itself.
+const marks = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue
+    target.classList.add("in-view")
+    marks.unobserve(target)
+  }
+})
+for (const tag of document.querySelectorAll(".tag:has(.slashes)")) marks.observe(tag)

@@ -73,19 +73,43 @@ nav a:hover,
 .github:hover {
   color: var(--ruby);
 }
-::view-transition-old(root) {
-  animation: none;
-}
+/* The same angled cut marks a theme change, a replay fork and a new chapter. */
+::view-transition-old(root),
 ::view-transition-new(root) {
-  animation: reveal 0.59s cubic-bezier(0.65, 0, 0.26, 1) both;
+  animation: none;
   mix-blend-mode: normal;
 }
-@keyframes reveal {
-  from {
-    clip-path: circle(0% at 94% 3%);
+@keyframes rend-across {
+  from { clip-path: polygon(125% 0, 126% 0, 100% 100%, 100% 100%); }
+  to { clip-path: polygon(0 0, 126% 0, 100% 100%, -25% 100%); }
+}
+@keyframes cut-mark {
+  0% { clip-path: inset(0 100% 0 0); transform: translateX(-7px) skew(-24deg); }
+  100% { clip-path: inset(0); transform: skew(-24deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-new(root) {
+    animation: rend-across .48s cubic-bezier(.72,0,.24,1) both;
   }
-  to {
-    clip-path: circle(145% at 94% 3%);
+  #forks:not([hidden]) > * {
+    animation: rend-across .29s cubic-bezier(.24,.76,.2,1) both;
+  }
+  #forks > :nth-child(3n+2) { animation-delay: 45ms; }
+  #forks > :nth-child(3n+1) { animation-delay: 90ms; }
+  .tag.in-view .slashes { animation: cut-mark .4s cubic-bezier(.16,.76,.28,1) both; }
+  #home svg path {
+    transition: translate .26s cubic-bezier(.2,.75,.3,1);
+  }
+  #home:is(:hover,:focus-visible) svg path:first-of-type { translate: -6px 0; }
+  #home:is(:hover,:focus-visible) svg path:nth-of-type(2) { translate: 3px 0; }
+  #home:is(:hover,:focus-visible) svg path:nth-of-type(3) { translate: 6px 0; }
+  #home:is(:hover,:focus-visible) svg path:nth-of-type(4) { translate: 9px 0; }
+}
+@media (min-width: 851px) {
+  nav a[aria-current]::before {
+    transform: skew(-24deg);
+    height: 3px;
+    background: linear-gradient(90deg, var(--ruby) calc(100% - 10px), transparent 0 calc(100% - 8px), var(--ruby) 0 calc(100% - 5px), transparent 0 calc(100% - 3px), var(--ruby) 0);
   }
 }
 #play {
