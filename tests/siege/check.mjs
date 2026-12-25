@@ -14,6 +14,7 @@ import { checkTactics } from "./tactics.mjs"
 import { checkDrill } from "./drill.mjs"
 import { checkShowcase } from "./showcase.mjs"
 import { checkSite } from "./site.mjs"
+import { checkEmberfall } from "./emberfall.mjs"
 import { checkCodec, checkField } from "./art.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 import { checkBands, checkGrand, requireCadence } from "./grand.mjs"
@@ -40,7 +41,8 @@ console.log("Receipts in " + folder)
 const record = (name, data) => writeFileSync(join(folder, name + ".json"), JSON.stringify(data, null, 2) + "\n")
 const cli = (...args) => JSON.parse(execFileSync("./rend", ["siege", ...(legion ? ["--" + layout.folder] : []), ...args], { encoding: "utf8" }))
 let art, codec
-const files = await build(values.live ? "both" : "session", {
+const files = await build(values.live && legion ? "both" : "session", {
+  viewer: true,
   proof: values.live, legion,
   inspect(sheet, packed) {
     art = checkField(sheet, packed, legion, (field, reference) => { codec = { field, reference } })
@@ -57,7 +59,8 @@ if (!values.live || values.full) {
   if (values.full) run("python3", ["-B", "tests/siege/batch.py", String(layout.count), files.agent])
   if (!legion) {
     run(process.execPath, ["tests/siege-agent.mjs", files.agent])
-    run(process.execPath, ["tests/siege/session.mjs", wasm, files.agent])
+    run(process.execPath, ["--test", "tests/siege/recording.mjs"])
+    run(process.execPath, ["tests/siege/session.mjs", (await build("session")).wasm, files.agent])
   }
 }
 
@@ -246,7 +249,9 @@ function macRunner() {
     { env: { ...process.env, ...environment }, stdio: ["ignore", 2, 2] })
 }
 
-if (values.live && values.grand) {
+if (!legion) {
+  summary.emberfall = await checkEmberfall({ full: values.full, live: values.live, folder, agent, idle })
+} else if (values.live && values.grand) {
   await checkGrand({ values, files, folder, summary, art, cli, prove: macRunner() })
   if (values.full) {
     summary.tactics = await checkTactics(folder)
@@ -261,7 +266,7 @@ if (values.live && values.grand) {
   const mac = JSON.parse(readFileSync(join(dir, "proof.json")))
   assert.equal(mac.ticks, 300)
   assert.equal(mac.frames_committed, 301)
-  assert.deepEqual(mac.captured_ticks, legion ? [0, 60, 120, 240, 300] : [0, 60, 300])
+  assert.deepEqual(mac.captured_ticks, [0, 60, 120, 240, 300])
   const frames = macFrames(dir, mac.captured_ticks)
   const exe = join(files.native, "Contents/MacOS/FractaraSiege")
   const field = join(files.native, "Contents/Resources/field.rpk")
@@ -271,7 +276,7 @@ if (values.live && values.grand) {
   const bundle = readdirSync(files.native, { recursive: true, withFileTypes: true })
     .filter(entry => entry.isFile())
     .reduce((size, entry) => size + statSync(join(entry.parentPath, entry.name)).size, 0)
-  const budget = (legion ? 1.5 : 1.75) * 1024 ** 2
+  const budget = 1.5 * 1024 ** 2
   assert.ok(bundle < budget, `Mac bundle is ${bundle} bytes, budget ${budget}`)
   assert.equal(sha(field), sha(join(out, "field.rpk")))
   checkMac(mac)

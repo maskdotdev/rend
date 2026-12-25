@@ -35,7 +35,7 @@
   "controls": {
     "primary": 512,
     "blur": 32,
-    "confirm": 8
+    "confirm": 128
   },
   "art": true,
   "icon": true,
