@@ -125,9 +125,9 @@ static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, doubl
             usage.ri_phys_footprint, usage.ri_lifetime_max_phys_footprint, shot);
     if (done) {
         qa_finished = true;
-        qa_write("final.bin", s, sizeof state);
+        qa_write("final.bin", s, sizeof run);
         size_t bytes;
-        const void *encoded = tape_bytes(&recording, s, &bytes);
+        const void *encoded = tape_bytes(&recording, run, &bytes);
         qa_write("native.rfr", encoded, bytes);
         if (fclose(times) || fclose(record)) exit(2);
         if (qa_load) [preferences removePersistentDomainForName:suite];

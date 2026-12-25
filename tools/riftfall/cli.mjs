@@ -16,7 +16,7 @@ const usage = `Fractara · Riftfall
   ./rend riftfall demo --save GAME.html            Export a playable offline demo
   ./rend riftfall build [--target both] [--out DIR]
   ./rend riftfall playtest [--seed N] [--policy scout] [--trials N] [--jobs N] [--ticks N] [--save FILE]
-  ./rend riftfall replay FILE [--target headless|native|web|both] [--save GAME.html]
+  ./rend riftfall replay FILE [--rematch] [--target headless|native|web|both] [--save GAME.html]
   ./rend riftfall explore FILE [--draft 1] [--policy scout] [--save BEST.rfr]
   ./rend riftfall fork FILE --draft 1 --card 2 [--policy kite] [--save BRANCH.rfr]
 
@@ -26,6 +26,7 @@ fullscreen and V saves a replay. A seeded launch leaves your profile alone.
 Policies include idle, scout, rush, kite, duelist (counters), breach (1,000 enemies) and eclipse
 (a disposable profile with the shadow challenge unlocked). A single playtest
 can save an input tape. Replay verifies every tape before opening a window.
+Use --rematch on a loss to open Last Light. 1 replays, 2 rewinds and 3 tries the last dodge.
 Explore plays every card path from a draft, up to 81 futures for a single run.`
 
 const flags = Object.fromEntries(["seed", "target", "out", "trials", "jobs", "policy", "ticks", "save",
@@ -68,7 +69,7 @@ async function build(target, destination) {
 async function start(target, { seed, demo, replay } = {}) {
   const app = target !== "web" && await native()
   if (target !== "native") {
-    let file = await web({ demo, tape: replay?.bytes })
+    let file = await web({ demo, tape: replay?.bytes, rematch: replay?.rematch })
     if (!demo && !replay && seed === undefined) {
       // Keep localStorage on a stable file URL as the source changes.
       const stable = join(out, "Riftfall.html")
@@ -84,7 +85,7 @@ async function start(target, { seed, demo, replay } = {}) {
   }
   if (app) {
     const args = [...(demo ? ["--demo"] : []), ...(seed !== undefined ? ["--seed", String(seed)] : []),
-      ...(replay ? ["--replay", resolve(replay.file)] : [])]
+      ...(replay ? [replay.rematch ? "--rematch" : "--replay", resolve(replay.file)] : [])]
     execFileSync("open", ["-n", app, "--args", ...args])
     console.log(app)
   }
@@ -126,18 +127,18 @@ async function batch({ seed, count, jobs, policy, ticks, save }) {
 
 async function main() {
   const { positionals: args, values: o } = parseArgs({
-    allowPositionals: true, options: { ...flags, help: { type: "boolean", short: "h" } },
+    allowPositionals: true, options: { ...flags, rematch: { type: "boolean" }, help: { type: "boolean", short: "h" } },
   })
   if (o.help || args[0] === "help") return console.log(usage)
   const command = args[0] ?? (onMac ? "native" : "web")
   const allowed = { native: ["seed"], web: ["seed"], build: ["target", "out"], demo: ["target", "seed", "save"],
-    playtest: ["seed", "trials", "jobs", "ticks", "policy", "save"], replay: ["target", "save"],
+    playtest: ["seed", "trials", "jobs", "ticks", "policy", "save"], replay: ["target", "save", "rematch"],
     explore: ["draft", "save", "ticks", "policy"], fork: ["draft", "card", "save", "ticks", "policy"] }
   if (!Object.hasOwn(allowed, command)) throw Error("Unknown command. Try ./rend riftfall --help")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error("Unexpected --" + name)
   const needsFile = ["replay", "fork", "explore"].includes(command)
   if (args.length !== (needsFile ? 2 : 1) && args.length !== 0) throw Error("Check the arguments with ./rend riftfall --help")
-  const target = o.target ?? (command === "replay" ? "headless" : command === "build" && onMac ? "both" : onMac ? "native" : "web")
+  const target = o.target ?? (command === "replay" && !o.rematch ? "headless" : command === "build" && onMac ? "both" : onMac ? "native" : "web")
   if (!["web", "native", "both"].includes(target) && !(command === "replay" && target === "headless")) throw Error("Invalid --target")
   const seed = o.seed === undefined ? undefined : number(o.seed, "seed", 0)
   if (command === "build") return build(target, o.out)
@@ -180,10 +181,12 @@ async function main() {
     if (!prefix || prefix.hash !== summary.drafts[fork - 1]?.hash) throw Error("The prefix changed.")
     return report({ ...summary, parent: verified.hash, prefix, card, saved: o.save && write(o.save, branch) })
   }
+  if (o.rematch && verified.mode !== "loss") throw Error("Last Light requires a replay that ends in defeat.")
+  if (o.rematch && o.target === "headless") throw Error("Choose web or native for interactive practice.")
   if (o.save && o.target) throw Error("Use --save alone to export a playable HTML replay.")
-  if (o.save) verified.saved = write(o.save, readFileSync(await web({ tape: original })))
+  if (o.save) verified.saved = write(o.save, readFileSync(await web({ tape: original, rematch: o.rematch })))
   report({ ...verified, verified: true })
-  if (target !== "headless") await start(target, { replay: { file, bytes: original } })
+  if (target !== "headless" && !o.save) await start(target, { replay: { file, bytes: original, rematch: o.rematch } })
 }
 
 main().catch(error => { console.error("riftfall: " + error.message); process.exitCode = 1 })

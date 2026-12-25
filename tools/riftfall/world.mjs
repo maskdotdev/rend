@@ -23,7 +23,7 @@ export function summary(s) {
 }
 
 const words = 16384, pixels = 960 * 540
-export async function machine(visual = false) {
+export async function machine(visual = false, interactive = false) {
   const files = await Promise.all([wasm(), visual && artwork()])
   const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(files[0]), {})
   game.__wasm_call_ctors()
@@ -36,9 +36,14 @@ export async function machine(visual = false) {
   }
   const current = alloc(words)
   const [before, art, wall, screen] = visual ? [words, count, pixels, pixels].map(alloc) : []
+  const journalWords = interactive ? game.rf_log_words() : 0
+  const log = interactive ? alloc(journalWords) : 0
   const memory = game.memory.buffer
   const s = new Uint32Array(memory, current, words)
   const previous = visual && new Uint32Array(memory, before, words)
+  const journal = interactive && new Uint32Array(memory, log, journalWords)
+  const fork = interactive && journal.subarray(words, 2 * words)
+  let visible = s
   if (visual) new Uint8Array(memory, art, raw.length).set(raw)
   let cached = -1
   function check(name, ...args) {
@@ -47,13 +52,24 @@ export async function machine(visual = false) {
   if (visual) check("rf_prepare", art, count, wall, pixels)
   return {
     s, bytes: memory.byteLength,
+    get visible() { return visible },
+    get practicing() { return visible !== s },
     reset(seed, profile = 0) {
       check("rf_reset", seed, profile, current, words)
       if (visual) previous.set(s)
+      if (interactive) journal.fill(0)
+      visible = s
     },
-    tick(keys, x = 0, y = 0) {
-      if (visual) previous.set(s)
-      check("rf_tick", keys, x, y, current, words)
+    tick(keys, x = 0, y = 0, allow = true) {
+      if (visual) previous.set(visible)
+      if (!interactive) {
+        check("rf_tick", keys, x, y, current, words)
+        return 1
+      }
+      const status = game.rf_live(keys, x, y, Number(allow), current, words, log, journalWords)
+      if (status < 1 || status > 3 || memory !== game.memory.buffer) throw Error("Wasm refused rf_live")
+      visible = status === 2 ? fork : s
+      return status
     },
     agent: policy => game.rf_agent(current, words, policy),
     profile: () => game.rf_profile(current, words) >>> 0,
@@ -61,10 +77,11 @@ export async function machine(visual = false) {
     // art and 32-bit color path as the two players, including Mac's channel swap.
     draw(alpha = 256, bgra = false) {
       if (!visual) throw Error("This machine has no display.")
-      const room = game.rf_room(current, words)
+      const room = game.rf_room(visible.byteOffset, words)
       if (room !== cached) check("rf_wall", room, art, count, wall, pixels)
       cached = room
-      check("rf_draw", current, words, before, words, art, count, wall, pixels, alpha, screen, pixels)
+      check("rf_screen", visible.byteOffset, words, before, words, art, count, wall, pixels, alpha,
+        log, journalWords, screen, pixels)
       if (bgra) check("rf_swap", screen, pixels)
       return Buffer.from(memory, screen, pixels * 4)
     },

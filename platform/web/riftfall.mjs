@@ -63,6 +63,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV"]);
 
 let context, game, artWords;
 let stateAt, previousAt, artAt, wallAt, pixelsAt;
+let runAt, journalAt, journalWords, run, fork;
 let buffer, state, previous, picture; // the game's memory and our views of it
 
 function allocate(words) {
@@ -75,7 +76,9 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
-  state = new Uint32Array(buffer, stateAt, WORDS);
+  run = new Uint32Array(buffer, runAt, WORDS);
+  fork = new Uint32Array(buffer, journalAt + WORDS * 4, WORDS);
+  state = stateAt === runAt ? run : fork;
   previous = new Uint32Array(buffer, previousAt, WORDS);
   picture = new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
@@ -127,7 +130,7 @@ let saved = load();
 
 function save() {
   if (demo || watch) return;
-  const profile = ask("rf_profile", stateAt, WORDS);
+  const profile = ask("rf_profile", runAt, WORDS);
   if (profile === saved) return;
   saved = profile;
   if (persistent) try { localStorage.setItem(SAVE, String(profile)); } catch { /* play on without a save */ }
@@ -314,6 +317,9 @@ let dirty = true, unseen = 0, shownAlpha = 256, shownWall = -1, loadedWall = fal
 let frames = 0, ticks = 0, workMs = 0, wholeAtTick = -1;
 
 function restart(profile) {
+  stateAt = runAt;
+  state = run;
+  new Uint32Array(buffer, journalAt, journalWords).fill(0);
   call("rf_reset", seed, profile, stateAt, WORDS);
   previous.set(state);
   played = sent = 0;
@@ -337,7 +343,7 @@ function download() {
     return;
   }
   if (!capture?.length) return;
-  const blob = new Blob([capture.encode(state)], { type: "application/octet-stream" });
+  const blob = new Blob([capture.encode(run)], { type: "application/octet-stream" });
   const link = document.createElement("a");
   link.download = "Riftfall-" + seed + "-" + capture.length + ".rfr";
   link.href = URL.createObjectURL(blob);
@@ -361,15 +367,20 @@ function step(delay) {
     x = px;
     y = py;
   }
-  call("rf_tick", keys, x, y, stateAt, WORDS);
-  if (!exhausted) exhausted = !capture.append(keys, x, y);
+  const result = ask("rf_live", keys, x, y, Number(!watch && !demo), runAt, WORDS, journalAt, journalWords);
+  if (result < 1 || result > 3) throw Error("The game refused an input.");
+  // Only a real tick advances the recording and profile. A practice world
+  // is disposable even when the player wins the entire run there.
+  state = result === 2 ? fork : run;
+  stateAt = state.byteOffset;
+  if (result === 1 && !exhausted) exhausted = !capture.append(keys, x, y);
   if (watch && played === watch.length) {
     if (worldHash(state) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
   }
   ticks++;
   if (volume && state[MUTE] !== previous[MUTE]) volume.gain.value = state[MUTE] ? 0 : 0.6;
-  play(state[CUES], delay);
+  if (result !== 3) play(state[CUES], delay);
   const moved = state[MODE] !== previous[MODE];
   if (moved) release();
   if (moved || keys !== 0) dirty = true;
@@ -382,7 +393,8 @@ function draw(alpha) {
     loadedWall = true;
   }
   shownWall = wall;
-  call("rf_draw", stateAt, WORDS, previousAt, WORDS, artAt, artWords, wallAt, PIXELS, alpha, pixelsAt, PIXELS);
+  call("rf_screen", stateAt, WORDS, previousAt, WORDS, artAt, artWords, wallAt, PIXELS, alpha,
+    journalAt, journalWords, pixelsAt, PIXELS);
   context.putImageData(picture, 0, 0);
   shownAlpha = alpha;
   unseen = 0;
@@ -502,7 +514,10 @@ async function start() {
   game = (await WebAssembly.instantiate(code, {})).instance.exports;
   game.__wasm_call_ctors();
   artWords = art.length / 4;
-  [stateAt, previousAt, artAt, wallAt, pixelsAt] = [WORDS, WORDS, artWords, PIXELS, PIXELS].map(allocate);
+  journalWords = game.rf_log_words();
+  [runAt, previousAt, artAt, wallAt, pixelsAt, journalAt] =
+    [WORDS, WORDS, artWords, PIXELS, PIXELS, journalWords].map(allocate);
+  stateAt = runAt;
   look();
   new Uint8Array(buffer, artAt, art.length).set(art);
   call("rf_prepare", artAt, artWords, wallAt, PIXELS);
@@ -512,13 +527,18 @@ async function start() {
     demo = false;
   }
   restart(watch ? watch.profile : demo ? 0 : saved);
+  if ("@REMATCH@" === "1") {
+    // Reproduce the loss including its input journal, before the first frame.
+    while (watch) step(0);
+    if (state[MODE] !== LOSS) throw Error("Last Light requires a defeat.");
+  }
   draw(256);
   attach();
   if (testing) {
     window.riftfall = Object.freeze({
       snapshot: () => state.slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
-        watching: !!watch, played, mode: state[MODE], combat: state[TIME], room: state[ROOM] }),
+        practicing: state === fork, recorded: capture.length, watching: !!watch, played, mode: state[MODE], combat: state[TIME], room: state[ROOM] }),
     });
   }
   raf = requestAnimationFrame(frame);

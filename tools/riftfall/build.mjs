@@ -116,11 +116,11 @@ function minifyHost(dir, source) {
   return script
 }
 
-export async function web({ demo = false, tape = null } = {}) {
+export async function web({ demo = false, tape = null, rematch = false } = {}) {
   const [module, art] = await Promise.all([wasm(), artwork()])
   const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs", "platform/web/rift-tape.mjs",
     "platform/web/unpack.mjs", "tools/lib/embed.mjs"]
-  const key = () => digest(sources, module + art + demo + (tape ? pack(tape) : ""))
+  const key = () => digest(sources, module + art + demo + rematch + (tape ? pack(tape) : ""))
   const dir = await cached("web", key, dir => {
     const [template, host, replay, unpacker] = sources.map(source)
     const code = deflateSync(read(module), { level: 9 })
@@ -128,7 +128,7 @@ export async function web({ demo = false, tape = null } = {}) {
     const helpers = (replay + "\n" + unpacker).replace(/^export /gm, "")
     const inline = helpers + "\n" + host.replace("@DEMO@", String(Number(demo)))
       .replace("@TAPE@", tape ? pack(tape) : "").replace("@CODE@", code.length)
-      .replace("@LENGTH@", payload.length)
+      .replace("@LENGTH@", payload.length).replace("@REMATCH@", String(Number(rematch)))
     // The payload is raw script text, never part of the executable JavaScript.
     // Do both substitutions in a single pass so no input can be interpreted as a token.
     const script = minifyHost(dir, inline)

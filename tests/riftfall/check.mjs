@@ -9,6 +9,7 @@ import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.m
 import { browsers } from "./browser.mjs"
 import { contracts } from "./contracts.mjs"
 import { checkEmbedding } from "./embed.mjs"
+import { checkLastLight } from "./last-light.mjs"
 import { macSessions } from "./native.mjs"
 import { uncapped } from "./uncapped.mjs"
 
@@ -163,6 +164,7 @@ async function main() {
   const run = (...args) => execFileSync("./rend", args.map(String), { encoding: "utf8" })
   execFileSync("./rend", ["blood", "test", "riftfall", "--format=compact"], { stdio: "inherit" })
   checkEmbedding()
+  await checkLastLight()
   const agent = join(dir, "agent")
   mkdirSync(agent)
   report.contracts = await contracts(agent)

@@ -5,6 +5,7 @@ import { createRequire } from "node:module"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { fixture } from "./last-light.mjs"
 import { root, web } from "../../tools/riftfall/build.mjs"
 import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
 
@@ -94,6 +95,83 @@ async function controls(context, file, dir, errors) {
   assert.equal((await advance(2))[0], 3)
   await page.close()
   return { inputs: tape.length, hash: verified.hash }
+}
+
+// Act through the real HTML player. Compare the downloadable tape while the
+// practice victory is still on screen, and test a fresh loss with no recording.
+export async function lastLight(context, game, dir, errors, rematchFile) {
+  const page = await stepper(context, errors)
+  const stats = () => page.evaluate(() => window.riftfall.stats())
+  const step = n => page.evaluate(n => window.advance(n), n)
+  const press = async key => { await page.keyboard.press(key); return step(2) }
+  const shot = name => page.screenshot({ path: join(dir, name + ".png") })
+  const save = async name => {
+    const path = join(dir, name + ".rfr")
+    const download = page.waitForEvent("download", { timeout: 10000 })
+    await page.keyboard.press("KeyV")
+    await (await download).saveAs(path)
+    return readFileSync(path)
+  }
+  const loss = fixture("46-loss")
+  await ready(page, test(rematchFile ?? await web({ tape: loss, rematch: true })))
+  assert.equal((await stats()).played, openTape(loss).length)
+  assert.equal((await step(24))[0], 4)
+  const original = await save("fall")
+  const tape = openTape(original)
+  const result = play(await machine(), { replay: tape })
+  assert.deepEqual([result.mode, result.bank, result.kills], ["loss", 219, 203])
+  await shot("fall")
+  await page.mouse.click(280, 504)
+  assert.equal((await step(1))[0], 1)
+  assert.ok((await stats()).practicing)
+  assert.equal((await step(180))[0], 4)
+  assert.ok((await stats()).practicing)
+  await step(22)
+  await page.touchscreen.tap(476, 500)
+  const start = await step(3)
+  assert.equal(start[1], result.ticks - 180)
+  assert.equal((await step(12))[1], start[1], "rewind didn't wait for a player")
+  assert.ok((await press("KeyD"))[1] > start[1])
+  assert.equal((await press("Digit3"))[1], result.ticks - 6)
+  await shot("last-dodge")
+  for (const k of ["KeyD", "KeyW", "KeyX"]) await page.keyboard.down(k)
+  assert.ok((await step(1))[7] > 0)
+  for (const k of ["KeyD", "KeyW", "KeyX"]) await page.keyboard.up(k)
+  await page.keyboard.down("KeyZ")
+  await step(8)
+  await shot("counter")
+  const win = await step(280)
+  await page.keyboard.up("KeyZ")
+  assert.deepEqual([win[0], win[2], win[5]], [5, 13, 219])
+  assert.ok((await stats()).practicing)
+  assert.equal((await stats()).recorded, tape.length)
+  assert.ok(original.equals(await save("during-victory")), "practice modified the saved run")
+  await shot("practice-victory")
+  await page.mouse.click(480, 341)
+  assert.equal((await step(1))[0], 4)
+  assert.equal((await stats()).practicing, false)
+  assert.equal((await press("KeyR"))[0], 1)
+
+  // A fresh player dies on a different seed. Rewind must use this player's
+  // own history. Watch a piece, take over, retry and leave via focus loss.
+  await ready(page, test(game))
+  await press("Enter")
+  assert.equal((await step(1050))[0], 4)
+  const fresh = await save("fresh")
+  const recent = play(await machine(), { replay: openTape(fresh) })
+  assert.equal(recent.room, 1)
+  assert.equal((await press("Digit1"))[1], recent.ticks - 179)
+  await step(30)
+  assert.ok((await press("KeyX"))[7] > 0)
+  assert.equal((await press("Digit2"))[1], recent.ticks - 180)
+  assert.ok((await stats()).practicing)
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")))
+  await step(1) // First frame after focus loss establishes a new clock origin.
+  await step(3)
+  assert.equal((await stats()).practicing, false)
+  assert.equal((await stats()).mode, 4)
+  await page.close()
+  return { seed: result.seed, original: result.hash, practiceHp: win[2], recorded: tape.length, fresh: recent.hash }
 }
 
 async function replayFile(context, file, tape, dir, errors) {
@@ -322,10 +400,11 @@ export async function browsers(dir, tape, { full = false, names = ["chromium", "
       const profile = await persistence(context, file, folder, errors)
       const input = await devices(context, file, errors)
       const replay = await replayFile(context, playable, tape, folder, errors)
+      const practice = await lastLight(context, file, folder, errors)
       const realtime = await cadence(context, file, errors)
       const demo = full && await showcase(context, await web({ demo: true }), folder, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, profile, input, replay, realtime, demo }
+      result[name] = { version: browser.version(), manual, profile, input, replay, practice, realtime, demo }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }

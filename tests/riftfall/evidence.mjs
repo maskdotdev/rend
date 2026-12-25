@@ -66,19 +66,18 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
   const frames = rows(file("frames.csv"))
   const inputs = read("inputs.bin")
   assert.equal(inputs.length, 12 * frames.at(-1).input)
-  const world = await machine(true)
+  const world = await machine(true, true)
   const tape = new Tape(seed, profile)
   world.reset(seed, profile)
-  const { s } = world
   const shots = [], rooms = new Set()
   let next = 0
   for (const f of frames) {
     while (next < f.input) {
       const pos = next++ * 12
       const input = [0, 4, 8].map(k => inputs.readUInt32LE(pos + k))
-      world.tick(...input)
-      assert.ok(tape.append(...input))
+      if (world.tick(...input) === 1) assert.ok(tape.append(...input))
     }
+    const s = world.visible
     assert.deepEqual([s[0], s[5], s[3]], [f.mode, f.room, f.tick], "Displayed world at input " + f.input)
     if (s[0] === 1) rooms.add(s[39])
     if (!f.shot) continue
@@ -87,8 +86,9 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
     assert.ok(bgra.equals(read(name)), "Mismatch between Wasm and Mac in " + name)
     shots.push({ name, room: s[5] + 1, mode: s[0], hash: createHash("sha256").update(bgra).digest("hex") })
   }
+  const s = world.visible
   assert.ok(Buffer.from(s.buffer, s.byteOffset, s.byteLength).equals(read("final.bin")), "Final world differs")
-  const encoded = tape.encode(s)
+  const encoded = tape.encode(world.s)
   assert.ok(read("native.rfr").equals(encoded), "Mac and JS tape writers disagree")
   if (record) writeFileSync(file("session.rfr"), encoded, { flag: "wx" })
   else assert.ok(read("session.rfr").equals(encoded), "Input file differs from the receipt")

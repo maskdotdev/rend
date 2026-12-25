@@ -54,11 +54,13 @@ static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
 static unsigned surface_count, busy;
 static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
 
-static uint32_t state[STATE_WORDS], previous[STATE_WORDS];
+static uint32_t run[STATE_WORDS], previous[STATE_WORDS];
+static uint32_t *state = run; // Display either the real run or its disposable practice copy.
+static uint32_t *journal, journal_words, sent;
 static uint32_t wall[PIXELS], wall_index = UINT32_MAX;
 static uint32_t *art; // Kept until exit, because audio reads it too.
 static uint32_t art_words, seed, profile;
-static bool persistent = true, demo, fullscreen, closed, dirty, watching;
+static bool persistent = true, demo, fullscreen, closed, dirty, watching, rematch;
 static RiftTape recording, replay;
 static uint32_t played;
 
@@ -187,8 +189,8 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     if (index == surface_count) surface_count++;
     if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
-    must("rf_draw", rf_draw(state, STATE_WORDS, previous, STATE_WORDS, art, art_words, wall, PIXELS,
-                            alpha, pixels, PIXELS));
+    must("rf_screen", rf_screen(state, STATE_WORDS, previous, STATE_WORDS, art, art_words, wall, PIXELS,
+                            alpha, journal, journal_words, pixels, PIXELS));
     must("rf_swap", rf_swap(pixels, PIXELS)); // The Mac displays BGRA.
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
@@ -234,9 +236,12 @@ static void release_inputs(void) {
 }
 
 static void reset_game(void) {
+    state = run;
+    sent = 0;
+    memset(journal, 0, journal_words * sizeof *journal);
     must("rf_reset", rf_reset(seed, profile, state, STATE_WORDS));
     tape_start(&recording, seed, rf_profile(state, STATE_WORDS));
-    memcpy(previous, state, sizeof state);
+    memcpy(previous, state, sizeof previous);
     release_inputs();
     set_pace();
     dirty = true;
@@ -256,7 +261,7 @@ static void take_over(bool home) {
 // running during the panel, so snapshot this exact tape before showing it.
 static void save_replay(void) {
     size_t n;
-    const uint32_t *bytes = tape_bytes(&recording, state, &n);
+    const uint32_t *bytes = tape_bytes(&recording, run, &n);
     if (!bytes) {
         NSAlert *alert = [NSAlert new];
         alert.messageText = @"No replay available";
@@ -281,7 +286,7 @@ static void lose_focus(void) {
 }
 
 static void save_profile(void) {
-    const uint32_t current = rf_profile(state, STATE_WORDS);
+    const uint32_t current = rf_profile(run, STATE_WORDS);
     if (!persistent || current == profile) return;
     profile = current;
     [preferences setInteger:profile forKey:save_key];
@@ -292,9 +297,9 @@ static void tick(void) {
     if (qa_finished || calls >= stop_at) { dirty = true; return; }
     if (qa_controls) qa_events();
 #endif
-    memcpy(previous, state, sizeof state);
+    memcpy(previous, state, sizeof previous);
     // A very quick re-press still needs one release tick to create an edge.
-    const uint32_t again = tapped & state[HELD] & ~KEY_POINT;
+    const uint32_t again = tapped & sent & ~KEY_POINT;
     uint32_t keys = tapped, px = pointer_x, py = pointer_y;
     tapped = 0;
     if (watching) {
@@ -318,15 +323,20 @@ static void tick(void) {
 #ifdef RIFT_QA
     qa_input(state, &keys, &px, &py);
 #endif
-    must("rf_tick", rf_tick(keys, px, py, state, STATE_WORDS));
-    tape_append(&recording, keys, px, py);
+    sent = keys;
+    const uint32_t result = rf_live(keys, px, py, !watching && !demo, run, STATE_WORDS, journal, journal_words);
+    if (!result || result > 3) die(@"The game refused an input.");
+    state = result == 2 ? journal + STATE_WORDS : run;
+    if (result == 1) tape_append(&recording, keys, px, py);
     if (watching && ++played == replay.length) {
         if (tape_hash(state, STATE_WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
         take_over(false);
     }
-    if (state[MUTE] && !previous[MUTE]) rift_audio_play(0);
-    if (state[CUES] && !state[MUTE]) rift_audio_play(state[CUES]);
-    save_profile();
+    if (!rematch) {
+        if (state[MUTE] && !previous[MUTE]) rift_audio_play(0);
+        if (result != 3 && state[CUES] && !state[MUTE]) rift_audio_play(state[CUES]);
+    }
+    if (result == 1) save_profile();
 
     const bool changed = state[MODE] != previous[MODE];
     if (changed) {
@@ -596,6 +606,9 @@ static void load_profile(void) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     @autoreleasepool { load_art(); }
+    journal_words = rf_log_words();
+    journal = calloc(journal_words, sizeof *journal);
+    if (!journal) die(@"Not enough memory for Last Light.");
 #ifdef RIFT_QA
     qa_start();
 #endif
@@ -603,6 +616,11 @@ static void load_profile(void) {
     open_window();
     open_menus();
     reset_game();
+    if (rematch) {
+        while (watching) tick();
+        if (state[MODE] != LOSS) die(@"Last Light requires a defeat.");
+        rematch = false;
+    }
     rift_audio_start(art, art_words);
     const CFTimeInterval now = CACurrentMediaTime();
     refresh(now, now + 1.0 / TICK_RATE); // The window opens on the title, not on black.
@@ -625,6 +643,7 @@ static void load_profile(void) {
     closed = true;
     [display_link invalidate];
     rift_audio_stop();
+    free(journal);
     tape_clear(&recording);
     tape_clear(&replay);
 }
@@ -647,7 +666,8 @@ static void load_profile(void) {
 static bool read_launch(int argc, char **argv) {
     seed = arc4random();
     for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
-        if (!strcmp(argv[i], "--replay")) {
+        if (!strcmp(argv[i], "--replay") || !strcmp(argv[i], "--rematch")) {
+            rematch = !strcmp(argv[i], "--rematch");
             if (++i >= argc || demo || watching) return false;
             @autoreleasepool {
                 NSString *path = [NSString stringWithUTF8String:argv[i]];
@@ -677,7 +697,7 @@ static bool read_launch(int argc, char **argv) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (!read_launch(argc, argv)) {
-            fputs("riftfall: expected a valid --replay file or [--demo] [--seed 0..4294967295]\n", stderr);
+            fputs("riftfall: expected a valid --replay or --rematch file or [--demo] [--seed 0..4294967295]\n", stderr);
             return 2;
         }
         [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];
