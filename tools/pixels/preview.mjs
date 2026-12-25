@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
+import { sources } from "./sources.mjs"
 import { changed } from "../../platform/web/pixel-preview.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -50,7 +51,7 @@ function print(target, revision, error) {
   console.log(`${target.padEnd(6)} ${revision} ${error ? "kept the running game. " + error : "running"}`)
 }
 
-// `tools` supplies readProject and the builders, so a test can preview a project of its own.
+// Tests may supply their own project reader, sources and builders.
 export async function preview(name, { target = "both", seed = randomInt(2 ** 32), port = 0, open = true,
   tools, report = print, ended = () => {} } = {}) {
   tools ??= { ...await import("./build.mjs"), ...await import("../export/project.mjs") }
@@ -59,9 +60,26 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     throw Error("The native preview needs a Mac with Apple silicon. Use --target web.")
   }
 
+  // Watch the same folders that the compiler reads. Update this set even if the new code
+  // fails to compile, so fixing a newly added dependency also triggers a build.
+  const watchers = new Map()
+  function follow(project) {
+    const { packages } = (tools.sources ?? sources)(project)
+    const folders = new Set(packages.map(({ home }) => resolve(root, home)))
+    for (const folder of folders) {
+      if (!watchers.has(folder)) watchers.set(folder, watch(folder, { recursive: true }, rebuild))
+    }
+    for (const [folder, watcher] of watchers) {
+      if (folders.has(folder)) continue
+      watcher.close()
+      watchers.delete(folder)
+    }
+  }
+
   async function build() {
     const project = tools.readProject(name)
-    if (project.renderer !== "pixels") throw Error(`${name} is not a pixels game. Wispwake and Fractara use ./rend dev --game NAME.`)
+    if (project.renderer !== "pixels") throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
+    follow(project)
     const wasm = web ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
     const archive = native ? join(await tools.library(project), "game.a") : null
     const art = project.art ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
@@ -72,9 +90,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     return { project, wasm, archive, art, revision: hash.digest("hex").slice(0, 12) }
   }
 
-  let current = await build()
-  let page, app, stopping, server, url, home
-  const watchers = []
+  let current, page, app, stopping, server, url, home, poll, running
 
   // The page is packed only when a browser asks for it. While the source is broken, a refresh
   // gets the last page that worked.
@@ -155,7 +171,8 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   function close() {
     return stopping ??= (async () => {
-      for (const watcher of watchers) watcher.close()
+      for (const watcher of watchers.values()) watcher.close()
+      clearInterval(poll)
       if (app && app.exitCode === null && app.signalCode === null) {
         const exited = once(app, "exit")
         app.kill()
@@ -168,7 +185,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
         server.closeAllConnections()
       }
       if (home) rmSync(home, { recursive: true, force: true })
-      ended()
+      if (running) ended()
     })()
   }
 
@@ -176,10 +193,11 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   let building = false, edited = false
   async function rebuild() {
     edited = true
-    if (building) return
+    if (building || !running) return
     building = true
     while (edited && !stopping) {
       await sleep(50) // an editor may write several files
+      if (stopping) break
       edited = false
       try {
         const next = await build()
@@ -195,9 +213,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   }
 
   try {
-    for (const source of [current.project.home, "engine"]) {
-      watchers.push(watch(resolve(root, source), { recursive: true }, rebuild))
-    }
+    current = await build()
     if (web) {
       server = createServer((req, res) => route(req, res).catch(error => {
         if (res.headersSent) return res.destroy()
@@ -216,8 +232,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       const parent = join(root, ".rend/pixels")
       mkdirSync(parent, { recursive: true })
       home = mkdtempSync(join(parent, "preview-")) // readable by this user only
-      const poll = setInterval(receive, 200)
-      watchers.push({ close: () => clearInterval(poll) })
+      poll = setInterval(receive, 200)
       app = spawn(join(folder, readdirSync(folder)[0]), ["--seed", String(seed)],
         { env: { ...process.env, REND_PREVIEW: home }, stdio: ["ignore", 2, 2] })
       app.once("error", error => { report("native", revision, error.message); app = null })
@@ -227,12 +242,13 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
         app = null
         if (!web) close()
       })
-      if (current.revision !== revision) deliver(current)
     }
   } catch (error) {
     await close()
     throw error
   }
+  running = true
+  if (edited) rebuild()
   const address = url && `${url}/?seed=${seed}`
   if (address && open) {
     spawn(process.platform === "darwin" ? "open" : "xdg-open", [address], { stdio: "ignore" }).on("error", () => {})

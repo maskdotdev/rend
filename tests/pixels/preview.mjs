@@ -22,7 +22,11 @@ const games = {
     stop: ["src/quiver.blood", ["s[AGE] += 1\n", "if s[AGE] < 90 { s[AGE] += 1 }\n"],
       ["s[CLOCK] += 1\n", "if s[CLOCK] < 90 { s[CLOCK] += 1 }\n"]],
     art: ["src/view.blood", ["EARTH: u32 = 0x1a1433", "EARTH: u32 = 0x2f7a4a"]],
-    rule: ["src/quiver.blood", ["s[DRAW] += 1\n", "s[DRAW] += 3\n"]],
+    // The copy leaves the game out of its workspace and draws at a rate two packages away.
+    packages: { pace: ["tempo.rate()", "tempo"], tempo: ["1"] },
+    wire: [["package.blood", [`Dep { name: "rend" }`, `Dep { name: "rend" }, Dep { name: "pace" }`]],
+      ["src/quiver.blood", ["s[DRAW] += 1\n", "s[DRAW] += pace.rate()\n"]]],
+    rule: ["../tempo/src/tempo.blood", ["return 1\n", "return 3\n"]],
     held: { key: "Space", clock: 11, word: 3, rates: [1, 3] }, // the string draws three times as fast
     refused: {
       "a rule that traps": [/rend_advance|unreachable|zero/, "src/quiver.blood",
@@ -171,7 +175,19 @@ async function play(name, browser) {
     for (const path of ["rend", "package.lock", "engine", "platform", "tools", join("examples", name)]) {
       cpSync(join(root, path), join(copy, path), { recursive: true })
     }
-    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/${name}"] }\n`)
+    const packages = Object.entries(game.packages ?? {})
+    for (const [dependency, [value, ...deps]] of packages) {
+      const folder = join(copy, "examples", dependency)
+      mkdirSync(join(folder, "src"), { recursive: true })
+      writeFileSync(join(folder, "package.blood"), `Package { name: "${dependency}", caps: [], deps: [${
+        deps.map(dep => `Dep { name: "${dep}" }`).join(", ")}] }\n`)
+      writeFileSync(join(folder, "src", dependency + ".blood"),
+        `namespace ${dependency}\n\npub fn rate() -> u32 {\n    return ${value}\n}\n`)
+    }
+    for (const edit of game.wire ?? []) change(edit)
+    const members = packages.length ? packages.map(([dependency]) => dependency) : [name]
+    writeFileSync(join(copy, "workspace.blood"),
+      `Workspace { members: ["engine", ${members.map(member => `"examples/${member}"`).join(", ")}] }\n`)
     child = spawn(join(copy, "rend"), ["dev", name, "--target", target, "--seed", String(SEED), "--no-open"],
       { cwd: copy, env, stdio: ["ignore", "pipe", 2] })
     let address, ready
