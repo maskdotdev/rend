@@ -253,7 +253,7 @@ function testBatch(check, exe, world, other, batch) {
     check.same({ seed: run.seed, mode: names.indexOf(run.mode), room: run.room - 1, inputs: run.inputs,
       ticks: run.ticks, health: run.health, kills: run.kills, shards: run.shards,
       peakEnemies: run.peakEnemies, picked: world.s[PICKED], perfectDodges: run.perfectDodges,
-      hash: run.hash }, row, label + " in C and Wasm")
+      hash: run.hash }, row, label + " in native Blood and Wasm")
 
     const { bytes: repeated, ...again } = play(other, options)
     check.same(again, run, label + " repeated")
@@ -339,7 +339,7 @@ export async function contracts(dir) {
 
   const results = new Map()
   for (const batch of batches) {
-    scenario(`${batch.policy} in C and Wasm`)
+    scenario(`${batch.policy} in native Blood and Wasm`)
     results.set(batch.policy, testBatch(check, exe, world, other, batch))
   }
   check.same(results.get("breach")[0].peakEnemies, 1000, "Breach deploys 1,000 enemies")

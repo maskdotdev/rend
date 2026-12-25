@@ -3,8 +3,7 @@
 // ./rend. --players also builds both players and records what would have been opened.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
@@ -258,9 +257,9 @@ async function checkFrames(project, tape, parent, file) {
   assert.ok(!pictures[0].equals(pictures[3]), "the first and final frames should differ")
 }
 
-async function checkCommands(name) {
+async function checkCommands(name, dir) {
   const project = readProject(name), { openTape } = tapeCodec(project)
-  const dir = mkdtempSync(join(tmpdir(), "rend-pixels-")), file = path => join(dir, path)
+  const file = path => join(dir, path)
   const ticks = 600, policy = project.policies.at(-1), tape = file("run"), branch = file("branch")
 
   const saved = await rend("playtest", name, "--policy", policy, "--ticks", ticks, "--save", tape)
@@ -377,5 +376,11 @@ async function checkPlayers(name, tape, file) {
 
 checkMachine()
 checkPlay()
-for (const name of games) console.log(await checkCommands(name))
+const runs = fileURLToPath(new URL("../../.rend/qa/runs/", import.meta.url))
+mkdirSync(runs, { recursive: true })
+for (const name of games) {
+  const dir = mkdtempSync(join(runs, "pixels-"))
+  try { console.log(await checkCommands(name, dir)) }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+}
 console.log("Pixel playtests passed")
