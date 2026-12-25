@@ -319,12 +319,13 @@ let frames = 0, ticks = 0, workMs = 0, wholeAtTick = -1;
 function restart(profile) {
   stateAt = runAt;
   state = run;
-  new Uint32Array(buffer, journalAt, journalWords).fill(0);
+  const version = watch?.version ?? 2;
+  call("rf_log_reset", version, journalAt, journalWords);
   call("rf_reset", seed, profile, stateAt, WORDS);
   previous.set(state);
   played = sent = 0;
   exhausted = false;
-  capture = new Tape(seed, ask("rf_profile", stateAt, WORDS));
+  capture = new Tape(seed, ask("rf_profile", stateAt, WORDS), version);
   dirty = true;
 }
 

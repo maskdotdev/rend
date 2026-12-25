@@ -110,7 +110,7 @@ priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32],
         if s[ECLIPSE] != 0 { eclipse_paint(s, prev, a, mut p, sub) }
         troupe(s, prev, a, mut p, sub)
         omen_burst(s, mut p)
-        if live && s[ECLIPSE] != 0 { eclipse_aim(s, mut p) }
+        if live && s[ECLIPSE] != 0 && (h.len() == 0 || h[LIGHT_ORIGINAL] == 0) { eclipse_aim(s, mut p) }
     }
     if live { hud(s, a, mut p) }
     if h.len() == LOG_WORDS && h[LIGHT_MODE] != 0 {

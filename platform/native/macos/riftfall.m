@@ -238,9 +238,10 @@ static void release_inputs(void) {
 static void reset_game(void) {
     state = run;
     sent = 0;
-    memset(journal, 0, journal_words * sizeof *journal);
     must("rf_reset", rf_reset(seed, profile, state, STATE_WORDS));
     tape_start(&recording, seed, rf_profile(state, STATE_WORDS));
+    if (watching) recording.version = replay.version;
+    must("rf_log_reset", rf_log_reset(recording.version, journal, journal_words));
     memcpy(previous, state, sizeof previous);
     release_inputs();
     set_pace();

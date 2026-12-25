@@ -1,8 +1,9 @@
-// RFR1 replay tape: run-length encoded gameplay input with regression hashes.
+// RFR1 and RFR2 replay tapes: run-length encoded gameplay input with regression hashes.
 // The FNV-1a hashes catch corruption and simulation drift. They are not
 // cryptographic and give no protection against deliberate tampering.
 
-const tapeMagic = 0x31524652; // The bytes "RFR1" read as a little-endian word.
+// The rule version is part of the checksummed magic. All forks keep it.
+const tapeV1 = 0x31524652, tapeV2 = 0x32524652;
 const tapeHeaderWords = 6; // magic, seed, profile, ticks, final hash, checksum
 const tapeChecksumWord = 5;
 const tapeWorldWords = 16384;
@@ -48,6 +49,7 @@ export function worldHash(words) {
 
 export class Tape {
   #seed;
+  #magic;
   #profile;
   #length = 0;
   // Grow only on a new input run. A long pause fits in a handful of words
@@ -55,7 +57,9 @@ export class Tape {
   #runs = new Uint32Array(128);
   #used = 0;
 
-  constructor(seed, profile) {
+  constructor(seed, profile, version = 2) {
+    if (version !== 1 && version !== 2) tapeFail("unsupported rules");
+    this.#magic = version === 1 ? tapeV1 : tapeV2;
     this.#seed = tapeInteger("seed", seed, 0xffffffff);
     this.#profile = tapeInteger("profile", profile, tapeMaxProfile);
   }
@@ -95,7 +99,7 @@ export class Tape {
     if (this.#length === 0) tapeFail("has no ticks to encode");
 
     const words = new Uint32Array(tapeHeaderWords + this.#used);
-    words.set([tapeMagic, this.#seed, this.#profile, this.#length, worldHash(world), 0]);
+    words.set([this.#magic, this.#seed, this.#profile, this.#length, worldHash(world), 0]);
     words.set(this.#runs.subarray(0, this.#used), tapeHeaderWords);
     words[tapeChecksumWord] = worldHash(words);
 
@@ -137,7 +141,8 @@ function tapeIndexRuns(words, length) {
 export function openTape(bytes) {
   const words = tapeReadWords(bytes);
   const [magic, seed, profile, length, finalHash, checksum] = words;
-  if (magic !== tapeMagic) tapeFail("file is not in RFR1 format");
+  if (magic !== tapeV1 && magic !== tapeV2) tapeFail("file is not in RFR1 or RFR2 format");
+  const version = magic === tapeV1 ? 1 : 2;
   words[tapeChecksumWord] = 0;
   if (worldHash(words) !== checksum) tapeFail("checksum does not match");
   if (profile > tapeMaxProfile) tapeFail("profile is out of range");
@@ -169,5 +174,5 @@ export function openTape(bytes) {
     return [words[word], packed & 0x3ff, (packed >>> 10) & 0x3ff];
   }
 
-  return Object.freeze({ seed, profile, length, finalHash, at });
+  return Object.freeze({ version, seed, profile, length, finalHash, at });
 }

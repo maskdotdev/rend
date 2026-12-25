@@ -47,7 +47,7 @@ export async function uncapped(dir, replay, record) {
   assert.ok(Number.isSafeInteger(+wall) && +wall > 0 && Number.isSafeInteger(+cpu) && +cpu > 0)
   assert.equal(+hash, tape.finalHash)
   const world = await machine(true)
-  world.reset(tape.seed, tape.profile)
+  world.reset(tape.seed, tape.profile, tape.version)
   const pairs = [], loads = []
   let last = -1, total = 0
   for (let i = 0; i < lines.length; i++) {

@@ -7,10 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "RFR1 tapes are little endian");
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "Riftfall tapes are little endian");
 
 enum {
-    TAPE_MAGIC = 0x31524652, /* "RFR1" */
+    TAPE_V1 = 0x31524652, TAPE_V2 = 0x32524652, /* "RFR1", "RFR2" */
     TAPE_HEADER_WORDS = 6,
     TAPE_WORLD_WORDS = 16384,
     TAPE_MAX_TICKS = 216000,
@@ -26,7 +26,7 @@ enum {
 
 /* Zero-initialize before first use. Nothing is allocated until the first append or open. */
 typedef struct RiftTape {
-    uint32_t seed, profile, length, final_hash;
+    uint32_t seed, profile, length, final_hash, version;
     bool failed;
     uint32_t *words;             /* file image: header, then two words per run */
     uint32_t runs, capacity;     /* counted in runs */
@@ -40,6 +40,7 @@ static inline void tape_clear(RiftTape *t) {
 
 static inline void tape_start(RiftTape *t, uint32_t seed, uint32_t profile) {
     tape_clear(t);
+    t->version = 2;
     t->seed = seed;
     t->profile = profile;
     t->failed = profile > TAPE_MAX_PROFILE;
@@ -102,7 +103,7 @@ static inline const uint32_t *tape_bytes(RiftTape *t, const uint32_t *world, siz
     if (t->failed || !t->runs || !world || t->profile > TAPE_MAX_PROFILE) return NULL;
     size_t count = TAPE_HEADER_WORDS + 2 * (size_t)t->runs;
     t->final_hash = tape_hash(world, TAPE_WORLD_WORDS);
-    t->words[0] = TAPE_MAGIC;
+    t->words[0] = t->version == 1 ? TAPE_V1 : TAPE_V2;
     t->words[1] = t->seed;
     t->words[2] = t->profile;
     t->words[3] = t->length;
@@ -118,7 +119,7 @@ static inline bool tape_validate(uint32_t *words, size_t count) {
     words[5] = 0;
     bool intact = tape_hash(words, count) == checksum;
     words[5] = checksum;
-    if (!intact || words[0] != TAPE_MAGIC || words[2] > TAPE_MAX_PROFILE) return false;
+    if (!intact || (words[0] != TAPE_V1 && words[0] != TAPE_V2) || words[2] > TAPE_MAX_PROFILE) return false;
 
     uint32_t ticks = 0; /* cannot overflow: at most 216000 runs of 4096 */
     for (size_t i = TAPE_HEADER_WORDS; i < count; i += 2) {
@@ -145,6 +146,7 @@ static inline bool tape_open(RiftTape *t, const void *data, size_t size) {
         return false;
     }
     tape_clear(t);
+    t->version = words[0] == TAPE_V1 ? 1 : 2;
     t->seed = words[1];
     t->profile = words[2];
     t->length = words[3];

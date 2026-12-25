@@ -45,7 +45,7 @@ export async function machine(visual = false, interactive = false) {
   const fork = interactive && journal.subarray(words, 2 * words)
   let visible = s
   if (visual) new Uint8Array(memory, art, raw.length).set(raw)
-  let cached = -1
+  let cached = -1, advance = "rf_tick"
   function check(name, ...args) {
     if (game[name](...args) !== 1 || memory !== game.memory.buffer) throw Error("Wasm refused " + name)
   }
@@ -54,16 +54,18 @@ export async function machine(visual = false, interactive = false) {
     s, bytes: memory.byteLength,
     get visible() { return visible },
     get practicing() { return visible !== s },
-    reset(seed, profile = 0) {
+    reset(seed, profile = 0, version = 2) {
+      if (version !== 1 && version !== 2) throw Error("Unsupported replay rules.")
+      advance = version === 1 ? "rf_tick_v1" : "rf_tick"
       check("rf_reset", seed, profile, current, words)
       if (visual) previous.set(s)
-      if (interactive) journal.fill(0)
+      if (interactive) check("rf_log_reset", version, log, journalWords)
       visible = s
     },
     tick(keys, x = 0, y = 0, allow = true) {
       if (visual) previous.set(visible)
       if (!interactive) {
-        check("rf_tick", keys, x, y, current, words)
+        check(advance, keys, x, y, current, words)
         return 1
       }
       const status = game.rf_live(keys, x, y, Number(allow), current, words, log, journalWords)
@@ -97,8 +99,8 @@ export function play(world, { seed = 1, policy = 1, limit = 14400, replay, fork,
     profile = replay.profile
     if (!fork) limit = replay.length
   }
-  world.reset(seed, profile)
-  const tape = new Tape(seed, profile), drafts = []
+  world.reset(seed, profile, replay?.version)
+  const tape = new Tape(seed, profile, replay?.version), drafts = []
   let changed = false
   for (let i = 0; i < limit; i++) {
     if ((!replay || changed) && (s[0] === 4 || s[0] === 5)) break

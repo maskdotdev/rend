@@ -32,7 +32,7 @@ function beats(s, end, best) {
 // recording, as play() does, whatever runs and pauses come before. Age is zero only once per draft.
 function seek(world, replay, fork, limit) {
   const { s } = world
-  world.reset(replay.seed, replay.profile)
+  world.reset(replay.seed, replay.profile, replay.version)
   for (let tick = 0, seen = 0; ; tick++) {
     const found = s[MODE] === DRAFT && s[AGE] === 0 && ++seen === fork
     if (!found && tick === replay.length) {
@@ -116,7 +116,7 @@ export function explore(world, replay, { fork = 1, policy = 1, limit = 14400 } =
 
   branch(start, 0, null)
 
-  const tape = new Tape(replay.seed, replay.profile)
+  const tape = new Tape(replay.seed, replay.profile, replay.version)
   for (let i = 0; i < start; i++) tape.append(...replay.at(i))
   for (let i = start; i < best.end; i++) tape.append(best.keys[i - start], 0, 0)
 

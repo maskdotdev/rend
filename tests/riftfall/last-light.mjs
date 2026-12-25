@@ -16,7 +16,7 @@ export async function checkLastLight() {
   function load(name, allow = true) {
     const tape = openTape(fixture(name))
     play(reference, { replay: tape })
-    world.reset(tape.seed, tape.profile)
+    world.reset(tape.seed, tape.profile, tape.version)
     for (let i = 0; i < tape.length; ++i) assert.equal(world.tick(...tape.at(i), allow), 1)
     assert.deepEqual(s, reference.s)
     assert.equal(worldHash(s), tape.finalHash)
@@ -88,9 +88,15 @@ export async function checkLastLight() {
   const win = load("46-win")
   for (let i = 0; i < 4987; ++i) assert.deepEqual(win.at(i), loss.at(i))
   assert.deepEqual([s[0], s[8], s[18]], [5, 1, 13])
-  load("left-after")
+  // The same input streams live on both sides of the rule change. A legacy
+  // recording must retain its historical result, including the old missed dodge.
+  assert.equal(load("left-before").version, 1)
+  assert.equal(s[70], 0)
+  assert.equal(load("left-after").version, 2)
   assert.equal(s[70], 4)
-  load("echo-after")
+  assert.equal(load("echo-before").version, 1)
+  assert.deepEqual([s[18], s[34]], [97, 13])
+  assert.equal(load("echo-after").version, 2)
   assert.deepEqual([s[18], s[34]], [97, 11])
   console.log("Last Light replay, takeover, retries and profile isolation passed. Two blur boundaries, both boss endings and Eclipse agree.")
 }

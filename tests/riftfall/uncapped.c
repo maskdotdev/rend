@@ -102,7 +102,9 @@ static void play(RiftTape *tape, const uint32_t *art, size_t art_words, Row *row
         uint64_t start = nanoseconds(CLOCK_MONOTONIC);
         if (!tape_next(tape, &keys, &x, &y)) fail("tape", "ended early");
         memcpy(previous, world, sizeof world);
-        if (rf_tick(keys, x, y, world, WORDS) != 1) refuse("rf_tick", i);
+        uint32_t stepped = tape->version == 1 ? rf_tick_v1(keys, x, y, world, WORDS)
+                                              : rf_tick(keys, x, y, world, WORDS);
+        if (stepped != 1) refuse("rf_tick", i);
 
         row->room = rf_room(world, WORDS);
         /* Zero is both the menu backdrop and the refusal sentinel. */

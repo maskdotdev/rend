@@ -63,12 +63,19 @@ fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
 pub fn export_tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 { tick(keys, px, py, mut s) }
 
 fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
-    if step_input(keys, px, py, mut s) == 0 { 0 } else { 1 }
+    if step_input(keys, px, py, false, mut s) == 0 { 0 } else { 1 }
+}
+
+// RFR1 sessions predate directional buffering and turning the Echo.
+// Their inputs and world hashes remain valid under their original rules.
+@export("rf_tick_v1")
+pub fn export_tick_v1(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+    if step_input(keys, px, py, true, mut s) == 0 { 0 } else { 1 }
 }
 
 // The host can name the killing blow without putting presentation metadata
 // in a save or a replay hash. Zero refuses an input, success is 1 + cause.
-fn step_input(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+fn step_input(keys: u32, px: u32, py: u32, original: bool, mut s: [u32]) -> u32 {
     if keys > KEYS_MAX || px >= SCREEN_W || py >= SCREEN_H || !state_valid(s) { return 0 }
     let pressed = keys & (keys ^ s[HELD])
     s[HELD] = keys
@@ -83,7 +90,10 @@ fn step_input(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
         cue(SELECT, mut s)
     }
     if s[MODE] == PLAY {
-        return 1 + play_tick(keys, pressed, hit, px, py, mut s)
+        let cause = play_tick(keys, pressed, hit, px, py, original, mut s)
+        // A pause, lost focus or a menu cancels every queued action.
+        if !original && s[MODE] != PLAY { cancel_actions(mut s) }
+        return 1 + cause
     }
     menu_tick(pressed, hit, mut s)
     1
@@ -131,13 +141,13 @@ priv fn cue(sound: u32, mut s: [u32]) { s[CUES] = s[CUES] | sound }
 @inline
 priv fn count_down(at: u64, mut s: [u32]) { if s[at] > 0 { s[at] -= 1 } }
 
+fn cancel_actions(mut s: [u32]) {
+    s[QUEUE] = 0
+    s[QUEUE_DIR] = 0
+    s[BUFFERED] = 0
+}
+
 priv fn enter_mode(mode: u32, mut s: [u32]) {
-    // A pause, lost focus or a menu must not dispatch old actions on return.
-    if s[MODE] == PLAY && mode != PLAY {
-        s[QUEUE] = 0
-        s[QUEUE_DIR] = 0
-        s[BUFFERED] = 0
-    }
     s[MODE] = mode
     s[AGE] = 0
     // The armory opens on the equipped kit.
@@ -336,8 +346,7 @@ priv fn enter_room(mut s: [u32]) {
     s[PERFECT] = 0
     s[RIPOSTE] = 0
     s[COUNTER] = 0
-    s[BUFFERED] = 0
-    s[QUEUE] = 0
+    cancel_actions(mut s)
     s[BOSS_MAX] = 0
     s[BOSS_PHASE] = 0
     s[HX] = CENTER_X
@@ -428,7 +437,7 @@ priv fn take_boon(boon: u32, mut s: [u32]) {
 
 // ---- Combat ----
 
-priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, original: bool, mut s: [u32]) -> u32 {
     if has_key(keys, BLUR) || has_key(pressed, BACK) || hit == PICK_PAUSE {
         cue(SELECT, mut s)
         enter_mode(PAUSE, mut s)
@@ -437,13 +446,13 @@ priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u
     // A button held over a corner icon is not a strike.
     let on_icon = has_key(keys, MOUSE) && option_at(PLAY, px, py) != PICK_NONE
     let actions = if on_icon { keys ^ MOUSE } else { keys }
-    combat_tick(actions, pressed & actions, px, py, mut s)
+    combat_tick(actions, pressed & actions, px, py, original, mut s)
 }
 
 /// One step of the battle. Hit stop freezes all of it, the clocks included.
-priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, original: bool, mut s: [u32]) -> u32 {
     // Capture the direction with the press, even if both are released during hit stop.
-    if has_key(pressed, EVADE) { s[QUEUE_DIR] = dodge_heading(keys, s[FACING]) }
+    if !original && has_key(pressed, EVADE) { s[QUEUE_DIR] = dodge_heading(keys, s[FACING]) }
     if s[HOLD] > 0 {
         s[HOLD] -= 1
         // Even a tap pressed and released inside the freeze reaches the hero.
@@ -454,7 +463,7 @@ priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) -> 
     s[ROUND] += 1
     let actions = pressed | s[BUFFERED]
     s[BUFFERED] = 0
-    hero(mut s, keys, actions, px, py)
+    hero(mut s, keys, actions, px, py, original)
     if s[ECLIPSE] != 0 { eclipse_tick(mut s) }
     let echo = s[HP] == 0
     let killer = monsters(mut s)

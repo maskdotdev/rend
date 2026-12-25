@@ -122,6 +122,8 @@ function testCodec(check) {
   const shifted = new Uint8Array(bytes.length + 1)
   shifted.set(bytes, 1)
   const opened = openTape(shifted.subarray(1))
+  check.same(opened.version, 2, "a new run uses current rules")
+  check.fails(() => new Tape(1, 0, 3), "unsupported rules")
   shifted.fill(0)
   check.same([opened.seed, opened.profile, opened.length, opened.finalHash],
     [maxSeed, 0xffffff, 4100, worldHash(blank)], "tape header")
@@ -151,7 +153,7 @@ function testCodec(check) {
 
 function testMalformed(check, bytes) {
   const checksummed = [
-    [w => { w[0] ^= 1 }, "not in RFR1 format"],
+    [w => { w[0] ^= 1 }, "not in RFR1 or RFR2 format"],
     [w => { w[2] = 0x1000000 }, "profile is out of range"],
     [w => { w[3] = 0 }, "tick count is out of range"],
     [w => { w[3] = maxTicks + 1 }, "tick count is out of range"],

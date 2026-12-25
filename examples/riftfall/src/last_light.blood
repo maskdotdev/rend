@@ -7,6 +7,7 @@ namespace riftfall
 // so leaving it finds the lost run exactly as it was.
 
 // Metadata, inside the reserved words h[32768..32784].
+const LIGHT_ORIGINAL: u64 = 32775 // RFR1 rules for this whole recording
 const LIGHT_MODE: u64 = 32768 // 0 normal, else LIGHT_REPLAY, LIGHT_WAIT or LIGHT_PLAY
 const LIGHT_CAUSE: u64 = 32769 // what ended the last genuine run, 0 unknown
 const LIGHT_POS: u64 = 32770 // recorded ticks replayed in this fork
@@ -59,6 +60,16 @@ priv const RETURN_BOTTOM: u32 = 364
 @export("rf_log_words")
 pub fn export_log_words() -> u32 { LOG_WORDS.to_u32() }
 
+// Forget metadata only. The first combat tick always overwrites its page.
+@export("rf_log_reset")
+pub fn export_log_reset(version: u32, mut h: [u32]) -> u32 {
+    if h.len() != LOG_WORDS || (version != 1 && version != 2) { return 0 }
+    for i in LIGHT_MODE..RECALL_COUNT { h[i] = 0 }
+    h[LIGHT_ORIGINAL] = if version == 1 { 1 } else { 0 }
+    forget(mut h)
+    1
+}
+
 /// 0 rejected, 1 `s` advanced, 2 practice is on screen, 3 back at the untouched `s`.
 @export("rf_live")
 pub fn export_live(keys: u32, px: u32, py: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 {
@@ -96,7 +107,7 @@ fn live(keys: u32, px: u32, py: u32, allow: u32, mut s: [u32], mut h: [u32]) -> 
 priv fn advance_run(keys: u32, px: u32, py: u32, mut s: [u32], mut h: [u32]) -> u32 {
     let before = s[MODE]
     if before == PLAY { remember(s, keys, px, py, mut h) }
-    let result = step_input(keys, px, py, mut s)
+    let result = step_input(keys, px, py, h[LIGHT_ORIGINAL] == 1, mut s)
     if before == PLAY { remembered(s[MODE] == PAUSE, mut h) }
     if result == 0 { return LIVE_REJECTED }
 
@@ -222,9 +233,10 @@ priv fn watch_fork(s: [u32], mut h: [u32]) -> bool {
 }
 
 priv fn practice_tick(keys: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> bool {
-    let result = tick(keys, px, py, mut h[WORDS..WORDS * 2])
+    let original = h[LIGHT_ORIGINAL] == 1
+    let result = step_input(keys, px, py, original, mut h[WORDS..WORDS * 2])
     restore_profile(s, mut h)
-    result == 1
+    result > 0
 }
 
 /// Practice earns nothing, whatever its result.

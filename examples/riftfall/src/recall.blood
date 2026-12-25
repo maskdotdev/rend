@@ -13,7 +13,7 @@ namespace riftfall
 //   32784..32789  the counters below, where all zero means an empty live history
 //   32800..37120  360 inputs of 12 words
 
-const LOG_WORDS: u64 = 38000
+const LOG_WORDS: u64 = 37120
 /// Inputs that can be replayed, 0..180.
 const RECALL_COUNT: u64 = 32784
 
@@ -151,7 +151,8 @@ priv fn replay_slot(slot: u32, page: u64, mut h: [u32]) -> bool {
     let keys = h[entry + ENTRY_KEYS]
     let px = h[entry + ENTRY_PX]
     let py = h[entry + ENTRY_PY]
-    tick(keys, px, py, mut h[page..page + WORDS]) == 1
+    let original = h[LIGHT_ORIGINAL] == 1
+    step_input(keys, px, py, original, mut h[page..page + WORDS]) > 0
 }
 
 /// Repeats what the skipped pause did to the state.
@@ -159,9 +160,7 @@ priv fn apply_resume(entry: u64, page: u64, mut h: [u32]) {
     for i in 0..CARRIED_COUNT {
         h[page + CARRIED[i]] = h[entry + ENTRY_CARRIED + i]
     }
-    h[page + QUEUE] = 0
-    h[page + QUEUE_DIR] = 0
-    h[page + BUFFERED] = 0
+    if h[LIGHT_ORIGINAL] == 0 { cancel_actions(mut h[page..page + WORDS]) }
 }
 
 // ---- Layout helpers ----
