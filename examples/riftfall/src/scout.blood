@@ -10,6 +10,7 @@ priv const SCOUT_WAIT: u32 = 0
 priv const SCOUT_MELEE: u32 = 2
 priv const SCOUT_KITER: u32 = 3
 priv const SCOUT_BREACH: u32 = 4
+priv const SCOUT_ECLIPSE: u32 = 5
 
 /// Moves follow FACING, clockwise from east, and the last one stands still.
 priv const SCOUT_STAY: u64 = 8
@@ -77,7 +78,7 @@ priv struct ScoutView {
 pub fn export_agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }
 
 fn agent(s: [u32], policy: u32) -> u32 {
-    if s.len() < WORDS || policy > SCOUT_BREACH { return 0 }
+    if s.len() < WORDS || policy > SCOUT_ECLIPSE { return 0 }
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return 0 }
     if mode == PLAY {
@@ -92,6 +93,7 @@ priv fn scout_menu(s: [u32], policy: u32) -> u32 {
     let mode = s[MODE]
     if mode == HOME {
         if policy == SCOUT_BREACH { return STORM }
+        if policy == SCOUT_ECLIPSE && s[WON] != 0 { return if s[HIGHLIGHT] == 4 { ENTER } else { UPWARD } }
         return if s[HIGHLIGHT] == 0 { ENTER } else { UPWARD }
     }
     if mode == DRAFT { return scout_draft(s, policy) }

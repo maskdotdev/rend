@@ -454,3 +454,55 @@ test "every generated seed reproduces the complete world after mixed inputs" {
         contract_script(seed) == contract_script(seed)
     }
 }
+
+test "a victory unlocks Eclipse, restarting keeps it, and a standard run clears it" {
+    let s = contract_state(9, 0)
+    assert tick(MOUSE, 144, 480, mut s) == 1
+    assert s[MODE] == HOME && s[ECLIPSE] == 0
+    contract_press(UPWARD, mut s)
+    assert s[HIGHLIGHT] == 3
+    assert reset(9, 1 << 22, mut s) == 1
+    contract_ticks(1, UPWARD, mut s)
+    assert s[HIGHLIGHT] == 4
+    contract_press(ENTER, mut s)
+    assert s[MODE] == PLAY && s[ECLIPSE] == 1 && s[BREACH] == 0
+    contract_press(BACK, mut s)
+    contract_press(RESET, mut s)
+    assert s[MODE] == PLAY && s[ECLIPSE] == 1 && s[ROUND] == 0
+    contract_press(BACK, mut s)
+    contract_press(DOWN, mut s)
+    contract_press(ENTER, mut s)
+    assert s[MODE] == HOME
+    contract_press(ENTER, mut s)
+    assert s[MODE] == PLAY && s[ECLIPSE] == 0 && s[WON] == 1
+}
+
+test "an Eclipse nova strikes the original position precisely ninety active ticks later" {
+    let s = contract_duel(350)
+    s[ECLIPSE] = 1
+    s[FOCUS] = 100
+    s[foe(0) + STUN] = 500
+    contract_ticks(1, FLARE, mut s)
+    let start = s[ROUND]
+    while s[ROUND] < start + 81 { contract_ticks(1, 0, mut s) }
+    assert !eclipse_danger(s) && s[HP] == 100
+    contract_ticks(1, 0, mut s)
+    assert eclipse_danger(s)
+    s[HOLD] = 2
+    contract_ticks(2, 0, mut s)
+    assert eclipse_danger(s) && s[ROUND] == start + 82
+    let dodge = s.clone()
+    let exit = s.clone()
+    contract_ticks(1, RIGHT | EVADE, mut dodge)
+    contract_ticks(7, 0, mut dodge)
+    assert dodge[PARRIES] == 1 && dodge[HP] == 100
+    eclipse_clear(mut exit)
+    contract_ticks(10, 0, mut exit)
+    assert exit[HP] == 100
+    contract_ticks(7, 0, mut s)
+    assert s[HP] == 100 && s[ROUND] == start + 89
+    contract_ticks(1, 0, mut s)
+    assert s[HP] == 89 && s[ROUND] == start + 90
+    contract_ticks(130, 0, mut s)
+    assert s[HP] == 89
+}

@@ -6,7 +6,7 @@ fn option_at(mode: u32, x: u32, y: u32) -> u32 {
     if mode == HOME {
         if y < 60 && x >= 900 { return 11 }
         if y < 60 && x >= 849 && x < 898 { return 9 }
-        if x >= 78 && x < 394 && y >= 270 && y < 458 { return (y - 270) / 47 }
+        if x >= 78 && x < 394 && y >= 270 && y < 505 { return (y - 270) / 47 }
     }
     if (mode == ARMORY || mode == GUIDE) && y >= 438 && y < 502 && x >= 368 && x < 592 { return 8 }
     if mode == ARMORY || mode == DRAFT {

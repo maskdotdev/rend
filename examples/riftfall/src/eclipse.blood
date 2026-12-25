@@ -1,0 +1,269 @@
+namespace riftfall
+
+// Eclipse: a violet echo of the hero walks their path 90 combat ticks later. Where the hero once
+// landed a finisher, a riposte or a nova, the echo strikes the same ground after a marked warning.
+//
+// Words 156..289 belong to this file. 290..511 stay free.
+//   156       ticks left before the marked strike, 0 without one
+//   157, 158  ground center of the marked strike
+//   159       ticks left of the burst after a strike
+//   160       ROUND of the last recorded attack, 0 before the first
+//   161       how far the echo has faded in, 0..16
+//   162..289  one packed pose per tick, at ROUND % 128
+//
+// A pose packs x in bits 0..9, y in 10..18, the sprite in 19..22, facing left in 23 and an attack
+// in 24. The arena never reaches x = 0, so an empty word always means nothing was recorded.
+priv const ECLIPSE_WARN: u64 = 156
+priv const ECLIPSE_X: u64 = 157
+priv const ECLIPSE_Y: u64 = 158
+priv const ECLIPSE_BURST: u64 = 159
+priv const ECLIPSE_LAST: u64 = 160
+priv const ECLIPSE_SEEN: u64 = 161
+priv const ECLIPSE_RING: u64 = 162
+priv const ECLIPSE_END: u64 = 290
+
+priv const ECLIPSE_POSES: u32 = 128
+priv const ECLIPSE_LEFTWARD: u32 = 0x00800000
+priv const ECLIPSE_ATTACK: u32 = 0x01000000
+
+priv const ECLIPSE_DELAY: u32 = 90
+priv const ECLIPSE_LEAD: u32 = 24
+/// Attacks closer together than this leave one mark. It covers a whole warning and its burst.
+priv const ECLIPSE_GAP: u32 = 36
+priv const ECLIPSE_BURST_LASTS: u32 = 12
+priv const ECLIPSE_PERFECT: u32 = 8
+priv const ECLIPSE_RADIUS: u32 = 64
+priv const ECLIPSE_POWER: u32 = 11
+priv const ECLIPSE_FADE_IN: u32 = 16
+
+/// What SWORD, COUNTER and NOVA hold on the very tick each move begins.
+priv const ECLIPSE_SWING: u32 = 12
+priv const ECLIPSE_RIPOSTE: u32 = 15
+priv const ECLIPSE_NOVA: u32 = 24
+
+/// The atlas header starts here: offset, width, height and advance per sprite.
+priv const ECLIPSE_ATLAS: u32 = 64
+
+/// Forgets the last room.
+fn eclipse_clear(mut s: [u32]) {
+    for i in ECLIPSE_WARN..ECLIPSE_END { s[i] = 0 }
+}
+
+/// Records the hero, then moves the echo's warning along. Runs once per combat tick after `hero`.
+fn eclipse_tick(mut s: [u32]) {
+    let now = s[ROUND]
+    let fresh = s[ECLIPSE_LAST] == 0 || now >= s[ECLIPSE_LAST] + ECLIPSE_GAP
+    let attack = fresh && eclipse_attacked(s)
+    if attack { s[ECLIPSE_LAST] = now }
+    s[eclipse_slot(now)] = eclipse_pack(s, attack)
+    s[ECLIPSE_BURST] -= std.num.min(s[ECLIPSE_BURST], 1)
+
+    // A cleared floor is safe. A strike dropped here never returns without its full warning.
+    if s[ALIVE] == 0 {
+        s[ECLIPSE_WARN] = 0
+        s[ECLIPSE_SEEN] = 0
+        return
+    }
+    if eclipse_past(s, ECLIPSE_DELAY) != 0 {
+        s[ECLIPSE_SEEN] = std.num.min(s[ECLIPSE_SEEN] + 1, ECLIPSE_FADE_IN)
+    }
+    if s[ECLIPSE_WARN] > 0 {
+        s[ECLIPSE_WARN] -= 1
+        if s[ECLIPSE_WARN] == 0 { eclipse_strike(mut s) }
+        return
+    }
+    let coming = eclipse_past(s, ECLIPSE_DELAY - ECLIPSE_LEAD)
+    if (coming & ECLIPSE_ATTACK) != 0 {
+        s[ECLIPSE_WARN] = ECLIPSE_LEAD
+        s[ECLIPSE_X] = eclipse_px(coming)
+        s[ECLIPSE_Y] = eclipse_py(coming)
+        s[CUES] |= WARN
+    }
+}
+
+/// Whether a dash begun now would slip out of a strike in its last moments. Ask before `hero`.
+fn eclipse_danger(s: [u32]) -> bool {
+    let left = s[ECLIPSE_WARN]
+    left > 0 && left <= ECLIPSE_PERFECT && s[ALIVE] > 0 && eclipse_inside(s)
+}
+
+/// Draws the marks, the trail and the echo. Everything here lies beneath the living.
+fn eclipse_paint(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
+    if s[ALIVE] == 0 { return }
+    // Hit stops and pauses do not advance ROUND, and then nothing glides.
+    let stepped = s[ROOM] == prev[ROOM] && s[ROUND] == prev[ROUND] + 1
+    let flow: u32 = if stepped { std.num.min(sub, 256) } else { 256 }
+    eclipse_blips(s, mut p)
+    if s[ECLIPSE_WARN] > 0 { eclipse_warning(s, mut p, flow) }
+    if s[ECLIPSE_BURST] > 0 { eclipse_burst(s, mut p, flow) }
+
+    let word = eclipse_past(s, ECLIPSE_DELAY)
+    let shown = s[ECLIPSE_SEEN] * 12
+    if word == 0 || shown == 0 { return }
+    eclipse_trail(s, a, mut p, flow, shown)
+    let (x, y) = eclipse_spot(s, ECLIPSE_DELAY, flow)
+    disc(mut p, x, y, 21, 8, 0x4a1d86, shown / 2)
+    halo(mut p, x, y - 22, 50, 0x9a5cff, shown / 4)
+    eclipse_knight(a, mut p, word, x, y, shown)
+}
+
+// Simulation
+
+priv fn eclipse_attacked(s: [u32]) -> bool {
+    let finisher = s[SWORD] == ECLIPSE_SWING && s[COMBO] == 3
+    finisher || s[COUNTER] == ECLIPSE_RIPOSTE || s[NOVA] == ECLIPSE_NOVA
+}
+
+priv fn eclipse_strike(mut s: [u32]) {
+    s[ECLIPSE_BURST] = ECLIPSE_BURST_LASTS
+    s[CUES] |= SWISH
+    if eclipse_inside(s) { hurt(mut s, ECLIPSE_POWER) }
+}
+
+priv fn eclipse_inside(s: [u32]) -> bool {
+    metric(s[HX], s[HY], s[ECLIPSE_X], s[ECLIPSE_Y]) <= ECLIPSE_RADIUS * ECLIPSE_RADIUS
+}
+
+@inline
+priv fn eclipse_slot(tick: u32) -> u64 { ECLIPSE_RING + (tick % ECLIPSE_POSES).to_u64() }
+
+/// The pose from `age` ticks ago, at most 127, or 0 if the room is younger than that.
+@inline
+priv fn eclipse_past(s: [u32], age: u32) -> u32 { s[eclipse_slot(s[ROUND] + ECLIPSE_POSES - age)] }
+
+@inline
+priv fn eclipse_px(word: u32) -> u32 { word & 1023 }
+
+@inline
+priv fn eclipse_py(word: u32) -> u32 { (word >> 10) & 511 }
+
+priv fn eclipse_pack(s: [u32], attack: bool) -> u32 {
+    let side: u32 = if hero_left(s) { ECLIPSE_LEFTWARD } else { 0 }
+    let mark: u32 = if attack { ECLIPSE_ATTACK } else { 0 }
+    s[HX] | (s[HY] << 10) | (hero_pose(s, (s[TIME] % 65536) * 256) << 19) | side | mark
+}
+
+// Rendering
+
+/// The screen position `age` ticks ago, gliding in from the tick before it.
+priv fn eclipse_spot(s: [u32], age: u32, flow: u32) -> (i32, i32) {
+    let now = eclipse_past(s, age)
+    let older = eclipse_past(s, age + 1)
+    let was = if older == 0 { now } else { older }
+    let x = (eclipse_px(was) * (256 - flow) + eclipse_px(now) * flow + 128) / 256
+    let y = (eclipse_py(was) * (256 - flow) + eclipse_py(now) * flow + 128) / 256
+    (x.to_i32(), floor_y(y))
+}
+
+/// Faint pips where the echo will strike later, before the real warning opens.
+priv fn eclipse_blips(s: [u32], mut p: [u32]) {
+    let quiet = ECLIPSE_DELAY - ECLIPSE_LEAD
+    for age in 0..quiet {
+        let word = eclipse_past(s, age)
+        if (word & ECLIPSE_ATTACK) == 0 { continue }
+        let x = eclipse_px(word).to_i32()
+        let y = floor_y(eclipse_py(word))
+        disc(mut p, x, y, 3, 2, 0xc79bff, 70 + age)
+        hoop(mut p, x, y, 8, 5, 0x9a5cff, 40 + age)
+    }
+}
+
+/// The exact blast area. It fills from the center while the rim lights up clockwise.
+priv fn eclipse_warning(s: [u32], mut p: [u32], flow: u32) {
+    let x = s[ECLIPSE_X].to_i32()
+    let y = floor_y(s[ECLIPSE_Y])
+    let total = ECLIPSE_LEAD * 256
+    let spent = total - std.num.min(s[ECLIPSE_WARN] * 256 + 256 - flow, total)
+    let wide = ECLIPSE_RADIUS.to_i32()
+    let fill = (ECLIPSE_RADIUS * spent / total).to_i32()
+    disc(mut p, x, y, wide, wide * 5 / 8, 0x5b21b6, 70)
+    if fill > 1 { disc(mut p, x, y, fill, fill * 5 / 8, 0xa855f7, 75) }
+    hoop(mut p, x, y, wide + 2, wide * 5 / 8 + 2, 0x12061f, 170)
+    hoop(mut p, x, y, wide, wide * 5 / 8, 0xb67aff, 210)
+    // The rim turns white for as long as a dash counts as perfect.
+    let hot: u32 = if s[ECLIPSE_WARN] <= ECLIPSE_PERFECT { 0xffffff } else { 0xe3c4ff }
+    let lit = (spent * 64 / total).to_i32()
+    for i in 0..lit {
+        let (ox, oy) = orbit((i * 4 + 192) % 256, wide)
+        rect(mut p, x + ox - 1, y + oy * 5 / 8 - 1, 3, 3, hot, 235)
+    }
+}
+
+/// A short ring of light thrown outward by the strike.
+priv fn eclipse_burst(s: [u32], mut p: [u32], flow: u32) {
+    let x = s[ECLIPSE_X].to_i32()
+    let y = floor_y(s[ECLIPSE_Y])
+    let total = ECLIPSE_BURST_LASTS * 256
+    let age = std.num.min((ECLIPSE_BURST_LASTS - s[ECLIPSE_BURST]) * 256 + flow, total)
+    let fade = 255 - age * 255 / total
+    let size = (44 + 36 * age / total).to_i32()
+    halo(mut p, x, y, 76, 0xa855f7, fade / 2)
+    disc(mut p, x, y, size, size * 5 / 8, 0xc084fc, fade / 4)
+    hoop(mut p, x, y, size, size * 5 / 8, 0xffffff, fade)
+    hoop(mut p, x, y, size - 2, size * 5 / 8 - 2, 0xd8b4fe, fade)
+    hoop(mut p, x, y, size - 5, size * 5 / 8 - 4, 0x9a5cff, fade * 2 / 3)
+    for i in 0..8i32 {
+        let (ix, iy) = orbit(i * 32 + 16, size - 14)
+        let (ox, oy) = orbit(i * 32 + 16, size + 8)
+        line(mut p, x + ix, y + iy * 5 / 8, x + ox, y + oy * 5 / 8, 0xead6ff, fade)
+    }
+}
+
+/// Streaks and thinning afterimages along the last half second of the echo's path.
+priv fn eclipse_trail(s: [u32], a: [u32], mut p: [u32], flow: u32, shown: u32) {
+    let (gx, gy) = eclipse_spot(s, ECLIPSE_DELAY, flow)
+    let x: i32 = gx
+    let y: i32 = gy
+    for i in 1..7u32 {
+        let age = ECLIPSE_DELAY + i * 5
+        let word = eclipse_past(s, age)
+        if word == 0 { return }
+        let (tx, ty) = eclipse_spot(s, age, flow)
+        // Standing still must not pile the afterimages into a solid body.
+        if tx != x || ty != y {
+            let fade = shown * (7 - i) / 12
+            for band in 0..4i32 {
+                let lift = 10 + band * 13
+                line(mut p, x, y - lift, tx, ty - lift, 0xa974ff, fade)
+            }
+            if i % 2 == 0 { eclipse_knight(a, mut p, word, tx, ty, fade / 2) }
+        }
+        x = tx
+        y = ty
+    }
+}
+
+/// The hero's sprite recast in translucent amethyst, with the feet at (`x`, `y`).
+priv fn eclipse_knight(a: [u32], mut p: [u32], word: u32, x: i32, y: i32, alpha: u32) {
+    let pose = (word >> 19) & 15
+    let flip = (word & ECLIPSE_LEFTWARD) != 0
+    let art = (ECLIPSE_ATLAS + pose * 4).to_u64()
+    let start = a[art].to_u64()
+    let w = a[art + 1]
+    let h = a[art + 2]
+    // The painted body stands 5 pixels ahead of the middle of its tile, and a dash floats by 3.
+    let lean: i32 = if flip { 5 } else { -5 }
+    let lift: i32 = if pose == 2 { 42 } else { 39 }
+    let left = x + lean - w.to_i32() / 2
+    let top = y - lift - h.to_i32() / 2
+    for row in 0..h {
+        for col in 0..w {
+            let ink = a[start + (row * w + col).to_u64()]
+            let cover = ink >> 24
+            if cover == 0 { continue }
+            let across = if flip { w - 1 - col } else { col }
+            dot(mut p, left + across.to_i32(), top + row.to_i32(), eclipse_amethyst(ink), cover * alpha / 255)
+        }
+    }
+}
+
+/// Keeps a pixel's brightness and trades its hue for violet.
+@inline
+priv fn eclipse_amethyst(ink: u32) -> u32 {
+    let warm = std.num.max(ink & 255, (ink >> 8) & 255)
+    let light = std.num.max(warm, (ink >> 16) & 255)
+    let r = 52 + light * 180 / 255
+    let g = 18 + light * 170 / 255
+    let b = 104 + light * 151 / 255
+    (r << 16) | (g << 8) | b
+}

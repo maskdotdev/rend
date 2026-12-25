@@ -126,7 +126,7 @@ priv fn hero_down(s: [u32]) -> bool { s[MODE] == LOSS && s[HP] == 0 }
 
 /// BLADE_DIR is read on the same eight-way compass as FACING. The art is a side view, so a
 /// straight up or down aim borrows its side from the other of the two.
-priv fn hero_left(s: [u32]) -> bool {
+fn hero_left(s: [u32]) -> bool {
     if s[DASH] > 0 && s[HX] != s[X0] { return s[HX] < s[X0] }
     let swinging = s[SWORD] > 0
     let main = if swinging { s[BLADE_DIR] } else { s[FACING] }
@@ -139,7 +139,7 @@ priv fn hero_left(s: [u32]) -> bool {
 @inline(always)
 priv fn hero_center(x: i32, left: bool) -> i32 { if left { x + 5 } else { x - 5 } }
 
-priv fn hero_pose(s: [u32], clock: u32) -> u32 {
+fn hero_pose(s: [u32], clock: u32) -> u32 {
     if hero_down(s) { return 3 }
     if s[DASH] > 0 { return 2 }
     // Twelve ticks over four poses, three each.

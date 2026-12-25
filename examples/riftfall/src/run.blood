@@ -152,8 +152,9 @@ priv fn scramble(x: u32) -> u32 {
 
 // ---- Menus ----
 
-priv fn menu_size(mode: u32) -> u32 {
-    if mode == HOME { return 4 }
+priv fn menu_size(s: [u32]) -> u32 {
+    let mode = s[MODE]
+    if mode == HOME { return 4 + s[WON] }
     if mode == ARMORY || mode == DRAFT { return 3 }
     if mode == PAUSE || mode == LOSS || mode == WIN { return 2 }
     0
@@ -166,7 +167,7 @@ priv fn track_pointer(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
     s[HOVER_X] = px
     s[HOVER_Y] = py
     let over = option_at(s[MODE], px, py)
-    if over < menu_size(s[MODE]) { s[HIGHLIGHT] = over }
+    if over < menu_size(s) { s[HIGHLIGHT] = over }
 }
 
 priv fn menu_tick(pressed: u32, hit: u32, mut s: [u32]) {
@@ -189,7 +190,7 @@ priv fn menu_tick(pressed: u32, hit: u32, mut s: [u32]) {
         return
     }
     if (ended || mode == PAUSE) && has_key(fresh, RESET) {
-        launch(mut s, s[BREACH] == 1)
+        begin_run(mut s, s[BREACH] == 1, s[ECLIPSE] == 1)
         return
     }
     let option = chosen_option(fresh, target, mut s)
@@ -206,7 +207,7 @@ priv fn leave_menu(mut s: [u32]) {
 
 /// The option confirmed this tick, or PICK_NONE. Without one, a direction moves the highlight.
 priv fn chosen_option(pressed: u32, hit: u32, mut s: [u32]) -> u32 {
-    let count = menu_size(s[MODE])
+    let count = menu_size(s)
     if count == 0 { return PICK_NONE }
     let direct = if hit < count { hit } else if count == 3 { digit_card(pressed) } else { PICK_NONE }
     if direct < count {
@@ -250,7 +251,7 @@ priv fn apply_option(option: u32, mut s: [u32]) {
     } else if mode == PAUSE {
         enter_mode(PLAY, mut s)
     } else {
-        launch(mut s, s[BREACH] == 1)
+        begin_run(mut s, s[BREACH] == 1, s[ECLIPSE] == 1)
     }
 }
 
@@ -260,7 +261,7 @@ priv fn home_option(option: u32, mut s: [u32]) {
     } else if option == 2 {
         enter_mode(GUIDE, mut s)
     } else {
-        launch(mut s, option == 3)
+        begin_run(mut s, option == 3, option == 4)
     }
 }
 
@@ -279,7 +280,9 @@ priv fn equip_kit(kit: u32, mut s: [u32]) {
 
 /// Starts a fresh run, or the one-wave Breach. The first run after a reset uses the reset seed. Later
 /// ones take theirs from wherever the generator was left.
-fn launch(mut s: [u32], breach: bool) {
+fn launch(mut s: [u32], breach: bool) { begin_run(mut s, breach, false) }
+
+priv fn begin_run(mut s: [u32], breach: bool, eclipse: bool) {
     if s[RNG] != s[SEED] { s[SEED] = scramble(s[RNG]) }
     s[RNG] = s[SEED]
     toss(mut s, 2) // a used seed never equals the generator, even if the run ends at once
@@ -291,6 +294,7 @@ fn launch(mut s: [u32], breach: bool) {
         if !outlives_run(i) { s[i] = 0 }
     }
     s[BREACH] = if breach { 1 } else { 0 }
+    if eclipse && s[WON] != 0 && !breach { s[ECLIPSE] = 1 }
     s[MAX_HP] = KIT_HEALTH[s[KIT].to_u64()]
     s[HP] = s[MAX_HP]
     enter_room(mut s)
@@ -315,6 +319,7 @@ priv fn enter_room(mut s: [u32]) {
     s[DELAY] = 0
     s[ROUND] = 0
     quiet_omens(mut s)
+    if s[ECLIPSE] != 0 { eclipse_clear(mut s) }
     s[HOLD] = 0
     s[SHAKE] = 0
     s[PERFECT] = 0
@@ -437,6 +442,7 @@ priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
     let actions = pressed | s[BUFFERED]
     s[BUFFERED] = 0
     hero(mut s, keys, actions, px, py)
+    if s[ECLIPSE] != 0 { eclipse_tick(mut s) }
     monsters(mut s)
     omens(mut s)
     judge_battle(mut s)

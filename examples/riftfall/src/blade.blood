@@ -183,6 +183,7 @@ priv fn dash_pace(dir: u32) -> i32 { if dir % 2 == 1 { DASH_SLANT } else { DASH_
 // in the next eight ticks. Do the check before the dash can kill its source.
 priv fn last_moment(s: [u32]) -> bool {
     if s[IFRAME] > 0 { return false }
+    if s[ECLIPSE] != 0 && eclipse_danger(s) { return true }
     if flaming(s, s[HX], s[HY], 8) { return true }
     for i in 0..blade_crowd(s) {
         let u = foe(i)

@@ -26,7 +26,7 @@ enum {
     LOSS = 4, WIN = 5
 };
 
-enum { MAX_COUNT = 100000, MAX_JOBS = 64, MAX_POLICY = 4, MAX_TICKS = 36000 };
+enum { MAX_COUNT = 100000, MAX_JOBS = 64, ECLIPSE = 5, MAX_POLICY = ECLIPSE, MAX_TICKS = 36000 };
 
 typedef struct {
     uint32_t mode, room, frames, time, hp, kills, shards, high, picked, hash;
@@ -89,7 +89,8 @@ static bool play(Worker *w, uint32_t seed, Row *row) {
     const Batch *b = w->batch;
     uint32_t *s = w->world;
     uint32_t frames = 0;
-    if (rf_reset(seed, 0, s, WORDS) != 1) return refuse(w, "rf_reset", seed, 0);
+    const uint32_t profile = b->policy == ECLIPSE ? 1u << 22 : 0;
+    if (rf_reset(seed, profile, s, WORDS) != 1) return refuse(w, "rf_reset", seed, 0);
     while (frames < b->ticks && s[MODE] != WIN && s[MODE] != LOSS) {
         uint32_t keys = rf_agent(s, WORDS, b->policy);
         /* Zero is both "no keys" and the refusal sentinel; the trap record decides. */
@@ -163,7 +164,7 @@ int main(int argc, char **argv) {
         !parse(argv[5], 1, MAX_TICKS, &batch.ticks) ||
         batch.count - 1 > UINT32_MAX - batch.seed) {
         fprintf(stderr, "usage: trials seed count(1..100000) jobs(1..64, <=count) "
-                        "policy(0..4) ticks(1..36000); seeds must fit in u32\n");
+                        "policy(0..5) ticks(1..36000); seeds must fit in u32\n");
         return 2;
     }
     batch.rows = calloc(batch.count, sizeof *batch.rows);

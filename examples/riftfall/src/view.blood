@@ -95,6 +95,7 @@ pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]
     atmosphere(s, mut p, index, age % 1000000, sub)
     if index != 0 {
         omen_floor(s, mut p)
+        if s[ECLIPSE] != 0 { eclipse_paint(s, prev, a, mut p, sub) }
         troupe(s, prev, a, mut p, sub)
         omen_burst(s, mut p)
     }

@@ -22,7 +22,8 @@ const usage = `Fractara · Riftfall
 Use WASD or arrows, hold Z to swing, X to dash and C for Lantern Nova.
 Enter confirms, 1–3 pick cards, Escape pauses. M toggles sound, F toggles
 fullscreen and V saves a replay. A seeded launch leaves your profile alone.
-Policies: idle, scout, rush, kite, breach (1,000 enemies). A single playtest
+Policies include idle, scout, rush, kite, breach (1,000 enemies) and eclipse
+(a disposable profile with the shadow challenge unlocked). A single playtest
 can save an input tape. Replay verifies every tape before opening a window.
 Explore plays every card path from a draft, up to 81 futures for a single run.`
 

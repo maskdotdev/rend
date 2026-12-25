@@ -68,6 +68,8 @@ const HOVER_X: u64 = 75
 const HOVER_Y: u64 = 76
 const PARRIES: u64 = 77 // successful perfect dodges this run
 
+const ECLIPSE: u64 = 78 // a past victory opens a run against a delayed echo of the hero
+
 const HOME: u32 = 0
 const PLAY: u32 = 1
 const DRAFT: u32 = 2

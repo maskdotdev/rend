@@ -17,6 +17,7 @@ fn hud(s: [u32], a: [u32], mut p: [u32]) {
     hud_vitals(s, a, mut p, beat)
     hud_heading(s, a, mut p)
     hud_purse(s, a, mut p)
+    if s[ECLIPSE] != 0 { label(a, mut p, "ECLIPSE", 4, 81, 68, 0xe2baff, -1) }
     hud_skills(s, a, mut p, beat)
 }
 
@@ -93,6 +94,8 @@ priv fn hud_heading(s: [u32], a: [u32], mut p: [u32]) {
     }
     let total = waves(s)
     let current = if s[WAVE] + 1 > total { total } else { s[WAVE] + 1 }
+    // Keep the count readable in front of the Conservatory waterfall.
+    menu_slab(mut p, 436, 59, 88, 21, 7, HUD_INK, 192)
     label(a, mut p, "Wave", 4, 448, 69, HUD_GOLD, -1)
     numeral(a, mut p, current, 4, 488, 69, HUD_IVORY, 0)
     label(a, mut p, "/", 4, 498, 69, HUD_GOLD, 0)

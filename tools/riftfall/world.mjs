@@ -7,13 +7,16 @@ import { Tape, openTape, worldHash } from "../../platform/web/rift-tape.mjs"
 
 export { Tape, openTape, worldHash }
 export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide"]
-export const policies = ["idle", "scout", "rush", "kite", "breach"]
+export const policies = ["idle", "scout", "rush", "kite", "breach", "eclipse"]
+// The optional challenge needs a previous victory, never the user's actual save.
+export const freshProfile = policy => policies[policy] === "eclipse" ? 1 << 22 : 0
 const boons = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail",
   "Blink Step", "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
 export function draftCards(s) { return Array.from(s.slice(48, 51), b => boons[b]) }
 
 export function summary(s) {
   return { seed: s[1], mode: names[s[0]], room: s[5] + 1, ticks: s[3], health: s[18],
+    challenge: s[78] ? "eclipse" : s[40] ? "breach" : "campaign", perfectDodges: s[77],
     maxHealth: s[19], kills: s[32], shards: s[33], bank: s[6], peakEnemies: s[43],
     boons: [...s[73].toString(16)].filter(x => x !== "0").map(id => boons[parseInt(id, 16) - 1]),
     hash: worldHash(s) }
@@ -70,7 +73,7 @@ export async function machine(visual = false) {
 
 // A branch replays the verified prefix, changes one real card press, then
 // returns control to the selected policy. The original file is never changed.
-export function play(world, { seed = 1, policy = 1, limit = 14400, replay, fork, card, profile = 0 } = {}) {
+export function play(world, { seed = 1, policy = 1, limit = 14400, replay, fork, card, profile = freshProfile(policy) } = {}) {
   const { s } = world
   if (replay) {
     seed = replay.seed

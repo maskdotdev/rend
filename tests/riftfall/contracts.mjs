@@ -24,6 +24,7 @@ const batches = [
   { policy: "kite", seed: 0x7ffffff0, count: 32, ticks: 3600 },
   { policy: "rush", seed: maxSeed - 15, count: 16, ticks: 3600 },
   { policy: "idle", seed: 12345, count: 4, ticks: 1200 },
+  { policy: "eclipse", seed: 111, count: 4, ticks: 14400 },
   { policy: "breach", seed: 7, count: 1, ticks: 600 },
 ]
 
@@ -245,6 +246,7 @@ function testBatch(check, exe, world, other, batch) {
     const label = `${batch.policy} seed ${row.seed}`
     const options = { seed: row.seed, policy, limit: batch.ticks }
     const { bytes, ...run } = play(world, options)
+    if (batch.policy === "eclipse") check.same(run.challenge, "eclipse", "test profile unlocked the shadow")
     check.same({ seed: run.seed, mode: names.indexOf(run.mode), room: run.room - 1, inputs: run.inputs,
       ticks: run.ticks, health: run.health, kills: run.kills, shards: run.shards,
       peakEnemies: run.peakEnemies, picked: world.s[PICKED], hash: run.hash }, row, label + " in C and Wasm")
