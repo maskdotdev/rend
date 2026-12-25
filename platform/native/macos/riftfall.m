@@ -210,7 +210,7 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
 static void set_pace(void) {
     const float most = MAX((window.screen ?: NSScreen.mainScreen).maximumFramesPerSecond, TICK_RATE);
     const float rate = state[MODE] == PLAY ? most : TICK_RATE;
-    display_link.preferredFrameRateRange = CAFrameRateRangeMake(TICK_RATE, rate, rate);
+    display_link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
 }
 
 // A plain borderless cover. It keeps the window in its own space and leaves Escape to the game.
@@ -386,9 +386,7 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (!dirty || !present(alpha, target)) return;
 #ifdef RIFT_QA
     const double work = CACurrentMediaTime() - began;
-    if (IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL)) die(@"could not read a surface");
-    qa_frame(state, IOSurfaceGetBaseAddress(surfaces[0]), alpha, work, target);
-    IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+    qa_frame(state, surfaces[0], alpha, work, target);
 #endif
 }
 

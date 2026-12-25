@@ -166,7 +166,7 @@ static void qa_write(const char *file, const void *data, size_t bytes) {
     if (!out || !data || fwrite(data, 1, bytes, out) != bytes || fclose(out)) exit(2);
 }
 
-static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, double work, double target) {
+static void qa_frame(const uint32_t *s, IOSurfaceRef surface, uint32_t alpha, double work, double target) {
     if (qa_finished) return;
     const double submitted = CACurrentMediaTime();
     struct rusage_info_v4 usage;
@@ -178,7 +178,9 @@ static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, doubl
     if (shot) {
         char file[80];
         snprintf(file, sizeof file, "%u-%u.bgra", calls, alpha);
-        qa_write(file, p, 4 * WIDTH * HEIGHT);
+        if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) exit(2);
+        qa_write(file, IOSurfaceGetBaseAddress(surface), 4 * WIDTH * HEIGHT);
+        if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL)) exit(2);
     }
     old_mode = s[0];
     old_wave = s[13];
