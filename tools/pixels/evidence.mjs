@@ -1,0 +1,208 @@
+// Plays a verified recording in the real players and compares what they showed with a headless run.
+// The Mac window plays in real time. Browsers get a simulated 60 Hz animation clock, so their runs
+// prove states and pictures, never a frame rate. No player reads or writes a save.
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+import { promisify } from "node:util"
+import { native, root, web } from "./build.mjs"
+import { machine } from "./machine.mjs"
+import { tapeCodec } from "./tape.mjs"
+
+export const hooks = "tools/pixels/evidence.h"
+const SAMPLES = 8 // worlds and canvases compared in each browser
+
+/**
+ * Runs players side by side, each started with a signal that stops it. The first failure, an interrupt
+ * or the deadline stops them all, and this only returns once every one of them has.
+ */
+export async function together(players, seconds) {
+  const stop = new AbortController()
+  const interrupt = name => stop.abort(Error("Interrupted by " + name))
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"]
+  const timer = seconds && setTimeout(() => stop.abort(Error(
+    `The players did not finish in ${seconds} seconds. A Mac window needs an unlocked, visible display.`)), seconds * 1000)
+  for (const name of signals) process.once(name, interrupt)
+  try {
+    const results = await Promise.all(players.map(async play => {
+      try { return await play(stop.signal) } catch (error) { stop.abort(error) }
+    }))
+    stop.signal.throwIfAborted()
+    return results
+  } finally {
+    clearTimeout(timer)
+    for (const name of signals) process.off(name, interrupt)
+  }
+}
+
+/** Moves a headless session with the players' inputs forward to any later input. */
+async function reference(project, tape) {
+  const world = await machine(project, true, true)
+  world.reset(tape.seed, tape.profile, tape.version)
+  let tick = 0
+  return input => {
+    while (tick < input) world.tick(...tape.at(tick++), false)
+    if (tick === tape.length) assert.equal(world.codec.worldHash(world.s), tape.finalHash, "Replay diverged")
+    return world
+  }
+}
+
+// A player may write an old recording in a newer format. Compare what it says before its bytes.
+function checkRecording(project, original, folder) {
+  const saved = readFileSync(join(folder, "recording." + project.tape.extension))
+  if (saved.equals(original)) return "identical"
+  const { openTape } = tapeCodec(project), before = openTape(original), after = openTape(saved)
+  const facts = ({ seed, profile, length, finalHash }) => ({ seed, profile, length, finalHash })
+  assert.deepEqual(facts(after), facts(before), folder + " holds another recording")
+  assert.ok(after.version >= before.version, folder + " holds a recording for older rules")
+  for (let i = 0; i < before.length; i++) assert.deepEqual(after.at(i), before.at(i), `${folder} changed input ${i}`)
+  return "same inputs"
+}
+
+/** Replays `file` in a developer build and checks every surface it kept. `expected` is what it should record. */
+export async function playMac(project, app, folder, { file, expected = readFileSync(file), env, signal }) {
+  mkdirSync(folder)
+  await promisify(execFile)(join(app, "Contents/MacOS", project.title), ["--replay", file],
+    { env: { ...process.env, ...env, REND_PROOF: folder }, signal, killSignal: "SIGKILL" })
+  const tape = tapeCodec(project).openTape(expected), seek = await reference(project, tape)
+  const shots = readdirSync(folder).filter(name => name.endsWith(".bgra"))
+    .map(name => name.match(/\d+/g).map(Number)).sort(([a], [b]) => a - b)
+  assert.equal(shots.at(-1)?.[0], tape.length, "The Mac player kept no final surface")
+  for (const [input, alpha] of shots) {
+    const name = `${input}-${alpha}.bgra`
+    assert.ok(seek(input).draw(alpha, true).equals(readFileSync(join(folder, name))), `Mac and Wasm differ in ${name}`)
+  }
+  return { clock: "real time", surfaces: shots.length, recording: checkRecording(project, expected, folder) }
+}
+
+function loadPlaywright() {
+  const { resolve } = createRequire(import.meta.url)
+  let file
+  try { file = resolve("playwright", { paths: [join(root, ".rend/qa"), root] }) }
+  catch { throw Error("Browser evidence needs Playwright in .rend/qa") }
+  return import(pathToFileURL(file).href).then(module => module.default)
+}
+
+/**
+ * Opens a browser with empty storage and no network, and hands `play` the controls of its page. The page
+ * runs unmodified. Only its animation clock is ours, so no step waits for a display.
+ */
+export async function playWeb(project, engine, signal, play) {
+  const playwright = await loadPlaywright()
+  const instance = await playwright[engine].launch({ headless: true, handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false })
+  const close = () => instance.close().catch(() => {})
+  signal.addEventListener("abort", close)
+  try {
+    signal.throwIfAborted()
+    const context = await instance.newContext({ viewport: { width: project.width, height: project.height } })
+    const errors = [], page = await context.newPage()
+    await context.route(/^(https?|wss?):/, route => { errors.push(route.request().url()); return route.abort() })
+    page.on("pageerror", error => errors.push(error.message))
+    await page.addInitScript(() => {
+      let next, now = 100
+      window.requestAnimationFrame = callback => { next = callback; return 1 }
+      window.cancelAnimationFrame = () => { next = null }
+      const frame = ms => {
+        if (!next) throw Error(document.getElementById("failure").textContent)
+        next(now += ms)
+      }
+      window.advance = ticks => { for (; ticks > 0; ticks--) frame(1000 / 60) }
+      // A quiet screen can leave its last ticks undrawn. No time passes here, so nothing ticks.
+      window.redraw = () => {
+        document.getElementById("game").dispatchEvent(new Event("contextrestored"))
+        frame(0)
+      }
+    })
+
+    const advance = ticks => page.evaluate(ticks => window.advance(ticks), ticks)
+    const stats = () => page.evaluate(name => window[name].stats(), project.name)
+    async function open(file) {
+      await page.goto(pathToFileURL(file).href + "?test")
+      await page.waitForFunction(name => window[name] || !document.getElementById("failure").hidden, project.name, { polling: 30 })
+      assert.equal(await page.locator("#failure").textContent(), "")
+      await advance(1) // the first frame only starts the clock
+    }
+    /** Compares the whole world and every canvas pixel. */
+    async function check(world, label) {
+      const shown = await page.evaluate(name => {
+        const pack = ({ buffer, byteOffset, byteLength }) => {
+          const bytes = new Uint8Array(buffer, byteOffset, byteLength)
+          let text = ""
+          for (let i = 0; i < bytes.length; i += 32768) text += String.fromCharCode(...bytes.subarray(i, i + 32768))
+          return btoa(text)
+        }
+        window.redraw()
+        const canvas = document.getElementById("game")
+        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
+        return { world: pack(window[name].snapshot()), pixels: pack(data) }
+      }, project.name)
+      const { buffer, byteOffset, byteLength } = world.s
+      assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
+      assert.ok(world.draw(256).equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
+    }
+    /** Saves the recording as a player would, compares it and keeps a screenshot. */
+    async function save(folder, expected) {
+      mkdirSync(folder)
+      const download = page.waitForEvent("download", { timeout: 10000 })
+      await page.keyboard.press("KeyV")
+      await (await download).saveAs(join(folder, "recording." + project.tape.extension))
+      await page.screenshot({ path: join(folder, "final.png") })
+      return checkRecording(project, expected, folder)
+    }
+    /** Plays a page's recording to its end, with stops to compare it. */
+    async function replay(file, folder, expected) {
+      const tape = tapeCodec(project).openTape(expected), seek = await reference(project, tape)
+      const stops = new Set(Array.from({ length: SAMPLES }, (_, i) => Math.ceil(tape.length * (i + 1) / SAMPLES)))
+      await open(file)
+      let at = 0
+      for (const input of stops) {
+        await advance(input - at)
+        await check(seek(input), "input " + input)
+        at = input
+      }
+      const { watching, played } = await stats()
+      assert.deepEqual([watching, played], [false, tape.length])
+      return { clock: "simulated 60 Hz", samples: stops.size, recording: await save(folder, expected) }
+    }
+
+    const result = await play({ page, advance, stats, open, check, save, replay })
+    assert.deepEqual(errors, [])
+    return { version: instance.version(), ...result }
+  } finally {
+    signal.removeEventListener("abort", close)
+    await close()
+  }
+}
+
+/** Compares a fork, whose inputs a test entered itself, with a headless run of the same recording. */
+export async function finalWorld(project, bytes) {
+  const tape = tapeCodec(project).openTape(bytes)
+  return (await reference(project, tape))(tape.length)
+}
+
+/** Everything goes to a new folder in `parent`. `bytes` must already have been verified. */
+export async function evidence(project, bytes, target, parent) {
+  const mac = target !== "web", browsers = target !== "macos"
+  mkdirSync(parent, { recursive: true })
+  if (browsers) await loadPlaywright()
+  const app = mac && await native(project, { qa: true, qaHeader: hooks })
+  const page = browsers && await web(project, { tape: bytes })
+
+  const folder = mkdtempSync(join(parent, project.name + "-")), file = join(folder, "original." + project.tape.extension)
+  writeFileSync(file, bytes, { flag: "wx" })
+  const { length } = tapeCodec(project).openTape(bytes)
+  const players = {
+    ...(mac && { macos: signal => playMac(project, app, join(folder, "macos"), { file, signal }) }),
+    ...(browsers && Object.fromEntries(["chromium", "webkit"].map(engine => [engine, signal =>
+      playWeb(project, engine, signal, player => player.replay(page, join(folder, engine), bytes))]))),
+  }
+  try {
+    const results = await together(Object.values(players), 60 + Math.ceil(length / 60 * 1.5))
+    return { folder, ...Object.fromEntries(Object.keys(players).map((name, i) => [name, results[i]])) }
+  } catch (error) {
+    throw Error(`${error.message}\nThe incomplete evidence is in ${folder}`, { cause: error })
+  }
+}
