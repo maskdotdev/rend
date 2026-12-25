@@ -1,6 +1,6 @@
 // node tests/pixels/sources.mjs
-// Adds a game to a private copy of the tools without listing it in workspace.blood, then plays, replays
-// and exports it. Checks which edits start a new build. The compiler runs one job at a time.
+// Adds a game to a private copy of the tools without listing it in workspace.blood, then tests, plays,
+// replays and exports it. Checks which edits start a new build. The compiler runs one job at a time.
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
@@ -112,6 +112,50 @@ function discovery({ sources }) {
   assert.throws(() => sources({ name: "inner", home: `../${dir.split("/").at(-1)}/inner` }), /must be in this repository/)
 }
 
+/** Runs the game's own Blood tests. */
+async function gameTests() {
+  const tests = "examples/comet/src/game_tests.blood", unbuildable = readFileSync(join(dir, tests), "utf8")
+  const run = async (...args) => {
+    try { return { code: 0, text: await rend("test", "comet", "--format=compact", ...args) } }
+    catch (error) { return { code: error.code, text: error.stdout + error.stderr } }
+  }
+  const check = async (args, code, ...lines) => {
+    const result = await run(...args)
+    assert.equal(result.code, code, result.text)
+    for (const line of lines) assert.match(result.text, line)
+  }
+  cpSync(join(root, "package.lock"), join(dir, "package.lock"))
+  const passing = `namespace comet
+
+test "orbits" { assert orbit.turn(1) == 3 }
+@tag("slow")
+test "seeded" (seed: u64) { assert seed < 100 }
+test "verified" { verify.property(seed: 1, trials: 20) { mut t => t.draw<u32>() >= 0 } }
+`
+  await check([], 2, /game_tests\.blood:2:6/, /refused=1/)
+  put(tests, passing)
+  await check([], 0, /executed=3 passed=3 failed=0 skipped=0 refused=0/)
+  await check(["--tag", "slow", "--seeds", "2"], 0, /picked=1 .*passed=1/)
+  await check(["--engine", "vm", "-k", "orbits"], 0, /picked=1 .*passed=1/)
+  await check(["--update"], 1, /--update would only change a private copy/)
+
+  put("examples/comet/src/late_tests.blood", `namespace comet\n\ntest "late" { assert orbit.turn(1) == 4 }\n`)
+  await check([], 1, /late/, /examples\/comet\/src\/late_tests\.blood:3/, /passed=3 failed=1/)
+  await check(["--failed"], 1, /picked=1 .*failed=1/)
+  await check(["--replay", "bt1_12_comet.seeded_5"], 0, /picked=1 .*passed=1/)
+  rmSync(join(dir, "examples/comet/src/late_tests.blood"))
+  await check([], 0, /picked=3 .*passed=3 failed=0/)
+
+  // Tests get only the powers their game declares.
+  put(tests, `namespace comet\n\ntest "writes" { std.sys.Fs.create_dir("made")? }\n`)
+  await check([], 2, /Fs/, /refused=1/)
+  for (const file of [tests, "examples/comet/package.blood"]) assert.ok(existsSync(join(dir, file)))
+  assert.equal(readFileSync(join(dir, game), "utf8"), comet)
+  assert.ok(!existsSync(join(dir, "examples/comet/.blood")))
+  put(tests, unbuildable)
+  rmSync(join(dir, "package.lock"))
+}
+
 async function commands({ wasm }, { trials, workerFiles }) {
   const { readProject } = await load("tools/export/project.mjs"), project = readProject("comet")
   const tape = join(dir, "run.tape")
@@ -152,6 +196,7 @@ try {
   fixture()
   symlinkSync(join(dir, "libs/dust"), join(dir, "libs/link"))
   discovery(await load("tools/pixels/sources.mjs"))
+  await gameTests()
   await commands(await load("tools/pixels/build.mjs"), await load("tools/pixels/worker.mjs"))
-  console.log("An unlisted pixel game played, replayed and exported")
+  console.log("An unlisted pixel game passed its tests, played, replayed and exported")
 } finally { rmSync(dir, { recursive: true, force: true }) }

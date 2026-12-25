@@ -8,6 +8,7 @@
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend fork GAME F     replace one recorded input and play on from there
+#   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
 #   ./rend live ARGS...    drive the running previews and verify their frames
@@ -227,7 +228,25 @@ build_if_needed() {
     trap - EXIT INT TERM HUP
 }
 
+# A pixel game needs no entry in workspace.blood, so its tests run in a private one.
+test_game() {
+    # Packages are prepared there too, so another game's manifest cannot stop this one.
+    root=$(node "$root/tools/pixels/test.mjs" "$1") || exit 1
+    cd "$root"
+    shift
+    run_blood_compiler test "$@"
+}
+
 find_blood
+if [ "${1:-}" = test ] && [ -f "$root/examples/${2:-}/export.json" ]; then
+    command -v node >/dev/null 2>&1 || die 'Game tests require Node.js 20 or newer.'
+    case " $* " in
+        *" --update"*) die '--update would only change a private copy. Edit the tests of the game itself.' ;;
+    esac
+    shift
+    with_build_lock test_game "$@"
+    exit
+fi
 case ${1:-} in
     blood-path)
         case "$#:${2:-}" in
