@@ -1,13 +1,15 @@
 // This is a development-time sprite packer. Only its two PNGs reach the renderer.
 // Registered character layers, item cells and the two typefaces match the client.
-import { createCanvas, GlobalFonts, loadImage } from "@napi-rs/canvas"
 import { copyFile, mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { createRequire } from "node:module"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { randomUUID } from "node:crypto"
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, "../..")
+const require = createRequire(join(root, "tools/art/package.json"))
+const { createCanvas, GlobalFonts, loadImage } = require("@napi-rs/canvas")
 const sheet = (w, h) => createCanvas(w, h).getContext("2d")
 
 // Trim once, at import, so zone tests and the art agree on every target.
@@ -94,7 +96,7 @@ async function sprites(atlas, checkout) {
 // Pack printable ASCII into two 32-column grids. One logical line is 40px.
 // Commit the measured advances so a headless build needs no fonts or game art.
 function type(ctx, name, family, start, size, scale) {
-  const font = join(here, `node_modules/@fontsource/${family}/files/${family}-latin-700-normal.woff2`)
+  const font = join(root, `tools/art/node_modules/@fontsource/${family}/files/${family}-latin-700-normal.woff2`)
   const face = `Rend-${family}`
   if (!GlobalFonts.registerFromPath(font, face)) throw new Error("Missing font " + font)
   ctx.save()

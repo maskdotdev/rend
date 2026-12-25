@@ -41,7 +41,7 @@ Try casting Frost and then Firestorm on the same group. Watch for skitterers tha
 - **Web** opens `.rend/siege/Fractara Siege.html`. The single file embeds WebAssembly and compressed art. Open it directly from disk in a current browser. It makes no HTTP requests.
 - **Agent** needs Node.js 20+, a C compiler with POSIX threads and the pinned Blood compiler. The launcher prepares Blood. The `session` and web builds also need Clang with Wasm support and `wasm-ld`. An agent using only `playtest`, `search` and `replay` needs no graphics, browser, Wasm or Fractara assets.
 
-The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. It uses npm to install the locked image and font dependencies under `examples/fractara` if needed. Only the terrain and the code to pack the art are here. The [packer](../examples/siege/art.mjs) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
+The art builder reads a local Fractara checkout at `~/code/games/fractara`. Set `FRACTARA_ROOT` to use a different checkout. It uses npm to install the locked image and font dependencies under `tools/art` if needed. Only the terrain and the code to pack the art are here. The [packer](../examples/siege/art.mjs) reads Breaker, Ranger, Cinder, Phase Skitterer, goblin archer and hobgoblin art locally. Generated atlases stay in `.rend/`.
 
 Normal launches reuse a matching build. An explicit `build` forces a fresh compile. Use `--target native`, `web`, `agent` or `session` for one target. Rebuild and reopen Emberfall after a source edit. The [hot-reload preview](preview.md) has a separate host.
 

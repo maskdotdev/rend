@@ -111,7 +111,7 @@ export function fidelity(before, after, w, h) {
 // An exact round trip won't catch a button shadow already baked into a
 // projectile. Paint just the interface on an empty copy of the live atlas.
 function checkInterfaceBounds(legion) {
-  const require = createRequire(new URL("../../examples/fractara/package.json", import.meta.url))
+  const require = createRequire(new URL("../../tools/art/package.json", import.meta.url))
   const { createCanvas } = require("@napi-rs/canvas")
   const c = createCanvas(width, 1888).getContext("2d"), icon = createCanvas(1, 1)
   paintInterface(c, {}, () => icon, legion)

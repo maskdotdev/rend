@@ -13,7 +13,7 @@ Run these commands from the Rend checkout. Set either path only if its default d
 ```sh
 export FRACTARA_ROOT="$HOME/code/games/fractara"
 export FRACTARA_PLAYTEST_POSTGRES_BIN="$PWD/.rend/deps/pg16/bin"
-npm ci --prefix examples/fractara
+npm ci --prefix tools/art
 ./rend dev --game fractara --restart
 ```
 

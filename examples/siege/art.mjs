@@ -1,16 +1,15 @@
 // Build-time art only. Fractara's source art and fonts never enter the game bundle.
-import { createRequire } from "node:module"
 import { fileURLToPath } from "node:url"
 import { join, resolve } from "node:path"
 import { homedir } from "node:os"
 import { mkdir, writeFile, rename } from "node:fs/promises"
+import { loadCanvas } from "../../tools/art/pack.mjs"
 import { packField } from "./pack.mjs"
 import { paintLegions } from "./legion-art.mjs"
 import { paintInterface } from "./interface.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
-const require = createRequire(new URL("../fractara/package.json", import.meta.url))
-const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
+const { createCanvas, loadImage, GlobalFonts } = loadCanvas()
 const root = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
 const sheet = (w, h) => createCanvas(w, h).getContext("2d")
 
@@ -227,7 +226,7 @@ export async function packArt(out, { preview = false, inspect, legion = false } 
   const source = path => loadImage(track(join(root, "assets/runtime-source", path)))
   const client = path => loadImage(track(join(root, "packages/client/public", path + ".png")))
   for (const face of ["cinzel", "fira-sans"]) {
-    const font = join(here, "../fractara/node_modules/@fontsource", face, "files", face + "-latin-700-normal.woff2")
+    const font = join(here, "../../tools/art/node_modules/@fontsource", face, "files", face + "-latin-700-normal.woff2")
     if (!GlobalFonts.registerFromPath(track(font), face)) throw new Error("Could not load " + face)
   }
   const c = sheet(1536, 1888)

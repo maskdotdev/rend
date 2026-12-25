@@ -9,7 +9,7 @@ Give Rowan and Briar the same enemy. Let Briar land the killing blow, then go ba
 Use the [solo workstation setup](milestone-3.md#start-a-hunt), including an authorized Fractara checkout, its local art, Bun, Go and PostgreSQL 16. From the Rend checkout run the following. `--restart` closes any existing preview.
 
 ~~~sh
-npm ci --prefix examples/fractara
+npm ci --prefix tools/art
 ./rend dev --duo --restart
 ./rend live encounter
 ~~~

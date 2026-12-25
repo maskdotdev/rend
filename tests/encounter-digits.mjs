@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 
-const { createCanvas, loadImage } = createRequire(new URL('../examples/fractara/package.json', import.meta.url))('@napi-rs/canvas')
+const { createCanvas, loadImage } = createRequire(new URL('../tools/art/package.json', import.meta.url))('@napi-rs/canvas')
 const METRICS = new URL('../examples/fractara/src/metrics.blood', import.meta.url)
 
 const TALL = { w: 390, h: 844, sheetX: 16, sheetY: 558 }

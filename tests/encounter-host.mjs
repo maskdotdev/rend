@@ -23,8 +23,8 @@ const linker = join(root, '.rend/llvm/bin/wasm-ld')
 export async function withEncounter({ browser: name, pace, evidence, duo = false }, run) {
   const start = performance.now()
   const playwright = require(require.resolve('playwright', { paths: [join(root, '.rend/qa'), root] }))
-  const dependencies = join(root, game, 'node_modules')
-  assert.ok(existsSync(dependencies), 'Run npm ci --prefix examples/fractara')
+  const dependencies = join(root, 'tools/art/node_modules')
+  assert.ok(existsSync(dependencies), 'Run npm ci --prefix tools/art')
   const env = { ...process.env, BLOOD: (await exec(join(root, 'rend'), ['blood-path'])).stdout.trim() }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
   env.FRACTARA_ROOT = resolve(env.FRACTARA_ROOT || join(homedir(), 'code/games/fractara'))
@@ -87,10 +87,10 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
       out = await mkdtemp(join(resolve(evidence), duo ? 'duo-' : 'fractara-'))
       console.log('Evidence', out)
     }
-    for (const path of ['rend', 'package.lock', 'tools/preview', 'platform/web', 'platform/desktop', 'engine', game]) {
+    for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'platform/web', 'platform/desktop', 'engine', game]) {
       await cp(join(root, path), here(path), { recursive: true, filter: src => basename(src) !== 'node_modules' })
     }
-    await symlink(dependencies, here(game + '/node_modules'))
+    await symlink(dependencies, here('tools/art/node_modules'))
     await writeFile(here('workspace.blood'), gameProfile('fractara').workspace)
     if (pace) await instrument(scratch)
     // Only share validated compiler outputs, never a running process, a session

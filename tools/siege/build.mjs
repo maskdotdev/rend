@@ -47,7 +47,7 @@ function visualKey(key, inputs) {
   for (const path of ["examples/siege/art.mjs", "examples/siege/interface.mjs",
     "examples/siege/pack.mjs", "examples/siege/terrain.mjs", "examples/siege/terrain-codec.mjs",
     "examples/siege/legion-art.mjs", "examples/siege/spell-art.mjs",
-    "examples/fractara/package-lock.json",
+    "tools/art/package-lock.json",
     "platform/web/siege.html", "platform/web/siege.mjs", "platform/native/macos/siege.m",
     "platform/native/macos/siege.plist"]) hash.update(bytes(path))
   for (const file of inputs) {
@@ -255,9 +255,7 @@ export async function build(target, { proof = false, fresh = false, inspect, leg
     const files = {}
     let inputs
     if (native || web) {
-      if (!existsSync(join(root, "examples/fractara/node_modules/@napi-rs/canvas"))) {
-        run("npm", ["ci", "--prefix", "examples/fractara", "--no-audit", "--no-fund"])
-      }
+      // Importing the packer installs the locked canvas and fonts if they are missing.
       const { packArt } = await import("../../examples/siege/art.mjs")
       try { inputs = await packArt(dir, { inspect, legion }) } catch (error) {
         throw new Error("Could not pack the siege art. Set FRACTARA_ROOT to your Fractara checkout. " + error.message)
