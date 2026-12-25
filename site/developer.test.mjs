@@ -66,8 +66,14 @@ for (const [engine, width, height] of [
       assert((await p.textContent("#lesson")).length > 130)
     }
     await capture("guide")
+    assert.match(await p.innerText("#lesson"), /Foxfire.*Lower gravity/)
     await p.click("#toStudio")
-    await p.click("#advancedStudio")
+    await p.waitForSelector("#applyCart:enabled")
+    assert.equal(await p.getAttribute('[data-project="foxfire"]', "aria-pressed"), "true")
+    await p.click(".quick")
+    await p.click('[data-doc="blood"]')
+    await p.click("#toStudio")
+    assert.equal(await p.getAttribute("#advancedStudio", "aria-pressed"), "true")
     await p.waitForSelector("#batch:enabled")
     assert.equal(await p.getAttribute("#editStep", "aria-current"), "step")
     await p.evaluate(() => {
@@ -103,7 +109,9 @@ for (const [engine, width, height] of [
     const check = JSON.parse(execFileSync("./rend", ["replay", "quiver", tape]))
     assert(check.verified && check.seed === 2)
     await p.locator("#caseTime").press("End")
-    await p.locator(".comparison").evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
+    await p
+      .locator(".comparison")
+      .evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }))
     await capture("verified")
     const archive = unzipSync(readFileSync(await save("#project")))
     assert.deepEqual(Buffer.from(archive["quiver/round-2.qvr"]), readFileSync(tape))

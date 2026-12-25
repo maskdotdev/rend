@@ -3,8 +3,8 @@ const root = "https://github.com/maskdotdev/rend/blob/main/docs/"
 const lessons = {
   start: [
     [
-      "Start with a playable game",
-      "Open Studio below to change the archery game in this tab. Try Blue sky, shoot an arrow, then choose Web HTML to save a copy you can play offline.",
+      "Change how the fox jumps",
+      "Open Foxfire in Studio. Jump over the thorns, then choose Lower gravity and jump again. The fox stays in the air longer. Choose Offline game to save your version as a single HTML file.",
     ],
     [
       "Set up Rend on your computer",
@@ -12,8 +12,8 @@ const lessons = {
     ],
     ["code", "git clone https://github.com/maskdotdev/rend.git\ncd rend\n./rend test"],
     [
-      "Run Quiver",
-      "Expect ten passing scenarios. For the game examples, install Node 22.16+, npm, Clang with wasm32 support, wasm-ld and Bun.",
+      "Try Quiver from the terminal",
+      "Expect ten passing scenarios. Install Node 22.16+, npm, Clang with wasm32 support, wasm-ld and Bun. These commands launch an archery game and let a bot play 100 rounds.",
     ],
     ["code", "./rend run quiver --target web\n./rend playtest quiver --policy snap --trials 100"],
     ["link", "Workstation setup", "preview.md#set-up-a-workstation"],
@@ -63,7 +63,7 @@ const lessons = {
   ship: [
     [
       "Desktop and web",
-      "Sunskip and Wispwake build for Windows, macOS, Linux and the web. Quiver, Riftfall and Emberfall target the web and Apple silicon Macs.",
+      "Foxfire and Driftline run on the web. Sunskip and Wispwake build for Windows, macOS, Linux and the web. Quiver, Riftfall and Emberfall target the web and Apple silicon Macs.",
     ],
     [
       "Mobile builds",
@@ -81,11 +81,20 @@ const lessons = {
 function lesson(key) {
   const body = $("lesson")
   const title = $("guideTitle")
+  const project = key === "start" ? "foxfire" : key === "ship" ? null : "quiver"
+  const open = $("toStudio")
+  open.textContent =
+    project === "foxfire" ? "Open Foxfire in Studio →" : project ? "Open Quiver in Studio →" : "Open Studio →"
+  open.onclick = () => {
+    $("guide").close()
+    if (project) document.querySelector('button[data-project="' + project + '"]').click()
+  }
   const accent = document.createElement("em")
   accent.textContent = key === "ship" ? "support." : "game."
   title.replaceChildren(key === "ship" ? "Platform " : "Your first ", accent)
   body.replaceChildren()
-  for (const button of $("guideTabs").children) button.setAttribute("aria-pressed", button.dataset.doc === key)
+  for (const button of $("guideTabs").children)
+    button.setAttribute("aria-pressed", button.dataset.doc === key)
   for (const [heading, text, href] of lessons[key]) {
     if (heading === "code") {
       const pre = document.createElement("pre")
@@ -129,7 +138,7 @@ for (const a of document.querySelectorAll('a[href="#guide"]'))
     lesson(a.dataset.section || "start")
     $("guide").showModal()
   }
-$("toStudio").onclick = $("closeGuide").onclick = () => $("guide").close()
+$("closeGuide").onclick = () => $("guide").close()
 $("guide").onclick = (e) => {
   if (e.target === $("guide") && !e.target.matches(":hover")) e.target.close()
 }
@@ -196,7 +205,10 @@ $("diagnose").onclick = async () => {
     const { stats, expected, actual, at, retry, tape } = await (await request("/diagnose", {})).json()
     out.replaceChildren()
     for (const [name, detail] of [
-      ["Found", "Seed " + stats.failing_seed + " · " + stats.original + " events reduced to " + stats.reduced],
+      [
+        "Found",
+        "Seed " + stats.failing_seed + " · " + stats.original + " events reduced to " + stats.reduced,
+      ],
       ["Faulty rule", "Event " + at + " sent the tap to target " + actual + " instead of " + expected + "."],
       [
         "Corrected rule",
