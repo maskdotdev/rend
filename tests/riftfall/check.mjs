@@ -10,19 +10,21 @@ import { browsers } from "./browser.mjs"
 import { contracts } from "./contracts.mjs"
 import { checkEmbedding } from "./embed.mjs"
 import { macSessions } from "./native.mjs"
+import { uncapped } from "./uncapped.mjs"
 
 const usage = `./tools/check-riftfall [--live [--target both|web|native] [--full] [--performance]]
-                       [--trials N] [--evidence DIR]
+                       [--trials N] [--uncapped] [--evidence DIR]
 ./tools/check-riftfall --verify RUN_DIR
 
 Default checks use the compiled Blood rules, Wasm and CLI without opening a window.
+Uncapped draws two offscreen frames per input and checks both against WebAssembly.
 Live adds both offline browsers and, on Apple silicon, a series of signed Mac windows.
-Full plays the campaign and Eclipse to completion on Mac. Performance adds a separate
-120 Hz timing run with screenshots disabled. Keep the display awake and windows visible.`
+Full plays the campaign and Eclipse to completion on Mac. Performance adds the
+uncapped check and a 120 Hz timing run without screenshots. Keep windows visible.`
 const { values: opts } = parseArgs({ options: {
   live: { type: "boolean" }, full: { type: "boolean" }, performance: { type: "boolean" },
   evidence: { type: "string" }, verify: { type: "string" }, target: { type: "string" },
-  trials: { type: "string" }, help: { type: "boolean", short: "h" },
+  trials: { type: "string" }, uncapped: { type: "boolean" }, help: { type: "boolean", short: "h" },
 } })
 if (opts.help) { console.log(usage); process.exit(0) }
 const mac = process.platform === "darwin" && process.arch === "arm64"
@@ -57,7 +59,9 @@ async function checkBudget(dir, target) {
   if (target !== "native") {
     const file = await web()
     sizes.offlineHtml = statSync(file).size
-    assert.ok(sizes.offlineHtml < 1 << 20, "1 MiB standalone HTML budget")
+    assert.ok(sizes.offlineHtml < 1_000_000, "1 MB standalone HTML budget")
+    sizes.demoHtml = statSync(await web({ demo: true })).size
+    assert.ok(sizes.demoHtml < 1_000_000, "1 MB standalone demo budget")
   }
   if (target !== "web") {
     const app = await native()
@@ -68,7 +72,7 @@ async function checkBudget(dir, target) {
     const zip = join(dir, "Riftfall-Mac.zip")
     execFileSync("zip", ["-X9rq", zip, basename(app)], { cwd: resolve(app, "..") })
     sizes.macZip = statSync(zip).size
-    assert.ok(sizes.macZip < 1 << 20, "1 MiB Mac ZIP budget")
+    assert.ok(sizes.macZip < 1_000_000, "1 MB Mac ZIP budget")
   }
   console.log("Bytes", sizes)
   return sizes
@@ -98,8 +102,12 @@ async function verify(dir) {
   const report = json(join(dir, "receipt.json"))
   assert.equal(report.version, 1)
   assert.deepEqual(report.files, inventory(dir), "Evidence files changed")
-  assert.deepEqual(report.build, await identity(report.live), "Build changed since capture")
+  assert.deepEqual(report.build, await identity(report.live || report.uncapped), "Build changed since capture")
   await portableProof(dir, report)
+  if (report.uncapped) {
+    const path = join(dir, "agent", report.contracts.tape)
+    assert.deepEqual(await uncapped(dir, path, false), report.uncapped)
+  }
   if (report.mac) {
     const sessions = await macSessions(join(dir, "mac"), { record: false, full: report.full, performance: report.performance })
     assert.deepEqual(sessions, report.mac)
@@ -131,18 +139,26 @@ async function main() {
   report.contracts = await contracts(agent)
   const { checks, sample, tape, search } = report.contracts
   console.log(checks, "checks,", sample.inputs, "inputs,", search.paths, "paths,", search.avoided, "shared steps")
-  report.build = await identity(live)
+  const render = performance || !!opts.uncapped
+  report.build = await identity(live || render)
   if (Number(count)) {
     report.trials = JSON.parse(run("riftfall", "playtest", "--trials", count))
     assert.equal(report.trials.unfinished, 0)
     console.log("Agent", JSON.stringify(report.trials))
+    report.duelist = JSON.parse(run("riftfall", "playtest", "--policy", "duelist", "--trials", count))
+    assert.equal(report.duelist.unfinished, 0)
+    console.log("Duelist", JSON.stringify(report.duelist))
+  }
+  if (render) {
+    report.uncapped = await uncapped(dir, join(agent, tape), true)
+    console.log("Offscreen", JSON.stringify(report.uncapped))
   }
   if (live) {
     report.bytes = await checkBudget(dir, target)
     if (target !== "web") report.mac = await macSessions(join(dir, "mac"), { record, full, performance })
     if (target !== "native") report.browser = await browsers(dir, readFileSync(join(agent, tape)))
   }
-  assert.deepEqual(await identity(live), report.build, "Game changed during checks")
+  assert.deepEqual(await identity(live || render), report.build, "Game changed during checks")
   await portableProof(dir, report)
   report.files = inventory(dir)
   writeFileSync(join(dir, "receipt.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" })
