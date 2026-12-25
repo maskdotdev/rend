@@ -1,19 +1,24 @@
 namespace rend
 
-// Tiles, a lossless sprite format with 4 bits per channel. One rANS stream with nine tables
+// Tiles, a lossless sprite format with 4 bits per channel. One rANS stream with 24 tables
 // covers every sprite in scan order. Each pixel is an alpha, then for visible pixels the
 // residuals of green, red and blue, where red and blue also build on the green residual.
-//   tables 0..3: alpha, by the alphas to the left and above
-//   tables 4..6: green, by how well the greens to the left and above agree
-//   tables 7, 8: red and blue
+//   tables 0..7: alpha, by the alphas to the left, above and above right
+//   tables 8..11: green, by the activity of the colors around the pixel
+//   tables 12..17: red, by activity and whether green missed its prediction
+//   tables 18..23: blue, by activity and whether green or red missed theirs
+// Red and blue residuals are mirrored when the residual before them is negative, so that
+// brighter and darker steps share their statistics.
 //
 // While a sprite is decoded its pixels are straight 0x0a0b0g0r, one nibble per byte.
 // A transparent pixel is 0 as a whole, so a pixel is visible exactly when it is nonzero.
 
 priv const TILE_SIDE: u32 = 256
-priv const TILE_TABLES: u64 = 9
-priv const TILE_RED: u64 = 7
-priv const TILE_BLUE: u64 = 8
+priv const TILE_TABLES: u64 = 24
+priv const TILE_GREEN: u64 = 8
+priv const TILE_RED: u64 = 12
+priv const TILE_BLUE: u64 = 18
+priv const TILE_EDGE: u32 = 40 // activity where the left or upper pixel is transparent
 
 /// Decodes all sprites, back to back, into premultiplied 0xAABBGGRR pixels. `entries` holds four
 /// words per sprite, of which the second is its width and the third its height. `pixels` must
@@ -31,8 +36,8 @@ pub fn unpack_tiles(src: [u32], entries: [u32], mut pixels: [u32]) -> bool {
     }
     if pixels.len() != total { return false }
 
-    let codes: [u32; 4608] = [0; 4608]
-    let spans: [u32; 144] = [0; 144]
+    let codes: [u32; 12288] = [0; 12288]
+    let spans: [u32; 384] = [0; 384]
     let coder: Ans = ans_open(src, TILE_TABLES, mut codes, mut spans)
     if !ans_ok(coder) { return false }
     let start: u64 = 0
@@ -53,16 +58,19 @@ priv fn tile_decode(src: [u32], codes: [u32], spans: [u32], mut coder: Ans, mut 
     for y in 0..height {
         let left: u32 = 0
         let corner: u32 = 0
+        let up: u32 = if y == 0 { 0 } else { pixels[start + (y - 1) * width] }
         for x in 0..width {
             let at = start + y * width + x
-            let up: u32 = if y == 0 { 0 } else { pixels[at - width] }
-            let pixel: u32 = ans_read(src, codes, mut coder, tile_alpha_table(left >> 24, up >> 24), spans) << 24
+            let right: u32 = if y == 0 || x + 1 == width { 0 } else { pixels[at - width + 1] }
+            let table = tile_alpha_table(left >> 24, up >> 24, right >> 24)
+            let pixel: u32 = ans_read(src, codes, mut coder, table, spans) << 24
             if pixel != 0 {
-                pixel |= tile_color(src, codes, spans, mut coder, left, up, corner, last)
+                pixel |= tile_color(src, codes, spans, mut coder, left, up, corner, right, last)
                 last = pixel
             }
             pixels[at] = pixel
             corner = up
+            up = right
             left = pixel
         }
     }
@@ -70,40 +78,99 @@ priv fn tile_decode(src: [u32], codes: [u32], spans: [u32], mut coder: Ans, mut 
 
 /// Decodes the color of a visible pixel. No byte of the sum exceeds 45, so none carries over.
 @inline(always)
-priv fn tile_color(src: [u32], codes: [u32], spans: [u32], mut coder: Ans, left: u32, up: u32, corner: u32, last: u32) -> u32 {
-    let guess: u32 = if left != 0 && up != 0 && corner != 0 {
-        tile_median(left, up, corner, 0x0f) | tile_median(left, up, corner, 0x0f00) | tile_median(left, up, corner, 0x0f0000)
-    } else if left != 0 { left } else if up != 0 { up } else { last }
-    let green: u32 = ans_read(src, codes, mut coder, tile_green_table(left, up), spans)
-    let red: u32 = ans_read(src, codes, mut coder, TILE_RED, spans)
-    let blue: u32 = ans_read(src, codes, mut coder, TILE_BLUE, spans)
+priv fn tile_color(src: [u32], codes: [u32], spans: [u32], mut coder: Ans, left: u32, up: u32, corner: u32, right: u32, last: u32) -> u32 {
+    let guess: u32 = tile_predict(left, up, corner, right, last)
+    let calm: u32 = tile_activity(left, up, corner, right)
+    let green: u32 = ans_read(src, codes, mut coder, tile_green_table(calm), spans)
+
+    let busy: u32 = calm + tile_size(green) * 4
+    let red_code: u32 = ans_read(src, codes, mut coder, tile_chroma_table(TILE_RED, busy, green != 0), spans)
+    let red: u32 = tile_mirror(red_code, green >= 8)
+
+    let busier: u32 = busy + tile_size(red) * 4
+    let moved = green != 0 || red != 0
+    let blue_code: u32 = ans_read(src, codes, mut coder, tile_chroma_table(TILE_BLUE, busier, moved), spans)
+    let blue: u32 = tile_mirror(blue_code, green >= 8 || (green == 0 && red >= 8))
     (guess + green * 0x010101 + (blue << 16) + red) & 0x0f0f0f
 }
 
+/// Predicts a color, with anything in the alpha byte. Where the left or upper pixel repeats the
+/// corner, the other one continues a flat area or a sharp edge exactly.
 @inline(always)
-priv fn tile_alpha_table(left: u32, up: u32) -> u64 {
-    let sum = left + up
-    if sum == 0 { 0 } else if sum == 30 { 1 } else if sum == 15 && left * up == 0 { 2 } else { 3 }
+priv fn tile_predict(left: u32, up: u32, corner: u32, right: u32, last: u32) -> u32 {
+    if left != 0 && up != 0 {
+        if corner == 0 { return ((left + up + 0x010101) >> 1) & 0x0f0f0f }
+        if left == corner { return up }
+        if up == corner { return left }
+        return tile_blend(left, up, corner, 0) | tile_blend(left, up, corner, 8) | tile_blend(left, up, corner, 16)
+    }
+    if left != 0 { left } else if up != 0 { up } else if right != 0 { right } else if corner != 0 { corner } else { last }
 }
 
+/// Three quarters of left and up minus half of the corner, rounded and kept between left and up,
+/// for the channel at `shift`. The difference is only taken once it is known to be positive.
 @inline(always)
-priv fn tile_green_table(left: u32, up: u32) -> u64 {
-    if left == 0 || up == 0 { return 6 }
-    let a = (left >> 8) & 15
-    let b = (up >> 8) & 15
-    if a <= b + 1 && b <= a + 1 { 4 } else { 5 }
-}
-
-/// The median of left, up and left + up - corner for the channel under `mask`, kept in place.
-/// The gradient is only computed when it lies between the other two, so it never wraps.
-@inline(always)
-priv fn tile_median(left: u32, up: u32, corner: u32, mask: u32) -> u32 {
-    let a = left & mask
-    let b = up & mask
-    let c = corner & mask
+priv fn tile_blend(left: u32, up: u32, corner: u32, shift: u32) -> u32 {
+    let a = (left >> shift) & 15
+    let b = (up >> shift) & 15
+    let c = ((corner >> shift) & 15) * 2
     let low = std.num.min(a, b)
     let high = a + b - low
-    if c >= high { low } else if c <= low { high } else { a + b - c }
+    let sum = (a + b) * 3 + 2
+    let value: u32 = if sum <= c + low * 4 { low } else { std.num.min(high, (sum - c) / 4) }
+    value << shift
+}
+
+/// Sums the color steps around a pixel. A transparent corner or upper right adds no step.
+@inline(always)
+priv fn tile_activity(left: u32, up: u32, corner: u32, right: u32) -> u32 {
+    if left == 0 || up == 0 { return TILE_EDGE }
+    let c: u32 = if corner != 0 { corner } else { left }
+    let r: u32 = if right != 0 { right } else { up }
+    tile_distance(left, c) + tile_distance(up, c) + tile_distance(up, r)
+}
+
+@inline(always)
+priv fn tile_distance(a: u32, b: u32) -> u32 {
+    tile_gap(a & 15, b & 15) + tile_gap((a >> 8) & 15, (b >> 8) & 15) + tile_gap((a >> 16) & 15, (b >> 16) & 15)
+}
+
+@inline(always)
+priv fn tile_gap(a: u32, b: u32) -> u32 {
+    if a > b { a - b } else { b - a }
+}
+
+/// The magnitude of a residual modulo 16.
+@inline(always)
+priv fn tile_size(residual: u32) -> u32 {
+    if residual < 8 { residual } else { 16 - residual }
+}
+
+@inline(always)
+priv fn tile_mirror(residual: u32, flip: bool) -> u32 {
+    if flip { (16 - residual) & 15 } else { residual }
+}
+
+@inline(always)
+priv fn tile_alpha_table(left: u32, up: u32, right: u32) -> u64 {
+    let low = std.num.min(left, up)
+    let high = left + up - low
+    if high == 0 { return if right == 0 { 0 } else { 1 } }
+    if low == 15 { return if right == 15 { 2 } else { 3 } }
+    if low == 0 { return if high == 15 { 4 } else { 5 } }
+    if high == 15 { 6 } else { 7 }
+}
+
+@inline(always)
+priv fn tile_green_table(energy: u32) -> u64 {
+    let level: u64 = if energy < 3 { 0 } else if energy < 9 { 1 } else if energy < 20 { 2 } else { 3 }
+    TILE_GREEN + level
+}
+
+@inline(always)
+priv fn tile_chroma_table(base: u64, energy: u32, moved: bool) -> u64 {
+    let level: u64 = if energy < 6 { 0 } else if energy < 18 { 1 } else { 2 }
+    if moved { base + 3 + level } else { base + level }
 }
 
 /// Widens a straight pixel to 8 bits per channel and premultiplies it, rounding to nearest.

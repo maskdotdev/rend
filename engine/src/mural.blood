@@ -270,21 +270,49 @@ priv fn mural_channel(value: i32) -> u32 {
 }
 
 // Plate, a lossless repacking of a mural. Words 0..127 are the same quantization steps. An
-// rANS stream with 32 tables follows, holding the same blocks in the same order:
-//   0..1   DC category, luma then chroma
-//   2..3   last coded zigzag slot, high four bits
-//   4..5   last coded zigzag slot, low four bits
-//   6..7   last nonzero AC category, luma then chroma
-//   8..19  luma AC category, by frequency band and local activity
-//   20..31 chroma AC category, likewise
+// rANS stream with 58 tables follows, holding the same blocks in the same order:
+//   0..7   DC residual, luma then chroma, by local DC spread
+//   8..15  last coded zigzag slot, luma then chroma, by neighboring blocks
+//   16..17 magnitudes above 7, DC then AC
+//   18..21 last nonzero AC, luma and chroma, above slot 2 then below 3
+//   22..33 slots 1 and 2, by DC slope: nine luma tables, then three chroma
+//   34..57 other AC, by activity: three luma bands of six tables, then six chroma
+// Every context here is mirrored by packPlate in tools/lib/plates.mjs.
 
-priv const PLATE_TABLES: u64 = 32
-// Returned for an impossible category. Too large for any coefficient, even after adding a
-// previous DC, so the range checks refuse it.
+priv const PLATE_TABLES: u64 = 58
+priv const PLATE_LAST: u64 = 8
+priv const PLATE_DC_TAIL: u64 = 16
+priv const PLATE_AC_TAIL: u64 = 17
+priv const PLATE_FINAL: u64 = 18
+priv const PLATE_SLOPE: u64 = 22
+priv const PLATE_AC: u64 = 34
+
+// Returned for an impossible category. Too large for any coefficient, even after negation or
+// adding a predicted DC, so the range checks refuse it.
 priv const PLATE_BAD: i32 = 4096
+
+// Neighbor state starts with the block above for each of 512 luma, 256 Cb and 256 Cr columns.
+// Then comes the block to the left for each lane of a tile: two luma rows, Cb and Cr. DCs also
+// keep the block above the left one.
+priv const PLATE_LEFT: u64 = 1024
+priv const PLATE_CORNER: u64 = 1028
+
 // The slot below each AC frequency band, from the highest band to the lowest. This is the
 // order in which slots are coded.
-priv const PLATE_FLOORS: [u64; 4] = [24, 10, 3, 0]
+priv const PLATE_FLOORS: [u64; 4] = [20, 9, 2, 0]
+
+// The last coded slot is one of 16 ranges, then an offset in raw bits. They cover 0..63 exactly.
+priv const PLATE_STARTS: [u64; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56]
+priv const PLATE_EXTRA: [u32; 16] = [0, 0, 0, 0, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3]
+
+// Activity class of a weighted sum of nearby magnitudes, capped at 40.
+priv const PLATE_ACTIVITY: [u64; 41] = [
+    0, 0, 1, 1, 1, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    5
+]
 
 /// Decodes a plate into opaque 0xffBBGGRR pixels, exactly those of the mural it was packed from.
 /// `src` must hold exactly the encoded words and `dst` exactly `width * height` pixels. Returns
@@ -301,8 +329,8 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
         if src[i] == 0 || src[i] > 255 { return false }
     }
     let stream = src[128..src.len()]
-    let codes: [u32; 16384] = [0; 16384]
-    let spans: [u32; 512] = [0; 512]
+    let codes: [u32; 29696] = [0; 29696]
+    let spans: [u32; 928] = [0; 928]
     let reader = ans_open(stream, PLATE_TABLES, mut codes, mut spans)
     if !ans_ok(reader) { return false }
 
@@ -310,13 +338,20 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
     let down = (high + 15) / 16
     let coefs: [i32; 64] = [0; 64]
     let samples: [i32; 448] = [0; 448]
-    // The previous quantized DC of Y, Cb and Cr.
-    let previous: [i32; 3] = [0; 3]
+    // Quantized DCs and activity marks of neighboring blocks.
+    let dcs: [i32; 1032] = [0; 1032]
+    let marks: [u32; 1028] = [0; 1028]
     for row in 0..down {
+        for lane in 0..4u64 {
+            dcs[PLATE_LEFT + lane] = 0
+            dcs[PLATE_CORNER + lane] = 0
+            marks[PLATE_LEFT + lane] = 0
+        }
         for column in 0..across {
             for block in 0..6u64 {
-                let plane: u64 = if block < 4 { 0 } else { block - 3 }
-                if !plate_block(src, stream, codes, spans, mut reader, plane, mut previous, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
+                let lane = if block < 4 { block / 2 } else { block - 2 }
+                let at = if block < 4 { column * 2 + block % 2 } else { lane * 256 + column }
+                if !plate_block(src, stream, codes, spans, mut reader, mut dcs, mut marks, at, lane, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
             }
             mural_tint(mut samples)
             mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
@@ -329,23 +364,36 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
 
 /// Decodes one block into `samples`. Returns false if it is malformed. `coefs` must be all zero
 /// on entry and is all zero again after a successful return.
-priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, plane: u64, mut previous: [i32], mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
-    let chroma: u64 = if plane == 0 { 0 } else { 1 }
+priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, mut dcs: [i32], mut marks: [u32], column: u64, lane: u64, mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
+    let chroma = lane / 2
     let steps = chroma * 64
     let stride = 16 - chroma * 8
 
-    let dc = previous[plane] + plate_signed(stream, codes, spans, mut reader, chroma)
+    let above = dcs[column]
+    let left = dcs[PLATE_LEFT + lane]
+    let corner = dcs[PLATE_CORNER + lane]
+    let spread = plate_size(left - corner) + plate_size(above - corner)
+    let rough: u64 = if spread < 4 { 0 } else if spread < 12 { 1 } else if spread < 32 { 2 } else { 3 }
+    let dc = plate_predict(left, above, corner)
+        + plate_signed(stream, codes, spans, mut reader, chroma * 4 + rough, PLATE_DC_TAIL)
     if dc < 0 - 1024 || dc > 1023 { return false }
-    previous[plane] = dc
+    dcs[column] = dc
+    dcs[PLATE_LEFT + lane] = dc
+    dcs[PLATE_CORNER + lane] = above
     let base = dc * src[steps].to_i32()
     if base > MURAL_LIMIT || base < 0 - MURAL_LIMIT { return false }
     coefs[0] = base
 
-    let upper = ans_read(stream, codes, mut reader, 2 + chroma, spans)
-    let lower = ans_read(stream, codes, mut reader, 4 + chroma, spans)
-    if upper > 3 { return false }
-    let last = (upper * 16 + lower).to_u64()
+    // A mark holds the last slot of a block in its low byte, then the total magnitude in each of
+    // the first three bands. No byte exceeds 127, so two marks add up without carries.
+    let around = marks[column] + marks[PLATE_LEFT + lane]
+    let extent = (around & 255) << (chroma * 2).to_u32()
+    let reach: u64 = if extent < 12 { 0 } else if extent < 32 { 1 } else if extent < 64 { 2 } else { 3 }
+    let range = ans_read(stream, codes, mut reader, PLATE_LAST + chroma * 4 + reach, spans).to_u64()
+    let last = PLATE_STARTS[range] + ans_bits(stream, mut reader, PLATE_EXTRA[range]).to_u64()
     if last == 0 {
+        marks[column] = 0
+        marks[PLATE_LEFT + lane] = 0
         mural_flat(mut coefs, mut samples, origin, stride)
         return true
     }
@@ -353,45 +401,101 @@ priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut r
     // One bit per column: any coefficient at all, and any below the top row.
     let coded: u32 = if base == 0 { 0 } else { 1 }
     let tall: u32 = 0
-    let density: u64 = 0
+    // Magnitudes of decoded coefficients, spread over their lower-frequency neighbors. Place p
+    // is at p + 16. Rows wrap only into slots that are already decoded.
+    let near: [u32; 80] = [0; 80]
+    let recent: u32 = 0
+    let prior: u32 = 0
+    let mark = last.to_u32()
     let slot = last
     for band in 0..4u64 {
         let floor = PLATE_FLOORS[band]
-        let tables = 17 + chroma * 12 - band * 3
+        let shift = 8 * (band.to_u32() + 1)
+        let tables = PLATE_AC + (if chroma == 0 { band * 6 } else { 18 })
+        if band < 3 { prior = ((around >> shift) & 255) >> (3 - band.to_u32()) }
+        let total: u32 = 0
         while slot > floor {
-            let activity: u64 = if density < 2 { 0 } else if density < 6 { 1 } else { 2 }
-            let table = if slot == last { 6 + chroma } else { tables + activity }
-            let value = plate_signed(stream, codes, spans, mut reader, table)
+            let place = MURAL_ZIGZAG[slot]
+            let energy = near[place + 16] + recent + prior
+            let capped: u64 = if energy < 40 { energy.to_u64() } else { 40 }
+            let activity = PLATE_ACTIVITY[capped]
+            let table = tables + activity
+            let flip = false
+            if band == 3 {
+                // The DC slope towards this block predicts the opposite sign.
+                let slope = if slot == 1 { dc - left } else { dc - above }
+                let steep = plate_size(slope)
+                let tilt: u64 = if steep < 2 { 0 } else if steep < 8 { 1 } else { 2 }
+                table = if chroma == 0 { PLATE_SLOPE + tilt * 3 + activity / 2 } else { PLATE_SLOPE + 9 + tilt }
+                flip = slope > 0
+            }
+            if slot == last {
+                table = if slot < 3 { PLATE_FINAL + 2 + chroma } else { PLATE_FINAL + chroma }
+            }
+
+            let value = plate_signed(stream, codes, spans, mut reader, table, PLATE_AC_TAIL)
             if value == 0 {
                 // The last coefficient is nonzero by definition.
                 if slot == last { return false }
-                if density > 0 { density -= 1 }
+                recent = 0
             } else {
+                if flip { value = 0 - value }
                 if value < 0 - 1024 || value > 1023 { return false }
-                let place = MURAL_ZIGZAG[slot]
                 let level = value * src[steps + place].to_i32()
                 if level > MURAL_LIMIT || level < 0 - MURAL_LIMIT { return false }
                 coefs[place] = level
                 let bit = 1u32 << (place % 8).to_u32()
                 coded |= bit
                 if place > 7 { tall |= bit }
-                if slot != last && density < 12 { density += 1 }
+
+                recent = plate_size(value).to_u32()
+                total += recent
+                near[place + 15] += recent * 2
+                near[place + 8] += recent * 2
+                near[place + 14] += recent
+                near[place + 7] += recent
+                near[place] += recent
             }
             slot -= 1
         }
+        if band < 3 {
+            let share: u32 = if total < 127 { total } else { 127 }
+            mark |= share << shift
+        }
     }
+    marks[column] = mark
+    marks[PLATE_LEFT + lane] = mark
     mural_inverse(mut coefs, mut samples, origin, stride, coded, tall)
     true
 }
 
-/// Reads a bit-length category from `table`, then the magnitude below its leading one and the
-/// sign as raw bits. Returns -2047..2047, or PLATE_BAD for an impossible category.
 @inline(always)
-priv fn plate_signed(stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, table: u64) -> i32 {
+priv fn plate_size(value: i32) -> i32 { if value < 0 { 0 - value } else { value } }
+
+/// The median of `left`, `above` and `left + above - corner`, so never outside the first two.
+@inline(always)
+priv fn plate_predict(left: i32, above: i32, corner: i32) -> i32 {
+    let low = if left < above { left } else { above }
+    let high = if left < above { above } else { left }
+    if corner >= high { low } else if corner <= low { high } else { left + above - corner }
+}
+
+/// Reads a value from `table`. Symbols 0..14 are 0, 1, -1, 2, -2 and so on up to -7. Symbol 15
+/// continues in table `tail`. Returns -2054..2054, or PLATE_BAD for an impossible category.
+@inline(always)
+priv fn plate_signed(stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, table: u64, tail: u64) -> i32 {
+    let symbol = ans_read(stream, codes, mut reader, table, spans)
+    if symbol == 15 { return plate_large(stream, codes, spans, mut reader, tail) }
+    let size = ((symbol + 1) / 2).to_i32()
+    if (symbol & 1) == 1 { size } else { 0 - size }
+}
+
+/// Reads a magnitude above 7: the bit length of its excess from `table`, then the excess below
+/// its leading one and the sign as raw bits.
+priv fn plate_large(stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, table: u64) -> i32 {
     let category = ans_read(stream, codes, mut reader, table, spans)
-    if category == 0 { return 0 }
-    if category > 11 { return PLATE_BAD }
+    if category == 0 || category > 11 { return PLATE_BAD }
     let raw = ans_bits(stream, mut reader, category)
-    let size = ((1u32 << (category - 1)) + (raw >> 1)).to_i32()
+    let size = (7 + (1u32 << (category - 1)) + (raw >> 1)).to_i32()
     if (raw & 1) == 1 { 0 - size } else { size }
 }

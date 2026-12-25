@@ -56,3 +56,53 @@ test "plate and tile decoders reject mismatched geometry and incomplete data" {
     assert !unpack_plate(data, 2, 1, mut canvas)
     assert !unpack_plate(data[0..128], 1, 1, mut canvas)
 }
+
+// Fixed rANS models make the test streams short and independent of the JS
+// writer's frequency optimizer. Every symbol owns 128 of 4096 slots. One
+// symbol, chosen by table number, owns the other 2048 as well.
+priv fn test_models(mut words: [u32]) {
+    for i in 0..words.len() {
+        let table = (i / 8).to_u32()
+        let first = (i % 8).to_u32() * 2
+        let lo = (first + 1) * 128 + (if first >= table % 16 { 2048 } else { 0 })
+        let hi = (first + 2) * 128 + (if first + 1 >= table % 16 { 2048 } else { 0 })
+        words[i] = lo | (hi << 16)
+    }
+}
+
+test "a two-tile plate reconstructs the mural including the clipped right edge" {
+    // Nonzero luma and chroma, both signs, runs, DC prediction and an AC tail.
+    let mural: [u32; 135] = [7; 135]
+    let source: [u32; 7] = [
+        0x00070617, 0x00000010, 0x1a002113, 0x401f1900, 0x0001004b, 0x00110000, 0x0000000f,
+    ]
+    for i in 0..7u64 { mural[128 + i] = source[i] }
+    let ref: [u32; 17] = [0; 17]
+    assert unpack_mural(mural, 17, 1, mut ref)
+    let plate: [u32; 602] = [7; 602]
+    test_models(mut plate[128..592])
+    let payload: [u32; 9] = [
+        0x20273ff2, 0x0a1b5c00, 0x1fa63f8b, 0x01102ffa, 0x4f8c298d, 0x4f931b16,
+        0xfbb3f053, 0x01f5f000, 0x0a0c0100,
+    ]
+    for i in 0..9u64 { plate[592 + i] = payload[i] }
+    let got: [u32; 17] = [0; 17]
+    assert unpack_plate(plate[0..601], 17, 1, mut got)
+    assert got == ref
+    assert !unpack_plate(plate[0..600], 17, 1, mut got)
+    assert !unpack_plate(plate, 17, 1, mut got)
+}
+
+test "tiles reset predictors across sprites and premultiply partial coverage" {
+    let stream: [u32; 198] = [0; 198]
+    test_models(mut stream[0..192])
+    let payload: [u32; 5] = [0x21bc1fbe, 0x31070133, 0x0bb9e300, 0x8fbff03b, 0x0000c080]
+    for i in 0..5u64 { stream[192 + i] = payload[i] }
+    let tiles: [u32; 8] = [0, 3, 2, 0, 6, 1, 1, 0]
+    let pixels: [u32; 7] = [0; 7]
+    let want: [u32; 7] = [0xff3311ff, 0, 0xffee3344, 0x886d3f1b, 0x775f3818, 0xff111111, 0xdd000fc0]
+    assert unpack_tiles(stream[0..197], tiles, mut pixels)
+    assert pixels == want
+    assert !unpack_tiles(stream[0..196], tiles, mut pixels)
+    assert !unpack_tiles(stream, tiles, mut pixels)
+}
