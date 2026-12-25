@@ -377,6 +377,21 @@ test "a span matches a one-row blit and rejects inconsistent buffers before draw
     }
 }
 
+test "mirrored spans match each source pixel blended independently in reverse order" {
+    let src = art(79, 1, 174)
+    for n in [0u64, 1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 63, 79] {
+        for opacity in [0u32, 1, 97, 254, 255] {
+            let dst = screen(81, 1)
+            let before = screen(81, 1)
+            assert rend.blit_span(src.words[0..n], mut dst.words[1..n + 1], opacity, true)
+            for i in 0..n {
+                assert dst.words[1 + i] == model_pixel(src.words[n - 1 - i], before.words[1 + i], opacity)
+            }
+            assert dst.words[0] == before.words[0] && dst.words[n + 1] == before.words[n + 1]
+        }
+    }
+}
+
 test "tightly packed tiles match source over at aligned and unaligned edges" {
     for size in [4u32, 8, 12, 16, 20] {
         let pixels = Vec.new<u32>()

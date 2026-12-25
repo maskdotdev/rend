@@ -351,10 +351,17 @@ priv fn eclipse_knight(a: [u32], mut p: [u32], word: u32, x: i32, y: i32, alpha:
     let left = x + lean - w.to_i32() / 2
     let top = y - lift - h.to_i32() / 2
     for row in 0..h {
-        for col in 0..w {
-            let ink = a[start + (row * w + col).to_u64()]
+        // Start of the span << 16, left column << 8, length - 1. An empty row is 0.
+        let head = a[start + row.to_u64()]
+        if head == 0 { continue }
+        let from = start + (head >> 16).to_u64()
+        let indent = (head >> 8) & 255
+        let n = (head & 255) + 1
+        for i in 0..n {
+            let ink = a[from + i.to_u64()]
             let cover = ink >> 24
             if cover == 0 { continue }
+            let col = indent + i
             let across = if flip { w - 1 - col } else { col }
             dot(mut p, left + across.to_i32(), top + row.to_i32(), eclipse_amethyst(ink), cover * alpha / 255)
         }

@@ -122,10 +122,25 @@ function trim(sprite) {
   return { width: w, height: h, rgba: pixels }
 }
 
+// The player keeps one header word per row, then only the texels between
+// the row's first and last visible ones. A header has 16 bits for the start.
+function storedWords({ width, height, rgba }) {
+  let words = height
+  for (let y = 0; y < height; y++) {
+    const visible = x => rgba[4 * (y * width + x) + 3]
+    let left = 0, right = width
+    while (left < width && !visible(left)) left++
+    while (right > left && !visible(right - 1)) right--
+    words += right - left
+  }
+  if (words > 65535) throw Error("Sprite is too large for its row headers.")
+  return words
+}
+
 export async function pack() {
   const words = new Uint32Array(headerWords)
   words[0] = 0x31544652
-  words[2] = 5
+  words[2] = 6
   const parts = [Buffer.from(words.buffer)]
   let next = headerWords, index = 0
   function push(data) {
@@ -136,9 +151,9 @@ export async function pack() {
     return offset
   }
   const tiles = []
-  let decoded = 0
+  let decoded = 0, stored = 0
   function add(image, advance = 0) {
-    const offset = advance ? push(mask(image)) : next + decoded
+    const offset = advance ? push(mask(image)) : next + stored
     if (!advance) {
       const sprite = tile(image)
       // Clip the portrait to its diamond once, outside the frame loop.
@@ -150,6 +165,7 @@ export async function pack() {
       image = trim(sprite)
       tiles.push(image)
       decoded += image.width * image.height
+      stored += storedWords(image)
     }
     words.set([offset, image.width, image.height, advance], 64 + 4 * index++)
   }
@@ -172,12 +188,14 @@ export async function pack() {
   sprites(textures[5], sheets[5], add)
   sprites(textures[5], sheets[5], add, [30, 30])
   const stream = packTiles(tiles)
-  if (stream.length > decoded * 4) throw Error("Tile data grew beyond its unpack area.")
-  // The player expands the entropy-coded stream into this region once, in place.
-  // Deflate represents the empty tail at ~1 byte per KiB.
-  words.set([next, stream.length / 4, decoded], 16)
+  if (decoded > 960 * 540) throw Error("Sprites grew beyond the player's scratch frame.")
+  if (stream.length > stored * 4) throw Error("Tile data grew beyond its final area.")
+  // The player expands the entropy-coded stream in its scratch frame, then
+  // writes the trimmed rows over this region once. Deflate represents the
+  // empty tail at ~1 byte per KiB.
+  words.set([next, stream.length / 4, stored], 16)
   push(stream)
-  push(Buffer.alloc(decoded * 4 - stream.length))
+  push(Buffer.alloc(stored * 4 - stream.length))
   measured("fightersAndItems")
   glyphs(add)
   if (index !== imageCount) throw Error("Missing sprites or letters")
