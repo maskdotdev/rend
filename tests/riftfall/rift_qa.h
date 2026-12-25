@@ -5,7 +5,7 @@
 #include <sys/resource.h>
 
 static FILE *record, *times;
-static uint32_t policy, calls, stop_at, old_mode = UINT32_MAX, old_wave, old_round;
+static uint32_t policy, qa_fall, calls, stop_at, old_mode = UINT32_MAX, old_wave, old_round;
 static bool all_frames, qa_finished, qa_playback, qa_controls, qa_load;
 static NSUserDefaults *preferences;
 static NSString *suite;
@@ -21,13 +21,18 @@ static void qa_start(void) {
     qa_controls = getenv("RIFT_CONTROLS") != NULL;
     qa_load = getenv("RIFT_RESTORE") != NULL;
     if (qa_playback) stop_at = replay.length;
+    if (rematch) {
+        if (!qa_controls || !qa_playback) exit(2);
+        qa_fall = stop_at;
+        stop_at += 640;
+    }
     if (!qa_playback && policy == 5) profile = 1u << 22;
     fprintf(times, "input,mode,room,tick,alpha,work_ms,target,submitted,bytes,peak,shot\n");
     persistent = false;
     if (qa_controls) {
         // Both processes share one random private test domain, never the player's.
         const char *id = getenv("RIFT_SUITE");
-        if (!id || qa_playback) exit(2);
+        if (!id || (qa_playback && !rematch)) exit(2);
         NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:id]];
         if (!uuid) exit(2);
         suite = [@"games.rend.riftfall.qa." stringByAppendingString:uuid.UUIDString];
@@ -62,7 +67,65 @@ static void qa_click(CGFloat x, CGFloat y) {
     }
 }
 
+// Start from a genuine seed-46 death. Gameplay events below go through AppKit
+// and the normal host even though the reproducible prelude was fast-forwarded.
+static void qa_write(const char *file, const void *data, size_t bytes);
+
+static void qa_snapshot(const char *name) {
+    size_t bytes;
+    const void *encoded = tape_bytes(&recording, run, &bytes);
+    qa_write(name, encoded, bytes);
+    const NSInteger saved = [preferences integerForKey:save_key];
+    if (run[MODE] != LOSS || saved != 219 || rf_profile(run, STATE_WORDS) != 219) exit(2);
+}
+
+static void qa_practice_events(void) {
+    if (calls < qa_fall) return;
+    switch (calls - qa_fall) {
+        case 25:
+            qa_snapshot("fall.rfr");
+            qa_click(280, 501); // watch
+            break;
+        case 230:
+            if (state == run || state[MODE] != LOSS) exit(2);
+            qa_click(480, 502); // rewind
+            break;
+        case 245:
+            if (state == run || state[TIME] + 180 != run[TIME]) exit(2);
+            qa_tap(kVK_ANSI_D);
+            break;
+        case 260:
+            if (state == run || state[TIME] + 180 <= run[TIME]) exit(2);
+            qa_tap(kVK_ANSI_3);
+            break;
+        case 280:
+            if (state == run || state[TIME] + 6 != run[TIME]) exit(2);
+            qa_tap(kVK_ANSI_D);
+            qa_tap(kVK_ANSI_W);
+            qa_tap(kVK_ANSI_X);
+            break;
+        case 281: qa_key(kVK_ANSI_Z, true); break;
+        case 550:
+            qa_key(kVK_ANSI_Z, false);
+            if (state == run || state[MODE] != WIN || state[18] != 13 ||
+                rf_profile(state, STATE_WORDS) != 219) exit(2);
+            qa_snapshot("during-victory.rfr");
+            break;
+        case 565: qa_tap(kVK_ANSI_3); break;
+        case 580:
+            if (state == run || state[TIME] + 6 != run[TIME]) exit(2);
+            [host windowDidResignKey:[NSNotification notificationWithName:NSWindowDidResignKeyNotification
+                object:window]];
+            break;
+        case 595:
+            if (state != run || state[MODE] != LOSS) exit(2);
+            qa_tap(kVK_ANSI_R); // ordinary retry
+            break;
+    }
+}
+
 static void qa_events(void) {
+    if (qa_fall) { qa_practice_events(); return; }
     if (qa_load) {
         if (calls == 10) qa_tap(kVK_Return);
         return;
@@ -130,7 +193,7 @@ static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, doubl
         const void *encoded = tape_bytes(&recording, run, &bytes);
         qa_write("native.rfr", encoded, bytes);
         if (fclose(times) || fclose(record)) exit(2);
-        if (qa_load) [preferences removePersistentDomainForName:suite];
+        if (qa_load || qa_fall) [preferences removePersistentDomainForName:suite];
         dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     }
 }

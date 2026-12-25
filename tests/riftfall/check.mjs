@@ -97,6 +97,12 @@ async function portableProof(dir, report) {
       assert.equal(evidence.replay.inputs, sample.inputs)
       assert.equal(evidence.manual.hash, test(name + "/keyboard.rfr").hash)
       assert.equal(test(name + "/profile.rfr").bank, 60)
+      const fall = test(name + "/fall.rfr")
+      assert.equal(fall.hash, evidence.practice.original)
+      assert.equal(fall.inputs, evidence.practice.recorded)
+      assert.equal(fall.mode, "loss")
+      assert.equal(test(name + "/fresh.rfr").hash, evidence.practice.fresh)
+      assert.ok(readFileSync(join(dir, name, "fall.rfr")).equals(readFileSync(join(dir, name, "during-victory.rfr"))))
       assert.ok(evidence.replay.wasmBytes <= 8 << 20)
       if (report.full) {
         const file = name + "/duelist.rfr"
