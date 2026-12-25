@@ -3,41 +3,89 @@ namespace riftfall
 // A local light pass on the stone. The two players shade the same pixels,
 // with integer coordinates and no clock or random state outside the fight.
 // Coordinates for the two noise fields stay fixed as the spell grows.
+priv const EMBER_X: i32 = 1597334677
+priv const EMBER_Y: i32 = -482951495
+priv const EMBER_MIX: i32 = -2048144777
+
 @inline(always)
 @overflow(wrap)
 priv fn grit(x: i32, y: i32) -> i32 {
-    let a = x.to_u32() * 1597334677 + y.to_u32() * 3812015801
-    (((a ^ (a >> 15)) * 2246822519) >> 24).to_i32()
+    let a = (x * EMBER_X + y * EMBER_Y).to_u32()
+    (((a ^ (a >> 15)) * EMBER_MIX.to_u32()) >> 24).to_i32()
+}
+
+@inline(always)
+priv fn splat4(v: i32) -> simd<i32, 4> { std.simd.i32x4.splat(v) }
+
+// These two only reinterpret the bits of four pixels.
+@inline(always)
+@overflow(wrap)
+priv fn ember_signed4(v: simd<u32, 4>) -> simd<i32, 4> {
+    std.simd.i32x4.from_array([v.lane(0).to_i32(), v.lane(1).to_i32(), v.lane(2).to_i32(), v.lane(3).to_i32()])
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn vein(x: i32, y: i32) -> i32 {
-    let i = x >> 4
-    let j = y >> 4
-    let u = x & 15
-    let v = y & 15
-    let a = grit(i, j) * (16 - u) + grit(i + 1, j) * u
-    let b = grit(i, j + 1) * (16 - u) + grit(i + 1, j + 1) * u
-    (a * (16 - v) + b * v) >> 8
+priv fn ember_pixels4(v: simd<i32, 4>) -> simd<u32, 4> {
+    std.simd.u32x4.from_array([v.lane(0).to_u32(), v.lane(1).to_u32(), v.lane(2).to_u32(), v.lane(3).to_u32()])
+}
+
+// The second half of grit(), for four sums x * EMBER_X + y * EMBER_Y.
+// Signed shifts copy the top bit down, so mask to get logical ones.
+@inline(always)
+@overflow(wrap)
+priv fn grit4(a: simd<i32, 4>) -> simd<i32, 4> {
+    let b = (a ^ ((a >> splat4(15)) & splat4(131071))) * splat4(EMBER_MIX)
+    (b >> splat4(24)) & splat4(255)
+}
+
+// Smooth noise on a grid of 16 by 16 cells. A step to the next corner adds
+// one multiplier to the sum, so the four corners share their products.
+@inline(always)
+@overflow(wrap)
+priv fn vein4(x: simd<i32, 4>, y: simd<i32, 4>) -> simd<i32, 4> {
+    let four = splat4(4)
+    let u = x & splat4(15)
+    let v = y & splat4(15)
+    let right = splat4(EMBER_X)
+    let a = (x >> four) * right + (y >> four) * splat4(EMBER_Y)
+    let b = a + splat4(EMBER_Y)
+    let nw = grit4(a)
+    let ne = grit4(a + right)
+    let sw = grit4(b)
+    let se = grit4(b + right)
+    let north = (nw << four) + (ne - nw) * u
+    let south = (sw << four) + (se - sw) * u
+    ((north << four) + (south - north) * v) >> splat4(8)
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn magnitude(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
 
+@inline(always)
+@overflow(wrap)
+priv fn magnitude4(v: simd<i32, 4>) -> simd<i32, 4> { std.simd.i32x4.max(v, splat4(0) - v) }
+
+// Heat one channel, held in the low byte of each lane.
+@inline(always)
+@overflow(wrap)
+priv fn warm4(under: simd<i32, 4>, tint: u32, keep: simd<i32, 4>, power: simd<i32, 4>,
+    white: simd<i32, 4>) -> simd<i32, 4> {
+    let sum = (under & splat4(255)) * keep + splat4(tint.to_i32()) * power
+    std.simd.i32x4.min(splat4(255), (sum >> splat4(8)) + white)
+}
+
 // Use the native channel order. Keep floor grain visible through the heat, then
 // add light and let the hottest flecks approach white.
 @inline(always)
 @overflow(wrap)
-priv fn ignite(under: u32, rgb: u32, keep: i32, power: i32, white: i32) -> u32 {
-    let red = (under & 255).to_i32() * keep + (rgb >> 16).to_i32() * power
-    let green = ((under >> 8) & 255).to_i32() * keep + ((rgb >> 8) & 255).to_i32() * power
-    let blue = ((under >> 16) & 255).to_i32() * keep + (rgb & 255).to_i32() * power
-    let r = std.num.min(255, (red >> 8) + white).to_u32()
-    let g = std.num.min(255, (green >> 8) + white).to_u32()
-    let b = std.num.min(255, (blue >> 8) + white).to_u32()
-    0xff000000 | r | (g << 8) | (b << 16)
+priv fn ignite4(under: simd<i32, 4>, rgb: u32, keep: simd<i32, 4>, power: simd<i32, 4>,
+    white: simd<i32, 4>) -> simd<i32, 4> {
+    let r = warm4(under, rgb >> 16, keep, power, white)
+    let g = warm4(under >> splat4(8), (rgb >> 8) & 255, keep, power, white)
+    let b = warm4(under >> splat4(16), rgb & 255, keep, power, white)
+    splat4(0xff000000u32.to_i32()) | r | (g << splat4(8)) | (b << splat4(16))
 }
 
 // Age is 0..256 during windup and 257..512 during the afterglow.
@@ -61,42 +109,68 @@ fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent
     let depth = 268435456 / full
     let front = if burst { 288 - fade * fade / 232 } else { t * t / 332 }
     let flash = if urgent { 36 } else { 0 }
+    let zero = splat4(0)
+    let one = splat4(1)
+    let two = splat4(2)
+    let three = splat4(3)
+    let eight = splat4(8)
+    let nine = splat4(9)
+    let eleven = splat4(11)
+    let middle = splat4(128)
+    // Beyond twice the squared hit radius the light is already zero.
+    // Clamp before scaling so even the smallest mark cannot wrap at its corners.
+    let limit = splat4(full * 2)
+    let fading = splat4(fade)
     for y in top..bottom {
         let dy = y - cy
-        let row = dy * dy * 64
-        for x in lo..hi {
-            let dx = x - cx
-            let d = dx * dx * 25 + row
-            // Squared ground distance. At the hit radius pos is 256.
-            let pos = (d * depth) >> 20
-            if pos > 347 { continue }
-            let z = grit(x, y) - 128
-            let n = vein(x + y / 2, y * 2) - 128
-            let f = vein(x * 3 - y + 1024, y * 4 + x) - 128
-            let rock = n + (f >> 1) + (z >> 3)
-            let mix = std.num.clamp(86 + (256 - pos) * 2 + (rock * 3 >> 2), 0, 256)
-            if mix == 0 { continue }
-            let cover = (mix * mix * (768 - 2 * mix)) >> 16
-            let heat = std.num.clamp(121 + rock, 42, 233)
+        let row = splat4(dy * dy * 64)
+        // With a four-aligned start and a 960-pixel stride every load and
+        // store stays in its row. Mask the two edges of the clipped mark.
+        let x = lo & -4
+        while x < hi {
+            let at = (y * 960 + x).to_u64()
+            let column = splat4(x) + std.simd.i32x4.from_array([0, 1, 2, 3])
+            x += 4
+            let dx = column - splat4(cx)
+            let d = std.simd.i32x4.min(dx * dx * splat4(25) + row, limit)
+            let pos = (d * splat4(depth)) >> splat4(20)
+            let inside = (column >= splat4(lo)) & (column < splat4(hi)) & (pos <= splat4(347))
+            if !inside.any() { continue }
+
+            let z = grit4(column * splat4(EMBER_X) + splat4(y * EMBER_Y)) - middle
+            let n = vein4(column + splat4(y / 2), splat4(y * 2)) - middle
+            let f = vein4(column * three + splat4(1024 - y), column + splat4(y * 4)) - middle
+            let rock = n + (f >> one) + (z >> three)
+            let ramp = splat4(86) + (splat4(256) - pos) * two + ((rock * three) >> two)
+            let mix = std.simd.i32x4.clamp(ramp, 0, 256)
+            let touched = inside & (mix > zero)
+            if !touched.any() { continue }
+            let cover = (mix * mix * (splat4(768) - two * mix)) >> splat4(16)
+            let heat = std.simd.i32x4.clamp(splat4(121) + rock, 42, 233)
             // A broken surge runs outward through the cracks. Its bright
             // patches travel independently of the fixed impact footprint.
-            let arc = std.num.max(0, 131 - magnitude(pos - front + (rock >> 1) + (f >> 2)) * 2)
-            let fault = std.num.max(0, 23 - magnitude(n + (f >> 1) + (z >> 5)))
-            let sparks = std.num.max(0, rock - 63)
-            let core = std.num.max(0, 150 - pos)
-            let lit = 32 + (t >> 3) + (core >> 2) + (arc >> 1) + flash
-            let power = (lit * heat >> 8) + (fault * fault * (60 + t + flash) >> 11)
-            power += (sparks * (112 + t + flash) >> 9) + (arc * heat >> 9)
-            let white = (fault * fault * flash) >> 11
+            let off = magnitude4(pos - splat4(front) + (rock >> one) + (f >> two))
+            let arc = std.simd.i32x4.max(zero, splat4(131) - off * two)
+            let fault = std.simd.i32x4.max(zero, splat4(23) - magnitude4(n + (f >> one) + (z >> splat4(5))))
+            let seam = fault * fault
+            let sparks = std.simd.i32x4.max(zero, rock - splat4(63))
+            let core = std.simd.i32x4.max(zero, splat4(150) - pos)
+            let lit = splat4(32 + (t >> 3) + flash) + (core >> two) + (arc >> one)
+            let power = ((lit * heat) >> eight) + ((seam * splat4(60 + t + flash)) >> eleven)
+            power += ((sparks * splat4(112 + t + flash)) >> nine) + ((arc * heat) >> nine)
+            let white = (seam * splat4(flash)) >> eleven
             if burst {
-                power += (arc * fade >> 8) + (heat * fade >> 11)
-                white += arc * fade >> 9
+                let surge = arc * fading
+                power += (surge >> eight) + ((heat * fading) >> eleven)
+                white += surge >> nine
             }
-            let light = (cover * fade) >> 8
-            let soot = (light * (90 - (heat >> 3))) >> 8
-            white = ((white + (std.num.max(0, power - 211) >> 1)) * light) >> 8
-            let at = (y * 960 + x).to_u64()
-            p[at] = ignite(p[at], color, 256 - soot, (power * light) >> 8, white)
+            let light = (cover * fading) >> eight
+            let soot = (light * (splat4(90) - (heat >> three))) >> eight
+            let excess = std.simd.i32x4.max(zero, power - splat4(211)) >> one
+            white = ((white + excess) * light) >> eight
+            let under = ember_signed4(std.simd.u32x4.load_slice(p, at))
+            let hot = ignite4(under, color, splat4(256) - soot, (power * light) >> eight, white)
+            ember_pixels4(std.simd.i32x4.select(touched, hot, under)).store_slice(mut p, at)
         }
     }
 }

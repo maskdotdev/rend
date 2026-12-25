@@ -53,6 +53,28 @@ test "a spent shockwave leaves no frame history and clips at the arena edges" {
     assert light_at(p, 480, 304) == 114
 }
 
+test "tiny marks at the screen edge leave distant pixels untouched" {
+    let p = stone()
+    let base = 0x70403122u32
+    for r in 2..6i32 {
+        let cx = 961 - r
+        for y in 531..540u64 {
+            for x in 943..960u64 { p[y * 960 + x] = base }
+        }
+        brand(mut p, cx, 539, r, 0xff7022, 257, true)
+        for y in 531..540u64 {
+            for x in 943..960u64 {
+                let dx = x.to_i32() - cx
+                let dy = y.to_i32() - 539
+                if dx * dx * 25 + dy * dy * 64 >= 50 * r * r {
+                    assert p[y * 960 + x] == base
+                }
+            }
+        }
+        assert p[539 * 960u64 + cx.to_u64()] != base
+    }
+}
+
 test "an impact keeps the wing translucent and the armor shaded" {
     let wing = lit_pixel(0x70403122, 0xff4124, 246, true, true)
     assert wing >> 24 == 0x70
