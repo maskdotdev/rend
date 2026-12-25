@@ -70,7 +70,7 @@ pub fn unpack_mural(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
     }
 
     let coefs: [i32; 64] = [0; 64]
-    let samples: [i32; 448] = [0; 448]
+    let samples: [i32; 384] = [0; 384]
     let at: u64 = 512
     for row in 0..down {
         for column in 0..across {
@@ -80,7 +80,6 @@ pub fn unpack_mural(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
                 at = mural_block(src, at, steps, mut coefs, mut samples, MURAL_ORIGIN[block], stride)
                 if at == 0 { return false }
             }
-            mural_tint(mut samples)
             mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
         }
     }
@@ -157,7 +156,6 @@ priv fn mural_flat(mut coefs: [i32], mut samples: [i32], origin: u64, stride: u6
     let middle = mural_settle(coefs[0] * MURAL_C4 + MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
         - mural_settle(MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
     let level = mural_settle(middle * MURAL_C4 + MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
-        - mural_settle(MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
     coefs[0] = 0
     for row in 0..8u64 {
         let to = origin + row * stride
@@ -165,102 +163,132 @@ priv fn mural_flat(mut coefs: [i32], mut samples: [i32], origin: u64, stride: u6
     }
 }
 
-/// Transforms the columns, then the rows, in place. Moves the result out and clears `coefs`.
+/// Transforms the columns into a scratch block and clears `coefs`, then transforms the rows
+/// straight into `samples`. Samples keep the shifted row bias of 2^16, which mural_paint removes.
+/// `coded` must not be zero.
 priv fn mural_inverse(mut coefs: [i32], mut samples: [i32], origin: u64, stride: u64, coded: u32, tall: u32) {
+    let work: [i32; 64] = [0; 64]
+    let zero = mural_settle(MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
     for column in 0..8u64 {
         let bit = 1u32 << column.to_u32()
         // A column without coefficients is already its own transform.
         if (coded & bit) != 0 {
-            mural_line(mut coefs, column, 8, (tall & bit) == 0, MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT)
+            let flat = (tall & bit) == 0
+            let brief = flat || (coefs[column + 16] == 0 && coefs[column + 24] == 0
+                && coefs[column + 32] == 0 && coefs[column + 40] == 0
+                && coefs[column + 48] == 0 && coefs[column + 56] == 0)
+            mural_line(coefs, column, 8, mut work, column, 8, flat, brief, MURAL_COLUMN_BIAS, MURAL_COLUMN_SHIFT, zero)
+            coefs[column] = 0
+            if !flat {
+                for k in 1..8u64 { coefs[column + k * 8] = 0 }
+            }
         }
     }
+    let flat = coded == 1
+    let brief = coded < 4
     for row in 0..8u64 {
-        let from = row * 8
-        let to = origin + row * stride
-        mural_line(mut coefs, from, 1, coded == 1, MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
-        for k in 0..8u64 {
-            samples[to + k] = coefs[from + k]
-            coefs[from + k] = 0
-        }
+        mural_line(work, row * 8, 1, mut samples, origin + row * stride, 1, flat, brief, MURAL_ROW_BIAS, MURAL_ROW_SHIFT, 0)
     }
 }
 
-/// One 8-point inverse DCT over `line[at]`, `line[at + step]` and so on. `flat` promises that
-/// only the first value is nonzero. The bias rides along in the even half, so each of the
-/// eight sums is non-negative when it is shifted.
+/// One 8-point inverse DCT from `line[at]`, `line[at + step]` and so on to `dst[to]`,
+/// `dst[to + hop]` and so on, less `zero`. `flat` promises that only the first value is nonzero,
+/// `brief` that only the first two are. The bias rides along in the even half, so each of the
+/// eight sums is non-negative when it is shifted. Partial sums stay within the same bound.
 @inline(always)
-priv fn mural_line(mut line: [i32], at: u64, step: u64, flat: bool, bias: i32, shift: u32) {
-    let zero = mural_settle(bias, shift)
+priv fn mural_line(line: [i32], at: u64, step: u64, mut dst: [i32], to: u64, hop: u64, flat: bool, brief: bool, bias: i32, shift: u32, zero: i32) {
     let base = line[at] * MURAL_C4 + bias
     if flat {
         let level = mural_settle(base, shift) - zero
-        for k in 0..8u64 { line[at + k * step] = level }
+        for k in 0..8u64 { dst[to + k * hop] = level }
         return
     }
 
     let f1 = line[at + step]
-    let f2 = line[at + 2 * step]
-    let f3 = line[at + 3 * step]
-    let f4 = line[at + 4 * step] * MURAL_C4
-    let f5 = line[at + 5 * step]
-    let f6 = line[at + 6 * step]
-    let f7 = line[at + 7 * step]
+    let e0 = base
+    let e1 = base
+    let e2 = base
+    let e3 = base
+    let o0 = f1 * MURAL_C1
+    let o1 = f1 * MURAL_C3
+    let o2 = f1 * MURAL_C5
+    let o3 = f1 * MURAL_C7
+    if !brief {
+        let f2 = line[at + 2 * step]
+        let f3 = line[at + 3 * step]
+        let f4 = line[at + 4 * step] * MURAL_C4
+        let f5 = line[at + 5 * step]
+        let f6 = line[at + 6 * step]
+        let f7 = line[at + 7 * step]
 
-    let outer = f2 * MURAL_C2 + f6 * MURAL_C6
-    let inner = f2 * MURAL_C6 - f6 * MURAL_C2
-    let e0 = base + f4 + outer
-    let e1 = base - f4 + inner
-    let e2 = base - f4 - inner
-    let e3 = base + f4 - outer
+        let outer = f2 * MURAL_C2 + f6 * MURAL_C6
+        let inner = f2 * MURAL_C6 - f6 * MURAL_C2
+        e0 += f4 + outer
+        e1 += inner - f4
+        e2 -= f4 + inner
+        e3 += f4 - outer
 
-    let o0 = f1 * MURAL_C1 + f3 * MURAL_C3 + f5 * MURAL_C5 + f7 * MURAL_C7
-    let o1 = f1 * MURAL_C3 - f3 * MURAL_C7 - f5 * MURAL_C1 - f7 * MURAL_C5
-    let o2 = f1 * MURAL_C5 - f3 * MURAL_C1 + f5 * MURAL_C7 + f7 * MURAL_C3
-    let o3 = f1 * MURAL_C7 - f3 * MURAL_C5 + f5 * MURAL_C3 - f7 * MURAL_C1
+        o0 += f3 * MURAL_C3 + f5 * MURAL_C5 + f7 * MURAL_C7
+        o1 -= f3 * MURAL_C7 + f5 * MURAL_C1 + f7 * MURAL_C5
+        o2 += f5 * MURAL_C7 - f3 * MURAL_C1 + f7 * MURAL_C3
+        o3 += f5 * MURAL_C3 - f3 * MURAL_C5 - f7 * MURAL_C1
+    }
 
-    line[at] = mural_settle(e0 + o0, shift) - zero
-    line[at + step] = mural_settle(e1 + o1, shift) - zero
-    line[at + 2 * step] = mural_settle(e2 + o2, shift) - zero
-    line[at + 3 * step] = mural_settle(e3 + o3, shift) - zero
-    line[at + 4 * step] = mural_settle(e3 - o3, shift) - zero
-    line[at + 5 * step] = mural_settle(e2 - o2, shift) - zero
-    line[at + 6 * step] = mural_settle(e1 - o1, shift) - zero
-    line[at + 7 * step] = mural_settle(e0 - o0, shift) - zero
+    dst[to] = mural_settle(e0 + o0, shift) - zero
+    dst[to + hop] = mural_settle(e1 + o1, shift) - zero
+    dst[to + 2 * hop] = mural_settle(e2 + o2, shift) - zero
+    dst[to + 3 * hop] = mural_settle(e3 + o3, shift) - zero
+    dst[to + 4 * hop] = mural_settle(e3 - o3, shift) - zero
+    dst[to + 5 * hop] = mural_settle(e2 - o2, shift) - zero
+    dst[to + 6 * hop] = mural_settle(e1 - o1, shift) - zero
+    dst[to + 7 * hop] = mural_settle(e0 - o0, shift) - zero
 }
 
 /// Shifts a biased, and so non-negative, value.
 @inline(always)
 priv fn mural_settle(value: i32, shift: u32) -> i32 { (value.to_u32() >> shift).to_i32() }
 
-/// Replaces the Cb and Cr planes with what each chroma sample adds to red (256..319),
-/// green (320..383) and blue (384..447), so its four pixels share the multiplications.
-priv fn mural_tint(mut samples: [i32]) {
-    for i in 256..320u64 {
-        let cb = samples[i]
-        let cr = samples[i + 64]
-        samples[i] = MURAL_LEVEL + cr * MURAL_RED_CR
-        samples[i + 64] = MURAL_LEVEL - cb * MURAL_GREEN_CB - cr * MURAL_GREEN_CR
-        samples[i + 128] = MURAL_LEVEL + cb * MURAL_BLUE_CB
-    }
-}
-
-/// Writes the part of a tile that lies inside the picture.
+/// Writes the part of a tile that lies inside the picture, one chroma sample and its four
+/// pixels at a time. Where the picture ends halfway through a pair, the second pixel falls back
+/// onto the first and repeats the same write.
 priv fn mural_paint(samples: [i32], mut dst: [u32], left: u64, top: u64, width: u64, height: u64) {
     let wide = std.num.min(16, width - left)
     let high = std.num.min(16, height - top)
-    for y in 0..high {
-        let light_row = y * 16
-        let tint_row = 256 + y / 2 * 8
+    let rows = (high + 1) / 2
+    let columns = (wide + 1) / 2
+    // Samples still carry the row bias. The level takes it out of luma for all three colors.
+    // A biased sample is below 2^17, so every product and sum here stays below 2^30.
+    let zero = mural_settle(MURAL_ROW_BIAS, MURAL_ROW_SHIFT)
+    let level = MURAL_LEVEL - zero * 4096
+    for j in 0..rows {
+        let y = j * 2
+        let below = std.num.min(1, high - 1 - y)
+        let light = y * 16
+        let shade = light + below * 16
         let to = (top + y) * width + left
-        for x in 0..wide {
-            let light = samples[light_row + x] * 4096
-            let tint = tint_row + x / 2
-            let red = mural_channel(light + samples[tint])
-            let green = mural_channel(light + samples[tint + 64])
-            let blue = mural_channel(light + samples[tint + 128])
-            dst[to + x] = 0xff000000 | (blue << 16) | (green << 8) | red
+        let under = to + below * width
+        let tint = 256 + j * 8
+        for i in 0..columns {
+            let x = i * 2
+            let next = x + std.num.min(1, wide - 1 - x)
+            let cb = samples[tint + i] - zero
+            let cr = samples[tint + i + 64] - zero
+            let red = level + cr * MURAL_RED_CR
+            let green = level - cb * MURAL_GREEN_CB - cr * MURAL_GREEN_CR
+            let blue = level + cb * MURAL_BLUE_CB
+            dst[to + x] = mural_pixel(samples[light + x], red, green, blue)
+            dst[to + next] = mural_pixel(samples[light + next], red, green, blue)
+            dst[under + x] = mural_pixel(samples[shade + x], red, green, blue)
+            dst[under + next] = mural_pixel(samples[shade + next], red, green, blue)
         }
     }
+}
+
+/// Adds one luma sample to the three color offsets it shares with its neighbors.
+@inline(always)
+priv fn mural_pixel(sample: i32, red: i32, green: i32, blue: i32) -> u32 {
+    let light = sample * 4096
+    0xff000000 | (mural_channel(light + blue) << 16) | (mural_channel(light + green) << 8) | mural_channel(light + red)
 }
 
 /// Clamps before shifting, so a negative value never reaches the shift.
@@ -297,9 +325,9 @@ priv const PLATE_BAD: i32 = 4096
 priv const PLATE_LEFT: u64 = 1024
 priv const PLATE_CORNER: u64 = 1028
 
-// The slot below each AC frequency band, from the highest band to the lowest. This is the
-// order in which slots are coded.
-priv const PLATE_FLOORS: [u64; 4] = [20, 9, 2, 0]
+// The slot below each of the first three AC frequency bands, from the highest band down. This
+// is the order in which slots are coded. Slots 2 and 1 form the fourth band.
+priv const PLATE_FLOORS: [u64; 3] = [20, 9, 2]
 
 // The last coded slot is one of 16 ranges, then an offset in raw bits. They cover 0..63 exactly.
 priv const PLATE_STARTS: [u64; 16] = [0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56]
@@ -328,8 +356,10 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
     for i in 0..128u64 {
         if src[i] == 0 || src[i] > 255 { return false }
     }
+    let luma = src[0..64u64]
+    let tint = src[64..128u64]
     let stream = src[128..src.len()]
-    let codes: [u32; 29696] = [0; 29696]
+    let codes: [u32; 14848] = [0; 14848]
     let spans: [u32; 928] = [0; 928]
     let reader = ans_open(stream, PLATE_TABLES, mut codes, mut spans)
     if !ans_ok(reader) { return false }
@@ -337,10 +367,12 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
     let across = (wide + 15) / 16
     let down = (high + 15) / 16
     let coefs: [i32; 64] = [0; 64]
-    let samples: [i32; 448] = [0; 448]
+    let samples: [i32; 384] = [0; 384]
     // Quantized DCs and activity marks of neighboring blocks.
     let dcs: [i32; 1032] = [0; 1032]
     let marks: [u32; 1028] = [0; 1028]
+    // Shared by all blocks, see plate_spot.
+    let near: [u32; 100] = [0; 100]
     for row in 0..down {
         for lane in 0..4u64 {
             dcs[PLATE_LEFT + lane] = 0
@@ -348,12 +380,12 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
             marks[PLATE_LEFT + lane] = 0
         }
         for column in 0..across {
-            for block in 0..6u64 {
-                let lane = if block < 4 { block / 2 } else { block - 2 }
-                let at = if block < 4 { column * 2 + block % 2 } else { lane * 256 + column }
-                if !plate_block(src, stream, codes, spans, mut reader, mut dcs, mut marks, at, lane, mut coefs, mut samples, MURAL_ORIGIN[block]) { return false }
+            for block in 0..4u64 {
+                if !plate_block(luma, stream, codes, spans, mut reader, mut dcs, mut marks, mut near, mut coefs, mut samples, column * 2 + block % 2, block / 2, MURAL_ORIGIN[block]) { return false }
             }
-            mural_tint(mut samples)
+            for lane in 2..4u64 {
+                if !plate_block(tint, stream, codes, spans, mut reader, mut dcs, mut marks, mut near, mut coefs, mut samples, lane * 256 + column, lane, MURAL_ORIGIN[lane + 2]) { return false }
+            }
             mural_paint(samples, mut dst, column * 16, row * 16, wide, high)
         }
         // A broken stream keeps yielding symbols, so stop early instead of painting them all.
@@ -362,12 +394,14 @@ pub fn unpack_plate(src: [u32], width: u32, height: u32, mut dst: [u32]) -> bool
     ans_done(stream, reader)
 }
 
-/// Decodes one block into `samples`. Returns false if it is malformed. `coefs` must be all zero
-/// on entry and is all zero again after a successful return.
-priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, mut dcs: [i32], mut marks: [u32], column: u64, lane: u64, mut coefs: [i32], mut samples: [i32], origin: u64) -> bool {
+/// Decodes one block into `samples`. Returns false if it is malformed. `steps` holds the 64
+/// quantization steps of its plane. `coefs` must be all zero on entry and is all zero again
+/// after a successful return. So are the spots of `near` that are ever read.
+priv fn plate_block(steps: [u32], stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, mut dcs: [i32], mut marks: [u32], mut near: [u32], mut coefs: [i32], mut samples: [i32], column: u64, lane: u64, origin: u64) -> bool {
     let chroma = lane / 2
-    let steps = chroma * 64
     let stride = 16 - chroma * 8
+    // A local copy can live in registers. It is stored back before each successful return.
+    let r = reader
 
     let above = dcs[column]
     let left = dcs[PLATE_LEFT + lane]
@@ -375,12 +409,12 @@ priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut r
     let spread = plate_size(left - corner) + plate_size(above - corner)
     let rough: u64 = if spread < 4 { 0 } else if spread < 12 { 1 } else if spread < 32 { 2 } else { 3 }
     let dc = plate_predict(left, above, corner)
-        + plate_signed(stream, codes, spans, mut reader, chroma * 4 + rough, PLATE_DC_TAIL)
+        + plate_signed(stream, codes, spans, mut r, chroma * 4 + rough, PLATE_DC_TAIL)
     if dc < 0 - 1024 || dc > 1023 { return false }
     dcs[column] = dc
     dcs[PLATE_LEFT + lane] = dc
     dcs[PLATE_CORNER + lane] = above
-    let base = dc * src[steps].to_i32()
+    let base = dc * steps[0].to_i32()
     if base > MURAL_LIMIT || base < 0 - MURAL_LIMIT { return false }
     coefs[0] = base
 
@@ -389,84 +423,139 @@ priv fn plate_block(src: [u32], stream: [u32], codes: [u32], spans: [u32], mut r
     let around = marks[column] + marks[PLATE_LEFT + lane]
     let extent = (around & 255) << (chroma * 2).to_u32()
     let reach: u64 = if extent < 12 { 0 } else if extent < 32 { 1 } else if extent < 64 { 2 } else { 3 }
-    let range = ans_read(stream, codes, mut reader, PLATE_LAST + chroma * 4 + reach, spans).to_u64()
-    let last = PLATE_STARTS[range] + ans_bits(stream, mut reader, PLATE_EXTRA[range]).to_u64()
+    let range = ans_read(stream, codes, mut r, PLATE_LAST + chroma * 4 + reach, spans).to_u64()
+    let last = PLATE_STARTS[range] + ans_bits(stream, mut r, PLATE_EXTRA[range]).to_u64()
     if last == 0 {
         marks[column] = 0
         marks[PLATE_LEFT + lane] = 0
+        reader = r
         mural_flat(mut coefs, mut samples, origin, stride)
         return true
     }
 
-    // One bit per column: any coefficient at all, and any below the top row.
-    let coded: u32 = if base == 0 { 0 } else { 1 }
-    let tall: u32 = 0
-    // Magnitudes of decoded coefficients, spread over their lower-frequency neighbors. Place p
-    // is at p + 16. Rows wrap only into slots that are already decoded.
-    let near: [u32; 80] = [0; 80]
-    let recent: u32 = 0
-    let prior: u32 = 0
+    // The last coefficient has its own tables, and is nonzero by definition.
+    let ending = PLATE_FINAL + chroma + (if last < 3 { 2 } else { 0 })
+    let edge = plate_signed(stream, codes, spans, mut r, ending, PLATE_AC_TAIL)
+    if edge == 0 { return false }
+    if last < 3 && plate_slope(last, dc, left, above) > 0 { edge = 0 - edge }
+    // One bit per column: any coefficient at all in the low byte, any below the top row in the next.
+    let seen = plate_place(steps, mut coefs, mut near, plate_scan(last), edge)
+    if seen == 0 { return false }
+    if base != 0 { seen |= 1 }
+
+    let recent = plate_size(edge).to_u32()
+    let total = recent
     let mark = last.to_u32()
-    let slot = last
-    for band in 0..4u64 {
+    let slot = last - 1
+    let first: u64 = if last > 20 { 0 } else if last > 9 { 1 } else if last > 2 { 2 } else { 3 }
+    for band in first..3u64 {
         let floor = PLATE_FLOORS[band]
         let shift = 8 * (band.to_u32() + 1)
+        let prior = ((around >> shift) & 255) >> (3 - band.to_u32())
         let tables = PLATE_AC + (if chroma == 0 { band * 6 } else { 18 })
-        if band < 3 { prior = ((around >> shift) & 255) >> (3 - band.to_u32()) }
-        let total: u32 = 0
         while slot > floor {
-            let place = MURAL_ZIGZAG[slot]
-            let energy = near[place + 16] + recent + prior
-            let capped: u64 = if energy < 40 { energy.to_u64() } else { 40 }
-            let activity = PLATE_ACTIVITY[capped]
-            let table = tables + activity
-            let flip = false
-            if band == 3 {
-                // The DC slope towards this block predicts the opposite sign.
-                let slope = if slot == 1 { dc - left } else { dc - above }
-                let steep = plate_size(slope)
-                let tilt: u64 = if steep < 2 { 0 } else if steep < 8 { 1 } else { 2 }
-                table = if chroma == 0 { PLATE_SLOPE + tilt * 3 + activity / 2 } else { PLATE_SLOPE + 9 + tilt }
-                flip = slope > 0
-            }
-            if slot == last {
-                table = if slot < 3 { PLATE_FINAL + 2 + chroma } else { PLATE_FINAL + chroma }
-            }
-
-            let value = plate_signed(stream, codes, spans, mut reader, table, PLATE_AC_TAIL)
-            if value == 0 {
-                // The last coefficient is nonzero by definition.
-                if slot == last { return false }
-                recent = 0
-            } else {
-                if flip { value = 0 - value }
-                if value < 0 - 1024 || value > 1023 { return false }
-                let level = value * src[steps + place].to_i32()
-                if level > MURAL_LIMIT || level < 0 - MURAL_LIMIT { return false }
-                coefs[place] = level
-                let bit = 1u32 << (place % 8).to_u32()
-                coded |= bit
-                if place > 7 { tall |= bit }
-
+            let place = plate_scan(slot)
+            let activity = plate_activity(plate_energy(mut near, place) + recent + prior)
+            let value = plate_signed(stream, codes, spans, mut r, tables + activity, PLATE_AC_TAIL)
+            recent = 0
+            if value != 0 {
+                let hit = plate_place(steps, mut coefs, mut near, place, value)
+                if hit == 0 { return false }
+                seen |= hit
                 recent = plate_size(value).to_u32()
                 total += recent
-                near[place + 15] += recent * 2
-                near[place + 8] += recent * 2
-                near[place + 14] += recent
-                near[place + 7] += recent
-                near[place] += recent
             }
             slot -= 1
         }
-        if band < 3 {
-            let share: u32 = if total < 127 { total } else { 127 }
-            mark |= share << shift
-        }
+        let share: u32 = if total < 127 { total } else { 127 }
+        mark |= share << shift
+        total = 0
     }
+
+    // Slots 2 and 1 follow the DC slope. They still use half of the third band's neighbors.
+    while slot > 0 {
+        let place = plate_scan(slot)
+        // Chroma ignores the activity, but its energy has to be taken all the same.
+        let activity = plate_activity(plate_energy(mut near, place) + recent + (around >> 25))
+        let slope = plate_slope(slot, dc, left, above)
+        let steep = plate_size(slope)
+        let tilt: u64 = if steep < 2 { 0 } else if steep < 8 { 1 } else { 2 }
+        let table = PLATE_SLOPE + (if chroma == 0 { tilt * 3 + activity / 2 } else { 9 + tilt })
+        let value = plate_signed(stream, codes, spans, mut r, table, PLATE_AC_TAIL)
+        recent = 0
+        if value != 0 {
+            if slope > 0 { value = 0 - value }
+            let hit = plate_place(steps, mut coefs, mut near, place, value)
+            if hit == 0 { return false }
+            seen |= hit
+            recent = plate_size(value).to_u32()
+        }
+        slot -= 1
+    }
+
     marks[column] = mark
     marks[PLATE_LEFT + lane] = mark
-    mural_inverse(mut coefs, mut samples, origin, stride, coded, tall)
+    reader = r
+    mural_inverse(mut coefs, mut samples, origin, stride, seen & 255, seen >> 8)
     true
+}
+
+/// The place of a zigzag slot. The remainder changes nothing, but it proves the range to the
+/// compiler, which can then drop bounds checks on everything indexed by place.
+@inline(always)
+priv fn plate_scan(slot: u64) -> u64 { MURAL_ZIGZAG[slot] % 64 }
+
+/// Where `near` collects the magnitudes around a place. Rows are 10 wide, with two spare rows
+/// above and two spare columns to the left, so spreading a magnitude never needs an edge check.
+///
+/// A magnitude only spreads to lower slots, and each of those is taken, and so cleared, later in
+/// the same block. Thus `near` needs no clearing between blocks. Only the spare spots and the
+/// one for DC pile up, and they are never read. A block adds at most 7 * 1024 to a spot, so even
+/// the 393216 blocks of the largest picture stay below 2^32.
+@inline(always)
+priv fn plate_spot(place: u64) -> u64 { place + place / 8 * 2 + 22 }
+
+/// Takes the weighted sum of the magnitudes around `place`, leaving 0 for the next block.
+@inline(always)
+priv fn plate_energy(mut near: [u32], place: u64) -> u32 {
+    let spot = plate_spot(place)
+    let energy = near[spot]
+    near[spot] = 0
+    energy
+}
+
+@inline(always)
+priv fn plate_activity(energy: u32) -> u64 {
+    let capped: u64 = if energy < 40 { energy.to_u64() } else { 40 }
+    PLATE_ACTIVITY[capped]
+}
+
+/// The DC slope towards this block, across for slot 1 and down for slot 2. It predicts the
+/// opposite sign, so a value is stored negated when the slope is positive.
+@inline(always)
+priv fn plate_slope(slot: u64, dc: i32, left: i32, above: i32) -> i32 {
+    if slot == 1 { dc - left } else { dc - above }
+}
+
+/// Stores a nonzero value and spreads its magnitude over the lower-frequency neighbors. Returns
+/// the bit of its column, repeated 8 bits higher below the top row, or 0 if it is out of range.
+@inline(always)
+priv fn plate_place(steps: [u32], mut coefs: [i32], mut near: [u32], place: u64, value: i32) -> u32 {
+    if value < 0 - 1024 || value > 1023 { return 0 }
+    let level = value * steps[place].to_i32()
+    if level > MURAL_LIMIT || level < 0 - MURAL_LIMIT { return 0 }
+    coefs[place] = level
+
+    let size = plate_size(value).to_u32()
+    let spot = plate_spot(place)
+    near[spot - 1] += size * 2
+    near[spot - 2] += size
+    near[spot - 10] += size * 2
+    near[spot - 11] += size
+    near[spot - 20] += size
+
+    let bit = 1u32 << (place % 8).to_u32()
+    if place > 7 { bit * 257 } else { bit }
 }
 
 @inline(always)
@@ -485,7 +574,15 @@ priv fn plate_predict(left: i32, above: i32, corner: i32) -> i32 {
 @inline(always)
 priv fn plate_signed(stream: [u32], codes: [u32], spans: [u32], mut reader: Ans, table: u64, tail: u64) -> i32 {
     let symbol = ans_read(stream, codes, mut reader, table, spans)
-    if symbol == 15 { return plate_large(stream, codes, spans, mut reader, tail) }
+    // By far the most common, and callers branch on it next.
+    if symbol == 0 { return 0 }
+    if symbol == 15 {
+        // Lend out a copy, so that this rare call does not force the reader into memory.
+        let lent = reader
+        let large = plate_large(stream, codes, spans, mut lent, tail)
+        reader = lent
+        return large
+    }
     let size = ((symbol + 1) / 2).to_i32()
     if (symbol & 1) == 1 { size } else { 0 - size }
 }

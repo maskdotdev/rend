@@ -36,7 +36,7 @@ pub fn unpack_tiles(src: [u32], entries: [u32], mut pixels: [u32]) -> bool {
     }
     if pixels.len() != total { return false }
 
-    let codes: [u32; 12288] = [0; 12288]
+    let codes: [u32; 6144] = [0; 6144]
     let spans: [u32; 384] = [0; 384]
     let coder: Ans = ans_open(src, TILE_TABLES, mut codes, mut spans)
     if !ans_ok(coder) { return false }
