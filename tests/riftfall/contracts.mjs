@@ -268,8 +268,38 @@ function testBatch(check, exe, world, other, batch) {
   return rows
 }
 
+// Check the compact CLI report against every seeded result, including the
+// first winner and loser in seed order regardless of worker scheduling.
+function testTotals(check, { seed, count, ticks, policy }, rows) {
+  const jobs = Math.min(count, 4)
+  const { wallMs, cpuMs, inputsPerSecond, ...actual } = cli("playtest", "--seed", seed,
+    "--trials", count, "--jobs", jobs, "--policy", policy, "--ticks", ticks)
+  const wins = rows.filter(row => row.mode === WIN), losses = rows.filter(row => row.mode === LOSS)
+  const expected = {
+    seed, policy, runs: count, jobs, wins: wins.length, losses: losses.length,
+    unfinished: count - wins.length - losses.length,
+    kills: rows.reduce((sum, row) => sum + row.kills, 0),
+    perfectDodges: rows.reduce((sum, row) => sum + row.perfectDodges, 0),
+    peakEnemies: Math.max(...rows.map(row => row.peakEnemies)),
+    longest: Math.max(...rows.map(row => row.inputs)),
+    inputs: rows.reduce((sum, row) => sum + row.inputs, 0),
+  }
+  if (wins.length) expected.firstWin = wins[0].seed
+  if (losses.length) expected.firstLoss = losses[0].seed
+  if (count === 1) expected.hash = rows[0].hash
+  check.same(actual, expected, policy + " batch totals")
+  check.ok(wallMs > 0 && cpuMs >= 0 && inputsPerSecond > 0, policy + " timing")
+}
+
 function testNativeArguments(check, exe) {
-  for (const args of [[maxSeed, 2, 1, 1, 60], [1, 2, 3, 1, 60], [1, 1, 1, policies.length, 60], [1, 1, 1, 1, 0]]) {
+  // Even the largest sweep must fit in a small pipe. One input is enough
+  // to start each run, and too few to finish any of them.
+  const short = execFileSync(exe, ["0", "100000", "8", "1", "1", "--summary"], { ...pipes, maxBuffer: 256 })
+  const [summary, timing] = short.trimEnd().split("\n")
+  check.same(summary.split(" ").slice(0, 4), ["summary", "100000", "0", "0"], "100k unfinished games")
+  check.same(timing.split(" ").slice(0, 3), ["time", "8", "100000"], "100k inputs")
+  for (const args of [[maxSeed, 2, 1, 1, 60], [1, 2, 3, 1, 60], [1, 1, 1, policies.length, 60], [1, 1, 1, 1, 0],
+    [1, 1, 1, 1, 60, "--unknown"], [1, 1, 1, 1, 60, "--summary", "extra"]]) {
     let error
     try { execFileSync(exe, args.map(String), pipes) } catch (caught) { error = caught }
     check.ok(error?.status === 2 && error.stderr.startsWith("usage: trials"), "trials accepted " + args.join(" "))
@@ -330,23 +360,9 @@ export async function contracts(dir) {
   check.sameBytes(original, localBytes, "Saved tape")
 
   scenario("CLI batch totals")
-  const batch = batches.find(item => item.policy === "rush")
-  const rows = results.get("rush")
-  const answer = cli("playtest", "--seed", batch.seed, "--trials", batch.count, "--jobs", 4,
-    "--policy", batch.policy, "--ticks", batch.ticks)
-  const wins = rows.filter(row => row.mode === WIN), losses = rows.filter(row => row.mode === LOSS)
-  check.same({ seed: answer.seed, policy: answer.policy, runs: answer.runs, jobs: answer.jobs, wins: answer.wins,
-    losses: answer.losses, unfinished: answer.unfinished, firstWin: answer.firstWin, firstLoss: answer.firstLoss,
-    kills: answer.kills, perfectDodges: answer.perfectDodges,
-    peakEnemies: answer.peakEnemies, longest: answer.longest, inputs: answer.inputs },
-  { seed: batch.seed, policy: batch.policy, runs: batch.count, jobs: 4, wins: wins.length,
-    losses: losses.length, unfinished: batch.count - wins.length - losses.length,
-    firstWin: wins[0]?.seed, firstLoss: losses[0]?.seed,
-    kills: rows.reduce((sum, row) => sum + row.kills, 0),
-    perfectDodges: rows.reduce((sum, row) => sum + row.perfectDodges, 0),
-    peakEnemies: Math.max(...rows.map(row => row.peakEnemies)),
-    longest: Math.max(...rows.map(row => row.inputs)),
-    inputs: rows.reduce((sum, row) => sum + row.inputs, 0) }, "batch totals")
+  for (const batch of batches) testTotals(check, batch, results.get(batch.policy))
+  const edge = { policy: "idle", seed: maxSeed, count: 1, ticks: 14400 }
+  testTotals(check, edge, nativeRows(check, exe, edge, 1).map(parseRow))
 
   scenario("CLI replay")
   const verified = cli("replay", file(tape))

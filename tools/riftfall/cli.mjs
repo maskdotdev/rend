@@ -95,26 +95,19 @@ async function start(target, { seed, demo, replay } = {}) {
 
 async function batch({ seed, count, jobs, policy, ticks, save }) {
   const exe = await trials()
-  const result = execFileSync(exe, [seed, count, jobs, policy, ticks].map(String), {
-    encoding: "utf8", maxBuffer: 16 << 20,
-  }).trimEnd().split("\n")
-  const [tag, threads, frames, wall, cpu] = result.pop().split(" ")
-  if (tag !== "time" || result.length !== count) throw Error("Incomplete batch.")
-  let wins = 0, losses = 0, kills = 0, peakEnemies = 0, perfectDodges = 0
-  let firstWin, firstLoss, hash, longest = 0
-  for (const line of result) {
-    const [id, mode, , inputs, , , slain, , peak, , parries, digest] = line.split(" ").map(Number)
-    perfectDodges += parries
-    if (mode === 5) { wins++; firstWin ??= id }
-    if (mode === 4) { losses++; firstLoss ??= id }
-    peakEnemies = Math.max(peakEnemies, peak)
-    kills += slain
-    longest = Math.max(longest, inputs)
-    hash = digest
+  const output = execFileSync(exe, [seed, count, jobs, policy, ticks, "--summary"].map(String), { encoding: "utf8" })
+  const [totals, time = [], extra] = output.trimEnd().split("\n").map(line => line.split(" "))
+  if (extra || totals.length !== 11 || totals[0] !== "summary" || time.length !== 5 || time[0] !== "time" ||
+      ![...totals.slice(1), ...time.slice(1)].every(field => /^\d+$/.test(field))) {
+    throw Error("Incomplete batch.")
   }
-  const answer = { seed, policy: policies[policy], runs: count, jobs: Number(threads), wins, losses,
-    unfinished: count - wins - losses, firstWin, firstLoss, kills, peakEnemies, perfectDodges, longest,
-    inputs: Number(frames), wallMs: wall / 1e6, cpuMs: cpu / 1e6, inputsPerSecond: Math.round(frames * 1e9 / wall) }
+  const [runs, wins, losses, firstWin, firstLoss, kills, peakEnemies, perfectDodges, longest, hash] = totals.slice(1).map(Number)
+  const [threads, frames, wall, cpu] = time.slice(1).map(Number)
+  if (runs !== count || threads !== jobs || wins + losses > count) throw Error("Inconsistent batch totals.")
+  const answer = { seed, policy: policies[policy], runs: count, jobs: threads, wins, losses,
+    unfinished: count - wins - losses, firstWin: wins ? firstWin : undefined, firstLoss: losses ? firstLoss : undefined,
+    kills, peakEnemies, perfectDodges, longest,
+    inputs: frames, wallMs: wall / 1e6, cpuMs: cpu / 1e6, inputsPerSecond: Math.round(frames * 1e9 / wall) }
   if (count === 1) {
     answer.hash = hash
     if (save) {
