@@ -53,6 +53,9 @@ priv fn ink_add(under: u32, r: u32, g: u32, b: u32) -> u32 {
     (under & 0xff000000) | (blue << 16) | (green << 8) | red
 }
 
+// The largest lane is 34. Its color product fits in u32 and should
+// fail this test if a wider test image ever violates that assumption.
+@overflow(trap)
 priv fn ink_check_light(x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) -> bool {
     let p: [u32; 35] = [0xff7a03f6; 35]
     // Different underlays in each lane, including non-opaque pixels, make

@@ -113,6 +113,7 @@ priv struct Intent { toward: i32, around: i32 }
 priv struct Sight { x: i32, y: i32, dx: i32, dy: i32, gap: i32 }
 
 /// Who may attack this tick, and how to read the bins that travel beside it.
+@derive(Copy)
 priv struct Pack {
     first: u32,
     crowded: bool,
