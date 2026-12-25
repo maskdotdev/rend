@@ -27,7 +27,7 @@ export async function macSessions(base, { record, full, performance }) {
   const uuid = randomUUID()
   const exe = record && join(await native({ qa: true }), "Contents/MacOS/Riftfall")
 
-  async function session(name, { policy = 1, profile = 0, limit = 16000, mode, controls, replay, shots = 1 }) {
+  async function session(name, { policy = 1, profile = 0, limit = 16000, mode, controls, replay, demo, shots = 1 }) {
     const dir = join(base, name)
     if (record) {
       mkdirSync(dir, { recursive: true })
@@ -38,7 +38,7 @@ export async function macSessions(base, { record, full, performance }) {
       if (shots) env.RIFT_CAPTURE = "1"
       if (controls) Object.assign(env, { RIFT_CONTROLS: "1", RIFT_SUITE: uuid })
       if (controls === "read") env.RIFT_RESTORE = "1"
-      const args = replay ? ["--replay", replay] : ["--fresh", "--seed", "1"]
+      const args = replay ? ["--replay", replay] : [demo ? "--demo" : "--fresh", "--seed", "1"]
       console.log("Mac", name, "· keep the window visible")
       execFileSync(exe, args, { env, stdio: "inherit", timeout: 240000, killSignal: "SIGKILL" })
     }
@@ -65,8 +65,9 @@ export async function macSessions(base, { record, full, performance }) {
   const shadow = await session("eclipse", { policy: 5, profile: 1 << 22, limit: full ? 16000 : 420,
     mode: full ? "win" : "play", shots: 3 })
   assert.equal(shadow.challenge, "eclipse")
-  const campaign = await session("campaign", { mode: full ? "win" : "play", limit: full ? 16000 : 420,
+  const campaign = await session("campaign", { demo: true, mode: full ? "win" : "play", limit: full ? 16000 : 420,
     shots: full ? 16 : 3 })
+  assert.ok(campaign.perfectDodges >= (full ? 10 : 1), "No duelist counters")
   if (full) {
     for (const r of [campaign, shadow]) {
       assert.deepEqual(r.rooms.toSorted(), [1, 2, 3, 4, 5])
@@ -77,7 +78,7 @@ export async function macSessions(base, { record, full, performance }) {
   }
   if (performance) {
     // Capture-free pass: no synchronous screenshots on a frame boundary.
-    const pace = await session("pace", { mode: "win", shots: 0 })
+    const pace = await session("pace", { demo: true, mode: "win", shots: 0 })
     assert.equal(pace.shots.length, 0)
     assert.equal(pace.ticks, campaign.ticks)
     assert.ok(pace.submissionsPerSecond >= 115, "Needs a visible 120 Hz display")

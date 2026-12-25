@@ -36,6 +36,12 @@ const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
 const DEMO_HOLD = 180; // ticks a demo stays on its result
 const STICK_DEAD = 12, STICK_REACH = 56; // game pixels
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
+const padLayout = (a, b, start) => [
+  a, b, STRIKE, FLARE, FLARE, EVADE, FLARE, STRIKE, 0, start, 0, 0, UPWARD, DOWN, LEFT, RIGHT,
+];
+const PAD_PLAY = padLayout(EVADE, FLARE, BACK);
+const PAD_MENU = padLayout(ENTER, BACK, ENTER);
+const PAD_PAUSE = padLayout(ENTER, BACK, BACK);
 
 const canvas = document.getElementById("game");
 const failure = document.getElementById("failure");
@@ -214,11 +220,7 @@ function readPads() {
   padLock &= pressed;
   pressed &= ~padLock;
   if (!pressed) return keys;
-  const mode = state[MODE], fighting = mode === PLAY;
-  const map = [
-    fighting ? EVADE : ENTER, fighting ? FLARE : BACK, STRIKE, FLARE, FLARE, EVADE, FLARE, STRIKE,
-    0, fighting || mode === PAUSE ? BACK : ENTER, 0, 0, UPWARD, DOWN, LEFT, RIGHT,
-  ];
+  const map = state[MODE] === PLAY ? PAD_PLAY : state[MODE] === PAUSE ? PAD_PAUSE : PAD_MENU;
   for (let i = 0; i < map.length; i++) if (pressed >> i & 1) keys |= map[i];
   return keys;
 }
@@ -308,7 +310,7 @@ function touch(event) {
 
 let raf = 0, last = -1, phase = START_PHASE; // ticks owed, including a fraction
 let interval = 1000 / 60; // smoothed ms between frames
-let dirty = true, unseen = 0, shownAlpha = 256, shownWall = -1;
+let dirty = true, unseen = 0, shownAlpha = 256, shownWall = -1, loadedWall = false;
 let frames = 0, ticks = 0, workMs = 0, wholeAtTick = -1;
 
 function restart(profile) {
@@ -375,7 +377,10 @@ function step(delay) {
 
 function draw(alpha) {
   const wall = ask("rf_room", stateAt, WORDS);
-  if (wall !== shownWall) call("rf_wall", wall, artAt, artWords, wallAt, PIXELS);
+  if (wall !== shownWall) {
+    call("rf_wall", wall, artAt, artWords, wallAt, PIXELS);
+    loadedWall = true;
+  }
   shownWall = wall;
   call("rf_draw", stateAt, WORDS, previousAt, WORDS, artAt, artWords, wallAt, PIXELS, alpha, pixelsAt, PIXELS);
   context.putImageData(picture, 0, 0);
@@ -389,7 +394,10 @@ const frame = guard((now) => {
   const begun = performance.now();
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
-  if (elapsed > 0 && elapsed < 100) interval += (elapsed - interval) / 10;
+  // A one-off decode counts towards simulation time. Leave it out of the
+  // display cadence estimate so interpolation survives a room change.
+  if (!loadedWall && elapsed > 0 && elapsed < 100) interval += (elapsed - interval) / 10;
+  loadedWall = false;
   const pad = readPads();
   tapped |= pad & ~padKeys;
   padKeys = pad;
@@ -509,7 +517,8 @@ async function start() {
   if (testing) {
     window.riftfall = Object.freeze({
       snapshot: () => state.slice(),
-      stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo, watching: !!watch, played }),
+      stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
+        watching: !!watch, played, mode: state[MODE], combat: state[TIME], room: state[ROOM] }),
     });
   }
   raf = requestAnimationFrame(frame);

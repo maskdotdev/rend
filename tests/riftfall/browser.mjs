@@ -248,7 +248,63 @@ async function cadence(context, file, errors) {
     meanWorkMs: round((b.workMs - a.workMs) / (b.frames - a.frames)) }
 }
 
-export async function browsers(dir, tape, names = ["chromium", "webkit"]) {
+// Run the actual offline demo on requestAnimationFrame all the way to the
+// verdict. Time consecutive combat frames only, as in the Mac trace.
+async function showcase(context, file, dir, errors) {
+  const page = await context.newPage()
+  page.on("pageerror", e => errors.push(e.message))
+  await ready(page, test(file))
+  // A gesture enables audio while leaving control with the duelist.
+  await page.keyboard.press("Shift")
+  const trace = await page.evaluate(() => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error("Demo did not finish")), 180000)
+    let last, then, frames = 0, ticks = 0, elapsed = 0, work = 0, maxVoices = 0, longest = 0
+    const rooms = new Set()
+    function sample(now) {
+      const cur = window.riftfall.stats()
+      maxVoices = Math.max(maxVoices, cur.voices)
+      if (cur.mode === 1) {
+        rooms.add(cur.room)
+        if (last?.mode === 1 && last.room === cur.room) {
+          frames += cur.frames - last.frames
+          ticks += cur.combat - last.combat
+          elapsed += now - then
+          work += cur.workMs - last.workMs
+          longest = Math.max(longest, now - then)
+        }
+      }
+      if (cur.mode === 4 || cur.mode === 5) {
+        clearTimeout(timeout)
+        resolve({ mode: cur.mode, rooms: [...rooms], frames, ticks, elapsed, work, longest, maxVoices })
+        return
+      }
+      then = now
+      last = cur
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  }))
+  assert.equal(trace.mode, 5)
+  assert.deepEqual(trace.rooms, [0, 1, 2, 3, 4])
+  assert.ok(trace.frames > 0 && trace.ticks > 4000 && trace.elapsed > 0)
+  // Freeze the winning screen in player mode before the next demo loop.
+  await page.keyboard.press("Enter")
+  const download = page.waitForEvent("download")
+  await page.keyboard.press("KeyV")
+  const path = join(dir, "duelist.rfr")
+  await (await download).saveAs(path)
+  await page.screenshot({ path: join(dir, "duelist.png") })
+  await page.close()
+  const saved = play(await machine(), { replay: openTape(readFileSync(path)) })
+  assert.ok(saved.mode === "win" && saved.perfectDodges >= 10)
+  const round = n => Math.round(n * 1000) / 1000
+  return { frames: trace.frames, combatSeconds: round(trace.elapsed / 1000), maxVoices: trace.maxVoices,
+    longestCallbackMs: round(trace.longest), canvasFps: round(1000 * trace.frames / trace.elapsed),
+    tickHz: round(1000 * trace.ticks / trace.elapsed), meanWorkMs: round(trace.work / trace.frames),
+    hash: saved.hash, kills: saved.kills, perfectDodges: saved.perfectDodges }
+}
+
+export async function browsers(dir, tape, { full = false, names = ["chromium", "webkit"] } = {}) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const file = await web(), playable = await web({ tape })
   const result = {}
@@ -267,8 +323,9 @@ export async function browsers(dir, tape, names = ["chromium", "webkit"]) {
       const input = await devices(context, file, errors)
       const replay = await replayFile(context, playable, tape, folder, errors)
       const realtime = await cadence(context, file, errors)
+      const demo = full && await showcase(context, await web({ demo: true }), folder, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, profile, input, replay, realtime }
+      result[name] = { version: browser.version(), manual, profile, input, replay, realtime, demo }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }

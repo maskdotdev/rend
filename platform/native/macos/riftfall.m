@@ -166,6 +166,9 @@ static void load_wall(void) {
 
 // Returns false while every surface is in use. The last picture stays up, so try again next refresh.
 static bool present(uint32_t alpha, CFTimeInterval target) {
+    // The wall is private to the game. Decode it while the compositor
+    // finishes with the last room's surfaces, before waiting for a free one.
+    load_wall();
     bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
     unsigned index = next_surface();
     // Give the compositor a bounded chance to return a surface before skipping.
@@ -179,7 +182,6 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
         return false;
     }
     busy = 0;
-    load_wall();
 
     IOSurfaceRef surface = index < surface_count ? surfaces[index] : create_surface();
     if (index == surface_count) surface_count++;
@@ -360,8 +362,9 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     } else if (smooth && ++slow >= 4) {
         smooth = false;
     }
-    // A stopped clock resumes with exactly one tick, never the time it missed.
-    backlog = last ? MIN(backlog + MAX(now - last, 0.0) * TICK_RATE, (double)MAX_TICKS) : 1;
+    // Resume with one tick. As on web, a fractional offset keeps timestamp
+    // jitter at 120 Hz from moving callbacks across whole simulation ticks.
+    backlog = last ? MIN(backlog + MAX(now - last, 0.0) * TICK_RATE, (double)MAX_TICKS) : 1 + 5.0 / 12;
     last = now;
     // Without interpolation, rounding up the last quarter keeps timestamp jitter from alternating 0 and 2 ticks.
     const double early = smooth ? 0 : 0.25;

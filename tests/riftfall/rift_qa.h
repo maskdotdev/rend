@@ -88,7 +88,7 @@ static void qa_events(void) {
 }
 
 static void qa_input(const uint32_t *s, uint32_t *keys, uint32_t *px, uint32_t *py) {
-    if (!qa_playback && !qa_controls) {
+    if (!qa_playback && !qa_controls && !demo) {
         *px = *py = 0;
         const bool draft = s[0] == 2 && s[4] < 40;
         *keys = calls >= 20 && !draft ? rf_agent(s, 16384, policy) : 0;

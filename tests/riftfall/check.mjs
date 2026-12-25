@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileS
 import { basename, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { artwork, native, web, wasm } from "../../tools/riftfall/build.mjs"
-import { machine, openTape, play } from "../../tools/riftfall/world.mjs"
+import { machine, openTape, play, worldHash } from "../../tools/riftfall/world.mjs"
 import { browsers } from "./browser.mjs"
 import { contracts } from "./contracts.mjs"
 import { checkEmbedding } from "./embed.mjs"
@@ -19,7 +19,7 @@ const usage = `./tools/check-riftfall [--live [--target both|web|native] [--full
 Default checks use the compiled Blood rules, Wasm and CLI without opening a window.
 Uncapped draws two offscreen frames per input and checks both against WebAssembly.
 Live adds both offline browsers and, on Apple silicon, a series of signed Mac windows.
-Full plays the campaign and Eclipse to completion on Mac. Performance adds the
+Full plays the duelist to victory in real time and finishes Eclipse on Mac. Performance adds the
 uncapped check and a 120 Hz timing run without screenshots. Keep windows visible.`
 const { values: opts } = parseArgs({ options: {
   live: { type: "boolean" }, full: { type: "boolean" }, performance: { type: "boolean" },
@@ -85,6 +85,9 @@ async function portableProof(dir, report) {
   assert.equal(test("agent/" + tape).hash, sample.hash)
   assert.equal(test("agent/" + branch.tape).hash, branch.hash)
   assert.equal(test("agent/" + search.tape).hash, search.best.hash)
+  const contestants = []
+  if (report.mac && report.full) contestants.push("mac/campaign/native.rfr")
+  if (report.performance) contestants.push("mac/pace/native.rfr")
   if (report.browser) {
     for (const name of ["chromium", "webkit"]) {
       const evidence = json(join(dir, name, "evidence.json"))
@@ -94,7 +97,33 @@ async function portableProof(dir, report) {
       assert.equal(evidence.manual.hash, test(name + "/keyboard.rfr").hash)
       assert.equal(test(name + "/profile.rfr").bank, 60)
       assert.ok(evidence.replay.wasmBytes <= 8 << 20)
+      if (report.full) {
+        const file = name + "/duelist.rfr"
+        assert.equal(test(file).hash, evidence.demo.hash)
+        contestants.push(file)
+      }
     }
+  }
+  if (contestants.length) {
+    // Result screens last as long as the player waits. Compare every input
+    // through the first victorious tick, including all four draft delays.
+    const tapes = contestants.map(file => openTape(readFileSync(join(dir, file))))
+    for (const tape of tapes) assert.deepEqual([tape.seed, tape.profile], [1, 0])
+    world.reset(1, 0)
+    let input = 0
+    for (; world.s[0] !== 5; input++) {
+      const expected = tapes[0].at(input)
+      for (let i = 1; i < tapes.length; i++) {
+        assert.deepEqual(tapes[i].at(input), expected, contestants[i] + " differs at input " + input)
+      }
+      world.tick(...expected)
+    }
+    assert.ok(world.s[77] >= 10)
+    const verdict = { inputs: input, ticks: world.s[3], perfectDodges: world.s[77],
+      kills: world.s[32], hash: worldHash(world.s), recordings: contestants.length }
+    if (record) report.victory = verdict
+    else assert.deepEqual(verdict, report.victory)
+    console.log("Duelist at victory", JSON.stringify(verdict))
   }
 }
 
@@ -156,7 +185,7 @@ async function main() {
   if (live) {
     report.bytes = await checkBudget(dir, target)
     if (target !== "web") report.mac = await macSessions(join(dir, "mac"), { record, full, performance })
-    if (target !== "native") report.browser = await browsers(dir, readFileSync(join(agent, tape)))
+    if (target !== "native") report.browser = await browsers(dir, readFileSync(join(agent, tape)), { full })
   }
   assert.deepEqual(await identity(live || render), report.build, "Game changed during checks")
   await portableProof(dir, report)
