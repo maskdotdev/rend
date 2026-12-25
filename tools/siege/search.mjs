@@ -17,7 +17,7 @@ import { roster } from "./rosters.mjs";
 
 const caseVersion = legion => roster(legion).version;
 const spells = ["rally", "fire", "frost"]; // actions 1, 2 and 3
-const verdicts = ["fighting", "held", "breached"];
+export const verdicts = ["fighting", "held", "breached"];
 const scores = ["verdict", "tick", "gate", "kills", "losses"];
 const maxWord = 0xffffffff;
 const duration = 3600;
@@ -29,7 +29,7 @@ const guardsHold = 760;
 const aimStep = 10;
 const waitStep = 5;
 
-class Refusal extends Error {
+export class Refusal extends Error {
   constructor(message, status = 2) {
     super(message);
     this.status = status;
@@ -162,7 +162,7 @@ export function saveSession(exe, path, seed, ticks, casts, state) {
   return { ...save(path, seed, ticks, casts, outcome, state[0] === 3 ? "grand" : state[0] === 2), digest: outcome.digest };
 }
 
-function load(path, legion) {
+export function load(path, legion) {
   let file;
   try {
     file = JSON.parse(readFileSync(path, "utf8"));
@@ -200,12 +200,15 @@ function playtest(exe, args, legion) {
 function replay(exe, args, legion) {
   const { positionals } = parseArgs({ args, options: { json: { type: "boolean" } }, allowPositionals: true });
   if (positionals.length !== 1) throw new Refusal("replay takes one case file");
-  const { seed, ticks, casts, expect, digest } = load(positionals[0], legion);
-  const outcome = play(exe, seed, ticks, casts);
+  const file = load(positionals[0], legion);
+  return verifyCase(positionals[0], file, play(exe, file.seed, file.ticks, file.casts));
+}
+
+export function verifyCase(path, { seed, ticks, casts, expect, digest }, outcome) {
   const changed = scores.filter((name) => outcome[name] !== expect[name]).map((name) => `${name} was ${expect[name]}, now ${outcome[name]}`);
   if (outcome.digest !== digest) changed.push(`digest was ${digest}, now ${outcome.digest}`);
-  if (changed.length) throw new Refusal(`${positionals[0]} played differently. The game may have changed: ${changed.join("; ")}`, 1);
-  return { file: positionals[0], seed, ticks, casts, ...pick(outcome, scores), digest };
+  if (changed.length) throw new Refusal(`${path} played differently. The game may have changed: ${changed.join("; ")}`, 1);
+  return { file: path, seed, ticks, casts, ...pick(outcome, scores), digest };
 }
 
 // The players take a bounded sequence of little-endian words. Replay the sealed case first so an

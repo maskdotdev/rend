@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs"
+import { randomUUID } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { readProject, sha256 } from "../export/project.mjs"
+import { native, out, web } from "../pixels/build.mjs"
+import { defaultTarget, launch } from "../pixels/launch.mjs"
 import { build as buildPlayer, buildBatch, demoPage, drillPage, replayPage, root, run, savePreview, seedPage } from "./build.mjs"
 import { drillTape, recording, runAgent } from "./search.mjs"
 
@@ -26,6 +30,7 @@ const help = `Fractara · The Siege of Emberfall
   ./rend siege replay FILE             Verify a saved outcome
   ./rend siege watch FILE [--target both|native|web]   Watch and take over
   ./rend siege watch FILE --save REPLAY.html           Export a playable recording
+  ./rend siege convert FILE --save OUT.emb             Turn an original 1,000-fighter case into a player recording
 
 Hold the western gate for one minute. Use --legion for 10,000 or --grand for 100,000
 fighters, including sessions, search, sweeps and replays. The default is 1,000.
@@ -52,12 +57,50 @@ Sweep plays consecutive seeds and saves the hardest one. Search forks a single b
 Sweep --orders verifies a recording, then gives the same orders at the same ticks on every seed.
 Playtest, search, sweep and replay print one JSON record and never open a window.`
 
+// The original siege is an ordinary pixel game. Legions and Grand Siege keep their own players.
+async function buildOriginal(target) {
+  const project = readProject("emberfall"), files = {}
+  if (target !== "web") files.native = await native(project)
+  if (target !== "native") files.web = await web(project)
+  return files
+}
+
+// The Mac player reads its recording from a file. Name it by content so that open players can share it.
+function keep(project, bytes) {
+  const folder = join(out(project), "recordings"), file = join(folder, sha256(bytes) + ".emb")
+  const staged = `${file}.${randomUUID()}`
+  mkdirSync(folder, { recursive: true })
+  try {
+    writeFileSync(staged, bytes)
+    renameSync(staged, file)
+  } finally { rmSync(staged, { force: true }) }
+  return file
+}
+
+async function importOriginal(file) {
+  const { importCase } = await import("./recording.mjs")
+  return importCase(file)
+}
+
+async function showOriginal(target, { seed = 1234, file, save }) {
+  const project = readProject("emberfall")
+  const bytes = file === undefined ? undefined : (await importOriginal(file)).bytes
+  if (save !== undefined) {
+    const page = readFileSync(await web(project, { tape: bytes }))
+    writeFileSync(save, page, { flag: "wx" })
+    return console.log(JSON.stringify({ ok: true, file: save, bytes: page.length }))
+  }
+  const opened = await launch(project, target === "native" ? "macos" : target,
+    bytes ? { replay: { file: keep(project, bytes), bytes } } : { seed })
+  for (const player of [opened.web, opened.macos]) if (player) console.log(player)
+}
+
 const input = process.argv.slice(2)
 const flag = input.findIndex(arg => arg === "--legion" || arg === "--grand")
 const selected = flag !== -1 && (!input.includes("--") || flag < input.indexOf("--"))
 const grand = selected && input[flag] === "--grand"
 if (selected) input.splice(flag, 1)
-const defaults = process.platform === "darwin" ? "both" : "web"
+const defaults = (selected ? process.platform === "darwin" : defaultTarget === "macos") ? "both" : "web"
 if (input[0] === "--seed" || input[0]?.startsWith("--seed=")) input.unshift(defaults)
 const [command, ...args] = input
 const demo = command === "demo"
@@ -65,7 +108,7 @@ const savingPlayer = (demo || command === "watch") && args.some(arg => /^--save(
 const preview = command === "drill" || command === "showcase"
 const legion = grand ? "grand" : selected || demo || preview
 const build = (target, options) => buildPlayer(target, { ...options, legion })
-const headless = ["playtest", "search", "sweep", "replay", "session", "batch"].includes(command) ||
+const headless = ["playtest", "search", "sweep", "replay", "session", "batch", "convert"].includes(command) ||
   (preview && args.some(arg => /^--(save|site)(=|$)/.test(arg)))
 try {
   if (["--help", "help", "-h"].includes(command) || args.includes("--help")) {
@@ -94,6 +137,13 @@ try {
     }
     if (headless) console.log(JSON.stringify({ ok: true, ...result }))
     else run(process.platform === "darwin" ? "open" : "xdg-open", [result.file])
+  } else if (command === "convert") {
+    const { positionals, values: { save } } = parseArgs({ args, allowPositionals: true, options: { save: { type: "string" } } })
+    if (legion) throw new Error("convert reads the original 1,000-fighter cases. Leave out --legion and --grand.")
+    if (positionals.length !== 1 || !/\.emb$/i.test(save ?? "")) throw new Error("Usage: ./rend siege convert FILE --save OUT.emb")
+    const { bytes, outcome } = await importOriginal(positionals[0])
+    writeFileSync(save, bytes, { flag: "wx" })
+    console.log(JSON.stringify({ ok: true, mode: command, ...outcome, saved: save }))
   } else if (command === "batch") {
     const { values: { save } } = parseArgs({ args, options: { save: { type: "string" } } })
     if (save === undefined) console.log(JSON.stringify({ ok: true, ...buildBatch(legion) }))
@@ -112,12 +162,14 @@ try {
     process.exitCode = await runAgent(agent, [command, ...args], legion)
   } else if (command === "build") {
     const { values } = parseArgs({ args, options: { target: { type: "string", default: defaults } } })
-    const files = values.target === "batch" ? buildBatch(legion, true) : await build(values.target, { fresh: true })
+    const files = values.target === "batch" ? buildBatch(legion, true)
+      : !legion && ["native", "web", "both"].includes(values.target) ? await buildOriginal(values.target)
+        : await build(values.target, { fresh: true })
     console.log(JSON.stringify({ ok: true, ...files }))
   } else {
     let target = command || defaults
     let save
-    let tape
+    let file
     let seed
     if (command === "watch") {
       const { positionals, values } = parseArgs({
@@ -131,7 +183,7 @@ try {
       if (save !== undefined && (target !== "web" || !/\.html$/i.test(save))) {
         throw new Error("Use --save REPLAY.html for a web recording")
       }
-      tape = recording((await build("agent")).agent, positionals[0], legion)
+      file = positionals[0]
     } else {
       const options = { seed: { type: "string" } }
       if (demo) {
@@ -152,33 +204,37 @@ try {
         seed = Number(values.seed)
       }
     }
-    const files = await build(target)
-    const launch = []
-    if (seed !== undefined) {
-      if (files.web) files.web = seedPage(seed, legion, demo)
-      launch.push("--seed", String(seed))
-    } else if (demo && files.web) files.web = demoPage(legion)
-    if (demo) launch.push("--demo")
-    if (tape) {
-      if (files.web) files.web = replayPage(tape, legion)
-      launch.push("--watch", tape.toString("base64"))
-    }
-    if (save !== undefined) {
-      const page = readFileSync(files.web)
-      const bytes = /\.zip$/i.test(save) ? (await import("./compact.mjs")).compress(page) : page
-      const file = savePreview("Emberfall.html", bytes, save)
-      console.log(JSON.stringify({ ok: true, file, bytes: bytes.length }))
-    } else {
-      for (const target of ["web", "native"]) {
-        if (!files[target]) continue
-        console.log(files[target])
-        if (target === "native" && launch.length) run("open", ["-n", files.native, "--args", ...launch])
-        else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
+    if (!legion) await showOriginal(target, { seed, file, save })
+    else {
+      const tape = file === undefined ? undefined : recording((await build("agent")).agent, file, legion)
+      const files = await build(target)
+      const flags = []
+      if (seed !== undefined) {
+        if (files.web) files.web = seedPage(seed, legion, demo)
+        flags.push("--seed", String(seed))
+      } else if (demo && files.web) files.web = demoPage(legion)
+      if (demo) flags.push("--demo")
+      if (tape) {
+        if (files.web) files.web = replayPage(tape, legion)
+        flags.push("--watch", tape.toString("base64"))
+      }
+      if (save !== undefined) {
+        const page = readFileSync(files.web)
+        const bytes = /\.zip$/i.test(save) ? (await import("./compact.mjs")).compress(page) : page
+        const file = savePreview("Emberfall.html", bytes, save)
+        console.log(JSON.stringify({ ok: true, file, bytes: bytes.length }))
+      } else {
+        for (const target of ["web", "native"]) {
+          if (!files[target]) continue
+          console.log(files[target])
+          if (target === "native" && flags.length) run("open", ["-n", files.native, "--args", ...flags])
+          else run(process.platform === "darwin" ? "open" : "xdg-open", [files[target]])
+        }
       }
     }
   }
 } catch (error) {
   if (headless || savingPlayer) console.log(JSON.stringify({ ok: false, mode: command, message: error.message }))
   else console.error("rend siege: " + error.message)
-  process.exitCode = 2
+  process.exitCode = error.status ?? 2
 }
