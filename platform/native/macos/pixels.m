@@ -25,8 +25,9 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixel
 enum {
     WIDTH = REND_WIDTH, HEIGHT = REND_HEIGHT, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
     WORDS = REND_WORDS, HISTORY = REND_HISTORY, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
-    SURFACES = 3, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
+    SURFACES = 3, QUIET_SURFACES = 2, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
     TICK_RATE = 60, WHOLE = 256,
+    QUIET_TICKS = TICK_RATE, // Without action, before the pool shrinks.
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
 };
 // What the game reports after every tick. The rest of its output is private.
@@ -57,7 +58,7 @@ static Stage *stage;
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
 static CADisplayLink *display_link;
 static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
-static unsigned surface_count, busy;
+static unsigned surface_count, surface_limit = SURFACES, busy;
 static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
 
 static alignas(16) uint32_t run[WORDS], previous[WORDS], history[HISTORY ?: 1], wall[WALL ?: 1], out[OUTPUTS];
@@ -136,15 +137,14 @@ static IOSurfaceRef create_surface(void) {
 }
 
 // Surfaces the compositor still holds stay in the pool, so a quick return never costs a fourth.
-static void trim_surfaces(void) {
-    unsigned kept = MIN(surface_count, 1u);
+static void trim_surfaces(unsigned keep) {
+    unsigned kept = MIN(surface_count, keep);
     for (unsigned i = kept; i < surface_count; i++) {
         if (IOSurfaceIsInUse(surfaces[i])) surfaces[kept++] = surfaces[i];
         else CFRelease(surfaces[i]);
     }
     surface_count = kept;
-    saw_second_in_use = kept > 1;
-    busy = 0;
+    if (keep < 2) saw_second_in_use = kept > 1; // Otherwise surfaces[1] has not moved.
 }
 
 // Never write the front. A newly queued picture may appear free until the compositor acquires it,
@@ -174,17 +174,20 @@ static void resubmit(void) {
     commit_picture();
 }
 
-// Returns false while every surface is in use. The last picture stays up, so try again next refresh.
+// Every surface is in use and the pool may not grow.
+static bool pool_full(unsigned index) { return index == surface_count && index >= surface_limit; }
+
+// Returns false while the pool is full. The last picture stays up, so try again next refresh.
 static bool present(uint32_t alpha, CFTimeInterval target) {
     bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
     unsigned index = next_surface();
     // Give the compositor a bounded chance to return a surface before skipping.
     const CFTimeInterval until = MIN(target + 0.001, CACurrentMediaTime() + 0.0045);
-    while (index == SURFACES && !stage.inLiveResize && CACurrentMediaTime() < until) {
+    while (pool_full(index) && !stage.inLiveResize && CACurrentMediaTime() < until) {
         usleep(100);
         index = next_surface();
     }
-    if (index == SURFACES) {
+    if (pool_full(index)) {
         if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
         return false;
     }
@@ -384,6 +387,13 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
     last = now;
     for (uint32_t i = 0; i < ticks; i++) tick();
 
+    // Quiet screens draw at 30 Hz, which two surfaces can carry. The third returns with the action.
+    static uint32_t quiet;
+    if (flags & FAST) quiet = 0;
+    else if (quiet < QUIET_TICKS) quiet += ticks;
+    surface_limit = quiet < QUIET_TICKS ? SURFACES : QUIET_SURFACES;
+    if (surface_count > surface_limit) trim_surfaces(surface_limit);
+
     const uint32_t alpha = rend_blend(ticks, shown_alpha, smooth && (flags & SMOOTH), pace, PACE);
     if (alpha != shown_alpha) dirty = true;
     if (!dirty || !present(alpha, target)) return;
@@ -425,7 +435,8 @@ static void set_visible(bool visible) {
     qa_hidden();
 #endif
     lose_focus();
-    trim_surfaces();
+    trim_surfaces(1);
+    busy = 0;
 }
 
 // Input
