@@ -15,11 +15,17 @@ export function percentile(values, p) {
 
 function rows(file) {
   const [header, ...body] = readFileSync(file, "utf8").trim().split("\n")
+  assert.equal(header, "input,mode,room,tick,alpha,work_ms,target,submitted,bytes,peak,shot")
+  assert.ok(body.length >= 2, "No frames")
   const fields = header.split(",")
   return body.map(line => {
     const values = line.split(",").map(Number)
     assert.equal(values.length, fields.length)
-    assert.ok(values.every(Number.isFinite))
+    assert.ok(values.every(Number.isFinite) && !line.split(",").some(x => x.trim() === ""))
+    const [input, mode, room, tick, alpha, work, target, submitted, bytes, peak, shot] = values
+    assert.ok([input, mode, room, tick, alpha, bytes, peak, shot].every(Number.isSafeInteger))
+    assert.ok(input >= 1 && input <= 216000 && alpha >= 0 && alpha <= 256 && (shot === 0 || shot === 1))
+    assert.ok(work > 0 && target > 0 && submitted > 0 && bytes > 0 && peak >= bytes)
     return Object.fromEntries(fields.map((field, i) => [field, values[i]]))
   })
 }
@@ -81,6 +87,7 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true) {
   }
   assert.ok(Buffer.from(s.buffer, s.byteOffset, s.byteLength).equals(read("final.bin")), "Final world differs")
   const encoded = tape.encode(s)
+  assert.ok(read("native.rfr").equals(encoded), "Mac and JS tape writers disagree")
   if (record) writeFileSync(file("session.rfr"), encoded, { flag: "wx" })
   else assert.ok(read("session.rfr").equals(encoded), "Input file differs from the receipt")
   const result = { ...summary(s), rooms: [...rooms], inputs: next, tapeBytes: encoded.length,

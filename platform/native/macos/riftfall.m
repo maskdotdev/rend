@@ -14,9 +14,6 @@
 #include "rift_devices.h"
 #include "rift_tape.h"
 #include "riftfall.h" // Generated from the Blood exports.
-#ifdef RIFT_QA
-#include "rift_qa.h"
-#endif
 
 _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixels are little endian");
 
@@ -73,6 +70,12 @@ static bool mouse_held;
 static CFTimeInterval last; // The refresh the game has reached, or 0 while its clock is stopped.
 static double backlog;      // Ticks owed.
 static uint32_t shown_alpha = WHOLE;
+
+#ifdef RIFT_QA
+#include "rift_qa.h"
+#else
+#define preferences NSUserDefaults.standardUserDefaults
+#endif
 
 static _Noreturn void die(NSString *why) {
     closed = true; // An alert runs its own event loop. Keep the game out of it.
@@ -273,10 +276,14 @@ static void save_profile(void) {
     const uint32_t current = rf_profile(state, STATE_WORDS);
     if (!persistent || current == profile) return;
     profile = current;
-    [NSUserDefaults.standardUserDefaults setInteger:profile forKey:save_key];
+    [preferences setInteger:profile forKey:save_key];
 }
 
 static void tick(void) {
+#ifdef RIFT_QA
+    if (qa_finished || calls >= stop_at) { dirty = true; return; }
+    if (qa_controls) qa_events();
+#endif
     memcpy(previous, state, sizeof state);
     uint32_t keys = tapped, px = pointer_x, py = pointer_y;
     tapped = 0;
@@ -315,6 +322,9 @@ static void tick(void) {
         set_pace();
     }
     // Quiet menus animate at 30 Hz. Input shows at once.
+#ifdef RIFT_QA
+    if (calls == stop_at) dirty = true;
+#endif
     if (keys || changed || state[MODE] == PLAY || state[AGE] % 2 == 0) dirty = true;
 }
 
@@ -562,7 +572,7 @@ static void load_art(void) {
 
 static void load_profile(void) {
     if (!persistent) return;
-    const NSInteger saved = [NSUserDefaults.standardUserDefaults integerForKey:save_key];
+    const NSInteger saved = [preferences integerForKey:save_key];
     if (saved > 0 && saved <= UINT32_MAX) profile = (uint32_t)saved; // Blood checks the rest.
 }
 
@@ -572,6 +582,9 @@ static void load_profile(void) {
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;
     @autoreleasepool { load_art(); }
+#ifdef RIFT_QA
+    qa_start();
+#endif
     load_profile();
     open_window();
     open_menus();

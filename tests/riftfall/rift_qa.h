@@ -1,28 +1,101 @@
-// Only the signed proof player includes this driver. Exercise the same display
-// clock, surfaces and sound as the regular game. Never write to player saves.
+// Test-only hooks for the ad hoc signed player. Inject AppKit events into
+// this process, or ask Blood's agent for keys just before the normal tick.
+// Record what actually reached Blood and sample actual submitted surfaces.
 #include <libproc.h>
 #include <sys/resource.h>
 
 static FILE *record, *times;
-static uint32_t policy, calls, stop_at, old_mode = UINT32_MAX, old_wave;
-static bool all_frames, qa_finished;
-static void qa_input(const uint32_t *s, uint32_t *keys, uint32_t *px, uint32_t *py) {
-    if (qa_finished) return;
-    if (!record) {
-        const char *path = getenv("RIFT_PROOF");
-        if (!path || chdir(path) || !(record = fopen("inputs.bin", "wx")) ||
-            !(times = fopen("frames.csv", "wx"))) exit(2);
-        policy = getenv("RIFT_POLICY") ? (uint32_t)atoi(getenv("RIFT_POLICY")) : 1;
-        stop_at = getenv("RIFT_STOP") ? (uint32_t)atoi(getenv("RIFT_STOP")) : 16000;
-        all_frames = getenv("RIFT_CAPTURE") != NULL;
-        fprintf(times, "input,mode,room,tick,alpha,work_ms,target,submitted,bytes,peak,shot\n");
+static uint32_t policy, calls, stop_at, old_mode = UINT32_MAX, old_wave, old_round;
+static bool all_frames, qa_finished, qa_playback, qa_controls, qa_load;
+static NSUserDefaults *preferences;
+static NSString *suite;
+
+static void qa_start(void) {
+    const char *path = getenv("RIFT_PROOF");
+    if (!path || chdir(path) || !(record = fopen("inputs.bin", "wx")) ||
+        !(times = fopen("frames.csv", "wx"))) exit(2);
+    policy = getenv("RIFT_POLICY") ? (uint32_t)atoi(getenv("RIFT_POLICY")) : 1;
+    stop_at = getenv("RIFT_STOP") ? (uint32_t)atoi(getenv("RIFT_STOP")) : 16000;
+    all_frames = getenv("RIFT_CAPTURE") != NULL;
+    qa_playback = watching;
+    qa_controls = getenv("RIFT_CONTROLS") != NULL;
+    qa_load = getenv("RIFT_RESTORE") != NULL;
+    if (qa_playback) stop_at = replay.length;
+    if (!qa_playback && policy == 5) profile = 1u << 22;
+    fprintf(times, "input,mode,room,tick,alpha,work_ms,target,submitted,bytes,peak,shot\n");
+    persistent = false;
+    if (qa_controls) {
+        // Both processes share one random private test domain, never the player's.
+        const char *id = getenv("RIFT_SUITE");
+        if (!id || qa_playback) exit(2);
+        NSUUID *uuid = [[NSUUID alloc] initWithUUIDString:[NSString stringWithUTF8String:id]];
+        if (!uuid) exit(2);
+        suite = [@"games.rend.riftfall.qa." stringByAppendingString:uuid.UUIDString];
+        preferences = [[NSUserDefaults alloc] initWithSuiteName:suite];
+        if (!preferences) exit(2);
+        persistent = true;
     }
-    *px = *py = 0;
-    const bool draft = s[0] == 2 && s[4] < 40;
-    *keys = calls >= 20 && !draft ? rf_agent(s, 16384, policy) : 0;
+}
+
+static void qa_key(uint16_t code, bool down) {
+    NSEvent *event = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
+        location:NSZeroPoint modifierFlags:0 timestamp:CACurrentMediaTime() windowNumber:window.windowNumber
+        context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code];
+    if (down) [stage keyDown:event];
+    else [stage keyUp:event];
+}
+static void qa_tap(uint16_t code) {
+    qa_key(code, true);
+    qa_key(code, false);
+}
+static void qa_click(CGFloat x, CGFloat y) {
+    NSRect area = picture.frame;
+    NSPoint pos = NSMakePoint(NSMinX(area) + (x + .5) * NSWidth(area) / WIDTH,
+                              NSMaxY(area) - (y + .5) * NSHeight(area) / HEIGHT);
+    pos = [stage convertPoint:pos toView:nil];
+    for (int i = 0; i < 2; ++i) {
+        NSEvent *event = [NSEvent mouseEventWithType:i ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
+            location:pos modifierFlags:0 timestamp:CACurrentMediaTime() windowNumber:window.windowNumber
+            context:nil eventNumber:i clickCount:1 pressure:i ? 0 : 1];
+        if (i) [stage mouseUp:event];
+        else [stage mouseDown:event];
+    }
+}
+
+static void qa_events(void) {
+    if (qa_load) {
+        if (calls == 10) qa_tap(kVK_Return);
+        return;
+    }
+    switch (calls) {
+        case 10: qa_click(165, 390); break; // guide
+        case 17: qa_tap(kVK_Escape); break;
+        case 24: qa_tap(kVK_ANSI_M); break;
+        case 32: qa_click(162, 295); break; // begin
+        case 36: qa_key(kVK_ANSI_D, true); break;
+        case 48: qa_tap(kVK_Space); break;
+        case 58: qa_key(kVK_ANSI_D, false); break;
+        case 62: qa_key(kVK_ANSI_Z, true); break;
+        case 73: qa_tap(kVK_ANSI_C); break;
+        case 78: qa_key(kVK_ANSI_Z, false); break;
+        case 98: qa_tap(kVK_Escape); break;
+    }
+}
+
+static void qa_input(const uint32_t *s, uint32_t *keys, uint32_t *px, uint32_t *py) {
+    if (!qa_playback && !qa_controls) {
+        *px = *py = 0;
+        const bool draft = s[0] == 2 && s[4] < 40;
+        *keys = calls >= 20 && !draft ? rf_agent(s, 16384, policy) : 0;
+    }
     uint32_t input[] = {*keys, *px, *py};
     if (fwrite(input, sizeof(input), 1, record) != 1) exit(2);
     ++calls;
+}
+
+static void qa_write(const char *file, const void *data, size_t bytes) {
+    FILE *out = fopen(file, "wx");
+    if (!out || !data || fwrite(data, 1, bytes, out) != bytes || fclose(out)) exit(2);
 }
 
 static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, double work, double target) {
@@ -30,24 +103,29 @@ static void qa_frame(const uint32_t *s, const uint32_t *p, uint32_t alpha, doubl
     const double submitted = CACurrentMediaTime();
     struct rusage_info_v4 usage;
     if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) exit(2);
-    const bool done = ((s[0] == 4 || s[0] == 5) && s[4] >= 20) || calls >= stop_at;
+    const bool done = calls >= stop_at ||
+        (!qa_playback && !qa_controls && (s[0] == 4 || s[0] == 5) && s[4] >= 20);
     const bool shot = all_frames && (done || old_mode != s[0] || old_wave != s[13] ||
-                     (s[0] == 1 && s[41] == 85 && alpha >= 128));
+                     (s[0] == 1 && old_round < 85 && s[41] >= 85));
     if (shot) {
         char file[80];
         snprintf(file, sizeof file, "%u-%u.bgra", calls, alpha);
-        FILE *out = fopen(file, "wx");
-        if (!out || fwrite(p, 4, 960 * 540, out) != 960 * 540 || fclose(out)) exit(2);
+        qa_write(file, p, 4 * WIDTH * HEIGHT);
     }
     old_mode = s[0];
     old_wave = s[13];
+    old_round = s[41];
     fprintf(times, "%u,%u,%u,%u,%u,%.6f,%.9f,%.9f,%llu,%llu,%u\n",
             calls, s[0], s[5], s[3], alpha, work * 1000, target, submitted,
             usage.ri_phys_footprint, usage.ri_lifetime_max_phys_footprint, shot);
     if (done) {
         qa_finished = true;
-        FILE *out = fopen("final.bin", "wx");
-        if (!out || fwrite(s, 4, 16384, out) != 16384 || fclose(out) || fclose(times) || fclose(record)) exit(2);
+        qa_write("final.bin", s, sizeof state);
+        size_t bytes;
+        const void *encoded = tape_bytes(&recording, s, &bytes);
+        qa_write("native.rfr", encoded, bytes);
+        if (fclose(times) || fclose(record)) exit(2);
+        if (qa_load) [preferences removePersistentDomainForName:suite];
         dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     }
 }
