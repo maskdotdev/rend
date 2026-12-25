@@ -29,6 +29,7 @@ async function stepper(context, errors) {
     let next, now = 0
     window.requestAnimationFrame = callback => { next = callback; return 1 }
     window.cancelAnimationFrame = () => { next = null }
+    window.clockReady = () => !!next
     window.advance = ticks => {
       if (!now) next(now = 100)
       while (ticks > 0) {
@@ -38,6 +39,7 @@ async function stepper(context, errors) {
         if (!next) throw Error(document.querySelector("output").textContent)
         next(now)
       }
+      if (!window.riftfall) return
       const s = window.riftfall.snapshot()
       return [s[0], s[3], s[18], s[34], s[9], s[6], s[7], s[24], s[26]]
     }
@@ -115,9 +117,118 @@ async function replayFile(context, file, tape, dir, errors) {
   return { hash: loaded.finalHash, inputs: stats.played, frames: stats.frames, wasmBytes: stats.bytes }
 }
 
+// Load the real unseeded player twice, including its saved kit. Inspect a downloaded
+// recording to see what *Blood* loaded on the second launch, not just the storage API.
+async function persistence(context, file, dir, errors) {
+  const page = await stepper(context, errors)
+  const key = "fractara.riftfall.profile"
+  async function launch() {
+    await page.goto(url(file))
+    await page.waitForFunction(() => window.clockReady?.(), null, { polling: 30 })
+    await page.evaluate(() => window.advance(1))
+  }
+  const press = async code => {
+    await page.keyboard.press(code)
+    await page.evaluate(() => window.advance(2))
+  }
+  const profile = () => page.evaluate(k => Number(localStorage.getItem(k)), key)
+  await launch()
+  assert.equal(await profile(), 0)
+  await press("KeyM")
+  assert.equal(await profile(), 1 << 23)
+  // Simulate a bank earned last session. The armory itself must equip the kit.
+  await page.evaluate(k => localStorage.setItem(k, "60"), key)
+  await launch()
+  await press("ArrowDown")
+  await press("Enter")
+  await press("Digit2")
+  const expected = (1 << 20) + 60
+  assert.equal(await profile(), expected)
+  await launch()
+  const download = page.waitForEvent("download", { timeout: 10000 })
+  await press("KeyV")
+  const path = join(dir, "profile.rfr")
+  await (await download).saveAs(path)
+  const replay = openTape(readFileSync(path))
+  assert.equal(replay.profile, expected)
+  assert.equal(play(await machine(), { replay }).bank, 60)
+  await ready(page, test(file))
+  await page.evaluate(() => window.advance(1))
+  await press("KeyM")
+  assert.equal(await profile(), expected, "a seeded game wrote to the persistent profile")
+  await page.close()
+  return { saved: expected, loaded: replay.profile }
+}
+
+// A real touchscreen tap, followed by simulated two-contact drags and a synthetic
+// standard gamepad. There is no physical controller attached to a headless browser.
+async function devices(context, file, errors) {
+  const page = await stepper(context, errors)
+  await ready(page, test(file))
+  const advance = ticks => page.evaluate(n => window.advance(n), ticks)
+  await advance(1)
+  await page.touchscreen.tap(160, 295)
+  assert.equal((await advance(2))[0], 1)
+  const touch = (type, id, x, y) => page.evaluate(([type, id, x, y]) =>
+    document.querySelector("canvas").dispatchEvent(new PointerEvent(type, { pointerType: "touch",
+      pointerId: id, clientX: x, clientY: y, bubbles: true })), [type, id, x, y])
+  await touch("pointerdown", 31, 140, 300)
+  await touch("pointermove", 31, 220, 300)
+  await touch("pointerdown", 32, 740, 300)
+  await advance(4)
+  const sample = () => page.evaluate(() => {
+    const s = window.riftfall.snapshot()
+    return { x: s[16], swing: s[22], dash: s[24], nova: s[26] }
+  })
+  const moving = await sample()
+  assert.ok(moving.x > 480 && moving.swing > 0)
+  await touch("pointercancel", 31, 220, 300)
+  await touch("pointerup", 32, 740, 300)
+  await advance(3)
+  assert.equal((await sample()).x, moving.x)
+  await page.touchscreen.tap(480, 485)
+  assert.ok((await advance(2))[7] > 0)
+  await advance(18)
+  await ready(page, test(file))
+  await page.evaluate(() => {
+    window.pad = { connected: true, mapping: "standard", axes: [0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false })) }
+    Object.defineProperty(navigator, "getGamepads", { value: () => [window.pad] })
+  })
+  await advance(1)
+  const button = index => page.evaluate(i => { window.pad.buttons[i].pressed = true }, index)
+  await button(0)
+  assert.equal((await advance(2))[0], 1)
+  await page.evaluate(() => { window.pad.axes[0] = -1; window.pad.buttons[0].pressed = false })
+  await advance(4)
+  await button(1)
+  await advance(2)
+  const pad = await sample()
+  assert.ok(pad.x < 480 && pad.nova > 0)
+  await button(9)
+  assert.equal((await advance(2))[0], 3)
+  await page.close()
+  return { touch: moving, simulatedController: pad }
+}
+
+async function baseline(page) {
+  // Sample this browser's own idle callback rate in an empty tab.
+  // No game, timers, overridden clock or expensive canvas work.
+  return page.evaluate(() => new Promise(resolve => {
+    let first, count = 0
+    function frame(t) {
+      if (first === undefined) first = t
+      if (t - first >= 1500) resolve(count * 1000 / (t - first))
+      else { count++; requestAnimationFrame(frame) }
+    }
+    requestAnimationFrame(frame)
+  }))
+}
+
 async function cadence(context, file, errors) {
   const page = await context.newPage()
   page.on("pageerror", e => errors.push(e.message))
+  const idle = await baseline(page)
   await ready(page, test(file) + "&demo")
   const stats = () => page.evaluate(() => ({ ...window.riftfall.stats(), ms: performance.now() }))
   await page.waitForFunction(() => window.riftfall.stats().ticks > 35)
@@ -133,7 +244,7 @@ async function cadence(context, file, errors) {
   assert.ok(hz > 52 && hz < 68, "Real time ticks per second: " + hz)
   await page.close()
   const round = n => Math.round(n * 1000) / 1000
-  return { seconds: round(seconds), frames: b.frames - a.frames, canvasFps: round(fps), tickHz: round(hz),
+  return { idleCallbacksPerSecond: round(idle), seconds: round(seconds), frames: b.frames - a.frames, canvasFps: round(fps), tickHz: round(hz),
     meanWorkMs: round((b.workMs - a.workMs) / (b.frames - a.frames)) }
 }
 
@@ -145,17 +256,19 @@ export async function browsers(dir, tape, names = ["chromium", "webkit"]) {
     const browser = await playwright[name].launch({ headless: true })
     try {
       const folder = join(dir, name)
-      const context = await browser.newContext({ viewport: { width: 960, height: 540 }, offline: name === "chromium" })
+      const context = await browser.newContext({ viewport: { width: 960, height: 540 }, hasTouch: true, offline: name === "chromium" })
       // WebKit's offline switch also rejects file:// navigation. Intercept
       // network traffic independently and fail on any attempted fetch.
       await context.route(/^https?:/, route => route.abort())
       const errors = []
       context.on("request", req => { if (/^https?:/.test(req.url())) errors.push(req.url()) })
       const manual = await controls(context, file, folder, errors)
+      const profile = await persistence(context, file, folder, errors)
+      const input = await devices(context, file, errors)
       const replay = await replayFile(context, playable, tape, folder, errors)
       const realtime = await cadence(context, file, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, replay, realtime }
+      result[name] = { version: browser.version(), manual, profile, input, replay, realtime }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }
