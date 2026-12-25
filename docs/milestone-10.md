@@ -22,7 +22,9 @@ Watch the duelist time a counterstrike. **Enter** hands the fight to you. **Esc*
 | Pause, mute, fullscreen | Esc, M, F |
 | Save a replay | V opens the Mac save panel or downloads an `.rfr` file in the browser. |
 
-Look for light on the stone. Three cuts mark a swipe. A falling spark marks a moth strike. For a charge, the sparks show where the enemy is going. Only the cracked landing spot hurts. Before a shockwave, stones lift off the floor. The glow fades at the edges, so step clear of the whole lit patch. A perfect dodge earns 35 focus and a sweeping counterstrike.
+Watch the ground under your boots. Broken flecks of light catch the stone just inside the reach of each attack. They brighten during the last eight ticks. Walk past the flecks onto the darker floor to get clear, or dodge through the blow to earn 35 focus and a sweeping counterstrike.
+
+Three cuts mark a swipe. A falling spark marks a moth strike. For a charge, the sparks show where the enemy is going. Only the cracked landing spot hurts. Before a shockwave, stones lift off the floor.
 
 In **Eclipse**, your shadow trails you by 90 combat ticks. An earlier attack can leave a violet swirl. Lure enemies inside. Gold arrows mark targets. When the arrows close in and turn white, dodge **from inside** during the last eight active ticks. Four teal trails curl inward when you turn the strike. Each enemy still inside takes 24 damage once when it lands. Early dodges still get you out of danger.
 
@@ -93,6 +95,7 @@ The [Blood game](../examples/riftfall/src) owns combat, enemies, menu logic, dra
 * The game state is **65,536 bytes**. A normal room indexes up to 32 enemy slots with 43 words of row and column masks. Larger groups use bounded lists. Both select the same neighbors, including the eight highest slots in an overfull bin.
 * The [practice journal](../examples/riftfall/src/recall.blood) adds **209,696 bytes** to an interactive game. It stores a snapshot every 90 combat inputs. After defeat the same three pages hold the rewind point, the last dodge point and the disposable world. A retry copies a single page. Pauses consume no combat history. Manual takeover at a resume boundary still clears canceled actions.
 * Each 960 × 540 pixel surface costs **2,073,600 bytes**. A new room replaces the old backdrop. Startup borrows the backdrop to expand the sprite atlas, then keeps only the visible spans. Glyphs use four bits of coverage per pixel. The Mac draws BGRA directly and the browser draws RGBA. There is no whole-frame color conversion in either live player.
+* The [ground lighting](../examples/riftfall/src/embers.blood) shades four pixels at a time. The warning uses the attack's own centre, radius and floor projection. Grain breaks up the reflected light just inside the boundary. A faint shadow reduces spill outside it. The reflection fades early in the blast. [Rendering tests](../examples/riftfall/src/embers_tests.blood) check the contrast on both sides of six different hit radii, preserve gaps in the light and exercise clipped marks at the edge of the screen.
 
 ## Verify a change
 
