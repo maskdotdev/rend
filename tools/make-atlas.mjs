@@ -12,7 +12,7 @@
 
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { crc32, deflateSync } from "node:zlib";
+import { encodePng } from "./lib/png.mjs";
 
 const ATLAS_WIDTH = 1024;
 const ATLAS_HEIGHT = 512;
@@ -1109,43 +1109,20 @@ function drawAtlas() {
   return atlas;
 }
 
-function pngChunk(type, body) {
-  const chunk = Buffer.alloc(body.length + 12);
-  chunk.writeUInt32BE(body.length, 0);
-  chunk.write(type, 4, "latin1");
-  body.copy(chunk, 8);
-  chunk.writeUInt32BE(crc32(chunk.subarray(4, body.length + 8)), body.length + 8);
-  return chunk;
-}
-
 // A sprite with transparent pixels becomes RGBA, a fully opaque one RGB.
-function encodePng({ width, height, data }) {
+function encodeSprite({ width, height, data }) {
   const channels = data.includes(CLEAR) ? 4 : 3;
-  const header = Buffer.alloc(13);
-  header.writeUInt32BE(width, 0);
-  header.writeUInt32BE(height, 4);
-  header.set([8, channels === 4 ? 6 : 2, 0, 0, 0], 8); // 8 bit RGBA or RGB, no interlace
-
-  // One leading zero per row selects PNG filter "none".
-  const stride = width * channels + 1;
-  const raw = Buffer.alloc(stride * height);
+  const pixels = Buffer.alloc(width * height * channels);
   data.forEach((color, i) => {
     if (color === CLEAR) return;
-    const offset = Math.floor(i / width) * stride + 1 + (i % width) * channels;
-    raw.writeUIntBE(color, offset, 3);
-    if (channels === 4) raw[offset + 3] = 255;
+    pixels.writeUIntBE(color, i * channels, 3);
+    if (channels === 4) pixels[i * channels + 3] = 255;
   });
-
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk("IHDR", header),
-    pngChunk("IDAT", deflateSync(raw, { level: 9 })),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
+  return encodePng({ width, height, data: pixels, channels });
 }
 
 function writePng(path, sprite) {
-  const png = encodePng(sprite);
+  const png = encodeSprite(sprite);
   writeFileSync(path, png);
   console.log(`${path}: ${sprite.width}x${sprite.height}, ${png.length} bytes`);
 }

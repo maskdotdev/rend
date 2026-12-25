@@ -33,18 +33,23 @@ export function playtest(world, { seed = 1, policy = 0, limit = defaultTicks } =
 }
 
 // Repeats the whole recording and requires its final world. `at` also reports the
-// world just before that input.
-export function replay(world, tape, at) {
+// world just before that input. `see` runs at that moment, or on the verified final world
+// without `at`. Anything it takes from an earlier moment is unverified until this returns.
+export function replay(world, tape, at, see) {
   if (at !== undefined) whole("The input index", at, 0, tape.length - 1)
   world.reset(tape.seed, tape.profile, tape.version)
   let moment
   for (let tick = 0; tick < tape.length; tick++) {
     const input = tape.at(tick)
-    if (tick === at) moment = { tick, input, ...observe(world) }
+    if (tick === at) {
+      moment = { tick, input, ...observe(world) }
+      see?.()
+    }
     world.tick(...input)
   }
   const end = observe(world)
   if (end.hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
+  if (at === undefined) see?.()
   return { seed: tape.seed, inputs: tape.length, ...end, ...(moment && { at: moment }) }
 }
 
