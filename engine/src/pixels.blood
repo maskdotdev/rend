@@ -126,7 +126,7 @@ pub trait Game {
 
     fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
     fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { 0 }
-    fn pad(screen: u32, button: u32) -> u32 { 0 }
+    fn pad(screen: u32, button: u32, layout: Pad) -> u32 { 0 }
 }
 
 // ---- Session ----
@@ -321,18 +321,25 @@ pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], 
 @inline
 priv fn frame<G: Game>() -> u64 { G.width().to_u64() * G.height().to_u64() }
 
+/// Channel order of the pixel surface and any atlas unpacked for it.
+@inline(always)
+pub fn bgra() -> bool { !(std.os.target() is .Wasm) }
+
 /// 0xRRGGBB in the byte order that rend's shapes write on this target.
 @inline(always)
 pub fn color(rgb: u32) -> u32 {
-    if std.os.target() is .Wasm { rgb } else { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
+    if bgra() { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) } else { rgb }
 }
 
 // ---- Pointers, fingers and controllers ----
 
+/// Device layout supplied by the host. The same surface can accept either.
+pub enum Pad { Standard, MacHid }
+
 /// Answers for the picture the player was looking at, whose token the host kept.
 pub fn route<G: Game>(token: u32, kind: u32, x: u32, y: u32) -> u32 {
     let screen = token >> 1
-    if kind == 2 { return if x < 16 && y == 0 { G.pad(screen, x) } else { 0 } }
+    if kind == 2 { return if x < 16 && y <= 1 { G.pad(screen, x, if y == 1 { .MacHid } else { .Standard }) } else { 0 } }
     if x >= G.width() || y >= G.height() { return 0 }
     if kind == 0 { return G.pointer(screen, x, y) }
     if kind == 1 { return G.touch(screen, (token & 1) != 0, x, y) }

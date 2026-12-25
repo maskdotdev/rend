@@ -84,7 +84,9 @@ impl rend.pixels.Game for Whole {
     }
     fn pointer(screen: u32, x: u32, y: u32) -> u32 { screen * 100 + x * 10 + y }
     fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { if practice { 1000 + screen } else { 2000 + screen } }
-    fn pad(screen: u32, button: u32) -> u32 { screen * 16 + button }
+    fn pad(screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 {
+        if layout is .MacHid { 100 + button } else { screen * 16 + button }
+    }
 }
 
 @derive(Copy)
@@ -352,7 +354,8 @@ test "routes answer for the picture that was shown" {
     assert rend.pixels.route<Whole>(2, 0, 3, 1) == 131
     assert rend.pixels.route<Whole>(2, 1, 0, 0) == 2001 && rend.pixels.route<Whole>(3, 1, 0, 0) == 1001
     assert rend.pixels.route<Whole>(2, 2, 15, 0) == 31
-    for bad in [(0u32, 4u32, 0u32), (1, 0, 2), (2, 16, 0), (2, 1, 1), (3, 0, 0)] {
+    assert rend.pixels.route<Whole>(2, 2, 15, 1) == 115
+    for bad in [(0u32, 4u32, 0u32), (1, 0, 2), (2, 16, 0), (2, 1, 2), (3, 0, 0)] {
         assert rend.pixels.route<Whole>(2, bad.0, bad.1, bad.2) == 0
     }
     let t = opened(0)

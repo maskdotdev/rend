@@ -1,0 +1,52 @@
+namespace rend.pacing
+
+// Turns the refreshes of any display into 60 ticks a second, and presses into the keys of each tick.
+//
+// The host keeps two words. It adds every press to p[TAPS] as it happens, measures the time between
+// refreshes and decides whether the display is fast enough for pictures between ticks.
+
+pub const STATE: u64 = 2
+pub const OWED: u64 = 0 // time the game is behind, plus one tick because it can also be ahead
+pub const TAPS: u64 = 1 // presses no tick has seen, even if already released
+
+const TICK: i64 = 1000000000 // time is in sixtieths of a nanosecond, so a tick is exact
+const SECOND: f64 = 60000000000.0
+const MOST: i64 = 5 // ticks per refresh, the rest of a long stall is dropped
+const START: i64 = TICK * 5 / 12 // keeps tick boundaries away from common refresh rates
+const WHOLE: u32 = 256
+
+/// Restarts the clock. Presses stay.
+pub fn start(mut p: [u32]) { p[OWED] = (START + TICK).to_u32() }
+
+/// Takes the ticks to run after `elapsed` seconds. With `early`, a tick due within a quarter of its
+/// length runs now, so that jitter on a slow display cannot alternate between none and two.
+pub fn take(elapsed: f64, early: bool, mut p: [u32]) -> u32 {
+    let owed = p[OWED].to_i64() - TICK
+    if !early { owed = std.num.max(owed, 0) }
+    owed += (std.num.clamp(elapsed, 0.0, 1.0) * SECOND + 0.5).to_i64()
+    let due = (if early { owed + TICK / 4 } else { owed }) / TICK
+    p[OWED] = (owed - due * TICK + TICK).to_u32()
+    std.num.min(due, MOST).to_u32()
+}
+
+/// How far to draw from the previous tick to the current one, up to 256. `ticks` just ran and `shown`
+/// is the last answer that reached the screen. A tick already shown whole never moves back.
+pub fn blend(ticks: u32, shown: u32, smooth: bool, p: [u32]) -> u32 {
+    if !smooth || (ticks == 0 && shown == WHOLE) { return WHOLE }
+    let owed = std.num.clamp(p[OWED].to_i64() - TICK, 0, TICK - 1)
+    (owed * WHOLE.to_i64() / TICK).to_u32()
+}
+
+/// The keys of the next tick. `sent` are those of the last one. Pressing a key again that the game
+/// still sees as down takes a tick without it first. Bits in `point` report movement and have no edge.
+pub fn keys(held: u32, sent: u32, point: u32, mut p: [u32]) -> u32 {
+    let taps = p[TAPS]
+    let again = taps & sent & (0xffffffff ^ point)
+    p[TAPS] = again
+    (held | taps) & (0xffffffff ^ again)
+}
+
+/// Forgets every press except a pending `blur`. With `leaving`, also presses `blur`.
+pub fn cancel(blur: u32, leaving: bool, mut p: [u32]) {
+    p[TAPS] = if leaving { blur } else { p[TAPS] & blur }
+}

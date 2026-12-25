@@ -1,0 +1,174 @@
+namespace rend.pacing
+
+const JUMP: u32 = 16
+const POINT: u32 = 64
+const BLUR: u32 = 128
+
+priv fn started() -> [u32; 2] {
+    let p: [u32; 2] = [0; 2]
+    start(mut p)
+    p
+}
+
+/// A clock `behind` by this many billionths of a tick.
+priv fn clock(behind: i64) -> [u32; 2] { [(behind + TICK).to_u32(), 0] }
+
+test "steady displays run exactly 60 ticks a second" {
+    for hz in [24u32, 30, 50, 60, 75, 90, 120, 144, 165, 240] {
+        for early in [false, true] {
+            let p = started()
+            let ticks: u32 = 0
+            for _ in 0..hz * 10 { ticks += take(1.0 / hz.to_f64(), early, mut p) }
+            assert ticks == 600
+        }
+    }
+}
+
+test "60 and 120 Hz keep their rhythm through a millisecond of jitter" {
+    let slow = started()
+    let quick = started()
+    let steady = started()
+    for i in 0..600u32 {
+        let jitter = if i % 2 == 0 { 0.001 } else { -0.001 }
+        assert take(1.0 / 60.0 + jitter, false, mut slow) == 1
+        assert take(1.0 / 60.0 + jitter, true, mut steady) == 1
+        assert take(1.0 / 120.0 + jitter, false, mut quick) == i % 2
+    }
+}
+
+test "a tick runs at its boundary and not before" {
+    let p = clock(TICK - 2)
+    assert take(0.0, false, mut p) == 0
+    // One nanosecond is sixty units.
+    assert take(0.000000001, false, mut p) == 1
+    assert p == clock(58)
+
+    let before = clock(TICK * 3 / 4 - 1)
+    assert take(0.0, true, mut before) == 0
+    let at = clock(TICK * 3 / 4)
+    assert take(0.0, false, mut at) == 0
+    assert take(0.0, true, mut at) == 1
+    assert at == clock(0 - TICK / 4)
+    // Between pictures there is no time to give back.
+    assert blend(1, 0, true, at) == 0
+    assert take(0.0, false, mut at) == 0
+    assert at == clock(0)
+}
+
+test "a stall runs five ticks and keeps its place within the tick" {
+    for early in [false, true] {
+        let p = started()
+        assert take(5.0 / 60.0, early, mut p) == 5
+        assert p == started()
+        assert take(6.0 / 60.0, early, mut p) == 5
+        assert p == started()
+        assert take(3600.0, early, mut p) == 5
+        assert p == started()
+        assert take(1.0 / 60.0, early, mut p) == 1
+    }
+}
+
+test "a clock that stands still or runs backwards owes nothing" {
+    let p = started()
+    assert take(0.0, false, mut p) == 0
+    assert take(-1.0, true, mut p) == 0
+    assert p == started()
+}
+
+test "no time is lost or invented between refreshes" {
+    verify.property(seed: 60120, trials: 256) { mut tape =>
+        let p = started()
+        let spent = START
+        let ticks: i64 = 0
+        for _ in 0..64 {
+            let ns = tape.pick(70000000)
+            let early = tape.bool()
+            // Turning smooth forgives a tick that ran early.
+            if !early { spent += std.num.max(TICK - p[OWED].to_i64(), 0) }
+            spent += ns.to_i64() * 60
+            ticks += take(ns.to_f64() / 1000000000.0, early, mut p).to_i64()
+        }
+        spent == ticks * TICK + p[OWED].to_i64() - TICK
+    }
+}
+
+test "pictures between ticks only move forwards" {
+    let p = started()
+    assert blend(1, WHOLE, true, p) == 106
+    assert blend(0, 105, true, p) == 106
+    assert blend(1, 106, false, p) == WHOLE
+    // Shown whole, the same tick stays whole. The next one can move again.
+    assert blend(0, WHOLE, true, p) == WHOLE
+    assert blend(2, WHOLE, true, p) == 106
+    assert blend(1, 0, true, clock(0)) == 0
+    assert blend(1, 0, true, clock(TICK - 1)) == 255
+}
+
+test "a tap between two ticks is sent once" {
+    let p = started()
+    p[TAPS] |= JUMP
+    assert keys(0, 0, POINT, mut p) == JUMP
+    assert keys(0, JUMP, POINT, mut p) == 0
+    assert keys(0, 0, POINT, mut p) == 0
+}
+
+test "a held key is sent on every tick" {
+    let p = started()
+    p[TAPS] |= JUMP
+    assert keys(JUMP, 0, POINT, mut p) == JUMP
+    assert keys(JUMP, JUMP, POINT, mut p) == JUMP
+    assert keys(JUMP | 1, JUMP, POINT, mut p) == JUMP | 1
+    assert keys(0, JUMP | 1, POINT, mut p) == 0
+}
+
+test "a second tap gets its own edge, held or not" {
+    for held in [0u32, JUMP] {
+        let p = started()
+        p[TAPS] |= JUMP
+        assert keys(0, 0, POINT, mut p) == JUMP
+        p[TAPS] |= JUMP
+        // Another key is not delayed.
+        assert keys(held | 1, JUMP, POINT, mut p) == 1
+        assert keys(held, 1, POINT, mut p) == JUMP
+        assert keys(held, JUMP, POINT, mut p) == held
+    }
+}
+
+test "movement is never held back" {
+    let p = started()
+    for _ in 0..3 {
+        p[TAPS] |= POINT
+        assert keys(0, POINT, POINT, mut p) == POINT
+    }
+    assert keys(0, POINT, POINT, mut p) == 0
+}
+
+test "leaving replaces waiting presses with one blur that a release cannot remove" {
+    let p = started()
+    p[TAPS] |= JUMP
+    cancel(BLUR, false, mut p)
+    assert keys(0, 0, POINT, mut p) == 0
+
+    p[TAPS] |= JUMP
+    cancel(BLUR, true, mut p)
+    cancel(BLUR, false, mut p)
+    assert keys(0, JUMP, POINT, mut p) == BLUR
+    assert keys(0, BLUR, POINT, mut p) == 0
+
+    // A press after the blur arrives with it.
+    cancel(BLUR, true, mut p)
+    p[TAPS] |= JUMP
+    assert keys(0, 0, POINT, mut p) == BLUR | JUMP
+
+    // A game without a blur key only forgets.
+    p[TAPS] |= JUMP
+    cancel(0, true, mut p)
+    assert keys(0, 0, POINT, mut p) == 0
+}
+
+test "restarting the clock keeps a press that is waiting" {
+    let p = started()
+    p[TAPS] |= BLUR
+    start(mut p)
+    assert keys(0, 0, POINT, mut p) == BLUR
+}
