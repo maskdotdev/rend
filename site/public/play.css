@@ -580,7 +580,6 @@ footer span {
   #deck header {
     height: 42px;
   }
-  #deck:not(.expanded, :fullscreen) #pad,
   #hint {
     display: none !important;
   }
@@ -817,4 +816,39 @@ body:has(#deck.expanded) {
 #deck:is(:fullscreen, .expanded):has(#pad:not([hidden])) #watching {
   bottom: auto;
   top: 34%;
+}
+/* Beside a phone's sideways page there is no room below the picture, so the pad goes at its sides. */
+@media (orientation: landscape) and (max-height: 550px) {
+  #deck:not(.expanded, :fullscreen) #pad {
+    position: fixed;
+    inset: auto 14px 58px;
+    margin: 0;
+    padding: 0;
+    z-index: 2;
+    pointer-events: none;
+  }
+  #deck:not(.expanded, :fullscreen) #pad button {
+    flex: 0 0 clamp(68px, 9%, 110px);
+    height: clamp(72px, 24vh, 110px);
+    padding: 0;
+    border-radius: 14px;
+    background: #100a19a6;
+    border: 1px solid #ffffff52;
+    color: #fff;
+    pointer-events: auto;
+  }
+  #deck:not(.expanded, :fullscreen) #pad.two #right {
+    margin-right: auto;
+  }
+  #deck:not(.expanded, :fullscreen) #pad button:active {
+    background: #6b5f7a;
+  }
+  #deck:not(.expanded, :fullscreen):has(#pad:not([hidden])) #speed {
+    bottom: auto;
+    top: 13%;
+  }
+  #deck:not(.expanded, :fullscreen):has(#pad:not([hidden])) #watching {
+    bottom: auto;
+    top: 34%;
+  }
 }

@@ -152,8 +152,26 @@ for (const [browser, width, height] of [
       first,
     )
     await p.click("#previewMotion")
+    // Every named part is on the screen and none covers another.
+    const apart = async (ids) => {
+      const view = p.viewportSize()
+      const boxes = await Promise.all(ids.map((id) => p.locator("#" + id).boundingBox()))
+      for (const [i, a] of boxes.entries()) {
+        assert(a, ids[i] + " is hidden at " + view.width + " x " + view.height)
+        assert(
+          a.x >= 0 && a.y >= 0 && a.x + a.width <= view.width && a.y + a.height <= view.height,
+          ids[i] + " is off screen",
+        )
+        for (const [j, b] of boxes.slice(0, i).entries())
+          assert(
+            a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height,
+            ids[i] + " covers " + ids[j],
+          )
+      }
+    }
     for (const name of names) {
       const fox = name === "foxfire"
+      const pads = Object.keys(games[name].pads)
       if (!fox) await p.goto(origin + "/#games")
       const card = p.locator("[data-cartridge=" + name + "]")
       await card.scrollIntoViewIfNeeded()
@@ -171,17 +189,8 @@ for (const [browser, width, height] of [
       await p.click("#pilotStart")
       await tick(4)
       assert.match(await p.innerText("#watching"), fox ? /jump/i : /steer/i)
-      if (!fox) {
-        // The page's buttons, the pad and the dials must not cover each other.
-        const ids = ["speed", "widePause", "health", "watching", ...(touch ? Object.keys(games[name].pads) : [])]
-        const boxes = await Promise.all(ids.map((id) => p.locator("#" + id).boundingBox()))
-        for (const [i, a] of boxes.entries())
-          for (const [j, b] of boxes.slice(0, i).entries())
-            assert(
-              a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height,
-              ids[i] + " covers " + ids[j],
-            )
-      }
+      // The page's buttons, the pad and the dials must not cover each other.
+      if (!fox) await apart(["speed", "widePause", "health", "watching", ...(touch ? pads : [])])
       await p.click("#widePause")
       await wait("paused")
       const pausedAt = (await numbers()).tick
@@ -189,6 +198,21 @@ for (const [browser, width, height] of [
       assert.equal((await numbers()).tick, Math.max(0, pausedAt - 120))
       await p.click("#expand")
       await p.waitForSelector('#expand[aria-label="Full screen"]')
+      if (touch) {
+        // A phone held sideways keeps every button, in the page and in full screen.
+        for (const [width, height] of [[844, 390], [667, 375]]) {
+          await p.setViewportSize({ width, height })
+          await p.click("#restart")
+          await p.click("#pilot")
+          await wait("playing")
+          await apart(["health", "toggle", "rewind", "restart", "pilot", "watching", ...pads])
+          await snap(name + "-sideways-" + width)
+          await p.click("#expand")
+          await apart(["health", "widePause", "watching", ...pads])
+          await p.click("#expand")
+        }
+        await p.setViewportSize({ width: 390, height: 844 })
+      }
       await p.reload()
       await wait("ready")
       if (touch) {
