@@ -31,14 +31,17 @@ function rows(file) {
 }
 
 export function analysis(frames) {
-  const play = frames.filter(frame => frame.mode === 1)
+  // Last Light holds a single static pose until the player chooses an
+  // action. Identify it by replaying the journal, never by the gap length.
+  const play = frames.filter(frame => frame.mode === 1 && !frame.waiting)
+  const frozenFrames = frames.filter(frame => frame.waiting).length
   const work = play.map(f => f.work_ms)
   let elapsed = 0, intervals = 0, above = 0, worst = 0
   const longGaps = []
   for (let i = 1; i < frames.length; i++) {
     const a = frames[i - 1], b = frames[i]
     assert.ok(b.submitted > a.submitted && b.input >= a.input)
-    if (a.mode !== 1 || b.mode !== 1 || a.room !== b.room) continue
+    if (a.mode !== 1 || b.mode !== 1 || a.room !== b.room || a.waiting || b.waiting) continue
     const dt = b.submitted - a.submitted
     elapsed += dt
     intervals++
@@ -50,7 +53,7 @@ export function analysis(frames) {
     }
   }
   assert.ok(intervals > 0)
-  return { frames: play.length, combatSeconds: fixed(elapsed), intervals,
+  return { frames: play.length, frozenFrames, combatSeconds: fixed(elapsed), intervals,
     submissionsPerSecond: fixed(intervals / elapsed), gapsOver12_5ms: above, maxGapMs: fixed(worst * 1000),
     workMs: { median: percentile(work, 0.5), p95: percentile(work, .95), p99: percentile(work, .99),
       max: percentile(work, 1) },
@@ -80,6 +83,7 @@ export async function verifyNative(dir, seed = 1, profile = 0, record = true, re
       if (world.tick(...input, !watching) === 1) assert.ok(tape.append(...input))
     }
     const s = world.visible
+    f.waiting = world.waiting
     assert.deepEqual([s[0], s[5], s[3]], [f.mode, f.room, f.tick], "Displayed world at input " + f.input)
     if (s[0] === 1) rooms.add(s[39])
     if (!f.shot) continue

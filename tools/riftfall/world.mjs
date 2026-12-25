@@ -54,6 +54,7 @@ export async function machine(visual = false, interactive = false) {
     s, bytes: memory.byteLength,
     get visible() { return visible },
     get practicing() { return visible !== s },
+    get waiting() { return visible !== s && (game.rf_light(log, journalWords) & 255) === 2 },
     get recallTicks() { return interactive ? (game.rf_light(log, journalWords) >>> 8) & 255 : 0 },
     // A search can try many actions at one moment of a live rematch. A
     // bookmark belongs to that loss alone and never comes from a file.

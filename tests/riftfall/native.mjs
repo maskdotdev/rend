@@ -71,6 +71,7 @@ export async function macSessions(base, { record, full, performance }) {
   assert.ok(lost.equals(readFileSync(join(base, "last-light/during-victory.rfr"))))
   assert.equal(openTape(lost).length, 4993 + 25)
   assert.equal(rematch.bank, 219)
+  assert.ok(rematch.frozenFrames > 0, "Missing the held Last Light pose")
   assert.ok(rematch.shots.some(f => f.mode === 5), "No practice victory on screen")
   const turn = await session("turn", { controls: "practice", mode: "play", shots: 5, replay: fixture("all-three") })
   const echoLoss = readFileSync(join(base, "turn/fall.rfr"))
@@ -108,7 +109,7 @@ export async function macSessions(base, { record, full, performance }) {
   }
   for (const r of Object.values(sessions)) {
     assert.ok(r.peakPhysicalBytes < 24 * MiB, "24 MiB Mac physical footprint budget")
-    assert.ok(r.wasmBytes <= 8 * MiB, "8 MiB Wasm linear memory budget")
+    assert.ok(r.wasmBytes <= 7 * MiB, "7 MiB Wasm linear memory budget")
   }
   return sessions
 }

@@ -58,11 +58,14 @@ async function identity(live) {
 async function checkBudget(dir, target) {
   const sizes = {}
   if (target !== "native") {
-    const file = await web()
-    sizes.offlineHtml = statSync(file).size
-    assert.ok(sizes.offlineHtml < 1_000_000, "1 MB standalone HTML budget")
-    sizes.demoHtml = statSync(await web({ demo: true })).size
-    assert.ok(sizes.demoHtml < 1_000_000, "1 MB standalone demo budget")
+    for (const [name, options] of Object.entries({
+      offlineHtml: {}, demoHtml: { demo: true },
+      lastLightHtml: { tape: fixture("46-loss"), rematch: true },
+      turnHtml: { tape: fixture("all-three"), rematch: true },
+    })) {
+      sizes[name] = statSync(await web(options)).size
+      assert.ok(sizes[name] < 1_000_000, name + " exceeded the 1 MB standalone budget")
+    }
   }
   if (target !== "web") {
     const app = await native()
@@ -107,7 +110,7 @@ async function portableProof(dir, report) {
         assert.ok(fixture(run).equals(readFileSync(join(dir, name, run + ".rfr"))))
       }
       assert.deepEqual(evidence.echo, { hp: 2, kills: 2, seed: 3 })
-      assert.ok(evidence.replay.wasmBytes <= 8 << 20)
+      assert.ok(evidence.replay.wasmBytes <= 7 << 20, "7 MiB Wasm linear memory budget")
       if (report.full) {
         const file = name + "/duelist.rfr"
         assert.equal(test(file).hash, evidence.demo.hash)
