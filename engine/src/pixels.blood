@@ -334,6 +334,7 @@ pub fn color(rgb: u32) -> u32 {
 // ---- Pointers, fingers and controllers ----
 
 /// Device layout supplied by the host. The same surface can accept either.
+@derive(Copy)
 pub enum Pad { Standard, MacHid }
 
 /// Answers for the picture the player was looking at, whose token the host kept.
