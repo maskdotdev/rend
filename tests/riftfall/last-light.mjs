@@ -56,6 +56,7 @@ export async function checkLastLight() {
   checkOriginal()
   input(REWIND)
   const start = world.visible.slice()
+  const rewind = world.bookmark()
   for (let i = 0; i < 19; ++i) input(0)
   assert.equal(world.visible[3], start[3])
   input(RIGHT)
@@ -64,6 +65,8 @@ export async function checkLastLight() {
   assert.notEqual(world.visible[9], s[9])
   assert.equal(world.tick(BLUR), 3)
   assert.equal(world.visible, s)
+  assert.throws(rewind, /original run has changed/)
+  assert.throws(() => world.bookmark(), /Open a headless rematch/)
   checkOriginal()
 
   // A real late dodge and a held strike can reverse the outcome in this fight.

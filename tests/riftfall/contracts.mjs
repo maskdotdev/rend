@@ -404,6 +404,23 @@ export async function contracts(dir) {
       command === "fork" ? "Too few ticks" : "too small to branch")
   }
 
+  scenario("rescue a real boss loss and turn an Eclipse mark")
+  const loss = join(root, "tests/riftfall/cases/46-loss.rfr")
+  const source = readFileSync(loss)
+  const rescued = cli("rescue", loss)
+  const lastDodge = rescued.leads.find(r => r.lead === 6)
+  check.same([rescued.hash, rescued.stats.attempts, rescued.stats.watched, rescued.counts.win],
+    [openTape(source).finalHash, 72, 180, 9], "eight takeover ticks with nine inputs each")
+  check.same([lastDodge.wins, lastDodge.perfect, rescued.best.lead, rescued.best.move,
+    rescued.best.health], [["NE"], 8, 6, "NE", 13], "practice win the player can repeat")
+  check.ok(rescued.hint.includes("W+D+X"), "search gives player-facing keys")
+  check.sameBytes(readFileSync(loss), source, "rescue preserves the original loss")
+  const eclipse = cli("rescue", join(root, "tests/riftfall/cases/all-three.rfr"), "--ticks", 60)
+  const west = eclipse.rows.find(r => r.lead === 6 && r.move === "W")
+  check.same([west.stance, west.dodge, west.echoTurned, west.kills, west.outcome],
+    ["queued", { tick: 5, move: "W" }, true, 2, "play"], "distinguish the short reprieve from a win")
+  refused(check, ["rescue", file(tape)], "Rescue needs a recording that ends in defeat")
+
   scenario("CLI refuses bad recordings")
   const badLength = "bad-length.rfr", divergent = "divergent.rfr", short = "short.rfr"
   writeFileSync(file(badLength), original.subarray(0, original.length - 4), { flag: "wx" })
@@ -415,6 +432,8 @@ export async function contracts(dir) {
   check.fails(() => play(world, { replay: wrongSeed }), "Replay diverged from the recorded state")
   refused(check, ["replay", file(badLength)], "Replay file ends with an incomplete run")
   refused(check, ["replay", file(divergent)], "Replay diverged from the recorded state")
+  refused(check, ["rescue", file(divergent)], "Replay diverged from the recorded state")
+  refused(check, ["rescue", file(badLength)], "Replay file ends with an incomplete run")
   refused(check, ["fork", file(short), "--draft", 1, "--card", 1], "The run did not reach draft 1")
 
   scenario("CLI never overwrites a file")

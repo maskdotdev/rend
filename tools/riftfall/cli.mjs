@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { native, out, trials, web } from "./build.mjs"
 import { explore } from "./explore.mjs"
+import { rescue } from "./rescue.mjs"
 import { machine, openTape, play, policies } from "./world.mjs"
 
 const onMac = process.platform === "darwin"
@@ -17,6 +18,7 @@ const usage = `Fractara · Riftfall
   ./rend riftfall build [--target both] [--out DIR]
   ./rend riftfall playtest [--seed N] [--policy scout] [--trials N] [--jobs N] [--ticks N] [--save FILE]
   ./rend riftfall replay FILE [--rematch] [--target headless|native|web|both] [--save GAME.html]
+  ./rend riftfall rescue FILE [--ticks 300]        Find escapes in the final eight ticks
   ./rend riftfall explore FILE [--draft 1] [--policy scout] [--save BEST.rfr]
   ./rend riftfall fork FILE --draft 1 --card 2 [--policy kite] [--save BRANCH.rfr]
 
@@ -133,10 +135,10 @@ async function main() {
   const command = args[0] ?? (onMac ? "native" : "web")
   const allowed = { native: ["seed"], web: ["seed"], build: ["target", "out"], demo: ["target", "seed", "save"],
     playtest: ["seed", "trials", "jobs", "ticks", "policy", "save"], replay: ["target", "save", "rematch"],
-    explore: ["draft", "save", "ticks", "policy"], fork: ["draft", "card", "save", "ticks", "policy"] }
+    rescue: ["ticks"], explore: ["draft", "save", "ticks", "policy"], fork: ["draft", "card", "save", "ticks", "policy"] }
   if (!Object.hasOwn(allowed, command)) throw Error("Unknown command. Try ./rend riftfall --help")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error("Unexpected --" + name)
-  const needsFile = ["replay", "fork", "explore"].includes(command)
+  const needsFile = ["replay", "fork", "explore", "rescue"].includes(command)
   if (args.length !== (needsFile ? 2 : 1) && args.length !== 0) throw Error("Check the arguments with ./rend riftfall --help")
   const target = o.target ?? (command === "replay" && !o.rematch ? "headless" : command === "build" && onMac ? "both" : onMac ? "native" : "web")
   if (!["web", "native", "both"].includes(target) && !(command === "replay" && target === "headless")) throw Error("Invalid --target")
@@ -152,7 +154,8 @@ async function main() {
   }
   const policy = policies.indexOf(o.policy ?? "scout")
   if (policy < 0) throw Error("Unknown policy. Choose " + policies.join(", "))
-  const ticks = number(o.ticks ?? "14400", "ticks", 1, 36000)
+  const ticks = command === "rescue" ? number(o.ticks ?? "300", "ticks", 8, 3600)
+    : number(o.ticks ?? "14400", "ticks", 1, 36000)
   if (command === "playtest") {
     const count = number(o.trials ?? "1", "trials", 1, 100000)
     const jobs = number(o.jobs ?? String(Math.min(count, 8, availableParallelism())), "jobs", 1, Math.min(64, count))
@@ -162,7 +165,12 @@ async function main() {
   }
   const file = args[1]
   if (statSync(file).size > 24 + 216000 * 8) throw Error("Replay file is too long.")
-  const data = readFileSync(file), replay = openTape(data), world = await machine()
+  const data = readFileSync(file), replay = openTape(data), world = await machine(false, command === "rescue")
+  if (command === "rescue") {
+    const start = performance.now()
+    const result = rescue(world, replay, ticks)
+    return report({ ...result, searchMs: Math.round((performance.now() - start) * 1000) / 1000 })
+  }
   const { bytes: original, ...verified } = play(world, { replay })
   if (command === "explore") {
     const fork = number(o.draft ?? "1", "draft", 1, 4)

@@ -43,7 +43,7 @@ export async function machine(visual = false, interactive = false) {
   const previous = visual && new Uint32Array(memory, before, words)
   const journal = interactive && new Uint32Array(memory, log, journalWords)
   const fork = interactive && journal.subarray(words, 2 * words)
-  let visible = s, light = 0
+  let visible = s, light = 0, revision = 0
   if (visual) new Uint8Array(memory, art, raw.length).set(raw)
   let cached = -1, advance = "rf_tick"
   function check(name, ...args) {
@@ -54,6 +54,18 @@ export async function machine(visual = false, interactive = false) {
     s, bytes: memory.byteLength,
     get visible() { return visible },
     get practicing() { return visible !== s },
+    get recallTicks() { return interactive ? (game.rf_light(log, journalWords) >>> 8) & 255 : 0 },
+    // A search can try many actions at one moment of a live rematch. A
+    // bookmark belongs to that loss alone and never comes from a file.
+    bookmark() {
+      if (visual || !interactive || visible !== fork) throw Error("Open a headless rematch first.")
+      const checkpoint = journal.slice(), owner = revision
+      return () => {
+        if (owner !== revision) throw Error("The original run has changed.")
+        journal.set(checkpoint)
+        visible = fork
+      }
+    },
     reset(seed, profile = 0, version = 2) {
       if (version !== 1 && version !== 2) throw Error("Unsupported replay rules.")
       advance = version === 1 ? "rf_tick_v1" : "rf_tick"
@@ -62,6 +74,7 @@ export async function machine(visual = false, interactive = false) {
       if (interactive) check("rf_log_reset", version, log, journalWords)
       visible = s
       light = 0
+      revision++
     },
     tick(keys, x = 0, y = 0, allow = true) {
       if (visual) previous.set(visible)
@@ -72,6 +85,7 @@ export async function machine(visual = false, interactive = false) {
       const status = game.rf_live(keys, x, y, Number(allow), current, words, log, journalWords)
       if (status < 1 || status > 3 || memory !== game.memory.buffer) throw Error("Wasm refused rf_live")
       visible = status === 2 ? fork : s
+      if (status !== 2) revision++
       if (visual) {
         const next = status === 2 ? game.rf_light(log, journalWords) : 0
         if ((light === 0) !== (next === 0) || (light >>> 16) !== (next >>> 16)) previous.set(visible)
