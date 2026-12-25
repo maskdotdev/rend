@@ -1,0 +1,63 @@
+namespace riftfall
+
+priv fn stone() -> Vec<u32> {
+    let p = Vec.with_capacity<u32>(FRAME)
+    for _ in 0..FRAME { p.push(0xff262626) }
+    p
+}
+
+// Sum of the three channels, independent of their order in the presenter.
+priv fn light_at(p: [u32], x: i32, y: i32) -> u32 {
+    let c = p[(960 * y + x).to_u64()]
+    (c & 255) + ((c >> 8) & 255) + ((c >> 16) & 255)
+}
+
+test "the stone brightens in the dodge window without outlining the hit circle" {
+    let p = stone()
+    let q = stone()
+    // A moth hits at 56 ground units. Its projected vertical reach is 35.
+    brand(mut p, 480, 300, 56, threat_color(BURST), 192, false)
+    brand(mut q, 480, 300, 56, threat_color(BURST), 192, true)
+    let early: u32 = 0
+    let hot: u32 = 0
+    let edge: u32 = 0
+    let gaps: u32 = 0
+    for i in 0..64i32 {
+        let (dx, dy) = orbit(i * 4, 56)
+        let (ix, iy) = orbit(i * 4, 40)
+        early += light_at(p, 480 + ix, 300 + iy * 5 / 8)
+        hot += light_at(q, 480 + ix, 300 + iy * 5 / 8)
+        let at = light_at(q, 480 + dx, 300 + dy * 5 / 8)
+        edge += at
+        if at < 150 { gaps += 1 }
+    }
+    assert hot > early + 64 * 10
+    assert hot > edge && gaps >= 12
+    for side in [-1i32, 1] {
+        assert light_at(q, 480 + 69 * side, 300) == 114
+        assert light_at(q, 480, 300 + 44 * side) == 114
+    }
+}
+
+test "a spent shockwave leaves no frame history and clips at the arena edges" {
+    let p = stone()
+    brand(mut p, 76, 168, 164, threat_color(SHOCK), 512, false)
+    assert light_at(p, 76, 168) == 114
+    assert light_at(p, 240, 168) == 114
+    brand(mut p, 76, 168, 164, threat_color(SHOCK), 256, true)
+    brand(mut p, 884, 441, 164, threat_color(SHOCK), 256, true)
+    assert light_at(p, 76, 168) != 114
+    assert light_at(p, 884, 441) != 114
+    assert light_at(p, 959, 167) == 114
+    assert light_at(p, 0, 442) == 114
+    assert light_at(p, 480, 304) == 114
+}
+
+test "an impact keeps the wing translucent and the armor shaded" {
+    let wing = lit_pixel(0x70403122, 0xff4124, 246, true, true)
+    assert wing >> 24 == 0x70
+    assert wing & 255 <= 0x70 && (wing >> 8) & 255 <= 0x70 && (wing >> 16) & 255 <= 0x70
+    let shadow = lit_pixel(0xff191919, 0xff4124, 246, false, true)
+    let plate = lit_pixel(0xff999999, 0xff4124, 246, false, true)
+    assert (shadow & 255) + 70 < (plate & 255)
+}

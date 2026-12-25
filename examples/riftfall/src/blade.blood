@@ -18,6 +18,8 @@ priv const BLADE_POWER: [u32; 3] = [20, 15, 34]
 priv const BLADE_REST: [u32; 3] = [18, 13, 28]
 priv const BLADE_SHOVE: [i32; 3] = [10, 7, 16]
 
+/// A marked impact this many ticks away can earn a perfect dodge.
+const PERFECT_LEAD: u32 = 8
 priv const SWING_LASTS: u32 = 12
 /// Ticks after the blade is ready again in which the combo still continues.
 priv const COMBO_GRACE: u32 = 22
@@ -191,11 +193,11 @@ priv fn dash_pace(dir: u32) -> i32 { if dir % 2 == 1 { DASH_SLANT } else { DASH_
 priv fn last_moment(s: [u32]) -> bool {
     if s[IFRAME] > 0 { return false }
     if s[ECLIPSE] != 0 && eclipse_danger(s) { return true }
-    if flaming(s, s[HX], s[HY], 8) { return true }
+    if flaming(s, s[HX], s[HY], PERFECT_LEAD) { return true }
     for i in 0..blade_crowd(s) {
         let u = foe(i)
         let left = s[u + WIND]
-        if left == 0 || left > 8 || s[u + LIFE] == 0 { continue }
+        if left == 0 || left > PERFECT_LEAD || s[u + LIFE] == 0 { continue }
         let radius = danger(s, u)
         if metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius { return true }
     }

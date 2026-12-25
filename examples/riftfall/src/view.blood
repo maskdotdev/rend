@@ -149,10 +149,10 @@ priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32],
     for i in 0..FRAME { p[i] = bg[i] }
     atmosphere(s, mut p, index, age % 1000000, sub)
     if index != 0 {
-        omen_floor(s, mut p)
-        if s[ECLIPSE] != 0 { eclipse_paint(s, prev, a, mut p, sub) }
+        let flow = if s[ROUND] == prev[ROUND] + 1 { sub } else { 256u32 }
+        omen_floor(s, mut p, flow)
         troupe(s, prev, a, mut p, sub)
-        omen_burst(s, mut p)
+        omen_burst(s, mut p, flow)
         if live && s[ECLIPSE] != 0 && (h.len() == 0 || h[LIGHT_ORIGINAL] == 0) { eclipse_aim(s, mut p) }
     }
     if live { hud(s, a, mut p) }

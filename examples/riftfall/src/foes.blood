@@ -16,10 +16,10 @@ const SENTINEL: u32 = 2
 const PHASE_LORD: u32 = 3
 priv const INSECT: u32 = 4
 
-priv const SWIPE: u32 = 0
-priv const BURST: u32 = 1
-priv const CHARGE: u32 = 2
-priv const SHOCK: u32 = 3
+const SWIPE: u32 = 0
+const BURST: u32 = 1
+const CHARGE: u32 = 2
+const SHOCK: u32 = 3
 
 /// Indexed by KIND. The Phase Lord has his own tables where a 0 stands here.
 priv const FOE_LIFE: [u32; 5] = [42, 32, 135, 2200, 1]
@@ -77,7 +77,7 @@ priv const SAFE_DISTANCE: u32 = 220
 priv const SPOT_TRIES: u32 = 8
 
 priv const FOE_WORDS: u64 = 15
-priv const IMPACT_TICKS: u32 = 12
+const IMPACT_TICKS: u32 = 12
 /// A charge crosses its line in the last ticks of the windup.
 priv const LUNGE_TICKS: u32 = 9
 /// Only one lesser foe may start a windup, and only on every eighth tick.

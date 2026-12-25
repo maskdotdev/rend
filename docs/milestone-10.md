@@ -22,7 +22,9 @@ Watch the duelist time a counterstrike. **Enter** hands the fight to you. **Esc*
 | Pause, mute, fullscreen | Esc, M, F |
 | Save a replay | V opens the Mac save panel or downloads an `.rfr` file in the browser. |
 
-A perfect dodge earns 35 focus and a sweeping counterstrike. In **Eclipse**, your shadow trails you by 90 combat ticks. An attack you made earlier can leave a dangerous circle. Draw enemies inside. Gold brackets mark targets. When the circle turns white, dodge **from inside** during the last eight active ticks. The circle turns teal and deals 24 damage once to each enemy still inside when the strike lands. Early dodges still get you out of danger.
+Look for light on the stone. Three cuts mark a swipe. A falling spark marks a moth strike. For a charge, the sparks show where the enemy is going. Only the cracked landing spot hurts. Before a shockwave, stones lift off the floor. The glow fades at the edges, so step clear of the whole lit patch. A perfect dodge earns 35 focus and a sweeping counterstrike.
+
+In **Eclipse**, your shadow trails you by 90 combat ticks. An earlier attack can leave a violet swirl. Lure enemies inside. Gold arrows mark targets. When the arrows close in and turn white, dodge **from inside** during the last eight active ticks. Four teal trails curl inward when you turn the strike. Each enemy still inside takes 24 damage once when it lands. Early dodges still get you out of danger.
 
 ## Turn your own loss around
 

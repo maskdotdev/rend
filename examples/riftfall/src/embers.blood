@@ -1,0 +1,404 @@
+namespace riftfall
+
+// A local light pass on the stone. The two players shade the same pixels,
+// with integer coordinates and no clock or random state outside the fight.
+// Coordinates for the two noise fields stay fixed as the spell grows.
+@inline(always)
+@overflow(wrap)
+priv fn grit(x: i32, y: i32) -> i32 {
+    let a = x.to_u32() * 1597334677 + y.to_u32() * 3812015801
+    (((a ^ (a >> 15)) * 2246822519) >> 24).to_i32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vein(x: i32, y: i32) -> i32 {
+    let i = x >> 4
+    let j = y >> 4
+    let u = x & 15
+    let v = y & 15
+    let a = grit(i, j) * (16 - u) + grit(i + 1, j) * u
+    let b = grit(i, j + 1) * (16 - u) + grit(i + 1, j + 1) * u
+    (a * (16 - v) + b * v) >> 8
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn magnitude(v: i32) -> i32 { if v < 0 { 0 - v } else { v } }
+
+// Use the native channel order. Keep floor grain visible through the heat, then
+// add light and let the hottest flecks approach white.
+@inline(always)
+@overflow(wrap)
+priv fn ignite(under: u32, rgb: u32, keep: i32, power: i32, white: i32) -> u32 {
+    let red = (under & 255).to_i32() * keep + (rgb >> 16).to_i32() * power
+    let green = ((under >> 8) & 255).to_i32() * keep + ((rgb >> 8) & 255).to_i32() * power
+    let blue = ((under >> 16) & 255).to_i32() * keep + (rgb & 255).to_i32() * power
+    let r = std.num.min(255, (red >> 8) + white).to_u32()
+    let g = std.num.min(255, (green >> 8) + white).to_u32()
+    let b = std.num.min(255, (blue >> 8) + white).to_u32()
+    0xff000000 | r | (g << 8) | (b << 16)
+}
+
+// Age is 0..256 during windup and 257..512 during the afterglow.
+// Light follows fixed veins in the stone. The actual ground radius sets
+// the falloff, but there is no outline, flat fill or hard cutoff at it.
+@overflow(wrap)
+fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
+    if radius < 2 || radius > 192 || age >= 512 { return }
+    let color = display_rgb(rgb)
+    let t = std.num.clamp(age, 0, 256)
+    let fade = std.num.min(256, 512 - age)
+    let burst = age > 256
+    let fringe = 5 + radius / 8
+    let span = radius + fringe
+    let tall = span * 5 / 8 + 1
+    let lo = std.num.max(0, cx - span)
+    let hi = std.num.min(960, cx + span + 1)
+    let top = std.num.max(0, cy - tall)
+    let bottom = std.num.min(540, cy + tall + 1)
+    let full = radius * radius * 25
+    let depth = 268435456 / full
+    let front = if burst { 288 - fade * fade / 232 } else { t * t / 332 }
+    let flash = if urgent { 36 } else { 0 }
+    for y in top..bottom {
+        let dy = y - cy
+        let row = dy * dy * 64
+        for x in lo..hi {
+            let dx = x - cx
+            let d = dx * dx * 25 + row
+            // Squared ground distance. At the hit radius pos is 256.
+            let pos = (d * depth) >> 20
+            if pos > 347 { continue }
+            let z = grit(x, y) - 128
+            let n = vein(x + y / 2, y * 2) - 128
+            let f = vein(x * 3 - y + 1024, y * 4 + x) - 128
+            let rock = n + (f >> 1) + (z >> 3)
+            let mix = std.num.clamp(86 + (256 - pos) * 2 + (rock * 3 >> 2), 0, 256)
+            if mix == 0 { continue }
+            let cover = (mix * mix * (768 - 2 * mix)) >> 16
+            let heat = std.num.clamp(121 + rock, 42, 233)
+            // A broken surge runs outward through the cracks. Its bright
+            // patches travel independently of the fixed impact footprint.
+            let arc = std.num.max(0, 131 - magnitude(pos - front + (rock >> 1) + (f >> 2)) * 2)
+            let fault = std.num.max(0, 23 - magnitude(n + (f >> 1) + (z >> 5)))
+            let sparks = std.num.max(0, rock - 63)
+            let core = std.num.max(0, 150 - pos)
+            let lit = 32 + (t >> 3) + (core >> 2) + (arc >> 1) + flash
+            let power = (lit * heat >> 8) + (fault * fault * (60 + t + flash) >> 11)
+            power += (sparks * (112 + t + flash) >> 9) + (arc * heat >> 9)
+            let white = (fault * fault * flash) >> 11
+            if burst {
+                power += (arc * fade >> 8) + (heat * fade >> 11)
+                white += arc * fade >> 9
+            }
+            let light = (cover * fade) >> 8
+            let soot = (light * (90 - (heat >> 3))) >> 8
+            white = ((white + (std.num.max(0, power - 211) >> 1)) * light) >> 8
+            let at = (y * 960 + x).to_u64()
+            p[at] = ignite(p[at], color, 256 - soot, (power * light) >> 8, white)
+        }
+    }
+}
+
+// The following painters take clipped game coordinates, radii up to
+// 164 and a 0..512 lifetime. Their fixed-point products fit in i32.
+// Keep the per-particle loops free of redundant checked arithmetic.
+
+// A tapered thread of light. Most of its apparent width is reflection.
+// It can run on the stone, along a claw, or through the air.
+@overflow(wrap)
+fn filament(mut p: [u32], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
+    if light <= 0 { return }
+    let level = fx_alpha(light)
+    let w = std.num.max(2, breadth)
+    halo(mut p, xx, yy, w * 2, rgb, level * 5 / 16)
+    if w >= 4 {
+        line(mut p, x, y + 1, xx, yy + 1, rgb, level * 3 / 5)
+        line(mut p, x, y - 1, xx, yy - 1, rgb, level / 2)
+    }
+    line(mut p, x, y, xx, yy, rgb, level)
+    if light > 80 { line(mut p, x, y, xx, yy, 0xfff4d9, fx_alpha(light * 5 / 4 - 92)) }
+}
+
+@overflow(wrap)
+fn floor_point(x: i32, y: i32, turn: i32, r: i32) -> (i32, i32) {
+    let (dx, dy) = orbit(turn, r)
+    (x + dx, y + dy * 5 / 8)
+}
+
+// A crack grows from the actual landing point. Never displace the hit
+// boundary. Branches and individual coal beds are stable across frames.
+@overflow(wrap)
+fn fissures(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, age: i32, seed: i32, count: i32) {
+    let t = std.num.min(age, 256)
+    let reach = 256 - (256 - t) * (256 - t) / 278
+    let glow = if age > 256 { 512 - age } else { 46 + t * 5 / 8 }
+    for i in 0..count {
+        let h = grit(seed, i)
+        let turn = i * 256 / count + (h & 31) + (seed & 127)
+        let length = radius * (170 + (h % 85)) / 256
+        let pieces = length / 9 + 4
+        let xx = x
+        let yy = y
+        let limit = (pieces * reach + 255) / 256
+        for j in 1..(limit + 1) {
+            let v = grit(seed + i * 73, j)
+            let r = length * j / pieces
+            let arc = turn + (v - 128) * 5 / (48 + r)
+            let (next_x, next_y) = floor_point(x, y, arc, r)
+            let part = std.num.min(256, pieces * reach - (j - 1) * 256)
+            let px = xx + (next_x - xx) * part / 256
+            let py = yy + (next_y - yy) * part / 256
+            let level = (glow * (135 + v / 2) / 255) * (270 - j * 92 / pieces) / 256
+            line(mut p, xx, yy - 1, px, py - 1, 0x12070f, fx_alpha(level))
+            filament(mut p, xx, yy, px, py, rgb, level, 3 + radius / 54)
+            if j > 1 && v % 4 == 1 && part == 256 {
+                let branch = if v > 116 { 29 } else { -32 }
+                let (bx, by) = floor_point(px, py, arc + branch, 6 + length / 12)
+                filament(mut p, px, py, bx, by, rgb, level * 3 / 4, 3)
+            }
+            xx = px
+            yy = py
+        }
+        halo(mut p, xx, yy, 6 + radius / 18, rgb, fx_alpha(glow / 2))
+    }
+}
+
+// Three cuts sweep across the projected floor in the attacker's direction.
+// The narrow red furrows open into white-hot gouges at contact.
+@overflow(wrap)
+priv fn rake(mut p: [u32], x: i32, y: i32, vx: i32, vy: i32, r: i32, rgb: u32, age: i32) {
+    let length = rough_length(vx, vy)
+    let ux = if length < 3 { 192 } else { vx * 256 / length }
+    let uy = if length < 3 { 170 } else { vy * 256 / length }
+    let t = std.num.min(age, 256)
+    let fade = if age > 256 { (512 - age) * (512 - age) / 256 } else { 42 + t / 2 }
+    let extent = if age > 256 { std.num.min(15, 10 + (age - 256) / 9) } else { 3 + t / 32 }
+    for index in 0..3i32 {
+        let offset = index - 1
+        let xx = x
+        let yy = y
+        for j in 0..(extent + 1) {
+            let a = (j - 7) * r / 9 + offset * (r / 13)
+            let b = offset * (r / 4) + (j * (15 - j) - 28) * r / 150
+            let px = x + (ux * a - uy * b) / 256
+            let py = y + (uy * a + ux * b) * 5 / 2048
+            if j > 0 {
+                let width = (8 - magnitude(j - 8))
+                let cut = std.num.min(260, fade * (106 + width * 28) / 220)
+                line(mut p, xx, yy + 2, px, py + 2, 0x210612, fx_alpha(cut))
+                filament(mut p, xx, yy, px, py, rgb, cut, 2 + width / 2)
+            }
+            xx = px
+            yy = py
+        }
+        halo(mut p, xx, yy, 8 + r / 14, rgb, fx_alpha(fade))
+    }
+}
+
+// Bright grit rises from the stone. On impact it is thrown out in a shallow
+// arc and settles. A seed changes the intervals, without frame-to-frame noise.
+@overflow(wrap)
+fn cast_off(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, weight: i32) {
+    let flying = age > 256
+    let count = (5 + r / 4) * weight / 4
+    for i in 0..count {
+        let h = grit(seed, i + 123)
+        let v = grit(i + 813, seed)
+        let a = i * 256 / count + h / 10 + seed
+        let t = if flying { age - 256 } else { (v + age * 2) % 256 }
+        let start = if flying { 80 + h / 2 } else { 244 - h % 106 }
+        let distance = if flying { start + (t * (512 - t) / 552) } else { start + t / 20 }
+        let lift = if flying { t * (256 - t) * (18 + h % 41) / 16384 } else { t * (9 + h % 28) / 256 }
+        let level = if flying { (256 - t) * 5 / 4 } else { (128 - magnitude(t - 128)) * (age + 82) / 156 }
+        let (dx, dy) = orbit(a, r * distance / 256)
+        let (tx, ty) = orbit(a, if flying { (256 - t) / 28 } else { t / 94 })
+        let px = x + dx
+        let py = y + dy * 5 / 8 - lift
+        let up = if flying { (128 - t) / 19 } else { 1 + h % 3 }
+        if v % 5 == 0 {
+            halo(mut p, px, py, 3 + v % 6, rgb, fx_alpha(level * 2 / 3))
+        }
+        line(mut p, px - tx, py + up - ty * 5 / 8, px, py, rgb, fx_alpha(level))
+        dot(mut p, px, py, 0xfff7dc, fx_alpha(level))
+    }
+}
+
+// The mote leaves the caster's body and dives into the marked place.
+// Its tail follows the same flight a few instants behind the head.
+@overflow(wrap)
+priv fn star_path(x: i32, y: i32, tx: i32, ty: i32, t: i32, height: i32) -> (i32, i32) {
+    let at = std.num.clamp(t, 0, 256)
+    let arch = at * (256 - at) * height / 16384
+    (x + (tx - x) * at / 256, y + (ty - y) * at / 256 - arch)
+}
+
+@overflow(wrap)
+priv fn starfall(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, r: i32) {
+    let t = std.num.max(0, age - 48) * 256 / 208
+    let height = 38 + r / 4
+    let (head, top) = star_path(x, y, tx, ty, t, height)
+    let w = 2 + r / 24
+    let shine = std.num.min(255, age * 5)
+    for i in 0..3i32 {
+        let px = head
+        let py = top
+        for j in 1..15i32 {
+            let behind = t - j * 3
+            if behind < 0 { break }
+            let (vx, vy) = star_path(x, y, tx, ty, behind, height)
+            let (wx, wy) = orbit(t * 2 - j * 11 + i * 87, if i == 0 { 0 } else { j * 3 / 4 })
+            let level = (15 - j) * (if i == 0 { 17 } else { 8 })
+            filament(mut p, px, py, vx + wx, vy + wy, rgb, level, 3 + (14 - j) / 3)
+            px = vx + wx
+            py = vy + wy
+        }
+    }
+    halo(mut p, head, top, w * 6, rgb, fx_alpha(shine))
+    halo(mut p, head, top, w * 3, 0xecbeff, fx_alpha(shine))
+    disc(mut p, head, top, w, w, 0xfff6ff, fx_alpha(shine))
+}
+
+// Dust streams toward the landing. The route itself never deals damage.
+@overflow(wrap)
+priv fn plume(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, seed: i32) {
+    let dx = tx - x
+    let dy = ty - y
+    let length = rough_length(dx, dy)
+    if length < 24 { return }
+    let count = 14 + length / 7
+    for i in 0..count {
+        let h = grit(i, seed)
+        let t = (h + age + age * age / 256) % 256
+        let spread = (grit(seed, i) - 128) * (310 - t) / 1120
+        let vx = x + dx * t / 256 - dy * spread / length
+        let vy = y + dy * t / 256 + dx * spread / length - h % 9
+        let width = 3 + h % 5 + age / 36
+        let light = (150 - magnitude(t - 128)) * (114 + age) / 178
+        let back = std.num.min(5 + h % 14 + age / 15, length / 5)
+        halo(mut p, vx, vy, width, rgb, fx_alpha(light / 2))
+        line(mut p, vx - dx * back / length, vy - dy * back / length + 2, vx, vy, rgb, fx_alpha(light * 3 / 4))
+        dot(mut p, vx, vy, FX_IVORY, fx_alpha(light))
+    }
+}
+
+// Stone chips throw a shadow directly beneath them. The pressure wave
+// lifts them before it breaks, then flings them away from the caster.
+@overflow(wrap)
+priv fn scree(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32) {
+    let blast = std.num.max(0, age - 256)
+    let raised = std.num.min(256, age)
+    let light = fx_alpha(std.num.min(raised * 2, (256 - blast) * 2))
+    for i in 0..(3 + r / 12) {
+        let h = grit(seed, i + 11)
+        let angle = i * 83 + (h & 63)
+        let dist = r * (138 + h % 102 + blast * (512 - blast) / 720) / 256
+        let (dx, dy) = floor_point(x, y, angle, dist)
+        let high = raised * raised * (12 + h % 41) / 65536
+        let lift = high * (256 - blast) / 256 + blast * (256 - blast) / 500
+        let bit = 2 + h % 6
+        disc(mut p, dx, dy, bit + 2, bit / 2 + 1, 0x0b0719, light / 2)
+        let top = dy - lift
+        halo(mut p, dx, top + 2, bit * 3, rgb, light / 3)
+        for j in 0..(bit * 2) {
+            let w = std.num.max(1, bit - magnitude(j - bit))
+            let px = dx + (j - bit) * (if h % 2 == 0 { -1 } else { 1 }) * 3 / 4
+            let py = top - bit + j
+            let tint = if j < bit - 1 { 0x604461 } else { 0x1e1525 }
+            rect(mut p, px - w, py, w + 1, 1, tint, light)
+            rect(mut p, px, py, w, 1, 0x33243c, light)
+            dot(mut p, px - w, py, rgb, light)
+            if j >= bit { dot(mut p, px + w, py, 0xf89885, light * 3 / 4) }
+        }
+        dot(mut p, dx, top, 0x97689a, light)
+    }
+}
+
+@overflow(wrap)
+fn hostile_spell(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32) {
+    let style = s[u + PATTERN]
+    let sx = s[u + EX].to_i32()
+    let sy = floor_y(s[u + EY])
+    let seed = (u % 997).to_i32() + (s[u + UNIQUE] % 617).to_i32() * 39
+    let blast = age > 256
+    if style == SWIPE {
+        rake(mut p, x, y, x - sx, (y - sy) * 8 / 5, r, rgb, age)
+    } else if style == BURST {
+        if !blast {
+            let lift = if s[u + KIND] == PHASE_LORD { 72 } else { 52 }
+            starfall(mut p, sx, sy - lift, x, y, rgb, age, r)
+        }
+    } else {
+        if style == CHARGE && !blast { plume(mut p, sx, sy, x, y, rgb, age, seed) }
+        fissures(mut p, x, y, r, rgb, age, seed, if style == SHOCK { 11 } else { 7 })
+        if style == SHOCK || blast { scree(mut p, x, y, r, rgb, age, seed) }
+    }
+    if !blast && (style == CHARGE || style == SHOCK) {
+        // A few torn flares lick up from the rock. They never obscure the
+        // center or change the projected footprint of the warning.
+        tongues(mut p, x, y, r, rgb, age, seed, r / 7)
+    }
+    if blast {
+        let left = 512 - age
+        halo(mut p, x, y - 4, std.num.min(60, r), rgb, fx_alpha(left * 2 / 3))
+    }
+    cast_off(mut p, x, y, r, rgb, age, seed, if blast { 9 } else { 4 })
+}
+
+// Each flame rises in its own phase. Narrow the tip and bend it away
+// from the updraft, so the perimeter breathes without moving the target.
+@overflow(wrap)
+fn tongues(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32) {
+    for i in 0..count {
+        let h = grit(i + 97, seed)
+        let phase = (age * 3 + h) % 256
+        let angle = i * 256 / count + seed + h / 14
+        let (px, py) = floor_point(x, y, angle, r * (164 + h % 89) / 256)
+        let pulse = 128 - magnitude(phase - 128)
+        let rise = 2 + pulse * (7 + h / 12) * (74 + age) / 32768
+        let alpha = pulse * (90 + age) / 218 * std.num.min(256, 512 - age) / 256
+        let dir = if h % 2 == 0 { -1 } else { 1 }
+        let base = 1 + rise / 6
+        halo(mut p, px, py - 2, base * 4, rgb, fx_alpha(alpha))
+        for j in 0..rise {
+            let peak = rise - j
+            let w = base * peak / rise
+            let vx = px + dir * (j * j / rise + j * (phase - 128) / 96) / 3
+            let light = alpha * peak / rise
+            rect(mut p, vx - w, py - j, w * 2 + 1, 1, rgb, fx_alpha(light))
+            if j < rise / 2 { dot(mut p, vx, py - j, 0xffe3a0, fx_alpha(light)) }
+        }
+    }
+}
+
+// A pair of coiling trails signals the Echo. Turning a strike also
+// reverses the flow and draws in a second pair of trails.
+@overflow(wrap)
+fn vortex(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32, inward: bool) {
+    let fade = std.num.min(256, 512 - age)
+    let level = std.num.min(250, (age + 135) * 3 / 4) * fade / 256
+    let dir = if inward { -1 } else { 1 }
+    if inward {
+        for j in 1..5i32 {
+            let core = r * j / 6
+            disc(mut p, x, y, core, core * 5 / 8, 0x0c0621, fx_alpha(level / 4))
+        }
+    }
+    for i in 0..count {
+        let phase = i * 256 / count + seed + dir * age * 3 / 4
+        let last_x = x
+        let last_y = y
+        for j in 0..25i32 {
+            let angle = phase - dir * j * 4
+            let step = if inward { j } else { 24 - j }
+            let length = (r - 3) * (step + 7) / 31
+            let (px, py) = floor_point(x, y, angle, length)
+            let hot = level * (29 - j) / 29
+            if j > 0 { filament(mut p, last_x, last_y, px, py, rgb, hot, 6 - j / 6) }
+            if j == 0 { halo(mut p, px, py, r / 5, rgb, fx_alpha(level * 2 / 3)) }
+            last_x = px
+            last_y = py
+        }
+    }
+}
