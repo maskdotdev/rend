@@ -123,7 +123,7 @@ try {
       throw new Error("Use --save FILE.html or --save FILE.zip")
     if (values.site !== undefined && (!values.site || values.save !== undefined))
       throw new Error("Choose --site DIR or --save FILE")
-    const { agent, wasm } = await build("session")
+    const { agent, wasm } = await build("session", { viewer: true })
     let result
     if (drill) {
       const example = positionals.length === 0
@@ -149,8 +149,8 @@ try {
     if (save === undefined) console.log(JSON.stringify({ ok: true, ...buildBatch(legion) }))
     else {
       const { saveWorld } = await import("./session.mjs")
-      const { agent } = await build("agent")
-      console.log(JSON.stringify({ ok: true, ...saveWorld(agent, save, readFileSync(0), legion) }))
+      const { wasm, agent } = await build("session")
+      console.log(JSON.stringify({ ok: true, ...await saveWorld(wasm, agent, save, readFileSync(0), legion) }))
     }
   } else if (command === "session") {
     if (args.length) throw new Error("session reads JSON requests from standard input")

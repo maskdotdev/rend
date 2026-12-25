@@ -1,4 +1,4 @@
-// Usage: node tests/siege/session.mjs path/to/siege.wasm path/to/native/play
+// Usage: node tests/siege/session.mjs path/to/world.wasm path/to/native/play
 // Plays through serve() as an agent would, with JSON lines on stdin and stdout only.
 import assert from "node:assert/strict"
 import { spawn, spawnSync } from "node:child_process"
@@ -10,7 +10,7 @@ import { after, test } from "node:test"
 import { saveSession } from "../../tools/siege/search.mjs"
 
 if (process.argv.length !== 4) {
-  console.error("Usage: node tests/siege/session.mjs path/to/siege.wasm path/to/native/play")
+  console.error("Usage: node tests/siege/session.mjs path/to/world.wasm path/to/native/play")
   process.exit(2)
 }
 const [wasm, native] = process.argv.slice(2).map((path) => resolve(path))

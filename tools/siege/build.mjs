@@ -183,12 +183,13 @@ export const demoPage = (legion = true) => variant(legion, "Emberfall Demo", "da
 
 // The session and the offline page run the same portable game. Store it by revision so an
 // already running agent can finish a batch while someone edits or rebuilds the game.
-function portable(dir, key, fresh, { out }) {
+function portable(dir, key, fresh, { out }, training = false) {
+  const module = training ? "world.wasm" : "siege.wasm"
   const folder = join(out, "bin", key)
-  const cached = join(folder, "siege.wasm")
+  const cached = join(folder, module)
   if (!fresh && existsSync(cached)) return cached
-  const wasm = join(dir, "siege.wasm")
-  run("./tools/build-wasm", ["siege_bridge.reset", wasm])
+  const wasm = join(dir, module)
+  run("./tools/build-wasm", [training ? "training.world" : "siege_bridge.reset", wasm])
   if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
   mkdirSync(folder, { recursive: true })
   renameSync(wasm, cached)
@@ -238,18 +239,20 @@ function buildWeb(dir, wasm, { page, out, legion }) {
   return page
 }
 
-export async function build(target, { proof = false, fresh = false, inspect, legion = false } = {}) {
+export async function build(target, { proof = false, fresh = false, inspect, legion = false, viewer = false } = {}) {
   const install = paths(legion)
   const { out, app, page } = install
   const web = target === "web" || target === "both"
   const native = target === "native" || target === "both"
   const session = target === "session"
+  const training = session && !viewer
+  if ((web || native) && !legion) throw Error("Use ./rend run emberfall to open the original battle.")
   const agent = target === "agent" || target === "both" || session
   if (!web && !native && !agent) throw new Error("Choose web, native, both, agent or session")
   if (native && !mac) throw new Error("The native siege player needs macOS. Use ./rend siege web or ./rend siege playtest.")
   const key = revision()
   const cached = join(out, "bin", key, "play")
-  const wasm = join(out, "bin", key, "siege.wasm")
+  const wasm = join(out, "bin", key, training ? "world.wasm" : "siege.wasm")
   const prior = native || web ? current(key, install) : {}
   if (!fresh && !proof && !inspect && (!native || prior.native) && (!web || prior.web) &&
       (!agent || existsSync(cached)) && (!session || existsSync(wasm))) {
@@ -272,7 +275,7 @@ export async function build(target, { proof = false, fresh = false, inspect, leg
     if (agent) files.agent = needAgent ? buildAgent(dir, key, install) : cached
     if (native) files.native = buildMac(dir, false, install)
     if (native && proof) files.proof = buildMac(dir, true, install)
-    if (session) files.wasm = portable(dir, key, fresh, install)
+    if (session) files.wasm = portable(dir, key, fresh, install, training)
     if (web) files.web = buildWeb(dir, portable(dir, key, fresh || proof, install), install)
     if (inputs) {
       renameSync(join(dir, "field.rpk"), join(out, "field.rpk"))

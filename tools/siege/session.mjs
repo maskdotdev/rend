@@ -23,19 +23,16 @@ import { roster as rules } from "./rosters.mjs"
 import { makeSurvey } from "./aim.mjs"
 import { saveSession } from "./search.mjs"
 
-// From examples/siege/src/layout.blood, control.blood and battle.blood.
-const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 16
-const Mode = 20, Auto = 22, Casts = 23, MaxCasts = 372
-const Fighters = 128
-// Decode either Blood layout without inflating the roster for ordinary observations.
-const small = { stride: 12,
-  hp: (s, u) => s[u + 2], role: (s, u) => s[u + 3], x: (s, u) => s[u] >>> 8, y: (s, u) => s[u + 1] >>> 8 }
-const large = { stride: 3,
-  hp: (s, u) => s[u + 1] & 255, role: (s, u) => (s[u + 1] >>> 29) % 3,
-  x: (s, u) => (s[u] & 65535) >>> 5, y: (s, u) => s[u] >>> 21 }
+// The module exports one function, rend_world. Commands and observations are defined in
+// examples/siege/src/rollout.blood. The state between calls belongs to the game.
+const Seed = 1, Tick = 2, Phase = 3, Gate = 4, Kills = 5, Losses = 6, Cooldowns = 7, Casts = 10, Advanced = 12
+const Score = 16, Orders = 4 * 372
+const Reset = 4, TakeCommand = 5
+const fighter = { stride: 2,
+  x: (s, u) => s[u] & 65535, y: (s, u) => s[u] >>> 16, hp: (s, u) => s[u + 1] & 255, role: (s, u) => s[u + 1] >>> 8 }
 const spells = ["rally", "fire", "frost"] // actions 1, 2 and 3
 const verdicts = ["fighting", "held", "breached"]
-const classes = { guard: ["sword", "archer", "mage"], beast: ["skitterer", "archer", "brute"] }
+const classes = ["sword", "archer", "mage", "skitterer", "archer", "brute"] // three for each team
 const maxMarks = 32, maxLine = 4096
 const whole = (min, max) => [(v) => Number.isInteger(v) && v >= min && v <= max, `a whole number from ${min} to ${max}`]
 const flag = [(v) => v === undefined || typeof v === "boolean", "true or false"]
@@ -67,15 +64,12 @@ function parse(line) {
   return request
 }
 
-const accept = (status) => { if (status !== 1) throw new Error("the game refused it") }
 const score = (s) => ({ verdict: verdicts[s[Phase]], tick: s[Tick], gate: s[Gate], kills: s[Kills], losses: s[Losses] })
 
-function roster(s, layout) {
-  return Array.from({ length: layout.count }, (_, id) => {
-    const at = Fighters + id * layout.stride, team = id < layout.guards ? "guard" : "beast"
-    return [id, team, classes[team][layout.role(s, at)], layout.x(s, at), layout.y(s, at), layout.hp(s, at)]
-  })
-}
+const roster = (s, { count, guards, stride, role, x, y, hp }) => Array.from({ length: count }, (_, id) => {
+  const at = Score + id * stride
+  return [id, id < guards ? "guard" : "beast", classes[role(s, at)], x(s, at), y(s, at), hp(s, at)]
+})
 
 function describe(s, survey) {
   return {
@@ -85,78 +79,85 @@ function describe(s, survey) {
   }
 }
 
+const load = async (path) => WebAssembly.compile(await readFile(path))
+
+async function open(module, { count, words }) {
+  const game = (await WebAssembly.instantiate(module)).exports
+  game.__wasm_call_ctors()
+  const state = game.blood_alloc(4 * (words + 3 + Score + Math.max(Orders, count * fighter.stride)), 16) >>> 0
+  if (!state) throw new Error("the game has no memory for a siege")
+  const command = state + 4 * words, seen = command + 12
+  // The memory can grow and detach older views, so take a new one for each use.
+  const view = (at, length) => new Uint32Array(game.memory.buffer, at, length)
+  // Returns the score and any extra view asked for by its length. The next step overwrites both.
+  function step(ticks, action, a, b, extra = 0) {
+    view(command, 3).set([action, a, b])
+    if (game.rend_world(ticks, command, 3, state, words, seen, Score + extra) !== 1) throw new Error("the game refused it")
+    return view(seen, Score + extra)
+  }
+  return { step, look: (extra) => step(0, 0, 0, 0, extra), state: () => view(state, words) }
+}
+
 // The game logs each cast it accepts, so a restored mark brings back exactly its own.
-const casts = (s) => Array.from({ length: s[Casts] }, (_, i) => {
-  const Log = s.length - MaxCasts * 2
-  const cast = s[Log + 2 * i], place = s[Log + 2 * i + 1]
-  return { tick: cast & 65535, action: spells[(cast >>> 16) - 1], x: place & 65535, y: place >>> 16 }
-})
+function save(world, exe, path) {
+  const s = world.look(Orders)
+  const casts = Array.from({ length: s[Casts] }, (_, i) => {
+    const [tick, spell, x, y] = s.subarray(Score + 4 * i)
+    return { tick, action: spells[spell - 1], x, y }
+  })
+  return saveSession(exe, path, s[Seed], s[Tick], casts, world.state())
+}
 
 // A policy can hand the commander control or take it back. Cases store
 // orders, so replay the orders with the controller off. All combat state
 // and the full log must still pass the same byte comparison as a session.
-export function saveWorld(exe, path, bytes, legion) {
-  const { words, version } = rules(legion)
-  if (bytes.length !== 4 * words) throw new Error("Wrong world size for this roster")
-  const s = new Uint32Array(words)
-  new Uint8Array(s.buffer).set(bytes)
-  if (s[0] !== version || s[Casts] > MaxCasts || s[Auto] > 1) throw new Error("Invalid policy world")
-  if (s[Auto]) {
-    s[Auto] = 0
-    if (!s[Tick] && !s[Casts]) s[Mode] = 0
-  }
-  return saveSession(exe, path, s[Seed], s[Tick], casts(s), s)
+export async function saveWorld(wasmPath, agentPath, path, bytes, legion = false) {
+  const layout = rules(legion)
+  if (bytes.length !== 4 * layout.words) throw new Error("Wrong world size for this roster")
+  const world = await open(await load(wasmPath), layout)
+  const s = world.state()
+  new Uint8Array(s.buffer, s.byteOffset, s.byteLength).set(bytes)
+  try { world.step(0, TakeCommand, 0, 0) } catch { throw new Error("Invalid policy world") }
+  return save(world, agentPath, path)
 }
 
-// `wasmPath` is the siege module and `agentPath` the native build of play.c. Resolves when stdin ends.
+// `wasmPath` is the training.world module and `agentPath` the native build of play.c. Resolves when stdin ends.
 export async function serve(wasmPath, agentPath, legion = false) {
-  const layout = { ...rules(legion), ...(legion ? large : small) }
-  const Words = layout.words
-  const module = await WebAssembly.compile(await readFile(wasmPath))
+  const layout = { ...rules(legion), ...fighter }
+  const everyone = layout.count * layout.stride
+  const module = await load(wasmPath)
   const marks = new Map()
-  const survey = makeSurvey(layout, Fighters)
-  const backup = new Uint32Array(Words)
-  let game, address
+  const survey = makeSurvey(layout, Score)
+  const backup = new Uint32Array(layout.words)
+  let world = await open(module, layout)
   // Holds the full summary of the current state once one is asked for. Marks of this state share it.
   let view = {}
-  // The memory can grow and detach older views, so take a new one for each use.
-  const state = () => new Uint32Array(game.memory.buffer, address, Words)
-  async function boot() {
-    game = (await WebAssembly.instantiate(module)).exports
-    game.__wasm_call_ctors()
-    address = game.blood_alloc(4 * Words, 16)
-    if (!address) throw new Error("the game has no memory for a siege")
-  }
 
   function play(ticks, action, x, y) {
-    const { verdict, tick } = score(state())
+    const s = world.look(), { verdict, tick } = score(s)
     if (verdict !== "fighting") throw new Error(`the siege ended at tick ${tick}: ${verdict}. Reset or restore a mark`)
-    const wait = action && state()[Cooldowns + action - 1]
+    const wait = action && s[Cooldowns + action - 1]
     if (wait) throw new Error(`${spells[action - 1]} is ready in ${wait} ticks`)
-    accept(game.siege_play(ticks, action, x, y, address, Words))
-    return state()[Tick] - tick
+    return world.step(ticks, action, x, y)[Advanced]
   }
 
   const run = {
     observe() {},
-    reset({ seed }) { accept(game.siege_reset(seed, address, Words)) },
+    reset({ seed }) { world.step(0, Reset, seed, 0) },
     advance: ({ ticks }) => ({ advanced: play(ticks, 0, 0, 0) }),
     cast({ action, x, y }) { play(0, spells.indexOf(action) + 1, x, y) },
     mark({ name }) {
       if (!marks.has(name) && marks.size === maxMarks) throw new Error(`all ${maxMarks} marks are taken. Reuse a name`)
-      marks.set(name, { words: state().slice(), view })
+      marks.set(name, { words: world.state().slice(), view })
       return { marks: [...marks.keys()] }
     },
     restore({ name }) {
       if (!marks.has(name)) throw new Error(`there is no mark named ${name}`)
       const slot = marks.get(name)
-      state().set(slot.words)
+      world.state().set(slot.words)
       view = slot.view
     },
-    save({ path }) {
-      const s = state()
-      return saveSession(agentPath, path, s[Seed], s[Tick], casts(s), s)
-    },
+    save: ({ path }) => save(world, agentPath, path),
   }
 
   async function reply(line) {
@@ -165,24 +166,23 @@ export async function serve(wasmPath, agentPath, legion = false) {
       const request = parse(line)
       const op = request.op
       changing = op === "reset" || op === "cast" || op === "advance"
-      if (changing) backup.set(state())
+      if (changing) backup.set(world.state())
       const result = run[op](request)
       if (changing) view = {} // A new object, since marks may still hold the old one.
-      const summary = request.survey === false ? describe(state()) : (view.full ??= describe(state(), survey))
+      const summary = request.survey === false ? describe(world.look()) : (view.full ??= describe(world.look(everyone), survey))
       answer = { ok: true, op, ...result, ...summary }
-      if (request.fighters) answer.fighters = roster(state(), layout)
+      if (request.fighters) answer.fighters = roster(world.look(everyone), layout)
     } catch (error) {
       // A trap can leave the module itself unusable, not just the siege.
       if (changing) {
-        if (error instanceof WebAssembly.RuntimeError) await boot()
-        state().set(backup)
+        if (error instanceof WebAssembly.RuntimeError) world = await open(module, layout)
+        world.state().set(backup)
       }
       answer = { ok: false, message: error.message }
     }
     if (!process.stdout.write(JSON.stringify(answer) + "\n")) await once(process.stdout, "drain")
   }
 
-  await boot()
   run.reset({ seed: 1234 })
   let rest = ""
   for await (const chunk of process.stdin.setEncoding("utf8")) {

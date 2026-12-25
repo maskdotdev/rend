@@ -4,20 +4,25 @@ namespace siege
 // [4, seed, autopilot] starts a new episode in just this slot, at tick 0.
 // The ordinary game still owns every transition, refusal and replay order.
 priv const RESET_WORLD: u32 = 4
+// Command [5, 0, 0] takes the world back from the autopilot, at no cost in time. Its state is then
+// exactly what its orders give when a player casts them, so a recording can compare every word.
+priv const TAKE_COMMAND: u32 = 5
 priv const SCORE_WORDS: u64 = 16
 priv const POLICY_CELLS: u64 = 756 // 42 by 18, the commander's 32-pixel tiles
 // The length of an observation selects at most one view after the score.
 priv const MAP_VIEW: u64 = 2 * POLICY_CELLS
 priv const DIGEST_VIEW: u64 = 4 // battle_digests, low word first
 priv const ORDER_VIEW: u64 = SESSION_LOG_MAX * 4 // [tick, spell, x, y] for each accepted cast
+priv const FIGHTER_WORDS: u64 = 2 // [x | y << 16, hp | class << 8] for each fighter, see write_roster
 
 /// One action and one observation, both already in the caller's batch.
 /// The host writes the returned status in column 0 even if the game traps.
 pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 {
     if command.len() != 3 || out.len() < SCORE_WORDS { return 0 }
-    let view = out.len() - SCORE_WORDS
-    if view != 0 && view != MAP_VIEW && view != DIGEST_VIEW && view != ORDER_VIEW { return 0 }
     if s.len() != STATE_WORDS && !is_legion(s) { return 0 }
+    let view = out.len() - SCORE_WORDS
+    let roster_view = FIGHTER_WORDS * if is_legion(s) { army_size(s) } else { FIGHTERS.to_u64() }
+    if view != 0 && view != MAP_VIEW && view != DIGEST_VIEW && view != ORDER_VIEW && view != roster_view { return 0 }
     let resetting = command[0] == RESET_WORLD
     let code: u32 = 1
     if resetting && command[2] <= 1 {
@@ -32,7 +37,11 @@ pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 
     let gate = s[GATE]
     let kills = s[KILLS]
     let losses = s[LOSSES]
-    if !resetting { code = advance_session(ticks, command[0], command[1], command[2], mut s) }
+    if command[0] == TAKE_COMMAND {
+        code = if command[1] == 0 && command[2] == 0 { take_command(mut s) } else { 0 }
+    } else if !resetting {
+        code = advance_session(ticks, command[0], command[1], command[2], mut s)
+    }
     // The first six fields share their indices with a session. Expose each
     // component of the change so a policy can choose its own objective.
     for k in SEED..LOSSES + 1 { out[k] = s[k] }
@@ -52,7 +61,18 @@ pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 
     if view == MAP_VIEW { population(s, mut out[SCORE_WORDS..]) }
     if view == DIGEST_VIEW { write_digests(s, mut out[SCORE_WORDS..]) }
     if view == ORDER_VIEW { write_orders(s, mut out[SCORE_WORDS..]) }
+    if view == roster_view { write_roster(s, mut out[SCORE_WORDS..]) }
     code
+}
+
+priv fn take_command(mut s: [u32]) -> u32 {
+    if !session_valid(s) { return 0 }
+    if s[SESSION_AUTO] == 1 {
+        s[SESSION_AUTO] = 0
+        // Turning the autopilot on had already begun the battle.
+        if s[TICK] == 0 && s[SESSION_CASTS] == 0 { s[SESSION_MODE] = 0 }
+    }
+    1
 }
 
 priv fn write_digests(s: [u32], mut words: [u32]) {
@@ -71,6 +91,25 @@ priv fn write_orders(s: [u32], mut words: [u32]) {
         words[i * 4 + 1] = s[at] >> 16
         words[i * 4 + 2] = s[at + 1] & 0xffff
         words[i * 4 + 3] = s[at + 1] >> 16
+    }
+}
+
+// Every fighter by ID, the guards first, in whole stage pixels. Classes 0 to 2 are the guards'
+// sword, archer and mage, 3 to 5 the beasts' skitterer, archer and brute.
+priv fn write_roster(s: [u32], mut words: [u32]) {
+    let legion = is_legion(s)
+    for i in 0..words.len() / FIGHTER_WORDS {
+        let at = i * FIGHTER_WORDS
+        if legion {
+            let u = soldier(i)
+            let body = s[u + 1]
+            words[at] = lx(s[u]).to_u32() | (ly(s[u]).to_u32() << 16)
+            words[at + 1] = lhp(body) | (lkind(body).to_u32() << 8)
+        } else {
+            let u = fighter_at(i)
+            words[at] = (s[u + UX] >> 8) | ((s[u + UY] >> 8) << 16)
+            words[at + 1] = s[u + HP] | (fighter_class(s, i).to_u32() << 8)
+        }
     }
 }
 
