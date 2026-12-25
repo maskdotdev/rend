@@ -5,7 +5,8 @@ namespace riftfall
 // A foe chases until its CLOCK runs out, then locks AX/AY and counts WIND down. Only the impact at
 // AX/AY hurts, so whoever leaves the marked circle in time is safe. A shared budget and beat keep
 // windups few and staggered. Each tick files the living into 32 pixel bins, and every foe looks at a
-// bounded number of neighbors, so a tick costs O(foes) even with 1000 insects.
+// bounded number of neighbors, so a tick costs O(foes) even with 1000 insects. A normal room files
+// them as one bit per slot, a large battle as one list per bin. Both find the same neighbors.
 //
 // Velocities are in 1/16 pixel per tick. A repeating 16 tick beat rounds them to whole pixels.
 
@@ -85,9 +86,16 @@ priv const ATTACK_BEAT: u32 = 8
 priv const BIN: i32 = 32
 priv const BIN_COLS: i32 = 28
 priv const BIN_ROWS: i32 = 15
-/// Longest walk down one bin. Spacing keeps about 5 insects in a bin.
+/// Most foes looked at in one bin, highest slots first. Spacing keeps about 5 insects in a bin.
 priv const BIN_WALK: u32 = 8
 priv const MAX_PUSH: i32 = 22
+
+/// Slots that fit in one word, counted from the first living foe.
+priv const WORD_SLOTS: u32 = 32
+/// In a normal room the bins are a word per row, then a word per column.
+priv const COL_WORDS: u64 = 15
+/// In a large battle they are a list head per bin, then a link per slot.
+priv const LIST_LINKS: u64 = 420
 
 @derive(Copy)
 priv struct Spot { x: u32, y: u32 }
@@ -104,11 +112,10 @@ priv struct Intent { toward: i32, around: i32 }
 @derive(Copy)
 priv struct Sight { x: i32, y: i32, dx: i32, dy: i32, gap: i32 }
 
-/// The living, filed by place as slot + 1 so that 0 ends a list, and who may attack this tick.
-/// Large, so it is filled in place and only handed to functions that change it or are inlined.
+/// Who may attack this tick, and how to read the bins that travel beside it.
 priv struct Pack {
-    head: [u32; 420],
-    next: [u32; 1000],
+    first: u32,
+    crowded: bool,
     threats: u32,
     fallen_to: u32,
     budget: u32,
@@ -226,12 +233,33 @@ fn warning(s: [u32], u: u64) -> u32 {
 // The combat tick
 
 fn monsters(mut s: [u32]) -> u32 {
-    let pack = Pack {
-        head: [0; 420], next: [0; 1000], threats: 0, fallen_to: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
-    }
-    survey(s, mut pack)
     // Foes summoned during this tick first act in the next one.
     let last = std.num.min(s[LIMIT], CAP)
+    // Corpses of earlier waves fill the low slots. Nobody rises again, so they need no bits.
+    let first: u32 = 0
+    while first < last && s[foe(first) + LIFE] == 0 { first += 1 }
+    if last - first <= WORD_SLOTS { skirmish(mut s, first, last) } else { battle(mut s, first, last) }
+}
+
+/// A normal room: the living fit in one word.
+priv fn skirmish(mut s: [u32], first: u32, last: u32) -> u32 {
+    let bins: [u32; 43] = [0; 43]
+    let threats = survey_words(s, first, last, mut bins)
+    fight(mut s, bins, first, last, threats, false)
+}
+
+/// A large battle, up to the full swarm.
+priv fn battle(mut s: [u32], first: u32, last: u32) -> u32 {
+    let bins: [u32; 1420] = [0; 1420]
+    let threats = survey_lists(s, first, last, mut bins)
+    fight(mut s, bins, first, last, threats, true)
+}
+
+/// Lets every foe act in slot order. Returns what felled the hero, or 0.
+priv fn fight(mut s: [u32], bins: [u32], first: u32, last: u32, threats: u32, crowded: bool) -> u32 {
+    let pack = Pack {
+        first: first, crowded: crowded, threats: threats, fallen_to: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
+    }
     for n in 0..last {
         let u = foe(n)
         foe_decay(mut s, u)
@@ -239,24 +267,47 @@ fn monsters(mut s: [u32]) -> u32 {
             if s[u + WIND] > 0 { s[u + WIND] = 0 }
             continue
         }
-        foe_act(mut s, mut pack, n, u)
+        foe_act(mut s, mut pack, bins, n, u)
     }
     pack.fallen_to
 }
 
-/// Files the living into empty bins and counts the windups in progress.
-priv fn survey(s: [u32], mut pack: Pack) {
-    let last = std.num.min(s[LIMIT], CAP)
-    for n in 0..last {
+/// Marks each living foe in the word of its row and the word of its column, so that a bin is where
+/// two words agree. Goes from the highest slot down, because a full bin keeps its highest slots.
+/// Returns the number of windups in progress.
+priv fn survey_words(s: [u32], first: u32, last: u32, mut bins: [u32]) -> u32 {
+    let threats: u32 = 0
+    let n = last
+    while n > first {
+        n -= 1
         let u = foe(n)
         if s[u + LIFE] == 0 { continue }
+        if s[u + WIND] > 0 { threats += 1 }
+        let row = bin_line(s[u + EY].to_i32(), BIN_ROWS).to_u64()
+        let col = COL_WORDS + bin_line(s[u + EX].to_i32(), BIN_COLS).to_u64()
+        if std.u32.popcount(bins[row] & bins[col]) >= BIN_WALK { continue }
+        let bit = 1u32 << (n - first)
+        bins[row] = bins[row] | bit
+        bins[col] = bins[col] | bit
+    }
+    threats
+}
+
+/// Links the living into one list per bin, highest slot first, as slot + 1 so that 0 ends a list.
+/// Returns the number of windups in progress.
+priv fn survey_lists(s: [u32], first: u32, last: u32, mut bins: [u32]) -> u32 {
+    let threats: u32 = 0
+    for n in first..last {
+        let u = foe(n)
+        if s[u + LIFE] == 0 { continue }
+        if s[u + WIND] > 0 { threats += 1 }
         let col = bin_line(s[u + EX].to_i32(), BIN_COLS)
         let row = bin_line(s[u + EY].to_i32(), BIN_ROWS)
         let bin = bin_index(col, row)
-        pack.next[n.to_u64()] = pack.head[bin]
-        pack.head[bin] = n + 1
-        if s[u + WIND] > 0 { pack.threats += 1 }
+        bins[LIST_LINKS + n.to_u64()] = bins[bin]
+        bins[bin] = n + 1
     }
+    threats
 }
 
 /// Most windups at once. Only the Phase Lord ignores it.
@@ -276,7 +327,7 @@ priv fn foe_decay(mut s: [u32], u: u64) {
     run_down(mut s, u + EXPLODE)
 }
 
-priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32, u: u64) {
+priv fn foe_act(mut s: [u32], mut pack: Pack, bins: [u32], n: u32, u: u64) {
     let kind = s[u + KIND]
     if kind == PHASE_LORD && boss_shift(mut s, u) { return }
 
@@ -308,7 +359,7 @@ priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32, u: u64) {
             return
         }
     }
-    foe_move(mut s, pack, n, u, kind, clock, sight)
+    foe_move(mut s, pack, bins, n, u, kind, clock, sight)
 }
 
 // Attacks
@@ -413,9 +464,9 @@ priv fn summon(mut s: [u32], kind: u32, count: u32) {
 // Movement
 
 @inline(always)
-priv fn foe_move(mut s: [u32], pack: Pack, n: u32, u: u64, kind: u32, clock: u32, sight: Sight) {
+priv fn foe_move(mut s: [u32], pack: Pack, bins: [u32], n: u32, u: u64, kind: u32, clock: u32, sight: Sight) {
     let want = foe_intent(s, n, kind, clock, sight.gap)
-    let push = elbow_room(s, pack, n, FOE_SPACING[kind.to_u64()], sight.x, sight.y)
+    let push = elbow_room(s, pack, bins, n, FOE_SPACING[kind.to_u64()], sight.x, sight.y)
     let length = std.num.max(sight.gap, 1)
     let vx = (sight.dx * want.toward - sight.dy * want.around) / length + push.x
     let vy = (sight.dy * want.toward + sight.dx * want.around) / length + push.y
@@ -472,38 +523,63 @@ priv fn sway(s: [u32], n: u32, period: u32) -> i32 {
     if (s[TIME] / period + n % 2) % 2 == 0 { 1 } else { -1 }
 }
 
-/// The push away from everyone too close to x/y. It grows as they get closer.
+/// The push away from everyone too close to x/y.
 /// Bins hold the places at the start of the tick, but distances use where everyone stands by now.
 @inline(always)
-priv fn elbow_room(s: [u32], pack: Pack, n: u32, room: i32, x: i32, y: i32) -> Drift {
+priv fn elbow_room(s: [u32], pack: Pack, bins: [u32], n: u32, room: i32, x: i32, y: i32) -> Drift {
     let left = bin_line(x - room, BIN_COLS)
     let right = bin_line(x + room, BIN_COLS)
     let top = bin_line(y - room, BIN_ROWS)
     let bottom = bin_line(y + room, BIN_ROWS)
     let px: i32 = 0
     let py: i32 = 0
-    for row in top..=bottom {
-        for col in left..=right {
-            let entry = pack.head[bin_index(col, row)]
-            for _ in 0..BIN_WALK {
-                if entry == 0 { break }
-                let m = entry - 1
-                entry = pack.next[m.to_u64()]
-                if m == n { continue }
-                let f = foe(m)
-                let dx = x - s[f + EX].to_i32()
-                let dy = y - s[f + EY].to_i32()
-                let gap = foe_span(dx, dy)
-                if gap >= room { continue }
-                // Two on one spot part by slot.
-                let side: i32 = if n > m { 1 } else { -1 }
-                let force = (room - gap) * 2
-                px += (dx * 2 + side) * force / (gap * 2 + 1)
-                py += (dy * 2 + side) * force / (gap * 2 + 1)
+    if pack.crowded {
+        for row in top..=bottom {
+            for col in left..=right {
+                let entry = bins[bin_index(col, row)]
+                for _ in 0..BIN_WALK {
+                    if entry == 0 { break }
+                    let m = entry - 1
+                    entry = bins[LIST_LINKS + m.to_u64()]
+                    if m == n { continue }
+                    let push = nudge(s, n, m, room, x, y)
+                    px += push.x
+                    py += push.y
+                }
             }
+        }
+    } else {
+        let in_rows: u32 = 0
+        for row in top..=bottom { in_rows = in_rows | bins[row.to_u64()] }
+        let in_cols: u32 = 0
+        for col in left..=right { in_cols = in_cols | bins[COL_WORDS + col.to_u64()] }
+        // A full bin may have left this foe out, so its bit is set before it is taken away.
+        let mine = 1u32 << (n - pack.first)
+        let near = ((in_rows & in_cols) | mine) - mine
+        while near != 0 {
+            let m = pack.first + std.u32.trailing_zeros(near)
+            near = near & (near - 1)
+            let push = nudge(s, n, m, room, x, y)
+            px += push.x
+            py += push.y
         }
     }
     Drift { x: std.num.clamp(px, 0 - MAX_PUSH, MAX_PUSH), y: std.num.clamp(py, 0 - MAX_PUSH, MAX_PUSH) }
+}
+
+/// The push foe `m` gives foe `n` at x/y. It grows as they get closer.
+@inline(always)
+priv fn nudge(s: [u32], n: u32, m: u32, room: i32, x: i32, y: i32) -> Drift {
+    let f = foe(m)
+    let dx = x - s[f + EX].to_i32()
+    let dy = y - s[f + EY].to_i32()
+    let gap = foe_span(dx, dy)
+    if gap >= room { return Drift { x: 0, y: 0 } }
+    // Two on one spot part by slot.
+    let side: i32 = if n > m { 1 } else { -1 }
+    let force = (room - gap) * 2
+    let length = gap * 2 + 1
+    Drift { x: (dx * 2 + side) * force / length, y: (dy * 2 + side) * force / length }
 }
 
 // Small helpers
