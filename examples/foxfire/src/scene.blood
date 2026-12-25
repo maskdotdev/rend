@@ -1,8 +1,33 @@
 namespace foxfire
 
+// The picture is a pure function of the run. A rewind can redraw every ribbon, ember and flame
+// without keeping a second history.
+
+const FACE: rend.Letters = rend.Letters { x: 664, y: 0, w: 20, h: 27, columns: 18, widths: [
+        6, 7, 9, 14, 14, 17, 18, 6, 11, 11, 9, 11, 7, 9, 6, 10, 16, 10, 15, 14,
+        15, 13, 15, 13, 14, 15, 6, 7, 12, 11, 11, 11, 18, 16, 16, 18, 18, 15, 14, 18,
+        18, 10, 10, 18, 15, 18, 18, 18, 16, 18, 18, 15, 16, 18, 16, 18, 17, 16, 15,
+    ] }
+const STAGE_NAMES: [str; 4] = ["MAPLE PATH", "LANTERN ROAD", "CROW PASS", "SHRINE STEPS"]
+const STAGE_LIGHT: [u32; 4] = [0xffffffff, 0xffcfc0ff, 0xa9bdf2ff, 0xffb3aaff]
+const LESSONS: [str; 8] = ["TAP TO HOP", "HOLD TO LEAP", "JUMP AGAIN IN MIDAIR", "DASH TO BURN THORNS",
+    "LAND ON THE LANTERNS", "KEEP HOLDING TO GLIDE", "STOMP THE CROWS", "STAY LOW"]
+
+/// Where the fox and the ground are this frame. A hit shakes both.
+@derive(Copy, Eq)
+struct View { x: i32, floor: i32 }
+
+/// Dark letters behind light ones stay readable over any part of the sky.
+priv fn caption(mut c: rend.Canvas, text: str, middle: i32, y: i32, size: i32, color: u32) {
+    let shade = rend.fade(0x140a1cff, (color & 255) * 3)
+    c.centered(FACE, text, middle + size / 14, y + size / 11, size, shade)
+    c.centered(FACE, text, middle, y, size, color)
+}
+
 priv fn wind(mut c: rend.Canvas, a: cabinet.Round<Fox>, near: bool) {
     let t = a.tick.to_i32()
-    for k in 0..42 {
+    let count: u64 = if near { 24 } else { 40 }
+    for k in 0..count {
         let i = k.to_i32()
         let phase = t * (1 + i % 3) + i * 211
         let speed = if near { 13 } else { 3 }
@@ -18,95 +43,276 @@ priv fn wind(mut c: rend.Canvas, a: cabinet.Round<Fox>, near: bool) {
     }
 }
 
-priv fn wisps(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
-    let t = a.tick.to_i32()
-    for i in 0..HEDGES {
-        let gap = hedge(i) - a.distance.to_i32()
-        let middle = PAWS + gap
-        if middle < -240 || middle > 1200 { continue }
-        let width = if i % 3 == 1 { 176 } else { 151 }
-        c.sprite(cabinet.area(middle - width / 2, FLOOR - 58, width, 63),
-            rend.Rect { x: 352, y: 0, w: 312, h: 100 }, 0xffffffff)
-        for j in 0..5 {
-            let slot = j.to_u32()
-            let x = PAWS + wispX(gap,slot)
-            let y = FLOOR - rise(slot) + rend.orbit(t * 5 + 41 * j.to_i32(), 4).1
-            if a.game.took(i,slot) {
-                if a.game.last == i * 5 + slot + 1 && a.flash > 0 {
-                    for n in 0..9 {
-                        let (dx, dy) = rend.orbit(n.to_i32() * 40 + t, 4 + (16 - a.flash.to_i32()) * 3)
-                        c.glow(cabinet.disc(x + dx, y + dy, 6), rend.fade(0xffde55ff, a.flash * 66))
-                    }
-                }
-            } else {
-                c.glow(cabinet.disc(x, y, 40), 0xff9c139c)
-                c.ring(cabinet.area(x - 15, y - 28, 30, 44), 0xffd080ff, 1000)
+priv fn torii(mut c: rend.Canvas, x: i32, floor: i32, grand: bool) {
+    let top = if grand { 96 } else { 142 }
+    let reach = if grand { 190 } else { 132 }
+    c.glow(cabinet.area(x - reach * 2, top - 60, reach * 4, floor - top + 120), 0xff8a3a48)
+    for side in 0..2 {
+        let post = x + (side.to_i32() * 2 - 1) * (reach - 44)
+        c.solid(cabinet.area(post - 11, top + 14, 22, floor - top - 10), 0x7e1420ff)
+        c.solid(cabinet.area(post - 11, top + 14, 13, floor - top - 10), 0xc92a2cff)
+        c.solid(cabinet.area(post - 15, floor - 16, 30, 20), 0x261420ff)
+    }
+    c.solid(cabinet.area(x - reach + 14, top + 58, reach * 2 - 28, 16), 0xb52228ff)
+    c.solid(cabinet.area(x - reach + 14, top + 70, reach * 2 - 28, 5), 0x6e101cff)
+    c.solid(cabinet.area(x - reach, top + 10, reach * 2, 20), 0xd63430ff)
+    c.solid(cabinet.area(x - reach - 12, top, reach * 2 + 24, 13), 0x2b1722ff)
+    // A straw rope with paper streamers.
+    let wide = reach - 62
+    for k in 0..25 {
+        let i = k.to_i32() - 12
+        let sag = 26 - i * i * 26 / 144
+        let px = x + i * wide / 12
+        c.ellipse(cabinet.area(px - 9, top + 82 + sag, 18, 10), if k % 2 == 0 { 0xe8b968ff } else { 0xb07c3cff })
+        if k % 6 == 3 {
+            for n in 0..3 {
+                let j = n.to_i32()
+                c.solid(cabinet.area(px - 7 + j * 5 - (j % 2) * 9, top + 92 + sag + j * 12, 11, 14), 0xfff3e2ff)
             }
+        }
+    }
+    c.solid(cabinet.area(x - 13, top + 28, 26, 32), 0x2b1722ff)
+    c.solid(cabinet.area(x - 9, top + 32, 18, 24), 0xf3b545ff)
+}
+
+priv fn embers(mut c: rend.Canvas, x: i32, y: i32, age: i32, color: u32) {
+    for n in 0..9 {
+        let (dx, dy) = rend.orbit(n.to_i32() * 40 + age * 3, 6 + age * 3)
+        c.glow(cabinet.disc(x + dx, y + dy, 9), rend.fade(color, std.num.max(0i32, 1000 - age * 60).to_u32()))
+    }
+}
+
+/// How many columns of `kind` follow `col`, or 0 when it is not the first one.
+priv fn run(a: cabinet.Round<Fox>, id: u32, col: u32, row: u32, kind: u32) -> u32 {
+    let at = col % COLUMNS
+    let before = at > 0 && cell(id, col - 1, row) == kind && !a.game.took(a.distance, col - 1, row)
+    if before { return 0 }
+    let n: u32 = 0
+    while at + n < COLUMNS && cell(id, col + n, row) == kind && !a.game.took(a.distance, col + n, row) { n += 1 }
+    n
+}
+
+priv fn brambles(mut c: rend.Canvas, x: i32, n: u32, wide: i32, y: i32, hanging: bool) {
+    // One arch covers up to four columns. A longer bed overlaps several.
+    let arches = (n + 3) / 4
+    let whole = n.to_i32() * wide + 34
+    let each = if arches == 1 { whole } else { whole / arches.to_i32() + 30 }
+    let h = 56 + std.num.min(n, 4).to_i32() * 4
+    for k in 0..arches {
+        let left = if arches == 1 { x - 17 }
+            else { x - 17 + (whole - each) * k.to_i32() / (arches.to_i32() - 1) }
+        if hanging {
+            for j in 0..3 {
+                let stem = left + each * (j.to_i32() * 2 + 1) / 6
+                c.solid(cabinet.area(stem - 3, -20, 6, y - h + 46), 0x1c1420ff)
+                c.solid(cabinet.area(stem - 3, -20, 2, y - h + 40), 0x7a2c2cff)
+            }
+        }
+        c.glow(cabinet.area(left - 20, if hanging { y - h } else { y - h - 10 }, each + 40, h + 30), 0xff2a2058)
+        c.sprite(cabinet.area(left, y - h, each, h + 5), rend.Rect { x: 352, y: 0, w: 312, h: 98 },
+            0xffffffff, 0, if hanging { 250 } else { 0 })
+    }
+}
+
+priv fn trail(mut c: rend.Canvas, a: cabinet.Round<Fox>, v: View) {
+    let t = a.tick.to_i32()
+    let here = column(a.distance)
+    let end = STAGES * STAGE_COLUMNS
+    for col in here - std.num.min(here, 8)..std.num.min(here + 20, end) {
+        let s = col / STAGE_COLUMNS
+        let wide = (BEAT * pace(s)).to_i32()
+        let ahead = place(col) - a.distance.to_i32()
+        let x = v.x + ahead
+        let index = col / COLUMNS
+        let id = phrase(a.seed, index)
+        if col % STAGE_COLUMNS == 0 && s > 0 { torii(mut c, x, v.floor, false) }
+        if id < 8 && col % COLUMNS == 8 {
+            // Words keep up with the fox for a moment, so there is time to read them.
+            caption(mut c, LESSONS[id.to_u64()], x - 40, 112, 27, 0xfff1cfff)
+        }
+        for row in 0..ROWS {
+            let kind = cell(id, col, row)
+            if kind == 46 { continue }
+            let y = v.floor - level(row)
+            let bob = rend.orbit(t * 5 + 41 * col.to_i32(), 4).1
+            if a.game.took(a.distance, col, row) {
+                let age = 30 - a.flash.to_i32()
+                if a.flash > 14 && cabinet.abs(ahead) < 130 {
+                    embers(mut c, x, y, age, if kind == THORN || kind == CROW || kind == VINE { 0xff5a24ff } else { 0xffde55ff })
+                }
+                if kind == LANTERN { lantern(mut c, x, y + 8, bob, true) }
+                continue
+            }
+            if kind == THORN {
+                let n = run(a, id, col, row, kind)
+                if n > 0 { brambles(mut c, x - wide / 2, n, wide, v.floor, false) }
+            } else if kind == VINE {
+                let n = run(a, id, col, row, kind)
+                if n > 0 { brambles(mut c, x - wide / 2, n, wide, y + 26, true) }
+            } else if kind == LANTERN { lantern(mut c, x, y, bob, false) }
+            else if kind == CROW {
+                let beat = t.to_u32() / 5 % 4
+                let flap = if beat == 3 { 1 } else { beat }
+                let cx = v.x + ahead * 4 / 3
+                c.glow(cabinet.disc(cx, y, 58), 0x9a5cff66)
+                c.sprite(cabinet.area(cx - 50, y - 44 + bob, 100, 79),
+                    rend.Rect { x: flap * 112, y: 248, w: 112, h: 88 }, 0xffffffff)
+            } else {
+                let big = kind == FLAME
+                let r = if big { 24 } else { 15 }
+                c.glow(cabinet.disc(x, y + bob, r * 5 / 2), if big { 0x46d8ffb0 } else { 0xff9c139c })
+                c.ring(cabinet.area(x - r, y - r * 2 + 2 + bob, r * 2, r * 3), if big { 0x9cf2ffff } else { 0xffd080ff }, 1000)
+            }
+        }
+    }
+    let gate = v.x + (FINISH - a.distance).to_i32()
+    if gate < 1300 { torii(mut c, gate, v.floor, true) }
+}
+
+priv fn lantern(mut c: rend.Canvas, x: i32, y: i32, bob: i32, lit: bool) {
+    let top = y - 18 + bob
+    c.solid(cabinet.area(x - 1, -20, 2, top + 24), 0x2a1a24d0)
+    c.glow(cabinet.disc(x, top + 34, if lit { 96 } else { 74 }), if lit { 0xffc24cc0 } else { 0xff922590 })
+    c.sprite(cabinet.area(x - 30, top, 60, 104), rend.Rect { x: 42, y: 140, w: 52, h: 90 }, 0xffffffff,
+        if lit { 260 } else { 0 })
+}
+
+/// A small flame for the tail and the counter. `lit` is in thousandths.
+priv fn wisp(mut c: rend.Canvas, x: i32, y: i32, size: i32, lit: u32) {
+    if lit == 0 {
+        c.ellipse(cabinet.area(x - size / 3, y - size / 3, size * 2 / 3, size * 2 / 3), 0xffffff40)
+        return
+    }
+    c.glow(cabinet.disc(x, y, size), rend.fade(0xffa63cb0, lit))
+    c.ring(cabinet.area(x - size / 2, y - size, size, size * 3 / 2), rend.fade(0xffd080ff, 300 + lit * 7 / 10), 1000)
+}
+
+priv fn runner(mut c: rend.Canvas, a: cabinet.Round<Fox>, v: View) {
+    let g = a.game
+    let t = a.tick.to_i32()
+    let y = v.floor - g.height / 10
+    let running = g.height == 0 && g.velocity == 0
+    let bob = if running { rend.orbit(t * 30,3).1 } else { 0 }
+    let stride: u32 = if g.dash > 0 { 5 } else if running { (a.tick / 3) % 6 } else if g.velocity >= 0 { 5 } else { 0 }
+    let gliding = a.held & rend.buttons.ACTION != 0 && g.height > 0 && g.velocity <= 0 - FALL && g.velocity >= 0 - FALL - GRAVITY
+    c.ellipse(cabinet.area(v.x - 80, v.floor - 5, 128, 10), rend.fade(0x14111bfc, 850 - g.height.to_u32() / 4))
+    // One spirit tail for every tail the counter shows, spread like a fan.
+    for k in 0..g.tails {
+        let i = k.to_i32()
+        let spread = i * 2 - g.tails.to_i32() + 1
+        for j in 0..20 {
+            // In half steps, so the plume stays smooth where the fan is widest.
+            let n = j.to_i32()
+            let sway = rend.orbit(t * 7 - n * 7 + i * 40, n / 2).1
+            let lift = n * spread * (if gliding { 11 } else { 7 }) / 24
+            let x = v.x - 78 - n * 7 / 2 + n * cabinet.abs(spread) / 6
+            let h = y - 42 + bob - n + lift + sway + n * g.velocity / 120
+            // Round in the middle and pointed at the end, like a brush.
+            let r = 4 + n * (20 - n) / 18
+            if j % 6 == 2 { c.glow(cabinet.disc(x, h, r + 12), 0xff8a3a60) }
+            let color: u32 = if j > 16 { 0xff8a3cff } else if j > 13 { 0xffb878ff } else if j > 11 { 0xffdcb0ff } else { 0xfff3e2ff }
+            c.ellipse(cabinet.disc(x, h, r), color)
+        }
+    }
+    for j in 0..44 {
+        let i = 79 - j.to_i32() * 9 / 5
+        let dy = rend.orbit(t * 8 - i * 7, i / 5).1 + rend.orbit(t * 4 - i * 11, i / 15).1
+        let x = v.x + 5 - i * 3
+        let height = y - 64 + bob + dy + i * g.velocity / 187 - i / 3
+        let w = 12 - i / 9
+        c.ellipse(cabinet.area(x - w / 2, height, w + 5, w), rend.fade(0xe22818ff, 1000 - i.to_u32() * 7))
+        if j % 3 == 0 { c.glow(cabinet.disc(x, height, w + 3), 0xff591f85) }
+    }
+    if g.launch > 0 {
+        let r = 36 - g.launch.to_i32() * 2
+        c.ring(cabinet.area(v.x - 10 - r, y + (15 - g.launch.to_i32()) * 6 - 7, 2 * r, r),
+            rend.fade(0xffcb64ff, g.launch * 50), 120)
+    }
+    if g.dash > 0 {
+        for k in 0..4 {
+            let back = (k.to_i32() + 1) * 34
+            c.sprite(cabinet.area(v.x - 139 - back, y - 93, 194, 93), rend.Rect { x: 790, y: 216, w: 208, h: 100 },
+                rend.fade(0xff7a30ff, 520 - k.to_u32() * 110), 0)
+        }
+        c.glow(cabinet.area(v.x - 190, y - 130, 330, 170), 0xff7a24ff)
+        for k in 0..14 {
+            let i = k.to_i32()
+            let (dx, dy) = rend.orbit(t * 23 + i * 77, 30 + i * 3)
+            c.glow(cabinet.disc(v.x - 20 - (t * 11 + i * 37) % 220 + dx / 2, y - 44 + dy, 16), 0xffa032c0)
+        }
+    }
+    let flash = if a.hurt > 44 { (a.hurt - 44) * 60 } else if g.dash > 0 { 320 } else { 0 }
+    let ghost = if a.hurt > 0 && a.hurt < 44 && a.hurt / 4 % 2 == 0 { 0xffffff70 } else { 0xffffffff }
+    c.glow(cabinet.area(v.x - 126, y - 99, 206, 109), 0xffd19a5a)
+    c.sprite(cabinet.area(v.x - 139, y - 93 + bob, 194, 93),
+        rend.Rect { x: 350 + (stride % 3) * 220, y: 112 + (stride / 3) * 104, w: 208, h: 100 }, ghost, flash)
+    if g.fizzle > 0 {
+        caption(mut c, "NO TAIL TO BURN", v.x, y - 142, 22, rend.fade(0xffd9a0ff, g.fizzle * 60))
+    } else if a.flash > 0 {
+        // The sum of everything gathered in one go.
+        let size = if g.chain > 1 { 34 } else { 25 }
+        let rise = y - 124 - (30 - a.flash.to_i32()) / 2
+        let shade = rend.fade(0x140a1cff, a.flash * 60)
+        let ink = rend.fade(if g.chain > 1 { 0x9cf2ffff } else { 0xffe9a8ff }, a.flash * 60)
+        let x = c.text(FACE, "+", v.x + 2, rise + 2, size, shade)
+        let _ = c.number(FACE, g.gain, x, rise + 2, size, shade)
+        let x = c.text(FACE, "+", v.x, rise, size, ink)
+        let x = c.number(FACE, g.gain, x, rise, size, ink)
+        if g.chain > 1 {
+            let x = c.text(FACE, " X", x, rise + 10, 20, ink)
+            let _ = c.number(FACE, g.chain, x, rise + 10, 20, ink)
         }
     }
 }
 
-priv fn runner(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
+/// The tails: what a wisp is worth and how many dashes are left. The next one fills up.
+priv fn counter(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
     let g = a.game
-    let t = a.tick.to_i32()
-    let y = FLOOR - g.height / 10
-    let bob = if g.jumps == 0 { rend.orbit(t * 30,3).1 } else { 0 }
-    let stride = if g.jumps == 0 { (a.tick / 3) % 6 } else if g.velocity >= 0 { 5 } else { 0 }
-    let scarfY = y - 64 + bob
-    c.ellipse(cabinet.area(PAWS - 80, FLOOR - 5, 128, 10), rend.fade(0x14111bfc, 850 - g.height.to_u32() / 4))
-    // Ribbon spans are reconstructed from the saved tick and velocity. A
-    // rewind can redraw the entire tail without keeping a second history.
-    for j in 0..80 {
-        let i = 79 - j.to_i32()
-        let fall = i * g.velocity / 187
-        let dy = rend.orbit(t * 8 - i * 7, i / 5).1 + rend.orbit(t * 4 - i * 11, i / 15).1
-        let x = PAWS + 5 - i * 3
-        let height = scarfY + dy + fall - i / 3
-        let w = 12 - i / 9
-        c.ellipse(cabinet.area(x - w / 2, height, w + 3, w), rend.fade(0xe22818ff, 1000 - i.to_u32() * 7))
-        c.ellipse(cabinet.area(x - 2, height + w / 5, 5, 2), 0xffcd6ea0)
-        if i % 4 == 0 { c.glow(cabinet.disc(x, height, w + 3), 0xff591f85) }
+    for k in 0..TAILS {
+        let lit: u32 = if k < g.tails { 1000 } else { 0 }
+        wisp(mut c, 102 + k.to_i32() * 23, 74, 18, lit)
     }
-    if g.launch > 0 {
-        let r = 36 - g.launch.to_i32() * 2
-        c.ring(cabinet.area(PAWS - r, y + (15 - g.launch.to_i32()) * 6 - 7, 2 * r, r), rend.fade(0xffcb64ff,g.launch * 50),120)
+    if g.tails < TAILS && g.sparks > 0 { wisp(mut c, 102 + g.tails.to_i32() * 23, 74, 6 + (g.sparks * 10 / price(g.tails)).to_i32(), g.sparks * 600 / price(g.tails)) }
+    let x = c.text(FACE, "X", 33, 62, 20, 0xffe9a8ff)
+    let _ = c.number(FACE, g.tails, x, 58, 26, 0xffe9a8ff)
+    if g.chain > 1 {
+        let x = c.text(FACE, "CHAIN ", 33, 96, 20, 0x9cf2ffff)
+        let _ = c.number(FACE, g.chain, x, 92, 26, 0x9cf2ffff)
     }
-    for index in 0..19 {
-        let k = index.to_i32()
-        let age = (t + k * 23) % 28
-        let x = PAWS - 42 - age * (4 + k % 5)
-        let h = y - 5 - age * (4 + k % 4) + age * age / 6
-        c.glow(cabinet.disc(x,h,5 + k % 5), 0xff651996)
-        c.ellipse(cabinet.disc(x,h,1 + k % 2), 0xffcc72db)
-    }
-    let flash = if a.hurt > 38 { (a.hurt - 38) * 42 } else { 0 }
-    c.glow(cabinet.area(PAWS - 126, y - 99, 206, 109), 0xffd19a5a)
-    c.sprite(cabinet.area(PAWS - 139, y - 93 + bob, 194, 93),
-        rend.Rect { x: 350 + (stride % 3) * 220, y: 112 + (stride / 3) * 104, w: 208, h: 100 },
-        0xffffffff, flash)
 }
 
 fn woods(a: cabinet.Round<Fox>, mut c: rend.Canvas) {
     let d = a.distance.to_i32()
     let t = a.tick.to_i32()
-    c.backdrop(cabinet.area(-33 + rend.orbit(d / 55, 33).1,-9,1026,560),0xffffffff)
+    let s = stage(a.distance)
+    let light = STAGE_LIGHT[s.to_u64()]
+    let hit = if a.hurt > 46 { (a.hurt - 46).to_i32() } else { 0 }
+    let (jolt, drop) = rend.orbit(t * 131, hit)
+    let v = View { x: PAWS + jolt, floor: FLOOR + drop }
+    c.backdrop(cabinet.area(-33 + rend.orbit(d / 55, 33).1 + jolt / 2, -9 + drop / 2, 1026, 560), light)
     wind(mut c, a, false)
     for j in 0..3 {
-        let x = j.to_i32() * 880 - d % 880
+        let x = j.to_i32() * 880 - d % 880 + jolt
         let flip: u32 = if (j.to_i32() + d / 880) % 2 == 0 { 0 } else { 1000 }
-        c.sprite(cabinet.area(x, 365, 881, 179), rend.Rect { x: 8, y: 322, w: 1008, h: 190 }, 0xffffffff, 0, flip)
+        c.sprite(cabinet.area(x, 365 + drop, 881, 179), rend.Rect { x: 8, y: 322, w: 1008, h: 190 }, light, 0, flip)
     }
-    wisps(mut c, a)
-    runner(mut c, a)
-    // Passing boughs and lanterns parallax in front of the skyline.
-    for j in 0..3 {
-        let x = j.to_i32() * 823 - (d / 5 + 6) % 823
-        let y = -30 + rend.orbit(t * 2, 4).1
-        let flipped = (j.to_i32() + (d / 5 + 6) / 823) % 2 == 1
-        let flip: u32 = if flipped { 1000 } else { 0 }
-        let left = if flipped { x - 176 } else { x }
-        c.sprite(cabinet.area(left, y, 314, 221), rend.Rect { x: 0, y: 0, w: 342, h: 242 }, 0xffffffff, 0, flip)
-        c.glow(cabinet.disc(if flipped { left + 253 } else { left + 61 }, y + 139, 88), 0xff922560)
+    trail(mut c, a, v)
+    runner(mut c, a, v)
+    // Boughs pass above, slower than the path.
+    for j in 0..4 {
+        let x = j.to_i32() * 411 - (d / 5 + 6) % 411
+        let i = j.to_i32() + (d / 5 + 6) / 411
+        let y = -92 - i * 37 % 60 + rend.orbit(t * 2 + i * 90, 4).1
+        c.sprite(cabinet.area(x - 60, y, 238, 238), rend.Rect { x: 100, y: 0, w: 238, h: 238 }, light, 0,
+            if i % 2 == 0 { 0 } else { 1000 })
     }
     wind(mut c, a, true)
+    counter(mut c, a)
+    // The name of a stage, for its first two seconds.
+    let since = d - opening(s).to_i32()
+    let shown = 120 * pace(s).to_i32()
+    if since < shown && a.outcome == 0 {
+        let level = std.num.min(1000, std.num.min(since * 4, (shown - since) * 4)).to_u32()
+        caption(mut c, STAGE_NAMES[s.to_u64()], 480, 176, 44, rend.fade(0xfff1cfff, level))
+    }
 }

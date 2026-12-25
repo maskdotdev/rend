@@ -17,30 +17,71 @@ export const games = {
   foxfire: {
     title: "Foxfire",
     verb: "Jump",
-    help: "Jump over thorns and collect the wisps.",
+    help: "Gather wisps to grow tails. Every tail multiplies your score.",
     controls: [
-      "Tap to jump. Tap again in midair to jump twice.",
-      "Space or ↑ to jump. Press again for a double jump.",
+      "Tap to hop, hold to leap, tap again in midair. Tap the left side to dash through thorns.",
+      "Space to hop, hold to leap, press again in midair · → or D to dash through thorns",
     ],
     takeover: ["Tap to jump", "Space to jump"],
     parameter: "Jump strength",
     values: ["13", "14.2", "15.4", "16.6", "17.8"],
     unit: "px/tick",
-    score: "wisps",
-    preview: 98,
-    keys: { Space: ACTION, ArrowUp: ACTION, KeyW: ACTION },
-    pads: { right: [ACTION, "↑ Jump"] },
-    touch: () => ACTION,
-    chime: 2,
+    score: "points",
+    routes: "Trail",
+    preview: 182,
+    keys: {
+      Space: ACTION,
+      ArrowUp: ACTION,
+      KeyW: ACTION,
+      ArrowRight: ALTERNATE,
+      KeyD: ALTERNATE,
+      ShiftLeft: ALTERNATE,
+      ShiftRight: ALTERNATE,
+    },
+    pads: { left: [ALTERNATE, "Dash →"], right: [ACTION, "↑ Jump"] },
+    touch: (x) => (x < 0.33 ? ALTERNATE : ACTION),
+    chime: 7,
     cues: {
       1: { sound: "jump", pitch: [1, 1.21] },
-      2: { sound: "wisp", pitch: [0.9, 0.96, 1.02, 1.08, 1.14] },
-      3: { sound: "impact", gain: 0.58 },
+      2: { sound: "wisp", gain: 0.3, pitch: [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.26] },
+      3: [{ sound: "impact", gain: 0.58 }, { noise: [1800, 120], time: 0.35, gain: 0.25 }],
+      4: [
+        { tone: [392, 588], wave: "triangle", time: 0.2, gain: 0.2, pitch: SCALE },
+        { tone: [1176], wave: "sine", time: 0.34, gain: 0.07, after: 0.05, pitch: SCALE },
+      ],
+      5: [
+        { noise: [500, 5600], time: 0.36, gain: 0.26 },
+        { tone: [160, 420], wave: "sawtooth", time: 0.24, gain: 0.05 },
+      ],
+      6: [
+        { noise: [4200, 260], time: 0.24, gain: 0.3 },
+        { tone: [294], wave: "triangle", time: 0.18, gain: 0.16, pitch: SCALE },
+      ],
+      7: [
+        { tone: [659], wave: "triangle", time: 0.14, gain: 0.14 },
+        { tone: [988], wave: "triangle", time: 0.32, gain: 0.14, after: 0.09 },
+      ],
+      8: { noise: [900, 200], time: 0.16, gain: 0.22 },
+      9: [
+        { tone: [392], wave: "triangle", time: 0.9, gain: 0.15 },
+        { tone: [588], wave: "triangle", time: 0.9, gain: 0.15, after: 0.12 },
+        { tone: [784], wave: "triangle", time: 1.2, gain: 0.15, after: 0.24 },
+      ],
     },
-    ended: (state) => ({
-      title: state[3] === 2 ? "Shrine reached" : "Caught in thorns",
-      detail: state[2] + " wisps · " + (state[1] / 60).toFixed(2) + " seconds",
-    }),
+    ended(state) {
+      const stage = [27648, 17280, 8064, 0].findIndex((start) => state[5] >= start)
+      const name = ["Shrine Steps", "Crow Pass", "Lantern Road", "Maple Path"][stage]
+      const tails = state[20] + (state[20] === 1 ? " tail" : " tails")
+      return state[3] === 2
+        ? {
+            title: "Shrine reached",
+            detail: state[4] + (state[4] === 1 ? " heart" : " hearts") + " and " + tails + " left",
+          }
+        : {
+            title: "Lost on " + name,
+            detail: Math.floor((state[5] / state[6]) * 100) + "% of the way with " + tails,
+          }
+    },
   },
   driftline: {
     title: "Driftline",

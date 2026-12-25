@@ -112,7 +112,7 @@ near("build", () =>
 )
 
 // Show the actual consequence of a single input. Both runs begin with
-// the same 328 steps, and each link replays the exact run in the player.
+// the same 264 steps, and each link replays the exact run in the player.
 async function forkFox() {
   const { cartridge, timeline } = await import("./arcade.mjs")
   const { ACTION } = await import("./buttons.mjs")
@@ -120,7 +120,7 @@ async function forkFox() {
   const fox = await cartridge(canvas, "foxfire")
   const run = timeline(fox)
   const card = $("lastHeart")
-  const decision = 328
+  const decision = 264
   const reduced = matchMedia("(prefers-reduced-motion: reduce)")
   let frame
   function paint() {
@@ -139,7 +139,7 @@ async function forkFox() {
     card.dataset.branch = "running"
     $("jump").setAttribute("aria-pressed", String(move))
     $("noJump").setAttribute("aria-pressed", String(!move))
-    $("forkText").textContent = move ? "Jumping at tick 328…" : "Running past tick 328…"
+    $("forkText").textContent = move ? "Jumping at tick 264…" : "Running past tick 264…"
     const start = performance.now()
     function draw(now) {
       const end = decision + 41

@@ -69,7 +69,7 @@ for (const [engine, width, height] of [
     await grab("goals")
     await p.click("#noJump")
     await p.waitForSelector('#lastHeart[data-branch="lost"]')
-    assert.match(await p.innerText("#foxTick"), /339/)
+    assert.match(await p.innerText("#foxTick"), /275/)
     await p.click("#jump")
     await p.waitForSelector('#lastHeart[data-branch="saved"]')
     assert.match(await p.innerText("#heartCount"), /1/)

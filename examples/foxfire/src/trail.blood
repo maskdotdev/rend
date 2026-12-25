@@ -1,43 +1,217 @@
 namespace foxfire
 
-// Positions are measured from the fox's paws. Height and vertical velocity
-// use tenths of a pixel so tapping at the same tick always makes the same leap.
-@derive(Copy, Eq)
-struct Fox {
-    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, gathered: [u32; 3] = [0; 3],
-    last: u32 = 0, launch: u32 = 0, scar: u32 = 0
-}
-const FINISH: u32 = 13200
-const HEDGES: u32 = 18
+// A run is four stages of eight phrases, drawn as text at the end of this file. Edit a map and the
+// rules, the bot and the picture all follow. A column passes every 6 ticks at any speed, so a map
+// keeps its rhythm while the fox gets faster.
+//
+// Tails are both the score multiplier and the fuel for a dash. Spending one burns a way through and
+// makes every wisp after it worth less.
 const GRAVITY: i32 = 7
 const PAWS: i32 = 262
 const FLOOR: i32 = 428
 
+const STAGES: u32 = 4
+const PHRASES: u32 = 8 // in a stage
+const COLUMNS: u32 = 24 // in a phrase
+const ROWS: u32 = 5
+const BEAT: u32 = 6 // ticks in a column
+const STAGE_COLUMNS: u32 = 192
+const FINISH: u32 = 39168
+
+const HOP: i32 = 60 // what is left of a leap when the button comes up
+const HOP_TICKS: u32 = 4 // even the shortest tap rises this long
+const FALL: i32 = 22 // fall speed while gliding
+const GLIDE: u32 = 45 // ticks of gliding in one flight
+const EARLY: u32 = 8 // a press this long before landing still counts
+const BOUNCE: i32 = 150
+const DASH: u32 = 18
+const DASH_SPEED: u32 = 6
+const TAILS: u32 = 9
+const PINNED: u32 = 6 // ticks the world stops on a hit
+
 // Events for the host. The table in site/public/arcade.mjs gives each one a sound.
 const JUMP: u32 = 1 // level 1 in midair
-const WISP: u32 = 2 // level rises through each arc of five
+const WISP: u32 = 2 // level counts up to the next tail
 const HIT: u32 = 3
+const SPRING: u32 = 4 // level is the length of the chain
+const BLAZE: u32 = 5
+const BURN: u32 = 6 // level is the length of the chain
+const TAIL: u32 = 7 // level is the number of tails - 2
+const FIZZLE: u32 = 8
+const GATE: u32 = 9
 
-fn hedge(i: u32) -> i32 {
-    let gaps: [i32; 18] = [660, 1420, 2100, 2960, 3480, 4030, 4900, 5600, 6270,
-        7170, 7740, 8430, 9170, 9790, 10380, 11230, 11800, 12560]
-    gaps[i.to_u64()]
+// What a map can hold.
+const THORN: u32 = 94 // ^
+const VINE: u32 = 118 // v hangs from the sky down to its row
+const LANTERN: u32 = 76 // L
+const CROW: u32 = 99 // c
+const SPARK: u32 = 111 // o
+const FLAME: u32 = 42 // * a whole tail
+
+/// Heights and vertical speed are in tenths of a pixel, measured from the paws.
+@derive(Copy, Eq)
+struct Fox {
+    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, rising: bool = false, air: u32 = 0,
+    glide: u32 = GLIDE, early: rend.buttons.Early = rend.buttons.Early {}, dash: u32 = 0,
+    tails: u32 = 2, sparks: u32 = 0, chain: u32 = 0, gone: [u32; 2] = [0; 2], gain: u32 = 0,
+    launch: u32 = 0, fizzle: u32 = 0, pinned: u32 = 0, plan: Plan = Plan {}
 }
-fn pace(distance: u32) -> i32 { 6 + distance.to_i32() / 4100 }
-fn rise(i: u32) -> i32 {
-    let heights: [i32; 5] = [46, 126, 173, 126, 46]
-    heights[i.to_u64()]
+
+/// Wisps for the next tail. The first ones come quickly, a full fan takes most of a run.
+fn price(tails: u32) -> u32 { 6 + tails * 2 }
+
+/// What the bot means to do: wait, then hold one button.
+@derive(Copy, Eq)
+struct Plan { wait: u32 = 0, hold: u32 = 0, dash: bool = false }
+
+// The course. Distance is in pixels. Each stage is faster than the last.
+fn pace(stage: u32) -> u32 { 7 + stage }
+fn opening(stage: u32) -> u32 { STAGE_COLUMNS * BEAT * (7 * stage + stage * (stage - std.num.min(stage, 1)) / 2) }
+fn stage(distance: u32) -> u32 {
+    if distance >= opening(3) { 3 } else if distance >= opening(2) { 2 } else if distance >= opening(1) { 1 } else { 0 }
 }
-fn wispX(gap: i32, j: u32) -> i32 { gap + (j.to_i32() - 2) * 80 }
-fn Fox.took(g: Fox, i: u32, j: u32) -> bool {
-    g.gathered[(i / 6).to_u64()] & (1 << ((i % 6) * 5 + j)) != 0
+fn column(distance: u32) -> u32 {
+    let s = stage(distance)
+    std.num.min(s * STAGE_COLUMNS + (distance - opening(s)) / (BEAT * pace(s)), STAGES * STAGE_COLUMNS - 1)
 }
-fn Fox.jump(mut g: Fox, setting: u32) {
-    if g.jumps == 2 { return }
-    g.velocity = 130 + setting.to_i32() * 12
-    if g.jumps == 1 { g.velocity = g.velocity * 4 / 5 }
+/// The middle of a column.
+fn place(col: u32) -> i32 {
+    let s = col / STAGE_COLUMNS
+    (opening(s) + (col % STAGE_COLUMNS) * BEAT * pace(s) + BEAT * pace(s) / 2).to_i32()
+}
+fn level(row: u32) -> i32 { 30 + 60 * row.to_i32() }
+
+/// Every stage opens with its lessons. The rest is dealt from eight phrases, without repeats.
+fn phrase(seed: u32, index: u32) -> u32 {
+    let s = index / PHRASES
+    let slot = index % PHRASES
+    let lessons: u32 = if s == 0 { 4 } else { 2 }
+    if slot < lessons { return if s == 0 { slot } else { 2 + s * 2 + slot } }
+    10 + s * 8 + rend.deal(seed, s * 8 + slot - lessons, 8)
+}
+/// One character of a phrase. Row 0 is the ground.
+fn cell(id: u32, col: u32, row: u32) -> u32 {
+    COURSE[(id * 5 + 4 - row).to_u64()].byte((col % COLUMNS).to_u64()).to_u32()
+}
+
+// What was taken or burned is one bit in a window of twelve columns around the fox.
+fn window(distance: u32) -> u32 { let col = column(distance); col - std.num.min(col, 7) }
+fn Fox.took(g: Fox, distance: u32, col: u32, row: u32) -> bool {
+    let from = window(distance)
+    let slot = col % 12 * 5 + row
+    col >= from && col < from + 12 && g.gone[(slot / 30).to_u64()] & (1 << (slot % 30)) != 0
+}
+fn Fox.take(mut g: Fox, col: u32, row: u32) {
+    let slot = col % 12 * 5 + row
+    g.gone[(slot / 30).to_u64()] |= 1 << (slot % 30)
+}
+fn Fox.scroll(mut g: Fox, from: u32, to: u32) {
+    for col in from..to {
+        for row in 0..ROWS {
+            let slot = col % 12 * 5 + row
+            g.gone[(slot / 30).to_u64()] &= 0xffffffff ^ (1 << (slot % 30))
+        }
+    }
+}
+
+fn Fox.leap(mut g: Fox, setting: u32) {
+    let full = 130 + setting.to_i32() * 12
+    g.velocity = if g.jumps == 0 { full } else { full * 4 / 5 }
     g.jumps += 1
+    g.rising = true
+    g.air = 0
+    g.dash = 0
     g.launch = 15
+}
+/// Off a lantern or a crow. The midair jump and the glide come back.
+fn Fox.spring(mut g: Fox) {
+    g.velocity = BOUNCE
+    g.jumps = 1
+    g.rising = false
+    g.glide = GLIDE
+    g.launch = 15
+}
+fn jump(mut a: cabinet.Round<Fox>) {
+    a.events.emit(JUMP, a.game.jumps)
+    a.game.leap(a.setting)
+}
+fn score(mut a: cabinet.Round<Fox>, points: u32) {
+    a.points += points
+    a.game.gain = std.num.min(9999, if a.flash > 0 { a.game.gain + points } else { points })
+    a.flash = 30
+}
+/// Bounces and burns. Each is worth more than the one before, until the fox stands on the ground.
+fn trick(mut a: cabinet.Round<Fox>, event: u32) {
+    a.game.chain = std.num.min(a.game.chain + 1, 20)
+    a.events.emit(event, a.game.chain - 1)
+    score(mut a, a.game.chain * a.game.tails)
+}
+fn grow(mut a: cabinet.Round<Fox>) {
+    if a.game.tails < TAILS {
+        a.game.tails += 1
+        a.events.emit(TAIL, a.game.tails - 2)
+    }
+}
+fn wound(mut a: cabinet.Round<Fox>) {
+    if a.hurt > 0 { return }
+    a.hearts -= 1
+    a.hurt = 60
+    a.events.emit(HIT)
+    a.game.tails = std.num.max(1, a.game.tails - std.num.min(a.game.tails, 2))
+    a.game.chain = 0
+    a.game.velocity = 95
+    a.game.jumps = 1
+    a.game.rising = false
+    a.game.pinned = PINNED
+}
+
+/// Everything the fox can touch in one cell.
+fn touch(mut a: cabinet.Round<Fox>, col: u32, row: u32, kind: u32, ahead: i32) {
+    let g = a.game
+    let half = pace(stage(a.distance)).to_i32() * 3
+    let paws = g.height / 10
+    let body = paws + 30
+    let y = level(row)
+    let blazing = g.dash > 0
+    if kind == SPARK || kind == FLAME {
+        let reach = if blazing { 66 } else { 42 }
+        if cabinet.abs(ahead + 6) > reach || cabinet.abs(body - y) > reach { return }
+        a.game.take(col, row)
+        if kind == FLAME {
+            grow(mut a)
+            score(mut a, 5 * a.game.tails)
+        } else {
+            a.events.emit(WISP, a.game.sparks * 8 / price(g.tails))
+            score(mut a, g.tails)
+            a.game.sparks += 1
+            if a.game.sparks >= price(g.tails) {
+                a.game.sparks = 0
+                grow(mut a)
+            }
+        }
+    } else if kind == LANTERN {
+        if cabinet.abs(ahead + 10) > half + 28 || g.velocity >= 0 || blazing { return }
+        if paws < y - 16 || paws > y + 30 { return }
+        a.game.take(col, row)
+        a.game.spring()
+        trick(mut a, SPRING)
+    } else {
+        // Crows fly to meet the fox. Brambles stand still.
+        let gap = if kind == CROW { ahead * 4 / 3 } else { ahead }
+        let near = if kind == CROW { 46 } else { half + 20 }
+        if cabinet.abs(gap + 10) > near { return }
+        let high = if kind == THORN { paws > 38 } else if kind == VINE { body + 18 < y - 24 }
+            else { cabinet.abs(body - y) > 42 }
+        if high { return }
+        if blazing {
+            a.game.take(col, row)
+            trick(mut a, BURN)
+        } else if kind == CROW && g.velocity < 0 && paws > y - 14 {
+            a.game.take(col, row)
+            a.game.spring()
+            trick(mut a, SPRING)
+        } else { wound(mut a) }
+    }
 }
 
 @export("rend_frame")
@@ -49,65 +223,431 @@ impl cabinet.Cartridge for Fox {
     fn start(seed: u32) -> Self { Fox {} }
     fn length() -> u32 { FINISH }
     fn restore(w: [u32]) -> Option<Self> {
-        if w[0] > 2950 || w[1] > 448 || w[2] > 2 || w[6] > 90 || w[7] > 15 || w[8] > HEDGES { return .None }
-        for word in w[3..6] { if word >= (1 << 30) { return .None } }
-        for word in w[9..] { if word != 0 { return .None } }
-        .Some(Fox { height: w[0].to_i32(), velocity: w[1].to_i32() - 256,
-            jumps: w[2], gathered: [w[3],w[4],w[5]], last: w[6], launch: w[7], scar: w[8] })
+        if w[0] > 2950 || w[1] > 1023 || w[2] > 2 || w[3] > 1 || w[4] > HOP_TICKS || w[5] > GLIDE { return .None }
+        if w[6] > EARLY || w[7] > DASH || w[8] == 0 || w[8] > TAILS || w[9] >= price(TAILS) || w[10] > 20 { return .None }
+        if w[11] >= (1 << 30) || w[12] >= (1 << 30) || w[13] > 9999 { return .None }
+        let launch = w[14] & 255
+        let fizzle = w[14] >> 8 & 255
+        let pinned = w[14] >> 16
+        if launch > 15 || fizzle > 30 || pinned > PINNED { return .None }
+        if w[15] >= (1 << 17) { return .None }
+        .Some(Fox {
+            height: w[0].to_i32(), velocity: w[1].to_i32() - 512, jumps: w[2], rising: w[3] == 1, air: w[4],
+            glide: w[5], early: rend.buttons.Early { left: w[6] }, dash: w[7], tails: w[8], sparks: w[9],
+            chain: w[10], gone: [w[11], w[12]], gain: w[13], launch, fizzle, pinned,
+            plan: Plan { wait: w[15] & 255, hold: w[15] >> 8 & 255, dash: w[15] >> 16 == 1 }
+        })
     }
     fn save(g: Self) -> [u32; 16] {
-        [g.height.to_u32(), (g.velocity + 256).to_u32(), g.jumps,
-            g.gathered[0],g.gathered[1],g.gathered[2],g.last,g.launch,g.scar, 0,0,0,0,0,0,0]
-    }
-    fn pilot(mut a: cabinet.Round<Self>) -> u32 {
-        if a.game.jumps > 0 || a.held != 0 { return 0 }
-        for i in 0..HEDGES {
-            let delta = hedge(i) - a.distance.to_i32()
-            if delta > 0 && delta <= pace(a.distance) * 22 { return rend.buttons.ACTION }
-        }
-        0
+        [
+            g.height.to_u32(), (g.velocity + 512).to_u32(), g.jumps, if g.rising { 1 } else { 0 }, g.air, g.glide,
+            g.early.left, g.dash, g.tails, g.sparks, g.chain, g.gone[0], g.gone[1], g.gain,
+            g.launch | g.fizzle << 8 | g.pinned << 16,
+            g.plan.wait | g.plan.hold << 8 | (if g.plan.dash { 1 } else { 0 }) << 16,
+        ]
     }
     fn input(mut a: cabinet.Round<Self>, was: u32) {
-        if rend.buttons.pressed(a.held, was) & rend.buttons.ACTION == 0 { return }
-        let jumps = a.game.jumps
-        a.game.jump(a.setting)
-        if a.game.jumps > jumps { a.events.emit(JUMP, jumps) }
+        let down = rend.buttons.pressed(a.held, was)
+        if down & rend.buttons.ACTION != 0 {
+            let g = a.game
+            // Just above the ground a press means the next leap, not a wasted one in midair.
+            let landing = g.velocity < 0 && g.dash == 0 && g.height + g.velocity * EARLY.to_i32() <= 0
+            // The same goes for a press before the fox has left the ground.
+            let leaving = g.height == 0 && g.velocity > 0
+            if g.height > 0 && landing || leaving || g.jumps == 2 { a.game.early.ask(EARLY) } else { jump(mut a) }
+        }
+        if down & rend.buttons.ALTERNATE != 0 && a.game.dash == 0 {
+            if a.game.tails < 2 {
+                a.game.fizzle = 30
+                a.events.emit(FIZZLE)
+            } else {
+                a.game.tails -= 1
+                a.game.dash = DASH
+                a.game.velocity = 0
+                a.game.rising = false
+                a.events.emit(BLAZE)
+            }
+        }
     }
     fn update(mut a: cabinet.Round<Self>) {
         let g = a.game
-        let speed = pace(a.distance)
         if g.launch > 0 { g.launch -= 1 }
-        a.distance += speed.to_u32()
-        g.height += g.velocity
-        g.velocity -= GRAVITY
-        if g.height > 2950 { g.height = 2950; g.velocity = 0 }
-        if g.height <= 0 { g.height = 0; g.velocity = 0; g.jumps = 0 }
-        for i in 0..HEDGES {
-            let gap = hedge(i) - a.distance.to_i32()
-            if cabinet.abs(gap) > 245 { continue }
-            if cabinet.abs(gap) < 72 && g.height < 440 && a.hurt == 0 && g.scar != i + 1 {
-                a.hearts -= 1
-                a.events.emit(HIT)
-                g.scar = i + 1
-                a.hurt = 55
-                g.velocity = 82
-                g.jumps = 1
+        if g.fizzle > 0 { g.fizzle -= 1 }
+        if g.pinned > 0 {
+            g.pinned -= 1
+            a.game = g
+            return
+        }
+        let s = stage(a.distance)
+        let from = window(a.distance)
+        a.distance += pace(s) + if g.dash > 0 { DASH_SPEED } else { 0 }
+        g.scroll(from + 12, window(a.distance) + 12)
+        if g.dash > 0 {
+            g.dash -= 1
+            if g.dash == 0 && g.height == 0 { g.chain = 0 }
+        } else if g.height > 0 || g.velocity > 0 {
+            let holding = a.held & rend.buttons.ACTION != 0
+            g.height += g.velocity
+            g.velocity -= GRAVITY
+            g.air = std.num.min(g.air + 1, HOP_TICKS)
+            if g.rising && !holding && g.air == HOP_TICKS {
+                g.velocity = std.num.min(g.velocity, HOP)
+                g.rising = false
             }
-            for j in 0..5 {
-                let slot = j.to_u32()
-                if g.took(i,slot) { continue }
-                let dx = cabinet.abs(wispX(gap,slot))
-                let dy = cabinet.abs(g.height / 10 + 27 - rise(slot))
-                if dx < 43 && dy < 44 {
-                    g.gathered[(i / 6).to_u64()] |= 1 << ((i % 6) * 5 + slot)
-                    a.points += 1
-                    a.events.emit(WISP, a.points % 5)
-                    a.flash = 16
-                    g.last = 1 + i * 5 + slot
-                }
+            if holding && g.velocity < 0 - FALL && g.glide > 0 {
+                g.velocity = 0 - FALL
+                g.glide -= 1
+            }
+            if g.height > 2950 { g.height = 2950; g.velocity = std.num.min(g.velocity, 0) }
+            if g.height <= 0 {
+                g.height = 0
+                g.velocity = 0
+                g.jumps = 0
+                g.rising = false
+                g.glide = GLIDE
+                // A press just before the ground bounces straight on, and the chain with it.
+                if g.early.left == 0 { g.chain = 0 }
             }
         }
         a.game = g
+        if g.height == 0 && a.game.early.take(true) { jump(mut a) }
+        a.game.early.tick()
+        let here = column(a.distance)
+        let first = here - std.num.min(here, 2)
+        let last = std.num.min(here + 4, STAGES * STAGE_COLUMNS)
+        let index = first / COLUMNS
+        let id = phrase(a.seed, index)
+        for col in first..last {
+            if col / COLUMNS != index {
+                index = col / COLUMNS
+                id = phrase(a.seed, index)
+            }
+            let ahead = place(col) - a.distance.to_i32()
+            for row in 0..ROWS {
+                let kind = cell(id, col, row)
+                if kind == 46 || a.game.took(a.distance, col, row) { continue }
+                touch(mut a, col, row, kind, ahead)
+            }
+        }
+        if a.distance >= FINISH {
+            score(mut a, a.hearts * 50 + a.game.tails * 20)
+            a.events.emit(GATE, s)
+        }
+        else if stage(a.distance) != s {
+            a.hearts = std.num.min(3, a.hearts + 1)
+            a.events.emit(GATE, s)
+        }
+    }
+    fn pilot(mut a: cabinet.Round<Self>) -> u32 {
+        if a.tick % 3 == 0 { a.game.plan = think(a) }
+        a.game.plan.step()
     }
     fn draw(a: cabinet.Round<Self>, mut c: rend.Canvas) { woods(a, mut c) }
 }
+
+/// The buttons of the plan for this tick.
+fn Plan.step(mut p: Plan) -> u32 {
+    if p.wait > 0 {
+        p.wait -= 1
+        return 0
+    }
+    if p.hold == 0 { return 0 }
+    p.hold -= 1
+    if p.dash { rend.buttons.ALTERNATE } else { rend.buttons.ACTION }
+}
+/// Plays about a second ahead on a copy of the run. The copy obeys every rule above.
+fn imagine(now: cabinet.Round<Fox>, plan: Plan) -> i32 {
+    let a = now.clone()
+    let p = plan
+    a.game.plan = Plan {}
+    let points = a.points
+    for t in 0..66 {
+        let was = a.held
+        a.held = p.step()
+        if a.held != was { Fox.input(mut a, was) }
+        if a.hurt > 0 { a.hurt -= 1 }
+        if a.flash > 0 { a.flash -= 1 }
+        Fox.update(mut a)
+        // A hit it can put off is better than one right now. It may still find a way around it.
+        if a.hearts < now.hearts { return t.to_i32() - 1000 }
+        if a.distance >= FINISH { break }
+    }
+    (a.points - points).to_i32() + a.game.tails.to_i32() * 14 + a.game.sparks.to_i32()
+}
+/// Keeps the current plan unless another one is better.
+fn think(a: cabinet.Round<Fox>) -> Plan {
+    let best = a.game.plan
+    let most = imagine(a, best)
+    let waits: [u32; 6] = [0, 4, 8, 13, 19, 26]
+    let holds: [u32; 4] = [2, 14, 26, 80]
+    let soonest: u32 = if a.held != 0 { 1 } else { 0 }
+    for n in 0..28 {
+        let plan = if n == 27 { Plan {} }
+            else if n >= 24 { Plan { wait: std.num.max(soonest, waits[(n - 24) * 2]), hold: 2, dash: true } }
+            else { Plan { wait: std.num.max(soonest, waits[n / 4]), hold: holds[n % 4] } }
+        let value = imagine(a, plan)
+        if value > most {
+            best = plan
+            most = value
+        }
+    }
+    best
+}
+
+// Rows are 60 pixels apart, the ground at the bottom. ^ thorns, v vines, L lantern, c crow, o wisp,
+// * flame. Leave the first two and the last two columns free of danger, so any phrase can follow
+// any other.
+const COURSE: [str; 210] = [
+    // 0 hop
+    "........................",
+    "........................",
+    "........................",
+    "...............ooo..ooo.",
+    "..o.o.o.o.o.o...^....^..",
+    // 1 leap
+    "........................",
+    "........oooo............",
+    "......oo....oo..........",
+    ".....o........o....ooo..",
+    ".o.o.....^^^.....o..^...",
+    // 2 jump again in midair
+    "...........*............",
+    "..........o.o...........",
+    "........oo...oo.........",
+    ".......o.......o........",
+    "..o.o....^^^^^......o.o.",
+    // 3 dash
+    "........................",
+    "........................",
+    "........................",
+    "........................",
+    "..o.o..^o^o^o^o....o.o..",
+    // 4 lanterns
+    "........................",
+    ".....ooo....ooo.........",
+    "...oo...o..o...o........",
+    "........L.......o.......",
+    "......^^^^^^^......oo...",
+    // 5 glide
+    "......oo................",
+    ".....o..ooooo...........",
+    "...oo........oooo.......",
+    "..o..............oo.....",
+    ".......^^^^^^^^^^....o..",
+    // 6 crows
+    "........................",
+    "...........oo...........",
+    ".....ooo..o..o..........",
+    "....o...o.....o.........",
+    "..o......c......o...c...",
+    // 7 stay low
+    "........................",
+    ".......vvv.......vvv....",
+    "........................",
+    ".......ooo.......ooo....",
+    "..o.o...^...o.o...^...o.",
+    // 8 lantern stairs
+    "..............ooo.......",
+    "......ooo....L...oo.....",
+    "....oo...o.oo......o....",
+    ".........L..........o...",
+    ".......^^^^^^^^^^^......",
+    // 9 crow and thorn
+    "........................",
+    "......vvv...............",
+    "..............oooo......",
+    ".......o.....o....o.....",
+    ".o.....^....c....^^...o.",
+    // 10 two hops
+    "........................",
+    "........................",
+    "........................",
+    "...ooo.....ooo......ooo.",
+    "o...^...o...^....o...^..",
+    // 11 high flame
+    ".........*..............",
+    ".......oo.oo............",
+    ".....o......o....oooo...",
+    "....o........o..o....o..",
+    "........^^.........^^...",
+    // 12 long bed
+    "..........oo............",
+    ".......oo....oo.........",
+    ".....o..........o.......",
+    "....o............o......",
+    ".o......^^^^^^......o.o.",
+    // 13 drumming
+    "........................",
+    "........................",
+    "........................",
+    "..oo...oo...oo...oo.....",
+    "...^....^....^....^...o.",
+    // 14 over or between
+    "...........*............",
+    "..........o.o...........",
+    "........o.....o.........",
+    ".......o.......o........",
+    ".o.o...^..ooo..^...o.o..",
+    // 15 wisps in the thorns
+    "........................",
+    ".......ooooo............",
+    ".....o.......o..........",
+    "....o..........o........",
+    ".......^o^o^o.......ooo.",
+    // 16 hop then leap
+    "........................",
+    "............oooo........",
+    "..........o......o......",
+    "...ooo...o........o.....",
+    "....^.......^^^.......o.",
+    // 17 run and hop
+    "........................",
+    "........................",
+    "........................",
+    ".......ooo.......ooo....",
+    "..ooo...^..ooooo..^..oo.",
+    // 18 one lantern
+    "..........o*o...........",
+    ".....oo..o...o..........",
+    "....o..o......o.........",
+    "........L......o........",
+    ".....^^^^^^^^.......ooo.",
+    // 19 two lanterns
+    "........................",
+    "....ooo...ooo....ooo....",
+    "...o...o.o...o..o...o...",
+    "........L......L.....o..",
+    "......^^^^^^^^^^^^......",
+    // 20 low lantern bed
+    "........................",
+    "....o..o..o.............",
+    "...o.oo.oo.o...ooo......",
+    "......L..L..............",
+    "....^^^^^^^^....^^......",
+    // 21 glide to flame
+    ".....ooo................",
+    "....o...oooo*...........",
+    "...o........ooo.........",
+    "..o............oo.......",
+    ".......^^^^^^.....^..o..",
+    // 22 lantern or hop
+    "...........*............",
+    "........oo...oo.........",
+    ".......o.......o........",
+    "......L.ooo.ooo.........",
+    "..o......^...^.....o.o..",
+    // 23 thorn drum
+    "........................",
+    "........................",
+    "...oo....oo....oo.......",
+    "..o..o..o..o..o..o......",
+    "....^.....^.....^....oo.",
+    // 24 high road
+    "..........ooooo.........",
+    ".....oo..L.....ooo......",
+    "...oo..o..........o.....",
+    ".......L................",
+    ".....^^^^^^^^^^^^....oo.",
+    // 25 burn the road
+    "........................",
+    ".....ooooo..............",
+    "....o.....o....ooo......",
+    "...o.......o............",
+    "......^^^^^.....^...oo..",
+    // 26 crow flight
+    "........................",
+    "........................",
+    "....ooo....ooo....oo....",
+    "...o...o..o...o..o..o...",
+    "..o.....c......c......c.",
+    // 27 crow ladder
+    "............o*o.........",
+    "..........oo...o........",
+    "....ooo..c......o.......",
+    "...o...o.........o......",
+    "..o....c...........oo...",
+    // 28 under the vines
+    "........................",
+    "......vvvvvv............",
+    "................ooo.....",
+    "..............oo...o....",
+    "..ooo.oooooo....^^^...o.",
+    // 29 needle
+    "........................",
+    ".......vvv......vvv.....",
+    "........................",
+    ".......ooo......ooo.....",
+    "....o...^...o.o..^...oo.",
+    // 30 crow over thorns
+    "......oo................",
+    ".....o..o...ooo.........",
+    "....o....c.o...o........",
+    "...o............o.......",
+    "......^^^^^^^......oo...",
+    // 31 low crows
+    "........................",
+    "...............oooo.....",
+    ".....ooo......o....o....",
+    "....o...o....o......o...",
+    "..o...c...oo.....c......",
+    // 32 lantern crow
+    "............oo..........",
+    "....ooo...oo..oo........",
+    "...o...o.o......o.......",
+    "........L.....c..o......",
+    "......^^^^^^^^......oo..",
+    // 33 vine and bed
+    ".....vv.................",
+    "...........oooo.........",
+    "..........o....o........",
+    ".........o......o.......",
+    "..oooooo....^^^^....oo..",
+    // 34 three steps
+    "............ooo...*.....",
+    "......oo...L...ooL......",
+    "....oo..o.o.............",
+    ".......L..........o.....",
+    ".....^^^^^^^^^^^^^......",
+    // 35 needle drum
+    "........................",
+    ".....vv...vv...vv.......",
+    "........................",
+    ".....oo...oo...oo.......",
+    "..o...^....^....^....oo.",
+    // 36 crow road
+    "........................",
+    "....oo...ooo...oo.......",
+    "...o..o.o...o.o..o......",
+    ".......c.....c.....o....",
+    ".....^^^^^^^^^^^......o.",
+    // 37 vine gate
+    "........vvv.............",
+    "...oo..........*........",
+    "..o..o........o.o.......",
+    "......o.ooo..o...o......",
+    "...^.....^......^....oo.",
+    // 38 long glide
+    "......ooo...............",
+    "....oo...ooooo..........",
+    "...o..........oooo......",
+    "..o...............o.....",
+    ".......^^^^^^^^^^^...oo.",
+    // 39 fire road
+    "........................",
+    ".....ooooooo............",
+    "....o.......o...........",
+    "...o.........o....oo....",
+    "......^o^c^o^......^..o.",
+    // 40 lantern dive
+    ".........oo.............",
+    ".....oo..L.oo...........",
+    "...oo..o.....oo.........",
+    "...............L.ooo....",
+    "......^^^^^^^^^^^^....o.",
+    // 41 crow storm
+    "......ooo...ooo.........",
+    "....oo...o.o...o........",
+    "...........c....oo......",
+    ".......c.......c..o.....",
+    "..o..^.....^.......^..o.",
+]

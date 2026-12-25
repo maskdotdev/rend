@@ -50,7 +50,7 @@ for (const name of names) {
     }
     assert.equal(input[11], bot ? 2 : 1)
     assert.equal(input[12], bot ? 3 : 0)
-    if (bot) assert(name === "foxfire" ? input[10] === 90 : input[10] > 20000, "the bot scores")
+    if (bot) assert(name === "foxfire" ? input[10] === 4058 : input[10] > 20000, "the bot scores")
     assert.equal(frameHash(game.frame(checkpoint)), mark)
     input[6] = 99999
     assert.throws(() => game.step(input), /stale input/)
@@ -62,6 +62,15 @@ for (const name of names) {
     input[39] = 1
     assert.throws(() => game.step(input), /invalid checkpoint/)
   }
+  // Pressing everything over and over reaches what a careful bot never does, like a dash without fuel.
+  const mash = new Uint32Array(INPUT_WORDS)
+  for (let n = 0; n < 60; n++) {
+    mash.set([2, 4, 14, n % 2 ? 0 : ACTION | ALTERNATE, 0, 0, mash[9], 0])
+    const next = game.step(mash)
+    for (const { id } of readEvents(next)) heard.add(id)
+    mash.set(next.subarray(0, 32), 8)
+  }
+  if (name === "foxfire") assert.equal(heard.size, 9, "all of Foxfire's events happen")
   for (const id of heard) assert(games[name].cues[id], name + " event " + id + " has a sound")
   assert(heard.size >= 3)
   // Held buttons live in the checkpoint. A press takes over from the bot and a release does not.

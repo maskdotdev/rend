@@ -21,7 +21,7 @@ void main(){
         view+=vec3(.065,.108,.095)*fall*max(0.,sin(uv.x*554.+sin(uv.y*36.-uTime*6.)));
         float mist=sin(18.*uv.x+sin(33.*uv.y)+uTime*.35)*.4+.6;
         view+=vec3(.042,.073,.062)*mist*smoothstep(.44,.7,uv.y);
-        oColor=vec4(view*uMaterial.z,1.);
+        oColor=vec4(view*uMaterial.z*vColor.rgb,1.);
     } else if(vKind==1) {
         vec2 uv=vLocal;
         if(vEffect.y==.5){
@@ -32,7 +32,11 @@ void main(){
             float r=length(p);
             float limit=.52+.25*cos(5.*atan(p.y,p.x)+a);
             oColor=vec4(1.,.24,.035,(1.-smoothstep(limit-.09,limit,r))*.88);
-        } else oColor=sampleSprite(uv);
+        } else {
+            // Brambles that hang from the sky are the ones from the ground, upside down.
+            if(vEffect.y==.25) uv.y=1.-uv.y;
+            oColor=sampleSprite(uv);
+        }
     } else if(vKind==4 && vEffect.x>.99) oColor=lantern(vLocal);
     else oColor=shape(vLocal);
 }
