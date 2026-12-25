@@ -118,7 +118,6 @@ static void play(RiftTape *tape, const uint32_t *art, size_t art_words, Row *row
         for (uint32_t phase = 0; phase < PHASES; phase++) {
             if (rf_draw(world, WORDS, previous, WORDS, art, art_words, backdrop, FRAME,
                         128 * (phase + 1), pixels[phase], FRAME) != 1) refuse("rf_draw", i);
-            if (rf_swap(pixels[phase], FRAME) != 1) refuse("rf_swap", i);
         }
         row->wall_ns = nanoseconds(CLOCK_MONOTONIC) - start;
 

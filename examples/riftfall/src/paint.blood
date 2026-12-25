@@ -1,7 +1,7 @@
 namespace riftfall
 
 // Screen drawing for the fixed 960 by 540 frame. Shapes forward to rend. Art and text come from the
-// atlas, whose header is validated on load. Pixels are premultiplied 0xAABBGGRR, while callers
+// atlas, whose header is validated on load. Pixels use premultiplied display channels. Callers
 // always pass 0xRRGGBB. Nothing here allocates.
 
 priv const INK_WIDTH: i32 = 960
@@ -18,30 +18,41 @@ priv const INK_PAIR: u32 = 0x00ff00ff
 @derive(Copy)
 priv struct InkArt { at: u64 = 0, w: u32 = 0, h: u32 = 0, advance: i32 = 0 }
 
+// Use the byte order of the destination throughout the draw. Web's
+// ImageData is RGBA. The native player and CPU benchmark write BGRA.
+// The target is known when compiling. No per-pixel format flag is needed.
+@inline(always)
+fn uses_bgra() -> bool { !(std.os.target() is .Wasm) }
+
+@inline(always)
+priv fn display_rgb(rgb: u32) -> u32 {
+    if uses_bgra() { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) } else { rgb }
+}
+
 // Shapes
 
 fn dot(mut p: [u32], x: i32, y: i32, rgb: u32, alpha: u32) {
-    rend.dot(mut p, 960, x, y, rgb, alpha)
+    rend.dot(mut p, 960, x, y, display_rgb(rgb), alpha)
 }
 
 fn rect(mut p: [u32], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
-    rend.rect(mut p, 960, x, y, w, h, rgb, alpha)
+    rend.rect(mut p, 960, x, y, w, h, display_rgb(rgb), alpha)
 }
 
 fn line(mut p: [u32], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
-    rend.line(mut p, 960, x, y, x2, y2, rgb, alpha)
+    rend.line(mut p, 960, x, y, x2, y2, display_rgb(rgb), alpha)
 }
 
 fn halo(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
-    rend.halo(mut p, 960, x, y, radius, rgb, alpha)
+    rend.halo(mut p, 960, x, y, radius, display_rgb(rgb), alpha)
 }
 
 fn disc(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
-    rend.disc(mut p, 960, x, y, rx, ry, rgb, alpha)
+    rend.disc(mut p, 960, x, y, rx, ry, display_rgb(rgb), alpha)
 }
 
 fn hoop(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
-    rend.hoop(mut p, 960, x, y, rx, ry, rgb, alpha)
+    rend.hoop(mut p, 960, x, y, rx, ry, display_rgb(rgb), alpha)
 }
 
 fn orbit(angle: i32, radius: i32) -> (i32, i32) { rend.orbit(angle, radius) }
@@ -76,14 +87,16 @@ fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32,
 // are shared by all three blades.
 @inline
 priv fn fabric(ink: u32, kit: u32) -> u32 {
-    let r = ink & 255
+    if kit == 0 { return ink }
+    let original = display_rgb(ink)
+    let r = original & 255
     let g = (ink >> 8) & 255
-    let b = (ink >> 16) & 255
-    if r <= g + 15 || b <= g || kit == 0 { return ink }
+    let b = (original >> 16) & 255
+    if r <= g + 15 || b <= g { return ink }
     // Turquoise for Glassfang, royal purple for Hearthguard.
     let blue = r << 16
     let cloth = if kit == 1 { blue | ((r * 3 + b) / 4 << 8) | g } else { blue | (g << 8) | ((r + b) / 2) }
-    (ink & 0xff000000) | cloth
+    (ink & 0xff000000) | display_rgb(cloth)
 }
 
 fn cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
@@ -247,7 +260,7 @@ priv fn ink_mirror_row(src: [u32], mut dst: [u32], tint: u32) {
 
 /// Turns 0xRRGGBB into a premultiplied pixel.
 priv fn ink_premultiply(rgb: u32, alpha: u32) -> u32 {
-    let rb = ((rgb & 255) << 16) | ((rgb >> 16) & 255)
+    let rb = if uses_bgra() { rgb & INK_PAIR } else { ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
     let g = (rgb >> 8) & 255
     ink_scale(rb * alpha) | (ink_scale(g * alpha) << 8) | (alpha << 24)
 }

@@ -191,7 +191,6 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
     must("rf_screen", rf_screen(state, STATE_WORDS, previous, STATE_WORDS, art, art_words, wall, PIXELS,
                             alpha, journal, journal_words, pixels, PIXELS));
-    must("rf_swap", rf_swap(pixels, PIXELS)); // The Mac displays BGRA.
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
     // It may have been acquired during the draw or the wait above.

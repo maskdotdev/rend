@@ -46,6 +46,7 @@ pub fn prepare(mut a: [u32], mut scratch: [u32]) -> u32 {
     for i in 0..256u64 { scratch[i] = a[64 + i] }
     for i in 0..packed { scratch[256 + i] = a[first + i] }
     if !rend.unpack_tiles(scratch[256..256 + packed], scratch[0..256], mut a[first..cursor]) { return 0 }
+    if uses_bgra() { rend.swap_rb(mut a[first..cursor]) }
     for cue in 0..12u64 {
         let at = a[24 + cue * 2].to_u64()
         let n = a[25 + cue * 2]
@@ -71,9 +72,12 @@ pub fn wall(index: u32, a: [u32], mut bg: [u32]) -> u32 {
     let start = a[slot].to_u64()
     let end = start + a[slot + 1].to_u64()
     if start < DATA_START || end > a.len() { return 0 }
-    if rend.unpack_plate(a[start..end], 960, 540, mut bg) { 1 } else { 0 }
+    if !rend.unpack_plate(a[start..end], 960, 540, mut bg) { return 0 }
+    if uses_bgra() { rend.swap_rb(mut bg) }
+    1
 }
 
+// Offline comparisons ask Wasm for the same byte order as the native host.
 @export("rf_swap")
 pub fn swap(mut p: [u32]) -> u32 {
     if p.len() != FRAME { return 0 }
