@@ -1,0 +1,11 @@
+{
+  "name": "rend-art",
+  "private": true,
+  "type": "module",
+  "description": "Canvas and fonts for the Rend asset packer",
+  "devDependencies": {
+    "@fontsource/cinzel": "5.3.1",
+    "@fontsource/fira-sans": "5.3.1",
+    "@napi-rs/canvas": "0.1.100"
+  }
+}

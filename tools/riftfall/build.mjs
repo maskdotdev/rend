@@ -2,21 +2,22 @@
 // window system or JS code inside the simulation loop.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
   rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync } from "node:zlib"
 import { embed } from "../lib/embed.mjs"
 import { tapeHeader, tapeScript } from "../pixels/tape.mjs"
-import { assets } from "../../examples/riftfall/layout.mjs"
+import { artInputs, pack as packArt } from "../art/pack.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 export const out = join(root, ".rend/riftfall")
 const here = (...parts) => resolve(root, ...parts)
 const read = file => readFileSync(here(file))
 const source = file => read(file).toString("utf8")
-export const project = JSON.parse(source("examples/riftfall/export.json"))
+export const project = { ...JSON.parse(source("examples/riftfall/export.json")),
+  home: "examples/riftfall", audio: { count: 12, table: 24, rate: 22050 } }
 const mac = process.platform === "darwin"
 const compiler = process.env.CC || "cc"
 const warnings = ["-Wall", "-Wextra", "-Werror"]
@@ -88,14 +89,9 @@ export async function trials() {
 }
 
 export async function artwork() {
-  if (!existsSync(here("examples/fractara/node_modules/@napi-rs/canvas"))) {
-    run("npm", ["ci", "--prefix", "examples/fractara", "--no-fund", "--no-audit"])
-  }
-  const { pack, recordings } = await import("../../examples/riftfall/art.mjs")
-  const key = () => digest(["examples/fractara/package-lock.json", "examples/riftfall/art.mjs",
-    "examples/riftfall/layout.mjs", "tools/lib/rans.mjs", "tools/lib/plates.mjs", "tools/lib/tiles.mjs", "tools/lib/cue.mjs", ...list(assets, /\.(webp|mrl)$/), ...recordings])
+  const key = () => digest(artInputs(project))
   const dir = await cached("art", key, async dir => {
-    const { bytes, report } = await pack()
+    const { bytes, report } = await packArt(project)
     writeFileSync(join(dir, "game.rpk"), bytes)
     writeFileSync(join(dir, "sizes.json"), JSON.stringify(report, null, 2) + "\n")
   })
@@ -142,14 +138,15 @@ export async function web({ demo = false, tape = null, rematch = false } = {}) {
 }
 
 const host = "platform/native/macos"
+const icon = join(project.home, "assets/icon.icns")
 export async function native({ qa = false } = {}) {
   if (!mac || process.arch !== "arm64") throw Error("Riftfall native requires macOS 15 on Apple silicon. Try ./rend riftfall web.")
   const [lib, art] = await Promise.all([library(), artwork()])
   const name = qa ? "Riftfall Test.app" : "Fractara Riftfall.app"
   const format = tapeHeader(project)
-  const key = () => digest([...list(host, /^(rift.*|pixel_tape)\.(m|h|plist)$/), "tools/riftfall/lantern.mjs",
+  const key = () => digest([...list(host, /^(rift.*|pixel_tape)\.(m|h|plist)$/), icon,
     ...(qa ? ["tests/riftfall/rift_qa.h"] : [])], lib + art + format)
-  const dir = await cached(qa ? "qa" : "mac", key, async dir => {
+  const dir = await cached(qa ? "qa" : "mac", key, dir => {
     const bundle = join(dir, name)
     const contents = join(bundle, "Contents"), resources = join(contents, "Resources")
     const exe = join(contents, "MacOS/Riftfall")
@@ -158,8 +155,7 @@ export async function native({ qa = false } = {}) {
     writeFileSync(join(contents, "Info.plist"), read(join(host, "riftfall.plist")))
     writeFileSync(join(resources, "game.rpk"), read(art))
     writeFileSync(join(dir, "pixel_tape_format.h"), format)
-    const { lantern } = await import("./lantern.mjs")
-    writeFileSync(join(resources, "Lantern.icns"), await lantern())
+    copyFileSync(here(icon), join(resources, "Lantern.icns"))
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", ...warnings, ...platform, "-I", lib, "-I", dir,
       ...(qa ? ["-DRIFT_QA", "-I", "tests/riftfall"] : []),
       join(host, "riftfall.m"), join(host, "rift_devices.m"), join(lib, "riftfall.a"),

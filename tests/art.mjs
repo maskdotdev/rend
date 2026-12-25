@@ -1,0 +1,267 @@
+// Packs small throwaway games. Only the tests that draw need the canvas library.
+// Usage: node --test tests/art.mjs
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { delimiter, join } from "node:path"
+import { after, test } from "node:test"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { inflateSync } from "node:zlib"
+import { artInputs, pack } from "../tools/art/pack.mjs"
+import { packPlate } from "../tools/lib/plates.mjs"
+import { packTiles } from "../tools/lib/tiles.mjs"
+
+const root = fileURLToPath(new URL("../", import.meta.url))
+const canvas = existsSync(join(root, "tools/art/node_modules/@napi-rs/canvas"))
+const drawing = { skip: !canvas && "needs npm ci --prefix tools/art" }
+mkdirSync(join(root, ".rend"), { recursive: true })
+const scratch = mkdtempSync(join(root, ".rend/art-test-"))
+after(() => rmSync(scratch, { recursive: true, force: true }))
+
+let games = 0
+function game(recipe, files = {}, options = {}) {
+  const home = join(scratch, "game-" + ++games)
+  mkdirSync(join(home, "assets"), { recursive: true })
+  if (recipe !== undefined) {
+    writeFileSync(join(home, "assets/pack.json"), typeof recipe === "string" ? recipe : JSON.stringify(recipe))
+  }
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(home, "assets", name), bytes)
+  return { home, width: 320, height: 180, ...options }
+}
+
+const audio = (count, rate = 11025) => ({ audio: { count, table: 24, rate } })
+function wav(samples, rate = 11025) {
+  const bytes = Buffer.alloc(44 + samples.length * 2)
+  bytes.write("RIFF", 0)
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  bytes.write("WAVEfmt ", 8)
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20)
+  bytes.writeUInt16LE(1, 22)
+  bytes.writeUInt32LE(rate, 24)
+  bytes.writeUInt32LE(rate * 2, 28)
+  bytes.writeUInt16LE(2, 32)
+  bytes.writeUInt16LE(16, 34)
+  bytes.write("data", 36)
+  bytes.writeUInt32LE(samples.length * 2, 40)
+  samples.forEach((x, i) => bytes.writeInt16LE(x, 44 + i * 2))
+  return bytes
+}
+const tone = n => Array.from({ length: n }, (_, i) => Math.round(9000 * Math.sin(i / 9)))
+
+function open(bytes) {
+  const raw = inflateSync(bytes.subarray(4))
+  assert.equal(raw.length, bytes.readUInt32LE(0))
+  const words = new Uint32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.length))
+  assert.deepEqual([...words.subarray(0, 4)], [0x31544652, words.length, 6, 0])
+  return { raw, words }
+}
+
+// A copy without node_modules shows when a pack reaches for npm.
+const bare = join(scratch, "bare")
+for (const dir of ["tools/art", "tools/lib"]) {
+  cpSync(join(root, dir), join(bare, dir), { recursive: true, filter: path => !path.includes("node_modules") })
+}
+mkdirSync(join(bare, "bin"))
+writeFileSync(join(bare, "bin/npm"), `#!/bin/sh\necho "$@" >> "${bare}/npm.log"\nexit 1\n`, { mode: 0o755 })
+function packBare(project) {
+  rmSync(join(bare, "npm.log"), { force: true })
+  const script = `const { pack } = await import(process.argv[1])
+    process.stdout.write((await pack(JSON.parse(process.argv[2]))).bytes)`
+  const run = () => execFileSync(process.execPath, ["--input-type=module", "-e", script,
+    pathToFileURL(join(bare, "tools/art/pack.mjs")).href, JSON.stringify(project)],
+  { env: { ...process.env, PATH: join(bare, "bin") + delimiter + process.env.PATH }, stdio: ["ignore", "pipe", "pipe"] })
+  const log = () => existsSync(join(bare, "npm.log")) ? readFileSync(join(bare, "npm.log"), "utf8").trim() : ""
+  return { run, log }
+}
+
+test("a game with only sounds packs without installing anything", async () => {
+  const quiet = tone(400), sharp = Array.from({ length: 400 }, (_, i) => i % 100 === 99 ? 32767 : 0)
+  const project = game({ sounds: ["b.wav", "a.wav"] }, { "a.wav": wav(sharp), "b.wav": wav(quiet) }, audio(2))
+  const { run, log } = packBare(project)
+  const { raw, words } = open(run())
+  assert.equal(log(), "")
+  assert.deepEqual([...words.subarray(16, 19)], [64, 0, 0])
+  assert.deepEqual([...words.subarray(24, 29)], [64, 400, 264, 400, 0], "sounds keep the recipe's order")
+  assert.ok([5, 6, 7].includes(words[48]))
+  assert.equal(words[49], 0, "a sharp transient stays PCM")
+  assert.ok(raw.subarray(264 * 4).equals(wav(sharp).subarray(44)))
+})
+
+test("a game without packed assets still gets a valid block", async () => {
+  const missing = game({})
+  rmSync(join(missing.home, "assets"), { recursive: true })
+  for (const project of [game({}), missing, { ...game({}), audio: { count: 0 } }]) {
+    const { run, log } = packBare(project)
+    assert.equal(open(run()).words.length, 64)
+    assert.equal(log(), "")
+  }
+})
+
+test("drawing installs the locked packages, but only for a valid recipe", () => {
+  const sheet = { file: "a.png", width: 8, height: 8 }
+  const good = packBare(game({ sprites: [sheet] }, { "a.png": "" }))
+  assert.throws(good.run)
+  assert.equal(good.log(), "ci --prefix tools/art --no-fund --no-audit")
+  const bad = packBare(game({ sprites: [{ ...sheet, width: 0 }] }, { "a.png": "" }))
+  assert.throws(bad.run, /width must be a whole number/)
+  assert.equal(bad.log(), "")
+})
+
+test("inputs list the recipe, every asset once and the packer", () => {
+  const sheet = { file: "a.png", width: 8, height: 8 }
+  const { home, ...rest } = game({ sprites: [sheet, { ...sheet, scaled: [4, 4] }], sounds: ["s.wav"] },
+    { "a.png": "", "s.wav": "", "unused.png": "" }, audio(1))
+  const inputs = artInputs({ home, ...rest })
+  assert.deepEqual(inputs.filter(path => path.startsWith(home)),
+    ["pack.json", "a.png", "s.wav"].map(name => join(home, "assets", name)))
+  const tools = ["art/pack.mjs", "art/package.json", "art/package-lock.json",
+    "lib/cue.mjs", "lib/plates.mjs", "lib/rans.mjs", "lib/tiles.mjs"]
+  assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
+  // A path from the repository root names the same files.
+  assert.deepEqual(artInputs({ home: home.slice(root.length), ...rest }), inputs)
+})
+
+test("bad recipes and projects are refused by name", () => {
+  const sheet = { file: "a.png", width: 8, height: 8 }
+  const files = { "a.png": "", "s.wav": "", "p.mrl": "" }
+  const recipes = [
+    ["{", /pack\.json is not valid JSON/],
+    [[], /pack\.json must be an object/],
+    [{ sprite: [] }, /unknown field "sprite"/],
+    [{ sprites: {} }, /sprites must be a list/],
+    [{ sprites: ["a.png"] }, /sprites\[0\] must be an object/],
+    [{ sprites: [{ file: "a.png", width: 8 }] }, /sprites\[0\] needs "height"/],
+    [{ sprites: [sheet, { ...sheet, widht: 8 }] }, /sprites\[1\] has an unknown field "widht"/],
+    [{ sprites: [{ ...sheet, height: 1.5 }] }, /height must be a whole number/],
+    [{ sprites: [{ ...sheet, count: 0 }] }, /count must be a whole number/],
+    [{ sprites: [{ ...sheet, scaled: 4 }] }, /scaled must be \[width, height\]/],
+    [{ sprites: [{ ...sheet, scaled: [4, "4"] }] }, /scaled must be a whole number/],
+    [{ sprites: [{ ...sheet, smooth: "no" }] }, /smooth must be true or false/],
+    [{ sprites: [{ ...sheet, diamond: { frame: 0 } }] }, /diamond needs "radius"/],
+    [{ sprites: [{ ...sheet, file: "s.wav" }] }, /must be a \.webp or \.png file/],
+    [{ sprites: [{ ...sheet, file: "none.png" }] }, /sprites\[0\]\.file cannot be found/],
+    [{ fonts: [{ family: "papyrus", size: 12 }] }, /not a font in tools\/art\/package\.json: papyrus/],
+    [{ fonts: [{ family: "../canvas", size: 12 }] }, /not a font/],
+    [{ fonts: [{ family: "cinzel", size: 500 }] }, /size must be a whole number/],
+    [{ backdrops: ["a.png"] }, /backdrops\[0\] must be a \.mrl file/],
+    [{ backdrops: Array(7).fill("p.mrl") }, /has 7 entries. The limit is 6/],
+    [{ sounds: Array(13).fill("s.wav") }, /has 13 entries. The limit is 12/],
+    [{ sounds: ["s.wav"] }, /1 entries but project\.audio\.count is undefined/],
+  ]
+  for (const [recipe, message] of recipes) assert.throws(() => artInputs(game(recipe, files)), message, JSON.stringify(recipe))
+  assert.throws(() => artInputs(game(undefined)), /pack\.json is missing/)
+
+  const sounds = { sounds: ["s.wav"] }
+  for (const [options, message] of [
+    [audio(2), /1 entries but project\.audio\.count is 2/],
+    [{ audio: { count: 1, table: 20, rate: 22050 } }, /audio\.table must be 24/],
+    [{ audio: { count: 1, table: 24 } }, /audio\.rate must be/],
+    [{ width: 0 }, /project\.width/],
+    [{ height: 5000 }, /project\.height/],
+    [{ home: join(scratch, "nowhere") }, /project\.home cannot be found/],
+  ]) assert.throws(() => artInputs(game(sounds, files, options)), message)
+})
+
+test("assets cannot come from outside the assets folder", () => {
+  const outside = join(scratch, "outside")
+  mkdirSync(outside)
+  writeFileSync(join(outside, "s.wav"), wav(tone(10)))
+  const files = { "s.wav": wav(tone(10)) }
+  for (const name of ["../outside.wav", "sub/../../x.wav", "..\\x.wav", join(outside, "s.wav"), "", 7]) {
+    assert.throws(() => artInputs(game({ sounds: [name] }, files, audio(1))), /must stay inside assets|must be a file name/, String(name))
+  }
+  for (const [name, target] of [["link.wav", join(outside, "s.wav")], ["dir", outside]]) {
+    const project = game({ sounds: [name === "dir" ? "dir/s.wav" : name] }, files, audio(1))
+    symlinkSync(target, join(project.home, "assets", name))
+    assert.throws(() => artInputs(project), /must stay inside assets/, name)
+  }
+  const recipe = game(undefined)
+  writeFileSync(join(outside, "pack.json"), "{}")
+  symlinkSync(join(outside, "pack.json"), join(recipe.home, "assets/pack.json"))
+  assert.throws(() => artInputs(recipe), /must stay inside assets/)
+  const inside = game({ sounds: ["link.wav"] }, files, audio(1))
+  symlinkSync("s.wav", join(inside.home, "assets/link.wav"))
+  artInputs(inside)
+})
+
+test("damaged and oversized sounds and plates name their file", async () => {
+  await assert.rejects(pack(game({ sounds: ["s.wav"] }, { "s.wav": wav(tone(50), 22050) }, audio(1))),
+    /Cannot read .*s\.wav: Expected a plain mono 16-bit PCM WAV at 11025 Hz/)
+  await assert.rejects(pack(game({ sounds: ["s.wav"] }, { "s.wav": wav(tone(5000)) }, { width: 16, height: 16, ...audio(1) })),
+    /s\.wav is too long to unpack in the player's 16 × 16 scratch frame/)
+  await assert.rejects(pack(game({ backdrops: ["p.mrl"] }, { "p.mrl": "paint" })), /Cannot read .*p\.mrl/)
+})
+
+// Four 16 × 12 frames in two rows. The visible box grows with the frame
+// number, and the last frame is blank.
+function paint() {
+  const { createCanvas } = createRequire(join(root, "tools/art/package.json"))("@napi-rs/canvas")
+  const c = createCanvas(32, 24).getContext("2d")
+  const colors = [[255, 0, 0], [0, 255, 0], [0, 0, 255]]
+  colors.forEach((color, i) => {
+    c.fillStyle = `rgb(${color})`
+    c.fillRect(i % 2 * 16 + 4 - i, (i >> 1) * 12 + 2, 8 + 2 * i, 8)
+  })
+  return { png: c.canvas.toBuffer("image/png"), colors }
+}
+const solid = (width, height, [r, g, b], inside = () => true) => ({ width, height,
+  rgba: Uint8Array.from({ length: width * height * 4 }, (_, i) => {
+    const visible = inside((i >> 2) % width, Math.floor(i / 4 / width))
+    return [r / 17, g / 17, b / 17, visible ? 15 : 0][i & 3]
+  }) })
+
+test("a different game gets its own layout, sizes and pixels", drawing, async () => {
+  const { png, colors } = paint()
+  const sheet = { file: "a.png", width: 16, height: 12, count: 3 }
+  const project = game({ backdrops: ["sky.mrl"], fonts: [{ family: "fira-sans", size: 11 }],
+    sprites: [sheet, { ...sheet, count: 1, scaled: [32, 24] }, { ...sheet, diamond: { frame: 1, radius: 5 } }] }, { "a.png": png })
+  execFileSync(process.execPath, ["tools/art/plate.mjs", join(project.home, "assets/a.png"),
+    join(project.home, "assets/sky.mrl"), "--size", "320x180", "--quality", "60"], { cwd: root })
+  const { raw, words } = open((await pack(project)).bytes)
+
+  const plate = packPlate(inflateSync(readFileSync(join(project.home, "assets/sky.mrl"))), 320, 180)
+  const images = 7 + 95, first = 64 + 4 * images
+  assert.deepEqual([...words.subarray(4, 8)], [first, plate.length / 4, 0, 0])
+  assert.ok(raw.subarray(first * 4, first * 4 + plate.length).equals(plate))
+
+  const diamond = (x, y) => Math.abs(x - 4.5) + Math.abs(y - 3.5) <= 5
+  const plain = colors.map((color, i) => solid(8 + 2 * i, 8, color))
+  const expected = [...plain, solid(16, 16, colors[0]), plain[0], solid(10, 8, colors[1], diamond), plain[2]]
+  const sizes = Array.from({ length: 7 }, (_, i) => [...words.subarray(65 + 4 * i, 68 + 4 * i)])
+  assert.deepEqual(sizes, expected.map(tile => [tile.width, tile.height, 0]))
+
+  const [at, length, stored] = words.subarray(16, 19)
+  assert.equal(at, first + plate.length / 4)
+  assert.equal(words[64], at)
+  assert.ok(length <= stored)
+  const stream = packTiles(expected)
+  assert.ok(raw.subarray(at * 4, (at + length) * 4).equals(stream), "every texel matches the sheet")
+  // The first letter follows the sprites, and the letters end the block.
+  const letters = Array.from({ length: 95 }, (_, i) => words.subarray(64 + 4 * (7 + i), 68 + 4 * (7 + i)))
+  assert.equal(letters[0][0], at + stored)
+  for (const [i, [offset, w, h, advance]] of letters.entries()) {
+    assert.deepEqual([w, h], [advance + 4, 16])
+    assert.equal(offset + Math.ceil(w * h / 8), letters[i + 1]?.[0] ?? words.length)
+  }
+
+  // Smoothing filters even an unscaled frame, which leaves a faint edge.
+  const soft = open((await pack(game({ sprites: [{ ...sheet, smooth: true }] }, { "a.png": png }))).bytes)
+  assert.deepEqual([...soft.words.subarray(65, 67)], [10, 10])
+})
+
+test("sheets must fit their grid and the player", drawing, async () => {
+  const { png } = paint()
+  const sheet = { file: "a.png", width: 16, height: 12, count: 3 }
+  const refuse = (sprite, message, options) =>
+    assert.rejects(pack(game({ sprites: [{ ...sheet, ...sprite }] }, { "a.png": png }, options)), message)
+  await refuse({ width: 15 }, /do not divide the 32 × 24 sheet/)
+  await refuse({ count: 5 }, /count is 5 but the sheet has 4 frames/)
+  await refuse({ count: undefined }, /sprites\[0\] frame 3 is empty/)
+  await refuse({ diamond: { frame: 3, radius: 5 } }, /diamond\.frame must be below 3/)
+  await refuse({ scaled: [800, 600] }, /The limit is 256 × 256/)
+  await refuse({ scaled: [160, 120] }, /32 × 32 scratch frame holds 1024/, { width: 32, height: 32 })
+  await refuse({ count: 1 }, /Use more or larger sprites/)
+  await assert.rejects(pack(game({ sprites: [sheet] }, { "a.png": "not a picture" })), /Cannot read .*a\.png/)
+})
