@@ -1,0 +1,679 @@
+// The native Mac host for games that draw their own pixels: display, clock, input and storage. Blood owns
+// the game, its interface and every pixel. The compositor scales one fixed picture. Main thread only.
+// Define REND_QA for the developer build, which adds the hooks in pixel_qa.h.
+#import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h> // Virtual key constants only.
+#import <IOSurface/IOSurface.h>
+#import <QuartzCore/QuartzCore.h>
+#import <QuartzCore/CADisplayLink.h>
+#include <stdalign.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <zlib.h>
+#include "project.h" // Generated from the game's export.json.
+#include "game.h"    // Generated from its Blood exports.
+#include "pixel_devices.h"
+#include "pixel_tape.h"
+
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixels are little endian");
+
+enum {
+    WIDTH = REND_WIDTH, HEIGHT = REND_HEIGHT, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
+    WORDS = REND_WORDS, HISTORY = REND_HISTORY, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
+    SURFACES = 3, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
+    TICK_RATE = 60, WHOLE = 256,
+    FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
+};
+// What the game reports after every tick. The rest of its output is private.
+enum { FLAGS, KEYS, PROFILE, CUES, VISIBLE, ROUTE, HELD };
+enum { TAPS = 1, PACE };                    // rend.pacing keeps the clock and the presses no tick has seen.
+enum {
+    RECORD = 1 << 0, SAVE = 1 << 1, RELEASE = 1 << 2, DIRTY = 1 << 3, SMOOTH = 1 << 4, FAST = 1 << 5,
+    MUTED = 1 << 6, RESTART = 1 << 7, REMATCH = 1 << 8, DISPOSABLE = 1 << 9, CANCEL = 1 << 11, HOME = 1 << 12
+};
+enum { SEEDED, LIVE, DEMO, REPLAY };        // What a session may do, fixed when it opens.
+enum { PLAYER, SPECTATOR, RECORDING };      // Where the inputs of a tick come from.
+enum { MOUSE_ROUTE = 0, PAD_ROUTE = 2, MAC_HID = 1 };
+enum { TOGGLE_FULLSCREEN = 1, MOVE_WINDOW = 2 };
+
+@interface PixelWindow : NSWindow
+@end
+
+@interface Stage : NSView
+- (void)fit;
+@end
+
+@interface Host : NSObject <NSApplicationDelegate, NSWindowDelegate>
+@end
+
+static Host *host; // AppKit's delegate references are weak.
+static PixelWindow *window;
+static Stage *stage;
+static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
+static CADisplayLink *display_link;
+static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
+static unsigned surface_count, busy;
+static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
+
+static alignas(16) uint32_t run[WORDS], previous[WORDS], history[HISTORY ?: 1], wall[WALL ?: 1], out[OUTPUTS];
+static uint32_t flags; // Those of the last tick. Drawing has its own.
+static uint32_t route; // Names the screen the player is looking at, for hit testing.
+static uint32_t no_art, *art = &no_art, art_words; // Kept until exit, because audio reads it too.
+static uint32_t seed, profile;
+static bool demo, fullscreen, closed, dirty, watching, rematch;
+static NSString *const save_key = @REND_SAVE;
+static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps nothing.
+static PixelTape recording, replay;
+static uint32_t played;
+
+static const uint32_t key_masks[HARDWARE_KEYS] = REND_KEYS; // By position, so controls keep their shape on every layout.
+static uint32_t key_held[HARDWARE_KEYS]; // The game input each physical key is holding.
+static uint32_t pointer_x, pointer_y;
+static bool mouse_held;
+static uint32_t pad_down, pad_masks[PAD_BUTTONS];
+
+static CFTimeInterval last; // The refresh the game has reached, or 0 while its clock is stopped.
+static uint32_t pace[PACE];
+static uint32_t shown_alpha = WHOLE;
+
+#ifdef REND_QA
+#include "pixel_qa.h"
+#else
+#define preferences NSUserDefaults.standardUserDefaults
+#endif
+
+static _Noreturn void die(NSString *why) {
+    closed = true; // An alert runs its own event loop. Keep the game out of it.
+    display_link.paused = YES;
+    NSLog(@"%s: %@", REND_NAME, why);
+#ifndef REND_QA
+    NSAlert *alert = [NSAlert new];
+    alert.alertStyle = NSAlertStyleCritical;
+    alert.messageText = @"The game has to close.";
+    alert.informativeText = why;
+    [alert runModal];
+#endif
+    exit(1);
+}
+
+static void must(const char *entry, uint32_t status) {
+    if (status != 1) die([NSString stringWithFormat:@"%s returned %u", entry, status]);
+}
+
+#define SESSION run, WORDS, history, HISTORY, previous, WORDS, out, OUTPUTS
+
+// Screen
+
+static IOSurfaceRef create_surface(void) {
+    NSDictionary *layout = @{
+        (__bridge NSString *)kIOSurfaceWidth: @(WIDTH),
+        (__bridge NSString *)kIOSurfaceHeight: @(HEIGHT),
+        (__bridge NSString *)kIOSurfaceBytesPerElement: @4,
+        (__bridge NSString *)kIOSurfaceBytesPerRow: @(PITCH),
+        (__bridge NSString *)kIOSurfacePixelFormat: @((uint32_t)'BGRA'),
+    };
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)layout);
+    if (!surface || IOSurfaceGetBytesPerRow(surface) != PITCH) die(@"could not create a surface");
+    // A wide display would oversaturate untagged colors.
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CFPropertyListRef tag = space ? CGColorSpaceCopyPropertyList(space) : NULL;
+    if (tag) {
+        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, tag);
+        CFRelease(tag);
+    }
+    if (space) CGColorSpaceRelease(space);
+    return surface;
+}
+
+// Surfaces the compositor still holds stay in the pool, so a quick return never costs a fourth.
+static void trim_surfaces(void) {
+    unsigned kept = MIN(surface_count, 1u);
+    for (unsigned i = kept; i < surface_count; i++) {
+        if (IOSurfaceIsInUse(surfaces[i])) surfaces[kept++] = surfaces[i];
+        else CFRelease(surfaces[i]);
+    }
+    surface_count = kept;
+    saw_second_in_use = kept > 1;
+    busy = 0;
+}
+
+// Never write the front. A newly queued picture may appear free until the compositor acquires it,
+// so the one just behind the front needs an observed release.
+static unsigned next_surface(void) {
+    if (surface_count >= 2) {
+        if (IOSurfaceIsInUse(surfaces[1])) saw_second_in_use = true;
+        else if (saw_second_in_use || IOSurfaceIsInUse(surfaces[0])) return 1;
+    }
+    for (unsigned i = 2; i < surface_count; i++) {
+        if (!IOSurfaceIsInUse(surfaces[i])) return i;
+    }
+    return surface_count;
+}
+
+// During a live resize AppKit commits the picture along with the window.
+static void commit_picture(void) {
+    if (!stage.inLiveResize) [CATransaction flush];
+}
+
+// The compositor can hold every surface until it gets the picture again. Setting the same contents may
+// not count as a change. Both assignments share a transaction, so the screen never goes blank.
+static void resubmit(void) {
+    id current = picture.contents;
+    picture.contents = nil;
+    picture.contents = current;
+    commit_picture();
+}
+
+// Returns false while every surface is in use. The last picture stays up, so try again next refresh.
+static bool present(uint32_t alpha, CFTimeInterval target) {
+    bool front_in_use = surface_count && IOSurfaceIsInUse(surfaces[0]);
+    unsigned index = next_surface();
+    // Give the compositor a bounded chance to return a surface before skipping.
+    const CFTimeInterval until = MIN(target + 0.001, CACurrentMediaTime() + 0.0045);
+    while (index == SURFACES && !stage.inLiveResize && CACurrentMediaTime() < until) {
+        usleep(100);
+        index = next_surface();
+    }
+    if (index == SURFACES) {
+        if (++busy % RESUBMIT_INTERVAL == FIRST_RESUBMIT) resubmit();
+        return false;
+    }
+    busy = 0;
+
+    IOSurfaceRef surface = index < surface_count ? surfaces[index] : create_surface();
+    if (index == surface_count) surface_count++;
+    if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
+    uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
+    must("rend_draw", rend_draw(run, WORDS, history, HISTORY, previous, WORDS, art, art_words, wall, WALL,
+                                alpha, pixels, PIXELS, out, OUTPUTS));
+    if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
+
+    // It may have been acquired during the draw or the wait above.
+    if (index && !front_in_use) front_in_use = IOSurfaceIsInUse(surfaces[0]);
+    memmove(surfaces + 1, surfaces, index * sizeof *surfaces);
+    surfaces[0] = surface;
+    saw_second_in_use = front_in_use;
+    picture.contents = (__bridge id)surface;
+    commit_picture();
+    shown_alpha = alpha;
+    route = out[ROUTE];
+    dirty = false;
+    return true;
+}
+
+// Only action asks for the display's full rate. The simulation always runs at 60 Hz.
+static void set_pace(void) {
+    const float most = MAX((window.screen ?: NSScreen.mainScreen).maximumFramesPerSecond, TICK_RATE);
+    const float rate = flags & FAST ? most : TICK_RATE;
+    display_link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+}
+
+// A plain borderless cover. It keeps the window in its own space and leaves Escape to the game.
+static void toggle_fullscreen(void) {
+    static NSRect windowed;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    if (closed || !screen || window.miniaturized) return;
+    fullscreen = !fullscreen;
+    if (fullscreen) windowed = window.frame;
+    NSApp.presentationOptions = fullscreen
+        ? NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar
+        : NSApplicationPresentationDefault;
+    window.hasShadow = !fullscreen;
+    [window setFrame:fullscreen ? screen.frame : windowed display:YES];
+}
+
+// Game
+
+static void release_inputs(bool leaving) {
+    memset(key_held, 0, sizeof key_held);
+    mouse_held = false;
+    pad_down = 0;
+    rend_cancel(REND_BLUR, leaving, pace, PACE);
+}
+
+static void reset_game(void) {
+    const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
+    const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
+    must("rend_open", rend_open(seed, profile, version, access, SESSION));
+    tape_start(&recording, seed, rend_profile(run, WORDS));
+    recording.version = version;
+    flags = out[FLAGS];
+    release_inputs(false);
+    set_pace();
+    dirty = true;
+}
+
+static void take_over(bool home) {
+    if (watching) tape_clear(&replay);
+    demo = watching = false;
+    release_inputs(false);
+    if (home) {
+        profile = 0;
+        reset_game();
+    }
+}
+
+// Use a system file chooser only on request. The display link may keep
+// running during the panel, so snapshot this exact tape before showing it.
+static void save_replay(void) {
+    size_t n;
+    const uint32_t *bytes = tape_bytes(&recording, run, &n);
+    if (!bytes) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"No replay available";
+        alert.informativeText = recording.length >= TAPE_MAX_TICKS
+            ? @"This session exceeded the replay limit. Reopen the game to start another recording."
+            : @REND_TITLE " could not record all of this session.";
+        [alert runModal];
+        return;
+    }
+    NSData *snapshot = [NSData dataWithBytes:bytes length:n];
+    NSSavePanel *panel = NSSavePanel.savePanel;
+    panel.nameFieldStringValue = [NSString stringWithFormat:@REND_TITLE "-%u-%u." REND_TAPE_EXTENSION, seed, recording.length];
+    panel.title = @"Save a " REND_TITLE " replay";
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSError *error = nil;
+    if (![snapshot writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) [NSApp presentError:error];
+}
+
+static void lose_focus(void) { release_inputs(!demo && !watching && (flags & CANCEL)); }
+
+static void save_profile(void) {
+    if (!persistent || out[PROFILE] == profile) return;
+    profile = out[PROFILE];
+    [preferences setInteger:profile forKey:save_key];
+}
+
+// A held button keeps the meaning it was pressed with, even when that press changes the screen.
+static uint32_t pad_keys(void) {
+    static const uint32_t stick[] = {REND_LEFT, REND_RIGHT, REND_UP, REND_DOWN};
+    const uint32_t down = pixel_pad(), fresh = down & ~pad_down;
+    uint32_t keys = 0;
+    for (unsigned i = 0; i < PAD_BUTTONS; i++) {
+        if (fresh >> i & 1) pad_masks[i] = rend_route(route, PAD_ROUTE, i, MAC_HID);
+        if (down >> i & 1) keys |= pad_masks[i];
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        if (down >> (PAD_STICK + i) & 1) keys |= stick[i];
+    }
+    pad_down = down;
+    return keys;
+}
+
+static void tick(void) {
+#ifdef REND_QA
+    if (qa_finished || calls >= stop_at) { dirty = true; return; }
+    if (qa_controls) qa_events();
+#endif
+    const uint32_t before = flags;
+    uint32_t keys = 0, px = pointer_x, py = pointer_y, source = PLAYER;
+    if (watching) {
+        source = RECORDING;
+        if (!tape_next(&replay, &keys, &px, &py)) die(@"Unexpected end of the replay.");
+    } else if (demo) {
+        source = SPECTATOR;
+        px = py = 0;
+    } else {
+        for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];
+        if (mouse_held) keys |= REND_PRIMARY;
+        if (window.keyWindow) keys |= pad_keys();
+        keys = rend_keys(keys, out[HELD], REND_POINT, pace, PACE);
+    }
+#ifdef REND_QA
+    qa_input(&keys, &px, &py);
+#endif
+    must("rend_advance", rend_advance(keys, px, py, source, SESSION));
+    flags = out[FLAGS];
+    if (flags & RESTART) {
+        reset_game();
+        return;
+    }
+#ifdef REND_QA
+    qa_ticked(out[KEYS], px, py);
+#endif
+    if (flags & RECORD) tape_append(&recording, out[KEYS], px, py);
+    if (watching && ++played == replay.length) {
+        if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
+        take_over(false);
+    }
+    if (!rematch) {
+        if (flags & ~before & MUTED) pixel_audio_play(0);
+        if (out[CUES] && !(flags & MUTED)) pixel_audio_play(out[CUES]);
+    }
+    if (flags & SAVE) save_profile();
+    if (flags & RELEASE) mouse_held = false;
+    if ((flags ^ before) & FAST) set_pace();
+    if (flags & DIRTY) dirty = true;
+#ifdef REND_QA
+    if (calls == stop_at) dirty = true;
+#endif
+}
+
+static void refresh(CFTimeInterval now, CFTimeInterval target) {
+    if (closed) return;
+#ifdef REND_QA
+    const CFTimeInterval began = CACurrentMediaTime();
+#endif
+    // A transient ProMotion dip must never send the interpolated hero backwards.
+    static unsigned slow;
+    static bool smooth;
+    if (target - now < 0.0155) {
+        slow = 0;
+        smooth = true;
+    } else if (smooth && ++slow >= 4) {
+        smooth = false;
+    }
+    if (!last) { // Resume with one tick.
+        rend_start(pace, PACE);
+        last = now - 1.0 / TICK_RATE;
+    }
+    const uint32_t ticks = rend_take(now - last, !smooth, pace, PACE);
+    last = now;
+    for (uint32_t i = 0; i < ticks; i++) tick();
+
+    const uint32_t alpha = rend_blend(ticks, shown_alpha, smooth && (flags & SMOOTH), pace, PACE);
+    if (alpha != shown_alpha) dirty = true;
+    if (!dirty || !present(alpha, target)) return;
+#ifdef REND_QA
+    const double work = CACurrentMediaTime() - began;
+    qa_frame(surfaces[0], alpha, work, target);
+#endif
+}
+
+static void set_visible(bool visible) {
+    display_link.paused = !visible;
+    pixel_audio_set_paused(!visible);
+    last = 0;
+    if (visible) return;
+#ifdef REND_QA
+    qa_hidden();
+#endif
+    lose_focus();
+    trim_surfaces();
+}
+
+// Input
+
+@implementation Stage
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+
+- (void)fit {
+    NSSize size = [self convertSizeToBacking:self.bounds.size];
+    CGFloat scale = MIN(size.width / WIDTH, size.height / HEIGHT);
+    CGFloat w = MAX(1, round(WIDTH * scale)), h = MAX(1, round(HEIGHT * scale));
+    // Whole backing pixels, so the edges stay sharp.
+    picture.frame = [self convertRectFromBacking:NSMakeRect(floor((size.width - w) / 2),
+                                                            floor((size.height - h) / 2), w, h)];
+}
+- (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
+- (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
+
+// Follows the pointer. Returns false in the bars, where only a held button keeps aiming, at the edge.
+- (bool)point:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    NSRect area = picture.frame;
+    double x = floor((p.x - NSMinX(area)) * WIDTH / NSWidth(area));
+    double y = floor((NSMaxY(area) - p.y) * HEIGHT / NSHeight(area)); // AppKit starts at the bottom.
+    bool inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
+    const bool moved = x != pointer_x || y != pointer_y;
+    if (inside || mouse_held) {
+        pointer_x = (uint32_t)MIN(MAX(x, 0.0), WIDTH - 1.0);
+        pointer_y = (uint32_t)MIN(MAX(y, 0.0), HEIGHT - 1.0);
+    }
+    if (inside && (moved || event.type == NSEventTypeLeftMouseDown)) pace[TAPS] |= REND_POINT;
+    return inside;
+}
+
+// The click that activates the window never gets here, so it cannot act in the game.
+- (void)mouseDown:(NSEvent *)event {
+    if (demo || watching) {
+        take_over(false);
+        return;
+    }
+    const bool inside = [self point:event];
+    const uint32_t hit = inside ? rend_route(route, MOUSE_ROUTE, pointer_x, pointer_y) : 0;
+    if (hit == TOGGLE_FULLSCREEN) {
+        toggle_fullscreen();
+    } else if (!inside || hit == MOVE_WINDOW || (event.modifierFlags & NSEventModifierFlagShift)) {
+        // The bars, a strip the game leaves free and Shift move the window.
+        if (!fullscreen) [window performWindowDragWithEvent:event];
+    } else {
+        mouse_held = true;
+        pace[TAPS] |= REND_PRIMARY;
+    }
+}
+- (void)mouseUp:(NSEvent *)event { (void)event; mouse_held = false; }
+- (void)rightMouseDown:(NSEvent *)event { if ([self point:event]) pace[TAPS] |= REND_SECONDARY; }
+- (void)mouseMoved:(NSEvent *)event { [self point:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self point:event]; }
+- (void)rightMouseDragged:(NSEvent *)event { [self point:event]; }
+
+- (void)keyDown:(NSEvent *)event { // Never passed on, because an unhandled key beeps.
+    const unsigned short code = event.keyCode;
+    if (event.ARepeat || code >= HARDWARE_KEYS || (event.modifierFlags & NSEventModifierFlagCommand)) return;
+    const uint32_t mask = key_masks[code];
+    if (code == kVK_ANSI_V) { save_replay(); return; }
+    if (demo || watching) {
+        if (code == kVK_Escape || (mask && mask == REND_CONFIRM)) take_over(code == kVK_Escape);
+        return;
+    }
+    // On the title screen, Escape has nothing to leave except full screen.
+    if (code == kVK_ANSI_F || (code == kVK_Escape && fullscreen && (flags & HOME))) {
+        toggle_fullscreen();
+        return;
+    }
+    key_held[code] = mask;
+    pace[TAPS] |= mask;
+}
+- (void)keyUp:(NSEvent *)event {
+    if (event.keyCode < HARDWARE_KEYS) key_held[event.keyCode] = 0;
+}
+- (void)flagsChanged:(NSEvent *)event { // AppKit drops key-ups while Command is down.
+    if (event.modifierFlags & NSEventModifierFlagCommand) release_inputs(false);
+}
+@end
+
+// Window
+
+// Without a frame, AppKit normally declines keyboard focus and looks for title-bar buttons.
+@implementation PixelWindow
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return YES; }
+- (void)performClose:(id)sender { (void)sender; [self close]; }
+- (void)toggleFullScreen:(id)sender { (void)sender; toggle_fullscreen(); }
+- (BOOL)validateMenuItem:(NSMenuItem *)item {
+    if (item.action == @selector(performClose:)) return YES;
+    return !self.miniaturized && !(fullscreen && item.action == @selector(miniaturize:));
+}
+@end
+
+static void open_menus(void) {
+    NSMenu *bar = [NSMenu new], *app = [NSMenu new], *view = [[NSMenu alloc] initWithTitle:@"Window"];
+    [bar addItemWithTitle:@REND_TITLE action:nil keyEquivalent:@""].submenu = app;
+    [bar addItemWithTitle:@"Window" action:nil keyEquivalent:@""].submenu = view;
+    [app addItemWithTitle:@"Quit " REND_TITLE action:@selector(terminate:) keyEquivalent:@"q"];
+    [view addItemWithTitle:@"Full Screen" action:@selector(toggleFullScreen:) keyEquivalent:@"f"]
+        .keyEquivalentModifierMask = NSEventModifierFlagCommand | NSEventModifierFlagControl;
+    [view addItemWithTitle:@"Minimize" action:@selector(miniaturize:) keyEquivalent:@"m"];
+    [view addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    for (NSMenuItem *item in view.itemArray) item.target = window;
+    NSApp.mainMenu = bar;
+}
+
+static void open_window(void) {
+    NSWindow.allowsAutomaticWindowTabbing = NO; // Also keeps tab commands out of the menus.
+    const NSRect content = NSMakeRect(0, 0, WIDTH, HEIGHT);
+    const NSWindowStyleMask style = NSWindowStyleMaskBorderless | NSWindowStyleMaskClosable |
+                                    NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    window = [[PixelWindow alloc] initWithContentRect:content styleMask:style
+                                             backing:NSBackingStoreBuffered defer:NO];
+    window.releasedWhenClosed = NO; // ARC owns it.
+    window.restorable = NO;
+    window.title = @REND_DISPLAY;
+    window.contentAspectRatio = content.size;
+    window.contentMinSize = NSMakeSize(WIDTH / 2, HEIGHT / 2);
+    window.backgroundColor = NSColor.blackColor;
+    window.colorSpace = NSColorSpace.sRGBColorSpace;
+
+    CALayer *bars = [CALayer layer];
+    bars.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
+    bars.opaque = YES;
+    picture = [CALayer layer];
+    picture.opaque = YES;
+    picture.actions = @{@"contents": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null}; // No fades.
+    [bars addSublayer:picture];
+    stage = [[Stage alloc] initWithFrame:content];
+    // Set in this order, the view hosts our layer and AppKit makes no bitmap for it.
+    stage.layer = bars;
+    stage.wantsLayer = YES;
+    const NSTrackingAreaOptions tracking =
+        NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+    [stage addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect options:tracking owner:stage userInfo:nil]];
+    window.contentView = stage;
+    [stage fit]; // The view has no display scale until it joins the window.
+    [window makeFirstResponder:stage];
+    [window center];
+    window.delegate = host;
+
+    display_link = [stage displayLinkWithTarget:host selector:@selector(displayRefreshed:)];
+    // Common modes keep the game moving while AppKit tracks a resize.
+    [display_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+}
+
+static void load_art(void) {
+#if REND_ART
+    NSString *path = [NSBundle.mainBundle pathForResource:@"game" ofType:@"rpk"];
+    NSData *packed = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+    uint32_t bytes = 0;
+    if (packed.length <= sizeof bytes) die(@"game.rpk is missing or truncated");
+    [packed getBytes:&bytes length:sizeof bytes];
+    if (bytes % sizeof *art || !bytes || bytes > ART_LIMIT)
+        die(@"game.rpk declares an invalid size");
+    art = malloc(bytes);
+    if (!art) die(@"not enough memory for the artwork");
+    art_words = bytes / sizeof *art;
+    const uLong available = packed.length - sizeof bytes;
+    uLong length = available;
+    uLongf size = bytes;
+    const Bytef *stream = (const Bytef *)packed.bytes + sizeof bytes;
+    if (uncompress2((Bytef *)art, &size, stream, &length) != Z_OK || size != bytes || length != available)
+        die(@"game.rpk is damaged");
+#endif
+    must("rend_prepare", rend_prepare(art, art_words, wall, WALL));
+}
+
+static void load_profile(void) {
+    if (!persistent) return;
+    const NSInteger saved = [preferences integerForKey:save_key];
+    if (saved > 0 && saved <= UINT32_MAX) profile = (uint32_t)saved; // Blood checks the rest.
+}
+
+@implementation Host
+- (void)displayRefreshed:(CADisplayLink *)sender { refresh(sender.timestamp, sender.targetTimestamp); }
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    @autoreleasepool { load_art(); }
+#ifdef REND_QA
+    qa_start();
+#endif
+    load_profile();
+    open_window();
+    open_menus();
+    reset_game();
+    if (rematch) {
+        while (watching) tick();
+        if (!(flags & REMATCH)) die(@"The game offers no practice at the end of this replay.");
+        rematch = false;
+    }
+    pixel_audio_start(art, art_words);
+    const CFTimeInterval now = CACurrentMediaTime();
+    refresh(now, now + 1.0 / TICK_RATE); // The window opens on the game, not on black.
+#ifdef REND_QA
+    // A hidden window stops the real display link. Keep the trial visible
+    // without taking the keyboard, pointer or focus from another application.
+    window.ignoresMouseEvents = YES;
+    window.level = NSFloatingWindowLevel;
+    [window orderFrontRegardless];
+#else
+    [window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal, it opens behind otherwise.
+#endif
+}
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)app { (void)app; return YES; }
+- (BOOL)applicationSupportsSecureRestorableState:(NSApplication *)app { (void)app; return YES; }
+- (void)applicationWillTerminate:(NSNotification *)note {
+    (void)note;
+    closed = true;
+    [display_link invalidate];
+    pixel_audio_stop();
+    tape_clear(&recording);
+    tape_clear(&replay);
+}
+- (void)applicationDidChangeScreenParameters:(NSNotification *)note {
+    (void)note;
+    NSScreen *screen = window.screen ?: NSScreen.mainScreen;
+    if (fullscreen && screen) [window setFrame:screen.frame display:YES];
+    set_pace();
+}
+
+- (void)windowDidResignKey:(NSNotification *)note { (void)note; lose_focus(); }
+- (void)windowDidChangeScreen:(NSNotification *)note { (void)note; set_pace(); }
+- (void)windowDidChangeOcclusionState:(NSNotification *)note {
+    (void)note;
+    if (!closed) set_visible(window.occlusionState & NSWindowOcclusionStateVisible);
+}
+@end
+
+// Every option is for development, so each one leaves the player's save alone.
+static bool read_launch(int argc, char **argv) {
+    seed = arc4random();
+    for (int i = 1; i < argc; i++) { // Xcode adds arguments of its own.
+        if (!strcmp(argv[i], "--replay") || !strcmp(argv[i], "--rematch")) {
+            rematch = !strcmp(argv[i], "--rematch");
+            if (++i >= argc || demo || watching) return false;
+            @autoreleasepool {
+                NSString *path = [NSString stringWithUTF8String:argv[i]];
+                NSData *file = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+                if (!file || !tape_open(&replay, file.bytes, file.length)) return false;
+            }
+            seed = replay.seed;
+            profile = replay.profile;
+            watching = true;
+        } else if (REND_DEMO && !strcmp(argv[i], "--demo")) {
+            if (watching) return false;
+            demo = true;
+        } else if (!strcmp(argv[i], "--seed")) {
+            if (watching || ++i >= argc || argv[i][0] < '0' || argv[i][0] > '9') return false;
+            char *end;
+            const unsigned long long value = strtoull(argv[i], &end, 10);
+            if (*end || value > UINT32_MAX) return false;
+            seed = (uint32_t)value;
+        } else if (strcmp(argv[i], "--fresh")) {
+            continue;
+        }
+        persistent = false;
+    }
+    return true;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        if (!read_launch(argc, argv)) {
+            fprintf(stderr, "%s: expected a valid --replay or --rematch file or %s[--seed 0..4294967295]\n",
+                    REND_NAME, REND_DEMO ? "[--demo] " : "");
+            return 2;
+        }
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{@"NSTreatUnknownArgumentsAsOpen": @NO}];
+        [NSApplication sharedApplication];
+        host = [Host new];
+        NSApp.delegate = host;
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular]; // Also outside an app bundle.
+        [NSApp run];
+    }
+    return 0;
+}

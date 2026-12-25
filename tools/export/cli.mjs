@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { lightBudget } from "./budget.mjs"
@@ -28,7 +28,8 @@ Create standalone, offline games. The default is a single playable web page.
   --player KIND     sdl (default), blood, both (sdl and blood) or light, for macOS
   --version N       positive build number, default 1
   --out DIR         output root, default .rend/exports
-  --runs N          with check, replay every packaged sample game N times
+  --runs N          with check, replay every packaged sample game N times,
+                    or play N seeds of a game that draws its own pixels
   --json            report the artifact paths, sizes and file hashes
   --verbose         show compiler and packaging output
 
@@ -36,6 +37,7 @@ Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
 The Blood and light players need an Apple silicon Mac and a one-button sprite game.
 Light draws on a 320×180 grid and checks memory.json before packaging.
 Run ./tools/check-light --live to measure Sunskip in a real window.
+Games that draw their own pixels build for web and Apple silicon Macs, each under 1 MB.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -144,7 +146,20 @@ function native(game, { name, key, arch, player = "sdl" }, version, stage, artif
   else run("zip", ["-q", "-9", "-X", "-r", artifact, "."], { cwd: out, env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
 }
 
-function pack(game, platform, { out, version }) {
+/** Writes a packet game with its player and measures the result. */
+function make(game, platform, version, temp) {
+  const { name, arch, player } = platform
+  if (name === "web") web(game, version, temp, run)
+  else native(game, platform, version, dirname(temp), temp)
+  const [{ sizes }] = inspect(game, [{ target: name, arch, player, version, artifact: temp }], run)
+  if (sizes.files.length !== Object.keys(game.files).length ||
+      sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
+    throw Error(`${name} changed the game files during packaging`)
+  }
+  return { ...sizes, ...(player === "light" && { memory: lightBudget(game, sizes.files) }) }
+}
+
+async function pack(game, platform, { out, version }, make) {
   const { name, arch, player, key } = platform
   const release = join(out, game.name, "v" + version)
   const folder = join(release, key)
@@ -163,17 +178,10 @@ function pack(game, platform, { out, version }) {
   const stage = mkdtempSync(join(release, ".stage-"))
   try {
     const temp = join(stage, filename)
-    if (name === "web") web(game, version, temp, run)
-    else native(game, platform, version, stage, temp)
-    const [{ sizes }] = inspect(game, [{ target: name, arch, player, version, artifact: temp }], run)
-    if (sizes.files.length !== Object.keys(game.files).length ||
-        sizes.files.some(f => !game.files[f.name] || f.sha256 !== sha256(game.files[f.name]))) {
-      throw Error(`${name} changed the game files during packaging`)
-    }
+    const sizes = await make(game, platform, version, temp, run)
     const result = {
       format: "rend.export.1", id: game.id, version, target: name, arch, player,
       renderer: game.renderer, controls: game.controls, file: filename, ...sizes,
-      ...(player === "light" && { memory: lightBudget(game, sizes.files) }),
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     mkdirSync(folder, { recursive: true })
@@ -185,13 +193,41 @@ function pack(game, platform, { out, version }) {
   }
 }
 
-function main() {
+/** Packs each target and prints its path and size, or one JSON object at the end. */
+async function report(project, opts, gameFor, make) {
+  const exports = []
+  for (const platform of opts.targets) {
+    console.error(`Exporting ${project.title} for ${platform.key}…`)
+    const result = await pack(gameFor(platform), platform, opts, make)
+    exports.push(result)
+    if (!opts.json) {
+      console.log(result.artifact)
+      const bytes = n => n.toLocaleString("en-US")
+      const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
+      console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
+      if (result.memory) {
+        const { namedBytes, namedLimitBytes } = result.memory
+        console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
+        if (project.name === "sunskip") console.log("  Measure the running app with ./tools/check-light --live")
+      }
+      if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
+    }
+  }
+  if (opts.json) console.log(JSON.stringify({ game: project.name, exports }))
+}
+
+async function main() {
   const opts = options()
   if (!opts) return console.log(help)
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
-  if (opts.check) return verify(project, opts, run)
+  const pixels = project.renderer === "pixels" && await import("../pixels/export.mjs")
+  if (opts.check) return (pixels || { verify }).verify(project, opts, run)
+  if (pixels) {
+    pixels.accept(project, opts)
+    return report(project, opts, () => project, pixels.make)
+  }
   const blood = opts.targets.some(t => t.player === "blood")
   const light = opts.targets.some(t => t.player === "light")
   if ((blood || light) && !(project.sprites && project.arcade)) {
@@ -207,32 +243,14 @@ function main() {
     }
     // Light links the same source again in a folder of its own, so no other package can pick up its files.
     const lightGame = light && buildLight(project, mkdtempSync(join(bundle, "light-")), run)
-    const exports = []
-    for (const platform of opts.targets) {
-      console.error(`Exporting ${project.title} for ${platform.key}…`)
-      const result = pack(platform.player === "light" ? lightGame : game, platform, opts)
-      exports.push(result)
-      if (!opts.json) {
-        console.log(result.artifact)
-        const bytes = n => n.toLocaleString("en-US")
-        const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
-        console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
-        if (result.memory) {
-          const { namedBytes, namedLimitBytes } = result.memory
-          console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
-          if (project.name === "sunskip") console.log("  Measure the running app with ./tools/check-light --live")
-        }
-        if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
-      }
-    }
-    if (opts.json) console.log(JSON.stringify({ game: project.name, exports }))
+    await report(project, opts, ({ player }) => player === "light" ? lightGame : game, make)
   } finally {
     rmSync(bundle, { recursive: true, force: true })
   }
 }
 
 try {
-  main()
+  await main()
 } catch (error) {
   console.error("rend export: " + error.message)
   process.exitCode = 1

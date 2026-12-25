@@ -1,0 +1,195 @@
+// Compiles a game that draws its own pixels behind the interface every player shares.
+//
+// The game stays a set of ordinary Blood functions. This copies it and the engine into a private
+// workspace and adds the one generated file that joins them. A function the game does not define is
+// left out of the build, along with everything only it would need.
+import { spawn } from "node:child_process"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+
+const root = fileURLToPath(new URL("../../", import.meta.url))
+const template = new URL("session.blood.in", import.meta.url)
+const linker = join(root, ".rend/llvm/bin/wasm-ld")
+const generated = "rend_session.blood"
+
+// A game defines these to opt in. The compiler reports which ones exist.
+const optional = ["search_action", "tick_version", "describe", "pointer", "touch", "pad"]
+
+function run(command, args, { cwd, env, capture = false }) {
+  return new Promise((done, failed) => {
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", capture ? "pipe" : 2, 2] })
+    let text = ""
+    child.stdout?.setEncoding("utf8").on("data", part => { text += part })
+    child.on("error", failed)
+    child.on("close", (code, signal) => {
+      if (code === 0 || capture && code === 2) done(text)
+      else {
+        let details = text
+        try { details = JSON.parse(text).diagnostics.join("\n") } catch {}
+        failed(Error([`${command} ${args.slice(0, 2).join(" ")} failed with ${signal ?? "status " + code}`, details].filter(Boolean).join("\n")))
+      }
+    })
+  })
+}
+
+// Exports for private tools live in exports.blood. Tests never ship.
+const ships = name => name.endsWith(".blood") && !/(^|[/_])(tests|spec)\.blood$/.test(name) && name !== "exports.blood"
+
+function copySources(from, to) {
+  for (const name of readdirSync(from, { recursive: true })) {
+    if (!ships(name)) continue
+    const file = join(to, name)
+    mkdirSync(dirname(file), { recursive: true })
+    copyFileSync(join(from, name), file)
+  }
+}
+
+function integer(project, key, fallback, max) {
+  const value = project[key] ?? fallback
+  if (!Number.isInteger(value) || value < 0 || value > max) {
+    throw Error(`${project.name} needs ${key} from 0 to ${max}, got ${value}`)
+  }
+  return value
+}
+
+// What the project asks for, as the functions it must define.
+function required(project) {
+  return ["reset", "tick", "paint",
+    ...(project.policies?.length ? ["agent"] : []),
+    ...(project.demo ? ["spectator"] : []),
+    ...(project.save ? ["profile"] : []),
+    ...(project.audio ? ["sound"] : []),
+    ...(project.art ? ["prepare"] : []),
+    ...(project.backdrop ? ["backdrop", "load_backdrop"] : []),
+    ...(project.history ? ["open_history", "live", "practice"] : [])]
+}
+
+function hooks(project, defines) {
+  const { art, backdrop, history, controls = {} } = project
+  const mask = key => integer(controls, key, 0, 0xffffffff)
+  const args = (...list) => list.filter(Boolean).join(", ")
+  const words = integer(project, "words", undefined, 1 << 26)
+  const width = integer(project, "width", undefined, 16384), height = integer(project, "height", undefined, 16384)
+  if (!words || !width || !height) throw Error(`${project.name} needs words, width and height above 0`)
+  const defaults = `rend.pixels.Controls { primary: ${mask("primary")}, secondary: ${mask("secondary")}, ` +
+    `confirm: ${mask("confirm")}, left: ${mask("left")}, right: ${mask("right")}, up: ${mask("up")}, down: ${mask("down")} }`
+  const lines = [
+    `fn words() -> u64 { ${words} }`,
+    `fn history() -> u64 { ${integer(project, "history", 0, 1 << 26)} }`,
+    `fn width() -> u32 { ${width} }`,
+    `fn height() -> u32 { ${height} }`,
+    `fn versions() -> u32 { ${project.tape.magic.length} }`,
+    `fn keys() -> u32 { ${integer(project, "keys", undefined, 0xffffffff)} }`,
+    `fn policies() -> u32 { ${project.policies?.length ?? 0} }`,
+    `fn demos() -> bool { ${Boolean(project.demo)} }`,
+    `fn saves() -> bool { ${Boolean(project.save)} }`,
+    `fn blurs() -> bool { ${mask("blur") !== 0} }`,
+    "fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }",
+    `fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { ${defines.has("tick_version")
+      ? "tick_version(version, keys, x, y, mut s)" : "tick(keys, x, y, mut s)"} }`,
+    "fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { " +
+      `paint(${args("s, prev, alpha", art && "art", backdrop && "wall", history && "h", "mut pixels")}) }`,
+  ]
+  const add = (when, line) => { if (when) lines.push(line) }
+  add(project.policies?.length, "fn agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }")
+  add(project.demo, "fn spectator(s: [u32]) -> u32 { spectator(s) }")
+  add(project.save, "fn profile(s: [u32]) -> u32 { profile(s) }")
+  add(project.audio, "fn sound(s: [u32]) -> u32 { sound(s) }")
+  add(defines.has("describe"), "fn describe(s: [u32]) -> Option<rend.pixels.Scene> { .Some(describe(s)) }")
+  add(art, `fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { prepare(${args("mut art", backdrop && "mut wall")}) }`)
+  add(backdrop, "fn backdrop(s: [u32]) -> Option<u32> { .Some(backdrop(s)) }")
+  add(backdrop, "fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 { " +
+    `load_backdrop(${args("index", art && "art", "mut wall")}) }`)
+  add(history, "fn open_history(version: u32, mut h: [u32]) -> u32 { open_history(version, mut h) }")
+  add(history, "fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 { " +
+    "live(keys, x, y, allow, mut s, mut h) }")
+  add(history, "fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice { practice(s, h) }")
+  add(defines.has("pointer"), "fn pointer(screen: u32, x: u32, y: u32) -> u32 { pointer(screen, x, y) }")
+  add(project.touch, "fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { " + (defines.has("touch")
+    ? `touch(${args("screen", history && "practice", "x, y")})` : `rend.pixels.touch_halves(${defaults}, ${width}, x)`) + " }")
+  add(project.pad, "fn pad(screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 { " +
+    (defines.has("pad") ? "pad(screen, button, layout)" : `rend.pixels.pad_buttons(${defaults}, button)`) + " }")
+  return lines.map(line => "    " + line).join("\n")
+}
+
+/** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. */
+export async function compile(project, dir, target, developer = false) {
+  if (target !== "native" && target !== "web") throw Error(`Cannot compile a session for '${target}'`)
+  const { name } = project
+  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
+  const source = resolve(root, project.home, "src")
+  if (existsSync(join(source, generated))) throw Error(`${generated} is reserved for the generated session`)
+  const out = resolve(dir)
+  const env = { ...process.env }
+  if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+
+  mkdirSync(join(root, ".rend/pixels"), { recursive: true })
+  const stage = mkdtempSync(join(root, ".rend/pixels/stage-"))
+  try {
+    // The stage has the launcher but no toolchain, so point it at ours.
+    env.BLOOD = (await run(join(root, "rend"), ["blood-path"], { cwd: root, env, capture: true })).trim()
+    const home = join("examples", name), entry = name + ".rend_open"
+    const manifest = extra => writeFileSync(join(stage, home, "package.blood"),
+      `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }]${extra} }\n`)
+    copySources(join(root, "engine/src"), join(stage, "engine/src"))
+    copySources(source, join(stage, home, "src"))
+    mkdirSync(join(stage, "tools"))
+    for (const file of ["rend", "tools/build-wasm"]) copyFileSync(join(root, file), join(stage, file))
+    writeFileSync(join(stage, "workspace.blood"), `Workspace { members: ["engine", "${home}"] }\n`)
+    writeFileSync(join(stage, "engine/package.blood"), 'Package { name: "rend", caps: [] }\n')
+    // Admits the generated exports and no others.
+    manifest(`, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`)
+
+    const needed = required(project)
+    if (developer && project.policies.length) needed.push("start_profile", "outcome")
+    if (developer && Object.keys(project.metrics).length) needed.push("observe")
+    const symbols = [...needed, ...optional].map(hook => `${name}.${hook}`)
+    const reply = await run("./rend", ["blood", "show", "--json", "--sig", ...symbols], { cwd: stage, env, capture: true })
+    let report
+    try { report = JSON.parse(reply) } catch { throw Error(`Blood could not read ${project.home}`) }
+    if (!Array.isArray(report.items)) throw Error(`Blood could not read ${project.home}`)
+    const defines = new Set(report.items.map(item => item.name.slice(name.length + 1)))
+    const missing = needed.filter(hook => !defines.has(hook))
+    if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")}`)
+
+    let session = readFileSync(template, "utf8")
+      .replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines))
+    if (developer) session += inspection(project, defines)
+    writeFileSync(join(stage, home, "src", generated), session)
+
+    mkdirSync(out, { recursive: true })
+    if (target === "web") {
+      await run("./tools/build-wasm", [entry, join(out, "game.wasm")], { cwd: stage, env })
+    } else {
+      await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",
+        ...(process.platform === "darwin" ? ["--lto", "thin"] : []), "--rt-prefix", "game",
+        "--emit-header", join(out, "game.h"), "-o", join(out, "game.a")], { cwd: stage, env })
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+}
+
+// Only the headless tool can ask for game observations and search decisions.
+function inspection(project, defines) {
+  let code = ""
+  if (project.policies.length) code += `
+@export("rend_start_profile")
+pub fn rend_start_profile(policy: u32) -> u32 { start_profile(policy) }
+
+@export("rend_outcome")
+pub fn rend_outcome(s: [u32]) -> u32 { outcome(s) }
+`
+  if (Object.keys(project.metrics).length) code += `
+@export("rend_observe")
+pub fn rend_observe(s: [u32], mut fields: [u32]) -> u32 {
+    observe(${project.observations}, s, mut fields)
+}
+`
+  if (defines.has("search_action")) code += `
+@export("rend_action")
+pub fn rend_action(index: u32, a: u32, b: u32, c: u32) -> u32 { search_action(index, a, b, c) }
+`
+  return code
+}

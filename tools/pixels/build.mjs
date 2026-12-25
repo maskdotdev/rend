@@ -1,0 +1,258 @@
+// Builds one game that draws its own pixels for the Mac, the web and headless runs. A project comes from
+// readProject. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
+import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  writeFileSync } from "node:fs"
+import { dirname, join, relative, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { deflateSync } from "node:zlib"
+import { tapeScript } from "./tape.mjs"
+import { client } from "./host.mjs"
+import { embed } from "../lib/embed.mjs"
+
+export const root = fileURLToPath(new URL("../../", import.meta.url))
+export const out = project => join(root, ".rend/pixels", project.name)
+const here = file => resolve(root, file)
+const read = file => readFileSync(here(file))
+const silicon = process.platform === "darwin" && process.arch === "arm64"
+const macos = "platform/native/macos", MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
+
+function run(command, args) {
+  execFileSync(command, args, { cwd: root, stdio: ["ignore", 2, 2] })
+}
+
+function digest(files, base = "") {
+  const hash = createHash("sha256").update(base)
+  for (const file of files) {
+    const bytes = read(file)
+    hash.update(`\0${file}\0${bytes.length}\0`).update(bytes)
+  }
+  return hash.digest("hex").slice(0, 24)
+}
+
+function list(dir, pattern = /./) {
+  if (!existsSync(here(dir))) return []
+  return readdirSync(here(dir), { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile() && !entry.name.startsWith(".") && pattern.test(entry.name))
+    .map(entry => relative(root, join(entry.parentPath, entry.name))).sort()
+}
+
+const versions = new Map()
+/** Names the actual tools, so replacing a compiler in place starts a new cache entry. */
+function toolchain(...commands) {
+  const environment = Object.entries(process.env)
+    .filter(([name]) => /^(BLOOD(_.*)?|CC|SDKROOT|DEVELOPER_DIR|MACOSX_DEPLOYMENT_TARGET)$/.test(name)).sort()
+  return JSON.stringify([process.platform, process.arch, process.version, environment, ...commands.map(command => {
+    if (!versions.has(command)) {
+      const [name, ...args] = command.split(" ")
+      versions.set(command, execFileSync(name, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }))
+    }
+    return versions.get(command)
+  })])
+}
+const linker = () => process.env.BLOOD_WASM_LD ||
+  (existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : "wasm-ld")
+
+/** A recipe and every file it imports by a relative path. */
+function modules(file, found = new Set()) {
+  if (found.has(file)) return found
+  found.add(file)
+  for (const [, next] of read(file).toString().matchAll(/\b(?:from|import)\s*\(?\s*["'](\.[^"']+)["']/g)) {
+    modules(relative(root, resolve(root, dirname(file), next)), found)
+  }
+  return found
+}
+
+const loaded = new Map()
+/** Node keeps the first copy of a module. Refuse an edited one instead of caching the old output under its hash. */
+async function load(file) {
+  const revision = digest(modules(file))
+  if ((loaded.get(file) ?? revision) !== revision) throw Error(`${file} changed after it was loaded. Run the command again.`)
+  loaded.set(file, revision)
+  return import(pathToFileURL(here(file)).href)
+}
+
+/** The Blood sources of a workspace package and of every workspace package it depends on. */
+function sources(name) {
+  const members = [...read("workspace.blood").toString().matchAll(/"([^"]+)"/g)].map(match => match[1])
+  const packages = new Map(members.map(dir => {
+    const text = read(join(dir, "package.blood")).toString()
+    return [text.match(/\bname:\s*"([^"]+)"/)?.[1], { dir, text }]
+  }))
+  if (!packages.has(name)) throw Error(`Add examples/${name} to workspace.blood`)
+  const seen = new Set([name])
+  for (const next of seen) {
+    for (const [, dep] of packages.get(next).text.matchAll(/\bDep\s*\{\s*name:\s*"([^"]+)"/g)) {
+      if (packages.has(dep)) seen.add(dep) // package.lock covers the others
+    }
+  }
+  return [...seen].map(next => packages.get(next).dir).flatMap(dir => [join(dir, "package.blood"),
+    ...list(join(dir, "src"), /\.(blood|[chm])$/).filter(path => !path.endsWith("_tests.blood"))]).sort()
+}
+
+// Publish an immutable directory with one rename. A simultaneous build of
+// the same revision can win the race without invalidating a running client.
+async function cached(project, kind, key, write) {
+  const parent = join(out(project), kind), revision = key(), to = join(parent, revision)
+  if (existsSync(to)) return to
+  mkdirSync(parent, { recursive: true })
+  const dir = mkdtempSync(join(parent, ".build-"))
+  try {
+    await write(dir)
+    if (revision !== key()) throw Error(`${project.title} changed during the build. Run it again.`)
+    try { renameSync(dir, to) }
+    catch (error) { if (!existsSync(to) || !["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error }
+    return to
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function blood(project, target, files, tools, developer = false) {
+  const key = () => digest(["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/pixels/session.mjs", "tools/pixels/session.blood.in",
+    ...sources(project.name)], JSON.stringify([target, project, developer]) + toolchain("./rend blood --version", ...tools()))
+  return cached(project, target, key, async dir => {
+    const { compile } = await load("tools/pixels/session.mjs")
+    await compile(project, dir, target, developer)
+    for (const file of files) {
+      if (!existsSync(join(dir, file)) || !readFileSync(join(dir, file)).length) throw Error(`The compiler wrote no ${file}`)
+    }
+  })
+}
+
+/** The folder with game.a and game.h. */
+export function library(project) {
+  return blood(project, "native", ["game.a", "game.h"], () => process.platform === "darwin" ? ["xcrun clang --version"] : [])
+}
+
+export async function wasm(project, developer = false) {
+  const file = join(await blood(project, "web", ["game.wasm"], () => [linker() + " --version"], developer), "game.wasm")
+  if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")
+  return file
+}
+
+/** The path of game.rpk, or null for a game without art. */
+export async function artwork(project) {
+  if (!project.art) return null
+  const { pack, artInputs } = await load("tools/art/pack.mjs")
+  const key = () => digest(artInputs(project), JSON.stringify(project) + toolchain())
+  const dir = await cached(project, "art", key, async dir => {
+    const { bytes, report } = await pack(project)
+    const size = bytes.length > 4 ? bytes.readUInt32LE(0) : 0
+    if (!size || size % 4 || size > ART_LIMIT) throw Error("game.rpk must unpack to whole words and at most 16 MiB")
+    writeFileSync(join(dir, "game.rpk"), bytes)
+    writeFileSync(join(dir, "sizes.json"), JSON.stringify(report ?? {}, null, 2) + "\n")
+  })
+  return join(dir, "game.rpk")
+}
+
+const pack = data => deflateSync(data, { level: 9 }).toString("base64")
+const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
+
+/** One pass, so an inserted value can never be read as another token. */
+function fill(file, values) {
+  const used = new Set()
+  const text = read(file).toString().replace(/@([A-Z]+)@/g, (token, name) => {
+    if (!Object.hasOwn(values, name)) throw Error(`${file} has an unknown ${token}`)
+    used.add(name)
+    return values[name]
+  })
+  for (const name of Object.keys(values)) if (!used.has(name)) throw Error(`${file} does not use @${name}@`)
+  return text
+}
+
+// Only the host goes through the bundler. The large binary block stays
+// outside the JavaScript parser, both here and in the browser.
+function minify(dir, source) {
+  const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
+  writeFileSync(entry, source)
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify", "--outfile", result])
+  const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
+  rmSync(entry)
+  rmSync(result)
+  return script
+}
+
+// The two offline payloads are independent. A verifier can unpack the code
+// and assets without running any page script.
+function bootstrap(source) {
+  return `try{
+const bytes=Uint8Array.from(atob("${pack(Buffer.from(source))}"),c=>c.charCodeAt(0))
+const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"))
+const child=document.createElement("script")
+child.type="module"
+child.textContent=await new Response(stream).text()
+document.body.append(child)
+}catch(e){const o=document.getElementById("failure");o.hidden=false;o.textContent=String(e)}`
+}
+
+export async function web(project, { demo = false, tape = null, rematch = false } = {}) {
+  if (demo && !project.demo) throw Error(`${project.title} has no demo`)
+  const module = await wasm(project), art = await artwork(project)
+  const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
+  const helpers = ["platform/web/unpack.mjs"]
+  const key = () => digest([host, page, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
+    JSON.stringify([project, demo, rematch, tape && pack(tape)]) + toolchain("bun --version"))
+  const name = project.title + ".html"
+  const dir = await cached(project, "page", key, dir => {
+    const code = deflateSync(read(module), { level: 9 })
+    const payload = Buffer.concat(art ? [code, read(art)] : [code])
+    const script = tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
+      AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
+      PROJECT: JSON.stringify(client(project)), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
+      CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
+    })
+    writeFileSync(join(dir, name), fill(page, {
+      DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
+      WIDTH: String(project.width), HEIGHT: String(project.height),
+      ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
+      HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
+    }))
+  })
+  return join(dir, name)
+}
+
+export async function native(project, { qa = false, version = 1, qaHeader } = {}) {
+  if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
+  if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")
+  if (!Number.isInteger(version) || version < 1 || version > 99999999) throw Error("version must be from 1 to 99999999")
+  const lib = await library(project), art = await artwork(project)
+  const recipe = project.icon && join(project.home, "assets/icon.icns")
+  const inputs = recipe ? [recipe] : []
+  const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
+    ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
+  JSON.stringify([project, version, qa]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
+  const name = (qa ? project.title + " Test" : project.display) + ".app"
+  const dir = await cached(project, qa ? "qa" : "mac", key, async dir => {
+    const bundle = join(dir, name), contents = join(bundle, "Contents"), resources = join(contents, "Resources")
+    const include = join(dir, "include"), exe = join(contents, "MacOS", project.title)
+    for (const folder of [dirname(exe), resources, include]) mkdirSync(folder, { recursive: true })
+    const host = await load("tools/pixels/host.mjs"), codec = await load("tools/pixels/tape.mjs")
+    writeFileSync(join(include, "project.h"), host.header(project))
+    writeFileSync(join(include, "pixel_tape_format.h"), codec.tapeHeader(project))
+    if (qa) copyFileSync(here(qaHeader), join(include, "pixel_qa.h"))
+    if (art) writeFileSync(join(resources, "game.rpk"), read(art))
+    if (recipe) {
+      const icon = read(recipe)
+      if (icon.toString("latin1", 0, 4) !== "icns" || icon.readUInt32BE(4) !== icon.length) throw Error(`${recipe} made no ICNS`)
+      writeFileSync(join(resources, "Game.icns"), icon)
+    }
+    writeFileSync(join(contents, "Info.plist"), fill(join(macos, "pixels.plist"), {
+      DISPLAY: escape(project.display), TITLE: project.title, ID: project.id, VERSION: String(version),
+      ICON: recipe ? "<key>CFBundleIconFile</key><string>Game.icns</string>" : "",
+    }))
+    // Export the session so that a finished app can be replayed without opening its window.
+    run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
+      "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []),
+      join(macos, "pixels.m"), join(macos, "pixel_devices.m"), join(lib, "game.a"),
+      ...["Cocoa", "QuartzCore", "IOSurface", ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
+        .flatMap(name => ["-framework", name]),
+      "-lz", "-o", exe])
+    run("xcrun", ["strip", "-x", exe])
+    rmSync(include, { recursive: true })
+    run("codesign", ["--force", "--sign", "-", "--timestamp=none", bundle])
+    run("codesign", ["--verify", "--strict", "--deep", bundle])
+  })
+  return join(dir, name)
+}

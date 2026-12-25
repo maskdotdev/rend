@@ -1,0 +1,317 @@
+// Packages games that draw their own pixels, then checks the finished downloads. A check never compiles
+// the game. It plays the module inside the page, and the code inside the signed Mac app before its
+// window can open, and requires the same states and pixels from both.
+import { createHash } from "node:crypto"
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { basename, dirname, join } from "node:path"
+import { isDeepStrictEqual } from "node:util"
+import { gzipSync, inflateSync } from "node:zlib"
+import { unpack } from "../../platform/web/unpack.mjs"
+import { artwork, native, wasm, web } from "./build.mjs"
+
+const DOWNLOAD_LIMIT = 1_000_000 // bytes, for each finished page or ZIP
+const MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
+const TICKS = 1200, MARK = 240, HOLD = 8 // a mark hashes the whole state, and a random input lasts HOLD ticks
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
+const file = (name, bytes) => ({ name, bytes: bytes.length, sha256: sha256(bytes) })
+const need = (passed, message) => { if (!passed) throw Error(message) }
+const stamp = ({ id }, version) => `<meta name="rend-export" content="${id} ${version}">`
+
+export function accept(project, { targets, player }) {
+  need(player === undefined, `--player chooses a player for sprite and stage games. ${project.title} has one per target`)
+  for (const { key } of targets) {
+    need(["web", "macos-arm64"].includes(key), `${project.title} draws its own pixels, which ${key} cannot show. Use web or macos on arm64`)
+  }
+}
+
+/** Writes one package to `temp` and returns its measurements. */
+export async function make(project, { name, arch }, version, temp, run) {
+  let files
+  const art = await artwork(project), packed = art ? [file("game.rpk", readFileSync(art))] : []
+  if (name === "web") {
+    const page = readFileSync(await web(project), "utf8")
+    need(page.split("<title>").length === 2, "The page needs one title")
+    writeFileSync(temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
+    files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]
+  } else {
+    const app = await native(project, { version })
+    run("zip", ["-q", "-9", "-X", "-r", temp, basename(app)],
+      { cwd: dirname(app), env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
+    files = [file(project.title, readFileSync(join(app, "Contents/MacOS", project.title))), ...packed]
+  }
+  return inspect(project, { target: name, arch, version, artifact: temp }, run, ({ sizes }) => {
+    need(isDeepStrictEqual(sizes.files, files), `${name} changed the game files during packaging`)
+    return sizes
+  })
+}
+
+function inspectPage(project, version, data) {
+  const page = data.toString("utf8")
+  need(Buffer.from(page).equals(data), "the page is not UTF-8")
+  const titles = [...page.matchAll(/<title>([^<]*)<\/title>/g)].map(match =>
+    match[1].replace(/&#(\d+);/g, (_, code) => String.fromCharCode(code)))
+  const stamps = page.match(/<meta name="rend-export"[^>]*>/g)
+  need(isDeepStrictEqual(titles, [project.display]) && isDeepStrictEqual(stamps, [stamp(project, version)]),
+    "the page does not match the project or version")
+  const bundles = [...page.matchAll(/<script\b[^>]*\bid="bundle"[^>]*>([^<]*)<\/script>/g)]
+  need(bundles.length === 1, `expected one game bundle, found ${bundles.length}`)
+  // The bytes before the padding are two zlib streams, each of which knows its own end.
+  const text = bundles[0][1]
+  const bundle = Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
+  const stream = (from, maxOutputLength) => {
+    const { buffer, engine } = inflateSync(bundle.subarray(from), { info: true, maxOutputLength })
+    return { bytes: buffer, end: from + engine.bytesWritten }
+  }
+  const module = stream(0, MODULE_LIMIT)
+  let { end } = module, art
+  if (project.art) {
+    const from = end
+    art = stream(from + 4, ART_LIMIT)
+    need(art.bytes.length === bundle.readUInt32LE(from), "the art has another size than it declares")
+    end = art.end
+    art.packed = bundle.subarray(from, end)
+  }
+  need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
+  const compressedBytes = gzipSync(data, { level: 9 }).length
+  const shellBytes = gzipSync(page.replace(text, ""), { level: 9 }).length
+  return {
+    module: module.bytes, art: art?.bytes,
+    sizes: { installedBytes: data.length, compressedBytes, shellBytes, contentBytes: compressedBytes - shellBytes,
+      files: [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])] },
+  }
+}
+
+function inspectApp(project, version, data, artifact, dir, run) {
+  need(process.platform === "darwin" && process.arch === "arm64", "check the Mac package on an Apple silicon Mac")
+  const app = `${project.display}.app`, contents = app + "/Contents/"
+  const expected = ["Info.plist", "MacOS/" + project.title, "_CodeSignature/CodeResources",
+    ...(project.art ? ["Resources/game.rpk"] : []), ...(project.icon ? ["Resources/Game.icns"] : [])]
+    .map(name => contents + name).sort()
+  // Compare the raw names before anything reaches the disk. The zip tool writes UTF-8 without saying so.
+  const names = run("python3", ["-I", "-c", `import json, sys, zipfile
+names = [(e.orig_filename, e.flag_bits & 2048) for e in zipfile.ZipFile(sys.argv[1]).infolist()]
+print(json.dumps([name if utf8 else name.encode("cp437").decode() for name, utf8 in names]))`, artifact])
+  const entries = JSON.parse(names).map(name => name.normalize("NFC"))
+  const folders = entries.filter(name => name.endsWith("/"))
+  need(isDeepStrictEqual(entries.filter(name => !name.endsWith("/")).sort(), expected.map(name => name.normalize("NFC"))) &&
+    folders.every(folder => expected.some(name => name.normalize("NFC").startsWith(folder)) ||
+      folder === contents + "Resources/"), "the ZIP does not hold exactly one complete app")
+  run("ditto", ["-x", "-k", artifact, dir])
+  const unpacked = expected.map(name => join(dir, name))
+  need(unpacked.every(path => lstatSync(path).isFile()), "the app has a link or special file")
+  const exe = join(dir, contents, "MacOS", project.title), code = readFileSync(exe)
+  need(code.length > 32 && code.readUInt32LE(0) === 0xfeedfacf && code.readUInt32LE(4) === 0x0100000c &&
+    code.readUInt32LE(12) === 2 && lstatSync(exe).mode & 0o100, "the app has no arm64 executable")
+  const plist = JSON.parse(run("plutil", ["-convert", "json", "-o", "-", join(dir, contents, "Info.plist")]))
+  for (const [key, value] of Object.entries({ CFBundleExecutable: project.title, CFBundleIdentifier: project.id,
+    CFBundleDisplayName: project.display, CFBundleVersion: String(version),
+    CFBundleIconFile: project.icon ? "Game.icns" : undefined })) {
+    need(plist[key] === value, `Info.plist has ${key} ${plist[key]}, expected ${value}`)
+  }
+  run("codesign", ["--verify", "--strict", "--deep", join(dir, app)])
+  let art, packed = Buffer.alloc(0)
+  if (project.art) {
+    packed = readFileSync(join(dir, contents, "Resources/game.rpk"))
+    art = inflateSync(packed.subarray(4), { maxOutputLength: ART_LIMIT })
+    need(art.length === packed.readUInt32LE(0), "the art has another size than it declares")
+  }
+  return {
+    exe, art,
+    sizes: { installedBytes: unpacked.reduce((sum, path) => sum + lstatSync(path).size, 0), compressedBytes: data.length,
+      shellBytes: data.length - packed.length, contentBytes: packed.length,
+      files: [file(project.title, code), ...(art ? [file("game.rpk", packed)] : [])] },
+  }
+}
+
+/** Opens a finished package and passes `use` its parts. An unpacked app lasts only until `use` returns. */
+export function inspect(project, { target, arch, version, artifact, sha256: expected }, run, use) {
+  const data = readFileSync(artifact), hash = sha256(data)
+  need(!expected || hash === expected, `Download changed after export at ${artifact}`)
+  const dir = mkdtempSync(join(tmpdir(), "rend-check-"))
+  try {
+    need(arch === (target === "web" ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
+    const parts = target === "web" ? inspectPage(project, version, data) : inspectApp(project, version, data, artifact, dir, run)
+    need(data.length < DOWNLOAD_LIMIT, `the download has ${data.length} bytes and must stay under ${DOWNLOAD_LIMIT}`)
+    return use({ ...parts, dir, sizes: { sha256: hash, downloadBytes: data.length, ...parts.sizes } })
+  } catch (error) {
+    throw Error(`${artifact}: ${error.message}`, { cause: error })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// Play. The two loops below must stay the same, one for each kind of player. Every policy plays every
+// seed, followed by a run of random input. Seed 1 also draws. Both print "policy seed tick hash" lines.
+const fold = (hash, word) => Math.imul(hash ^ word, 16777619) >>> 0
+
+function playModule(project, bytes, art, seeds) {
+  const module = new WebAssembly.Module(bytes)
+  need(WebAssembly.Module.imports(module).length === 0, "game.wasm must not import anything")
+  const { exports: game } = new WebAssembly.Instance(module)
+  game.__wasm_call_ctors()
+  const { words, history, width, height, keys: valid, policies } = project, area = width * height
+  const sizes = [words, history, words, 16, (art?.length ?? 0) / 4, project.backdrop ? area : 0, area]
+  const at = sizes.map(size => game.blood_alloc(Math.max(size, 1) * 4, 16) >>> 0)
+  need(at.every(pointer => pointer && pointer % 16 === 0), "game.wasm could not allocate its buffers")
+  if (art) new Uint8Array(game.memory.buffer).set(art, at[4])
+  const [r, h, p, o, a, wall, pixels] = at.map((pointer, i) => [pointer, sizes[i]])
+  const view = ([pointer, size]) => new Uint32Array(game.memory.buffer, pointer, size)
+  const must = (name, ...values) => {
+    need(game["rend_" + name](...values.flat()) === 1, `rend_${name} refused seed ${seed}, policy ${policy}, tick ${tick}`)
+  }
+  const open = version => {
+    for (const part of [r, h, p, o]) view(part).fill(0)
+    return game.rend_open(seed, 0, version, 0, ...r, ...h, ...p, ...o) === 1
+  }
+  let seed = 1, policy = 0, tick = 0, version = project.tape.magic.length
+  must("prepare", a, wall)
+  const lines = [`version ${version}`]
+  for (policy = 0; policy <= policies.length; policy++) for (seed = 1; seed <= seeds; seed++) {
+    tick = 0
+    need(open(version), `rend_open refused seed ${seed}`)
+    let hash = 2166136261, random = (seed * 8191 + policy) >>> 0 || 1, keys = 0, x = 0, y = 0
+    for (tick = 1; tick <= TICKS; tick++) {
+      if (policy < policies.length) keys = game.rend_agent(...r, policy) >>> 0
+      else if (tick % HOLD === 1) {
+        for (const shift of [13, -17, 5]) random = (random ^ (shift > 0 ? random << shift : random >>> -shift)) >>> 0
+        keys = random & valid
+        x = random % width
+        y = (random >>> 8) % height
+      }
+      must("advance", keys, x, y, 0, r, h, p, o)
+      const answer = view(o)
+      need((answer[1] & ~valid) === 0 && (!(answer[0] & 512) || answer[4] + words <= history),
+        `rend_advance returned invalid keys or a state outside its history at tick ${tick}`)
+      for (let i = 0; i < 8; i++) hash = fold(hash, answer[i])
+      if (tick % MARK) continue
+      for (const part of [r, h]) for (const word of view(part)) hash = fold(hash, word)
+      hash = fold(hash, game.rend_profile(...r))
+      if (seed === 1) {
+        must("draw", r, h, p, a, wall, 256, pixels, o)
+        for (const pixel of view(pixels)) hash = fold(hash, (pixel & 255) << 16 | pixel & 0xff00 | pixel >>> 16 & 255)
+      }
+      lines.push(`${policy} ${seed} ${tick} ${hash}`)
+    }
+  }
+  return lines
+}
+
+const probe = `
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+typedef uint32_t u32;
+typedef struct { u32 *at; size_t size; } Part;
+static _Noreturn void fail(const char *what) { fprintf(stderr, "%s\\n", what); fflush(stderr); _exit(1); }
+static void *find(const char *name) { void *f = dlsym(RTLD_MAIN_ONLY, name); if (!f) fail(name); return f; }
+static Part part(size_t size) { u32 *at = aligned_alloc(16, ((size ? size : 1) * 4 + 15) & ~(size_t)15); if (!at) fail("memory"); return (Part){ at, size }; }
+static u32 fold(u32 hash, u32 word) { return (hash ^ word) * 16777619u; }
+#define P(part) part.at, part.size
+__attribute__((constructor)) static void play(int argc, char **argv) {
+    if (argc != 11) fail("arguments");
+    u32 n[8];
+    for (int i = 0; i < 8; i++) n[i] = (u32)strtoul(argv[i + 2], NULL, 10);
+    const u32 words = n[0], history = n[1], width = n[2], height = n[3], backdrop = n[4], valid = n[5], policies = n[6], seeds = n[7];
+    u32 (*rend_open)(u32, u32, u32, u32, u32 *, size_t, u32 *, size_t, u32 *, size_t, u32 *, size_t) = find("rend_open");
+    u32 (*rend_advance)(u32, u32, u32, u32, u32 *, size_t, u32 *, size_t, u32 *, size_t, u32 *, size_t) = find("rend_advance");
+    u32 (*rend_prepare)(u32 *, size_t, u32 *, size_t) = find("rend_prepare");
+    u32 (*rend_draw)(const u32 *, size_t, const u32 *, size_t, const u32 *, size_t, const u32 *, size_t, u32 *, size_t, u32,
+        u32 *, size_t, u32 *, size_t) = find("rend_draw");
+    u32 (*rend_agent)(const u32 *, size_t, u32) = find("rend_agent");
+    u32 (*rend_profile)(const u32 *, size_t) = find("rend_profile");
+    FILE *file = fopen(argv[1], "rb");
+    if (!file || fseek(file, 0, SEEK_END)) fail("art");
+    const size_t bytes = (size_t)ftell(file), area = (size_t)width * height;
+    Part r = part(words), h = part(history), p = part(words), o = part(16), a = part(bytes / 4), wall = part(backdrop ? area : 0), pixels = part(area);
+    memset(wall.at, 0, wall.size * 4);
+    memset(pixels.at, 0, pixels.size * 4);
+    rewind(file);
+    if (fread(a.at, 1, bytes, file) != bytes) fail("art");
+    const u32 version = (u32)strtoul(argv[10], NULL, 10);
+#define OPEN(seed) (memset(r.at, 0, r.size * 4), memset(h.at, 0, h.size * 4), memset(p.at, 0, p.size * 4), memset(o.at, 0, 64), \\
+    rend_open(seed, 0, version, 0, P(r), P(h), P(p), P(o)) == 1)
+    if (rend_prepare(P(a), P(wall)) != 1) fail("rend_prepare refused the art");
+    printf("version %u\\n", version);
+    for (u32 policy = 0; policy <= policies; policy++) for (u32 seed = 1; seed <= seeds; seed++) {
+        if (!OPEN(seed)) fail("rend_open refused a seed");
+        u32 hash = 2166136261u, random = seed * 8191 + policy, keys = 0, x = 0, y = 0;
+        if (!random) random = 1;
+        for (u32 tick = 1; tick <= ${TICKS}; tick++) {
+            if (policy < policies) keys = rend_agent(P(r), policy);
+            else if (tick % ${HOLD} == 1) {
+                random ^= random << 13; random ^= random >> 17; random ^= random << 5;
+                keys = random & valid; x = random % width; y = (random >> 8) % height;
+            }
+            if (rend_advance(keys, x, y, 0, P(r), P(h), P(p), P(o)) != 1) fail("rend_advance refused an input");
+            for (int i = 0; i < 8; i++) hash = fold(hash, o.at[i]);
+            if (tick % ${MARK}) continue;
+            for (size_t i = 0; i < r.size; i++) hash = fold(hash, r.at[i]);
+            for (size_t i = 0; i < h.size; i++) hash = fold(hash, h.at[i]);
+            hash = fold(hash, rend_profile(P(r)));
+            if (seed == 1) {
+                if (rend_draw(P(r), P(h), P(p), P(a), P(wall), 256, P(pixels), P(o)) != 1) fail("rend_draw refused a state");
+                for (size_t i = 0; i < area; i++) hash = fold(hash, pixels.at[i] & 0xffffff);
+            }
+            printf("%u %u %u %u\\n", policy, seed, tick, hash);
+        }
+    }
+    fflush(stdout);
+    _exit(0);
+}`
+
+/** Loads a small library into the packaged app. It plays before main, then exits. */
+function playApp(project, exe, art, seeds, dir, run) {
+  const library = join(dir, "probe.dylib"), data = join(dir, "art.bin")
+  writeFileSync(data, art ?? "")
+  run("xcrun", ["clang", "-x", "c", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-o", library, "-"], { input: probe })
+  const { words, history, width, height, backdrop, keys, policies } = project
+  const output = run(exe, [data, words, history, width, height, Number(backdrop), keys, policies.length, seeds, project.tape.magic.length].map(String),
+    { env: { DYLD_INSERT_LIBRARIES: library }, maxBuffer: 256 << 20 })
+  return output.trimEnd().split("\n")
+}
+
+/** Checks every package in a version folder against its receipt and against the others. */
+export function verify(project, { out, version, runs, json }, run) {
+  const folder = join(out, project.name, "v" + version)
+  const names = existsSync(folder) ? readdirSync(folder, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort() : []
+  need(names.length, `No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
+  const lines = 1 + (project.policies.length + 1) * runs * (TICKS / MARK), results = []
+  let reference, assets
+  for (const name of names) {
+    const dir = join(folder, name), info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
+    const web = name === "web", artifact = join(dir, web ? "index.html" : project.title + ".zip")
+    const identity = { format: "rend.export.1", id: project.id, version, target: web ? "web" : "macos",
+      arch: web ? "wasm32" : "arm64", renderer: "pixels", controls: project.controls, file: basename(artifact) }
+    need((web || name === "macos-arm64") && /^[0-9a-f]{64}$/.test(info.sha256) && info.player === undefined &&
+      Object.entries(identity).every(([key, value]) => isDeepStrictEqual(info[key], value)), `Unexpected receipt in ${dir}`)
+    inspect(project, { ...info, artifact }, run, ({ sizes, module, exe, art, dir }) => {
+      for (const [field, value] of Object.entries(sizes)) {
+        need(isDeepStrictEqual(info[field], value), `${name} ${field} differs from the receipt`)
+      }
+      const start = performance.now()
+      const play = web ? playModule(project, module, art, runs) : playApp(project, exe, art, runs, dir, run)
+      need(play.length === lines, `${name} stopped after ${play.length} of ${lines} marks`)
+      const playMs = +(performance.now() - start).toFixed(2), packed = sizes.files.find(file => file.name === "game.rpk")
+      reference ??= { name, play }
+      assets ??= { packed }
+      need(isDeepStrictEqual(packed, assets.packed), `${name} and ${reference.name} contain different art`)
+      const wrong = play.findIndex((line, i) => line !== reference.play[i])
+      if (wrong >= 0) {
+        const [policy, seed, tick] = play[wrong].split(" ")
+        throw Error(`diverged from ${reference.name} by tick ${tick} of seed ${seed}, ${project.policies[policy] ?? "random input"}`)
+      }
+      results.push({ target: name, artifact, sha256: info.sha256, downloadBytes: info.downloadBytes,
+        compressedBytes: info.compressedBytes, playMs })
+      if (!json) console.log(`${name} passed in ${playMs} ms of play`)
+    })
+  }
+  const play = { runs, ticks: (project.policies.length + 1) * runs * TICKS, rules: Number(reference.play[0].split(" ")[1]),
+    hash: sha256(reference.play.join("\n")).slice(0, 16) }
+  if (json) console.log(JSON.stringify({ game: project.name, version, results, play }))
+  else console.log(`${play.ticks} ticks per package under rules ${play.rules}. Play hash ${play.hash}.`)
+}

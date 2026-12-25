@@ -1,0 +1,507 @@
+// Runs a game that draws its own pixels in a canvas. The rules, the interface and every pixel belong to
+// the Blood module. This file owns its memory, the 60 Hz clock, input, sound and the local save.
+//
+// The data block contains a bare zlib stream for Wasm, then a 4-byte raw length
+// followed by a zlib stream for any art. Only a saved replay adds a separate tape.
+//
+// Options, in the query or the hash: seed=N, demo, test. Seeded and test sessions are reproducible,
+// so they neither read nor write the save. A demo starts from an empty profile and keeps nothing.
+const project = @PROJECT@;
+const packedLength = Number("@LENGTH@"), codeLength = Number("@CODE@");
+const recording = "@TAPE@";
+
+const { title, width: WIDTH, height: HEIGHT, words: WORDS, history: HISTORY = 0, bindings, controls, audio: sound } = project;
+const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
+const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : 0, OUTPUTS = 16;
+const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
+const SAVE_KEY = project.save?.web;
+
+// What the game reports after every tick. The rest of its output is private.
+const FLAGS = 0, KEYS = 1, PROFILE = 2, CUES = 3, VISIBLE = 4, ROUTE = 5, HELD = 6;
+const RECORD = 1, SAVE = 2, RELEASE = 4, DIRTY = 8, SMOOTH = 16, MUTED = 64, RESTART = 128, REMATCH = 256;
+const DISPOSABLE = 512, CANCEL = 2048, BACKGROUND = 8192;
+const SEEDED = 0, LIVE = 1, DEMO = 2, REPLAY = 3; // what a session may do, fixed when it opens
+const PLAYER = 0, SPECTATOR = 1, RECORDING = 2; // where the inputs of a tick come from
+const MOUSE = 0, TOUCH = 1, PAD = 2; // rend_route
+const FULLSCREEN = 1, STICK = 0xffffffff; // its answers
+
+const TAPS = 1, PACE = 2; // rend.pacing keeps the clock and the presses no tick has seen
+const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
+const STICK_DEAD = WIDTH / 80, STICK_REACH = WIDTH * 7 / 120; // game pixels
+const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
+
+const canvas = document.getElementById("game");
+const failure = document.getElementById("failure");
+const app = document.getElementById("app");
+
+const query = new URLSearchParams(location.search), hash = new URLSearchParams(location.hash.slice(1));
+const option = (name) => query.get(name) ?? hash.get(name);
+const seedText = option("seed") ?? "";
+const seeded = /^\d+$/.test(seedText) && Number(seedText) <= 0xffffffff;
+let seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
+const testing = option("test") !== null;
+let demo = !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
+const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
+let watch, capture, played = 0;
+let exhausted = false;
+const navigatorKeys = new Set(["KeyF", "KeyV"]);
+
+// Memory
+
+let context, game;
+let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
+let session; // the pointer and length of each array a tick works on
+let buffer, run, out, pace, picture; // the game's memory and our views of it
+let flags = 0; // those of the last tick, drawing has its own
+let screen = 0; // names what the player is looking at, for hit testing
+
+function allocate(words) {
+  const at = game.blood_alloc(words * 4, 16) >>> 0;
+  if (at === 0 || at % 16 !== 0) throw new Error(`could not allocate ${words * 4} bytes`);
+  return at;
+}
+
+// Growing memory detaches every earlier view, so look again after each call.
+function look() {
+  if (game.memory.buffer === buffer) return;
+  buffer = game.memory.buffer;
+  run = new Uint32Array(buffer, runAt, WORDS);
+  out = new Uint32Array(buffer, outAt, OUTPUTS);
+  pace = new Uint32Array(buffer, paceAt, PACE);
+  picture = new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
+}
+
+function ask(name, ...values) {
+  const result = game[name](...values) >>> 0;
+  look();
+  return result;
+}
+
+function call(name, ...values) {
+  const status = ask(name, ...values);
+  if (status !== 1) throw new Error(`${name} returned ${status}`);
+}
+
+const route = (kind, x, y = 0) => ask("rend_route", screen, kind, x, y);
+
+function decode(text) {
+  const binary = atob(text), bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+// Streams the art straight into the game's memory, which must not grow until this settles.
+async function unpackArt(packed) {
+  const size = packed.length > 4 ? new DataView(packed.buffer, packed.byteOffset).getUint32(0, true) : 0;
+  if (size === 0 || size > ART_LIMIT || size % 4 !== 0) throw new Error("invalid art size");
+  artWords = size / 4;
+  artAt = allocate(artWords);
+  await inflate(packed.subarray(4), new Uint8Array(game.memory.buffer, artAt, size));
+}
+
+// Save
+
+function load() {
+  if (!persistent) return 0;
+  try {
+    const profile = Number(localStorage.getItem(SAVE_KEY));
+    return Number.isInteger(profile) && profile >= 0 && profile <= 0xffffffff ? profile : 0;
+  } catch { return 0; } // storage may be blocked, for example on file://
+}
+
+let saved = @SAVES@ ? load() : 0;
+
+// A blocked write leaves the old value, so the next change tries again.
+function save() {
+  const profile = out[PROFILE];
+  if (!persistent || profile === saved) return;
+  try {
+    localStorage.setItem(SAVE_KEY, String(profile));
+    saved = profile;
+  } catch { /* play on without a save */ }
+}
+
+// Sound
+
+let audio = null, volume, sounds = [], voices = 0;
+
+function readSound(index) {
+  const art = new Uint32Array(game.memory.buffer, artAt, artWords);
+  const offset = art[sound.table + 2 * index], count = art[sound.table + 1 + 2 * index];
+  if (!count || offset + Math.ceil(count / 2) > artWords) return null;
+  const samples = new Int16Array(art.buffer, artAt + offset * 4, count);
+  const clip = audio.createBuffer(1, count, sound.rate);
+  const output = clip.getChannelData(0);
+  for (let i = 0; i < count; i++) output[i] = samples[i] / 32768;
+  return clip;
+}
+
+// Browsers only start sound from a gesture. A device without sound must not stop the game.
+function unlock() {
+  if (!sound) return;
+  try {
+    if (!audio) {
+      audio = new (window.AudioContext ?? window.webkitAudioContext)();
+      volume = audio.createGain();
+      volume.gain.value = 0.6;
+      volume.connect(audio.destination);
+      sounds = Array.from({ length: sound.count }, (_, index) => readSound(index));
+    }
+    if (audio.state !== "running") audio.resume().catch(() => {});
+  } catch { audio = null; }
+}
+
+function play(cues, delay) {
+  if (!cues || !audio || flags & MUTED) return;
+  for (let i = 0; i < sound.count; i++) {
+    if (!(cues >> i & 1) || !sounds[i] || voices >= MAX_VOICES) continue;
+    const source = audio.createBufferSource();
+    source.buffer = sounds[i];
+    source.connect(volume);
+    source.onended = () => { voices--; };
+    source.start(audio.currentTime + delay);
+    voices++;
+  }
+}
+
+// Input
+
+const down = new Set(); // held key codes
+const contacts = new Map(); // fingers on the stick or a button, by pointer id
+let px = 0, py = 0, buttons = 0, pressing = false;
+let iconPressed = false, focused = true;
+let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until released
+
+// Forgets presses made for another screen, so that a menu click never becomes an action.
+function release(leaving = false) {
+  contacts.clear();
+  pressing = false;
+  ask("rend_cancel", BLUR, leaving, paceAt, PACE);
+  padLock = PAD_BUTTONS;
+}
+
+function interrupt() {
+  down.clear();
+  release(!demo && !watch && flags & CANCEL);
+  last = -1;
+}
+
+// Eight directions, or 0 inside the dead zone.
+function heading(x, y, dead) {
+  if (Math.hypot(x, y) < dead) return 0;
+  const across = Math.abs(y) * Math.SQRT2 - Math.abs(y), along = Math.abs(x) * Math.SQRT2 - Math.abs(x);
+  return (x < -across ? left : x > across ? right : 0) | (y < -along ? up : y > along ? below : 0);
+}
+
+function readPads() {
+  if (!project.pad || demo || watch || !focused) return 0;
+  let pads, pressed = 0, keys = 0;
+  try { pads = navigator.getGamepads?.(); } catch { return 0; }
+  if (!pads) return 0;
+  for (const pad of pads) {
+    if (!pad?.connected || pad.mapping !== "standard") continue;
+    for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) pressed |= 1 << i;
+    keys |= heading(pad.axes[0], pad.axes[1], PAD_DEAD);
+  }
+  padLock &= pressed;
+  pressed &= ~padLock;
+  for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= route(PAD, i);
+  return keys;
+}
+
+function nextKeys() {
+  let held = padKeys | (pressing ? primary : 0);
+  for (const code of down) held |= bindings[code];
+  for (const contact of contacts.values()) held |= contact.keys;
+  return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
+}
+
+function locate(event) {
+  const box = canvas.getBoundingClientRect();
+  const scale = Math.min(box.width / WIDTH, box.height / HEIGHT);
+  const x = Math.floor((event.clientX - box.left - (box.width - WIDTH * scale) / 2) / scale);
+  const y = Math.floor((event.clientY - box.top - (box.height - HEIGHT * scale) / 2) / scale);
+  return {
+    x: Math.min(Math.max(x, 0), WIDTH - 1),
+    y: Math.min(Math.max(y, 0), HEIGHT - 1),
+    inside: x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT,
+  };
+}
+
+const onFullscreenIcon = ({ x, y }) => route(MOUSE, x, y) === FULLSCREEN;
+
+function toggleFullscreen() {
+  const change = document.fullscreenElement ? document.exitFullscreen() : app.requestFullscreen?.();
+  change?.catch(() => {});
+}
+
+// Returns whether the press belongs to the game.
+function click(point) {
+  iconPressed = onFullscreenIcon(point);
+  if (iconPressed) return false;
+  px = point.x;
+  py = point.y;
+  pace[TAPS] |= primary | POINT;
+  return true;
+}
+
+// While one button is held, the others arrive as moves with a button number.
+function mouse(event) {
+  const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
+  buttons = event.buttons;
+  if (!(buttons & 1)) pressing = false;
+  const point = locate(event);
+  if (!point.inside && !pressing) return;
+  if (demo || watch) { if (fresh) takeOver(); return; }
+  if (point.x !== px || point.y !== py) {
+    px = point.x;
+    py = point.y;
+    pace[TAPS] |= POINT;
+  }
+  if (fresh & 2 || (fresh & 1 && event.ctrlKey)) pace[TAPS] |= secondary; // control-click on a Mac
+  else if (fresh & 1) pressing = click(point);
+}
+
+// Without touch controls a finger is a mouse.
+const isTouch = (event) => project.touch && event.pointerType === "touch";
+
+function touch(event) {
+  const point = locate(event), { x, y } = point;
+  if (event.type === "pointermove") {
+    const contact = contacts.get(event.pointerId);
+    if (!contact?.stick) return;
+    const dx = x - contact.x, dy = y - contact.y, length = Math.hypot(dx, dy);
+    contact.keys = heading(dx, dy, STICK_DEAD);
+    if (length > STICK_REACH) { // the center follows, so turning back is immediate
+      contact.x = x - dx * STICK_REACH / length;
+      contact.y = y - dy * STICK_REACH / length;
+    }
+  } else if (event.type === "pointerup") {
+    contacts.delete(event.pointerId);
+  } else if (point.inside) {
+    if (demo || watch) return takeOver();
+    const action = route(TOUCH, x, y), stick = action === STICK;
+    if (!action) return click(point);
+    const keys = stick ? 0 : action;
+    pace[TAPS] |= keys;
+    contacts.set(event.pointerId, { x, y, stick, keys });
+  }
+}
+
+// Clock
+
+let raf = 0, last = -1;
+let interval = 1000 / 60; // smoothed ms between frames
+let dirty = true, shownAlpha = 256, loadedWall = false;
+let frames = 0, ticks = 0, workMs = 0;
+
+function accept() {
+  const before = flags;
+  flags = out[FLAGS];
+  if (volume && (flags ^ before) & MUTED) volume.gain.value = flags & MUTED ? 0 : 0.6;
+}
+
+function restart(profile) {
+  const version = watch?.version ?? project.tape.version;
+  const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
+  call("rend_open", seed, profile, version, access, ...session);
+  accept();
+  played = 0;
+  exhausted = false;
+  capture = new Tape(seed, ask("rend_profile", runAt, WORDS), version);
+  dirty = true;
+}
+
+function takeOver(home = false) {
+  demo = false;
+  watch = null;
+  if (home) restart(saved);
+  down.clear();
+  release();
+}
+
+function download() {
+  if (exhausted) {
+    window.alert("This session exceeded the replay limit. Reopen the game to start another recording.");
+    return;
+  }
+  if (!capture?.length) return;
+  const blob = new Blob([capture.encode(run)], { type: "application/octet-stream" });
+  const link = document.createElement("a");
+  link.download = `${title}-${seed}-${capture.length}.${project.tape.extension}`;
+  link.href = URL.createObjectURL(blob);
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+}
+
+function step(delay) {
+  let keys = 0, x = 0, y = 0;
+  if (watch) {
+    [keys, x, y] = watch.at(played++);
+  } else if (!demo) {
+    keys = nextKeys();
+    x = px;
+    y = py;
+  }
+  call("rend_advance", keys, x, y, watch ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
+  accept();
+  if (flags & RESTART) return restart(0);
+  // Practice is disposable, so the game never asks to record or save it.
+  if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
+  if (@SAVES@ && flags & SAVE) save();
+  if (@AUDIO@) play(out[CUES], delay);
+  if (watch && played === watch.length) {
+    if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
+    takeOver();
+  }
+  ticks++;
+  if (flags & RELEASE) release();
+  if (flags & DIRTY) dirty = true;
+}
+
+function draw(alpha) {
+  call("rend_draw", runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, artAt, artWords, wallAt, WALL,
+    alpha, pixelsAt, PIXELS, outAt, OUTPUTS);
+  loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
+  screen = out[ROUTE];
+  context.putImageData(picture, 0, 0);
+  shownAlpha = alpha;
+  dirty = false;
+  frames++;
+}
+
+const frame = guard((now) => {
+  const begun = performance.now();
+  const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
+  last = now;
+  // A one-off decode counts towards simulation time. Leave it out of the
+  // display cadence estimate so interpolation survives a room change.
+  if (!loadedWall && elapsed > 0 && elapsed < 100) interval += (elapsed - interval) / 10;
+  loadedWall = false;
+  const pad = @PAD@ ? readPads() : 0;
+  pace[TAPS] |= pad & ~padKeys;
+  padKeys = pad;
+
+  const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
+  for (let i = 0; i < count; i++) step(i / 60);
+
+  const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
+  if (dirty || alpha !== shownAlpha) draw(alpha);
+  workMs += performance.now() - begun;
+  raf = requestAnimationFrame(frame);
+});
+
+// Start and failure
+
+const listeners = new AbortController();
+
+function fail(cause) {
+  cancelAnimationFrame(raf);
+  listeners.abort();
+  console.error(cause);
+  failure.textContent = `${title} had to stop. ${cause?.message ?? cause}`;
+  failure.hidden = false;
+}
+
+function guard(work) {
+  return (argument) => { try { work(argument); } catch (cause) { fail(cause); } };
+}
+
+function attach() {
+  const listen = (target, types, work) => {
+    for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
+  };
+  if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
+  listen(canvas, "pointerdown pointermove pointerup", (event) => {
+    if (event.type === "pointerdown") {
+      iconPressed = false;
+      try { canvas.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
+    }
+    if (@TOUCH@ && isTouch(event)) touch(event);
+    else mouse(event);
+  });
+  listen(canvas, "pointercancel lostpointercapture", (event) => {
+    contacts.delete(event.pointerId);
+    if (!isTouch(event)) { buttons = 0; pressing = false; }
+  });
+  listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
+    if (iconPressed && onFullscreenIcon(locate(event))) toggleFullscreen();
+    iconPressed = false;
+  });
+  listen(canvas, "contextmenu", (event) => event.preventDefault());
+  listen(canvas, "contextrestored", () => { dirty = true; });
+
+  listen(window, "keydown", (event) => {
+    const { code, repeat } = event, key = bindings[code], idle = demo || watch;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
+    if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
+    event.preventDefault();
+    if (repeat || down.has(code)) return;
+    if (code === "KeyF") return toggleFullscreen();
+    if (code === "KeyV") return download();
+    if (idle) {
+      if ((key && key === confirm) || code === "Escape") takeOver(code === "Escape");
+      return;
+    }
+    down.add(code);
+    pace[TAPS] |= key;
+  });
+  listen(window, "keyup", (event) => {
+    if (event.key === "Meta") down.clear(); // a Mac drops the other releases while Command is held
+    down.delete(event.code);
+  });
+
+  listen(window, "blur", () => { focused = false; interrupt(); });
+  listen(window, "focus", () => { focused = true; });
+  listen(document, "fullscreenchange", () => { if (!document.fullscreenElement) interrupt(); });
+  listen(document, "visibilitychange", () => {
+    if (document.hidden) interrupt();
+    last = -1; // hidden time does not count
+    if (@AUDIO@) (document.hidden ? audio?.suspend() : audio?.resume())?.catch(() => {});
+  });
+}
+
+async function start() {
+  context = canvas.getContext("2d", { alpha: false, willReadFrequently: true }); // frames come from the CPU
+  if (!context) throw new Error("This browser cannot draw to the canvas.");
+  if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
+  const el = document.getElementById("bundle");
+  const data = unpack(el.textContent, packedLength);
+  el.remove();
+  game = (await WebAssembly.instantiate(await inflate(data.subarray(0, codeLength)), {})).instance.exports;
+  game.__wasm_call_ctors();
+  // The art comes last, so no later allocation can grow memory and detach or copy it.
+  [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
+    [WORDS, HISTORY, WORDS, OUTPUTS, PACE, WALL, PIXELS].map((words) => allocate(Math.max(words, 1)));
+  session = [runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, outAt, OUTPUTS];
+  if (project.art) await unpackArt(data.subarray(codeLength));
+  else artAt = allocate(1);
+  look();
+  pace.fill(0);
+  game.rend_start(paceAt, PACE);
+  call("rend_prepare", artAt, artWords, wallAt, WALL);
+  if (recording) {
+    watch = openTape(await inflate(decode(recording)));
+    seed = watch.seed;
+    demo = false;
+  }
+  restart(watch ? watch.profile : saved);
+  if ("@REMATCH@" === "1") {
+    // Play the whole recording, so the game has its history before the first frame.
+    while (watch) step(0);
+    if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
+  }
+  draw(256);
+  attach();
+  if (testing) {
+    window[project.name] = Object.freeze({
+      snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
+      stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
+        practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
+    });
+  }
+  raf = requestAnimationFrame(frame);
+}
+
+start().catch(fail);

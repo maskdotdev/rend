@@ -1,0 +1,60 @@
+namespace @GAME@
+
+// Written by tools/pixels/session.mjs. It connects this game's functions to rend.pixels.
+
+pub struct RendSession { unused: u32 = 0 }
+
+impl rend.pixels.Game for RendSession {
+@HOOKS@
+}
+
+@export("rend_open")
+pub fn rend_open(seed: u32, profile: u32, version: u32, access: u32,
+                 mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 {
+    rend.pixels.open<RendSession>(seed, profile, version, access, mut r, mut h, mut p, mut o)
+}
+
+@export("rend_advance")
+pub fn rend_advance(keys: u32, x: u32, y: u32, source: u32,
+                    mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 {
+    rend.pixels.advance<RendSession>(keys, x, y, source, mut r, mut h, mut p, mut o)
+}
+
+@export("rend_prepare")
+pub fn rend_prepare(mut art: [u32], mut wall: [u32]) -> u32 { RendSession.prepare(mut art, mut wall) }
+
+@export("rend_draw")
+pub fn rend_draw(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
+                 mut pixels: [u32], mut o: [u32]) -> u32 {
+    rend.pixels.draw<RendSession>(r, h, p, art, mut wall, alpha, mut pixels, mut o)
+}
+
+@export("rend_route")
+pub fn rend_route(token: u32, kind: u32, x: u32, y: u32) -> u32 {
+    rend.pixels.route<RendSession>(token, kind, x, y)
+}
+
+@export("rend_agent")
+pub fn rend_agent(r: [u32], policy: u32) -> u32 { rend.pixels.agent<RendSession>(r, policy) }
+
+@export("rend_profile")
+pub fn rend_profile(r: [u32]) -> u32 { rend.pixels.profile<RendSession>(r) }
+
+@export("rend_start")
+pub fn rend_start(mut p: [u32]) { rend.pacing.start(mut p) }
+
+@export("rend_take")
+pub fn rend_take(elapsed: f64, early: u32, mut p: [u32]) -> u32 { rend.pacing.take(elapsed, early != 0, mut p) }
+
+@export("rend_blend")
+pub fn rend_blend(ticks: u32, shown: u32, smooth: u32, p: [u32]) -> u32 {
+    rend.pacing.blend(ticks, shown, smooth != 0, p)
+}
+
+@export("rend_keys")
+pub fn rend_keys(held: u32, sent: u32, point: u32, mut p: [u32]) -> u32 {
+    rend.pacing.keys(held, sent, point, mut p)
+}
+
+@export("rend_cancel")
+pub fn rend_cancel(blur: u32, leaving: u32, mut p: [u32]) { rend.pacing.cancel(blur, leaving != 0, mut p) }

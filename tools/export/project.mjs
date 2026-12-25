@@ -2,10 +2,13 @@
 // preview files never enter the packaging directory.
 import { createHash } from "node:crypto"
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { createGameSync } from "../../platform/web/game.mjs"
 
 const MiB = 1 << 20
+const root = fileURLToPath(new URL("../../", import.meta.url))
 export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
 
 export function readProject(name) {
@@ -14,15 +17,18 @@ export function readProject(name) {
   const config = join(home, "export.json")
   let project
   try {
-    project = JSON.parse(readFileSync(config, "utf8"))
+    project = JSON.parse(readFileSync(join(root, config), "utf8"))
   } catch (error) {
     if (error.code !== "ENOENT") throw Error(`${config} — ${error.message}`)
     throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
   }
   const { title, id, renderer, controls } = project
+  const pixels = renderer === "pixels"
   const fields = ["title", "id", "renderer", "controls"]
+  const choices = `${config} needs a renderer (sprites, stage or pixels) and controls (button or pair)`
+  if (!["sprites", "stage", "pixels"].includes(renderer)) throw Error(choices)
   for (const key of Object.keys(project)) {
-    if (!fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
+    if (!pixels && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
   }
   // Titles also become executable names. A bundle id is a permanent save namespace.
   if (typeof title !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(title)) {
@@ -31,9 +37,12 @@ export function readProject(name) {
   if (typeof id !== "string" || id.length > 120 || !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/.test(id)) {
     throw Error(`${config} needs a lowercase app id such as org.rend.sunskip`)
   }
-  if (!["sprites", "stage"].includes(renderer) || !["button", "pair"].includes(controls)) {
-    throw Error(`${config} needs a renderer (sprites or stage) and controls (button or pair)`)
+  if (pixels) {
+    // Packet games build from a checkout that leaves this module out.
+    const { pixelProject } = createRequire(import.meta.url)("../pixels/project.mjs")
+    return { name, home, renderer, ...pixelProject(project, config, join(root, home)) }
   }
+  if (!["button", "pair"].includes(controls)) throw Error(choices)
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
 }
 
