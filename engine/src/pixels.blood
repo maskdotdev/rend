@@ -331,6 +331,12 @@ pub fn color(rgb: u32) -> u32 {
     if bgra() { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) } else { rgb }
 }
 
+/// 0xRRGGBB as an opaque pixel to store directly. Matches a shape drawn with `color` at full opacity.
+@inline(always)
+pub fn opaque(rgb: u32) -> u32 {
+    0xff000000 | if bgra() { rgb } else { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
+}
+
 // ---- Pointers, fingers and controllers ----
 
 /// Device layout supplied by the host. The same surface can accept either.

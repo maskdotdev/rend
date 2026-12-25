@@ -378,6 +378,21 @@ test "three functions are a whole game" {
     assert rend.pixels.route<Plain>(0, 0, 0, 0) == 0 && rend.pixels.agent<Plain>(t.r, 0) == 0
 }
 
+test "direct opaque pixels match solid shapes" {
+    // 0xRRGGBB, then the word a Mac surface holds and the word a web canvas holds
+    for c in [(0xff0000u32, 0xffff0000u32, 0xff0000ffu32), (0x00ff00, 0xff00ff00, 0xff00ff00),
+              (0x0000ff, 0xff0000ff, 0xffff0000), (0xffffff, 0xffffffff, 0xffffffff),
+              (0x000000, 0xff000000, 0xff000000), (0x123456, 0xff123456, 0xff563412)] {
+        let direct = rend.pixels.opaque(c.0)
+        assert direct == if std.os.target() is .Wasm { c.2 } else { c.1 }
+        assert rend.pixels.opaque(c.0 | 0x5a000000) == direct
+        let p: [u32; 4] = [0; 4]
+        rend.rect(mut p, 2, 0, 0, 1, 1, rend.pixels.color(c.0), 255)
+        rend.disc(mut p, 2, 1, 1, 0, 0, rend.pixels.color(c.0), 255)
+        assert p == [direct, 0, 0, direct]
+    }
+}
+
 test "the standard controls follow the project" {
     let c = rend.pixels.Controls { primary: 1, secondary: 2, confirm: 4, left: 8, right: 16, up: 32, down: 64 }
     let expected: [u32; 17] = [5, 2, 1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 32, 64, 8, 16, 0]

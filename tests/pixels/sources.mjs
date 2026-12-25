@@ -57,7 +57,7 @@ pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
     1
 }
 pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
-    for i in 0..pixels.len() { pixels[i] = 0xff000000 | rend.pixels.color(s[1]) }
+    for i in 0..pixels.len() { pixels[i] = rend.pixels.opaque(s[1]) }
     1
 }
 pub fn agent(s: [u32], policy: u32) -> u32 { 0 }
