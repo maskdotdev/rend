@@ -1,0 +1,118 @@
+namespace quiver
+
+priv fn blank(size: u64) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(size)
+    for _ in 0..size { v.push(0) }
+    v
+}
+
+priv fn fresh(seed: u32) -> Vec<u32> {
+    let s = blank(WORDS)
+    assert reset(seed, start_profile(SNAP), mut s) == 1
+    s
+}
+
+priv fn copy(from: [u32]) -> Vec<u32> {
+    let to = blank(from.len())
+    for i in 0..from.len() { to[i] = from[i] }
+    to
+}
+
+priv fn wait(mut s: [u32], keys: u32, ticks: u32) {
+    for _ in 0..ticks { assert tick(keys, 0, 0, mut s) == 1 }
+}
+
+/// Follows a policy to a result, or for `limit` ticks, and returns the ticks played.
+priv fn play(mut s: [u32], policy: u32, limit: u32 = 3600) -> u32 {
+    for t in 0..limit {
+        if outcome(s) != RUNNING { return t }
+        assert tick(agent(s, policy), 0, 0, mut s) == 1
+    }
+    limit
+}
+
+test "holding the last arrow turns a loss into a win" {
+    let s = fresh(5)
+    assert play(mut s, SNAP, 721) == 721
+    assert s[HITS] == 2 && s[SHOTS] == 4 && s[DRAW] > 0
+    assert agent(s, SNAP) == 0 && agent(s, LEAD) == SPACE
+    let fork = copy(s)
+    assert play(mut s, SNAP) == 67 && outcome(s) == LOSS
+    assert play(mut fork, LEAD) == 109 && outcome(fork) == WIN
+    let seen: [u32; 3] = [0; 3]
+    assert observe(1, fork, mut seen) == 3 && seen[0] == 3 && seen[1] == 5
+}
+
+test "leading the target beats aiming where it is" {
+    let snaps: u32 = 0
+    for seed in 0..200u32 {
+        let s = fresh(seed)
+        let _ = play(mut s, LEAD)
+        assert outcome(s) == WIN
+        s = fresh(seed)
+        let _ = play(mut s, SNAP)
+        assert outcome(s) != RUNNING
+        if outcome(s) == WIN { snaps += 1 }
+    }
+    assert snaps > 0 && snaps < 100
+}
+
+test "a short tap keeps the arrow and a full draw spends one" {
+    let s = fresh(1)
+    wait(mut s, SPACE, MIN_DRAW - 1)
+    wait(mut s, 0, 1)
+    assert s[SHOTS] == 0 && s[DRAW] == 0 && s[FLIGHT] == 0
+    wait(mut s, SPACE, FULL)
+    wait(mut s, 0, 1)
+    assert s[SHOTS] == 1 && s[PULL] == FULL && s[FLIGHT] == 1
+    wait(mut s, SPACE, 20)
+    assert s[SHOTS] == 1 && s[DRAW] == 0
+}
+
+test "a fresh press after a rest retries a loss and moves on from a win" {
+    for policy in [SNAP, LEAD] {
+        let s = fresh(5)
+        let _ = play(mut s, policy)
+        let result = outcome(s)
+        wait(mut s, SPACE, REST + 5)
+        assert outcome(s) == result
+        wait(mut s, 0, 1)
+        wait(mut s, SPACE, 1)
+        assert outcome(s) == RUNNING && s[SHOTS] == 0 && s[HITS] == 0
+        assert (s[SEED] == 5) == (result == LOSS)
+    }
+}
+
+test "bad input is refused without changing the round" {
+    let s = fresh(9)
+    wait(mut s, SPACE, 20)
+    let before = copy(s)
+    for keys in [1u32, 4, 9, 16, 0xffffffff] { assert tick(keys, 0, 0, mut s) == 0 }
+    assert reset(2, 1, mut s) == 0
+    assert s[..] == before[..]
+    let short = blank(WORDS - 1)
+    assert reset(1, 0, mut short) == 0 && tick(0, 0, 0, mut short) == 0
+    let seen: [u32; 2] = [7; 2]
+    assert observe(1, s, mut seen) == 0 && seen[0] == 7
+    assert agent(s, LEAD + 1) == 0
+}
+
+test "pictures are opaque and meet at every tick" {
+    let p = blank((WIDTH * HEIGHT).to_u64())
+    let q = blank((WIDTH * HEIGHT).to_u64())
+    let s = fresh(5)
+    let prev = copy(s)
+    for t in 0..830u32 {
+        for i in 0..WORDS { prev[i] = s[i] }
+        assert tick(agent(s, if t < 721 { SNAP } else { LEAD }), 0, 0, mut s) == 1
+        // The start of one tick shows the end of the last, away from releases, hits and landings.
+        let drawing = prev[DRAW] >= MIN_DRAW && s[DRAW] > 0
+        if t % 7 != 0 || !(drawing || prev[FLIGHT] >= 12 && s[FLIGHT] > 0) { continue }
+        assert paint(s, prev, 0, mut p) == 1 && paint(prev, prev, 256, mut q) == 1
+        assert p[..] == q[..]
+        assert paint(s, prev, 256, mut q) == 1 && p[..] != q[..]
+        for color in q { assert color >= 0xff000000 }
+    }
+    assert paint(s, prev, 256, mut p) == 1
+    assert paint(s, prev, 257, mut p) == 0 && paint(s, prev, 0, mut p[1..]) == 0
+}

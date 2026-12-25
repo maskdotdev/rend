@@ -1,0 +1,167 @@
+namespace quiver
+
+// Hold to draw, release to shoot. Hit three rings with five arrows. Positions are in 1/256 pixel
+// and a tick is 1/60 s.
+const WORDS: u64 = 18
+const SEED: u64 = 0
+const CLOCK: u64 = 1 // moves the target, frozen while a hit is celebrated
+const HELD: u64 = 2
+const DRAW: u64 = 3 // ticks the string has been held
+const FLIGHT: u64 = 4 // ticks since release, 0 with an arrow on the string
+const PULL: u64 = 5 // strength of the last shot
+const SHOTS: u64 = 6
+const HITS: u64 = 7
+const CENTERS: u64 = 8
+const CHEER: u64 = 9 // ticks left to celebrate a hit
+const RESULT: u64 = 10
+const AGE: u64 = 11 // ticks since the round began or ended
+const SCARS: u64 = 12 // strength + 1 of each arrow left in the ground, by shot
+
+const SPACE: u32 = 8
+const RUNNING: u32 = 0
+const WIN: u32 = 1
+const LOSS: u32 = 2
+const SNAP: u32 = 0 // shoots at where the target is
+const LEAD: u32 = 1 // shoots at where it will be
+
+const GOAL: u32 = 3
+const ARROWS: u32 = 5
+const FULL: u32 = 96
+const MIN_DRAW: u32 = 12 // a shorter tap relaxes the string
+const CHEER_TICKS: u32 = 48
+const REST: u32 = 30 // before a press can start the next round
+
+const BOW_X: i32 = 44
+const BOW_Y: i32 = 128
+const GROUND: i32 = 156
+const RING: i32 = 13
+const CENTER: i32 = 4
+priv const AIM: i32 = 6
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || profile != 0 { return 0 }
+    for word in mut s { word = 0 }
+    s[SEED] = seed
+    1
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || (keys != 0 && keys != SPACE) { return 0 }
+    let down = keys == SPACE
+    let pressed = down && s[HELD] == 0
+    s[HELD] = if down { 1 } else { 0 }
+    s[AGE] += 1
+    if s[RESULT] != RUNNING {
+        if !pressed || s[AGE] <= REST { return 1 }
+        // A loss retries the same targets. A win moves on.
+        let seed = if s[RESULT] == WIN { mix(s[SEED], GOAL) } else { s[SEED] }
+        return reset(seed, 0, mut s)
+    }
+    if s[CHEER] > 0 {
+        s[CHEER] -= 1
+        if s[CHEER] == 0 && s[HITS] == GOAL { finish(mut s, WIN) }
+        return 1
+    }
+    s[CLOCK] += 1
+    if s[FLIGHT] > 0 {
+        fly(mut s)
+    } else if down {
+        s[DRAW] += 1
+    } else {
+        if s[DRAW] >= MIN_DRAW {
+            s[PULL] = strength(s[DRAW])
+            s[SHOTS] += 1
+            s[FLIGHT] = 1
+        }
+        s[DRAW] = 0
+    }
+    1
+}
+
+priv fn fly(mut s: [u32]) {
+    s[FLIGHT] += 1
+    let now = s[FLIGHT].to_i32() * 256
+    let (tx, ty) = target(s, s[CLOCK])
+    let reach = crossing(s[PULL], tx)
+    if now >= reach && now - 256 < reach {
+        let miss = size(flight(s[PULL], reach).1 - ty)
+        if miss <= RING * 256 {
+            s[HITS] += 1
+            if miss <= CENTER * 256 { s[CENTERS] += 1 }
+            s[CHEER] = CHEER_TICKS
+            s[FLIGHT] = 0
+            return
+        }
+    }
+    if flight(s[PULL], now).1 < GROUND * 256 { return }
+    s[SCARS + s[SHOTS].to_u64() - 1] = s[PULL] + 1
+    s[FLIGHT] = 0
+    if s[HITS] + ARROWS - s[SHOTS] < GOAL { finish(mut s, LOSS) }
+}
+
+priv fn finish(mut s: [u32], result: u32) {
+    s[RESULT] = result
+    s[AGE] = 0
+}
+
+/// The draw swings between slack and full for as long as the string is held.
+fn strength(draw: u32) -> u32 {
+    let swing = draw % (2 * FULL)
+    if swing <= FULL { swing } else { 2 * FULL - swing }
+}
+
+/// The tip of an arrow `time` / 256 ticks after release.
+fn flight(pull: u32, time: i32) -> (i32, i32) {
+    let speed = (pull + 30).to_i64()
+    let t = time.to_i64()
+    let x = speed * 10 * t / 256
+    let y = 16 * t * t / 65536 - speed * 9 * t / 256
+    (BOW_X * 256 + x.to_i32(), BOW_Y * 256 + y.to_i32())
+}
+
+/// When an arrow reaches `x`, in 1/256 tick.
+fn crossing(pull: u32, x: i32) -> i32 { (x - BOW_X * 256) * 256 / ((pull + 30).to_i32() * 10) }
+
+/// The center of the current target. The first stands still and each one after it moves faster.
+fn target(s: [u32], clock: u32) -> (i32, i32) {
+    let n = if s[CHEER] > 0 { s[HITS] - 1 } else { s[HITS] }
+    let roll = mix(s[SEED], n)
+    let x = 176 + n * 36 + roll % 33
+    let y = 88 + (roll >> 8) % 17
+    let (_, sway) = rend.orbit(((roll >> 16) % 256 + clock % 256 * n).to_i32(), 26 * 256)
+    (x.to_i32() * 256, y.to_i32() * 256 + sway)
+}
+
+fn size(n: i32) -> i32 { if n < 0 { 0 - n } else { n } }
+
+@overflow(wrap)
+priv fn mix(seed: u32, n: u32) -> u32 {
+    let h = (seed + n * 0x9e3779b9) * 0x85ebca6b
+    h = (h ^ (h >> 15)) * 0xc2b2ae35
+    h ^ (h >> 16)
+}
+
+/// Both strategies hold until the arc crosses the ring. They disagree about when to look at it.
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if s.len() != WORDS || policy > LEAD { return 0 }
+    if s[RESULT] != RUNNING || s[CHEER] > 0 || s[FLIGHT] > 0 { return 0 }
+    if s[DRAW] < MIN_DRAW { return SPACE }
+    let pull = strength(s[DRAW])
+    let reach = crossing(pull, target(s, s[CLOCK]).0)
+    let wait = if policy == LEAD { (reach.to_u32() + 255) / 256 } else { 0 }
+    let miss = flight(pull, reach).1 - target(s, s[CLOCK] + wait).1
+    if size(miss) <= AIM * 256 { 0 } else { SPACE }
+}
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+
+pub fn outcome(s: [u32]) -> u32 { if s.len() == WORDS { s[RESULT] } else { 0 } }
+
+/// Hits, shots and center hits, in the order that export.json names them.
+pub fn observe(version: u32, s: [u32], mut metrics: [u32]) -> u32 {
+    if version != 1 || s.len() != WORDS || metrics.len() != 3 { return 0 }
+    metrics[0] = s[HITS]
+    metrics[1] = s[SHOTS]
+    metrics[2] = s[CENTERS]
+    3
+}

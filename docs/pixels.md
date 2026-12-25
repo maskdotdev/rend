@@ -1,0 +1,106 @@
+# Make a pixel game
+
+[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history.
+
+## Change one shot
+
+From the project root, use a new directory for each attempt. The recorder refuses to overwrite a file.
+
+```sh
+mkdir -p .rend/runs
+run=$(mktemp -d .rend/runs/shot.XXXXXXXX)
+./rend playtest quiver --seed 2 --policy snap --save "$run/missed.qvr"
+./rend replay quiver "$run/missed.qvr" --at 57
+./rend fork quiver "$run/missed.qvr" --at 57 --keys none --policy lead --save "$run/early.qvr"
+./rend replay quiver "$run/early.qvr" --target both
+```
+
+On this seed, Snap hits one ring. At input 57 the bow is still drawn. The fork releases it one tick early, then Lead aims ahead of each moving ring. The branch hits all three. Input numbers start at zero. Replay verifies the entire parent before a fork replays its prefix and checks the world hash at the selected input. Neither command loads a player's profile.
+
+Use `--target web` to watch in a browser alone. Omit the target to verify the recording without opening a window. To try many seeds without recording, use the native Blood worker.
+
+```sh
+./rend playtest quiver --seed 1 --policy lead --trials 100 --jobs 4
+./rend playtest riftfall --seed 1 --policy scout --trials 100 --jobs 4
+./rend replay riftfall tests/riftfall/cases/46-loss.rfr
+```
+
+Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
+
+## Start a project
+
+Create `examples/yourname/package.blood`, `examples/yourname/export.json` and `examples/yourname/src/game.blood`. Add the folder to `workspace.blood`. The folder name, package name and Blood namespace must agree. Use lowercase letters, digits and underscores, beginning with a letter.
+
+```blood
+Package { name: "yourname", caps: [], deps: [Dep { name: "rend" }] }
+```
+
+The project describes the surface, memory and devices. `keys` is a bit mask. Multiple physical keys can set the same bit. F toggles full screen and V saves a recording.
+
+```json
+{
+  "renderer": "pixels",
+  "id": "org.example.yourname",
+  "title": "YourName",
+  "display": "Your Game",
+  "description": "Hold Space to light up the screen.",
+  "width": 320,
+  "height": 180,
+  "words": 1,
+  "keys": 8,
+  "bindings": { "Space": 8 }
+}
+```
+
+Supply three functions. They return 1 on success and 0 on refusal. The tool generates the player bindings under `.rend/`.
+
+```blood
+namespace yourname
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    s[0] = 0
+    1
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    s[0] = keys & 8
+    1
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    let rgb: u32 = if s[0] == 0 { 0x141832 } else { 0xffb070 }
+    let color = 0xff000000 | rend.pixels.color(rgb)
+    for i in 0..pixels.len() { pixels[i] = color }
+    1
+}
+```
+
+`reset` must initialize every word, including when handed a previous run's state. At 60 ticks per second, `tick` receives held keys and pointer coordinates in game pixels. To detect release, store the previous key mask in the world. [Quiver's rules](../examples/quiver/src/quiver.blood) do this for the bow.
+
+The session lends `paint` two read-only world slices and one writable row-major surface with one u32 per pixel. Fill the whole surface on every call. Alpha runs from 0 for the previous tick to 256 for the current one. A draw can be skipped, repeated or retried. Keep all effects, scoring and random decisions in the simulation. Use `rend.pixels.color(0xRRGGBB)` for the channels expected by Rend's drawing functions. For a direct opaque pixel, set the high byte to 255. Keep no borrowed buffer beyond the call.
+
+## Choose extra features
+
+- **Policies** use names in `policies` array order. Supply `pub fn agent(s: [u32], policy: u32) -> u32` for the next key mask, `pub fn start_profile(policy: u32) -> u32` for the disposable starting profile and `pub fn outcome(s: [u32]) -> u32` for running (0), won (1) or lost (2). The single-run tool and the batch worker use these same functions.
+- **Observations** use `metrics` in declaration order. Each value selects `sum`, `max` or `last`. Supply `pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32`. Return the number written, or zero on an unsupported version or capacity. The `observations` version defaults to 1. Change it when the meaning or order of fields changes.
+- **Recordings** store the seed, initial profile, input runs, final world hash and checksum. For a distinct format, set `tape` as in [Quiver's project](../examples/quiver/export.json). List four-character magic values oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour.
+- **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/art/pack.mjs) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
+- **Saves** require a pair of storage keys in `save`, a profile mask in `tape.profile`, and a `profile` function. Only live play can offer a write. A failed write is retried. Seeded runs, demos, replays and practice stay disposable.
+- **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
+- **Practice** reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
+
+[The session](../engine/src/pixels.blood) defines the shared behavior. [The bindings](../tools/pixels/session.mjs) show how optional art, backdrop and history slices extend the three functions. Keep the game's namespace free of foreign exports.
+
+## Build and verify
+
+```sh
+./rend blood test quiver --format=compact
+./rend export quiver --version 1 --targets macos,web
+./rend export check quiver --version 1 --runs 100
+node tests/pixels/agent.mjs quiver riftfall
+node tests/pixels/quiver.mjs --live
+```
+
+The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. Pixel projects currently support these two targets. Use `--targets web` on other hosts.
+
+The export check reads the downloads, verifies their receipts, runs the packaged Wasm module and the Mac executable, and compares simulation and draw checkpoints. The live test separately checks actual Mac surfaces, Chromium and WebKit. It needs Playwright and the two browsers installed, with the test windows visible.

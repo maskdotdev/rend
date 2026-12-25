@@ -1,0 +1,222 @@
+namespace quiver
+
+const WIDTH: u32 = 320
+const HEIGHT: u32 = 180
+
+priv const NIGHT: u32 = 0x1d1a45
+priv const DUSK: u32 = 0x9c4470
+priv const GLOW: u32 = 0xffb070
+priv const FAR: u32 = 0x64325f
+priv const NEAR: u32 = 0x3a2350
+priv const EARTH: u32 = 0x1a1433
+priv const INK: u32 = 0x120d26
+priv const CLOAK: u32 = 0x2f8f83
+priv const WOOD: u32 = 0xe0a35c
+priv const CREAM: u32 = 0xfff3d6
+priv const RED: u32 = 0xe8455a
+priv const GOLD: u32 = 0xffd24a
+
+// A to Z in 3 by 5 pixels, from the top left bit down.
+priv const FONT: [u32; 26] = [
+    0x2bed, 0x6bae, 0x3923, 0x6b6e, 0x79a7, 0x79a4, 0x396b, 0x5bed, 0x7497, 0x126a, 0x5bad, 0x4927, 0x5fed,
+    0x6b6d, 0x2b6a, 0x6ba4, 0x2b7b, 0x6bad, 0x388e, 0x7492, 0x5b6f, 0x5b6a, 0x5bfd, 0x5aad, 0x5a92, 0x72a7
+]
+
+/// `alpha` runs from `prev` at 0 to `s` at 256.
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    if s.len() != WORDS || prev.len() != WORDS || alpha > 256 { return 0 }
+    if pixels.len() != (WIDTH * HEIGHT).to_u64() || s[SHOTS] > ARROWS || s[HITS] > GOAL { return 0 }
+    scenery(mut pixels)
+    for i in 0..ARROWS.to_u64() {
+        if s[SCARS + i] != 0 { scar(mut pixels, s[SCARS + i] - 1) }
+    }
+    if s[HITS] < GOAL || s[CHEER] > 0 { ring(s, prev, alpha, mut pixels) }
+    archer(s, prev, alpha, mut pixels)
+    if s[FLIGHT] > 0 { comet(mut pixels, s[PULL], between(prev, s, FLIGHT, alpha)) }
+    hud(s, mut pixels)
+    1
+}
+
+/// A counter in 1/256 steps. Anything but a single step forward is a jump.
+priv fn between(prev: [u32], s: [u32], word: u64, alpha: u32) -> i32 {
+    let whole = (s[word] % (2 * FULL) * 256).to_i32()
+    if s[word] == prev[word] + 1 { whole - 256 + alpha.to_i32() } else { whole }
+}
+
+priv fn scenery(mut p: [u32]) {
+    for y in 0..GROUND {
+        let color = if y < 90 { fade(NIGHT, DUSK, y, 90) } else { fade(DUSK, GLOW, y - 90, GROUND - 90) }
+        rend.rect(mut p, WIDTH, 0, y, 320, 1, color, 255)
+    }
+    for i in 0..28i32 {
+        rend.dot(mut p, WIDTH, i * 97 % 320, i * 53 % 78, rend.pixels.color(CREAM), (40 + i * 37 % 120).to_u32())
+    }
+    rend.halo(mut p, WIDTH, 118, 134, 58, rend.pixels.color(GLOW), 150)
+    rend.disc(mut p, WIDTH, 118, 134, 15, 15, rend.pixels.color(CREAM), 235)
+    for x in 0..320i32 {
+        let far = 137 + rend.orbit(x, 8).1 + rend.orbit(x * 3 + 40, 3).1
+        let near = 148 + rend.orbit(x * 2 + 90, 5).1
+        rend.rect(mut p, WIDTH, x, far, 1, 180 - far, rend.pixels.color(FAR), 255)
+        rend.rect(mut p, WIDTH, x, near, 1, 180 - near, rend.pixels.color(NEAR), 255)
+    }
+    rend.rect(mut p, WIDTH, 0, GROUND, 320, 24, rend.pixels.color(EARTH), 255)
+}
+
+priv fn ring(s: [u32], prev: [u32], alpha: u32, mut p: [u32]) {
+    let (x, now) = target(s, s[CLOCK])
+    let moving = s[CLOCK] == prev[CLOCK] + 1 && s[HITS] == prev[HITS]
+    let last = if moving { target(s, prev[CLOCK]).1 } else { now }
+    let tx = pixel(x)
+    let ty = pixel(last + (now - last) * alpha.to_i32() / 256)
+    rend.rect(mut p, WIDTH, tx, ty, 2, GROUND - ty, rend.pixels.color(INK), 255)
+    rend.disc(mut p, WIDTH, tx + 2, ty, 5, RING, rend.pixels.color(INK), 255)
+    rend.disc(mut p, WIDTH, tx, ty, 5, RING, rend.pixels.color(CREAM), 255)
+    rend.disc(mut p, WIDTH, tx, ty, 4, 10, rend.pixels.color(RED), 255)
+    rend.disc(mut p, WIDTH, tx, ty, 2, 7, rend.pixels.color(CREAM), 255)
+    rend.disc(mut p, WIDTH, tx, ty, 1, CENTER, rend.pixels.color(GOLD), 255)
+    if s[CHEER] == 0 { return }
+    // The arrow stays in the ring while the hit bursts around it.
+    let time = crossing(s[PULL], x)
+    let (ax, ay) = flight(s[PULL], time)
+    arrow(mut p, ax, ay, heading(s[PULL], time), CREAM)
+    let left = s[CHEER].to_i32() * 256 + if prev[CHEER] == s[CHEER] + 1 { 256 - alpha.to_i32() } else { 0 }
+    let age = CHEER_TICKS.to_i32() - left / 256
+    let bright = (left * 255 / (CHEER_TICKS.to_i32() * 256)).to_u32()
+    rend.halo(mut p, WIDTH, tx, ty, 34, rend.pixels.color(GOLD), bright)
+    rend.hoop(mut p, WIDTH, tx, ty, 6 + age, RING + age, rend.pixels.color(CREAM), bright)
+    for i in 0..12i32 {
+        let (dx, dy) = rend.orbit(i * 21 + 5, 12 + age * (3 + i % 3) / 4)
+        rend.rect(mut p, WIDTH, tx + dx, ty + dy + age * age / 90, 2, 2, rend.pixels.color(GOLD), bright)
+    }
+}
+
+priv fn archer(s: [u32], prev: [u32], alpha: u32, mut p: [u32]) {
+    let time = between(prev, s, DRAW, alpha)
+    let whole = time.to_u32() / 256
+    let pull = strength(whole).to_i32()
+    pull += (strength(whole + 1).to_i32() - pull) * (time % 256) / 256
+    let back = 3 + pull / 9
+    // The string runs from the limb tips to the hand. After a release it hums for a moment.
+    let hum = if s[FLIGHT] > 0 && s[FLIGHT] < 12 { (s[FLIGHT] % 2).to_i32() * 2 - 1 } else { 0 }
+    let hx = BOW_X - back * 3 / 4 + hum
+    let hy = BOW_Y + back * 2 / 3
+    rend.disc(mut p, WIDTH, 21, GROUND, 14, 3, rend.pixels.color(INK), 160)
+    rend.quad(mut p, WIDTH, 17, 129, 25, 129, 30, GROUND, 11, GROUND, rend.pixels.color(CLOAK), 255)
+    rend.quad(mut p, WIDTH, 17, 129, 20, 129, 17, GROUND, 11, GROUND, rend.pixels.color(INK), 90)
+    rend.disc(mut p, WIDTH, 21, 123, 5, 5, rend.pixels.color(CLOAK), 255)
+    rend.disc(mut p, WIDTH, 24, 123, 1, 2, rend.pixels.color(CREAM), 255)
+    rend.line(mut p, WIDTH, 24, 131, BOW_X - 1, BOW_Y + 1, rend.pixels.color(CREAM), 255)
+    rend.line(mut p, WIDTH, 22, 134, hx, hy, rend.pixels.color(CREAM), 255)
+    let (ox, oy) = (BOW_X - 11, BOW_Y + 10)
+    let last = rend.orbit(-30 - 44, 14)
+    for step in -3..5i32 {
+        let next = rend.orbit(-30 + step * 11, 14)
+        rend.line(mut p, WIDTH, ox + last.0, oy + last.1, ox + next.0, oy + next.1, rend.pixels.color(INK), 255)
+        rend.line(mut p, WIDTH, ox + last.0 - 1, oy + last.1, ox + next.0 - 1, oy + next.1, rend.pixels.color(WOOD), 255)
+        last = next
+    }
+    for side in [-44i32, 44] {
+        let (dx, dy) = rend.orbit(-30 + side, 14)
+        rend.line(mut p, WIDTH, ox + dx, oy + dy, hx, hy, rend.pixels.color(CREAM), 190)
+    }
+    if s[FLIGHT] > 0 || s[CHEER] > 0 || s[RESULT] != RUNNING { return }
+    arrow(mut p, (hx + 10) * 256, (hy - 9) * 256, (10, -9), CREAM)
+    if s[DRAW] < MIN_DRAW { return }
+    // Dots show where the arc begins. The rest is up to the player.
+    for i in 2..10i32 {
+        let (x, y) = flight(pull.to_u32(), i * 3 * 256)
+        rend.dot(mut p, WIDTH, pixel(x), pixel(y), rend.pixels.color(CREAM), std.num.min(300 - i * 24, 255).to_u32())
+    }
+}
+
+/// An arrow in the air, with the light it leaves along its path.
+priv fn comet(mut p: [u32], pull: u32, time: i32) {
+    for i in 0..40i32 {
+        let then = time - (40 - i) * 96
+        if then < 0 { continue }
+        let (x, y) = flight(pull, then)
+        rend.dot(mut p, WIDTH, pixel(x), pixel(y), rend.pixels.color(GOLD), (i * 5).to_u32())
+    }
+    let (x, y) = flight(pull, time)
+    rend.halo(mut p, WIDTH, pixel(x), pixel(y), 9, rend.pixels.color(GOLD), 110)
+    arrow(mut p, x, y, heading(pull, time), CREAM)
+}
+
+/// A spent arrow, half buried where it fell.
+priv fn scar(mut p: [u32], pull: u32) {
+    let time: i32 = 0
+    while flight(pull, time).1 < GROUND * 256 { time += 64 }
+    let (x, y) = flight(pull, time)
+    arrow(mut p, x, y + 512, heading(pull, time), WOOD)
+}
+
+/// Velocity in 1/256 pixel per tick.
+priv fn heading(pull: u32, time: i32) -> (i32, i32) {
+    let speed = (pull + 30).to_i32()
+    (speed * 10, time / 8 - speed * 9)
+}
+
+/// Twelve pixels of shaft behind a tip in 1/256 pixel.
+priv fn arrow(mut p: [u32], x: i32, y: i32, along: (i32, i32), color: u32) {
+    let a = size(along.0)
+    let b = size(along.1)
+    // Within 7% of the true length, which is plenty for a dozen pixels.
+    let length = std.num.max(a, b) + std.num.min(a, b) * 3 / 8
+    let dx = along.0 * 256 / length
+    let dy = along.1 * 256 / length
+    rend.line(mut p, WIDTH, pixel(x - dx * 12), pixel(y - dy * 12), pixel(x), pixel(y), rend.pixels.color(color), 255)
+    rend.line(mut p, WIDTH, pixel(x - dx * 12), pixel(y - dy * 12), pixel(x - dx * 9), pixel(y - dy * 9), rend.pixels.color(RED), 255)
+}
+
+priv fn hud(s: [u32], mut p: [u32]) {
+    for i in 0..ARROWS {
+        let y = 18 - (i % 2).to_i32()
+        let shade: u32 = if i < ARROWS - s[SHOTS] { 255 } else { 50 }
+        let x = 10 + i.to_i32() * 7
+        rend.line(mut p, WIDTH, x, y - 8, x, y, rend.pixels.color(CREAM), shade)
+        rend.rect(mut p, WIDTH, x - 1, y - 1, 3, 3, rend.pixels.color(RED), shade)
+    }
+    for i in 0..GOAL {
+        let x = 284 + i.to_i32() * 12
+        rend.hoop(mut p, WIDTH, x, 14, 4, 4, rend.pixels.color(CREAM), 200)
+        if i < s[HITS] { rend.disc(mut p, WIDTH, x, 14, 2, 2, rend.pixels.color(GOLD), 255) }
+    }
+    if s[RESULT] != RUNNING {
+        let won = s[RESULT] == WIN
+        rend.rect(mut p, WIDTH, 0, 58, 320, 42, rend.pixels.color(INK), 170)
+        text(mut p, if won { "THREE RINGS" } else { "TOO MANY MISSES" }, 66, 3, if won { GOLD } else { CREAM })
+        if s[AGE] >= REST { text(mut p, if won { "SPACE FOR NEW RINGS" } else { "SPACE TO TRY AGAIN" }, 88, 1, CREAM) }
+    } else if s[SHOTS] == 0 {
+        let ready = s[DRAW] >= MIN_DRAW
+        text(mut p, if ready { "RELEASE TO SHOOT" } else { "HOLD SPACE TO DRAW" }, 163, 2, if ready { GOLD } else { CREAM })
+        text(mut p, "HIT THREE RINGS", 12, 1, CREAM)
+    }
+}
+
+/// One centered line of capitals and spaces.
+priv fn text(mut p: [u32], value: str, y: i32, size: i32, color: u32) {
+    let left = 160 - (value.len().to_i32() * 4 - 1) * size / 2
+    for i in 0..value.len() {
+        let letter = value.byte(i).to_u32()
+        if letter < 65 || letter > 90 { continue }
+        let bits = FONT[(letter - 65).to_u64()]
+        for cell in 0..15i32 {
+            if (bits >> (14 - cell).to_u32()) & 1 == 0 { continue }
+            let x = left + (i.to_i32() * 4 + cell % 3) * size
+            rend.rect(mut p, WIDTH, x, y + cell / 3 * size, size, size, rend.pixels.color(color), 255)
+        }
+    }
+}
+
+priv fn pixel(x: i32) -> i32 { (x + 128) >> 8 }
+
+/// Mixes two colors, already in display order.
+priv fn fade(a: u32, b: u32, step: i32, steps: i32) -> u32 {
+    let color: u32 = 0
+    for shift in [0u32, 8, 16] {
+        let from = ((a >> shift) & 255).to_i32()
+        let to = ((b >> shift) & 255).to_i32()
+        color |= (from + (to - from) * step / steps).to_u32() << shift
+    }
+    rend.pixels.color(color)
+}

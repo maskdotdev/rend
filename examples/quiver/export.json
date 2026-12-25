@@ -1,0 +1,30 @@
+{
+  "id": "org.rend.quiver",
+  "title": "Quiver",
+  "display": "Quiver",
+  "description": "Three moving rings and five arrows. Hold Space to draw, release to shoot.",
+  "renderer": "pixels",
+  "width": 320,
+  "height": 180,
+  "words": 18,
+  "keys": 8,
+  "bindings": {
+    "Space": 8
+  },
+  "policies": [
+    "snap",
+    "lead"
+  ],
+  "metrics": {
+    "hits": "sum",
+    "shots": "sum",
+    "centers": "sum"
+  },
+  "tape": {
+    "extension": "qvr",
+    "magic": [
+      "QVR1"
+    ],
+    "profile": 0
+  }
+}
