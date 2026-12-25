@@ -54,7 +54,7 @@ test "a late echo reversal resolves kills and pays for each foe only once" {
     assert s[SHARDS] == shards + 2
 }
 
-test "a dodge before the white rim or outside the echo cannot turn it" {
+test "a dodge before the last eight ticks or outside the echo cannot turn it" {
     let early = turn_setup(81)
     assert !eclipse_danger(early)
     turn_step(LEFT | EVADE, mut early)

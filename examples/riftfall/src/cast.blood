@@ -57,10 +57,29 @@ fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
     }
     hero_ground(s, mut p, hx, hy, clock)
     before_hero(s, a, mut p, hx, hy, clock)
+    // Spent blasts and early warnings go down first. A danger in the
+    // final dodge window must stay readable across a later arrival.
+    let flow = if s[ROUND] == prev[ROUND] + 1 { part } else { 256u32 }
+    let imminent = false
     for n in 0..count {
         let u = foe(n)
-        if s[u + LIFE] > 0 && (s[u + WIND] > 0 || s[u + EXPLODE] > 0) { hazard(s, u, mut p, part) }
+        if s[u + LIFE] == 0 { continue }
+        let wind = s[u + WIND]
+        if wind > 0 && wind <= PERFECT_LEAD {
+            imminent = true
+        } else if wind > 0 || s[u + EXPLODE] > 0 {
+            hazard(s, u, mut p, flow)
+        }
     }
+    if imminent {
+        for n in 0..count {
+            let u = foe(n)
+            let wind = s[u + WIND]
+            if wind > 0 && wind <= PERFECT_LEAD && s[u + LIFE] > 0 { hazard(s, u, mut p, flow) }
+        }
+    }
+    // Keep the turned Echo visible over hostile spells and below bodies.
+    if s[ECLIPSE] != 0 { eclipse_paint(s, prev, a, mut p, part) }
 
     let met: bool = false
     let covered: bool = false
@@ -174,10 +193,14 @@ priv fn hero_ground(s: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
     if hero_down(s) { return }
     let glow = 38 + cast_wave(clock, 90, 0, 5) + cast_wave(clock, 37, 80, 2)
     halo(mut p, x, y - 14, 56, 0xffad48, std.num.max(glow, 0).to_u32())
-    // The turquoise ring belongs to the player alone.
-    let swarm = s[BREACH] > 0
-    hoop(mut p, x, y, 26, 11, 0x52eced, if swarm { 230 } else { 105 })
-    if swarm { hoop(mut p, x, y, 27, 12, 0x52eced, 120) }
+    // A soft reflection underfoot. In the thousand-foe Breach the
+    // tracking mark still picks out the player among the identical mites.
+    if s[BREACH] > 0 {
+        hoop(mut p, x, y, 26, 11, FX_TEAL, 230)
+        hoop(mut p, x, y, 27, 12, FX_TEAL, 120)
+    } else {
+        halo(mut p, x, y, 25, FX_TEAL, 44)
+    }
     if s[TRAVEL] > 0 && s[DASH] == 0 {
         // Dust stays where the last foot pushed off.
         let age = (s[TRAVEL] % 10).to_i32()
@@ -289,17 +312,27 @@ priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, cloc
     let id = 12 + kind * 4 + pose
     if kind == 3 {
         let pulse = std.num.max(cast_wave(clock, 110, 0, 8) + 8, 0).to_u32()
-        let fury = 34 + std.num.min(s[BOSS_PHASE], 3) * 14 + charge / 5 + pulse
+        let fury = 34 + std.num.min(s[BOSS_PHASE], 3) * 14 + pulse
         halo(mut p, cx, cy + 6, 60, 0xd0246e, fury * alpha / 255)
     }
-    if red > 0 && alpha > 150 {
-        bright(a, mut p, id, cx, cy, left, 0xff493f, 90 + std.num.min(red, 6) * 24)
-    } else if alpha < 255 {
-        stamp(a, mut p, id, cx, cy, left, alpha)
-    } else if charge > 0 {
-        bright(a, mut p, id, cx, cy, left, 0xff3f9e, charge * 120 / 255)
+    let ink = threat_color(s[u + PATTERN])
+    if winding {
+        // The color starts on the attacking body. Keep the painted values
+        // and backlight the silhouette as the creature commits.
+        let radius = CAST_WIDE[k] + 10
+        halo(mut p, cx, cy, radius, ink, 32 + charge / 2)
+    }
+    if (red > 0 && alpha > 150) || charge > 0 {
+        lit_actor(a, mut p, id, cx, cy, left, ink, charge, red)
     } else {
-        stamp(a, mut p, id, cx, cy, left, 255)
+        stamp(a, mut p, id, cx, cy, left, alpha)
+    }
+    if winding && kind != 4 {
+        let focus = cx + toward * [17i32, 0, 18, 31, 0][k]
+        let beam = cy + [3i32, 0, 9, 20, 0][k]
+        let strength = 36 + charge / 2 + (if s[u + WIND] <= PERFECT_LEAD { 90 } else { 0 })
+        halo(mut p, focus, beam, 8 + CAST_WIDE[k] / 3, ink, strength)
+        halo(mut p, focus, beam, 3 + CAST_WIDE[k] / 10, FX_IVORY, strength / 2)
     }
     if red > 0 || s[u + FADE] > 0 { shatter(s, u, mut p, x, y, sub) }
     if s[u + FADE] > 0 { spirit(s, u, mut p, x, y, sub) }

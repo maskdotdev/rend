@@ -62,9 +62,6 @@ priv const OMEN_FORGE_LEAD: i32 = 40
 priv const OMEN_MOON_LEAD: i32 = 22
 priv const OMEN_FAN: i32 = 104
 
-priv const OMEN_LEAF: u32 = 0x8be86b
-priv const OMEN_SHADE: u32 = 0x16091f
-
 // The combat tick
 
 fn omens(mut s: [u32]) {
@@ -251,6 +248,7 @@ priv fn omen_roll(s: [u32]) -> i32 {
 }
 
 @inline
+@overflow(trap)
 priv fn omen_slot(n: u64) -> u64 { OMEN_BASE + n * OMEN_WORDS }
 
 priv fn omen_covers(s: [u32], o: u64, x: u32, y: u32) -> bool {
@@ -258,165 +256,119 @@ priv fn omen_covers(s: [u32], o: u64, x: u32, y: u32) -> bool {
     metric(x, y, s[o + OMEN_X], s[o + OMEN_Y]) <= size * size
 }
 
-// The view
-
-fn omen_floor(s: [u32], mut p: [u32]) {
-    for n in 0..OMEN_SLOTS {
-        let o = omen_slot(n)
-        if s[o + OMEN_FUSE] > 0 {
-            omen_sigil(s, o, mut p)
-        } else if s[o + OMEN_BLAST] > 0 {
-            let x = s[o + OMEN_X].to_i32()
-            let y = floor_y(s[o + OMEN_Y])
-            let size = s[o + OMEN_SIZE].to_i32()
-            let ink = omen_ink(s[o + OMEN_STYLE].to_u64())
-            let level = omen_glow(s, o)
-            disc(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(level / 3))
-            hoop(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(level))
-        }
-    }
-}
-
-fn omen_burst(s: [u32], mut p: [u32]) {
-    for n in 0..OMEN_SLOTS {
-        let o = omen_slot(n)
-        if s[o + OMEN_BLAST] > 0 { omen_eruption(s, o, mut p) }
-    }
-}
-
-/// The outer rim is the exact reach. The inner one meets it as the mark bursts.
-priv fn omen_sigil(s: [u32], o: u64, mut p: [u32]) {
-    let x = s[o + OMEN_X].to_i32()
-    let y = floor_y(s[o + OMEN_Y])
-    let size = s[o + OMEN_SIZE].to_i32()
-    let style = s[o + OMEN_STYLE].to_u64()
-    let ink = omen_ink(style)
-    let span = std.num.max(s[o + OMEN_SPAN].to_i32(), 1)
-    let t = std.num.clamp(256 - s[o + OMEN_FUSE].to_i32() * 256 / span, 0, 256)
-    let grow = size * t / 256
-    disc(mut p, x, y, size, size * 5 / 8, ink, omen_alpha(22 + t / 8))
-    disc(mut p, x, y, grow, grow * 5 / 8, ink, omen_alpha(26 + t / 6))
-    omen_motif(mut p, style, x, y, size, s[o + OMEN_WAY].to_i32(), t)
-    hoop(mut p, x, y, grow, grow * 5 / 8, FX_IVORY, omen_alpha(80 + t / 3))
-    hoop(mut p, x, y, size + 1, size * 5 / 8 + 1, OMEN_SHADE, 170)
-    hoop(mut p, x, y, size, size * 5 / 8, if t > 200 { FX_IVORY } else { ink }, 240)
-}
-
-priv fn omen_motif(mut p: [u32], style: u64, x: i32, y: i32, size: i32, way: i32, t: i32) {
-    let ink = omen_ink(style)
-    let level = 90 + t / 2
-    let open = size * (96 + t * 5 / 8) / 256
-    if style == OMEN_GARDEN {
-        for n in 0..5i32 {
-            let turn = way + n * 256 / 5
-            omen_shard(mut p, x, y, turn + 26, size / 5, open * 3 / 4, size / 10, OMEN_LEAF, level)
-            omen_shard(mut p, x, y, turn, size / 6, open * 15 / 16, size / 5, ink, level)
-        }
-        disc(mut p, x, y, 3 + t / 64, 2 + t / 96, FX_GOLD, omen_alpha(level))
-    } else if style == OMEN_FORGE {
-        // Uneven cracks. The longest one points the way the strikes march.
-        for n in 0..6i32 {
-            let far = if n == 0 { open } else { open * (4 + n % 3) / 8 }
-            omen_shard(mut p, x, y, way + n * 256 / 6, 2, far, 4, FX_EMBER, level)
-            omen_shard(mut p, x, y, way + n * 256 / 6, 2, far * 3 / 4, 2, FX_IVORY, level)
-        }
-        disc(mut p, x, y, 2 + t / 32, 1 + t / 50, FX_GOLD, omen_alpha(level))
-    } else if style == OMEN_MOON {
-        for n in 0..2i32 {
-            let ripple = size - size * ((t * 2 + n * 128) % 256) / 256
-            hoop(mut p, x, y, ripple, ripple * 5 / 8, FX_IVORY, 100)
-        }
-        let moon = size / 3
-        disc(mut p, x, y, moon, moon * 5 / 8, FX_IVORY, omen_alpha(level))
-        disc(mut p, x + moon / 2, y - 1, moon * 3 / 4, moon * 15 / 32, OMEN_SHADE, omen_alpha(level))
-    } else {
-        for n in 0..8i32 {
-            let far = if n % 2 == 0 { open } else { open * 5 / 8 }
-            omen_shard(mut p, x, y, way + n * 32, size / 5, far, 4, if n % 2 == 0 { FX_IVORY } else { ink }, level)
-        }
-        let core = size / 8 + size * t / 1024
-        disc(mut p, x, y, core, core * 5 / 8, OMEN_SHADE, omen_alpha(level))
-        hoop(mut p, x, y, core, core * 5 / 8, ink, omen_alpha(level))
-    }
-}
-
-priv fn omen_eruption(s: [u32], o: u64, mut p: [u32]) {
-    let x = s[o + OMEN_X].to_i32()
-    let y = floor_y(s[o + OMEN_Y])
-    let size = s[o + OMEN_SIZE].to_i32()
-    let style = s[o + OMEN_STYLE].to_u64()
-    let way = s[o + OMEN_WAY].to_i32()
-    let ink = omen_ink(style)
-    let level = omen_glow(s, o)
-    let age = 256 - level
-    let r = size * (256 - level * level / 410) / 256
-    halo(mut p, x, y - 8, std.num.clamp(size, 12, 48), ink, omen_alpha(level * 3 / 4))
-    hoop(mut p, x, y, r, r * 5 / 8, FX_IVORY, omen_alpha(level))
-
-    if style == OMEN_GARDEN {
-        for n in 0..8i32 {
-            let rgb = if n % 2 == 0 { ink } else { OMEN_LEAF }
-            omen_shard(mut p, x, y - age / 10, way + n * 32 + age / 16, r / 2, r, 5, rgb, level)
-        }
-    } else if style == OMEN_FORGE {
-        for n in 0..6i32 {
-            let (dx, dy) = orbit(way + n * 256 / 6, r * 5 / 8)
-            omen_flame(mut p, x + dx, y + dy * 5 / 8, 5, size * level / 384, FX_EMBER, level * 3 / 4)
-        }
-        omen_flame(mut p, x, y, 10, size * level / 160, FX_GOLD, level * 7 / 8)
-        omen_flame(mut p, x, y, 5, size * level / 256, FX_IVORY, level)
-    } else if style == OMEN_MOON {
-        let half = 1 + level / 26
-        rect(mut p, x - half, y - 150, half * 2, 150, ink, omen_alpha(level / 3))
-        rect(mut p, x - half / 3, y - 150, half * 2 / 3 + 1, 150, FX_IVORY, omen_alpha(level * 3 / 4))
-        hoop(mut p, x, y, r * 5 / 8, r * 25 / 64, ink, omen_alpha(level))
-    } else {
-        for n in 0..8i32 {
-            let rgb = if n % 2 == 0 { FX_IVORY } else { ink }
-            omen_shard(mut p, x, y - 6, way + n * 32, r / 4, r, 1 + level / 50, rgb, level * 7 / 8)
-        }
-        omen_flame(mut p, x, y, 1 + level / 40, 20 + level / 5, ink, level * 3 / 4)
-    }
-
-    // Embers hop up and settle on the rim.
-    let hop = age * level / 900
-    for n in 0..8i32 {
-        let (dx, dy) = orbit(way + n * 32 + 13, r - n % 3 * 6)
-        rect(mut p, x + dx - 1, y + dy * 5 / 8 - hop - n % 2 * 4, 2, 2, FX_IVORY, omen_alpha(level))
-    }
+// The view. Each chamber changes the material in the mark. All of them
+// share the same boundary and an outward pulse that arrives on the beat.
+priv fn omen_age(s: [u32], o: u64, flow: u32) -> i32 {
+    if s[o + OMEN_FUSE] > 0 { windup_age(s[o + OMEN_FUSE], s[o + OMEN_SPAN], flow) }
+    else { blast_age(s[o + OMEN_BLAST], OMEN_FLASH, flow) }
 }
 
 priv fn omen_ink(style: u64) -> u32 {
-    if style == OMEN_GARDEN { 0xff5fae } else if style == OMEN_FORGE { FX_GOLD } else if style == OMEN_MOON { 0x9cc4ff } else { FX_VIOLET }
+    if style == OMEN_GARDEN { 0xff3465 } else if style == OMEN_FORGE { 0xff680e } else if style == OMEN_MOON { 0x388fff } else { 0x7640ff }
 }
 
-/// Strength of a burst, 256 as it lands and fading from there.
-priv fn omen_glow(s: [u32], o: u64) -> i32 {
-    (std.num.min(s[o + OMEN_BLAST], OMEN_FLASH) * 256 / OMEN_FLASH).to_i32()
+@overflow(wrap)
+fn omen_floor(s: [u32], mut p: [u32], flow: u32) {
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        if (s[o + OMEN_FUSE] | s[o + OMEN_BLAST]) == 0 { continue }
+        let x = s[o + OMEN_X].to_i32()
+        let y = floor_y(s[o + OMEN_Y])
+        let r = s[o + OMEN_SIZE].to_i32()
+        let way = s[o + OMEN_WAY].to_i32()
+        let style = s[o + OMEN_STYLE].to_u64()
+        let rgb = omen_ink(style)
+        let age = omen_age(s, o, flow)
+        if age >= 512 { continue }
+        let seed = way + n.to_i32() * 47
+        brand(mut p, x, y, r, rgb, age, s[o + OMEN_FUSE] > 0 && s[o + OMEN_FUSE] <= PERFECT_LEAD)
+        if style == OMEN_GARDEN {
+            bloom(mut p, x, y, r, way, rgb, age)
+        } else if style == OMEN_FORGE {
+            fissures(mut p, x, y, r, rgb, age, seed, 5)
+            if age <= 256 { tongues(mut p, x, y, r, rgb, age, seed, 9) }
+        } else if style == OMEN_MOON {
+            if age <= 256 { moonfall(mut p, x, y, rgb, age) }
+        } else {
+            vortex(mut p, x, y, r, rgb, age, seed, 3, true)
+        }
+        if age <= 256 { cast_off(mut p, x, y, r, rgb, age, seed, 3) }
+    }
 }
 
-priv fn omen_alpha(level: i32) -> u32 { std.num.clamp(level, 0, 255).to_u32() }
-
-/// An upright flame standing on x/y.
-priv fn omen_flame(mut p: [u32], x: i32, y: i32, half: i32, height: i32, rgb: u32, level: i32) {
-    let waist = y - height / 4
-    omen_quad(mut p, x, y - height, x + half, waist, x, y + half / 2, x - half, waist, rgb, level)
+// Only the impact crosses in front of the living.
+@overflow(wrap)
+fn omen_burst(s: [u32], mut p: [u32], flow: u32) {
+    for n in 0..OMEN_SLOTS {
+        let o = omen_slot(n)
+        if s[o + OMEN_BLAST] == 0 { continue }
+        let age = omen_age(s, o, flow)
+        if age >= 512 { continue }
+        let x = s[o + OMEN_X].to_i32()
+        let y = floor_y(s[o + OMEN_Y])
+        let r = s[o + OMEN_SIZE].to_i32()
+        let style = s[o + OMEN_STYLE].to_u64()
+        let rgb = omen_ink(style)
+        let seed = s[o + OMEN_WAY].to_i32() + n.to_i32() * 47
+        let left = 512 - age
+        let fade = left.to_u32()
+        halo(mut p, x, y - 3, r + 5, rgb, fade * 2 / 3)
+        if style == OMEN_FORGE {
+            tongues(mut p, x, y, r / 2, rgb, age, seed, 12)
+            tongues(mut p, x, y, r / 3, FX_GOLD, age, seed + 46, 5)
+        } else if style == OMEN_MOON {
+            // Light scatters at the foot of the beam. Its far end dissolves in air.
+            for j in 0..32i32 {
+                let base = 32 - j
+                let w = 1 + left * (12 + base) / 880
+                let light = fade * base.to_u32() / 32
+                rect(mut p, x - w, y - j * 5 - 5, w * 2 + 1, 5, rgb, light / 3)
+                rect(mut p, x - w / 4, y - j * 5 - 5, w / 2 + 1, 5, 0xccfcff, light)
+            }
+        } else if style == OMEN_VOID {
+            halo(mut p, x, y, r * 2 / 3, 0x0e022a, fade)
+        }
+        cast_off(mut p, x, y, r, rgb, age, seed, 8)
+    }
 }
 
-/// A diamond lying on the ground and pointing outward. `half` is half its breadth.
-priv fn omen_shard(mut p: [u32], x: i32, y: i32, turn: i32, inner: i32, outer: i32, half: i32, rgb: u32, level: i32) {
-    if outer <= inner { return }
-    let (ux, uy) = orbit(turn, 1024)
-    let mid = (inner + outer) / 2
-    let mx = x + ux * mid / 1024
-    let my = y + uy * mid * 5 / 8192
-    let wx = (0 - uy) * half / 1024
-    let wy = ux * half * 5 / 8192
-    omen_quad(mut p, x + ux * inner / 1024, y + uy * inner * 5 / 8192, mx + wx, my + wy,
-        x + ux * outer / 1024, y + uy * outer * 5 / 8192, mx - wx, my - wy, rgb, level)
+// Five curling petals open from the root, lift and peel apart.
+@overflow(wrap)
+priv fn bloom(mut p: [u32], x: i32, y: i32, r: i32, way: i32, rgb: u32, age: i32) {
+    let t = std.num.min(age, 256)
+    let burst = age - t
+    let level = if burst > 0 { 256 - burst } else { 76 + t / 2 }
+    let reach = r * (80 + t * 5 / 8 + burst / 3) / 256
+    for i in 0..5i32 {
+        let spin = way + i * 256 / 5 + burst / 5
+        let curl = 64 - t / 5
+        for side in [-1i32, 1] {
+            let sx = x
+            let sy = y
+            for j in 1..10i32 {
+                let a = spin + (curl * (9 - j) + side * j * (9 - j) * 9) / 10
+                let (px, py) = floor_point(x, y, a, (reach * j + burst) / 9)
+                let high = py - burst * (256 - burst) / 810 - j * j * t / 4096
+                let hot = level * (j + 7) / 17
+                filament(mut p, sx, sy, px, high, rgb, hot, if j > 6 { 3 } else { 5 })
+                sx = px
+                sy = high
+            }
+        }
+    }
+    halo(mut p, x, y, 12, FX_GOLD, level.to_u32())
 }
 
-/// Convex fill, one span per row.
-priv fn omen_quad(mut p: [u32], ax: i32, ay: i32, bx: i32, by: i32, cx: i32, cy: i32, dx: i32, dy: i32, rgb: u32, level: i32) {
-    rend.quad(mut p, 960, ax, ay, bx, by, cx, cy, dx, dy, display_rgb(rgb), omen_alpha(level), true)
+@overflow(wrap)
+priv fn moonfall(mut p: [u32], x: i32, y: i32, rgb: u32, age: i32) {
+    let head = y - (65536 - age * age) / 700
+    let bright = 72 + age * 5 / 8
+    for i in 0..5i32 {
+        let (u, v) = orbit(age + i * 51, 3 + i * 2)
+        let h = 11 + (i * 13) % 28
+        filament(mut p, x + u, head - h - 20, x + u, head + v, rgb, bright * 3 / 5, 4)
+    }
+    halo(mut p, x, head, 26, rgb, bright.to_u32())
+    halo(mut p, x, head, 11, 0xc8fbff, bright.to_u32())
+    filament(mut p, x, head - 12, x, head + 1, 0xd8ffff, bright, 4)
 }

@@ -91,6 +91,56 @@ fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32,
     }
 }
 
+// Light the exposed edge and painted highlights without filling in the
+// darks. Inputs and output stay premultiplied, including translucent wings.
+@inline(always)
+@overflow(wrap)
+priv fn lit_pixel(ink: u32, rgb: u32, power: u32, edge: bool, hit: bool) -> u32 {
+    let a = ink >> 24
+    let r = ink & 255
+    let g = (ink >> 8) & 255
+    let b = (ink >> 16) & 255
+    let sheen = (r + 2 * g + b) >> 2
+    let rim = if edge { a * 3 / 4 } else { 0 }
+    let level = (power * (rim + sheen + if hit { a / 4 } else { a / 24 })) >> 8
+    let glint = if hit { level * sheen >> 9 } else { 0 }
+    let red = std.num.min(a, r + ((rgb >> 16) * level >> 8) + glint)
+    let green = std.num.min(a, g + (((rgb >> 8) & 255) * level >> 8) + glint)
+    let blue = std.num.min(a, b + ((rgb & 255) * level >> 8) + glint)
+    (a << 24) | (blue << 16) | (green << 8) | red
+}
+
+fn lit_actor(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+    let hit = red > 0
+    let strength = if hit { 26 + std.num.min(red, 8) * 33 } else { charge * 5 / 7 }
+    let rgb = display_rgb(if hit { 0xff4124 } else { shade })
+    let art = ink_art(a, id)
+    let left = x - art.w.to_i32() / 2
+    let top = y - art.h.to_i32() / 2
+    for j in 0..art.h {
+        let row = ink_row(a, art, j, left, top, flip)
+        if row.len == 0 { continue }
+        let head = art.at + j.to_u64()
+        let above: u32 = if j == 0 { 0 } else { a[head - 1] }
+        let below: u32 = if j + 1 == art.h { 0 } else { a[head + 1] }
+        // A clipped row starts inside the packed span, including when mirrored.
+        let skip = (row.from - art.at).to_u32() - (a[head] >> 16)
+        let indent = ((a[head] >> 8) & 255) + skip
+        let end = a[head] & 255
+        let power = if hit { strength } else { strength * (art.h + j * 2) / (3 * art.h) }
+        for i in 0..row.len {
+            let k = row.from + i
+            let ink = a[k]
+            if ink == 0 { continue }
+            let col = indent + i.to_u32()
+            let edge = skip + i.to_u32() == 0 || skip + i.to_u32() == end || a[k - 1] < 0x50000000 || a[k + 1] < 0x50000000
+                || ink_faint(a, art.at, above, col) || ink_faint(a, art.at, below, col)
+            let dest = if flip { row.to + row.len - 1 - i } else { row.to + i }
+            p[dest] = ink_over(lit_pixel(ink, rgb, power, edge, hit), p[dest])
+        }
+    }
+}
+
 // Change only the red fabric. The brass and the knight's cloth animation
 // are shared by all three blades.
 @inline

@@ -33,7 +33,6 @@ priv const ECLIPSE_LEAD: u32 = 24
 /// Attacks closer together than this leave one mark. It covers a whole warning and its burst.
 priv const ECLIPSE_GAP: u32 = 36
 priv const ECLIPSE_BURST_LASTS: u32 = 12
-priv const ECLIPSE_PERFECT: u32 = 8
 priv const ECLIPSE_RADIUS: u32 = 64
 priv const ECLIPSE_POWER: u32 = 11
 priv const ECLIPSE_RETURN_POWER: u32 = 24
@@ -88,7 +87,7 @@ fn eclipse_tick(mut s: [u32]) {
 /// Whether a dash begun now would slip out of a strike in its last moments. Ask before `hero`.
 fn eclipse_danger(s: [u32]) -> bool {
     let left = s[ECLIPSE_WARN]
-    left > 0 && left <= ECLIPSE_PERFECT && s[ALIVE] > 0 && eclipse_inside(s)
+    left > 0 && left <= PERFECT_LEAD && s[ALIVE] > 0 && eclipse_inside(s)
 }
 
 /// Called at the start of a perfect dodge, before the knight moves. Only the
@@ -161,22 +160,20 @@ fn eclipse_brackets(s: [u32]) -> u32 {
 }
 
 /// Paint only the two brackets above the crowd. The floor can be hidden by
-/// a finisher, several enemies or an overlapping ground attack.
+/// a finisher, several enemies or an overlapping ground attack. The only
+/// offsets are the fixed blast radius and at most 20 screen pixels.
+@overflow(wrap)
 fn eclipse_aim(s: [u32], mut p: [u32]) {
     if s[ECLIPSE_WARN] == 0 { return }
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
     let wide = ECLIPSE_RADIUS.to_i32()
-    if s[ECLIPSE_TURNED] != 0 {
-        hoop(mut p, x, y, wide, wide * 5 / 8, 0x78fff0, 210)
-        return
-    }
+    if s[ECLIPSE_TURNED] != 0 { return }
     let cue = eclipse_brackets(s)
     if cue == 0 { return }
     let hot = cue == 2
     let ink: u32 = if hot { 0xffffff } else { 0xffd184 }
     let gap: i32 = if hot { 3 } else { 10 }
-    if hot { hoop(mut p, x, y, wide, wide * 5 / 8, 0xffffff, 190) }
     for sign in [-1i32, 1] {
         let ax = x + sign * (wide + gap)
         halo(mut p, ax + sign * 5, y, 16, ink, if hot { 128 } else { 54 })
@@ -238,76 +235,38 @@ priv fn eclipse_blips(s: [u32], mut p: [u32]) {
         if (word & ECLIPSE_ATTACK) == 0 { continue }
         let x = eclipse_px(word).to_i32()
         let y = floor_y(eclipse_py(word))
-        disc(mut p, x, y, 3, 2, 0xc79bff, 70 + age)
-        hoop(mut p, x, y, 8, 5, 0x9a5cff, 40 + age)
+        halo(mut p, x, y, 12, 0x9a5cff, 45 + age)
+        dot(mut p, x, y, 0xe2cfff, 100 + age)
     }
 }
 
-/// The exact blast area. It fills from the center while the rim lights up clockwise.
+/// The stone brightens for the dodge window. A successful turn reverses
+/// the trails and doubles their number even if the colors look alike.
 priv fn eclipse_warning(s: [u32], mut p: [u32], flow: u32) {
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
     let total = ECLIPSE_LEAD * 256
     let spent = total - std.num.min(s[ECLIPSE_WARN] * 256 + 256 - flow, total)
-    let wide = ECLIPSE_RADIUS.to_i32()
-    let fill = (ECLIPSE_RADIUS * spent / total).to_i32()
-    if s[ECLIPSE_TURNED] != 0 {
-        // The inward teeth also distinguish a turned mark without relying on hue.
-        disc(mut p, x, y, wide, wide * 5 / 8, 0x098487, 115)
-        hoop(mut p, x, y, wide, wide * 5 / 8, 0x8affef, 255)
-        hoop(mut p, x, y, wide - 4, wide * 5 / 8 - 3, 0x32e9e7, 210)
-        for i in 0..8i32 {
-            let (ix, iy) = orbit(i * 32, wide - 13)
-            let (ax, ay) = orbit((i * 32 + 252) % 256, wide)
-            let (bx, by) = orbit(i * 32 + 4, wide)
-            line(mut p, x + ax, y + ay * 5 / 8, x + ix, y + iy * 5 / 8, 0xfff2b6, 255)
-            line(mut p, x + bx, y + by * 5 / 8, x + ix, y + iy * 5 / 8, 0xfff2b6, 255)
-        }
-        return
-    }
-    disc(mut p, x, y, wide, wide * 5 / 8, 0x5b21b6, 70)
-    if fill > 1 { disc(mut p, x, y, fill, fill * 5 / 8, 0xa855f7, 75) }
-    hoop(mut p, x, y, wide + 2, wide * 5 / 8 + 2, 0x12061f, 170)
-    hoop(mut p, x, y, wide, wide * 5 / 8, 0xb67aff, 210)
-    // The rim turns white for as long as a dash counts as perfect.
-    let hot: u32 = if s[ECLIPSE_WARN] <= ECLIPSE_PERFECT { 0xffffff } else { 0xe3c4ff }
-    let lit = (spent * 64 / total).to_i32()
-    for i in 0..lit {
-        let (ox, oy) = orbit((i * 4 + 192) % 256, wide)
-        rect(mut p, x + ox - 1, y + oy * 5 / 8 - 1, 3, 3, hot, 235)
-    }
+    let age = (spent * 256 / total).to_i32()
+    let r = ECLIPSE_RADIUS.to_i32()
+    let turned = s[ECLIPSE_TURNED] != 0
+    let ink: u32 = if turned { 0x12cabb } else { 0x9a52ff }
+    brand(mut p, x, y, r, ink, age, s[ECLIPSE_WARN] <= PERFECT_LEAD)
+    vortex(mut p, x, y, r, ink, age, 0, if turned { 4 } else { 2 }, turned)
+    cast_off(mut p, x, y, r, ink, age, 20, 4)
 }
 
-/// A short ring of light thrown outward by the strike.
 priv fn eclipse_burst(s: [u32], mut p: [u32], flow: u32) {
     let x = s[ECLIPSE_X].to_i32()
     let y = floor_y(s[ECLIPSE_Y])
-    let total = ECLIPSE_BURST_LASTS * 256
-    let age = std.num.min((ECLIPSE_BURST_LASTS - s[ECLIPSE_BURST]) * 256 + flow, total)
-    let fade = 255 - age * 255 / total
-    let size = (44 + 36 * age / total).to_i32()
-    if s[ECLIPSE_TURNED] != 0 {
-        halo(mut p, x, y, 86, 0x18e2dc, fade * 2 / 3)
-        disc(mut p, x, y, size, size * 5 / 8, 0x77f7e7, fade / 3)
-        hoop(mut p, x, y, size, size * 5 / 8, 0xffefac, fade)
-        hoop(mut p, x, y, size - 3, size * 5 / 8 - 2, 0x64fff4, fade)
-        for i in 0..12i32 {
-            let (ix, iy) = orbit(i * 256 / 12, size - 26)
-            let (ox, oy) = orbit(i * 256 / 12, size + 16)
-            line(mut p, x + ix, y + iy * 5 / 8, x + ox, y + oy * 5 / 8, 0xfff1ac, fade)
-        }
-        return
-    }
-    halo(mut p, x, y, 76, 0xa855f7, fade / 2)
-    disc(mut p, x, y, size, size * 5 / 8, 0xc084fc, fade / 4)
-    hoop(mut p, x, y, size, size * 5 / 8, 0xffffff, fade)
-    hoop(mut p, x, y, size - 2, size * 5 / 8 - 2, 0xd8b4fe, fade)
-    hoop(mut p, x, y, size - 5, size * 5 / 8 - 4, 0x9a5cff, fade * 2 / 3)
-    for i in 0..8i32 {
-        let (ix, iy) = orbit(i * 32 + 16, size - 14)
-        let (ox, oy) = orbit(i * 32 + 16, size + 8)
-        line(mut p, x + ix, y + iy * 5 / 8, x + ox, y + oy * 5 / 8, 0xead6ff, fade)
-    }
+    let age = blast_age(s[ECLIPSE_BURST], ECLIPSE_BURST_LASTS, flow)
+    if age >= 512 { return }
+    let r = ECLIPSE_RADIUS.to_i32()
+    let turned = s[ECLIPSE_TURNED] != 0
+    let ink: u32 = if turned { 0x10e7c9 } else { 0x9842ff }
+    brand(mut p, x, y, r, ink, age, false)
+    if turned { fissures(mut p, x, y, r, FX_GOLD, age, 119, 8) }
+    cast_off(mut p, x, y, r, ink, age, 20, 8)
 }
 
 /// Streaks and thinning afterimages along the last half second of the echo's path.
