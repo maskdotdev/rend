@@ -5,12 +5,15 @@ namespace riftfall
 // Each combat tick makes one pass over the foes. It scores nine moves, eight directions or standing
 // still, by whether every telegraphed impact can still be walked out of, then by how well the move
 // keeps the closest foe at sword range. A dodge is weighed only when walking is too slow or a dash pays.
+// The duelist adds a second pass, which sorts impacts into those to dodge late and those to leave.
 
 priv const SCOUT_WAIT: u32 = 0
+priv const SCOUT_STEADY: u32 = 1
 priv const SCOUT_MELEE: u32 = 2
 priv const SCOUT_KITER: u32 = 3
 priv const SCOUT_BREACH: u32 = 4
 priv const SCOUT_ECLIPSE: u32 = 5
+priv const SCOUT_DUELIST: u32 = 6
 
 /// Moves follow FACING, clockwise from east, and the last one stands still.
 priv const SCOUT_STAY: u64 = 8
@@ -36,6 +39,14 @@ priv const SCOUT_RUSH: u32 = 190 // reckless players dodge across larger gaps
 priv const SCOUT_UNSEEN: u32 = 1000000 // squared distance beyond any foe
 priv const SCOUT_HUGE: i32 = 1000000000
 
+// The duelist
+priv const SCOUT_CLOSE: u32 = 44 // preferred gap while the dodge is nearly ready
+priv const SCOUT_POISE: u32 = 24 // dodge cooldown that counts as nearly ready
+priv const SCOUT_FORESIGHT: u32 = 24 // omens are left at most this many ticks early
+priv const SCOUT_STRETCH: u32 = 56 // second look for a way out of an omen
+priv const SCOUT_FOOTHOLD: u32 = 8 // stay this far inside a mark worth dodging
+priv const SCOUT_SWEEP: u32 = 30 // most of a riposte's extra reach
+
 priv const SCOUT_WEST: u32 = 76
 priv const SCOUT_EAST: u32 = 884
 priv const SCOUT_NORTH: u32 = 24
@@ -47,6 +58,7 @@ priv const SCOUT_MIDDLE_Y: u32 = 243
 priv const SCOUT_STEADY_BOONS: [u32; 12] = [90, 84, 88, 66, 48, 54, 62, 64, 86, 38, 76, 34]
 priv const SCOUT_MELEE_BOONS: [u32; 12] = [92, 70, 90, 72, 60, 30, 50, 58, 80, 66, 88, 74]
 priv const SCOUT_KITER_BOONS: [u32; 12] = [84, 94, 88, 68, 66, 74, 64, 62, 80, 58, 70, 20]
+priv const SCOUT_DUELIST_BOONS: [u32; 12] = [84, 62, 82, 58, 40, 110, 64, 66, 78, 40, 86, 30]
 
 /// How a policy likes to fight.
 @derive(Copy)
@@ -73,15 +85,16 @@ priv struct ScoutView {
 }
 
 /// Keys for the next tick, for a cursor at 0,0. Policies: 0 waits, 1 competent, 2 reckless,
-/// 3 kiter, 4 breach challenge. A finished run always gets no keys.
+/// 3 kiter, 4 breach challenge, 5 eclipse, 6 duelist. A finished run always gets no keys.
 @export("rf_agent")
 pub fn export_agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }
 
 fn agent(s: [u32], policy: u32) -> u32 {
-    if s.len() < WORDS || policy > SCOUT_ECLIPSE { return 0 }
+    if s.len() < WORDS || policy > SCOUT_DUELIST { return 0 }
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return 0 }
     if mode == PLAY {
+        if policy == SCOUT_DUELIST { return scout_duel(s) }
         return if policy == SCOUT_WAIT { 0 } else { scout_fight(s, policy) }
     }
     // Menus act on fresh presses, so let go of everything first.
@@ -120,6 +133,8 @@ priv fn scout_boon(s: [u32], id: u32, policy: u32) -> u32 {
     if boon > THORN { return 0 }
     let worth = if policy == SCOUT_MELEE {
         SCOUT_MELEE_BOONS[boon]
+    } else if policy == SCOUT_DUELIST {
+        SCOUT_DUELIST_BOONS[boon]
     } else if policy >= SCOUT_KITER {
         SCOUT_KITER_BOONS[boon]
     } else {
@@ -160,6 +175,102 @@ priv fn scout_style(s: [u32], policy: u32) -> ScoutStyle {
         return ScoutStyle { gap: edge, slack: 10, group: group, shy: 2, rush: false }
     }
     ScoutStyle { gap: blade * 3 / 5, slack: 6, group: group, shy: 1, rush: false }
+}
+
+// The duelist holds its ground inside a marked impact, dodges at the last call and answers with a
+// riposte. Impacts that land before the dodge is ready again are walked out of like the scout does.
+
+priv fn scout_duel(s: [u32]) -> u32 {
+    let style = scout_stance(s)
+    let cost: [i32; 9] = [0; 9]
+    let impact: [u32; 9] = [0; 9]
+    let view = scout_look(s, style, mut cost, mut impact)
+    let mark = scout_lure(s, style.slack, mut cost, mut impact)
+    scout_weigh(s, style, view, mut cost)
+    scout_footing(s, mark, mut cost)
+    let dir = scout_least(cost)
+    let doom = impact[dir]
+    let wind = if mark != 0 { s[mark + WIND] } else { 0 }
+
+    if scout_brink(s, wind) { return scout_steer(scout_vault(s, style, view)) | EVADE }
+    if mark == 0 && view.gap > SCOUT_RUSH {
+        let leap = scout_dodge(s, style, view, doom)
+        if leap != SCOUT_STAY { return scout_steer(leap) | EVADE }
+    }
+
+    let keys = scout_steer(dir)
+    // A swing during the dash would not be the riposte, and would delay it.
+    if s[DASH] > 1 { return keys }
+    let loaded = s[RIPOSTE] > 1
+    // Rest the blade before a dodge, so it is ready for the answer.
+    let poised = wind > 0 && wind < blade_wait(s)
+    let range = reach(s) + if loaded { SCOUT_SWEEP } else { 0 }
+    if view.found && view.gap <= range && (loaded || !poised) { keys |= STRIKE }
+    if (doom > 0 || !(loaded || poised)) && scout_burst(s, style, view, doom) { keys |= FLARE }
+    keys
+}
+
+/// Presses in while the dodge is nearly ready, and fights like the scout otherwise.
+priv fn scout_stance(s: [u32]) -> ScoutStyle {
+    let calm = scout_style(s, SCOUT_STEADY)
+    let wary = s[DASH_CD] > SCOUT_POISE || scout_wounded(s)
+    ScoutStyle {
+        gap: if wary { calm.gap } else { SCOUT_CLOSE },
+        slack: calm.slack,
+        group: calm.group,
+        shy: if wary { calm.shy } else { 0 },
+        rush: true, // scout_lure handles the impacts instead of scout_look
+    }
+}
+
+/// The foe whose mark covers the hero and lands first among those the next dodge can answer, or 0.
+/// Impacts that land before that dodge is ready add to the cost of every move they threaten.
+priv fn scout_lure(s: [u32], slack: u32, mut cost: [i32], mut impact: [u32]) -> u64 {
+    let best: u64 = 0
+    for i in 0..std.num.min(s[LIMIT], CAP) {
+        let u = foe(i)
+        let wind = s[u + WIND]
+        if wind == 0 || s[u + LIFE] == 0 || wind < s[IFRAME] { continue }
+        if wind < s[DASH_CD] {
+            scout_threat(s, u, slack, mut cost, mut impact)
+            continue
+        }
+        if best != 0 && wind >= s[best + WIND] { continue }
+        let radius = danger(s, u)
+        if metric(s[HX], s[HY], s[u + AX], s[u + AY]) <= radius * radius { best = u }
+    }
+    best
+}
+
+/// Charges for stepping out of the chosen mark, and for omens that burst before the dodge is ready.
+priv fn scout_footing(s: [u32], mark: u64, mut cost: [i32]) {
+    let soon = std.num.min(s[DASH_CD], SCOUT_FORESIGHT)
+    let edge = if mark != 0 { scout_less(danger(s, mark), SCOUT_FOOTHOLD) } else { 0 }
+    for dir in 0..SCOUT_MOVES {
+        let (x, y) = scout_spot(s, dir, SCOUT_STRIDE)
+        let (far_x, far_y) = scout_spot(s, dir, SCOUT_STRETCH)
+        if flaming(s, x, y, soon) { cost[dir] += 500 }
+        if flaming(s, far_x, far_y, soon) { cost[dir] += 200 }
+        if mark != 0 && metric(x, y, s[mark + AX], s[mark + AY]) > edge * edge { cost[dir] += 300 }
+    }
+}
+
+/// True if a dodge pressed now is ready and avoids an impact that is about to land here.
+priv fn scout_brink(s: [u32], wind: u32) -> bool {
+    // Both timers run down once more before the dodge is judged.
+    if s[DASH_CD] > 1 || s[IFRAME] > 1 || !scout_fresh(s, EVADE) { return false }
+    if wind > 0 && wind <= SCOUT_LAST_CALL { return true }
+    if s[ECLIPSE] != 0 && eclipse_danger(s) { return true }
+    flaming(s, s[HX], s[HY], SCOUT_LAST_CALL)
+}
+
+/// The best direction for a dodge that must happen now.
+priv fn scout_vault(s: [u32], style: ScoutStyle, view: ScoutView) -> u64 {
+    let cost: [i32; 9] = [0; 9]
+    let harm: [u32; 9] = [0; 9]
+    scout_landings(s, style, view, false, mut cost, mut harm)
+    cost[SCOUT_STAY] = SCOUT_HUGE
+    scout_least(cost)
 }
 
 /// The one pass over all foes. Impacts add to the cost of every move they threaten.

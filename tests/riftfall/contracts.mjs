@@ -25,6 +25,7 @@ const batches = [
   { policy: "rush", seed: maxSeed - 15, count: 16, ticks: 3600 },
   { policy: "idle", seed: 12345, count: 4, ticks: 1200 },
   { policy: "eclipse", seed: 111, count: 4, ticks: 14400 },
+  { policy: "duelist", seed: 1, count: 8, ticks: 14400 },
   { policy: "breach", seed: 7, count: 1, ticks: 600 },
 ]
 
@@ -76,8 +77,8 @@ function nativeRows(check, exe, { seed, count, policy, ticks }, jobs) {
 }
 
 function parseRow(line) {
-  const [seed, mode, room, inputs, ticks, health, kills, shards, peakEnemies, picked, hash] = line.split(" ").map(Number)
-  return { seed, mode, room, inputs, ticks, health, kills, shards, peakEnemies, picked, hash }
+  const [seed, mode, room, inputs, ticks, health, kills, shards, peakEnemies, picked, perfectDodges, hash] = line.split(" ").map(Number)
+  return { seed, mode, room, inputs, ticks, health, kills, shards, peakEnemies, picked, perfectDodges, hash }
 }
 
 // Edits the words of a tape and signs the result with a valid checksum.
@@ -249,7 +250,8 @@ function testBatch(check, exe, world, other, batch) {
     if (batch.policy === "eclipse") check.same(run.challenge, "eclipse", "test profile unlocked the shadow")
     check.same({ seed: run.seed, mode: names.indexOf(run.mode), room: run.room - 1, inputs: run.inputs,
       ticks: run.ticks, health: run.health, kills: run.kills, shards: run.shards,
-      peakEnemies: run.peakEnemies, picked: world.s[PICKED], hash: run.hash }, row, label + " in C and Wasm")
+      peakEnemies: run.peakEnemies, picked: world.s[PICKED], perfectDodges: run.perfectDodges,
+      hash: run.hash }, row, label + " in C and Wasm")
 
     const { bytes: repeated, ...again } = play(other, options)
     check.same(again, run, label + " repeated")
@@ -309,6 +311,8 @@ export async function contracts(dir) {
     results.set(batch.policy, testBatch(check, exe, world, other, batch))
   }
   check.same(results.get("breach")[0].peakEnemies, 1000, "Breach deploys 1,000 enemies")
+  check.ok(results.get("duelist").every(row => row.mode === WIN && row.perfectDodges >= 10),
+    "the showcase agent uses real perfect dodges")
   scenario("native argument limits")
   testNativeArguments(check, exe)
 
@@ -331,11 +335,13 @@ export async function contracts(dir) {
   const wins = rows.filter(row => row.mode === WIN), losses = rows.filter(row => row.mode === LOSS)
   check.same({ seed: answer.seed, policy: answer.policy, runs: answer.runs, jobs: answer.jobs, wins: answer.wins,
     losses: answer.losses, unfinished: answer.unfinished, firstWin: answer.firstWin, firstLoss: answer.firstLoss,
-    kills: answer.kills, peakEnemies: answer.peakEnemies, longest: answer.longest, inputs: answer.inputs },
+    kills: answer.kills, perfectDodges: answer.perfectDodges,
+    peakEnemies: answer.peakEnemies, longest: answer.longest, inputs: answer.inputs },
   { seed: batch.seed, policy: batch.policy, runs: batch.count, jobs: 4, wins: wins.length,
     losses: losses.length, unfinished: batch.count - wins.length - losses.length,
     firstWin: wins[0]?.seed, firstLoss: losses[0]?.seed,
     kills: rows.reduce((sum, row) => sum + row.kills, 0),
+    perfectDodges: rows.reduce((sum, row) => sum + row.perfectDodges, 0),
     peakEnemies: Math.max(...rows.map(row => row.peakEnemies)),
     longest: Math.max(...rows.map(row => row.inputs)),
     inputs: rows.reduce((sum, row) => sum + row.inputs, 0) }, "batch totals")

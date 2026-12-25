@@ -23,13 +23,14 @@ enum {
     WORDS = 16384,
     MODE = 0, TIME = 3, ROOM = 5, HP = 18, KILLS = 32, SHARDS = 33, HIGH = 43,
     PICKED = 73, /* chosen boons, one nibble each (id + 1), most recent lowest */
+    PARRIES = 77,
     LOSS = 4, WIN = 5
 };
 
-enum { MAX_COUNT = 100000, MAX_JOBS = 64, ECLIPSE = 5, MAX_POLICY = ECLIPSE, MAX_TICKS = 36000 };
+enum { MAX_COUNT = 100000, MAX_JOBS = 64, ECLIPSE = 5, DUELIST = 6, MAX_POLICY = DUELIST, MAX_TICKS = 36000 };
 
 typedef struct {
-    uint32_t mode, room, frames, time, hp, kills, shards, high, picked, hash;
+    uint32_t mode, room, frames, time, hp, kills, shards, high, picked, parries, hash;
 } Row;
 
 typedef struct {
@@ -101,7 +102,7 @@ static bool play(Worker *w, uint32_t seed, Row *row) {
     *row = (Row){
         .mode = s[MODE], .room = s[ROOM], .frames = frames, .time = s[TIME],
         .hp = s[HP], .kills = s[KILLS], .shards = s[SHARDS], .high = s[HIGH],
-        .picked = s[PICKED], .hash = hash_world(s),
+        .picked = s[PICKED], .parries = s[PARRIES], .hash = hash_world(s),
     };
     return true;
 }
@@ -164,7 +165,7 @@ int main(int argc, char **argv) {
         !parse(argv[5], 1, MAX_TICKS, &batch.ticks) ||
         batch.count - 1 > UINT32_MAX - batch.seed) {
         fprintf(stderr, "usage: trials seed count(1..100000) jobs(1..64, <=count) "
-                        "policy(0..5) ticks(1..36000); seeds must fit in u32\n");
+                        "policy(0..6) ticks(1..36000); seeds must fit in u32\n");
         return 2;
     }
     batch.rows = calloc(batch.count, sizeof *batch.rows);
@@ -188,9 +189,9 @@ int main(int argc, char **argv) {
         const Row *r = &batch.rows[i];
         total += r->frames;
         printf("%" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32
-               " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
+               " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 " %" PRIu32 "\n",
                batch.seed + i, r->mode, r->room, r->frames, r->time, r->hp,
-               r->kills, r->shards, r->high, r->picked, r->hash);
+               r->kills, r->shards, r->high, r->picked, r->parries, r->hash);
     }
     printf("time %" PRIu32 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n", jobs, total, wall, cpu);
     free(batch.rows);

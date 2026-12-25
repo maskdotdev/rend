@@ -7,7 +7,7 @@ import { Tape, openTape, worldHash } from "../../platform/web/rift-tape.mjs"
 
 export { Tape, openTape, worldHash }
 export const names = ["home", "play", "draft", "pause", "loss", "win", "armory", "guide"]
-export const policies = ["idle", "scout", "rush", "kite", "breach", "eclipse"]
+export const policies = ["idle", "scout", "rush", "kite", "breach", "eclipse", "duelist"]
 // The optional challenge needs a previous victory, never the user's actual save.
 export const freshProfile = policy => policies[policy] === "eclipse" ? 1 << 22 : 0
 const boons = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail",

@@ -304,7 +304,7 @@ static void tick(void) {
             return;
         }
         const bool reading = state[MODE] == DRAFT && state[AGE] < 95;
-        keys = finished || reading ? 0 : rf_agent(state, STATE_WORDS, 1);
+        keys = finished || reading ? 0 : rf_agent(state, STATE_WORDS, 6); // duelist
         px = py = 0;
     } else {
         for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];

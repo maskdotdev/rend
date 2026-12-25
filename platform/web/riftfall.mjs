@@ -353,7 +353,7 @@ function step(delay) {
   } else if (demo) {
     // Let a spectator see each choice, without slowing headless runs.
     const reading = state[MODE] === DRAFT && state[AGE] < 95;
-    keys = reading || over ? 0 : ask("rf_agent", stateAt, WORDS, 1);
+    keys = reading || over ? 0 : ask("rf_agent", stateAt, WORDS, 6); // duelist
   } else {
     keys = nextKeys();
     x = px;

@@ -34,6 +34,21 @@ test "only player inputs carry a scout through four distinct drafts and the Phas
     assert s[BANK] == s[SHARDS] && s[BANK] > 0 && s[WON] == 1
 }
 
+test "the duelist both earns and spends counters with ordinary inputs" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(1, 0, mut s) == 1
+    let counters: u32 = 0
+    for _ in 0..14400 {
+        if s[MODE] == WIN || s[MODE] == LOSS { break }
+        let keys = agent(s, 6)
+        let before = s[COUNTER]
+        assert tick(keys, 0, 0, mut s) == 1
+        if s[COUNTER] > before { counters += 1 }
+    }
+    assert s[MODE] == WIN && s[PARRIES] >= 10
+    assert counters >= 10 && counters <= s[PARRIES]
+}
+
 test "the breach starts with a thousand live attackers in the same 64 KiB" {
     let s: [u32; 16384] = [0; 16384]
     assert reset(0xffffffff, 0, mut s) == 1
