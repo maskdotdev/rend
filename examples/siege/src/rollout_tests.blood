@@ -87,3 +87,51 @@ priv fn rollout_trial(mut tape: std.Tape) -> bool {
 test "mixed policy commands match the player even across a commander handoff" {
     verify.property(seed: 310, trials: 48) { mut tape => rollout_trial(mut tape) }
 }
+
+@tag("campaign")
+test "taking command back leaves exactly the world its orders replay to" {
+    let out: [u32; 1504] = [0; 1504]
+    for size in [1000u32, 10000, 100000] {
+        let policy = if size == 1000 { session(9) } else if size == 10000 { legion_world(9) } else { grand_world(9) }
+        let player = policy.clone()
+        assert rollout(0, [4, 9, 1], mut policy, mut out) == 1
+        let ready = policy.clone()
+        assert rollout(0, [5, 0, 0], mut ready, mut out) == 1 && ready == player
+        assert rollout(400, [0, 0, 0], mut policy, mut out) == 1
+        let before = policy.clone()
+        assert rollout(0, [5, 1, 0], mut policy, mut out) == 0 && policy == before
+        assert rollout(60, [5, 0, 0], mut policy, mut out) == 1
+        assert out[12] == 0 && out[10] > 0
+        for i in 0..out[10].to_u64() {
+            let at = 16 + i * 4
+            assert advance_session(out[at] - player[TICK], 0, 0, 0, mut player) == 1
+            assert advance_session(0, out[at + 1], out[at + 2], out[at + 3], mut player) == 1
+        }
+        assert advance_session(400 - player[TICK], 0, 0, 0, mut player) == 1
+        assert player == policy
+        policy[SESSION_AUTO] = 2
+        assert rollout(0, [5, 0, 0], mut policy, mut out[..16]) == 0 && policy[SESSION_AUTO] == 2
+    }
+}
+
+@tag("campaign")
+test "a roster view shows every fighter in whole pixels on all three battlefields" {
+    for size in [1000u32, 10000, 100000] {
+        let world = if size == 1000 { session(12) } else if size == 10000 { legion_world(12) } else { grand_world(12) }
+        let out = Vec.with_capacity<u32>(16 + size.to_u64() * 2)
+        for _ in 0..16 + size.to_u64() * 2 { out.push(0xffffffff) }
+        assert rollout(200, [0, 0, 0], mut world, mut out) == 1
+        let before = world.clone()
+        assert rollout(0, [0, 0, 0], mut world, mut out) == 1 && world == before
+        for i in 0..size.to_u64() {
+            let place = out[16 + i * 2]
+            let hp = out[17 + i * 2] & 255
+            let kind = (out[17 + i * 2] >> 8).to_u64()
+            assert (place & 65535) >= 180 && (place & 65535) <= 1510 && (place >> 16) >= 144 && (place >> 16) <= 714
+            assert kind < 6 && (kind < 3) == (i < size.to_u64() * 2 / 5)
+            // Only a larger battle's skitterer can don armor, worth 180.
+            assert hp <= if kind == 3 && size > 1000 { 180 } else { CLASS_HEALTH[kind] }
+        }
+        assert rollout(0, [0, 0, 0], mut world, mut out[..15 + size.to_u64() * 2]) == 0
+    }
+}

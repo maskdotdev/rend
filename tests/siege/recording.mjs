@@ -27,7 +27,13 @@ test("orders become inputs at their own tick", async () => {
     execFileSync("./rend", ["siege", "playtest", "--save", file, "--ticks", ticks, ...casts.flat()]);
     const { bytes } = await importCase(file, world);
     const tape = world.codec.openTape(bytes);
-    return Array.from({ length: tape.length }, (_, i) => tape.at(i));
+    const inputs = Array.from({ length: tape.length }, (_, i) => tape.at(i));
+    assert.deepEqual(inputs.pop(), [32, 0, 0], "hand back a paused battle");
+    world.tick(0, 0, 0);
+    assert.equal(world.observe().tick, ticks);
+    world.tick(START, 0, 0);
+    assert.equal(world.observe().tick, ticks + 1);
+    return inputs;
   };
   assert.deepEqual(await plays(0), [[START | HOLD, 0, 0]]);
   assert.deepEqual(await plays(3), [[START, 0, 0], [0, 0, 0], [0, 0, 0]]);

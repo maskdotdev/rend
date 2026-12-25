@@ -6,7 +6,7 @@ import { machine } from "../pixels/machine.mjs";
 import { Refusal, load, verifyCase, verdicts } from "./search.mjs";
 
 // Input bits of examples/emberfall. An order acts at the pointer before its input's tick passes.
-const start = 8;
+const start = 8, pause = 32;
 const orders = { rally: 2048, fire: 4096, frost: 8192 };
 const hold = 16384; // no time passes
 const originalRules = 1;
@@ -51,6 +51,11 @@ export async function importCase(path, world) {
     if (world.outcome() !== "running") break;
   }
   if (given < casts.length) throw new Refusal(`cast ${given + 1} comes after the siege ended`);
+  // A partial case hands control back at its last tick. Leave the clock stopped until the player resumes.
+  if (world.outcome() === "running") {
+    world.tick(pause, 0, 0);
+    if (!tape.append(pause, 0, 0)) throw new Refusal("The siege recording is full");
+  }
   const bytes = Buffer.from(tape.encode(world.s));
   const { metrics } = replay(world, world.codec.openTape(bytes));
   const outcome = verifyCase(path, file, { ...metrics, verdict: verdicts[metrics.phase],

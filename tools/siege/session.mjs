@@ -99,13 +99,13 @@ async function open(module, { count, words }) {
 }
 
 // The game logs each cast it accepts, so a restored mark brings back exactly its own.
-function save(world, exe, path) {
+function save(world, exe, path, legion) {
   const s = world.look(Orders)
   const casts = Array.from({ length: s[Casts] }, (_, i) => {
     const [tick, spell, x, y] = s.subarray(Score + 4 * i)
     return { tick, action: spells[spell - 1], x, y }
   })
-  return saveSession(exe, path, s[Seed], s[Tick], casts, world.state())
+  return saveSession(exe, path, s[Seed], s[Tick], casts, world.state(), legion)
 }
 
 // A policy can hand the commander control or take it back. Cases store
@@ -118,7 +118,7 @@ export async function saveWorld(wasmPath, agentPath, path, bytes, legion = false
   const s = world.state()
   new Uint8Array(s.buffer, s.byteOffset, s.byteLength).set(bytes)
   try { world.step(0, TakeCommand, 0, 0) } catch { throw new Error("Invalid policy world") }
-  return save(world, agentPath, path)
+  return save(world, agentPath, path, legion)
 }
 
 // `wasmPath` is the training.world module and `agentPath` the native build of play.c. Resolves when stdin ends.
@@ -157,7 +157,7 @@ export async function serve(wasmPath, agentPath, legion = false) {
       world.state().set(slot.words)
       view = slot.view
     },
-    save: ({ path }) => save(world, agentPath, path),
+    save: ({ path }) => save(world, agentPath, path, legion),
   }
 
   async function reply(line) {

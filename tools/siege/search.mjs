@@ -148,7 +148,7 @@ function save(path, seed, ticks, casts, outcome, legion) {
 }
 
 // A warm session runs the portable game. Publish its orders only if a fresh native run agrees.
-export function saveSession(exe, path, seed, ticks, casts, state) {
+export function saveSession(exe, path, seed, ticks, casts, state, legion = false) {
   if (typeof path !== "string" || !path) throw new Refusal("save needs a path");
   const child = spawnSync(exe, ["snapshot", String(seed), String(ticks)], {
     input: encode(checkCasts(casts, ticks)), maxBuffer: state.byteLength + 1024,
@@ -159,7 +159,7 @@ export function saveSession(exe, path, seed, ticks, casts, state) {
   if (end < 0 || !child.stdout.subarray(end + 1).equals(bytes))
     throw new Refusal("the session and its native replay disagree", 1);
   const outcome = decode(child.stdout.toString("ascii", 0, end));
-  return { ...save(path, seed, ticks, casts, outcome, state[0] === 3 ? "grand" : state[0] === 2), digest: outcome.digest };
+  return { ...save(path, seed, ticks, casts, outcome, legion), digest: outcome.digest };
 }
 
 export function load(path, legion) {
