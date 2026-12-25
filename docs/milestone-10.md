@@ -80,6 +80,12 @@ An unseeded launch uses the local profile. Browser storage permissions and the f
 * **Fork** verifies the original, keeps the exact prefix up to a draft, and lets the requested policy continue from the selected card. **Explore** tries up to 81 combinations, saves work by sharing common prefixes, then reproduces the best path from the start before saving.
 * **Rescue** verifies a loss and tries eight dodge directions and a strike at each of the last eight input boundaries, where available. Each attempt follows up by holding strike. The result includes the actual dash direction and tick, even if the first press was buffered. A survivor at the time limit is still playing. Only a victory counts as a win.
 
+## How Riftfall connects to Rend
+
+Riftfall uses a dedicated player on each target. The [standard export interface](../platform/web/game.mjs) passes a 32-word checkpoint and up to 1,024 drawing commands per frame. Riftfall keeps a 16,384-word world in Blood and draws directly into a pixel buffer. Its two players call [`rf_live`](../examples/riftfall/src/last_light.blood) to advance play and [`rf_screen`](../examples/riftfall/src/view.blood) to fill that buffer. This is why the build command is `./rend riftfall build`.
+
+The platform code currently mixes two responsibilities. Window events, audio output, storage and presenting a buffer depend on the device. Picking the Duelist, waiting 95 ticks at a draft and choosing which world to display after a rewind depend on the game. Both players know those rules and read offsets in the game state. The [Mac](../platform/native/macos/rift_tape.h) and [web](../platform/web/rift-tape.mjs) replay codecs also implement the same file format separately. Changing these conventions requires checking both players and the headless runner. A second game cannot use these players unchanged just by providing a pixel buffer.
+
 ## Inside one frame
 
 The [Blood game](../examples/riftfall/src) owns combat, enemies, menu logic, drawing, the agent and practice. The [Mac host](../platform/native/macos/riftfall.m) uses AppKit, a display link and IOSurfaces. The [browser](../platform/web/riftfall.mjs) uses Wasm and a 2D canvas. Both advance at 60 fixed ticks per second. Drawing can interpolate between two positions at a higher display rate. The renderer draws a 960 × 540 scene with depth-sorted actors, animated shadows, ground warnings, sparks, trails and lighting. It uses Blood software rasterization.
