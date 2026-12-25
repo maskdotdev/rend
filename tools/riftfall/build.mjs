@@ -102,6 +102,20 @@ export async function artwork() {
 
 const pack = data => deflateSync(data, { level: 9 }).toString("base64")
 
+// Only the host goes through the bundler. The large binary block stays
+// outside the JavaScript parser, both here and in the browser.
+function minifyHost(dir, source) {
+  const entry = join(dir, "host.mjs")
+  const result = join(dir, "host.min.mjs")
+  writeFileSync(entry, source)
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm",
+    "--minify", "--outfile", result])
+  const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
+  rmSync(entry)
+  rmSync(result)
+  return script
+}
+
 export async function web({ demo = false, tape = null } = {}) {
   const [module, art] = await Promise.all([wasm(), artwork()])
   const sources = ["platform/web/riftfall.html", "platform/web/riftfall.mjs", "platform/web/rift-tape.mjs",
@@ -117,7 +131,8 @@ export async function web({ demo = false, tape = null } = {}) {
       .replace("@LENGTH@", payload.length)
     // The payload is raw script text, never part of the executable JavaScript.
     // Do both substitutions in a single pass so no input can be interpreted as a token.
-    const html = template.replace(/@(HOST|GAME)@/g, (_, key) => key === "HOST" ? inline : embed(payload))
+    const script = minifyHost(dir, inline)
+    const html = template.replace(/@(HOST|GAME)@/g, (_, key) => key === "HOST" ? script : embed(payload))
     writeFileSync(join(dir, "Riftfall.html"), html)
   })
   return join(dir, "Riftfall.html")
