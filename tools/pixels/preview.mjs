@@ -22,7 +22,7 @@ const usage = `Usage: ./rend dev GAME [options]
 Play a pixels game while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
-  --target NAME   web, native or both (default: both on Apple silicon, else web)
+  --target NAME   web, macos or both (both on Apple silicon, otherwise web)
   --seed N        start from this seed (default: random). The player's save is never used
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
@@ -55,7 +55,8 @@ function print(target, revision, error) {
 export async function preview(name, { target = "both", seed = randomInt(2 ** 32), port = 0, open = true,
   tools, report = print, ended = () => {} } = {}) {
   tools ??= { ...await import("./build.mjs"), ...await import("../export/project.mjs") }
-  const web = target !== "native", native = target !== "web"
+  if (!["web", "macos", "native", "both"].includes(target)) throw Error("--target is web, macos or both.")
+  const web = target === "web" || target === "both", native = target !== "web"
   if (native && (process.platform !== "darwin" || process.arch !== "arm64")) {
     throw Error("The native preview needs a Mac with Apple silicon. Use --target web.")
   }
@@ -269,7 +270,6 @@ async function main(args) {
     return Number(o[name])
   }
   const target = o.target ?? (process.platform === "darwin" && process.arch === "arm64" ? "both" : "web")
-  if (!["web", "native", "both"].includes(target)) throw Error("--target is web, native or both.")
   process.chdir(root)
   const session = await preview(positionals[0], { target, seed: number("seed", 2 ** 32 - 1),
     port: number("port", 65535), open: !o["no-open"], ended: () => process.exit() })

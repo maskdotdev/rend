@@ -188,7 +188,8 @@ async function play(name, browser) {
     const members = packages.length ? packages.map(([dependency]) => dependency) : [name]
     writeFileSync(join(copy, "workspace.blood"),
       `Workspace { members: ["engine", ${members.map(member => `"examples/${member}"`).join(", ")}] }\n`)
-    child = spawn(join(copy, "rend"), ["dev", name, "--target", target, "--seed", String(SEED), "--no-open"],
+    child = spawn(join(copy, "rend"), ["dev", name, "--target", target === "native" ? "macos" : target,
+      "--seed", String(SEED), "--no-open"],
       { cwd: copy, env, stdio: ["ignore", "pipe", 2] })
     let address, ready
     createInterface({ input: child.stdout }).on("line", line => {
