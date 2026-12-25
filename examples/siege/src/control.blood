@@ -29,7 +29,6 @@ const KEY_STEP: u32 = 7
 const KEY_AGENT: u32 = 8
 const KEY_REWIND: u32 = 9
 
-@export("siege_input")
 pub fn input(kind: u32, x: u32, y: u32, mut state: [u32]) -> u32 { session_input(kind, x, y, mut state) }
 
 /// Lines up a fresh battle, ready to begin, with fire selected.

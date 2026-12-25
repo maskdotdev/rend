@@ -146,10 +146,8 @@ priv const RAGE: u32 = 2700
 /// Speed of beasts that see no foe.
 priv const MARCH: i32 = 180
 
-@export("siege_reset")
 pub fn reset(seed: u32, mut state: [u32]) -> u32 { begin_session(seed, mut state) }
 
-@export("siege_play")
 pub fn play(ticks: u32, action: u32, x: u32, y: u32, mut state: [u32]) -> u32 {
     advance_session(ticks, action, x, y, mut state)
 }

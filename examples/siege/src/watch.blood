@@ -17,7 +17,6 @@ priv const WATCH_TAPE: u64 = 26
 /// The cooldowns allow 26 in one battle.
 priv const WATCH_MAX: u64 = 45
 
-@export("siege_watch")
 pub fn watch(recording: [u32], mut state: [u32]) -> u32 { watch_begin(recording, mut state) }
 
 /// Lines up the recorded battle, ready to begin. Returns 1, or 0 and changes nothing if no battle

@@ -1,0 +1,59 @@
+namespace siege_bridge
+
+// The C and Wasm interface of the siege players and tools. The rules,
+// controls and drawing live in the siege package, which exports no symbols.
+
+@export("siege_reset")
+pub fn reset(seed: u32, mut state: [u32]) -> u32 { siege.reset(seed, mut state) }
+
+@export("siege_play")
+pub fn play(ticks: u32, action: u32, x: u32, y: u32, mut state: [u32]) -> u32 {
+    siege.play(ticks, action, x, y, mut state)
+}
+
+@export("siege_input")
+pub fn input(kind: u32, x: u32, y: u32, mut state: [u32]) -> u32 { siege.input(kind, x, y, mut state) }
+
+@export("siege_watch")
+pub fn watch(recording: [u32], mut state: [u32]) -> u32 { siege.watch(recording, mut state) }
+
+@export("siege_tick")
+pub fn tick(ticks: u32, mut state: [u32], mut cache: [u32]) -> u32 {
+    siege.tick_window(ticks, mut state, mut cache)
+}
+
+@export("siege_event")
+pub fn event(kind: u32, x: u32, y: u32, mut state: [u32], mut cache: [u32]) -> u32 {
+    siege.window_input(kind, x, y, mut state, mut cache)
+}
+
+@export("siege_prepare")
+pub fn prepare(mut art: [u32], bgra: u32) -> u32 { siege.prepare(mut art, bgra) }
+
+@export("siege_draw")
+pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
+    mut pixels: [u32]) -> u32 {
+    siege.draw(state, art, mode, selected, aim_x, aim_y, mut pixels)
+}
+
+@export("siege_between")
+pub fn between(state: [u32], art: [u32], aim_x: u32, aim_y: u32, mut pixels: [u32]) -> u32 {
+    siege.between(state, art, aim_x, aim_y, mut pixels)
+}
+
+@export("siege_bands")
+pub fn bands(state: [u32]) -> u32 { siege.draw_bands(state) }
+
+@export("siege_band")
+pub fn band(state: [u32], art: [u32], half: u32, layer: u32, part: u32, mut pixels: [u32]) -> u32 {
+    siege.draw_band(state, art, half, layer, part, mut pixels)
+}
+
+@export("siege_finish")
+pub fn finish(state: [u32], art: [u32], half: u32, layer: u32, aim_x: u32, aim_y: u32,
+    mut pixels: [u32]) -> u32 {
+    siege.draw_finish(state, art, half, layer, aim_x, aim_y, mut pixels)
+}
+
+@export("siege_swap")
+pub fn swap(mut pixels: [u32]) -> u32 { siege.swap(mut pixels) }

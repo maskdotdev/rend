@@ -1,0 +1,1 @@
+Package { name: "siege_bridge", caps: [], entry: "siege_bridge.reset", deps: [Dep { name: "siege" }], ffi: Ffi { symbols: ["siege_reset", "siege_play", "siege_input", "siege_draw", "siege_prepare", "siege_swap", "siege_tick", "siege_event", "siege_watch", "siege_between", "siege_bands", "siege_band", "siege_finish"] } }

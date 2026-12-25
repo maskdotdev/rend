@@ -89,7 +89,6 @@ priv fn valid_field(data: [u32]) -> bool {
 
 /// Prepare colors and row offsets in place. Zero requests RGBA, one
 /// requests BGRA. A failed or repeated preparation leaves the input intact.
-@export("siege_prepare")
 pub fn prepare(mut art: [u32], bgra: u32) -> u32 {
     prepare_art(mut art, bgra)
 }

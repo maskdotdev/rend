@@ -4,8 +4,7 @@ namespace siege
 // tick on a copy, so it can only be wrong about a cast the player makes before that tick.
 // The copy takes 64 KiB of stack.
 
-/// `siege_draw` with the mode and selection from the header, half a tick later while the battle runs.
-@export("siege_between")
+/// `draw` with the mode and selection from the header, half a tick later while the battle runs.
 pub fn between(state: [u32], art: [u32], aim_x: u32, aim_y: u32, mut pixels: [u32]) -> u32 {
     if is_grand(state) {
         let mode = state[SESSION_MODE]

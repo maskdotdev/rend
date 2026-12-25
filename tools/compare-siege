@@ -18,7 +18,10 @@ flags=(-O3 -Wall -Wextra -Werror -std=c11)
 build_flags=(--release --opt 3 --emit cdylib --rt-prefix game)
 if [[ $(uname -s) == Darwin ]]; then build_flags+=(--lto thin); fi
 build_library() {
-    (cd "$1" && ./rend blood build siege.reset "${build_flags[@]}" -o "$work/$2") >&2
+    # Older revisions export the symbols from the game itself.
+    local entry=siege.reset
+    if [[ -e $1/tools/siege/bridge ]]; then entry=siege_bridge.reset; fi
+    (cd "$1" && ./rend blood build "$entry" "${build_flags[@]}" -o "$work/$2") >&2
 }
 build_library "$work/old" previous
 build_library . current

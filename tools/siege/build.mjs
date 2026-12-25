@@ -31,8 +31,8 @@ function revision() {
   const hash = createHash("sha256")
   hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
   for (const file of ["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/siege/build.mjs", "tools/siege/rosters.mjs", "tools/siege/play.c",
-    "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
-  for (const dir of ["examples/siege/src", "engine/src"]) {
+    "tools/siege/bridge/package.blood", "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
+  for (const dir of ["tools/siege/bridge/src", "examples/siege/src", "engine/src"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true }).sort()) {
       if (name.endsWith(".blood") && !name.endsWith("_tests.blood")) hash.update(name).update(bytes(join(dir, name)))
     }
@@ -75,7 +75,7 @@ function current(key, { out, app, page }) {
 export function compile(dir) {
   // Apple clang consumes Blood's ThinLTO archive directly. Keep the
   // portable headless helper independent of any particular host linker.
-  run("./rend", ["blood", "build", "siege.reset", "--release", "--opt", "3", "--emit", "staticlib",
+  run("./rend", ["blood", "build", "siege_bridge.reset", "--release", "--opt", "3", "--emit", "staticlib",
     ...(mac ? ["--lto", "thin"] : []),
     "--rt-prefix", "game", "--emit-header", join(dir, "siege.h"), "-o", join(dir, "siege.a")])
 }
@@ -182,7 +182,7 @@ function portable(dir, key, fresh, { out }) {
   const cached = join(folder, "siege.wasm")
   if (!fresh && existsSync(cached)) return cached
   const wasm = join(dir, "siege.wasm")
-  run("./tools/build-wasm", ["siege.reset", wasm])
+  run("./tools/build-wasm", ["siege_bridge.reset", wasm])
   if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
   mkdirSync(folder, { recursive: true })
   renameSync(wasm, cached)

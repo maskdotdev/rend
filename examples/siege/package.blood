@@ -1,1 +1,1 @@
-Package { name: "siege", caps: [], entry: "siege.reset", deps: [Dep { name: "rend" }], test_deps: [Dep { name: "verify", source: .Blood }], ffi: Ffi { symbols: ["siege_reset", "siege_play", "siege_input", "siege_draw", "siege_prepare", "siege_swap", "siege_tick", "siege_event", "siege_watch", "siege_between", "siege_bands", "siege_band", "siege_finish"] } }
+Package { name: "siege", caps: [], deps: [Dep { name: "rend" }], test_deps: [Dep { name: "verify", source: .Blood }] }

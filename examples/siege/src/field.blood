@@ -7,13 +7,11 @@ const FRAME_PIXELS: u64 = 1536 * 864
 const BAND_PIXELS: u64 = FRAME_PIXELS / 2
 priv const BAND_FIELD_ROWS: i32 = 36
 
-@export("siege_draw")
 pub fn draw(state: [u32], art: [u32], mode: u32, selected: u32, aim_x: u32, aim_y: u32,
     mut pixels: [u32]) -> u32 {
     paint_field(state, art, mode, selected, aim_x, aim_y, mut pixels)
 }
 
-@export("siege_swap")
 pub fn swap(mut pixels: [u32]) -> u32 {
     if pixels.len() != FRAME_PIXELS { return 0 }
     rend.swap_rb(mut pixels)
@@ -21,17 +19,15 @@ pub fn swap(mut pixels: [u32]) -> u32 {
 }
 
 /// Return the number of horizontal bands this frame supports. In the 12x
-/// view, render both bands of layer 0 (terrain), call siege_finish once,
+/// view, render both bands of layer 0 (terrain), call draw_finish once,
 /// then do the same for layer 1 (fighters). Read the same state throughout.
-/// Other views take a single siege_draw or siege_between call.
-@export("siege_bands")
+/// Other views take a single draw or between call.
 pub fn draw_bands(state: [u32]) -> u32 {
     if is_grand(state) && valid_battle(state) && camera(state).scale == DETAIL_SCALE { 2 } else { 1 }
 }
 
 /// Draw 432 rows. Choose the terrain or the fighters. A task only ever
 /// holds its own part of the destination, even when a sprite crosses it.
-@export("siege_band")
 pub fn draw_band(state: [u32], art: [u32], half: u32, layer: u32, part: u32, mut pixels: [u32]) -> u32 {
     if half > 1 || layer > 1 || part > 1 || pixels.len() != BAND_PIXELS || !band_ready(state, art) { return 0 }
     let cam = camera(state)
@@ -46,7 +42,6 @@ pub fn draw_band(state: [u32], art: [u32], half: u32, layer: u32, part: u32, mut
 
 /// Light streaks and effects cross the split. Paint them once, on the
 /// whole surface, after both tasks have completed their part of a layer.
-@export("siege_finish")
 pub fn draw_finish(state: [u32], art: [u32], half: u32, layer: u32, aim_x: u32, aim_y: u32,
     mut pixels: [u32]) -> u32 {
     if half > 1 || layer > 1 || pixels.len() != FRAME_PIXELS || !band_ready(state, art) { return 0 }

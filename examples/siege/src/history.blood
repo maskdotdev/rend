@@ -78,12 +78,10 @@ priv fn history_fits(old: [u32], seed: u32, orders: [u32], tick: u32) -> bool {
     old[first..first + n] == orders[..n]
 }
 
-@export("siege_tick")
 pub fn tick_window(ticks: u32, mut state: [u32], mut cache: [u32]) -> u32 {
     cached_play(ticks, mut state, mut cache)
 }
 
-@export("siege_event")
 pub fn window_input(kind: u32, x: u32, y: u32, mut state: [u32], mut cache: [u32]) -> u32 {
     // Grand Siege populates checkpoints on forward play. Its Mac player
     // maps them read-only for a seek. Never copy the restored 1.15 MiB
