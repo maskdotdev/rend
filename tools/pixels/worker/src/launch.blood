@@ -60,11 +60,13 @@ pub fn launch<G: Game>(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, s
 }
 
 fn usage(setup: Setup) -> str {
-    "usage: trials seed count(1..$MAX_COUNT) jobs(1..$MAX_JOBS, <=count) policy(0..${setup.policies.len() - 1}) ticks(1..${setup.ticks}) [--summary]; seeds must fit in u32"
+    "usage: trials seed count(1..$MAX_COUNT) jobs(1..$MAX_JOBS, <=count) policy(0..${setup.policies.len().saturating_sub(1)}) ticks(1..${setup.ticks}) [--summary]; seeds must fit in u32"
 }
 
 /// Arguments are seed, count, jobs, policy, ticks and an optional --summary.
 pub fn parse(setup: Setup, args: [str]) -> Option<Plan> {
+    // The builder never writes such a setup. A game that calls launch itself could.
+    if setup.policies.is_empty() || setup.words == 0 { return .None }
     if args.len() != 5 && !(args.len() == 6 && args[5] == "--summary") { return .None }
     let seed = whole(args[0], 0, 0xffffffff)?
     let count = whole(args[1], 1, MAX_COUNT)?

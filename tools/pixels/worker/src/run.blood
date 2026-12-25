@@ -119,20 +119,28 @@ pub fn run<G: Game>(plan: Plan) -> Report needs { std.tasks.Tasks } fails { Stop
 
 priv const POLL: u32 = 256
 
+// Buffers are filled at their final size. A comprehension grows by doubling, and
+// every size it passes through leaves touched pages behind in each worker.
 priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
     let size = plan.reductions.len()
     let lane = Lane {
-        totals: Totals { metrics: [0u64 for _ in 0..size] }, order: [], rows: [], refused: .None, cancelled: false,
+        totals: Totals { metrics: Vec.filled(size, 0u64) }, order: [], rows: [], refused: .None, cancelled: false,
     }
     let world: Vec<u32> = []
-    let part = Totals { metrics: [0u64 for _ in 0..size] }
-    let fields = [0u32 for _ in 0..size]
+    let part = Totals { metrics: Vec.filled(size, 0u64) }
+    let fields = Vec.filled(size, 0u32)
     let hashed = plan.detail || plan.count == 1
     loop {
         let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
         if index >= board.end.load(std.sync.Ordering.Relaxed) { break }
+        // Checked here as well as while playing, so a cancelled batch starts no campaign
+        // and one made of very short campaigns still stops.
+        if std.tasks.scope_cancelled() {
+            cancel(mut lane, board)
+            break
+        }
         // A worker that never gets a seed needs no world.
-        if world.is_empty() { world = [0u32 for _ in 0..plan.words] }
+        if world.is_empty() { world = Vec.filled(plan.words, 0u32) }
         let seed = plan.seed + index
         let frames: u32 = 0
         let outcome = RUNNING
@@ -144,10 +152,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             outcome = G.outcome(world)
             while outcome == RUNNING && frames < plan.ticks {
                 if frames % POLL == 0 {
-                    if std.tasks.scope_cancelled() {
-                        lane.cancelled = true
-                        board.end.store(0, std.sync.Ordering.Relaxed)
-                    }
+                    if std.tasks.scope_cancelled() { cancel(mut lane, board) }
                     if index >= board.end.load(std.sync.Ordering.Relaxed) {
                         stopped = true
                         break
@@ -163,11 +168,14 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
         }
         if stopped { break }
         if refusal.is_none() {
-            let count = G.observe(plan.version, world, mut fields)
+            // Observers may assume a valid outcome.
             if outcome > LOST {
                 refusal = .Some(Refusal { seed, tick: frames, call: .Outcome, value: outcome })
-            } else if count.to_u64() != size {
-                refusal = .Some(Refusal { seed, tick: frames, call: .Observe, value: count })
+            } else {
+                let count = G.observe(plan.version, world, mut fields)
+                if count.to_u64() != size {
+                    refusal = .Some(Refusal { seed, tick: frames, call: .Observe, value: count })
+                }
             }
         }
         if refusal is .Some(r) {
@@ -197,6 +205,11 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
         }
     }
     lane
+}
+
+priv fn cancel(mut lane: Lane, board: Board) {
+    lane.cancelled = true
+    board.end.store(0, std.sync.Ordering.Relaxed)
 }
 
 priv fn lower(end: std.sync.Atomic<u32>, to: u32) {

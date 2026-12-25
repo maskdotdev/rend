@@ -100,6 +100,77 @@ test "a cancelled scope stops campaigns that would never end" {
     }
 }
 
+// Policy 0 is won as soon as it starts and policy 1 refuses to start.
+struct Instant {}
+
+impl Game for Instant {
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool { policy == 0 }
+    fn step(policy: u32, mut world: [u32]) -> bool { false }
+    fn outcome(world: [u32]) -> u32 { WON }
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 { 0 }
+}
+
+test "a scope that is already cancelled starts no campaign" {
+    provide { std.tasks.PoolTasks } {
+        for jobs in [1u32, 4] {
+            for policy in 0..2u32 {
+                let instant = plan(0, 64, jobs, policy)
+                instant.reductions = []
+                // 1 for the right answer and 2 for any other.
+                let answer = std.sync.Atomic.new(0u32)
+                let _ = try {
+                    with_timeout(std.time.millis(5)) {
+                        while !std.tasks.scope_cancelled() {}
+                        let result = try { run<Instant>(instant)? }
+                        let right = result is .Err(.Cancelled { completed: 0 })
+                        answer.store(if right { 1 } else { 2 }, std.sync.Ordering.Release)
+                    }
+                }
+                assert answer.load(std.sync.Ordering.Acquire) == 1
+            }
+        }
+    }
+}
+
+// Ends every campaign with an outcome no observer expects.
+struct Astray {}
+
+impl Game for Astray {
+    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool { world[0] = 3; true }
+    fn step(policy: u32, mut world: [u32]) -> bool { false }
+    fn outcome(world: [u32]) -> u32 { world[0] }
+    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32 {
+        assert world[0] <= LOST
+        3
+    }
+}
+
+test "an invalid outcome is refused before anything observes it" {
+    provide { std.tasks.PoolTasks } {
+        let error = try { run<Astray>(plan(5, 1, 1, 0))? }
+        assert error is .Err(.Refused { seed: 5, tick: 0, call: .Outcome, value: 3 })
+    }
+}
+
+priv fn spent(count: u32, words: u64) -> (u64, u64) needs { std.tasks.Tasks } fails { Stopped } {
+    let p = plan(0, count, 1, 0)
+    p.words = words
+    p.detail = false
+    let allocs = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    let _ = run<Clockwork>(p)?
+    (std.perf.heap_allocs() - allocs, std.perf.heap_bytes() - bytes)
+}
+
+test "a worker allocates one world and nothing more per campaign" {
+    provide { std.tasks.PoolTasks } {
+        let (allocs, bytes) = spent(1, 16384)?
+        assert bytes >= 65536 && bytes < 65536 + 4096
+        let (more, same) = spent(8, 16384)?
+        assert more == allocs && same == bytes
+    }
+}
+
 test "reductions combine partial results in any order" {
     let kinds: Vec<Reduction> = [.Sum, .Max, .Last]
     let first = Totals { runs: 1, losses: 1, first_loss: 0, last: 0, hash: 5, longest: 9, inputs: 9, metrics: [10, 10, 10] }
@@ -132,5 +203,13 @@ test "arguments accept the whole seed range and refuse anything past it" {
         "1 1 1 0 1 --rows", "1 1 1 0", "99999999999999999999999 1 1 0 1",
     ] {
         assert parse(setup, bad.split(" ")) is .None
+    }
+    let idle = sample()
+    idle.policies = []
+    let hollow = sample()
+    hollow.words = 0
+    for empty in [move idle, move hollow] {
+        assert parse(empty, "0 1 1 0 1".split(" ")) is .None
+        assert usage(empty).starts_with("usage: trials")
     }
 }
