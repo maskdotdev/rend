@@ -9,13 +9,13 @@ const MENU_RUBY: u32 = 0xff6f86
 const MENU_INK: u32 = 0x0a0f1b
 const MENU_STEEL: u32 = 0x8d96a8
 
-fn menus(s: [u32], a: [u32], mut p: [u32]) {
+fn menus(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
     let mode = s[MODE]
     if mode == HOME { menu_home(s, a, mut p) }
     if mode == ARMORY { menu_armory(s, a, mut p) }
     if mode == DRAFT { menu_draft(s, a, mut p) }
     if mode == GUIDE { menu_guide(a, mut p) }
-    if mode == PAUSE || mode == LOSS || mode == WIN { menu_report(s, a, mut p) }
+    if mode == PAUSE || mode == LOSS || mode == WIN { menu_report(s, a, cause, mut p) }
 }
 
 // Shapes
@@ -334,7 +334,7 @@ fn menu_lesson(a: [u32], mut p: [u32], i: u32) {
 
 // Pause and results share one quiet ledger.
 
-fn menu_report(s: [u32], a: [u32], mut p: [u32]) {
+fn menu_report(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
     let mode = s[MODE]
     let paused = mode == PAUSE
     let icon: u32 = if paused { 46 } else if mode == WIN { 45 } else { 34 }
@@ -346,7 +346,8 @@ fn menu_report(s: [u32], a: [u32], mut p: [u32]) {
     stamp(a, mut p, icon, 480, 84, false, 255)
     label(a, mut p, menu_verdict(s), 3, 480, 139, MENU_IVORY, 0)
     menu_rule(mut p, 480, 162, 136)
-    label(a, mut p, menu_epitaph(s), 0, 480, 181, MENU_QUIET, 0)
+    let epitaph = if cause != 0 { fall_cause(cause) } else { menu_epitaph(s) }
+    label(a, mut p, epitaph, 0, 480, 181, MENU_QUIET, 0)
     menu_ledger(s, a, mut p)
     let top = if paused { "Resume" } else { "Another run" }
     let low = if paused { "Abandon run" } else { "Main menu" }

@@ -1,0 +1,215 @@
+namespace riftfall
+
+// Last Light: practice buttons under a defeat report, the overlay shown while a
+// recorded fall is replayed or replayed differently, and the practice result.
+// Everything here only reads state. The original run is never touched.
+
+/// The final moment fork starts this many ticks before the fall.
+priv const LIGHT_VIEW_CLOSE: u32 = 6
+/// Left end and length of the timeline.
+priv const LIGHT_VIEW_BAR_X: i32 = 36
+priv const LIGHT_VIEW_BAR_W: u32 = 244
+priv const LIGHT_VIEW_BAR_Y: i32 = 496
+
+// Shared with the defeat report
+
+fn fall_cause(code: u32) -> str {
+    match code {
+        1 => "A skitterer cut you down.",
+        2 => "A moth's fire caught you.",
+        3 => "A Sentinel's charge struck you.",
+        4 => "A Sentinel's shockwave caught you.",
+        5 => "The Phase Lord's blade struck you.",
+        6 => "The Phase Lord's burst caught you.",
+        7 => "The Phase Lord's charge struck you.",
+        8 => "The Phase Lord's shockwave caught you.",
+        9 => "The Breach swarm overran you.",
+        10 => "The burning floor consumed you.",
+        11 => "Your own Echo struck you down.",
+        _ => "The darkness took you.",
+    }
+}
+
+fn light_buttons(h: [u32], a: [u32], mut p: [u32]) {
+    let title = "Last Light"
+    let note = "Practice only. Your result is safe."
+    menu_plate(mut p, 172, 450, 616, 82, 9, false)
+    menu_diamond(mut p, 196, 465, 4, MENU_TEAL, 255)
+    label(a, mut p, title, 0, 208, 465, MENU_IVORY, -1)
+    label(a, mut p, note, 4, 764, 465, MENU_QUIET, 1)
+    // The rule fills whatever room the two labels leave.
+    let from = 222 + measure(a, title, 0)
+    let to = 750 - measure(a, note, 4)
+    if from < to { line(mut p, from, 465, to, 465, MENU_GOLD, 90) }
+    for i in 0..3u32 { light_view_button(a, mut p, i, h[LIGHT_HOVER] == i + 1) }
+}
+
+priv fn light_view_button(a: [u32], mut p: [u32], i: u32, lit: bool) {
+    let keys = ["1", "2", "3"]
+    let names = ["Replay my fall", "Rewind and play", "Last dodge"]
+    let notes = ["Watch it unfold", "Up to 3 seconds", "Final 0.1 seconds"]
+    let n = i.to_u64()
+    let x = 184 + i.to_i32() * 200
+    let mid = x + 96
+    let ink: u32 = if lit { MENU_IVORY } else { MENU_GOLD }
+    // Center the key and its two lines of text as one group.
+    let wide = std.num.max(measure(a, names[n], 0), measure(a, notes[n], 4))
+    let left = mid - (34 + wide) / 2
+    menu_plate(mut p, x, 478, 192, 48, 9, lit)
+    menu_key(a, mut p, keys[n], left, 502, 24, lit)
+    label(a, mut p, names[n], 0, left + 34, 494, ink, -1)
+    label(a, mut p, notes[n], 4, left + 34, 512, MENU_QUIET, -1)
+    if lit {
+        menu_diamond(mut p, x, 502, 4, MENU_TEAL, 255)
+        menu_diamond(mut p, x + 191, 502, 4, MENU_TEAL, 255)
+    }
+}
+
+// Practice
+
+fn light_view(s: [u32], h: [u32], a: [u32], mut p: [u32]) {
+    if s[MODE] == PLAY {
+        // The corners beside the skill gems lie below the arena floor.
+        light_view_status(h, a, mut p)
+        light_view_hints(h, a, mut p)
+    } else {
+        light_view_result(s, h, a, mut p)
+        light_buttons(h, a, mut p)
+    }
+}
+
+/// Ticks until the original fall, or 0 once it has passed.
+priv fn light_view_left(h: [u32]) -> u32 {
+    if h[LIGHT_POS] >= h[RECALL_COUNT] { return 0 }
+    h[RECALL_COUNT] - h[LIGHT_POS]
+}
+
+priv fn light_view_status(h: [u32], a: [u32], mut p: [u32]) {
+    let mode = h[LIGHT_MODE]
+    let left = light_view_left(h)
+    let last = mode == LIGHT_WAIT && left <= LIGHT_VIEW_CLOSE
+    let ink: u32 = if last { MENU_RUBY } else { MENU_IVORY }
+    let kind = if mode == LIGHT_REPLAY { "Original" } else { "Practice" }
+    menu_plate(mut p, 20, 464, 276, 62, 9, false)
+    menu_diamond(mut p, 158, 464, 4, MENU_TEAL, 255)
+    label(a, mut p, light_view_phase(mode, left), 0, 36, 479, ink, -1)
+    label(a, mut p, "Last Light", 4, 280, 479, MENU_GOLD, 1)
+    light_view_timeline(h, mut p, last)
+    label(a, mut p, kind, 4, 36, 513, MENU_QUIET, -1)
+    if left == 0 {
+        label(a, mut p, "Past the original", 4, 280, 513, MENU_TEAL, 1)
+    } else {
+        light_view_countdown(a, mut p, left, if last { MENU_RUBY } else { MENU_IVORY })
+    }
+}
+
+priv fn light_view_phase(mode: u32, left: u32) -> str {
+    if mode == LIGHT_REPLAY { return "Watching your fall" }
+    if mode == LIGHT_WAIT {
+        if left <= LIGHT_VIEW_CLOSE { return "One last dodge" }
+        return "Frozen in time"
+    }
+    if left == 0 { return "Beyond your fall" }
+    "You have control"
+}
+
+// The ruby end of the bar is the final moment before the original fall.
+priv fn light_view_timeline(h: [u32], mut p: [u32], last: bool) {
+    let count = h[RECALL_COUNT]
+    let x = LIGHT_VIEW_BAR_X
+    let y = LIGHT_VIEW_BAR_Y
+    let end = x + LIGHT_VIEW_BAR_W.to_i32()
+    let rgb: u32 = if h[LIGHT_MODE] == LIGHT_REPLAY { MENU_GOLD } else { MENU_TEAL }
+    rect(mut p, x - 1, y - 3, end - x + 2, 7, 0x000000, 210)
+    rect(mut p, x, y - 2, end - x, 5, 0x2b3d6b, 255)
+    if count == 0 { return }
+    let done = light_view_span(h[LIGHT_POS], count)
+    let tail = light_view_span(LIGHT_VIEW_CLOSE, count)
+    rect(mut p, end - tail, y - 2, tail, 5, MENU_RUBY, 255)
+    if done > 0 { rect(mut p, x, y - 2, done, 5, rgb, 255) }
+    if last { halo(mut p, x + done, y, 18, MENU_RUBY, 150) }
+    menu_diamond(mut p, end, y, 5, MENU_INK, 255)
+    menu_diamond(mut p, end, y, 3, MENU_RUBY, 255)
+    menu_diamond(mut p, x + done, y, 6, MENU_INK, 255)
+    menu_diamond(mut p, x + done, y, 4, MENU_IVORY, 255)
+}
+
+/// Timeline pixels covered by `ticks`. Count must not be 0.
+priv fn light_view_span(ticks: u32, count: u32) -> i32 {
+    (std.num.min(ticks, count) * LIGHT_VIEW_BAR_W / count).to_i32()
+}
+
+// Seconds with one decimal, rounded up so time left never reads as zero.
+priv fn light_view_countdown(a: [u32], mut p: [u32], left: u32, rgb: u32) {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    let unit = "s to your fall"
+    let tenths = (std.num.min(left, 180) * 10 + 59) / 60
+    let whole = digits[(tenths / 10).to_u64()]
+    let part = digits[(tenths % 10).to_u64()]
+    let pen = 280 - measure(a, unit, 4)
+    label(a, mut p, unit, 4, pen, 513, MENU_QUIET, -1)
+    pen -= 4 + measure(a, part, 4)
+    label(a, mut p, part, 4, pen, 513, rgb, -1)
+    pen -= measure(a, ".", 4)
+    label(a, mut p, ".", 4, pen, 513, rgb, -1)
+    pen -= measure(a, whole, 4)
+    label(a, mut p, whole, 4, pen, 513, rgb, -1)
+}
+
+priv fn light_view_hints(h: [u32], a: [u32], mut p: [u32]) {
+    let mode = h[LIGHT_MODE]
+    menu_plate(mut p, 664, 464, 276, 62, 9, false)
+    menu_diamond(mut p, 802, 464, 4, MENU_TEAL, 255)
+    if mode == LIGHT_PLAY {
+        label(a, mut p, "Change the ending", 0, 802, 479, MENU_IVORY, 0)
+        menu_key(a, mut p, "2", 706, 505, 24, false)
+        label(a, mut p, "Retry", 4, 738, 505, MENU_IVORY, -1)
+        menu_key(a, mut p, "Esc", 804, 505, 40, false)
+        label(a, mut p, "Return", 4, 852, 505, MENU_IVORY, -1)
+        return
+    }
+    let hint = if mode == LIGHT_WAIT { "Move or dodge to start" } else { "Move to take control" }
+    label(a, mut p, hint, 0, 802, 479, MENU_TEAL, 0)
+    menu_key(a, mut p, "Esc", 756, 505, 40, false)
+    label(a, mut p, "Return", 4, 804, 505, MENU_IVORY, -1)
+}
+
+// Result
+
+priv fn light_view_result(s: [u32], h: [u32], a: [u32], mut p: [u32]) {
+    let watched = h[LIGHT_MODE] == LIGHT_REPLAY
+    menu_dim(s, mut p, 165)
+    menu_plate(mut p, 276, 164, 408, 230, 14, false)
+    disc(mut p, 480, 164, 36, 36, MENU_INK, 255)
+    halo(mut p, 480, 164, 48, 0xffad48, 75)
+    hoop(mut p, 480, 164, 36, 36, MENU_GOLD, 220)
+    stamp(a, mut p, light_view_icon(s[MODE], watched), 480, 164, false, 255)
+    label(a, mut p, light_view_verdict(s[MODE], watched), 3, 480, 219, MENU_IVORY, 0)
+    menu_rule(mut p, 480, 242, 136)
+    label(a, mut p, light_view_epitaph(s, h, watched), 0, 480, 262, MENU_QUIET, 0)
+    label(a, mut p, "Your real result is unchanged.", 0, 480, 286, MENU_TEAL, 0)
+    menu_choice(a, mut p, "Return to result", 340, 328, true)
+    label(a, mut p, "Esc or Enter", 4, 480, 376, MENU_QUIET, 0)
+}
+
+priv fn light_view_icon(mode: u32, watched: bool) -> u32 {
+    if watched { return 46 }
+    if mode == WIN { return 45 }
+    if mode == DRAFT { return 40 }
+    34
+}
+
+priv fn light_view_verdict(mode: u32, watched: bool) -> str {
+    if watched { return "The original fall" }
+    if mode == WIN { return "Practice victory" }
+    if mode == DRAFT { return "Room survived" }
+    "Practice defeat"
+}
+
+priv fn light_view_epitaph(s: [u32], h: [u32], watched: bool) -> str {
+    if watched { return "You watched it just as you played it." }
+    if s[MODE] == WIN { return "In practice, you changed the ending." }
+    if s[MODE] == DRAFT { return "In practice, you cleared this room." }
+    if h[LIGHT_POS] > h[RECALL_COUNT] { return "You outlasted your original fall." }
+    "Rewind and try another answer."
+}

@@ -85,6 +85,18 @@ pub fn swap(mut p: [u32]) -> u32 {
 // creates a drop, or rolls a random value for the next wave.
 @export("rf_draw")
 pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]) -> u32 {
+    screen(s, prev, a, bg, alpha, s[0..0], mut p)
+}
+
+// Clients with a combat journal can draw the practice overlay. The ordinary
+// renderer and headless players never need to allocate a journal.
+@export("rf_screen")
+pub fn export_screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32], mut p: [u32]) -> u32 {
+    screen(s, prev, a, bg, alpha, h, mut p)
+}
+
+priv fn screen(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, h: [u32], mut p: [u32]) -> u32 {
+    if h.len() != 0 && h.len() != LOG_WORDS { return 0 }
     if s.len() != WORDS || prev.len() != WORDS || !art_ready(a) || bg.len() != FRAME || p.len() != FRAME { return 0 }
     if s[MODE] > GUIDE || s[LIMIT] > CAP || s[ARENA] > 5 || alpha > 256 { return 0 }
     let live = s[MODE] == PLAY
@@ -100,6 +112,13 @@ pub fn draw(s: [u32], prev: [u32], a: [u32], bg: [u32], alpha: u32, mut p: [u32]
         omen_burst(s, mut p)
         if live && s[ECLIPSE] != 0 { eclipse_aim(s, mut p) }
     }
-    if live { hud(s, a, mut p) } else { menus(s, a, mut p) }
+    if live { hud(s, a, mut p) }
+    if h.len() == LOG_WORDS && h[LIGHT_MODE] != 0 {
+        light_view(s, h, a, mut p)
+    } else if !live {
+        let recall = s[MODE] == LOSS && h.len() == LOG_WORDS && h[RECALL_COUNT] != 0
+        menus(s, a, if recall { h[LIGHT_CAUSE] } else { 0 }, mut p)
+        if recall { light_buttons(h, a, mut p) }
+    }
     1
 }

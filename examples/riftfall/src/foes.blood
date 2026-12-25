@@ -110,6 +110,7 @@ priv struct Pack {
     head: [u32; 420],
     next: [u32; 1000],
     threats: u32,
+    fallen_to: u32,
     budget: u32,
     open: bool,
 }
@@ -224,9 +225,9 @@ fn warning(s: [u32], u: u64) -> u32 {
 
 // The combat tick
 
-fn monsters(mut s: [u32]) {
+fn monsters(mut s: [u32]) -> u32 {
     let pack = Pack {
-        head: [0; 420], next: [0; 1000], threats: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
+        head: [0; 420], next: [0; 1000], threats: 0, fallen_to: 0, budget: attack_budget(s), open: s[TIME] % ATTACK_BEAT == 0,
     }
     survey(s, mut pack)
     // Foes summoned during this tick first act in the next one.
@@ -240,6 +241,7 @@ fn monsters(mut s: [u32]) {
         }
         foe_act(mut s, mut pack, n, u)
     }
+    pack.fallen_to
 }
 
 /// Files the living into empty bins and counts the windups in progress.
@@ -282,7 +284,12 @@ priv fn foe_act(mut s: [u32], mut pack: Pack, n: u32, u: u64) {
     let winding = s[u + WIND] > 0
     if s[u + STUN] > 0 && !winding && kind != PHASE_LORD { return }
     if winding {
+        // Identify the exact lethal strike, even when several marks resolve together.
+        let before = s[HP]
         foe_windup(mut s, u)
+        if before != 0 && s[HP] == 0 {
+            pack.fallen_to = fatal_strike(kind, s[u + PATTERN])
+        }
         return
     }
 
@@ -328,6 +335,14 @@ priv fn pick_pattern(s: [u32], u: u64, gap: i32) -> u32 {
     let turn = s[BOSS_PHASE] * BOSS_CYCLE + s[u + UNIQUE] % BOSS_CYCLE
     let pattern = BOSS_SCRIPT[turn.to_u64()]
     if pattern == BURST && gap < CLEAVE_REACH { SWIPE } else { pattern }
+}
+
+priv fn fatal_strike(kind: u32, pattern: u32) -> u32 {
+    if kind == SKITTERER { return 1 }
+    if kind == MOTH { return 2 }
+    if kind == SENTINEL { return if pattern == CHARGE { 3 } else { 4 } }
+    if kind == PHASE_LORD { return 5 + pattern }
+    9
 }
 
 priv fn foe_windup(mut s: [u32], u: u64) {

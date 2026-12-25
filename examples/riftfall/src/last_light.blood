@@ -1,0 +1,287 @@
+namespace riftfall
+
+// Last Light: watch the final seconds of a lost run, or take them over and try again.
+//
+// `live` is the host's single entry for live input. Normal ticks go to the run in `s` and feed the
+// recorder. A practice fork lives only in h[WORDS..WORDS * 2]. While one is open `s` is only read,
+// so leaving it finds the lost run exactly as it was.
+
+// Metadata, inside the reserved words h[32768..32784].
+const LIGHT_MODE: u64 = 32768 // 0 normal, else LIGHT_REPLAY, LIGHT_WAIT or LIGHT_PLAY
+const LIGHT_CAUSE: u64 = 32769 // what ended the last genuine run, 0 unknown
+const LIGHT_POS: u64 = 32770 // recorded ticks replayed in this fork
+const LIGHT_HOVER: u64 = 32771 // button under the pointer, 0 none or 1..3
+priv const LIGHT_HELD: u64 = 32772 // keys physically down on the previous call
+priv const LIGHT_BLOCK: u64 = 32773 // keys that do nothing until they are released
+priv const LIGHT_FORK: u64 = 32774 // option that opened this fork, 1..3
+
+const LIGHT_REPLAY: u32 = 1
+const LIGHT_WAIT: u32 = 2
+const LIGHT_PLAY: u32 = 3
+priv const LIGHT_OFF: u32 = 0
+
+// Results of `live`.
+priv const LIVE_REJECTED: u32 = 0
+priv const LIVE_ADVANCED: u32 = 1
+priv const LIVE_PRACTICE: u32 = 2
+priv const LIVE_RETURNED: u32 = 3
+
+// The three options, in button and digit order.
+priv const FORK_NONE: u32 = 0
+priv const FORK_REPLAY: u32 = 1
+priv const FORK_START: u32 = 2
+priv const FORK_DODGE: u32 = 3
+/// Recorded ticks still to come when the last dodge is handed over.
+priv const DODGE_LEAD: u32 = 6
+
+priv const LIGHT_KEYS_MAX: u32 = 262143
+priv const LIGHT_SCREEN_W: u32 = 960
+priv const LIGHT_SCREEN_H: u32 = 540
+/// A result ignores clicks this long, so a last swing picks nothing. Matches the ordinary menus.
+priv const RESULT_SETTLE: u32 = 20
+
+// Three equal buttons in a row.
+priv const BUTTON_LEFT: u32 = 184
+priv const BUTTON_RIGHT: u32 = 776
+priv const BUTTON_TOP: u32 = 478
+priv const BUTTON_BOTTOM: u32 = 526
+priv const BUTTON_PITCH: u32 = 200
+priv const BUTTON_WIDTH: u32 = 192
+
+// The return button on a finished practice.
+priv const RETURN_LEFT: u32 = 316
+priv const RETURN_RIGHT: u32 = 644
+priv const RETURN_TOP: u32 = 316
+priv const RETURN_BOTTOM: u32 = 364
+
+// ---- Host interface ----
+
+@export("rf_log_words")
+pub fn export_log_words() -> u32 { LOG_WORDS.to_u32() }
+
+/// 0 rejected, 1 `s` advanced, 2 practice is on screen, 3 back at the untouched `s`.
+@export("rf_live")
+pub fn export_live(keys: u32, px: u32, py: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    live(keys, px, py, allow, mut s, mut h)
+}
+
+fn live(keys: u32, px: u32, py: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    if s.len() != WORDS || h.len() != LOG_WORDS { return LIVE_REJECTED }
+    if allow > 1 || keys > LIGHT_KEYS_MAX || px >= LIGHT_SCREEN_W || py >= LIGHT_SCREEN_H { return LIVE_REJECTED }
+
+    let fresh = keys & (keys ^ h[LIGHT_HELD])
+    h[LIGHT_HELD] = keys
+    if allow == 0 {
+        h[LIGHT_MODE] = LIGHT_OFF
+        h[LIGHT_BLOCK] = 0
+        h[LIGHT_HOVER] = 0
+        return advance_run(keys, px, py, mut s, mut h)
+    }
+    if h[LIGHT_MODE] != LIGHT_OFF { return fork_tick(keys, fresh, px, py, s, mut h) }
+    if still_blocked(keys, mut h) { return LIVE_RETURNED }
+
+    let offered = s[MODE] == LOSS && h[RECALL_COUNT] > 0
+    track_hover(offered, keys, px, py, mut h)
+    if offered && !holds(fresh, BACK) && !holds(keys, BLUR) {
+        let click = holds(fresh, MOUSE) && s[AGE] >= RESULT_SETTLE
+        let option = chosen_fork(fresh, click, px, py)
+        if option != FORK_NONE { return open_fork(option, keys, s, mut h) }
+    }
+    advance_run(keys, px, py, mut s, mut h)
+}
+
+// ---- The genuine run ----
+
+/// One ordinary tick, with the recorder kept in step around it.
+priv fn advance_run(keys: u32, px: u32, py: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    let before = s[MODE]
+    if before == PLAY { remember(s, keys, px, py, mut h) }
+    let result = step_input(keys, px, py, mut s)
+    if before == PLAY { remembered(s[MODE] == PAUSE, mut h) }
+    if result == 0 { return LIVE_REJECTED }
+
+    if combat_began(before, s) {
+        forget(mut h)
+        h[LIGHT_CAUSE] = 0
+    }
+    if result > 1 { h[LIGHT_CAUSE] = result - 1 }
+    LIVE_ADVANCED
+}
+
+/// Resuming a pause keeps the history. Restarting from the pause menu is a new run, seen by its
+/// clock at zero. A resume at zero has no history to lose.
+priv fn combat_began(before: u32, s: [u32]) -> bool {
+    if before == PLAY || s[MODE] != PLAY { return false }
+    before != PAUSE || s[TIME] == 0
+}
+
+// ---- Opening and leaving a fork ----
+
+/// Rebuilds the recorded past in the practice world. A history that cannot be rebuilt opens nothing.
+priv fn open_fork(option: u32, keys: u32, s: [u32], mut h: [u32]) -> u32 {
+    // The sound choice made in practice survives a restart.
+    let mute = if h[LIGHT_MODE] == LIGHT_OFF { s[MUTE] } else { h[WORDS + MUTE] }
+    if !rewind(mut h) { return LIVE_REJECTED }
+
+    let count = h[RECALL_COUNT]
+    let skipped = if option == FORK_DODGE && count > DODGE_LEAD { count - DODGE_LEAD } else { 0 }
+    for i in 0..skipped {
+        if !repeat_input(i, mut h) { return LIVE_REJECTED }
+    }
+
+    h[LIGHT_MODE] = if option == FORK_REPLAY { LIGHT_REPLAY } else { LIGHT_WAIT }
+    h[LIGHT_FORK] = option
+    h[LIGHT_POS] = skipped
+    h[LIGHT_HOVER] = 0
+    // The click that chose this fork is not a strike in it.
+    h[LIGHT_BLOCK] = keys & action_keys()
+    h[WORDS + MUTE] = mute
+    restore_profile(s, mut h)
+    h[WORDS + CUES] = SELECT
+    LIVE_PRACTICE
+}
+
+/// Everything still down must be released before the loss menu listens again.
+priv fn leave_fork(keys: u32, mut h: [u32]) -> u32 {
+    h[LIGHT_MODE] = LIGHT_OFF
+    h[LIGHT_POS] = 0
+    h[LIGHT_HOVER] = 0
+    h[LIGHT_BLOCK] = solid_keys(keys)
+    LIVE_RETURNED
+}
+
+/// A key pressed while another is still blocked joins it, so overlapping presses cannot leak.
+priv fn still_blocked(keys: u32, mut h: [u32]) -> bool {
+    let blocked = holds(keys, h[LIGHT_BLOCK])
+    h[LIGHT_BLOCK] = if blocked { solid_keys(keys) } else { 0 }
+    blocked
+}
+
+// ---- Practice ----
+
+priv fn fork_tick(keys: u32, fresh: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> u32 {
+    let ended = h[WORDS + MODE] != PLAY
+    let click = ended && holds(fresh, MOUSE) && h[WORDS + AGE] >= RESULT_SETTLE
+    track_hover(ended, keys, px, py, mut h)
+
+    if exit_wanted(keys, fresh, px, py) { return leave_fork(keys, mut h) }
+    if ended && holds(fresh, ENTER) { return leave_fork(keys, mut h) }
+    if click && on_return_button(px, py) { return leave_fork(keys, mut h) }
+
+    let chosen = chosen_fork(fresh, click, px, py)
+    let option = if chosen == FORK_NONE && holds(fresh, RESET) { h[LIGHT_FORK] } else { chosen }
+    if option != FORK_NONE { return open_fork(option, keys, s, mut h) }
+
+    if holds(fresh, QUIET) { h[WORDS + MUTE] = 1 - h[WORDS + MUTE] }
+    h[LIGHT_BLOCK] = h[LIGHT_BLOCK] & keys
+    let alive = if ended {
+        // Without keys no option can act. Only the result's own clock and fades run on.
+        practice_tick(0, px, py, s, mut h)
+    } else {
+        run_fork(keys, fresh, px, py, s, mut h)
+    }
+    if alive { LIVE_PRACTICE } else { LIVE_REJECTED }
+}
+
+/// Works at any moment of a fork: Back, lost focus or the pause icon.
+priv fn exit_wanted(keys: u32, fresh: u32, px: u32, py: u32) -> bool {
+    if holds(fresh, BACK) || holds(keys, BLUR) { return true }
+    holds(fresh, MOUSE) && option_at(PLAY, px, py) == 10
+}
+
+/// Replays, waits or plays. Any fresh combat key hands the hero to the player on that same tick.
+priv fn run_fork(keys: u32, fresh: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> bool {
+    if h[LIGHT_MODE] != LIGHT_PLAY {
+        if !holds(fresh, takeover_keys()) { return watch_fork(s, mut h) }
+        h[LIGHT_MODE] = LIGHT_PLAY
+        // Recorded keys must not hide the player's first press.
+        h[WORDS + HELD] = 0
+    }
+    // Stats can change in the fork. Even its visible shard counter earns nothing.
+    let purse = h[WORDS + SHARDS]
+    let valid = practice_tick(combat_input(keys, h), px, py, s, mut h)
+    h[WORDS + SHARDS] = purse
+    if h[LIGHT_POS] <= h[RECALL_COUNT] { h[LIGHT_POS] += 1 }
+    valid
+}
+
+/// The next recorded tick of a replay, or a still world.
+priv fn watch_fork(s: [u32], mut h: [u32]) -> bool {
+    let at = h[LIGHT_POS]
+    if h[LIGHT_MODE] == LIGHT_WAIT || at >= h[RECALL_COUNT] {
+        h[LIGHT_MODE] = LIGHT_WAIT
+        h[WORDS + CUES] = 0 // a frozen tick must not repeat its sounds
+        return true
+    }
+    let mute = h[WORDS + MUTE]
+    if !repeat_input(at, mut h) { return false }
+    h[LIGHT_POS] = at + 1
+    h[WORDS + MUTE] = mute // the present choice, not the recorded one
+    restore_profile(s, mut h)
+    true
+}
+
+priv fn practice_tick(keys: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> bool {
+    let result = tick(keys, px, py, mut h[WORDS..WORDS * 2])
+    restore_profile(s, mut h)
+    result == 1
+}
+
+/// Practice earns nothing, whatever its result.
+priv fn restore_profile(s: [u32], mut h: [u32]) {
+    h[WORDS + BANK] = s[BANK]
+    h[WORDS + WON] = s[WON]
+}
+
+// ---- Keys ----
+
+@inline
+priv fn holds(keys: u32, wanted: u32) -> bool { (keys & wanted) != 0 }
+
+@inline
+priv fn action_keys() -> u32 { STRIKE | EVADE | FLARE | MOUSE }
+
+@inline
+priv fn takeover_keys() -> u32 { LEFT | RIGHT | UPWARD | DOWN | action_keys() }
+
+/// Keys a finger holds down, without the pointer and focus signals.
+@inline
+priv fn solid_keys(keys: u32) -> u32 { keys ^ (keys & (POINT | BLUR)) }
+
+/// What the practice hero may see. Menu keys never reach it, so it can neither pause nor retry.
+priv fn combat_input(keys: u32, h: [u32]) -> u32 {
+    let wanted = keys & (takeover_keys() | POINT)
+    wanted ^ (wanted & h[LIGHT_BLOCK])
+}
+
+priv fn chosen_fork(fresh: u32, click: bool, px: u32, py: u32) -> u32 {
+    if holds(fresh, ONE) { return FORK_REPLAY }
+    if holds(fresh, TWO) { return FORK_START }
+    if holds(fresh, THREE) { return FORK_DODGE }
+    if click { return button_at(px, py) }
+    FORK_NONE
+}
+
+// ---- Pointer ----
+
+/// Follows a pointer that moved or clicked while the buttons are up, and clears once they are gone.
+priv fn track_hover(shown: bool, keys: u32, px: u32, py: u32, mut h: [u32]) {
+    if !shown {
+        h[LIGHT_HOVER] = 0
+    } else if holds(keys, POINT | MOUSE) {
+        h[LIGHT_HOVER] = button_at(px, py)
+    }
+}
+
+/// The option under the pointer, or FORK_NONE.
+priv fn button_at(x: u32, y: u32) -> u32 {
+    if y < BUTTON_TOP || y >= BUTTON_BOTTOM { return FORK_NONE }
+    if x < BUTTON_LEFT || x >= BUTTON_RIGHT { return FORK_NONE }
+    let along = x - BUTTON_LEFT
+    if along % BUTTON_PITCH >= BUTTON_WIDTH { return FORK_NONE }
+    along / BUTTON_PITCH + 1
+}
+
+priv fn on_return_button(x: u32, y: u32) -> bool {
+    x >= RETURN_LEFT && x < RETURN_RIGHT && y >= RETURN_TOP && y < RETURN_BOTTOM
+}

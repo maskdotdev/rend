@@ -1,0 +1,350 @@
+namespace riftfall
+
+// Last Light and its journal, checked through `live` and the public words of h.
+//
+// Every history here ends the same way. One far skitterer has already marked the hero, and its strike
+// lands after an exact number of combat ticks. Hit stop in front of it makes a history of any length.
+
+priv const RERUN_BANK: u32 = 60
+priv const RERUN_SHARDS: u32 = 9
+/// The journal keeps this many inputs.
+priv const RERUN_SPAN: u32 = 180
+/// "Last dodge" hands over this many inputs before the end.
+priv const RERUN_LEAD: u32 = 6
+
+priv fn rerun_words(count: u64) -> Vec<u32> {
+    let words = Vec.with_capacity<u32>(count)
+    for _ in 0..count { words.push(0) }
+    words
+}
+
+/// A frail hero under a strike that lands on input `hold + wind`.
+priv fn rerun_stage(seed: u32, hold: u32, wind: u32) -> Vec<u32> {
+    let s = rerun_words(WORDS)
+    assert reset(seed, RERUN_BANK, mut s) == 1
+    launch(mut s, false)
+    for i in 1..s[LIMIT] { s[foe(i) + LIFE] = 0 }
+    s[ALIVE] = 1
+    s[TIME] = 1 // a resume at zero would count as a new run
+    s[HOLD] = hold
+    s[HP] = 5
+    s[SHARDS] = RERUN_SHARDS
+    let u = foe(0)
+    s[u + EX] = s[HX] + 350
+    s[u + EY] = s[HY]
+    s[u + WIND] = wind
+    s[u + AX] = s[HX]
+    s[u + AY] = s[HY]
+    s
+}
+
+/// One live call with practice allowed and the pointer at rest.
+priv fn rerun_live(keys: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    live(keys, 480, 300, 1, mut s, mut h)
+}
+
+/// One recorded input. The pointer moves too, so the order of the inputs shows in the world.
+priv fn rerun_record(at: u32, keys: u32, mut s: [u32], mut h: [u32]) {
+    assert s[MODE] == PLAY
+    assert live(keys | POINT, 300 + at % 97, 300, 1, mut s, mut h) == 1
+}
+
+/// Two steps left, two steps right. The hero never leaves the marked circle.
+priv fn rerun_sway(at: u32) -> u32 { if at % 4 < 2 { LEFT } else { RIGHT } }
+
+priv fn rerun_fallen(inputs: u32, s: [u32], h: [u32]) {
+    assert s[MODE] == LOSS && s[HP] == 0
+    assert s[BANK] == RERUN_BANK + RERUN_SHARDS && s[WON] == 0
+    assert h[LIGHT_CAUSE] == 1 && h[LIGHT_MODE] == 0
+    assert h[RECALL_COUNT] == std.num.min(inputs, RERUN_SPAN)
+}
+
+/// Plays a staged world to its end.
+priv fn rerun_fall(inputs: u32, mut s: [u32], mut h: [u32]) {
+    for i in 0..inputs { rerun_record(i, rerun_sway(i), mut s, mut h) }
+    rerun_fallen(inputs, s, h)
+}
+
+/// Pauses, moves the pointer and resumes. None of it may enter the journal.
+priv fn rerun_pause(mut s: [u32], mut h: [u32]) {
+    let count = h[RECALL_COUNT]
+    let time = s[TIME]
+    assert rerun_live(BACK, mut s, mut h) == 1
+    assert s[MODE] == PAUSE
+    assert live(POINT, 5, 535, 1, mut s, mut h) == 1
+    assert rerun_live(ENTER, mut s, mut h) == 1
+    assert s[MODE] == PLAY && s[TIME] == time && h[RECALL_COUNT] == count
+    assert s[BUFFERED] == 0 && s[QUEUE] == 0 && s[QUEUE_DIR] == 0
+}
+
+/// Watches an open replay through its last recorded input.
+priv fn rerun_watch(mut s: [u32], mut h: [u32]) {
+    for i in h[LIGHT_POS]..h[RECALL_COUNT] {
+        assert h[LIGHT_POS] == i && h[WORDS + MODE] == PLAY
+        assert rerun_live(0, mut s, mut h) == 2
+    }
+    assert h[LIGHT_POS] == h[RECALL_COUNT]
+}
+
+/// Compares the practice world word for word. A fork sets its own profile, mute and sounds.
+priv fn rerun_matches(world: [u32], h: [u32]) -> bool {
+    for i in 0..WORDS {
+        let own = i == BANK || i == WON || i == MUTE || i == CUES
+        if !own && h[WORDS + i] != world[i] { return false }
+    }
+    true
+}
+
+/// The replayed death is the real one, sounds and profile included.
+priv fn rerun_same_end(s: [u32], h: [u32]) -> bool {
+    rerun_matches(s, h) && h[WORDS + CUES] == s[CUES] && h[WORDS + MUTE] == s[MUTE]
+        && h[WORDS + BANK] == s[BANK] && h[WORDS + WON] == s[WON]
+}
+
+priv fn rerun_practice(h: [u32]) -> Vec<u32> {
+    let world = Vec.with_capacity<u32>(WORDS)
+    for i in 0..WORDS { world.push(h[WORDS + i]) }
+    world
+}
+
+test "both ends of the journal are exact at every ring and page boundary" {
+    for inputs in [1u32, 6, 7, 179, 180, 181, 359, 360, 361, 540, 541] {
+        let wind = std.num.min(inputs, 200)
+        let s = rerun_stage(7, inputs - wind, wind)
+        let h = rerun_words(LOG_WORDS)
+        let kept = std.num.min(inputs, RERUN_SPAN)
+        let start = s.clone()
+        for i in 0..inputs {
+            if i == inputs - kept { start = s.clone() }
+            rerun_record(i, rerun_sway(i), mut s, mut h)
+        }
+        rerun_fallen(inputs, s, h)
+        let lost = s.clone()
+
+        assert rerun_live(ONE, mut s, mut h) == 2
+        assert h[LIGHT_MODE] == LIGHT_REPLAY && h[LIGHT_POS] == 0
+        assert rerun_matches(start, h)
+        rerun_watch(mut s, mut h)
+        assert rerun_same_end(s, h)
+
+        assert rerun_live(THREE, mut s, mut h) == 2
+        let handover = if kept > RERUN_LEAD { kept - RERUN_LEAD } else { 0 }
+        assert h[LIGHT_MODE] == LIGHT_WAIT && h[LIGHT_POS] == handover
+        assert h[WORDS + MODE] == PLAY && s == lost
+    }
+}
+
+test "a pause drops a dodge tapped in hit stop, and a later tap still replays" {
+    // The shorter history replays the resume. The longer one starts from a snapshot taken after it.
+    for wind in [60u32, 170] {
+        let hold: u32 = 200
+        let inputs = hold + wind
+        let s = rerun_stage(11, hold, wind)
+        let h = rerun_words(LOG_WORDS)
+        for i in 0..inputs {
+            if i == RERUN_SPAN {
+                assert s[BUFFERED] == EVADE
+                rerun_pause(mut s, mut h)
+            }
+            let keys = if i == 179 { LEFT | EVADE } else if i == 195 { FLARE } else { rerun_sway(i) }
+            assert s[MODE] == PLAY
+            assert rerun_live(keys, mut s, mut h) == 1
+            if i < hold { assert s[TIME] == 1 }
+            if i == hold { assert s[TIME] == 2 && s[NOVA] > 0 && s[DASH] == 0 }
+        }
+        rerun_fallen(inputs, s, h)
+        assert s[HOVER_X] == 5 && s[HOVER_Y] == 535
+        assert rerun_live(ONE, mut s, mut h) == 2
+        rerun_watch(mut s, mut h)
+        assert rerun_same_end(s, h)
+    }
+}
+
+/// Generated steps out and back, with the sound key now and then.
+priv fn rerun_noise(seed: u32, at: u32) -> u32 {
+    let pick = (seed >> (at / 2 % 29)) & 3
+    let out = at % 2 == 0
+    if pick == 0 { return 0 }
+    if pick == 1 { return if out { UPWARD } else { DOWN } }
+    let step = if out { LEFT } else { RIGHT }
+    if pick == 3 { step | QUIET } else { step }
+}
+
+priv fn rerun_history(seed: u32, inputs: u32, pause_at: u32) -> bool {
+    let wind = std.num.min(inputs, 60 + seed % 140)
+    let s = rerun_stage(seed, inputs - wind, wind)
+    let h = rerun_words(LOG_WORDS)
+    for i in 0..inputs {
+        if i == pause_at { rerun_pause(mut s, mut h) }
+        rerun_record(i, rerun_noise(seed, i), mut s, mut h)
+    }
+    rerun_fallen(inputs, s, h)
+    let lost = s.clone()
+    for _ in 0..2 {
+        assert rerun_live(ONE, mut s, mut h) == 2
+        rerun_watch(mut s, mut h)
+        if !rerun_same_end(s, h) { return false }
+    }
+    s == lost
+}
+
+test "histories of any length, paused anywhere, replay to the same death twice" {
+    verify.property(seed: 51907, trials: 24) { mut tape =>
+        let seed = tape.draw<u32>()
+        let inputs = 1 + tape.draw<u32>() % 560
+        let pause_at = tape.draw<u32>() % inputs
+        rerun_history(seed, inputs, pause_at)
+    }
+}
+
+test "the last dodge waits, obeys the player at once and restarts identically" {
+    let s = rerun_stage(7, 0, 40)
+    let h = rerun_words(LOG_WORDS)
+    rerun_fall(40, mut s, mut h)
+    let lost = s.clone()
+    assert rerun_live(THREE, mut s, mut h) == 2
+    assert h[LIGHT_POS] == 34 && h[WORDS + foe(0) + WIND] == RERUN_LEAD
+    let opened = rerun_practice(h)
+
+    for _ in 0..10 { assert rerun_live(0, mut s, mut h) == 2 }
+    assert h[LIGHT_MODE] == LIGHT_WAIT && h[LIGHT_POS] == 34
+    assert h[WORDS + CUES] == 0 && rerun_matches(opened, h)
+
+    // The first press already moves the hero, and the dash outlives the strike.
+    assert rerun_live(RIGHT | EVADE, mut s, mut h) == 2
+    assert h[LIGHT_MODE] == LIGHT_PLAY && h[LIGHT_POS] == 35 && h[WORDS + DASH] > 0
+    for _ in 0..9 { assert rerun_live(RIGHT | EVADE, mut s, mut h) == 2 }
+    assert h[WORDS + MODE] == PLAY && h[WORDS + HP] == 5
+    // The position stops one past the end, which tells the view that the past was outlived.
+    assert h[LIGHT_POS] == h[RECALL_COUNT] + 1
+
+    // Held or not, restart opens the same fork at the same moment.
+    for _ in 0..2 {
+        assert rerun_live(RESET, mut s, mut h) == 2
+        assert h[LIGHT_MODE] == LIGHT_WAIT && h[LIGHT_POS] == 34
+        assert rerun_matches(opened, h)
+    }
+    assert s == lost
+}
+
+test "a practice victory and a practice death pay nothing" {
+    let s = rerun_stage(7, 0, 40)
+    let h = rerun_words(LOG_WORDS)
+    rerun_fall(40, mut s, mut h)
+    let lost = s.clone()
+    assert rerun_live(THREE, mut s, mut h) == 2
+    for _ in 0..10 { assert rerun_live(RIGHT | EVADE, mut s, mut h) == 2 }
+
+    // Make the last foe weak and close, in a run that ends with this wave.
+    let u = WORDS + foe(0)
+    h[u + LIFE] = 1
+    h[u + EX] = h[WORDS + HX] + 20
+    h[u + EY] = h[WORDS + HY]
+    h[WORDS + HP] = 100
+    h[WORDS + BREACH] = 1
+    let kills = h[WORDS + KILLS]
+    assert rerun_live(FLARE, mut s, mut h) == 2
+    assert h[WORDS + KILLS] == kills + 1 && h[WORDS + ALIVE] == 0
+    assert h[WORDS + SHARDS] == RERUN_SHARDS
+    for _ in 0..120 {
+        if h[WORDS + MODE] != PLAY { break }
+        assert rerun_live(0, mut s, mut h) == 2
+    }
+    assert h[WORDS + MODE] == WIN && h[WORDS + WON] == 0
+    assert h[WORDS + BANK] == s[BANK] && h[WORDS + SHARDS] == RERUN_SHARDS
+
+    // From the start again, but this time just stand in the circle.
+    assert rerun_live(TWO, mut s, mut h) == 2
+    assert h[LIGHT_MODE] == LIGHT_WAIT && h[LIGHT_POS] == 0
+    assert rerun_live(LEFT, mut s, mut h) == 2
+    for _ in 0..39 { assert rerun_live(0, mut s, mut h) == 2 }
+    assert h[WORDS + MODE] == LOSS && h[WORDS + BANK] == s[BANK]
+    assert rerun_live(ENTER, mut s, mut h) == 3
+    assert rerun_live(ENTER, mut s, mut h) == 3
+    assert s == lost && profile(s) == RERUN_BANK + RERUN_SHARDS
+}
+
+test "leaving returns the untouched loss, and only a fresh press starts a new run" {
+    let s = rerun_stage(7, 0, 40)
+    let h = rerun_words(LOG_WORDS)
+    rerun_fall(40, mut s, mut h)
+    let lost = s.clone()
+    assert rerun_live(ONE, mut s, mut h) == 2
+    for _ in 0..3 { assert rerun_live(0, mut s, mut h) == 2 }
+
+    // Overlapping presses stay blocked until every key is up.
+    for keys in [BACK, BACK, BACK | ENTER, ENTER, ENTER | RESET, RESET] {
+        assert rerun_live(keys, mut s, mut h) == 3
+        assert h[LIGHT_MODE] == 0 && s == lost
+    }
+    assert rerun_live(0, mut s, mut h) == 1
+    assert s[MODE] == LOSS && s[TIME] == lost[TIME] && s[BANK] == lost[BANK]
+
+    // The history can be opened again until a real run replaces it.
+    assert rerun_live(ONE, mut s, mut h) == 2
+    assert rerun_live(BACK, mut s, mut h) == 3
+    assert rerun_live(0, mut s, mut h) == 1
+    assert h[RECALL_COUNT] == 40
+    assert rerun_live(ENTER, mut s, mut h) == 1
+    assert s[MODE] == PLAY && s[TIME] == 0 && s[SHARDS] == 0 && s[BANK] == lost[BANK]
+    assert h[RECALL_COUNT] == 0 && h[LIGHT_CAUSE] == 0
+    assert rerun_live(0, mut s, mut h) == 1
+    assert h[RECALL_COUNT] == 1
+}
+
+priv fn rerun_hover(px: u32, py: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    assert live(POINT, px, py, 1, mut s, mut h) == 1
+    h[LIGHT_HOVER]
+}
+
+test "buttons follow the pointer, clicks wait to settle and the opening click never strikes" {
+    let s = rerun_stage(7, 0, 40)
+    let h = rerun_words(LOG_WORDS)
+    rerun_fall(40, mut s, mut h)
+    assert rerun_hover(184, 478, mut s, mut h) == 1
+    assert rerun_hover(376, 500, mut s, mut h) == 0
+    assert rerun_hover(384, 500, mut s, mut h) == 2
+    assert rerun_hover(776, 500, mut s, mut h) == 0
+    assert rerun_hover(480, 526, mut s, mut h) == 0
+    assert rerun_hover(775, 525, mut s, mut h) == 3
+    // A resting pointer keeps its button.
+    assert rerun_live(0, mut s, mut h) == 1
+    assert h[LIGHT_HOVER] == 3
+
+    while s[AGE] < 19 { assert rerun_live(0, mut s, mut h) == 1 }
+    assert live(MOUSE, 480, 500, 1, mut s, mut h) == 1
+    assert h[LIGHT_MODE] == 0 && h[LIGHT_HOVER] == 2
+    assert s[MODE] == LOSS && s[AGE] == 20
+    assert rerun_live(0, mut s, mut h) == 1
+
+    assert live(MOUSE, 680, 500, 1, mut s, mut h) == 2
+    assert h[LIGHT_MODE] == LIGHT_WAIT && h[LIGHT_POS] == 34 && h[LIGHT_HOVER] == 0
+    assert rerun_live(MOUSE, mut s, mut h) == 2
+    assert h[LIGHT_MODE] == LIGHT_WAIT
+    // Another key takes over while the old click is still down.
+    assert rerun_live(MOUSE | LEFT, mut s, mut h) == 2
+    assert h[LIGHT_MODE] == LIGHT_PLAY && h[WORDS + SLASH_CD] == 0
+    assert rerun_live(0, mut s, mut h) == 2
+    assert rerun_live(MOUSE, mut s, mut h) == 2
+    assert h[WORDS + SLASH_CD] > 0
+}
+
+test "refused calls change neither buffer, and a host can withdraw practice" {
+    let s = rerun_stage(7, 0, 5)
+    let h = rerun_words(LOG_WORDS)
+    rerun_fall(5, mut s, mut h)
+    assert rerun_live(ONE, mut s, mut h) == 2
+    let lost = s.clone()
+    let journal = h.clone()
+    let short: [u32; 8] = [7; 8]
+    assert live(262144, 0, 0, 1, mut s, mut h) == 0
+    assert live(0, 960, 0, 1, mut s, mut h) == 0
+    assert live(0, 0, 540, 1, mut s, mut h) == 0
+    assert live(0, 0, 0, 2, mut s, mut h) == 0
+    assert live(0, 0, 0, 1, mut s, mut short) == 0
+    assert live(0, 0, 0, 1, mut short, mut h) == 0
+    assert s == lost && h == journal && short == [7; 8]
+
+    assert live(0, 480, 300, 0, mut s, mut h) == 1
+    assert h[LIGHT_MODE] == 0 && s[MODE] == LOSS && s[AGE] == lost[AGE] + 1
+}

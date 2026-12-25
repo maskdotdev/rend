@@ -1,0 +1,194 @@
+namespace riftfall
+
+// Recall: a cheap, reversible record of the last 180 combat inputs of the current room.
+//
+// Live play saves one input per tick and one whole state every 180 inputs, into alternate pages.
+// The two pages and the ring of 360 inputs always cover the last 180 inputs. After a loss, the first
+// `rewind` turns that history into one checkpoint exactly RECALL_COUNT inputs before the end.
+//
+// Layout of h, in words:
+//       0..16384  page 0: a snapshot, then the settled checkpoint
+//   16384..32768  page 1: a snapshot, then the practice world
+//   32768..32784  belongs to other code
+//   32784..32789  the counters below, where all zero means an empty live history
+//   32800..37120  360 inputs of 12 words
+
+const LOG_WORDS: u64 = 38000
+/// Inputs that can be replayed, 0..180.
+const RECALL_COUNT: u64 = 32784
+
+/// Slot the next input goes to.
+priv const LOG_HEAD: u64 = 32785
+/// 1 between `remember` and `remembered`.
+priv const LOG_PENDING: u64 = 32786
+/// 1 if the last play tick ended in a pause, so the next input follows a resume.
+priv const LOG_RESUMED: u64 = 32787
+priv const LOG_STAGE: u64 = 32788
+priv const LOG_INPUTS: u64 = 32800
+
+priv const RECALL_SPAN: u32 = 180
+/// Two spans, one for each page.
+priv const LOG_SLOTS: u32 = 360
+
+priv const CHECKPOINT_PAGE: u64 = 0
+priv const PRACTICE_PAGE: u64 = 16384
+
+// Stages of the history. Settling happens once, so a failure is final until `forget`.
+priv const STAGE_LIVE: u32 = 0
+priv const STAGE_READY: u32 = 1
+priv const STAGE_BROKEN: u32 = 2
+
+// Words of one recorded input.
+priv const ENTRY_WORDS: u64 = 12
+priv const ENTRY_KEYS: u64 = 0
+priv const ENTRY_PX: u64 = 1
+priv const ENTRY_PY: u64 = 2
+priv const ENTRY_RESUMED: u64 = 3
+priv const ENTRY_CARRIED: u64 = 4
+
+/// Everything a pause can change that lasts into the next play tick, except the action queue,
+/// which a pause always empties.
+priv const CARRIED_COUNT: u64 = 8
+priv const CARRIED: [u64; 8] = [AGE, HIGHLIGHT, HELD, MUTE, SHAKE, HINT, HOVER_X, HOVER_Y]
+
+// ---- Recording ----
+
+/// Empties the history. The pages keep their old words, which nothing reads until they are rewritten.
+fn forget(mut h: [u32]) {
+    if h.len() < LOG_WORDS { return }
+    h[RECALL_COUNT] = 0
+    h[LOG_HEAD] = 0
+    h[LOG_PENDING] = 0
+    h[LOG_RESUMED] = 0
+    h[LOG_STAGE] = STAGE_LIVE
+}
+
+/// Call before every play tick. The input counts only once `remembered` confirms it. Until then the
+/// next call overwrites it, along with any snapshot taken here.
+fn remember(s: [u32], keys: u32, px: u32, py: u32, mut h: [u32]) {
+    if h.len() < LOG_WORDS { return }
+    h[LOG_PENDING] = 0
+    if s.len() != WORDS || s[MODE] != PLAY { return }
+    // Settling reuses both pages, so live play after it needs a new history.
+    if h[LOG_STAGE] != STAGE_LIVE { forget(mut h) }
+
+    let slot = h[LOG_HEAD]
+    if slot % RECALL_SPAN == 0 { save_page(s, snapshot_page(slot), mut h) }
+
+    let entry = log_entry(slot)
+    h[entry + ENTRY_KEYS] = keys
+    h[entry + ENTRY_PX] = px
+    h[entry + ENTRY_PY] = py
+    h[entry + ENTRY_RESUMED] = h[LOG_RESUMED]
+    if h[LOG_RESUMED] != 0 { save_carried(s, entry, mut h) }
+    h[LOG_PENDING] = 1
+}
+
+/// Call after every play tick. A tick that paused is dropped and marks the next input as a resume.
+fn remembered(paused: bool, mut h: [u32]) {
+    if h.len() < LOG_WORDS || h[LOG_PENDING] == 0 { return }
+    h[LOG_PENDING] = 0
+    h[LOG_RESUMED] = if paused { 1 } else { 0 }
+    if paused { return }
+    h[LOG_HEAD] = (h[LOG_HEAD] + 1) % LOG_SLOTS
+    if h[RECALL_COUNT] < RECALL_SPAN { h[RECALL_COUNT] += 1 }
+}
+
+// ---- Replay ----
+
+/// Sets the practice world to the moment before the first recallable input. The first call after a
+/// loss also settles the checkpoint. False if there is no history or it did not replay.
+fn rewind(mut h: [u32]) -> bool {
+    if h.len() < LOG_WORDS || h[RECALL_COUNT] == 0 { return false }
+    if h[LOG_STAGE] == STAGE_LIVE { settle_checkpoint(mut h) }
+    if h[LOG_STAGE] != STAGE_READY { return false }
+    copy_page(CHECKPOINT_PAGE, PRACTICE_PAGE, mut h)
+    position_fork(0, mut h)
+    true
+}
+
+/// Steps the practice world through one recorded input. After a `rewind`, call it with
+/// 0, 1, 2 and so on, below h[RECALL_COUNT].
+fn repeat_input(index: u32, mut h: [u32]) -> bool {
+    if h.len() < LOG_WORDS || h[LOG_STAGE] != STAGE_READY { return false }
+    if index >= h[RECALL_COUNT] { return false }
+    let slot = (oldest_slot(h) + index) % LOG_SLOTS
+    if !replay_slot(slot, PRACTICE_PAGE, mut h) { return false }
+    position_fork(index + 1, mut h)
+    true
+}
+
+// A skipped pause belongs to the boundary before the next input. The player
+// can replace that input immediately, in which case replay_slot never sees it.
+// Settle it before presenting the fork, including a direct Last dodge jump.
+priv fn position_fork(index: u32, mut h: [u32]) {
+    if index >= h[RECALL_COUNT] { return }
+    let entry = log_entry((oldest_slot(h) + index) % LOG_SLOTS)
+    if h[entry + ENTRY_RESUMED] != 0 { apply_resume(entry, PRACTICE_PAGE, mut h) }
+}
+
+/// Brings page 0 to the state just before the oldest recallable input, at most 179 ticks away from
+/// its snapshot. The stage stays broken unless every tick succeeds.
+priv fn settle_checkpoint(mut h: [u32]) {
+    h[LOG_STAGE] = STAGE_BROKEN
+    let oldest = oldest_slot(h)
+    let first = oldest - oldest % RECALL_SPAN
+    let page = snapshot_page(first)
+    if page != CHECKPOINT_PAGE { copy_page(page, CHECKPOINT_PAGE, mut h) }
+    for slot in first..oldest {
+        if !replay_slot(slot, CHECKPOINT_PAGE, mut h) { return }
+    }
+    h[LOG_STAGE] = STAGE_READY
+}
+
+/// Runs one recorded input on a page. Every recorded input began in play, so any other mode means
+/// that the replay has diverged.
+priv fn replay_slot(slot: u32, page: u64, mut h: [u32]) -> bool {
+    if h[page + MODE] != PLAY { return false }
+    let entry = log_entry(slot)
+    if page == CHECKPOINT_PAGE && h[entry + ENTRY_RESUMED] != 0 { apply_resume(entry, page, mut h) }
+    // Copied out first, so the page is the only part of h in use during the tick.
+    let keys = h[entry + ENTRY_KEYS]
+    let px = h[entry + ENTRY_PX]
+    let py = h[entry + ENTRY_PY]
+    tick(keys, px, py, mut h[page..page + WORDS]) == 1
+}
+
+/// Repeats what the skipped pause did to the state.
+priv fn apply_resume(entry: u64, page: u64, mut h: [u32]) {
+    for i in 0..CARRIED_COUNT {
+        h[page + CARRIED[i]] = h[entry + ENTRY_CARRIED + i]
+    }
+    h[page + QUEUE] = 0
+    h[page + QUEUE_DIR] = 0
+    h[page + BUFFERED] = 0
+}
+
+// ---- Layout helpers ----
+
+@inline
+priv fn log_entry(slot: u32) -> u64 { LOG_INPUTS + slot.to_u64() * ENTRY_WORDS }
+
+/// The page that holds the snapshot for this slot's half of the ring.
+@inline
+priv fn snapshot_page(slot: u32) -> u64 {
+    if slot < RECALL_SPAN { CHECKPOINT_PAGE } else { PRACTICE_PAGE }
+}
+
+/// The ring is longer than RECALL_COUNT can be, so this never underflows.
+@inline
+priv fn oldest_slot(h: [u32]) -> u32 {
+    (h[LOG_HEAD] + LOG_SLOTS - h[RECALL_COUNT]) % LOG_SLOTS
+}
+
+priv fn save_page(s: [u32], page: u64, mut h: [u32]) {
+    for i in 0..WORDS { h[page + i] = s[i] }
+}
+
+priv fn copy_page(from: u64, to: u64, mut h: [u32]) {
+    for i in 0..WORDS { h[to + i] = h[from + i] }
+}
+
+priv fn save_carried(s: [u32], entry: u64, mut h: [u32]) {
+    for i in 0..CARRIED_COUNT { h[entry + ENTRY_CARRIED + i] = s[CARRIED[i]] }
+}

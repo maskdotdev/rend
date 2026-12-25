@@ -63,6 +63,12 @@ fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
 pub fn export_tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 { tick(keys, px, py, mut s) }
 
 fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
+    if step_input(keys, px, py, mut s) == 0 { 0 } else { 1 }
+}
+
+// The host can name the killing blow without putting presentation metadata
+// in a save or a replay hash. Zero refuses an input, success is 1 + cause.
+fn step_input(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
     if keys > KEYS_MAX || px >= SCREEN_W || py >= SCREEN_H || !state_valid(s) { return 0 }
     let pressed = keys & (keys ^ s[HELD])
     s[HELD] = keys
@@ -77,10 +83,9 @@ fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
         cue(SELECT, mut s)
     }
     if s[MODE] == PLAY {
-        play_tick(keys, pressed, hit, px, py, mut s)
-    } else {
-        menu_tick(pressed, hit, mut s)
+        return 1 + play_tick(keys, pressed, hit, px, py, mut s)
     }
+    menu_tick(pressed, hit, mut s)
     1
 }
 
@@ -423,11 +428,11 @@ priv fn take_boon(boon: u32, mut s: [u32]) {
 
 // ---- Combat ----
 
-priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u32]) {
+priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
     if has_key(keys, BLUR) || has_key(pressed, BACK) || hit == PICK_PAUSE {
         cue(SELECT, mut s)
         enter_mode(PAUSE, mut s)
-        return
+        return 0
     }
     // A button held over a corner icon is not a strike.
     let on_icon = has_key(keys, MOUSE) && option_at(PLAY, px, py) != PICK_NONE
@@ -436,14 +441,14 @@ priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u
 }
 
 /// One step of the battle. Hit stop freezes all of it, the clocks included.
-priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
+priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
     // Capture the direction with the press, even if both are released during hit stop.
     if has_key(pressed, EVADE) { s[QUEUE_DIR] = dodge_heading(keys, s[FACING]) }
     if s[HOLD] > 0 {
         s[HOLD] -= 1
         // Even a tap pressed and released inside the freeze reaches the hero.
         s[BUFFERED] |= pressed & (STRIKE | EVADE | FLARE | MOUSE)
-        return
+        return 0
     }
     s[TIME] += 1
     s[ROUND] += 1
@@ -451,9 +456,13 @@ priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
     s[BUFFERED] = 0
     hero(mut s, keys, actions, px, py)
     if s[ECLIPSE] != 0 { eclipse_tick(mut s) }
-    monsters(mut s)
+    let echo = s[HP] == 0
+    let killer = monsters(mut s)
+    let standing = s[HP] != 0
     omens(mut s)
+    let fall = if echo { 11 } else if standing && s[HP] == 0 { 10 } else { killer }
     judge_battle(mut s)
+    fall
 }
 
 /// Ends the run on death. Once a wave is dead, waits a moment and then moves on.
