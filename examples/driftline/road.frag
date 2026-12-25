@@ -5,6 +5,15 @@ float noise(vec2 p){
     h+=dot(h,h.yzx+33.33);
     return fract((h.x+h.y)*h.z);
 }
+// One grain of asphalt, `cell` units of road wide and long, or their average where a pixel is too coarse
+// to hold it. The distance wraps every 12936 units, so a length has to divide that. It also has to be
+// more than twice what the car covers in a tick, or the grain seems to stand still or run backwards.
+float asphalt(vec2 at,vec2 cell,vec2 pixel){
+    vec2 seen=1.-smoothstep(.35,1.,pixel/cell);
+    float column=floor(at.x/cell.x);
+    float row=floor(at.y/cell.y+noise(vec2(column,7.))); // no seams straight across the road
+    return mix(.5,noise(vec2(column,mod(row,12936./cell.y))),seen.x*seen.y);
+}
 // The same six hours as daylight() in scene.blood.
 vec3 daylight(float hour){
     vec3 hours[6]=vec3[6](vec3(1.),vec3(.957,.749,.816),vec3(.647,.561,.847),
@@ -25,6 +34,7 @@ vec3 road(vec2 uv){
     float near=vEffect.x*1000.-500.;
     float far=vEffect.y*1000.-500.;
     vec2 p=uv*vec2(960.,540.);
+    float dotSize=fwidth(p.y);
     float q=(p.y-248.)/240.;
     float skyX=uv.x*.80+.10+.0002*steering-.00016*(near+far);
     vec2 sky=vec2(skyX,q<0. ? uv.y*1.35+.083 : .703+q*.235);
@@ -48,14 +58,16 @@ vec3 road(vec2 uv){
     float stripe=(1.-smoothstep(144.-aa,144.+aa,abs(abs(x)-149.)+139.));
     float dash=1.-smoothstep(19.-aa,19.+aa,abs(mod(z,132.)-66.));
     float lane=stripe*dash;
-    float grain=noise(floor(vec2(x*.66,z*.056)));
-    float grain2=noise(floor(vec2(x*.23,z*.023)));
+    // How much road one pixel covers, across and along.
+    vec2 pixel=dotSize*vec2(1./q,170./(240.*q*q));
+    float grain=asphalt(vec2(x,z),vec2(5.,44.),pixel);
+    float grain2=asphalt(vec2(x,z),vec2(11.,132.),pixel);
     vec3 base=mix(vec3(.415,.234,.375),vec3(.151,.084,.213),smoothstep(.0,1.3,q));
     base+=.042*grain+.025*grain2;
     base+=vec3(.26,.045,.115)*exp(-abs(x+290.)*.012)*(.4+grain2);
     base+=vec3(.125,.061,.115)*pow(max(.0,a/460.),3.);
     base+=vec3(.16,.06,.13)*exp(-abs(a-420.)*.017)*grain;
-    base+=.032*sin(x*.125+sin(z*.07))*(1.-smoothstep(.21,1.,q));
+    base+=.018*sin(x*.125)*(1.-smoothstep(.21,1.,q))*(1.-smoothstep(8.,20.,pixel.x));
     base=mix(base,vec3(1.,.82,.61),max(lane,1.-smoothstep(5.-aa,5.+aa,abs(a-431.))));
     // A paved shoulder supports the palms and lamps beyond the lit barrier.
     if(a>449.) {
@@ -74,7 +86,7 @@ vec3 road(vec2 uv){
     base*=light;
     // Headlights take over as the sun goes.
     float beam=exp(-pow((x-steering*1.92)/(120.+230.*(1.-q)),2.))*smoothstep(1.02,.6,q)*smoothstep(.06,.3,q);
-    base+=night*beam*vec3(.34,.29,.2)*(.7+grain2);
+    base+=night*beam*vec3(.34,.29,.2)*(1.05+.3*grain2);
     base+=streak*vec3(.55,.8,1.);
     return mix(horizon,base,smoothstep(0.,.035,q));
 }

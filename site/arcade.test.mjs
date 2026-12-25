@@ -139,6 +139,60 @@ for (const [browser, width, height] of [
         )
     const tick = async (n) =>
       p.waitForFunction((n) => Number(document.querySelector("#game").dataset.tick) >= n, n)
+    // Driftline's road alone, drawn at two moments a tick apart. The dashes move. The asphalt between
+    // them must not flicker, by day, under the headlights or where the packed distance starts over.
+    await p.goto(origin + "/play.html?game=driftline")
+    await wait("ready")
+    const roads = await p.evaluate(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 960, height: 540 })
+      const { createRenderer } = await import("/renderer.mjs")
+      const renderer = createRenderer(canvas)
+      const art = "/art/driftline"
+      const urls = { vert: "/art/stage.vert", frag: art + ".frag", atlas: art + ".png", lake: art + ".webp" }
+      const lakeImage = Object.assign(new Image(), { src: urls.lake })
+      await lakeImage.decode()
+      ;(await renderer.prepare({ ...urls, material: [0, 1, 1, 0] }, { lakeImage })).commit()
+      const gl = canvas.getContext("webgl2")
+      const view = (distance, hour) => {
+        const out = new Uint32Array(40 + 12)
+        out[32] = 1
+        const word = ((distance % 12936) << 18) | (256 << 9) | hour
+        out.set([2, 4096, 4096, 960, 540, 0, 0, 0, 0, word, 500, 500], 40)
+        renderer.draw(out)
+        const pixels = new Uint8Array(960 * 540 * 4)
+        gl.readPixels(0, 0, 960, 540, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+        return pixels
+      }
+      // The mean change of a pixel, from `left` to `right` on the road and from far to near.
+      const change = (a, b, left, right) => {
+        let sum = 0,
+          count = 0
+        for (let y = 285; y < 400; y++) {
+          const q = (y - 248) / 240
+          for (let x = Math.ceil(480 + left * q); x < 480 + right * q; x++, count++)
+            for (let c = 0; c < 3; c++) {
+              const at = ((539 - y) * 960 + x) * 4 + c
+              sum += Math.abs(a[at] - b[at]) / 3
+            }
+        }
+        return sum / count
+      }
+      const result = [
+        [3000, 1],
+        [12930, 26],
+        [38000, 76],
+      ].map(([d, hour]) => {
+        const [a, b] = [view(d, hour), view(d + 15, hour)]
+        return { d, asphalt: change(a, b, -120, 120), dashes: change(a, b, 143, 155) }
+      })
+      renderer.destroy()
+      return result
+    })
+    console.log("road", JSON.stringify(roads))
+    for (const { d, asphalt, dashes } of roads) {
+      assert(dashes > 10, "the dashes move at " + d)
+      assert(asphalt < 2, "the asphalt flickers at " + d + " by " + asphalt)
+    }
     await p.goto(origin + "/#games")
     await p.waitForSelector("[data-cartridge=foxfire][data-loaded=true]")
     assert.equal(await p.getAttribute("#previewMotion", "aria-pressed"), "false")
