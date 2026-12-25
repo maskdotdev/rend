@@ -21,6 +21,26 @@ The [preview guide](docs/preview.md) walks through a rule change between a press
 
 **Preview setup** uses Node.js 20+, Clang with wasm32 support and `wasm-ld`. For a native window add `pkg-config` and SDL 3.4. Use `./rend dev --targets web` for a browser alone. See [workstation setup](docs/preview.md#set-up-a-workstation). Blood installs locally on the first build.
 
+## Take over a fight in Riftfall
+
+Let a knight fight through five chambers of Fractara. **Enter** takes the sword from the duelist. Move with **WASD**, hold **Z** to strike, dodge with **X**, and spend full focus with **C**. **Esc** leaves the demo for the main menu.
+
+```sh
+./rend riftfall demo --target both
+./rend riftfall native
+./rend riftfall web
+```
+
+To try a six-tick rescue, open this real loss, press **3**, then tap **Left + X** during the swing. The knight has two health left. Turning the shadow's attack takes down two enemies. The original run stays intact.
+
+```sh
+./rend riftfall replay tests/riftfall/cases/all-three.rfr --rematch --target web
+./rend riftfall rescue tests/riftfall/cases/all-three.rfr --ticks 60
+./rend riftfall playtest --policy duelist --trials 1000
+```
+
+The [Riftfall guide](docs/milestone-10.md) covers build dependencies, offline exports, the 1,000-enemy Breach, agent play, Last Light practice, and measured size and performance. The Mac player needs Apple silicon and macOS 15 or later. The HTML file runs offline.
+
 ## Defend Emberfall
 
 Watch **[Grand Siege](docs/grand-siege.md)**. Forty thousand defenders face sixty thousand invaders. Press **V** twice to go from the whole field to a single squad. Point at a fighter and press **T** to follow them. The same Blood simulation runs on Mac, in an offline browser page and in headless agent battles. [Fork many battles from Python](docs/batch.md) to compare orders at the same moment and watch the winner.
