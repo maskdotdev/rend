@@ -30,6 +30,8 @@ const inputs = [
   "cartReset",
   "goLeft",
   "goRight",
+  "goDrift",
+  "goBoost",
 ]
 let current = null,
   nearby = false,
@@ -62,7 +64,7 @@ function display(doc) {
     " · Tick " +
     s[1] +
     " · " +
-    (doc.name === "driftline" ? s[14] + " km/h" : s[2] + " wisps")
+    (games[doc.name].speed ? games[doc.name].speed(s) + " km/h" : s[2] + " " + games[doc.name].score)
   $("cartPause").textContent = s[3] ? "Replay" : doc.paused ? "Resume" : "Pause"
   $("cartBot").textContent = s[8] && !s[3] ? "Take over" : "Watch bot"
   doc.canvas.dataset.tick = s[1]
@@ -152,7 +154,7 @@ async function load(name) {
     "aria-label",
     games[name].title +
       " preview. " +
-      (name === "foxfire" ? "Tap or press Space to jump." : "Tap a side or use the arrow keys to steer."),
+      games[name].controls[1],
   )
   const slot = document.createElement("div")
   const base = "/art/" + name
@@ -203,6 +205,8 @@ async function load(name) {
   for (const [id, pad] of [
     ["goLeft", pads.left],
     ["goRight", pads.right],
+    ["goDrift", pads.alternate],
+    ["goBoost", pads.action],
   ])
     if (pad) buttons.touch($(id), () => (current === doc ? pad[0] : 0))
   canvas.addEventListener("keydown", buttons.keydown)
@@ -245,13 +249,19 @@ async function choose(name) {
   $("applyCart").title = local
     ? "Compile your Blood edits and update the game"
     : "Apply either preset or both together. Download Studio to compile other edits."
-  $("goLeft").hidden = !pads.left
-  if (pads.left) $("goLeft").textContent = pads.left[1]
-  $("goRight").textContent = pads.right[1]
+  for (const [id, pad] of [
+    ["goLeft", pads.left],
+    ["goRight", pads.right],
+    ["goDrift", pads.alternate],
+    ["goBoost", pads.action],
+  ]) {
+    $(id).hidden = !pad
+    if (pad) $(id).textContent = pad[1]
+  }
   $("tweakIntro").textContent =
     (fox
       ? "Try Lower gravity and tap the fox to jump. "
-      : "Try Faster start and tap either side to steer. ") +
+      : "Try Faster start, then steer and hold Drift through a bend. ") +
     (local
       ? "Edit the Blood code and apply it to the running game."
       : "Mix the two presets here. Download Studio to compile other edits.")

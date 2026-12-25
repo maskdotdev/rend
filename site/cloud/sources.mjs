@@ -39,6 +39,7 @@ export const publicFiles = [
   "showcase.css",
   "site.css",
   "site.mjs",
+  "sound.mjs",
   "stage.mjs",
   "studio.mjs",
   "theme.js",

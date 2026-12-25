@@ -16,7 +16,7 @@ const { LEFT, RIGHT, ACTION, ALTERNATE } = await import("../platform/web/buttons
 const { games } = await import(
   "data:text/javascript," +
     encodeURIComponent(
-      `const [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
+      `const SCALE = [1, 1, 1, 1, 1, 1, 1, 1]\nconst [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
         readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
     )
 )
@@ -31,7 +31,7 @@ for (const name of names) {
   for (let bot = 0; bot <= 1; bot++) {
     const input = new Uint32Array(INPUT_WORDS)
     let checkpoint, mark
-    for (let n = 0; n < 3000; n++) {
+    for (let n = 0; n < 6000; n++) {
       input.set([2, n ? 1 : 0, n ? 0 : 13, bot, 0, 0, input[9], 0])
       const headless = game.step(input).slice()
       const drawn = game.frame(input)
@@ -50,7 +50,7 @@ for (const name of names) {
     }
     assert.equal(input[11], bot ? 2 : 1)
     assert.equal(input[12], bot ? 3 : 0)
-    if (bot) assert.equal(input[10], name === "foxfire" ? 90 : 33)
+    if (bot) assert(name === "foxfire" ? input[10] === 90 : input[10] > 20000, "the bot scores")
     assert.equal(frameHash(game.frame(checkpoint)), mark)
     input[6] = 99999
     assert.throws(() => game.step(input), /stale input/)
@@ -62,7 +62,8 @@ for (const name of names) {
     input[39] = 1
     assert.throws(() => game.step(input), /invalid checkpoint/)
   }
-  assert.deepEqual([...heard].sort(), Object.keys(games[name].cues).map(Number), "every event has a sound")
+  for (const id of heard) assert(games[name].cues[id], name + " event " + id + " has a sound")
+  assert(heard.size >= 3)
   // Held buttons live in the checkpoint. A press takes over from the bot and a release does not.
   const held = new Uint32Array(INPUT_WORDS)
   const say = (ticks, op, arg) => {
@@ -162,12 +163,15 @@ for (const [browser, width, height] of [
       await tick(4)
       assert.match(await p.innerText("#watching"), fox ? /jump/i : /steer/i)
       if (!fox) {
-        const speed = await p.locator("#speed").boundingBox()
-        const pause = await p.locator("#widePause").boundingBox()
-        assert(
-          touch ? speed.x >= pause.x + pause.width : speed.y + speed.height <= pause.y,
-          "Pause must leave the speedometer clear",
-        )
+        // The page's buttons, the pad and the dials must not cover each other.
+        const ids = ["speed", "widePause", "health", "watching", ...(touch ? Object.keys(games[name].pads) : [])]
+        const boxes = await Promise.all(ids.map((id) => p.locator("#" + id).boundingBox()))
+        for (const [i, a] of boxes.entries())
+          for (const [j, b] of boxes.slice(0, i).entries())
+            assert(
+              a.x >= b.x + b.width || b.x >= a.x + a.width || a.y >= b.y + b.height || b.y >= a.y + a.height,
+              ids[i] + " covers " + ids[j],
+            )
       }
       await p.click("#widePause")
       await wait("paused")

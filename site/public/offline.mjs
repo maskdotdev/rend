@@ -1,5 +1,8 @@
 // Package the exact bytes currently running, the Rend web player and its
 // local assets. No external dependencies or server are needed to open it.
+import { games } from "./arcade.mjs"
+import { recordings } from "./sound.mjs"
+
 async function get(url) {
   const response = await fetch(url, { mode: "same-origin", redirect: "error" })
   if (!response.ok) throw Error("Could not package " + url)
@@ -26,13 +29,11 @@ async function background(path) {
 }
 export async function portable(name, bytes) {
   const base = "/art/" + name
-  const files = { name, wasm: base64(bytes) }
+  const files = { name, wasm: base64(bytes), sounds: {} }
   const inputs = {
     vert: "/art/stage.vert",
     frag: base + ".frag",
     atlas: base + ".png",
-    impact: "/impact.mp3",
-    ...(name === "foxfire" ? { jump: "/jump.mp3", wisp: "/wisp.mp3" } : { pass: "/pass.mp3" }),
   }
   const text = async (path) => (await get(path)).text()
   const binary = async (path) => base64(await (await get(path)).arrayBuffer())
@@ -44,6 +45,9 @@ export async function portable(name, bytes) {
     background(base + ".webp"),
     ...Object.entries(inputs).map(async ([key, path]) => {
       files[key] = await binary(path)
+    }),
+    ...recordings(games[name].cues).map(async (id) => {
+      files.sounds[id] = await binary("/" + id + ".mp3")
     }),
   ])
   files.lake = sky

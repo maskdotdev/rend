@@ -150,7 +150,7 @@ h1 i {
   position: absolute;
   left: 32%;
   right: 32%;
-  top: 7%;
+  top: 3.4%;
   height: clamp(3px, 0.4cqw, 8px);
   background: #100c1d8f;
   transform: skew(-20deg);
@@ -222,6 +222,7 @@ h1 i {
   display: none;
 }
 #help {
+  white-space: pre-line;
   font-size: clamp(12px, 1.62cqw, 22px);
   font-weight: 790;
   text-shadow: 0 1px 7px #030112;
@@ -466,7 +467,7 @@ footer span {
 :is(#deck:fullscreen, #deck.expanded) #stage {
   width: min(100vw, calc(100dvh * 16 / 9));
 }
-:is(#deck:fullscreen, #deck.expanded) :is(.controlBar, #engine, footer, #pad) {
+:is(#deck:fullscreen, #deck.expanded) :is(.controlBar, #engine, footer) {
   display: none !important;
 }
 :is(#deck:fullscreen, #deck.expanded) header {
@@ -768,4 +769,52 @@ header .actions {
 
 body:has(#deck.expanded) {
   overflow: hidden;
+}
+
+/* Steering for one thumb and the other two buttons for the other. */
+#pad.two #right {
+  margin-right: 5%;
+}
+#pad.two button {
+  padding: 30px 4px;
+  font-size: 16px;
+}
+/* In full screen the pad lies over the picture and the page's own buttons make room for it. */
+:is(#deck:fullscreen, #deck.expanded) #pad:not(.two) {
+  display: none;
+}
+:is(#deck:fullscreen, #deck.expanded) #pad.two {
+  position: absolute;
+  inset: auto 14px 14px;
+  margin: 0;
+  padding: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+:is(#deck:fullscreen, #deck.expanded) #pad.two button {
+  flex: 0 0 clamp(72px, 12%, 130px);
+  height: clamp(72px, 24vmin, 120px);
+  border-radius: 14px;
+  background: #100a1973;
+  border: 1px solid #ffffff52;
+  color: #fff;
+  font-size: 17px;
+  pointer-events: auto;
+}
+:is(#deck:fullscreen, #deck.expanded) #pad.two #right {
+  margin-right: auto;
+}
+:is(#deck:fullscreen, #deck.expanded) #pad.two button:active {
+  background: #ffffff66;
+}
+#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) header {
+  inset: 56px auto auto 6px;
+}
+#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) #speed {
+  bottom: auto;
+  top: 13%;
+}
+#deck:is(:fullscreen, .expanded):has(#pad.two:not([hidden])) #watching {
+  bottom: auto;
+  top: 34%;
 }

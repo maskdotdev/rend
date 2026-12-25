@@ -2,15 +2,27 @@
 // checkpoint and draw packet comes from the two Blood cartridges.
 import { createRenderer } from "./renderer.mjs"
 import { createGame, frameHash, INPUT_WORDS, readEvents } from "./game.mjs"
-import { LEFT, RIGHT, ACTION } from "./buttons.mjs"
+import { LEFT, RIGHT, ACTION, ALTERNATE } from "./buttons.mjs"
+
+// A pentatonic step up for each event level.
+const SCALE = [1, 1.122, 1.26, 1.498, 1.682, 2, 2.245, 2.52]
 
 // `keys`, `pads` and `touch` say which button of the game a key, an on-screen button or a finger holds
 // down. `touch` gets the place on the picture, 0 at the left edge and 1 at the right.
-// `cues` gives a sound to each event a game reports. The ids are named at the top of its rules.
+// `cues` gives a sound to each event a game reports, and `voice` the sounds that never stop. sound.mjs
+// explains both. The event ids are named at the top of a game's rules.
+// Pairs of text are for touch first and then for keys. `ended` words the result of a run. `routes`
+// names what a new seed changes, for a game that has more than one.
 export const games = {
   foxfire: {
     title: "Foxfire",
     verb: "Jump",
+    help: "Jump over thorns and collect the wisps.",
+    controls: [
+      "Tap to jump. Tap again in midair to jump twice.",
+      "Space or ↑ to jump. Press again for a double jump.",
+    ],
+    takeover: ["Tap to jump", "Space to jump"],
     parameter: "Jump strength",
     values: ["13", "14.2", "15.4", "16.6", "17.8"],
     unit: "px/tick",
@@ -19,26 +31,115 @@ export const games = {
     keys: { Space: ACTION, ArrowUp: ACTION, KeyW: ACTION },
     pads: { right: [ACTION, "↑ Jump"] },
     touch: () => ACTION,
+    chime: 2,
     cues: {
       1: { sound: "jump", pitch: [1, 1.21] },
       2: { sound: "wisp", pitch: [0.9, 0.96, 1.02, 1.08, 1.14] },
       3: { sound: "impact", gain: 0.58 },
     },
+    ended: (state) => ({
+      title: state[3] === 2 ? "Shrine reached" : "Caught in thorns",
+      detail: state[2] + " wisps · " + (state[1] / 60).toFixed(2) + " seconds",
+    }),
   },
   driftline: {
     title: "Driftline",
-    verb: "Steer",
+    verb: "Drift",
+    help: "Beat the clock. Pass close and drift the bends to score and earn boost.",
+    controls: [
+      "Steer with your left thumb. Hold Drift through bends, Boost on the straights.",
+      "← → steer · Space drift · ↑ boost",
+    ],
+    takeover: ["Tap either side to steer", "← → to steer"],
     parameter: "Steering speed",
-    values: ["4", "6", "8", "10", "12"],
-    unit: "% lane/tick",
-    score: "cars passed",
-    preview: 23,
-    keys: { ArrowLeft: LEFT, KeyA: LEFT, ArrowRight: RIGHT, KeyD: RIGHT },
-    pads: { left: [LEFT, "← Left"], right: [RIGHT, "Right →"] },
+    values: ["8", "10", "12", "14", "16"],
+    unit: "units/tick",
+    score: "points",
+    routes: "Route",
+    preview: 330,
+    keys: {
+      ArrowLeft: LEFT,
+      KeyA: LEFT,
+      ArrowRight: RIGHT,
+      KeyD: RIGHT,
+      Space: ALTERNATE,
+      ArrowDown: ALTERNATE,
+      KeyS: ALTERNATE,
+      ArrowUp: ACTION,
+      KeyW: ACTION,
+    },
+    pads: {
+      left: [LEFT, "←"],
+      right: [RIGHT, "→"],
+      alternate: [ALTERNATE, "Drift"],
+      action: [ACTION, "Boost"],
+    },
     touch: (x) => (x < 0.5 ? LEFT : RIGHT),
+    speed: (state) => Math.round((state[13] & 65535) / 10),
+    chime: 10,
     cues: {
-      1: { sound: "pass" },
-      2: { sound: "impact", gain: 0.58 },
+      1: { sound: "pass", gain: 0.26 },
+      2: [
+        { sound: "pass", gain: 0.42, pitch: [1.1, 1.14, 1.18, 1.22, 1.26, 1.3, 1.34, 1.4] },
+        { tone: [784], wave: "triangle", time: 0.16, gain: 0.13, pitch: SCALE },
+      ],
+      3: [
+        { noise: [500, 5200], time: 0.42, gain: 0.2 },
+        { tone: [330, 990], wave: "sawtooth", time: 0.26, gain: 0.06 },
+      ],
+      4: [{ sound: "impact", gain: 0.62 }, { noise: [2600, 120], time: 0.5, gain: 0.3 }],
+      5: { noise: [3800, 1500], band: 3, time: 0.16, gain: 0.2 },
+      6: { noise: [2400, 700], band: 9, time: 0.75, gain: 0.5 },
+      7: { noise: [1300, 2300], band: 7, time: 0.14, gain: 0.3 },
+      8: [
+        { noise: [300, 4200], time: 0.5, gain: 0.3 },
+        { tone: [70, 190], wave: "sawtooth", time: 0.4, gain: 0.12 },
+      ],
+      9: [
+        { tone: [659], wave: "triangle", time: 0.12, gain: 0.15, pitch: SCALE },
+        { tone: [988], wave: "triangle", time: 0.24, gain: 0.15, after: 0.08, pitch: SCALE },
+      ],
+      10: [
+        { tone: [523], wave: "square", time: 0.12, gain: 0.07 },
+        { tone: [784], wave: "square", time: 0.12, gain: 0.07, after: 0.1 },
+        { tone: [1047], wave: "square", time: 0.34, gain: 0.07, after: 0.2 },
+      ],
+      11: { tone: [1320], wave: "square", time: 0.07, gain: 0.07 },
+      12: [
+        { tone: [523], wave: "triangle", time: 0.9, gain: 0.16 },
+        { tone: [659], wave: "triangle", time: 0.9, gain: 0.16, after: 0.12 },
+        { tone: [784], wave: "triangle", time: 1.1, gain: 0.16, after: 0.24 },
+        { tone: [1047], wave: "triangle", time: 1.3, gain: 0.16, after: 0.36 },
+      ],
+      13: { tone: [1900, 1500], wave: "square", time: 0.03, gain: 0.03 },
+    },
+    // Four gears, each pulling from low revs again. The tires sing louder the further the tail is out.
+    voice(state) {
+      if (state[3]) return {}
+      const speed = (state[13] & 65535) / 3700
+      const gear = Math.min(3, Math.floor(speed * 4))
+      const slide = Math.abs((state[14] & 65535) - 1024) / 1000
+      const boost = state[18] >>> 16 ? 1 : 0
+      const revs = 52 + (speed * 4 - gear) * 58 + gear * 9
+      return {
+        engine: { tone: revs, wave: "sawtooth", gain: 0.045 + boost * 0.02 },
+        block: { tone: revs / 2, wave: "square", gain: 0.035 },
+        wind: { noise: 300 + speed * speed * 1500, gain: speed * speed * 0.09 + boost * 0.08 },
+        ...(slide > 0.08 && { tires: { noise: 1500 + slide * 900, band: 8, gain: 0.08 + slide * 0.32 } }),
+      }
+    },
+    ended(state) {
+      const won = state[3] === 2
+      const drift = (state[23] >>> 16).toLocaleString("en-US")
+      return {
+        title: won ? "Grade " + "DCBAS"[state[24] - 1] : state[4] ? "Out of time" : "Wrecked",
+        detail:
+          (won ? (state[1] / 60).toFixed(1) + " s" : "Stage " + (1 + Math.floor(state[5] / 12000)) + " of 5") +
+          " · " +
+          (state[22] & 65535) +
+          " close passes · best drift " +
+          drift,
+      }
     },
   },
 }
@@ -168,7 +269,8 @@ export function timeline(game) {
   const tape = []
   const frames = []
   let replay = null,
-    cursor = 0
+    cursor = 0,
+    rewound = false
   function record(op, arg = 0) {
     send(0, op, arg, false)
     tape.push([state[1], op, arg])
@@ -177,6 +279,7 @@ export function timeline(game) {
   function reset(setting = 2, seed = 0) {
     tape.length = frames.length = 0
     replay = null
+    rewound = false
     cursor = 0
     send(0, 4, seed, false)
     record(12, setting)
@@ -208,6 +311,7 @@ export function timeline(game) {
   }
   function rewind() {
     fork()
+    rewound = true
     const tick = Math.max(0, state[1] - 120)
     state.set(frames[tick])
     frames.length = tick + 1
@@ -292,6 +396,10 @@ export function timeline(game) {
     fork,
     get playing() {
       return Boolean(replay)
+    },
+    // The player drove all of it at the normal setting, without going back.
+    get unaided() {
+      return !replay && !rewound && tape.every(([, op, arg]) => op === 14 || (op === 12 && arg === 2))
     },
     get finished() {
       return replay?.end === state[1]

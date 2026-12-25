@@ -92,7 +92,7 @@ export async function arcadeAssets(file, value) {
     file("/art/cabinet.blood", "examples/cabinet/src/cabinet.blood")
     // Bundle the actual browser player and presenter for the downloadable
     // HTML. Only the cartridge's textures, program and sounds vary by export.
-    for (const module of ["arcade", "play"])
+    for (const module of ["arcade", "play", "sound"])
       copyFileSync("site/public/" + module + ".mjs", join(dir, module + ".mjs"))
     for (const module of ["game", "renderer", "buttons"])
       copyFileSync("platform/web/" + module + ".mjs", join(dir, module + ".mjs"))

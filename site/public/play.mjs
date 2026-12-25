@@ -1,5 +1,6 @@
 import { cartridge, games, timeline } from "./arcade.mjs"
 import { createButtons } from "./buttons.mjs"
+import { createSound } from "./sound.mjs"
 const $ = (id) => document.getElementById(id)
 const packed = $("packed") && JSON.parse($("packed").textContent)
 const query = new URL(location.href).searchParams
@@ -18,24 +19,16 @@ function assets() {
   }
   return { urls, wasm: unpack(packed.wasm).buffer }
 }
-const fox = name === "foxfire"
 const spec = Object.hasOwn(games, name) ? games[name] : null
-const other = fox ? "driftline" : "foxfire"
+const other = name === "foxfire" ? "driftline" : "foxfire"
 const canvas = $("game"),
   deck = $("deck")
 const touch = matchMedia("(any-pointer:coarse)")
 const hud = document.querySelector(".hud")
 const choice = document.querySelector(".choice")
 const buttons = createButtons({ keys: spec?.keys, change: hold })
-const help = fox ? "Jump over thorns and collect the wisps." : "Dodge traffic and reach the finish."
-const controls = () =>
-  fox
-    ? touch.matches
-      ? "Tap to jump. Tap again in midair to jump twice."
-      : "Space or ↑ to jump. Press again for a double jump."
-    : touch.matches
-      ? "Tap either side to change lanes."
-      : "← → or A D to change lanes."
+const controls = () => spec.controls[touch.matches ? 0 : 1]
+const route = () => (spec.routes ? spec.routes + " " + (state[28] + 1) : "")
 let game,
   run,
   state,
@@ -46,61 +39,56 @@ let game,
   link = "",
   endedAt = 0,
   contextLost = false
-let audioContext,
-  sound = false
-const samples = {}
+const sound = createSound({
+  cues: spec?.cues ?? {},
+  voice: spec?.voice,
+  async load(id) {
+    if (packed) return unpack(packed.sounds[id]).buffer
+    const response = await fetch("/" + id + ".mp3")
+    if (!response.ok) throw Error("Missing sound")
+    return response.arrayBuffer()
+  },
+})
 // The game reports what happened. Its table says how that sounds.
 function playEvents() {
-  for (const [id, level] of game.drain()) {
-    const cue = spec.cues[id]
-    if (cue) playSample(cue.sound, cue.pitch?.[Math.min(level, cue.pitch.length - 1)], cue.gain)
-  }
-}
-function playSample(id, pitch = 1, volume = 0.39) {
-  if (!sound || !samples[id] || document.hidden) return
-  const effect = audioContext.createBufferSource(),
-    gain = audioContext.createGain()
-  effect.buffer = samples[id]
-  effect.playbackRate.value = pitch
-  gain.gain.value = volume
-  effect.connect(gain).connect(audioContext.destination)
-  effect.start()
+  for (const [id, level] of game.drain()) sound.play(id, level)
 }
 async function toggleSound() {
   const button = $("sound")
   button.disabled = true
   try {
-    if (!audioContext) {
-      audioContext = new AudioContext()
-      await audioContext.resume()
-      await Promise.all(
-        ["impact", ...(fox ? ["jump", "wisp"] : ["pass"])].map(async (id) => {
-          if (packed) {
-            samples[id] = await audioContext.decodeAudioData(unpack(packed[id]).buffer)
-            return
-          }
-          const response = await fetch("/" + id + ".mp3")
-          if (!response.ok) throw Error("Missing sound")
-          samples[id] = await audioContext.decodeAudioData(await response.arrayBuffer())
-        }),
-      )
-    }
-    if (sound) await audioContext.suspend()
-    else await audioContext.resume()
-    sound = !sound
-    button.setAttribute("aria-pressed", String(sound))
-    button.title = sound ? "Mute sound" : "Enable sound"
+    const on = await sound.toggle()
+    button.setAttribute("aria-pressed", String(on))
+    button.title = on ? "Mute sound" : "Enable sound"
     button.setAttribute("aria-label", button.title)
-    if (sound) playSample(fox ? "wisp" : "pass")
+    if (on) sound.play(spec.chime)
   } catch {
     $("hint").textContent = "Sound is unavailable on this device."
-    await audioContext?.close()
-    audioContext = null
-    sound = false
   } finally {
     button.disabled = false
   }
 }
+// The best score on each route, kept in this browser. Storage can be missing or refused.
+const shelf = "rend-best-" + name
+function bests() {
+  try {
+    return JSON.parse(localStorage.getItem(shelf)) || {}
+  } catch {
+    return {}
+  }
+}
+function keepBest(route, points) {
+  const all = bests()
+  const old = Number(all[route]) || 0
+  if (points <= old) return { best: old, beaten: false }
+  delete all[route]
+  all[route] = points
+  try {
+    localStorage.setItem(shelf, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-200))))
+  } catch {}
+  return { best: points, beaten: true }
+}
+const amount = (value) => value.toLocaleString("en-US")
 function label(id, text) {
   if ($(id).textContent !== text) $(id).textContent = text
 }
@@ -120,16 +108,11 @@ function paint() {
   $("health").setAttribute("aria-label", state[4] + " lives remaining")
   for (let i = 0; i < 3; i++) $("health").children[i].classList.toggle("empty", i >= state[4])
   $("track").firstElementChild.style.transform = "scaleX(" + state[5] / state[6] + ")"
-  label("score", String(state[2]).padStart(2, "0"))
-  if (!fox) $("speed").firstElementChild.textContent = String(state[14])
+  label("score", amount(state[2]).padStart(2, "0"))
+  if (spec.speed) $("speed").firstElementChild.textContent = String(spec.speed(state))
+  if (live) sound.follow(state)
   $("watching").hidden = !(state[8] || run.playing)
-  const takeover = touch.matches
-    ? fox
-      ? "Tap to jump"
-      : "Tap either side to steer"
-    : fox
-      ? "Space to jump"
-      : "← → to steer"
+  const takeover = spec.takeover[touch.matches ? 0 : 1]
   const wide = document.fullscreenElement || deck.classList.contains("expanded")
   label("watching", (run.playing ? "Replay" : "Bot playing") + (live && wide ? " · " + takeover : ""))
   $("toggle").disabled = !active
@@ -163,12 +146,14 @@ function modeTo(value) {
   cancelAnimationFrame(frame)
   $("widePause").hidden = mode !== "playing"
   $("message").hidden = mode === "playing"
+  if (mode !== "playing") sound.hush()
   choice.hidden = mode === "error"
+  $("reroute").hidden = !spec.routes || mode !== "ended"
   $("pad").hidden = !touch.matches || mode === "error"
   label("hint", controls())
   if (mode === "ready") {
     label("result", "")
-    label("help", link ? "Verified replay · Take over at any time" : help)
+    label("help", link ? "Verified replay · Take over at any time" : spec.help)
     label("start", link ? "Play replay" : "▶ Play")
     label("pilotStart", link ? "New run" : "Watch bot")
   } else if (mode === "paused") {
@@ -177,19 +162,18 @@ function modeTo(value) {
     label("start", "Resume")
     label("pilotStart", state[8] || run.playing ? "Take over" : "Watch bot")
   } else if (mode === "ended") {
-    label(
-      "result",
-      state[3] === 2
-        ? fox
-          ? "Shrine reached"
-          : "Finish line"
-        : state[3] === 1
-          ? fox
-            ? "Caught in thorns"
-            : "Wrecked"
-          : "End of replay",
-    )
-    label("help", state[2] + " " + spec.score + " · " + (state[1] / 60).toFixed(2) + " seconds")
+    const end = spec.ended(state)
+    label("result", state[3] ? end.title : "End of replay")
+    let detail = end.detail
+    if (spec.routes) {
+      const points = amount(state[2]) + " " + spec.score
+      if (run.unaided) {
+        const { best, beaten } = keepBest(state[28], state[2])
+        detail = points + (beaten ? " · New best" : " · Best " + amount(best)) + "\n" + detail
+      } else detail = points + "\n" + detail
+      detail += "\n" + route()
+    }
+    label("help", detail)
     endedAt = performance.now()
     label("start", "Play again")
     label("pilotStart", "↶ Rewind")
@@ -206,10 +190,11 @@ function abandon() {
   if (location.hash.startsWith("#run=")) history.replaceState(null, "", location.pathname + location.search)
   link = ""
 }
-function begin(pilot = false) {
+// A new run on the same route unless told otherwise, so a player can learn it.
+function begin(pilot = false, seed = state[28]) {
   if (contextLost || !game) return
   abandon()
-  run.reset(state[7])
+  run.reset(state[7], seed)
   if (pilot) run.record(13, 1)
   modeTo("playing")
   reveal()
@@ -332,8 +317,9 @@ async function setup() {
   label("hint", controls())
   label("next", "Play " + games[other].title + " →")
   $("next").href = "/play.html?game=" + other
-  $("speed").hidden = fox
-  for (const id of ["left", "right"]) {
+  $("speed").hidden = !spec.speed
+  $("pad").classList.toggle("two", Boolean(spec.pads.action))
+  for (const id of ["left", "right", "alternate", "action"]) {
     const [button, text] = spec.pads[id] || []
     $(id).hidden = !button
     if (!button) continue
@@ -350,7 +336,7 @@ async function setup() {
       spec.parameter.toLowerCase() +
       " mid-run. Pause to step through one tick at a time. Rewind takes you back up to two seconds and lets you choose a new move.",
   )
-  canvas.setAttribute("aria-label", spec.title + ". " + help + " " + controls())
+  canvas.setAttribute("aria-label", spec.title + ". " + spec.help + " " + controls())
   if (packed) {
     $("exit").hidden = true
     $("copy").hidden = true
@@ -381,6 +367,7 @@ async function setup() {
   modeTo("ready")
   $("start").onclick = start
   $("pilotStart").onclick = pilot
+  $("reroute").onclick = () => begin(false, 1 + Math.floor(Math.random() * 9998))
   $("toggle").onclick = toggle
   $("widePause").onclick = toggle
   $("wideRewind").onclick = rewind
