@@ -1,7 +1,9 @@
 // Exercise the shipped games, including the host that records, forks and
 // verifies real input histories. No local compiler required for this test.
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync } from "node:fs"
+import { createServer } from "node:http"
 import { fileURLToPath } from "node:url"
 import { chromium, webkit } from "playwright"
 import { createGame, INPUT_WORDS, frameHash, readEvents } from "../platform/web/game.mjs"
@@ -110,12 +112,63 @@ for (const name of names) {
   )
 }
 
+// A player comes back after a release. The public site keeps its URLs and asks browsers to check every
+// saved file, so the second visit must get the new shader and artwork along with the new game.
+async function returning(browser) {
+  let release = 1
+  const sent = []
+  const host = createServer(async (req, res) => {
+    try {
+      const from = await fetch(origin + req.url)
+      let body = Buffer.from(await from.arrayBuffer())
+      if (req.url.endsWith(".frag")) body = Buffer.concat([body, Buffer.from("\n// release " + release + "\n")])
+      const etag = '"' + createHash("sha256").update(body).digest("hex").slice(0, 32) + '"'
+      const fresh = req.headers["if-none-match"] !== etag
+      if (req.url.startsWith("/art/")) sent.push([release, req.url, fresh])
+      res.writeHead(fresh ? from.status : 304, {
+        "content-type": from.headers.get("content-type") ?? "application/octet-stream",
+        "cache-control": "public, max-age=0, must-revalidate",
+        etag,
+      })
+      res.end(fresh ? body : undefined)
+    } catch (e) {
+      res.writeHead(502).end(String(e))
+    }
+  })
+  await new Promise((ready) => host.listen(0, "127.0.0.1", ready))
+  const b = await browser.launch()
+  try {
+    const context = await b.newContext()
+    for (; release <= 2; release++) {
+      const p = await context.newPage()
+      await p.goto("http://127.0.0.1:" + host.address().port + "/play.html?game=driftline")
+      await p.waitForSelector('[data-mode="ready"]')
+      await p.close()
+    }
+    const second = sent.filter(([release]) => release === 2)
+    for (const file of ["stage.vert", "driftline.frag", "driftline.png", "driftline.wasm"])
+      assert(
+        second.some(([, url]) => url === "/art/" + file),
+        browser.name() + " used an old " + file + " without asking",
+      )
+    assert(
+      second.some(([, url, fresh]) => url === "/art/driftline.frag" && fresh),
+      "the new shader arrives",
+    )
+    console.log(browser.name(), "a returning player gets the new release")
+  } finally {
+    await b.close()
+    host.close()
+  }
+}
+
 for (const [browser, width, height] of [
   [chromium, 1440, 900],
   [webkit, 390, 844],
 ]) {
   // "chromium" or "webkit" runs that browser alone, so two servers can share the work.
   if (process.argv[2] && process.argv[2] !== browser.name()) continue
+  await returning(browser)
   const b = await browser.launch()
   const touch = width < 600
   try {

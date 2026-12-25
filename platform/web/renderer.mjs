@@ -412,9 +412,10 @@ async function loadAsset(name, url, atlas, maxSide, signal) {
 }
 
 async function download(name, url, limit, signal) {
-  // Asset URLs are immutable, so a cached copy also covers a context restore without the server.
-  // An installed shell keeps the active blobs for that instead.
-  const response = await fetch(url, { cache: "force-cache", redirect: "error", signal });
+  // The server says how long a copy may be reused. The preview's hashed URLs never change, so those
+  // also cover a context restore without it. A site keeps its URLs across releases, and an old
+  // shader must not draw a new game. An installed shell keeps the active blobs instead.
+  const response = await fetch(url, { redirect: "error", signal });
   if (!response.ok) {
     response.body?.cancel().catch(() => {});
     throw new Error(`${name} download failed with HTTP ${response.status}`);
