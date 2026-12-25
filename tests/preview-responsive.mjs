@@ -5,12 +5,12 @@ import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { OUTPUT_WORDS, checkOutput, checkRender } from "../platform/web/game.mjs";
+import { OUTPUT_WORDS, checkOutput, checkRender, readEvents } from "../platform/web/game.mjs";
 
 const RENDER = 0, DOWN = 1, UP = 2, CANCEL = 3, NEW_GAME = 4, HELP = 5, SUSPEND = 6, RESUME = 7;
 const DATA = 8, RESIZE = 9, SHORTCUT = 10;
 const TICK = 1, HELD = 4, POINTER = 5, SUSPENDED = 10, TALL_FLAG = 20; // checkpoint words
-const COMMAND = 34, STAGE = 36;
+const COMMAND = 34, STAGE = 36, EVENTS = 38;
 const ANY = 0xffffffff;
 const WIDE = [960, 540], TALL = [390, 844];
 const RECT = [0, 4096, 4096, 10, 10, 0, 0, 0, 0, 0xff, 0, 0];
@@ -226,10 +226,42 @@ test("a dynamic stage has its own header limits", () => {
     checkOutput(header(fields));
   }
   for (const [fields, message] of [
-    [{ 0: 2 }, /restart required/], [{ 0: 4 }, /restart required/], [{ 10: 2 }, /suspended/], [{ 34: 65536 }, /command/],
+    [{ 0: 2 }, /restart required/], [{ 0: 5 }, /restart required/], [{ 10: 2 }, /suspended/], [{ 34: 65536 }, /command/],
     [{ 35: 2 }, /pause/], [{ 36: 0 }, /stage 0 x 844/], [{ 37: 0 }, /stage 390 x 0/], [{ 36: 4097 }, /stage/],
     [{ 37: ANY }, /stage/], [{ 38: 1 }, /reserved word 38/], [{ 39: 1 }, /reserved word 39/], [{ 32: 0 }, /draw count/],
   ]) assert.throws(() => checkOutput(header(fields)), message, JSON.stringify(fields));
+});
+
+test("schema 4 adds events in the last two header words", () => {
+  const packed = (events) => events.reduce((words, [id, level], slot) => {
+    words[EVENTS + (slot >> 2)] += ((id << 3) | level) * 2 ** ((slot & 3) * 8);
+    return words;
+  }, { 0: 4, [EVENTS]: 0, [EVENTS + 1]: 0 });
+  const eight = Array.from({ length: 8 }, (_, i) => [31 - i, i]);
+  for (const count of [0, 1, 3, 4, 5, 8]) {
+    const output = header(packed(eight.slice(0, count)));
+    checkOutput(output);
+    assert.deepEqual(readEvents(output), eight.slice(0, count).map(([id, level]) => ({ id, level })));
+  }
+  for (const events of [[[0, 3]], [[2, 1], [2, 5]], [[0, 0], [1, 0]], [...eight.slice(0, 3), [0, 0], [1, 0]], [...eight.slice(0, 5), [0, 0], [1, 0]]]) {
+    assert.throws(() => checkOutput(header(packed(events))), /malformed events/, JSON.stringify(events));
+  }
+  assert.deepEqual(readEvents(header({ [EVENTS]: 9 })), []);
+  const before = header({ 0: 4 }).slice(0, 32);
+  const input = (ticks) => Uint32Array.of(2, ticks, RENDER, 0, 0, 0, ANY, 2, ...before);
+  checkRender(input(0), header({ 0: 4 }));
+  checkRender(input(1), header(packed([[1, 0]])));
+  assert.throws(() => checkRender(input(0), header(packed([[1, 0]]))), /render reported events/);
+});
+
+test("only a schema 4 backdrop carries values for its shader", () => {
+  const backdrop = (schema, effect, extra) =>
+    header({ 0: schema, ...Object.fromEntries([2, ...RECT.slice(1, 10), effect, extra].map((word, i) => [40 + i, word])) });
+  checkOutput(backdrop(3, 0, 0));
+  checkOutput(backdrop(4, 1000, 1000));
+  for (const [schema, effect, extra] of [[3, 1, 0], [3, 0, 1], [4, 1001, 0], [4, 0, 1001]]) {
+    assert.throws(() => checkOutput(backdrop(schema, effect, extra)), /draw 0: effect/, `${schema} ${effect} ${extra}`);
+  }
 });
 
 test("a fixed stage gains none of the new freedom", () => {
