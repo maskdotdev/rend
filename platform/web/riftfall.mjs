@@ -15,8 +15,8 @@ const SOUND_TABLE = 24, SOUND_COUNT = 12, SOUND_RATE = 22050, MAX_VOICES = 16;
 const SAVE = "fractara.riftfall.profile";
 
 // State words and modes
-const MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, CUES = 12;
-const HOME = 0, PLAY = 1, DRAFT = 2, PAUSE = 3, LOSS = 4, WIN = 5;
+const MODE = 0, TIME = 3, ROOM = 5, MUTE = 9, CUES = 12;
+const HOME = 0, PLAY = 1, PAUSE = 3, LOSS = 4;
 
 // Input bits
 const LEFT = 1, RIGHT = 2, UPWARD = 4, DOWN = 8, STRIKE = 16, EVADE = 32, FLARE = 64, ENTER = 128, BACK = 256;
@@ -33,7 +33,7 @@ const TICKS_PER_MS = 60 / 1000;
 const MAX_TICKS = 5; // per frame, the rest of a long stall is dropped
 const START_PHASE = 5 / 12; // keeps tick boundaries away from common refresh rates
 const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
-const DEMO_HOLD = 180; // ticks a demo stays on its result
+const SPECTATOR_RESTART = 0xffffffff; // from rf_spectate, in place of keys
 const STICK_DEAD = 12, STICK_REACH = 56; // game pixels
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 const padLayout = (a, b, start) => [
@@ -353,17 +353,14 @@ function download() {
 }
 
 function step(delay) {
-  const over = state[MODE] === LOSS || state[MODE] === WIN;
-  if (demo && over && state[AGE] >= DEMO_HOLD) return restart(0);
   const before = light, wasMuted = state[MUTE];
   if (!waiting()) previous.set(state);
   let keys, x = 0, y = 0;
   if (watch) {
     [keys, x, y] = watch.at(played++);
   } else if (demo) {
-    // Let a spectator see each choice, without slowing headless runs.
-    const reading = state[MODE] === DRAFT && state[AGE] < 95;
-    keys = reading || over ? 0 : ask("rf_agent", stateAt, WORDS, 6); // duelist
+    keys = ask("rf_spectate", stateAt, WORDS);
+    if (keys === SPECTATOR_RESTART) return restart(0);
   } else {
     keys = nextKeys();
     x = px;

@@ -22,17 +22,19 @@ enum {
     STATE_WORDS = 16384, SURFACES = 3, HARDWARE_KEYS = 128,
     ART_MAGIC = 0x31544652, ART_VERSION = 6, ART_HEADER = 48, ART_LIMIT = 6 * 1024 * 1024, // Words, then bytes.
     TICK_RATE = 60, MAX_TICKS = 5, // The most a late refresh catches up on.
-    WHOLE = 256, RESULT_HOLD = 3 * TICK_RATE,
+    WHOLE = 256,
     FIRST_RESUBMIT = 4, RESUBMIT_INTERVAL = 16 // Busy refreshes in a row.
 };
 enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5, MUTE = 9, HELD = 11, CUES = 12 }; // State words the host reads. It writes none.
-enum { HOME = 0, PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5 };
+enum { HOME = 0, PLAY = 1, LOSS = 4, WIN = 5 };
 enum {
     KEY_LEFT = 1 << 0, KEY_RIGHT = 1 << 1, KEY_UP = 1 << 2, KEY_DOWN = 1 << 3,
     KEY_STRIKE = 1 << 4, KEY_EVADE = 1 << 5, KEY_FLARE = 1 << 6, KEY_ENTER = 1 << 7, KEY_BACK = 1 << 8,
     KEY_ONE = 1 << 9, KEY_TWO = 1 << 10, KEY_THREE = 1 << 11,
     KEY_MOUSE = 1 << 12, KEY_QUIET = 1 << 13, KEY_BLUR = 1 << 16, KEY_POINT = 1 << 17
 };
+
+static const uint32_t SPECTATOR_RESTART = UINT32_MAX; // From rf_spectate, in place of keys.
 
 @interface RiftWindow : NSWindow
 @end
@@ -311,13 +313,11 @@ static void tick(void) {
     if (watching) {
         if (!tape_next(&replay, &keys, &px, &py)) die(@"Unexpected end of the replay.");
     } else if (demo) {
-        const bool finished = state[MODE] == LOSS || state[MODE] == WIN;
-        if (finished && state[AGE] >= RESULT_HOLD) {
+        keys = rf_spectate(state, STATE_WORDS);
+        if (keys == SPECTATOR_RESTART) {
             reset_game();
             return;
         }
-        const bool reading = state[MODE] == DRAFT && state[AGE] < 95;
-        keys = finished || reading ? 0 : rf_agent(state, STATE_WORDS, 6); // duelist
         px = py = 0;
     } else {
         for (unsigned i = 0; i < HARDWARE_KEYS; i++) keys |= key_held[i];

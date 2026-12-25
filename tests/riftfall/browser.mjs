@@ -342,6 +342,49 @@ async function devices(context, file, errors) {
   return { touch: moving, simulatedController: pad }
 }
 
+// Watch one draft and a whole result, then take over at the next page's first draft.
+export async function spectator(context, file, errors) {
+  const page = await stepper(context, errors)
+  const step = n => page.evaluate(n => {
+    window.advance(n)
+    const s = window.riftfall.snapshot()
+    return [s[0], s[4]]
+  }, n)
+  const reach = goal => page.evaluate(goal => {
+    let s = window.riftfall.snapshot()
+    for (let i = 0; i < 4000 && s[0] !== goal; i++) {
+      window.advance(4)
+      s = window.riftfall.snapshot()
+    }
+    return [s[0], s[4]]
+  }, goal)
+  const demo = async () => {
+    await ready(page, test(file) + "&demo")
+    const [mode, age] = await reach(2)
+    assert.equal(mode, 2)
+    return age
+  }
+  assert.deepEqual(await step(94 - await demo()), [2, 94])
+  assert.deepEqual(await step(1), [2, 95])
+  assert.equal((await step(1))[0], 1, "the duelist missed its choice")
+  const [mode, age] = await reach(5)
+  assert.equal(mode, 5)
+  const won = await page.evaluate(() => Array.from(window.riftfall.snapshot()))
+  assert.deepEqual(await step(179 - age), [5, 179])
+  assert.deepEqual(await step(1), [5, 180])
+  assert.deepEqual(await step(1), [0, 0], "the demo did not restart")
+  const stats = () => page.evaluate(() => window.riftfall.stats())
+  assert.deepEqual([(await stats()).demo, (await stats()).recorded], [true, 0])
+  await demo()
+  await page.keyboard.press("Enter")
+  assert.equal((await step(120))[0], 2, "the demo chose after a takeover")
+  assert.equal((await stats()).demo, false)
+  await page.keyboard.press("Digit1")
+  assert.equal((await step(2))[0], 1)
+  await page.close()
+  return { ticks: won[3], perfectDodges: won[77], kills: won[32] }
+}
+
 async function baseline(page) {
   // Sample this browser's own idle callback rate in an empty tab.
   // No game, timers, overridden clock or expensive canvas work.
@@ -455,10 +498,11 @@ export async function browsers(dir, tape, { full = false, names = ["chromium", "
       const replay = await replayFile(context, playable, tape, folder, errors)
       const practice = await lastLight(context, file, folder, errors)
       const echo = await turnTheEcho(context, folder, errors)
+      const watched = await spectator(context, file, errors)
       const realtime = await cadence(context, file, errors)
       const demo = full && await showcase(context, await web({ demo: true }), folder, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, profile, input, replay, practice, echo, realtime, demo }
+      result[name] = { version: browser.version(), manual, profile, input, replay, practice, echo, watched, realtime, demo }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }
