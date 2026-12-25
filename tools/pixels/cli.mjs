@@ -1,24 +1,30 @@
-// ./rend playtest, replay and fork for every game that draws its own pixels.
-import { execFileSync } from "node:child_process"
+// ./rend run, playtest, replay and fork for every game that draws its own pixels.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { readProject } from "../export/project.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
-import { native, web } from "./build.mjs"
+import { defaultTarget, launch } from "./launch.mjs"
 import { machine } from "./machine.mjs"
 
 const usage = `Usage
+  ./rend run GAME [--seed N] [--demo] [--target macos|web|both]
   ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE]
   ./rend playtest GAME --policy NAME --trials N [--jobs N] [--seed N] [--ticks N]
-  ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both]
+  ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
 
-Each command prints one JSON report with the outcome, the game's named metrics and a world hash.
+Each command prints one JSON report of what it opened, or of the outcome,
+the game's named metrics and a world hash.
 
+  --target NAME   open the Mac player, a web page or both. Run picks macos on Apple silicon and
+                  web elsewhere. Replay stays headless unless you name a player or add --rematch
+  --seed N        start from this seed. Run then leaves the player's save alone
+  --demo          watch the game play itself, in games that offer a demo
+  --rematch       open a recorded loss at its end, in games that offer practice
   --policy NAME   an agent listed by the game, optional when there is only one
   --ticks N       stop after N inputs, counted from the start of the recording
   --trials N      play N consecutive seeds in parallel and combine the results
@@ -26,7 +32,6 @@ Each command prints one JSON report with the outcome, the game's named metrics a
                   just before it. Fork replaces it and then hands over to the policy
   --keys KEYS     key codes or control names joined with +, a key mask, or none
   --point X,Y     move the pointer, in game pixels
-  --target NAME   watch a verified recording in the players
   --save FILE     write the recording to a new file
   --frame FILE    write the picture to a new PNG, at --at N or the end of the recording
   --evidence DIR  play the whole recording in developer builds of the players, compare
@@ -38,10 +43,12 @@ A replacement keeps the recorded keys or pointer when you leave out --keys or --
 Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
+  run: ["seed", "demo", "target"],
   playtest: ["policy", "seed", "ticks", "trials", "jobs", "save"],
-  replay: ["at", "frame", "target", "evidence"],
+  replay: ["at", "frame", "target", "rematch", "evidence"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
 }
+const players = ["macos", "web", "both"], switches = ["demo", "rematch"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function number(value, name, min, max) {
@@ -49,6 +56,11 @@ function number(value, name, min, max) {
     throw Error(`--${name} must be a whole number from ${min} to ${max}`)
   }
   return Number(value)
+}
+
+function chooseTarget(choice, names) {
+  if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
+  return choice
 }
 
 function choosePolicy({ name, policies = [] }, choice) {
@@ -104,13 +116,10 @@ function save(file, bytes) {
   return file
 }
 
-// Build every player before opening the first window.
-async function show(project, target, file, tape) {
-  const app = target !== "web" && await native(project)
-  const page = target !== "macos" && pathToFileURL(await web(project, { tape })).href
-  if (app) execFileSync("open", ["-n", app, "--args", "--replay", file])
-  if (page) execFileSync(process.platform === "darwin" ? "open" : "xdg-open", [page])
-  return { ...(app && { macos: app }), ...(page && { web: page }) }
+async function runGame(project, { seed: text, demo, target }) {
+  const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
+  const opened = await launch(project, chooseTarget(target ?? defaultTarget, players), { seed, demo })
+  return { game: project.name, seed, opened }
 }
 
 async function runPlaytest(project, o) {
@@ -131,16 +140,18 @@ async function runPlaytest(project, o) {
 }
 
 async function runReplay(project, file, o) {
-  const target = o.target ?? "headless"
-  if (!["headless", "macos", "web", "both"].includes(target)) {
-    throw Error("--target must be headless, macos, web or both")
-  }
-  if (o.evidence !== undefined && target === "headless") throw Error("--evidence needs --target macos, web or both")
+  const { rematch } = o
+  const target = chooseTarget(o.target ?? (rematch ? defaultTarget : "headless"), ["headless", ...players])
+  if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
+  if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
+  if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
+  if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
   const world = await machine(project, o.frame !== undefined), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
   const result = { game: project.name, ...replay(world, tape, at, see), verified: true }
+  if (rematch && result.outcome !== "loss") throw Error("--rematch needs a recording that ends in a loss")
   if (pixels) {
     const { encodePng } = await import("../lib/png.mjs")
     result.frame = save(o.frame, encodePng({ width: project.width, height: project.height, data: pixels }))
@@ -151,7 +162,8 @@ async function runReplay(project, file, o) {
     writeFileSync(join(report.evidence.folder, "report.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" })
     return report
   }
-  return target === "headless" ? result : { ...result, opened: await show(project, target, file, bytes) }
+  return target === "headless" ? result
+    : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
 }
 
 async function runFork(project, file, o) {
@@ -169,12 +181,13 @@ async function main() {
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
     allowPositionals: true,
-    options: { ...Object.fromEntries(names.map(name => [name, { type: "string" }])), help: { type: "boolean", short: "h" } },
+    options: { ...Object.fromEntries(names.map(name => [name, { type: switches.includes(name) ? "boolean" : "string" }])),
+      help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose playtest, replay or fork")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay or fork")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
-  if (!game || files.length !== (command === "playtest" ? 0 : 1)) {
+  if (!game || files.length !== Number(["replay", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
 
@@ -189,11 +202,14 @@ async function main() {
   if (o.evidence !== undefined) {
     if (!o.evidence) throw Error("--evidence needs a folder")
     o.evidence = resolve(o.evidence)
+    if (o.evidence === o.frame || (existsSync(o.evidence) && !statSync(o.evidence).isDirectory())) {
+      throw Error("--evidence needs a folder separate from the frame file")
+    }
   }
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const project = readProject(game)
   if (project.renderer !== "pixels") throw Error(`${game} does not use the pixel renderer`)
-  const report = command === "playtest" ? await runPlaytest(project, o)
+  const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : await (command === "replay" ? runReplay : runFork)(project, file, o)
   console.log(JSON.stringify(report))
 }

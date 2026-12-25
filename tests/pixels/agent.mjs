@@ -3,14 +3,15 @@
 // ./rend. --players also builds both players and records what would have been opened.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { delimiter, join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { crc32, inflateSync } from "node:zlib"
 import { tapeCodec, tapeFormat } from "../../tools/pixels/tape.mjs"
 import { readProject } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
+import { native, out, web } from "../../tools/pixels/build.mjs"
 import { connect, machine } from "../../tools/pixels/machine.mjs"
 
 const { values: options, positionals } = parseArgs({ allowPositionals: true, options: { players: { type: "boolean" } } })
@@ -321,6 +322,11 @@ async function checkCommands(name, dir) {
   symlinkSync(file("nowhere"), file("link"))
   const change = ["fork", name, tape, "--at", at, "--keys", "none", "--policy", policy]
   const wrong = [
+    [/--evidence needs --target/, "replay", name, tape, "--evidence", file("nowhere")],
+    [/--evidence needs a folder/, "replay", name, tape, "--evidence", tape, "--target", "web"],
+    [/--rematch separately/, "replay", name, tape, "--rematch", "--target", "web", "--evidence", file("nowhere")],
+    [/diverged/, "replay", name, file("diverged"), "--target", "web", "--evidence", file("nowhere")],
+    [/checksum/, "replay", name, file("corrupt"), "--target", "web", "--evidence", file("nowhere")],
     [/already exists/, "playtest", name, "--policy", policy, "--save", tape],
     [/already exists/, ...change, "--save", tape],
     [/Replay/, "replay", name, file("corrupt")],
@@ -361,17 +367,97 @@ async function checkCommands(name, dir) {
 
 // Replaces the system opener, so the real builds run without taking over the screen.
 async function checkPlayers(name, tape, file) {
-  const mac = process.platform === "darwin", both = mac && process.arch === "arm64"
-  const bin = file("bin"), log = file("opened")
+  const project = readProject(name), bytes = readFileSync(tape)
+  const mac = process.platform === "darwin", silicon = mac && process.arch === "arm64"
+  const bin = file("bin"), log = file("opened"), target = silicon ? "both" : "web"
   mkdirSync(bin)
   const opener = join(bin, mac ? "open" : "xdg-open")
   writeFileSync(opener, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\n`)
   chmodSync(opener, 0o755)
   const env = { ...process.env, PATH: bin + delimiter + process.env.PATH }
-  const { stdout } = await exec("./rend", ["replay", name, tape, "--target", both ? "both" : "web"], { env })
-  const { opened } = JSON.parse(stdout)
-  assert.deepEqual(readFileSync(log, "utf8").trimEnd().split("\n"),
-    [...(both ? [`-n ${opened.macos} --args --replay ${tape}`] : []), opened.web])
+  const app = silicon && await native(project)
+  const page = async options => pathToFileURL(await web(project, options)).href
+  const stable = join(out(project), project.title + ".html"), home = pathToFileURL(stable).href
+
+  // Runs one command and requires exactly these pages and Mac arguments, in the order they open.
+  async function opens({ url, args }, ...command) {
+    writeFileSync(log, "")
+    const { stdout } = await exec("./rend", command.map(String), { env })
+    assert.deepEqual(readFileSync(log, "utf8").split("\n").slice(0, -1),
+      [...(args ? [["-n", app, "--args", ...args].join(" ")] : []), ...(url ? [url] : [])], command.join(" "))
+    return stdout
+  }
+  async function reports(expected, ...command) {
+    const { opened, ...report } = JSON.parse(await opens(expected, ...command))
+    assert.deepEqual(opened, { ...(expected.args && { macos: app }), ...(expected.url && { web: expected.url }) })
+    return report
+  }
+  async function opensNothing(message, ...command) {
+    writeFileSync(log, "")
+    const error = await exec("./rend", command.map(String), { env }).then(() => null, error => error)
+    assert.match(error?.stderr ?? "accepted", message, command.join(" "))
+    assert.deepEqual([error.code, error.stdout, readFileSync(log, "utf8")], [1, "", ""])
+  }
+  const on = (url, ...args) => ({ url, args: silicon && args })
+
+  assert.deepEqual(await reports(silicon ? { args: [] } : { url: home }, "run", name), { game: name })
+  await reports(on(home), "run", name, "--target", target)
+  assert.deepEqual(readFileSync(stable), readFileSync(await web(project)))
+  assert.deepEqual(await reports(on(await page() + "?seed=0", "--seed", 0), "run", name, "--seed", 0, "--target", target),
+    { game: name, seed: 0 })
+  // Several launches may replace the stable page at once.
+  await Promise.all([1, 2, 3, 4].map(() => exec("./rend", ["run", name, "--target", "web"], { env })))
+  assert.deepEqual(readFileSync(stable), readFileSync(await web(project)))
+  assert.deepEqual(readdirSync(out(project)).filter(entry => entry.includes(".html")), [project.title + ".html"])
+
+  const demo = ["run", name, "--demo", "--seed", 7, "--target", target]
+  if (project.demo) await reports(on(await page({ demo: true }) + "?seed=7", "--demo", "--seed", 7), ...demo)
+  else await opensNothing(/has no demo/, ...demo)
+
+  const watched = on(await page({ tape: bytes }), "--replay", tape), picture = file("watched.png")
+  const { frame, ...seen } = await reports(watched, "replay", name, tape, "--target", target, "--frame", picture)
+  assert.deepEqual([frame, seen], [picture, await rend("replay", name, tape)])
+  assert.deepEqual(readFileSync(picture), readFileSync(file("frame-end.png")))
+
+  for (const bad of ["corrupt", "cut", "diverged"]) await opensNothing(/Replay/, "replay", name, file(bad), "--target", target)
+  await opensNothing(/--target/, "run", name, "--target", "headless")
+  await opensNothing(/--seed/, "run", name, "--seed", 2 ** 32)
+  await opensNothing(/no --policy/, "run", name, "--policy", project.policies[0])
+  await opensNothing(/Check the arguments/, "run", name, tape)
+  await opensNothing(/pixel renderer/, "run", "sunskip")
+  await opensNothing(/Use --target/, "replay", name, tape, "--rematch", "--target", "headless")
+  if (!project.history) await opensNothing(/no practice/, "replay", name, tape, "--rematch", "--target", target)
+  if (name === "riftfall") await checkRiftfall({ project, file, target, on, page, home, opens, reports, opensNothing })
+}
+
+// A real defeat opens practice through either command. The older command keeps its plain lines.
+async function checkRiftfall({ project, file, target, on, page, home, opens, reports, opensNothing }) {
+  const recording = name => fileURLToPath(new URL(`../riftfall/cases/${name}.rfr`, import.meta.url))
+  const loss = recording("46-loss"), win = recording("46-win"), bytes = readFileSync(loss)
+  const practice = on(await page({ tape: bytes, rematch: true }), "--rematch", loss)
+  const lost = await reports(practice, "replay", "riftfall", loss, "--rematch", "--target", target)
+  assert.deepEqual([lost.outcome, lost.verified], ["loss", true])
+  await reports(practice.args ? { args: practice.args } : practice, "replay", "riftfall", loss, "--rematch")
+  await opensNothing(/ends in a loss/, "replay", "riftfall", win, "--rematch", "--target", target, "--frame", file("won.png"))
+  await opensNothing(/diverged/, "replay", "riftfall", file("diverged"), "--rematch", "--target", target)
+  assert.ok(!existsSync(file("won.png")), "a refused rematch left a picture")
+
+  const macos = practice.args && await native(project), lines = url => url + "\n" + (macos ? macos + "\n" : "")
+  const legacy = (expected, ...args) => opens(expected, "riftfall", ...args)
+  assert.equal(await legacy({ url: home }, "web"), home + "\n")
+  if (macos) {
+    assert.equal(await legacy({ args: [] }), macos + "\n")
+    assert.equal(await legacy({ args: ["--seed", 3] }, "native", "--seed", 3), macos + "\n")
+  }
+  const demo = await page({ demo: true }), watched = await page({ tape: bytes })
+  assert.equal(await legacy(on(demo, "--demo"), "demo", "--target", target), lines(demo))
+  for (const [expected, ...flags] of [[on(watched, "--replay", loss)], [practice, "--rematch"]]) {
+    const output = await legacy(expected, "replay", loss, ...flags, "--target", target), end = output.indexOf("\n") + 1
+    const { mode, verified } = JSON.parse(output.slice(0, end))
+    assert.deepEqual([mode, verified, output.slice(end)], ["loss", true, lines(expected.url)])
+  }
+  await opensNothing(/ends in defeat/, "riftfall", "replay", win, "--rematch")
+  await opensNothing(/Choose web or native/, "riftfall", "replay", loss, "--rematch", "--target", "headless")
 }
 
 checkMachine()

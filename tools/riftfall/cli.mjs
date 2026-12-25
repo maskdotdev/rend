@@ -1,16 +1,15 @@
 import { availableParallelism } from "node:os"
 import { execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync,
-  statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { basename, join, resolve } from "node:path"
-import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { native, out, trials, web } from "./build.mjs"
+import { defaultTarget, launch } from "../pixels/launch.mjs"
+import { native, project, trials, web } from "./build.mjs"
 import { explore } from "./explore.mjs"
 import { rescue } from "./rescue.mjs"
 import { machine, openTape, play, policies } from "./world.mjs"
 
-const onMac = process.platform === "darwin"
+const player = defaultTarget === "macos" ? "native" : "web"
 const usage = `Fractara · Riftfall
   ./rend riftfall [native|web] [--seed N]          Start a game
   ./rend riftfall demo [--target web|native|both]  Watch the duelist and take over
@@ -68,29 +67,9 @@ async function build(target, destination) {
   report(result)
 }
 
-async function start(target, { seed, demo, replay } = {}) {
-  const app = target !== "web" && await native()
-  if (target !== "native") {
-    let file = await web({ demo, tape: replay?.bytes, rematch: replay?.rematch })
-    if (!demo && !replay && seed === undefined) {
-      // Keep localStorage on a stable file URL as the source changes.
-      const stable = join(out, "Riftfall.html")
-      const staged = stable + "." + process.pid
-      writeFileSync(staged, readFileSync(file), { flag: "wx" })
-      renameSync(staged, stable)
-      file = stable
-    }
-    const url = pathToFileURL(file)
-    if (seed !== undefined) url.searchParams.set("seed", String(seed))
-    execFileSync(onMac ? "open" : "xdg-open", [url.href])
-    console.log(url.href)
-  }
-  if (app) {
-    const args = [...(demo ? ["--demo"] : []), ...(seed !== undefined ? ["--seed", String(seed)] : []),
-      ...(replay ? [replay.rematch ? "--rematch" : "--replay", resolve(replay.file)] : [])]
-    execFileSync("open", ["-n", app, "--args", ...args])
-    console.log(app)
-  }
+async function start(target, options) {
+  const opened = await launch(project, target === "native" ? "macos" : target, options)
+  for (const line of [opened.web, opened.macos]) if (line) console.log(line)
 }
 
 async function batch({ seed, count, jobs, policy, ticks, save }) {
@@ -125,7 +104,7 @@ async function main() {
     allowPositionals: true, options: { ...flags, rematch: { type: "boolean" }, help: { type: "boolean", short: "h" } },
   })
   if (o.help || args[0] === "help") return console.log(usage)
-  const command = args[0] ?? (onMac ? "native" : "web")
+  const command = args[0] ?? player
   const allowed = { native: ["seed"], web: ["seed"], build: ["target", "out"], demo: ["target", "seed", "save"],
     playtest: ["seed", "trials", "jobs", "ticks", "policy", "save"], replay: ["target", "save", "rematch"],
     rescue: ["ticks"], explore: ["draft", "save", "ticks", "policy"], fork: ["draft", "card", "save", "ticks", "policy"] }
@@ -133,7 +112,7 @@ async function main() {
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error("Unexpected --" + name)
   const needsFile = ["replay", "fork", "explore", "rescue"].includes(command)
   if (args.length !== (needsFile ? 2 : 1) && args.length !== 0) throw Error("Check the arguments with ./rend riftfall --help")
-  const target = o.target ?? (command === "replay" && !o.rematch ? "headless" : command === "build" && onMac ? "both" : onMac ? "native" : "web")
+  const target = o.target ?? (command === "replay" && !o.rematch ? "headless" : command === "build" && player === "native" ? "both" : player)
   if (!["web", "native", "both"].includes(target) && !(command === "replay" && target === "headless")) throw Error("Invalid --target")
   const seed = o.seed === undefined ? undefined : number(o.seed, "seed", 0)
   if (command === "build") return build(target, o.out)

@@ -5,6 +5,7 @@
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
 #   ./rend dev GAME        play a pixels game while you edit its rules and art
+#   ./rend run GAME        play a pixels game on this computer
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend fork GAME F     replace one recorded input and play on from there
@@ -39,16 +40,16 @@ die() {
 }
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/playtest|help/fork) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/fork) shift; set -- "$1" --help ;;
 esac
 pixels=
 case ${1:-} in
-    playtest|fork) pixels=1 ;;
+    run|playtest|fork) pixels=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || pixels=1 ;;
 esac
 if [ -n "$pixels" ]; then
-    command -v node >/dev/null 2>&1 || die 'Playtests and recordings require Node.js 20 or newer.'
+    command -v node >/dev/null 2>&1 || die 'Pixel games require Node.js 20 or newer.'
     exec node "$root/tools/pixels/cli.mjs" "$@"
 fi
 case ${1:-} in
