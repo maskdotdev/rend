@@ -1,6 +1,7 @@
 // The native Mac host for games that draw their own pixels: display, clock, input and storage. Blood owns
 // the game, its interface and every pixel. The compositor scales one fixed picture. Main thread only.
-// Define REND_QA for the developer build, which adds the hooks in pixel_qa.h.
+// Define REND_QA for the developer build, which adds the hooks in pixel_qa.h, or REND_PREVIEW for ./rend dev,
+// which can replace the game while it runs.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h> // Virtual key constants only.
 #import <IOSurface/IOSurface.h>
@@ -14,6 +15,9 @@
 #include <zlib.h>
 #include "project.h" // Generated from the game's export.json.
 #include "game.h"    // Generated from its Blood exports.
+#ifdef REND_PREVIEW
+#include "pixel_preview.h"
+#endif
 #include "pixel_devices.h"
 #include "pixel_tape.h"
 
@@ -382,6 +386,29 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 #endif
 }
 
+#ifdef REND_PREVIEW
+// Runs after a refresh, so no tick or draw is halfway through.
+static void reload(void) {
+    if (closed) return;
+    const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
+    const PreviewSession session = {
+        .run = run, .history = history, .previous = previous, .output = out, .wall = wall,
+        .art = &art, .art_words = &art_words,
+        .words = WORDS, .history_words = HISTORY, .wall_words = WALL, .pixels = PIXELS,
+        .seed = seed, .profile = recording.profile, .version = recording.version, .access = access,
+    };
+    if (preview_refresh(&session)) {
+        pixel_audio_start(art, art_words);
+        recording.failed = true; // It would mix two sets of rules.
+        dirty = true;
+        last = 0; // Loading does not count as play.
+    } else if (surface_count && preview_asked() && !IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL)) {
+        preview_answer(&session, IOSurfaceGetBaseAddress(surfaces[0]));
+        IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+    }
+}
+#endif
+
 static void set_visible(bool visible) {
     display_link.paused = !visible;
     pixel_audio_set_paused(!visible);
@@ -572,7 +599,12 @@ static void load_profile(void) {
 }
 
 @implementation Host
-- (void)displayRefreshed:(CADisplayLink *)sender { refresh(sender.timestamp, sender.targetTimestamp); }
+- (void)displayRefreshed:(CADisplayLink *)sender {
+    refresh(sender.timestamp, sender.targetTimestamp);
+#ifdef REND_PREVIEW
+    reload();
+#endif
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     (void)note;

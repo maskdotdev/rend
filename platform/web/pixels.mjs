@@ -306,6 +306,7 @@ function restart(profile) {
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
   accept();
+  if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
   capture = new Tape(seed, ask("rend_profile", runAt, WORDS), version);
@@ -321,6 +322,7 @@ function takeOver(home = false) {
 }
 
 function download() {
+  if (@PREVIEW@ && mixed === capture) return window.alert("The game changed during this session. Reopen it to start another recording.");
   if (exhausted) {
     window.alert("This session exceeded the replay limit. Reopen the game to start another recording.");
     return;
@@ -390,6 +392,33 @@ const frame = guard((now) => {
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
 });
+
+// Preview only. The offline player drops these unused functions.
+
+let opened; // what the session began with
+let mixed; // the recording that a reload cut short
+
+function read() {
+  if (!failure.hidden) throw Error("the game has stopped. Refresh the page");
+  const access = persistent ? LIVE : watch ? REPLAY : demo ? DEMO : SEEDED;
+  return { ...opened, access, game, run, output: out, history: new Uint32Array(buffer, historyAt, HISTORY),
+    previous: new Uint32Array(buffer, previousAt, WORDS) };
+}
+
+function install({ game: next, at, size }) {
+  const clock = next.blood_alloc(PACE * 4, 16) >>> 0;
+  if (!clock) throw Error("could not allocate the clock");
+  new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
+  game = next;
+  [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
+    [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
+  session = [runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, outAt, OUTPUTS];
+  look();
+  mixed = capture;
+  exhausted = dirty = true;
+  last = -1; // loading does not count as play
+  if (audio) sounds = sounds.map((_, index) => readSound(index));
+}
 
 // Start and failure
 
@@ -502,6 +531,7 @@ async function start() {
     });
   }
   raf = requestAnimationFrame(frame);
+  if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install }));
 }
 
 start().catch(fail);

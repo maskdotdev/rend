@@ -4,6 +4,7 @@
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
 #   ./rend dev             run the native and web previews with hot reload
+#   ./rend dev GAME        play a pixels game while you edit its rules and art
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend fork GAME F     replace one recorded input and play on from there
@@ -66,6 +67,9 @@ case ${1:-} in
         ;;
     dev|live)
         command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
+        case $1/${2:-} in
+            dev/[a-z]*) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
+        esac
         exec node "$root/tools/preview/cli.mjs" "$@"
         ;;
 esac

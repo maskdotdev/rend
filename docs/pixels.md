@@ -104,3 +104,36 @@ node tests/pixels/quiver.mjs --live
 The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. Pixel projects currently support these two targets. Use `--targets web` on other hosts.
 
 The export check reads the downloads, verifies their receipts, runs the packaged Wasm module and the Mac executable, and compares simulation and draw checkpoints. The live test separately checks actual Mac surfaces, Chromium and WebKit. It needs Playwright and the two browsers installed, with the test windows visible.
+
+## Edit a running game
+
+```sh
+./rend dev quiver --seed 41 --target both
+```
+
+Use `--target web` for just the browser or `--target native` for just the Mac. The command stays open until you press Ctrl-C. Each player starts with the same seed and its own disposable session. For example, change the line that adds 1 to `s[DRAW]` in [Quiver](../examples/quiver/src/quiver.blood) to add 3. The next shot charges three times as fast. Changing `EARTH` in [the view](../examples/quiver/src/view.blood) repaints the ground.
+
+Rend watches the project's files and the engine. Each client tries the new rules and art on a copy of its own world, previous tick and history, checks the profile, draws and runs up to 60 quiet ticks. The terminal prints the revision each player accepted or the reason it kept playing the old one. A compiler error leaves both players alone. A successful swap ends the current recording because one tape cannot describe two sets of rules.
+
+Restart after changing the controls, storage keys, buffer sizes or meaning of any world fields. A successful trial cannot detect every change to a word's meaning. The Mac keeps loaded libraries mapped until exit. Restart to release them. Exported players omit the reload hooks.
+
+```sh
+node tests/pixels/preview.mjs both quiver riftfall
+```
+
+This check needs Chromium through Playwright and a visible Mac window. It edits a scratch copy and checks both the world and samples from the displayed picture. Pass `web` for a browser alone.
+
+## How a player calls Blood
+
+The [generated session](../tools/pixels/session.blood.in) is the only part of the project that exports these calls. A platform build generates its own `game.h`. This sketch omits the pointer and count pair for each slice.
+
+| Call | Work the host requests |
+| --- | --- |
+| `rend_prepare` | Prepare the supplied art and optional backdrop storage. |
+| `rend_open` | Start a session with a seed, profile, rules version and access mode. |
+| `rend_route` | Map a device event using the token from the last presented frame. |
+| `rend_advance` | Consume one tick and return the effects for that tick. |
+| `rend_draw` | Render the current view into a caller-owned surface. |
+| `rend_profile` and `rend_agent` | Read the save value or request a policy's next input. |
+
+The host owns the storage and keeps it alive for the entire call. State, history, previous state and output are distinct slices. Counts are in 32-bit words. The web player refreshes its views when Wasm memory grows. Open, advance, prepare and draw return 1 for success. A refusal stops the operation. Handle effects only after a successful tick, even if the surface is busy. The [Mac host](../platform/native/macos/pixels.m) and [web host](../platform/web/pixels.mjs) deliver those effects without reading game fields.

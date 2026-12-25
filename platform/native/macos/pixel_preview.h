@@ -1,0 +1,204 @@
+// Developer preview only. Moves a running session into a newly built game library. Include after
+// game.h and before the first use of the game, since the entry names become calls through a table.
+// tools/pixels/preview.mjs names the exchange folder in REND_PREVIEW. Main thread only.
+#pragma once
+#include <dlfcn.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+enum {
+    PREVIEW_POLL = 16,   // Refreshes between checks for a revision.
+    PREVIEW_TRIAL = 60,  // Ticks a revision must survive on a copy of the session.
+    PREVIEW_OUTPUT = 16, PREVIEW_SHARED = 8, // Output words, of which the first are public.
+    PREVIEW_RESTART = 128, PREVIEW_WHOLE = 256
+};
+
+#define PREVIEW_ENTRIES(X) X(open) X(advance) X(prepare) X(draw) X(agent) X(route) X(profile)
+
+typedef struct {
+#define X(name) __typeof__(&rend_##name) name;
+    PREVIEW_ENTRIES(X)
+#undef X
+    __typeof__(&game_last_trap_msg) trap;
+} PreviewGame;
+
+static PreviewGame preview_game = {
+#define X(name) .name = rend_##name,
+    PREVIEW_ENTRIES(X)
+#undef X
+    .trap = game_last_trap_msg,
+};
+
+#define rend_open preview_game.open
+#define rend_advance preview_game.advance
+#define rend_prepare preview_game.prepare
+#define rend_draw preview_game.draw
+#define rend_agent preview_game.agent
+#define rend_route preview_game.route
+#define rend_profile preview_game.profile
+
+// The host's own buffers. A reload replaces the art, the wall and the output in place.
+typedef struct {
+    uint32_t *run, *history, *previous, *output, *wall;
+    uint32_t **art, *art_words;
+    uint32_t words, history_words, wall_words, pixels;
+    uint32_t seed, profile, version, access;
+} PreviewSession;
+
+static char preview_error[512];
+
+static bool preview_refuse(const PreviewGame *g, const char *entry) {
+    const char *trap = g->trap();
+    snprintf(preview_error, sizeof preview_error, "rend_%s refused the session%s%s", entry,
+             trap && *trap ? ": " : "", trap ? trap : "");
+    return false;
+}
+
+// Runs the revision on a copy of the live session. On success the copy's wall is ready to show
+// and `output` holds the live public words with this library's own private ones.
+static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t *art, uint32_t art_words,
+                        uint32_t *copy, uint32_t *output, uint32_t *wall) {
+    uint32_t *run = copy, *history = run + s->words, *previous = history + s->history_words;
+    uint32_t *o = previous + s->words, *scratch = o + PREVIEW_OUTPUT, *pixels = scratch + s->wall_words;
+    const size_t word = sizeof(uint32_t);
+    if (g->prepare(art, art_words, wall, s->wall_words) != 1) return preview_refuse(g, "prepare");
+    if (g->open(s->seed, s->profile, s->version, s->access, run, s->words, history, s->history_words,
+                previous, s->words, o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "open");
+    memcpy(o, s->output, PREVIEW_SHARED * word);
+    memcpy(output, o, PREVIEW_OUTPUT * word);
+    memcpy(run, s->run, s->words * word);
+    if (s->history_words) memcpy(history, s->history, s->history_words * word);
+    memcpy(previous, s->previous, s->words * word);
+    if (s->wall_words) memcpy(scratch, wall, s->wall_words * word);
+
+    // The same state must hold the same save, or its layout has moved.
+    if (g->profile(run, s->words) != preview_game.profile(s->run, s->words)) {
+        snprintf(preview_error, sizeof preview_error, "the state layout or the save format changed");
+        return false;
+    }
+    const uint32_t source = s->access > 1 ? s->access - 1 : 0;
+    for (unsigned tick = 0;; tick++) {
+        const bool last = tick == PREVIEW_TRIAL || o[0] & PREVIEW_RESTART;
+        if ((!tick || last) && g->draw(run, s->words, history, s->history_words, previous, s->words, art, art_words,
+                scratch, s->wall_words, PREVIEW_WHOLE, pixels, s->pixels, o, PREVIEW_OUTPUT) != 1)
+            return preview_refuse(g, "draw");
+        if (last) return true;
+        if (g->advance(0, 0, 0, source, run, s->words, history, s->history_words, previous, s->words,
+                       o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "advance");
+    }
+}
+
+static bool preview_open(const char *path, PreviewGame *g) {
+    void *library = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    bool found = library != NULL;
+#define X(name) found = found && (g->name = (__typeof__(g->name))dlsym(library, "rend_" #name));
+    PREVIEW_ENTRIES(X)
+#undef X
+    found = found && (g->trap = (__typeof__(g->trap))dlsym(library, "game_last_trap_msg"));
+    // Libraries stay mapped until exit, because each one registers its own thread cleanup.
+    if (!found) snprintf(preview_error, sizeof preview_error, "%s", dlerror() ?: "the library is incomplete");
+    return found;
+}
+
+static uint32_t *preview_art(const char *path, uint32_t *words) {
+    FILE *file = fopen(path, "rb");
+    long bytes = file && !fseek(file, 0, SEEK_END) ? ftell(file) : -1;
+    uint32_t *art = bytes >= 0 && bytes % 4 == 0 && bytes / 4 <= UINT32_MAX ? malloc((size_t)bytes + 4) : NULL;
+    if (art && (fseek(file, 0, SEEK_SET) || fread(art, 1, (size_t)bytes, file) != (size_t)bytes)) {
+        free(art);
+        art = NULL;
+    }
+    if (file) fclose(file);
+    if (art) *words = (uint32_t)(bytes / 4);
+    else snprintf(preview_error, sizeof preview_error, "could not read the artwork");
+    return art;
+}
+
+static bool preview_load(const PreviewSession *s, const char *base) {
+    static uint32_t *ours, *retired; // Sound may still read the art it started with.
+    char path[PATH_MAX];
+    PreviewGame g = {0};
+    uint32_t art_words = 0, output[PREVIEW_OUTPUT];
+    if (s->access == 1) {
+        snprintf(preview_error, sizeof preview_error, "a preview must not use the player's save");
+        return false;
+    }
+    snprintf(path, sizeof path, "%s.dylib", base);
+    if (!preview_open(path, &g)) return false;
+    snprintf(path, sizeof path, "%s.art", base);
+    uint32_t *art = preview_art(path, &art_words);
+    if (!art) return false;
+
+    const size_t copied = 2 * (size_t)s->words + s->history_words + PREVIEW_OUTPUT + s->wall_words + s->pixels;
+    uint32_t *copy = calloc(copied + s->wall_words + 1, sizeof *copy);
+    uint32_t *wall = copy ? copy + copied : NULL;
+    if (!copy) snprintf(preview_error, sizeof preview_error, "not enough memory for a trial");
+    const bool ready = copy && preview_try(s, &g, art, art_words, copy, output, wall);
+    if (ready) {
+        if (s->wall_words) memcpy(s->wall, wall, s->wall_words * sizeof *wall);
+        memcpy(s->output, output, sizeof output);
+        *s->art = art;
+        *s->art_words = art_words;
+        preview_game = g;
+        free(retired);
+        retired = ours;
+        ours = art;
+    } else {
+        free(art);
+    }
+    free(copy);
+    return ready;
+}
+
+// Call once per display refresh, between ticks. Returns true after a reload. The host then restarts
+// sound from the new art, stops recording and redraws. A refused revision changes nothing.
+static bool preview_refresh(const PreviewSession *s) {
+    static unsigned refreshes;
+    static char seen[65];
+    const char *home = getenv("REND_PREVIEW");
+    if (!home || refreshes++ % PREVIEW_POLL) return false;
+    char path[PATH_MAX], temporary[PATH_MAX], revision[65] = "";
+    snprintf(path, sizeof path, "%s/next", home);
+    FILE *file = fopen(path, "r");
+    if (!file) return false;
+    const bool fresh = fscanf(file, "%64[a-f0-9]", revision) == 1 && strcmp(revision, seen);
+    fclose(file);
+    if (!fresh) return false;
+    memcpy(seen, revision, sizeof seen);
+
+    snprintf(path, sizeof path, "%s/%s", home, revision);
+    const bool loaded = preview_load(s, path);
+    snprintf(temporary, sizeof temporary, "%s/receipt.tmp", home);
+    snprintf(path, sizeof path, "%s/receipt", home);
+    if ((file = fopen(temporary, "w"))) {
+        fprintf(file, "%s\n%s", revision, loaded ? "" : preview_error);
+        if (!fclose(file)) rename(temporary, path);
+    }
+    return loaded;
+}
+
+// A test creates `ask` in the exchange folder to learn what the player sees. The answer, in `state`,
+// is the world followed by the picture on screen.
+static bool preview_asked(void) {
+    const char *home = getenv("REND_PREVIEW");
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/ask", home ?: "");
+    return home && !unlink(path);
+}
+
+static void preview_answer(const PreviewSession *s, const uint32_t *picture) {
+    const char *home = getenv("REND_PREVIEW");
+    char path[PATH_MAX], temporary[PATH_MAX];
+    snprintf(temporary, sizeof temporary, "%s/state.tmp", home);
+    snprintf(path, sizeof path, "%s/state", home);
+    FILE *file = fopen(temporary, "wb");
+    if (!file) return;
+    const bool written = fwrite(s->run, sizeof *s->run, s->words, file) == s->words &&
+                         fwrite(picture, sizeof *picture, s->pixels, file) == s->pixels;
+    if (!fclose(file) && written) rename(temporary, path);
+}
