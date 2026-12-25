@@ -101,7 +101,7 @@ priv fn grand_think(s: [u32], mass: [u32], face: [u32], mut sight: Sight, i: u64
     grand_order(target, swing, vx, vy, phased)
 }
 
-@inline
+@inline(always)
 priv fn grand_hit(mut s: [u32], i: u64, damage: u32) {
     let u = grand_slot(i)
     legion_hit_at(mut s, i, u + 4, u + 8, damage)

@@ -7,8 +7,10 @@ namespace siege
 @inline(always)
 @overflow(wrap)
 priv fn grand_slot(i: u64) -> u64 {
+    // Both the march index and a live target are below GRAND_SIZE. Compute the
+    // block offset once, without a checked triple lookup on every lane.
     let lane = i & 3
-    soldier(i - lane) + lane
+    FIRST_UNIT + (i - lane) * LEGION_STRIDE + lane
 }
 
 @inline(always)
