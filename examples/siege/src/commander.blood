@@ -1,0 +1,35 @@
+namespace siege
+
+// What a game built around the original battle may know without reading its buffer.
+
+pub const BATTLE_WORDS: u64 = STATE_WORDS
+pub const BATTLE_CACHE: u64 = CACHE_WORDS
+
+/// `phase` is 0 fighting, 1 held or 2 breached. `mode` is 0 ready, 1 playing or 2 paused.
+@derive(Copy, Eq)
+pub struct Standing {
+    tick: u32, phase: u32, gate: u32, kills: u32, losses: u32, casts: u32, mode: u32, spell: u32, auto: bool
+}
+
+pub fn standing(s: [u32]) -> Standing {
+    Standing {
+        tick: s[TICK], phase: s[PHASE], gate: s[GATE], kills: s[KILLS], losses: s[LOSSES],
+        casts: s[SESSION_CASTS], mode: s[SESSION_MODE], spell: s[SESSION_SPELL], auto: s[SESSION_AUTO] == 1,
+    }
+}
+
+/// The digest in a version 1 case: every fighter, their strides, then the battle's own header.
+pub fn battle_digest(s: [u32]) -> u64 requires s.len() == STATE_WORDS {
+    let fighters = digest_words(0xcbf29ce484222325, s[FIRST_UNIT..FIRST_UNIT + FIGHTERS.to_u64() * STRIDE])
+    digest_words(digest_words(fighters, s[STRIDE_AT..SESSION_LOG]), s[..SESSION_MODE])
+}
+
+@overflow(wrap)
+priv fn digest_words(seed: u64, words: [u32]) -> u64 {
+    let h = seed
+    for word in words {
+        h = (h ^ word.to_u64()) * 0x100000001b3
+        h ^= h >> 32
+    }
+    h
+}

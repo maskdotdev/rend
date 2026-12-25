@@ -1,0 +1,64 @@
+{
+  "id": "games.rend.emberfall",
+  "title": "Emberfall",
+  "display": "Fractara Siege",
+  "description": "Hold the western gate for one minute. Space begins or pauses, 1 to 3 choose a spell and a click casts it. A lets the commander play, Z rewinds five seconds, period steps, F adds half ticks and R starts over.",
+  "renderer": "pixels",
+  "downloadLimit": 1835008,
+  "width": 1536,
+  "height": 864,
+  "words": 16388,
+  "history": 180224,
+  "keys": 32767,
+  "bindings": {
+    "Digit1": 1,
+    "Numpad1": 1,
+    "KeyQ": 1,
+    "Digit2": 2,
+    "Numpad2": 2,
+    "KeyW": 2,
+    "Digit3": 4,
+    "Numpad3": 4,
+    "KeyE": 4,
+    "Space": 8,
+    "Enter": 8,
+    "NumpadEnter": 8,
+    "KeyP": 8,
+    "KeyR": 16,
+    "Escape": 32,
+    "Period": 64,
+    "NumpadDecimal": 64,
+    "KeyA": 128,
+    "KeyZ": 256,
+    "KeyF": 1024
+  },
+  "controls": {
+    "primary": 512,
+    "blur": 32,
+    "confirm": 8
+  },
+  "art": true,
+  "icon": true,
+  "policies": [
+    "defend",
+    "idle"
+  ],
+  "observations": 1,
+  "metrics": {
+    "tick": "sum",
+    "gate": "sum",
+    "kills": "sum",
+    "losses": "sum",
+    "casts": "sum",
+    "phase": "last",
+    "digestHigh": "last",
+    "digestLow": "last"
+  },
+  "tape": {
+    "extension": "emb",
+    "magic": [
+      "EMB1"
+    ],
+    "profile": 0
+  }
+}

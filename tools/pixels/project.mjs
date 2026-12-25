@@ -8,7 +8,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", ...switches]
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
 export function pixelProject(project, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
@@ -88,9 +88,10 @@ export function pixelProject(project, config, folder) {
   if (!/^[a-z][a-z0-9]{0,7}$/.test(record(tape, "tape").extension ?? "")) fail("needs a tape extension such as tape")
   if (JSON.stringify(tape).length > 2048) fail("has tape settings over 2 KiB")
 
+  const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    audio, save, policies, metrics, tape, observations }
+    audio, save, policies, metrics, tape, observations, downloadLimit }
   tapeFormat(game)
   return game
 }

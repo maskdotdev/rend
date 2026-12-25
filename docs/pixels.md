@@ -130,6 +130,8 @@ Put Blood tests next to the rules in `src/game_tests.blood`. Run `./rend test yo
 
 The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. Pixel projects currently support these two targets. Use `--target web` on other hosts. The check reads all targets for that version.
 
+Each ZIP or HTML file must be smaller than 1,000,000 bytes by default. A project can set its own byte budget with `downloadLimit` in `export.json`. [Emberfall](../examples/emberfall/export.json) uses 1,835,008 bytes (1.75 MiB) to include the battlefield and sprites.
+
 The export check reads the downloads, verifies their receipts, runs the packaged Wasm module and the Mac executable, and compares simulation and draw checkpoints. The live test separately checks actual Mac surfaces, Chromium and WebKit. It needs Playwright and the two browsers installed, with the test windows visible.
 
 ## Compare the players

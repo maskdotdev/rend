@@ -174,6 +174,15 @@ async function commands({ wasm }, { trials, workerFiles }) {
   await rend("export", "comet", "--version", 1, "--targets", "web")
   await rend("export", "check", "comet", "--version", 1, "--runs", 10)
 
+  const config = "examples/comet/export.json", source = readFileSync(join(dir, config), "utf8")
+  assert.equal(project.downloadLimit, 1_000_000)
+  try {
+    put(config, JSON.stringify({ ...JSON.parse(source), downloadLimit: -1 }))
+    assert.throws(() => readProject("comet"), /download limit/)
+    put(config, JSON.stringify({ ...JSON.parse(source), downloadLimit: 100 }))
+    await assert.rejects(rend("export", "check", "comet", "--version", 1, "--runs", 1), /under 100/)
+  } finally { put(config, source) }
+
   // None of these is part of the game, so both builds keep their names.
   const builds = async () => [await wasm(project, true), await trials(project)]
   const count = () => readdirSync(join(dir, ".rend/pixels/comet/web")).length

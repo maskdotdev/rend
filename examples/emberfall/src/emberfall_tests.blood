@@ -1,0 +1,279 @@
+namespace emberfall
+
+// Seed 1234 is the one every original case and guide uses. The digests come from those cases.
+priv const SEED: u32 = 1234
+priv const DURATION: u32 = 3600
+
+/// (tick, spell, x, y) of examples/siege/cases/perfect.json.
+priv const PERFECT: [(u32, u32, u32, u32); 26] = [
+    (0, 3, 964, 544), (15, 2, 932, 576), (90, 1, 676, 288), (315, 2, 900, 352), (570, 1, 516, 288),
+    (600, 3, 932, 576), (615, 2, 932, 544), (915, 2, 932, 256), (1050, 1, 580, 288),
+    (1200, 3, 996, 576), (1215, 2, 996, 512), (1515, 2, 1188, 608), (1530, 1, 612, 288),
+    (1800, 3, 520, 640), (1815, 2, 964, 384), (2010, 1, 544, 333), (2115, 2, 932, 608),
+    (2415, 2, 932, 256), (2490, 1, 708, 352), (2715, 2, 932, 512), (2775, 3, 385, 575),
+    (2970, 1, 676, 288), (3015, 2, 1060, 256), (3315, 2, 996, 480), (3375, 3, 950, 250),
+    (3450, 1, 676, 288),
+]
+
+priv fn blank(size: u64, fill: u32 = 0) -> Vec<u32> {
+    let v = Vec.with_capacity<u32>(size)
+    for _ in 0..size { v.push(fill) }
+    v
+}
+
+priv fn fresh() -> Vec<u32> {
+    let s = blank(WORDS, 0xdeadbeef)
+    assert reset(SEED, start_profile(IDLE), mut s) == 1
+    s
+}
+
+priv fn send(mut s: [u32], keys: u32, x: u32 = 0, y: u32 = 0) { assert tick(keys, x, y, mut s) == 1 }
+
+/// Presses and releases without passing a tick.
+priv fn press(mut s: [u32], keys: u32, x: u32 = 0, y: u32 = 0) {
+    send(mut s, keys | HOLD, x, y)
+    send(mut s, HOLD, x, y)
+}
+
+priv fn wait(mut s: [u32], ticks: u32) { for _ in 0..ticks { send(mut s, 0) } }
+
+priv fn playing(ticks: u32) -> Vec<u32> {
+    let s = fresh()
+    press(mut s, GO)
+    wait(mut s, ticks)
+    s
+}
+
+/// tick, gate, kills, losses, casts, phase and the digest, checked against `observe`.
+priv fn reached(s: [u32], fields: [u32; 6], digest: u64) -> bool {
+    let seen: [u32; 8] = [0; 8]
+    observe(1, s, mut seen) == 8 && seen[..6] == fields[..] && outcome(s) == fields[5]
+        && (seen[6].to_u64() << 32 | seen[7].to_u64()) == digest
+}
+
+/// Follows a policy as a batch does and as a window does. Returns the inputs it took.
+priv fn follow(policy: u32, mut s: [u32]) -> u32 {
+    let h = blank(siege.BATTLE_CACHE, 7)
+    assert open_history(1, mut h) == 1
+    let window = s.to_vec()
+    for t in 0..DURATION {
+        if outcome(s) != 0 { return t }
+        let keys = agent(s, policy)
+        assert tick(keys, 0, 0, mut s) == 1 && live(keys, 0, 0, 0, mut window, mut h) == rend.pixels.ADVANCED
+        assert t % 60 != 0 || s == window[..]
+    }
+    assert s == window[..]
+    DURATION
+}
+
+@tag("campaign")
+test "the commander holds the gate exactly as in the original case" {
+    let s = fresh()
+    assert follow(DEFEND, mut s) == 3600
+    assert reached(s, [3600, 936, 1486, 434, 26, 1], 0x0957f38c6a746fb5)
+}
+
+@tag("campaign")
+test "without orders the gate falls exactly as in the original case" {
+    let s = fresh()
+    assert follow(IDLE, mut s) == 3107
+    assert reached(s, [3107, 0, 850, 632, 0, 2], 0xa93c9db465cc419b)
+}
+
+@tag("campaign")
+test "scripted casts repeat the flawless defense" {
+    let s = fresh()
+    let next: u64 = 0
+    for t in 0..DURATION {
+        let keys = if t == 0 { GO } else { 0 }
+        if next < 26 && PERFECT[next].0 == t {
+            let (_, spell, x, y) = PERFECT[next]
+            send(mut s, keys | CAST_RALLY << (spell - 1), x, y)
+            next += 1
+        } else { send(mut s, keys) }
+    }
+    assert reached(s, [3600, 1000, 1544, 479, 26, 1], 0xed76fce5cbc3b4f5)
+}
+
+test "held inputs stack scripted casts on one tick at any point" {
+    let s = fresh()
+    send(mut s, GO | HOLD | CAST_FROST, 1535, 0)
+    send(mut s, HOLD | CAST_RALLY, 30, 800)
+    assert standing(s).tick == 0 && standing(s).casts == 2
+    send(mut s, CAST_FIRE, 1300, 780)
+    wait(mut s, 39)
+    let battle = blank(BATTLE)
+    assert siege.reset(SEED, mut battle) == 1
+    for cast in [(3u32, 1535u32, 0u32), (1, 30, 800), (2, 1300, 780)] {
+        assert siege.play(0, cast.0, cast.1, cast.2, mut battle) == 1
+    }
+    assert siege.play(40, 0, 0, 0, mut battle) == 1
+    assert s[..BATTLE] == battle[..]
+    // A cast that is not ready changes nothing, as for a click.
+    send(mut s, HOLD | CAST_FIRE, 800, 400)
+    assert s[..BATTLE] == battle[..]
+}
+
+test "every key does what the original did, once for each press" {
+    let s = fresh()
+    let battle = blank(BATTLE)
+    assert siege.reset(SEED, mut battle) == 1
+    let script = [(GO, 4u32), (FROST, 3), (AUTO, 8), (AUTO, 8), (RALLY, 1), (PAUSE, 6), (PAUSE, 6), (STEP, 7),
+        (GO, 4), (FIRE, 2), (GO, 4), (AUTO, 8), (GO, 4), (REWIND, 9), (STEP, 7), (RESET, 5), (AUTO, 8)]
+    for (key, kind) in script {
+        for _ in 0..25u32 {
+            let first = (s[HELD] & key) == 0
+            send(mut s, key)
+            if first { assert siege.input(kind, 0, 0, mut battle) != 0 }
+            if siege.standing(battle).mode == PLAYING { assert siege.play(1, 0, 0, 0, mut battle) == 1 }
+            assert s[..BATTLE] == battle[..]
+        }
+        send(mut s, HOLD)
+    }
+}
+
+test "a click reaches the original buttons and takes over from the commander" {
+    let s = fresh()
+    press(mut s, CLICK, 1300, 800)
+    assert standing(s).auto && standing(s).mode == PLAYING
+    wait(mut s, 10)
+    assert standing(s).casts == 1
+    // The spell pressed with the click is the one it casts. The commander has only used frost.
+    press(mut s, RALLY | CLICK, 600, 420)
+    let now = standing(s)
+    assert !now.auto && now.spell == 1 && now.casts == 2
+    press(mut s, CLICK, 700, 780)
+    assert standing(s).spell == 2
+    press(mut s, CLICK, 1480, 50)
+    assert standing(s).mode == PAUSED
+    wait(mut s, 5)
+    assert standing(s).tick == 10
+}
+
+test "losing focus pauses only a running battle and a held click casts once" {
+    let s = fresh()
+    press(mut s, PAUSE)
+    assert standing(s).mode == READY && describe(s).home && !describe(s).action
+    press(mut s, GO)
+    assert describe(s).action
+    for _ in 0..320u32 { send(mut s, CLICK, 900, 420) }
+    assert standing(s).casts == 1 && standing(s).tick == 320
+    press(mut s, PAUSE)
+    press(mut s, PAUSE)
+    assert standing(s).mode == PAUSED && !describe(s).action
+}
+
+priv fn both(mut s: [u32], mut window: [u32], mut h: [u32], keys: u32, x: u32 = 0, y: u32 = 0) {
+    send(mut s, keys, x, y)
+    assert live(keys, x, y, 1, mut window, mut h) == rend.pixels.ADVANCED && window == s
+}
+
+@tag("campaign")
+test "a rewind is the same with checkpoints and a new branch leaves them behind" {
+    let h = blank(siege.BATTLE_CACHE)
+    let s = fresh()
+    let window = s.clone()
+    both(mut s, mut window, mut h, AUTO)
+    for _ in 0..700u32 { both(mut s, mut window, mut h, 0) }
+    both(mut s, mut window, mut h, REWIND)
+    assert standing(s).tick == 401 && standing(s).mode == PAUSED
+    both(mut s, mut window, mut h, GO | CAST_FIRE, 640, 300)
+    for _ in 0..300u32 { both(mut s, mut window, mut h, 0) }
+    both(mut s, mut window, mut h, REWIND)
+    assert standing(s).tick == 402
+}
+
+test "the policies press nothing twice and adopt a battle in any mode" {
+    let s = fresh()
+    assert agent(s, DEFEND) == AUTO && agent(s, IDLE) == GO && agent(s, IDLE + 1) == 0
+    send(mut s, AUTO)
+    assert agent(s, DEFEND) == 0 && agent(s, IDLE) == 0
+    send(mut s, 0)
+    assert agent(s, IDLE) == AUTO
+    press(mut s, PAUSE)
+    assert agent(s, DEFEND) == GO && agent(s, IDLE) == GO | AUTO
+}
+
+test "bad input is refused without changing the battle" {
+    let s = playing(30)
+    let before = s.clone()
+    for bad in [(KEYS + 1, 0u32, 0u32), (0xffffffff, 0, 0), (0, WIDTH, 0), (CLICK, 0, HEIGHT)] {
+        assert tick(bad.0, bad.1, bad.2, mut s) == 0
+    }
+    assert reset(1, 1, mut s) == 0 && reset(1, 0, mut s[1..]) == 0 && tick(0, 0, 0, mut s[1..]) == 0
+    let seen: [u32; 7] = [7; 7]
+    assert observe(1, s, mut seen) == 0 && observe(2, s, mut seen) == 0 && seen[0] == 7
+    assert open_history(1, mut s) == 0
+    assert s == before
+}
+
+// ---- Pictures ----
+
+/// The smallest pack the siege accepts. The ground is dark, the panels are clear and each sprite is a bar.
+priv fn field() -> Vec<u32> {
+    let colors: u64 = 10
+    let sprites = colors + 96 * 54 * 12
+    let palette = sprites + 132 * 32
+    let stamps = palette + 1 + 96 * 54 * 32
+    let rows = stamps + 132 * 32
+    let runs = rows + 1025
+    let art = blank(runs + 1024)
+    art[0] = 0x35444c46
+    art[1] = (runs + 1024).to_u32()
+    art[2] = palette.to_u32()
+    art[3] = 1
+    art[colors] = 8
+    for i in 0..132 * 32u64 {
+        art[sprites + i] = 0xff4060ff
+        art[stamps + i] = (1 << 5) + 16
+    }
+    for i in 0..1024u64 {
+        art[rows + i + 1] = 2
+        art[runs + i] = 0xf800 + WIDTH - 1
+    }
+    art
+}
+
+priv fn whole(s: [u32], art: [u32], mode: u32, x: u32, y: u32) -> Vec<u32> {
+    let pixels = blank((WIDTH * HEIGHT).to_u64())
+    assert siege.draw(s[..BATTLE], art, mode, 2, x, y, mut pixels) == 1
+    pixels
+}
+
+test "half ticks show the pose between two ticks and leave the battle alone" {
+    let art = field()
+    let raw = art.clone()
+    assert prepare(mut art) == 1 && art != raw && prepare(mut art) == 0
+    let shown = blank((WIDTH * HEIGHT).to_u64())
+    let s = playing(200)
+    let prev = s.clone()
+    send(mut s, 0, 900, 420)
+    // Until F is pressed every picture is the newest tick.
+    for alpha in [0u32, 128, 256] {
+        assert paint(s, prev, alpha, art, [], mut shown) == 1
+        assert shown == whole(s, art, PLAYING, 900, 420)
+    }
+    assert describe(s).clock == 0
+
+    prev = s.clone()
+    send(mut s, SMOOTH, 900, 420)
+    assert describe(s).clock == 202
+    let before = s.clone()
+    for (alpha, from) in [(0u32, prev.clone()), (256, s.clone())] {
+        assert paint(s, prev, alpha, art, [], mut shown) == 1
+        assert shown == whole(from, art, PLAYING, 900, 420)
+    }
+    let half = blank(shown.len())
+    assert siege.between(prev[..BATTLE], art, 900, 420, mut half) == 1
+    assert paint(s, prev, 128, art, [], mut shown) == 1
+    assert shown == half && s == before
+    assert half != whole(s, art, PLAYING, 900, 420) && half != whole(prev, art, PLAYING, 900, 420)
+
+    // A rewind has no halfway pose.
+    prev = s.clone()
+    send(mut s, REWIND)
+    assert paint(s, prev, 128, art, [], mut shown) == 1
+    assert shown == whole(s, art, PAUSED, 0, 0)
+    assert paint(s, prev, 257, art, [], mut shown) == 0 && paint(s, prev, 0, raw, [], mut shown) == 0
+    assert paint(s, prev, 0, art, [], mut shown[1..]) == 0
+}

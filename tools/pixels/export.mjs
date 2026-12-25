@@ -10,7 +10,6 @@ import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
 
-const DOWNLOAD_LIMIT = 1_000_000 // bytes, for each finished page or ZIP
 const MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
 const TICKS = 1200, MARK = 240, HOLD = 8 // a mark hashes the whole state, and a random input lasts HOLD ticks
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
@@ -132,7 +131,7 @@ export function inspect(project, { target, arch, version, artifact, sha256: expe
   try {
     need(arch === (target === "web" ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
     const parts = target === "web" ? inspectPage(project, version, data) : inspectApp(project, version, data, artifact, dir, run)
-    need(data.length < DOWNLOAD_LIMIT, `the download has ${data.length} bytes and must stay under ${DOWNLOAD_LIMIT}`)
+    need(data.length < project.downloadLimit, `the download has ${data.length} bytes and must stay under ${project.downloadLimit}`)
     return use({ ...parts, dir, sizes: { sha256: hash, downloadBytes: data.length, ...parts.sizes } })
   } catch (error) {
     throw Error(`${artifact}: ${error.message}`, { cause: error })
