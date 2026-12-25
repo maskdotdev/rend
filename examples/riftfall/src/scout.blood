@@ -6,6 +6,8 @@ namespace riftfall
 // still, by whether every telegraphed impact can still be walked out of, then by how well the move
 // keeps the closest foe at sword range. A dodge is weighed only when walking is too slow or a dash pays.
 // The duelist adds a second pass, which sorts impacts into those to dodge late and those to leave.
+//
+// The nine places a full stride can end are worked out once per tick and shared by every score.
 
 priv const SCOUT_WAIT: u32 = 0
 priv const SCOUT_STEADY: u32 = 1
@@ -146,11 +148,14 @@ priv fn scout_boon(s: [u32], id: u32, policy: u32) -> u32 {
 
 priv fn scout_fight(s: [u32], policy: u32) -> u32 {
     let style = scout_style(s, policy)
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
     let cost: [i32; 9] = [0; 9]
     // The first impact each move cannot walk clear of, in ticks. Zero if there is none.
     let impact: [u32; 9] = [0; 9]
-    let view = scout_look(s, style, mut cost, mut impact)
-    scout_weigh(s, style, view, mut cost)
+    let view = scout_look(s, style, xs, ys, mut cost, mut impact)
+    scout_weigh(s, style, view, xs, ys, mut cost)
     let dir = scout_least(cost)
     let doom = impact[dir]
 
@@ -182,12 +187,15 @@ priv fn scout_style(s: [u32], policy: u32) -> ScoutStyle {
 
 priv fn scout_duel(s: [u32]) -> u32 {
     let style = scout_stance(s)
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
     let cost: [i32; 9] = [0; 9]
     let impact: [u32; 9] = [0; 9]
-    let view = scout_look(s, style, mut cost, mut impact)
-    let mark = scout_lure(s, style.slack, mut cost, mut impact)
-    scout_weigh(s, style, view, mut cost)
-    scout_footing(s, mark, mut cost)
+    let view = scout_look(s, style, xs, ys, mut cost, mut impact)
+    let mark = scout_lure(s, style.slack, xs, ys, mut cost, mut impact)
+    scout_weigh(s, style, view, xs, ys, mut cost)
+    scout_footing(s, mark, xs, ys, mut cost)
     let dir = scout_least(cost)
     let doom = impact[dir]
     let wind = if mark != 0 { s[mark + WIND] } else { 0 }
@@ -225,14 +233,14 @@ priv fn scout_stance(s: [u32]) -> ScoutStyle {
 
 /// The foe whose mark covers the hero and lands first among those the next dodge can answer, or 0.
 /// Impacts that land before that dodge is ready add to the cost of every move they threaten.
-priv fn scout_lure(s: [u32], slack: u32, mut cost: [i32], mut impact: [u32]) -> u64 {
+priv fn scout_lure(s: [u32], slack: u32, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) -> u64 {
     let best: u64 = 0
     for i in 0..std.num.min(s[LIMIT], CAP) {
         let u = foe(i)
         let wind = s[u + WIND]
         if wind == 0 || s[u + LIFE] == 0 || wind < s[IFRAME] { continue }
         if wind < s[DASH_CD] {
-            scout_threat(s, u, slack, mut cost, mut impact)
+            scout_threat(s, u, slack, xs, ys, mut cost, mut impact)
             continue
         }
         if best != 0 && wind >= s[best + WIND] { continue }
@@ -243,14 +251,19 @@ priv fn scout_lure(s: [u32], slack: u32, mut cost: [i32], mut impact: [u32]) -> 
 }
 
 /// Charges for stepping out of the chosen mark, and for omens that burst before the dodge is ready.
-priv fn scout_footing(s: [u32], mark: u64, mut cost: [i32]) {
+priv fn scout_footing(s: [u32], mark: u64, xs: [u32], ys: [u32], mut cost: [i32]) {
     let soon = std.num.min(s[DASH_CD], SCOUT_FORESIGHT)
+    let fire = fire_soon(s, soon)
+    if !fire && mark == 0 { return }
     let edge = if mark != 0 { scout_less(danger(s, mark), SCOUT_FOOTHOLD) } else { 0 }
     for dir in 0..SCOUT_MOVES {
-        let (x, y) = scout_spot(s, dir, SCOUT_STRIDE)
-        let (far_x, far_y) = scout_spot(s, dir, SCOUT_STRETCH)
-        if flaming(s, x, y, soon) { cost[dir] += 500 }
-        if flaming(s, far_x, far_y, soon) { cost[dir] += 200 }
+        let x = xs[dir]
+        let y = ys[dir]
+        if fire {
+            let (far_x, far_y) = scout_spot(s, dir, SCOUT_STRETCH)
+            if flaming(s, x, y, soon) { cost[dir] += 500 }
+            if flaming(s, far_x, far_y, soon) { cost[dir] += 200 }
+        }
         if mark != 0 && metric(x, y, s[mark + AX], s[mark + AY]) > edge * edge { cost[dir] += 300 }
     }
 }
@@ -274,10 +287,11 @@ priv fn scout_vault(s: [u32], style: ScoutStyle, view: ScoutView) -> u64 {
 }
 
 /// The one pass over all foes. Impacts add to the cost of every move they threaten.
-priv fn scout_look(s: [u32], style: ScoutStyle, mut cost: [i32], mut impact: [u32]) -> ScoutView {
+priv fn scout_look(s: [u32], style: ScoutStyle, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) -> ScoutView {
     let hx = s[HX]
     let hy = s[HY]
     let blade = reach(s)
+    let blade_square = blade * blade
     let closest = SCOUT_UNSEEN
     let target_x = SCOUT_MIDDLE_X
     let target_y = SCOUT_MIDDLE_Y
@@ -301,12 +315,12 @@ priv fn scout_look(s: [u32], style: ScoutStyle, mut cost: [i32], mut impact: [u3
             near += 1
             if s[u + KIND] == 3 { lord = true }
         }
-        if square <= blade * blade {
+        if square <= blade_square {
             pack += 1
             pull_x += x.to_i32() - hx.to_i32()
             pull_y += y.to_i32() - hy.to_i32()
         }
-        if !style.rush && s[u + WIND] > 0 { scout_threat(s, u, style.slack, mut cost, mut impact) }
+        if !style.rush && s[u + WIND] > 0 { scout_threat(s, u, style.slack, xs, ys, mut cost, mut impact) }
     }
     let share = std.num.max(pack, 1).to_i32()
     ScoutView {
@@ -323,39 +337,51 @@ priv fn scout_look(s: [u32], style: ScoutStyle, mut cost: [i32], mut impact: [u3
 }
 
 /// Charges each move for ending up too deep in this impact to walk out before it lands.
-priv fn scout_threat(s: [u32], u: u64, slack: u32, mut cost: [i32], mut impact: [u32]) {
+/// `xs` and `ys` hold the ends of a full stride.
+priv fn scout_threat(s: [u32], u: u64, slack: u32, xs: [u32], ys: [u32], mut cost: [i32], mut impact: [u32]) {
     let wind = s[u + WIND]
     if wind + 1 < s[IFRAME] { return }
-    let ax = s[u + AX]
-    let ay = s[u + AY]
-    let edge = danger(s, u) + SCOUT_MARGIN
-    let span = edge + SCOUT_STRIDE + 2 // diagonal strides round up
-    if metric(s[HX], s[HY], ax, ay) >= span * span { return }
-
     let ticks = std.num.min(wind, SCOUT_LOOK)
     let left = wind - ticks
-    let hurried = scout_less(left, slack) * SCOUT_SPEED
+    // Whoever ends a move outside this core still walks out with ticks to spare.
+    let core = scout_less(danger(s, u) + SCOUT_MARGIN, scout_less(left, slack) * SCOUT_SPEED)
+    if core == 0 { return }
+    let ax = s[u + AX]
+    let ay = s[u + AY]
+    let stride = ticks * SCOUT_SPEED
+    let span = core + stride + 2 // diagonal strides round up
+    if metric(s[HX], s[HY], ax, ay) >= span * span { return }
+
+    // Deeper into the core than this, even the spare ticks are not enough.
+    let spare = std.num.min(left, slack) * SCOUT_SPEED
     for dir in 0..SCOUT_MOVES {
-        let (x, y) = scout_spot(s, dir, ticks * SCOUT_SPEED)
+        let x = xs[dir]
+        let y = ys[dir]
+        if ticks < SCOUT_LOOK {
+            let (short_x, short_y) = scout_spot(s, dir, stride)
+            x = short_x
+            y = short_y
+        }
         let square = metric(x, y, ax, ay)
-        if square >= edge * edge { continue }
-        let depth = edge - scout_root(square)
-        let late = scout_less(depth, hurried)
-        if late > 0 { cost[dir] += 400 + late.to_i32() * 40 }
-        if depth > left * SCOUT_SPEED && (impact[dir] == 0 || wind < impact[dir]) { impact[dir] = wind }
+        if square >= core * core { continue }
+        let late = core - scout_root(square)
+        cost[dir] += 400 + late.to_i32() * 40
+        if late > spare && (impact[dir] == 0 || wind < impact[dir]) { impact[dir] = wind }
     }
 }
 
 /// Adds what matters once the impacts are handled: sword range, open floor and crowds.
-priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, mut cost: [i32]) {
-    let crowded = view.pack >= SCOUT_PACK
-    let weight = std.num.min(view.pack, 12).to_i32() * style.shy
+priv fn scout_weigh(s: [u32], style: ScoutStyle, view: ScoutView, xs: [u32], ys: [u32], mut cost: [i32]) {
+    let crowd = if view.pack >= SCOUT_PACK { std.num.min(view.pack, 12).to_i32() * style.shy } else { 0i32 }
+    // Most ticks have no omen about to burst anywhere, so no place needs a closer look.
+    let fire = !style.rush && s[ARENA] >= 2 && s[BREACH] == 0 && fire_soon(s, 18)
     for dir in 0..SCOUT_MOVES {
-        let (x, y) = scout_spot(s, dir, SCOUT_STRIDE)
+        let x = xs[dir]
+        let y = ys[dir]
         // Range outweighs walls, so a foe in a corner is still reached.
         cost[dir] += (scout_misfit(style, view, x, y) * 2 + scout_cramped(x, y)).to_i32()
-        if !style.rush && s[ARENA] >= 2 && s[BREACH] == 0 && flaming(s, x, y, 18) { cost[dir] += 900 }
-        if crowded { cost[dir] += scout_toward(view, dir) * weight / 96 }
+        if fire && flaming(s, x, y, 18) { cost[dir] += 900 }
+        if crowd != 0 { cost[dir] += scout_toward(view, dir) * crowd / 96 }
     }
 }
 
@@ -380,33 +406,35 @@ priv fn scout_dodge(s: [u32], style: ScoutStyle, view: ScoutView, doom: u32) -> 
 priv fn scout_landings(s: [u32], style: ScoutStyle, view: ScoutView, through: bool, mut cost: [i32], mut harm: [u32]) {
     let xs: [u32; 9] = [0; 9]
     let ys: [u32; 9] = [0; 9]
+    scout_spots(s, SCOUT_LEAP, mut xs, mut ys)
     for dir in 0..SCOUT_STAY {
-        let (x, y) = scout_spot(s, dir, SCOUT_LEAP)
-        xs[dir] = x
-        ys[dir] = y
+        let x = xs[dir]
+        let y = ys[dir]
         // A wall that cuts the dodge short wastes it.
         let travelled = scout_root(metric(s[HX], s[HY], x, y))
         let wasted = scout_less(SCOUT_LEAP, travelled) * 2
         cost[dir] = (wasted + scout_misfit(style, view, x, y) + scout_cramped(x, y)).to_i32()
         if through { cost[dir] -= scout_toward(view, dir) / 4 }
     }
+    let far = SCOUT_LEAP + SCOUT_ELBOW + 8 // diagonal dodges run a little longer
     for i in 0..std.num.min(s[LIMIT], CAP) {
         let u = foe(i)
         if s[u + LIFE] == 0 { continue }
+        let ex = s[u + EX]
+        let ey = s[u + EY]
         let wind = s[u + WIND]
-        let landing = wind > SCOUT_COVER
-        let edge = if landing { danger(s, u) + SCOUT_MARGIN } else { 0 }
-        let walk = scout_less(wind, SCOUT_LEAP_TICKS) * SCOUT_SPEED
+        let edge = if wind > SCOUT_COVER { danger(s, u) + SCOUT_MARGIN } else { 0 }
+        // Landings outside this core can still walk out in time.
+        let core = scout_less(edge, scout_less(wind, SCOUT_LEAP_TICKS) * SCOUT_SPEED)
+        if core == 0 && metric(xs[SCOUT_STAY], ys[SCOUT_STAY], ex, ey) >= far * far { continue }
         for dir in 0..SCOUT_STAY {
-            if metric(xs[dir], ys[dir], s[u + EX], s[u + EY]) < SCOUT_ELBOW * SCOUT_ELBOW { cost[dir] += 8 }
-            if !landing { continue }
+            if metric(xs[dir], ys[dir], ex, ey) < SCOUT_ELBOW * SCOUT_ELBOW { cost[dir] += 8 }
+            if core == 0 { continue }
             let square = metric(xs[dir], ys[dir], s[u + AX], s[u + AY])
-            if square >= edge * edge { continue }
-            let late = scout_less(edge - scout_root(square), walk)
-            if late > 0 {
-                harm[dir] += 1
-                cost[dir] += 200 + late.to_i32() * 10
-            }
+            if square >= core * core { continue }
+            let late = core - scout_root(square)
+            harm[dir] += 1
+            cost[dir] += 200 + late.to_i32() * 10
         }
     }
 }
@@ -433,6 +461,15 @@ priv fn scout_spot(s: [u32], dir: u64, pixels: u32) -> (u32, u32) {
     let x = clamp_x(s[HX].to_i32() + SCOUT_UNIT_X[dir] * length / 8)
     let y = clamp_y(s[HY].to_i32() + SCOUT_UNIT_Y[dir] * length / 8)
     (x, y)
+}
+
+/// Fills in where each of the nine moves ends.
+priv fn scout_spots(s: [u32], pixels: u32, mut xs: [u32], mut ys: [u32]) {
+    for dir in 0..SCOUT_MOVES {
+        let (x, y) = scout_spot(s, dir, pixels)
+        xs[dir] = x
+        ys[dir] = y
+    }
 }
 
 /// How far a place is from the preferred range. An empty room is awaited in the middle.

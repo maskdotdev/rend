@@ -15,3 +15,45 @@ test "scout distances round down on either side of perfect squares" {
         root_fits(tape.draw<u32>())
     }
 }
+
+// Reference each destination individually, even when the optimized path
+// discards an entire warning because it is too far away or too early.
+priv fn compare_warning(seed: u32) -> bool {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(seed, 0, mut s) == 1
+    s[HX] = clamp_x(60 + toss(mut s, 840).to_i32())
+    s[HY] = clamp_y(44 + toss(mut s, 410).to_i32())
+    let u = foe(0)
+    s[u + KIND] = toss(mut s, 4)
+    let ax = clamp_x(s[HX].to_i32() + toss(mut s, 241).to_i32() - 120)
+    let ay = clamp_y(s[HY].to_i32() + toss(mut s, 241).to_i32() - 120)
+    let wind = 1 + toss(mut s, 45)
+    let slack = toss(mut s, 12)
+    s[u + AX] = ax
+    s[u + AY] = ay
+    s[u + WIND] = wind
+    let xs: [u32; 9] = [0; 9]
+    let ys: [u32; 9] = [0; 9]
+    let cost: [i32; 9] = [0; 9]
+    let impact: [u32; 9] = [0; 9]
+    scout_spots(s, SCOUT_STRIDE, mut xs, mut ys)
+    scout_threat(s, u, slack, xs, ys, mut cost, mut impact)
+    let ticks = std.num.min(wind, SCOUT_LOOK)
+    let left = wind - ticks
+    let edge = danger(s, u) + SCOUT_MARGIN
+    for dir in 0..SCOUT_MOVES {
+        let (x, y) = scout_spot(s, dir, ticks * SCOUT_SPEED)
+        let depth = scout_less(edge, std.u32.isqrt(metric(x, y, ax, ay)))
+        let late = scout_less(depth, scout_less(left, slack) * SCOUT_SPEED)
+        let penalty: i32 = if late > 0 { 400 + late.to_i32() * 40 } else { 0 }
+        let hit: u32 = if depth > left * SCOUT_SPEED { wind } else { 0 }
+        if cost[dir] != penalty || impact[dir] != hit { return false }
+    }
+    true
+}
+
+test "pruning distant warnings preserves every destination score and predicted impact" {
+    verify.property(seed: 5159, trials: 256) { mut tape =>
+        compare_warning(tape.draw<u32>())
+    }
+}

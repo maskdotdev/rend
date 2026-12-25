@@ -80,6 +80,15 @@ fn quiet_omens(mut s: [u32]) {
     for at in OMEN_BASE..OMEN_END { s[at] = 0 }
 }
 
+/// Skip scoring all nine destinations when no mark can detonate.
+fn fire_soon(s: [u32], within: u32) -> bool {
+    for n in 0..OMEN_SLOTS {
+        let fuse = s[omen_slot(n) + OMEN_FUSE]
+        if fuse > 0 && fuse <= within { return true }
+    }
+    false
+}
+
 /// Whether a mark covering x/y bursts within that many ticks.
 fn flaming(s: [u32], x: u32, y: u32, within: u32) -> bool {
     for n in 0..OMEN_SLOTS {
