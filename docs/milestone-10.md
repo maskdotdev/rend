@@ -54,7 +54,9 @@ Two small [recordings](../tests/riftfall/cases/README.md) make this easy to try.
 
 ## Build and share
 
-The launcher installs the pinned Blood compiler. Headless play needs Node.js and a native C compiler. Verification and recordings also use the Wasm build, which requires Clang and `wasm-ld`. The artwork build uses npm, the pinned canvas and fonts in [examples/fractara](../examples/fractara/package.json), FFmpeg and twelve source effects under `$FRACTARA_ROOT/assets/runtime-source/sfx`. The default is `~/code/games/fractara`. See [the cue list](../examples/riftfall/art.mjs). Web packaging uses Bun. The native player needs Apple silicon, macOS 15 or newer, and Xcode command line tools. The Fractara checkout is read only. Neither exported player needs the build tools or source checkout.
+The launcher installs the pinned Blood compiler. Headless play needs Node.js and a native C compiler. Verification and recordings also use the Wasm build, which requires Clang and `wasm-ld`. The artwork build uses npm and the [locked canvas and font packages](../examples/fractara/package.json). Web packaging uses Bun. The native player needs Apple silicon, macOS 15 or newer, and Xcode command line tools. All of Riftfall's game assets are in this repository.
+
+The [twelve sound effects](../examples/riftfall/assets/audio) are edited game clips. To replace one, keep its name and export a plain, uncompressed 16-bit mono WAV at 22,050 Hz, at most two seconds long, with a 44-byte header. [The packer](../examples/riftfall/art.mjs) checks every header and measures the error before compressing a clip. The pickup and denial sounds come from Kenney's [Interface Sounds](https://kenney.nl/assets/interface-sounds) and the first victory cue from [Music Jingles](https://kenney.nl/assets/music-jingles), both CC0. The other nine are custom effects from Fractara.
 
 ```sh
 ./rend riftfall build --target both --out .rend/riftfall-export

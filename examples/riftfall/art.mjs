@@ -1,10 +1,8 @@
-// Only this build tool needs a canvas library, fonts or the original SFX.
+// Only this build tool needs a canvas library, fonts or the WAV sources.
 // The installed player reads one contiguous block with word-addressed offsets.
 import { createRequire } from "node:module"
-import { execFileSync } from "node:child_process"
 import { readFileSync } from "node:fs"
-import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { deflateSync, inflateSync } from "node:zlib"
 import { packPlate } from "../../tools/lib/plates.mjs"
 import { decodeCue, encodeCue } from "../../tools/lib/cue.mjs"
@@ -13,23 +11,38 @@ import { assets, sheets, murals } from "./layout.mjs"
 
 const require = createRequire(new URL("../fractara/package.json", import.meta.url))
 const { createCanvas, loadImage, GlobalFonts } = require("@napi-rs/canvas")
-const source = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
-const sound = join(source, "assets/runtime-source/sfx")
-const cues = [
-  ["sword-swing-a", 0.32], ["hit-a", 0.25], ["dodge-b", 0.36], ["judgement", 0.91],
-  ["hurt-a", 0.4], ["wick-glint", 0.26], ["ui-loot-pickup", 0.18], ["fallen", 1.35],
-  ["reward-first-victory", 1.8], ["room-door", 0.65], ["contagion", 0.55], ["ui-deny", 0.3],
-]
-export const recordings = cues.map(([name]) => join(sound, name + "-v1.mp3"))
+// The player finds each effect by its position in this list.
+export const recordings = [
+  "sword-swing-a", "hit-a", "dodge-b", "judgement", "hurt-a", "wick-glint",
+  "ui-loot-pickup", "fallen", "reward-first-victory", "room-door", "contagion", "ui-deny",
+].map(name => join(assets, "audio", name + ".wav"))
 const imageCount = 64 + 95 * 5
 const headerWords = 64 + imageCount * 4
 
 const context = (w, h) => createCanvas(w, h).getContext("2d")
-function samples(name, duration) {
-  const original = join(sound, name + "-v1.mp3")
-  const fade = "afade=t=out:st=" + (duration - .08) + ":d=0.08"
-  return execFileSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-nostdin", "-i", original,
-    "-af", fade, "-t", String(duration), "-ac", "1", "-ar", "22050", "-f", "s16le", "-"])
+
+// Accept only a plain 44-byte header followed by up to two seconds of mono
+// 16-bit PCM at 22,050 Hz. Files with extra chunks need to be exported again.
+export function wavSamples(wav) {
+  const size = wav.length - 44
+  if (size < 2 || size > 2 * 22050 * 2 || size % 2) throw Error("Expected up to two seconds of 16-bit WAV audio")
+  const header = Buffer.from("RIFF....WAVEfmt ....................data....", "latin1")
+  header.writeUInt32LE(size + 36, 4)
+  header.writeUInt32LE(16, 16) // format chunk length
+  header.writeUInt16LE(1, 20) // PCM
+  header.writeUInt16LE(1, 22) // channels
+  header.writeUInt32LE(22050, 24)
+  header.writeUInt32LE(22050 * 2, 28) // bytes per second
+  header.writeUInt16LE(2, 32) // bytes per sample
+  header.writeUInt16LE(16, 34) // bits per sample
+  header.writeUInt32LE(size, 40)
+  if (!header.equals(wav.subarray(0, 44))) throw Error("Expected a plain mono 16-bit PCM WAV at 22050 Hz")
+  return wav.subarray(44)
+}
+
+function samples(path) {
+  try { return wavSamples(readFileSync(path)) }
+  catch (error) { throw Error("Cannot read " + path + ": " + error.message, { cause: error }) }
 }
 
 // Keep the original PCM whenever the predictor misses a sharp transient.
@@ -203,8 +216,8 @@ export async function pack() {
   glyphs(add)
   if (index !== imageCount) throw Error("Missing sprites or letters")
   measured("type")
-  for (const [i, cue] of cues.entries()) {
-    const pcm = samples(...cue)
+  for (const [i, path] of recordings.entries()) {
+    const pcm = samples(path)
     const { stream, width } = soundBlock(pcm)
     const region = Buffer.alloc(pcm.length)
     stream.copy(region)
