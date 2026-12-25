@@ -1,0 +1,32 @@
+namespace siege
+
+// What a recording compares. Saved cases depend on these exact values.
+
+const HASH_SEED: u64 = 0xcbf29ce484222325
+
+/// Continues a 64-bit hash over whole words.
+@overflow(wrap)
+fn fold_words(hash: u64, words: [u32]) -> u64 {
+    let h = hash
+    for word in words {
+        h = (h ^ word.to_u64()) * 0x100000001b3
+        h = h ^ (h >> 32)
+    }
+    h
+}
+
+/// Every fighter, then the whole battle: fighters, movement and header. Neither covers the
+/// session's controls, its log or the scratch grid.
+fn battle_digests(s: [u32]) -> (u64, u64) requires valid_battle(s) {
+    let end = if is_legion(s) { soldier(army_size(s)) } else { fighter_at(FIGHTERS.to_u64()) }
+    let fighters = fold_words(HASH_SEED, s[FIRST_UNIT..end])
+    // A legion soldier carries its own velocity. The original keeps strides apart, up to the log.
+    let moving = if is_legion(s) { fighters } else { fold_words(fighters, s[STRIDE_AT..log_at(s)]) }
+    (fighters, fold_words(moving, s[..SESSION_MODE]))
+}
+
+/// The complete digest stored in a case.
+pub fn battle_digest(s: [u32]) -> u64 requires valid_battle(s) {
+    let (_, digest) = battle_digests(s)
+    digest
+}

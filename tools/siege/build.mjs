@@ -31,8 +31,8 @@ function revision() {
   const hash = createHash("sha256")
   hash.update([process.platform, process.arch, process.env.BLOOD, process.env.CC].join("\0"))
   for (const file of ["rend", "workspace.blood", "package.lock", "tools/build-wasm", "tools/siege/build.mjs", "tools/siege/rosters.mjs", "tools/siege/play.c",
-    "tools/siege/bridge/package.blood", "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
-  for (const dir of ["tools/siege/bridge/src", "examples/siege/src", "engine/src"]) {
+    "tools/siege/lab/package.blood", "tools/siege/bridge/package.blood", "examples/siege/package.blood", "engine/package.blood"]) hash.update(bytes(file))
+  for (const dir of ["tools/siege/bridge/src", "tools/siege/lab/src", "examples/siege/src", "engine/src"]) {
     for (const name of readdirSync(join(root, dir), { recursive: true }).sort()) {
       if (name.endsWith(".blood") && !name.endsWith("_tests.blood")) hash.update(name).update(bytes(join(dir, name)))
     }
@@ -72,19 +72,28 @@ function current(key, { out, app, page }) {
   }
 }
 
-export function compile(dir) {
+function archive(entry, dir, name) {
   // Apple clang consumes Blood's ThinLTO archive directly. Keep the
   // portable headless helper independent of any particular host linker.
-  run("./rend", ["blood", "build", "siege_bridge.reset", "--release", "--opt", "3", "--emit", "staticlib",
-    ...(mac ? ["--lto", "thin"] : []),
-    "--rt-prefix", "game", "--emit-header", join(dir, "siege.h"), "-o", join(dir, "siege.a")])
+  const lib = join(dir, name + ".a")
+  run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",
+    ...(mac ? ["--lto", "thin"] : []), "--rt-prefix", "game", "--emit-header", join(dir, name + ".h"), "-o", lib])
+  return lib
+}
+export const compile = dir => archive("siege_bridge.reset", dir, "siege")
+const compileWorld = dir => archive("training.world", dir, "world")
+
+// The helper sees a siege only as `words` opaque words behind the training entry point.
+export function compileAgent(dir, legion, binary) {
+  const lib = compileWorld(dir)
+  run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
+    ...(mac ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections"]),
+    "-DWORLD_WORDS=" + roster(legion).words, "-I", dir, "tools/siege/play.c", lib, ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
 }
 
 function buildAgent(dir, key, { out, legion }) {
   const binary = join(dir, "play")
-  run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread",
-    ...(mac ? ["-mmacosx-version-min=15.0", "-Wl,-dead_strip"] : ["-Wl,--gc-sections"]),
-    ...roster(legion).flags, "-I", dir, "tools/siege/play.c", join(dir, "siege.a"), ...(!mac ? ["-ldl", "-lm"] : []), "-o", binary])
+  compileAgent(dir, legion, binary)
   if (revision() !== key) throw new Error("Sources changed during compilation. Run the command again.")
   const path = join(out, "bin", key, "play")
   mkdirSync(join(out, "bin", key), { recursive: true })
@@ -97,8 +106,7 @@ function buildAgent(dir, key, { out, legion }) {
 export function buildBatch(legion, fresh = false) {
   const fingerprint = () => {
     const hash = createHash("sha256").update(revision())
-    for (const path of ["tools/siege/lab/package.blood", "tools/siege/lab/src/main.blood",
-      "platform/agents/worlds.h", "platform/agents/worlds.c"]) hash.update(bytes(path))
+    for (const path of ["platform/agents/worlds.h", "platform/agents/worlds.c"]) hash.update(bytes(path))
     return hash.digest("hex").slice(0, 24)
   }
   const key = fingerprint()
@@ -112,9 +120,7 @@ export function buildBatch(legion, fresh = false) {
   mkdirSync(dest, { recursive: true })
   const dir = mkdtempSync(join(dest, "training-"))
   try {
-    const lib = join(dir, "world.a")
-    run("./rend", ["blood", "build", "training.world", "--release", "--opt", "3", "--emit", "staticlib",
-      ...(mac ? ["--lto", "thin"] : []), "--rt-prefix", "game", "--emit-header", join(dir, "world.h"), "-o", lib])
+    const lib = compileWorld(dir)
     const exports = ["open", "forks", "jobs", "launch", "pending", "poll", "wait", "close"].map(fn => "-Wl,-exported_symbol,_rend_" + fn)
     run(process.env.CC || "cc", ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-pthread", "-fPIC",
       "-I", dir, "platform/agents/worlds.c", lib, ...(mac ? ["-dynamiclib", "-Wl,-dead_strip", ...exports] :
@@ -262,7 +268,7 @@ export async function build(target, { proof = false, fresh = false, inspect, leg
       }
     }
     const needAgent = agent && (fresh || proof || !existsSync(cached))
-    if (needAgent || native) compile(dir)
+    if (native) compile(dir)
     if (agent) files.agent = needAgent ? buildAgent(dir, key, install) : cached
     if (native) files.native = buildMac(dir, false, install)
     if (native && proof) files.proof = buildMac(dir, true, install)

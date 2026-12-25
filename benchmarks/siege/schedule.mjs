@@ -6,14 +6,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { availableParallelism, tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { compile, run } from "../../tools/siege/build.mjs"
+import { compile, compileAgent, run } from "../../tools/siege/build.mjs"
 import { roster } from "../../tools/siege/rosters.mjs"
 
 const { values } = parseArgs({ options: {
   grand: { type: "boolean" }, "sweep-only": { type: "boolean" }, worlds: { type: "string" }, jobs: { type: "string" },
   ticks: { type: "string", default: "3600" }, repeats: { type: "string", default: "2" },
 } })
-const { count, flags } = roster(values.grand ? "grand" : true)
+const legion = values.grand ? "grand" : true
+const { count } = roster(legion)
 const jobs = Number(values.jobs ?? Math.min(availableParallelism(), 15))
 const worlds = Number(values.worlds ?? jobs * (values.grand ? 2 : 8))
 const ticks = Number(values.ticks), repeats = Number(values.repeats)
@@ -52,10 +53,10 @@ function measure(exe, args) {
 try {
   const common = ["-std=c11", "-O3", "-Wall", "-Wextra", "-Werror", "-I", dir]
   const libs = [join(dir, "siege.a"), ...(mac ? ["-Wl,-dead_strip"] : ["-Wl,--gc-sections", "-ldl", "-lm"])]
-  compile(dir)
   const cc = process.env.CC || "cc"
-  run(cc, [...common, "-pthread", ...flags, "tools/siege/play.c", ...libs, "-o", sweep])
+  compileAgent(dir, legion, sweep)
   if (!values["sweep-only"]) {
+    compile(dir)
     const omp = process.env.OMP_PREFIX ?? (mac ? execFileSync("brew", ["--prefix", "libomp"], { encoding: "utf8" }).trim() : "")
     const openmp = omp ? ["-Xpreprocessor", "-fopenmp", "-I" + join(omp, "include"), "-L" + join(omp, "lib"),
       "-Wl,-rpath," + join(omp, "lib"), "-lomp"] : ["-fopenmp"]

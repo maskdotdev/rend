@@ -1,0 +1,40 @@
+namespace siege
+
+// Recorded by the native player before the game computed its own digests.
+@tag("campaign")
+test "digests keep the values in saved cases on all three battlefields" {
+    let out: [u32; 20] = [0; 20]
+    for (world, fighters, battle) in [
+        (session(1234), 0x0a6957ff9870cbb3u64, 0xf7a4dbdc9c70ccd1u64),
+        (legion_world(1234), 0x2e0e9bc1b60f1088, 0x63a83585d875477a),
+        (grand_world(1234), 0xaf990e47c0d3cfda, 0x0bdf61db576777a7),
+    ] {
+        let s = world.clone()
+        assert rollout(0, [SPELL_FIRE, 844, 512], mut s, mut out) == 1
+        assert rollout(0, [SPELL_RALLY, 600, 430], mut s, mut out) == 1
+        assert battle_digests(s) == (fighters, battle)
+        assert out[16].to_u64() | (out[17].to_u64() << 32) == fighters
+        assert out[18].to_u64() | (out[19].to_u64() << 32) == battle
+        // Controls and the log are not part of the battle. Its header is.
+        s[SESSION_MODE] = 2
+        s[log_at(s)] = 99
+        assert battle_digests(s) == (fighters, battle)
+        s[TICK] = 1
+        let (same, changed) = battle_digests(s)
+        assert same == fighters && changed != battle
+    }
+}
+
+test "the order view returns each accepted cast and leaves the battle alone" {
+    let s = session(7)
+    let out: [u32; 1504] = [0; 1504]
+    assert rollout(9, [SPELL_FROST, 1535, 863], mut s, mut out) == 1
+    assert rollout(0, [SPELL_FROST, 1, 2], mut s, mut out) == 2
+    assert rollout(0, [SPELL_FIRE, 40, 50], mut s, mut out) == 1
+    let before = s.clone()
+    assert rollout(0, [0, 0, 0], mut s, mut out) == 1
+    assert s == before && out[10] == 2
+    assert out[16..24] == [0u32, SPELL_FROST, 1535, 863, 9, SPELL_FIRE, 40, 50][..]
+    for n in [15u64, 17, 19, 21, 1503] { assert rollout(1, [0, 0, 0], mut s, mut out[..n]) == 0 }
+    assert s == before
+}

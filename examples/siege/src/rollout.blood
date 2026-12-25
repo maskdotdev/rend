@@ -6,13 +6,17 @@ namespace siege
 priv const RESET_WORLD: u32 = 4
 priv const SCORE_WORDS: u64 = 16
 priv const POLICY_CELLS: u64 = 756 // 42 by 18, the commander's 32-pixel tiles
+// The length of an observation selects at most one view after the score.
+priv const MAP_VIEW: u64 = 2 * POLICY_CELLS
+priv const DIGEST_VIEW: u64 = 4 // battle_digests, low word first
+priv const ORDER_VIEW: u64 = SESSION_LOG_MAX * 4 // [tick, spell, x, y] for each accepted cast
 
 /// One action and one observation, both already in the caller's batch.
 /// The host writes the returned status in column 0 even if the game traps.
 pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 {
-    if command.len() != 3 || (out.len() != SCORE_WORDS && out.len() != SCORE_WORDS + 2 * POLICY_CELLS) {
-        return 0
-    }
+    if command.len() != 3 || out.len() < SCORE_WORDS { return 0 }
+    let view = out.len() - SCORE_WORDS
+    if view != 0 && view != MAP_VIEW && view != DIGEST_VIEW && view != ORDER_VIEW { return 0 }
     if s.len() != STATE_WORDS && !is_legion(s) { return 0 }
     let resetting = command[0] == RESET_WORLD
     let code: u32 = 1
@@ -45,8 +49,29 @@ pub fn rollout(ticks: u32, command: [u32], mut s: [u32], mut out: [u32]) -> u32 
     out[13] = gate - s[GATE]
     out[14] = s[KILLS] - kills
     out[15] = s[LOSSES] - losses
-    if out.len() > SCORE_WORDS { population(s, mut out[SCORE_WORDS..]) }
+    if view == MAP_VIEW { population(s, mut out[SCORE_WORDS..]) }
+    if view == DIGEST_VIEW { write_digests(s, mut out[SCORE_WORDS..]) }
+    if view == ORDER_VIEW { write_orders(s, mut out[SCORE_WORDS..]) }
     code
+}
+
+priv fn write_digests(s: [u32], mut words: [u32]) {
+    let (fighters, battle) = battle_digests(s)
+    words[0] = (fighters & 0xffffffff).to_u32()
+    words[1] = (fighters >> 32).to_u32()
+    words[2] = (battle & 0xffffffff).to_u32()
+    words[3] = (battle >> 32).to_u32()
+}
+
+// Only the casts counted in the score are written.
+priv fn write_orders(s: [u32], mut words: [u32]) {
+    for i in 0..s[SESSION_CASTS].to_u64() {
+        let at = log_at(s) + i * 2
+        words[i * 4] = s[at] & 0xffff
+        words[i * 4 + 1] = s[at] >> 16
+        words[i * 4 + 2] = s[at + 1] & 0xffff
+        words[i * 4 + 3] = s[at + 1] >> 16
+    }
 }
 
 // No roster copy. Write the two count planes straight into the policy's
