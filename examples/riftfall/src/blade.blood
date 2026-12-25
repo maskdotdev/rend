@@ -52,7 +52,11 @@ priv const THORN_RANGE: i32 = 90
 /// Shards by KIND.
 priv const SPOILS: [u32; 5] = [1, 1, 2, 15, 0]
 
-/// One active tick of the hero. `pressed` holds only the keys that went down on this tick.
+fn dodge_heading(keys: u32, facing: u32) -> u32 {
+    blade_compass(hero_axis(keys, LEFT, RIGHT), hero_axis(keys, UPWARD, DOWN), facing)
+}
+
+/// One active tick of the hero. Presses may have been buffered during hit stop.
 fn hero(mut s: [u32], keys: u32, pressed: u32, px: u32, py: u32) {
     hero_cooldowns(mut s)
     if s[HP] == 0 { return }
@@ -64,9 +68,12 @@ fn hero(mut s: [u32], keys: u32, pressed: u32, px: u32, py: u32) {
 
     if (pressed & EVADE) != 0 && s[DASH_CD] < 5 { s[QUEUE] = 5 }
     if s[QUEUE] > 0 && s[DASH_CD] == 0 {
+        // Allow live steering. A released direction must not fall back to the sword's aim.
+        let dir = if moving { heading } else { s[QUEUE_DIR] }
         s[QUEUE] = 0
-        dash_begin(mut s, heading)
+        dash_begin(mut s, dir)
     }
+    if s[QUEUE] == 0 { s[QUEUE_DIR] = 0 }
     if s[DASH] > 0 { dash_step(mut s) } else { hero_run(mut s, moving, heading) }
 
     if (input & (STRIKE | MOUSE)) != 0 && s[SLASH_CD] == 0 {

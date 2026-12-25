@@ -1,0 +1,65 @@
+namespace riftfall
+
+// A seed-one moth marks the knight after an eastward dash. At tick 98
+// a strike locks the knight's facing east. The next dodge is ready at 100.
+priv fn early_dodge() -> Vec<u32> {
+    let s = Vec.with_capacity<u32>(WORDS)
+    for _ in 0..WORDS { s.push(0) }
+    assert reset(1, 0, mut s) == 1
+    assert tick(ENTER, 0, 0, mut s) == 1
+    for t in 1..99u32 {
+        let keys = if t == 28 { EVADE } else if t == 98 { STRIKE } else { 0 }
+        assert tick(keys, 0, 0, mut s) == 1
+    }
+    assert s[TIME] == 98 && s[DASH_CD] == 2 && s[FACING] == 0 && s[SWORD] > 0
+    assert tick(LEFT | EVADE, 0, 0, mut s) == 1
+    assert s[QUEUE] > 0 && s[DASH] == 0
+    s
+}
+
+test "a released one-tick dodge during a swing keeps the requested direction" {
+    let s = early_dodge()
+    let start = s[HX]
+    for _ in 0..8 { assert tick(0, 0, 0, mut s) == 1 }
+    assert s[HX] + 112 == start && s[BURST_DIR] == 4
+    assert s[PARRIES] == 1 && s[DASH] == 0 && s[QUEUE] == 0
+}
+
+test "a new direction can steer a queued dodge at launch" {
+    let s = early_dodge()
+    assert tick(UPWARD, 0, 0, mut s) == 1
+    assert s[HY] == 229 && s[BURST_DIR] == 6 && s[QUEUE] == 0
+}
+
+test "pausing or losing focus cancels a pending dodge" {
+    for key in [BACK, BLUR] {
+        let s = early_dodge()
+        assert tick(key, 0, 0, mut s) == 1
+        assert s[MODE] == PAUSE
+        assert tick(ENTER, 0, 0, mut s) == 1
+        assert tick(0, 0, 0, mut s) == 1
+        assert s[MODE] == PLAY && s[TIME] == 100 && s[DASH] == 0 && s[QUEUE] == 0
+    }
+}
+
+test "a tap inside hit stop remembers direction without adding walking" {
+    let s = early_dodge()
+    s[QUEUE] = 0
+    s[HOLD] = 2
+    let start = s[HX]
+    assert tick(0, 0, 0, mut s) == 1
+    assert tick(DOWN | EVADE, 0, 0, mut s) == 1
+    assert s[HX] == start && s[HY] == 243 && s[TIME] == 99
+    assert tick(0, 0, 0, mut s) == 1
+    assert s[BURST_DIR] == 2 && s[HX] == start && s[HY] == 257
+}
+
+test "an attack pressed during hit stop cannot cross a pause" {
+    let s = early_dodge()
+    s[HOLD] = 1
+    assert tick(FLARE, 0, 0, mut s) == 1
+    assert tick(BLUR, 0, 0, mut s) == 1
+    assert tick(ENTER, 0, 0, mut s) == 1
+    assert tick(0, 0, 0, mut s) == 1
+    assert s[MODE] == PLAY && s[NOVA] == 0 && s[FOCUS] == 100
+}

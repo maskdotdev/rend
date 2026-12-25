@@ -70,6 +70,8 @@ const PARRIES: u64 = 77 // successful perfect dodges this run
 
 const ECLIPSE: u64 = 78 // a past victory opens a run against a delayed echo of the hero
 
+const QUEUE_DIR: u64 = 79 // original eight-way dodge direction, also during hit stop
+
 const HOME: u32 = 0
 const PLAY: u32 = 1
 const DRAFT: u32 = 2

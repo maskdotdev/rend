@@ -127,6 +127,12 @@ priv fn cue(sound: u32, mut s: [u32]) { s[CUES] = s[CUES] | sound }
 priv fn count_down(at: u64, mut s: [u32]) { if s[at] > 0 { s[at] -= 1 } }
 
 priv fn enter_mode(mode: u32, mut s: [u32]) {
+    // A pause, lost focus or a menu must not dispatch old actions on return.
+    if s[MODE] == PLAY && mode != PLAY {
+        s[QUEUE] = 0
+        s[QUEUE_DIR] = 0
+        s[BUFFERED] = 0
+    }
     s[MODE] = mode
     s[AGE] = 0
     // The armory opens on the equipped kit.
@@ -431,6 +437,8 @@ priv fn play_tick(keys: u32, pressed: u32, hit: u32, px: u32, py: u32, mut s: [u
 
 /// One step of the battle. Hit stop freezes all of it, the clocks included.
 priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, mut s: [u32]) {
+    // Capture the direction with the press, even if both are released during hit stop.
+    if has_key(pressed, EVADE) { s[QUEUE_DIR] = dodge_heading(keys, s[FACING]) }
     if s[HOLD] > 0 {
         s[HOLD] -= 1
         // Even a tap pressed and released inside the freeze reaches the hero.
