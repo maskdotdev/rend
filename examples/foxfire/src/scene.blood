@@ -304,7 +304,12 @@ priv fn counter(mut c: rend.Canvas, a: cabinet.Round<Fox>) {
     let _ = c.number(FACE, g.tails, x, 71, 33, 0xffe9a8ff)
     if g.chain > 1 {
         let x = c.text(FACE, "CHAIN ", 33, 116, 22, 0x9cf2ffff)
-        let _ = c.number(FACE, g.chain, x, 110, 30, 0x9cf2ffff)
+        let x = c.number(FACE, g.chain, x, 110, 30, 0x9cf2ffff)
+        // Links so far towards the next tail.
+        for k in 0..LINKS {
+            let on = k < g.chain % LINKS || g.chain % LINKS == 0
+            c.ellipse(cabinet.area(x + 14 + k.to_i32() * 15, 121, 9, 9), if on { 0x9cf2ffff } else { 0x9cf2ff40 })
+        }
     }
 }
 

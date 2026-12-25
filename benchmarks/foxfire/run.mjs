@@ -1,7 +1,7 @@
 // Plays the same trails with several players and compares them. Each one holds buttons through the
 // game's own requests and can look ahead only by playing on from a copy of the checkpoint.
 //
-//   node benchmarks/foxfire/run.mjs [trails] [--setting N] [--json]
+//   node benchmarks/foxfire/run.mjs [trails] [--setting N] [--only bot,planner] [--rules FILE] [--json]
 import { readFileSync, mkdirSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads"
@@ -16,8 +16,8 @@ const PLAYERS = {
   bot: "The shipped bot",
   steady: "The bot, presses up to 50 ms late",
   clumsy: "The bot, presses up to 100 ms late",
-  thrifty: "Plans for points, never dashes",
   planner: "Plans two moves, 2.2 seconds ahead",
+  thrifty: "Plans the same way, never dashes",
   chaser: "Plans the same way, keeps the chain alive",
 }
 // Words of a checkpoint.
@@ -29,7 +29,6 @@ for (const wait of [0, 5, 10, 16, 23]) {
   for (const hold of [2, 14, 26, 70]) singles.push([[wait, ACTION, hold]])
   singles.push([[wait, ALTERNATE, 2]])
 }
-const jumps = singles.filter(([[, button]]) => button === ACTION)
 const pairs = singles.flatMap((first) =>
   [3, 14, 28, 44].flatMap((wait) =>
     [[ACTION, 2], [ACTION, 26], [ACTION, 70], [ALTERNATE, 2]].map((move) => [...first, [wait, ...move]]),
@@ -111,15 +110,16 @@ function play(game, name, seed, setting) {
     if (mask !== state[HELD]) state = step(state, 0, 14, mask, true)
   }
   function choose() {
-    const far = name !== "thrifty"
     const base = state[POINTS]
     const value = (moves) => {
-      const { state: end, hit } = imagine(state, moves, far ? 132 : 66)
+      const { state: end, hit } = imagine(state, moves, 132)
       if (hit) return hit - 5000
       const chain = name === "chaser" ? end[CHAIN] * 25 : 0
-      return end[POINTS] - base + end[TAILS] * (far ? 40 : 14) + end[SPARKS] + chain
+      return end[POINTS] - base + end[TAILS] * 40 + end[SPARKS] + chain
     }
-    const menu = far ? [...singles, ...pairs.filter((_, n) => (n * 7 + state[TICK]) % 5 === 0)] : jumps
+    const menu = [...singles, ...pairs.filter((_, n) => (n * 7 + state[TICK]) % 5 === 0)].filter(
+      (moves) => name !== "thrifty" || moves.every(([, button]) => button === ACTION),
+    )
     let best = rest()
     let most = value(best)
     for (let moves of menu) {
@@ -159,17 +159,22 @@ if (!isMainThread) {
   parentPort.on("message", ([name, seed, setting]) => parentPort.postMessage(play(game, name, seed, setting)))
 } else {
   const args = process.argv.slice(2)
-  const at = args.indexOf("--setting")
-  const setting = at < 0 ? 2 : Number(args.splice(at, 2)[1])
+  const option = (name, other) => {
+    const at = args.indexOf("--" + name)
+    return at < 0 ? other : args.splice(at, 2)[1]
+  }
+  const setting = Number(option("setting", 2))
+  const names = option("only", Object.keys(PLAYERS).join()).split(",")
+  const rules = option("rules", "examples/foxfire/src/trail.blood")
   const trails = Number(args.find((a) => /^\d+$/.test(a)) ?? 40)
   mkdirSync(".rend/site", { recursive: true })
   const read = (path) => readFileSync(path, "utf8")
   const bytes = await compileArcade("foxfire", {
-    rules: read("examples/foxfire/src/trail.blood"),
+    rules: read(rules),
     scene: read("examples/foxfire/src/scene.blood"),
   })
   // The slow players first, so no worker is left with one at the end.
-  const jobs = Object.keys(PLAYERS)
+  const jobs = names
     .toReversed()
     .flatMap((name) => Array.from({ length: trails }, (_, i) => [name, i * 7919, setting]))
   const runs = []
@@ -190,7 +195,8 @@ if (!isMainThread) {
   if (args.includes("--json")) console.log(JSON.stringify(runs))
   else
     console.table(
-      Object.entries(PLAYERS).map(([name, player]) => {
+      names.map((name) => {
+        const player = PLAYERS[name]
         const own = runs.filter((r) => r.name === name)
         const points = own.map((r) => r.points).toSorted((a, b) => a - b)
         const mean = (key, digits = 1) => +(own.reduce((n, r) => n + r[key], 0) / own.length).toFixed(digits)

@@ -17,7 +17,7 @@ export const games = {
   foxfire: {
     title: "Foxfire",
     verb: "Jump",
-    help: "Gather wisps to grow tails. Every tail multiplies your score.",
+    help: "Tails multiply your score. Wisps and long chains grow them.",
     controls: [
       "Tap to hop, hold to leap, tap again in midair. Tap the left side to dash through thorns.",
       "Space to hop, hold to leap, press again in midair · → or D to dash through thorns",

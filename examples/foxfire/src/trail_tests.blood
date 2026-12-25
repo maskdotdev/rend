@@ -132,6 +132,9 @@ test "a dash costs a tail, needs a spare one and burns thorns" {
     assert a.hearts == 3
     assert a.game.dash == 0
     assert a.points >= 3
+    // The lesson has three thorns within one dash, so its tail came back.
+    assert a.game.tails == 2
+    a.game.tails = 1
     a.held = 0
     let points = a.points
     a.held = rend.buttons.ALTERNATE
@@ -188,6 +191,37 @@ test "a hit costs a heart and two tails, then leaves time to recover" {
     assert a.distance == distance
     touch(mut a, 4, 0, THORN, 0)
     assert a.hearts == 2
+}
+
+test "a dash through three thorns gives its tail back and one through two does not" {
+    for thorns in 2u32..4u32 {
+        let a = at(4)
+        a.game.tails = 5
+        tick(mut a, rend.buttons.ALTERNATE)
+        assert a.game.tails == 4
+        let before = a.points
+        for col in 4..4 + thorns { touch(mut a, col, 0, THORN, 0) }
+        assert a.hearts == 3
+        assert a.game.chain == thorns
+        assert a.game.tails == if thorns == 3 { 5 } else { 4 }
+        // One, two and three times the tails there were.
+        assert a.points - before == if thorns == 3 { 24 } else { 12 }
+    }
+    // A full fan stays full.
+    let full = at(4)
+    full.game.tails = TAILS
+    full.game.chain = LINKS - 1
+    full.game.dash = DASH
+    touch(mut full, 4, 0, THORN, 0)
+    assert full.game.tails == TAILS
+}
+
+test "a chain adds its length to every wisp" {
+    let a = at(4)
+    a.game.chain = 5
+    touch(mut a, 4, 0, SPARK, 0)
+    assert a.points == a.game.tails + 5
+    assert a.game.chain == 5
 }
 
 test "wisps are worth the tails you have and grow new ones" {

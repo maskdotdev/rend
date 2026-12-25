@@ -5,7 +5,7 @@ namespace foxfire
 // keeps its rhythm while the fox gets faster.
 //
 // Tails are both the score multiplier and the fuel for a dash. Spending one burns a way through and
-// makes every wisp after it worth less.
+// makes every wisp after it worth less, unless the chain earns it back.
 const GRAVITY: i32 = 7
 const PAWS: i32 = 262
 const FLOOR: i32 = 428
@@ -27,6 +27,7 @@ const BOUNCE: i32 = 150
 const DASH: u32 = 18
 const DASH_SPEED: u32 = 6
 const TAILS: u32 = 9
+const LINKS: u32 = 3 // of a chain, for a tail
 const PINNED: u32 = 6 // ticks the world stops on a hit
 
 // Events for the host. The table in site/public/arcade.mjs gives each one a sound.
@@ -141,10 +142,13 @@ fn score(mut a: cabinet.Round<Fox>, points: u32) {
     a.flash = 30
 }
 /// Bounces and burns. Each is worth more than the one before, until the fox stands on the ground.
+/// A chain also adds its length to every wisp, and every third link grows a tail. So a dash through
+/// three thorns pays for itself, and one through a single thorn does not.
 fn trick(mut a: cabinet.Round<Fox>, event: u32) {
     a.game.chain = std.num.min(a.game.chain + 1, 20)
     a.events.emit(event, a.game.chain - 1)
     score(mut a, a.game.chain * a.game.tails)
+    if a.game.chain % LINKS == 0 { grow(mut a) }
 }
 fn grow(mut a: cabinet.Round<Fox>) {
     if a.game.tails < TAILS {
@@ -182,7 +186,7 @@ fn touch(mut a: cabinet.Round<Fox>, col: u32, row: u32, kind: u32, ahead: i32) {
             score(mut a, 5 * a.game.tails)
         } else {
             a.events.emit(WISP, a.game.sparks * 8 / price(g.tails))
-            score(mut a, g.tails)
+            score(mut a, g.tails + g.chain)
             a.game.sparks += 1
             if a.game.sparks >= price(g.tails) {
                 a.game.sparks = 0

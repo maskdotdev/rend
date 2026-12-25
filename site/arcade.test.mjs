@@ -50,7 +50,7 @@ for (const name of names) {
     }
     assert.equal(input[11], bot ? 2 : 1)
     assert.equal(input[12], bot ? 3 : 0)
-    if (bot) assert(name === "foxfire" ? input[10] === 4058 : input[10] > 20000, "the bot scores")
+    if (bot) assert(name === "foxfire" ? input[10] === 4518 : input[10] > 20000, "the bot scores")
     assert.equal(frameHash(game.frame(checkpoint)), mark)
     input[6] = 99999
     assert.throws(() => game.step(input), /stale input/)
