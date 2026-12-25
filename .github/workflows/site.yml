@@ -1,0 +1,107 @@
+name: Publish Rend
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/site.yml'
+      - 'engine/**'
+      - 'platform/web/**'
+      - 'platform/native/**'
+      - 'examples/**'
+      - 'tools/**'
+      - 'tests/riftfall/cases/46-loss.rfr'
+      - 'docs/rend.svg'
+      - 'workspace.blood'
+      - 'package.lock'
+      - 'rend'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rend-unyth-production
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'maskdotdev/rend' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REND_SITE_BATTLE: .rend/site/Grand-Siege.html
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_HIDE_BANNER: 'true'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: '1.3.9'
+      - name: Install the engine and browser tools
+        run: |
+          test "$(uname -m)" = arm64
+          if ! /usr/bin/clang --target=wasm32-unknown-unknown -x c -c /dev/null -o /dev/null; then
+            test -x /opt/homebrew/opt/llvm/bin/clang || brew install llvm
+            echo BLOOD_CLANG=/opt/homebrew/opt/llvm/bin/clang >> "$GITHUB_ENV"
+          fi
+          if ! command -v wasm-ld; then
+            test -x /opt/homebrew/opt/lld/bin/wasm-ld || brew install lld
+            echo BLOOD_WASM_LD=/opt/homebrew/opt/lld/bin/wasm-ld >> "$GITHUB_ENV"
+          fi
+          npm ci --prefix tools/art --no-audit --no-fund
+          npm ci --prefix site --no-audit --no-fund
+          ./site/node_modules/.bin/playwright install --only-shell chromium webkit
+          ./rend blood-path --prepare
+          node --test site/cloud/launcher.test.mjs site/cloud/worker.test.mjs
+          node site/cloud/ci.mjs
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .rend/site/release/verified
+          key: studio-mac-v1-${{ hashFiles('engine/**', 'examples/quiver/**', 'platform/**', 'tools/**', 'site/compile.mjs', 'site/delivery.mjs', 'site/server.mjs', 'site/cloud/variants.mjs', 'site/package-lock.json', 'workspace.blood', 'package.lock') }}
+      - name: Build Rend, verify the games and assemble Studio
+        run: |
+          mkdir -p .rend/site
+          node site/server.mjs > .rend/site/server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..360}; do
+            if curl -fs http://127.0.0.1:4317/tools.json; then break; fi
+            if ! kill -0 "$server"; then cat .rend/site/server.log; exit 1; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4317/tools.json
+          node site/cloud/variants.mjs
+          node site/cloud/local-kit.mjs
+          node site/cloud/assemble.mjs
+      - name: Exercise the static upload on Cloudflare's local runtime
+        run: |
+          npm exec --yes --package wrangler@4.177.0 -- wrangler dev --local --config site/wrangler.jsonc --ip 127.0.0.1 --port 8789 > .rend/site/wrangler.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..120}; do
+            if curl -fs http://127.0.0.1:8789/release.json; then break; fi
+            if ! kill -0 "$server"; then cat .rend/site/wrangler.log; exit 1; fi
+            sleep 1
+          done
+          node site/cloud/check.mjs
+          PORT=8789 node site/riftfall.test.mjs
+          node site/cloud/catalog.test.mjs
+      - name: Publish verified files to Cloudflare
+        run: node site/cloud/publish.mjs
+      - name: Verify the live release
+        env:
+          REND_SITE_URL: https://rend.unyth.com
+        run: |
+          node site/cloud/check.mjs
+          node site/riftfall.test.mjs
+          echo "Published [rend.unyth.com](https://rend.unyth.com) from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

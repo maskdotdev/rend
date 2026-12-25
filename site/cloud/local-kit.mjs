@@ -14,7 +14,7 @@ const release = resolve(".rend/site/release")
 mkdirSync(release, { recursive: true })
 const scratch = mkdtempSync(join(release, "kit-"))
 const root = join(scratch, "Rend-Studio")
-const revision = "e7488fc04f24cdbd8e9c45a119d833324699f298"
+const revision = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim()
 const local = "http://127.0.0.1:" + (process.env.PORT || 4317)
 const game = await fetch(local + "/Grand-Siege.html")
 if (!game.ok) throw Error("Start the local Rend server to prepare the shareable game.")
@@ -82,32 +82,6 @@ try {
     mkdirSync(dirname(file), { recursive: true })
     copyFileSync(name, file)
   }
-  const server = join(root, "site/server.mjs")
-  let code = readFileSync(server, "utf8")
-  const start = code.indexOf('await build("web", { legion: "grand" })')
-  const end = code.indexOf("const editable =", start)
-  assert(start > 0 && end > start)
-  // Only the distributable HTML is used here. No separate Fractara checkout
-  // is required to run the local edition.
-  code =
-    code.slice(0, start) +
-    `const packagedBattle = read("site/Grand-Siege.html")
-function gameSection(id) {
-  const data = packagedBattle.match(new RegExp('id="' + id + '">([a-z0-9+/=]+)</script>', "i"))
-  if (!data) throw Error("Missing Grand Siege data.")
-  return Buffer.from(data[1], "base64")
-}
-value("/siege.wasm", inflateSync(gameSection("battle")))
-value("/field.rpk", gameSection("field"))
-value("/Grand-Siege.html", packagedBattle)
-` +
-    code.slice(end)
-  code = replaceOnce(
-    code,
-    'import { build, paths } from "../tools/siege/build.mjs"',
-    'import { inflateSync } from "node:zlib"',
-  )
-  writeFileSync(server, code)
   writeFileSync(join(root, "site/Grand-Siege.html"), page)
   const docs = join(root, "site/README.md")
   writeFileSync(

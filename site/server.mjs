@@ -6,14 +6,14 @@ import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
 import { join, extname, relative } from "node:path"
-import { readFileSync, mkdirSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
+import { existsSync, readFileSync, mkdirSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs"
 import { readProject } from "../tools/export/project.mjs"
 import { wasm, artwork } from "../tools/pixels/build.mjs"
 import { tapeFormat } from "../tools/pixels/tape.mjs"
 import { playTrials } from "../tools/pixels/worker.mjs"
 import { build, paths } from "../tools/siege/build.mjs"
 import { createHash } from "node:crypto"
-import { gzipSync } from "node:zlib"
+import { gzipSync, inflateSync } from "node:zlib"
 
 const run = promisify(execFile)
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -114,10 +114,23 @@ for (const [name, game] of Object.entries(games)) {
 const riftfall = await hostedRiftfall(games.riftfall)
 value("/riftfall.html", riftfall.html)
 value("/riftfall-player.mjs", riftfall.host)
-await build("web", { legion: "grand" })
-const grand = paths("grand")
-for (const name of ["siege.wasm", "field.rpk"]) file("/" + name, join(grand.out, name))
-file("/Grand-Siege.html", grand.page)
+const packagedGame = process.env.REND_SITE_BATTLE || "site/Grand-Siege.html"
+if (process.env.REND_SITE_BATTLE || existsSync(packagedGame)) {
+  const html = read(packagedGame)
+  function section(id) {
+    const data = html.match(new RegExp('id="' + id + '">([a-z0-9+/=]+)</script>', "i"))
+    if (!data) throw Error("Missing Grand Siege data.")
+    return Buffer.from(data[1], "base64")
+  }
+  value("/siege.wasm", inflateSync(section("battle")))
+  value("/field.rpk", section("field"))
+  value("/Grand-Siege.html", html)
+} else {
+  await build("web", { legion: "grand" })
+  const grand = paths("grand")
+  for (const name of ["siege.wasm", "field.rpk"]) file("/" + name, join(grand.out, name))
+  file("/Grand-Siege.html", grand.page)
+}
 const editable = ["quiver.blood", "view.blood"]
 const sources = Object.fromEntries(
   ["package.blood", "export.json", ...editable.map((f) => "src/" + f)].map((f) => [
