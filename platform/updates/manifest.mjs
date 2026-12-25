@@ -33,8 +33,11 @@ export async function sha256(bytes) {
   return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/// Returns the manifest signed by `key`. Nothing in the payload is read before the signature holds.
-export async function verifyHead(bytes, key) {
+/// Returns the manifest signed by `key`.
+export const verifyHead = (bytes, key) => verifySigned(bytes, key, checkManifest)
+
+/// Returns the signed payload once `check` accepts it. Nothing in it is read before the signature holds.
+export async function verifySigned(bytes, key, check) {
   checkBytes('head', bytes, MAX_HEAD)
   if (!(key instanceof Uint8Array) || key.length !== KEY_BYTES) {
     throw new Error(`public key must be ${KEY_BYTES} raw bytes`)
@@ -52,7 +55,7 @@ export async function verifyHead(bytes, key) {
   if (!await verifySignature(key, proof, signed)) throw new Error('head signature does not match the public key')
 
   const json = decodeText('manifest', signed)
-  const manifest = checkManifest(parseObject('manifest', json))
+  const manifest = check(parseObject('manifest', json))
   // Also refuses duplicate keys, where two parsers could disagree.
   if (JSON.stringify(manifest) !== json) throw new Error('manifest is not canonical JSON')
   return manifest
@@ -196,7 +199,7 @@ function checkBytes(what, bytes, limit) {
   }
 }
 
-function checkKeys(what, value, names) {
+export function checkKeys(what, value, names) {
   if (!isObject(value)) throw new Error(`${what} must be an object`)
   const missing = names.find(name => !Object.hasOwn(value, name))
   if (missing !== undefined) throw new Error(`${what} is missing ${missing}`)
@@ -204,7 +207,7 @@ function checkKeys(what, value, names) {
   if (unknown !== undefined) throw new Error(`${what} has unknown key ${JSON.stringify(unknown)}`)
 }
 
-function checkPositive(what, value) {
+export function checkPositive(what, value) {
   if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${what} must be a positive safe integer`)
 }
 

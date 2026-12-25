@@ -10,7 +10,7 @@
 import { createShelf, hashesOf, openHead, sameHead } from './bundles.mjs'
 import { RENDER, checkFrame, checkRender, isSettled, samePose, saveOf } from './checkpoint.mjs'
 import { checkTarget } from './manifest.mjs'
-import { encodeRecord, highestFrom, openRecord } from './record.mjs'
+import { checkExpiry, checkSequence, encodeRecord, highestFrom, openRecord } from './record.mjs'
 
 const fatal = (message, cause) => Object.assign(new Error(message, { cause }), { fatal: true })
 
@@ -149,33 +149,24 @@ export function updater({ store, host, key, profile, base, source, transition = 
 
     checkTarget(manifest, profile)
     const { highest } = state
-    if (sequence < highest.sequence) {
-      throw new Error(`update ${sequence} is older than ${highest.sequence}, which this device has seen`)
-    }
-    if (sequence === highest.sequence && digest !== highest.digest) {
-      throw new Error(`this device has seen a different update ${sequence}`)
-    }
+    checkSequence(next, highest)
     if (digest === playing.build.digest) return result('current')
     if (digest === highest.digest && highest.status === 'failed') {
       return result('blocked', { reason: `update ${sequence} already failed on this device` })
     }
-    checkExpiry(next)
+    checkExpiry(next, now())
     await persist({ ...state, highest: highestFrom(next) })
     await step('verified')
 
     await store.prune(hashesOf([next, ...buildsIn(state)])) // what other attempts left
     const { files, downloaded, bytes } = await shelf.stage(next, source, playing)
     await step('staged')
-    checkExpiry(next) // the download may have taken long
+    checkExpiry(next, now()) // the download may have taken long
 
     const { frame, fault } = await activate({ build: next, files }, step)
     await tidy(buildsIn(state))
     if (fault) return result('rolled-back', { downloaded, bytes, frame, reason: fault })
     return result(manifest.action === 'withdraw' ? 'withdrawn' : 'updated', { downloaded, bytes, frame })
-  }
-
-  function checkExpiry({ sequence, manifest }) {
-    if (!(now() < manifest.expires)) throw new Error(`update ${sequence} has expired`)
   }
 
   /// Returns the new game's frame, or the old game's with the fault that brought it back.

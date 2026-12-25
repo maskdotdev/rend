@@ -110,7 +110,7 @@ async function writeSynced(path, bytes) {
 }
 
 // Makes a new, renamed or removed name survive power loss.
-async function syncDirectory(path) {
+export async function syncDirectory(path) {
   const directory = await open(path, 'r')
   try { await directory.sync() }
   finally { await directory.close() }

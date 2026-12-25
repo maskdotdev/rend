@@ -2,8 +2,8 @@
 import { ROLES, sha256, verifyFile, verifyHead } from './manifest.mjs'
 
 /// Authenticates a head. `digest` identifies the build, `revision` is its short name for hosts.
-export async function openHead(bytes, key) {
-  const manifest = await verifyHead(bytes, key)
+export async function openHead(bytes, key, verify = verifyHead) {
+  const manifest = await verify(bytes, key)
   const digest = await sha256(bytes)
   const head = new TextDecoder().decode(bytes)
   return { head, digest, revision: digest.slice(0, 16), sequence: manifest.sequence, manifest }
