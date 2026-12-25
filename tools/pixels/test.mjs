@@ -1,6 +1,6 @@
 // Prepares the workspace where ./rend test GAME runs, and prints its path. The launcher holds the build
 // lock. The compiler's own .blood folder stays between runs, for cached verdicts, --last and --failed.
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { readProject } from "../export/project.mjs"
@@ -14,6 +14,9 @@ try {
   files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
   if (existsSync(lock)) files.set("package.lock", readFileSync(lock, "utf8"))
   mkdirSync(stage, { recursive: true })
+  if (realpathSync(stage) !== join(realpathSync(root), ".rend/tests", name)) {
+    throw Error("The game's test workspace must be a private directory without symlinks")
+  }
   for (const old of readdirSync(stage)) if (old !== ".blood") rmSync(join(stage, old), { recursive: true })
   writeFiles(stage, files)
   console.log(stage)

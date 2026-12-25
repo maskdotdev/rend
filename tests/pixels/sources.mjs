@@ -124,6 +124,13 @@ async function gameTests() {
     assert.equal(result.code, code, result.text)
     for (const line of lines) assert.match(result.text, line)
   }
+  const stage = join(dir, ".rend/tests/comet")
+  mkdirSync(dirname(stage), { recursive: true })
+  put("other/keep", "unrelated")
+  symlinkSync(join(dir, "other"), stage)
+  await check([], 1, /test workspace/)
+  assert.equal(readFileSync(join(dir, "other/keep"), "utf8"), "unrelated")
+  rmSync(stage)
   cpSync(join(root, "package.lock"), join(dir, "package.lock"))
   const passing = `namespace comet
 
