@@ -1,0 +1,383 @@
+namespace rend.pixels_verification
+
+// `Whole` uses every hook and `Plain` none. A `Table` plays the host.
+
+const PLAY: u32 = 1
+const EARN: u32 = 1
+const SPEND: u32 = 2
+const NEXT: u32 = 4 // the other screen
+const RING: u32 = 8
+const FAIL: u32 = 16
+const FORK: u32 = 32 // opens practice, jumps inside it
+const HOLD: u32 = 64 // freezes practice
+const LEAVE: u32 = 128
+
+// World: screen, clock, profile, cues, ticks, seed. History: practice (1 moving, 2 frozen), stamp,
+// version, spare, then the practice world.
+const WORDS: u64 = 6
+const HISTORY: u64 = 10
+const FRAME: u64 = 8
+
+@derive(Copy)
+priv struct Whole {}
+
+impl rend.pixels.Game for Whole {
+    fn words() -> u64 { WORDS }
+    fn history() -> u64 { HISTORY }
+    fn width() -> u32 { 4 }
+    fn height() -> u32 { 2 }
+    fn versions() -> u32 { 2 }
+    fn keys() -> u32 { 255 }
+    fn policies() -> u32 { 2 }
+    fn demos() -> bool { true }
+    fn saves() -> bool { true }
+    fn blurs() -> bool { true }
+    fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { begin(seed, profile, mut s) }
+    fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { step(keys, mut s) }
+    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 {
+        if s[4] == 666 { return 0 }
+        pixels[0] = s[4]
+        pixels[1] = prev[4]
+        pixels[2] = alpha
+        pixels[3] = wall[0]
+        1
+    }
+    fn agent(s: [u32], policy: u32) -> u32 { s[0] * 10 + policy }
+    fn spectator(s: [u32]) -> u32 { if s[4] == 3 { rend.pixels.AGAIN } else if s[4] == 40 { 256 } else { NEXT } }
+    fn profile(s: [u32]) -> u32 { s[2] }
+    fn sound(s: [u32]) -> u32 { if s[5] == 77 { rend.pixels.SILENT } else { s[3] } }
+    fn describe(s: [u32]) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: s[0], clock: s[1], action: s[0] == PLAY, home: s[0] == 0 })
+    }
+    fn backdrop(s: [u32]) -> Option<u32> { .Some(s[0]) }
+    fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 {
+        if art[0] == 0 { return 0 }
+        wall[0] = 100 + index
+        wall[1] += 1
+        1
+    }
+    fn open_history(version: u32, mut h: [u32]) -> u32 {
+        if version > 2 { return 0 }
+        h[0] = 0
+        h[1] = 0
+        h[2] = version
+        1
+    }
+    fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 {
+        if (keys & FORK) != 0 && allow == 1 {
+            for i in 0..WORDS { h[4 + i] = s[i] }
+            h[0] = 1
+            h[1] += 1
+            return rend.pixels.PRACTICE
+        }
+        if h[0] == 0 { return step(keys, mut s) }
+        if (keys & LEAVE) != 0 {
+            h[0] = 0
+            return rend.pixels.RETURNED
+        }
+        if (keys & HOLD) != 0 { h[0] = 2 }
+        if h[0] == 1 { step(keys, mut h[4..10]) }
+        rend.pixels.PRACTICE
+    }
+    fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice {
+        rend.pixels.Practice { at: 4, stamp: h[1], frozen: h[0] == 2, recall: 9, offered: s[0] == 0 }
+    }
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 { screen * 100 + x * 10 + y }
+    fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { if practice { 1000 + screen } else { 2000 + screen } }
+    fn pad(screen: u32, button: u32) -> u32 { screen * 16 + button }
+}
+
+@derive(Copy)
+priv struct Plain {}
+
+impl rend.pixels.Game for Plain {
+    fn words() -> u64 { WORDS }
+    fn width() -> u32 { 4 }
+    fn height() -> u32 { 2 }
+    fn keys() -> u32 { 3 }
+    fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { begin(seed, profile, mut s) }
+    fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { step(keys, mut s) }
+    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 {
+        pixels[0] = s[4] * 1000 + prev[4]
+        1
+    }
+}
+
+priv fn begin(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if seed == 13 { return 0 }
+    for i in 0..WORDS { s[i] = 0 }
+    s[2] = profile
+    s[3] = 5
+    s[5] = seed
+    1
+}
+
+priv fn step(keys: u32, mut s: [u32]) -> u32 {
+    if (keys & FAIL) != 0 { return 0 }
+    s[3] = if (keys & RING) != 0 { 6 } else { 0 }
+    s[4] += 1
+    if (keys & NEXT) != 0 { s[0] = 1 - s[0] }
+    if s[0] == PLAY { s[1] += 1 }
+    if (keys & EARN) != 0 { s[2] += 1 }
+    if (keys & SPEND) != 0 { s[2] -= 1 }
+    1
+}
+
+priv struct Table { r: Vec<u32>, h: Vec<u32>, p: Vec<u32>, o: Vec<u32>, wall: Vec<u32>, pixels: Vec<u32> }
+
+priv fn zeros(n: u64) -> Vec<u32> { [0u32 for _ in 0..n] }
+
+priv fn table(history: u64) -> Table {
+    Table { r: zeros(WORDS), h: zeros(history), p: zeros(WORDS), o: zeros(16), wall: zeros(FRAME), pixels: zeros(FRAME) }
+}
+
+priv fn opened(access: u32) -> Table {
+    let t = table(HISTORY)
+    assert rend.pixels.open<Whole>(1, 50, 2, access, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+    t
+}
+
+priv fn send(source: u32, keys: u32, mut t: Table) -> u32 {
+    rend.pixels.advance<Whole>(keys, 0, 0, source, mut t.r, mut t.h, mut t.p, mut t.o)
+}
+
+/// Plays one tick as the player and returns the flags.
+priv fn press(keys: u32, mut t: Table) -> u32 {
+    assert send(0, keys, mut t) == 1
+    t.o[0]
+}
+
+priv fn show(alpha: u32, mut t: Table) -> u32 {
+    rend.pixels.draw<Whole>(t.r, t.h, t.p, [1], mut t.wall, alpha, mut t.pixels, mut t.o)
+}
+
+priv fn has(flags: u32, flag: u32) -> bool { (flags & flag) != 0 }
+
+test "opening reports the first screen" {
+    let t = opened(1)
+    assert t.o[0] == (rend.pixels.RELEASE | rend.pixels.DIRTY | rend.pixels.HOME)
+    assert t.o[1..8] == [0, 50, 5, 0, 0, 0, 0]
+    assert t.p == t.r
+}
+
+test "a bad open leaves a session that refuses everything" {
+    // seed, version, access
+    for bad in [(13u32, 2u32, 1u32), (1, 3, 1), (1, 2, 4)] {
+        let t = opened(1)
+        assert rend.pixels.open<Whole>(bad.0, 0, bad.1, bad.2, mut t.r, mut t.h, mut t.p, mut t.o) == 0
+        assert send(0, 0, mut t) == 0 && send(3, 0, mut t) == 0 && show(0, mut t) == 0
+    }
+    let t = table(0)
+    assert rend.pixels.open<Plain>(1, 0, 0, 2, mut t.r, mut t.h, mut t.p, mut t.o) == 0
+    // One array at a time has the wrong size.
+    for wrong in 0..4u32 {
+        let r = zeros(if wrong == 0 { WORDS - 1 } else { WORDS })
+        let h = zeros(if wrong == 1 { HISTORY - 1 } else { HISTORY })
+        let p = zeros(if wrong == 2 { 0 } else { WORDS })
+        let o = zeros(if wrong == 3 { 15 } else { 16 })
+        assert rend.pixels.open<Whole>(1, 0, 2, 1, mut r, mut h, mut p, mut o) == 0
+    }
+}
+
+test "a refused input changes nothing" {
+    let t = opened(1)
+    press(NEXT, mut t)
+    let world = t.r.clone()
+    let past = t.p.clone()
+    let out = t.o.clone()
+    // keys, x, y, source
+    for bad in [(256u32, 0u32, 0u32, 0u32), (0, 4, 0, 0), (0, 0, 2, 0), (0, 0, 0, 4), (0, 0, 0, 1), (512, 0, 0, 3)] {
+        assert rend.pixels.advance<Whole>(bad.0, bad.1, bad.2, bad.3, mut t.r, mut t.h, mut t.p, mut t.o) == 0
+        assert t.r == world && t.p == past && t.o == out
+    }
+    assert send(0, FAIL, mut t) == 0 && t.o == out
+}
+
+test "the profile is offered only after a live player changes it" {
+    let t = opened(1)
+    assert !has(press(0, mut t), rend.pixels.SAVE)
+    assert has(press(EARN, mut t), rend.pixels.SAVE) && t.o[2] == 51
+    // Offered until the host has stored it, and again when it returns to the first value.
+    assert has(press(0, mut t), rend.pixels.SAVE) && t.o[2] == 51
+    assert has(press(SPEND, mut t), rend.pixels.SAVE) && t.o[2] == 50
+}
+
+test "nothing but live play can save" {
+    for access in [0u32, 2, 3] {
+        let t = opened(access)
+        assert !has(press(EARN, mut t), rend.pixels.SAVE) && t.o[2] == 51
+    }
+    for source in [2u32, 3] {
+        let t = opened(1)
+        assert send(source, EARN, mut t) == 1
+        assert !has(t.o[0], rend.pixels.SAVE) && t.o[2] == 51
+    }
+}
+
+test "practice reaches neither the tape nor the profile" {
+    let t = opened(1)
+    let world = t.r.clone()
+    let flags = press(FORK, mut t)
+    assert has(flags, rend.pixels.DISPOSABLE) && has(flags, rend.pixels.RELEASE)
+    assert t.o[4] == 4 && t.o[5] == 1 && t.o[7] == 9
+    for _ in 0..3 {
+        assert (press(EARN, mut t) & (rend.pixels.RECORD | rend.pixels.SAVE | rend.pixels.REMATCH)) == 0
+        assert t.o[2] == 50
+    }
+    assert t.r == world && t.h[6] == 53
+    // The picture follows the practice world.
+    assert show(256, mut t) == 1 && t.pixels[0..2] == [3, 2]
+    let back = press(LEAVE | RING, mut t)
+    assert (back & (rend.pixels.RECORD | rend.pixels.SAVE | rend.pixels.DISPOSABLE)) == 0
+    assert has(back, rend.pixels.REMATCH) && has(back, rend.pixels.RELEASE)
+    assert t.r == world && t.p == world && t.o[3] == 0 && t.o[4] == 0
+}
+
+test "a jump in practice never blends two timelines" {
+    let t = opened(0)
+    press(NEXT, mut t)
+    press(FORK, mut t)
+    press(0, mut t)
+    assert has(press(0, mut t), rend.pixels.SMOOTH)
+    let flags = press(FORK, mut t)
+    assert !has(flags, rend.pixels.SMOOTH) && has(flags, rend.pixels.RELEASE)
+    assert t.p == t.h[4..10]
+}
+
+test "frozen practice is drawn once" {
+    let t = opened(0)
+    press(FORK, mut t)
+    let flags = press(HOLD, mut t)
+    assert has(flags, rend.pixels.WAIT) && has(flags, rend.pixels.DIRTY)
+    assert show(0, mut t) == 1
+    for _ in 0..4 { assert !has(press(HOLD, mut t), rend.pixels.DIRTY) }
+}
+
+test "only the player can open practice" {
+    for source in [2u32, 3] {
+        let t = opened(3)
+        assert send(source, FORK, mut t) == 1
+        assert has(t.o[0], rend.pixels.RECORD) && !has(t.o[0], rend.pixels.DISPOSABLE)
+    }
+}
+
+test "the demo drives itself until it asks for another" {
+    let t = opened(2)
+    for _ in 0..3 {
+        assert rend.pixels.advance<Whole>(255, 99, 99, 1, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+        assert t.o[1] == NEXT && t.o[6] == NEXT && has(t.o[0], rend.pixels.RECORD)
+    }
+    let world = t.r.clone()
+    assert send(1, 0, mut t) == 1
+    assert has(t.o[0], rend.pixels.RESTART) && !has(t.o[0], rend.pixels.RECORD) && t.o[1] == 0 && t.r == world
+    // The player takes over on the same world.
+    assert has(press(EARN, mut t), rend.pixels.RECORD) && !has(t.o[0], rend.pixels.RESTART)
+    t.r[4] = 40 // an unknown key from the game
+    assert send(1, 0, mut t) == 0
+}
+
+test "motion is smooth inside one continuous scene" {
+    let t = opened(1)
+    let entered = press(NEXT, mut t)
+    assert has(entered, rend.pixels.FAST) && has(entered, rend.pixels.CANCEL) && has(entered, rend.pixels.RELEASE)
+    assert !has(entered, rend.pixels.SMOOTH) && !has(entered, rend.pixels.HOME)
+    let moving = press(RING, mut t)
+    assert has(moving, rend.pixels.SMOOTH) && !has(moving, rend.pixels.RELEASE) && t.o[3] == 6
+    assert send(2, 0, mut t) == 1 && !has(t.o[0], rend.pixels.CANCEL)
+    assert (press(NEXT, mut t) & (rend.pixels.SMOOTH | rend.pixels.FAST | rend.pixels.CANCEL)) == 0
+}
+
+test "a still screen redraws every other tick and at once for input" {
+    let t = opened(1)
+    let seen: u32 = 0
+    for _ in 0..8 {
+        assert show(256, mut t) == 1
+        if has(press(0, mut t), rend.pixels.DIRTY) { seen += 1 }
+    }
+    assert seen == 4
+    for _ in 0..3 {
+        assert show(256, mut t) == 1
+        assert has(press(RING, mut t), rend.pixels.DIRTY)
+    }
+    // A picture the host never drew stays due.
+    for _ in 0..3 { assert has(press(0, mut t), rend.pixels.DIRTY) }
+}
+
+test "a muted game reports no sound" {
+    let t = table(HISTORY)
+    assert rend.pixels.open<Whole>(77, 0, 2, 1, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+    assert has(press(RING, mut t), rend.pixels.MUTED) && t.o[3] == 0
+}
+
+test "the backdrop is decoded once per scene" {
+    let t = opened(1)
+    // Loading alone leaves the picture due.
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut t.pixels[0..0], mut t.o) == 1
+    assert has(t.o[0], rend.pixels.BACKGROUND) && has(t.o[0], rend.pixels.DIRTY) && t.wall[..2] == [100, 1]
+    assert show(9, mut t) == 1 && t.pixels[2..4] == [9, 100]
+    assert !has(t.o[0], rend.pixels.BACKGROUND) && !has(t.o[0], rend.pixels.DIRTY) && t.wall[1] == 1
+    press(NEXT, mut t)
+    // A failed decode is tried again.
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p, [0], mut t.wall, 0, mut t.pixels, mut t.o) == 0
+    assert has(t.o[0], rend.pixels.DIRTY)
+    assert show(0, mut t) == 1 && has(t.o[0], rend.pixels.BACKGROUND) && t.wall[..2] == [101, 2]
+}
+
+test "a refused picture stays due" {
+    let t = opened(1)
+    assert show(257, mut t) == 0
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut t.pixels[..7], mut t.o) == 0
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p[..5], [1], mut t.wall, 0, mut t.pixels, mut t.o) == 0
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p, [1], mut t.wall[..7], 0, mut t.pixels, mut t.o) == 0
+    t.r[4] = 666
+    assert show(0, mut t) == 0 && has(t.o[0], rend.pixels.DIRTY)
+    t.r[4] = 8
+    assert show(0, mut t) == 1
+    // Without the previous world there is nothing to blend.
+    assert rend.pixels.draw<Whole>(t.r, t.h, t.p[..0], [1], mut t.wall, 7, mut t.pixels, mut t.o) == 1
+    assert t.pixels[0..3] == [8, 8, 256]
+}
+
+test "the fast path needs no history and cannot turn back" {
+    let t = opened(3)
+    let past = t.p.clone()
+    let h = t.h.clone()
+    assert rend.pixels.advance<Whole>(EARN, 0, 0, 3, mut t.r, mut h[..0], mut t.p[..0], mut t.o) == 1
+    assert t.r[4] == 1 && t.p == past && t.o[1] == EARN && t.o[6] == EARN && !has(t.o[0], rend.pixels.SAVE)
+    assert send(0, 0, mut t) == 0 && send(3, 0, mut t) == 0
+    assert rend.pixels.advance<Whole>(FAIL, 0, 0, 3, mut t.r, mut h[..0], mut t.p[..0], mut t.o) == 0
+}
+
+test "routes answer for the picture that was shown" {
+    assert rend.pixels.route<Whole>(2, 0, 3, 1) == 131
+    assert rend.pixels.route<Whole>(2, 1, 0, 0) == 2001 && rend.pixels.route<Whole>(3, 1, 0, 0) == 1001
+    assert rend.pixels.route<Whole>(2, 2, 15, 0) == 31
+    for bad in [(0u32, 4u32, 0u32), (1, 0, 2), (2, 16, 0), (2, 1, 1), (3, 0, 0)] {
+        assert rend.pixels.route<Whole>(2, bad.0, bad.1, bad.2) == 0
+    }
+    let t = opened(0)
+    press(NEXT, mut t)
+    assert rend.pixels.agent<Whole>(t.r, 1) == 11 && rend.pixels.agent<Whole>(t.r, 2) == 0
+    assert rend.pixels.agent<Whole>(t.r[..5], 0) == 0
+    assert rend.pixels.profile<Whole>(t.r) == 50 && rend.pixels.profile<Whole>(t.r[..5]) == 0
+}
+
+test "three functions are a whole game" {
+    let t = table(0)
+    assert rend.pixels.open<Plain>(1, 50, 1, 1, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+    for keys in [0u32, 1, 2] {
+        assert rend.pixels.advance<Plain>(keys, 3, 1, 0, mut t.r, mut t.h, mut t.p, mut t.o) == 1
+        assert t.o[0] == (rend.pixels.RECORD | rend.pixels.DIRTY | rend.pixels.SMOOTH | rend.pixels.FAST | rend.pixels.HOME)
+        assert rend.pixels.draw<Plain>(t.r, t.h, t.p, [], mut t.wall[..0], 5, mut t.pixels, mut t.o) == 1
+    }
+    assert t.pixels[0] == 3002
+    assert rend.pixels.advance<Plain>(4, 0, 0, 0, mut t.r, mut t.h, mut t.p, mut t.o) == 0
+    assert rend.pixels.route<Plain>(0, 0, 0, 0) == 0 && rend.pixels.agent<Plain>(t.r, 0) == 0
+}
+
+test "the standard controls follow the project" {
+    let c = rend.pixels.Controls { primary: 1, secondary: 2, confirm: 4, left: 8, right: 16, up: 32, down: 64 }
+    let expected: [u32; 17] = [5, 2, 1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 32, 64, 8, 16, 0]
+    for i in 0..17u32 { assert rend.pixels.pad_buttons(c, i) == expected[i.to_u64()] }
+    assert rend.pixels.touch_halves(c, 10, 4) == rend.pixels.STICK && rend.pixels.touch_halves(c, 10, 5) == 1
+}

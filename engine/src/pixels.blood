@@ -1,0 +1,363 @@
+namespace rend.pixels
+
+// The session shared by every game that draws its own pixels.
+//
+// A game keeps its world in `r`, any history in `h` and never sees `p`, the world one tick earlier.
+// `o` tells the host what to do next. Hosts read o[0..8] and must not interpret `r` or `h`.
+// tools/pixels/session.mjs writes the `Game` below from the ordinary functions a game defines.
+
+pub const OUTPUT: u64 = 16
+
+// o[0], set by every open and tick
+pub const RECORD: u32 = 1 // append this input to the tape
+pub const SAVE: u32 = 2 // o[2] may be stored, if it differs from the last value stored
+pub const RELEASE: u32 = 4 // another screen, so forget held presses
+pub const DIRTY: u32 = 8 // stays set until a draw
+pub const SMOOTH: u32 = 16 // a picture between the last two ticks makes sense
+pub const FAST: u32 = 32 // worth the display's full rate
+pub const MUTED: u32 = 64
+pub const RESTART: u32 = 128 // the demo is over, open it again
+pub const REMATCH: u32 = 256
+pub const DISPOSABLE: u32 = 512 // practice is on screen, at h[o[4]]
+pub const WAIT: u32 = 1024 // practice is frozen
+pub const CANCEL: u32 = 2048 // send the blur key when focus is lost
+pub const HOME: u32 = 4096 // Escape is free to leave full screen
+pub const BACKGROUND: u32 = 8192 // the last draw replaced the backdrop
+
+const FLAGS: u64 = 0
+const KEYS: u64 = 1
+const PROFILE: u64 = 2
+const CUES: u64 = 3
+const VISIBLE: u64 = 4
+const TOKEN: u64 = 5
+const HELD: u64 = 6
+const RECALL: u64 = 7
+// Private to this file
+const ACCESS: u64 = 8
+const VERSION: u64 = 9
+const LOADED: u64 = 10 // backdrop in the wall buffer + 1, 0 none
+const STAMP: u64 = 11
+const REST: u64 = 12 // parity of the ticks spent on this screen
+const EARNED: u64 = 13 // 1 once the profile has differed from the one opened
+const OPENED: u64 = 14
+const FORM: u64 = 15
+
+const FORM_FULL: u32 = 1
+const FORM_BARE: u32 = 2 // no history or previous world, scripted ticks only
+
+const ACCESS_LIVE: u32 = 1
+const ACCESS_DEMO: u32 = 2
+const ACCESS_REPLAY: u32 = 3
+
+const SOURCE_PLAYER: u32 = 0
+const SOURCE_DEMO: u32 = 1
+const SOURCE_SCRIPT: u32 = 3
+
+/// `spectator` returns this to start the demo again.
+pub const AGAIN: u32 = 0xffffffff
+/// `touch` returns this where a finger steers.
+pub const STICK: u32 = 0xffffffff
+/// `sound` returns this alone while the game is muted.
+pub const SILENT: u32 = 0x80000000
+
+// Results of `live`
+pub const REFUSED: u32 = 0
+pub const ADVANCED: u32 = 1
+pub const PRACTICE: u32 = 2
+pub const RETURNED: u32 = 3
+
+const WHOLE: u32 = 256
+
+/// What the host needs to know about the screen a world is showing.
+@derive(Copy, Eq)
+pub struct Scene {
+    /// A new id releases held presses. Also names the screen to `pointer`, `touch` and `pad`.
+    id: u32 = 0,
+    /// Advances by one on each tick that moves something.
+    clock: u32 = 0,
+    /// Moves continuously and must pause when focus is lost.
+    action: bool = true,
+    home: bool = false
+}
+
+/// A second world inside `h`. Nothing it does reaches the tape or the profile.
+@derive(Copy, Eq)
+pub struct Practice {
+    /// Where that world starts in `h`.
+    at: u32 = 0,
+    /// Changes with every jump in time.
+    stamp: u32 = 0,
+    frozen: bool = false,
+    /// Ticks that can be replayed.
+    recall: u32 = 0,
+    /// The world in `r` offers a rematch now.
+    offered: bool = false
+}
+
+pub trait Game {
+    fn words() -> u64
+    fn history() -> u64 { 0 }
+    fn width() -> u32
+    fn height() -> u32
+    fn versions() -> u32 { 1 }
+    fn keys() -> u32
+    fn policies() -> u32 { 0 }
+    fn demos() -> bool { false }
+    fn saves() -> bool { false }
+    fn blurs() -> bool { false }
+
+    fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32
+    fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32
+    fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32
+
+    fn agent(s: [u32], policy: u32) -> u32 { 0 }
+    fn spectator(s: [u32]) -> u32 { 0 }
+    fn profile(s: [u32]) -> u32 { 0 }
+    fn sound(s: [u32]) -> u32 { 0 }
+    fn describe(s: [u32]) -> Option<Scene> { .None }
+
+    fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { 1 }
+    fn backdrop(s: [u32]) -> Option<u32> { .None }
+    fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 { 0 }
+
+    fn open_history(version: u32, mut h: [u32]) -> u32 { 1 }
+    fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 { REFUSED }
+    fn practice(s: [u32], h: [u32]) -> Practice { Practice { } }
+
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
+    fn touch(screen: u32, practice: bool, x: u32, y: u32) -> u32 { 0 }
+    fn pad(screen: u32, button: u32) -> u32 { 0 }
+}
+
+// ---- Session ----
+
+pub fn open<G: Game>(seed: u32, profile: u32, version: u32, access: u32,
+                     mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT { return 0 }
+    o[FORM] = 0
+    if version == 0 || version > G.versions() { return 0 }
+    if r.len() != G.words() || access > ACCESS_REPLAY || (access == ACCESS_DEMO && !G.demos()) { return 0 }
+    let bare = p.len() == 0 && h.len() == 0
+    if !bare && (p.len() != G.words() || h.len() != G.history()) { return 0 }
+    if G.reset(seed, profile, mut r) != 1 { return 0 }
+    if !bare && G.open_history(version, mut h) != 1 { return 0 }
+
+    for i in 0..OUTPUT { o[i] = 0 }
+    o[ACCESS] = access
+    o[VERSION] = version
+    o[OPENED] = profile
+    o[PROFILE] = G.profile(r)
+    o[FORM] = if bare { FORM_BARE } else { FORM_FULL }
+    if !bare { show<G>(r, mut p, true, false, 0, access <= ACCESS_LIVE, 0, mut o) }
+    1
+}
+
+pub fn advance<G: Game>(keys: u32, x: u32, y: u32, source: u32,
+                        mut r: [u32], mut h: [u32], mut p: [u32], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT || r.len() != G.words() || o[FORM] == 0 || source > SOURCE_SCRIPT { return 0 }
+    let demo = source == SOURCE_DEMO
+    if demo {
+        if o[ACCESS] != ACCESS_DEMO { return 0 }
+    } else if (keys | G.keys()) != G.keys() || x >= G.width() || y >= G.height() {
+        return 0
+    }
+
+    if source == SOURCE_SCRIPT && h.len() == 0 && p.len() == 0 {
+        // Whatever the history held is now out of date.
+        o[FORM] = FORM_BARE
+        if G.tick(o[VERSION], keys, x, y, mut r) != 1 { return 0 }
+        o[FLAGS] = RECORD | DIRTY
+        o[KEYS] = keys
+        o[HELD] = keys
+        return 1
+    }
+    if o[FORM] != FORM_FULL || h.len() != G.history() || p.len() != G.words() { return 0 }
+
+    let was = o[FLAGS]
+    let used = keys
+    let px = x
+    let py = y
+    if demo {
+        used = G.spectator(r)
+        px = 0
+        py = 0
+        if used == AGAIN {
+            o[FLAGS] = (was & (DIRTY | FAST | MUTED | HOME)) | RESTART
+            o[KEYS] = 0
+            o[CUES] = 0
+            return 1
+        }
+        if (used | G.keys()) != G.keys() { return 0 }
+    }
+
+    let practiced = (was & DISPOSABLE) != 0
+    let frozen = (was & WAIT) != 0
+    let at = o[VISIBLE].to_u64()
+    if practiced && at + G.words() > h.len() { return 0 }
+    if !frozen {
+        copy(if practiced { h[at..at + G.words()] } else { r }, mut p)
+    }
+
+    let player = source == SOURCE_PLAYER
+    let result = if G.history() == 0 {
+        G.tick(o[VERSION], used, px, py, mut r)
+    } else {
+        G.live(used, px, py, if player { 1 } else { 0 }, mut r, mut h)
+    }
+    if result == REFUSED || result > RETURNED || (G.history() == 0 && result != ADVANCED) { return 0 }
+
+    let practice = G.practice(r, h)
+    let practicing = result == PRACTICE
+    if practicing && practice.at.to_u64() + G.words() > h.len() { return 0 }
+    let stamp = if practicing { practice.stamp } else { 0 }
+    let jumped = practicing != practiced || stamp != o[STAMP]
+    o[STAMP] = stamp
+    o[KEYS] = used
+    o[HELD] = used
+    o[RECALL] = practice.recall
+    o[VISIBLE] = if practicing { practice.at } else { 0 }
+
+    let flags = was & DIRTY
+    if result == ADVANCED {
+        flags |= RECORD
+        if G.saves() {
+            o[PROFILE] = G.profile(r)
+            if o[PROFILE] != o[OPENED] { o[EARNED] = 1 }
+            // Raised on every tick from here on, so a failed write is tried again.
+            if player && o[ACCESS] == ACCESS_LIVE && o[EARNED] != 0 { flags |= SAVE }
+        }
+    }
+    if practicing {
+        flags |= if practice.frozen { DISPOSABLE | WAIT } else { DISPOSABLE }
+    } else if practice.offered {
+        flags |= REMATCH
+    }
+    let now = practice.at.to_u64()
+    show<G>(if practicing { h[now..now + G.words()] } else { r }, mut p, jumped, frozen, used, player, flags, mut o)
+    // Coming back from practice must not repeat the sound of the fall.
+    if result == RETURNED { o[CUES] = 0 }
+    1
+}
+
+@inline(never)
+priv fn copy(from: [u32], mut to: [u32]) { for i in 0..to.len() { to[i] = from[i] } }
+
+/// Works out how the visible world `s` follows the one in `p`.
+@inline(never)
+priv fn show<G: Game>(s: [u32], mut p: [u32], jumped: bool, frozen: bool, keys: u32, player: bool,
+                      flags: u32, mut o: [u32]) {
+    // Two moments in one room can still belong to unrelated timelines.
+    if jumped { copy(s, mut p) }
+    let changed = jumped
+    let smooth = true
+    let scene = Scene { home: true }
+    if G.describe(s) is .Some(now) {
+        scene = now
+        if G.describe(p) is .Some(last) {
+            if now.id != last.id { changed = true }
+            smooth = now.action && last.action && now.id == last.id && now.clock > last.clock
+                && now.clock - last.clock == 1
+        }
+    }
+    let waiting = (flags & WAIT) != 0
+    o[REST] = if changed { 0 } else { 1 - o[REST] }
+
+    let out = flags
+    if changed { out |= RELEASE }
+    // Quiet screens animate at 30 Hz. Input shows at once.
+    if changed || waiting != frozen || (!waiting && (keys != 0 || scene.action || o[REST] == 0)) { out |= DIRTY }
+    if smooth { out |= SMOOTH }
+    if scene.action && !waiting { out |= FAST }
+    if scene.action && player && G.blurs() { out |= CANCEL }
+    if scene.home { out |= HOME }
+    let sound = G.sound(s)
+    if (sound & SILENT) != 0 { out |= MUTED }
+    o[CUES] = sound & (SILENT - 1)
+    o[TOKEN] = (scene.id << 1) | (if (flags & DISPOSABLE) != 0 { 1 } else { 0 })
+    o[FLAGS] = out
+}
+
+pub fn agent<G: Game>(r: [u32], policy: u32) -> u32 {
+    if r.len() != G.words() || policy >= G.policies() { return 0 }
+    G.agent(r, policy)
+}
+
+pub fn profile<G: Game>(r: [u32]) -> u32 { if r.len() == G.words() { G.profile(r) } else { 0 } }
+
+// ---- Pictures ----
+
+/// Without `pixels` this only loads the backdrop, which a host can do while it waits for a surface.
+pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], alpha: u32,
+                     mut pixels: [u32], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT || o[FORM] == 0 || r.len() != G.words() || alpha > WHOLE { return 0 }
+    if h.len() != 0 && h.len() != G.history() { return 0 }
+    if p.len() != 0 && p.len() != G.words() { return 0 }
+    if pixels.len() != 0 && pixels.len() != frame<G>() { return 0 }
+    let practicing = (o[FLAGS] & DISPOSABLE) != 0
+    if practicing && h.len() == 0 { return 0 }
+    let at = o[VISIBLE].to_u64()
+    if practicing && at + G.words() > h.len() { return 0 }
+    let s = if practicing { h[at..at + G.words()] } else { r }
+
+    let replaced = false
+    if G.backdrop(s) is .Some(index) {
+        if wall.len() != frame<G>() || index == AGAIN { return 0 }
+        if o[LOADED] != index + 1 {
+            o[LOADED] = 0
+            if G.load_backdrop(index, art, mut wall) != 1 { return 0 }
+            o[LOADED] = index + 1
+            replaced = true
+        }
+    }
+    let kept = o[FLAGS] & (0xffffffff ^ BACKGROUND)
+    o[FLAGS] = if replaced { kept | BACKGROUND } else { kept }
+    if pixels.len() == 0 { return 1 }
+    let alone = p.len() == 0
+    if G.paint(s, if alone { s } else { p }, if alone { WHOLE } else { alpha }, art, wall, h, mut pixels) != 1 { return 0 }
+    o[FLAGS] = o[FLAGS] & (0xffffffff ^ DIRTY)
+    1
+}
+
+@inline
+priv fn frame<G: Game>() -> u64 { G.width().to_u64() * G.height().to_u64() }
+
+/// 0xRRGGBB in the byte order that rend's shapes write on this target.
+@inline(always)
+pub fn color(rgb: u32) -> u32 {
+    if std.os.target() is .Wasm { rgb } else { (rgb & 0xff00) | ((rgb & 255) << 16) | ((rgb >> 16) & 255) }
+}
+
+// ---- Pointers, fingers and controllers ----
+
+/// Answers for the picture the player was looking at, whose token the host kept.
+pub fn route<G: Game>(token: u32, kind: u32, x: u32, y: u32) -> u32 {
+    let screen = token >> 1
+    if kind == 2 { return if x < 16 && y == 0 { G.pad(screen, x) } else { 0 } }
+    if x >= G.width() || y >= G.height() { return 0 }
+    if kind == 0 { return G.pointer(screen, x, y) }
+    if kind == 1 { return G.touch(screen, (token & 1) != 0, x, y) }
+    0
+}
+
+/// The key masks in a project's `controls`.
+@derive(Copy)
+pub struct Controls { primary: u32, secondary: u32, confirm: u32, left: u32, right: u32, up: u32, down: u32 }
+
+/// Steer on the left half and act on the right, for a game without a `touch` of its own.
+pub fn touch_halves(c: Controls, width: u32, x: u32) -> u32 { if x < width / 2 { STICK } else { c.primary } }
+
+/// A standard controller, for a game without a `pad` of its own.
+pub fn pad_buttons(c: Controls, button: u32) -> u32 {
+    match button {
+        0 => c.primary | c.confirm,
+        1 => c.secondary,
+        2 => c.primary,
+        3 => c.secondary,
+        9 => c.confirm,
+        12 => c.up,
+        13 => c.down,
+        14 => c.left,
+        15 => c.right,
+        _ => 0,
+    }
+}
