@@ -1,0 +1,68 @@
+namespace rend
+
+// Text for games that draw with a Canvas. tools/art/letters.mjs stamps the glyphs into free space
+// in a game's atlas and prints the `Letters` value to paste next to its drawing code. Each letter
+// is one packet, so a score popup costs two or three of the 1,024 in a frame.
+
+const LETTER_FIRST: u32 = 32
+const LETTER_LAST: u32 = 90
+const LETTER_LOWER: u32 = 97
+
+/// Characters 32 to 90 in rows of `columns` equal cells, starting at `x`, `y` in the atlas.
+/// `widths` holds how far each one moves the pen, in atlas pixels.
+@derive(Copy, Eq)
+pub struct Letters { x: u32, y: u32, w: u32, h: u32, columns: u32, widths: [u32; 59] }
+
+/// Draws one line `size` high from its top left corner and returns the x after it. Lowercase
+/// draws as uppercase. Any other character outside 32 to 90 is skipped.
+pub fn Canvas.text(mut c: Canvas, face: Letters, value: str, x: i32, y: i32, size: i32, color: u32) -> i32 {
+    let pen: i32 = 0
+    for i in 0..value.len() {
+        if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += c.letter(face, slot, x, y, pen, size, color) }
+    }
+    x + pen / face.h.to_i32()
+}
+
+/// `Canvas.text` around a center line.
+pub fn Canvas.centered(mut c: Canvas, face: Letters, value: str, middle: i32, y: i32, size: i32, color: u32) {
+    let _ = c.text(face, value, middle - face.width(value, size) / 2, y, size, color)
+}
+
+/// Draws a number without allocating, and returns the x after it.
+pub fn Canvas.number(mut c: Canvas, face: Letters, value: u32, x: i32, y: i32, size: i32, color: u32) -> i32 {
+    let place: u32 = 1
+    while value / place >= 10 { place *= 10 }
+    let pen: i32 = 0
+    while place > 0 {
+        pen += c.letter(face, 16 + value / place % 10, x, y, pen, size, color)
+        place /= 10
+    }
+    x + pen / face.h.to_i32()
+}
+
+/// How far `Canvas.text` moves the pen.
+pub fn Letters.width(face: Letters, value: str, size: i32) -> i32 {
+    let pen: i32 = 0
+    for i in 0..value.len() {
+        if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += face.widths[slot.to_u64()].to_i32() * size }
+    }
+    pen / face.h.to_i32()
+}
+
+/// The pen counts atlas pixels times `size`, so that a line never collects rounding errors.
+priv fn Canvas.letter(mut c: Canvas, face: Letters, slot: u32, x: i32, y: i32, pen: i32, size: i32, color: u32) -> i32 {
+    let h = face.h.to_i32()
+    if slot != 0 {
+        let from = Rect {
+            x: face.x + slot % face.columns * face.w, y: face.y + slot / face.columns * face.h, w: face.w, h: face.h
+        }
+        c.sprite(Area { x: x + pen / h, y, w: std.num.max(1, face.w.to_i32() * size / h), h: size }, from, color)
+    }
+    face.widths[slot.to_u64()].to_i32() * size
+}
+
+priv fn letter_slot(code: u32) -> Option<u32> {
+    let upper = if code >= LETTER_LOWER && code < LETTER_LOWER + 26 { code - 32 } else { code }
+    if upper < LETTER_FIRST || upper > LETTER_LAST { return .None }
+    .Some(upper - LETTER_FIRST)
+}

@@ -1,0 +1,48 @@
+namespace rend
+
+// Ten pixels for every letter and four for a space, in cells of 12 by 20.
+priv fn sample_face() -> Letters {
+    let widths: [u32; 59] = [10; 59]
+    widths[0] = 4
+    Letters { x: 100, y: 40, w: 12, h: 20, columns: 8, widths }
+}
+
+test "each letter is one sprite cut from its own cell" {
+    let c = Canvas.open()
+    assert c.text(sample_face(), "A b", 50, 60, 20, 0xff8800ff) == 50 + 10 + 4 + 10
+    let words: [u32; 36] = [0; 36]
+    assert c.write(mut words) == 2
+    // A is character 33 from the space, B is 34. The space draws nothing.
+    assert words[0..12] == [1, 4146, 4156, 12, 20, 100 + 1 * 12, 40 + 4 * 20, 12, 20, 0xff8800ff, 0, 0]
+    assert words[12..24] == [1, 4160, 4156, 12, 20, 100 + 2 * 12, 40 + 4 * 20, 12, 20, 0xff8800ff, 0, 0]
+}
+
+test "text scales without collecting rounding errors" {
+    let face = sample_face()
+    assert face.width("AAAAAAAAAA", 13) == 65
+    let c = Canvas.open()
+    assert c.text(face, "AAAAAAAAAA", 0, 0, 13, 0xffffffff) == 65
+    assert face.width("", 20) == 0
+    assert face.width("a\n~", 20) == face.width("A", 20)
+}
+
+test "numbers draw every digit from the left" {
+    let c = Canvas.open()
+    assert c.number(sample_face(), 907, 0, 0, 20, 0xffffffff) == 30
+    assert c.number(sample_face(), 0, 0, 0, 20, 0xffffffff) == 10
+    let words: [u32; 48] = [0; 48]
+    assert c.write(mut words) == 4
+    // Digits start 16 characters after the space, in cells 0 to 9 of rows two and three.
+    assert words[5] == 100 + 1 * 12 && words[6] == 40 + 3 * 20
+    assert words[17] == 100 && words[18] == 40 + 2 * 20
+    assert words[29] == 100 + 7 * 12 && words[30] == 40 + 2 * 20
+    assert words[41] == 100 && words[42] == 40 + 2 * 20
+}
+
+test "centered text leaves equal space on both sides" {
+    let c = Canvas.open()
+    c.centered(sample_face(), "AB", 480, 0, 20, 0xffffffff)
+    let words: [u32; 24] = [0; 24]
+    assert c.write(mut words) == 2
+    assert words[1] == 4096 + 470
+}
