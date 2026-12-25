@@ -58,11 +58,15 @@ function object(value, where, required, optional = []) {
   }
 }
 
-// Links may point anywhere, so check where a file really is as well as its name.
-function locate(assets, name, where, types) {
+function named(name, where, types) {
   check(typeof name === "string" && name, where, "must be a file name")
   check(!isAbsolute(name) && !name.split(/[\\/]/).includes(".."), where, `must stay inside assets: ${name}`)
   check(types.includes(extname(name)), where, `must be a ${types.join(" or ")} file: ${name}`)
+}
+
+// Links may point anywhere, so check where a file really is as well as its name.
+function locate(assets, name, where, types) {
+  named(name, where, types)
   const path = join(assets, name)
   let real
   try { real = realpathSync(path) }
@@ -72,30 +76,46 @@ function locate(assets, name, where, types) {
   return path
 }
 
-// Check the whole recipe before installing or decoding anything.
-function load({ home, width, height, audio } = {}) {
+// A game without an assets folder has an empty recipe.
+function readRecipe(home) {
   check(typeof home === "string" && home, "project.home", "must be the game's folder")
-  whole(width, "project.width", 1, 4096)
-  whole(height, "project.height", 1, 4096)
-  const folder = resolve(root, home), assets = join(folder, "assets")
+  const folder = resolve(root, home), assets = join(folder, "assets"), path = join(assets, "pack.json")
   check(existsSync(folder), "project.home", "cannot be found: " + folder)
-  const result = { width, height, rate: 0, files: [] }
-  let recipe = {}, path = join(assets, "pack.json")
+  let recipe = {}
   if (existsSync(assets)) {
     check(existsSync(path), path, "is missing. Use {} for a game without packed assets.")
-    path = locate(assets, "pack.json", path, [".json"])
+    locate(assets, "pack.json", path, [".json"])
     try { recipe = JSON.parse(readFileSync(path, "utf8")) }
     catch (error) { throw Error(`${path} is not valid JSON: ${error.message}`, { cause: error }) }
-    result.files.push(path)
   }
-  result.path = path
   object(recipe, path, [], ["backdrops", "sprites", "fonts", "sounds"])
+  return { assets, path, recipe }
+}
+
+function readList({ path, recipe }, key, max, read) {
+  const entries = Object.hasOwn(recipe, key) ? recipe[key] : []
+  check(Array.isArray(entries), `${path}: ${key}`, "must be a list")
+  check(entries.length <= max, `${path}: ${key}`, `has ${entries.length} entries. The limit is ${max}.`)
+  return entries.map((entry, i) => read(entry, `${path}: ${key}[${i}]`))
+}
+
+// Where the player finds a game's sounds. This reads only pack.json, so the
+// clips it names need not exist yet.
+export function soundLayout(home) {
+  const sounds = readList(readRecipe(home), "sounds", MAX_SOUNDS, (name, where) => named(name, where, [".wav"]))
+  return { count: sounds.length, table: SOUNDS }
+}
+
+// Check the whole recipe before installing or decoding anything.
+function load({ home, width, height, audio } = {}) {
+  const source = readRecipe(home), { assets, path } = source
+  whole(width, "project.width", 1, 4096)
+  whole(height, "project.height", 1, 4096)
+  const result = { path, width, height, rate: 0, files: [] }
+  if (existsSync(path)) result.files.push(path)
 
   function list(key, max, read) {
-    const entries = Object.hasOwn(recipe, key) ? recipe[key] : []
-    check(Array.isArray(entries), `${path}: ${key}`, "must be a list")
-    check(entries.length <= max, `${path}: ${key}`, `has ${entries.length} entries. The limit is ${max}.`)
-    result[key] = entries.map((entry, i) => read(entry, `${path}: ${key}[${i}]`))
+    result[key] = readList(source, key, max, read)
   }
   function file(name, where, ...types) {
     const source = locate(assets, name, where, types)

@@ -8,7 +8,7 @@ import { delimiter, join } from "node:path"
 import { after, test } from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
-import { artInputs, pack } from "../tools/art/pack.mjs"
+import { artInputs, pack, soundLayout } from "../tools/art/pack.mjs"
 import { packPlate } from "../tools/lib/plates.mjs"
 import { packTiles } from "../tools/lib/tiles.mjs"
 
@@ -121,6 +121,37 @@ test("inputs list the recipe, every asset once and the packer", () => {
   assert.deepEqual(inputs.filter(path => !path.startsWith(home)).sort(), tools.map(name => join(root, "tools", name)).sort())
   // A path from the repository root names the same files.
   assert.deepEqual(artInputs({ home: home.slice(root.length), ...rest }), inputs)
+})
+
+test("the sound layout comes from the recipe alone", () => {
+  // None of these files exist, and there is no size or audio metadata.
+  const { home } = game({ sprites: [{ file: "none.png", width: 8, height: 8 }], sounds: ["b.wav", "a.wav", "b.wav"] })
+  assert.deepEqual(soundLayout(home), { count: 3, table: 24 })
+  assert.deepEqual(soundLayout(home.slice(root.length)), { count: 3, table: 24 }, "a path from the repository root")
+  assert.deepEqual(soundLayout(game({ sounds: Array(12).fill("s.wav") }).home), { count: 12, table: 24 })
+
+  const missing = game({}).home
+  rmSync(join(missing, "assets"), { recursive: true })
+  for (const home of [missing, game({}).home, game({ sounds: [] }).home]) {
+    assert.deepEqual(soundLayout(home), { count: 0, table: 24 })
+  }
+})
+
+test("the sound layout refuses a bad recipe or folder by name", () => {
+  for (const [recipe, message] of [
+    [undefined, /pack\.json is missing/],
+    ["{", /pack\.json is not valid JSON/],
+    [[], /pack\.json must be an object/],
+    [{ sound: [] }, /unknown field "sound"/],
+    [{ sounds: "s.wav" }, /pack\.json: sounds must be a list/],
+    [{ sounds: null }, /pack\.json: sounds must be a list/],
+    [{ sounds: ["s.wav", 7] }, /sounds\[1\] must be a file name/],
+    [{ sounds: ["s.mp3"] }, /sounds\[0\] must be a \.wav file: s\.mp3/],
+    [{ sounds: ["../s.wav"] }, /sounds\[0\] must stay inside assets/],
+    [{ sounds: Array(13).fill("s.wav") }, /sounds has 13 entries\. The limit is 12/],
+  ]) assert.throws(() => soundLayout(game(recipe).home), message, JSON.stringify(recipe))
+  for (const home of [undefined, "", {}]) assert.throws(() => soundLayout(home), /project\.home must be the game's folder/)
+  assert.throws(() => soundLayout(join(scratch, "nowhere")), /project\.home cannot be found/)
 })
 
 test("bad recipes and projects are refused by name", () => {
