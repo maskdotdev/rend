@@ -18,6 +18,7 @@
 #   ./rend ota pixels ...  sign and activate updates of a game that draws its own pixels
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
+#   ./rend tools native    check the Clang that Blood would use and print it. Try wasm or bun too
 #
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
@@ -38,6 +39,96 @@ die() {
     printf 'rend: %s\n' "$*" >&2
     exit 1
 }
+
+# Blood takes $BLOOD_CC, then clang-23, the newest clang-N on PATH and clang. It ignores BLOOD_CLANG.
+select_clang() {
+    clang=${BLOOD_CC:-}
+    [ -z "$clang" ] || return 0
+    for clang in /usr/bin/clang-23 /usr/lib/llvm-23/bin/clang; do
+        [ ! -x "$clang" ] || return 0
+    done
+    newest=0
+    old_ifs=$IFS
+    IFS=:
+    for dir in $PATH; do
+        for file in "$dir"/clang-[0-9]*; do
+            number=${file##*/clang-}
+            case $number in *[!0-9]*) continue ;; esac
+            [ -x "$file" ] || continue
+            [ "$number" -ne 23 ] || number=99999
+            [ "$number" -le "$newest" ] || newest=$number
+        done
+    done
+    IFS=$old_ifs
+    case $newest in
+        0) clang=clang ;;
+        99999) clang=clang-23 ;;
+        *) clang=clang-$newest ;;
+    esac
+}
+
+# It takes $BLOOD_WASM_LD, then wasm-ld-23 down to wasm-ld-16 and wasm-ld.
+select_wasm_ld() {
+    wasm_ld=${BLOOD_WASM_LD:-}
+    if [ -n "$wasm_ld" ]; then
+        command -v "$wasm_ld" >/dev/null 2>&1
+        return
+    fi
+    for number in 23 22 21 20 19 18 17 16; do
+        wasm_ld=wasm-ld-$number
+        ! command -v "$wasm_ld" >/dev/null 2>&1 || return 0
+    done
+    for wasm_ld in wasm-ld "$root/.rend/llvm/bin/wasm-ld" /usr/lib/llvm-23/bin/wasm-ld \
+        /opt/homebrew/opt/lld@23/bin/wasm-ld /opt/homebrew/opt/lld/bin/wasm-ld; do
+        ! command -v "$wasm_ld" >/dev/null 2>&1 || return 0
+    done
+    return 1
+}
+
+install_hint() {
+    case $(uname -s) in
+        Darwin) printf 'Run: brew install llvm lld' ;;
+        *) printf 'On Ubuntu 24.04 run: sudo apt-get install clang-19 lld-19. Elsewhere see https://apt.llvm.org' ;;
+    esac
+}
+
+# need_clang MINIMUM PURPOSE. A version we cannot read, or Apple's own numbering, gets the benefit of the doubt.
+need_clang() {
+    select_clang
+    # Blood looks in more places on a Mac, so judge only a compiler that was chosen by name.
+    [ "$(uname -s)" != Darwin ] || [ -n "${BLOOD_CC:-}" ] || return 0
+    found=$("$clang" --version 2>/dev/null </dev/null) ||
+        die "$2 need Clang $1 or newer, but $clang is missing or does not run. $(install_hint), or set BLOOD_CC to a newer clang."
+    case $found in
+        *Apple*) return 0 ;;
+        *"clang version "[0-9]*) version=${found#*clang version } ;;
+        *) return 0 ;;
+    esac
+    version=${version%%[!0-9.]*}
+    [ "${version%%.*}" -ge "$1" ] ||
+        die "$2 need Clang $1 or newer, but $clang is version $version. $(install_hint), or set BLOOD_CC to a newer clang."
+}
+
+need_wasm() {
+    need_clang 19 'WebAssembly builds'
+    select_wasm_ld ||
+        die "WebAssembly builds need wasm-ld, but ${BLOOD_WASM_LD:-wasm-ld} is missing. $(install_hint), or set BLOOD_WASM_LD to its path."
+}
+
+# Prints what a build would use, or stops with one line that says what to install.
+if [ "${1:-}" = tools ]; then
+    case "$#:${2:-}" in
+        2:native) need_clang 16 'Native builds'; printf '%s\n' "$clang" ;;
+        # The checks also build code that Clang 16 and 17 reject.
+        2:check) need_clang 18 'The checks'; printf '%s\n' "$clang" ;;
+        2:wasm) need_wasm; printf '%s\n%s\n' "$clang" "$wasm_ld" ;;
+        # Quick when the linker exists. An old Clang is the first thing to fix when it does not.
+        2:wasm-ld) select_wasm_ld || need_wasm; printf '%s\n' "$wasm_ld" ;;
+        2:bun) command -v bun || die 'Web pages need Bun. Install it from https://bun.sh and put bun on PATH.' ;;
+        *) die 'Usage: ./rend tools native|check|wasm|wasm-ld|bun' ;;
+    esac
+    exit
+fi
 
 case ${1:-}/${2:-} in
     help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/fork) shift; set -- "$1" --help ;;
@@ -151,7 +242,18 @@ prepare_packages() (
     "$blood" pkg fetch >/dev/null
 )
 
+# Only builds and native tests run Clang. Other targets, such as Android, bring their own.
+check_tools() {
+    case " $* " in
+        *" --help "*|*" -h "*|*" --list "*|*" --engine vm "*|*" --engine=vm "*) ;;
+        " build "*wasm32*) need_wasm ;;
+        *" --target"*) ;;
+        " build "*|" test "*|" bench "*|" run "*) need_clang 16 'Native builds' ;;
+    esac
+}
+
 run_blood_compiler() {
+    check_tools "$@"
     case " $* " in
         *" --offline "*|*" --frozen "*|*" --help "*) ;;
         *) prepare_packages ;;
@@ -193,6 +295,7 @@ build_if_needed() {
     # Another writer may have built this revision or edited it while we waited.
     select_cli
     [ ! -x "$cli" ] || return 0
+    need_clang 16 'Native builds'
     prepare_packages
 
     mkdir -p "$state/bin" "$state/tmp"
@@ -263,7 +366,7 @@ case ${1:-} in
         case ${1:-} in
             build|test|check|lint|bench) with_build_lock run_blood_compiler "$@" ;;
             pkg) with_build_lock "$blood" "$@" ;;
-            *) exec "$blood" "$@" ;;
+            *) check_tools "$@"; exec "$blood" "$@" ;;
         esac
         ;;
     build)

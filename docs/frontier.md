@@ -93,8 +93,8 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 
 ## Start here
 
-1. **Check the compiler up front.** `./rend` should refuse an old Clang with one clear line. Clang 14 fails here, [Clang 18 was rejected on arm64](preview.md) and Clang 19 passed on x64. Correct the quickstart.
-2. **Add CI.** `./tools/check` took 64 s on six cores. The project now uses the [MIT license](../LICENSE).
+1. **Check the compiler up front.** Done. `./rend` refuses an old Clang with one clear line. Native builds need Clang 16 and WebAssembly needs [Clang 19](preview.md#set-up-a-workstation).
+2. **Add CI.** [The workflow](../.github/workflows/check.yml) runs `./tools/check` and `./tools/check-pixels`. The project now uses the [MIT license](../LICENSE).
 3. **Finish the one-second loop.** `--watch` and `--against` work on Linux. The last build step costs about 0.68 s, nearly all of it LLVM optimizing the one unit that changed. Try smaller units first. Development builds compile in 0.23 to 0.29 s, but the runs then take at least that much longer. Then measure it on a Mac, where the worker links with full LTO.
 4. **Rank some games.** One person rates about 20 variants over three days without seeing their scores, with each game played three times to show how consistent the ratings are. The project owner has agreed to do this. It is the cheapest test of the riskiest idea and needs no engine work.
 5. **Port Driftline to a typed world.** It already uses structs and has the least to unlearn.

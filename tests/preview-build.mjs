@@ -17,6 +17,7 @@ const WASM = "build wispwake.frame --dev --opt 1 --target wasm32-unknown-unknown
 
 const fakeRend = `#!/bin/sh
 set -eu
+if [ "$1" = tools ]; then exit; fi
 [ "$1" = blood-path ]
 echo "$(dirname "$0")/compiler"
 `

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the targets sample for WebAssembly and checks it against native recordings.
-# Needs Node 20+, and a wasm32-capable clang and wasm-ld on PATH or in BLOOD_CLANG and BLOOD_WASM_LD.
+# Needs Node 20+, and a wasm32-capable clang and wasm-ld on PATH or in BLOOD_CC and BLOOD_WASM_LD.
 set -eu
 
 CDPATH='' cd -- "$(dirname -- "$0")/.."
@@ -11,7 +11,7 @@ if ! command -v "$node" >/dev/null 2>&1; then
     exit 2
 fi
 
-cli=$(unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU; ./rend build)
+cli=$(unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU; ./rend build)
 mkdir -p .rend
 ./tools/build-wasm guest.run .rend/targets.wasm
 

@@ -63,7 +63,7 @@ atlas=$original/Contents/Resources/game/atlas.r8
 pool=$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).memory.poolLimitBytes' "$release/receipt.json")
 . ./tools/lib/portable.sh
 wamr=$(rend_wamr_source)
-unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU
+unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU
 export MACOSX_DEPLOYMENT_TARGET=12.0
 library() {
     local dest=${4:-$tmp}

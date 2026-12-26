@@ -10,6 +10,7 @@ import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
+import { tools as find } from "../lib/tools.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 export const out = project => join(root, ".rend/pixels", project.name)
@@ -52,7 +53,7 @@ function toolchain(...commands) {
   })])
 }
 const linker = () => process.env.BLOOD_WASM_LD ||
-  (existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : "wasm-ld")
+  (existsSync(here(".rend/llvm/bin/wasm-ld")) ? ".rend/llvm/bin/wasm-ld" : find("wasm-ld")[0])
 
 /** A recipe and every file it imports by a relative path. */
 function modules(file, found = new Set()) {
@@ -219,6 +220,7 @@ document.body.append(child)
 
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
+  find("bun")
   const module = await wasm(project), art = await artwork(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"]

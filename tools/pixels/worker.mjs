@@ -7,6 +7,7 @@ import { availableParallelism } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { tools } from "../lib/tools.mjs"
 import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
 export { writeFiles }
@@ -93,6 +94,7 @@ async function blood() {
 
 /** Runs the pinned compiler in a private workspace. */
 export async function compile(dir, args) {
+  tools("native")
   compiler ??= blood()
   const { path } = await compiler
   try {
