@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Game</title>
+<link rel="icon" href="data:,">
+<style>
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; background: #050912; color: #ffedcc; font: 16px system-ui; user-select: none; -webkit-user-select: none }
+  #app { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; touch-action: none }
+  #stage { position: relative; width: min(100vw, 177.78vh); aspect-ratio: 16/9 }
+  .touch #stage { width: min(100vw, calc(177.78vh - 143px)) }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: 0 }
+  #hud { position: absolute; inset: 0 0 auto; padding: 2% 3%; display: flex; gap: 1.2em; align-items: center; pointer-events: none; text-shadow: 0 1px 3px #000 }
+  #track { flex: 1; height: 3px; background: #fff3 } #way { height: 100%; background: #ffd24a; transform-origin: 0 }
+  #message { position: absolute; inset: auto 0 0; padding: 1em 4%; background: #050912d9; text-align: center; pointer-events: none }
+  #message b { font-size: 1.3em } #message p { margin: .3em 0 0 }
+  #pads { display: flex; gap: 8px; padding: 8px; width: 100vw }
+  #pads button { flex: 1; min-height: 64px; font: inherit; color: inherit; background: #1b2233; border: 1px solid #46506a; border-radius: 10px; touch-action: none }
+</style>
+<main id="app">
+  <div id="stage">
+    <canvas id="game" width="1440" height="810" tabindex="0" aria-label="Game"></canvas>
+    <div id="hud" hidden><span id="hearts"></span><div id="track"><div id="way"></div></div><span id="score"></span><span id="speed"></span></div>
+    <div id="message" role="status"><b id="title">Loading</b><p id="detail"></p></div>
+  </div>
+  <div id="pads" hidden><button id="left" hidden></button><button id="right" hidden></button><button id="alternate" hidden></button><button id="action" hidden></button></div>
+</main>
+<script type="application/json" id="packed">@PACKED@</script>
+<script type="module">@HOST@</script>
+</html>

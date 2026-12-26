@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Would you play it again?</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --bg: #f6f5f1; --card: #fff; --ink: #20242c; --soft: #5d6472; --line: #d5d3cb; --mark: #1c5d99; --on: #fff }
+  @media (prefers-color-scheme: dark) { :root { --bg: #12151b; --card: #1b2029; --ink: #eceae4; --soft: #a2a9b6; --line: #363d4a; --mark: #82bdf2; --on: #10151c } }
+  * { box-sizing: border-box }
+  [hidden] { display: none !important }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif }
+  main { max-width: 1080px; margin: auto; padding: 20px 16px 60px }
+  h1 { font-size: 1.6rem; margin: 0 0 4px } h2 { font-size: 1.05rem; margin: 0 }
+  p { margin: 0 0 10px } .soft { color: var(--soft) }
+  button, select, textarea { font: inherit; color: inherit }
+  button { min-height: 44px; padding: 8px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer }
+  button.main { background: var(--mark); border-color: var(--mark); color: var(--on); font-weight: 600 }
+  :focus-visible { outline: 3px solid var(--mark); outline-offset: 2px }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center }
+  section { border-top: 1px solid var(--line); padding: 16px 0 }
+  .names { display: flex; flex-wrap: wrap; gap: 8px }
+  .names button { min-width: 84px } .names button.done { border-color: var(--mark) }
+  .names small { display: block; color: var(--soft); line-height: 1.2 }
+  iframe { display: block; width: 100%; aspect-ratio: 16/9; max-height: 72vh; border: 0; border-radius: 8px; background: #050912; margin: 12px 0 }
+  fieldset { border: 0; margin: 0 0 14px; padding: 0 } legend { font-weight: 600; padding: 0 0 6px }
+  .scale { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; max-width: 520px }
+  .scale label { position: relative; display: grid; place-items: center; min-height: 48px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); cursor: pointer }
+  .scale input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer }
+  .scale label:has(:checked) { background: var(--mark); border-color: var(--mark); color: var(--on); font-weight: 700 }
+  .scale label:has(:focus-visible) { outline: 3px solid var(--mark); outline-offset: 2px }
+  .ends { display: flex; justify-content: space-between; max-width: 520px; font-size: .88rem; color: var(--soft) }
+  .fields { display: grid; grid-template-columns: 220px 1fr; gap: 12px; margin-bottom: 14px }
+  .fields label { display: grid; gap: 4px; align-content: start }
+  select, textarea { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card) }
+  #bar { height: 6px; background: var(--line); border-radius: 3px; margin: 14px 0 6px } #bar div { height: 100%; width: 0; border-radius: 3px; background: var(--mark) }
+  @media (pointer: coarse) { #focus { display: none } iframe { max-height: 96vh } }
+  @media (max-width: 640px) { .fields { grid-template-columns: 1fr } iframe { max-height: none; aspect-ratio: 1 } main { padding: 14px 12px 40px } }
+</style>
+<main>
+  <div id="list">
+    <h1>Would you play it again?</h1>
+    <p>Short games in five groups. Play each one for about a minute, or for two or three rounds, then rate it. Compare within a group, and use the whole scale. The order and the names mean nothing.</p>
+    <p class="soft">Plan for 35 to 45 minutes. You can stop and come back in this browser. A keyboard is best. On a phone, turn it sideways.</p>
+    <div id="bar"><div></div></div>
+    <div class="row"><span id="count" role="status"></span></div>
+    <p class="row" style="margin-top:12px"><button class="main" id="next"></button><button id="save">Download results</button></p>
+    <p id="notice" class="soft" role="status"></p>
+    <div id="sets"></div>
+  </div>
+  <div id="play" hidden>
+    <div class="row"><button id="back">← All games</button><h2 id="name"></h2></div>
+    <p id="about" style="margin-top:10px"></p>
+    <iframe id="frame" title="The game" allow="fullscreen; gamepad"></iframe>
+    <p class="row"><button id="focus">Give the game the keyboard</button><button id="reload">Start it over</button></p>
+    <form id="form">
+      <fieldset><legend>Would I play this again?</legend>
+        <div class="scale" id="scale"></div>
+        <div class="ends"><span>1 Never</span><span>7 Right now</span></div>
+      </fieldset>
+      <div class="fields">
+        <label>Main reason (optional)<select id="reason"></select></label>
+        <label>Note (optional)<textarea id="note" rows="2" maxlength="1000"></textarea></label>
+      </div>
+      <p class="row"><button class="main" type="submit" id="done">Save and play the next one</button><span id="missing" role="status"></span></p>
+    </form>
+  </div>
+</main>
+<script>
+"use strict"
+const kit = @KIT@
+const reasons = ["", "Feels good to control", "Kept me thinking", "Exciting", "Wanted to do better", "Nothing to decide", "Too easy", "Too hard", "Unfair", "Too slow", "Awkward to control", "Hard to read", "Other"]
+const $ = id => document.getElementById(id)
+const names = kit.sets.flatMap(set => set.names), shelf = "ranking-" + kit.kit
+const setOf = name => kit.sets.findIndex(set => set.names.includes(name))
+let answers = {}, current = null, since = 0, base = null
+
+// Chromium often forgets localStorage when a page opened from disk reloads. IndexedDB kept every answer in
+// tests, and history survives a reload even where both are blocked. Write all three and load the newest.
+const connect = () => new Promise(done => {
+  try {
+    const request = indexedDB.open(shelf, 1)
+    request.onupgradeneeded = () => request.result.createObjectStore("answers")
+    request.onsuccess = () => done(request.result)
+    request.onerror = request.onblocked = () => done(null)
+  } catch { done(null) }
+})
+const recall = () => new Promise(done => {
+  try {
+    const request = base.transaction("answers").objectStore("answers").get("all")
+    request.onsuccess = () => done(request.result)
+    request.onerror = () => done(null)
+  } catch { done(null) }
+})
+async function restore() {
+  base = await connect()
+  const copies = [await recall(), history.state?.[shelf]]
+  try { copies.push(JSON.parse(localStorage.getItem(shelf))) } catch {}
+  answers = copies.filter(copy => copy?.answers).sort((a, b) => b.at - a.at)[0]?.answers ?? {}
+}
+function store() {
+  const copy = { at: Date.now(), answers: structuredClone(answers) }
+  let kept = false
+  try { base.transaction("answers", "readwrite").objectStore("answers").put(copy, "all"); kept = true } catch {}
+  try { localStorage.setItem(shelf, JSON.stringify(copy)); kept = true } catch {}
+  try { history.replaceState({ [shelf]: copy }, "") } catch {}
+  $("notice").textContent = kept ? "" : "This browser does not keep answers for local files. Download the results before you close the page."
+}
+const answer = name => answers[name] ??= { rating: null, reason: "", note: "", visits: 0, seconds: 0, firstPlayed: null, ratedAt: null }
+const open = () => names.find(name => !(answers[name]?.rating))
+
+// Counts the time a game was open and this tab visible.
+function clock() {
+  if (current && since) { answer(current).seconds += Math.round((performance.now() - since) / 1000); store() }
+  since = current && !document.hidden ? performance.now() : 0
+}
+document.addEventListener("visibilitychange", clock)
+addEventListener("pagehide", clock)
+
+function list() {
+  const rated = names.filter(name => answers[name]?.rating).length
+  $("count").textContent = rated + " of " + names.length + " rated"
+  $("bar").firstElementChild.style.width = 100 * rated / names.length + "%"
+  $("next").hidden = !open()
+  $("next").textContent = rated ? "Continue with " + open() : "Start with " + open()
+  $("save").classList.toggle("main", !open())
+  $("sets").replaceChildren(...kit.sets.map((set, i) => {
+    const box = document.createElement("section"), title = document.createElement("h2"), about = document.createElement("p"), row = document.createElement("div")
+    title.textContent = "Group " + (i + 1)
+    about.textContent = set.about
+    about.className = "soft"
+    row.className = "names"
+    for (const name of set.names) {
+      const button = document.createElement("button"), state = document.createElement("small"), rating = answers[name]?.rating
+      button.append(name, state)
+      state.textContent = rating ? "rated " + rating : "not rated"
+      button.classList.toggle("done", !!rating)
+      button.onclick = () => go(name)
+      row.append(button)
+    }
+    box.append(title, about, row)
+    return box
+  }))
+}
+
+function go(name) {
+  clock()
+  current = name
+  since = 0
+  $("list").hidden = !!name
+  $("play").hidden = !name
+  if (!name) { $("frame").src = "about:blank"; list(); scrollTo(0, 0); return }
+  const a = answer(name)
+  a.visits++
+  a.firstPlayed ??= new Date().toISOString()
+  store()
+  $("name").textContent = name
+  $("about").textContent = kit.sets[setOf(name)].about
+  $("form").reset()
+  for (const input of $("scale").querySelectorAll("input")) input.checked = Number(input.value) === a.rating
+  $("reason").value = a.reason
+  $("note").value = a.note
+  $("missing").textContent = ""
+  label()
+  load()
+  // A phone held sideways has room for the game and nothing else.
+  if (innerHeight < 500) $("frame").scrollIntoView()
+  else scrollTo(0, 0)
+  clock()
+}
+function load() {
+  $("frame").onload = () => { if (current) $("frame").focus() }
+  $("frame").src = "games/" + current + ".html"
+}
+const following = name => names.slice(names.indexOf(name) + 1).concat(names).find(other => other !== name && !answers[other]?.rating)
+function label() { $("done").textContent = following(current) ? "Save and play the next one" : "Save and finish" }
+
+for (let n = 1; n <= 7; n++) {
+  const box = document.createElement("label"), input = document.createElement("input")
+  Object.assign(input, { type: "radio", name: "rating", value: n })
+  box.append(input, String(n))
+  $("scale").append(box)
+}
+for (const reason of reasons) $("reason").append(new Option(reason || "Choose one", reason))
+// A half-finished answer survives a reload as well.
+$("form").oninput = () => {
+  const a = answer(current), rating = $("scale").querySelector(":checked")
+  if (rating && Number(rating.value) !== a.rating) { a.rating = Number(rating.value); a.ratedAt = new Date().toISOString() }
+  a.reason = $("reason").value
+  a.note = $("note").value
+  $("missing").textContent = ""
+  store()
+}
+$("form").onsubmit = event => {
+  event.preventDefault()
+  if (!answer(current).rating) { $("missing").textContent = "Pick a number from 1 to 7 first."; return }
+  go(following(current) ?? null)
+}
+$("next").onclick = () => go(open())
+$("back").onclick = () => go(null)
+$("focus").onclick = () => $("frame").focus()
+$("reload").onclick = load
+$("save").onclick = () => {
+  const data = { format: "rend.judge.ratings.1", kit: kit.kit, savedAt: new Date().toISOString(),
+    ratings: names.map((name, order) => ({ name, group: setOf(name) + 1, order: order + 1, ...answer(name) })) }
+  const link = document.createElement("a")
+  link.download = "ratings-" + kit.kit + ".json"
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }))
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+  if (open()) $("notice").textContent = names.filter(name => !answers[name]?.rating).length + " games are not rated yet. You can download again later."
+}
+restore().then(list)
+</script>
+</html>
