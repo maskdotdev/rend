@@ -318,7 +318,7 @@ fn woods(a: cabinet.Round<Fox>, mut c: rend.Canvas) {
     let t = a.tick.to_i32()
     let s = stage(a.distance)
     let light = STAGE_LIGHT[s.to_u64()]
-    let hit = if a.hurt > 46 { (a.hurt - 46).to_i32() } else { 0 }
+    let hit = if a.hurt > 46 { (a.hurt - 46).to_i32() / 3 } else { 0 }
     let (jolt, drop) = rend.orbit(t * 131, hit)
     let v = View { x: PAWS + jolt, floor: FLOOR + drop }
     c.backdrop(cabinet.area(-33 + rend.orbit(d / 55, 33).1 + jolt / 2, -9 + drop / 2, 1026, 560), light)
