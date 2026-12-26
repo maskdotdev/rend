@@ -47,5 +47,24 @@
       "DFT1"
     ],
     "profile": 7
-  }
+  },
+  "art": {
+    "atlas": "assets/atlas.png",
+    "backdrop": "assets/coast.webp",
+    "material": "road.frag"
+  },
+  "sounds": {
+    "table": "sound.mjs",
+    "recordings": {
+      "pass": "assets/pass.mp3",
+      "impact": "../foxfire/assets/impact.mp3"
+    }
+  },
+  "buttons": {
+    "left": "←",
+    "right": "→",
+    "primary": "Drift",
+    "secondary": "Boost"
+  },
+  "downloadLimit": 1572864
 }

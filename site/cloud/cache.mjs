@@ -20,7 +20,6 @@ const runtime = [
   "site/public/edits.mjs",
   "site/public/arcade.mjs",
   "site/public/play.mjs",
-  "site/public/sound.mjs",
   "site/hosted.mjs",
   "site/compile.mjs",
   "site/delivery.mjs",

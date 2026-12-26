@@ -35,5 +35,23 @@
       "FOX1"
     ],
     "profile": 7
-  }
+  },
+  "art": {
+    "atlas": "assets/atlas.png",
+    "backdrop": "assets/shrine.webp",
+    "material": "forest.frag"
+  },
+  "sounds": {
+    "table": "sound.mjs",
+    "recordings": {
+      "jump": "assets/jump.mp3",
+      "wisp": "assets/wisp.mp3",
+      "impact": "assets/impact.mp3"
+    }
+  },
+  "buttons": {
+    "secondary": "Dash →",
+    "primary": "↑ Jump"
+  },
+  "downloadLimit": 1572864
 }

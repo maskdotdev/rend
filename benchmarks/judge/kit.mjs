@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process"
 import { basename, join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
+import { readProject } from "../../tools/export/project.mjs"
 import { copy, pixelPage, pool, root, sha, stageModule, work } from "./build.mjs"
 import { games, variants } from "./variants.mjs"
 
@@ -39,21 +40,21 @@ function stageHost() {
   mkdirSync(work, { recursive: true })
   const dir = mkdtempSync(join(work, "host-"))
   try {
-    for (const name of ["arcade", "sound"]) copyFileSync(join(root, `site/public/${name}.mjs`), join(dir, name + ".mjs"))
-    for (const name of ["game", "renderer", "buttons"]) copyFileSync(join(root, `platform/web/${name}.mjs`), join(dir, name + ".mjs"))
+    copyFileSync(join(root, "site/public/arcade.mjs"), join(dir, "arcade.mjs"))
+    for (const name of ["foxfire", "driftline"]) copyFileSync(join(root, `examples/${name}/sound.mjs`), join(dir, name + "-sound.mjs"))
+    for (const name of ["game", "renderer", "buttons", "sound"]) copyFileSync(join(root, `platform/web/${name}.mjs`), join(dir, name + ".mjs"))
     copyFileSync(here("stage.mjs"), join(dir, "stage.mjs"))
     execFileSync("bun", ["--no-env-file", "build", join(dir, "stage.mjs"), "--target=browser", "--minify", "--outfile", join(dir, "host.js")], { stdio: "ignore" })
     return host = readFileSync(join(dir, "host.js"), "utf8").replace(/<\/script/gi, "<\\/script")
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
-const art = { foxfire: ["shrine", "forest"], driftline: ["coast", "road"] }
 async function stagePage(variant) {
-  const { game } = variant, [sky, material] = art[game], home = "examples/" + game
-  const sounds = Object.fromEntries(["jump", "wisp", "impact", "pass"].map(name => [name, base64(`site/public/${name}.mp3`)]))
+  const { game } = variant, { art, sounds: { recordings } } = readProject(game)
+  const sounds = Object.fromEntries(Object.entries(recordings).map(([name, file]) => [name, base64(file)]))
   const packed = { name: game, sounds, wasm: (await stageModule(variant)).toString("base64"),
-    vert: base64("engine/shaders/stage.vert"), atlas: base64(home + "/assets/atlas.png"), sky: base64(`${home}/assets/${sky}.webp`),
-    frag: Buffer.from(text("examples/cabinet/base.frag") + text(`${home}/${material}.frag`)).toString("base64") }
+    vert: base64("engine/shaders/stage.vert"), atlas: base64(art.atlas), sky: base64(art.backdrop),
+    frag: Buffer.from(text("engine/shaders/draw.frag") + text(art.material)).toString("base64") }
   const values = { PACKED: JSON.stringify(packed), HOST: stageHost() }
   return readFileSync(here("stage.html"), "utf8").replace(/@(PACKED|HOST)@/g, (_, name) => values[name])
 }

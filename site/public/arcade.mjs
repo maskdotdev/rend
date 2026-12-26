@@ -3,14 +3,13 @@
 import { createRenderer } from "./renderer.mjs"
 import { createGame, frameHash, INPUT_WORDS, readEvents } from "./game.mjs"
 import { LEFT, RIGHT, ACTION, ALTERNATE } from "./buttons.mjs"
-
-// A pentatonic step up for each event level.
-const SCALE = [1, 1.122, 1.26, 1.498, 1.682, 2, 2.245, 2.52]
+// The sounds belong to the games. The server sends examples/NAME/sound.mjs under these names.
+import * as driftline from "./driftline-sound.mjs"
+import * as foxfire from "./foxfire-sound.mjs"
 
 // `keys`, `pads` and `touch` say which button of the game a key, an on-screen button or a finger holds
 // down. `touch` gets the place on the picture, 0 at the left edge and 1 at the right.
-// `cues` gives a sound to each event a game reports, and `voice` the sounds that never stop. sound.mjs
-// explains both. The event ids are named at the top of a game's rules.
+// `cues` and `voice` come from the game. `voice` gets the few facts it asks for, read from the checkpoint.
 // Pairs of text are for touch first and then for keys. `ended` words the result of a run. `routes`
 // names what a new seed changes, for a game that has more than one.
 export const games = {
@@ -41,33 +40,7 @@ export const games = {
     pads: { left: [ALTERNATE, "Dash →"], right: [ACTION, "↑ Jump"] },
     touch: (x) => (x < 0.33 ? ALTERNATE : ACTION),
     chime: 7,
-    cues: {
-      1: { sound: "jump", pitch: [1, 1.21] },
-      2: { sound: "wisp", gain: 0.3, pitch: [0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.26] },
-      3: [{ sound: "impact", gain: 0.58 }, { noise: [1800, 120], time: 0.35, gain: 0.25 }],
-      4: [
-        { tone: [392, 588], wave: "triangle", time: 0.2, gain: 0.2, pitch: SCALE },
-        { tone: [1176], wave: "sine", time: 0.34, gain: 0.07, after: 0.05, pitch: SCALE },
-      ],
-      5: [
-        { noise: [500, 5600], time: 0.36, gain: 0.26 },
-        { tone: [160, 420], wave: "sawtooth", time: 0.24, gain: 0.05 },
-      ],
-      6: [
-        { noise: [4200, 260], time: 0.24, gain: 0.3 },
-        { tone: [294], wave: "triangle", time: 0.18, gain: 0.16, pitch: SCALE },
-      ],
-      7: [
-        { tone: [659], wave: "triangle", time: 0.14, gain: 0.14 },
-        { tone: [988], wave: "triangle", time: 0.32, gain: 0.14, after: 0.09 },
-      ],
-      8: { noise: [900, 200], time: 0.16, gain: 0.22 },
-      9: [
-        { tone: [392], wave: "triangle", time: 0.9, gain: 0.15 },
-        { tone: [588], wave: "triangle", time: 0.9, gain: 0.15, after: 0.12 },
-        { tone: [784], wave: "triangle", time: 1.2, gain: 0.15, after: 0.24 },
-      ],
-    },
+    cues: foxfire.cues,
     ended(state) {
       const stage = [27648, 17280, 8064, 0].findIndex((start) => state[5] >= start)
       const name = ["Shrine Steps", "Crow Pass", "Lantern Road", "Maple Path"][stage]
@@ -118,57 +91,14 @@ export const games = {
     touch: (x) => (x < 0.5 ? LEFT : RIGHT),
     speed: (state) => Math.round((state[13] & 65535) / 10),
     chime: 10,
-    cues: {
-      1: { sound: "pass", gain: 0.26 },
-      2: [
-        { sound: "pass", gain: 0.42, pitch: [1.1, 1.14, 1.18, 1.22, 1.26, 1.3, 1.34, 1.4] },
-        { tone: [784], wave: "triangle", time: 0.16, gain: 0.13, pitch: SCALE },
-      ],
-      3: [
-        { noise: [500, 5200], time: 0.42, gain: 0.2 },
-        { tone: [330, 990], wave: "sawtooth", time: 0.26, gain: 0.06 },
-      ],
-      4: [{ sound: "impact", gain: 0.62 }, { noise: [2600, 120], time: 0.5, gain: 0.3 }],
-      5: { noise: [3800, 1500], band: 3, time: 0.16, gain: 0.2 },
-      6: { noise: [2400, 700], band: 9, time: 0.75, gain: 0.5 },
-      7: { noise: [1300, 2300], band: 7, time: 0.14, gain: 0.3 },
-      8: [
-        { noise: [300, 4200], time: 0.5, gain: 0.3 },
-        { tone: [70, 190], wave: "sawtooth", time: 0.4, gain: 0.12 },
-      ],
-      9: [
-        { tone: [659], wave: "triangle", time: 0.12, gain: 0.15, pitch: SCALE },
-        { tone: [988], wave: "triangle", time: 0.24, gain: 0.15, after: 0.08, pitch: SCALE },
-      ],
-      10: [
-        { tone: [523], wave: "square", time: 0.12, gain: 0.07 },
-        { tone: [784], wave: "square", time: 0.12, gain: 0.07, after: 0.1 },
-        { tone: [1047], wave: "square", time: 0.34, gain: 0.07, after: 0.2 },
-      ],
-      11: { tone: [1320], wave: "square", time: 0.07, gain: 0.07 },
-      12: [
-        { tone: [523], wave: "triangle", time: 0.9, gain: 0.16 },
-        { tone: [659], wave: "triangle", time: 0.9, gain: 0.16, after: 0.12 },
-        { tone: [784], wave: "triangle", time: 1.1, gain: 0.16, after: 0.24 },
-        { tone: [1047], wave: "triangle", time: 1.3, gain: 0.16, after: 0.36 },
-      ],
-      13: { tone: [1900, 1500], wave: "square", time: 0.03, gain: 0.03 },
-    },
-    // Four gears, each pulling from low revs again. The tires sing louder the further the tail is out.
-    voice(state) {
-      if (state[3]) return {}
-      const speed = (state[13] & 65535) / 3700
-      const gear = Math.min(3, Math.floor(speed * 4))
-      const slide = Math.abs((state[14] & 65535) - 1024) / 1000
-      const boost = state[18] >>> 16 ? 1 : 0
-      const revs = 52 + (speed * 4 - gear) * 58 + gear * 9
-      return {
-        engine: { tone: revs, wave: "sawtooth", gain: 0.045 + boost * 0.02 },
-        block: { tone: revs / 2, wave: "square", gain: 0.035 },
-        wind: { noise: 300 + speed * speed * 1500, gain: speed * speed * 0.09 + boost * 0.08 },
-        ...(slide > 0.08 && { tires: { noise: 1500 + slide * 900, band: 8, gain: 0.08 + slide * 0.32 } }),
-      }
-    },
+    cues: driftline.cues,
+    voice: (state) =>
+      driftline.voice({
+        outcome: state[3],
+        speed: state[13] & 65535,
+        slide: (state[14] & 65535) - 1024,
+        burning: state[18] >>> 16,
+      }),
     ended(state) {
       const won = state[3] === 2
       const drift = (state[23] >>> 16).toLocaleString("en-US")

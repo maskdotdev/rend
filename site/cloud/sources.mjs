@@ -20,15 +20,12 @@ export const publicFiles = [
   "games.css",
   "games.mjs",
   "guide.mjs",
-  "impact.mp3",
   "index.html",
-  "jump.mp3",
   "lab.mjs",
   "measure.mjs",
   "mission.mjs",
   "night.webp",
   "offline.mjs",
-  "pass.mp3",
   "play.css",
   "play.html",
   "play.mjs",
@@ -39,11 +36,9 @@ export const publicFiles = [
   "showcase.css",
   "site.css",
   "site.mjs",
-  "sound.mjs",
   "stage.mjs",
   "studio.mjs",
   "theme.js",
-  "wisp.mp3",
 ]
 export function replaceOnce(text, pattern, replacement) {
   const found =

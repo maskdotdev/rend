@@ -13,12 +13,14 @@ import {
 } from "node:fs"
 import { join, resolve } from "node:path"
 import { projects } from "./public/edits.mjs"
+import { readProject } from "../tools/export/project.mjs"
 
 const execute = promisify(execFile)
-export const cartridges = {
-  foxfire: { sky: "shrine", material: "forest", rules: "trail" },
-  driftline: { sky: "coast", material: "road", rules: "road" },
-}
+// The file with each game's rules. Its export.json names the art and the sounds.
+export const cartridges = { foxfire: "trail", driftline: "road" }
+/** The recordings of both games by name, for the site and its packages. */
+export const recordings = () =>
+  new Map(Object.keys(cartridges).flatMap((name) => Object.entries(readProject(name).sounds.recordings)))
 const read = (path) => readFileSync(path, "utf8")
 let compiler
 // The browser supplies just two strings. Paths, caps, entry and the complete
@@ -82,25 +84,29 @@ export async function compileArcade(name, files) {
 export async function arcadeAssets(file, value) {
   const dir = mkdtempSync(".rend/site/arcade-")
   try {
-    for (const [name, { sky, material, rules }] of Object.entries(cartridges)) {
+    for (const [name, rules] of Object.entries(cartridges)) {
       const base = "examples/" + name + "/"
+      const { art } = readProject(name)
       const url = "/art/" + name
       const path = join(dir, name + ".wasm")
       execFileSync("./tools/build-wasm", [name + ".frame", path])
       value(url + ".wasm", readFileSync(path))
       const source = { rules: read(base + "src/" + rules + ".blood"), scene: read(base + "src/scene.blood") }
-      value(url + ".frag", read("examples/cabinet/base.frag") + read(base + material + ".frag"))
-      file(url + ".webp", base + "assets/" + sky + ".webp")
-      file(url + ".png", base + "assets/atlas.png")
+      value(url + ".frag", read("engine/shaders/draw.frag") + read(art.material))
+      file(url + ".webp", art.backdrop)
+      file(url + ".png", art.atlas)
       value(url + ".blood", source.rules)
       value(url + "-scene.blood", source.scene)
+      file("/" + name + "-sound.mjs", base + "sound.mjs")
+      copyFileSync(base + "sound.mjs", join(dir, name + "-sound.mjs"))
     }
+    for (const [name, path] of recordings()) file("/" + name + ".mp3", path)
     file("/art/cabinet.blood", "examples/cabinet/src/cabinet.blood")
     // Bundle the actual browser player and presenter for the downloadable
     // HTML. Only the cartridge's textures, program and sounds vary by export.
-    for (const module of ["arcade", "play", "sound"])
+    for (const module of ["arcade", "play"])
       copyFileSync("site/public/" + module + ".mjs", join(dir, module + ".mjs"))
-    for (const module of ["game", "renderer", "buttons"])
+    for (const module of ["game", "renderer", "buttons", "sound"])
       copyFileSync("platform/web/" + module + ".mjs", join(dir, module + ".mjs"))
     const dest = join(dir, "standalone.js")
     execFileSync("bun", [

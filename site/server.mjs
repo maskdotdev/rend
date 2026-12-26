@@ -50,6 +50,7 @@ file("/pixel-preview.mjs", "platform/web/pixel-preview.mjs")
 file("/renderer.mjs", "platform/web/renderer.mjs")
 file("/game.mjs", "platform/web/game.mjs")
 file("/buttons.mjs", "platform/web/buttons.mjs")
+file("/sound.mjs", "platform/web/sound.mjs")
 for (const name of ["clash", "scene"]) file("/" + name + ".blood", "examples/clash/src/" + name + ".blood")
 
 file("/art/atlas.png", "examples/wispwake/assets/atlas.png")

@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert"
 import { createHash } from "node:crypto"
 import { publicFiles } from "./sources.mjs"
 import { variant } from "../public/edits.mjs"
-import { cartridges, compileArcade } from "../cartridges.mjs"
+import { cartridges, compileArcade, recordings } from "../cartridges.mjs"
 import { cached } from "./cache.mjs"
 import { published } from "./publish-files.mjs"
 process.chdir(fileURLToPath(new URL("../..", import.meta.url)))
@@ -67,6 +67,8 @@ for (const name of [
   "renderer.mjs",
   "game.mjs",
   "buttons.mjs",
+  "sound.mjs",
+  ...[...recordings().keys()].map((name) => name + ".mp3"),
   "clash.blood",
   "scene.blood",
   "art/atlas.png",
@@ -75,6 +77,7 @@ for (const name of [
   "clash.wasm",
   "standalone.js",
   "art/cabinet.blood",
+  ...Object.keys(cartridges).map((name) => name + "-sound.mjs"),
   ...Object.keys(cartridges).flatMap((name) =>
     [".wasm", ".frag", ".webp", ".png", ".blood", "-scene.blood"].map((s) => "art/" + name + s),
   ),
