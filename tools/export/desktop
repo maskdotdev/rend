@@ -59,4 +59,6 @@ printf '%s\n' "$config" > "$REND_BUILD/rend-config"
 cmake --build "$REND_BUILD" --target Player --parallel "$REND_JOBS" >&2
 
 cp "$REND_BUILD/Player$suffix" "$REND_OUT/$REND_TITLE$suffix"
+library=$(sed -n 's/^set(REND_COMPILED "\(.*\)")$/\1/p' "$REND_BUNDLE/session.cmake" 2>/dev/null || :)
+if [ "$REND_TARGET" = windows ] && [ -n "$library" ]; then cp "$library/game.dll" "$REND_OUT/game.dll"; fi
 cp -R "$REND_BUNDLE/game" "$REND_OUT/game"

@@ -47,19 +47,29 @@ try {
     const folder = join(dir, name), tape = join(dir, name + ".tape")
     const pick = policies.length ? ["--policy", policies[0], "--ticks", "32"] : ["--inputs", inputs]
     const play = cli("playtest", name, "--seed", "2", ...pick, "--save", tape)
-    const { artifact } = exports.find(entry => entry.target === host)
+    const { artifact, compiled } = exports.find(entry => entry.target === host)
     execute("unzip", ["-q", artifact, "-d", folder])
     const app = join(folder, title + ".app")
     const program = host === "macos" ? join(app, "Contents/MacOS", title) : join(folder, title)
     if (host === "macos") execute("codesign", ["--verify", "--strict", app])
-    const { stdout, stderr } = execute(program, ["--watch", tape])
-    assert.ok((stdout + stderr).includes(`Verified ${play.inputs} recorded inputs, hash ${play.hash}`), stderr)
+    const verified = code => {
+      const { stdout, stderr } = execute(program, ["--watch", tape])
+      assert.ok((stdout + stderr).includes(`Verified ${play.inputs} recorded inputs, hash ${play.hash}, in ${code}`), stderr)
+    }
+    verified(compiled ? "machine code" : "the interpreter")
+    if (compiled) {
+      // An update brings another module. One with an extra note at its end plays the same, so only its bytes differ.
+      const module = join(host === "macos" ? join(app, "Contents/Resources") : folder, "game/game.wasm"), own = readFileSync(module)
+      writeFileSync(module, Buffer.concat([own, Buffer.from([0, 5, 4, ...Buffer.from("note")])]))
+      verified("the interpreter")
+      writeFileSync(module, own)
+    }
     const corrupt = readFileSync(tape)
     corrupt[corrupt.length - 1] ^= 1
     writeFileSync(tape, corrupt)
     const rejected = execute(program, ["--watch", tape], true)
     assert.match(rejected.stdout + rejected.stderr, /Invalid recording|Replay diverged/)
-    console.log(`${name} • ${renderer} • portable window verified ${play.inputs} inputs and refused a damaged recording`)
+    console.log(`${name} • ${renderer} • portable window verified ${play.inputs} inputs${compiled ? " in machine code and after an update" : ""} and refused a damaged recording`)
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })

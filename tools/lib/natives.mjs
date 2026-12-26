@@ -12,6 +12,7 @@ export const natives = {
   "windows-x64": { triple: "x86_64-pc-windows-msvc", emit: "cdylib", file: "game.dll", env: windows },
   "android-arm64": { triple: "aarch64-unknown-linux-android28", emit: "cdylib", file: "libgame.so", env: android },
   "ios-arm64": { triple: "ios-arm64", emit: "staticlib", file: "game.a", env: () => ({}) },
+  "ios-simulator-arm64": { triple: "ios-sim-arm64", emit: "staticlib", file: "game.a", env: () => ({}) },
 }
 
 /** The name of this computer's own target, which needs no entry above. */

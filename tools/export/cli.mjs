@@ -33,6 +33,7 @@ Create standalone, offline games. The default is a single playable web page.
   --runs N          with check, replay every packaged sample game N times,
                     or play N seeds of a session export
   --json            report the artifact paths, sizes and file hashes
+  --interpret       leave the machine code out of a portable session package. It is smaller and slower
   --verbose         show compiler and packaging output
 
 Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
@@ -88,7 +89,7 @@ function options() {
     options: {
       help: { type: "boolean", short: "h" }, json: { type: "boolean" }, verbose: { type: "boolean" },
       target: { type: "string" }, targets: { type: "string" }, arch: { type: "string" },
-      player: { type: "string" }, runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
+      player: { type: "string" }, interpret: { type: "boolean" }, runs: { type: "string" }, out: { type: "string" }, version: { type: "string", default: "1" },
     },
   })
   if (values.help || positionals[0] === "help") return
@@ -96,7 +97,7 @@ function options() {
   if (check) positionals.shift()
   if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
   if (check) {
-    const flag = ["target", "targets", "arch", "player"].find(key => values[key] !== undefined)
+    const flag = ["target", "targets", "arch", "player", "interpret"].find(key => values[key] !== undefined)
     if (flag) throw Error(`Remove --${flag}. export check reads every target and player in the game’s version folder`)
   }
   if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
@@ -109,7 +110,7 @@ function options() {
   const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
   return {
     ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), out,
-    targets: withPlayers(targets, values.player),
+    targets: withPlayers(targets, values.player).map(target => ({ ...target, interpret: values.interpret })),
   }
 }
 

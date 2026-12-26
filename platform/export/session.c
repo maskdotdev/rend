@@ -235,7 +235,8 @@ static bool step(Player *p) {
     if (p->source == RECORDING && ++p->played == p->watch.length) {
         uint32_t hash = tape_hash(vm_view(p->game, p->run), SESSION_WORDS);
         if (hash != p->watch.final_hash) return problem(p, "Replay diverged from its final state");
-        SDL_Log("Verified %u recorded inputs, hash %u", p->played, hash);
+        SDL_Log("Verified %u recorded inputs, hash %u, in %s", p->played, hash,
+                game_compiled(p->game) ? "machine code" : "the interpreter");
         p->source = PLAYER;
         p->done = p->until_end;
         release(p, false);
@@ -358,7 +359,8 @@ static bool display(Player *p) {
     p->renderer = renderer_create(p->error);
     if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
 #else
-    p->texture = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT);
+    p->texture = SDL_CreateTexture(p->renderer, game_compiled(p->game) ? SDL_PIXELFORMAT_BGRA32 : SDL_PIXELFORMAT_RGBA32,
+                                   SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT);
     if (!p->texture || !SDL_SetTextureScaleMode(p->texture, SDL_SCALEMODE_NEAREST) ||
         !SDL_SetTextureBlendMode(p->texture, SDL_BLENDMODE_NONE)) return problem(p, SDL_GetError());
 #endif

@@ -208,8 +208,10 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 | --- | --- |
 | `web` | Single offline page with Wasm. Try it in Chromium and WebKit. |
 | `macos` on Apple silicon | Direct native Blood code by default. `--player portable` exercises the SDL and Wasm player on the same Mac. |
-| `windows`, `linux`, Intel Mac | SDL and the scalar Wasm interpreter. Choose an architecture with `--arch`. Build Linux on Linux. |
+| `windows`, `linux`, Intel Mac | SDL with machine code where Blood can compile it, and the scalar Wasm interpreter. Choose an architecture with `--arch`. Build Linux on Linux. |
 | `android`, `ios-simulator`, `ios` | The portable player with touch input. Android uses a local test key. Sign and provision the iOS device app separately. |
+
+**An installed game runs as machine code, and an update is interpreted.** A portable package holds the module and, where Blood can compile for the target, the same game in machine code. [The player](../platform/portable/either.c) compares the module with the one it was built from. They match until an update replaces the module. From then on the interpreter plays the new one, which needs no new installation. A session does the same either way. In Riftfall the interpreter took 20 times as long for a tick and 24 times for a picture (measured on Linux). Blood compiles for Linux on the processor it runs on, for Windows x64, for Android and for Apple silicon. Everything else is interpreted from the start, as is a package made with `--interpret`.
 
 Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `export check` examines finished files, runs the packaged game code and compares simulation and drawing results. For portable packages it extracts the module and plays it in Node. Launch the app separately to verify native display, controls, sound, persistence and platform behavior. The portable desktop executable accepts `--watch PATH` to verify a tape and exit, or `--replay PATH` to take over. Press **V** to save a recording with a keyboard.
 

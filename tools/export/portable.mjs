@@ -7,7 +7,8 @@ import { inflateSync } from "node:zlib"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
-import { artwork, prepared, sized, wasm } from "../pixels/build.mjs"
+import { artwork, library, prepared, sized, wasm } from "../pixels/build.mjs"
+import { natives, own } from "../lib/natives.mjs"
 import { sha256 } from "./project.mjs"
 
 const canvasTools = () => createRequire(new URL("../art/package.json", import.meta.url))("@napi-rs/canvas")
@@ -106,6 +107,20 @@ async function icon(project, out) {
   writeFileSync(out, encodePng({ width: size, height: size, data, channels: 3 }))
 }
 
+/** The name of the machine code that this computer can make for a package, or nothing. Blood builds a library only for the
+ *  processor it runs on, besides the devices in natives.mjs. */
+export function compiledFor({ name, arch }) {
+  const target = `${name}-${arch}`
+  return target === own ? "native" : Object.hasOwn(natives, target) ? target : undefined
+}
+
+/** What either.c knows a module by. */
+function identity(code) {
+  let hash = 14695981039346656037n
+  for (const byte of code) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 1099511628211n)
+  return `#define SESSION_MODULE_BYTES ${code.length}u\n#define SESSION_MODULE_HASH ${hash}u\n`
+}
+
 export async function portable(project, platform, version, temp, run, native) {
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
@@ -115,18 +130,21 @@ export async function portable(project, platform, version, temp, run, native) {
   const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
   writeFileSync(join(game, "game.wasm"), code)
   if (art) writeFileSync(join(game, "game.bin"), art)
-  writeFileSync(join(bundle, "cartridge.h"), settings(project))
+  // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
+  const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
+  writeFileSync(join(bundle, "cartridge.h"), settings(project) + identity(code))
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
+    ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
   ].join("\n"))
   if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
   const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp }, run)
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
-  return sizes
+  return { ...sizes, compiled: !!compiled }
 }
 
 export function inspectPortable(project, { target, arch, artifact, sha256: expected }, run) {
