@@ -67,7 +67,7 @@ The first table exists. The others are planned, and the [plan](frontier.md) trac
 | Doing nothing, holding one input or pressing at random wins | Very simple bots, allowed to win 5% of runs |
 | Native and Wasm versions differ, or a second run does | Compare world hashes |
 | **The odds secretly change** | Play the same seeds under other profiles, the only way a typed world learns about the past. `export.json` must describe what changes a result |
-| Flashing beyond the safety limit | Measure rendered frames. Sprites and stages need a GPU for their picture, so theirs are not checked |
+| Flashing beyond the safety limit | Measure rendered frames of every renderer, [without a browser](games.md#see-it-without-a-window) |
 | The game stops working | Long random play, as many key combinations as fit and the pointer in every corner |
 
 ### Flat or unfair. Rend reports it with a replay.

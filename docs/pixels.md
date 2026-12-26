@@ -31,6 +31,24 @@ Use `--target web` to watch in a browser alone. Omit the target to verify the re
 
 Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
 
+## See a whole run at once
+
+```sh
+./rend replay quiver "$run/missed.qvr" --sheet "$run/sheet.png"
+./rend replay quiver "$run/missed.qvr" --at 40,57,90 --sheet "$run/shot.png"
+```
+
+A sheet is one PNG with a few moments of a recording. Under each stand the input number, the time, the keys pressed next and the metrics. It is at most 1,568 pixels wide, so an AI can read it without shrinking it. The command also prints the moments as JSON.
+
+| Choice | Moments |
+| --- | --- |
+| Nothing | Five over the whole run, then 2 s, 1 s and half a second before the end, and the end |
+| `--at 40,57,90` | These inputs. The length of the recording means its end |
+| `--count 12` | Twelve at equal distances, the start and the end included |
+| `--when 'hearts changed'` | Where a [condition](worlds.md#find-out-why) starts to hold, the first 12 times or `--count`. Typed worlds only |
+
+A sheet holds up to 24. Like `--frame`, it is only written when the whole recording replays to its end.
+
 ## See what an edit changed
 
 Keep a batch open while you change the rules.
@@ -78,7 +96,9 @@ The command plays the game with its own policies and with simple players that ho
 | It does not flash dangerously | More than three flashes within a second over a quarter of a 341 × 256 area, on a picture 1024 pixels wide ([WCAG 2.3.1](https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html)) |
 | It never stops working | A trap or a refused input |
 
-Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. Sprites and stages need a GPU for their picture, so their flashing is not checked. Neither is that of a game whose artwork is missing, though everything else still runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
+Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. The flashing is not checked of a game whose artwork is missing, though everything else still runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
+
+Flashing is judged on real pictures of every renderer. The shaders of [sprites and stages](games.md#see-it-without-a-window) run only on the pixels that the measurement reads, 20,736 of them at 960 × 540. Each has the same color as in the whole picture, so nothing the full size would report can hide. The command under a finding makes a sheet of the second that failed. Fast scenery with many small lights can fail too, so look before you decide what to change.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 

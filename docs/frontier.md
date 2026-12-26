@@ -38,6 +38,8 @@ A prototype with 1,024 typed actors came out as one 24,592-byte block and rewoun
 
 **3. Games return a draw list.** The CPU rasterizer stays, both as the reference that checks the GPU and as the smallest thing to ship. It already draws 100,000 fighters in 1.7 ms (documented). The GPU is for high resolutions, effects and battery life.
 
+The rasterizer cannot run a game's own material, so tools use [a second CPU path](games.md#see-it-without-a-window). It compiles the GLSL itself into WebAssembly, four pixels at a time, and draws a 960 × 540 frame of Driftline in 30 ms (measured). On one test loop that took 24 ns per pixel. Scalar JavaScript with the same 32-bit rounding took 133, and Blood's `shader` package, which has no textures, took 8,000. When materials move to WGSL, only the reader in `tools/shade/glsl.mjs` has to follow.
+
 **4. We write thin GPU backends.** Blood's `gpu` package is a contract and a simulator with no drivers. Start with WebGL 2 and Metal, which already have code here. Add Vulkan for Android, Linux and Windows, then WebGPU when something needs compute. `sokol_gfx` is acceptable as Windows scaffolding. Bundling Dawn or wgpu would dwarf a 25 KB game.
 
 **5. Native code at install, interpreted rules for updates.** The interpreter is about 26 times slower than native, but costs only 0.07 ms per tick with 768 actors (documented). At 100,000 units that becomes roughly 27 ms on a phone (estimated), so large battles get data updates only. A game must pass a device budget to opt in.

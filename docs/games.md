@@ -60,7 +60,22 @@ JSON
 
 The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
 
-`--frame` produces a real PNG. Drawing a sprite or stage frame uses Playwright Chromium for the reference renderer. For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+### See it without a window
+
+```sh
+./rend replay foxfire "$run/trail.fox" --at 60 --frame "$run/moment.png"
+./rend replay foxfire "$run/trail.fox" --sheet "$run/sheet.png"
+```
+
+`--frame` saves one moment and `--sheet` puts nine labelled ones of a run into one picture, with [other ways to choose them](pixels.md#see-a-whole-run-at-once). Both work for every renderer and need no browser, window or GPU. **Look at a sheet after every change to the drawing.** It takes about a second.
+
+For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game's own shaders on the processor. It covers the usual GLSL, with functions, loops, arrays, matrices, `discard` and `fwidth`. It refuses the rest with its file and line, such as `struct`, `switch`, `#if` and variables outside functions. Then Chromium draws the picture, which needs Playwright, and `drawnBy` in the report says so. WebGL has the last word on what is valid, since the painter accepts a few things that it does not.
+
+`node tests/games/pictures.mjs` compares the painter with the players' presenter in Chromium. At 108 moments of Clash, Driftline, Foxfire, Sunskip, Wispwake and the Moth, the average difference was at most 0.006 of 255 levels and at most 0.005% of the pixels were off by more than one. Up to 0.3% in Wispwake, whose pixel art is stretched by uneven amounts, showed the edge of a texel one pixel over. GL leaves that to the driver, so real graphics cards differ there too. Fractara needs its own artwork for a picture and says so.
+
+A WebP background needs the picture tools in `tools/art`. The first command that meets one says so and installs them with `npm ci`. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
+
+For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
 
 ## Control a live game
 
@@ -160,7 +175,8 @@ If you installed an earlier Quiver or Emberfall build without demo support, use 
 
 - `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
-- `./tools/check-games --full` compares single runs and parallel workers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
+- `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
+- `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.
 - `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. This check does not start device windows.
 - On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads and needs Bun.
