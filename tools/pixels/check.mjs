@@ -299,8 +299,9 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
   async function ends(bots, nothing) {
     const long = `${minutes(LONG)} of play`
     if (bots.length) {
-      const ended = new Map()
-      for (const { rows } of bots) for (const { seed, outcome } of rows) ended.set(seed, ended.get(seed) || outcome !== "unfinished")
+      // A slow policy plays fewer seeds. What only another one played says nothing about it.
+      const ended = new Map(), all = Math.min(...bots.map(({ rows }) => rows.length))
+      for (const { rows } of bots) for (const { seed, outcome } of rows.slice(0, all)) ended.set(seed, ended.get(seed) || outcome !== "unfinished")
       const stuck = [...ended].filter(([, done]) => !done).map(([seed]) => seed)
       if (stuck.length) {
         find(end, `No policy finishes ${stuck.length === ended.size ? `any of ${plural(ended.size, "seed")}` : `seed ${list(stuck)}, though others end`}.`, `certain for ${long}`,
