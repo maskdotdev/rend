@@ -261,6 +261,7 @@ async function checkFrames(project, tape, parent, file) {
 async function checkCommands(name, dir) {
   const project = readProject(name), { openTape } = tapeCodec(project)
   const file = path => join(dir, path)
+  const typed = project.renderer === "draw" // no player and no pictures yet
   const ticks = 600, policy = project.policies.at(-1), tape = file("run"), branch = file("branch")
 
   const saved = await rend("playtest", name, "--policy", policy, "--ticks", ticks, "--save", tape)
@@ -306,8 +307,8 @@ async function checkCommands(name, dir) {
     assert.equal(four.metrics[metric], expected, metric)
   }
 
-  await checkFrames(project, tape, parent, file)
-  const first = readFileSync(file("frame-0.png"))
+  if (!typed) await checkFrames(project, tape, parent, file)
+  const first = typed ? null : readFileSync(file("frame-0.png"))
 
   const corrupt = Buffer.from(bytes)
   corrupt[corrupt.length - 8] ^= 1
@@ -356,9 +357,10 @@ async function checkCommands(name, dir) {
     [/no --frame/, "playtest", name, "--policy", policy, "--frame", file("none")],
   ]
   // A few at a time keeps other work on this machine responsive.
-  for (let i = 0; i < wrong.length; i += 6) await Promise.all(wrong.slice(i, i + 6).map(args => refused(...args)))
+  for (let i = 0; i < wrong.length; i += 6) await Promise.all(wrong.slice(i, i + 6).map(([message, ...args]) =>
+    refused(typed && args.some(arg => /^--(frame|target|rematch)$/.test(arg)) ? RegExp(message.source + "|no player here yet") : message, ...args)))
   assert.deepEqual(readFileSync(tape), bytes, "the original recording changed")
-  assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
+  if (!typed) assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
   assert.deepEqual([file("none"), file("nowhere")].filter(existsSync), [], "a refused replay left a picture")
 
   if (options.players) await checkPlayers(name, tape, file)

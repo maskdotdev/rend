@@ -1,0 +1,39 @@
+{
+  "id": "org.rend.foxfire",
+  "title": "Foxfire",
+  "display": "Foxfire",
+  "description": "A fox runs through four stages of forest. Hop with Space, hold to leap and dash through thorns with Right.",
+  "renderer": "draw",
+  "width": 960,
+  "height": 540,
+  "keys": 12,
+  "bindings": {
+    "Space": 4,
+    "ArrowUp": 4,
+    "KeyW": 4,
+    "ArrowRight": 8,
+    "KeyD": 8
+  },
+  "controls": {
+    "primary": 4,
+    "secondary": 8
+  },
+  "policies": [
+    "idle",
+    "survivor",
+    "bot"
+  ],
+  "metrics": {
+    "points": "sum",
+    "distance": "sum",
+    "hearts": "sum",
+    "tails": "sum"
+  },
+  "tape": {
+    "extension": "fox",
+    "magic": [
+      "FOX1"
+    ],
+    "profile": 7
+  }
+}

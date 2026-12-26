@@ -1,0 +1,40 @@
+namespace foxfire
+
+test "a typed run and a website run stay equal under the same buttons" {
+    for seed in 0..6u32 {
+        let w = World {}
+        World.reset(mut w, seed, seed)
+        let a = cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(seed) }
+        let notes: [u32; 32] = [0; 32]
+        for tick in 0..2400u32 {
+            // The survivor gets far. Mashing reaches dashes and fizzles.
+            let keys = if seed % 2 == 0 { World.agent(w, 1, mut notes) } else { rend.roll(seed, tick / 9) & 12 }
+            World.step(mut w, rend.play.Input { keys })
+            cabinet.step(mut a, keys)
+            assert w.round().game == a.game
+            assert w == World.of(a)
+            a.events = rend.Events {} // the website starts every call without any
+        }
+        assert w.tick > 200
+    }
+}
+
+test "the bot keeps its plan in the notes and replays without it" {
+    let w = World {}
+    let notes: [u32; 32] = [0; 32]
+    World.reset(mut w, 3, 0)
+    let keys: [u32; 240] = [0; 240]
+    let planned = false
+    for i in 0..240 {
+        let before = w
+        keys[i] = World.agent(w, 2, mut notes)
+        assert w == before
+        planned = planned || notes[1] != 0
+        World.step(mut w, rend.play.Input { keys: keys[i] })
+    }
+    assert planned
+    let again = World {}
+    World.reset(mut again, 3, 0)
+    for held in keys { World.step(mut again, rend.play.Input { keys: held }) }
+    assert again == w
+}

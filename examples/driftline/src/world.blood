@@ -1,0 +1,123 @@
+namespace driftline
+
+// Driftline as a typed world for rend.play. The rules, the bot and the picture stay in road.blood and
+// scene.blood, which the website compiles without this file. It only carries a run between the two.
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, setting: u32 = 2,
+    points: u32 = 0, outcome: u32 = 0, hearts: u32 = 3, distance: u32 = 0, hurt: u32 = 0, flash: u32 = 0,
+    events: [u32; 2] = [0; 2], // of the last tick
+    // Car, with its two flags as 0 or 1 so that no byte is left over.
+    x: i32 = 0, vx: i32 = 0, speed: u32 = 0, carry: u32 = 0, slide: i32 = 0, skid: u32 = 0, left: u32 = 0,
+    next: u32 = 0, draft: u32 = 0, pot: u32 = 0, chain: u32 = 0, fuse: u32 = 0, held: u32 = 0,
+    boost: u32 = 0, burning: u32 = 0, clock: u32 = 0, label: u32 = 0, age: u32 = 0, amount: u32 = 0,
+    close: u32 = 0, slings: u32 = 0, best: u32 = 0, drifted: u32 = 0, rank: u32 = 0
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+fn World.of(a: cabinet.Round<Car>) -> World {
+    let g = a.game
+    World {
+        tick: a.tick, seed: a.seed, setting: a.setting,
+        points: a.points, outcome: a.outcome, hearts: a.hearts, distance: a.distance, hurt: a.hurt, flash: a.flash,
+        events: a.events.words(),
+        x: g.x, vx: g.vx, speed: g.speed, carry: g.carry, slide: g.slide, skid: g.skid, left: flag(g.left),
+        next: g.next, draft: g.draft, pot: g.pot, chain: g.chain, fuse: g.fuse, held: g.held,
+        boost: g.boost, burning: flag(g.burning), clock: g.clock, label: g.label, age: g.age, amount: g.amount,
+        close: g.close, slings: g.slings, best: g.best, drifted: g.drifted, rank: g.rank
+    }
+}
+
+/// The run as the rules see it, before its next tick.
+fn World.round(w: World) -> cabinet.Round<Car> {
+    let game = Car {
+        x: w.x, vx: w.vx, speed: w.speed, carry: w.carry, slide: w.slide, skid: w.skid, left: w.left == 1,
+        next: w.next, draft: w.draft, pot: w.pot, chain: w.chain, fuse: w.fuse, held: w.held,
+        boost: w.boost, burning: w.burning == 1, clock: w.clock, label: w.label, age: w.age, amount: w.amount,
+        close: w.close, slings: w.slings, best: w.best, drifted: w.drifted, rank: w.rank
+    }
+    cabinet.Round {
+        game, tick: w.tick, seed: w.seed, setting: w.setting,
+        points: w.points, outcome: w.outcome, hearts: w.hearts, distance: w.distance, hurt: w.hurt, flash: w.flash
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World.of(cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(profile) })
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        let a = w.round()
+        cabinet.step(mut a, input.keys)
+        w = World.of(a)
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { landscape(w.round(), mut c) }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        let a = w.round()
+        match policy {
+            1 => dodger(a),
+            2 => cabinet.choose(mut a),
+            3 => daring(a),
+            4 => by_hand(a, mut notes),
+            _ => 0,
+        }
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        let late: u32 = if w.outcome == 1 && w.hearts > 0 { 1 } else { 0 }
+        let all: [u32; 8] = [w.points, w.distance, w.hearts, w.close, w.slings, w.drifted, w.best, late]
+        for i in 0..8 { fields[i] = all[i] }
+        8
+    }
+    fn events(w: Self) -> rend.Events { rend.Events { low: w.events[0], high: w.events[1] } }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        let over = w.outcome != 0
+        .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })
+    }
+}
+
+const PLAN: u32 = 15
+const PRESS: u32 = 5
+const JITTER: u32 = 3
+const QUEUE: u64 = 8
+
+/// The bot with a person's hands. It plans four times a second and holds or lets go of a button for at
+/// least a twelfth of a second. Every plan starts up to 50 ms early or late.
+///
+/// notes[0] holds the buttons in use. Each note after it is a coming change, `tick << 4 | buttons`, with
+/// the tick JITTER later than meant so that it is never negative.
+priv fn by_hand(a: cabinet.Round<Car>, mut notes: [u32]) -> u32 {
+    if a.tick % PLAN == 0 {
+        // Drive ahead on a copy and write down what the bot held most in each part.
+        let ahead = a.clone()
+        let start = a.tick + rend.below(a.seed ^ 0x4a4d, a.tick, 2 * JITTER + 1)
+        let slot: u64 = 1
+        while slot < QUEUE && notes[slot] != 0 && notes[slot] >> 4 < start { slot += 1 }
+        for part in 0..PLAN / PRESS {
+            let held: [u32; 16] = [0; 16]
+            let most: u32 = 0
+            for _ in 0..PRESS {
+                let probe = ahead.clone()
+                let keys = cabinet.choose(mut probe)
+                cabinet.step(mut ahead, keys)
+                held[keys.to_u64()] += 1
+                if held[keys.to_u64()] > held[most.to_u64()] { most = keys }
+            }
+            if slot < QUEUE { notes[slot] = (start + part * PRESS) << 4 | most }
+            slot += 1
+        }
+        while slot < QUEUE {
+            notes[slot] = 0
+            slot += 1
+        }
+    }
+    while notes[1] != 0 && notes[1] >> 4 <= a.tick + JITTER {
+        notes[0] = notes[1] & 15
+        for i in 1..QUEUE - 1 { notes[i] = notes[i + 1] }
+        notes[QUEUE - 1] = 0
+    }
+    notes[0]
+}

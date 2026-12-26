@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise the public interface with two games and an unregistered project.
+# Exercise the public interface with two pixel games, two typed worlds and an unregistered project.
 set -eu
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 case "$*" in
@@ -11,12 +11,16 @@ esac
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend test quiver --format=compact
 ./rend test riftfall --format=compact
+./rend test driftline --format=compact
+./rend test foxfire --format=compact
 node tests/pixels/sources.mjs
 node tests/worker/check.mjs
 node tests/pixels/compare.mjs
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
+node tests/pixels/agent.mjs driftline foxfire
+node tests/pixels/worlds.mjs
 node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 

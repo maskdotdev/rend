@@ -1,0 +1,51 @@
+{
+  "id": "org.rend.driftline",
+  "title": "Driftline",
+  "display": "Driftline",
+  "description": "Five stages against the clock. Steer with the arrows, drift with Space and boost with Up.",
+  "renderer": "draw",
+  "width": 960,
+  "height": 540,
+  "keys": 15,
+  "bindings": {
+    "ArrowLeft": 1,
+    "KeyA": 1,
+    "ArrowRight": 2,
+    "KeyD": 2,
+    "ArrowUp": 4,
+    "KeyW": 4,
+    "Space": 8,
+    "ArrowDown": 8,
+    "KeyS": 8
+  },
+  "controls": {
+    "primary": 8,
+    "secondary": 4,
+    "left": 1,
+    "right": 2
+  },
+  "policies": [
+    "idle",
+    "dodger",
+    "chauffeur",
+    "daring",
+    "hands"
+  ],
+  "metrics": {
+    "points": "sum",
+    "distance": "sum",
+    "hearts": "sum",
+    "close": "sum",
+    "slings": "sum",
+    "drifted": "sum",
+    "chain": "max",
+    "late": "sum"
+  },
+  "tape": {
+    "extension": "dft",
+    "magic": [
+      "DFT1"
+    ],
+    "profile": 7
+  }
+}

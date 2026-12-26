@@ -1,5 +1,8 @@
 
-// ---- Other drivers, for benchmarks/driftline/run.mjs ----
+namespace driftline
+
+// Other drivers. A session offers them as policies and benchmarks/driftline/run.mjs compares them.
+// The website leaves this file out.
 
 /// Holds nothing.
 priv fn idle(a: cabinet.Round<Car>) -> u32 { 0 }

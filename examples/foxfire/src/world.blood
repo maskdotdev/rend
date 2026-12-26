@@ -1,0 +1,101 @@
+namespace foxfire
+
+// Foxfire as a typed world for rend.play. The rules, the bot and the picture stay in trail.blood and
+// scene.blood, which the website compiles without this file. It only carries a run between the two.
+// The bot's plan is missing on purpose. It lives in the notes that the host keeps for a bot.
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, setting: u32 = 2, held: u32 = 0,
+    points: u32 = 0, outcome: u32 = 0, hearts: u32 = 3, distance: u32 = 0, hurt: u32 = 0, flash: u32 = 0,
+    events: [u32; 2] = [0; 2], // of the last tick
+    // Fox, with its flag as 0 or 1 so that no byte is left over.
+    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, rising: u32 = 0, air: u32 = 0, glide: u32 = 0,
+    early: u32 = 0, dash: u32 = 0, tails: u32 = 0, sparks: u32 = 0, chain: u32 = 0, gone: [u32; 2] = [0; 2],
+    gain: u32 = 0, launch: u32 = 0, fizzle: u32 = 0, pinned: u32 = 0
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+fn World.of(a: cabinet.Round<Fox>) -> World {
+    let g = a.game
+    World {
+        tick: a.tick, seed: a.seed, setting: a.setting, held: a.held,
+        points: a.points, outcome: a.outcome, hearts: a.hearts, distance: a.distance, hurt: a.hurt, flash: a.flash,
+        events: a.events.words(),
+        height: g.height, velocity: g.velocity, jumps: g.jumps, rising: flag(g.rising), air: g.air, glide: g.glide,
+        early: g.early.left, dash: g.dash, tails: g.tails, sparks: g.sparks, chain: g.chain, gone: g.gone,
+        gain: g.gain, launch: g.launch, fizzle: g.fizzle, pinned: g.pinned
+    }
+}
+
+/// The run as the rules see it, before its next tick.
+fn World.round(w: World, plan: Plan = Plan {}) -> cabinet.Round<Fox> {
+    let game = Fox {
+        height: w.height, velocity: w.velocity, jumps: w.jumps, rising: w.rising == 1, air: w.air, glide: w.glide,
+        early: rend.buttons.Early { left: w.early }, dash: w.dash, tails: w.tails, sparks: w.sparks,
+        chain: w.chain, gone: w.gone, gain: w.gain, launch: w.launch, fizzle: w.fizzle, pinned: w.pinned, plan
+    }
+    cabinet.Round {
+        game, tick: w.tick, seed: w.seed, setting: w.setting, held: w.held,
+        points: w.points, outcome: w.outcome, hearts: w.hearts, distance: w.distance, hurt: w.hurt, flash: w.flash
+    }
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        w = World.of(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) })
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        let a = w.round()
+        cabinet.step(mut a, input.keys)
+        w = World.of(a)
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { woods(w.round(), mut c) }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 0 { return 0 }
+        let a = w.round(Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 })
+        let keys = if policy == 1 { survivor(mut a) } else { cabinet.choose(mut a) }
+        notes[0] = a.game.plan.wait
+        notes[1] = a.game.plan.hold
+        notes[2] = flag(a.game.plan.dash)
+        keys
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.points
+        fields[1] = w.distance
+        fields[2] = w.hearts
+        fields[3] = w.tails
+        4
+    }
+    fn events(w: Self) -> rend.Events { rend.Events { low: w.events[0], high: w.events[1] } }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        let over = w.outcome != 0
+        .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })
+    }
+}
+
+/// Runs on until something would hurt within a third of a second, then takes the move that puts off the
+/// next hit the longest. It never looks at the score.
+priv fn survivor(mut a: cabinet.Round<Fox>) -> u32 {
+    // `imagine` returns 1000 less than the tick of the first hit.
+    if a.game.plan.hold == 0 && imagine(a, Plan {}) < 22 - 1000 {
+        let soonest: u32 = if a.held == 0 { 0 } else { 1 }
+        let moves: [Plan; 7] = [
+            Plan { hold: 2 }, Plan { hold: 14 }, Plan { hold: 26 }, Plan { hold: 80 },
+            Plan { wait: 4, hold: 2 }, Plan { wait: 8, hold: 14 }, Plan { hold: 2, dash: true },
+        ]
+        let latest: i32 = -1000
+        for idea in moves {
+            let plan = Plan { wait: std.num.max(idea.wait, soonest), ..idea }
+            let hit = std.num.min(imagine(a, plan), 0)
+            if hit > latest {
+                latest = hit
+                a.game.plan = plan
+            }
+        }
+    }
+    a.game.plan.step()
+}

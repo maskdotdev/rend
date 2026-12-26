@@ -17,7 +17,7 @@ const routes = Number(args.find((a) => /^\d+$/.test(a)) ?? 200)
 const chosen = args.filter((a) => ALL[a])
 const read = (path) => readFileSync(path, "utf8")
 const rules = read("examples/driftline/src/road.blood")
-const drivers = read("benchmarks/driftline/drivers.blood")
+const drivers = read("examples/driftline/src/drivers.blood").replace(/^namespace .*\n/, "")
 const scene = "namespace driftline\nfn landscape(a: cabinet.Round<Car>, mut c: rend.Canvas) {}\n"
 const hook = "-> u32 { chauffeur(a) }"
 if (rules.split(hook).length !== 2) throw Error("The bot's hook has moved.")

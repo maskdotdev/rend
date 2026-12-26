@@ -1,0 +1,51 @@
+namespace driftline
+
+test "a typed run and a website run stay equal under the same buttons" {
+    for seed in 0..6u32 {
+        let w = World {}
+        World.reset(mut w, seed, seed)
+        let a = cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(seed) }
+        for tick in 0..3000u32 {
+            let bot = a.clone()
+            // Half of the runs are driven well, so that chains, gates and boosts come up.
+            let keys = if seed % 2 == 0 { cabinet.choose(mut bot) } else { rend.roll(seed, tick / 7) & rend.buttons.ALL }
+            assert World.outcome(w) == 0 || a.outcome != 0
+            World.step(mut w, rend.play.Input { keys })
+            cabinet.step(mut a, keys)
+            assert w.round().game == a.game
+            assert w == World.of(a)
+            a.events = rend.Events {} // the website starts every call without any
+        }
+        assert w.tick > 500 && w.points > 0
+    }
+}
+
+test "every driver holds real buttons and only the hands need notes" {
+    for policy in 0..5u32 {
+        let w = World {}
+        let notes: [u32; 32] = [0; 32]
+        World.reset(mut w, 9, 0)
+        while World.outcome(w) == 0 && w.tick < 2000 {
+            let keys = World.agent(w, policy, mut notes)
+            assert keys <= rend.buttons.ALL
+            World.step(mut w, rend.play.Input { keys })
+        }
+        assert (notes == [0; 32]) == (policy != 4)
+        assert policy == 0 || w.distance > 20000
+    }
+}
+
+test "the hands hold every button for at least a twelfth of a second or start a new plan" {
+    let w = World {}
+    let notes: [u32; 32] = [0; 32]
+    World.reset(mut w, 4, 0)
+    let last: u32 = 0
+    let changes: u32 = 0
+    while World.outcome(w) == 0 {
+        let keys = World.agent(w, 4, mut notes)
+        if keys != last { changes += 1 }
+        last = keys
+        World.step(mut w, rend.play.Input { keys })
+    }
+    assert changes > 50 && changes < w.tick / PRESS
+}

@@ -50,10 +50,11 @@ export async function compileArcade(name, files) {
     )
     mkdirSync(join(dir, home), { recursive: true })
     copyFileSync(home + "/package.blood", join(dir, home, "package.blood"))
-    // The rest of the game, such as the table of its painted cars.
+    // The rest of the game, such as the table of its painted cars. The typed world and its extra drivers
+    // belong to ./rend playtest. Leave them out, so an edit here only has to compile with the page's own files.
     cpSync(home + "/src", join(dir, home, "src"), {
       recursive: true,
-      filter: (path) => !path.endsWith("_tests.blood"),
+      filter: (path) => !/(_tests|\/world|\/drivers)\.blood$/.test(path),
     })
     writeFileSync(join(dir, home, "src", projects[name].file), files.rules)
     writeFileSync(join(dir, home, "src/scene.blood"), files.scene)
