@@ -7,7 +7,6 @@
 import { readFileSync } from "node:fs"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
-import { worldSpan } from "./host.mjs"
 import { artwork, wasm } from "./build.mjs"
 
 // Values shared with the Blood session and both players.
@@ -33,7 +32,7 @@ export async function fromModule(project, bytes, options) {
 }
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
-  const { words, history = 0, typed } = project, span = worldSpan(project)
+  const { words, history = 0, typed } = project, span = typed ? 1 : words // the site serves this function alone, so it imports nothing
   const pixels = visual ? project.frameWords ?? project.width * project.height : 0
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length

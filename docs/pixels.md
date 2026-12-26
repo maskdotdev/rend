@@ -66,7 +66,7 @@ Earlier builds stay in `.rend/workers`. Delete that folder to reclaim the space.
 ./rend check riftfall --full
 ```
 
-The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for typed worlds too. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
+The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for every game. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
 
 | Check | What counts as broken |
 | --- | --- |
@@ -78,7 +78,7 @@ The command plays the game with its own policies and with simple players that ho
 | It does not flash dangerously | More than three flashes within a second over a quarter of a 341 × 256 area, on a picture 1024 pixels wide ([WCAG 2.3.1](https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html)) |
 | It never stops working | A trap or a refused input |
 
-Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
+Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. Sprites and stages need a GPU for their picture, so their flashing is not checked. Neither is that of a game whose artwork is missing, though everything else still runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
 
 Two settings in `export.json` answer what no bot can know. The report repeats them.
 
@@ -238,7 +238,7 @@ node tests/pixels/quiver.mjs --live
 
 Put Blood tests next to the rules in `src/game_tests.blood`. Run `./rend test yourname` with Blood options such as `--tag`, `--seeds` or `--replay`. Rend keeps the test workspace and cached results under `.rend/tests/`. Test dependencies must be in the root lockfile. To update snapshots in the original files, include the package in `workspace.blood` and use `./rend blood test examples/yourname --update`.
 
-The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. Pixel projects currently support these two targets. Use `--target web` on other hosts. The check reads all targets for that version.
+The same export commands work for `riftfall` or `yourname`. Choose a fresh version when building a changed release. A web export is a single offline HTML file. The Mac target requires macOS 15 or newer on Apple silicon and Xcode command line tools. See [all targets](games.md#build-and-update) for Windows, Linux and mobile. The check reads all targets for that version.
 
 Each ZIP or HTML file must be smaller than 1,000,000 bytes by default. A project can set its own byte budget with `downloadLimit` in `export.json`. [Emberfall](../examples/emberfall/export.json) uses 1,835,008 bytes (1.75 MiB) to include the battlefield and sprites.
 
@@ -254,7 +254,7 @@ npm install --prefix .rend/qa playwright
 ./rend replay quiver "$run/early.qvr" --target both --evidence .rend/qa/runs
 ```
 
-Each run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. For a [typed world](worlds.md) they compare the packets, and the screenshots are for you to look at. This checks correctness. Measure display speed separately. Choose `--target web` or `--target macos` to run just those checks, and `--browser chromium` for one browser.
+Each run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. A game that draws packets must send the same ones, and its picture may differ by what a GPU rounds. This checks correctness. Measure display speed separately. Choose `--target web` or `--target macos` to run just those checks, and `--browser chromium` for one browser.
 
 ## Edit a running game
 
@@ -266,7 +266,7 @@ Use `--target web` for just the browser or `--target macos` for just the Mac. Th
 
 Rend watches the game and the packages it depends on, including the engine. Each client tries the new rules and art on a copy of its own world, previous tick and history, checks the profile, draws and runs up to 60 quiet ticks. The terminal prints the revision each player accepted or the reason it kept playing the old one. A compiler error leaves both players alone. A successful swap ends the current recording because one tape cannot describe two sets of rules.
 
-Restart after changing the controls, storage keys, buffer sizes or meaning of any world fields. A successful trial cannot detect every change to a word's meaning. The Mac keeps loaded libraries mapped until exit. Restart to release them. Exported players omit the reload hooks.
+Restart after changing the controls, storage keys, buffer sizes or meaning of any world fields. A successful trial cannot detect every change to a word's meaning. A [typed world](worlds.md) refuses any change to its fields. The Mac keeps loaded libraries mapped until exit. Restart to release them. Exported players omit the reload hooks.
 
 ```sh
 node tests/pixels/preview.mjs both quiver riftfall
@@ -285,9 +285,11 @@ The [generated session](../tools/pixels/session.blood.in) is the only part of th
 | `rend_route` | Map a device event using the token from the last presented frame. |
 | `rend_advance` | Consume one tick and return the effects for that tick. |
 | `rend_draw` | Render the current view into a caller-owned surface. |
-| `rend_profile` and `rend_agent` | Read the save value or request a policy's next input. |
+| `rend_profile` and `rend_agent` | Read the save value or request a policy's next input. The agent also gets the history, where a typed game keeps notes. |
+| `rend_rest` | Hold a [typed run](worlds.md#how-a-host-calls-it) until the next press. Other games ignore it. |
+| `rend_size` | Return the bytes of one world. |
 
-The host owns the storage and keeps it alive for the entire call. State, history, previous state and output are distinct slices. Counts are in 32-bit words. The web player refreshes its views when Wasm memory grows. Open, advance, prepare and draw return 1 for success. A refusal stops the operation. Handle effects only after a successful tick, even if the surface is busy. The [Mac host](../platform/native/macos/pixels.m) and [web host](../platform/web/pixels.mjs) deliver those effects without reading game fields.
+The host owns the storage and keeps it alive for the entire call. State, history, previous state and output are distinct slices. Counts are in 32-bit words, except that a typed world counts as one. The web player refreshes its views when Wasm memory grows. Open, advance, prepare and draw return 1 for success. A refusal stops the operation. Handle effects only after a successful tick, even if the surface is busy. The [Mac host](../platform/native/macos/pixels.m) and [web host](../platform/web/pixels.mjs) deliver those effects without reading game fields.
 
 ## Test a signed update locally
 

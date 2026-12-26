@@ -1,8 +1,8 @@
 # Make a game with a typed world
 
-[Quickstart](../README.md) · [Pixel games](pixels.md) · [Frame format](preview-protocol.md) · [The plan](frontier.md)
+[Quickstart](../README.md) · [All games and commands](games.md) · [Pixel games](pixels.md) · [Frame format](preview-protocol.md) · [The plan](frontier.md)
 
-A game on this contract keeps its whole run in one Blood struct and draws by returning a list of packets. [The engine module](../engine/src/play.blood) defines it. [Driftline](../examples/driftline/src/world.blood) and [Foxfire](../examples/foxfire/src/world.blood) use it. They play in the terminal and in a browser with WebGL 2, from one offline HTML file. There is no Mac or mobile player yet, so `--target macos` and every other native target refuse.
+A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Driftline](../examples/driftline/src/world.blood) and [Foxfire](../examples/foxfire/src/world.blood) use it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
 
 ## Write the four files
 
@@ -189,7 +189,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 ./rend export check moth --version 1
 ```
 
-The Moth is a page of 27,730 bytes, 22.6 KB with gzip. About 15 KB of that is the compressed player and 8 KB the game with its shaders.
+The Moth is a page of 29,336 bytes, 24.6 KB with gzip. About 15 KB of that is the compressed player and 9 KB the game with its shaders.
 
 ## Find out why
 
@@ -209,9 +209,9 @@ A condition compares fields with numbers or each other, or says that a field `ch
 For example, Driftline's `daring` bot wins 199 of the first 200 seeds. Why does it lose seed 73?
 
 ```sh
-./rend playtest driftline --policy daring --seed 73 --save lost.dft
-./rend inspect driftline lost.dft --when 'hearts changed'
-./rend inspect driftline lost.dft --why --policy daring
+./rend playtest driftline --policy daring --seed 73 --save lost.drf
+./rend inspect driftline lost.drf --when 'hearts changed'
+./rend inspect driftline lost.drf --why --policy daring
 ```
 
 The first question lists the crashes at moments 507, 1679, 1773 and 2576, and a heart won back at 859. The second plays on from earlier and earlier moments and prints this.
@@ -220,50 +220,50 @@ The first question lists the crashes at moments 507, 1679, 1773 and 2576, and a 
 Input 2575 lost it, 42.9 s, events 4. It changed
   tick 2575 -> 2576  outcome 0 -> 1  hearts 1 -> 0  distance 35251 -> 35263  hurt 0 -> 80 ...
 The last input whose change wins is 2574, 42.9 s, 2 before the end.
-Hold secondary+left there and not primary, and daring, playing on from there, won after 4414 inputs, ...
-  ./rend fork driftline lost.dft --at 2574 --keys secondary+left --policy daring
+Hold primary+left there and not secondary, and daring, playing on from there, won after 4414 inputs, ...
+  ./rend fork driftline lost.drf --at 2574 --keys primary+left --policy daring
 Without a change, daring wins from no moment tried back to 0, skipping up to 38 between two tries.
 This is evidence from 359 tries with daring in 0.6 s, not proof. A better player might win from later.
 ```
 
-Add `--save FILE` to that fork and `--against FILE` shows how the two runs part. When `chauffeur` drives on instead, the car is at `x` -2483 at moment 2576 instead of -2412, 4.4 pixels further left, and the crash becomes a close pass that scores. The bot leaves too little room when it pulls out of a slipstream with one heart left, 737 units before a checkpoint that would have given one back.
+Add `--save FILE` to that fork and `--against FILE` shows how the two runs part. When `pilot` drives on instead, the car is at `x` -2483 at moment 2576 instead of -2412, 4.4 pixels further left, and the crash becomes a close pass that scores. The bot leaves too little room when it pulls out of a slipstream with one heart left, 737 units before a checkpoint that would have given one back.
 
 The fork is certain, since anyone can repeat it. That nothing later wins is only true of this policy and the moments it tried. The search tries each of the last 128 and then ever fewer. It stops after five seconds, or `--seconds N`, and says so.
 
 **After an edit to the rules** an old recording ends in another world. `inspect` then names the kept build that still reproduces it. Pass that name to see the first field your edit changed.
 
 ```sh
-./rend inspect driftline lost.dft --against fbbc006eabd5
+./rend inspect driftline lost.drf --against fbbc006eabd5
 ```
 
 `--rules NAME` answers the other questions under that build. Builds stay in `.rend/pixels/GAME/web` until you delete them, and have other names than the workers of `playtest --against`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
 
 ## Play in a browser
 
-A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes and **F** toggles full screen, unless the game binds them.
+A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
 
 On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
 
 While `./rend dev` runs, saved rules, shaders and pictures reach the open run. The page keeps the old game and prints why when new rules trap or refuse the run, a shader doesn't compile or the settings changed. It also refuses any change to the fields of `World`, even one that keeps the size, because old bytes would be read as other fields. Refresh the page for those. Edited sounds need a refresh too.
 
-A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](pixels.md#compare-the-players) compares the world and the packets with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
+A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](games.md#play-inspect-and-change-one-input) compares the world, the draw commands and the picture with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
 
 ## Add art and sound
 
-A game without `art` draws with shapes. Paths start at the game's folder and may lead to a neighbor's, so two games can share a file.
+A stage without pictures draws with shapes, as the Moth does. Paths start at the game's folder, or with `@examples/NAME/` at a neighbor's, so two games can share a file.
 
 ```json
-"art": { "atlas": "assets/atlas.png", "backdrop": "assets/coast.webp", "material": "road.frag" },
+"presentation": { "atlas": "assets/atlas.png", "background": "assets/coast.webp", "largeAtlas": true,
+  "fragment": ["@engine/shaders/draw.frag", "road.frag"], "material": [0, 1, 1, 0] },
 "sounds": { "table": "sound.mjs", "recordings": { "pass": "assets/pass.mp3" } },
-"buttons": { "left": "←", "right": "→", "primary": "Drift", "secondary": "Boost" }
+"buttons": { "left": "←", "right": "→", "secondary": "Drift", "primary": "Boost" }
 ```
 
-- **`atlas`** is a PNG of at most 2048 × 2048 for `sprite`. **`backdrop`** is a PNG or WebP for `backdrop`.
-- **`material`** is a fragment shader with `main`. It follows [the shared functions](../engine/shaders/draw.frag), and [the plain one](../engine/shaders/plain.frag) shows how to use them.
+- **`presentation`** is [the same for every stage](games.md#add-a-game-or-another-presenter). `draw.frag` holds [the shared functions](../engine/shaders/draw.frag) for a material of your own, and [the plain one](../engine/shaders/plain.frag) shows how to use them.
 - **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files.
-- **`downloadLimit`** is 1,000,000 bytes unless you set it. The two games allow 1.5 MiB.
+- **`buttons`** labels the masks in `controls` on a touch screen.
 
-The website reads the same files.
+Sounds from events, buttons and words over the picture exist in the web player only. `sounds` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
 
 ## Keep the world honest
 
@@ -272,32 +272,30 @@ The website reads the same files.
 - **Leave no gaps.** A lone `bool` before a `u32` leaves three bytes that belong to nobody, and hosts hash every byte. Store a flag as `u32`, or put four `bool` fields next to each other. The build names the field when it finds a gap or a value that `reset` left behind.
 - **Change array elements in place.** Write `w.lights[i].y += 1` or pass `mut w.lights[i]`. Copying an element out, changing it and storing it back took nearly twice as long in Wasm. Reading a copy is fine.
 - **Use whole numbers in the rules.** Drawing and bots may use floats.
-- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Profile 0 should be the normal game. If another one changes who wins, describe its bits under `odds`, or `./rend check` calls the game broken.
+- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Return its bits from `profile` too, since a recording and a save start from them. Profile 0 should be the normal game. If another one changes who wins, describe its bits under `odds`, or `./rend check` calls the game broken.
 
 ## What each function does
 
-`reset`, `step`, `draw` and `keep` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
+`reset`, `step`, `keep` and one of `draw` and `paint` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
 
-- **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently.
+- **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
+- **`profile`** returns the word to save, for a project with `save`. The two games keep the best score in its low 20 bits and their setting above it.
+- **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.
 - **`draw`** gets the current world, the one a tick earlier and how far between them the display is. [The canvas](../engine/src/canvas.blood) holds up to 1,024 packets.
 
 `tape.magic` has one name. When an edit should refuse older recordings, change it. Any change to the rules or the fields already makes them fail, since they end in another world.
 
 ## How a host calls it
 
-[The session](../tools/pixels/play.blood.in) exports the names of a [pixel game](pixels.md#how-a-player-calls-blood) with the same flags. A world is passed as an array of one, so the count is 1 and not its size. `rend_size` returns the bytes to reserve. Fill new memory with zeros before the first `rend_open`, since Blood stops at a `bool` that is neither 0 nor 1.
+Every game exports [the same functions](../tools/pixels/session.blood.in) with the same arguments, so [a player](pixels.md#how-a-player-calls-blood) cannot tell a typed world from a world of words. Two things differ for whoever writes a host.
 
-| Call | Arguments in order |
-| --- | --- |
-| `rend_open` | Seed, profile, rules version 1, access, then world, earlier world, output. |
-| `rend_advance` | Keys, x, y, source, then world, earlier world, output. |
-| `rend_draw` | World, earlier world, blend, a frame of 12,328 words, output. |
-| `rend_agent` | World, policy, 32 words of notes. |
-| `rend_rest` | Output. Holds the run until the next press. |
-| `rend_route` | Token of the picture, kind of device, x, y. |
+- **The length of a world.** A struct counts as one element, so its length is 1 and not its number of words. Blood stops when it is larger. Generated headers call it `REND_WORLD_SPAN` and pages `span`. `rend_size` returns the bytes to reserve. Fill new memory with zeros before the first `rend_open`, since Blood stops at a `bool` that is neither 0 nor 1.
+- **The history.** It holds the 32 words of a bot's notes. A demo and `rend_agent` use them, and `rend_open` clears them.
 
-Output word 2 is the outcome. Words 3 and 4 hold the events of the tick, [packed](preview-protocol.md#events-and-seeds) as in a frame. The frame has the layout of `rend_frame`, with zeros for the checkpoint and the events. A script may leave out the earlier world and never waits, and neither does a recording. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
+A typed run waits while flag 1024 is set and ends with flag 16384 for a win or 32768 for a loss. `rend_rest` holds it until the next press. `rend_events` writes the two words of [events](preview-protocol.md#events-and-seeds) of the last tick for a project with `sounds`. A script may leave out the earlier world and never waits, and neither does a recording or a demo. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
+
+When you change the fields of a world, change `tape.magic` and give the reason an old recording no longer plays under `tape.retired`, as [Driftline](../examples/driftline/export.json) does.

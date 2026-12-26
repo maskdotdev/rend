@@ -196,7 +196,8 @@ export async function compile(project, dir, target, developer = false) {
     const defines = new Set(items.map(item => item.name.slice(name.length + 1)))
     if (!typed && project.demo && !defines.has("spectator") && project.policies.length && !developer) needed.push("outcome")
     const missing = needed.filter(hook => !defines.has(hook))
-    if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}`)
+    if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
+      (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
     writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer))
 

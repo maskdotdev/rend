@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [First project](pixels.md#start-a-project) · [Session code](../engine/src/pixels.blood) · [Server worlds](milestone-4.md)
 
-Choose a renderer for the picture. Use the same commands for input, playtesting, recordings, live control, delivery and recovery. The Blood game owns its rules. A presenter receives either an RGBA surface or a bounded list of draw commands.
+Choose a renderer for the picture. Use the same commands for input, playtesting, recordings, live control, delivery and recovery. The Blood game owns its rules. A presenter receives either an RGBA surface or a bounded list of draw commands. The rules live in numbered words or in [an ordinary struct](worlds.md). Either works with every renderer, command and player.
 
 ## Find a game
 
@@ -18,7 +18,7 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | Game | Picture | Try this | Recording |
 | --- | --- | --- | --- |
 | [Clash](../examples/clash) | Stage | Parry with Space | `.cls` |
-| [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. On touch screens use the bottom third for left, right, drift and boost in that order. | `.drf` |
+| [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. In a mobile app use the bottom third for left, right, drift and boost in that order. | `.drf` |
 | [Emberfall](milestone-9.md) | Pixels | Defend the gate with 1,000 fighters | `.emb` |
 | [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
 | [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
@@ -44,6 +44,8 @@ run=$(mktemp -d)
 ./rend replay foxfire "$run/dash.fox" --target web
 ./rend playtest legions --policy defend --trials 4 --ticks 120 --jobs 2
 ```
+
+The other commands also take any game. `check` says whether it is [broken](pixels.md#check-that-it-is-not-broken), `playtest --against` and `--watch` show [what an edit changed](pixels.md#see-what-an-edit-changed), and `tune` finds constants that make it [as hard as you want](pixels.md#make-it-as-hard-as-you-want). A patch from `tune` works with `--patch` in all of them. `inspect` [answers by field name](worlds.md#find-out-why) and needs a typed world.
 
 Inputs are numbered from zero. `--at 60` inspects the state just before that input. The fork verifies the parent, preserves the first 60 inputs, changes one and follows the recorded suffix. Use `--policy NAME` instead of `--recorded` to let an agent react. The result includes the parent hash, the state at the decision and the new outcome. Never overwrite the original file.
 
@@ -122,7 +124,11 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 The project’s width and height set the logical canvas for all three renderers. Write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
 
-Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
+Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
+
+Without settings, `assets/atlas.png` and `assets/lake.png` are used when they exist. A game without them draws with shapes. A stage without a background gets [a plain material](../engine/shaders/plain.frag) that knows every shape.
+
+The web player adds `buttons` on a touch screen and `sounds` made from events for [a project that asks](worlds.md#add-art-and-sound). It draws packets at the resolution of the display.
 
 The [manifest reader](../tools/export/project.mjs) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
 
@@ -146,12 +152,13 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 
 Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `export check` examines finished files, runs the packaged game code and compares simulation and drawing results. For portable packages it extracts the module and plays it in Node. Launch the app separately to verify native display, controls, sound, persistence and platform behavior. The portable desktop executable accepts `--watch PATH` to verify a tape and exit, or `--replay PATH` to take over. Press **V** to save a recording with a keyboard.
 
-For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
+For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
 If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
 
 ## Keep the paths together
 
+- `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.

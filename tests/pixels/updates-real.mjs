@@ -3,7 +3,7 @@
 // under a scratch id, so no real game, key, save or preference is involved. Opt-in, because it builds each
 // game five times and runs real clients. A Mac run opens small windows and needs an unlocked screen.
 //
-//   node tests/pixels/updates-real.mjs [--target web|macos] [--browser chromium|webkit] [--game quiver|riftfall|clash|sunskip]
+//   node tests/pixels/updates-real.mjs [--target web|macos] [--browser chromium|webkit] [--game quiver|riftfall|clash|sunskip|foxfire]
 //
 // Prints the folder with evidence.json and, on the web, a picture of each release. A failed run keeps its copy.
 import assert from 'node:assert/strict'
@@ -34,6 +34,13 @@ const GAMES = {
     art: ['../../engine/shaders/stage.frag', 'color * uMaterial.z', 'color * 0.5 * uMaterial.z'],
     brokenCode: ['src/session.blood', '    let op: u32 =', '    if s[1] > 8 { return 0 }\n    let op: u32 =', /rend_advance returned 0/],
     brokenArt: ['../../engine/shaders/stage.frag', 'uniform sampler2D uLake;', '#error broken stage shader', /shader|compile|stage.frag/i],
+  },
+  foxfire: { // a typed world. Its run waits for a press, so only a picture can fail a trial
+    save: 4200,
+    code: ['src/world.blood', '{ woods(round(w), mut c) }', '{ woods(round(w), mut c)\n        c.solid(rend.Area { x: 0, y: 0, w: 200, h: 200 }, 0xff0000ff) }'],
+    art: ['forest.frag', 'else oColor=shape(vLocal);', 'else oColor=shape(vLocal);\n    oColor.g *= .4;'],
+    brokenCode: ['src/world.blood', '{ woods(round(w), mut c)', '{ if w.seed != 7 { return }\n        woods(round(w), mut c)', /rend_draw returned 0/],
+    brokenArt: ['forest.frag', 'vec4 lantern(vec2 uv){', '#error broken forest shader\nvec4 lantern(vec2 uv){', /shader|compile|stage.frag/i],
   },
   quiver: { // draws its art in Blood and has no save
     save: null,
