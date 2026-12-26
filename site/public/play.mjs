@@ -447,6 +447,11 @@ async function setup() {
     }
   })
   addEventListener("keyup", buttons.keyup)
+  // A clicked button would keep the focus and take the next Space, which belongs to the game. A click by keyboard has
+  // no count, and whoever uses one stays on the button.
+  deck.addEventListener("click", (e) => {
+    if (e.detail && mode === "playing" && e.target.closest("button")) canvas.focus({ preventScroll: true })
+  })
   addEventListener("blur", letGo)
   const background = () => {
     if (mode === "playing") toggle()

@@ -29,12 +29,12 @@ export function browserMachine() {
   return "const Buffer = { from: (...args) => new Uint8ClampedArray(...args) };\n" + text
 }
 
-const LIMIT = 30000 // ms for one build and its test run
+const LIMIT = 60000 // ms for one build and its test run. A busy computer takes half of it the first time
 
 // What a visitor reads: each problem once, by the names of their own files.
 function explain(error, home) {
   if (error.killed)
-    return "The build and its test run took longer than 30 seconds. Look for a loop that never ends."
+    return "The build and its test run took longer than a minute. Look for a loop that never ends."
   const text = String(error.stderr || error.stdout || "The Blood build failed.")
     .split("For toolchain errors")[0]
     .split("file://")[0]

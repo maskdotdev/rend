@@ -407,6 +407,18 @@ for (const [browser, width, height] of [
       await p.waitForSelector("#sound[aria-pressed=false]")
       await p.click("#engine summary")
       await p.click("#restart")
+      if (!touch) {
+        // A clicked button must not keep the next Space. It drifts or jumps, and leaves full screen alone.
+        await p.click("#expand")
+        await p.waitForSelector('#expand[aria-label="Exit full screen"]')
+        await p.keyboard.press("Space")
+        await p.waitForTimeout(150)
+        assert.equal(await p.getAttribute("#expand", "aria-label"), "Exit full screen", "Space belongs to the game")
+        assert.equal(await p.evaluate(() => document.activeElement.id), "game")
+        await p.click("#expand")
+        await p.waitForSelector('#expand[aria-label="Full screen"]')
+        await p.click("#restart")
+      }
       await p.click("#pilot")
       await tick(128)
       await snap(name + "-agent")

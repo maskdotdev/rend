@@ -23,7 +23,7 @@ static wasm_function_inst_t step;
 static uint32_t *input, *output;
 
 static bool open_step(void) {
-    if (!check_function(game->module, "rend_step", 4, error)) return false;
+    if (!check_function(game->module, "rend_step", 4, 1, false, error)) return false;
     step = wasm_runtime_lookup_function(game->instance, "rend_step");
     // check_memory requires identical minimum and maximum page counts on this light build.
     input = wasm_runtime_addr_app_to_native(game->instance, game->input_at);
