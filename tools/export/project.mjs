@@ -38,7 +38,7 @@ export function readProject(name) {
     throw Error(`${config} needs a lowercase app id such as org.rend.sunskip`)
   }
   if (!legacy) {
-    if (!renderer) throw Error(choices)
+    if (!["words", "controls", "bindings"].some(key => Object.hasOwn(project, key))) throw Error(choices)
     // A compact cartridge can still build in a checkout without session tools.
     const { gameProject } = createRequire(import.meta.url)("../pixels/project.mjs")
     return { name, home, renderer, ...gameProject(project, config, join(root, home)) }
