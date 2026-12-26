@@ -41,6 +41,7 @@ try {
       revision,
       "--",
       "README.md",
+      "LICENSE",
       "docs",
       "engine",
       "examples",
