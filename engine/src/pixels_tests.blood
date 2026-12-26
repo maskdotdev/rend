@@ -360,8 +360,8 @@ test "routes answer for the picture that was shown" {
     }
     let t = opened(0)
     press(NEXT, mut t)
-    assert rend.pixels.agent<Whole>(t.r, 1) == 11 && rend.pixels.agent<Whole>(t.r, 2) == 0
-    assert rend.pixels.agent<Whole>(t.r[..5], 0) == 0
+    assert rend.pixels.agent<Whole>(t.r, 1, mut t.h) == 11 && rend.pixels.agent<Whole>(t.r, 2, mut t.h) == 0
+    assert rend.pixels.agent<Whole>(t.r[..5], 0, mut t.h) == 0
     assert rend.pixels.profile<Whole>(t.r) == 50 && rend.pixels.profile<Whole>(t.r[..5]) == 0
 }
 
@@ -375,7 +375,7 @@ test "three functions are a whole game" {
     }
     assert t.pixels[0] == 3002
     assert rend.pixels.advance<Plain>(4, 0, 0, 0, mut t.r, mut t.h, mut t.p, mut t.o) == 0
-    assert rend.pixels.route<Plain>(0, 0, 0, 0) == 0 && rend.pixels.agent<Plain>(t.r, 0) == 0
+    assert rend.pixels.route<Plain>(0, 0, 0, 0) == 0 && rend.pixels.agent<Plain>(t.r, 0, mut t.h) == 0
 }
 
 test "direct opaque pixels match solid shapes" {

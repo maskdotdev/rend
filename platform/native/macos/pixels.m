@@ -29,7 +29,8 @@ _Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "the archive and pixel
 
 enum {
     WIDTH = REND_WIDTH, HEIGHT = REND_HEIGHT, PIXELS = WIDTH * HEIGHT, PITCH = WIDTH * 4,
-    WORDS = REND_WORDS, HISTORY = REND_HISTORY, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
+    WORDS = REND_WORDS, WORLD = REND_WORLD_SPAN, // A struct counts as one element, a world of words as all of them.
+    HISTORY = REND_HISTORY, WALL = REND_BACKDROP ? PIXELS : 0, OUTPUTS = 16,
     SURFACES = 3, QUIET_SURFACES = 2, HARDWARE_KEYS = 128, ART_LIMIT = 64 * 1024 * 1024, // Bytes.
     TICK_RATE = 60, WHOLE = 256,
     QUIET_TICKS = TICK_RATE, // Without action, before the pool shrinks.
@@ -71,7 +72,7 @@ static uint32_t flags; // Those of the last tick. Drawing has its own.
 static uint32_t route; // Names the screen the player is looking at, for hit testing.
 static uint32_t no_art, *art = &no_art, art_words; // Kept until exit, because audio reads it too.
 static uint32_t seed, profile;
-static bool demo, fullscreen, closed, dirty, watching, rematch;
+static bool fixed_seed, demo, fullscreen, closed, dirty, watching, rematch;
 static NSString *const save_key = @REND_SAVE;
 static bool persistent = sizeof REND_SAVE > 1; // A game without a key keeps nothing.
 static PixelTape recording, replay;
@@ -116,7 +117,7 @@ static void must(const char *entry, uint32_t status) {
     if (status != 1) die([NSString stringWithFormat:@"%s returned %u", entry, status]);
 }
 
-#define SESSION run, WORDS, history, HISTORY, previous, WORDS, out, OUTPUTS
+#define SESSION run, WORLD, history, HISTORY, previous, WORLD, out, OUTPUTS
 
 // Screen
 
@@ -207,7 +208,7 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
 #else
     uint32_t *frame = pixels;
 #endif
-    must("rend_draw", rend_draw(run, WORDS, history, HISTORY, previous, WORDS, art, art_words, wall, WALL,
+    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha, frame, REND_FRAME_WORDS, out, OUTPUTS));
 #ifdef REND_PACKED
     char error[512];
@@ -262,7 +263,7 @@ static void reset_game(void) {
     const uint32_t version = watching ? replay.version : REND_TAPE_VERSION;
     const uint32_t access = persistent ? LIVE : demo ? DEMO : watching ? REPLAY : SEEDED;
     must("rend_open", rend_open(seed, profile, version, access, SESSION));
-    tape_start(&recording, seed, rend_profile(run, WORDS));
+    tape_start(&recording, seed, rend_profile(run, WORLD));
     recording.version = version;
     flags = out[FLAGS];
     release_inputs(false);
@@ -303,7 +304,11 @@ static void save_replay(void) {
     if (![snapshot writeToURL:panel.URL options:NSDataWritingAtomic error:&error]) [NSApp presentError:error];
 }
 
-static void lose_focus(void) { release_inputs(!demo && !watching && (flags & CANCEL)); }
+static void lose_focus(void) {
+    release_inputs(!demo && !watching && (flags & CANCEL));
+    // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
+    if (!demo && !watching && !REND_BLUR) rend_rest(out, OUTPUTS);
+}
 
 static void save_profile(void) {
     if (!persistent || out[PROFILE] == profile) return;
@@ -365,7 +370,10 @@ static void tick(void) {
     must("rend_advance", rend_advance(keys, px, py, source, SESSION));
     flags = out[FLAGS];
     if (flags & RESTART) {
+        // Only a typed world restarts at a press. It gets a new course, and the press begins it.
+        if (source == PLAYER && !fixed_seed) seed = arc4random();
         reset_game();
+        if (source == PLAYER) pace[TAPS] |= keys;
         return;
     }
 #ifdef REND_QA
@@ -449,7 +457,7 @@ static void reload(void) {
     const PreviewSession session = {
         .run = run, .history = history, .previous = previous, .output = out, .wall = wall,
         .art = &art, .art_words = &art_words,
-        .words = WORDS, .history_words = HISTORY, .wall_words = WALL, .pixels = PIXELS,
+        .words = WORDS, .world = WORLD, .history_words = HISTORY, .wall_words = WALL, .pixels = PIXELS,
         .seed = seed, .profile = recording.profile, .version = recording.version, .access = access,
     };
     if (preview_refresh(&session)) {
@@ -775,6 +783,7 @@ static bool read_launch(int argc, char **argv) {
             const unsigned long long value = strtoull(argv[i], &end, 10);
             if (*end || value > UINT32_MAX) return false;
             seed = (uint32_t)value;
+            fixed_seed = true;
         } else if (strcmp(argv[i], "--fresh")) {
             continue;
         }

@@ -3,8 +3,9 @@ namespace driftline
 test "a typed run and a website run stay equal under the same buttons" {
     for seed in 0..6u32 {
         let w = World {}
-        World.reset(mut w, seed, seed)
-        let a = cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(seed) }
+        World.reset(mut w, seed, seed << 20)
+        let a = cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(seed << 20) }
+        let most: u32 = 0
         for tick in 0..3000u32 {
             if a.outcome != 0 {
                 // A run that is over keeps the events of its last tick.
@@ -19,7 +20,8 @@ test "a typed run and a website run stay equal under the same buttons" {
             World.step(mut w, rend.play.Input { keys })
             cabinet.step(mut a, keys)
             assert round(w).game == a.game
-            assert w == world(a)
+            assert w == world(a, w.record) && w.record == std.num.max(most, a.points)
+            most = w.record
             a.events = rend.Events {} // the website starts every call without any
         }
         assert w.tick > 500 && w.points > 0
@@ -37,7 +39,7 @@ test "every driver holds real buttons and only the hands need notes" {
             World.step(mut w, rend.play.Input { keys })
         }
         assert (notes == [0; 32]) == (policy != 4)
-        assert policy == 0 || w.distance > 20000
+        assert policy == 1 || w.distance > 20000
     }
 }
 

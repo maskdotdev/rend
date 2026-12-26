@@ -7,7 +7,7 @@ import { inflateSync } from "node:zlib"
 import { encodePng } from "../lib/png.mjs"
 import { header } from "../pixels/host.mjs"
 import { tapeHeader } from "../pixels/tape.mjs"
-import { artwork, prepared, wasm } from "../pixels/build.mjs"
+import { artwork, prepared, sized, wasm } from "../pixels/build.mjs"
 import { sha256 } from "./project.mjs"
 
 const canvasTools = () => createRequire(new URL("../art/package.json", import.meta.url))("@napi-rs/canvas")
@@ -109,7 +109,8 @@ async function icon(project, out) {
 export async function portable(project, platform, version, temp, run, native) {
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
-  const code = readFileSync(await wasm(project, false, true))
+  const built = await wasm(project, false, true), code = readFileSync(built)
+  project = await sized(project, dirname(built))
   const packed = await artwork(project)
   const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
   writeFileSync(join(game, "game.wasm"), code)

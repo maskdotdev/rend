@@ -31,7 +31,7 @@ typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
     uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
-    bool dirty, suspended, mouse, down[SDL_SCANCODE_COUNT], until_end, done;
+    bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
     PixelTape capture, watch;
     uint32_t played, saved;
@@ -73,7 +73,8 @@ static uint32_t ask(Player *p, Method method, uint32_t *cells, size_t count) {
 }
 
 #define PART(slice) (slice).at, (slice).words
-#define STATE PART(p->run), PART(p->history), PART(p->previous), PART(p->output)
+#define WORLD(slice) (slice).at, SESSION_WORLD_SPAN // A struct counts as one element, a world of words as all of them.
+#define STATE WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->output)
 #define CALL(method, ...) ask(p, method, (uint32_t[]){__VA_ARGS__}, sizeof((uint32_t[]){__VA_ARGS__}) / sizeof(uint32_t))
 
 static bool load_game(Player *p) {
@@ -156,7 +157,7 @@ static bool restart(Player *p) {
     const uint32_t version = p->source == RECORDING ? p->watch.version : SESSION_TAPE_VERSION;
     if (CALL(VM_OPEN, p->seed, profile, version, p->access, STATE) != 1) return problem(p, "rend_open refused the profile");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
-    uint32_t start = CALL(VM_PROFILE, PART(p->run));
+    uint32_t start = CALL(VM_PROFILE, WORLD(p->run));
     if (p->error[0]) return false;
     tape_start(&p->capture, p->seed, start);
     p->capture.version = version;
@@ -171,6 +172,16 @@ static void release(Player *p, bool leaving) {
     memset(p->fingers, 0, sizeof p->fingers);
     if (leaving) memset(p->down, 0, sizeof p->down);
     CALL(VM_CANCEL, SESSION_BLUR, leaving && p->source == PLAYER && (p->out[FLAGS] & CANCEL), PART(p->pace));
+}
+
+static void tap(Player *p, uint32_t keys) {
+    if (!p->error[0]) vm_view(p->game, p->pace)[TAPS] |= keys;
+}
+
+// A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
+static void leave(Player *p) {
+    release(p, true);
+    if (p->source == PLAYER && !SESSION_BLUR) CALL(VM_REST, PART(p->output));
 }
 
 static void play_sound(Player *p) {
@@ -210,7 +221,14 @@ static bool step(Player *p) {
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t flags = p->out[FLAGS];
-    if (flags & RESTART) return restart(p);
+    if (flags & RESTART) {
+        // Only a typed world restarts at a press. It gets a new course, and the press begins it.
+        const bool again = p->source == PLAYER;
+        if (again && !p->fixed_seed) p->seed = SDL_rand_bits();
+        if (!restart(p)) return false;
+        if (again) tap(p, keys);
+        return true;
+    }
     if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
     if (flags & SAVE) save_profile(p);
     play_sound(p);
@@ -232,10 +250,6 @@ static uint32_t heading(float x, float y, float dead) {
     float across = SDL_fabsf(y) * 0.41421356f, along = SDL_fabsf(x) * 0.41421356f;
     return (x < -across ? SESSION_LEFT : x > across ? SESSION_RIGHT : 0) |
            (y < -along ? SESSION_UP : y > along ? SESSION_DOWN : 0);
-}
-
-static void tap(Player *p, uint32_t keys) {
-    if (!p->error[0]) vm_view(p->game, p->pace)[TAPS] |= keys;
 }
 
 static void pads(Player *p) {
@@ -405,7 +419,7 @@ static bool open_window(Player *p) {
 static bool present(Player *p, uint32_t alpha) {
     int w, h;
     if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
-    if (CALL(VM_DRAW, PART(p->run), PART(p->history), PART(p->previous), PART(p->art), PART(p->wall),
+    if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
             alpha, PART(p->frame), PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #ifdef REND_PACKED
@@ -455,6 +469,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
             unsigned long long n = SDL_strtoull(argv[++i], &end, 10);
             if (!argv[i][0] || !end || *end || n > UINT32_MAX) return SDL_APP_FAILURE;
             p->seed = (uint32_t)n;
+            p->fixed_seed = true;
             if (p->access == LIVE) p->access = SEEDED;
         } else if ((!SDL_strcmp(argv[i], "--replay") || !SDL_strcmp(argv[i], "--watch")) && i + 1 < argc) {
             p->until_end = !SDL_strcmp(argv[i], "--watch");
@@ -490,9 +505,9 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             return p->until_end && !p->done ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
         case SDL_EVENT_WINDOW_EXPOSED:
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
-        case SDL_EVENT_WINDOW_FOCUS_LOST: release(p, true); break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        case SDL_EVENT_WINDOW_MINIMIZED: release(p, true); p->suspended = true; break;
+        case SDL_EVENT_WINDOW_MINIMIZED: leave(p); p->suspended = true; break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
         case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
         case SDL_EVENT_RENDER_DEVICE_RESET:

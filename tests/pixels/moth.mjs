@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { pixelProject } from "../../tools/pixels/project.mjs"
+import { gameProject } from "../../tools/pixels/project.mjs"
 
 // Two containers can give their processes the same number, so a name needs more than that.
 export const unique = prefix => `${prefix}_${randomBytes(5).toString("hex")}`
@@ -23,5 +23,6 @@ export function moth(edit = text => text, settings = {}) {
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), block("package.blood").replace("moth", name))
   writeFileSync(join(home, "src/moth.blood"), edit(block("src/moth.blood")).replace("namespace moth", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "draw", ...pixelProject({ ...JSON.parse(block("export.json")), ...settings }, "export.json", home) }
+  const project = { ...JSON.parse(block("export.json")), ...settings }
+  return { name, home: relative(root, home), renderer: project.renderer, ...gameProject(project, "export.json", home) }
 }

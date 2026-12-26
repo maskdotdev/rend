@@ -5,26 +5,35 @@ import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
+import { encodePng } from "../lib/png.mjs"
+import { source } from "./presentation.mjs"
 
 const root = realpathSync(fileURLToPath(new URL("../../", import.meta.url)))
 const read = file => readFileSync(join(root, file))
 const limit = 16 << 20
 
 export function packetFiles({ home, renderer, presentation: p }, prepared) {
-  const source = file => file.startsWith("@") ? file.slice(1) : join(home, file)
   const stage = renderer === "stage", shader = "engine/shaders/" + renderer
   const files = {
-    vertex: p.vertex ? source(p.vertex) : shader + ".vert",
-    fragment: p.fragment?.map(source) ?? [shader + ".frag"],
-    atlas: prepared ?? source(p.atlas),
-    ...(stage && { lake: source(p.background), ...(!p.material && { material: join(home, "assets/material.json") }) }),
+    vertex: p.vertex ? source(home, p.vertex) : shader + ".vert",
+    fragment: p.fragment?.map(file => source(home, file)) ?? [shader + ".frag"],
+    atlas: prepared ?? (p.atlas && source(home, p.atlas)),
+    ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && { material: join(home, "assets/material.json") }) }),
   }
-  const inputs = Object.values(files).flat()
+  const inputs = Object.values(files).flat().filter(Boolean)
   for (const file of inputs) {
     if (realpathSync(join(root, file)) !== join(root, file)) throw Error(`${file} must be in the repository without links`)
   }
   return { ...files, inputs }
 }
+
+// Comments go and lines stay, so an error still names the right one.
+const lean = file => Buffer.from(read(file).toString().replace(/[ \t]*\/\/.*$/gm, ""))
+// The web renderer adds three lines of its own and counts errors from the line after them.
+const joined = files => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n#line 4\n"), lean(file)] : [lean(file)]))
+
+// Every presenter expects both pictures. A game without one gets an empty picture, which compresses to nothing.
+const empty = (width, height) => encodePng({ width, height, data: Buffer.alloc(width * height * 3), channels: 3 })
 
 function texture(file, background) {
   const bytes = read(file)
@@ -45,7 +54,8 @@ export async function packPackets(project, prefix, prepared) {
   const sprites = project.renderer === "sprites"
   const material = p.material ?? (sprites ? [0, 0, 0, 0] : [water, glow, exposure, hue])
   if (material.some(n => !Number.isFinite(n) || !Number.isFinite(Math.fround(n)))) throw Error("Invalid stage material")
-  const atlas = texture(files.atlas, false), lake = files.lake ? texture(files.lake, true) : Buffer.alloc(0)
+  const atlas = files.atlas ? texture(files.atlas, false) : empty(...(sprites ? [512, 256] : [1024, 512]))
+  const lake = files.lake ? texture(files.lake, true) : sprites ? Buffer.alloc(0) : empty(1, 1)
   const width = atlas.readUInt32BE(16), height = atlas.readUInt32BE(20)
   const valid = sprites ? width === 512 && height === 256 : p.largeAtlas
     ? width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 : width === 1024 && height === 512
@@ -53,9 +63,9 @@ export async function packPackets(project, prefix, prepared) {
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !p.vertex && (project.width !== 960 || project.height !== 540)
-  const vertex = read(files.vertex)
+  const vertex = lean(files.vertex)
   const parts = [sized ? Buffer.concat([Buffer.from("#define REND_SIZED_STAGE 1\n"), vertex]) : vertex,
-    Buffer.concat(files.fragment.map(read)), atlas, lake]
+    joined(files.fragment), atlas, lake]
   for (const code of parts.slice(0, 2)) {
     if (!code.length || code.length > 256 << 10 || code.includes(0)) throw Error("Invalid shader size or encoding")
     new TextDecoder("utf-8", { fatal: true }).decode(code)

@@ -7,7 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { catalog, describe } from "../../tools/pixels/catalog.mjs"
-import { wasm } from "../../tools/pixels/build.mjs"
+import { sized, wasm } from "../../tools/pixels/build.mjs"
+import { worldSpan } from "../../tools/pixels/host.mjs"
 import { tapeCodec } from "../../tools/pixels/tape.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
@@ -25,10 +26,12 @@ async function checkDemo(game) {
   const { instance } = await WebAssembly.instantiate(readFileSync(await wasm(game, true)), {})
   const api = instance.exports
   api.__wasm_call_ctors()
-  const state = [game.words, game.history, game.words, 16].flatMap(size => {
+  const { words } = await sized(game), span = worldSpan({ ...game, words })
+  const state = [[words, span], [game.history], [words, span], [16]].flatMap(([size, count = size]) => {
     const address = api.blood_alloc(Math.max(1, size) * 4, 16)
     assert(address)
-    return [address, size]
+    new Uint32Array(api.memory.buffer, address, size).fill(0)
+    return [address, count]
   })
   const output = new Uint32Array(api.memory.buffer, state.at(-2), 16)
   const open = () => assert.equal(api.rend_open(2, 0, game.tape.magic.length, 2, ...state), 1, game.name)

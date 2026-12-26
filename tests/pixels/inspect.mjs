@@ -74,8 +74,8 @@ function fields() {
 /** Every answer about one Moth, against the words of the world. They are five numbers and then eight lights of four. */
 async function moments() {
   const project = moth(), world = await machine(project)
-  const seed = [...Array(50).keys()].find(seed => { const { inputs, outcome } = playtest(world, { seed, policy: 1 }); return inputs > 600 && outcome === "loss" })
-  const { bytes, ...run } = playtest(world, { seed, policy: 1 }), tape = world.codec.openTape(bytes)
+  const seed = [...Array(50).keys()].find(seed => { const { inputs, outcome } = playtest(world, { seed, policy: 0 }); return inputs > 600 && outcome === "loss" })
+  const { bytes, ...run } = playtest(world, { seed, policy: 0 }), tape = world.codec.openTape(bytes)
   const worlds = [], events = []
   world.reset(seed)
   for (let tick = 0; tick <= tape.length; tick++) {
@@ -128,7 +128,7 @@ async function moments() {
   forged[final] ^= 1
   forged[checksum] = 0
   forged[checksum] = world.codec.worldHash(forged)
-  for (const question of [{ at: "3" }, { when: "x < 0" }, { track: "x" }, { why: true, policy: 1 }, { against: "file", other: bytes }]) {
+  for (const question of [{ at: "3" }, { when: "x < 0" }, { track: "x" }, { why: true, policy: 0 }, { against: "file", other: bytes }]) {
     await refused(new Uint8Array(forged.buffer), /does not play out as recorded.*No build of .* reproduces it either/, question)
   }
   const torn = bytes.slice()
@@ -142,7 +142,7 @@ async function moments() {
   const same = await inspect(project, bytes, { against: "file", other: bytes })
   assert.deepEqual([same.inputs, same.worlds, same.moments], [null, null, last + 1])
   assert.match(describe(same, {}), /The inputs are the same\.\nThe worlds never differ/)
-  const at = 200, [keys] = tape.at(at), other = fork(world, tape, { at, input: [keys === 1 ? 2 : 1, 0, 0], policy: 1 })
+  const at = 200, [keys] = tape.at(at), other = fork(world, tape, { at, input: [keys === 1 ? 2 : 1, 0, 0], policy: 0 })
   const parted = await inspect(project, bytes, { against: "file", other: other.bytes })
   assert.deepEqual([parted.inputs.tick, parted.inputs.a.keys, parted.inputs.b.keys, parted.worlds.tick], [at, keys, keys === 1 ? 2 : 1, at + 1])
   assert.deepEqual(Object.keys(parted.worlds.fields), ["x"])
@@ -180,7 +180,7 @@ async function wide() {
 /** An edit whose first effect is known, read from a recording made before it. */
 async function edits() {
   const project = moth(), file = join(root, project.home, "src/moth.blood"), first = readFileSync(file, "utf8")
-  const { bytes, inputs } = playtest(await machine(project), { seed: 3, policy: 1 }), [name] = readdirSync(join(root, ".rend/pixels", project.name, "web"))
+  const { bytes, inputs } = playtest(await machine(project), { seed: 3, policy: 0 }), [name] = readdirSync(join(root, ".rend/pixels", project.name, "web"))
   const old = name.slice(0, 12), ask = question => inspect(project, bytes, question), expected = (await ask({ track: "passed,x" })).track
   const scored = expected.passed.values.findIndex(value => value === 1)
 
@@ -190,7 +190,7 @@ async function edits() {
   assert.deepEqual([compared, worlds.tick, worlds.fields, sides.map(({ recorded }) => recorded)], ["rules", scored, { passed: [1, 2] }, [true, false]])
   assert.deepEqual((await ask({ rules: old, track: "x" })).track.x.values, expected.x.values)
   assert.deepEqual((await ask({ against: old, fields: "x,lights" })).worlds, null, "this edit touches only the score")
-  await assert.rejects(ask({ rules: old, why: true, policy: 1 }), /fork, which plays the current rules/)
+  await assert.rejects(ask({ rules: old, why: true, policy: 0 }), /fork, which plays the current rules/)
 
   // Fields meet by name, although a new one moved them all.
   writeFileSync(file, change("    tick: u32 = 0, seed", "    fresh: u32 = 7, tick: u32 = 0, seed")(change("std.num.max(w.x - 2, 0)", "std.num.max(w.x - 3, 0)")(first)))

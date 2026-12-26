@@ -67,8 +67,18 @@ pub fn step<G: Cartridge>(mut a: Round<G>, buttons: u32) {
     begin(mut a)
     finish(mut a)
 }
-/// The setting of a session's profile. Profile 0 is the middle one, so a plain run needs no choice.
-pub fn setting(profile: u32) -> u32 { if profile == 0 { 2 } else { std.num.min(profile - 1, 4) } }
+// A session's profile holds the best score in its low 20 bits and the setting above it.
+const RECORD: u32 = 1048575
+
+/// The best score that a profile holds.
+pub fn record(profile: u32) -> u32 { std.num.min(profile & RECORD, POINTS_MAX) }
+/// The setting that a profile chooses, counted from 1. Without a choice it is the middle one.
+pub fn setting(profile: u32) -> u32 {
+    let choice = profile >> 20
+    if choice == 0 { 2 } else { std.num.min(choice - 1, 4) }
+}
+/// The profile that leads back to both.
+pub fn profile(record: u32, setting: u32) -> u32 { record | (if setting == 2 { 0 } else { setting + 1 }) << 20 }
 /// The buttons the bot would hold in the next tick. Only its notes in `a` are worth keeping.
 pub fn choose<G: Cartridge>(mut a: Round<G>) -> u32 {
     begin(mut a)

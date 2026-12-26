@@ -48,7 +48,8 @@ export function contractOf(project) {
     abi: ABI, id, title, width, height, save: save ? { mac: save.mac, web: save.web } : null, keys,
     bindings: Object.fromEntries(Object.entries(bindings).sort(([a], [b]) => (a < b ? -1 : 1))),
     controls: Object.fromEntries(CONTROLS.map(name => [name, controls[name] ?? 0])),
-    capabilities: FEATURES.filter(name => project[name]),
+    // A typed game keeps a bot's notes there, which no player offers.
+    capabilities: FEATURES.filter(name => project[name] && !(project.typed && name === 'history')),
   }
 }
 

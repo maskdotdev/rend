@@ -23,12 +23,17 @@ function mask(name, value, low) {
 export function tapeFormat({ words, width, height, keys, tape }) {
   if (!tape || typeof tape !== "object") throw Error("Recordings need tape settings")
   for (const key of Object.keys(tape)) {
-    if (!["magic", "profile", "extension"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
+    if (!["magic", "profile", "extension", "retired"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
   }
   const names = tape.magic
   if (!Array.isArray(names) || !names.length || names.length > 32 || new Set(names).size !== names.length ||
       !names.every(name => typeof name === "string" && /^[A-Z][A-Z0-9]{3}$/.test(name))) {
     throw Error("Recordings need a different magic for each rule version, such as ABC1")
+  }
+  for (const [name, why] of Object.entries(tape.retired ?? {})) {
+    if (!/^[A-Z][A-Z0-9]{3}$/.test(name) || names.includes(name) || typeof why !== "string" || !why.trim()) {
+      throw Error("Recordings need tape.retired to give a reason for each older magic that is no longer played")
+    }
   }
   // Keep the original ten bits per axis for existing recordings. Larger
   // surfaces borrow high bits from the run length, down to eight bits.
@@ -50,7 +55,15 @@ export function tapeFormat({ words, width, height, keys, tape }) {
 }
 
 // For tools and headless runs.
-export const tapeCodec = project => pixelTape(tapeFormat(project))
+export function tapeCodec(project) {
+  const codec = pixelTape(tapeFormat(project)), { retired } = project.tape
+  if (!retired) return codec
+  return { ...codec, openTape(bytes) {
+    const name = String.fromCharCode(...new Uint8Array(bytes.buffer ?? bytes, bytes.byteOffset).subarray(0, 4))
+    if (Object.hasOwn(retired, name)) throw Error(`This is a ${name} recording. ${retired[name]}`)
+    return codec.openTape(bytes)
+  } }
+}
 
 // For a web player. Declares Tape, openTape and worldHash in the page's module.
 // Literal settings let the minifier fold them, as if the player had been written for one game.

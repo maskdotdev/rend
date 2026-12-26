@@ -1,12 +1,6 @@
-/* The page of a typed game. The picture is as large as it fits. A phone held upright keeps its buttons below. */
-* { box-sizing: border-box }
-body { margin: 0; background: #050912; color: #ffedcc; font: 16px/1.45 system-ui }
+/* Words and buttons over the picture. A phone held upright keeps its buttons below. */
 [hidden] { display: none !important }
-#app { position: fixed; inset: 0; display: grid; place-items: center; touch-action: none; overscroll-behavior: none;
-  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
 #app > * { grid-area: 1 / 1 }
-canvas { display: block; width: min(100vw, calc(var(--fit) * 1vh)); width: min(100vw, calc(var(--fit) * 1dvh));
-  aspect-ratio: var(--wide) / var(--tall); touch-action: none; -webkit-tap-highlight-color: transparent }
 #note { z-index: 1; margin: 0; padding: .9em 1.3em; max-width: min(30em, 88vw); text-align: center; white-space: pre-line;
   background: #050912d9; border-radius: .6em; pointer-events: none }
 #note::first-line { font-weight: 700; font-size: 1.25em }
@@ -23,4 +17,3 @@ canvas { display: block; width: min(100vw, calc(var(--fit) * 1vh)); width: min(1
   #pads { bottom: 9dvh }
   #pads button { width: 21vw; height: 21vw; max-width: 104px; max-height: 104px }
 }
-#failure { z-index: 3; padding: 2em; max-width: 34em; background: #100f17 }

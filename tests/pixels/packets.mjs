@@ -12,7 +12,7 @@ import { createInterface } from "node:readline"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { readProject } from "../../tools/export/project.mjs"
+import { readGame } from "../../tools/export/project.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
@@ -24,8 +24,8 @@ const { chromium } = createRequire(import.meta.url)(createRequire(import.meta.ur
 mkdirSync(".rend/qa/runs", { recursive: true })
 const shots = mkdtempSync(join(root, ".rend/qa/runs/packets-"))
 let light
-const games = { driftline: () => readProject("driftline"), foxfire: () => readProject("foxfire"), moth: () => light ??= moth() }
-const bots = { driftline: "chauffeur", foxfire: "survivor", moth: "dodger" }
+const games = { driftline: () => readGame("driftline"), foxfire: () => readGame("foxfire"), moth: () => light ??= moth() }
+const bots = { driftline: "pilot", foxfire: "survivor", moth: "dodger" }
 const PHONE = { width: 390, height: 844 }, SIDEWAYS = { width: 844, height: 390 }
 
 /** Opens the page with a clock of our own. Rasterizing waits for a picture, everything before it does not. */
@@ -206,18 +206,18 @@ async function pauses(browser) {
 /** A replay page shows the recording, gives way to a player and ends in the same world as the terminal. */
 async function replays(browser) {
   const project = games.driftline(), world = await machine(project)
-  const { bytes, inputs, hash } = playtest(world, { seed: 9, policy: 1 }), page = await web(project, { tape: bytes })
+  const { bytes, inputs, hash } = playtest(world, { seed: 9, policy: 2 }), page = await web(project, { tape: bytes })
   const whole = await open(browser, page, { query: "?test" })
   assert.match(await whole.note(), /^$|^Replay/)
   await whole.advance(inputs)
   assert.equal(world.codec.worldHash(await whole.world()), hash)
-  assert.ok(Buffer.from(bytes).equals(await whole.save("watched.dft")), "the page recorded something else")
+  assert.ok(Buffer.from(bytes).equals(await whole.save("watched.drf")), "the page recorded something else")
   assert.equal((await whole.stats()).watching, false)
   await whole.close()
 
   const taken = await open(browser, page, { query: "?test" }), at = inputs >> 1, tape = world.codec.openTape(bytes)
   await taken.advance(at)
-  assert.match(await taken.note(), /^Replay\. Press Space to take over/)
+  assert.match(await taken.note(), /^Replay\. Press ↑ to take over/)
   await taken.shoot("replay")
   await taken.page.keyboard.down("ArrowRight")
   await taken.advance(90)
@@ -270,12 +270,19 @@ async function missing(browser) {
   await context.close()
 
   // A lost picture pauses the run and comes back with the same world.
-  const player = await open(browser, await web(games.driftline()))
+  const remember = () => {
+    const { getContext } = HTMLCanvasElement.prototype
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {
+      const context = getContext.call(this, kind, ...rest)
+      if (kind === "webgl2") window.graphics = context
+      return context
+    }
+  }
+  const player = await open(browser, await web(games.driftline()), { prepare: remember })
   await player.page.keyboard.down("ArrowLeft")
   await player.advance(60)
   await player.page.evaluate(() => {
-    const gl = document.getElementById("game").getContext("webgl2")
-    window.lose = gl.getExtension("WEBGL_lose_context")
+    window.lose = window.graphics.getExtension("WEBGL_lose_context")
     window.lose.loseContext()
   })
   await player.page.waitForFunction(() => window.rendTest.waiting(), undefined, { polling: 30 })
@@ -289,6 +296,62 @@ async function missing(browser) {
   await player.advance(10)
   assert.equal((await player.stats()).recorded, 70)
   await player.close()
+}
+
+/** Outside a test the picture has the pixels of the display. A demo plays the first policy, then gives way to a player. */
+async function display(browser) {
+  const context = await browser.newContext({ viewport: { width: 700, height: 500 }, deviceScaleFactor: 2 }), page = await context.newPage()
+  await page.goto(pathToFileURL(await web(games.driftline())).href + "?seed=5")
+  await page.waitForFunction(() => document.getElementById("game").width === 1400, undefined, { timeout: 15000 })
+  assert.equal(await page.evaluate(() => document.getElementById("game").height), 788)
+  await page.screenshot({ path: join(shots, "display.png") })
+  await context.close()
+
+  const project = games.foxfire(), world = await machine(project), { hash, inputs } = playtest(world, { seed: 5, policy: 0 })
+  const player = await open(browser, await web(project, { demo: true }))
+  const { recorded } = await player.stats()
+  await player.advance(inputs - recorded)
+  assert.equal(world.codec.worldHash(await player.world()), hash, "the demo should play like the bot in the terminal")
+  await player.advance(30) // the next one began by itself
+  assert.deepEqual([(await player.stats()).demo, (await player.stats()).waiting], [true, false])
+  await player.page.keyboard.press("Space")
+  await player.advance(5)
+  assert.equal((await player.stats()).demo, false)
+  await player.close()
+}
+
+/** ./rend live on a typed game: pause, step, branch, return and verify, as on any other. */
+async function live(browser) {
+  const child = spawn("./rend", ["dev", "driftline", "--seed", "12", "--paused", "--no-open", "--target", "web"], { stdio: ["ignore", "pipe", "inherit"] })
+  let page
+  try {
+    const address = await new Promise((done, failed) => {
+      createInterface({ input: child.stdout }).on("line", line => { if (line.startsWith("http://")) done(line) })
+      child.once("exit", () => failed(Error("dev ended")))
+    })
+    page = await browser.newPage({ viewport: { width: 960, height: 540 } })
+    await page.goto(address)
+    const say = async (...args) => JSON.parse((await exec("./rend", ["live", "driftline", ...args], { maxBuffer: 1 << 26 })).stdout).clients.web
+    const start = await say("status"), folder = mkdtempSync(join(shots, "live-")), first = join(folder, "first.drf"), back = join(folder, "back.drf")
+    assert.deepEqual([start.paused, start.inputs, start.seed], [true, 0, 12])
+    assert.equal((await say("step", "90", "--keys", "ArrowLeft")).inputs, 90)
+    const kept = await say("checkpoint")
+    await say("step", "60", "--keys", "Space+ArrowRight")
+    await say("record", "--save", first)
+    await say("branch")
+    const other = await say("step", "60", "--keys", "none"), proof = await say("verify", "--out", folder)
+    assert.deepEqual([proof.verified, proof.branch, proof.width, proof.height], [true, true, 960, 540])
+    assert.ok(existsSync(proof.image) && other.hash !== kept.hash)
+    await say("return")
+    await say("record", "--save", back)
+    assert.ok(readFileSync(first).equals(readFileSync(back)), "the original run came back changed")
+    const report = JSON.parse((await exec("./rend", ["replay", "driftline", first])).stdout)
+    assert.deepEqual([report.verified, report.inputs], [true, 150])
+    assert.equal((await say("resume")).paused, false)
+  } finally {
+    await page?.close()
+    if (child.exitCode === null) { child.kill("SIGINT"); await once(child, "exit") }
+  }
 }
 
 /** Edits a copy of Driftline while ./rend dev plays it. */
@@ -406,7 +469,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  pauses, replays, missing, reload,
+  pauses, replays, missing, display, live, reload,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }

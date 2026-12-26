@@ -1,35 +1,36 @@
-// Runs a session in a canvas. The rules, the interface and drawing belong to the Blood module. This file owns
-// its memory, the 60 Hz clock, input, sound and the local save. With DRAW it hands the frames of a typed world to
-// packets.mjs, which also has the buttons, words and sounds of such a page. The bundler drops what a page never uses.
+// Runs a session in a canvas. The rules, the interface and drawing belong to
+// the Blood module. This file owns its memory, the 60 Hz clock, input, sound and the local save. Words and buttons
+// over the picture come from overlay.mjs and sounds made from events from event-sound.mjs, for a game that asks for
+// them. The bundler drops whatever a page never uses.
 //
 // The data block contains a bare zlib stream for Wasm, then a 4-byte raw length
-// followed by a zlib stream for any art. Only a saved replay adds a separate tape.
+// followed by a zlib stream for any art, then one for any recorded sounds. Only a saved replay adds a separate tape.
 //
 // Options, in the query or the hash: seed=N, demo, test. Seeded and test sessions are reproducible,
 // so they neither read nor write the save. A demo starts from an empty profile and keeps nothing.
 const project = @PROJECT@;
-const packedLength = Number("@LENGTH@"), codeLength = Number("@CODE@");
+const packedLength = Number("@LENGTH@"), codeLength = Number("@CODE@"), imagesLength = Number("@IMAGES@");
 const recording = "@TAPE@";
 
-const { title, width: WIDTH, height: HEIGHT, words: WORDS, history: HISTORY = 0, bindings, controls, audio: sound } = project;
+const { title, width: WIDTH, height: HEIGHT, words: WORDS, span: SPAN, history: HISTORY = 0, bindings, controls, audio: sound } = project;
 const { primary, secondary, point: POINT, blur: BLUR, confirm, left, right, up, down: below } = controls;
-const PIXELS = @DRAW@ ? 12328 : WIDTH * HEIGHT; // or the words of one frame of packets
-const WALL = project.backdrop ? PIXELS : 0, OUTPUTS = 16;
+const PIXELS = WIDTH * HEIGHT, WALL = project.backdrop ? PIXELS : 0, OUTPUTS = 16;
 const ART_LIMIT = 64 * 1024 * 1024, MAX_VOICES = 16;
 const SAVE_KEY = project.save?.web;
 
 // What the game reports after every tick. The rest of its output is private.
 const FLAGS = 0, KEYS = 1, PROFILE = 2, CUES = 3, VISIBLE = 4, ROUTE = 5, HELD = 6;
 const RECORD = 1, SAVE = 2, RELEASE = 4, DIRTY = 8, SMOOTH = 16, MUTED = 64, RESTART = 128, REMATCH = 256;
-const DISPOSABLE = 512, CANCEL = 2048, BACKGROUND = 8192;
+const DISPOSABLE = 512, WAIT = 1024, CANCEL = 2048, BACKGROUND = 8192, WON = 16384, LOST = 32768;
 const SEEDED = 0, LIVE = 1, DEMO = 2, REPLAY = 3; // what a session may do, fixed when it opens
 const PLAYER = 0, SPECTATOR = 1, RECORDING = 2; // where the inputs of a tick come from
 const MOUSE = 0, TOUCH = 1, PAD = 2; // rend_route
 const FULLSCREEN = 1, STICK = 0xffffffff; // its answers
 
-const TAPS = 1, PACE = 2; // rend.pacing keeps the clock and the presses no tick has seen
+const TAPS = 1, PACE = 2, HEARD = 2; // rend.pacing keeps the clock and the presses no tick has seen, then come events
 const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
 const STICK_DEAD = WIDTH / 80, STICK_REACH = WIDTH * 7 / 120; // game pixels
+const SHARPEST = 1920; // pixels on the longer side of a picture that a GPU draws
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 
 const canvas = document.getElementById("game");
@@ -46,13 +47,13 @@ let demo = !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
 const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
 let watch, capture, played = 0;
 let exhausted = false;
-const navigatorKeys = new Set(@DRAW@ ? ["KeyF", "KeyV", "KeyM", "Escape"] : ["KeyF", "KeyV"]);
+const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ...(@TYPED@ ? ["Escape"] : [])]);
 
 // Memory
 
-let context, game, presenter;
+let context, game, presenter, overlay, ear;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
-let session; // the pointer and length of each array a tick works on
+let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
 let flags = 0; // those of the last tick, drawing has its own
 let screen = 0; // names what the player is looking at, for hit testing
@@ -70,7 +71,7 @@ function look() {
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
-  picture = @DRAW@ || @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @DRAW@ ? PIXELS : @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
+  picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
 
 function ask(name, ...values) {
@@ -177,7 +178,7 @@ let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until relea
 // Forgets presses made for another screen, so that a menu click never becomes an action.
 function release(leaving = false) {
   contacts.clear();
-  if (@DRAW@) { stage.release(); padded = 0; }
+  if (@OVERLAY@) { overlay.release(); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
   padLock = PAD_BUTTONS;
@@ -186,14 +187,9 @@ function release(leaving = false) {
 function interrupt() {
   down.clear();
   release(!demo && !watch && flags & CANCEL);
-  if (@DRAW@ && !watch && !BLUR) rest();
+  if (@TYPED@ && !demo && !watch && !BLUR) rest();
   last = -1;
 }
-
-// A game with a typed world. Its output has an outcome and events in place of a profile, cues and practice.
-const OUTCOME = 2, EVENTS = 3, WAIT = 1024;
-let stage; // packets.mjs
-let padded = 0; // held on the buttons of a touch screen
 
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
@@ -201,10 +197,11 @@ function rest() {
   accept();
 }
 
-// The buttons on a touch screen, after every change.
+// The buttons over the picture, after every change.
+let padded = 0;
 function press(keys) {
   const fresh = keys & ~padded;
-  if (watch && fresh) { takeOver(); keys = 0; } // taking over lets go of everything, so this press is a tap
+  if ((watch || demo) && fresh) { takeOver(); keys = 0; } // taking over lets go of everything, so this press is a tap
   padded = keys;
   pace[TAPS] |= fresh;
 }
@@ -217,7 +214,7 @@ function heading(x, y, dead) {
 }
 
 function readPads() {
-  if (!project.pad || demo || (watch && !@DRAW@) || !focused) return 0;
+  if (!project.pad || !focused || ((demo || watch) && !@TYPED@)) return 0;
   let pads, pressed = 0, keys = 0;
   try { pads = navigator.getGamepads?.(); } catch { return 0; }
   if (!pads) return 0;
@@ -229,7 +226,7 @@ function readPads() {
   padLock &= pressed;
   pressed &= ~padLock;
   for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= route(PAD, i);
-  if (@DRAW@ && watch) {
+  if (@TYPED@ && (demo || watch)) {
     if (keys) takeOver();
     return 0;
   }
@@ -238,7 +235,7 @@ function readPads() {
 
 function nextKeys() {
   let held = padKeys | (pressing ? primary : 0);
-  if (@DRAW@) held |= padded;
+  if (@OVERLAY@) held |= padded;
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
   return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
@@ -290,9 +287,8 @@ function mouse(event) {
   else if (fresh & 1) pressing = click(point);
 }
 
-// Without touch controls a finger is a mouse.
-// In a typed world a mouse is a finger, unless the game follows the pointer.
-const isTouch = (event) => (@DRAW@ && !POINT) || (project.touch && event.pointerType === "touch");
+// Without touch controls a finger is a mouse. In a typed world a mouse is a finger, unless the game follows the pointer.
+const isTouch = (event) => project.touch && (event.pointerType === "touch" || (@TYPED@ && !POINT));
 
 function touch(event) {
   const point = locate(event), { x, y } = point;
@@ -308,8 +304,8 @@ function touch(event) {
   } else if (event.type === "pointerup") {
     contacts.delete(event.pointerId);
   } else if (point.inside) {
-    if (@DRAW@ && event.button > 0) return;
-    if (demo || watch) { takeOver(); if (!@DRAW@) return; }
+    if (@TYPED@ && event.button > 0) return;
+    if (demo || watch) { takeOver(); if (!@TYPED@) return; }
     const action = route(TOUCH, x, y), stick = action === STICK;
     if (!action) return click(point);
     const keys = stick ? 0 : action;
@@ -339,7 +335,7 @@ function restart(profile) {
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
-  capture = new Tape(seed, @DRAW@ ? profile : ask("rend_profile", runAt, WORDS), version);
+  capture = new Tape(seed, ask("rend_profile", runAt, SPAN), version);
   dirty = true;
 }
 
@@ -379,22 +375,24 @@ function step(delay, input) {
   }
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
   accept();
-  if (@DRAW@ && flags & RESTART) {
-    if (!seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
-    restart(0);
-    pace[TAPS] |= keys; // the press that asked for another run also begins it
+  if (flags & RESTART) {
+    if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
+    restart(saved);
+    if (@TYPED@ && !demo) pace[TAPS] |= keys; // the press that asked for another run also begins it
     return;
   }
-  if (flags & RESTART) return restart(0);
   // Practice is disposable, so the game never asks to record or save it.
   if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
-  if (@DRAW@) stage.hear(out[EVENTS], out[EVENTS + 1]);
+  if (@SOUNDS@ && flags & RECORD && !(@PREVIEW@ && input)) {
+    call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
+    ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+  }
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
-    if (@DRAW@) rest();
+    if (@TYPED@) rest();
   }
   ticks++;
   if (flags & RELEASE) release();
@@ -402,13 +400,11 @@ function step(delay, input) {
 }
 
 function draw(alpha) {
-  if (@DRAW@) call("rend_draw", runAt, 1, previousAt, 1, alpha, pixelsAt, PIXELS, outAt, OUTPUTS);
-  else call("rend_draw", runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, artAt, artWords, wallAt, WALL,
+  call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     alpha, pixelsAt, @FRAME@, outAt, OUTPUTS);
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
-  if (@DRAW@) stage.draw(picture);
-  else if (@PACKETS@) presenter.draw(picture, context);
+  if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   shownAlpha = alpha;
   dirty = false;
@@ -438,11 +434,11 @@ const frame = guard((now) => {
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
-  if (@DRAW@) {
-    const waits = out[OUTCOME] ? ["won", "lost"][out[OUTCOME] - 1] : capture.length ? "rest" : "start";
-    stage.tell(watch ? "replay" : flags & WAIT ? waits : null);
-    stage.follow(run, !(flags & WAIT));
+  if (@OVERLAY@) {
+    const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
+    overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
+  if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
 });
@@ -474,6 +470,7 @@ function control({ op, input, count, tape, hash }) {
     }
     if (paused) draw(256);
   }
+  if (@OVERLAY@) overlay.tell(null);
   const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
     inputs: capture.length, hash: worldHash(run) };
   if (op === "record" || op === "verify") {
@@ -483,7 +480,13 @@ function control({ op, input, count, tape, hash }) {
   if (op === "verify" || op === "capture") {
     result.width = WIDTH;
     result.height = HEIGHT;
+    // The page may show it larger than the game draws it.
+    const shown = [canvas.width, canvas.height];
+    [canvas.width, canvas.height] = [WIDTH, HEIGHT];
+    draw(256);
     result.image = context.getImageData(0, 0, WIDTH, HEIGHT).data;
+    [canvas.width, canvas.height] = shown;
+    draw(256);
   }
   return result;
 }
@@ -496,14 +499,13 @@ function read() {
 }
 
 function install({ game: next, at, size }) {
-  const clock = next.blood_alloc(PACE * 4, 16) >>> 0;
+  const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
-  session = @DRAW@ ? [runAt, 1, previousAt, 1, outAt, OUTPUTS]
-    : [runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, outAt, OUTPUTS];
+  session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
   mixed = capture;
   exhausted = dirty = true;
@@ -519,7 +521,7 @@ function fail(cause) {
   cancelAnimationFrame(raf);
   listeners.abort();
   console.error(cause);
-  failure.textContent = @DRAW@ && cause?.plain ? cause.message : `${title} had to stop. ${cause?.message ?? cause}`;
+  failure.textContent = cause?.plain ? cause.message : `${title} had to stop. ${cause?.message ?? cause}`;
   failure.hidden = false;
 }
 
@@ -532,7 +534,7 @@ function attach() {
     for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
   };
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
-  if (@DRAW@) listen(window, "pointerup keydown", () => stage.unlock());
+  if (@SOUNDS@) listen(window, "pointerup keydown", () => ear.unlock());
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
     if (event.type === "pointerdown") {
       iconPressed = false;
@@ -561,13 +563,9 @@ function attach() {
     if (repeat || down.has(code)) return;
     if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
-    if (@DRAW@ && !key) {
-      if (code === "KeyM") stage.mute();
-      else if (idle) takeOver(true);
-      else rest();
-      return;
-    }
-    if (@DRAW@ && idle) takeOver();
+    if (@SOUNDS@ && code === "KeyM" && !key) return ear.mute();
+    if (@TYPED@ && code === "Escape" && !key) return idle ? takeOver(true) : rest();
+    if (@TYPED@ && idle) takeOver();
     else if (idle) {
       if ((key && key === confirm) || code === "Escape") takeOver(code === "Escape");
       return;
@@ -590,14 +588,23 @@ function attach() {
   });
 }
 
+// Draws at the resolution of the display. A test, like the game itself, counts in its own pixels.
+function sharpen() {
+  new ResizeObserver(() => {
+    const { clientWidth: w, clientHeight: h } = canvas;
+    if (!w || !h) return;
+    const scale = Math.min(window.devicePixelRatio || 1, SHARPEST / Math.max(w, h));
+    const size = [Math.round(w * scale), Math.round(h * scale)];
+    if (size[0] === canvas.width && size[1] === canvas.height) return;
+    [canvas.width, canvas.height] = size;
+    dirty = true;
+  }).observe(canvas);
+}
+
 async function start() {
-  if (@DRAW@) {
-    stage = createStage({ canvas, project, press: guard(press), redraw: () => { dirty = true; }, lost: guard(interrupt), fail,
-      sounds: SOUNDS, createSound });
-  } else {
-    context = canvas.getContext("2d", { alpha: false, willReadFrequently: true }); // frames come from the CPU
-    if (!context) throw new Error("This browser cannot draw to the canvas.");
-  }
+  // Pixel games send frames from the CPU. A test and a preview read the picture back.
+  context = canvas.getContext("2d", { alpha: false, willReadFrequently: !@PACKETS@ || testing || @PREVIEW@ });
+  if (!context) throw new Error("This browser cannot draw to the canvas.");
   if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
   const el = document.getElementById("bundle");
   const data = unpack(el.textContent, packedLength);
@@ -606,23 +613,23 @@ async function start() {
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
-    [WORDS, HISTORY, WORDS, OUTPUTS, PACE, WALL, @DRAW@ ? PIXELS : @FRAME@].map((words) => allocate(Math.max(words, 1)));
-  session = @DRAW@ ? [runAt, 1, previousAt, 1, outAt, OUTPUTS] // a typed session counts worlds and keeps no history
-    : [runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, outAt, OUTPUTS];
-  if (@DRAW@) {
-    artAt = allocate(1);
-    (await stage.prepare(await inflate(data.subarray(codeLength + 4)))).commit();
-  } else if (project.art) await unpackArt(data.subarray(codeLength));
+    [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
+  session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
+  if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
-    presenter = packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@);
+    presenter = packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, { display: project.display ?? title,
+      lost: guard(interrupt), restored: () => { dirty = true; }, fail });
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
+    if (!testing) sharpen();
   }
+  if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
+  if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
   pace.fill(0);
+  if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);
-  if (@DRAW@) new Uint32Array(game.memory.buffer, runAt, WORDS).fill(0); // Blood stops at a bool of 7, even to reset it
-  else call("rend_prepare", artAt, artWords, wallAt, WALL);
+  call("rend_prepare", artAt, artWords, wallAt, WALL);
   if (recording) {
     watch = openTape(await inflate(decode(recording)));
     seed = watch.seed;
@@ -639,15 +646,15 @@ async function start() {
   if (testing) {
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
+      ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
       ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + picture[32] * 12) } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
     });
-    if (@DRAW@) window.rendTest = { ...window.rendTest, frame: () => picture.slice(), waiting: () => !!(flags & WAIT) };
   }
   raf = requestAnimationFrame(frame);
-  if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter: @DRAW@ ? stage : presenter, control }));
+  if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter, control }));
 }
 
 start().catch(fail);

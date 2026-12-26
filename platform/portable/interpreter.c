@@ -152,6 +152,7 @@ static const Signature methods[VM_METHODS] = {
     [VM_TAKE] = {"rend_take", 4, 1, true}, [VM_BLEND] = {"rend_blend", 5, 1, false},
     [VM_PROFILE] = {"rend_profile", 2, 1, false},
     [VM_KEYS] = {"rend_keys", 5, 1, false}, [VM_CANCEL] = {"rend_cancel", 4, 0, false},
+    [VM_REST] = {"rend_rest", 2, 0, false},
 };
 #endif
 

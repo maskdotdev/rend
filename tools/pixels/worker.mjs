@@ -25,7 +25,7 @@ const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longes
  * Checks the settings a worker needs and ignores the rest of the project.
  *   name          Blood package and namespace
  *   home          its folder, relative to the repository
- *   renderer      "draw" for a typed world, anything else for a world of words
+ *   typed         whether the world is a struct
  *   words         world size in u32 words. A typed world knows its own
  *   policies      names, in the order the game numbers them
  *   metrics       observation name to "sum", "max" or "last", in the order observe writes them
@@ -34,7 +34,7 @@ const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longes
  *   text          { row, summary } column names for a plain text report, default JSON
  */
 export function readWorker(project) {
-  const { name, home, renderer, words, policies, metrics, observations = 1, maxTicks = 36000, text } = project
+  const { name, home, typed = false, words, policies, metrics, observations = 1, maxTicks = 36000, text } = project
   const fail = message => { throw Error(`${name ?? "Project"} worker: ${message}`) }
   const identifier = value => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(value)
   const whole = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
@@ -42,7 +42,6 @@ export function readWorker(project) {
   if (name === "trials" || name === "worker_entry") fail("this name belongs to the worker")
   if (typeof home !== "string" || relative(root, join(root, home)).startsWith("..")) fail("home must be a folder in this repository")
   if (!existsSync(join(root, home, "package.blood"))) fail(`no package.blood in ${home}`)
-  const typed = renderer === "draw"
   if (!typed && !whole(words, 1 << 26)) fail("words must be a whole number up to 67108864")
   if (!whole(observations, 0xffffffff)) fail("observations must be a version number from 1")
   if (!whole(maxTicks, 0xfffffffe)) fail("maxTicks must be a positive whole number")
@@ -161,7 +160,7 @@ export async function trials(project) {
       await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
       if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
       // Without arguments a worker only prints its usage, unless its world has outgrown the room.
-      if (project.renderer === "draw") await exec(join(result, "trials"), []).catch(error => {
+      if (project.typed) await exec(join(result, "trials"), []).catch(error => {
         if (error.code === OUTGROWN) needed = Number(error.stderr)
       })
       if (needed) {

@@ -1,11 +1,11 @@
 // ./rend games, run, playtest, replay, inspect, fork, check and tune for every game.
 import { change, number } from "./input.mjs"
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { needPlayer, readGame } from "../export/project.mjs"
+import { readGame } from "../export/project.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
@@ -42,8 +42,7 @@ Each other command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash. Inspect prints text unless you add --json.
 
   --target NAME   open the Mac player, a web page or both. Run picks macos on Apple silicon and
-                  web elsewhere. Replay stays headless unless you name a player or add --rematch.
-                  A game with a typed world has only the web player
+                  web elsewhere. Replay stays headless unless you name a player or add --rematch
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
@@ -140,8 +139,7 @@ function save(file, bytes) {
 }
 
 async function runGame(project, { seed: text, demo, target }) {
-  target = chooseTarget(target ?? (project.renderer === "draw" ? "web" : defaultTarget), players)
-  needPlayer(project, target)
+  target = chooseTarget(target ?? defaultTarget, players)
   const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
   const opened = await launch(project, target, { seed, demo })
   return { game: project.name, seed, opened }
@@ -150,7 +148,7 @@ async function runGame(project, { seed: text, demo, target }) {
 // The module of a typed game is only built after its world passed the check in world.mjs. A batch needs no
 // module, so ask for one before anyone trusts its hashes.
 async function checked(project) {
-  if (project.renderer === "draw") await wasm(project, true)
+  if (project.typed) await wasm(project, true)
 }
 
 // Prints as it goes, so it returns nothing to report.
@@ -225,15 +223,11 @@ async function runReplay(project, file, o) {
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
   if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
   if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
-  if (target !== "headless") needPlayer(project, target)
-  if (o.frame !== undefined && project.renderer === "draw") {
-    throw Error("--frame cannot show a typed world, since only a browser draws its packets. Use --target web --evidence DIR for screenshots")
-  }
   if (o.browser !== undefined) {
     if (o.evidence === undefined || target === "macos") throw Error("--browser goes with --evidence and --target web or both")
     if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
   }
-  if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
+  if (rematch && (project.typed || !project.history)) throw Error(`${project.title} offers no practice`)
   const world = await machine(project, o.frame !== undefined, !!rematch), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
@@ -242,6 +236,7 @@ async function runReplay(project, file, o) {
   if (rematch && result.outcome !== "loss") throw Error("--rematch needs a recording that ends in a loss")
   if (rematch && !world.offersRematch) throw Error(`${project.title} offers no practice at the end of this recording`)
   if (pixels) {
+    if (lstatSync(o.frame, { throwIfNoEntry: false })) throw Error(`${o.frame} already exists`) // drawing can take a while
     const { encodePng } = await import("../lib/png.mjs")
     const { pictures } = await import("./pictures.mjs")
     const data = await pictures(project, present => present ? present(pixels) : pixels)

@@ -8,7 +8,7 @@ import { parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, needPlayer, readGame, readProject, sha256 } from "./project.mjs"
+import { buildGame, readGame, readProject, sha256 } from "./project.mjs"
 import { inspect, packageKey, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -40,7 +40,6 @@ The Blood and light players need an Apple silicon Mac and a one-button sprite ga
 Light draws on a 320×180 grid and checks memory.json before packaging.
 Run ./tools/check-light --live to measure Sunskip in a real window.
 Session players include input recording, the game’s controls, saves and its playable demos.
-Games with a typed world build for web.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -249,7 +248,6 @@ async function main() {
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
-  if (!opts.check) for (const { name } of opts.targets) needPlayer(project, name)
   // Every new game release gets the shared capabilities by default. Existing
   // compact versions and standalone four-field cartridges remain reproducible.
   const compact = typeof project.controls === "string"

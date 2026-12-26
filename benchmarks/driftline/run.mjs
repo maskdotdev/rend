@@ -6,7 +6,7 @@ import { readFileSync, mkdirSync } from "node:fs"
 import { compileArcade } from "../../site/cartridges.mjs"
 import { createGame, INPUT_WORDS } from "../../platform/web/game.mjs"
 
-const ALL = { idle: "Holds nothing", dodger: "Only steers", chauffeur: "The shipped bot", daring: "Takes the risks" }
+const ALL = { idle: "Holds nothing", dodger: "Only steers", pilot: "The shipped bot", daring: "Takes the risks" }
 // With --hands a driver has a person's hands. It plans four times a second, holds or releases a
 // button for at least a twelfth of a second, and every plan starts up to 50 ms early or late.
 const [PLAN, PRESS, JITTER] = [15, 5, 3]
@@ -25,7 +25,7 @@ mkdirSync(".rend/site", { recursive: true })
 
 const middle = (list, part = 0.5) => list.toSorted((a, b) => a - b)[Math.floor((list.length - 1) * part)]
 async function drive(name) {
-  const bytes = await compileArcade("driftline", { rules: rules.replace(hook, `-> u32 { ${name}(a) }`) + drivers, scene })
+  const bytes = await compileArcade("driftline", { rules: rules.replace(hook, `-> u32 { ${name === "pilot" ? "chauffeur" : name}(a) }`) + drivers, scene })
   const game = await createGame(bytes)
   const runs = []
   for (let seed = 1; seed <= routes; seed++) {

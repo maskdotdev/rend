@@ -9,6 +9,7 @@ pub struct World {
     tick: u32 = 0, seed: u32 = 0, setting: u32 = 2, held: u32 = 0,
     points: u32 = 0, outcome: u32 = 0, hearts: u32 = 3, distance: u32 = 0, hurt: u32 = 0, flash: u32 = 0,
     events: [u32; 2] = [0; 2], // of the last tick
+    record: u32 = 0, // the best score yet, with the run so far
     // Fox, with its flag as 0 or 1 so that no byte is left over.
     height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, rising: u32 = 0, air: u32 = 0, glide: u32 = 0,
     early: u32 = 0, dash: u32 = 0, tails: u32 = 0, sparks: u32 = 0, chain: u32 = 0, gone: [u32; 2] = [0; 2],
@@ -17,12 +18,12 @@ pub struct World {
 
 priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
 
-priv fn world(a: cabinet.Round<Fox>) -> World {
+priv fn world(a: cabinet.Round<Fox>, record: u32 = 0) -> World {
     let g = a.game
     World {
         tick: a.tick, seed: a.seed, setting: a.setting, held: a.held,
         points: a.points, outcome: a.outcome, hearts: a.hearts, distance: a.distance, hurt: a.hurt, flash: a.flash,
-        events: a.events.words(),
+        events: a.events.words(), record: std.num.max(record, a.points),
         height: g.height, velocity: g.velocity, jumps: g.jumps, rising: flag(g.rising), air: g.air, glide: g.glide,
         early: g.early.left, dash: g.dash, tails: g.tails, sparks: g.sparks, chain: g.chain, gone: g.gone,
         gain: g.gain, launch: g.launch, fizzle: g.fizzle, pinned: g.pinned
@@ -44,21 +45,21 @@ priv fn round(w: World, plan: Plan = Plan {}) -> cabinet.Round<Fox> {
 
 impl rend.play.Game for World {
     fn reset(mut w: Self, seed: u32, profile: u32) {
-        w = world(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) })
+        w = world(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) }, cabinet.record(profile))
     }
     fn step(mut w: Self, input: rend.play.Input) {
         if w.outcome != 0 { return }
         let a = round(w)
         cabinet.step(mut a, input.keys)
-        w = world(a)
+        w = world(a, w.record)
     }
     fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { woods(round(w), mut c) }
     fn keep(from: Self, mut to: Self) { to = from }
     fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
-        if policy == 0 { return 0 }
+        if policy == 1 { return 0 }
         let a = round(w, Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 })
-        let keys = if policy == 1 { survivor(mut a) } else { cabinet.choose(mut a) }
+        let keys = if policy == 2 { survivor(mut a) } else { cabinet.choose(mut a) }
         notes[0] = a.game.plan.wait
         notes[1] = a.game.plan.hold
         notes[2] = flag(a.game.plan.dash)
@@ -69,9 +70,14 @@ impl rend.play.Game for World {
         fields[1] = w.distance
         fields[2] = w.hearts
         fields[3] = w.tails
-        4
+        fields[4] = w.record
+        5
     }
+    fn profile(w: Self) -> u32 { cabinet.profile(w.record, w.setting) }
     fn events(w: Self) -> rend.Events { rend.Events { low: w.events[0], high: w.events[1] } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if x < 320 { rend.buttons.ALTERNATE } else { rend.buttons.ACTION }
+    }
     fn describe(w: Self) -> Option<rend.pixels.Scene> {
         let over = w.outcome != 0
         .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })

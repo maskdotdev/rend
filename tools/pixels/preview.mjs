@@ -7,14 +7,13 @@ import { once } from "node:events"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
   writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
-import { needPlayer, readGame } from "../export/project.mjs"
 import { sources, watchSources } from "./sources.mjs"
-import { changed } from "../../platform/web/pixel-preview.mjs"
+import { refusal } from "../../platform/web/pixel-preview.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const hook = join(root, "platform/web/pixel-preview.mjs")
@@ -23,7 +22,7 @@ const usage = `Usage: ./rend dev GAME [options]
 Play a game while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
-  --target NAME   web, macos or both (both on Apple silicon, otherwise web). Typed worlds need web
+  --target NAME   web, macos or both (both on Apple silicon, otherwise web)
   --seed N        start from this seed (default: random). The player's save is never used
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
@@ -70,22 +69,18 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   const watcher = watchSources(rebuild, tools.sources ?? sources)
 
   async function build() {
-    const project = (tools.readGame ?? tools.readProject)(name)
-    needPlayer(project, target)
-    const typed = project.renderer === "draw"
+    let project = (tools.readGame ?? tools.readProject)(name)
     watcher.follow(project)
     const wasm = web || control ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
     const archive = native ? join(await tools.library(project), "game.a") : null
+    // A typed world has a size and a layout that only its build knows.
+    if (project.typed) project = await tools.sized(project, archive ? dirname(archive) : undefined)
     const art = project.art || project.presentation ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
-    if (typed) {
-      // A page can follow the rules, the shaders and the pictures. Its sounds are part of the player.
-      const { words, layout } = await tools.world(project), { table, recordings = {} } = project.sounds ?? {}
-      Object.assign(project, { words, layout })
-      if (table) {
-        const sounds = createHash("sha256")
-        for (const file of [table, ...Object.values(recordings)]) sounds.update(readFileSync(join(root, file)))
-        project.sounds.revision = sounds.digest("hex").slice(0, 12)
-      }
+    // A page can follow the rules, the shaders and the pictures. Its sounds are part of the player.
+    if (project.sounds) {
+      const sounds = createHash("sha256")
+      for (const file of [project.sounds.table, ...Object.values(project.sounds.recordings)]) sounds.update(readFileSync(join(root, file)))
+      project.sounds.revision = sounds.digest("hex").slice(0, 12)
     }
     const hash = createHash("sha256")
     for (const part of [JSON.stringify(project), wasm, archive ? readFileSync(archive) : "", art]) {
@@ -163,8 +158,8 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   // Everything lands under its own name first. The rename of `next` is what the app acts on.
   let launched, answer // the app's last revision and why it refused it, if it did
   function deliver({ project, revision, archive, art }) {
-    const fields = changed(launched, project)
-    if (fields.length) return report("native", revision, `export.json changed ${fields.join(", ")}. Restart to use it`)
+    const reason = refusal(launched, project)
+    if (reason) return report("native", revision, reason.replace(/Refresh the page/, "Restart"))
     link(archive, join(home, revision + ".dylib"))
     writeFileSync(join(home, revision + ".art"), art)
     writeFileSync(join(home, "next.tmp"), revision)
@@ -295,9 +290,7 @@ async function main(args) {
     return Number(o[name])
   }
   process.chdir(root)
-  const project = readGame(positionals[0]), silicon = process.platform === "darwin" && process.arch === "arm64"
-  const target = o.target ?? (project.renderer !== "draw" && silicon ? "both" : "web")
-  needPlayer(project, target)
+  const target = o.target ?? (process.platform === "darwin" && process.arch === "arm64" ? "both" : "web")
   const session = await preview(positionals[0], { target, seed: number("seed", 2 ** 32 - 1),
     port: number("port", 65535), open: !o["no-open"], control: true, paused: o.paused, ended: () => process.exit() })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, session.close)

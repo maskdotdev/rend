@@ -14,6 +14,7 @@ import {
 import { join, resolve } from "node:path"
 import { projects } from "./public/edits.mjs"
 import { readProject } from "../tools/export/project.mjs"
+import { packetFiles } from "../tools/pixels/packet-art.mjs"
 
 const execute = promisify(execFile)
 // The file with each game's rules. Its export.json names the art and the sounds.
@@ -86,15 +87,15 @@ export async function arcadeAssets(file, value) {
   try {
     for (const [name, rules] of Object.entries(cartridges)) {
       const base = "examples/" + name + "/"
-      const { art } = readProject(name)
+      const { atlas, fragment, lake } = packetFiles(readProject(name))
       const url = "/art/" + name
       const path = join(dir, name + ".wasm")
       execFileSync("./tools/build-wasm", [name + ".frame", path])
       value(url + ".wasm", readFileSync(path))
       const source = { rules: read(base + "src/" + rules + ".blood"), scene: read(base + "src/scene.blood") }
-      value(url + ".frag", read("engine/shaders/draw.frag") + read(art.material))
-      file(url + ".webp", art.backdrop)
-      file(url + ".png", art.atlas)
+      value(url + ".frag", fragment.map(read).join(""))
+      file(url + ".webp", lake)
+      file(url + ".png", atlas)
       value(url + ".blood", source.rules)
       value(url + "-scene.blood", source.scene)
       file("/" + name + "-sound.mjs", base + "sound.mjs")

@@ -6,7 +6,7 @@ import { flashes } from "./flash.mjs"
 import { machine } from "./machine.mjs"
 import { ownPolicy, policyNumber, press } from "./press.mjs"
 
-const { project, visual } = workerData, typed = project.renderer === "draw"
+const { project, visual } = workerData, { typed } = project
 const AFTER = 60 // ticks played once a run is over
 let world
 
@@ -15,7 +15,7 @@ async function play({ policy, seed, profile, limit, draw }) {
   world ??= await machine(project, visual)
   const number = policyNumber(project.policies, policy), own = ownPolicy(number)
   const start = profile ?? (own < 0 ? 0 : world.startProfile(own))
-  const tape = new world.codec.Tape(seed, start), look = draw && !typed && flashes(project)
+  const tape = new world.codec.Tape(seed, start), look = draw && !project.presentation && flashes(project)
   const save = () => tape.encode(world.s)
   let frames = 0, flash
   const step = input => {

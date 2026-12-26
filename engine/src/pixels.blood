@@ -23,6 +23,8 @@ pub const WAIT: u32 = 1024 // nothing moves, practice is frozen or a typed world
 pub const CANCEL: u32 = 2048 // send the blur key when focus is lost
 pub const HOME: u32 = 4096 // Escape is free to leave full screen
 pub const BACKGROUND: u32 = 8192 // the last draw replaced the backdrop
+pub const WON: u32 = 16384 // a typed run is over
+pub const LOST: u32 = 32768
 
 const FLAGS: u64 = 0
 const KEYS: u64 = 1
@@ -116,6 +118,8 @@ pub trait Game {
     fn spectator(s: [u32]) -> u32 { 0 }
     fn profile(s: [u32]) -> u32 { 0 }
     fn sound(s: [u32]) -> u32 { 0 }
+    /// What happened in the last tick, for a project with `sounds`.
+    fn events(s: [u32]) -> rend.Events { rend.Events {} }
     fn describe(s: [u32]) -> Option<Scene> { .None }
 
     fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { 1 }
@@ -286,12 +290,35 @@ fn present(now: Option<Scene>, last: Option<Scene>, jumped: bool, frozen: bool, 
     o[FLAGS] = out
 }
 
-pub fn agent<G: Game>(r: [u32], policy: u32) -> u32 {
+/// `h` takes the notes of a typed game's bot. A world of words keeps its own.
+pub fn agent<G: Game>(r: [u32], policy: u32, mut h: [u32]) -> u32 {
     if r.len() != G.words() || policy >= G.policies() { return 0 }
     G.agent(r, policy)
 }
 
 pub fn profile<G: Game>(r: [u32]) -> u32 { if r.len() == G.words() { G.profile(r) } else { 0 } }
+
+/// Bytes in one world, for a host that has only the module.
+pub fn size<G: Game>() -> u32 { G.words().to_u32() * 4 }
+
+/// Holds a typed run until the next press. A game with a world of words pauses by itself.
+pub fn rest<G: Game>(mut o: [u32]) {}
+
+/// Writes the events of the last tick. Ask only after a tick with RECORD.
+pub fn events<G: Game>(r: [u32], mut e: [u32]) -> u32 {
+    if r.len() != G.words() { return 0 }
+    tell(G.events(r), mut e)
+}
+
+fn tell(events: rend.Events, mut e: [u32]) -> u32 {
+    if e.len() != 2 { return 0 }
+    let words = events.words()
+    e[0] = words[0]
+    e[1] = words[1]
+    1
+}
+
+pub fn prepare<G: Game>(mut art: [u32], mut wall: [u32]) -> u32 { G.prepare(mut art, mut wall) }
 
 // ---- Pictures ----
 

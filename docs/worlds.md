@@ -18,7 +18,7 @@ Package { name: "moth", caps: [], deps: [Dep { name: "rend" }] }
 
 ```json
 {
-  "renderer": "draw",
+  "renderer": "stage",
   "id": "org.example.moth",
   "title": "Moth",
   "display": "Moth",
@@ -28,7 +28,7 @@ Package { name: "moth", caps: [], deps: [Dep { name: "rend" }] }
   "keys": 3,
   "bindings": { "ArrowLeft": 1, "ArrowRight": 2 },
   "controls": { "left": 1, "right": 2 },
-  "policies": ["still", "dodger"],
+  "policies": ["dodger", "still"],
   "metrics": { "passed": "sum", "ticks": "max" },
   "tape": { "magic": ["MOT1"], "extension": "moth" }
 }
@@ -107,7 +107,7 @@ impl rend.play.Game for World {
     fn outcome(w: Self) -> u32 { w.outcome }
 
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
-        if policy == 0 { return 0 }
+        if policy == 1 { return 0 }
         // Think ten times a second and remember where to go. A note of 0 means nowhere yet.
         if w.tick % 6 == 0 || notes[0] == 0 { notes[0] = 1 + safest(w).to_u32() }
         let goal = notes[0].to_i32() - 1

@@ -97,7 +97,7 @@ const parts = {
   },
   async odds() {
     const easier = change(["w = World { seed }\n", "w = World { seed, ease: profile }\n"], ["outcome: u32 = 0,", "outcome: u32 = 0, ease: u32 = 0,"],
-      ["w.lights[i].x, w.x) < REACH {", "w.lights[i].x, w.x) < REACH - 2 * w.ease.to_i32() {"])
+      ["w.lights[i].x, w.x) < REACH {", "w.lights[i].x, w.x) < REACH - 2 * w.ease.to_i32() {"], ["    fn outcome(w: Self)", "    fn profile(w: Self) -> u32 { w.ease }\n    fn outcome(w: Self)"])
     const tape = { magic: ["MOT1"], extension: "moth", profile: 3 }
     await expect(moth(easier, { tape }), "odds", /Profile \d changes the odds and export\.json does not say so/)
     const { checks } = await expect(moth(easier, { tape, odds: { 3: "Each step makes the moth smaller." } }))
@@ -159,7 +159,7 @@ const parts = {
     assert.ok(report.passed, "Quiver should pass")
     assert.equal(report.format, 1)
     assert.ok(!("score" in report) && /does not mean the game is good/.test(report.meaning))
-    for (const args of [[], ["quiver", "--trials", "3"], ["sunskip"], ["quiver", "file"]]) assert.match(run(...args).err ?? "", /^rend: /)
+    for (const args of [[], ["quiver", "--trials", "3"], ["nothing"], ["quiver", "file"]]) assert.match(run(...args).err ?? "", /^rend: /)
   },
 }
 

@@ -9,7 +9,6 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
-import { FRAME, NOTES } from "./world.mjs"
 import { packageKey } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
@@ -78,6 +77,13 @@ function inspectPage(project, version, data) {
     need(art.bytes.length === bundle.readUInt32LE(from), "the art has another size than it declares")
     end = art.end
     art.packed = bundle.subarray(from, end)
+  }
+  if (project.sounds) {
+    const { bytes, end: after } = stream(end, ART_LIMIT), list = 4 + bytes.readUInt32LE(0)
+    const recordings = JSON.parse(bytes.toString("utf8", 4, list))
+    need(isDeepStrictEqual(recordings.map(([name]) => name), Object.keys(project.sounds.recordings)) &&
+      recordings.reduce((sum, [, size]) => sum + size, list) === bytes.length, "the page holds other recordings than the project")
+    end = after
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
   const compressedBytes = gzipSync(data, { level: 9 }).length
@@ -153,24 +159,26 @@ export function inspect(project, { target, arch, version, artifact, sha256: expe
 const fold = (hash, word) => Math.imul(hash ^ word, 16777619) >>> 0
 
 function playModule(project, bytes, art, seeds) {
-  if (project.renderer === "draw") return playWorld(project, bytes, seeds)
   const module = new WebAssembly.Module(bytes)
   need(WebAssembly.Module.imports(module).length === 0, "game.wasm must not import anything")
   const { exports: game } = new WebAssembly.Instance(module)
   game.__wasm_call_ctors()
-  const { words, history, width, height, keys: valid, policies } = project, area = width * height
+  const { history, width, height, keys: valid, policies, typed } = project, area = width * height
+  // A struct counts as one element. Its run waits for a press unless a script plays it.
+  const words = project.words ?? game.rend_size() / 4, span = typed ? 1 : words, source = typed ? 3 : 0
   const sizes = [words, history, words, 16, (art?.length ?? 0) / 4, project.backdrop ? area : 0, project.frameWords ?? area]
   const at = sizes.map(size => game.blood_alloc(Math.max(size, 1) * 4, 16) >>> 0)
   need(at.every(pointer => pointer && pointer % 16 === 0), "game.wasm could not allocate its buffers")
   if (art) new Uint8Array(game.memory.buffer).set(art, at[4])
   const [r, h, p, o, a, wall, pixels] = at.map((pointer, i) => [pointer, sizes[i]])
+  const session = [r[0], span, ...h, p[0], span]
   const view = ([pointer, size]) => new Uint32Array(game.memory.buffer, pointer, size)
   const must = (name, ...values) => {
     need(game["rend_" + name](...values.flat()) === 1, `rend_${name} refused seed ${seed}, policy ${policy}, tick ${tick}`)
   }
   const open = version => {
     for (const part of [r, h, p, o]) view(part).fill(0)
-    return game.rend_open(seed, 0, version, 0, ...r, ...h, ...p, ...o) === 1
+    return game.rend_open(seed, 0, version, 0, ...session, ...o) === 1
   }
   let seed = 1, policy = 0, tick = 0, version = project.tape.magic.length
   must("prepare", a, wall)
@@ -180,23 +188,23 @@ function playModule(project, bytes, art, seeds) {
     need(open(version), `rend_open refused seed ${seed}`)
     let hash = 2166136261, random = (seed * 8191 + policy) >>> 0 || 1, keys = 0, x = 0, y = 0
     for (tick = 1; tick <= TICKS; tick++) {
-      if (policy < policies.length) keys = game.rend_agent(...r, policy) >>> 0
+      if (policy < policies.length) keys = game.rend_agent(r[0], span, policy, ...h) >>> 0
       else if (tick % HOLD === 1) {
         for (const shift of [13, -17, 5]) random = (random ^ (shift > 0 ? random << shift : random >>> -shift)) >>> 0
         keys = random & valid
         x = random % width
         y = (random >>> 8) % height
       }
-      must("advance", keys, x, y, 0, r, h, p, o)
+      must("advance", keys, x, y, source, session, o)
       const answer = view(o)
       need((answer[1] & ~valid) === 0 && (!(answer[0] & 512) || answer[4] + words <= history),
         `rend_advance returned invalid keys or a state outside its history at tick ${tick}`)
       for (let i = 0; i < 8; i++) hash = fold(hash, answer[i])
       if (tick % MARK) continue
       for (const part of [r, h]) for (const word of view(part)) hash = fold(hash, word)
-      hash = fold(hash, game.rend_profile(...r))
+      hash = fold(hash, game.rend_profile(r[0], span))
       if (seed === 1) {
-        must("draw", r, h, p, a, wall, 256, pixels, o)
+        must("draw", session, a, wall, 256, pixels, o)
         const frame = view(pixels)
         if (project.presentation) {
           need(frame[32] > 0 && 40 + frame[32] * 12 <= frame.length, "Invalid packet count")
@@ -204,51 +212,6 @@ function playModule(project, bytes, art, seeds) {
         } else {
           for (const pixel of frame) hash = fold(hash, (pixel & 255) << 16 | pixel & 0xff00 | pixel >>> 16 & 255)
         }
-      }
-      lines.push(`${policy} ${seed} ${tick} ${hash}`)
-    }
-  }
-  return lines
-}
-
-/** The same runs in the module of a typed game, which counts worlds and draws one frame of packets. */
-function playWorld(project, bytes, seeds) {
-  const { exports: game } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
-  game.__wasm_call_ctors()
-  const { width, height, keys: valid, policies } = project, size = game.rend_size() >>> 0
-  const array = words => {
-    const at = game.blood_alloc(words * 4, 16) >>> 0
-    need(at && at % 16 === 0, "game.wasm could not allocate its buffers")
-    return [at, words]
-  }
-  const [run, before] = [size / 4, size / 4].map(array), o = array(16), frame = array(FRAME), notes = array(NOTES)
-  const world = [run[0], 1, before[0], 1]
-  const view = ([at, words]) => new Uint32Array(game.memory.buffer, at, words)
-  const lines = ["version 1"]
-  for (let policy = 0; policy <= policies.length; policy++) for (let seed = 1; seed <= seeds; seed++) {
-    let tick = 0, hash = 2166136261, random = (seed * 8191 + policy) >>> 0 || 1, keys = 0, x = 0, y = 0
-    const must = (name, ...values) => {
-      need(game["rend_" + name](...values) === 1, `rend_${name} refused seed ${seed}, policy ${policy}, tick ${tick}`)
-    }
-    for (const part of [run, before, o, notes]) view(part).fill(0)
-    must("open", seed, 0, 1, 0, ...world, ...o)
-    for (tick = 1; tick <= TICKS; tick++) {
-      if (policy < policies.length) keys = game.rend_agent(run[0], 1, policy, ...notes) >>> 0
-      else if (tick % HOLD === 1) {
-        for (const shift of [13, -17, 5]) random = (random ^ (shift > 0 ? random << shift : random >>> -shift)) >>> 0
-        keys = random & valid
-        x = random % width
-        y = (random >>> 8) % height
-      }
-      must("advance", keys, x, y, 3, ...world, ...o)
-      for (const word of view(o).subarray(0, 8)) hash = fold(hash, word)
-      if (tick % MARK) continue
-      for (const word of view(run)) hash = fold(hash, word)
-      if (seed === 1) {
-        must("draw", ...world, 256, ...frame, ...o)
-        const drawn = view(frame), count = drawn[32]
-        need(count > 0 && count <= 1024, `rend_draw wrote ${count} packets at tick ${tick}`)
-        for (const word of drawn.subarray(0, 40 + 12 * count)) hash = fold(hash, word)
       }
       lines.push(`${policy} ${seed} ${tick} ${hash}`)
     }
@@ -270,18 +233,21 @@ static void *find(const char *name) { void *f = dlsym(RTLD_MAIN_ONLY, name); if 
 static Part part(size_t size) { u32 *at = aligned_alloc(16, ((size ? size : 1) * 4 + 15) & ~(size_t)15); if (!at) fail("memory"); return (Part){ at, size }; }
 static u32 fold(u32 hash, u32 word) { return (hash ^ word) * 16777619u; }
 #define P(part) part.at, part.size
+#define WORLD(part) part.at, span
 __attribute__((constructor)) static void play(int argc, char **argv) {
-    if (argc != 12) fail("arguments");
+    if (argc != 14) fail("arguments");
     const u32 packets = (u32)strtoul(argv[11], NULL, 10);
+    const size_t span = strtoul(argv[12], NULL, 10); // elements in a world
+    const u32 source = (u32)strtoul(argv[13], NULL, 10);
     u32 n[8];
     for (int i = 0; i < 8; i++) n[i] = (u32)strtoul(argv[i + 2], NULL, 10);
-    const u32 words = n[0], history = n[1], width = n[2], height = n[3], backdrop = n[4], valid = n[5], policies = n[6], seeds = n[7];
+    const u32 words = n[0] ? n[0] : ((u32 (*)(void))find("rend_size"))() / 4, history = n[1], width = n[2], height = n[3], backdrop = n[4], valid = n[5], policies = n[6], seeds = n[7];
     u32 (*rend_open)(u32, u32, u32, u32, u32 *, size_t, u32 *, size_t, u32 *, size_t, u32 *, size_t) = find("rend_open");
     u32 (*rend_advance)(u32, u32, u32, u32, u32 *, size_t, u32 *, size_t, u32 *, size_t, u32 *, size_t) = find("rend_advance");
     u32 (*rend_prepare)(u32 *, size_t, u32 *, size_t) = find("rend_prepare");
     u32 (*rend_draw)(const u32 *, size_t, const u32 *, size_t, const u32 *, size_t, const u32 *, size_t, u32 *, size_t, u32,
         u32 *, size_t, u32 *, size_t) = find("rend_draw");
-    u32 (*rend_agent)(const u32 *, size_t, u32) = find("rend_agent");
+    u32 (*rend_agent)(const u32 *, size_t, u32, u32 *, size_t) = find("rend_agent");
     u32 (*rend_profile)(const u32 *, size_t) = find("rend_profile");
     FILE *file = fopen(argv[1], "rb");
     if (!file || fseek(file, 0, SEEK_END)) fail("art");
@@ -293,7 +259,7 @@ __attribute__((constructor)) static void play(int argc, char **argv) {
     if (fread(a.at, 1, bytes, file) != bytes) fail("art");
     const u32 version = (u32)strtoul(argv[10], NULL, 10);
 #define OPEN(seed) (memset(r.at, 0, r.size * 4), memset(h.at, 0, h.size * 4), memset(p.at, 0, p.size * 4), memset(o.at, 0, 64), \\
-    rend_open(seed, 0, version, 0, P(r), P(h), P(p), P(o)) == 1)
+    rend_open(seed, 0, version, 0, WORLD(r), P(h), WORLD(p), P(o)) == 1)
     if (rend_prepare(P(a), P(wall)) != 1) fail("rend_prepare refused the art");
     printf("version %u\\n", version);
     for (u32 policy = 0; policy <= policies; policy++) for (u32 seed = 1; seed <= seeds; seed++) {
@@ -301,19 +267,19 @@ __attribute__((constructor)) static void play(int argc, char **argv) {
         u32 hash = 2166136261u, random = seed * 8191 + policy, keys = 0, x = 0, y = 0;
         if (!random) random = 1;
         for (u32 tick = 1; tick <= ${TICKS}; tick++) {
-            if (policy < policies) keys = rend_agent(P(r), policy);
+            if (policy < policies) keys = rend_agent(WORLD(r), policy, P(h));
             else if (tick % ${HOLD} == 1) {
                 random ^= random << 13; random ^= random >> 17; random ^= random << 5;
                 keys = random & valid; x = random % width; y = (random >> 8) % height;
             }
-            if (rend_advance(keys, x, y, 0, P(r), P(h), P(p), P(o)) != 1) fail("rend_advance refused an input");
+            if (rend_advance(keys, x, y, source, WORLD(r), P(h), WORLD(p), P(o)) != 1) fail("rend_advance refused an input");
             for (int i = 0; i < 8; i++) hash = fold(hash, o.at[i]);
             if (tick % ${MARK}) continue;
             for (size_t i = 0; i < r.size; i++) hash = fold(hash, r.at[i]);
             for (size_t i = 0; i < h.size; i++) hash = fold(hash, h.at[i]);
-            hash = fold(hash, rend_profile(P(r)));
+            hash = fold(hash, rend_profile(WORLD(r)));
             if (seed == 1) {
-                if (rend_draw(P(r), P(h), P(p), P(a), P(wall), 256, P(pixels), P(o)) != 1) fail("rend_draw refused a state");
+                if (rend_draw(WORLD(r), P(h), WORLD(p), P(a), P(wall), 256, P(pixels), P(o)) != 1) fail("rend_draw refused a state");
                 if (packets) {
                     size_t count = pixels.at[32];
                     if (!count || 40 + count * 12 > packets) fail("invalid packet count");
@@ -334,8 +300,8 @@ function playApp(project, exe, art, seeds, dir, run) {
   const library = join(dir, "probe.dylib"), data = join(dir, "art.bin")
   writeFileSync(data, art ?? "")
   run("xcrun", ["clang", "-x", "c", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-o", library, "-"], { input: probe })
-  const { words, history, width, height, backdrop, keys, policies } = project
-  const output = run(exe, [data, words, history, width, height, Number(backdrop), keys, policies.length, seeds, project.tape.magic.length, project.frameWords ?? 0].map(String),
+  const { words = 0, history, width, height, backdrop, keys, policies } = project
+  const output = run(exe, [data, words, history, width, height, Number(backdrop), keys, policies.length, seeds, project.tape.magic.length, project.frameWords ?? 0, project.typed ? 1 : words, project.typed ? 3 : 0].map(String),
     { env: { DYLD_INSERT_LIBRARIES: library }, maxBuffer: 256 << 20 })
   return output.trimEnd().split("\n")
 }

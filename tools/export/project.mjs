@@ -25,7 +25,7 @@ export function readProject(name) {
   const { title, id, renderer, controls } = project
   const legacy = typeof controls === "string"
   const fields = ["title", "id", "renderer", "controls"]
-  const choices = `${config} needs a renderer (sprites, stage, pixels or draw) and controls (button or pair)`
+  const choices = `${config} needs a renderer (sprites, stage or pixels) and controls (button or pair)`
   if (legacy && !["sprites", "stage"].includes(renderer)) throw Error(choices)
   for (const key of Object.keys(project)) {
     if (legacy && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
@@ -38,20 +38,13 @@ export function readProject(name) {
     throw Error(`${config} needs a lowercase app id such as org.rend.sunskip`)
   }
   if (!legacy) {
-    if (!Object.hasOwn(project, "words") && !controls) throw Error(choices)
+    if (!renderer) throw Error(choices)
     // A compact cartridge can still build in a checkout without session tools.
     const { gameProject } = createRequire(import.meta.url)("../pixels/project.mjs")
     return { name, home, renderer, ...gameProject(project, config, join(root, home)) }
   }
   if (!["button", "pair"].includes(controls)) throw Error(choices)
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
-}
-
-/** Games with a typed world have only a web player yet. Every command that names a target starts here. */
-export function needPlayer({ name, renderer }, target) {
-  if (renderer === "draw" && target !== "web") {
-    throw Error(`${name} has a typed world, which only the web player shows yet. Use --target web instead of ${target}`)
-  }
 }
 
 // Older cartridge exporters use their original four-field descriptor and receipt. Keep

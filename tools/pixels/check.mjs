@@ -75,7 +75,7 @@ function crew(project, visual) {
 
 export async function check(project, { seed = 1, full = false, folder = join(".rend/check", project.name) } = {}) {
   const slow = full ? 10 : 1, span = full ? WATCHED : FRAMES
-  const started = performance.now(), { name, policies } = project, typed = project.renderer === "draw"
+  const started = performance.now(), { name, policies } = project, { typed } = project
   const checks = Object.fromEntries(Object.entries(titles).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
   const { end, win, idle, same, odds, flash, trap } = checks
   let rules
@@ -107,7 +107,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     return finish()
   }
   let visual = true
-  if (!typed) await artwork(project).catch(error => {
+  await artwork(project).catch(error => {
     visual = false
     flash.unchecked.push(`Its art could not be made, so nothing was drawn. ${error.message.split("\n")[0]}`)
   })
@@ -222,11 +222,11 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
   if (typed) {
     if (end.frozen) end.tried.push(`${plural(end.frozen, "finished run")} stayed as they were for 60 more ticks.`)
     delete end.frozen
-    flash.unchecked.push("Only a browser draws a typed world, so no picture was judged. Watch it with --target web.")
-  } else {
-    end.unchecked.push("Steps after the end were not judged, since a game of this kind restarts inside its own world.")
-    if (frames) flash.tried.push(`${plural(frames, "frame")} drawn, up to ${span} in a row from different parts of a run, judged against WCAG 2.3.1.`)
-    else if (visual) flash.unchecked.push("No run could be drawn.")
+  } else end.unchecked.push("Steps after the end were not judged, since a game of this kind restarts inside its own world.")
+  if (visual) {
+    if (project.presentation) flash.unchecked.push("Only a GPU turns draw commands into a picture, so none was judged. Watch it with --target web.")
+    else if (frames) flash.tried.push(`${plural(frames, "frame")} drawn, up to ${span} in a row from different parts of a run, judged against WCAG 2.3.1.`)
+    else flash.unchecked.push("No run could be drawn.")
   }
   if (compared) same.tried.push(policies.length
     ? `${plural(compared, "run")} ended in the same world in the native build, in Wasm and when replayed in used memory.`

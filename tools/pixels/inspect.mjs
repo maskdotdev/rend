@@ -45,7 +45,7 @@ function earlier(project, rules) {
 
 /** The rules and the names of their fields. Without `rules` it builds the current ones. */
 export async function openGame(project, rules) {
-  if (project.renderer !== "draw") {
+  if (!project.typed) {
     throw Error(`${project.name} keeps its world in numbered words without names. Use ./rend replay ${project.name} FILE --at N for its metrics`)
   }
   const dir = rules === undefined ? dirname(await wasm(project, true)) : earlier(project, rules)

@@ -4,7 +4,7 @@
 #include "stage.h"
 
 typedef enum { VM_OPEN, VM_ADVANCE, VM_PREPARE, VM_DRAW, VM_ROUTE, VM_START, VM_TAKE, VM_PROFILE,
-               VM_BLEND, VM_KEYS, VM_CANCEL, VM_METHODS } Method;
+               VM_BLEND, VM_KEYS, VM_CANCEL, VM_REST, VM_METHODS } Method;
 typedef struct { uint32_t at, words; } Slice;
 bool vm_slice(Game *game, const char *name, uint32_t words, Slice *slice, char *error);
 uint32_t *vm_view(Game *game, Slice slice); // Borrowed only until the next guest call.

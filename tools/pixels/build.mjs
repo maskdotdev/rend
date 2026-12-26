@@ -8,8 +8,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
-import { client } from "./host.mjs"
-import { mediaFiles, packMedia } from "./media.mjs"
+import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
 import { tools as find } from "../lib/tools.mjs"
 
@@ -93,9 +92,11 @@ async function cached(project, kind, key, write) {
   }
 }
 
+const described = ({ typed }) => typed ? ["world.json"] : []
+
 async function blood(project, target, files, tools, developer = false) {
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", "tools/pixels/play.blood.in", "tools/pixels/pacing.blood.in", ...modules(session)],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
     JSON.stringify([target, project, developer, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -107,11 +108,11 @@ async function blood(project, target, files, tools, developer = false) {
 
 /** The folder with game.a and game.h. */
 export function library(project) {
-  return blood(project, "native", ["game.a", "game.h"], () => process.platform === "darwin" ? ["xcrun clang --version"] : [])
+  return blood(project, "native", ["game.a", "game.h", ...described(project)], () => process.platform === "darwin" ? ["xcrun clang --version"] : [])
 }
 
 export async function wasm(project, developer = false, portable = false) {
-  const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm"], () => [linker() + " --version"], developer), "game.wasm")
+  const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm", ...described(project)], () => [linker() + " --version"], developer), "game.wasm")
   if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")
   return file
 }
@@ -163,21 +164,15 @@ export async function prepared(project, recipe) {
   return { art: made(art), icon: icon && made(icon) }
 }
 
-/** What a host may know about the world of a typed game. See describeWorld in world.mjs. */
-export const world = async (project, developer = false) =>
-  JSON.parse(readFileSync(join(dirname(await wasm(project, developer)), "world.json"), "utf8"))
+/** The project with the size of its world, which only the compiler knows for a typed one, and the layout and fields
+ *  that describeWorld in world.mjs found. `dir` names the folder of a build that exists already. */
+export async function sized(project, dir) {
+  if (!project.typed || project.layout) return project
+  return { ...project, ...JSON.parse(readFileSync(join(dir ?? dirname(await wasm(project)), "world.json"), "utf8")) }
+}
 
-/** The path of game.rpk, or null for a game without art. A typed game always has one, for its shaders. */
+/** The path of game.rpk, or null for a game without art. */
 export async function artwork(project) {
-  if (project.renderer === "draw") {
-    const key = () => digest(["tools/pixels/media.mjs", ...mediaFiles(project)], JSON.stringify([project.art, project.sounds, project.width, project.height]) + toolchain())
-    const dir = await cached(project, "art", key, dir => {
-      const bytes = packMedia(project)
-      if (bytes.readUInt32LE(0) > ART_LIMIT) throw Error(`The art and sounds of ${project.title} exceed 16 MiB`)
-      writeFileSync(join(dir, "game.rpk"), bytes)
-    })
-    return join(dir, "game.rpk")
-  }
   if (!project.art && !project.presentation) return null
   const { pack, artInputs } = await load("tools/art/pack.mjs")
   const source = project.art && (await prepared(project))?.art
@@ -197,6 +192,14 @@ export async function artwork(project) {
   return join(dir, "game.rpk")
 }
 
+/** The recordings that a table of sounds plays, as a list of names and sizes before their bytes. */
+function recorded({ sounds }) {
+  const parts = Object.entries(sounds.recordings).map(([name, file]) => [name, read(file)])
+  const list = Buffer.from(JSON.stringify(parts.map(([name, data]) => [name, data.length]))), head = Buffer.alloc(4)
+  head.writeUInt32LE(list.length)
+  return deflateSync(Buffer.concat([head, list, ...parts.map(([, data]) => data)]), { level: 9 })
+}
+
 const pack = data => deflateSync(data, { level: 9 }).toString("base64")
 const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
 
@@ -211,11 +214,6 @@ function fill(file, values) {
   for (const name of Object.keys(values)) if (!used.has(name)) throw Error(`${file} does not use @${name}@`)
   return text
 }
-
-// The bundler finds these by their full paths and keeps only what the page uses.
-const imports = table => `import { createStage } from ${JSON.stringify(here("platform/web/packets.mjs"))};
-${table ? `import * as SOUNDS from ${JSON.stringify(here(table))}; import { createSound } from ${JSON.stringify(here("platform/web/sound.mjs"))}`
-    : "const SOUNDS = null, createSound = null"};\n`
 
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
@@ -245,27 +243,28 @@ document.body.append(child)
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
-  const module = await wasm(project), art = await artwork(project)
-  const typed = project.renderer === "draw", table = project.sounds?.table
-  const host = "platform/web/pixels.mjs", page = typed ? "platform/web/packets.html" : "platform/web/pixels.html"
-  const helpers = ["platform/web/unpack.mjs"], about = typed && await world(project)
-  const adapter = "platform/web/packet-presenter.mjs"
-  // Only a typed game brings the buttons on a touch screen and the sounds made from its table.
-  const parts = typed ? [...modules("platform/web/packets.mjs"), "platform/web/sound.mjs", "platform/web/packets.css", ...(table ? modules(table) : [])]
-    : project.presentation ? [...modules(adapter)] : []
-  const key = () => digest([host, page, ...parts, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
+  const module = await wasm(project), art = await artwork(project), { typed, sounds, buttons, presentation } = project
+  project = await sized(project)
+  const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
+  const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
+  // Only what a game asks for enters its page. The bundler finds these by their full paths.
+  const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
+  const imports = [[presentation, `{ packetPresenter }`, adapter], [overlay, `{ createOverlay }`, cover + ".mjs"],
+    [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
+  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
+  const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
     JSON.stringify([project, demo, rematch, tape && pack(tape), preview]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
-    const code = deflateSync(read(module), { level: 9 })
-    const payload = Buffer.concat(art ? [code, read(art)] : [code])
-    const sounds = table ? await load(table) : {}
-    const settings = typed ? client(project, about, sounds.reads) : client(project)
-    const present = typed ? imports(table) : project.presentation ? `import { packetPresenter } from ${JSON.stringify(here(adapter))}\n` : ""
-    const script = present + tapeScript(settings.words === project.words ? project : { ...project, words: settings.words }) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
-      PACKETS: String(!!project.presentation), FRAME: String(project.frameWords ?? project.width * project.height),
-      SPRITES: String(project.renderer === "sprites"), LARGE: String(!!project.presentation?.largeAtlas),
-      DRAW: String(typed), PREVIEW: String(preview), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(!!settings.pad), TOUCH: String(!!settings.touch),
+    const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
+    const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
+    const settings = { ...client(project), ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
+      tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
+      PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
+      SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
+      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
+      PREVIEW: String(preview), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
@@ -274,7 +273,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
-      ...(typed && { STYLE: read("platform/web/packets.css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() }),
+      STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
+      COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))
   })
   return join(dir, name)
@@ -286,6 +286,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   if ([qa, preview, updates].filter(Boolean).length > 1) throw Error("Choose only one of QA, preview and updates")
   if (!Number.isInteger(version) || version < 1 || version > 99999999) throw Error("version must be from 1 to 99999999")
   const lib = await library(project), art = await artwork(project)
+  project = await sized(project, lib)
   const recipe = project.icon && ((await prepared(project))?.icon ?? join(project.home, "assets/icon.icns"))
   const inputs = recipe ? [recipe] : []
   const graphics = project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []

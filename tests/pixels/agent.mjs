@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { crc32, inflateSync } from "node:zlib"
 import { tapeCodec, tapeFormat } from "../../tools/pixels/tape.mjs"
-import { readProject } from "../../tools/export/project.mjs"
+import { readGame } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
 import { native, out, web } from "../../tools/pixels/build.mjs"
 import { connect, machine } from "../../tools/pixels/machine.mjs"
@@ -259,9 +259,9 @@ async function checkFrames(project, tape, parent, file) {
 }
 
 async function checkCommands(name, dir) {
-  const project = readProject(name), { openTape } = tapeCodec(project)
+  const project = readGame(name), { openTape } = tapeCodec(project)
   const file = path => join(dir, path)
-  const typed = project.renderer === "draw" // no player and no pictures yet
+  const packets = !!project.presentation // only a browser turns these into a picture, see tests/pixels/packets.mjs
   const ticks = 600, policy = project.policies.at(-1), tape = file("run"), branch = file("branch")
 
   const saved = await rend("playtest", name, "--policy", policy, "--ticks", ticks, "--save", tape)
@@ -307,8 +307,8 @@ async function checkCommands(name, dir) {
     assert.equal(four.metrics[metric], expected, metric)
   }
 
-  if (!typed) await checkFrames(project, tape, parent, file)
-  const first = typed ? null : readFileSync(file("frame-0.png"))
+  if (!packets) await checkFrames(project, tape, parent, file)
+  const first = packets ? null : readFileSync(file("frame-0.png"))
 
   const corrupt = Buffer.from(bytes)
   corrupt[corrupt.length - 8] ^= 1
@@ -347,7 +347,7 @@ async function checkCommands(name, dir) {
     [/--ticks/, ...change, "--ticks", at],
     [/Check the arguments/, "replay", name],
     [/already exists/, "replay", name, tape, "--frame", tape],
-    [/already exists/, "replay", name, tape, "--frame", file("frame-0.png")],
+    ...packets ? [] : [[/already exists/, "replay", name, tape, "--frame", file("frame-0.png")]],
     [/already exists/, "replay", name, tape, "--frame", file("link")],
     [/--frame/, "replay", name, tape, "--frame", ""],
     [/checksum/, "replay", name, file("corrupt"), "--frame", file("none")],
@@ -358,9 +358,9 @@ async function checkCommands(name, dir) {
   ]
   // A few at a time keeps other work on this machine responsive.
   for (let i = 0; i < wrong.length; i += 6) await Promise.all(wrong.slice(i, i + 6).map(([message, ...args]) =>
-    refused(typed && args.some(arg => /^--(frame|target|rematch)$/.test(arg)) ? RegExp(message.source + "|only the web player shows|cannot show a typed world|offers no practice") : message, ...args)))
+    refused(args.includes("--rematch") && !(project.history && !project.typed) ? /offers no practice|--rematch separately/ : message, ...args)))
   assert.deepEqual(readFileSync(tape), bytes, "the original recording changed")
-  if (!typed) assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
+  if (!packets) assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
   assert.deepEqual([file("none"), file("nowhere")].filter(existsSync), [], "a refused replay left a picture")
 
   if (options.players) await checkPlayers(name, tape, file)
@@ -369,7 +369,7 @@ async function checkCommands(name, dir) {
 
 // Replaces the system opener, so the real builds run without taking over the screen.
 async function checkPlayers(name, tape, file) {
-  const project = readProject(name), bytes = readFileSync(tape)
+  const project = readGame(name), bytes = readFileSync(tape)
   const mac = process.platform === "darwin", silicon = mac && process.arch === "arm64"
   const bin = file("bin"), log = file("opened"), target = silicon ? "both" : "web"
   mkdirSync(bin)

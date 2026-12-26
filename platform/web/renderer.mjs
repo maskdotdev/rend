@@ -51,11 +51,8 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
 // `installed` is for a shell that verified its files. It loads them only from its own blobs.
 // `sprites` is for a game of solids and plain sprites. Its manifest needs no lake or material.
 // `largeAtlas` is for a full game that only the browser plays. Its atlas may have sides up to 2048.
-// `own` is the profile of a player that carries its files, see packets.mjs. It adds `load`, which takes the place
-// of every download, and the `stage` that its vertex shader was made for.
-export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false, session = false, own } = {}) {
-  const profile = own ?? (sprites ? SPRITES : largeAtlas ? LARGE : FULL);
-  const [fixedWidth, fixedHeight] = own?.stage ?? [STAGE_WIDTH, STAGE_HEIGHT];
+export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false, session = false } = {}) {
+  const profile = sprites ? SPRITES : largeAtlas ? LARGE : FULL;
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -206,7 +203,7 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
   async function prepare(manifest, { lakeImage = null } = {}) {
     const epoch = generation;
     assertUsable(epoch);
-    const { urls, material } = own ? manifest : readManifest(manifest, installed, profile);
+    const { urls, material } = readManifest(manifest, installed, profile);
     if (lakeImage && (installed || sprites)) throw new Error("this player cannot use a page background");
     if (!ready) setup();
 
@@ -214,18 +211,18 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     const pieces = {};
     if (current) {
       for (const name of profile.assets) {
-        if (current[name] && current[name].url === urls[name]) pieces[name] = retain(current[name]);
+        if (current[name].url === urls[name]) pieces[name] = retain(current[name]);
       }
       if (pieces.vert && pieces.frag) pieces.program = retain(current.program);
     }
 
-    const changed = profile.assets.filter((name) => !pieces[name] && urls[name] !== undefined && !(lakeImage && name === "lake"));
+    const changed = profile.assets.filter((name) => !pieces[name] && !(lakeImage && name === "lake"));
     const maxSide = Math.min(LAKE_MAX_SIDE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
     const controller = new AbortController();
     downloads.add(controller);
     let sources = {};
     try {
-      sources = await (own?.load ?? loadAssets)(changed, urls, profile.atlas, maxSide, controller);
+      sources = await loadAssets(changed, urls, profile.atlas, maxSide, controller);
       assertUsable(epoch);
       if (sources.vert !== undefined) pieces.vert = compileShader(gl.VERTEX_SHADER, urls.vert, sources.vert);
       if (sources.frag !== undefined) pieces.frag = compileShader(gl.FRAGMENT_SHADER, urls.frag, sources.frag);
@@ -294,11 +291,11 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
       gl.uniform1i(uniforms.uLake, LAKE_UNIT);
       gl.uniform4fv(uniforms.uMaterial, material);
       gl.activeTexture(gl.TEXTURE0 + LAKE_UNIT);
-      gl.bindTexture(gl.TEXTURE_2D, pieces.lake?.object ?? null);
+      gl.bindTexture(gl.TEXTURE_2D, pieces.lake.object);
     }
     gl.uniform1i(uniforms.uAtlas, ATLAS_UNIT);
     gl.activeTexture(gl.TEXTURE0 + ATLAS_UNIT);
-    gl.bindTexture(gl.TEXTURE_2D, pieces.atlas?.object ?? null);
+    gl.bindTexture(gl.TEXTURE_2D, pieces.atlas.object);
     const retired = current;
     current = pieces;
     if (retired) release(retired);
@@ -315,8 +312,8 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     // The browser may cap this below the canvas size. Only a resize needs a new viewport.
     const bufferWidth = gl.drawingBufferWidth, bufferHeight = gl.drawingBufferHeight;
     const { uTime, uStage } = current.program.uniforms;
-    const stageWidth = session || uStage ? output[STAGE_WORD] : fixedWidth;
-    const stageHeight = session || uStage ? output[STAGE_WORD + 1] : fixedHeight;
+    const stageWidth = session || uStage ? output[STAGE_WORD] : STAGE_WIDTH;
+    const stageHeight = session || uStage ? output[STAGE_WORD + 1] : STAGE_HEIGHT;
     const stageChanged = stageWidth !== stageW || stageHeight !== stageH;
     if (stageChanged || bufferWidth !== bufferW || bufferHeight !== bufferH) {
       const { left, top, width, height } = stageViewport(bufferWidth, bufferHeight, stageWidth, stageHeight);
@@ -415,7 +412,7 @@ async function loadAsset(name, url, atlas, maxSide, signal) {
   if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
     throw new Error(`${name} is ${width}x${height}, each side must be 1 to ${maxSide}`);
   }
-  const image = await decodePicture(name, bytes, webp ? "image/webp" : "image/png");
+  const image = await decodeTexture(name, bytes, webp);
   const source = { image, width, height };
   const decodedWidth = image.naturalWidth ?? image.width;
   const decodedHeight = image.naturalHeight ?? image.height;
@@ -484,8 +481,8 @@ function readWebpSize(bytes) {
   return { width: view.getUint16(26, true) & 16383, height: view.getUint16(28, true) & 16383 };
 }
 
-export async function decodePicture(name, bytes, type) {
-  const blob = new Blob([bytes], { type });
+async function decodeTexture(name, bytes, webp) {
+  const blob = new Blob([bytes], { type: webp ? "image/webp" : "image/png" });
   try {
     return await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
   } catch {
@@ -498,7 +495,7 @@ export async function decodePicture(name, bytes, type) {
     await image.decode();
     return image;
   } catch {
-    throw new Error(`${name} ${type === "image/webp" ? "WebP" : "PNG"} could not be decoded`);
+    throw new Error(`${name} ${webp ? "WebP" : "PNG"} could not be decoded`);
   } finally {
     URL.revokeObjectURL(url);
   }

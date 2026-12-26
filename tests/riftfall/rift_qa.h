@@ -194,7 +194,7 @@ static void qa_input(uint32_t *keys, uint32_t *px, uint32_t *py) {
     if (qa_playback || qa_controls || demo) return;
     *px = *py = 0;
     const bool draft = run[MODE] == DRAFT && run[AGE] < 40;
-    *keys = calls >= 20 && !draft ? rend_agent(run, WORDS, policy) : 0;
+    *keys = calls >= 20 && !draft ? rend_agent(run, WORDS, policy, history, HISTORY) : 0;
 }
 
 // The demo chooses its keys during the tick, so log them afterwards.

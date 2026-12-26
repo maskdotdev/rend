@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { readProject } from "../../tools/export/project.mjs"
+import { readGame } from "../../tools/export/project.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { findKnobs, withPatch, withTables, withValues, writePatch } from "../../tools/pixels/knobs.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
@@ -177,7 +177,7 @@ const parts = {
   },
   async command() {
     const run = (...args) => promisify(execFile)("./rend", args, { maxBuffer: 1 << 24 }).then(({ stdout }) => ({ code: 0, out: stdout }), ({ code, stdout, stderr }) => ({ code, out: stdout, err: stderr }))
-    const folder = mkdtempSync(join(root, ".rend/qa/tune-")), file = join(folder, "easy.patch"), quiver = readProject("quiver")
+    const folder = mkdtempSync(join(root, ".rend/qa/tune-")), file = join(folder, "easy.patch"), quiver = readGame("quiver")
     forget(folder)
     writeFileSync(file, writePatch(withValues(quiver, findKnobs(quiver, ["GOAL:1..3"]), [1])))
     const batch = ["playtest", "quiver", "--policy", "snap", "--trials", "60"], before = JSON.parse((await run(...batch)).out)

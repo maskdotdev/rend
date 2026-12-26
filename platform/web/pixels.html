@@ -12,10 +12,10 @@
     overscroll-behavior: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
   canvas { display: block; width: min(100vw, @ASPECT@vh); width: min(100vw, @ASPECT@dvh);
     aspect-ratio: @WIDTH@/@HEIGHT@; height: auto; touch-action: none; -webkit-tap-highlight-color: transparent }
-  output { position: absolute; padding: 2em; max-width: 34em; background: #100f17; line-height: 1.6 }
+  output { position: absolute; padding: 2em; max-width: 34em; background: #100f17; line-height: 1.6 }@STYLE@
 </style>
 <main id="app">
-  <canvas id="game" width="@WIDTH@" height="@HEIGHT@" aria-label="@DISPLAY@. @DESCRIPTION@"></canvas>
+  <canvas id="game" width="@WIDTH@" height="@HEIGHT@" aria-label="@DISPLAY@. @DESCRIPTION@"></canvas>@COVER@
   <output id="failure" hidden></output>
 </main>
 <script type="application/octet-stream" id="bundle">@GAME@</script>

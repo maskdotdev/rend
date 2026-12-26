@@ -1,9 +1,21 @@
-// This is the only project setting that selects how the output of paint is presented.
+// This is the only project setting that selects how the output of paint or draw is presented.
 // The session, campaign worker and recording format never select a renderer.
+import { existsSync } from "node:fs"
+import { join } from "node:path"
+
 export const packetWords = 40 + 1024 * 12
+// What a stage without a background is shaded with.
+const plain = ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"]
 export const renderers = ["pixels", "sprites", "stage"]
 
-export function presentation({ renderer, presentation = {} }, config) {
+/** A path in export.json starts at the game's folder, or with @ at the repository. Returns it from the repository. */
+export const source = (home, file) => file.startsWith("@") ? file.slice(1) : join(home, file)
+
+const shared = String.raw`(?:@(?:examples\/[a-z0-9_]+|engine\/shaders|site\/public)\/)?(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.`
+/** Whether this is such a path to a file of one of these kinds. */
+export const isFile = (file, ...kinds) => typeof file === "string" && new RegExp(`^${shared}(?:${kinds.join("|")})$`).test(file)
+
+export function presentation({ renderer, presentation = {} }, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
   if (!renderers.includes(renderer)) fail("needs a renderer (pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
@@ -13,23 +25,25 @@ export function presentation({ renderer, presentation = {} }, config) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
   if (!packets) return {}
-  const { atlas = "assets/atlas.png", background = "assets/lake.png", vertex, fragment, material, largeAtlas = false } = presentation
+  // A game without pictures draws with shapes alone.
+  const usual = file => existsSync(join(folder, file)) ? file : undefined
+  const { atlas = usual("assets/atlas.png"), background = usual("assets/lake.png"), vertex, largeAtlas = false } = presentation
+  const { fragment = background ? undefined : plain, material = background ? undefined : [0, 1, 1, 0] } = presentation
   if (typeof largeAtlas !== "boolean") fail("needs true or false for largeAtlas")
   if (material !== undefined && (!Array.isArray(material) || material.length !== 4 ||
       !material.every(value => typeof value === "number" && Number.isFinite(Math.fround(value))))) {
     fail("needs four finite material values")
   }
   if (fragment !== undefined && (!Array.isArray(fragment) || fragment.length < 1 || fragment.length > 8)) fail("needs a list of fragment shader files")
-  const files = [["background", background], ...(fragment ?? []).map(path => ["fragment", path])]
+  const files = [...(background === undefined ? [] : [["background", background]]), ...(fragment ?? []).map(path => ["fragment", path])]
   if (vertex !== undefined) files.push(["vertex", vertex])
   if (typeof atlas === "string") files.push(["atlas", atlas])
-  else if (!atlas || typeof atlas !== "object" || Object.keys(atlas).length !== 2 ||
-           !/^[a-z][a-z0-9_]{0,47}$/.test(atlas.from ?? "") || !/^[A-Za-z0-9_-]+\.png$/.test(atlas.art ?? "")) {
+  else if (atlas !== undefined && (!atlas || typeof atlas !== "object" || Object.keys(atlas).length !== 2 ||
+           !/^[a-z][a-z0-9_]{0,47}$/.test(atlas.from ?? "") || !/^[A-Za-z0-9_-]+\.png$/.test(atlas.art ?? ""))) {
     fail("needs an atlas file or a prepared atlas with from and art")
   }
   for (const [name, file] of files) {
-    if (typeof file !== "string" || !/^(?:@(?:examples\/[a-z0-9_]+|site\/public)\/)?(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.(?:png|webp|frag|vert)$/.test(file) ||
-        !(name === "fragment" ? file.endsWith(".frag") : name === "vertex" ? file.endsWith(".vert") : /\.(png|webp)$/.test(file))) {
+    if (!isFile(file, ...(name === "fragment" ? ["frag"] : name === "vertex" ? ["vert"] : name === "atlas" ? ["png"] : ["png", "webp"]))) {
       fail(`needs a project-relative ${name} file`)
     }
   }

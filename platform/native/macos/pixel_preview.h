@@ -46,7 +46,7 @@ static PreviewGame preview_game = {
 typedef struct {
     uint32_t *run, *history, *previous, *output, *wall;
     uint32_t **art, *art_words;
-    uint32_t words, history_words, wall_words, pixels;
+    uint32_t words, world, history_words, wall_words, pixels; // `world` is the length a session expects.
     uint32_t seed, profile, version, access;
 } PreviewSession;
 
@@ -67,8 +67,8 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
     uint32_t *o = previous + s->words, *scratch = o + PREVIEW_OUTPUT, *pixels = scratch + s->wall_words;
     const size_t word = sizeof(uint32_t);
     if (g->prepare(art, art_words, wall, s->wall_words) != 1) return preview_refuse(g, "prepare");
-    if (g->open(s->seed, s->profile, s->version, s->access, run, s->words, history, s->history_words,
-                previous, s->words, o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "open");
+    if (g->open(s->seed, s->profile, s->version, s->access, run, s->world, history, s->history_words,
+                previous, s->world, o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "open");
     memcpy(o, s->output, PREVIEW_SHARED * word);
     memcpy(output, o, PREVIEW_OUTPUT * word);
     memcpy(run, s->run, s->words * word);
@@ -77,18 +77,18 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
     if (s->wall_words) memcpy(scratch, wall, s->wall_words * word);
 
     // The same state must hold the same save, or its layout has moved.
-    if (g->profile(run, s->words) != preview_game.profile(s->run, s->words)) {
+    if (g->profile(run, s->world) != preview_game.profile(s->run, s->world)) {
         snprintf(preview_error, sizeof preview_error, "the state layout or the save format changed");
         return false;
     }
     const uint32_t source = s->access > 1 ? s->access - 1 : 0;
     for (unsigned tick = 0;; tick++) {
         const bool last = tick == PREVIEW_TRIAL || o[0] & PREVIEW_RESTART;
-        if ((!tick || last) && g->draw(run, s->words, history, s->history_words, previous, s->words, art, art_words,
+        if ((!tick || last) && g->draw(run, s->world, history, s->history_words, previous, s->world, art, art_words,
                 scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_WORDS, o, PREVIEW_OUTPUT) != 1)
             return preview_refuse(g, "draw");
         if (last) return true;
-        if (g->advance(0, 0, 0, source, run, s->words, history, s->history_words, previous, s->words,
+        if (g->advance(0, 0, 0, source, run, s->world, history, s->history_words, previous, s->world,
                        o, PREVIEW_OUTPUT) != 1) return preview_refuse(g, "advance");
     }
 }

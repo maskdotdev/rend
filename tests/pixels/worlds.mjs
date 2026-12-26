@@ -10,15 +10,14 @@ import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { createGame, INPUT_WORDS } from "../../platform/web/game.mjs"
-import { openMedia } from "../../platform/web/packets.mjs"
 import { adopt, load, refusal } from "../../platform/web/pixel-preview.mjs"
 import { recordings } from "../../platform/web/sound.mjs"
-import { readProject } from "../../tools/export/project.mjs"
+import { readGame } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
-import { wasm, web, world } from "../../tools/pixels/build.mjs"
+import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { packMedia } from "../../tools/pixels/media.mjs"
-import { pixelProject } from "../../tools/pixels/project.mjs"
+import { commands } from "../../tools/pixels/pictures.mjs"
+import { gameProject } from "../../tools/pixels/project.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
 import { block, forget, moth, tidy } from "./moth.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
@@ -49,12 +48,12 @@ async function example() {
   const [still, dodger] = await Promise.all([agrees(project, "still", 60), agrees(project, "dodger", 60)])
   assert.ok(dodger.wins > still.wins + 10, "the page's bot should be worth copying")
 
-  const { bytes, ...run } = playtest(world, { seed: 3, policy: 1 }), tape = world.codec.openTape(bytes), at = run.inputs >> 1
+  const { bytes, ...run } = playtest(world, { seed: 3, policy: 0 }), tape = world.codec.openTape(bytes), at = run.inputs >> 1
   assert.deepEqual(facts(replay(world, tape)), facts(run))
-  const branch = fork(world, tape, { at, input: [1, 0, 0], policy: 1 }), child = world.codec.openTape(branch.bytes)
+  const branch = fork(world, tape, { at, input: [1, 0, 0], policy: 0 }), child = world.codec.openTape(branch.bytes)
   assert.deepEqual(facts(replay(world, child)), facts(branch))
   // The same branch on a machine that never ran the parent's bot, so no note can have crossed over.
-  assert.deepEqual(facts(fork(await machine(project), tape, { at, input: [1, 0, 0], policy: 1 })), facts(branch))
+  assert.deepEqual(facts(fork(await machine(project), tape, { at, input: [1, 0, 0], policy: 0 })), facts(branch))
 
   // Another input under a correct checksum and the old final hash.
   const other = new world.codec.Tape(tape.seed, tape.profile)
@@ -83,9 +82,10 @@ async function notes(project, policy) {
   const words = game.rend_size() / 4, array = count => game.blood_alloc(count * 4, 16) >>> 0
   const [world, copy, output, plan] = [words, words, 16, NOTES].map(array)
   const view = (at, count) => new Uint32Array(game.memory.buffer, at, count)
-  const step = (at, keys) => assert.equal(game.rend_advance(keys, 0, 0, 3, at, 1, at, 0, output, 16), 1)
-  view(plan, NOTES).fill(0)
-  assert.equal(game.rend_open(5, 0, 1, 0, world, 1, world, 0, output, 16), 1)
+  const step = (at, keys) => assert.equal(game.rend_advance(keys, 0, 0, 3, at, 1, plan, NOTES, at, 0, output, 16), 1)
+  view(plan, NOTES).fill(7)
+  assert.equal(game.rend_open(5, 0, 1, 0, world, 1, plan, NOTES, world, 0, output, 16), 1)
+  assert.ok(view(plan, NOTES).every(note => note === 0), "a run must open without the notes of another")
   const inputs = []
   let used = false
   for (let tick = 0; tick < 400; tick++) {
@@ -96,8 +96,8 @@ async function notes(project, policy) {
     step(world, inputs.at(-1))
   }
   assert.ok(used, `${project.name}: this policy should keep notes`)
+  assert.equal(game.rend_open(5, 0, 1, 0, copy, 1, plan, NOTES, copy, 0, output, 16), 1)
   view(plan, NOTES).fill(0xffffffff)
-  assert.equal(game.rend_open(5, 0, 1, 0, copy, 1, copy, 0, output, 16), 1)
   for (const keys of inputs) step(copy, keys)
   assert.deepEqual(view(copy, words), view(world, words), `${project.name}: a replay without the bot ended in another world`)
 }
@@ -112,6 +112,10 @@ async function broken() {
     refused(/World\.outcome depends on what the memory held before the run\. reset must assign/, reset, "w = World { seed, outcome: w.outcome }\n"),
     refused(/Opening a run trapped in memory full of ones\. .*reads a field before it assigns it/, reset, "let next = w.passed * 1000\n        w = World { seed, passed: next - next }\n"),
     refused(/World\.passed depends on .* before the run/, reset, "let old = w.passed; w = World { seed, passed: old }\n"),
+    refused(/World\.draw drew nothing\. The stage renderer needs 1 to 1,024 packets/, "        c.solid(rend.Area { x: 0, y: 0, w: WIDTH, h: 180 }, 0x141832ff)\n", "        if w.seed == 7 { return }\n"),
+    assert.rejects(wasm(moth(undefined, { renderer: "pixels" }), true), /World\.paint must fill the picture/),
+    assert.rejects(wasm(moth(change(reset, "w = World { seed, passed: profile }\n"), { tape: { magic: ["MOT1"], extension: "moth", profile: 3 } }), true),
+      /World\.profile gives 0 for a run that opened with profile 3, and reset builds another world from it/),
     // Blood itself keeps a bot out of the world.
     refused(/failed/, "notes[0] = 1 + safest(w).to_u32()", "w.passed = 1"),
   ])
@@ -139,23 +143,31 @@ function names() {
 
 function projects() {
   const settings = JSON.parse(block("export.json"))
-  const refused = (extra, message) => assert.throws(() => pixelProject({ ...settings, ...extra }, "export.json", root), message)
-  refused({ words: 9 }, /unsupported setting 'words'/)
-  refused({ audio: { rate: 8000 } }, /unsupported setting 'audio'/)
-  refused({ art: { atlas: "atlas.jpg" } }, /atlas art that ends in \.png/)
-  refused({ art: { sky: "sky.png" } }, /unsupported art 'sky'/)
-  refused({ art: { atlas: "../../elsewhere/atlas.png" } }, /in its own folder or beside it/)
+  const refused = (extra, message) => assert.throws(() => gameProject({ ...settings, ...extra }, "export.json", root), message)
+  refused({ history: 9 }, /has history, which needs a world of words/)
+  refused({ backdrop: true }, /has backdrop, which needs a world of words/)
+  refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
+  refused({ renderer: "draw" }, /needs a renderer \(pixels, sprites or stage\)/)
+  refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
+  refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
+  refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
   refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
-  assert.deepEqual(pixelProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
+  assert.deepEqual(gameProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
+  // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.
+  const { typed, words, history, demo, pad, touch, presentation } = gameProject(settings, "export.json", join(root, "examples/moth"))
+  assert.deepEqual([typed, words, history, demo, pad, touch], [true, undefined, NOTES, true, true, true])
+  assert.deepEqual([presentation.atlas, presentation.background, presentation.material], [undefined, undefined, [0, 1, 1, 0]])
+  const counted = gameProject({ ...settings, words: 9, buttons: { left: "L" } }, "export.json", root)
+  assert.deepEqual([counted.typed, counted.words, counted.history, counted.buttons], [false, 9, 0, { left: "L" }])
   // Two games may share a file, and every path becomes one from the repository.
-  assert.equal(readProject("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
+  assert.equal(readGame("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
   refused({ tape: { magic: ["ONE1", "TWO2"] } }, /exactly one tape magic/)
 }
 
 /** The website's player and a typed session, one tick at a time under the same buttons. */
 async function twin(name, policy) {
-  const project = readProject(name), dir = mkdtempSync(join(root, ".rend/qa/twin-"))
+  const project = readGame(name), dir = mkdtempSync(join(root, ".rend/qa/twin-"))
   forget(dir)
   await exec("./tools/build-wasm", [name + ".frame", join(dir, "site.wasm")])
   const [site, world] = await Promise.all([createGame(readFileSync(join(dir, "site.wasm")), { largeAtlas: true }), machine(project, true)])
@@ -180,16 +192,16 @@ async function twin(name, policy) {
         keys = random >>> 8 & project.keys
         say(14, 0, keys)
       }
-      const drawn = tick % 50 === 0, theirs = say(0, 1, 0, drawn ? "frame" : "step")
+      const look = tick % 50 === 0, theirs = say(0, 1, 0, look ? "frame" : "step")
       world.tick(keys)
       const { points, distance, hearts } = world.observe(), when = `${name} seed ${seed} tick ${tick}`
       assert.deepEqual([points, distance, hearts, world.outcome()],
         [theirs[2], theirs[5], theirs[4], ["running", "loss", "win"][theirs[3]]], when)
       assert.equal(theirs[29], keys, when)
-      if (!drawn) continue
-      const frame = world.draw()
+      if (!look) continue
+      const drawn = world.draw(), frame = new Uint32Array(drawn.buffer, drawn.byteOffset, drawn.length / 4)
       assert.deepEqual([frame[0], frame[1], frame[32], frame[36], frame[37]], [4, theirs[1], theirs[32], 960, 540], when)
-      assert.ok(Buffer.from(frame.slice(40).buffer).equals(Buffer.from(theirs.slice(40, 40 + 12 * theirs[32]).buffer)), when + " drew another picture")
+      assert.ok(commands(drawn).subarray(160).equals(Buffer.from(theirs.slice(40, 40 + 12 * theirs[32]).buffer)), when + " drew another picture")
       frames++
     }
     assert.notEqual(world.outcome(), "running")
@@ -200,41 +212,85 @@ async function twin(name, policy) {
 
 async function refusals() {
   const fails = (message, ...args) => assert.rejects(exec("./rend", args), error => error.code === 1 && message.test(error.stderr), args.join(" "))
-  const tape = join(mkdtempSync(join(root, ".rend/qa/refused-")), "run.dft"), only = /driftline has a typed world, which only the web player shows yet\. Use --target web instead of /
-  forget(join(tape, ".."))
+  const dir = mkdtempSync(join(root, ".rend/qa/refused-")), tape = join(dir, "run.drf"), old = join(dir, "old.drf")
+  forget(dir)
   await exec("./rend", ["playtest", "driftline", "--policy", "idle", "--save", tape])
-  await Promise.all([fails(only, "run", "driftline", "--target", "macos"), fails(only, "run", "driftline", "--target", "both"),
-    fails(only, "dev", "driftline", "--target", "macos", "--no-open"),
-    fails(only, "export", "driftline", "--version", "1", "--target", "linux", "--arch", "x64"),
-    fails(only, "replay", "driftline", tape, "--target", "macos"),
-    fails(/--frame cannot show a typed world.*--target web --evidence DIR/, "replay", "driftline", tape, "--frame", join(tape, "../a.png")),
-    fails(/Driftline offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
+  const bytes = readFileSync(tape)
+  bytes.write("DRF1")
+  writeFileSync(old, bytes)
+  const retired = /This is a DRF1 recording\. It comes from an earlier version of this game, whose world held other fields/
+  await Promise.all([fails(/offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
+    fails(retired, "replay", "driftline", old), fails(retired, "inspect", "driftline", old), fails(retired, "fork", "driftline", old, "--recorded", "--at", "1", "--keys", "none"),
     fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
 }
 
-/** What a page carries, taken apart by the code that the page uses. */
+/** What a page carries, taken apart as its presenter does it. */
 async function media() {
-  const project = readProject("driftline"), packed = packMedia(project), raw = new Uint8Array(inflateSync(packed.subarray(4)))
-  assert.equal(raw.length, packed.readUInt32LE(0))
-  const files = openMedia(raw), same = (name, file) => assert.ok(Buffer.from(files[name]).equals(readFileSync(file)), name)
-  same("atlas", project.art.atlas)
-  same("lake", project.art.backdrop)
-  same("sound/impact", project.sounds.recordings.impact)
-  assert.match(files.vert, /stage\.x \/ 480\.0 - 1\.0, 1\.0 - stage\.y \/ 270\.0/)
-  assert.match(files.frag, /#line 4\n/)
-  const plain = openMedia(new Uint8Array(inflateSync(packMedia(moth()).subarray(4))))
-  assert.deepEqual(Object.keys(plain), ["vert", "frag"])
-  assert.match(plain.vert, /stage\.x \/ 160\.0 - 1\.0, 1\.0 - stage\.y \/ 90\.0/)
+  const parts = async project => {
+    const packed = readFileSync(await artwork(project)), raw = inflateSync(packed.subarray(4)), tail = raw.length - 44
+    assert.equal(raw.length, packed.readUInt32LE(0))
+    let at = raw.readUInt32LE(tail + 4)
+    const own = raw.subarray(0, at)
+    return [own, ...[12, 16, 20, 24].map(word => raw.subarray(at, at += raw.readUInt32LE(tail + word)))]
+  }
+  const [own, vert, frag, atlas, lake] = await parts(readGame("driftline"))
+  assert.equal(own.length, 0)
+  assert.ok(atlas.equals(readFileSync("examples/driftline/assets/atlas.png")) && lake.equals(readFileSync("examples/driftline/assets/coast.webp")))
+  assert.match(frag.toString(), /#line 4\n/)
+  assert.ok(!vert.includes("REND_SIZED_STAGE 1") && !frag.includes("//"), "comments only make a page larger")
+  // A game without pictures gets empty ones of the size that every presenter expects.
+  const [, sized, , blank, dot] = await parts(moth())
+  assert.match(sized.toString(), /^#define REND_SIZED_STAGE 1\n/)
+  assert.deepEqual([blank, dot].map(png => [png.readUInt32BE(16), png.readUInt32BE(20)]), [[1024, 512], [1, 1]])
   // Every sound that a table names is in the package.
   for (const name of ["driftline", "foxfire"]) {
-    const { sounds } = readProject(name), { cues } = await import(join(root, sounds.table))
+    const { sounds } = readGame(name), { cues } = await import(join(root, sounds.table))
     assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort(), name)
+  }
+}
+
+/** One typed world under every renderer. Its rules, recording and bot must not notice. */
+async function renderers() {
+  const paint = `    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for i in 0..pixels.len() { pixels[i] = rend.pixels.opaque(0x141832) }
+        rend.rect(mut pixels, 320, w.x - 6, GROUND - 4, 12, 8, rend.pixels.color(0xe8ecff), 255)
+    }
+
+    fn keep(`
+  const seen = []
+  for (const renderer of ["pixels", "sprites", "stage"]) {
+    const project = moth(change("    fn keep(", paint), { renderer }), world = await machine(project, true)
+    const { bytes, ...run } = playtest(world, { seed: 3, policy: 0 }), picture = world.draw()
+    assert.equal(world.outcome() !== "running", true)
+    assert.equal(picture.length, renderer === "pixels" ? 320 * 180 * 4 : 12328 * 4)
+    if (renderer === "pixels") assert.equal(picture.readUInt32LE(4 * (160 * 320 + world.s[4])), 0xffffece8, "the moth is where the rules put it")
+    seen.push([Buffer.from(bytes).toString("hex"), run])
+    assert.ok(readFileSync(await web(project)).length < 32000, renderer + " takes too much for a small game")
+  }
+  assert.deepEqual(seen[1], seen[0])
+  assert.deepEqual(seen[2], seen[0])
+}
+
+/** A demo is a run of the first policy with its notes. It never waits and asks for the next one at its end. */
+async function demos() {
+  for (const project of [moth(), readGame("foxfire")]) {
+    const world = await machine(project), { inputs, hash } = playtest(world, { seed: 6, policy: 0, limit: 20000 })
+    const live = await sized(project).then(async all => load(all, readFileSync(await wasm(project)), []))
+    const view = name => new Uint32Array(live.game.memory.buffer, live.at[name], live.size[name])
+    const session = [live.at.run, 1, live.at.history, NOTES, live.at.previous, 1, live.at.output, 16]
+    assert.equal(live.game.rend_open(6, 0, 1, 2, ...session), 1)
+    let ticks = 0
+    for (; ticks < 20000; ticks++) {
+      assert.equal(live.game.rend_advance(0, 0, 0, 1, ...session), 1)
+      if (view("output")[0] & 128) break
+    }
+    assert.deepEqual([ticks, world.codec.worldHash(view("run"))], [inputs, hash], project.name)
   }
 }
 
 /** A running session may move into new rules, but only while its bytes mean the same. */
 async function adoption() {
-  const build = async project => ({ ...project, ...await world(project), code: readFileSync(await wasm(project)) })
+  const build = async project => ({ ...await sized(project), code: readFileSync(await wasm(project)) })
   const [first, faster, swapped, trap] = await Promise.all([moth(), moth(change("w.x + 2, WIDTH", "w.x + 6, WIDTH")),
     moth(change("tick: u32 = 0, seed: u32 = 0, outcome", "seed: u32 = 0, tick: u32 = 0, outcome")),
     moth(change("        w.tick += 1\n", "        w.tick += 1\n        if w.seed == 41 { w.passed = w.passed / (w.tick - w.tick) }\n"))].map(build))
@@ -245,15 +301,17 @@ async function adoption() {
   assert.match(refusal(first, { ...faster, keys: 7 }), /export.json changed keys/)
 
   const live = await load(first, first.code, []), view = name => new Uint32Array(live.game.memory.buffer, live.at[name], live.size[name])
-  const session = [live.at.run, 1, live.at.previous, 1, live.at.output, 16]
+  const session = [live.at.run, 1, live.at.history, NOTES, live.at.previous, 1, live.at.output, 16]
   assert.equal(live.game.rend_open(41, 0, 1, 0, ...session), 1)
   for (let tick = 0; tick < 50; tick++) assert.equal(live.game.rend_advance(2, 0, 0, 0, ...session), 1)
   live.game.rend_rest(live.at.output, 16)
+  view("history")[3] = 77
   const read = () => ({ game: live.game, run: view("run"), history: view("history"), previous: view("previous"), output: view("output"), seed: 41, profile: 0, version: 1, access: 0 })
   const before = view("run").slice(), next = adopt(await load(faster, faster.code, []), read())
   const moved = () => new Uint32Array(next.game.memory.buffer, next.at.run, next.size.run)
   assert.deepEqual(moved(), before, "a swap must not play a tick")
-  const go = keys => next.game.rend_advance(keys, 0, 0, 0, next.at.run, 1, next.at.previous, 1, next.at.output, 16)
+  assert.deepEqual(new Uint32Array(next.game.memory.buffer, next.at.history, NOTES)[3], 77, "a bot keeps its notes")
+  const go = keys => next.game.rend_advance(keys, 0, 0, 0, next.at.run, 1, next.at.history, NOTES, next.at.previous, 1, next.at.output, 16)
   go(0)
   assert.deepEqual(moved(), before, "a run that rests must go on resting")
   go(2)
@@ -269,20 +327,29 @@ async function page() {
   const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
   const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
-  let next, blob, drawn = 0, now = 0
+  let next, drawn = 0, now = 0
+  const blobs = new Map()
   // Enough of WebGL 2 for the renderer to check its program and count what it draws.
-  const names = ["aRect", "aSource", "aStyle"], gl = new Proxy({ drawingBufferWidth: 320, drawingBufferHeight: 180, isContextLost: () => false,
-    getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_ATTRIBUTES" ? 3 : name === "ACTIVE_UNIFORMS" ? 0 : true,
-    getActiveAttrib: (_, i) => ({ name: names[i], type: "UNSIGNED_INT_VEC4", size: 1 }), getAttribLocation: (_, name) => names.indexOf(name),
+  const names = ["aRect", "aSource", "aStyle"]
+  const uniforms = [["uLake", "SAMPLER_2D"], ["uAtlas", "SAMPLER_2D"], ["uTime", "FLOAT"], ["uMaterial", "FLOAT_VEC4"], ["uStage", "FLOAT_VEC2"]]
+    .map(([name, type]) => ({ name, type, size: 1 }))
+  const flat = { canvas: { width: 320, height: 180 }, drawImage() {}, getImageData: () => ({ data: [] }) }
+  const gl = new Proxy({ drawingBufferWidth: 320, drawingBufferHeight: 180, isContextLost: () => false,
+    getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_ATTRIBUTES" ? 3 : name === "ACTIVE_UNIFORMS" ? uniforms.length : true,
+    getActiveAttrib: (_, i) => ({ name: names[i], type: "UNSIGNED_INT_VEC4", size: 1 }), getActiveUniform: (_, i) => uniforms[i], getAttribLocation: (_, name) => names.indexOf(name),
     getParameter: () => 4096, NO_ERROR: 0, drawArraysInstanced: (_, first, corners, count) => { drawn += count } },
   { get: (target, name) => name in target ? target[name] : /^[A-Z_0-9]+$/.test(name) ? name : () => ({}) })
-  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: kind => kind === "webgl2" ? gl : null }), failure: element(), app: element(),
+  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: () => flat }), failure: element(), app: element(),
     pads: element(), note: element(), bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
-  const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {} }) })
+  const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {}, getContext: kind => kind === "webgl2" ? gl : null }) })
   const window = new EventTarget()
-  const globals = { document, window, location: { search: "?seed=3&test", hash: "" }, matchMedia: () => ({ matches: true }), ResizeObserver: class { observe() {} },
+  const globals = { document, window, location: { search: "?seed=3&test", hash: "", origin: "http://localhost" }, matchMedia: () => ({ matches: true }), ResizeObserver: class { observe() {} },
     addEventListener: window.addEventListener.bind(window), requestAnimationFrame: callback => { next = callback }, cancelAnimationFrame() {},
-    setTimeout() {}, URL: { createObjectURL: data => { blob = data }, revokeObjectURL() {} }, navigator: {} }
+    setTimeout() {}, URL: Object.assign(class extends URL {}, { createObjectURL: data => { const url = "blob:http://localhost/" + blobs.size; blobs.set(url, data); return url }, revokeObjectURL() {} }), navigator: {},
+    fetch: async url => new Response(blobs.get(url)), createImageBitmap: async blob => {
+      const png = Buffer.from(await blob.arrayBuffer())
+      return { width: png.readUInt32BE(16), height: png.readUInt32BE(20), close() {} }
+    } }
   new Function(...Object.keys(globals), script)(...Object.values(globals))
   while (!next && elements.failure.hidden) await new Promise(setImmediate)
   assert.ok(elements.failure.hidden, elements.failure.textContent)
@@ -317,7 +384,7 @@ async function page() {
 
   // The waiting is not in the recording, so the terminal ends in the same world.
   key("KeyV")
-  const world = await machine(project), tape = world.codec.openTape(new Uint8Array(await blob.arrayBuffer()))
+  const world = await machine(project), tape = world.codec.openTape(new Uint8Array(await [...blobs.values()].at(-1).arrayBuffer()))
   for (const [tick, keys] of inputs.entries()) assert.equal(tape.at(tick)[0], keys, "input " + tick)
   assert.equal(tape.length, stats().recorded)
   const { outcome, hash } = replay(world, tape)
@@ -342,7 +409,7 @@ async function packages() {
   forget(out)
   for (const name of ["driftline", "foxfire"]) {
     const { exports: [made] } = await rend("export", name, "--version", "3", "--out", out, "--json")
-    assert.deepEqual([made.target, made.renderer, made.files.map(file => file.name)], ["web", "draw", ["game.wasm", "game.rpk"]])
+    assert.deepEqual([made.target, made.renderer, made.files.map(file => file.name)], ["web", "stage", ["game.wasm", "game.rpk"]])
     const { results, play } = await rend("export", "check", name, "--version", "3", "--runs", "3", "--out", out, "--json")
     assert.deepEqual([results.length, play.runs, results[0].sha256], [1, 3, made.sha256])
   }
@@ -356,11 +423,11 @@ async function packages() {
 }
 
 const checks = {
-  names, projects, media, adoption, page, packages, example, broken, large, refusals,
-  notes: async () => { await notes(moth(), 1); await notes(readProject("foxfire"), 2); await notes(readProject("driftline"), 4) },
-  driftline: async () => { for (const policy of readProject("driftline").policies) await agrees(readProject("driftline"), policy, 12) },
-  foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["bot", 6]]) await agrees(readProject("foxfire"), policy, count) },
-  twins: async () => { for (const [name, policy] of [["driftline", 2], ["foxfire", 2]]) assert.ok(await twin(name, policy) > 100) },
+  names, projects, media, renderers, demos, adoption, page, packages, example, broken, large, refusals,
+  notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
+  driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
+  foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },
+  twins: async () => { for (const [name, policy] of [["driftline", 0], ["foxfire", 0]]) assert.ok(await twin(name, policy) > 100) },
 }
 const [chosen] = process.argv.slice(2)
 if (chosen) {

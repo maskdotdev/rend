@@ -1,11 +1,17 @@
 {
-  "id": "org.rend.driftline",
+  "id": "games.rend.driftline",
   "title": "Driftline",
   "display": "Driftline",
   "description": "Five stages against the clock. Steer with the arrows, drift with Space and boost with Up.",
-  "renderer": "draw",
+  "renderer": "stage",
   "width": 960,
   "height": 540,
+  "presentation": {
+    "background": "assets/coast.webp",
+    "fragment": ["@engine/shaders/draw.frag", "road.frag"],
+    "material": [0, 1, 1, 0],
+    "largeAtlas": true
+  },
   "keys": 15,
   "bindings": {
     "ArrowLeft": 1,
@@ -19,21 +25,29 @@
     "KeyS": 8
   },
   "controls": {
-    "primary": 8,
-    "secondary": 4,
+    "primary": 4,
+    "secondary": 8,
     "left": 1,
     "right": 2
   },
-  "odds": {
-    "7": "How hard the car steers, from 1 to 5. 0 is the same as 3."
+  "buttons": {
+    "left": "←",
+    "right": "→",
+    "secondary": "Drift",
+    "primary": "Boost"
   },
-  "policies": [
-    "idle",
-    "dodger",
-    "chauffeur",
-    "daring",
-    "hands"
-  ],
+  "sounds": {
+    "table": "sound.mjs",
+    "recordings": {
+      "pass": "assets/pass.mp3",
+      "impact": "@examples/foxfire/assets/impact.mp3"
+    }
+  },
+  "save": {
+    "mac": "Driftline",
+    "web": "rend.driftline.best"
+  },
+  "policies": ["pilot", "idle", "dodger", "daring", "hands"],
   "metrics": {
     "points": "sum",
     "distance": "sum",
@@ -42,32 +56,20 @@
     "slings": "sum",
     "drifted": "sum",
     "chain": "max",
-    "late": "sum"
+    "late": "sum",
+    "best": "max"
   },
   "tape": {
-    "extension": "dft",
-    "magic": [
-      "DFT1"
-    ],
-    "profile": 7
-  },
-  "art": {
-    "atlas": "assets/atlas.png",
-    "backdrop": "assets/coast.webp",
-    "material": "road.frag"
-  },
-  "sounds": {
-    "table": "sound.mjs",
-    "recordings": {
-      "pass": "assets/pass.mp3",
-      "impact": "../foxfire/assets/impact.mp3"
+    "extension": "drf",
+    "magic": ["DRF2"],
+    "profile": 8388607,
+    "retired": {
+      "DRF1": "It comes from an earlier version of this game, whose world held other fields. Play the seed again to record a new one.",
+      "DFT1": "It comes from an earlier version of this game, whose world held other fields. Play the seed again to record a new one."
     }
   },
-  "buttons": {
-    "left": "←",
-    "right": "→",
-    "primary": "Drift",
-    "secondary": "Boost"
+  "odds": {
+    "7340032": "How hard the car steers, from 1 to 5. 0 is the same as 3."
   },
-  "downloadLimit": 1572864
+  "downloadLimit": 3145728
 }

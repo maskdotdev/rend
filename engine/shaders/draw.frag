@@ -1,5 +1,5 @@
-// Shades the packets of a game that draws for the web, for a material that adds main(). Use the standard
-// stage vertex shader and its atlas bounds. Smooth within a region only.
+// Shades the packets of a stage, for a material that adds main(). Use the standard stage vertex shader and its
+// atlas bounds. Smooth within a region only.
 uniform sampler2D uLake;
 uniform sampler2D uAtlas;
 uniform float uTime;

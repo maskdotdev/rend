@@ -3,8 +3,7 @@
 import { createHash } from "node:crypto"
 
 const ONE = 1, OUTPUT_WORDS = 16, SCRIPTED = 3
-export const NOTES = 32 // words a bot may keep, the same as rend.play.NOTES
-export const FRAME = 12328 // words of one drawn frame, rend.play.FRAME
+export const NOTES = 32 // words a bot may keep. They take the place of a history. The same as rend.play.NOTES
 
 /** Reads the structs in a header the compiler wrote. A type it does not know gets no layout. */
 export function layouts(header) {
@@ -51,12 +50,29 @@ export function locate(type, byte) {
   }
 }
 
+const sizeOf = (name, header) => Number(header.match(new RegExp(`_Static_assert\\(sizeof\\(${name}_World\\) == (\\d+)`))[1])
+
+/** Refuses a world with bytes that belong to no field, and one that is no whole number of words. */
+export function checkPadding(project, header) {
+  const { name } = project, type = layouts(header).get(name + "_World"), size = sizeOf(name, header)
+  const fail = message => { throw Error(`${project.home}: ${message}`) }
+  if (type) {
+    for (let byte = 0; byte < type.size; byte++) {
+      const { after } = locate(type, byte)
+      if (after) fail(`World has padding after ${after}, at byte ${byte}. Padding can hold anything and is part of the hash. ` +
+        "Store the smaller field as u32, or put fields of the same size next to each other.")
+    }
+  }
+  if (!size || size % 4) fail(`World has ${size} bytes. It needs a multiple of 4, for example one u32.`)
+}
+
 /**
  * What a host may know about a World without running it. `words` is its size and `fields` the word and type of
  * each number at its top level. `layout` changes with the name, type or place of any field. A session must never
  * move into a world with another layout, even one of the same size.
  */
-export function describeWorld(name, header, size) {
+export function describeWorld(name, header) {
+  const size = sizeOf(name, header)
   const types = header.slice(header.indexOf('extern "C"'), header.search(/^extern \w+ rend_/m)).replaceAll(name + "_", "")
   const body = types.match(new RegExp(`^typedef struct \\w+ \\{\\n([^}]*)\\} World;$`, "m"))?.[1] ?? ""
   const simple = new Map([...body.matchAll(/^ +(u?int32_t|float) (\w+);$/gm)].map(([, type, field]) => [field, type]))
@@ -79,24 +95,15 @@ function dirty(bytes, type, at = 0) {
 
 /**
  * Plays the same runs in memory filled with zeros and again in memory where every byte is 1, and compares every byte
- * after each tick. Throws a sentence that names the field. `header` is the one written with the module. Returns
- * the size of the world in bytes.
+ * after each tick. Throws a sentence that names the field. `header` is the one written with the module.
  */
 export async function checkWorld(project, bytes, header) {
   const { name, keys, policies } = project, type = layouts(header).get(name + "_World")
   const fail = message => { throw Error(`${project.home}: ${message}`) }
-  if (type) {
-    for (let byte = 0; byte < type.size; byte++) {
-      const { after } = locate(type, byte)
-      if (after) fail(`World has padding after ${after}, at byte ${byte}. Padding can hold anything and is part of the hash. ` +
-        "Store the smaller field as u32, or put fields of the same size next to each other.")
-    }
-  }
-
+  checkPadding(project, header)
   const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const size = game.rend_size() >>> 0
-  if (!size || size % 4) fail(`World has ${size} bytes. It needs a multiple of 4, for example one u32.`)
   const sides = ["zeros", "ones"].map(fill => {
     const [run, output, notes] = [size, OUTPUT_WORDS * 4, NOTES * 4].map(count => game.blood_alloc(count, 16) >>> 0)
     if (!run || !output || !notes) fail("the world does not fit in memory")
@@ -110,7 +117,8 @@ export async function checkWorld(project, bytes, header) {
         (side.fill === "ones" ? " It worked in zeros, so reset reads a field before it assigns it." : ""))
     }
   }
-  const session = ({ run, output }) => [run, ONE, run, 0, output, OUTPUT_WORDS]
+  // Without an earlier world, as in every scripted run, but with the notes that a bot needs.
+  const session = ({ run, output, notes }) => [run, ONE, notes, NOTES, run, 0, output, OUTPUT_WORDS]
   function same(when, hint) {
     const [zeros, ones] = sides.map(({ run }) => view(run, size))
     const byte = zeros.findIndex((value, i) => value !== ones[i])
@@ -141,5 +149,26 @@ export async function checkWorld(project, bytes, header) {
       same(`before tick ${tick}`, "A step may only store values it worked out from the world and the input.")
     }
   }
-  return size
+  const [side] = sides
+  // What a player saves, and what a recording starts with, must lead back to the same world.
+  const { profile = 0 } = project.tape
+  const bits = Array.from({ length: 32 }, (_, bit) => 2 ** bit).filter(value => value <= profile)
+  for (const value of profile ? [profile, ...bits] : []) {
+    call(side, "Opening a run", "rend_open", 7, value, 1, 0, ...session(side))
+    const first = view(side.run, size).slice(), kept = call(side, "World.profile", "rend_profile", side.run, ONE)
+    call(side, "Opening a run", "rend_open", 7, kept, 1, 0, ...session(side))
+    if (kept > profile || view(side.run, size).some((byte, at) => byte !== first[at])) {
+      fail(`World.profile gives ${kept} for a run that opened with profile ${value}, and reset builds another world from it. ` +
+        "Return the bits of tape.profile that reset reads.")
+    }
+  }
+
+  if (project.art) return // its own art is not made yet
+  const { width, height, frameWords = width * height } = project, frame = game.blood_alloc(frameWords * 4, 16) >>> 0
+  if (!frame) fail("the picture does not fit in memory")
+  view(frame, frameWords * 4).fill(1)
+  call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side))
+  const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, NOTES, side.run, 0, frame, 0, frame, 0, 256, frame, frameWords, side.output, OUTPUT_WORDS)
+  if (project.presentation) { if (drawn !== 1) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to 1,024 packets in every picture.`) }
+  else if (view(frame, frameWords * 4).every(byte => byte === 1)) fail("World.paint must fill the picture for the pixels renderer.")
 }

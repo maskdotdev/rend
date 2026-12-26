@@ -1,8 +1,8 @@
 // Plays a verified recording in the real players and compares what they showed with a headless run.
 // The Mac window plays in real time. Browsers get a simulated 60 Hz animation clock, so their runs
 // prove states and pictures, never a frame rate. No player reads or writes a save.
-// A typed game is compared by its world and the packets it draws. Its pixels come from the GPU, so the pictures
-// are kept for a person to look at.
+// A game that draws packets must send the same ones and look alike, within what a GPU may round. Its page also
+// keeps a picture of every stop for a person to look at.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
@@ -98,7 +98,7 @@ export async function playWeb(project, engine, signal, play) {
   try {
     signal.throwIfAborted()
     const context = await instance.newContext({ viewport: { width: project.width, height: project.height } })
-    const typed = project.renderer === "draw", errors = [], page = await context.newPage()
+    const errors = [], page = await context.newPage()
     await context.route(/^(https?|wss?):/, route => { errors.push(route.request().url()); return route.abort() })
     page.on("pageerror", error => errors.push(error.message))
     await page.addInitScript(() => {
@@ -142,22 +142,13 @@ export async function playWeb(project, engine, signal, play) {
           return btoa(text)
         }
         window.redraw()
-        if (window.rendTest.frame) {
-          const words = window.rendTest.frame()
-          return { world: pack(window.rendTest.snapshot()), pixels: pack(words.subarray(0, 40 + 12 * words[32])) }
-        }
         const canvas = document.getElementById("game")
         const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
         return { world: pack(window.rendTest.snapshot()), pixels: pack(data), packets: window.rendTest.packets && pack(window.rendTest.packets()) }
       })
       const { buffer, byteOffset, byteLength } = world.s
       assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
-      const drawn = world.draw(256)
-      if (typed) {
-        assert.ok(Buffer.from(drawn.buffer, drawn.byteOffset, drawn.byteLength).equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
-        return 0
-      }
-      return checkPicture(present, drawn, Buffer.from(shown.pixels, "base64"),
+      return checkPicture(present, world.draw(256), Buffer.from(shown.pixels, "base64"),
         shown.packets && Buffer.from(shown.packets, "base64"), `${engine} at ${label}`)
     }
     /** Saves the recording as a player would, compares it and keeps a screenshot. */
@@ -180,7 +171,7 @@ export async function playWeb(project, engine, signal, play) {
         for (const input of stops) {
           await advance(input - at)
           maxMean = Math.max(maxMean, await check(seek(input), "input " + input, present))
-          if (typed) {
+          if (project.presentation) {
             mkdirSync(folder, { recursive: true })
             await page.screenshot({ path: join(folder, `${String(input).padStart(6, "0")}.png`) })
           }

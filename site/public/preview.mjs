@@ -52,7 +52,7 @@ onmessage = async ({ data }) => {
     } else if (data.type === "reset") start()
     else
       for (let i = 0; i < data.steps; i++) {
-        const input = data.agent ? session.game.rend_agent(...args("run"), 1) : data.keys
+        const input = data.agent ? session.game.rend_agent(...args("run"), 1, ...args("history")) : data.keys
         call("advance", input, 0, 0, 3, ...args(...world, "output"))
       }
     call("draw", ...args(...world, "art", "wall"), 256, ...args("pixels", "output"))

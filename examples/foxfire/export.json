@@ -1,11 +1,17 @@
 {
-  "id": "org.rend.foxfire",
+  "id": "games.rend.foxfire",
   "title": "Foxfire",
   "display": "Foxfire",
   "description": "A fox runs through four stages of forest. Hop with Space, hold to leap and dash through thorns with Right.",
-  "renderer": "draw",
+  "renderer": "stage",
   "width": 960,
   "height": 540,
+  "presentation": {
+    "background": "assets/shrine.webp",
+    "fragment": ["@engine/shaders/draw.frag", "forest.frag"],
+    "material": [0, 1, 1, 0],
+    "largeAtlas": true
+  },
   "keys": 12,
   "bindings": {
     "Space": 4,
@@ -18,31 +24,9 @@
     "primary": 4,
     "secondary": 8
   },
-  "odds": {
-    "7": "How high the fox leaps, from 1 to 5. 0 is the same as 3."
-  },
-  "policies": [
-    "idle",
-    "survivor",
-    "bot"
-  ],
-  "metrics": {
-    "points": "sum",
-    "distance": "sum",
-    "hearts": "sum",
-    "tails": "sum"
-  },
-  "tape": {
-    "extension": "fox",
-    "magic": [
-      "FOX1"
-    ],
-    "profile": 7
-  },
-  "art": {
-    "atlas": "assets/atlas.png",
-    "backdrop": "assets/shrine.webp",
-    "material": "forest.frag"
+  "buttons": {
+    "secondary": "Dash →",
+    "primary": "↑ Jump"
   },
   "sounds": {
     "table": "sound.mjs",
@@ -52,9 +36,28 @@
       "impact": "assets/impact.mp3"
     }
   },
-  "buttons": {
-    "secondary": "Dash →",
-    "primary": "↑ Jump"
+  "save": {
+    "mac": "Foxfire",
+    "web": "rend.foxfire.best"
   },
-  "downloadLimit": 1572864
+  "policies": ["pilot", "idle", "survivor"],
+  "metrics": {
+    "points": "sum",
+    "distance": "sum",
+    "hearts": "sum",
+    "tails": "sum",
+    "best": "max"
+  },
+  "tape": {
+    "extension": "fox",
+    "magic": ["FOX2"],
+    "profile": 8388607,
+    "retired": {
+      "FOX1": "It comes from an earlier version of this game, whose world held other fields. Play the seed again to record a new one."
+    }
+  },
+  "odds": {
+    "7340032": "How high the fox leaps, from 1 to 5. 0 is the same as 3."
+  },
+  "downloadLimit": 3145728
 }

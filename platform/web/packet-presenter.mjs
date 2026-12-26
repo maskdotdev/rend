@@ -1,13 +1,27 @@
 // The browser player and the headless capture tool embed this with renderer.mjs. The
-// enclosing session owns the clock and tape. Only the presenter reads the drawing buffer.
+// enclosing session owns the clock and tape. Only the presenter reads the drawing buffer. It draws at the size of the
+// canvas it is given, so a page can show more pixels than the game counts.
 import { createRenderer } from "./renderer.mjs"
 
-export function packetPresenter(width, height, sprites, largeAtlas) {
+/** `lost()` hears that the picture is gone for now and `restored()` that it can be drawn again. */
+export function packetPresenter(width, height, sprites, largeAtlas, { display, lost, restored, fail } = {}) {
   const surface = document.createElement("canvas")
   surface.width = width
   surface.height = height
-  const renderer = createRenderer(surface, { installed: true, session: true, sprites, largeAtlas })
+  let renderer, shown, ready = false
+  try { renderer = createRenderer(surface, { installed: true, session: true, sprites, largeAtlas }) } catch (cause) {
+    if (!display) throw cause
+    throw Object.assign(Error(`${display} needs WebGL 2, which this browser does not offer. ` +
+      "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
+  }
+  // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
+  surface.addEventListener("webglcontextlost", () => { ready = false; lost?.() })
+  surface.addEventListener("webglcontextrestored", () => {
+    if (shown) prepare(shown).then(revision => { revision.commit(); restored?.() }).catch(error => fail?.(error))
+  })
   async function prepare(bytes) {
+    // A reload replaces the memory that this may point into.
+    const kept = bytes === shown ? bytes : bytes.slice()
     if (bytes.length < 44 || bytes.length % 4) throw Error("Missing packet assets")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
     const mode = sprites ? 1 : largeAtlas ? 2 : 0
@@ -27,12 +41,16 @@ export function packetPresenter(width, height, sprites, largeAtlas) {
         at += size
       }
       if (Math.ceil(at / 4) * 4 !== bytes.length - 44) throw Error("Wrong packet asset size")
-      return await renderer.prepare(manifest)
+      const { commit, abort } = await renderer.prepare(manifest)
+      return { abort, commit() { commit(); shown = kept; ready = true } }
     } finally {
       for (const url of urls) URL.revokeObjectURL(url)
     }
   }
   function draw(words, context) {
+    if (!ready) return
+    const { width, height } = context.canvas
+    if (surface.width !== width || surface.height !== height) [surface.width, surface.height] = [width, height]
     renderer.draw(words)
     context.drawImage(surface, 0, 0)
   }

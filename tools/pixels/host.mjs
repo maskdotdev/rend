@@ -25,23 +25,29 @@ export function keyCode(code) {
   return macKeys[code]
 }
 
-// Only fields needed by the offline players. Keep developer settings out of the page. `world` describes the
-// World of a typed game, whose page may read a few of its numbers for the sounds that never stop.
-export function client(project, world, reads = []) {
+/** The length of a world array that a host passes. A struct counts as one element, a world of words as all of them. */
+export const worldSpan = ({ typed, words }) => typed ? 1 : words
+
+// Only fields needed by the offline players. Keep developer settings out of the page.
+export function client(project) {
   const { name, title, width, height, words, history, keys, bindings, controls, audio, save, tape } = project
-  const result = { name, title, width, height, words, history, keys, bindings, controls, audio,
+  const result = { name, title, width, height, words, span: worldSpan(project), history, keys, bindings, controls, audio,
     tape: { version: tape.magic.length, extension: tape.extension } }
   for (const name of options) if (project[name]) result[name] = true
   if (project.presentation) result.art = true
   if (save) result.save = { web: save.web }
-  if (world) {
-    for (const field of reads) {
-      if (!world.fields[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of World`)
-    }
-    Object.assign(result, { words: world.words, pad: true, touch: true, display: project.display,
-      description: project.description, buttons: project.buttons, reads: Object.fromEntries(reads.map(name => [name, world.fields[name]])) })
-  }
   return result
+}
+
+/** What the words, buttons and sounds of a page need besides. `reads` names the fields of World that never-ending
+ *  sounds follow. */
+export function extras(project, reads = []) {
+  const fields = Object.fromEntries(reads.map(field => {
+    if (!project.fields?.[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of a typed World`)
+    return [field, project.fields[field]]
+  }))
+  const { typed, display, description, buttons } = project
+  return { display, ...(typed && { description }), ...(buttons && { buttons }), ...(reads.length && { reads: fields }) }
 }
 
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
@@ -55,7 +61,7 @@ export function header(project) {
   const defines = {
     NAME: quote(game.name), TITLE: quote(game.title), DISPLAY: quote(project.display),
     FRAME_WORDS: project.frameWords ?? game.width * game.height,
-    WIDTH: game.width, HEIGHT: game.height, WORDS: game.words, HISTORY: game.history,
+    WIDTH: game.width, HEIGHT: game.height, WORDS: game.words, WORLD_SPAN: game.span, HISTORY: game.history,
     ART: Number(!!game.art), BACKDROP: Number(!!game.backdrop), DEMO: Number(!!game.demo), PAD: Number(!!game.pad),
     CUES: audio?.count ?? 0, CUE_TABLE: audio?.table ?? 0, CUE_RATE: audio?.rate ?? 0,
     KEYS: `{${keys.join(", ") || "0"}}`,
