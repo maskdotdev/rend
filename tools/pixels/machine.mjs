@@ -8,28 +8,34 @@ import { readFileSync } from "node:fs"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
 import { artwork, wasm } from "./build.mjs"
-import { NOTES } from "./world.mjs"
+import { FRAME, NOTES } from "./world.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
 const INTERACTIVE = 0, REPLAY = 2, SCRIPTED = 3 // input sources
 const RECORD = 1, DISPOSABLE = 512, WAIT = 1024 // flags in the first output word
+const EVENTS = 3 // two words of a typed game's output, eight events of `id << 3 | level`
 const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
-const ART_LIMIT = 16 << 20, FRAME_WORDS = 12328, PACKETS = 32
+const ART_LIMIT = 16 << 20, PACKETS = 32
 
 export async function machine(project, visual = false, interactive = false) {
-  const [module, packed] = await Promise.all([wasm(project, true), visual && project.art && artwork(project)])
-  const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(module), {})
-  game.__wasm_call_ctors()
+  const [module, packed] = await Promise.all([wasm(project, true), visual && project.renderer !== "draw" && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
+  return start(project, readFileSync(module), { art, visual, interactive })
+}
+
+/** A machine for the bytes of any developer module of this game, such as an earlier build. */
+export async function start(project, module, options) {
+  const { instance: { exports: game } } = await WebAssembly.instantiate(module, {})
+  game.__wasm_call_ctors()
   const sized = project.renderer === "draw" ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
-  return connect(sized, tapeCodec(sized), game, { art, visual, interactive })
+  return connect(sized, tapeCodec(sized), game, options)
 }
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
   const { words, history = 0 } = project, typed = project.renderer === "draw"
-  const pixels = !visual ? 0 : typed ? FRAME_WORDS : project.width * project.height
+  const pixels = !visual ? 0 : typed ? FRAME : project.width * project.height
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length
   if (art && art.length % 4) throw Error("The artwork must contain whole words.")
@@ -131,8 +137,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
     agent: policy => ask("rend_agent", ...run, policy, ...typed ? notes : []),
     profile: () => ask("rend_profile", ...run),
     startProfile: policy => typed ? 0 : ask("rend_start_profile", policy),
+    // What a typed game reported in the last tick.
+    events: () => [0, 1, 2, 3, 4, 5, 6, 7].map(i => o[EVENTS + (i >> 2)] >>> i % 4 * 8 & 255).filter(Boolean)
+      .map(code => ({ id: code >> 3, level: code & 7 })),
     outcome() {
-      if (!project.policies.length) return "running"
+      if (!typed && !project.policies.length) return "running"
       const result = OUTCOMES[ask("rend_outcome", ...run)]
       if (!result) throw Error("Wasm refused rend_outcome")
       return result

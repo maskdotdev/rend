@@ -1,4 +1,4 @@
-// ./rend run, playtest, replay and fork for every game with a session, typed or drawing its own pixels.
+// ./rend run, playtest, replay, inspect and fork for every game with a session, typed or drawing its own pixels.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
@@ -7,6 +7,7 @@ import { parseArgs } from "node:util"
 import { needPlayer, readProject } from "../export/project.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
+import { describe as explain, inspect } from "./inspect.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { wasm } from "./build.mjs"
 import { machine } from "./machine.mjs"
@@ -19,14 +20,19 @@ const usage = `Usage
   ./rend playtest GAME --policy NAME --trials N --against RULES
   ./rend playtest GAME --policy NAME --trials N --watch [--json]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
-  ./rend replay GAME FILE --target macos|web|both --evidence DIR
+  ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
+  ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
+  ./rend inspect GAME FILE --when 'CONDITION' | --track FIELD,FIELD [--json]
+  ./rend inspect GAME FILE --against OTHER [--fields NAMES] [--json]
+  ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
 
 Each command prints one JSON report of what it opened, or of the outcome,
-the game's named metrics and a world hash.
+the game's named metrics and a world hash. Inspect prints text unless you add --json.
 
   --target NAME   open the Mac player, a web page or both. Run picks macos on Apple silicon and
-                  web elsewhere. Replay stays headless unless you name a player or add --rematch
+                  web elsewhere. Replay stays headless unless you name a player or add --rematch.
+                  A game with a typed world has only the web player
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
@@ -36,7 +42,7 @@ the game's named metrics and a world hash.
   --against RULES play the same seeds under an earlier build and compare. Every batch reports the
                   name of its rules. Builds stay in .rend/workers
   --watch         stay open, play the batch again after every save and compare it with the last one
-  --json          with --watch, print one JSON report per line
+  --json          with --watch, print one JSON report per line. With inspect, one report instead of text
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
   --keys KEYS     key codes or control names joined with +, a key mask, or none
@@ -47,6 +53,22 @@ the game's named metrics and a world hash.
                   their worlds and pictures with a headless run, then close them. The Mac
                   window plays in real time and must stay visible. Chromium and WebKit run
                   on a simulated clock. The report and captures go to a new folder in DIR
+  --browser NAME  with --evidence, use only chromium or webkit
+
+Inspect answers one question about a recording of a typed world, by the names of its fields.
+
+  --at N          the world just before input N, what input N - 1 changed and its events. Without N, the end
+  --fields NAMES  only these fields. A comma separates names, the name of a struct or array means all of
+                  it, and * is any one name or index, as in 'lights[*].y'
+  --when TEXT     every stretch of moments where a condition holds, such as 'hearts < 3 and speed > 2000'
+                  or 'outcome changed'
+  --track NAMES   how fields develop. --json has every value
+  --against OTHER where another recording parts from this one, and in which fields. Name an earlier build in
+                  place of a file to see what an edit to the rules changed first
+  --rules NAME    inspect under an earlier build. Builds stay in .rend/pixels/GAME/web, and inspect names the
+                  one that made a recording if the current rules did not
+  --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
+                  from which it wins without one. It stops after --seconds, 5 if you leave it out
 
 A replacement keeps the recorded keys or pointer when you leave out --keys or --point.
 Every recording is verified from its first input before it is shown or forked.`
@@ -54,11 +76,12 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target"],
   playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json"],
-  replay: ["at", "frame", "target", "rematch", "evidence"],
+  replay: ["at", "frame", "target", "rematch", "evidence", "browser"],
+  inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
 }
 const sessions = ["pixels", "draw"]
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json", "why"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function number(value, name, min, max) {
@@ -113,10 +136,14 @@ function change(project, recorded, { keys, point }) {
   return [mask, x, y]
 }
 
-function open(world, file) {
+function read(file) {
   const item = statSync(file)
   if (!item.isFile() || item.size > maxFile) throw Error("The recording must be a file of at most 2 MiB")
-  const bytes = readFileSync(file)
+  return readFileSync(file)
+}
+
+function open(world, file) {
+  const bytes = read(file)
   return { bytes, tape: world.codec.openTape(bytes) }
 }
 
@@ -127,9 +154,10 @@ function save(file, bytes) {
 }
 
 async function runGame(project, { seed: text, demo, target }) {
-  needPlayer(project)
+  target = chooseTarget(target ?? (project.renderer === "draw" ? "web" : defaultTarget), players)
+  needPlayer(project, target)
   const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
-  const opened = await launch(project, chooseTarget(target ?? defaultTarget, players), { seed, demo })
+  const opened = await launch(project, target, { seed, demo })
   return { game: project.name, seed, opened }
 }
 
@@ -157,7 +185,7 @@ async function watchTrials(name, settings, json) {
 }
 
 async function runPlaytest(project, o) {
-  if (o.json && !o.watch) throw Error("--json goes with --watch. Every other command already prints JSON")
+  if (o.json && !o.watch) throw Error("--json goes with --watch. Every other playtest already prints JSON")
   const policy = choosePolicy(project, o.policy)
   const seed = number(o.seed ?? "1", "seed", 0, 0xffffffff)
   const limit = number(o.ticks ?? String(defaultTicks), "ticks", 1, o.trials === undefined ? maxTicks : 36000)
@@ -186,7 +214,14 @@ async function runReplay(project, file, o) {
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
   if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
   if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
-  if (target !== "headless" || o.frame !== undefined) needPlayer(project)
+  if (target !== "headless") needPlayer(project, target)
+  if (o.frame !== undefined && project.renderer === "draw") {
+    throw Error("--frame cannot show a typed world, since only a browser draws its packets. Use --target web --evidence DIR for screenshots")
+  }
+  if (o.browser !== undefined) {
+    if (o.evidence === undefined || target === "macos") throw Error("--browser goes with --evidence and --target web or both")
+    if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
+  }
   if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
   const world = await machine(project, o.frame !== undefined), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
@@ -200,12 +235,20 @@ async function runReplay(project, file, o) {
   }
   if (o.evidence !== undefined) {
     const { evidence } = await import("./evidence.mjs")
-    const report = { ...result, evidence: await evidence(project, bytes, target, o.evidence) }
+    const report = { ...result, evidence: await evidence(project, bytes, target, o.evidence, o.browser) }
     writeFileSync(join(report.evidence.folder, "report.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" })
     return report
   }
   return target === "headless" ? result
     : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
+}
+
+// `typed` holds the names of the files as they were typed, for the text.
+async function runInspect(project, file, o, typed) {
+  const policy = o.why ? choosePolicy(project, o.policy) : o.policy
+  const seconds = o.seconds === undefined ? undefined : number(o.seconds, "seconds", 1, 3600)
+  const report = await inspect(project, read(file), { ...o, policy, seconds, other: o.other && read(o.other) })
+  return o.json ? report : explain(report, typed)
 }
 
 async function runFork(project, file, o) {
@@ -227,9 +270,9 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay or fork")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect or fork")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
-  if (!game || files.length !== Number(["replay", "fork"].includes(command))) {
+  if (!game || files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
 
@@ -248,12 +291,14 @@ async function main() {
       throw Error("--evidence needs a folder separate from the frame file")
     }
   }
+  const typed = { file: files[0], other: o.against }
+  if (command === "inspect" && o.against && existsSync(o.against)) o.other = resolve(o.against)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const project = readProject(game)
   if (!sessions.includes(project.renderer)) throw Error(`${game} does not use the pixel renderer`)
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
-    : await (command === "replay" ? runReplay : runFork)(project, file, o)
-  if (report) console.log(JSON.stringify(report))
+    : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
+  if (report) console.log(typeof report === "string" ? report : JSON.stringify(report))
 }
 
 main().catch(error => { console.error("rend: " + error.message); process.exitCode = 1 })

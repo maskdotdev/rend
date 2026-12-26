@@ -358,7 +358,7 @@ async function checkCommands(name, dir) {
   ]
   // A few at a time keeps other work on this machine responsive.
   for (let i = 0; i < wrong.length; i += 6) await Promise.all(wrong.slice(i, i + 6).map(([message, ...args]) =>
-    refused(typed && args.some(arg => /^--(frame|target|rematch)$/.test(arg)) ? RegExp(message.source + "|no player here yet") : message, ...args)))
+    refused(typed && args.some(arg => /^--(frame|target|rematch)$/.test(arg)) ? RegExp(message.source + "|only the web player shows|cannot show a typed world|offers no practice") : message, ...args)))
   assert.deepEqual(readFileSync(tape), bytes, "the original recording changed")
   if (!typed) assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
   assert.deepEqual([file("none"), file("nowhere")].filter(existsSync), [], "a refused replay left a picture")

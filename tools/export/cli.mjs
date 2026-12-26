@@ -39,6 +39,7 @@ The Blood and light players need an Apple silicon Mac and a one-button sprite ga
 Light draws on a 320×180 grid and checks memory.json before packaging.
 Run ./tools/check-light --live to measure Sunskip in a real window.
 Games that draw their own pixels build for web and Apple silicon Macs, each under 1 MB.
+Games with a typed world build for web.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
 
@@ -224,8 +225,8 @@ async function main() {
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
-  needPlayer(project)
-  const pixels = project.renderer === "pixels" && await import("../pixels/export.mjs")
+  if (!opts.check) for (const { name } of opts.targets) needPlayer(project, name)
+  const pixels = ["pixels", "draw"].includes(project.renderer) && await import("../pixels/export.mjs")
   if (opts.check) return (pixels || { verify }).verify(project, opts, run)
   if (pixels) {
     pixels.accept(project, opts)

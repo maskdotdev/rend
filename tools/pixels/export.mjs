@@ -1,4 +1,4 @@
-// Packages games that draw their own pixels, then checks the finished downloads. A check never compiles
+// Packages games that draw their own pixels and games with a typed world, then checks the finished downloads. A check never compiles
 // the game. It plays the module inside the page, and the code inside the signed Mac app before its
 // window can open, and requires the same states and pixels from both.
 import { createHash } from "node:crypto"
@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
+import { FRAME, NOTES } from "./world.mjs"
 
 const MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
 const TICKS = 1200, MARK = 240, HOLD = 8 // a mark hashes the whole state, and a random input lasts HOLD ticks
@@ -145,6 +146,7 @@ export function inspect(project, { target, arch, version, artifact, sha256: expe
 const fold = (hash, word) => Math.imul(hash ^ word, 16777619) >>> 0
 
 function playModule(project, bytes, art, seeds) {
+  if (project.renderer === "draw") return playWorld(project, bytes, seeds)
   const module = new WebAssembly.Module(bytes)
   need(WebAssembly.Module.imports(module).length === 0, "game.wasm must not import anything")
   const { exports: game } = new WebAssembly.Instance(module)
@@ -189,6 +191,51 @@ function playModule(project, bytes, art, seeds) {
       if (seed === 1) {
         must("draw", r, h, p, a, wall, 256, pixels, o)
         for (const pixel of view(pixels)) hash = fold(hash, (pixel & 255) << 16 | pixel & 0xff00 | pixel >>> 16 & 255)
+      }
+      lines.push(`${policy} ${seed} ${tick} ${hash}`)
+    }
+  }
+  return lines
+}
+
+/** The same runs in the module of a typed game, which counts worlds and draws one frame of packets. */
+function playWorld(project, bytes, seeds) {
+  const { exports: game } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
+  game.__wasm_call_ctors()
+  const { width, height, keys: valid, policies } = project, size = game.rend_size() >>> 0
+  const array = words => {
+    const at = game.blood_alloc(words * 4, 16) >>> 0
+    need(at && at % 16 === 0, "game.wasm could not allocate its buffers")
+    return [at, words]
+  }
+  const [run, before] = [size / 4, size / 4].map(array), o = array(16), frame = array(FRAME), notes = array(NOTES)
+  const world = [run[0], 1, before[0], 1]
+  const view = ([at, words]) => new Uint32Array(game.memory.buffer, at, words)
+  const lines = ["version 1"]
+  for (let policy = 0; policy <= policies.length; policy++) for (let seed = 1; seed <= seeds; seed++) {
+    let tick = 0, hash = 2166136261, random = (seed * 8191 + policy) >>> 0 || 1, keys = 0, x = 0, y = 0
+    const must = (name, ...values) => {
+      need(game["rend_" + name](...values) === 1, `rend_${name} refused seed ${seed}, policy ${policy}, tick ${tick}`)
+    }
+    for (const part of [run, before, o, notes]) view(part).fill(0)
+    must("open", seed, 0, 1, 0, ...world, ...o)
+    for (tick = 1; tick <= TICKS; tick++) {
+      if (policy < policies.length) keys = game.rend_agent(run[0], 1, policy, ...notes) >>> 0
+      else if (tick % HOLD === 1) {
+        for (const shift of [13, -17, 5]) random = (random ^ (shift > 0 ? random << shift : random >>> -shift)) >>> 0
+        keys = random & valid
+        x = random % width
+        y = (random >>> 8) % height
+      }
+      must("advance", keys, x, y, 3, ...world, ...o)
+      for (const word of view(o).subarray(0, 8)) hash = fold(hash, word)
+      if (tick % MARK) continue
+      for (const word of view(run)) hash = fold(hash, word)
+      if (seed === 1) {
+        must("draw", ...world, 256, ...frame, ...o)
+        const drawn = view(frame), count = drawn[32]
+        need(count > 0 && count <= 1024, `rend_draw wrote ${count} packets at tick ${tick}`)
+        for (const word of drawn.subarray(0, 40 + 12 * count)) hash = fold(hash, word)
       }
       lines.push(`${policy} ${seed} ${tick} ${hash}`)
     }
@@ -285,7 +332,7 @@ export function verify(project, { out, version, runs, json }, run) {
     const dir = join(folder, name), info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
     const web = name === "web", artifact = join(dir, web ? "index.html" : project.title + ".zip")
     const identity = { format: "rend.export.1", id: project.id, version, target: web ? "web" : "macos",
-      arch: web ? "wasm32" : "arm64", renderer: "pixels", controls: project.controls, file: basename(artifact) }
+      arch: web ? "wasm32" : "arm64", renderer: project.renderer, controls: project.controls, file: basename(artifact) }
     need((web || name === "macos-arm64") && /^[0-9a-f]{64}$/.test(info.sha256) && info.player === undefined &&
       Object.entries(identity).every(([key, value]) => isDeepStrictEqual(info[key], value)), `Unexpected receipt in ${dir}`)
     inspect(project, { ...info, artifact }, run, ({ sizes, module, exe, art, dir }) => {

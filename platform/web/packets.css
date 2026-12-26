@@ -1,0 +1,26 @@
+/* The page of a typed game. The picture is as large as it fits. A phone held upright keeps its buttons below. */
+* { box-sizing: border-box }
+body { margin: 0; background: #050912; color: #ffedcc; font: 16px/1.45 system-ui }
+[hidden] { display: none !important }
+#app { position: fixed; inset: 0; display: grid; place-items: center; touch-action: none; overscroll-behavior: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none }
+#app > * { grid-area: 1 / 1 }
+canvas { display: block; width: min(100vw, calc(var(--fit) * 1vh)); width: min(100vw, calc(var(--fit) * 1dvh));
+  aspect-ratio: var(--wide) / var(--tall); touch-action: none; -webkit-tap-highlight-color: transparent }
+#note { z-index: 1; margin: 0; padding: .9em 1.3em; max-width: min(30em, 88vw); text-align: center; white-space: pre-line;
+  background: #050912d9; border-radius: .6em; pointer-events: none }
+#note::first-line { font-weight: 700; font-size: 1.25em }
+#note.small { place-self: start center; margin-top: .4em; padding: .2em .9em; font-size: .75em }
+#note.small::first-line { font-size: 1em }
+#pads { z-index: 2; position: fixed; inset: auto 0 0; display: flex; justify-content: space-between; pointer-events: none;
+  padding: 0 max(12px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) }
+#pads div { display: flex; gap: 10px }
+#pads button { pointer-events: auto; touch-action: none; width: 76px; height: 76px; padding: 0; border: 2px solid #ffedcc66;
+  border-radius: 50%; background: #050912a6; color: inherit; font: 600 15px system-ui; -webkit-tap-highlight-color: transparent }
+#pads button:active { background: #ffedcc4d }
+@media (orientation: portrait) {
+  #app:has(#pads:not([hidden])) canvas, #app:has(#pads:not([hidden])) #note:not(.small) { align-self: center; translate: 0 -12dvh }
+  #pads { bottom: 9dvh }
+  #pads button { width: 21vw; height: 21vw; max-width: 104px; max-height: 104px }
+}
+#failure { z-index: 3; padding: 2em; max-width: 34em; background: #100f17 }

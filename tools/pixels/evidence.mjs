@@ -1,6 +1,8 @@
 // Plays a verified recording in the real players and compares what they showed with a headless run.
 // The Mac window plays in real time. Browsers get a simulated 60 Hz animation clock, so their runs
 // prove states and pictures, never a frame rate. No player reads or writes a save.
+// A typed game is compared by its world and the packets it draws. Its pixels come from the GPU, so the pictures
+// are kept for a person to look at.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
@@ -98,7 +100,7 @@ export async function playWeb(project, engine, signal, play) {
   try {
     signal.throwIfAborted()
     const context = await instance.newContext({ viewport: { width: project.width, height: project.height } })
-    const errors = [], page = await context.newPage()
+    const typed = project.renderer === "draw", errors = [], page = await context.newPage()
     await context.route(/^(https?|wss?):/, route => { errors.push(route.request().url()); return route.abort() })
     page.on("pageerror", error => errors.push(error.message))
     await page.addInitScript(() => {
@@ -113,8 +115,15 @@ export async function playWeb(project, engine, signal, play) {
       // A quiet screen can leave its last ticks undrawn. No time passes here, so nothing ticks.
       window.redraw = () => {
         document.getElementById("game").dispatchEvent(new Event("contextrestored"))
+        looking = true
         frame(0)
+        looking = false
       }
+      // A GPU in software takes most of the time and only the pictures we keep need it. Everything up to this
+      // call still happens for every frame.
+      let looking = false
+      const { prototype } = WebGL2RenderingContext, paint = prototype.drawArraysInstanced
+      prototype.drawArraysInstanced = function (...args) { if (looking) paint.apply(this, args) }
     })
 
     const advance = ticks => page.evaluate(ticks => window.advance(ticks), ticks)
@@ -135,20 +144,26 @@ export async function playWeb(project, engine, signal, play) {
           return btoa(text)
         }
         window.redraw()
+        if (window.rendTest.frame) {
+          const words = window.rendTest.frame()
+          return { world: pack(window.rendTest.snapshot()), pixels: pack(words.subarray(0, 40 + 12 * words[32])) }
+        }
         const canvas = document.getElementById("game")
         const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
         return { world: pack(window.rendTest.snapshot()), pixels: pack(data) }
       })
       const { buffer, byteOffset, byteLength } = world.s
       assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
-      assert.ok(world.draw(256).equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
+      const drawn = world.draw(256), expected = typed ? Buffer.from(drawn.buffer, drawn.byteOffset, drawn.byteLength) : drawn
+      assert.ok(expected.equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
     }
     /** Saves the recording as a player would, compares it and keeps a screenshot. */
     async function save(folder, expected) {
-      mkdirSync(folder)
+      mkdirSync(folder, { recursive: true })
       const download = page.waitForEvent("download", { timeout: 10000 })
       await page.keyboard.press("KeyV")
       await (await download).saveAs(join(folder, "recording." + project.tape.extension))
+      await page.evaluate(() => window.redraw())
       await page.screenshot({ path: join(folder, "final.png") })
       return checkRecording(project, expected, folder)
     }
@@ -161,6 +176,10 @@ export async function playWeb(project, engine, signal, play) {
       for (const input of stops) {
         await advance(input - at)
         await check(seek(input), "input " + input)
+        if (typed) {
+          mkdirSync(folder, { recursive: true })
+          await page.screenshot({ path: join(folder, `${String(input).padStart(6, "0")}.png`) })
+        }
         at = input
       }
       const { watching, played } = await stats()
@@ -184,7 +203,7 @@ export async function finalWorld(project, bytes) {
 }
 
 /** Everything goes to a new folder in `parent`. `bytes` must already have been verified. */
-export async function evidence(project, bytes, target, parent) {
+export async function evidence(project, bytes, target, parent, browser) {
   const mac = target !== "web", browsers = target !== "macos"
   mkdirSync(parent, { recursive: true })
   if (browsers) await loadPlaywright()
@@ -196,7 +215,7 @@ export async function evidence(project, bytes, target, parent) {
   const { length } = tapeCodec(project).openTape(bytes)
   const players = {
     ...(mac && { macos: signal => playMac(project, app, join(folder, "macos"), { file, signal }) }),
-    ...(browsers && Object.fromEntries(["chromium", "webkit"].map(engine => [engine, signal =>
+    ...(browsers && Object.fromEntries((browser ? [browser] : ["chromium", "webkit"]).map(engine => [engine, signal =>
       playWeb(project, engine, signal, player => player.replay(page, join(folder, engine), bytes))]))),
   }
   try {

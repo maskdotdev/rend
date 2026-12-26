@@ -1,5 +1,7 @@
 // Validates the pixels and draw settings in examples/NAME/export.json. Every bound is checked here,
 // before a compiler runs or a player allocates from these numbers.
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
@@ -9,9 +11,13 @@ const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
   "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", ...switches]
-// A game with a typed world. The compiler knows the size of the world, and the rest needs a player.
+// A game with a typed world. The compiler knows the size of the world.
 const typed = ["title", "id", "renderer", "display", "description", "width", "height", "keys", "bindings", "controls",
-  "policies", "metrics", "tape"]
+  "policies", "metrics", "tape", "art", "sounds", "buttons", "downloadLimit"]
+const root = fileURLToPath(new URL("../../", import.meta.url))
+const pictures = { atlas: ["png"], backdrop: ["png", "webp"], material: ["frag"] }
+// Buttons on a touch screen, in the order a thumb finds them, with the labels of a game that names none.
+const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
 
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
 export function pixelProject(project, config, folder) {
@@ -60,7 +66,19 @@ export function pixelProject(project, config, folder) {
   const named = record(project.controls ?? {}, "control", actions)
   const controls = Object.fromEntries(actions.map(name => [name, mask(named[name] ?? 0, `a ${name} mask`, 0)]))
 
-  const flags = Object.fromEntries(switches.map(name => {
+  const files = drawn && media(project, { fail, record, text, folder })
+  let buttons
+  if (drawn) {
+    const shown = record(project.buttons ?? Object.fromEntries(Object.entries(labels).filter(([name]) => controls[name])),
+      "button", Object.keys(labels))
+    for (const [name, label] of Object.entries(shown)) {
+      if (!controls[name]) fail(`has a button for ${name}, which has no mask in controls`)
+      text(label, `a label for ${name}`, 12)
+    }
+    buttons = Object.fromEntries(Object.keys(labels).filter(name => shown[name]).map(name => [name, shown[name]]))
+  }
+
+  const flags = drawn ? {} : Object.fromEntries(switches.map(name => {
     const value = project[name] ?? false
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
     return [name, value]
@@ -98,7 +116,29 @@ export function pixelProject(project, config, folder) {
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    audio, save, policies, metrics, tape, observations, downloadLimit }
+    ...(drawn ? { ...files, buttons } : { audio, save }), policies, metrics, tape, observations, downloadLimit }
   tapeFormat(game)
   return game
+}
+
+/** The art and sounds of a typed game. Two games may share a file, so a path can lead to a neighbor's folder. */
+function media(project, { fail, record, text, folder }) {
+  const file = (path, name, kinds) => {
+    if (!kinds.some(kind => text(path, name, 200).endsWith("." + kind))) fail(`needs ${name} that ends in .${kinds.join(" or .")}`)
+    const to = join(folder, path)
+    if (path.startsWith("/") || relative(dirname(folder), to).startsWith("..")) fail(`needs ${name} in its own folder or beside it`)
+    return relative(root, to)
+  }
+  const art = Object.fromEntries(Object.entries(record(project.art ?? {}, "art", Object.keys(pictures)))
+    .map(([name, path]) => [name, file(path, `${name} art`, pictures[name])]))
+  let sounds
+  if (project.sounds !== undefined) {
+    const { table, recordings = {} } = record(project.sounds, "sound setting", ["table", "recordings"])
+    sounds = { table: file(table, "a sound table", ["mjs"]), recordings: Object.fromEntries(
+      Object.entries(record(recordings, "recordings")).map(([name, path]) => {
+        if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) fail(`has an invalid recording name '${name}'`)
+        return [name, file(path, `a recording for ${name}`, ["mp3"])]
+      })) }
+  }
+  return { art, sounds }
 }

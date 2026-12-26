@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client } from "./host.mjs"
+import { mediaFiles, packMedia } from "./media.mjs"
 import { embed } from "../lib/embed.mjs"
 import { tools as find } from "../lib/tools.mjs"
 
@@ -94,7 +95,7 @@ async function cached(project, kind, key, write) {
 
 async function blood(project, target, files, tools, developer = false) {
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", "tools/pixels/play.blood.in", ...modules(session)],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", "tools/pixels/play.blood.in", "tools/pixels/pacing.blood.in", ...modules(session)],
     JSON.stringify([target, project, developer, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -162,8 +163,21 @@ export async function prepared(project) {
   return { art: made(art), icon: icon && made(icon) }
 }
 
-/** The path of game.rpk, or null for a game without art. */
+/** What a host may know about the world of a typed game. See describeWorld in world.mjs. */
+export const world = async (project, developer = false) =>
+  JSON.parse(readFileSync(join(dirname(await wasm(project, developer)), "world.json"), "utf8"))
+
+/** The path of game.rpk, or null for a game without art. A typed game always has one, for its shaders. */
 export async function artwork(project) {
+  if (project.renderer === "draw") {
+    const key = () => digest(["tools/pixels/media.mjs", ...mediaFiles(project)], JSON.stringify([project.art, project.sounds, project.width, project.height]) + toolchain())
+    const dir = await cached(project, "art", key, dir => {
+      const bytes = packMedia(project)
+      if (bytes.readUInt32LE(0) > ART_LIMIT) throw Error(`The art and sounds of ${project.title} exceed 16 MiB`)
+      writeFileSync(join(dir, "game.rpk"), bytes)
+    })
+    return join(dir, "game.rpk")
+  }
   if (!project.art) return null
   const { pack, artInputs } = await load("tools/art/pack.mjs")
   const source = (await prepared(project))?.art
@@ -192,6 +206,11 @@ function fill(file, values) {
   for (const name of Object.keys(values)) if (!used.has(name)) throw Error(`${file} does not use @${name}@`)
   return text
 }
+
+// The bundler finds these by their full paths and keeps only what the page uses.
+const imports = table => `import { createStage } from ${JSON.stringify(here("platform/web/packets.mjs"))};
+${table ? `import * as SOUNDS from ${JSON.stringify(here(table))}; import { createSound } from ${JSON.stringify(here("platform/web/sound.mjs"))}`
+    : "const SOUNDS = null, createSound = null"};\n`
 
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
@@ -222,17 +241,22 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
   const module = await wasm(project), art = await artwork(project)
-  const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
-  const helpers = ["platform/web/unpack.mjs"]
-  const key = () => digest([host, page, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
+  const typed = project.renderer === "draw", table = project.sounds?.table
+  const host = "platform/web/pixels.mjs", page = typed ? "platform/web/packets.html" : "platform/web/pixels.html"
+  const helpers = ["platform/web/unpack.mjs"], about = typed && await world(project)
+  // Only a typed game brings the renderer, the buttons on a touch screen and the sounds made from its table.
+  const parts = typed ? [...modules("platform/web/packets.mjs"), "platform/web/sound.mjs", "platform/web/packets.css", ...(table ? modules(table) : [])] : []
+  const key = () => digest([host, page, ...parts, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
     JSON.stringify([project, demo, rematch, tape && pack(tape), preview]) + toolchain("bun --version"))
   const name = project.title + ".html"
-  const dir = await cached(project, "page", key, dir => {
+  const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 })
     const payload = Buffer.concat(art ? [code, read(art)] : [code])
-    const script = tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
-      PREVIEW: String(preview), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
-      PROJECT: JSON.stringify(client(project)), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
+    const sounds = table ? await load(table) : {}
+    const settings = typed ? client(project, about, sounds.reads) : client(project)
+    const script = (typed ? imports(table) : "") + tapeScript(settings.words === project.words ? project : { ...project, words: settings.words }) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
+      DRAW: String(typed), PREVIEW: String(preview), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(!!settings.pad), TOUCH: String(!!settings.touch),
+      PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
     writeFileSync(join(dir, name), fill(page, {
@@ -240,6 +264,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
+      ...(typed && { STYLE: read("platform/web/packets.css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() }),
     }))
   })
   return join(dir, name)

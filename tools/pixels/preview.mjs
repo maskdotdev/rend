@@ -12,7 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
-import { needPlayer } from "../export/project.mjs"
+import { needPlayer, readProject } from "../export/project.mjs"
 import { watchSources } from "./sources.mjs"
 import { changed } from "../../platform/web/pixel-preview.mjs"
 
@@ -23,7 +23,7 @@ const usage = `Usage: ./rend dev GAME [options]
 Play a pixels game while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
-  --target NAME   web, macos or both (both on Apple silicon, otherwise web)
+  --target NAME   web, macos or both (both on Apple silicon, otherwise web). Typed worlds need web
   --seed N        start from this seed (default: random). The player's save is never used
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
@@ -31,7 +31,7 @@ A build that fails, or cannot continue the session, leaves the running game alon
 `
 
 const POLICY = ["default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-  "style-src 'unsafe-inline'", "img-src data:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'",
+  "style-src 'unsafe-inline'", "img-src data: blob:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'",
   "frame-ancestors 'none'"].join("; ")
 
 function artwork(file) {
@@ -68,12 +68,23 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   async function build() {
     const project = tools.readProject(name)
-    needPlayer(project)
-    if (project.renderer !== "pixels") throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
+    needPlayer(project, target)
+    const typed = project.renderer === "draw"
+    if (project.renderer !== "pixels" && !typed) throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
     watcher.follow(project)
     const wasm = web ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
     const archive = native ? join(await tools.library(project), "game.a") : null
     const art = project.art ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
+    if (typed) {
+      // A page can follow the rules, the shaders and the pictures. Its sounds are part of the player.
+      const { words, layout } = await tools.world(project), { table, recordings = {} } = project.sounds ?? {}
+      Object.assign(project, { words, layout })
+      if (table) {
+        const sounds = createHash("sha256")
+        for (const file of [table, ...Object.values(recordings)]) sounds.update(readFileSync(join(root, file)))
+        project.sounds.revision = sounds.digest("hex").slice(0, 12)
+      }
+    }
     const hash = createHash("sha256")
     for (const part of [JSON.stringify(project), wasm, archive ? readFileSync(archive) : "", art]) {
       hash.update(createHash("sha256").update(part).digest())
@@ -259,8 +270,10 @@ async function main(args) {
     if (!/^\d+$/.test(o[name]) || Number(o[name]) > max) throw Error(`--${name} needs a whole number up to ${max}.`)
     return Number(o[name])
   }
-  const target = o.target ?? (process.platform === "darwin" && process.arch === "arm64" ? "both" : "web")
   process.chdir(root)
+  const project = readProject(positionals[0]), silicon = process.platform === "darwin" && process.arch === "arm64"
+  const target = o.target ?? (project.renderer !== "draw" && silicon ? "both" : "web")
+  needPlayer(project, target)
   const session = await preview(positionals[0], { target, seed: number("seed", 2 ** 32 - 1),
     port: number("port", 65535), open: !o["no-open"], ended: () => process.exit() })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, session.close)

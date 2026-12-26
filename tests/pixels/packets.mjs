@@ -1,0 +1,429 @@
+// node tests/pixels/packets.mjs [CHECK...]
+// Plays games with a typed world in Chromium, through the same pages a player gets. Keys, fingers and a
+// controller drive whole runs on a simulated clock, and the recording each page saves must be the one that the
+// same inputs give in the terminal. Needs Playwright in .rend/qa. Pictures land in .rend/qa/runs.
+import assert from "node:assert/strict"
+import { execFile, spawn } from "node:child_process"
+import { once } from "node:events"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire } from "node:module"
+import { join, relative } from "node:path"
+import { createInterface } from "node:readline"
+import { setTimeout as sleep } from "node:timers/promises"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { promisify } from "node:util"
+import { readProject } from "../../tools/export/project.mjs"
+import { playtest } from "../../tools/pixels/agent.mjs"
+import { web } from "../../tools/pixels/build.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
+import { moth, tidy } from "./moth.mjs"
+
+const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
+process.chdir(root)
+const { chromium } = createRequire(import.meta.url)(createRequire(import.meta.url).resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
+mkdirSync(".rend/qa/runs", { recursive: true })
+const shots = mkdtempSync(join(root, ".rend/qa/runs/packets-"))
+let light
+const games = { driftline: () => readProject("driftline"), foxfire: () => readProject("foxfire"), moth: () => light ??= moth() }
+const bots = { driftline: "chauffeur", foxfire: "survivor", moth: "dodger" }
+const PHONE = { width: 390, height: 844 }, SIDEWAYS = { width: 844, height: 390 }
+
+/** Opens the page with a clock of our own. Rasterizing waits for a picture, everything before it does not. */
+async function open(browser, file, { size = { width: 960, height: 540 }, touch = false, query = "?seed=5&test", clock = true, prepare } = {}) {
+  const context = await browser.newContext({ viewport: size, hasTouch: touch, isMobile: touch, ...(touch && { deviceScaleFactor: 2 }) })
+  const page = await context.newPage(), errors = []
+  page.on("pageerror", error => errors.push(error.message))
+  if (clock) await page.addInitScript(() => {
+    let next, now = 100, looking = false
+    window.requestAnimationFrame = callback => { next = callback; return 1 }
+    window.cancelAnimationFrame = () => { next = null }
+    const frame = ms => {
+      if (!next) throw Error(document.getElementById("failure").textContent)
+      next(now += ms)
+    }
+    window.advance = ticks => { for (; ticks > 0; ticks--) frame(1000 / 60) }
+    window.look = () => { looking = true; document.getElementById("game").dispatchEvent(new Event("contextrestored")); frame(0); looking = false }
+    const { prototype } = WebGL2RenderingContext, paint = prototype.drawArraysInstanced
+    prototype.drawArraysInstanced = function (...args) { if (looking) paint.apply(this, args) }
+  })
+  if (prepare) await page.addInitScript(prepare)
+  await page.goto(pathToFileURL(file).href + query)
+  await page.waitForFunction(() => window.rendTest || !document.getElementById("failure").hidden, undefined, { polling: 30 })
+  const advance = ticks => page.evaluate(ticks => window.advance(ticks), ticks)
+  if (clock) await advance(1)
+  return { page, errors, advance,
+    stats: () => page.evaluate(() => ({ ...window.rendTest.stats(), waiting: window.rendTest.waiting() })),
+    world: async () => Uint32Array.from(await page.evaluate(() => Array.from(window.rendTest.snapshot()))),
+    note: () => page.evaluate(() => { const note = document.getElementById("note"); return note.hidden ? "" : note.textContent }),
+    async shoot(name) {
+      if (clock) await page.evaluate(() => window.look())
+      await page.screenshot({ path: join(shots, name + ".png") })
+    },
+    async save(name) {
+      const download = page.waitForEvent("download", { timeout: 10000 })
+      await page.keyboard.press("KeyV")
+      await (await download).saveAs(join(shots, name))
+      return readFileSync(join(shots, name))
+    },
+    async close() {
+      assert.deepEqual(errors, [])
+      await context.close()
+    } }
+}
+
+/** What a bot would press from `begin` on, as [keys, ticks] runs. The first tick is a press, since a page waits for one. */
+function plan(world, seed, policy, first) {
+  const runs = []
+  world.reset(seed)
+  for (let tick = 0; world.outcome() === "running" && tick < 14400; tick++) {
+    const keys = tick ? world.agent(policy) : first
+    world.tick(keys)
+    if (runs.at(-1)?.[0] === keys) runs.at(-1)[1]++
+    else runs.push([keys, 1])
+  }
+  return runs
+}
+
+// Each way to hold a mask of keys. Every call says the complete mask.
+const hands = {
+  keyboard({ page }, project) {
+    const codes = Object.entries(project.bindings), held = new Set()
+    return async mask => {
+      for (const [bit, code] of bits(project).map(bit => [bit, codes.find(([, keys]) => keys === bit)[0]])) {
+        if (Boolean(mask & bit) === held.has(code)) continue
+        held.has(code) ? held.delete(code) : held.add(code)
+        await page.keyboard[mask & bit ? "down" : "up"](code)
+      }
+    }
+  },
+  async touch({ page }, project) {
+    const client = await page.context().newCDPSession(page), places = new Map()
+    for (const name of Object.keys(project.buttons)) {
+      const box = await page.locator("#pad-" + name).boundingBox()
+      assert.ok(box, `${project.name} has no button for ${name}`)
+      places.set(project.controls[name], { x: box.x + box.width / 2, y: box.y + box.height / 2, id: places.size + 1 })
+    }
+    let held = 0
+    return async mask => {
+      const points = of => [...places].filter(([bit]) => of & bit).map(([, point]) => point)
+      // Chromium takes the fingers that lift with touchEnd and the new ones with touchStart.
+      if (held & ~mask) await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: points(held & ~mask) })
+      if (mask & ~held) await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(mask & ~held) })
+      held = mask
+    }
+  },
+  controller({ page }, project) {
+    // Buttons of the standard mapping, https://w3c.github.io/gamepad/#remapping
+    const { primary, secondary, left, right } = project.controls, map = [[primary, 0], [secondary, 1], [left, 14], [right, 15]].filter(([bit]) => bit)
+    return mask => page.evaluate(pressed => window.pad(pressed), map.filter(([bit]) => mask & bit).map(([, button]) => button))
+  },
+}
+const bits = project => [1, 2, 4, 8, 16, 32].filter(bit => project.keys & bit)
+const controller = () => {
+  let buttons = []
+  window.pad = pressed => { buttons = pressed }
+  navigator.getGamepads = () => [{ connected: true, mapping: "standard", axes: [0, 0, 0, 0],
+    buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: buttons.includes(i) })) }]
+}
+
+/** A whole run by hand, from the first press to the words at its end. The saved file must replay in the terminal. */
+async function run(browser, name, how, options = {}) {
+  const project = games[name](), world = await machine(project), label = `${name}-${how}${options.label ?? ""}`
+  const first = bits(project)[0], runs = plan(world, 5, project.policies.indexOf(bots[name]), first), outcome = world.outcome()
+  const player = await open(browser, await web(project), { ...options, prepare: how === "controller" ? controller : undefined })
+  try {
+    const { advance, stats, note, page } = player
+    await advance(40)
+    assert.deepEqual([(await stats()).recorded, (await stats()).waiting], [0, true], "a run must wait for its player")
+    assert.match(await note(), how === "touch" ? /Tap to start$/ : /Press \S+ to start$/)
+    await player.shoot(label + "-start")
+    const hold = await hands[how](player, project)
+    let tick = 0, middle = runs.reduce((sum, [, ticks]) => sum + ticks, 0) >> 1
+    for (const [keys, ticks] of runs) {
+      await hold(keys)
+      await advance(ticks)
+      tick += ticks
+      if (middle && tick >= middle) { await player.shoot(label + "-middle"); middle = 0 }
+    }
+    assert.equal(tick, (await stats()).recorded)
+    assert.deepEqual(await player.world(), Uint32Array.from(world.s), label + " ended in another world")
+    await advance(1)
+    assert.match(await note(), outcome === "win" ? /^You made it/ : /^The run is over/)
+    await player.shoot(label + "-end")
+    const bytes = await player.save(`${label}.${project.tape.extension}`), tape = world.codec.openTape(bytes)
+    assert.deepEqual([tape.seed, tape.length, tape.finalHash], [5, tick, world.codec.worldHash(world.s)])
+    if (project.home.startsWith("examples/")) {
+      const report = JSON.parse((await exec("./rend", ["replay", name, join(shots, `${label}.${project.tape.extension}`)])).stdout)
+      assert.deepEqual([report.verified, report.outcome, report.hash], [true, outcome, tape.finalHash])
+    }
+
+    // The last press of a run cannot start another one. A later one can, and the page's seed stays.
+    await hold(0)
+    await hold(first)
+    await advance(2)
+    assert.equal((await stats()).recorded, tick)
+    await hold(0)
+    await advance(40)
+    await hold(first)
+    await advance(4)
+    const again = await stats()
+    assert.ok(again.recorded >= 3 && again.recorded <= 4 && !again.waiting, "a press after a moment must start another run")
+    assert.equal(await note(), "")
+    return `${tick} ticks, ${outcome}`
+  } finally { await player.close() }
+}
+
+/** Leaving a game stops it, and the keys that were down do not come back. */
+async function pauses(browser) {
+  const project = games.driftline(), player = await open(browser, await web(project))
+  const { page, advance, stats, note } = player
+  await page.keyboard.down("ArrowLeft")
+  await advance(20)
+  for (const leave of [() => page.evaluate(() => { window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")) }), () => page.keyboard.press("Escape")]) {
+    const before = (await stats()).recorded
+    await leave()
+    await advance(30)
+    assert.deepEqual([(await stats()).recorded, (await stats()).waiting], [before, true])
+    assert.match(await note(), /^Paused/)
+    await page.keyboard.down("Space")
+    await advance(10)
+    assert.equal((await stats()).recorded, before + 10)
+    await page.keyboard.up("Space")
+  }
+  await player.close()
+
+  // A click on the picture is a finger. The left side steers left.
+  const mouse = await open(browser, await web(project)), world = await machine(project)
+  await mouse.page.mouse.move(100, 300)
+  await mouse.page.mouse.down()
+  await mouse.advance(30)
+  world.reset(5)
+  for (let i = 0; i < 30; i++) world.tick(1)
+  assert.deepEqual(await mouse.world(), Uint32Array.from(world.s))
+  await mouse.close()
+}
+
+/** A replay page shows the recording, gives way to a player and ends in the same world as the terminal. */
+async function replays(browser) {
+  const project = games.driftline(), world = await machine(project)
+  const { bytes, inputs, hash } = playtest(world, { seed: 9, policy: 1 }), page = await web(project, { tape: bytes })
+  const whole = await open(browser, page, { query: "?test" })
+  assert.match(await whole.note(), /^$|^Replay/)
+  await whole.advance(inputs)
+  assert.equal(world.codec.worldHash(await whole.world()), hash)
+  assert.ok(Buffer.from(bytes).equals(await whole.save("watched.dft")), "the page recorded something else")
+  assert.equal((await whole.stats()).watching, false)
+  await whole.close()
+
+  const taken = await open(browser, page, { query: "?test" }), at = inputs >> 1, tape = world.codec.openTape(bytes)
+  await taken.advance(at)
+  assert.match(await taken.note(), /^Replay\. Press Space to take over/)
+  await taken.shoot("replay")
+  await taken.page.keyboard.down("ArrowRight")
+  await taken.advance(90)
+  assert.deepEqual([(await taken.stats()).watching, (await taken.stats()).recorded], [false, at + 90])
+  world.reset(9)
+  for (let tick = 0; tick < at + 90; tick++) world.tick(tick < at ? tape.at(tick)[0] : 2)
+  assert.deepEqual(await taken.world(), Uint32Array.from(world.s))
+  await taken.close()
+}
+
+/** The real clock, on a small picture that software can draw in time. The run ends by itself. */
+async function realtime(browser, name) {
+  const listen = () => {
+    const { start } = AudioBufferSourceNode.prototype
+    window.heard = { recordings: 0, tones: 0 }
+    // Noise loops and recordings do not.
+    AudioBufferSourceNode.prototype.start = function (...args) { if (!this.loop) window.heard.recordings++; return start.apply(this, args) }
+    const tone = OscillatorNode.prototype.start
+    OscillatorNode.prototype.start = function (...args) { window.heard.tones++; return tone.apply(this, args) }
+  }
+  const player = await open(browser, await web(games[name]()), { size: { width: 320, height: 180 }, query: "?seed=5&test", clock: false, prepare: listen })
+  const { page, stats, note } = player
+  await sleep(300)
+  assert.equal((await stats()).recorded, 0)
+  const began = performance.now()
+  await page.keyboard.press(name === "foxfire" ? "Space" : "ArrowLeft")
+  await page.waitForFunction(() => window.rendTest.stats().recorded >= 120, undefined, { timeout: 20000 })
+  const rate = (await stats()).recorded / (performance.now() - began) * 1000
+  assert.ok(rate > 45 && rate < 66, `${rate.toFixed(1)} ticks a second`)
+  await page.waitForFunction(() => /^The run is over/.test(document.getElementById("note").textContent), undefined, { timeout: 45000 })
+  const ended = (await stats()).recorded
+  assert.equal(await page.evaluate(() => window.rendTest.stats().recorded), ended)
+  const { recordings, tones } = await page.evaluate(() => window.heard)
+  assert.ok(recordings > 0 && tones > 0, `heard ${recordings} recordings and ${tones} tones`)
+  await player.close()
+  return `${rate.toFixed(1)} ticks a second, ended after ${ended}`
+}
+
+async function missing(browser) {
+  const without = () => {
+    const { getContext } = HTMLCanvasElement.prototype
+    HTMLCanvasElement.prototype.getContext = function (kind, ...rest) { return kind === "webgl2" ? null : getContext.call(this, kind, ...rest) }
+  }
+  const context = await browser.newContext({ viewport: { width: 640, height: 360 } }), page = await context.newPage()
+  await page.addInitScript(without)
+  await page.goto(pathToFileURL(await web(games.driftline())).href)
+  await page.locator("#failure").waitFor({ state: "visible" })
+  assert.match(await page.locator("#failure").textContent(), /^Driftline needs WebGL 2, which this browser does not offer\. Turn on hardware acceleration/)
+  await page.screenshot({ path: join(shots, "no-webgl.png") })
+  await context.close()
+
+  // A lost picture pauses the run and comes back with the same world.
+  const player = await open(browser, await web(games.driftline()))
+  await player.page.keyboard.down("ArrowLeft")
+  await player.advance(60)
+  await player.page.evaluate(() => {
+    const gl = document.getElementById("game").getContext("webgl2")
+    window.lose = gl.getExtension("WEBGL_lose_context")
+    window.lose.loseContext()
+  })
+  await player.page.waitForFunction(() => window.rendTest.waiting(), undefined, { polling: 30 })
+  await player.advance(10)
+  assert.equal((await player.stats()).recorded, 60)
+  await player.page.evaluate(() => window.lose.restoreContext())
+  await sleep(1500)
+  await player.shoot("restored")
+  await player.page.keyboard.up("ArrowLeft")
+  await player.page.keyboard.down("ArrowLeft")
+  await player.advance(10)
+  assert.equal((await player.stats()).recorded, 70)
+  await player.close()
+}
+
+/** Edits a copy of Driftline while ./rend dev plays it. */
+async function reload(browser) {
+  mkdirSync(".rend/pixels", { recursive: true })
+  const copy = mkdtempSync(join(root, ".rend/pixels/reload-")), home = join(copy, "examples/driftline"), events = []
+  let child, page
+  const env = { ...process.env, BLOOD: (await exec("./rend", ["blood-path"])).stdout.trim() }
+  const linker = join(root, ".rend/llvm/bin/wasm-ld")
+  if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+  const until = async (what, check, limit = 90000) => {
+    for (const end = Date.now() + limit; ; await sleep(30)) {
+      const value = await check()
+      if (value) return value
+      if (child.exitCode !== null || Date.now() > end) throw Error(`No ${what}. ${JSON.stringify(events)}`)
+    }
+  }
+  const change = (file, from, to) => {
+    const path = join(home, file), text = readFileSync(path, "utf8")
+    assert.equal(text.split(from).length, 2, `${file} no longer has one ${from}`)
+    writeFileSync(path, text.replace(from, () => to))
+    return () => change(file, to, from)
+  }
+  /** Makes an edit and waits for the page's answer. Returns the undo and what it said. */
+  const answer = async edit => {
+    events.length = 0
+    const undo = edit()
+    const { target, error } = await until("answer", () => events[0])
+    assert.equal(target, "web", error)
+    return { undo, error }
+  }
+  const world = () => page.evaluate(() => Array.from(window.rendTest.snapshot()))
+  const picture = async name => { await sleep(200); return page.screenshot({ path: join(shots, name + ".png") }) }
+  try {
+    for (const path of ["rend", "package.lock", "engine", "platform", "tools", "examples/cabinet", "examples/driftline", "examples/foxfire/assets"]) {
+      cpSync(join(root, path), join(copy, path), { recursive: true, filter: from => !from.includes("node_modules") })
+    }
+    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/cabinet", "examples/driftline"] }\n`)
+    child = spawn(join(copy, "rend"), ["dev", "driftline", "--seed", "41", "--no-open"], { cwd: copy, env, stdio: ["ignore", "pipe", "ignore"] })
+    let address
+    createInterface({ input: child.stdout }).on("line", line => {
+      const [, target, error] = line.match(/^(web|build) +[0-9a-f]{12} (?:running|kept the running game\. (.*))$/) ?? []
+      if (target) events.push({ target, error })
+      if (line.startsWith("http://")) address = line
+    })
+    await until("address", () => address)
+    page = await browser.newPage({ viewport: { width: 480, height: 270 } })
+    const wrong = []
+    page.on("pageerror", error => wrong.push(error.message))
+    await page.goto(address + "&test")
+    await page.waitForFunction(() => window.rendTest)
+    await page.keyboard.press("Space")
+    await page.waitForFunction(() => window.rendTest.stats().recorded > 60)
+    await page.keyboard.press("Escape") // pauses, so every later difference comes from an edit
+    await sleep(200)
+    const before = await world(), dusk = await picture("reload-before")
+
+    const shader = await answer(() => change("road.frag", "    base*=light;", "    base=vec3(.05,.6,.2);"))
+    assert.equal(shader.error, undefined)
+    assert.deepEqual(await world(), before, "a new shader must not touch the run")
+    assert.ok(!dusk.equals(await picture("reload-shader")), "the road should be green")
+
+    const painted = await answer(() => { cpSync(join(copy, "examples/foxfire/assets/shrine.webp"), join(home, "assets/coast.webp")); return () => {} })
+    assert.equal(painted.error, undefined)
+    assert.deepEqual(await world(), before, "new art must not touch the run")
+    await picture("reload-art")
+
+    const rules = await answer(() => change("src/world.blood", "        cabinet.step(mut a, input.keys)\n", "        cabinet.step(mut a, input.keys)\n        a.points = 777\n"))
+    assert.equal(rules.error, undefined)
+    assert.deepEqual(await world(), before, "a swap must not play a tick")
+
+    const kept = async (what, message, ...edit) => {
+      const { undo, error } = await answer(() => change(...edit))
+      assert.match(error ?? "accepted", message, what)
+      assert.deepEqual(await world(), before, what)
+      assert.equal((await answer(undo)).error, undefined, "undoing " + what)
+    }
+    // Both fields are u32, so the size stays and only the names tell.
+    await kept("two fields that trade places", /fields of World changed.*Refresh/, "src/world.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    // The build plays seed 7 itself, so only the running session meets this one.
+    await kept("a rule that traps", /unreachable|rend_advance/, "src/world.blood", "        a.points = 777\n", "        a.points = 777 / (if a.seed == 41 { a.hearts - a.hearts } else { 1 })\n")
+    await kept("a broken shader", /frag failed to compile: .*line \d/, "road.frag", "vec3 daylight(float hour){", "vec3 daylight(float hour){ nothing;")
+    await kept("a new control", /export.json changed keys/, "export.json", `"keys": 15`, `"keys": 31`)
+
+    events.length = 0
+    const mend = change("src/world.blood", "namespace driftline", "namespace = driftline")
+    await until("compiler error", () => events.find(({ target }) => target === "build"))
+    assert.ok(!events.some(({ target }) => target === "web"))
+    mend()
+
+    await page.keyboard.press("ArrowLeft")
+    await page.waitForFunction(tick => window.rendTest.snapshot()[0] > tick + 5, before[0])
+    const after = await world()
+    assert.equal(after[3], 777, "the run should go on under the new rules")
+    assert.ok(after[0] < before[0] + 600 && after[1] === 41, "the run started over")
+    assert.deepEqual(wrong, [])
+
+    // A refresh gets the new layout as a page of its own.
+    change("src/world.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    await until("answer", () => events.find(({ target, error }) => target === "web" && /fields of World/.test(error)))
+    await page.reload()
+    await page.waitForFunction(() => window.rendTest)
+    assert.equal((await world())[0], 41, "the seed comes first in the new world")
+  } finally {
+    await page?.close()
+    if (child && child.exitCode === null) { child.kill("SIGINT"); await once(child, "exit") }
+    rmSync(copy, { recursive: true, force: true })
+  }
+}
+
+const checks = {
+  ...Object.fromEntries(Object.keys(games).flatMap(name => [
+    [name + "-keyboard", browser => run(browser, name, "keyboard")],
+    [name + "-touch", browser => run(browser, name, "touch", { size: PHONE, touch: true })],
+    [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
+    [name + "-controller", browser => run(browser, name, "controller")],
+  ])),
+  pauses, replays, missing, reload,
+  "driftline-realtime": browser => realtime(browser, "driftline"),
+  "foxfire-realtime": browser => realtime(browser, "foxfire"),
+}
+const chosen = process.argv.slice(2), left = chosen.length ? chosen : Object.keys(checks)
+for (const name of left) assert.ok(checks[name], `Choose from ${Object.keys(checks).join(", ")}`)
+try {
+  // One build of each game, before the checks share it.
+  await Promise.all(Object.values(games).map(async game => { const project = game(); await machine(project); await web(project) }))
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    const browser = await chromium.launch()
+    try {
+      for (let name; (name = left.shift());) {
+        const started = performance.now()
+        try { console.log(`ok   ${name}`, [await checks[name](browser), `${((performance.now() - started) / 1000).toFixed(1)} s`].filter(Boolean).join(", ")) }
+        catch (error) { console.error(`FAIL ${name}\n${error.stack}`); process.exitCode = 1 }
+      }
+    } finally { await browser.close() }
+  }))
+} finally { tidy() }
+console.log("Pictures and recordings are in " + relative(root, shots))

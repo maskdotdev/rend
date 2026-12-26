@@ -22,11 +22,13 @@ node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire
 node tests/pixels/worlds.mjs
+node tests/pixels/inspect.mjs
 node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
+    node tests/pixels/packets.mjs
     node --test --test-timeout=120000 tests/pixels/updates.mjs
     node tests/pixels/updates-real.mjs --target web
     node tests/pixels/updates-real.mjs --target macos

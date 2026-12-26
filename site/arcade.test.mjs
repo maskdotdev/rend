@@ -13,12 +13,16 @@ const origin = process.env.REND_SITE_URL || "http://127.0.0.1:" + (process.env.P
 mkdirSync(".rend/site", { recursive: true })
 const out = mkdtempSync(".rend/site/arcade-proof-")
 console.log(out)
-// The page's own table, without its imports of the served renderer.
+// The page's own table, without its imports of the served renderer. The sounds come from the games.
 const { LEFT, RIGHT, ACTION, ALTERNATE } = await import("../platform/web/buttons.mjs")
+const [foxfire, driftline] = await Promise.all(
+  ["foxfire", "driftline"].map((name) => import("../examples/" + name + "/sound.mjs")),
+)
 const { games } = await import(
   "data:text/javascript," +
     encodeURIComponent(
-      `const SCALE = [1, 1, 1, 1, 1, 1, 1, 1]\nconst [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
+      `const [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
+        `const foxfire = ${JSON.stringify({ cues: foxfire.cues })}, driftline = ${JSON.stringify({ cues: driftline.cues })}\n` +
         readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
     )
 )

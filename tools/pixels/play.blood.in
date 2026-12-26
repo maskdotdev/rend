@@ -29,3 +29,12 @@ pub fn rend_draw(r: [World], p: [World], alpha: u32, mut frame: [u32], mut o: [u
 pub fn rend_agent(r: [World], policy: u32, mut notes: [u32]) -> u32 {
     rend.play.agent<World>(REND_RULES, r, policy, mut notes)
 }
+
+@export("rend_rest")
+pub fn rend_rest(mut o: [u32]) { rend.play.rest(mut o) }
+
+@export("rend_route")
+pub fn rend_route(token: u32, kind: u32, x: u32, y: u32) -> u32 {
+    rend.play.route<World>(REND_RULES, token, kind, x, y)
+}
+

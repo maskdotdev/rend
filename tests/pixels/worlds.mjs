@@ -1,37 +1,31 @@
 // node tests/pixels/worlds.mjs [CHECK]
-// Checks typed worlds. The game in docs/worlds.md is built from that page, then broken in the ways a game can
-// break. The site's two games must play exactly as they do through their own player.
+// Checks typed worlds without a browser. The game in docs/worlds.md is built from that page, then broken in the
+// ways a game can break. The site's two games must play exactly as they do through their own player.
+// packets.mjs plays the same games in Chromium.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join, relative } from "node:path"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
+import { inflateSync } from "node:zlib"
 import { createGame, INPUT_WORDS } from "../../platform/web/game.mjs"
+import { openMedia } from "../../platform/web/packets.mjs"
+import { adopt, load, refusal } from "../../platform/web/pixel-preview.mjs"
+import { recordings } from "../../platform/web/sound.mjs"
 import { readProject } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
-import { wasm } from "../../tools/pixels/build.mjs"
+import { wasm, web, world } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
+import { packMedia } from "../../tools/pixels/media.mjs"
 import { pixelProject } from "../../tools/pixels/project.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
+import { block, forget, moth, tidy } from "./moth.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
 mkdirSync(".rend/qa", { recursive: true })
-const page = readFileSync("docs/worlds.md", "utf8"), made = []
-const block = file => page.split(`\n\`${file}\`\n`)[1].match(/^\n```\w+\n([^]*?)\n```\n/)[1] + "\n"
-
-/** The game on the page under its own name, after `edit` changed its rules. */
-function moth(edit = text => text) {
-  const home = mkdtempSync(join(root, ".rend/qa/world-")), name = `moth_${process.pid}_${made.length}`
-  made.push(home, join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
-  mkdirSync(join(home, "src"))
-  writeFileSync(join(home, "package.blood"), block("package.blood").replace("moth", name))
-  writeFileSync(join(home, "src/moth.blood"), edit(block("src/moth.blood")).replace("namespace moth", "namespace " + name))
-  const settings = JSON.parse(block("export.json"))
-  return { name, home: relative(root, home), renderer: "draw", ...pixelProject(settings, "export.json", home) }
-}
 const change = (before, after) => text => {
   assert.equal(text.split(before).length, 2, `the page no longer has '${before}'`)
   return text.replace(before, after)
@@ -148,13 +142,21 @@ function projects() {
   const refused = (extra, message) => assert.throws(() => pixelProject({ ...settings, ...extra }, "export.json", root), message)
   refused({ words: 9 }, /unsupported setting 'words'/)
   refused({ audio: { rate: 8000 } }, /unsupported setting 'audio'/)
+  refused({ art: { atlas: "atlas.jpg" } }, /atlas art that ends in \.png/)
+  refused({ art: { sky: "sky.png" } }, /unsupported art 'sky'/)
+  refused({ art: { atlas: "../../elsewhere/atlas.png" } }, /in its own folder or beside it/)
+  refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
+  refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
+  assert.deepEqual(pixelProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
+  // Two games may share a file, and every path becomes one from the repository.
+  assert.equal(readProject("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
   refused({ tape: { magic: ["ONE1", "TWO2"] } }, /exactly one tape magic/)
 }
 
 /** The website's player and a typed session, one tick at a time under the same buttons. */
 async function twin(name, policy) {
   const project = readProject(name), dir = mkdtempSync(join(root, ".rend/qa/twin-"))
-  made.push(dir)
+  forget(dir)
   await exec("./tools/build-wasm", [name + ".frame", join(dir, "site.wasm")])
   const [site, world] = await Promise.all([createGame(readFileSync(join(dir, "site.wasm")), { largeAtlas: true }), machine(project, true)])
   const input = new Uint32Array(INPUT_WORDS)
@@ -197,14 +199,164 @@ async function twin(name, policy) {
 }
 
 async function refusals() {
-  const fails = (...args) => assert.rejects(exec("./rend", args), error => error.code === 1 &&
-    /driftline has no player here yet\. Use \.\/rend playtest, replay, fork or test/.test(error.stderr), args.join(" "))
-  await Promise.all([fails("run", "driftline"), fails("dev", "driftline", "--target", "web", "--no-open"),
-    fails("export", "driftline", "--version", "1", "--targets", "web")])
+  const fails = (message, ...args) => assert.rejects(exec("./rend", args), error => error.code === 1 && message.test(error.stderr), args.join(" "))
+  const tape = join(mkdtempSync(join(root, ".rend/qa/refused-")), "run.dft"), only = /driftline has a typed world, which only the web player shows yet\. Use --target web instead of /
+  forget(join(tape, ".."))
+  await exec("./rend", ["playtest", "driftline", "--policy", "idle", "--save", tape])
+  await Promise.all([fails(only, "run", "driftline", "--target", "macos"), fails(only, "run", "driftline", "--target", "both"),
+    fails(only, "dev", "driftline", "--target", "macos", "--no-open"),
+    fails(only, "export", "driftline", "--version", "1", "--target", "linux", "--arch", "x64"),
+    fails(only, "replay", "driftline", tape, "--target", "macos"),
+    fails(/--frame cannot show a typed world.*--target web --evidence DIR/, "replay", "driftline", tape, "--frame", join(tape, "../a.png")),
+    fails(/Driftline offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
+    fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
+}
+
+/** What a page carries, taken apart by the code that the page uses. */
+async function media() {
+  const project = readProject("driftline"), packed = packMedia(project), raw = new Uint8Array(inflateSync(packed.subarray(4)))
+  assert.equal(raw.length, packed.readUInt32LE(0))
+  const files = openMedia(raw), same = (name, file) => assert.ok(Buffer.from(files[name]).equals(readFileSync(file)), name)
+  same("atlas", project.art.atlas)
+  same("lake", project.art.backdrop)
+  same("sound/impact", project.sounds.recordings.impact)
+  assert.match(files.vert, /stage\.x \/ 480\.0 - 1\.0, 1\.0 - stage\.y \/ 270\.0/)
+  assert.match(files.frag, /#line 4\n/)
+  const plain = openMedia(new Uint8Array(inflateSync(packMedia(moth()).subarray(4))))
+  assert.deepEqual(Object.keys(plain), ["vert", "frag"])
+  assert.match(plain.vert, /stage\.x \/ 160\.0 - 1\.0, 1\.0 - stage\.y \/ 90\.0/)
+  // Every sound that a table names is in the package.
+  for (const name of ["driftline", "foxfire"]) {
+    const { sounds } = readProject(name), { cues } = await import(join(root, sounds.table))
+    assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort(), name)
+  }
+}
+
+/** A running session may move into new rules, but only while its bytes mean the same. */
+async function adoption() {
+  const build = async project => ({ ...project, ...await world(project), code: readFileSync(await wasm(project)) })
+  const [first, faster, swapped, trap] = await Promise.all([moth(), moth(change("w.x + 2, WIDTH", "w.x + 6, WIDTH")),
+    moth(change("tick: u32 = 0, seed: u32 = 0, outcome", "seed: u32 = 0, tick: u32 = 0, outcome")),
+    moth(change("        w.tick += 1\n", "        w.tick += 1\n        if w.seed == 41 { w.passed = w.passed / (w.tick - w.tick) }\n"))].map(build))
+  assert.equal(first.words, faster.words)
+  assert.equal(refusal(first, faster), undefined)
+  assert.equal(first.words, swapped.words, "the size cannot tell these two apart")
+  assert.match(refusal(first, swapped), /fields of World changed/)
+  assert.match(refusal(first, { ...faster, keys: 7 }), /export.json changed keys/)
+
+  const live = await load(first, first.code, []), view = name => new Uint32Array(live.game.memory.buffer, live.at[name], live.size[name])
+  const session = [live.at.run, 1, live.at.previous, 1, live.at.output, 16]
+  assert.equal(live.game.rend_open(41, 0, 1, 0, ...session), 1)
+  for (let tick = 0; tick < 50; tick++) assert.equal(live.game.rend_advance(2, 0, 0, 0, ...session), 1)
+  live.game.rend_rest(live.at.output, 16)
+  const read = () => ({ game: live.game, run: view("run"), history: view("history"), previous: view("previous"), output: view("output"), seed: 41, profile: 0, version: 1, access: 0 })
+  const before = view("run").slice(), next = adopt(await load(faster, faster.code, []), read())
+  const moved = () => new Uint32Array(next.game.memory.buffer, next.at.run, next.size.run)
+  assert.deepEqual(moved(), before, "a swap must not play a tick")
+  const go = keys => next.game.rend_advance(keys, 0, 0, 0, next.at.run, 1, next.at.previous, 1, next.at.output, 16)
+  go(0)
+  assert.deepEqual(moved(), before, "a run that rests must go on resting")
+  go(2)
+  assert.equal(moved()[4], Math.min(before[4] + 6, 319))
+  const doomed = await load(trap, trap.code, [])
+  assert.throws(() => adopt(doomed, read()))
+  assert.deepEqual(view("run"), before)
+}
+
+/** The real page of the Moth, with stand-ins for the parts of a browser. Its clock and its events are ours. */
+async function page() {
+  const project = moth(), html = readFileSync(await web(project), "utf8")
+  const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
+  let next, blob, drawn = 0, now = 0
+  // Enough of WebGL 2 for the renderer to check its program and count what it draws.
+  const names = ["aRect", "aSource", "aStyle"], gl = new Proxy({ drawingBufferWidth: 320, drawingBufferHeight: 180, isContextLost: () => false,
+    getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_ATTRIBUTES" ? 3 : name === "ACTIVE_UNIFORMS" ? 0 : true,
+    getActiveAttrib: (_, i) => ({ name: names[i], type: "UNSIGNED_INT_VEC4", size: 1 }), getAttribLocation: (_, name) => names.indexOf(name),
+    getParameter: () => 4096, NO_ERROR: 0, drawArraysInstanced: (_, first, corners, count) => { drawn += count } },
+  { get: (target, name) => name in target ? target[name] : /^[A-Z_0-9]+$/.test(name) ? name : () => ({}) })
+  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: kind => kind === "webgl2" ? gl : null }), failure: element(), app: element(),
+    pads: element(), note: element(), bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
+  const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {} }) })
+  const window = new EventTarget()
+  const globals = { document, window, location: { search: "?seed=3&test", hash: "" }, matchMedia: () => ({ matches: true }), ResizeObserver: class { observe() {} },
+    addEventListener: window.addEventListener.bind(window), requestAnimationFrame: callback => { next = callback }, cancelAnimationFrame() {},
+    setTimeout() {}, URL: { createObjectURL: data => { blob = data }, revokeObjectURL() {} }, navigator: {} }
+  new Function(...Object.keys(globals), script)(...Object.values(globals))
+  while (!next && elements.failure.hidden) await new Promise(setImmediate)
+  assert.ok(elements.failure.hidden, elements.failure.textContent)
+
+  const send = (to, type, fields) => to.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), fields))
+  const key = (code, type = "keydown") => send(window, type, { code, repeat: false })
+  const ticks = count => { for (; count > 0; count--) next(now += 1000 / 60); assert.ok(elements.failure.hidden, elements.failure.textContent) }
+  const { stats, snapshot, waiting } = window.rendTest, { note, pads } = elements
+  ticks(30)
+  assert.deepEqual([stats().recorded, waiting(), note.textContent.split("\n")[0]], [0, true, "Moth"])
+  assert.ok(drawn > 0, "the waiting run is on screen")
+
+  // One button for each thumb. Each says its own key and nothing else.
+  const [left, right] = pads.children.map(group => group.children[0])
+  assert.deepEqual([left.textContent, right.textContent], ["←", "→"])
+  const finger = (button, type) => send(button, type, { button: 0, pointerId: 7, pointerType: "touch" })
+  const inputs = []
+  const expect = (keys, count) => { ticks(count); for (; count > 0; count--) inputs.push(keys) }
+  finger(right, "pointerdown")
+  expect(2, 10)
+  finger(right, "pointerup")
+  key("ArrowLeft")
+  expect(1, 5)
+  key("ArrowLeft", "keyup")
+  expect(0, 3)
+  key("Escape")
+  ticks(20)
+  assert.deepEqual([stats().recorded, waiting(), note.textContent.split("\n")[0]], [inputs.length, true, "Paused"])
+  key("ArrowRight")
+  do ticks(1); while (!waiting())
+  assert.match(note.textContent, /^The run is over/)
+
+  // The waiting is not in the recording, so the terminal ends in the same world.
+  key("KeyV")
+  const world = await machine(project), tape = world.codec.openTape(new Uint8Array(await blob.arrayBuffer()))
+  for (const [tick, keys] of inputs.entries()) assert.equal(tape.at(tick)[0], keys, "input " + tick)
+  assert.equal(tape.length, stats().recorded)
+  const { outcome, hash } = replay(world, tape)
+  assert.deepEqual([outcome, hash], ["loss", world.codec.worldHash(snapshot())])
+
+  // A new press starts another run, once the old one has settled.
+  key("ArrowRight", "keyup")
+  ticks(1)
+  key("ArrowRight")
+  ticks(2)
+  assert.equal(stats().recorded, tape.length)
+  key("ArrowRight", "keyup")
+  ticks(40)
+  key("ArrowRight")
+  ticks(3)
+  assert.ok(stats().recorded <= 3 && !waiting())
+}
+
+/** The public commands, from a package to the check of what is inside it. */
+async function packages() {
+  const out = mkdtempSync(join(root, ".rend/qa/exports-")), rend = async (...args) => JSON.parse((await exec("./rend", args)).stdout)
+  forget(out)
+  for (const name of ["driftline", "foxfire"]) {
+    const { exports: [made] } = await rend("export", name, "--version", "3", "--out", out, "--json")
+    assert.deepEqual([made.target, made.renderer, made.files.map(file => file.name)], ["web", "draw", ["game.wasm", "game.rpk"]])
+    const { results, play } = await rend("export", "check", name, "--version", "3", "--runs", "3", "--out", out, "--json")
+    assert.deepEqual([results.length, play.runs, results[0].sha256], [1, 3, made.sha256])
+  }
+  const page = join(out, "foxfire/v3/web/index.html"), text = readFileSync(page, "utf8")
+  writeFileSync(page, text.replace("<title>", "<title >"))
+  await assert.rejects(rend("export", "check", "foxfire", "--version", "3", "--out", out), /changed after export/)
+
+  // A game without art is little more than its rules and the player.
+  const small = readFileSync(await web(moth()))
+  assert.ok(small.length < 32000, `the Moth takes ${small.length} bytes`)
 }
 
 const checks = {
-  names, projects, example, broken, large, refusals,
+  names, projects, media, adoption, page, packages, example, broken, large, refusals,
   notes: async () => { await notes(moth(), 1); await notes(readProject("foxfire"), 2); await notes(readProject("driftline"), 4) },
   driftline: async () => { for (const policy of readProject("driftline").policies) await agrees(readProject("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["bot", 6]]) await agrees(readProject("foxfire"), policy, count) },
@@ -213,7 +365,7 @@ const checks = {
 const [chosen] = process.argv.slice(2)
 if (chosen) {
   try { await checks[chosen]() }
-  finally { for (const dir of made) rmSync(dir, { recursive: true, force: true }) }
+  finally { tidy() }
 } else {
   // Playing blocks a process, so each check gets one of its own.
   const left = Object.keys(checks)
