@@ -66,7 +66,7 @@ To tune the rules, [keep a batch open](docs/pixels.md#see-what-an-edit-changed).
 
 ## Build your own game
 
-Start with [three files in your own folder](docs/pixels.md#start-a-project). Use [Quiver’s rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood) for a larger example. Run `./rend dev quiver --target web`, change the charge rate and watch the next shot. The same commands work with your game's name.
+Start with [three files in your own folder](docs/pixels.md#start-a-project). Use [Quiver’s rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood) for a larger example. Run `./rend dev quiver --target web`, change the charge rate and watch the next shot. The same commands work with your game's name. To keep the rules in a typed struct and draw with the GPU, start from [the Moth](docs/worlds.md), a complete game that exports to 28 KB.
 
 ```sh
 ./rend test quiver
@@ -97,6 +97,7 @@ The [Targets example](docs/playtesting.md) has two overlapping controls. A press
 | [Sunskip](docs/milestone-8.md) | Compare [desktop, browser and mobile exports](docs/milestone-6.md), the [Blood player](docs/milestone-7.md) and [direct Metal](docs/micro.md). |
 | [Wispwake](docs/preview.md) | Run `./rend dev --targets web` and reload a shader while playing. Install a [signed game update](docs/milestone-5.md) and recover from a bad one. |
 | [Quiver](examples/quiver/src) | Hold Space to draw the bow and release to shoot. Try the [recording and fork test](tests/pixels/quiver.mjs). |
+| [Driftline and Foxfire](docs/worlds.md) | Race a coast road with `./rend run driftline` or edit it with `./rend dev driftline`. Their rules are ordinary Blood structs and the browser's GPU draws them. |
 | [Riftfall](docs/milestone-10.md) | Fight through five rooms, fork a card choice, replay a death and take over. |
 | [Emberfall](docs/milestone-9.md) | Run `./rend playtest emberfall --policy defend --seed 1234` or [compare orders from Python](docs/batch.md). The original game, [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need local Fractara artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |
@@ -111,7 +112,7 @@ Platform coverage varies by game. The [delivery guide](docs/delivery.md) separat
 ./tools/check-riftfall
 ```
 
-The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. The pixel checks build two games, run their agents and exercise an unregistered project. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
+The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. The pixel checks build two pixel games and two typed worlds, run their agents and exercise an unregistered project. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
 
 ## License
 

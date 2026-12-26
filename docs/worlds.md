@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [Pixel games](pixels.md) · [Frame format](preview-protocol.md) · [The plan](frontier.md)
 
-A game on this contract keeps its whole run in one Blood struct and draws by returning a list of packets. [The engine module](../engine/src/play.blood) defines it. [Driftline](../examples/driftline/src/world.blood) and [Foxfire](../examples/foxfire/src/world.blood) use it. Playing, saving, replaying, forking and testing work from the terminal today. `run`, `dev`, `export` and pictures from a recording refuse, because no player shows these games yet. For a game people can open now, make a [pixel game](pixels.md).
+A game on this contract keeps its whole run in one Blood struct and draws by returning a list of packets. [The engine module](../engine/src/play.blood) defines it. [Driftline](../examples/driftline/src/world.blood) and [Foxfire](../examples/foxfire/src/world.blood) use it. They play in the terminal and in a browser with WebGL 2, from one offline HTML file. There is no Mac or mobile player yet, so `--target macos` and every other native target refuse.
 
 ## Write the four files
 
@@ -179,7 +179,44 @@ Play it.
 ./rend playtest moth --policy dodger --trials 1000 --watch
 ```
 
-The last command stays open and [compares every edit](pixels.md#see-what-an-edit-changed) with the rules before it.
+The last command stays open and [compares every edit](pixels.md#see-what-an-edit-changed) with the rules before it. Then open the game.
+
+```sh
+./rend run moth
+./rend dev moth
+./rend replay moth first.moth --target web
+./rend export moth --version 1
+./rend export check moth --version 1
+```
+
+The Moth is a page of 27,730 bytes, 22.6 KB with gzip. About 15 KB of that is the compressed player and 7 KB the compressed game.
+
+## Play in a browser
+
+A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes and **F** toggles full screen, unless the game binds them.
+
+On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
+
+While `./rend dev` runs, saved rules, shaders and pictures reach the open run. The page keeps the old game and prints why when new rules trap or refuse the run, a shader doesn't compile or the settings changed. It also refuses any change to the fields of `World`, even one that keeps the size, because old bytes would be read as other fields. Refresh the page for those. Edited sounds need a refresh too.
+
+A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](pixels.md#compare-the-players) compares the world and the packets with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
+
+## Add art and sound
+
+A game without `art` draws with shapes. Paths start at the game's folder and may lead to a neighbor's, so two games can share a file.
+
+```json
+"art": { "atlas": "assets/atlas.png", "backdrop": "assets/coast.webp", "material": "road.frag" },
+"sounds": { "table": "sound.mjs", "recordings": { "pass": "assets/pass.mp3" } },
+"buttons": { "left": "←", "right": "→", "primary": "Drift", "secondary": "Boost" }
+```
+
+- **`atlas`** is a PNG of at most 2048 × 2048 for `sprite`. **`backdrop`** is a PNG or WebP for `backdrop`.
+- **`material`** is a fragment shader with `main`. It follows [the shared functions](../engine/shaders/draw.frag), and [the plain one](../engine/shaders/plain.frag) shows how to use them.
+- **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files.
+- **`downloadLimit`** is 1,000,000 bytes unless you set it. The two games allow 1.5 MiB.
+
+The website reads the same files.
 
 ## Keep the world honest
 
@@ -198,6 +235,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
+- **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
 - **`draw`** gets the current world, the one a tick earlier and how far between them the display is. [The canvas](../engine/src/canvas.blood) holds up to 1,024 packets.
 
 `tape.magic` has one name. When an edit should refuse older recordings, change it. Any change to the rules or the fields already makes them fail, since they end in another world.
@@ -212,5 +250,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 | `rend_advance` | Keys, x, y, source, then world, earlier world, output. |
 | `rend_draw` | World, earlier world, blend, a frame of 12,328 words, output. |
 | `rend_agent` | World, policy, 32 words of notes. |
+| `rend_rest` | Output. Holds the run until the next press. |
+| `rend_route` | Token of the picture, kind of device, x, y. |
 
-Output words 3 and 4 hold the events of the tick, [packed](preview-protocol.md#events-and-seeds) as in a frame. The frame has the layout of `rend_frame`, with zeros for the checkpoint and the events. A script may leave out the earlier world.
+Output word 2 is the outcome. Words 3 and 4 hold the events of the tick, [packed](preview-protocol.md#events-and-seeds) as in a frame. The frame has the layout of `rend_frame`, with zeros for the checkpoint and the events. A script may leave out the earlier world and never waits, and neither does a recording. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.

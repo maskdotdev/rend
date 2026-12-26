@@ -1,6 +1,6 @@
 # Make a pixel game
 
-A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). It runs from the terminal and has no player yet.
+A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). It draws with the GPU in a browser and uses the commands on this page.
 
 [Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
@@ -174,7 +174,7 @@ npm install --prefix .rend/qa playwright
 ./rend replay quiver "$run/early.qvr" --target both --evidence .rend/qa/runs
 ```
 
-Each run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. This checks correctness. Measure display speed separately. Choose `--target web` or `--target macos` to run just those checks.
+Each run writes a new folder with the original recording, the players’ recordings, captures and `report.json`. Keep the Mac window visible. It plays in real time and compares captured surfaces with a headless replay. Chromium and WebKit use a simulated clock and compare the complete world and canvas at up to eight points. For a [typed world](worlds.md) they compare the packets, and the screenshots are for you to look at. This checks correctness. Measure display speed separately. Choose `--target web` or `--target macos` to run just those checks, and `--browser chromium` for one browser.
 
 ## Edit a running game
 
