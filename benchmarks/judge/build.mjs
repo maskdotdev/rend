@@ -15,8 +15,8 @@ const exec = promisify(execFile)
 export const sha = data => createHash("sha256").update(data).digest("hex")
 
 /** Every old text must be there exactly once. `files` maps a path to its text. */
-export function applyPatch(files, { id, game, patch }) {
-  for (const [path, from, to] of [...games[game].fix ?? [], ...patch]) {
+export function applyPatch(files, { id, patch }) {
+  for (const [path, from, to] of patch) {
     const text = files.get(path)
     if (text === undefined) throw Error(`${id} patches ${path}, which does not exist`)
     const found = text.split(from).length - 1
@@ -90,9 +90,9 @@ export async function pixelPage(variant) {
 }
 
 /** A headless pixel game, as in ./rend playtest. */
-export async function pixelMachine(variant) {
+export async function pixelMachine(variant, visual = false) {
   const dir = copy(variant), { machine } = await from(dir, "tools/pixels/machine.mjs")
-  return machine(await project(dir, variant.game))
+  return machine(await project(dir, variant.game), visual)
 }
 
 /** The Wasm module of a stage game, built by the same script as the site's. */
