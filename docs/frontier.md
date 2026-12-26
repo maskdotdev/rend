@@ -32,7 +32,7 @@ pub fn step(mut w: World, input: rend.Input)
 pub fn draw(w: World, before: World, blend: u32, mut out: rend.Draw)
 ```
 
-A prototype with 1,024 typed actors came out as one 24,592-byte block and rewound to identical bytes. It took 0.93 µs per tick natively, against 2.29 µs for the same rules on a hand-indexed `[u32]`. In Wasm it was 22 to 39% slower than hand-indexed, which phase 2 must fix (all measured). The compiler writes the field layout into a C header, which gives the inspector and save migration real names. Bots, practice, sound and touch become optional parts. We rejected a general entity system because a snapshot would no longer be one copy.
+A prototype with 1,024 typed actors came out as one 24,592-byte block and rewound to identical bytes. It took 0.93 µs per tick natively, against 2.29 µs for the same rules on a hand-indexed `[u32]`. In Wasm the loop style decides. Copying each actor out and back took 2.81 µs per 1,024 actors, updating it in place took 1.54 µs, and the hand-indexed version took 1.80 µs (all measured). The compiler writes the field layout into a C header, which gives the inspector and save migration real names. The world type implements the trait itself, because Blood 0.0.19 has no associated types. A bot keeps its notes outside the world, since a replay runs no bot and would end in a different world. Practice, sound and touch become optional parts. We rejected a general entity system because a snapshot would no longer be one copy.
 
 **2. Rules use integers or fixed point.** Drawing, bots and hosts may use floats. This costs little today. Only Riftfall's scout bot and the engine's pacing clock use them.
 
@@ -100,7 +100,6 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 ## What would change the plan
 
 - **Blood.** Everything rests on a pre-alpha compiler. If phase 4 cannot get equal digests from native builds on every device, run Wasm there and keep native for the renderer.
-- **Typed worlds stay slow in Wasm.** Store hot arrays by column before giving up types.
 - **People disagree with every metric.** Then Rend sells speed and evidence, and human playtests carry the whole third layer.
 - **Apple refuses interpreted rules.** iPhone games keep data updates and ship rules through the store.
 
