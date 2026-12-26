@@ -7,6 +7,13 @@ test "a typed run and a website run stay equal under the same buttons" {
         let a = cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(seed) }
         let notes: [u32; 32] = [0; 32]
         for tick in 0..2400u32 {
+            if a.outcome != 0 {
+                // A run that is over keeps the events of its last tick.
+                let ended = w
+                World.step(mut w, rend.play.Input { keys: 15 })
+                assert w == ended
+                break
+            }
             // The survivor gets far. Mashing reaches dashes and fizzles.
             let keys = if seed % 2 == 0 { World.agent(w, 1, mut notes) } else { rend.roll(seed, tick / 9) & 12 }
             World.step(mut w, rend.play.Input { keys })

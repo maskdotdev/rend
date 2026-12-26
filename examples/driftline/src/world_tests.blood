@@ -6,10 +6,16 @@ test "a typed run and a website run stay equal under the same buttons" {
         World.reset(mut w, seed, seed)
         let a = cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(seed) }
         for tick in 0..3000u32 {
+            if a.outcome != 0 {
+                // A run that is over keeps the events of its last tick.
+                let ended = w
+                World.step(mut w, rend.play.Input { keys: 15 })
+                assert w == ended
+                break
+            }
             let bot = a.clone()
             // Half of the runs are driven well, so that chains, gates and boosts come up.
             let keys = if seed % 2 == 0 { cabinet.choose(mut bot) } else { rend.roll(seed, tick / 7) & rend.buttons.ALL }
-            assert World.outcome(w) == 0 || a.outcome != 0
             World.step(mut w, rend.play.Input { keys })
             cabinet.step(mut a, keys)
             assert w.round().game == a.game

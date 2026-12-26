@@ -47,6 +47,7 @@ impl rend.play.Game for World {
         w = World.of(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) })
     }
     fn step(mut w: Self, input: rend.play.Input) {
+        if w.outcome != 0 { return }
         let a = w.round()
         cabinet.step(mut a, input.keys)
         w = World.of(a)
