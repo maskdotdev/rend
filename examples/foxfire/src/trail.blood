@@ -118,7 +118,8 @@ fn Fox.scroll(mut g: Fox, from: u32, to: u32) {
 fn Fox.leap(mut g: Fox, setting: u32) {
     let full = 130 + setting.to_i32() * 12
     g.velocity = if g.jumps == 0 { full } else { full * 4 / 5 }
-    g.jumps += 1
+    // A dash can cancel a leap before it leaves the ground, so there may already be two.
+    g.jumps = std.num.min(g.jumps + 1, 2)
     g.rising = true
     g.air = 0
     g.dash = 0

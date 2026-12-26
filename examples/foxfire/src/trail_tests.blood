@@ -81,6 +81,16 @@ test "presses inside one tick never add jumps before the fox is in the air" {
     assert Fox.restore(Fox.save(a.game)) is .Some(_)
 }
 
+test "jump and dash pressed together on the ground never add up to a third jump" {
+    let a = at(0)
+    a.game.tails = 5
+    for held in [12u32, 0, 12, 0, rend.buttons.ACTION] {
+        tick(mut a, held)
+        assert a.game.jumps <= 2
+        assert Fox.restore(Fox.save(a.game)) is .Some(_)
+    }
+}
+
 test "a press just before landing starts the next jump and keeps the chain" {
     let a = at(0)
     tick(mut a, rend.buttons.ACTION)
