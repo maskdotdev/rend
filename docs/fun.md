@@ -22,7 +22,7 @@ So a report from Rend names problems. It has no total. Fix the problem you under
 
 **4. Let the player get better.** In a preregistered study of 1,699 players, [curiosity predicted enjoyment best](https://people.csail.mit.edu/dkao/pdf/3613904.3642656.pdf) and was the only motive that predicted voluntary play (moderate). Give people something to figure out, then let them use it.
 
-**5. Give every choice a moment.** Slay the Spire's makers did not aim for equal cards. Each should be right some of the time. They cut slow, safe play hardest, because it was ["optimal but it's really really boring"](https://www.youtube.com/watch?v=7rqfbvnO_H0) (weak, but easy to test).
+**5. Give every choice a moment.** Slay the Spire's makers did not aim for equal cards. Each should be right some of the time. They cut slow, safe play hardest, because it was ["optimal but it's really really boring"](https://www.youtube.com/watch?v=7rqfbvnO_H0) (quoted from automatic captions. Weak, but easy to test).
 
 **6. Mark success, and stop there.** Feedback tied to success raised curiosity and competence in that same study. Simply making feedback bigger lowered competence. In [another with 3,018 players](https://doi.org/10.1016/j.entcom.2020.100359), both no effects and extreme effects did worse than medium ones (moderate).
 
