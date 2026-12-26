@@ -20,8 +20,9 @@ node tests/pixels/compare.mjs
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
-node tests/pixels/agent.mjs driftline foxfire
+node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
+node --test tests/shade/painter.mjs tests/pixels/sheets.mjs
 node tests/pixels/check.mjs
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs
@@ -30,6 +31,8 @@ node tests/pixels/quiver.mjs "$@"
 
 if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
+    node tests/shade/chromium.mjs
+    node tests/games/pictures.mjs
     node tests/pixels/packets.mjs
     node --test --test-timeout=120000 tests/pixels/updates.mjs
     node tests/pixels/updates-real.mjs --target web

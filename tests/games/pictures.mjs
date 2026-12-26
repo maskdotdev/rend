@@ -1,0 +1,57 @@
+// node tests/games/pictures.mjs [GAME...]
+// Compares the pictures that tools/shade draws with those of the players' own presenter in Chromium, for every game that
+// draws packets and for the Moth of docs/worlds.md. Needs Playwright in .rend/qa. What differs lands in .rend/qa/runs.
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { encodePng } from "../../tools/lib/png.mjs"
+import { playtest } from "../../tools/pixels/agent.mjs"
+import { artwork } from "../../tools/pixels/build.mjs"
+import { develop } from "../../tools/pixels/camera.mjs"
+import { catalog } from "../../tools/pixels/catalog.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
+import { pictures } from "../../tools/pixels/pictures.mjs"
+import { capture, spread } from "../../tools/pixels/sheet.mjs"
+import { moth, tidy } from "../pixels/moth.mjs"
+import { differ } from "../shade/webgl.mjs"
+
+// Chromium without a GPU rounds like tools/shade. What is left is one level here and there and a few pixels where a step
+// such as floor falls to the other side.
+const MEAN = 0.01, OFF = 0.0005, MOVED = 0.005, MOMENTS = 12
+
+const root = fileURLToPath(new URL("../../", import.meta.url)), chosen = process.argv.slice(2), light = moth()
+process.chdir(root)
+const games = [...catalog().filter(({ presentation }) => presentation), light], label = game => game === light ? "moth" : game.name
+for (const name of chosen) if (!games.some(game => label(game) === name)) throw Error(`Choose from ${games.map(label).join(", ")}`)
+mkdirSync(".rend/qa/runs", { recursive: true })
+const folder = mkdtempSync(join(root, ".rend/qa/runs/pictures-"))
+try {
+  for (const game of games) {
+    const name = label(game), { width, height, policies } = game
+    if (chosen.length && !chosen.includes(name)) continue
+    try { await artwork(game) } catch (error) {
+      console.log(`skip ${name.padEnd(10)} ${error.message.split("\n")[0]}`)
+      continue
+    }
+    const world = await machine(game, true), found = []
+    // Two agents see more of a game than one.
+    for (const policy of policies.slice(0, 2).keys()) {
+      const { bytes, inputs } = playtest(world, { seed: policy + 1, policy, limit: 7200 })
+      const { shots } = capture(world, world.codec.openTape(bytes), spread(inputs, MOMENTS), () => world.draw())
+      const frames = shots.map(({ pixels }) => pixels), { pictures: ours, drawnBy } = await develop(game, frames)
+      if (drawnBy) throw Error(`${name} was drawn by ${drawnBy}`)
+      await pictures(game, async present => {
+        for (const [i, frame] of frames.entries()) {
+          const theirs = await present(frame), by = differ(ours[i], theirs, width)
+          found.push(by)
+          if (by.mean <= MEAN && by.off <= OFF && by.moved <= MOVED) continue
+          process.exitCode = 1
+          console.log(`FAIL ${name} with ${policies[policy]} at ${shots[i].tick}: average ${by.mean.toFixed(4)}, ${(100 * by.off).toFixed(3)}% off by more than 1, ${(100 * by.moved).toFixed(3)}% one pixel over`)
+          for (const [side, data] of Object.entries({ terminal: ours[i], chromium: theirs })) writeFileSync(join(folder, `${name}-${shots[i].tick}-${side}.png`), encodePng({ width, height, data }))
+        }
+      })
+    }
+    const most = key => Math.max(...found.map(by => by[key]))
+    console.log(`${process.exitCode ? "    " : "ok  "} ${name.padEnd(10)} ${found.length} moments, largest ${most("most")}, average up to ${most("mean").toFixed(4)}, up to ${(100 * most("off")).toFixed(3)}% of pixels off by more than 1, up to ${(100 * most("moved")).toFixed(3)}% one pixel over`)
+  }
+} finally { tidy() }
