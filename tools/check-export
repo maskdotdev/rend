@@ -25,7 +25,7 @@ for project in engine examples/sunskip examples/wispwake; do
     BLOOD_NO_VERDICT_CACHE=1 ./rend blood test "$project" --format=compact
 done
 for game in sunskip wispwake; do
-    ./rend export "$game" --out "$out"
+    ./rend export "$game" --player cartridge --out "$out"
     ./rend export check "$game" --out "$out" --runs 100
     # The fault tests exercise the module extracted from this page, with no second build.
     python3 tools/export/measure.py web "$out/$game/v1/web/index.html" --with-wasm > "$out/page.json"
@@ -44,6 +44,6 @@ SUNSKIP_WASM="$out/sunskip.wasm" WISPWAKE_WASM="$out/wispwake.wasm" \
         tests/export-budget.mjs tests/light-art.mjs tests/export-light.mjs tests/light-proof.mjs tests/light-report.mjs
 
 if "$live"; then
-    for game in sunskip wispwake; do ./rend export "$game" --version 2 --out "$out"; done
+    for game in sunskip wispwake; do ./rend export "$game" --player cartridge --version 2 --out "$out"; done
     node tests/export-web.mjs --root "$out" "$@"
 fi

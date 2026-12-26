@@ -1,0 +1,141 @@
+// Portable session packages use the same Wasm entry points and art as the browser.
+// WAMR uses scalar code, and SDL decodes PNG. Neither limitation changes a game.
+import { createRequire } from "node:module"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { inflateSync } from "node:zlib"
+import { encodePng } from "../lib/png.mjs"
+import { header } from "../pixels/host.mjs"
+import { tapeHeader } from "../pixels/tape.mjs"
+import { artwork, prepared, wasm } from "../pixels/build.mjs"
+import { sha256 } from "./project.mjs"
+
+const canvasTools = () => createRequire(new URL("../art/package.json", import.meta.url))("@napi-rs/canvas")
+const limit = 16 << 20
+const special = {
+  Backquote: "GRAVE", BracketLeft: "LEFTBRACKET", BracketRight: "RIGHTBRACKET", Quote: "APOSTROPHE",
+  Enter: "RETURN", IntlBackslash: "NONUSBACKSLASH", IntlYen: "INTERNATIONAL3", IntlRo: "INTERNATIONAL1",
+  NumpadMultiply: "KP_MULTIPLY", NumpadDivide: "KP_DIVIDE", NumpadEnter: "KP_ENTER",
+  NumpadAdd: "KP_PLUS", NumpadSubtract: "KP_MINUS", NumpadDecimal: "KP_PERIOD", NumpadEqual: "KP_EQUALS",
+  NumLock: "NUMLOCKCLEAR",
+}
+function key(code) {
+  return "SDL_SCANCODE_" + (special[code] ?? code.replace(/^(Key|Digit|Arrow)/, "").replace(/^Numpad/, "KP_").toUpperCase())
+}
+
+function settings(project) {
+  const bindings = Object.entries(project.bindings).map(([code, mask]) => `[${key(code)}] = ${mask}u`)
+  // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
+  return header(project).replaceAll("#define REND_", "#define SESSION_")
+    .replace(/^#define SESSION_KEYS .+$/m, `#define SESSION_KEYS {${bindings.join(", ") || "0"}}`) +
+    `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
+}
+
+// Decode only the backdrop, once at packaging. Keep the original atlas bytes and
+// every word of the game's own art. The same conversion checks mixed releases.
+export async function portableArt(project, raw) {
+  if (!project.presentation || !raw) return raw
+  const tail = raw.length - 44, footer = Buffer.from(raw.subarray(tail))
+  if (tail < 0 || footer.toString("ascii", 0, 4) !== "RPA1") throw Error("Invalid packet artwork")
+  const at = [4, 12, 16, 20].reduce((n, i) => n + footer.readUInt32LE(i), 0)
+  const end = at + footer.readUInt32LE(24)
+  if (end > tail || tail - end > 3) throw Error("Truncated packet artwork")
+  if (at === end || raw[at] !== 82) return raw
+  if (end - at < 30 || (raw.readUInt16LE(at + 26) & 16383) > 4096 ||
+      (raw.readUInt16LE(at + 28) & 16383) > 4096) throw Error("Invalid portable backdrop")
+  const { createCanvas, loadImage } = canvasTools()
+  const image = await loadImage(raw.subarray(at, end))
+  const { width, height } = image
+  const canvas = createCanvas(width, height), context = canvas.getContext("2d")
+  context.drawImage(image, 0, 0)
+  const png = encodePng({ width, height, data: context.getImageData(0, 0, width, height).data })
+  footer.writeUInt32LE(png.length, 24)
+  const result = Buffer.concat([raw.subarray(0, at), png, Buffer.alloc(-(at + png.length) & 3), footer])
+  if (result.length > limit) throw Error("Portable artwork exceeds 16 MiB")
+  return result
+}
+
+// Reuse a game's PNG entries in its Mac icon. The other packagers take
+// one opaque 1024-pixel square, including for a game with no separate icon.
+function largestPng(icns) {
+  if (icns.toString("ascii", 0, 4) !== "icns" || icns.readUInt32BE(4) !== icns.length) return
+  let best = 0, png
+  for (let offset = 8; offset + 8 <= icns.length;) {
+    const size = icns.readUInt32BE(offset + 4)
+    if (size < 8 || offset + size > icns.length) break
+    const entry = icns.subarray(offset + 8, offset + size)
+    if (entry.length > 24 && entry.readUInt32BE(0) === 0x89504e47) {
+      const width = entry.readUInt32BE(16)
+      if (width > best && width <= 1024 && width === entry.readUInt32BE(20)) {
+        best = width
+        png = entry
+      }
+    }
+    offset += size
+  }
+  return png
+}
+
+async function icon(project, out) {
+  const file = join(project.home, "assets/icon.png")
+  if (existsSync(file)) return copyFileSync(file, out)
+  const size = 1024, data = Buffer.alloc(size * size * 3)
+  if (project.icon) {
+    const path = (await prepared(project))?.icon ?? join(project.home, "assets/icon.icns")
+    const png = largestPng(readFileSync(path))
+    if (png) {
+      const { createCanvas, loadImage } = canvasTools()
+      const context = createCanvas(size, size).getContext("2d")
+      context.fillStyle = "#19182e"
+      context.fillRect(0, 0, size, size)
+      context.imageSmoothingEnabled = false
+      context.drawImage(await loadImage(png), 0, 0, size, size)
+      const rgba = context.getImageData(0, 0, size, size).data
+      for (let i = 0; i < data.length; i++) data[i] = rgba[i + Math.floor(i / 3)]
+      return writeFileSync(out, encodePng({ width: size, height: size, data, channels: 3 }))
+    }
+  }
+  const glyph = ["11110", "10001", "10001", "11110", "10100", "10010", "10001"]
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const ink = glyph[Math.floor((y - 176) / 96)]?.[Math.floor((x - 272) / 96)] === "1"
+    const at = (y * size + x) * 3
+    data[at] = ink ? 255 : 25
+    data[at + 1] = ink ? 188 : 24
+    data[at + 2] = ink ? 81 : 46
+  }
+  writeFileSync(out, encodePng({ width: size, height: size, data, channels: 3 }))
+}
+
+export async function portable(project, platform, version, temp, run, native) {
+  const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
+  mkdirSync(game, { recursive: true })
+  const code = readFileSync(await wasm(project, false, true))
+  const packed = await artwork(project)
+  const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
+  writeFileSync(join(game, "game.wasm"), code)
+  if (art) writeFileSync(join(game, "game.bin"), art)
+  writeFileSync(join(bundle, "cartridge.h"), settings(project))
+  writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
+  writeFileSync(join(bundle, "session.cmake"), [
+    "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
+    `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
+    `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",
+  ].join("\n"))
+  if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
+  native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
+  const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp }, run)
+  if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
+  return sizes
+}
+
+export function inspectPortable(project, { target, arch, artifact, sha256: expected }, run) {
+  const job = { target, artifact, player: [arch, project.title, "session"], sha256: expected, wasm: true }
+  const { error, wasm, art, ...sizes } = JSON.parse(run("python3", ["tools/export/measure.py", "--batch"],
+    { input: JSON.stringify([job]), maxBuffer: 40 << 20 }))
+  if (error) throw Error(`${artifact}: ${error}`)
+  if (expected && sizes.sha256 !== expected) throw Error(`Download changed after export at ${artifact}`)
+  const module = Buffer.from(wasm, "base64"), raw = art && Buffer.from(art, "base64")
+  if (!!raw !== !!(project.art || project.presentation) || sizes.files[0].sha256 !== sha256(module) ||
+      (raw && (raw.length % 4 || sizes.files[1].sha256 !== sha256(raw)))) throw Error("Invalid session content")
+  return { sizes, module, art: raw }
+}

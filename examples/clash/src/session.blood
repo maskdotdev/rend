@@ -1,0 +1,42 @@
+namespace clash
+
+impl rend.checkpoint.Cartridge for Duel {
+    fn respond(input: [u32], mut output: [u32], draw: bool) -> u32 {
+        play(input, mut output, draw)
+    }
+}
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != 34 || profile > 5 { return 0 }
+    for word in mut s { word = 0 }
+    s[33] = profile
+    rend.checkpoint.apply<Duel>(rend.checkpoint.Command {}, mut s)
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    let op: u32 = if keys == 1 && s[32] == 0 { 10 } else { 0 }
+    s[32] = keys
+    if rend.checkpoint.apply<Duel>(rend.checkpoint.Command { ticks: 1, op }, mut s) != 1 { return 0 }
+    if s[3] != 0 { s[33] = std.num.max(s[2], s[33]) }
+    1
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut packets: [u32]) -> u32 {
+    rend.checkpoint.draw<Duel>(s, mut packets)
+}
+
+pub fn profile(s: [u32]) -> u32 { s[33] }
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if s[3] != 1 || (s[1] + 1) % BEAT == CONTACT { 1 } else { 0 }
+}
+
+pub fn outcome(s: [u32]) -> u32 { if s[3] != 2 { 0 } else if s[2] == 5 { 1 } else { 2 } }
+pub fn spectator(s: [u32]) -> u32 { if outcome(s) != 0 { rend.pixels.AGAIN } else { agent(s, 0) } }
+
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    if version != 1 || fields.len() != 2 { return 0 }
+    fields[0] = s[2]
+    fields[1] = s[33]
+    2
+}

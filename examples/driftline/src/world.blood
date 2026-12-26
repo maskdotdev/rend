@@ -17,7 +17,7 @@ pub struct World {
 
 priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
 
-fn World.of(a: cabinet.Round<Car>) -> World {
+priv fn world(a: cabinet.Round<Car>) -> World {
     let g = a.game
     World {
         tick: a.tick, seed: a.seed, setting: a.setting,
@@ -31,7 +31,7 @@ fn World.of(a: cabinet.Round<Car>) -> World {
 }
 
 /// The run as the rules see it, before its next tick.
-fn World.round(w: World) -> cabinet.Round<Car> {
+priv fn round(w: World) -> cabinet.Round<Car> {
     let game = Car {
         x: w.x, vx: w.vx, speed: w.speed, carry: w.carry, slide: w.slide, skid: w.skid, left: w.left == 1,
         next: w.next, draft: w.draft, pot: w.pot, chain: w.chain, fuse: w.fuse, held: w.held,
@@ -44,21 +44,33 @@ fn World.round(w: World) -> cabinet.Round<Car> {
     }
 }
 
+priv fn pad_button(x: u32, y: u32) -> u32 {
+    // Match the website's two-thumb pad along the bottom. A touch on the road
+    // still steers, so a player can hold a turn and use a second finger below.
+    if y >= 360 {
+        if x < 240 { return LEFT }
+        if x < 480 { return RIGHT }
+        if x < 720 { return DRIFT }
+        return BOOST
+    }
+    if x < 480 { LEFT } else { RIGHT }
+}
+
 impl rend.play.Game for World {
     fn reset(mut w: Self, seed: u32, profile: u32) {
-        w = World.of(cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(profile) })
+        w = world(cabinet.Round { game: Car.start(seed), seed, setting: cabinet.setting(profile) })
     }
     fn step(mut w: Self, input: rend.play.Input) {
         if w.outcome != 0 { return }
-        let a = w.round()
+        let a = round(w)
         cabinet.step(mut a, input.keys)
-        w = World.of(a)
+        w = world(a)
     }
-    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { landscape(w.round(), mut c) }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { landscape(round(w), mut c) }
     fn keep(from: Self, mut to: Self) { to = from }
     fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
-        let a = w.round()
+        let a = round(w)
         match policy {
             1 => dodger(a),
             2 => cabinet.choose(mut a),
@@ -74,6 +86,7 @@ impl rend.play.Game for World {
         8
     }
     fn events(w: Self) -> rend.Events { rend.Events { low: w.events[0], high: w.events[1] } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 { pad_button(x, y) }
     fn describe(w: Self) -> Option<rend.pixels.Scene> {
         let over = w.outcome != 0
         .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })

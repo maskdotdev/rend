@@ -36,7 +36,7 @@ function checkHunt({ native, web }, phase) {
 export async function playDuo({ api, cli, page, until, here, edit, refresh, measure, keep, evidence }, resets = 0) {
   const report = { screenshots: {}, cases: {}, counts: {} }
   const atlas = here('.rend/fractara/assets/atlas.png')
-  const live = (...args) => cli('live', ...args)
+  const live = (...args) => cli('live', 'fractara', '--duo', ...args)
   const touches = async (x, y) => {
     await api('down', { target: 'native', x, y })
     await api('up', { target: 'native', x, y })

@@ -1,4 +1,4 @@
-// Runs `./rend dev GAME`. Builds a pixels game for a window, a browser or both, watches its source and
+// Runs `./rend dev GAME`. Builds a game for a window, a browser or both, watches its source and
 // hands each good revision to the running players. The players decide whether their session can continue.
 // Browsers get revisions over loopback, the Mac app gets them from a private folder.
 import { execFileSync, spawn } from "node:child_process"
@@ -12,26 +12,29 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
-import { needPlayer, readProject } from "../export/project.mjs"
-import { watchSources } from "./sources.mjs"
+import { needPlayer, readGame } from "../export/project.mjs"
+import { sources, watchSources } from "./sources.mjs"
 import { changed } from "../../platform/web/pixel-preview.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const hook = join(root, "platform/web/pixel-preview.mjs")
 const usage = `Usage: ./rend dev GAME [options]
 
-Play a pixels game while you edit it. Rules and art reload in place and the session continues.
+Play a game while you edit it. Rules and art reload in place and the session continues.
 A build that fails, or cannot continue the session, leaves the running game alone. Ctrl-C stops.
 
   --target NAME   web, macos or both (both on Apple silicon, otherwise web). Typed worlds need web
   --seed N        start from this seed (default: random). The player's save is never used
   --port N        port on 127.0.0.1 (default: any free port)
   --no-open       print the address without opening a browser
+  --paused        start at tick zero for ./rend live GAME step, verify or branch
+  --server        start this game's development server, when supplied
+  --duo           request both seats from the game's server. Implies --server
   -h, --help      show this help
 `
 
 const POLICY = ["default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
-  "style-src 'unsafe-inline'", "img-src data: blob:", "connect-src 'self'", "base-uri 'none'", "form-action 'none'",
+  "style-src 'unsafe-inline'", "img-src data: blob:", "connect-src 'self' blob:", "base-uri 'none'", "form-action 'none'",
   "frame-ancestors 'none'"].join("; ")
 
 function artwork(file) {
@@ -54,7 +57,7 @@ function print(target, revision, error) {
 
 // Tests may supply their own project reader, sources and builders.
 export async function preview(name, { target = "both", seed = randomInt(2 ** 32), port = 0, open = true,
-  tools, report = print, ended = () => {} } = {}) {
+  tools, report = print, ended = () => {}, paused = false, control = false } = {}) {
   tools ??= { ...await import("./build.mjs"), ...await import("../export/project.mjs") }
   if (!["web", "macos", "native", "both"].includes(target)) throw Error("--target is web, macos or both.")
   const web = target === "web" || target === "both", native = target !== "web"
@@ -64,17 +67,16 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   // Watch the same folders that the compiler reads. Update this set even if the new code
   // fails to compile, so fixing a newly added dependency also triggers a build.
-  const watcher = watchSources(rebuild, tools.sources)
+  const watcher = watchSources(rebuild, tools.sources ?? sources)
 
   async function build() {
-    const project = tools.readProject(name)
+    const project = (tools.readGame ?? tools.readProject)(name)
     needPlayer(project, target)
     const typed = project.renderer === "draw"
-    if (project.renderer !== "pixels" && !typed) throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
     watcher.follow(project)
-    const wasm = web ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
+    const wasm = web || control ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
     const archive = native ? join(await tools.library(project), "game.a") : null
-    const art = project.art ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
+    const art = project.art || project.presentation ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
     if (typed) {
       // A page can follow the rules, the shaders and the pictures. Its sounds are part of the player.
       const { words, layout } = await tools.world(project), { table, recordings = {} } = project.sounds ?? {}
@@ -92,7 +94,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     return { project, wasm, archive, art, revision: hash.digest("hex").slice(0, 12) }
   }
 
-  let current, page, app, stopping, server, url, home, poll, running
+  let current, page, app, stopping, server, url, home, poll, running, operator
 
   // The page is packed only when a browser asks for it. While the source is broken, a refresh
   // gets the last page that worked.
@@ -122,6 +124,13 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       return send("text/plain", "Origin refused.", 403)
     }
     const { pathname, searchParams } = new URL(req.url, url)
+    if (operator && req.method === "POST" && pathname === "/answer") {
+      if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
+      const limit = current.project.width * current.project.height * 6 + (3 << 20)
+      let body = ""
+      for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
+      return send("text/plain", "", operator.accept(searchParams.get("tab"), JSON.parse(body)) ? 200 : 409)
+    }
     if (req.method === "POST" && pathname === "/receipt") {
       if (req.headers["content-type"] !== "application/json") return send("text/plain", "Expected JSON.", 415)
       let body = ""
@@ -136,13 +145,16 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       // A seeded player is disposable. Never serve one that could open a real profile.
       const requested = searchParams.get("seed")
       if (!/^\d+$/.test(requested ?? "") || Number(requested) > 0xffffffff) {
-        return res.writeHead(302, { Location: "/?seed=" + seed }).end()
+        return res.writeHead(302, { Location: "/?seed=" + seed + (paused ? "&paused=1" : "") }).end()
       }
       return send("text/html; charset=utf-8", await document())
     }
     if (pathname === "/pixel-preview.mjs") return send("text/javascript", readFileSync(hook))
     const { project, revision, wasm, art } = current
-    if (pathname === "/preview") return send("application/json", JSON.stringify({ project, revision }))
+    if (pathname === "/preview") {
+      const command = operator?.command(searchParams.get("tab"))
+      return send("application/json", JSON.stringify({ project, revision, command }))
+    }
     if (pathname === `/${revision}.wasm`) return send("application/wasm", wasm)
     if (pathname === `/${revision}.art`) return send("application/octet-stream", art)
     send("text/plain", "Not found.", 404)
@@ -175,6 +187,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     return stopping ??= (async () => {
       watcher.close()
       clearInterval(poll)
+      operator?.close()
       if (app && app.exitCode === null && app.signalCode === null) {
         const exited = once(app, "exit")
         app.kill()
@@ -195,7 +208,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   let building = false, edited = false
   async function rebuild() {
     edited = true
-    if (building || !running) return
+    if (building || !running || operator?.pinned()) return
     building = true
     while (edited && !stopping) {
       await sleep(50) // an editor may write several files
@@ -203,7 +216,10 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       edited = false
       try {
         const next = await build()
-        if (next.revision === current.revision || stopping) continue
+        if (next.revision === current.revision || stopping || edited) continue
+        // Preserve the original recording while exploring a branch. A save
+        // during an active command is picked up when the last client returns.
+        if (operator?.pinned()) { edited = true; break }
         if (native && app) deliver(next)
         current = next
       } catch (error) {
@@ -236,7 +252,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       home = mkdtempSync(join(parent, "preview-")) // readable by this user only
       poll = setInterval(receive, 200)
       app = spawn(join(folder, readdirSync(folder)[0]), ["--seed", String(seed)],
-        { env: { ...process.env, REND_PREVIEW: home }, stdio: ["ignore", 2, 2] })
+        { env: { ...process.env, REND_PREVIEW: home, REND_REVISION: revision, REND_PAUSED: paused ? "1" : "0" }, stdio: ["ignore", 2, 2] })
       app.once("error", error => { report("native", revision, error.message); app = null })
       app.once("exit", (code, signal) => {
         if (stopping) return
@@ -245,23 +261,31 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
         if (!web) close()
       })
     }
+    if (control) operator = (await import("./live.mjs")).controls({
+      name, home, web, current: () => current, nativeOpen: () => !!app,
+      idle() { if (edited && !stopping) rebuild() },
+    })
   } catch (error) {
     await close()
     throw error
   }
   running = true
   if (edited) rebuild()
-  const address = url && `${url}/?seed=${seed}`
+  const address = url && `${url}/?seed=${seed}${paused ? "&paused=1" : ""}`
   if (address && open) {
     spawn(process.platform === "darwin" ? "open" : "xdg-open", [address], { stdio: "ignore" }).on("error", () => {})
   }
-  return { url: address, seed, home, pid: app?.pid, close, revision: () => current.revision }
+  return { url: address, seed, home, pid: app?.pid, close, recordedReplies: current.project.recordedReplies,
+    revision: () => current.revision }
 }
 
 async function main(args) {
+  if (args.includes("--server") || args.includes("--duo")) {
+    return (await import("./server.mjs")).dispatch("start", args)
+  }
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
     target: { type: "string" }, seed: { type: "string" }, port: { type: "string" },
-    "no-open": { type: "boolean" }, help: { type: "boolean", short: "h" },
+    "no-open": { type: "boolean" }, paused: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game under examples/. See ./rend dev GAME --help.")
@@ -271,13 +295,16 @@ async function main(args) {
     return Number(o[name])
   }
   process.chdir(root)
-  const project = readProject(positionals[0]), silicon = process.platform === "darwin" && process.arch === "arm64"
+  const project = readGame(positionals[0]), silicon = process.platform === "darwin" && process.arch === "arm64"
   const target = o.target ?? (project.renderer !== "draw" && silicon ? "both" : "web")
   needPlayer(project, target)
   const session = await preview(positionals[0], { target, seed: number("seed", 2 ** 32 - 1),
-    port: number("port", 65535), open: !o["no-open"], ended: () => process.exit() })
+    port: number("port", 65535), open: !o["no-open"], control: true, paused: o.paused, ended: () => process.exit() })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, session.close)
-  console.log(`${positionals[0]} ${session.revision()} seed ${session.seed}${session.url ? "\n" + session.url : ""}`)
+  if (session.recordedReplies) {
+    console.log("Offline practice uses recorded replies. Start with --server for a live world.")
+  }
+  console.log(`${positionals[0]} ${session.revision()} seed ${session.seed} pid ${process.pid}${session.url ? "\n" + session.url : ""}`)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

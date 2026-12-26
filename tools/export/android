@@ -150,7 +150,12 @@ printf '<resources><string name="title">%s</string></resources>\n' "$REND_TITLE"
 # An adaptive icon is 108 dp wide, which is 432 pixels at the highest density.
 java -Djava.awt.headless=true "$app/Icon.java" "$REND_BUNDLE/icon.png" "$stage/res/drawable-xxxhdpi/art.png" 432 >&2
 "$tools/aapt2" compile --dir "$stage/res" -o "$stage/res.zip" >&2
-"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$app/AndroidManifest.xml" \
+manifest=$app/AndroidManifest.xml
+if [ "${REND_PORTRAIT:-OFF}" = ON ]; then
+    sed 's/sensorLandscape/sensorPortrait/' "$manifest" > "$stage/AndroidManifest.xml"
+    manifest=$stage/AndroidManifest.xml
+fi
+"$tools/aapt2" link -o "$stage/unaligned.apk" -I "$android_jar" --manifest "$manifest" \
     -A "$stage/assets" --rename-manifest-package "$REND_ID" \
     --version-code "$REND_VERSION" --version-name "1.0.$REND_VERSION" \
     --min-sdk-version "$min_api" --target-sdk-version "$target_api" "$stage/res.zip" >&2

@@ -11,7 +11,7 @@ esac
 ./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
-./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/quiver examples/riftfall tools/siege/bridge tools/siege/lab tools/cli platform/guest platform/native platform/raster platform/metal benchmarks/micro benchmarks/scene
+./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/legions examples/grand_siege examples/clash examples/cabinet examples/driftline examples/foxfire examples/quiver examples/riftfall tools/siege/bridge tools/siege/lab tools/cli platform/guest platform/native platform/raster platform/metal benchmarks/micro benchmarks/scene
 # Campaigns simulate thousands of ticks with 1,000 fighters. Run them once
 # with allocation guards, either here or in the full release suite below.
 ./rend blood test --skip-tag campaign --format=compact
@@ -21,6 +21,7 @@ fi
 cli=$(./rend build)
 "$cli" test
 "$cli" bench
+./tools/check-games "$@"
 if [ "${1:-}" = --full ]; then
     # Blood requires a VM for generated tapes. Everything else also runs
     # in an optimized build with allocation guards.

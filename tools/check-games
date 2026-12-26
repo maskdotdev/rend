@@ -1,0 +1,23 @@
+#!/bin/sh
+# Any playable example must participate in the same session checks.
+set -eu
+CDPATH='' cd -- "$(dirname -- "$0")/.."
+if [ "$#" -eq 2 ] && [ "$1" = --packages ]; then
+    exec node tests/games/portable.mjs "$@"
+fi
+full=false
+live=false
+for option do
+    case $option in
+        --full) full=true ;;
+        --live) live=true ;;
+        *) echo "Usage: ./tools/check-games [--full] [--live] | --packages TARGETS" >&2; exit 2 ;;
+    esac
+done
+node tests/games/contract.mjs "$@"
+if "$full"; then node tests/games/switch.mjs "$@"; fi
+if "$live"; then
+    node tests/games/background.mjs
+    node tests/games/live.mjs
+    node tests/games/portable.mjs
+fi

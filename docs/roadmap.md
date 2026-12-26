@@ -6,6 +6,8 @@
 
 The stages below depend on evidence. Several can overlap. Estimates should follow measurements of the first working session, the toolchain, and the target devices.
 
+The [shared game session](games.md) now covers the playable catalog. The named milestones below keep their original reproduction commands and evidence. Use `./tools/check-games --full` to exercise current projects and the same unregistered game with each renderer.
+
 ## First assignments
 
 One integration owner publishes a tiny shared fixture first. Give every contributor the same two overlapping targets, two viewport sizes, an obstruction, six input events, and an independently written table of expected requests. Freeze the file format for that experiment. Give each agent its own working directory, build outputs, world, and port allocation. Keep one writer per shared interface revision.

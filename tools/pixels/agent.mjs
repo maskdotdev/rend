@@ -1,4 +1,4 @@
-// Plays, verifies and branches runs of any pixel game. Every result comes from public
+// Plays, verifies and branches runs of any game. Every result comes from public
 // inputs and the measurements the game names in its project.
 import { playTrials } from "./worker.mjs"
 
@@ -26,6 +26,21 @@ function record(world, { seed, profile, version }, next) {
   return { seed, inputs: tape.length, ...observe(world), bytes: tape.encode(world.s) }
 }
 
+// Manual play uses the same normalized input, run limit and tape codec as an agent.
+// A script may intentionally play past an outcome (for instance to start another round).
+export function scripted(world, seed, steps) {
+  let index = 0, until = 0, input
+  return record(world, { seed, profile: 0 }, tick => {
+    if (tick === until) {
+      if (index === steps.length) return
+      const step = steps[index++]
+      input = step.input
+      until += step.ticks
+    }
+    return input
+  })
+}
+
 export function playtest(world, { seed = 1, policy = 0, limit = defaultTicks } = {}) {
   whole("The tick limit", limit, 1, maxTicks)
   return record(world, { seed, profile: world.startProfile(policy) }, tick =>
@@ -37,30 +52,40 @@ export function playtest(world, { seed = 1, policy = 0, limit = defaultTicks } =
 // without `at`. Anything it takes from an earlier moment is unverified until this returns.
 export function replay(world, tape, at, see) {
   if (at !== undefined) whole("The input index", at, 0, tape.length - 1)
-  world.reset(tape.seed, tape.profile, tape.version)
   let moment
-  for (let tick = 0; tick < tape.length; tick++) {
-    const input = tape.at(tick)
-    if (tick === at) {
-      moment = { tick, input, ...observe(world) }
-      see?.()
-    }
-    world.tick(...input)
-  }
+  verifyTape(world, tape, at, (tick, input) => {
+    moment = { tick, input, ...observe(world) }
+    see?.()
+  })
   const end = observe(world)
-  if (end.hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
   if (at === undefined) see?.()
   return { seed: tape.seed, inputs: tape.length, ...end, ...(moment && { at: moment }) }
 }
 
+// Live clients verify against the exact module that was built for their
+// revision. The ordinary player module does not need agent or metric exports.
+export function verifyTape(world, tape, at, before) {
+  world.reset(tape.seed, tape.profile, tape.version)
+  for (let tick = 0; tick < tape.length; tick++) {
+    const input = tape.at(tick)
+    if (tick === at) before(tick, input)
+    world.tick(...input, false)
+  }
+  const hash = world.codec.worldHash(world.s)
+  if (hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")
+  return hash
+}
+
 // Verifies the recording, repeats its exact inputs before `at`, replaces that one input
 // and lets the policy finish. The branch keeps the seed, profile and rules it came from.
-export function fork(world, parent, { at, input, policy = 0, limit = Math.min(at + defaultTicks, maxTicks) }) {
+export function fork(world, parent, { at, input, policy = 0, recorded = false,
+  limit = recorded ? parent.length : Math.min(at + defaultTicks, maxTicks) }) {
   const original = replay(world, parent, at)
-  whole("The tick limit", limit, at + 1, maxTicks)
+  whole("The tick limit", limit, at + 1, recorded ? parent.length : maxTicks)
   const branch = record(world, parent, tick => {
     if (tick < at) return parent.at(tick)
     // Opening the branch cleared the bot's notes and a recorded input never touches them.
+    if (tick > at && recorded) return tick < limit && parent.at(tick)
     if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
     if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
     return input

@@ -18,8 +18,8 @@ test "a typed run and a website run stay equal under the same buttons" {
             let keys = if seed % 2 == 0 { World.agent(w, 1, mut notes) } else { rend.roll(seed, tick / 9) & 12 }
             World.step(mut w, rend.play.Input { keys })
             cabinet.step(mut a, keys)
-            assert w.round().game == a.game
-            assert w == World.of(a)
+            assert round(w).game == a.game
+            assert w == world(a)
             a.events = rend.Events {} // the website starts every call without any
         }
         assert w.tick > 200

@@ -57,7 +57,7 @@ pub fn World.step(mut w: World, e: Event, rule: Rule) -> Step {
     w.tick = e.tick
     match e.kind {
         .Tick => Step {},
-        .Present => observe(w.ui.present(e.frame, LAYERS[0..visible_layers(e.modal)])),
+        .Present => interaction(w.ui.present(e.frame, LAYERS[0..visible_layers(e.modal)])),
         .Drop => Step { reason: .Dropped },
         .Down => w.input(.Press { at: e.contact() }, rule),
         .Up => w.input(.Release { at: e.contact() }, rule),
@@ -71,7 +71,7 @@ pub fn World.step(mut w: World, e: Event, rule: Rule) -> Step {
 }
 
 priv fn World.input(mut w: World, input: rend.Input, rule: Rule) -> Step {
-    let seen = observe(w.ui.step(input))
+    let seen = interaction(w.ui.step(input))
     if seen.activated == 0 { return seen }
     if !w.connected { return Step { status: .Offline, ..seen } }
     if w.pending != 0 { return Step { status: .Pending, ..seen } }
@@ -85,7 +85,7 @@ priv fn Rule.target(rule: Rule, activated: u32) -> u32 {
     if rule is .Faulty && activated == B { A } else { activated }
 }
 
-priv fn observe(o: rend.Outcome) -> Step {
+priv fn interaction(o: rend.Outcome) -> Step {
     Step { reason: o.reason, hit: o.hit, activated: o.activated }
 }
 

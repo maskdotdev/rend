@@ -2,7 +2,7 @@
   "id": "org.rend.quiver",
   "title": "Quiver",
   "display": "Quiver",
-  "description": "Three moving rings and five arrows. Hold Space to draw, release to shoot.",
+  "description": "Three moving rings and five arrows. Hold Space or touch to draw, release to shoot.",
   "renderer": "pixels",
   "width": 320,
   "height": 180,
@@ -12,6 +12,8 @@
     "Space": 8
   },
   "waits": "Nothing hurries the archer. The run goes on with each shot.",
+  "controls": { "primary": 8 },
+  "pad": true,
   "policies": [
     "snap",
     "lead"

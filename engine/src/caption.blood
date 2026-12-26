@@ -1,0 +1,23 @@
+namespace rend.pixels
+
+// A to Z in 3 by 5 pixels, from the top left bit down.
+priv const FONT: [u32; 26] = [
+    0x2bed, 0x6bae, 0x3923, 0x6b6e, 0x79a7, 0x79a4, 0x396b, 0x5bed, 0x7497, 0x126a, 0x5bad, 0x4927, 0x5fed,
+    0x6b6d, 0x2b6a, 0x6ba4, 0x2b7b, 0x6bad, 0x388e, 0x7492, 0x5b6f, 0x5b6a, 0x5bfd, 0x5aad, 0x5a92, 0x72a7
+]
+
+/// Uppercase ASCII, centred at the given x. Other characters occupy a blank cell.
+pub fn caption(mut p: [u32], pitch: u32, value: str, centre: i32, y: i32, size: i32, color: u32) {
+    if size <= 0 || size > 256 || value.len() > 4096 || centre < -32768 || centre > 32768 || y < -32768 || y > 32768 { return }
+    let left = centre - (value.len().to_i32() * 4 - 1) * size / 2
+    for i in 0..value.len() {
+        let letter = value.byte(i).to_u32()
+        if letter < 65 || letter > 90 { continue }
+        let bits = FONT[(letter - 65).to_u64()]
+        for cell in 0..15i32 {
+            if (bits >> (14 - cell).to_u32()) & 1 == 0 { continue }
+            let x = left + (i.to_i32() * 4 + cell % 3) * size
+            rend.rect(mut p, pitch, x, y + cell / 3 * size, size, size, rend.pixels.color(color), 255)
+        }
+    }
+}

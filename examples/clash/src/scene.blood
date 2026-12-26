@@ -64,7 +64,7 @@ priv fn guide(mut c: rend.Canvas, d: Duel) {
     }
 }
 
-fn paint(d: Duel, mut output: [u32]) -> u32 {
+fn paint_scene(d: Duel, mut output: [u32]) -> u32 {
     let c = rend.Canvas.open()
     c.backdrop(rend.Area { x: 0, y: 0, w: 960, h: 540 }, 0xffffffff)
     let t = d.tick.to_i32()

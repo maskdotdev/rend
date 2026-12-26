@@ -240,7 +240,7 @@ async function playSolo({ api, cli, page, until, here, edit, measure, keep }) {
   console.log('Withheld', withheld, 'server inputs. Fresh world confirmed reconnect with no kill or drop.')
 
   // One command should be enough for a new agent, even after all the edits and hunts above.
-  const session = await cli('live', 'play', 'T', 'B', 'A', 'P', 'C', 'I', '--fresh', '--save')
+  const session = await cli('live', 'fractara', '--server', 'play', 'T', 'B', 'A', 'P', 'C', 'I', '--fresh', '--save')
   assert.deepEqual(session.targets, ['native', 'web'])
   const hunts = {}
   for (const c of session.encounters) {

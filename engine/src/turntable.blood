@@ -55,7 +55,7 @@ pub fn turn_pixels(tenths: i32, size: i32) -> i32 {
 }
 
 /// Draws the pose standing at (x, y). The game's fragment shader must mirror a sprite whose
-/// `extra` is 1000, as examples/cabinet/base.frag does.
+/// `extra` is 1000, as engine/shaders/draw.frag does.
 pub fn Canvas.turned(mut c: Canvas, turns: [Turn], pose: Pose, x: i32, y: i32, size: i32, color: u32, flash: u32 = 0) {
     if pose.high >= turns.len() { return }
     let t = turns[pose.nearest()]

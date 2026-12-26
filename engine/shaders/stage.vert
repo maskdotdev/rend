@@ -1,8 +1,11 @@
 // Rend stage, vertex half. Each host prepends its own language header.
 //
 // One instance is one twelve-word draw packet, expanded to a 4-vertex strip.
-// Everything stays in the 960 x 540 logical stage, top left origin, y down,
-// until the last line.
+// Coordinates stay in logical stage pixels, top left origin, y down.
+// The standalone stage is 960 x 540. A session can supply another size.
+#ifdef REND_SIZED_STAGE
+uniform vec2 uStage;
+#endif
 
 in uvec4 aRect;   // kind, x + 4096, y + 4096, width
 in uvec4 aSource; // height, atlas x, atlas y, atlas width
@@ -32,5 +35,10 @@ void main() {
     vEffect = vec2(aStyle.zw) / 1000.0;
 
     vec2 stage = vec2(ivec2(aRect.yz) - 4096) + corner * size;
+#ifdef REND_SIZED_STAGE
+    vec2 at = stage / uStage;
+    gl_Position = vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+#else
     gl_Position = vec4(stage.x / 480.0 - 1.0, 1.0 - stage.y / 270.0, 0.0, 1.0);
+#endif
 }

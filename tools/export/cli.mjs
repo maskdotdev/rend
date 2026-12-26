@@ -1,6 +1,6 @@
 // ./rend export. Build Blood once and pass the same files to each platform packager.
 import { spawnSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -8,7 +8,7 @@ import { parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, needPlayer, readProject, sha256 } from "./project.mjs"
+import { buildGame, needPlayer, readGame, readProject, sha256 } from "./project.mjs"
 import { inspect, packageKey, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -26,11 +26,12 @@ Create standalone, offline games. The default is a single playable web page.
   --target NAME     web, macos, linux, windows, android, ios-simulator or ios
   --targets LIST    export several, separated by commas
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
-  --player KIND     sdl (default), blood, both (sdl and blood) or light, for macOS
+  --player KIND     session by default, portable to force SDL on Mac
+                    cartridge for compact games, also sdl, blood, both or light
   --version N       positive build number, default 1
   --out DIR         output root, default .rend/exports
   --runs N          with check, replay every packaged sample game N times,
-                    or play N seeds of a game that draws its own pixels
+                    or play N seeds of a session export
   --json            report the artifact paths, sizes and file hashes
   --verbose         show compiler and packaging output
 
@@ -38,7 +39,7 @@ Build Linux on Linux (cross builds use a GNU toolchain) and Apple apps on macOS.
 The Blood and light players need an Apple silicon Mac and a one-button sprite game.
 Light draws on a 320×180 grid and checks memory.json before packaging.
 Run ./tools/check-light --live to measure Sunskip in a real window.
-Games that draw their own pixels build for web and Apple silicon Macs, each under 1 MB.
+Session players include input recording, the game’s controls, saves and its playable demos.
 Games with a typed world build for web.
 Android uses a local test key.
 The iOS device app must be signed and provisioned before installation. No upload.`
@@ -64,9 +65,9 @@ function target(name, requested) {
 
 /** Replaces the SDL player for macOS, or adds the Blood one beside it. Every other target is always SDL or web. */
 function withPlayers(targets, choice) {
-  if (choice === undefined) return targets
+  if (choice === undefined || ["session", "portable", "cartridge"].includes(choice)) return targets
   if (!["sdl", "blood", "both", "light"].includes(choice)) {
-    throw Error("--player accepts sdl, blood or both, or light on its own")
+    throw Error("--player accepts sdl, blood or both, or light for compact cartridges, cartridge, portable or session")
   }
   if (choice === "sdl") {
     if (targets.every(t => t.name === "web")) throw Error("--player sdl needs a native target, such as --target macos")
@@ -134,6 +135,7 @@ function native(game, { name, key, arch, player = "sdl" }, version, stage, artif
   mkdirSync(build, { recursive: true })
   const env = {
     REND_ID: game.id, REND_TITLE: game.title, REND_ARCH: arch, REND_TARGET: name, REND_PLAYER_KIND: player,
+    REND_PORTRAIT: game.height > game.width ? "ON" : "OFF",
     REND_VERSION: String(version), REND_SPRITES: game.sprites ? "ON" : "OFF",
     REND_BUNDLE: game.bundle, REND_BUILD: build, REND_OUT: out,
     REND_JOBS: String(Math.min(8, availableParallelism())),
@@ -165,6 +167,10 @@ function make(game, platform, version, temp) {
 async function pack(game, platform, { out, version }, make) {
   const { name, arch, player, key } = platform
   const release = join(out, game.name, "v" + version)
+  const existing = releaseKind(game, { out, version })
+  if (existing && existing !== (typeof game.controls === "object" ? "session" : "cartridge")) {
+    throw Error("A session export and a legacy cartridge need separate versions or output directories")
+  }
   const folder = join(release, key)
   const filename = name === "web" ? "index.html" : game.title + (name === "android" ? ".apk" : ".zip")
   const artifact = join(folder, filename)
@@ -211,12 +217,30 @@ async function report(project, opts, gameFor, make) {
       if (result.memory) {
         const { namedBytes, namedLimitBytes } = result.memory
         console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
-        if (project.name === "sunskip") console.log("  Measure the running app with ./tools/check-light --live")
+        console.log("  Use a live check to measure foreground memory.")
       }
       if (platform.name === "ios") console.log("  Sign and provision the device app before installing it.")
     }
   }
   if (opts.json) console.log(JSON.stringify({ game: project.name, exports }))
+}
+
+// Keep adding targets to an existing version in its original format. A corrupt
+// or mixed folder must fail before dispatching to a verifier or replacing a file.
+function releaseKind(project, { out, version }) {
+  const folder = join(out, project.name, "v" + version)
+  if (!existsSync(folder)) return
+  let kind
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue
+    const path = join(folder, entry.name, "receipt.json")
+    if (!existsSync(path)) continue
+    const { controls } = JSON.parse(readFileSync(path, "utf8"))
+    const next = typeof controls === "object" ? "session" : "cartridge"
+    if (kind && kind !== next) throw Error("A release cannot mix sessions with compact cartridges")
+    kind = next
+  }
+  return kind
 }
 
 async function main() {
@@ -226,12 +250,20 @@ async function main() {
   run.verbose = opts.verbose
   const project = readProject(opts.name)
   if (!opts.check) for (const { name } of opts.targets) needPlayer(project, name)
-  const pixels = ["pixels", "draw"].includes(project.renderer) && await import("../pixels/export.mjs")
-  if (opts.check) return (pixels || { verify }).verify(project, opts, run)
-  if (pixels) {
-    pixels.accept(project, opts)
-    return report(project, opts, () => project, pixels.make)
+  // Every new game release gets the shared capabilities by default. Existing
+  // compact versions and standalone four-field cartridges remain reproducible.
+  const compact = typeof project.controls === "string"
+  const existing = compact && releaseKind(project, opts)
+  const session = !compact || (opts.player ? ["session", "portable"].includes(opts.player) :
+    existing ? existing === "session" : existsSync(join(project.home, "session.json")))
+  if (session) {
+    const game = readGame(opts.name), player = await import("../pixels/export.mjs")
+    if (opts.check) return player.verify(game, opts, run)
+    player.accept(game, opts)
+    return report(game, opts, () => game, (game, target, version, temp, run) =>
+      player.make(game, target, version, temp, run, native))
   }
+  if (opts.check) return verify(project, opts, run)
   const blood = opts.targets.some(t => t.player === "blood")
   const light = opts.targets.some(t => t.player === "light")
   if ((blood || light) && !(project.sprites && project.arcade)) {

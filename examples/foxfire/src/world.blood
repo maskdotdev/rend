@@ -17,7 +17,7 @@ pub struct World {
 
 priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
 
-fn World.of(a: cabinet.Round<Fox>) -> World {
+priv fn world(a: cabinet.Round<Fox>) -> World {
     let g = a.game
     World {
         tick: a.tick, seed: a.seed, setting: a.setting, held: a.held,
@@ -30,7 +30,7 @@ fn World.of(a: cabinet.Round<Fox>) -> World {
 }
 
 /// The run as the rules see it, before its next tick.
-fn World.round(w: World, plan: Plan = Plan {}) -> cabinet.Round<Fox> {
+priv fn round(w: World, plan: Plan = Plan {}) -> cabinet.Round<Fox> {
     let game = Fox {
         height: w.height, velocity: w.velocity, jumps: w.jumps, rising: w.rising == 1, air: w.air, glide: w.glide,
         early: rend.buttons.Early { left: w.early }, dash: w.dash, tails: w.tails, sparks: w.sparks,
@@ -44,20 +44,20 @@ fn World.round(w: World, plan: Plan = Plan {}) -> cabinet.Round<Fox> {
 
 impl rend.play.Game for World {
     fn reset(mut w: Self, seed: u32, profile: u32) {
-        w = World.of(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) })
+        w = world(cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(profile) })
     }
     fn step(mut w: Self, input: rend.play.Input) {
         if w.outcome != 0 { return }
-        let a = w.round()
+        let a = round(w)
         cabinet.step(mut a, input.keys)
-        w = World.of(a)
+        w = world(a)
     }
-    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { woods(w.round(), mut c) }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { woods(round(w), mut c) }
     fn keep(from: Self, mut to: Self) { to = from }
     fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
         if policy == 0 { return 0 }
-        let a = w.round(Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 })
+        let a = round(w, Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 })
         let keys = if policy == 1 { survivor(mut a) } else { cabinet.choose(mut a) }
         notes[0] = a.game.plan.wait
         notes[1] = a.game.plan.hold

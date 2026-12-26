@@ -1,7 +1,6 @@
-// Runs a game that draws its own pixels, or one with a typed world that draws packets. The rules, the
-// interface and every pixel or packet belong to the Blood module. This file owns its memory, the 60 Hz clock,
-// input, sound and the local save. With DRAW it hands frames to packets.mjs, which shows them with WebGL 2 and
-// has the buttons, words and sounds of such a page. The bundler drops whatever a game's page never uses.
+// Runs a session in a canvas. The rules, the interface and drawing belong to the Blood module. This file owns
+// its memory, the 60 Hz clock, input, sound and the local save. With DRAW it hands the frames of a typed world to
+// packets.mjs, which also has the buttons, words and sounds of such a page. The bundler drops what a page never uses.
 //
 // The data block contains a bare zlib stream for Wasm, then a 4-byte raw length
 // followed by a zlib stream for any art. Only a saved replay adds a separate tape.
@@ -51,7 +50,7 @@ const navigatorKeys = new Set(@DRAW@ ? ["KeyF", "KeyV", "KeyM", "Escape"] : ["Ke
 
 // Memory
 
-let context, game;
+let context, game, presenter;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -71,7 +70,7 @@ function look() {
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
-  picture = @DRAW@ ? new Uint32Array(buffer, pixelsAt, PIXELS) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
+  picture = @DRAW@ || @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @DRAW@ ? PIXELS : @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
 
 function ask(name, ...values) {
@@ -367,16 +366,18 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-function step(delay) {
+function step(delay, input) {
   let keys = 0, x = 0, y = 0;
-  if (watch) {
+  if (@PREVIEW@ && input) {
+    [keys, x, y] = input;
+  } else if (watch) {
     [keys, x, y] = watch.at(played++);
   } else if (!demo) {
     keys = nextKeys();
     x = px;
     y = py;
   }
-  call("rend_advance", keys, x, y, watch ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
+  call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
   accept();
   if (@DRAW@ && flags & RESTART) {
     if (!seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -388,7 +389,7 @@ function step(delay) {
   // Practice is disposable, so the game never asks to record or save it.
   if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
   if (@SAVES@ && flags & SAVE) save();
-  if (@AUDIO@) play(out[CUES], delay);
+  if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if (@DRAW@) stage.hear(out[EVENTS], out[EVENTS + 1]);
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
@@ -403,17 +404,24 @@ function step(delay) {
 function draw(alpha) {
   if (@DRAW@) call("rend_draw", runAt, 1, previousAt, 1, alpha, pixelsAt, PIXELS, outAt, OUTPUTS);
   else call("rend_draw", runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, artAt, artWords, wallAt, WALL,
-    alpha, pixelsAt, PIXELS, outAt, OUTPUTS);
+    alpha, pixelsAt, @FRAME@, outAt, OUTPUTS);
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@DRAW@) stage.draw(picture);
+  else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
   shownAlpha = alpha;
   dirty = false;
   frames++;
 }
 
+let paused = @PREVIEW@ && option("paused") === "1";
 const frame = guard((now) => {
+  if (@PREVIEW@ && paused) {
+    if (dirty) draw(256);
+    raf = requestAnimationFrame(frame);
+    return;
+  }
   const begun = performance.now();
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
@@ -443,6 +451,42 @@ const frame = guard((now) => {
 
 let opened; // what the session began with
 let mixed; // the recording that a reload cut short
+
+// Only the local preview imports this callback. Playback and single steps enter
+// the same tick as an ordinary recording. Never read or write the player's save.
+function control({ op, input, count, tape, hash }) {
+  if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
+  if (op === "step" && !paused) throw Error("Pause before stepping.");
+  if (op !== "status") {
+    paused = op !== "resume";
+    last = -1;
+    down.clear();
+    release();
+    if (op === "reset" || op === "restore") {
+      const source = tape && openTape(Uint8Array.from(atob(tape), c => c.charCodeAt(0)));
+      if (source && (source.seed !== seed || source.version !== project.tape.version)) throw Error("Different starting world.");
+      restart(source?.profile || 0);
+      if (source) for (let i = 0; i < source.length; i++) step(0, source.at(i));
+      if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
+    } else if (op === "step") {
+      if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
+      for (let i = 0; i < count; i++) step(0, input);
+    }
+    if (paused) draw(256);
+  }
+  const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
+    inputs: capture.length, hash: worldHash(run) };
+  if (op === "record" || op === "verify") {
+    if (exhausted || mixed === capture || flags & DISPOSABLE) throw Error("Reset before recording after a reload, full tape or practice.");
+    if (capture.length) result.tape = capture.encode(run);
+  }
+  if (op === "verify" || op === "capture") {
+    result.width = WIDTH;
+    result.height = HEIGHT;
+    result.image = context.getImageData(0, 0, WIDTH, HEIGHT).data;
+  }
+  return result;
+}
 
 function read() {
   if (!failure.hidden) throw Error("the game has stopped. Refresh the page");
@@ -562,7 +606,7 @@ async function start() {
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
-    [WORDS, HISTORY, WORDS, OUTPUTS, PACE, WALL, PIXELS].map((words) => allocate(Math.max(words, 1)));
+    [WORDS, HISTORY, WORDS, OUTPUTS, PACE, WALL, @DRAW@ ? PIXELS : @FRAME@].map((words) => allocate(Math.max(words, 1)));
   session = @DRAW@ ? [runAt, 1, previousAt, 1, outAt, OUTPUTS] // a typed session counts worlds and keeps no history
     : [runAt, WORDS, historyAt, HISTORY, previousAt, WORDS, outAt, OUTPUTS];
   if (@DRAW@) {
@@ -571,6 +615,10 @@ async function start() {
   } else if (project.art) await unpackArt(data.subarray(codeLength));
   else artAt = allocate(1);
   look();
+  if (@PACKETS@) {
+    presenter = packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@);
+    (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
+  }
   pace.fill(0);
   game.rend_start(paceAt, PACE);
   if (@DRAW@) new Uint32Array(game.memory.buffer, runAt, WORDS).fill(0); // Blood stops at a bool of 7, even to reset it
@@ -591,6 +639,7 @@ async function start() {
   if (testing) {
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
+      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + picture[32] * 12) } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),
@@ -598,7 +647,7 @@ async function start() {
     if (@DRAW@) window.rendTest = { ...window.rendTest, frame: () => picture.slice(), waiting: () => !!(flags & WAIT) };
   }
   raf = requestAnimationFrame(frame);
-  if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, prepare: stage?.prepare }));
+  if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter: @DRAW@ ? stage : presenter, control }));
 }
 
 start().catch(fail);

@@ -1,4 +1,4 @@
-// Runs a pixel game from its Wasm module without a window or access to a player's save.
+// Runs a game from its Wasm module without a window or access to a player's save.
 // Scripted play takes the raw simulation path. An interactive machine runs the whole
 // session, so a test can open the same disposable practice as a player.
 //
@@ -13,7 +13,7 @@ import { FRAME, NOTES } from "./world.mjs"
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
 const INTERACTIVE = 0, REPLAY = 2, SCRIPTED = 3 // input sources
-const RECORD = 1, DISPOSABLE = 512, WAIT = 1024 // flags in the first output word
+const RECORD = 1, REMATCH = 256, DISPOSABLE = 512, WAIT = 1024 // flags in the first output word
 const EVENTS = 3 // two words of a typed game's output, eight events of `id << 3 | level`
 const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
@@ -22,12 +22,12 @@ const ART_LIMIT = 16 << 20, PACKETS = 32
 export async function machine(project, visual = false, interactive = false) {
   const [module, packed] = await Promise.all([wasm(project, true), visual && project.renderer !== "draw" && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
-  return start(project, readFileSync(module), { art, visual, interactive })
+  return fromModule(project, readFileSync(module), { art, visual, interactive })
 }
 
-/** A machine for the bytes of any developer module of this game, such as an earlier build. */
-export async function start(project, module, options) {
-  const { instance: { exports: game } } = await WebAssembly.instantiate(module, {})
+/** A machine for the bytes of any module of this game, such as an earlier build. */
+export async function fromModule(project, bytes, options) {
+  const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const sized = project.renderer === "draw" ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
   return connect(sized, tapeCodec(sized), game, options)
@@ -35,7 +35,7 @@ export async function start(project, module, options) {
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
   const { words, history = 0 } = project, typed = project.renderer === "draw"
-  const pixels = !visual ? 0 : typed ? FRAME : project.width * project.height
+  const pixels = !visual ? 0 : typed ? FRAME : project.frameWords ?? project.width * project.height
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length
   if (art && art.length % 4) throw Error("The artwork must contain whole words.")
@@ -52,7 +52,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const run = one(room), before = one(earlier), notes = array(typed ? NOTES : 0)
   const output = array(OUTPUT_WORDS), measured = array(metricNames.length)
   const [sprites, wall, screen] = visual
-    ? [art ? art.length / 4 : 0, project.backdrop ? pixels : 0, pixels].map(array) : []
+    ? [art ? art.length / 4 : 0, project.backdrop ? project.width * project.height : 0, pixels].map(array) : []
   const empty = ([at]) => [at, 0]
   const session = [...typed ? [] : interactive ? journal : empty(journal), ...interactive ? before : empty(before)]
 
@@ -101,6 +101,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   return {
     project, codec, s, bytes: memory.byteLength,
     get visible() { return visible },
+    get offersRematch() { return (flags & REMATCH) !== 0 },
     get practicing() { return visible !== s },
     get waiting() { return visible !== s && (flags & WAIT) !== 0 },
     get recallTicks() { return interactive ? o[RECALL] : 0 },
@@ -170,7 +171,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
       }
       return Object.fromEntries(metricNames.map((name, i) => [name, metrics[i]]))
     },
-    // The view is borrowed until the next draw. It holds the browser's pixels, or the Mac's
+    // The view is borrowed until the next draw. It holds packets or the browser's pixels, or the Mac's
     // with `bgra`. Scripted play has no history to show over the picture. A typed game draws the words
     // of one frame, up to its last packet.
     draw(alpha = 256, asBgra = false) {
@@ -182,7 +183,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
       }
       check("rend_draw", ...run, ...(interactive ? journal : empty(journal)), ...before,
         ...sprites, ...wall, alpha, ...screen, ...output)
-      return asBgra ? bgra() : Buffer.from(memory, screen[0], pixels * 4)
+      return asBgra && !project.presentation ? bgra() : Buffer.from(memory, screen[0], pixels * 4)
     },
   }
 }

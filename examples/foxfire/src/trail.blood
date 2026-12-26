@@ -118,8 +118,7 @@ fn Fox.scroll(mut g: Fox, from: u32, to: u32) {
 fn Fox.leap(mut g: Fox, setting: u32) {
     let full = 130 + setting.to_i32() * 12
     g.velocity = if g.jumps == 0 { full } else { full * 4 / 5 }
-    // A dash can cancel a leap before it leaves the ground, so there may already be two.
-    g.jumps = std.num.min(g.jumps + 1, 2)
+    g.jumps += 1
     g.rising = true
     g.air = 0
     g.dash = 0
@@ -171,7 +170,7 @@ fn wound(mut a: cabinet.Round<Fox>) {
 }
 
 /// Everything the fox can touch in one cell.
-fn touch(mut a: cabinet.Round<Fox>, col: u32, row: u32, kind: u32, ahead: i32) {
+fn touch_tile(mut a: cabinet.Round<Fox>, col: u32, row: u32, kind: u32, ahead: i32) {
     let g = a.game
     let half = pace(stage(a.distance)).to_i32() * 3
     let paws = g.height / 10
@@ -315,7 +314,12 @@ impl cabinet.Cartridge for Fox {
             }
         }
         a.game = g
-        if g.height == 0 && a.game.early.take(true) { jump(mut a) }
+        if g.height == 0 && a.game.early.take(true) {
+            // A dash can cancel both takeoffs at ground level. Refresh the
+            // exhausted budget only when the buffered press would jump a third time.
+            if a.game.jumps == 2 { a.game.jumps = 0 }
+            jump(mut a)
+        }
         a.game.early.tick()
         let here = column(a.distance)
         let first = here - std.num.min(here, 2)
@@ -331,7 +335,7 @@ impl cabinet.Cartridge for Fox {
             for row in 0..ROWS {
                 let kind = cell(id, col, row)
                 if kind == 46 || a.game.took(a.distance, col, row) { continue }
-                touch(mut a, col, row, kind, ahead)
+                touch_tile(mut a, col, row, kind, ahead)
             }
         }
         if a.distance >= FINISH {

@@ -85,7 +85,7 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
     for (unsigned tick = 0;; tick++) {
         const bool last = tick == PREVIEW_TRIAL || o[0] & PREVIEW_RESTART;
         if ((!tick || last) && g->draw(run, s->words, history, s->history_words, previous, s->words, art, art_words,
-                scratch, s->wall_words, PREVIEW_WHOLE, pixels, s->pixels, o, PREVIEW_OUTPUT) != 1)
+                scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_WORDS, o, PREVIEW_OUTPUT) != 1)
             return preview_refuse(g, "draw");
         if (last) return true;
         if (g->advance(0, 0, 0, source, run, s->words, history, s->history_words, previous, s->words,
@@ -134,11 +134,15 @@ static bool preview_load(const PreviewSession *s, const char *base) {
     uint32_t *art = preview_art(path, &art_words);
     if (!art) return false;
 
-    const size_t copied = 2 * (size_t)s->words + s->history_words + PREVIEW_OUTPUT + s->wall_words + s->pixels;
+    const size_t copied = 2 * (size_t)s->words + s->history_words + PREVIEW_OUTPUT + s->wall_words + REND_FRAME_WORDS;
     uint32_t *copy = calloc(copied + s->wall_words + 1, sizeof *copy);
     uint32_t *wall = copy ? copy + copied : NULL;
     if (!copy) snprintf(preview_error, sizeof preview_error, "not enough memory for a trial");
-    const bool ready = copy && preview_try(s, &g, art, art_words, copy, output, wall);
+    bool ready = copy && preview_try(s, &g, art, art_words, copy, output, wall);
+#ifdef REND_PACKED
+    // The new graphics commit only after the game proved it can resume our world.
+    if (ready) ready = packet_prepare(art, art_words, REND_WIDTH, REND_HEIGHT, preview_error);
+#endif
     if (ready) {
         if (s->wall_words) memcpy(s->wall, wall, s->wall_words * sizeof *wall);
         memcpy(s->output, output, sizeof output);
@@ -154,6 +158,9 @@ static bool preview_load(const PreviewSession *s, const char *base) {
     free(copy);
     return ready;
 }
+
+// Only a successful trial changes the revision reported to live commands.
+static char preview_installed[65];
 
 // Call once per display refresh, between ticks. Returns true after a reload. The host then restarts
 // sound from the new art, stops recording and redraws. A refused revision changes nothing.
@@ -173,6 +180,7 @@ static bool preview_refresh(const PreviewSession *s) {
 
     snprintf(path, sizeof path, "%s/%s", home, revision);
     const bool loaded = preview_load(s, path);
+    if (loaded) memcpy(preview_installed, revision, sizeof preview_installed);
     snprintf(temporary, sizeof temporary, "%s/receipt.tmp", home);
     snprintf(path, sizeof path, "%s/receipt", home);
     if ((file = fopen(temporary, "w"))) {

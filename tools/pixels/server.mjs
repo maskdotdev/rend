@@ -1,0 +1,19 @@
+// A project's server owns its protocol, seats and authority. The development
+// commands resolve the same small adapter for every game and renderer.
+import { realpathSync } from "node:fs"
+import { join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { readGame } from "../export/project.mjs"
+
+const root = realpathSync(fileURLToPath(new URL("../../", import.meta.url)))
+
+export async function dispatch(operation, [name, ...args]) {
+  const game = readGame(name)
+  if (!game.server) throw Error(`${game.display} has no development server. Use ./rend dev ${name} for local play.`)
+  if (args.includes("--duo") && game.server.seats.length !== 2) throw Error("--duo needs a two-seat server")
+  const path = join(root, game.home, "server/preview.mjs")
+  if (realpathSync(path) !== path) throw Error("A development server must belong to the project, without links")
+  const adapter = await import(pathToFileURL(path).href)
+  if (typeof adapter[operation] !== "function") throw Error(`The development server must export ${operation}(game, args)`)
+  return adapter[operation](game, args.filter(arg => arg !== "--server"))
+}

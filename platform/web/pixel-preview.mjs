@@ -8,11 +8,13 @@ const SCRIPT = 3; // an input source that a typed world never waits for
 const FRAME = 12328; // words of the packets a typed world draws
 
 // Settings a player is built with. Changing one needs a new page or app.
-const BUILT = ["id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "controls",
+const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "controls",
   "audio", "save", "art", "sounds", "buttons", "demo", "pad", "touch", "backdrop", "tape"];
 
 export function changed(before, after) {
-  return BUILT.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+  const fields = BUILT.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+  if (before.presentation?.largeAtlas !== after.presentation?.largeAtlas) fields.push("largeAtlas");
+  return fields;
 }
 
 // Says why a running session cannot become this revision, or nothing. The compiler wrote `layout`, which
@@ -31,7 +33,7 @@ export async function load(project, code, art) {
   const game = (await WebAssembly.instantiate(code, {})).instance.exports;
   game.__wasm_call_ctors();
   const size = { run: words, history, previous: words, output: OUTPUT,
-    wall: backdrop ? width * height : 0, pixels: typed ? FRAME : width * height, art: art.length };
+    wall: backdrop ? width * height : 0, pixels: typed ? FRAME : project.frameWords ?? width * height, art: art.length };
   const at = {};
   for (const [name, count] of Object.entries(size)) {
     at[name] = game.blood_alloc(Math.max(count, 1) * 4, 16) >>> 0;
@@ -99,17 +101,42 @@ async function get(path) {
   return response;
 }
 
+function base64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 16384) text += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  return btoa(text);
+}
+
+async function answer(tab, command, control, installed) {
+  let response;
+  try {
+    if (command.op !== "status" && command.revision !== installed) {
+      throw Error("The latest revision has not loaded. Wait for a reload or undo the edit.");
+    }
+    response = { ...control(command), revision: installed };
+    for (const key of ["tape", "image"]) if (response[key]) response[key] = base64(response[key]);
+  } catch (error) {
+    response = { error: String(error?.message ?? error) };
+  }
+  await fetch("/answer?tab=" + tab, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...response, id: command.id }) });
+}
+
 // read() returns { game, run, history, previous, output, seed, profile, version, access }.
-// install({ game, at, size }) points the player at the new module and redraws. A page that draws packets also
-// gives prepare(bytes), which compiles the new shaders and pictures and returns { commit, abort }.
-export async function connect({ read, install, prepare }) {
+// install({ game, at, size }) points the player at the new module and redraws. A page that draws packets also gives
+// its presenter, whose prepare(bytes) compiles the new shaders and pictures and returns { commit, abort }.
+export async function connect({ read, install, presenter, control }) {
+  const tab = crypto.randomUUID();
   const { project, ...page } = JSON.parse(document.getElementById("preview").textContent);
-  let seen = page.revision;
+  let seen = page.revision, installed = seen;
   for (;;) {
     await new Promise((done) => setTimeout(done, POLL));
     let next, code, art, error = null;
     try {
-      next = await (await get("/preview")).json();
+      next = await (await get("/preview?tab=" + tab)).json();
+      if (next.command) {
+        await answer(tab, next.command, control, installed);
+      }
       if (next.revision === seen) continue;
       const files = [".wasm", ".art"].map((kind) => get("/" + next.revision + kind));
       [code, art] = await Promise.all(files.map(async (file) => (await file).arrayBuffer()));
@@ -118,12 +145,18 @@ export async function connect({ read, install, prepare }) {
     try {
       const reason = refusal(project, next.project);
       if (reason) throw Error(reason);
-      const ready = await load(project, code, prepare ? [] : new Uint32Array(art));
-      const picture = await prepare?.(new Uint8Array(art));
-      let adopted;
-      try { adopted = adopt(ready, read()); } catch (cause) { picture?.abort(); throw cause; }
-      picture?.commit();
-      install(adopted);
+      const ready = await load(project, code, project.renderer === "draw" ? [] : new Uint32Array(art));
+      // Stage new textures and shaders before copying live state. A failed CPU or
+      // GPU trial must leave both halves of the previous revision intact.
+      const staged = await presenter?.prepare(new Uint8Array(art));
+      try {
+        install(adopt(ready, read()));
+        staged?.commit();
+        installed = seen;
+      } catch (error) {
+        staged?.abort();
+        throw error;
+      }
     } catch (cause) {
       error = String(cause?.message ?? cause);
       console.warn(`Kept the running game: ${error}`);

@@ -136,7 +136,7 @@ pub fn play(input: [u32], mut output: [u32], draw: bool) -> u32 {
     if input[6] != 0xffffffff && input[6] != d.tick { return 5 }
     d.advance(input[1])
     let control = if op == 0 { 0 } else { d.operate(input) }
-    let count = if draw { paint(d, mut output[40..]) } else { 0 }
+    let count = if draw { paint_scene(d, mut output[40..]) } else { 0 }
     if draw && count == 0 { return 2 }
     let state: [u32; 14] = [
         1, d.tick, d.score, d.mode, d.held, d.pointer, 0, d.result, d.age, 0,

@@ -1,16 +1,18 @@
-// Validates the pixels and draw settings in examples/NAME/export.json. Every bound is checked here,
+// Validates the settings shared by every game and player. Every bound is checked here,
 // before a compiler runs or a player allocates from these numbers.
+import { existsSync, lstatSync, realpathSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
+import { presentation } from "./presentation.mjs"
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
-const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
+const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "odds", "waits", ...switches]
 // A game with a typed world. The compiler knows the size of the world.
 const typed = ["title", "id", "renderer", "display", "description", "width", "height", "keys", "bindings", "controls",
   "policies", "metrics", "tape", "art", "sounds", "buttons", "downloadLimit", "odds", "waits"]
@@ -20,7 +22,7 @@ const pictures = { atlas: ["png"], backdrop: ["png", "webp"], material: ["frag"]
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
 
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
-export function pixelProject(project, config, folder) {
+export function gameProject(project, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
   const record = (value, name, allowed) => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`needs an object for ${name}`)
@@ -78,12 +80,23 @@ export function pixelProject(project, config, folder) {
     buttons = Object.fromEntries(Object.keys(labels).filter(name => shown[name]).map(name => [name, shown[name]]))
   }
 
-  const flags = drawn ? {} : Object.fromEntries(switches.map(name => {
-    const value = project[name] ?? false
+  const flags = drawn ? Object.fromEntries(switches.map(name => [name, false])) : Object.fromEntries(switches.map(name => {
+    const value = project[name] ?? (name === "demo" && Array.isArray(policies) && policies.length > 0)
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
     return [name, value]
   }))
-  const { save } = project
+  const { save, server } = project
+  if (server !== undefined) {
+    const adapter = join(folder, "server/preview.mjs")
+    if (!existsSync(adapter) || !lstatSync(adapter).isFile() || realpathSync(adapter) !== join(realpathSync(folder), "server/preview.mjs")) {
+      fail("needs a local server/preview.mjs without links for its development server")
+    }
+    const { seats } = record(server, "server setting", ["seats"])
+    if (!Array.isArray(seats) || !seats.length || seats.length > 32 || new Set(seats).size !== seats.length ||
+        !seats.every(name => typeof name === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(name))) {
+      fail("needs 1 to 32 unique server seat names")
+    }
+  }
   let audio = project.audio
   if (audio !== undefined) {
     record(audio, "audio setting", ["rate"])
@@ -123,9 +136,9 @@ export function pixelProject(project, config, folder) {
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    ...(drawn ? { ...files, buttons } : { audio, save }), policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
+    ...(drawn ? { ...files, buttons } : { audio, save, server }), policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
   tapeFormat(game)
-  return game
+  return drawn ? game : { ...game, ...presentation(project, config) }
 }
 
 /** The art and sounds of a typed game. Two games may share a file, so a path can lead to a neighbor's folder. */
@@ -149,3 +162,5 @@ function media(project, { fail, record, text, folder }) {
   }
   return { art, sounds }
 }
+// Older tools import this name.
+export { gameProject as pixelProject }

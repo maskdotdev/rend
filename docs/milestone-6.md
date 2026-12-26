@@ -2,16 +2,18 @@
 
 [Quickstart](../README.md) · [Build targets](delivery.md) · [Playtesting](playtesting.md) · [Budgets](roadmap.md#proposed-budgets-to-test)
 
+This milestone reproduces the original compact downloads. [Current game sessions](games.md) support recordings, live controls and playtesting on every renderer. Keep the two formats in separate release versions.
+
 **Sunskip is a 100-line Blood game.** A sandpiper runs along the shore. Clear the crabs and beat your best score. Build it and test the actual download with two commands.
 
 ~~~sh
-./rend export sunskip
+./rend export sunskip --player cartridge
 ./rend export check sunskip --runs 100
 ~~~
 
 Open `.rend/exports/sunskip/v1/web/index.html`. The single file runs offline. Tap anywhere, click, press **Space** or **↑**, or use the bottom button on a gamepad. Start a run, jump just before the crab, then try again after a collision. **R** restarts. A quick tap during the crash animation cannot accidentally start the next round.
 
-For **Wispwake**, run `./rend export wispwake`. Tap the two spirits in the displayed order, or play **A D D A D** with the letters on your keyboard. **←** and **→** work across layouts. **Space** pauses, **H** opens help and **R** restarts.
+For **Wispwake**, run `./rend export wispwake --player cartridge`. Tap the two spirits in the displayed order, or play **A D D A D** with the letters on your keyboard. **←** and **→** work across layouts. **Space** pauses, **H** opens help and **R** restarts.
 
 ## Build for a platform
 
@@ -21,15 +23,15 @@ Start with [Blood 0.0.19](../README.md#find-and-replay-a-bug-without-a-display),
 
 ~~~sh
 # One compilation of the game, several independent packages on a Mac
-./rend export sunskip --targets macos,web,android,ios-simulator,ios,windows --version 2
+./rend export sunskip --player cartridge --targets macos,web,android,ios-simulator,ios,windows --version 2
 
 # Choose another processor
-./rend export sunskip --target macos --arch x64 --version 2
-./rend export sunskip --target windows --arch arm64 --version 2
+./rend export sunskip --player cartridge --target macos --arch x64 --version 2
+./rend export sunskip --player cartridge --target windows --arch arm64 --version 2
 
 # Run these two on Linux with the appropriate compiler and development libraries
-./rend export sunskip --target linux --arch arm64 --version 2
-./rend export sunskip --target linux --arch x64 --version 2
+./rend export sunskip --player cartridge --target linux --arch arm64 --version 2
+./rend export sunskip --player cartridge --target linux --arch x64 --version 2
 ~~~
 
 Use `--out DIR` to pick another root. Each `GAME/vN/TARGET[-ARCH]` directory contains one download and `receipt.json`. A version defaults to 1. Rend refuses to overwrite an edited download or an unrelated file. Use `--json` for paths, byte counts and hashes, `--verbose` for build logs, and `./rend help export` for all options.
@@ -50,9 +52,9 @@ The Android test key stays under `.rend/export/keys/`. Keep it private and use a
 
 Use the [Sunskip project](../examples/sunskip) as a starting point. Keep the game and engine in Blood. Each target hosts the same portable module. The [default native player](../platform/export/main.c) uses SDL and the Wasm interpreter. The [web player](../platform/export/player.mjs) uses the browser's Wasm engine. The hosts supply input, pacing, graphics and checkpoint storage.
 
-1. Copy `examples/sunskip` to `examples/cove` and add `"examples/cove"` to `workspace.blood`. Change `sunskip` to `cove` in `package.blood` and the Blood namespaces. Keep the two exports `rend_frame` and `rend_step`.
+1. Copy `examples/sunskip` to `examples/cove` and add `"examples/cove"` to `workspace.blood`. Change `sunskip` to `cove` in `package.blood` and the Blood namespaces. Keep the two exports `rend_frame` and `rend_step`. Update the namespace in `session.blood` too, and give the new game its own recording magic, extension and save names in `session.json`.
 2. Set `export.json` to `{"title":"Cove","id":"org.example.cove","renderer":"sprites","controls":"button"}`. Keep the ID unique and stable. It selects the save. The title names the executable. Use letters and digits, beginning with a letter.
-3. Edit the rules and tests, then run `./rend export cove` and `./rend export check cove`. A new game gets a frame and fast-step comparison. Add a game-specific playthrough to [the corpus](../tools/export/corpus.mjs) to enable `--runs`.
+3. Edit the rules and tests, then run `./rend export cove --player cartridge` and `./rend export check cove`. A new game gets a frame and fast-step comparison. Add a game-specific playthrough to [the corpus](../tools/export/corpus.mjs) to enable `--runs`.
 
 The [arcade loop](../engine/src/arcade.blood) owns the title, restart timing, button capture, suspension, score and best score. Implement `start`, `press`, `tick`, `draw`, `save` and `load`. The game gets eight private words inside a 32-word checkpoint. Put every value that determines the next action there. Time advances in 60 Hz ticks. Draw on a 320 × 180 canvas in back-to-front order with a 512 × 256 atlas. The renderer scales those coordinates to a 960 × 540 stage.
 

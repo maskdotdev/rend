@@ -6,7 +6,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
-import { createRequire } from "node:module"
+import { pictures, checkPicture, loadPlaywright } from "./pictures.mjs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
@@ -73,19 +73,17 @@ export async function playMac(project, app, folder, { file, expected = readFileS
   const shots = readdirSync(folder).filter(name => name.endsWith(".bgra"))
     .map(name => name.match(/\d+/g).map(Number)).sort(([a], [b]) => a - b)
   assert.equal(shots.at(-1)?.[0], tape.length, "The Mac player kept no final surface")
-  for (const [input, alpha] of shots) {
-    const name = `${input}-${alpha}.bgra`
-    assert.ok(seek(input).draw(alpha, true).equals(readFileSync(join(folder, name))), `Mac and Wasm differ in ${name}`)
-  }
-  return { clock: "real time", surfaces: shots.length, recording: checkRecording(project, expected, folder) }
-}
-
-function loadPlaywright() {
-  const { resolve } = createRequire(import.meta.url)
-  let file
-  try { file = resolve("playwright", { paths: [join(root, ".rend/qa"), root] }) }
-  catch { throw Error("Browser evidence needs Playwright in .rend/qa") }
-  return import(pathToFileURL(file).href).then(module => module.default)
+  let maxMean = 0
+  await pictures(project, async present => {
+    for (const [input, alpha] of shots) {
+      const name = `${input}-${alpha}`
+      const packets = present && readFileSync(join(folder, name + ".packets"))
+      maxMean = Math.max(maxMean, await checkPicture(present, seek(input).draw(alpha, true),
+        readFileSync(join(folder, name + ".bgra")), packets, "Mac at " + name, true))
+    }
+  })
+  return { clock: "real time", surfaces: shots.length, ...(project.presentation && { maxMean }),
+    recording: checkRecording(project, expected, folder) }
 }
 
 /**
@@ -135,7 +133,7 @@ export async function playWeb(project, engine, signal, play) {
       await advance(1) // the first frame only starts the clock
     }
     /** Compares the whole world and every canvas pixel. */
-    async function check(world, label) {
+    async function check(world, label, present) {
       const shown = await page.evaluate(() => {
         const pack = ({ buffer, byteOffset, byteLength }) => {
           const bytes = new Uint8Array(buffer, byteOffset, byteLength)
@@ -150,12 +148,17 @@ export async function playWeb(project, engine, signal, play) {
         }
         const canvas = document.getElementById("game")
         const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
-        return { world: pack(window.rendTest.snapshot()), pixels: pack(data) }
+        return { world: pack(window.rendTest.snapshot()), pixels: pack(data), packets: window.rendTest.packets && pack(window.rendTest.packets()) }
       })
       const { buffer, byteOffset, byteLength } = world.s
       assert.ok(Buffer.from(buffer, byteOffset, byteLength).equals(Buffer.from(shown.world, "base64")), `${engine} reached another world at ${label}`)
-      const drawn = world.draw(256), expected = typed ? Buffer.from(drawn.buffer, drawn.byteOffset, drawn.byteLength) : drawn
-      assert.ok(expected.equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
+      const drawn = world.draw(256)
+      if (typed) {
+        assert.ok(Buffer.from(drawn.buffer, drawn.byteOffset, drawn.byteLength).equals(Buffer.from(shown.pixels, "base64")), `${engine} drew another picture at ${label}`)
+        return 0
+      }
+      return checkPicture(present, drawn, Buffer.from(shown.pixels, "base64"),
+        shown.packets && Buffer.from(shown.packets, "base64"), `${engine} at ${label}`)
     }
     /** Saves the recording as a player would, compares it and keeps a screenshot. */
     async function save(folder, expected) {
@@ -172,19 +175,21 @@ export async function playWeb(project, engine, signal, play) {
       const tape = tapeCodec(project).openTape(expected), seek = await reference(project, tape)
       const stops = new Set(Array.from({ length: SAMPLES }, (_, i) => Math.ceil(tape.length * (i + 1) / SAMPLES)))
       await open(file)
-      let at = 0
-      for (const input of stops) {
-        await advance(input - at)
-        await check(seek(input), "input " + input)
-        if (typed) {
-          mkdirSync(folder, { recursive: true })
-          await page.screenshot({ path: join(folder, `${String(input).padStart(6, "0")}.png`) })
+      let at = 0, maxMean = 0
+      await pictures(project, async present => {
+        for (const input of stops) {
+          await advance(input - at)
+          maxMean = Math.max(maxMean, await check(seek(input), "input " + input, present))
+          if (typed) {
+            mkdirSync(folder, { recursive: true })
+            await page.screenshot({ path: join(folder, `${String(input).padStart(6, "0")}.png`) })
+          }
+          at = input
         }
-        at = input
-      }
+      })
       const { watching, played } = await stats()
       assert.deepEqual([watching, played], [false, tape.length])
-      return { clock: "simulated 60 Hz", samples: stops.size, recording: await save(folder, expected) }
+      return { clock: "simulated 60 Hz", samples: stops.size, ...(project.presentation && { maxMean }), recording: await save(folder, expected) }
     }
 
     const result = await play({ page, advance, stats, open, check, save, replay })

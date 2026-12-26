@@ -1,6 +1,6 @@
 namespace rend.pixels
 
-// The session shared by every game that draws its own pixels.
+// The session shared by every renderer. The original namespace stays source-compatible.
 //
 // A game keeps its world in `r`, any history in `h` and never sees `p`, the world one tick earlier.
 // `o` tells the host what to do next. Hosts read o[0..8] and must not interpret `r` or `h`.
@@ -99,6 +99,8 @@ pub trait Game {
     fn history() -> u64 { 0 }
     fn width() -> u32
     fn height() -> u32
+    /// Zero for a full RGBA image. Packet presenters supply their own bounded output size.
+    fn frame_words() -> u64 { 0 }
     fn versions() -> u32 { 1 }
     fn keys() -> u32
     fn policies() -> u32 { 0 }
@@ -299,7 +301,8 @@ pub fn draw<G: Game>(r: [u32], h: [u32], p: [u32], art: [u32], mut wall: [u32], 
     if o.len() != OUTPUT || o[FORM] == 0 || r.len() != G.words() || alpha > WHOLE { return 0 }
     if h.len() != 0 && h.len() != G.history() { return 0 }
     if p.len() != 0 && p.len() != G.words() { return 0 }
-    if pixels.len() != 0 && pixels.len() != frame<G>() { return 0 }
+    let size = if G.frame_words() == 0 { frame<G>() } else { G.frame_words() }
+    if pixels.len() != 0 && pixels.len() != size { return 0 }
     let practicing = (o[FLAGS] & DISPOSABLE) != 0
     if practicing && h.len() == 0 { return 0 }
     let at = o[VISIBLE].to_u64()

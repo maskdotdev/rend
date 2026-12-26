@@ -1,0 +1,17 @@
+{
+  "id": "games.rend.targets",
+  "title": "Targets",
+  "display": "Targets",
+  "description": "Click A or B to send a request. Tap the message or press Space to deliver the reply. M toggles a blocking modal, C disconnects or reconnects and Escape cancels a press. Receive replies for both targets to finish the exercise.",
+  "renderer": "pixels",
+  "width": 280,
+  "height": 400,
+  "words": 9,
+  "keys": 127,
+  "bindings": { "KeyA": 2, "KeyB": 4, "Space": 8, "KeyM": 16, "KeyC": 32, "Escape": 64 },
+  "controls": { "primary": 1, "confirm": 8, "blur": 64 },
+  "touch": true,
+  "policies": ["both"],
+  "metrics": { "issued": "sum", "pending": "last", "acknowledged": "last", "received": "last", "digestHigh": "last", "digestLow": "last" },
+  "tape": { "extension": "tgt", "magic": ["TGT1"] }
+}

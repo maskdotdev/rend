@@ -1,0 +1,21 @@
+namespace grand_siege
+
+test "the 100000 fighter commander uses ordinary recorded buttons" {
+    let run = [0u32 for _ in 0..301060]
+    let cache = [0u32 for _ in 0..3311616]
+    assert reset(1234, start_profile(0), mut run) == 1
+    assert open_history(1, mut cache) == 1
+    assert describe(run).home && agent(run, 0) == 128
+    let window = run.clone()
+    for _ in 0..8 {
+        let input = agent(run, 0)
+        assert tick(input, 0, 0, mut run) == 1
+        assert live(input, 0, 0, 0, mut window, mut cache) == rend.pixels.ADVANCED
+    }
+    assert run[..] == window[..]
+    let metrics: [u32; 8] = [0; 8]
+    assert observe(1, window, mut metrics) == 8
+    assert metrics[0] == 8 && outcome(window) == 0
+    assert tick(16777216, 0, 0, mut window) == 0
+    assert run[..] == window[..]
+}

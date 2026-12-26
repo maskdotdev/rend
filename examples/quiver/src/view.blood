@@ -16,12 +16,6 @@ priv const CREAM: u32 = 0xfff3d6
 priv const RED: u32 = 0xe8455a
 priv const GOLD: u32 = 0xffd24a
 
-// A to Z in 3 by 5 pixels, from the top left bit down.
-priv const FONT: [u32; 26] = [
-    0x2bed, 0x6bae, 0x3923, 0x6b6e, 0x79a7, 0x79a4, 0x396b, 0x5bed, 0x7497, 0x126a, 0x5bad, 0x4927, 0x5fed,
-    0x6b6d, 0x2b6a, 0x6ba4, 0x2b7b, 0x6bad, 0x388e, 0x7492, 0x5b6f, 0x5b6a, 0x5bfd, 0x5aad, 0x5a92, 0x72a7
-]
-
 /// `alpha` runs from `prev` at 0 to `s` at 256.
 pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
     if s.len() != WORDS || prev.len() != WORDS || alpha > 256 { return 0 }
@@ -196,17 +190,7 @@ priv fn hud(s: [u32], mut p: [u32]) {
 
 /// One centered line of capitals and spaces.
 priv fn text(mut p: [u32], value: str, y: i32, size: i32, color: u32) {
-    let left = 160 - (value.len().to_i32() * 4 - 1) * size / 2
-    for i in 0..value.len() {
-        let letter = value.byte(i).to_u32()
-        if letter < 65 || letter > 90 { continue }
-        let bits = FONT[(letter - 65).to_u64()]
-        for cell in 0..15i32 {
-            if (bits >> (14 - cell).to_u32()) & 1 == 0 { continue }
-            let x = left + (i.to_i32() * 4 + cell % 3) * size
-            rend.rect(mut p, WIDTH, x, y + cell / 3 * size, size, size, rend.pixels.color(color), 255)
-        }
-    }
+    rend.pixels.caption(mut p, WIDTH, value, 160, y, size, color)
 }
 
 priv fn pixel(x: i32) -> i32 { (x + 128) >> 8 }

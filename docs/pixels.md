@@ -1,6 +1,6 @@
 # Make a pixel game
 
-A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). It draws with the GPU in a browser and uses the commands on this page.
+See [one game session for every renderer](games.md) for the full catalog, scripted inputs, live controls and the sprite and stage alternatives. A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). The example here draws its own pixels.
 
 [Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
@@ -158,9 +158,12 @@ In `export.json`, set the resolution, world size and controls. `keys` is the uni
   "height": 180,
   "words": 1,
   "keys": 8,
+  "tape": { "extension": "ysg", "magic": ["YSG1"] },
   "bindings": { "Space": 8 }
 }
 ```
+
+Pick a unique four-character recording header in `tape.magic` so the player can refuse another game’s recordings. Run `./tools/check-games` to catch duplicate headers and app IDs.
 
 Use physical key codes such as `KeyA`, `ArrowLeft`, `Space`, `Enter`, `Escape`, `Digit1` and `Numpad1`. The [key table](../tools/pixels/host.mjs) lists the codes both players understand. Rend reserves `KeyV` for saving a recording.
 
@@ -216,6 +219,7 @@ The first number is the surface width. Coordinates start at the top left and gro
 - **Recordings** store the seed, initial profile, input runs, final world hash and checksum. Without `tape`, the format is `RND1`, the file extension is `.tape` and the profile mask is zero. Without `metrics`, a playtest reports an empty metrics object. To version the rules, set `tape` as in [Quiver's project](../examples/quiver/export.json). List four-character identifiers oldest first. The position plus one selects the rule version. Add `tick_version` to support older rules. New recordings use the last version. The duration limit is one hour.
 - **Sprites and sound** use `art: true` and [an asset list](../examples/riftfall/assets/pack.json). The [packer](../tools/art/pack.mjs) reads the listed files. The [atlas](../engine/src/atlas.blood) prepares them in Blood. `audio` supplies the sample rate. Return a bit per requested clip from `sound`, in the order of the sound list. The player delivers cues on a tick, independently of drawing.
 - **Custom art** can use a single prepared block in place of the asset list. For example, put `{"prepared":{"from":"field","art":"scene.rpk","icon":"Scene.icns"}}` in `assets/pack.json`. The builder runs trusted repository code in `examples/field/art.mjs`. Its `packArt(out)` writes the named files in `out` and returns the paths it read for caching. The block starts with a little-endian 32-bit length in bytes or words, followed by one zlib stream of whole words. Blood receives the inflated words in `prepare`. The icon is optional and requires `icon: true`.
+- **Demos** use the first policy and restart on a win or loss by default. A game can supply `spectator(s)` to choose other inputs or return `rend.pixels.AGAIN`. With no policies, set `"demo": true` to use that callback. Set `"demo": false` to opt out.
 - **Saves** require a pair of storage keys in `save`, a profile mask in `tape.profile`, and a `profile` function. Only live play can offer a write. A failed write is retried. Seeded runs, demos, replays and practice stay disposable.
 - **Screens and controls** can supply `describe`, `pointer`, `touch` and `pad`. A screen change releases held keys. Pointer hits use the last presented screen. A pad receives its device layout explicitly. See [Riftfall's input rules](../examples/riftfall/src/session.blood).
 - **Practice** reserves `history` words. Implement `open_history`, `live` and `practice` to keep a branch distinct from the genuine run. A jump changes its stamp and resets interpolation. [Last Light](../examples/riftfall/src/last_light.blood) uses this to replay a defeat.
@@ -287,17 +291,17 @@ The host owns the storage and keeps it alive for the entire call. State, history
 
 ## Test a signed update locally
 
-This opt-in workflow installs complete builds on the developer's computer. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
+The older `ota pixels` spelling still works. This opt-in workflow installs complete builds on the developer's computer. Use Node.js 22.16 or newer. Web trials need Playwright and the chosen browser. Mac trials need an unlocked screen on Apple silicon. For web alone, remove `,macos` and the Mac activation step.
 
 ```sh
 npm install --prefix .rend/qa playwright
 .rend/qa/node_modules/.bin/playwright install chromium
-./rend ota pixels create quiver
-./rend ota pixels sign quiver --targets web,macos
-./rend ota pixels activate quiver --target web
-./rend ota pixels activate quiver --target macos
-./rend ota pixels status quiver --target web
-./rend ota pixels play quiver --target web
+./rend ota game create quiver
+./rend ota game sign quiver --targets web,macos
+./rend ota game activate quiver --target web
+./rend ota game activate quiver --target macos
+./rend ota game status quiver --target web
+./rend ota game play quiver --target web
 ```
 
 Create the keys once. Keep `.rend/updates/GAME/publisher` private. Each target has its own installation and save under `.rend/updates/GAME/installed`. The Mac trial uses a separate bundle identifier. A normal `./rend export` contains no installer or signing key.
@@ -307,8 +311,8 @@ With the window open, edit the game and run the sign command again in a second t
 Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
 
 ```sh
-./rend ota pixels rollback quiver 1
-./rend ota pixels activate quiver --target web
+./rend ota game rollback quiver 1
+./rend ota game activate quiver --target web
 ```
 
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.

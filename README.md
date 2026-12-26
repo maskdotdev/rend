@@ -2,7 +2,7 @@
 
 Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game in a native window, run thousands of attempts without drawing a frame, then open one of those attempts in a browser and take control. The same game rules drive all three.
 
-[Build a game](docs/pixels.md#start-a-project) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-shot) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
+[All games and commands](docs/games.md) · [Build a game](docs/pixels.md#start-a-project) · [Hot reload](docs/pixels.md#edit-a-running-game) · [Playtesting](docs/pixels.md#change-one-shot) · [Signed updates](docs/pixels.md#test-a-signed-update-locally) · [Architecture](docs/architecture.md)
 
 [![Riftfall in the Lost Conservatory. The knight swings as the moths mark the floor.](docs/riftfall.webp)](docs/milestone-10.md)
 
@@ -29,6 +29,18 @@ cd rend
 `./rend test` plays ten quick scenarios. `./tools/check` runs the full set and takes a few minutes. If a compiler is missing or too old, `./rend` stops before building and says what to install.
 
 For the examples below, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
+
+## Choose a game
+
+Use `./rend games` to see the playable projects, recording formats and agents. Every [game session](docs/games.md) supports the same development commands whether it draws pixels, sprites or a shader stage.
+
+```sh
+./rend games
+./rend run foxfire --target web
+./rend dev sunskip --seed 12 --target web --paused
+```
+
+While that tab is open, run `./rend live sunskip step 20 --keys Space` in a second terminal. Use `./rend live sunskip verify` to save a picture and replay the inputs. Try [branching from a checkpoint](docs/games.md#control-a-live-game) or [testing two players on an actual server](docs/games.md#debug-multiplayer).
 
 ## Play the game or let an agent try it
 
@@ -76,7 +88,7 @@ Start with [three files in your own folder](docs/pixels.md#start-a-project). Use
 ./rend export check riftfall --runs 2
 ```
 
-Each web download is a single offline HTML file. On Apple silicon, use `--targets macos,web` to build both formats. The check runs the code inside the downloads and compares results across targets. For mobile, Windows or Linux, start with [Sunskip and the drawing commands API](docs/milestone-6.md#make-another-game).
+Each web download is a single offline HTML file. On Apple silicon, use `--targets macos,web` to build both formats. The check runs the code inside the downloads and compares results across targets. See [session exports](docs/games.md#build-and-update) for mobile, Windows, Linux and the portable Mac player. Sunskip and Wispwake also offer their original compact downloads with `--player cartridge`.
 
 ## Find and replay a bug without a display
 
@@ -102,17 +114,18 @@ The [Targets example](docs/playtesting.md) has two overlapping controls. A press
 | [Emberfall](docs/milestone-9.md) | Run `./rend playtest emberfall --policy defend --seed 1234` or [compare orders from Python](docs/batch.md). The original game, [Legions](docs/legions.md) and [Grand Siege](docs/grand-siege.md) need local Fractara artwork for graphics. |
 | [Fractara encounter](docs/milestone-3.md) | Play [two clients in one world](docs/milestone-4.md) and restore an earlier checkpoint. Live play needs an authorized Fractara checkout and PostgreSQL 16. |
 
-Platform coverage varies by game. The [delivery guide](docs/delivery.md) separates compiled exports, tested devices and planned targets.
+Platform testing varies by game. The [delivery guide](docs/delivery.md) separates compiled exports, tested devices and planned targets.
 
 ## Verify a change
 
 ```sh
 ./tools/check
+./tools/check-games --full
 ./tools/check-pixels
 ./tools/check-riftfall
 ```
 
-The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. The pixel checks build two pixel games and two typed worlds, run their agents and exercise an unregistered project. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
+The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. It includes the game checks, which exercise the whole catalog and switch an unlisted project across renderers. Add `--live` to `./tools/check-games` to check real players. The pixel suite tests typed worlds, the shared player, source editing and local signed updates. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
 
 ## License
 

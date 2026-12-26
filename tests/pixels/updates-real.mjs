@@ -1,9 +1,9 @@
-// Signs and activates real builds of Quiver and Riftfall with ./rend ota pixels, then breaks their code and
+// Signs and activates real builds of all three renderers with ./rend ota game, then breaks their code and
 // their art and expects the installed game to survive. Everything happens in a scratch copy of this checkout
 // under a scratch id, so no real game, key, save or preference is involved. Opt-in, because it builds each
 // game five times and runs real clients. A Mac run opens small windows and needs an unlocked screen.
 //
-//   node tests/pixels/updates-real.mjs [--target web|macos] [--browser chromium|webkit] [--game quiver|riftfall]
+//   node tests/pixels/updates-real.mjs [--target web|macos] [--browser chromium|webkit] [--game quiver|riftfall|clash|sunskip]
 //
 // Prints the folder with evidence.json and, on the web, a picture of each release. A failed run keeps its copy.
 import assert from 'node:assert/strict'
@@ -21,6 +21,20 @@ const LAST_SHEET = ',\n    { "file": "symbols.webp", "width": 56, "height": 56, 
 
 // Each edit is a file, the text to replace, its replacement and, for a broken one, why the trial must fail.
 const GAMES = {
+  sunskip: {
+    save: 4,
+    code: ['src/sunskip.blood', '192, 40, 64, 23', '192, 40, 32, 23'],
+    art: ['../../engine/shaders/sprites.frag', 'oColor = vColor;', 'oColor = vColor * vec4(1.0, 0.5, 0.7, 1.0);'],
+    brokenCode: ['session.blood', '    let op: u32 =', '    if s[1] > 8 { return 0 }\n    let op: u32 =', /rend_advance returned 0/],
+    brokenArt: ['../../engine/shaders/sprites.frag', 'uniform sampler2D uAtlas;', '#error broken sprite shader', /shader|compile|stage.frag/i],
+  },
+  clash: {
+    save: 2,
+    code: ['src/scene.blood', '551, 426, 34', '450, 310, 130'],
+    art: ['../../engine/shaders/stage.frag', 'color * uMaterial.z', 'color * 0.5 * uMaterial.z'],
+    brokenCode: ['src/session.blood', '    let op: u32 =', '    if s[1] > 8 { return 0 }\n    let op: u32 =', /rend_advance returned 0/],
+    brokenArt: ['../../engine/shaders/stage.frag', 'uniform sampler2D uLake;', '#error broken stage shader', /shader|compile|stage.frag/i],
+  },
   quiver: { // draws its art in Blood and has no save
     save: null,
     code: ['src/quiver.blood', 'const RING: i32 = 13', 'const RING: i32 = 16'],
@@ -106,7 +120,7 @@ async function check(name, steps) {
 
   /// Runs the public command. A refused release exits 1 and still says why.
   async function rend(command, ...args) {
-    const work = exec(join(tree, 'rend'), ['ota', 'pixels', command, name, ...args, '--json'], { cwd: tree, maxBuffer: 1 << 26 })
+    const work = exec(join(tree, 'rend'), ['ota', 'game', command, name, ...args, '--json'], { cwd: tree, maxBuffer: 1 << 26 })
     const { stdout, code = 0 } = await work.catch(error => {
       if (error.code !== 1 || !error.stdout) throw error
       return error
@@ -184,9 +198,9 @@ async function check(name, steps) {
 /// The trial hook must be in the updater build and nowhere in the exported one.
 async function checkHook(name) {
   const code = `
-    import { readProject } from './tools/export/project.mjs'
+    import { readGame } from './tools/export/project.mjs'
     import { native } from './tools/pixels/build.mjs'
-    const project = readProject(${JSON.stringify(name)})
+    const project = readGame(${JSON.stringify(name)})
     console.log(JSON.stringify([project.title, await native(project), await native(project, { updates: true })]))`
   const { stdout } = await exec(process.execPath, ['--input-type=module', '--eval', code], { cwd: tree, maxBuffer: 1 << 26 })
   const [title, exported, updater] = JSON.parse(stdout)

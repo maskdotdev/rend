@@ -3,9 +3,10 @@
 #
 #   ./rend ARGS...         run the CLI
 #   ./rend build           print the path to the current release binary
+#   ./rend games           list projects and their recording formats
 #   ./rend dev             run the native and web previews with hot reload
-#   ./rend dev GAME        play a pixels game while you edit its rules and art
-#   ./rend run GAME        play a pixels game on this computer
+#   ./rend dev GAME        play a game while you edit its rules and art
+#   ./rend run GAME        play a game on this computer
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend inspect GAME F  look at any moment of a recording by field name, or ask why it was lost
@@ -18,7 +19,7 @@
 #   ./rend live ARGS...    drive the running previews and verify their frames
 #   ./rend export GAME     build a standalone game for web, desktop or mobile
 #   ./rend ota ARGS...     install two shells and test signed local updates
-#   ./rend ota pixels ...  sign and activate updates of a game that draws its own pixels
+#   ./rend ota game ...    sign and activate a game update
 #   ./rend blood ARGS...   run the pinned Blood compiler in the project root
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
 #   ./rend tools native    check the Clang that Blood would use and print it. Try wasm or bun too
@@ -134,16 +135,16 @@ if [ "${1:-}" = tools ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune) shift; set -- "$1" --help ;;
+    help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune) shift; set -- "$1" --help ;;
 esac
-pixels=
+game_command=
 case ${1:-} in
-    run|playtest|inspect|fork|check|tune) pixels=1 ;;
+    games|run|playtest|inspect|fork|check|tune) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
-    replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || pixels=1 ;;
+    replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || game_command=1 ;;
 esac
-if [ -n "$pixels" ]; then
-    command -v node >/dev/null 2>&1 || die 'Pixel games require Node.js 20 or newer.'
+if [ -n "$game_command" ]; then
+    command -v node >/dev/null 2>&1 || die 'Game commands require Node.js 20 or newer.'
     exec node "$root/tools/pixels/cli.mjs" "$@"
 fi
 case ${1:-} in
@@ -160,7 +161,7 @@ case ${1:-} in
     ota)
         command -v node >/dev/null 2>&1 || die 'OTA commands require Node.js 22.16 or newer.'
         shift
-        if [ "${1:-}" = pixels ]; then
+        if [ "${1:-}" = game ] || [ "${1:-}" = pixels ]; then
             shift
             exec node "$root/tools/pixels/updates.mjs" "$@"
         fi
@@ -169,6 +170,10 @@ case ${1:-} in
     dev|live)
         command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
         case $1/${2:-} in
+            live/[a-z]*)
+                if [ -f "$root/examples/$2/export.json" ]; then
+                    shift; exec node "$root/tools/pixels/live.mjs" "$@"
+                fi ;;
             dev/[a-z]*) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
         esac
         exec node "$root/tools/preview/cli.mjs" "$@"
@@ -335,7 +340,7 @@ build_if_needed() {
     trap - EXIT INT TERM HUP
 }
 
-# A pixel game needs no entry in workspace.blood, so its tests run in a private one.
+# A game needs no entry in workspace.blood, so its tests run in a private one.
 test_game() {
     # Packages are prepared there too, so another game's manifest cannot stop this one.
     root=$(node "$root/tools/pixels/test.mjs" "$1") || exit 1

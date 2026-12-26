@@ -4,7 +4,10 @@
 
 // Takes the decoder's own pixels. Drawing into a bitmap context instead would match colors to the
 // context's color space and premultiply alpha, and both change bytes.
-static Image *copy_pixels(CGImageRef source) {
+#ifndef REND_PACKED
+static
+#endif
+Image *image_pixels(CGImageRef source) {
     uint32_t layout = CGImageGetBitmapInfo(source);
     if (CGImageGetBitsPerComponent(source) != 8 || CGImageGetBitsPerPixel(source) != 32 ||
         CGColorSpaceGetModel(CGImageGetColorSpace(source)) != kCGColorSpaceModelRGB ||
@@ -21,7 +24,7 @@ static Image *copy_pixels(CGImageRef source) {
 Image *image_load(const char *path) {
     CGDataProviderRef file = CGDataProviderCreateWithFilename(path);
     CGImageRef source = file ? CGImageCreateWithPNGDataProvider(file, NULL, false, kCGRenderingIntentDefault) : NULL;
-    Image *image = source ? copy_pixels(source) : NULL;
+    Image *image = source ? image_pixels(source) : NULL;
     CGImageRelease(source); // Both accept null.
     CGDataProviderRelease(file);
     return image;

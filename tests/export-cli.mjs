@@ -59,7 +59,7 @@ before(() => {
       recursive: true, filter: path => !["node_modules", ".blood", ".rend"].includes(basename(path)),
     })
   }
-  shipped = JSON.parse(passes(["export", "sunskip", "--json"]))
+  shipped = JSON.parse(passes(["export", "sunskip", "--player", "cartridge", "--json"]))
 })
 after(() => rmSync(scratch, { recursive: true, force: true }))
 
@@ -70,7 +70,7 @@ test("help and refused options need no compiler and write nothing", () => {
   const [foreign, reason] = process.platform === "linux" ? ["macos", /on macOS with Xcode/] : ["linux", /on a Linux host/]
   for (const [line, message] of [
     ["", /Choose one game/], ["sunskip wispwake", /Choose one game/], ["../sunskip", /name of a game/],
-    ["fractara", /No offline export at examples\/fractara/], ["sunskip --upload", /Unknown option '--upload'/],
+    ["absent", /No offline export at examples\/absent/], ["sunskip --upload", /Unknown option '--upload'/],
     ["sunskip --target toString", /Unknown target 'toString'/], [`sunskip --target ${foreign}`, reason],
     ["sunskip --target web --targets web", /once/], ["sunskip --targets web,web", /repeated target/],
     ["sunskip --target android --arch x64", /Cannot build android for x64/], ["sunskip --version 0", /--version must be/],
@@ -146,7 +146,7 @@ test("Sunskip needs neither networking, maps, stage effects nor another game in 
   }
   // Blood can emit different immediates when workspace membership changes. Require the exact same shell
   // and assets, measure the two modules, and compare their entire play results including the frame hash.
-  const standalone = run("sunskip").exports[0]
+  const standalone = run("sunskip", "--player", "cartridge").exports[0]
   const whole = shipped.exports[0]
   const withoutCode = item => readFileSync(item.artifact, "utf8").replace(/"game\.wasm":"[^"]+"/, '"game.wasm":""')
   const codeBytes = item => item.files.find(file => file.name === "game.wasm").bytes
@@ -177,6 +177,21 @@ test("a new project gets its own cartridge and smoke test without registering it
     assert.equal(result.play, null)
     fails(["export", "check", "cove", "--runs", "2"], /No repeatable corpus registered for cove/, noCompiler)
   })
+})
+
+test("fresh releases default to sessions on both cartridge renderers and never mix formats", () => {
+  const out = join(cwd, "sessions")
+  for (const name of ["sunskip", "wispwake"]) {
+    const { exports: [entry] } = JSON.parse(passes(["export", name, "--out", out, "--json"]))
+    assert.equal(typeof entry.controls, "object")
+    assert.deepEqual(entry.files.map(file => file.name), ["game.wasm", "game.rpk"])
+    const report = JSON.parse(passes(["export", "check", name, "--out", out, "--json"], noCompiler))
+    assert.ok(report.play.ticks > 0)
+    const before = files(out)
+    fails(["export", name, "--player", "cartridge", "--out", out], /separate versions or output directories/)
+    assert.deepEqual(files(out), before)
+  }
+  fails(["export", "sunskip", "--player", "session"], /separate versions or output directories/)
 })
 
 test("check replays the delivered page without a compiler", () => {
@@ -313,7 +328,7 @@ test("a failed export says why and keeps the last good one", () => {
 
 test("a broken rule in a well-formed export fails the check and names the action", () => {
   edited(join(game, "src/sunskip.blood"), rule("a.score += 1", "a.score += 2"),
-    () => passes(["export", "sunskip", "--version", "2"]))
+    () => passes(["export", "sunskip", "--player", "cartridge", "--version", "2"]))
   fails(["export", "check", "sunskip", "--version", "2", "--json"],
     /^rend export: sunskip corpus, action \d+ \(render at tick 157\): score is 2, expected 1\n$/)
   passes(["export", "check", "sunskip"]) // version 1 still has the right rule

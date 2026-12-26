@@ -32,6 +32,7 @@ export function client(project, world, reads = []) {
   const result = { name, title, width, height, words, history, keys, bindings, controls, audio,
     tape: { version: tape.magic.length, extension: tape.extension } }
   for (const name of options) if (project[name]) result[name] = true
+  if (project.presentation) result.art = true
   if (save) result.save = { web: save.web }
   if (world) {
     for (const field of reads) {
@@ -53,6 +54,7 @@ export function header(project) {
     .map(([code, mask]) => `[${keyCode(code)}] = ${mask}u`)
   const defines = {
     NAME: quote(game.name), TITLE: quote(game.title), DISPLAY: quote(project.display),
+    FRAME_WORDS: project.frameWords ?? game.width * game.height,
     WIDTH: game.width, HEIGHT: game.height, WORDS: game.words, HISTORY: game.history,
     ART: Number(!!game.art), BACKDROP: Number(!!game.backdrop), DEMO: Number(!!game.demo), PAD: Number(!!game.pad),
     CUES: audio?.count ?? 0, CUE_TABLE: audio?.table ?? 0, CUE_RATE: audio?.rate ?? 0,

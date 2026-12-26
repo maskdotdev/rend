@@ -1,0 +1,163 @@
+# One game session for every renderer
+
+[Quickstart](../README.md) · [First project](pixels.md#start-a-project) · [Session code](../engine/src/pixels.blood) · [Server worlds](milestone-4.md)
+
+Choose a renderer for the picture. Use the same commands for input, playtesting, recordings, live control, delivery and recovery. The Blood game owns its rules. A presenter receives either an RGBA surface or a bounded list of draw commands.
+
+## Find a game
+
+```sh
+./rend games
+./rend games --json
+./rend run clash --seed 12 --target web
+./rend dev sunskip --target web
+```
+
+`dev` watches a disposable session until you press Ctrl-C. `run` without a seed uses the game's own save when it declares one. `--demo` uses the first policy and starts another game when `outcome` reports a win or loss. A game can supply `spectator` for custom timing or set `"demo": false` to opt out. Without a policy, a demo needs `"demo": true` and `spectator`. Run `./rend test GAME --format=compact` to test one game's Blood sources, including games outside the root workspace.
+
+| Game | Picture | Try this | Recording |
+| --- | --- | --- | --- |
+| [Clash](../examples/clash) | Stage | Parry with Space | `.cls` |
+| [Driftline](../examples/driftline) | Stage | Steer with the arrows and hold Space to drift. On touch screens use the bottom third for left, right, drift and boost in that order. | `.drf` |
+| [Emberfall](milestone-9.md) | Pixels | Defend the gate with 1,000 fighters | `.emb` |
+| [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
+| [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
+| [Grand Siege](grand-siege.md) | Pixels | Command 100,000 fighters | `.gsg` |
+| [Legions](legions.md) | Pixels | Command 10,000 fighters | `.leg` |
+| [Quiver](../examples/quiver) | Pixels | Hold to draw, release to shoot | `.qvr` |
+| [Riftfall](milestone-10.md) | Pixels | Replay a fight and try another dodge | `.rfr` |
+| [Sunskip](../examples/sunskip) | Sprites | Tap to jump a crab | `.sun` |
+| [Targets](playtesting.md) | Pixels | Withhold a reply and check for a pending request | `.tgt` |
+| [Wispwake](preview.md) | Stage | Edit the water shader during play | `.wsp` |
+
+The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
+
+## Play, inspect and change one input
+
+Use an agent listed by `./rend games` or a JSON list of ordinary player inputs. A game needs no agent to record, replay, fork or run a live debugging session.
+
+```sh
+run=$(mktemp -d)
+./rend playtest foxfire --policy pilot --seed 26 --ticks 240 --save "$run/trail.fox"
+./rend replay foxfire "$run/trail.fox" --at 60 --frame "$run/before.png"
+./rend fork foxfire "$run/trail.fox" --at 60 --keys ArrowRight --recorded --save "$run/dash.fox"
+./rend replay foxfire "$run/dash.fox" --target web
+./rend playtest legions --policy defend --trials 4 --ticks 120 --jobs 2
+```
+
+Inputs are numbered from zero. `--at 60` inspects the state just before that input. The fork verifies the parent, preserves the first 60 inputs, changes one and follows the recorded suffix. Use `--policy NAME` instead of `--recorded` to let an agent react. The result includes the parent hash, the state at the decision and the new outcome. Never overwrite the original file.
+
+```sh
+cat > "$run/commands.json" <<'JSON'
+[{"keys":"KeyA"},{"keys":"none"},{"keys":"Space"},{"keys":"none","ticks":3}]
+JSON
+./rend playtest targets --inputs "$run/commands.json" --save "$run/reply.tgt"
+./rend fork targets "$run/reply.tgt" --at 2 --keys KeyC --recorded --save "$run/disconnected.tgt"
+./rend replay targets "$run/disconnected.tgt"
+```
+
+The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
+
+`--frame` produces a real PNG. Drawing a sprite or stage frame uses Playwright Chromium for the reference renderer. For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+
+## Control a live game
+
+Start this in one terminal. The first frame stays at tick zero.
+
+```sh
+./rend dev quiver --seed 12 --paused --target web
+```
+
+Leave the tab visible. In another terminal, try two shots from the same draw.
+
+```sh
+run=$(mktemp -d)
+./rend live quiver step 30 --keys Space
+./rend live quiver checkpoint
+./rend live quiver step 15 --keys none
+./rend live quiver record --save "$run/first.qvr"
+./rend live quiver branch
+./rend live quiver step 6 --keys Space
+./rend live quiver step 15 --keys none
+./rend live quiver verify --out "$run"
+./rend live quiver worlds
+./rend live quiver return
+./rend live quiver record --save "$run/returned.qvr"
+cmp "$run/first.qvr" "$run/returned.qvr"
+./rend live quiver resume
+```
+
+`pause` stops a running clock. `step` holds one input for 1 to 600 ticks. `capture` pauses and reads the player's current surface. `verify` also reconstructs the run from its recording in a fresh simulation and checks the final state. `record` and `checkpoint` require the same verification. A restore replays the saved inputs in the real client and checks the resulting hash. `reset` starts again with the preview seed and clears its restore points. Reset after adopting a code change before recording again. Inputs that span two builds cannot prove either one. While a branch is open, edits wait until you return or reset. Verification uses the module from that preview revision, even if the source on disk has changed.
+
+A preview can run on `macos`, `web` or `both`. Each window has its own clock, inputs and history. Use `--target` to address one. If the histories differ, save them individually. Use `--pid` when several previews of a game are open. Keep one browser tab per controlled preview. Each status reports `paused` for an explicit pause and `suspended` when the Mac window is covered or the browser tab is hidden. A suspended Mac window stops automatic play and still answers explicit commands. Keep it visible to see reloads and check display timing. Before stepping both clients, Rend checks that both are paused on the same build. The operation can still be interrupted if a client disappears. Use `status` to inspect each client's revision, input count and hash before retrying a timed-out step.
+
+## Debug multiplayer
+
+Two local windows running a game independently are useful for comparisons. A shared world needs a server that owns outcomes. A project can declare `"server": { "seats": ["native", "web"] }` and implement `start(game, args)` and `control(game, args)` in `server/preview.mjs`. `dev GAME --server` starts the adapter. `live GAME --server COMMAND` sends a command through it. `--duo` requests both seats of a two-seat adapter. This contract is independent of the renderer. The adapter owns the connection, credentials, private replies and any real checkpoint or restore operation.
+
+For [Fractara's local fixture](milestone-4.md), start the server in a checkout with the [required tools and data](milestone-3.md#start-a-hunt).
+
+```sh
+./rend dev fractara --duo
+./rend live fractara --duo play T --fresh
+./rend live fractara --duo checkpoint
+./rend live fractara --duo play native:B web:A web:P --save
+./rend live fractara --duo branch
+./rend live fractara --duo play native:B native:A native:P --save
+./rend live fractara --duo worlds
+./rend live fractara --duo return
+```
+
+These commands check the game and two-seat mode before acting on the disposable world. Older `./rend live COMMAND` invocations still address the active fixture. Verify both private inventories, the actual drop and the original receipts after returning. Solo `./rend dev fractara --server` uses the same local adapter. The regular `./rend run fractara`, `playtest`, `dev fractara` and exports run **offline practice**. A recorded reply can be consumed only by its matching request. It proves no server action or reward. Older `.rendcase` files keep their [original replay tools](preview-protocol.md).
+
+## Add a game or another presenter
+
+Start with the [three-file example](pixels.md#start-a-project). Give the game its own ID, an unused recording magic such as `["ORB1"]`, a key mask and bindings. Use `controls.primary` for a click or a tap. The manifest declares optional capabilities such as policies, metrics, save keys, touchscreen routing, controller buttons, audio and history. Each may be used with any renderer. A game that offers a practice rematch must also offer it at the end of that specific replay.
+
+| Renderer | Buffer passed to `paint` | Assets supplied to the presenter |
+| --- | --- | --- |
+| `pixels` | One word per pixel, top left first | The game may use its own [packed art](pixels.md#choose-extra-features) |
+| `sprites` | 40 header words and up to 1,024 twelve-word packets | A 512 × 256 PNG atlas and the shared sprite shaders |
+| `stage` | The same command buffer | A 1,024 × 512 PNG atlas, a PNG or VP8 WebP backdrop, stage shaders and a material |
+
+The project’s width and height set the logical canvas for all three renderers. Write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
+
+Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
+
+The [manifest reader](../tools/export/project.mjs) creates one project and the [session generator](../tools/pixels/session.mjs) binds the same functions to every player, worker and simulator. The historical `pixels` namespace and directory names remain for compatibility. An optional packed block of game art stays at offset zero. Shaders and presenter textures follow in the same download. The game sees only its own words. `paint` receives read-only game state, and a simulation needs neither textures nor a display. A change to the renderer or buffer shape requires restarting the preview.
+
+## Build and update
+
+```sh
+./rend export clash --targets macos,web --version 1
+./rend export check clash --version 1 --runs 100
+./rend export sunskip --target web --version 2
+./rend export check sunskip --version 2 --runs 100
+```
+
+New releases use the session player automatically. Sunskip and Wispwake also offer `--player cartridge` for the original compact downloads. Their four-field manifests and separate `session.json` keep those builds reproducible. Adding a target to an existing version preserves its format. Use a new version or output folder to switch between compact and session packages. An export contains the game, its player and selected assets. The debugger and publisher stay out of the download.
+
+| Target | Player and checks |
+| --- | --- |
+| `web` | Single offline page with Wasm. Try it in Chromium and WebKit. |
+| `macos` on Apple silicon | Direct native Blood code by default. `--player portable` exercises the SDL and Wasm player on the same Mac. |
+| `windows`, `linux`, Intel Mac | SDL and the scalar Wasm interpreter. Choose an architecture with `--arch`. Build Linux on Linux. |
+| `android`, `ios-simulator`, `ios` | The portable player with touch input. Android uses a local test key. Sign and provision the iOS device app separately. |
+
+Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `export check` examines finished files, runs the packaged game code and compares simulation and drawing results. For portable packages it extracts the module and plays it in Node. Launch the app separately to verify native display, controls, sound, persistence and platform behavior. The portable desktop executable accepts `--watch PATH` to verify a tape and exit, or `--replay PATH` to take over. Press **V** to save a recording with a keyboard.
+
+For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
+
+If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
+
+## Keep the paths together
+
+- `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
+- `./tools/check-games --full` compares single runs and parallel workers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
+- `./tools/check-games --live` exercises recordings in Mac, Chromium and WebKit, live commands in Mac and Chromium, hidden Mac previews and downloaded portable Mac apps. It requires an unlocked Apple silicon Mac, Playwright, local assets and the [portable build tools](milestone-6.md). Keep the windows visible.
+- `./tools/check-games --packages android,ios-simulator,windows` builds every game for the requested targets in a temporary folder and verifies the code inside the downloads. Use any comma-separated list your workstation can build. This check does not start device windows.
+- On Linux, `xvfb-run -a node tests/games/portable.mjs` checks the packaged SDL applications with a virtual display. On either Linux or Mac, append game names to select a subset. The check also builds the matching web downloads and needs Bun.
+- `./tools/check-games --full --live` also installs a signed release of the unlisted game, changes its renderer twice and confirms that Mac and web clients keep the same saved profile.
+- `./tools/check-pixels --live` edits running games, tests invalid builds and checks signed updates and recovery across renderers. For actual server outcomes use `./tools/check-fractara --live --duo --evidence .rend/qa/runs`.
+
+When adding a feature, put its state and input decisions in the session or a game callback. Isolate the graphics work behind the presenter. Extend the shared tests so an unregistered game exercises the feature too.

@@ -1,9 +1,17 @@
 namespace siege
 
-// What a game built around the original battle may know without reading its buffer.
+// The rosters and observations that are public across siege games.
 
 pub const BATTLE_WORDS: u64 = STATE_WORDS
 pub const BATTLE_CACHE: u64 = CACHE_WORDS
+
+pub fn roster_size(words: u64) -> bool {
+    words == STATE_WORDS || words == LEGION_WORDS || words == GRAND_WORDS
+}
+
+pub fn roster_cache(words: u64) -> bool {
+    words % HISTORY_SLOTS.to_u64() == 0 && roster_size(words / HISTORY_SLOTS.to_u64())
+}
 
 /// `phase` is 0 fighting, 1 held or 2 breached. `mode` is 0 ready, 1 playing or 2 paused.
 @derive(Copy, Eq)

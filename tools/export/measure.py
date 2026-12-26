@@ -151,7 +151,10 @@ def check_entry(entry, seen):
 def measure_archive(target, data, payload_out=None, player=None):
     android = target == "android"
     light = bool(player) and len(player) == 3 and player[2] == "light"
+    session = bool(player) and len(player) == 3 and player[2] == "session"
     required, names = (LIGHT_FILES, LIGHT_FILES) if light else (REQUIRED, GAME_FILES)
+    if session:
+        required, names = ("game.wasm",), ("game.wasm", "game.bin")
     seen, folders, contents = set(), set(), {}
     expanded = content = 0
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -174,6 +177,8 @@ def measure_archive(target, data, payload_out=None, player=None):
                 check_light_size(file, entry.file_size)
             elif file == "game.wasm":
                 check_module_size(entry.file_size)
+            elif session and file == "game.bin":
+                require(0 < entry.file_size <= 16 << 20 and entry.file_size % 4 == 0, "invalid session artwork size")
             unpacked = archive.read(entry)
             if light:
                 check_light_size(file, len(unpacked))  # The ZIP directory can promise more than it holds.
@@ -183,7 +188,7 @@ def measure_archive(target, data, payload_out=None, player=None):
                 content += entry.compress_size
         if player:
             from player import check_player
-            check_player(archive, target, *player)
+            check_player(archive, target, *(player[:2] if session else player))
     require(android == ("androidmanifest.xml" in seen),
             "no AndroidManifest.xml, so this is not an APK" if android else f"this is an APK, not a {target} export")
     require(len(folders) == 1, f"expected one game folder, found {', '.join(sorted(folders)) or 'none'}")
@@ -210,6 +215,8 @@ def measure(target, data, player=None, with_wasm=False):
         result = measure_archive(target, data, contents, player)
     if with_wasm:
         result["wasm"] = base64.b64encode(contents["game.wasm"]).decode("ascii")
+        if "game.bin" in contents:
+            result["art"] = base64.b64encode(contents["game.bin"]).decode("ascii")
     return result
 
 

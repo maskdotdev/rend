@@ -23,12 +23,12 @@ export function readProject(name) {
     throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
   }
   const { title, id, renderer, controls } = project
-  const pixels = renderer === "pixels" || renderer === "draw"
+  const legacy = typeof controls === "string"
   const fields = ["title", "id", "renderer", "controls"]
   const choices = `${config} needs a renderer (sprites, stage, pixels or draw) and controls (button or pair)`
-  if (!["sprites", "stage", "pixels", "draw"].includes(renderer)) throw Error(choices)
+  if (legacy && !["sprites", "stage"].includes(renderer)) throw Error(choices)
   for (const key of Object.keys(project)) {
-    if (!pixels && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
+    if (legacy && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
   }
   // Titles also become executable names. A bundle id is a permanent save namespace.
   if (typeof title !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,39}$/.test(title)) {
@@ -37,10 +37,11 @@ export function readProject(name) {
   if (typeof id !== "string" || id.length > 120 || !/^[a-z][a-z0-9]*(\.[a-z][a-z0-9]*)+$/.test(id)) {
     throw Error(`${config} needs a lowercase app id such as org.rend.sunskip`)
   }
-  if (pixels) {
-    // Packet games build from a checkout that leaves this module out.
-    const { pixelProject } = createRequire(import.meta.url)("../pixels/project.mjs")
-    return { name, home, renderer, ...pixelProject(project, config, join(root, home)) }
+  if (!legacy) {
+    if (!Object.hasOwn(project, "words") && !controls) throw Error(choices)
+    // A compact cartridge can still build in a checkout without session tools.
+    const { gameProject } = createRequire(import.meta.url)("../pixels/project.mjs")
+    return { name, home, renderer, ...gameProject(project, config, join(root, home)) }
   }
   if (!["button", "pair"].includes(controls)) throw Error(choices)
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
@@ -51,6 +52,20 @@ export function needPlayer({ name, renderer }, target) {
   if (renderer === "draw" && target !== "web") {
     throw Error(`${name} has a typed world, which only the web player shows yet. Use --target web instead of ${target}`)
   }
+}
+
+// Older cartridge exporters use their original four-field descriptor and receipt. Keep
+// those installations compatible. New projects put everything in export.json.
+export function readGame(name) {
+  const project = readProject(name)
+  if (typeof project.controls !== "string") return project
+  const { title, id, renderer, home } = project
+  const config = join(home, "session.json")
+  let settings
+  try { settings = JSON.parse(readFileSync(join(root, config), "utf8")) }
+  catch (error) { throw Error(`${config} — ${error.message}`) }
+  const { gameProject } = createRequire(import.meta.url)("../pixels/project.mjs")
+  return { name, home, renderer, ...gameProject({ ...settings, title, id, renderer }, config, join(root, home)) }
 }
 
 function material(home) {

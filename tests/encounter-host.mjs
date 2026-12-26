@@ -87,7 +87,7 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
       out = await mkdtemp(join(resolve(evidence), duo ? 'duo-' : 'fractara-'))
       console.log('Evidence', out)
     }
-    for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'platform/web', 'platform/desktop', 'engine', game]) {
+    for (const path of ['rend', 'package.lock', 'tools/preview', 'tools/art', 'tools/pixels', 'tools/lib', 'tools/export/project.mjs', 'platform/web', 'platform/desktop', 'engine', game]) {
       await cp(join(root, path), here(path), { recursive: true, filter: src => basename(src) !== 'node_modules' })
     }
     await symlink(dependencies, here('tools/art/node_modules'))
@@ -100,9 +100,12 @@ export async function withEncounter({ browser: name, pace, evidence, duo = false
     if ((await stat(built)).dev === (await stat(cache)).dev) {
       await symlink(built, join(cache, 'fractara-builds'))
     }
-    const up = await cli('dev', '--game', 'fractara', '--no-open', '--paused', ...(duo ? ['--duo'] : []))
+    const up = await cli('dev', 'fractara', duo ? '--duo' : '--server', '--no-open', '--paused')
     assert.equal(up.game, 'fractara')
     assert.equal(!!up.duo, duo)
+    const checked = await cli('live', 'fractara', '--server', 'status')
+    assert.equal(checked.game, 'fractara')
+    if (!duo) await assert.rejects(cli('live', 'fractara', '--duo', 'checkpoint'), /Expected fractara in duo mode/)
     url = up.url
     token = JSON.parse(await read(here('.rend/preview/session.json'))).token
     const args = name === 'chromium' && process.platform === 'darwin' ? ['--use-angle=metal', '--enable-gpu'] : []

@@ -1,11 +1,11 @@
 // Runs `./rend dev` and `./rend live`. The service in serve.mjs owns the game,
 // the session file and every process it starts. This file only talks to it.
 import { fork, spawn } from "node:child_process";
-import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import http from "node:http";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -35,10 +35,16 @@ const heroes = { native: "Rowan", web: "Briar" };
 const standbyStates = ["idle", "starting", "ready"];
 
 const help = {
-  dev: `Usage: ./rend dev [options]
+  dev: `Usage: ./rend dev GAME [--target web|macos|both] [--seed N] [--paused]
+       ./rend dev GAME --server [--duo] [server options]
+       ./rend dev [options]
 
-Start the live preview for this checkout, or reuse the one already running.
-It stays in the background and reloads when you edit the source.
+Run ./rend games to list projects. Named games reload in the foreground.
+Use ./rend live GAME status in another terminal, or ./rend dev GAME --help.
+For a project with a server, use ./rend live GAME --server status.
+
+Without a game name, start or reuse this checkout's background preview.
+The options below are specific to that preview.
 
   --game NAME      wispwake or fractara (default: the game already running, or
                    wispwake). fractara runs on native and web only
@@ -72,8 +78,13 @@ Environment for the windows target:
 Control it with ./rend live. The log is .rend/preview/server.log.
 `,
   live: `Usage: ./rend live COMMAND [options]
+       ./rend live GAME COMMAND [options]   (see ./rend live GAME --help)
+       ./rend live GAME --server COMMAND [options]
 
-Inspect and control the preview started by ./rend dev.
+Start ./rend dev GAME --paused to step, record, verify and branch any game.
+Use --duo instead of --server to require the shared two-seat world.
+
+The commands below control the background preview started by ./rend dev.
 
   status           show the revision, connected clients and last edit error
   inspect          show the current frame of each client
@@ -662,7 +673,7 @@ async function replay(file, json) {
   print(json, { ok: true, frames: [frame] }, `${frameText(frame)}\n${note}`);
 }
 
-async function live(body, json) {
+async function live(body, json, expected) {
   if (body.file?.endsWith(".rendcase")) {
     const { replayCase } = await import("./case-file.mjs");
     const result = await replayCase(body.file, { runs: body.runs, retryModule: body.retryModule, change: body.change });
@@ -694,6 +705,15 @@ async function live(body, json) {
   const session = readSession();
   const none = "No preview is running for this checkout. Start one with ./rend dev";
   if (!session) throw new ServiceError(none);
+  if (expected) {
+    // Check this precise service before sending any gameplay or world command.
+    // Subsequent calls use the same session token, even if another preview starts.
+    const status = await runningStatus(session);
+    if (!status) throw new ServiceError(none);
+    if (gameOf(status) !== expected.game || (expected.duo && !isDuo(status))) {
+      throw new ServiceError(`Expected ${expected.game}${expected.duo ? " in duo mode" : ""}. Check the running preview.`);
+    }
+  }
   const isWorld = worldCommands.includes(body.op);
   let reply;
   try {
@@ -918,7 +938,7 @@ function print(json, value, text) {
   process.stdout.write(`${json ? JSON.stringify(value, hideToken) : text}\n`);
 }
 
-async function main(argv) {
+export async function main(argv, expected) {
   const [verb, ...args] = argv;
   const known = Object.hasOwn(help, verb ?? "");
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -928,7 +948,7 @@ async function main(argv) {
   try {
     if (!known) throw new UsageError("Use ./rend dev or ./rend live");
     if (verb === "dev") await dev(parseDev(args), argv);
-    else await live(parseLive(args), args.includes("--json"));
+    else await live(parseLive(args), args.includes("--json"), expected);
   } catch (error) {
     const usage = error instanceof UsageError;
     process.exitCode = usage ? 2 : 1;
@@ -939,4 +959,4 @@ async function main(argv) {
   }
 }
 
-await main(process.argv.slice(2));
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) await main(process.argv.slice(2));

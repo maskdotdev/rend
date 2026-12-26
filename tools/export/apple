@@ -103,6 +103,9 @@ else
     program=$app/$REND_TITLE
     resources=$app
     cp platform/export/apple/ios.plist "$plist"
+    if [ "${REND_PORTRAIT:-OFF}" = ON ]; then
+        plutil -replace UISupportedInterfaceOrientations -json '["UIInterfaceOrientationPortrait"]' "$plist"
+    fi
     set -- MinimumOSVersion "$minimum"
 
     # Xcode derives every size from one 1024 pixel image and names the results in a partial Info.plist.
