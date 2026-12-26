@@ -96,15 +96,17 @@ Use it to compare two versions of a game. Do not quote its win rate as a predict
 
 ## The test of these ideas
 
-Before anyone rates the [blind variants](frontier.md#start-here), we fix three predictions. Each should go **up** with the wish to play again.
+One person rates the [blind variants](frontier.md#start-here) on three days. Before the first rating we fixed three predictions. Each should go **up** with the wish to play again.
 
-1. **Tension.** The share of a run in which the human-like bot's chance of winning is between 20% and 80%.
-2. **New lessons.** How much worse a simple player trained on the first third of a run does in the last third, compared with one trained there. A game that never asks for anything new scores zero.
-3. **Mastery.** How much further the expert preset gets than the newcomer.
+1. **Tension.** The share of a run in which the regular player's chance lies between 20% and 80%. That is its chance to win, or to beat its own typical score where it wins less than one run in five. Sampling noise is taken out.
+2. **New lessons.** How much worse a simple player trained on the first third of runs does in the last third, compared with one trained there. It remembers pictures and what worked, and knows nothing about the game. A game that never asks for anything new scores about zero.
+3. **Mastery.** How often the expert outscores the newcomer, from -1 to 1.
 
-Each must beat three plain numbers: run length, win rate and events per minute. In Mario levels, [counting enemies](https://webdocs.cs.ualberta.ca/~santanad/papers/2017/summervilleMSOL17.pdf) matched enjoyment about as well as two people agreed with each other. Everything else we compute is exploratory, because ten tries at 20 games would find a false winner about 40% of the time.
+Each must beat three plain numbers: run length, win rate and events per minute. It has to do so inside games and for a game left out, and with three predictions each needs three times the usual evidence. In Mario levels, [counting enemies](https://webdocs.cs.ualberta.ca/~santanad/papers/2017/summervilleMSOL17.pdf) matched enjoyment about as well as two people agreed with each other. Everything else we compute is exploratory, because ten tries at 20 games would find a false winner about 40% of the time.
 
-An early trial of tension did not separate a dull game (64%) from Quiver (75%) and Riftfall (55%). It may fail. That is a useful answer too.
+First we check the person. If the ratings of different days correlate by less than 0.4, they are too noisy to judge anything. If a prediction does pass, that describes one person. [The experiment](../benchmarks/judge/README.md) has the exact definitions. **Do not read more of that folder if you are going to rate the games.**
+
+An early trial of tension did not separate a dull game from two better ones, and was mostly sampling noise. The corrected one may fail too. That is a useful answer.
 
 ## Reasons to come back that we refuse
 
