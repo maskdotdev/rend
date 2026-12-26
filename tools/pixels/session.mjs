@@ -7,6 +7,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
 
 export { sources }
@@ -113,6 +114,7 @@ export async function compile(project, dir, target, developer = false) {
   const out = resolve(dir)
   const env = { ...process.env }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
+  tools(target === "web" ? "wasm" : "native", env)
 
   mkdirSync(join(root, ".rend/pixels"), { recursive: true })
   const stage = mkdtempSync(join(root, ".rend/pixels/stage-"))

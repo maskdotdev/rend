@@ -10,15 +10,25 @@ Rend is a game engine written in [Blood](https://blood-lang.org/). Play a game i
 
 ## Start here
 
-On Apple silicon with macOS 15 or later, install Xcode Command Line Tools. On x86-64 or arm64 Linux, install Clang and Git. The launcher downloads and verifies Blood 0.0.19 on first use. To reuse an installation, set `BLOOD` to the compiler path or `BLOOD_ARCHIVE` to the official release archive.
+On Apple silicon with macOS 15 or later, install Xcode Command Line Tools. On x86-64 or arm64 Linux, install Clang 19 or newer, LLD, Git, curl and Python 3. On Ubuntu 24.04:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y clang-19 lld-19 git curl ca-certificates python3
+```
+
+The plain `clang` package there is version 18, which cannot build WebAssembly games. Older releases can get Clang 19 from [apt.llvm.org](https://apt.llvm.org). The launcher downloads and verifies Blood 0.0.19 on first use. To reuse an installation, set `BLOOD` to the compiler path or `BLOOD_ARCHIVE` to the official release archive.
 
 ```sh
 git clone https://github.com/maskdotdev/rend.git
 cd rend
 ./rend test
+./tools/check
 ```
 
-For the examples below, add Node.js 22.16+ with npm, Clang with wasm32 support and `wasm-ld`. Web exports also use Bun. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
+`./rend test` plays ten quick scenarios. `./tools/check` runs the full set and takes a few minutes. If a compiler is missing or too old, `./rend` stops before building and says what to install.
+
+For the examples below, add Node.js 22.16+ with npm. Building web pages also uses Bun. On a Mac, WebAssembly builds need `wasm-ld` from `brew install llvm lld`. See [toolchain setup](docs/preview.md#set-up-a-workstation). The artwork and sound effects are included.
 
 ## Play the game or let an agent try it
 

@@ -8,6 +8,7 @@ case "$*" in
     *) echo 'Usage: ./tools/check [--full]' >&2; exit 2 ;;
 esac
 
+./rend tools check >/dev/null
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend blood check --all-errors
 ./rend blood lint engine examples/targets examples/wispwake examples/sunskip examples/fractara examples/siege examples/emberfall examples/quiver examples/riftfall tools/siege/bridge tools/siege/lab tools/cli platform/guest platform/native platform/raster platform/metal benchmarks/micro benchmarks/scene
