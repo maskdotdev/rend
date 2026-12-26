@@ -14,7 +14,7 @@ export const projects = {
     locate: "const START_SPEED",
     options: [
       ["Faster start", "rules", "const START_SPEED: u32 = 160", "const START_SPEED: u32 = 238"],
-      ["Gold lights", "scene", "0x36cffff0", "0xff8c19ff"],
+      ["Gold lights", "scene", "0x36cfffb4", "0xff8c19ff"],
     ],
   },
 }

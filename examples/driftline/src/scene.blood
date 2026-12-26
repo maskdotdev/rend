@@ -115,9 +115,9 @@ priv fn shoulder(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
                 let top = y - q * 200 / 1000
                 c.solid(cabinet.area(x - w / 3, top, 1 + q * 8 / 1000, y - top), 0x241633ff)
                 c.solid(cabinet.area(x + w / 3, top, 1 + q * 8 / 1000, y - top), 0x241633ff)
-                c.solid(cabinet.area(x - w / 2, top, 1 + w, 1 + h), 0xffd23cff)
+                c.solid(cabinet.area(x - w / 2, top, 1 + w, 1 + h), 0xc08a24ff)
                 c.solid(cabinet.area(x - w / 2 + w / 20, top + h / 14, 1 + w * 9 / 10, 1 + h * 6 / 7), 0x2a0d2eff)
-                if h > 5 { c.centered(FACE, if sign < 0 { ">>" } else { "<<" }, x, top - h / 12, h * 6 / 5, 0xffd23cff) }
+                if h > 5 { c.centered(FACE, if sign < 0 { ">>" } else { "<<" }, x, top - h / 12, h * 6 / 5, 0xc08a24ff) }
                 continue
             }
             let x = v.x(q, sign * 535)
@@ -151,7 +151,7 @@ priv fn shoulder(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
             let y = ground(q) - q * 28 / 1000
             let r = 1 + q * 9 / 1000
             c.solid(cabinet.area(x - r / 2, y - r, r + 1, 1 + q * 30 / 1000), 0x241a33ee)
-            c.glow(cabinet.disc(x, y, r * 5), 0x36cffff0)
+            c.glow(cabinet.disc(x, y, r * 5), 0x36cfffb4)
             c.solid(cabinet.area(x - r, y - r / 2, r * 2, r), 0xceffffff)
         }
     }
