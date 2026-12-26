@@ -18,6 +18,9 @@
     "primary": 4,
     "secondary": 8
   },
+  "odds": {
+    "7": "How high the fox leaps, from 1 to 5. 0 is the same as 3."
+  },
   "policies": [
     "idle",
     "survivor",

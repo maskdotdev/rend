@@ -10,10 +10,10 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "odds", "waits", ...switches]
 // A game with a typed world. The compiler knows the size of the world.
 const typed = ["title", "id", "renderer", "display", "description", "width", "height", "keys", "bindings", "controls",
-  "policies", "metrics", "tape", "art", "sounds", "buttons", "downloadLimit"]
+  "policies", "metrics", "tape", "art", "sounds", "buttons", "downloadLimit", "odds", "waits"]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const pictures = { atlas: ["png"], backdrop: ["png", "webp"], material: ["frag"] }
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a game that names none.
@@ -113,10 +113,17 @@ export function pixelProject(project, config, folder) {
   // Any field added to a typed world changes its hash, so old rules cannot live beside new ones in one build.
   if (drawn && tape.magic.length !== 1) fail("needs exactly one tape magic. Rename it when an edit should refuse older recordings")
 
+  // What `./rend check` cannot know. Each mask of profile bits that changes the odds, and why a run waits.
+  const odds = Object.entries(record(project.odds ?? {}, "odds")).map(([bits, about]) => {
+    if (!/^[1-9]\d*$/.test(bits) || Number(bits) & ~tape.profile || Number(bits) > tape.profile) fail(`has odds for '${bits}', which is no mask within tape.profile`)
+    return [bits, text(about, `a description of odds ${bits}`, 200)]
+  })
+  const waits = project.waits === undefined ? undefined : text(project.waits, "a reason why it waits", 200)
+
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    ...(drawn ? { ...files, buttons } : { audio, save }), policies, metrics, tape, observations, downloadLimit }
+    ...(drawn ? { ...files, buttons } : { audio, save }), policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
   tapeFormat(game)
   return game
 }

@@ -5,6 +5,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { needPlayer, readProject } from "../export/project.mjs"
+import { check, explain } from "./check.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
@@ -21,8 +22,10 @@ const usage = `Usage
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
+  ./rend check GAME [--seed N] [--full] [--json]
 
-Each command prints one JSON report of what it opened, or of the outcome,
+Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is.
+Each other command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash.
 
   --target NAME   open the Mac player, a web page or both. Run picks macos on Apple silicon and
@@ -37,7 +40,8 @@ the game's named metrics and a world hash.
   --against RULES play the same seeds under an earlier build and compare. Every batch reports the
                   name of its rules. Builds stay in .rend/workers
   --watch         stay open, play the batch again after every save and compare it with the last one
-  --json          with --watch, print one JSON report per line
+  --json          with check, print one JSON report. With --watch, print one per line
+  --full          let check play about ten times as long
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
   --keys KEYS     key codes or control names joined with +, a key mask, or none
@@ -58,9 +62,10 @@ const allowed = {
   playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json"],
   replay: ["at", "frame", "target", "rematch", "evidence", "browser"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
+  check: ["seed", "full", "json"],
 }
 const sessions = ["pixels", "draw"]
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json", "full"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function number(value, name, min, max) {
@@ -229,6 +234,13 @@ async function runFork(project, file, o) {
   return { game: project.name, policy: project.policies[policy], ...result, saved: save(o.save, bytes) }
 }
 
+async function runCheck(project, { seed, full, json }) {
+  const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full })
+  if (!report.passed) process.exitCode = 1
+  if (json) return report
+  console.log(explain(report))
+}
+
 async function main() {
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
@@ -237,7 +249,7 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay or fork")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, fork or check")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
   if (!game || files.length !== Number(["replay", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
@@ -262,6 +274,7 @@ async function main() {
   const project = readProject(game)
   if (!sessions.includes(project.renderer)) throw Error(`${game} does not use the pixel renderer`)
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
+    : command === "check" ? await runCheck(project, o)
     : await (command === "replay" ? runReplay : runFork)(project, file, o)
   if (report) console.log(JSON.stringify(report))
 }

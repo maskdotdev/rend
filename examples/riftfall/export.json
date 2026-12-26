@@ -63,6 +63,12 @@
   "pad": true,
   "touch": true,
   "backdrop": true,
+  "waits": "The title screen waits for a choice.",
+  "odds": {
+    "1048575": "Shards banked over all runs. 60 open Glassfang and 160 open Hearthguard.",
+    "3145728": "The chosen blade. Each has its own starting health.",
+    "4194304": "A past victory, which opens the Eclipse challenge."
+  },
   "policies": [
     "idle",
     "scout",

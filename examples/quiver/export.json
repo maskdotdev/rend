@@ -11,6 +11,7 @@
   "bindings": {
     "Space": 8
   },
+  "waits": "Nothing hurries the archer. The run goes on with each shot.",
   "policies": [
     "snap",
     "lead"

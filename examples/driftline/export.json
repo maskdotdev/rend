@@ -24,6 +24,9 @@
     "left": 1,
     "right": 2
   },
+  "odds": {
+    "7": "How hard the car steers, from 1 to 5. 0 is the same as 3."
+  },
   "policies": [
     "idle",
     "dodger",

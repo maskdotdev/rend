@@ -9,6 +9,7 @@
 #   ./rend playtest GAME   let a game's agent play, one seed or thousands
 #   ./rend replay GAME F   verify a recording, then watch it in a player
 #   ./rend fork GAME F     replace one recorded input and play on from there
+#   ./rend check GAME      say whether a game is broken, with a command that shows each problem
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
@@ -131,11 +132,11 @@ if [ "${1:-}" = tools ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/fork) shift; set -- "$1" --help ;;
+    help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/fork|help/check) shift; set -- "$1" --help ;;
 esac
 pixels=
 case ${1:-} in
-    run|playtest|fork) pixels=1 ;;
+    run|playtest|fork|check) pixels=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
     replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || pixels=1 ;;
 esac
