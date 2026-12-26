@@ -6,32 +6,64 @@
 // `inputs` are the keys a bot may use, by name. `progress` is the one number a bot may read, scaled so that a
 // whole run is worth about 1000. `opening` are key masks that lead from a reset to the first moment of play.
 // `about` is what the page says for every variant of a game, so it gives nothing away. `settings` replace some
-// of a project's, and `fix` is a patch that every variant of a game gets, the original included.
+// of a project's.
+//
+// What a player cannot know yet: `reroll(s, below)` draws the unseen future again and leaves the picture as it
+// is. Where the seed fixes the whole course that is impossible, so a plan stops where the picture ends, `ahead`
+// further than `position` was when the player looked. A variant with another view has its own `ahead`.
 const LEFT = 1, RIGHT = 2
+const distance = s => s[5]
 const course = s => 1000 * s.distance / s.length + 100 * s.hearts
+
+// Quiver hashes its seed for each ring. This finds another seed that shows the ring on screen in the same place.
+const RINGS = 0x9e3779b9
+const undo = odd => { let x = odd; for (let i = 0; i < 5; i++) x = Math.imul(x, 2 - Math.imul(odd, x)); return x }
+function quiverRoll(seed, n) {
+  let h = Math.imul(seed + Math.imul(n, RINGS), 0x85ebca6b)
+  h = Math.imul(h ^ h >>> 15, 0xc2b2ae35)
+  return (h ^ h >>> 16) >>> 0
+}
+function quiverSeed(roll, n) {
+  let h = Math.imul(roll ^ roll >>> 16, undo(0xc2b2ae35))
+  return Math.imul(h ^ h >>> 15 ^ h >>> 30, undo(0x85ebca6b)) - Math.imul(n, RINGS) >>> 0
+}
+function otherRings(s, below) {
+  const n = s[9] > 0 ? s[7] - 1 : s[7], roll = quiverRoll(s[0], n) // while a hit is celebrated, the old ring shows
+  const pick = (from, fits) => { let at = below(from); while (!fits(at)) at = (at + 1) % from; return at }
+  let next = (below(256) << 24 | (roll >>> 16 & 255) << 16) >>> 0
+  next += pick(256, b => ((next >>> 8) + b) % 17 === (roll >>> 8) % 17) << 8
+  next += pick(256, b => (next + b) % 33 === roll % 33)
+  s[0] = quiverSeed(next, n)
+}
 
 export const games = {
   quiver: {
     host: "pixels", inputs: { hold: 8 }, progress: m => 1000 * m.hits / 3,
+    reroll: otherRings,
     about: "Hit three rings with five arrows. Hold Space, a finger or the mouse to draw, let go to shoot.",
     settings: { controls: { primary: 8 } }, // the game asks for touch, but its export binds none
   },
   embers: {
     host: "pixels", inputs: { left: LEFT, right: RIGHT }, progress: m => 1000 * m.ticks / 1800 - 200 * m.hits,
+    position: s => s[1], ahead: 47, // ticks an ember falls before it can hurt
     about: "Dodge for thirty seconds with ← and →, or hold either side of the screen. After a round, press again to start another.",
   },
   riftfall: {
     host: "pixels", opening: [0, 128, 0],
     inputs: { left: LEFT, right: RIGHT, up: 4, down: 8, strike: 16, dodge: 32, nova: 64 },
     progress: m => Math.min(800, 4 * m.kills) + 2 * m.health,
+    // The whole arena is on screen, and every warning is stored. Later arrivals and marks come from these two.
+    reroll: (s, below) => { s[1] = below(2 ** 32); s[2] = below(2 ** 32) },
     about: "Choose Begin. Move with WASD or arrows, strike with Z, dodge with X, and use C for a nova when Focus is full.",
   },
   foxfire: {
     host: "stage", inputs: { jump: 4, dash: 8 }, progress: course,
+    position: distance, ahead: 470, // a crow, which flies to meet the fox, enters the screen this far off
     about: "Reach the end. Space hops, hold it to leap, press again in midair. → dashes through thorns.",
   },
   driftline: {
     host: "stage", inputs: { left: LEFT, right: RIGHT, boost: 4, drift: 8 }, progress: course,
+    position: distance, ahead: 1900, // a car signals a change of lanes, and the next bend shows, this far off
     about: "Beat the clock. Steer with ← →, hold Space to drift through bends, ↑ boosts once the meter has some charge.",
   },
 }
@@ -71,7 +103,7 @@ export const variants = [
   { id: "embers-graze", game: "embers", intent: "Perhaps better. Near misses win back a heart.", patch: [
     [embers, "{ s[GRAZE] += 1 }", "{\n        s[GRAZE] += 1\n        if s[GRAZE] % 24 == 0 && s[HP] < 3 { s[HP] += 1 }\n    }"],
   ] },
-  { id: "embers-storm", game: "embers", intent: "Perhaps better. Faster feet under a faster, thicker rain.", patch: [
+  { id: "embers-storm", game: "embers", ahead: 35, intent: "Perhaps better. Faster feet under a faster, thicker rain.", patch: [
     [embers, "const WALK: i32 = 2", "const WALK: i32 = 4"],
     [embers, "const FALL: i32 = 3", "const FALL: i32 = 4"],
     [embers, "const GAP: u32 = 7 ", "const GAP: u32 = 5 "],

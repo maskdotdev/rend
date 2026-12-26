@@ -30,6 +30,10 @@
   .scale label:has(:checked) { background: var(--mark); border-color: var(--mark); color: var(--on); font-weight: 700 }
   .scale label:has(:focus-visible) { outline: 3px solid var(--mark); outline-offset: 2px }
   .ends { display: flex; justify-content: space-between; max-width: 520px; font-size: .88rem; color: var(--soft) }
+  .names button:disabled { opacity: .45; cursor: default }
+  #placed { margin: 12px 0; padding: 0; list-style: none; counter-reset: place; display: grid; gap: 8px; max-width: 520px }
+  #placed button, #loose button { width: 100%; text-align: left } #loose { display: grid; gap: 8px; max-width: 520px }
+  #placed button::before { counter-increment: place; content: counter(place) ". "; font-weight: 700 }
   .fields { display: grid; grid-template-columns: 220px 1fr; gap: 12px; margin-bottom: 14px }
   .fields label { display: grid; gap: 4px; align-content: start }
   select, textarea { width: 100%; padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--card) }
@@ -39,41 +43,51 @@
 </style>
 <main>
   <div id="list">
-    <h1>Would you play it again?</h1>
-    <p>Short games in five groups. Play each one for about a minute, or for two or three rounds, then rate it. Compare within a group, and use the whole scale. The order and the names mean nothing.</p>
-    <p class="soft">Plan for 35 to 45 minutes. You can stop and come back in this browser. A keyboard is best. On a phone, turn it sideways.</p>
+    <h1 id="day"></h1>
+    <p id="lead"></p>
+    <p class="soft" id="hint"></p>
     <div id="bar"><div></div></div>
     <div class="row"><span id="count" role="status"></span></div>
-    <p class="row" style="margin-top:12px"><button class="main" id="next"></button><button id="save">Download results</button></p>
+    <p class="row" style="margin-top:12px"><button class="main" id="next"></button><button id="stop" hidden>I am done for today</button><button id="save">Download results</button></p>
     <p id="notice" class="soft" role="status"></p>
     <div id="sets"></div>
   </div>
   <div id="play" hidden>
-    <div class="row"><button id="back">← All games</button><h2 id="name"></h2></div>
+    <div class="row"><button id="back">← All games</button><h2 id="name"></h2><span class="soft" id="time"></span></div>
     <p id="about" style="margin-top:10px"></p>
     <iframe id="frame" title="The game" allow="fullscreen; gamepad"></iframe>
     <p class="row"><button id="focus">Give the game the keyboard</button><button id="reload">Start it over</button></p>
     <form id="form">
-      <fieldset><legend>Would I play this again?</legend>
-        <div class="scale" id="scale"></div>
-        <div class="ends"><span>1 Never</span><span>7 Right now</span></div>
+      <fieldset><legend>How much did you enjoy that?</legend>
+        <div class="scale" id="enjoy"></div>
+        <div class="ends"><span>1 Not at all</span><span>7 Very much</span></div>
+      </fieldset>
+      <fieldset><legend>How much do you want to play it again now?</legend>
+        <div class="scale" id="again"></div>
+        <div class="ends"><span>1 Not at all</span><span>7 Right now</span></div>
       </fieldset>
       <div class="fields">
-        <label>Main reason (optional)<select id="reason"></select></label>
+        <label>When did it get dull? (optional)<select id="dull"><option value="">Choose one</option><option value="never">Never</option><option value="late">Late</option><option value="soon">Soon</option></select></label>
         <label>Note (optional)<textarea id="note" rows="2" maxlength="1000"></textarea></label>
       </div>
-      <p class="row"><button class="main" type="submit" id="done">Save and play the next one</button><span id="missing" role="status"></span></p>
+      <p class="row"><button class="main" type="submit">Save and go on</button><button type="button" id="skip">Skip, it does not work</button><span id="missing" role="status"></span></p>
     </form>
+  </div>
+  <div id="rank" hidden>
+    <h1 id="rankTitle"></h1>
+    <p>Which would you most want to play again? Press them in order, the most wanted first. Press one again to take it back.</p>
+    <ol id="placed"></ol>
+    <div id="loose"></div>
+    <p class="row" style="margin-top:14px"><button class="main" id="ranked">Save and go on</button><button id="rankBack">← All games</button></p>
   </div>
 </main>
 <script>
 "use strict"
 const kit = @KIT@
-const reasons = ["", "Feels good to control", "Kept me thinking", "Exciting", "Wanted to do better", "Nothing to decide", "Too easy", "Too hard", "Unfair", "Too slow", "Awkward to control", "Hard to read", "Other"]
+const FREE = 300 // seconds of free choice at the end of a day
 const $ = id => document.getElementById(id)
-const names = kit.sets.flatMap(set => set.names), shelf = "ranking-" + kit.kit
-const setOf = name => kit.sets.findIndex(set => set.names.includes(name))
-let answers = {}, current = null, since = 0, base = null
+const shelf = "ranking-" + kit.kit
+let days = [], current = null, since = 0, base = null, order = [], warned = false
 
 // Chromium often forgets localStorage when a page opened from disk reloads. IndexedDB kept every answer in
 // tests, and history survives a reload even where both are blocked. Write all three and load the newest.
@@ -96,46 +110,113 @@ async function restore() {
   base = await connect()
   const copies = [await recall(), history.state?.[shelf]]
   try { copies.push(JSON.parse(localStorage.getItem(shelf))) } catch {}
-  answers = copies.filter(copy => copy?.answers).sort((a, b) => b.at - a.at)[0]?.answers ?? {}
+  days = copies.filter(copy => copy?.days).sort((a, b) => b.at - a.at)[0]?.days ?? []
 }
 function store() {
-  const copy = { at: Date.now(), answers: structuredClone(answers) }
+  const copy = { at: Date.now(), days: structuredClone(days) }
   let kept = false
   try { base.transaction("answers", "readwrite").objectStore("answers").put(copy, "all"); kept = true } catch {}
   try { localStorage.setItem(shelf, JSON.stringify(copy)); kept = true } catch {}
   try { history.replaceState({ [shelf]: copy }, "") } catch {}
-  $("notice").textContent = kept ? "" : "This browser does not keep answers for local files. Download the results before you close the page."
+  if (!kept) $("notice").textContent = "This browser does not keep answers for local files. Download the results before you close the page."
 }
-const answer = name => answers[name] ??= { rating: null, reason: "", note: "", visits: 0, seconds: 0, firstPlayed: null, ratedAt: null }
-const open = () => names.find(name => !(answers[name]?.rating))
+
+// ---- Where the day stands ----
+
+const now = () => new Date().toISOString(), date = (at = new Date()) => new Date(at).toLocaleDateString("sv")
+const today = () => days.at(-1) // the day in progress, or the last one
+const sets = () => kit.days[Math.max(0, days.length - 1)]
+const open = () => days.length > 0 && !today().finished
+const setOf = name => sets().find(set => set.games.some(g => g.name === name))
+const answer = name => today().plays[name] ??= { enjoy: null, again: null, dull: "", note: "", skipped: false, visits: 0, seconds: 0, firstPlayed: null, ratedAt: null }
+const rated = name => { const a = today()?.plays[name]; return !!(a?.enjoy && a.again) }
+const over = name => rated(name) || !!today()?.plays[name]?.skipped
+const names = () => sets().flatMap(set => set.games.map(g => g.name))
+const rankable = i => sets()[i].games.map(g => g.name).filter(rated)
+const needsRank = i => rankable(i).length > 1 && today().ranks[i]?.length !== rankable(i).length
+
+/** The next thing to do today, looking first at the group in hand. */
+function step(from = 0) {
+  if (today().free) return { free: true }
+  const groups = sets().map((_, i) => (i + from) % sets().length)
+  for (const i of groups) {
+    const game = sets()[i].games.find(g => !over(g.name))
+    if (game) return { game: game.name }
+    if (needsRank(i)) return { rank: i }
+  }
+  return { free: true }
+}
 
 // Counts the time a game was open and this tab visible.
 function clock() {
-  if (current && since) { answer(current).seconds += Math.round((performance.now() - since) / 1000); store() }
+  if (current && since && open()) {
+    const spent = (performance.now() - since) / 1000
+    if (today().free) { today().free.seconds += spent; today().free.picks.at(-1).seconds += spent }
+    else answer(current).seconds += spent
+  }
   since = current && !document.hidden ? performance.now() : 0
 }
-document.addEventListener("visibilitychange", clock)
-addEventListener("pagehide", clock)
+const minutes = s => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0")
+let beats = 0
+setInterval(() => {
+  if (!current) return
+  clock()
+  if (++beats % 5 === 0) store()
+  if (!today().free) $("time").textContent = minutes(answer(current).seconds) + " played. About a minute is enough."
+  else if (today().free.seconds >= FREE) finish()
+  else $("time").textContent = minutes(FREE - today().free.seconds) + " left"
+}, 1000)
+document.addEventListener("visibilitychange", () => { clock(); if (days.length) store() })
+addEventListener("pagehide", () => { clock(); if (days.length) store() })
+
+// ---- Pages ----
+
+function show(next) {
+  clock()
+  if (next !== "play") { current = null; since = 0; if ($("frame").getAttribute("src")) $("frame").src = "about:blank" }
+  for (const id of ["list", "play", "rank"]) $(id).hidden = id !== next
+  if (days.length) store()
+  if (next === "list") list()
+  scrollTo(0, 0)
+}
 
 function list() {
-  const rated = names.filter(name => answers[name]?.rating).length
-  $("count").textContent = rated + " of " + names.length + " rated"
-  $("bar").firstElementChild.style.width = 100 * rated / names.length + "%"
-  $("next").hidden = !open()
-  $("next").textContent = rated ? "Continue with " + open() : "Start with " + open()
-  $("save").classList.toggle("main", !open())
-  $("sets").replaceChildren(...kit.sets.map((set, i) => {
+  const going = open(), free = going && today().free, last = days.length === kit.days.length
+  const count = names().filter(over).length, total = names().length
+  $("day").textContent = going || !days.length ? `Day ${days.length || 1} of ${kit.days.length}` : last ? "All done. Thank you!" : `Day ${days.length} is done`
+  $("lead").textContent = free ? "Five minutes are yours. Play anything you like, switch as often as you like, or stop now."
+    : going || !days.length ? "Short games in five groups. Play each one for about a minute, or for two or three rounds, then answer two questions. After a group, put its games in order. Use the whole scale."
+      : last ? "Please download the results. That file is all that is needed." : `Come back on another day for day ${days.length + 1}. You can already download the results so far.`
+  $("hint").textContent = free || (!going && days.length) ? "" : "Plan for 40 minutes. You can stop at any time and go on in this browser. Every day has its own order, so the names start over and mean nothing. A keyboard is best. On a phone, turn it sideways."
+  $("bar").hidden = !going && days.length > 0
+  $("bar").firstElementChild.style.width = 100 * (going ? count : 0) / total + "%"
+  $("count").textContent = free ? minutes(Math.max(0, FREE - free.seconds)) + " left" : going ? count + " of " + total + " played" : ""
+  const next = going && !free ? step() : null
+  $("next").hidden = !!free || (!going && last)
+  $("next").classList.toggle("main", going || !days.length)
+  $("next").textContent = !going ? (warned ? "Start anyway" : `Start day ${days.length + 1}`) : next?.game ? "Go on with " + next.game : next?.rank !== undefined ? "Put group " + (next.rank + 1) + " in order" : "Go to the last five minutes"
+  $("stop").hidden = !free
+  $("save").hidden = !days.length
+  $("save").classList.toggle("main", !going && days.length > 0)
+  $("sets").replaceChildren(...(going || !days.length ? sets() : []).map((set, i) => {
     const box = document.createElement("section"), title = document.createElement("h2"), about = document.createElement("p"), row = document.createElement("div")
     title.textContent = "Group " + (i + 1)
     about.textContent = set.about
     about.className = "soft"
     row.className = "names"
-    for (const name of set.names) {
-      const button = document.createElement("button"), state = document.createElement("small"), rating = answers[name]?.rating
+    for (const { name } of set.games) {
+      const button = document.createElement("button"), state = document.createElement("small")
       button.append(name, state)
-      state.textContent = rating ? "rated " + rating : "not rated"
-      button.classList.toggle("done", !!rating)
-      button.onclick = () => go(name)
+      state.textContent = !going ? "" : rated(name) ? "rated" : over(name) ? "skipped" : "not rated"
+      button.classList.toggle("done", going && over(name))
+      button.disabled = !going
+      button.onclick = () => play(name)
+      row.append(button)
+    }
+    if (going && !free && today().ranks[i] && !needsRank(i)) {
+      const button = document.createElement("button")
+      button.textContent = "Change the order"
+      button.onclick = () => rank(i)
       row.append(button)
     }
     box.append(title, about, row)
@@ -143,72 +224,131 @@ function list() {
   }))
 }
 
-function go(name) {
+function play(name) {
   clock()
-  current = name
   since = 0
-  $("list").hidden = !!name
-  $("play").hidden = !name
-  if (!name) { $("frame").src = "about:blank"; list(); scrollTo(0, 0); return }
-  const a = answer(name)
-  a.visits++
-  a.firstPlayed ??= new Date().toISOString()
-  store()
+  current = name
+  const free = today().free
+  if (free) free.picks.push({ name, at: now(), seconds: 0 })
+  else {
+    const a = answer(name)
+    a.visits++
+    a.firstPlayed ??= now()
+    for (const what of ["enjoy", "again"]) for (const input of $(what).querySelectorAll("input")) input.checked = Number(input.value) === a[what]
+    $("dull").value = a.dull
+    $("note").value = a.note
+  }
+  $("form").hidden = !!free
   $("name").textContent = name
-  $("about").textContent = kit.sets[setOf(name)].about
-  $("form").reset()
-  for (const input of $("scale").querySelectorAll("input")) input.checked = Number(input.value) === a.rating
-  $("reason").value = a.reason
-  $("note").value = a.note
-  $("missing").textContent = ""
-  label()
+  $("about").textContent = setOf(name).about
+  $("missing").textContent = $("time").textContent = ""
+  show("play")
   load()
   // A phone held sideways has room for the game and nothing else.
   if (innerHeight < 500) $("frame").scrollIntoView()
-  else scrollTo(0, 0)
-  clock()
 }
 function load() {
   $("frame").onload = () => { if (current) $("frame").focus() }
-  $("frame").src = "games/" + current + ".html"
+  $("frame").src = "games/" + setOf(current).games.find(g => g.name === current).file + ".html"
 }
-const following = name => names.slice(names.indexOf(name) + 1).concat(names).find(other => other !== name && !answers[other]?.rating)
-function label() { $("done").textContent = following(current) ? "Save and play the next one" : "Save and finish" }
 
-for (let n = 1; n <= 7; n++) {
-  const box = document.createElement("label"), input = document.createElement("input")
-  Object.assign(input, { type: "radio", name: "rating", value: n })
-  box.append(input, String(n))
-  $("scale").append(box)
+let ranking = 0
+function rank(i) {
+  ranking = i
+  order = (today().ranks[i] ?? []).filter(rated)
+  $("rankTitle").textContent = "Group " + (i + 1) + " in order"
+  show("rank")
+  drawRank()
 }
-for (const reason of reasons) $("reason").append(new Option(reason || "Choose one", reason))
+function drawRank() {
+  const card = (name, press) => {
+    const button = document.createElement("button"), a = answer(name)
+    button.textContent = `${name}, enjoyed ${a.enjoy}, again ${a.again}${a.note ? ". " + a.note : ""}`
+    button.onclick = () => { press(); drawRank() }
+    return button
+  }
+  $("placed").replaceChildren(...order.map(name => { const item = document.createElement("li"); item.append(card(name, () => { order = order.filter(o => o !== name) })); return item }))
+  $("loose").replaceChildren(...rankable(ranking).filter(name => !order.includes(name)).map(name => card(name, () => order.push(name))))
+  $("ranked").disabled = order.length < rankable(ranking).length
+}
+
+function go(from) {
+  const next = step(from)
+  if (next.game) play(next.game)
+  else if (next.rank !== undefined) rank(next.rank)
+  else {
+    today().free ??= { startedAt: now(), seconds: 0, picks: [] }
+    show("list")
+  }
+}
+function finish() {
+  clock()
+  today().finished = now()
+  warned = false
+  show("list")
+}
+
+// ---- Buttons ----
+
+for (const what of ["enjoy", "again"]) for (let n = 1; n <= 7; n++) {
+  const box = document.createElement("label"), input = document.createElement("input")
+  Object.assign(input, { type: "radio", name: what, value: n })
+  box.append(input, String(n))
+  $(what).append(box)
+}
 // A half-finished answer survives a reload as well.
 $("form").oninput = () => {
-  const a = answer(current), rating = $("scale").querySelector(":checked")
-  if (rating && Number(rating.value) !== a.rating) { a.rating = Number(rating.value); a.ratedAt = new Date().toISOString() }
-  a.reason = $("reason").value
+  const a = answer(current)
+  for (const what of ["enjoy", "again"]) {
+    const value = Number($(what).querySelector(":checked")?.value ?? 0) || null
+    if (value !== a[what]) { a[what] = value; a.ratedAt = now(); a.skipped = false }
+  }
+  a.dull = $("dull").value
   a.note = $("note").value
   $("missing").textContent = ""
   store()
 }
+const group = name => sets().indexOf(setOf(name))
 $("form").onsubmit = event => {
   event.preventDefault()
-  if (!answer(current).rating) { $("missing").textContent = "Pick a number from 1 to 7 first."; return }
-  go(following(current) ?? null)
+  if (!rated(current)) { $("missing").textContent = "Answer both questions with a number from 1 to 7 first."; return }
+  go(group(current))
 }
-$("next").onclick = () => go(open())
-$("back").onclick = () => go(null)
+$("skip").onclick = () => {
+  const a = answer(current)
+  Object.assign(a, { skipped: true, enjoy: null, again: null })
+  go(group(current))
+}
+$("next").onclick = () => {
+  if (open()) return go(0)
+  if (days.some(day => [day.started, day.finished].some(at => date(at) === date())) && !warned) {
+    warned = true
+    list()
+    $("notice").textContent = "You have already played today. A night in between makes the answers worth more."
+    return
+  }
+  days.push({ started: now(), date: date(), finished: null, plays: {}, ranks: {}, free: null })
+  $("notice").textContent = ""
+  go(0)
+}
+$("ranked").onclick = () => { today().ranks[ranking] = [...order]; go(ranking) }
+$("back").onclick = $("rankBack").onclick = () => show("list")
+$("stop").onclick = finish
 $("focus").onclick = () => $("frame").focus()
 $("reload").onclick = load
 $("save").onclick = () => {
-  const data = { format: "rend.judge.ratings.1", kit: kit.kit, savedAt: new Date().toISOString(),
-    ratings: names.map((name, order) => ({ name, group: setOf(name) + 1, order: order + 1, ...answer(name) })) }
+  const data = { format: "rend.judge.ratings.2", kit: kit.kit, savedAt: now(), days: days.map((day, d) => ({
+    started: day.started, date: day.date, finished: day.finished, sameDateAsAnother: days.some(other => other !== day && other.date === day.date),
+    plays: kit.days[d].flatMap((set, g) => set.games.map(({ name }) => ({ name, group: g + 1,
+      ...{ enjoy: null, again: null, dull: "", note: "", skipped: false, visits: 0, firstPlayed: null, ratedAt: null, ...day.plays[name] }, seconds: Math.round(day.plays[name]?.seconds ?? 0) }))),
+    ranks: Object.values(day.ranks),
+    free: day.free && { seconds: Math.round(day.free.seconds), picks: day.free.picks.map(pick => ({ ...pick, seconds: Math.round(pick.seconds) })) } })) }
   const link = document.createElement("a")
   link.download = "ratings-" + kit.kit + ".json"
   link.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: "application/json" }))
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-  if (open()) $("notice").textContent = names.filter(name => !answers[name]?.rating).length + " games are not rated yet. You can download again later."
+  $("notice").textContent = days.length < kit.days.length || open() ? "Saved what there is so far. You can go on and download again later." : "Saved."
 }
 restore().then(list)
 </script>
