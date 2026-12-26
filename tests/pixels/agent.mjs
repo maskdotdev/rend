@@ -12,6 +12,7 @@ import { tapeCodec, tapeFormat } from "../../tools/pixels/tape.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
 import { native, out, web } from "../../tools/pixels/build.mjs"
+import { camera } from "../../tools/pixels/camera.mjs"
 import { connect, machine } from "../../tools/pixels/machine.mjs"
 
 const { values: options, positionals } = parseArgs({ allowPositionals: true, options: { players: { type: "boolean" } } })
@@ -239,7 +240,7 @@ function readPng(path) {
 
 // Compares each PNG with the pixels of a separate machine that plays only that far.
 async function checkFrames(project, tape, parent, file) {
-  const { name, width, height } = project, view = await machine(project, true), pictures = []
+  const { name, width, height } = project, view = await machine(project, true), pictures = [], shown = await camera(project, view)
   const moments = [0, parent.length >> 1, parent.length - 1, undefined]
   const path = at => file(`frame-${at ?? "end"}.png`)
   const [plain, ...reports] = await Promise.all([rend("replay", name, tape), ...moments.map(at =>
@@ -252,16 +253,27 @@ async function checkFrames(project, tape, parent, file) {
     assert.equal(view.codec.worldHash(view.s), (moment ?? plain).hash)
     const picture = readPng(path(at))
     assert.deepEqual([picture.width, picture.height], [width, height])
-    assert.ok(picture.pixels.equals(view.draw()), `${name} saved other pixels at ${at ?? "the end"}`)
+    assert.ok(picture.pixels.equals(shown()), `${name} saved other pixels at ${at ?? "the end"}`)
     pictures.push(picture.pixels)
   }
   assert.ok(!pictures[0].equals(pictures[3]), "the first and final frames should differ")
+
+  // One moment on a sheet is the world of the frame. Several may come in any order.
+  const shot = moments[1], [one, some, even] = await Promise.all([["--at", shot], ["--at", `${parent.length},0,${shot},0`], ["--count", 5]].map((how, i) =>
+    rend("replay", name, tape, ...how, "--sheet", file(`sheet-${i}.png`))))
+  assert.deepEqual([one.moments, one.hash], [[{ tick: shot, input: parent.at(shot), outcome: reports[1].at.outcome, metrics: reports[1].at.metrics }], plain.hash])
+  assert.deepEqual(some.moments.map(({ tick }) => tick), [0, shot, parent.length])
+  assert.deepEqual([even.moments.length, even.moments[0].tick, even.moments[4].tick], [5, 0, parent.length])
+  assert.equal(one.sheet, file("sheet-0.png"))
+  if (project.typed) {
+    const found = await rend("replay", name, tape, "--when", "tick == 7 or tick == 9 or tick > 20", "--count", 2, "--sheet", file("sheet-when.png"))
+    assert.deepEqual(found.moments.map(({ tick }) => tick), [7, 9])
+  }
 }
 
 async function checkCommands(name, dir) {
   const project = readGame(name), { openTape } = tapeCodec(project)
   const file = path => join(dir, path)
-  const packets = !!project.presentation // only a browser turns these into a picture, see tests/pixels/packets.mjs
   const ticks = 600, policy = project.policies.at(-1), tape = file("run"), branch = file("branch")
 
   const saved = await rend("playtest", name, "--policy", policy, "--ticks", ticks, "--save", tape)
@@ -307,8 +319,8 @@ async function checkCommands(name, dir) {
     assert.equal(four.metrics[metric], expected, metric)
   }
 
-  if (!packets) await checkFrames(project, tape, parent, file)
-  const first = packets ? null : readFileSync(file("frame-0.png"))
+  await checkFrames(project, tape, parent, file)
+  const first = readFileSync(file("frame-0.png"))
 
   const corrupt = Buffer.from(bytes)
   corrupt[corrupt.length - 8] ^= 1
@@ -347,20 +359,31 @@ async function checkCommands(name, dir) {
     [/--ticks/, ...change, "--ticks", at],
     [/Check the arguments/, "replay", name],
     [/already exists/, "replay", name, tape, "--frame", tape],
-    ...packets ? [] : [[/already exists/, "replay", name, tape, "--frame", file("frame-0.png")]],
+    [/already exists/, "replay", name, tape, "--frame", file("frame-0.png")],
     [/already exists/, "replay", name, tape, "--frame", file("link")],
     [/--frame/, "replay", name, tape, "--frame", ""],
     [/checksum/, "replay", name, file("corrupt"), "--frame", file("none")],
     [/diverged/, "replay", name, file("diverged"), "--frame", file("none")],
     [/diverged/, "replay", name, file("diverged"), "--at", 0, "--frame", file("none")],
     [/--at/, "replay", name, tape, "--at", parent.length, "--frame", file("none")],
+    [/already exists/, "replay", name, tape, "--sheet", tape],
+    [/checksum/, "replay", name, file("corrupt"), "--sheet", file("none")],
+    [/diverged/, "replay", name, file("diverged"), "--at", "0,1", "--sheet", file("none")],
+    [/--at must be a whole number/, "replay", name, tape, "--at", `0,${parent.length + 1}`, "--sheet", file("none")],
+    [/--at must be a whole number/, "replay", name, tape, "--at", "0,,1", "--sheet", file("none")],
+    [/up to 24 moments/, "replay", name, tape, "--at", Array.from({ length: 25 }, (_, i) => i).join(), "--sheet", file("none")],
+    [/--count must be/, "replay", name, tape, "--count", 25, "--sheet", file("none")],
+    [/Choose the moments/, "replay", name, tape, "--count", 2, "--at", 1, "--sheet", file("none")],
+    [/Leave out --frame/, "replay", name, tape, "--frame", file("none"), "--sheet", file("none")],
+    [/for --sheet/, "replay", name, tape, "--count", 2],
+    [project.typed ? /never holds/ : /without names/, "replay", name, tape, "--when", "tick < 0", "--sheet", file("none")],
     [/no --frame/, "playtest", name, "--policy", policy, "--frame", file("none")],
   ]
   // A few at a time keeps other work on this machine responsive.
   for (let i = 0; i < wrong.length; i += 6) await Promise.all(wrong.slice(i, i + 6).map(([message, ...args]) =>
     refused(args.includes("--rematch") && !(project.history && !project.typed) ? /offers no practice|--rematch separately/ : message, ...args)))
   assert.deepEqual(readFileSync(tape), bytes, "the original recording changed")
-  if (!packets) assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
+  assert.deepEqual(readFileSync(file("frame-0.png")), first, "a saved frame changed")
   assert.deepEqual([file("none"), file("nowhere")].filter(existsSync), [], "a refused replay left a picture")
 
   if (options.players) await checkPlayers(name, tape, file)

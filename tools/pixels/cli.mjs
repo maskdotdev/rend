@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
+import { develop } from "./camera.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
@@ -14,6 +15,7 @@ import { defaultTarget, launch } from "./launch.mjs"
 import { wasm } from "./build.mjs"
 import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
+import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { playTrials } from "./worker.mjs"
 
@@ -26,6 +28,7 @@ const usage = `Usage
   ./rend playtest GAME --policy NAME --trials N --against RULES
   ./rend playtest GAME --policy NAME --trials N --watch [--json]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
+  ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
   ./rend inspect GAME FILE --when 'CONDITION' | --track FIELD,FIELD [--json]
@@ -64,6 +67,10 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --point X,Y     move the pointer, in game pixels
   --save FILE     write the recording to a new file
   --frame FILE    write the picture to a new PNG, at --at N or the end of the recording
+  --sheet FILE    write one picture with a few labelled moments to a new PNG. Without a choice it shows
+                  nine, closer together near the end. --at takes several inputs here, up to the end of
+                  the recording. --count spreads N moments evenly. --when takes a condition of inspect
+                  and shows where it starts to hold, the first 12 times or --count
   --evidence DIR  play the whole recording in developer builds of the players, compare
                   their worlds and pictures with a headless run, then close them. The Mac
                   window plays in real time and must stay visible. Chromium and WebKit run
@@ -100,7 +107,7 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   playtest: ["inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
-  replay: ["at", "frame", "target", "rematch", "evidence", "browser", "patch"],
+  replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "patch"],
   inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
   fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
   check: ["seed", "full", "json", "patch"],
@@ -218,6 +225,8 @@ async function runPlaytest(project, o) {
 }
 
 async function runReplay(project, file, o) {
+  if (o.sheet !== undefined) return runSheet(project, file, o)
+  for (const name of ["count", "when"]) if (o[name] !== undefined) throw Error(`--${name} chooses moments for --sheet`)
   const { rematch } = o
   const target = chooseTarget(o.target ?? (rematch ? defaultTarget : "headless"), ["headless", ...players])
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
@@ -238,8 +247,8 @@ async function runReplay(project, file, o) {
   if (pixels) {
     if (lstatSync(o.frame, { throwIfNoEntry: false })) throw Error(`${o.frame} already exists`) // drawing can take a while
     const { encodePng } = await import("../lib/png.mjs")
-    const { pictures } = await import("./pictures.mjs")
-    const data = await pictures(project, present => present ? present(pixels) : pixels)
+    const { pictures: [data], drawnBy } = await develop(project, [pixels])
+    if (drawnBy) result.drawnBy = drawnBy
     result.frame = save(o.frame, encodePng({ width: project.width, height: project.height, data }))
   }
   if (o.evidence !== undefined) {
@@ -250,6 +259,28 @@ async function runReplay(project, file, o) {
   }
   return target === "headless" ? result
     : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
+}
+
+async function runSheet(project, file, o) {
+  for (const name of ["frame", "target", "rematch", "evidence", "browser"]) if (o[name] !== undefined) throw Error(`--sheet draws a picture of its own. Leave out --${name}`)
+  if (o.at !== undefined && (o.when !== undefined || o.count !== undefined)) throw Error("Choose the moments with --at, --count or --when")
+  const world = await machine(project, true), { bytes, tape } = open(world, file)
+  const count = o.count === undefined ? undefined : number(o.count, "count", 1, MOST)
+  let moments, note
+  if (o.at !== undefined) {
+    moments = o.at.split(",").map(text => number(text.trim(), "at", 0, tape.length))
+    if (new Set(moments).size > MOST) throw Error(`--at takes up to ${MOST} moments`)
+  } else if (o.when !== undefined) {
+    const { starts, spans } = await inspect(project, bytes, { when: o.when })
+    if (!starts) throw Error(`'${o.when}' never holds in this recording`)
+    moments = spans.slice(0, count ?? 12).map(({ from }) => from)
+    note = `'${o.when}' starts to hold ${moments.length < starts ? `${starts} times, the first ${moments.length} are here` : "here"}`
+  } else moments = count === undefined ? story(tape.length) : spread(tape.length, count)
+  const { shots, ...result } = capture(world, tape, moments, () => world.draw())
+  const { pictures, drawnBy } = await develop(project, shots.map(({ pixels }) => pixels))
+  shots.forEach((shot, i) => { shot.pixels = pictures[i] })
+  const { encodePng } = await import("../lib/png.mjs"), sheet = save(o.sheet, encodePng(layout(project, { ...result, shots }, note)))
+  return { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...result, verified: true, sheet, ...(drawnBy && { drawnBy }), moments: shots.map(({ pixels, ...moment }) => moment) }
 }
 
 // `typed` holds the names of the files as they were typed, for the text.
@@ -307,7 +338,7 @@ async function main() {
   // Paths belong to the caller. Projects and builds belong to the checkout.
   const [file] = files.map(path => resolve(path))
   if (o.inputs !== undefined) o.inputs = resolve(o.inputs)
-  for (const name of ["save", "frame"]) {
+  for (const name of ["save", "frame", "sheet"]) {
     if (o[name] === undefined) continue
     if (!o[name]) throw Error(`--${name} needs a file name`)
     o[name] = resolve(o[name])

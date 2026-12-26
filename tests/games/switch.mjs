@@ -75,7 +75,7 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut fra
 `
 
 try {
-  for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/art/pack.mjs",
+  for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade", "tools/art/pack.mjs",
     "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates",
     ...(live ? ["platform/native/macos", "platform/desktop"] : [])]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
@@ -152,13 +152,12 @@ export function packArt(out) {
     original ??= renderer
     assert.deepEqual(readFileSync(join(dir, original)), readFileSync(join(dir, renderer)))
     const replay = cli("replay", "beacon", original, "--at", "3",
-      ...(live ? ["--frame", renderer + ".png", "--target", "both", "--evidence", "proof"] : []))
+      "--frame", renderer + ".png", ...(live ? ["--target", "both", "--evidence", "proof"] : []))
     assert.equal(replay.hash, run.hash)
-    if (live) {
-      const png = readFileSync(join(dir, renderer + ".png"))
-      picture ??= png
-      assert(png.equals(picture), renderer + " changed the portrait image")
-    }
+    assert.equal(replay.drawnBy, undefined)
+    const png = readFileSync(join(dir, renderer + ".png"))
+    picture ??= png
+    assert(png.equals(picture), renderer + " changed the portrait image")
     const fork = cli("fork", "beacon", original, "--at", "3", "--keys", "none")
     assert.equal(fork.at.hash, replay.at.hash)
     assert.equal(fork.metrics.count, 10)
