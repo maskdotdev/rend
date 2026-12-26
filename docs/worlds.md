@@ -189,7 +189,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 ./rend export check moth --version 1
 ```
 
-The Moth is a page of 27,730 bytes, 22.6 KB with gzip. About 15 KB of that is the compressed player and 7 KB the compressed game.
+The Moth is a page of 27,730 bytes, 22.6 KB with gzip. About 15 KB of that is the compressed player and 8 KB the game with its shaders.
 
 ## Play in a browser
 
