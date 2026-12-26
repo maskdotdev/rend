@@ -27,7 +27,11 @@ async function play({ policy, seed, profile, limit, draw }) {
     frames++
     if (found && !flash) flash = { ...found, from: found.from + draw.from, to: found.to + draw.from, bytes: save() }
   }
-  world.reset(seed, start)
+  // A game may refuse a profile that no run of it can save.
+  try { world.reset(seed, start) } catch (error) {
+    if (!/refused rend_open/.test(error.message)) throw error
+    return { refused: true }
+  }
   try {
     while (tape.length < limit && world.outcome() === "running") step(press(number, seed, tape.length, project) ?? [world.agent(own), 0, 0])
     const outcome = world.outcome(), inputs = tape.length, bytes = inputs ? save() : undefined

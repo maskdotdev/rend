@@ -11,7 +11,7 @@ import { readGame } from "../../tools/export/project.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { findKnobs, withPatch, withTables, withValues, writePatch } from "../../tools/pixels/knobs.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { pixelProject } from "../../tools/pixels/project.mjs"
+import { gameProject } from "../../tools/pixels/project.mjs"
 import { sources } from "../../tools/pixels/sources.mjs"
 import { estimate, explain, readGoal, readPlan, tune } from "../../tools/pixels/tune.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
@@ -28,7 +28,7 @@ function coin(extra = {}) {
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
   const files = { "coin.blood": readFileSync(join(root, "tests/pixels/coin/coin.blood"), "utf8"), ...extra }
   for (const [file, text] of Object.entries(files)) writeFileSync(join(home, "src", file), text.replace("namespace coin", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "pixels", ...pixelProject({ id: "org.example.coin", title: "Coin", display: "Coin",
+  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.coin", title: "Coin", display: "Coin",
     description: "Press Space on the cue.", width: 32, height: 18, words: 5, keys: 8, bindings: { Space: 8 },
     policies: ["steady", "clumsy", "sleeper"], metrics: { ticks: "sum" } }, "export.json", home) }
 }

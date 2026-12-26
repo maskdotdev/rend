@@ -11,6 +11,7 @@
   "bindings": { "KeyA": 2, "KeyB": 4, "Space": 8, "KeyM": 16, "KeyC": 32, "Escape": 64 },
   "controls": { "primary": 1, "confirm": 8, "blur": 64 },
   "touch": true,
+  "waits": "The exercise waits for the next tap or reply.",
   "policies": ["both"],
   "metrics": { "issued": "sum", "pending": "last", "acknowledged": "last", "received": "last", "digestHigh": "last", "digestLow": "last" },
   "tape": { "extension": "tgt", "magic": ["TGT1"] }

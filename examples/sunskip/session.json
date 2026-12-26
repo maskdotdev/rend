@@ -7,6 +7,7 @@
   "controls": { "primary": 1, "confirm": 1 },
   "demo": true, "pad": true,
   "save": { "mac": "Sunskip", "web": "rend.sunskip.best" },
+  "waits": "The beach waits for the first tap.",
   "policies": ["jump"],
   "metrics": { "crabs": "sum", "best": "max" },
   "tape": { "extension": "sun", "magic": ["SUN1"], "profile": 1048575 }

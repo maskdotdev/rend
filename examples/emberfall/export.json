@@ -39,6 +39,7 @@
   },
   "art": true,
   "icon": true,
+  "waits": "The battle waits until Space begins it.",
   "policies": [
     "defend",
     "idle"

@@ -120,6 +120,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
   }
   const replay = file => `./rend replay ${name} ${file}`
   const threads = crew(project, visual), jobs = [], played = []
+  const refused = new Set()
   let ticks = 0, frames = 0, compared = 0
 
   /** A command that shows this run. Players without a name of their own need a recording. */
@@ -148,6 +149,10 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     } catch (error) {
       if (error.seed === undefined) throw error
       const run = { policy, ticks: limit, profile }, shown = await threads.run({ ...run, seed: error.seed, limit })
+      if (shown.refused && profile !== undefined) {
+        refused.add(profile)
+        return null
+      }
       // The compiler's name for the function helps nobody. The file and line stay.
       const problem = error.message.replace(/^trials: /, "").replace(/ in \S+ at /, " at ")
       const native = [relative(root, await trials(project)), error.seed, 1, 1, policyNumber(policies, policy), limit, ...profile === undefined ? [] : ["--profile", profile]].join(" ")
@@ -391,10 +396,11 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
       else if (all.longer) known.push({ value, ...all })
       else still++
     }
+    if (refused.size) odds.unchecked.push(`reset refuses ${plural(refused.size, "profile")} within tape.profile, such as ${list([...refused])}. A player with one would get an error in place of a run.`)
     if (new Set(usual.map(({ outcome }) => outcome)).size < 2) odds.unchecked.push("These players always end the same way, so a small change could hide.")
     const n = usual.length, shown = ({ value, wins, flipped, longer }) =>
       `Profile ${value} changed ${flipped.length} of ${n} results, from ${wins[0]} to ${wins[1]} wins, and the length of ${longer} runs.`
-    odds.tried.push(`${players.map(({ policy, runs }) => `${policy} played ${plural(runs, "seed")}`).join(" and ")} under ${values.size + 1} of ${(mask + 1).toLocaleString("en")} profiles, always the same seeds.`)
+    odds.tried.push(`${players.map(({ policy, runs }) => `${policy} played ${plural(runs, "seed")}`).join(" and ")} under ${values.size + 1 - refused.size} of ${(mask + 1).toLocaleString("en")} profiles, always the same seeds.`)
     if (still) odds.tried.push(`${plural(still, "profile")} changed no result and no length.`)
     for (const [bits, about] of Object.entries(project.odds)) odds.notes.push(`export.json describes bits ${bits}. "${about}"`)
     known.sort((a, b) => b.flipped.length - a.flipped.length)

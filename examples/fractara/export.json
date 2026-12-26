@@ -16,6 +16,7 @@
   "controls": { "primary": 2048, "confirm": 64 },
   "server": { "seats": ["native", "web"] }, "recordedReplies": true,
   "demo": true, "pad": true,
+  "waits": "Practice waits for the next command of the recorded encounter.",
   "policies": ["practice"],
   "metrics": { "phase": "last", "requests": "sum", "receipts": "sum", "practiceMotes": "sum" },
   "tape": { "extension": "fcp", "magic": ["FCP1"] },

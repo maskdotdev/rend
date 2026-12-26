@@ -8,7 +8,7 @@ import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { library, root, web } from "../../tools/pixels/build.mjs"
 import { header } from "../../tools/pixels/host.mjs"
-import { pixelProject } from "../../tools/pixels/project.mjs"
+import { gameProject } from "../../tools/pixels/project.mjs"
 import { tapeCodec, tapeHeader } from "../../tools/pixels/tape.mjs"
 
 const home = ".rend/qa/keys", SIZE = 16
@@ -25,7 +25,7 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 { 1 }
 pub fn spectator(s: [u32]) -> u32 { 0 }
 `)
 
-const game = bindings => ({ name: "keys", home, renderer: "pixels", ...pixelProject({ renderer: "pixels", id: "org.example.keys",
+const game = bindings => ({ name: "keys", home, renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.keys",
   title: "Keys", display: "Keys", description: "Press keys.", width: SIZE, height: SIZE, words: 1, keys: 31, demo: true,
   bindings: { Space: SPACE, Digit1: DIGIT, ...bindings }, controls: { primary: PRIMARY, point: POINT, confirm: SPACE } }, "export.json", home) })
 

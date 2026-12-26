@@ -12,6 +12,7 @@
   "controls": { "primary": 1, "confirm": 1 },
   "demo": true, "pad": true,
   "save": { "mac": "Clash", "web": "rend.clash.best" },
+  "waits": "The duel waits for the tap that begins it.",
   "policies": ["parry"],
   "metrics": { "parries": "sum", "best": "max" },
   "tape": { "extension": "cls", "magic": ["CLS1"], "profile": 7 }

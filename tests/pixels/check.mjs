@@ -10,7 +10,7 @@ import { machine } from "../../tools/pixels/machine.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
 import { check, explain, range } from "../../tools/pixels/check.mjs"
 import { flashes } from "../../tools/pixels/flash.mjs"
-import { pixelProject } from "../../tools/pixels/project.mjs"
+import { gameProject } from "../../tools/pixels/project.mjs"
 import { forget, moth, tidy, unique } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -27,7 +27,7 @@ function lamp(edit = text => text, settings = {}) {
   mkdirSync(join(home, "src"))
   writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
   writeFileSync(join(home, "src/lamp.blood"), edit(readFileSync(join(root, "tests/pixels/lamp/lamp.blood"), "utf8")).replace("namespace lamp", "namespace " + name))
-  return { name, home: relative(root, home), renderer: "pixels", ...pixelProject({ id: "org.example.lamp", title: "Lamp", display: "Lamp",
+  return { name, home: relative(root, home), renderer: "pixels", ...gameProject({ renderer: "pixels", id: "org.example.lamp", title: "Lamp", display: "Lamp",
     description: "Catch the light in the middle with Space.", width: 160, height: 90, words: 6, keys: 8, bindings: { Space: 8 },
     policies: ["steady", "hasty"], metrics: { caught: "sum" }, ...settings }, "export.json", home) }
 }
@@ -76,11 +76,11 @@ const parts = {
   async ends() {
     await expect(moth(change(over)), "end", /still changes the world after the run is over\. World\.passed .*It kept changing/)
     // Lights stop falling until a key was pressed.
-    const waits = change(["        w.tick += 1\n", "        if w.tick == 0 && input.keys == 0 { return }\n        w.tick += 1\n"], ["if policy == 0 { return 0 }", "if policy == 0 { return LEFT }"])
+    const waits = change(["        w.tick += 1\n", "        if w.tick == 0 && input.keys == 0 { return }\n        w.tick += 1\n"], ["if policy == 1 { return 0 }", "if policy == 0 { return LEFT }"])
     await expect(moth(waits), "end", /100 of 100 runs never end when nobody presses anything/)
     const report = await expect(moth(waits, { waits: "The moth sleeps until you wake it." }))
     assert.ok(report.checks[0].notes.some(note => note.includes("sleeps until you wake it")))
-    const stuck = await expect(moth(change(["w.outcome = 2\n", "w.passed = 0\n"], ["if w.tick == LONG { w.outcome = 1 }", ""]), { waits: "It never ends." }), "end", /No policy finishes any of/)
+    const stuck = await expect(moth(change(["w.outcome = 2\n", "w.passed = 0\n                w.lights[i].y = 0\n"], ["if w.tick == LONG { w.outcome = 1 }", ""]), { waits: "It never ends." }), "end", /No policy finishes any of/)
     assert.equal(stuck.checks[1].status, "not checked")
   },
   async winnable() {

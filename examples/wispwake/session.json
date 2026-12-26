@@ -6,6 +6,7 @@
   "bindings": { "ArrowLeft": 2, "KeyA": 2, "ArrowRight": 4, "KeyD": 4, "KeyH": 8, "KeyP": 16, "Escape": 16 },
   "controls": { "primary": 1, "left": 2, "right": 4, "point": 32 },
   "demo": true, "pad": true,
+  "waits": "The lake waits for a tap on a spirit.",
   "policies": ["tune"],
   "save": { "mac": "Wispwake", "web": "rend.wispwake.streak" },
   "metrics": { "score": "sum", "rounds": "sum", "streak": "max" },
