@@ -5,7 +5,7 @@ import { existsSync, readFileSync, mkdtempSync, rmSync, copyFileSync, cpSync, wr
 import { dirname, join } from "node:path"
 import { projects } from "./public/edits.mjs"
 import { readGame } from "../tools/export/project.mjs"
-import { sized, wasm } from "../tools/pixels/build.mjs"
+import { browserMachine, sized, wasm } from "../tools/pixels/build.mjs"
 import { packetFiles } from "../tools/pixels/packet-art.mjs"
 import { tapeFormat } from "../tools/pixels/tape.mjs"
 
@@ -16,18 +16,6 @@ export const cartridges = { foxfire: "trail", driftline: "road" }
 export const recordings = () =>
   new Map(Object.keys(cartridges).flatMap((name) => Object.entries(readGame(name).sounds.recordings)))
 const read = (path) => readFileSync(path, "utf8")
-
-/** The headless player for a browser. It stays the only authority on a session and its memory. This leaves out its Node
- *  loader and gives Buffer a browser's meaning. */
-export function browserMachine() {
-  const source = read("tools/pixels/machine.mjs")
-  const text =
-    source.slice(source.indexOf("const SEEDED"), source.indexOf("export async function machine")) +
-    source.slice(source.indexOf("export function connect"))
-  if (!text.startsWith("const SEEDED") || !text.includes("export function connect"))
-    throw Error("Check the simulator adapter")
-  return "const Buffer = { from: (...args) => new Uint8ClampedArray(...args) };\n" + text
-}
 
 const LIMIT = 60000 // ms for one build and its test run. A busy computer takes half of it the first time
 

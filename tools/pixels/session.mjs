@@ -8,6 +8,7 @@ import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
+import { natives } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
 import { checkPadding, checkWorld, describeWorld } from "./world.mjs"
@@ -153,18 +154,21 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
 
-/** Writes game.h and game.a for "native", or game.wasm for the others, into `dir`. A typed game also gets world.json,
+/** Writes game.h and game.a for "native", game.h and a library for a device in natives.mjs, or game.wasm for "web" and
+ *  "portable", into `dir`. A typed game also gets world.json,
  *  which describes its World, and a module is only built when every byte of that world is its own. The sources are
  *  staged in `room`, which a caller who may have to stop this can remove. */
 export async function compile(project, dir, target, developer = false, room = join(root, ".rend/pixels")) {
-  if (!["native", "web", "portable"].includes(target)) throw Error(`Cannot compile a session for '${target}'`)
+  const device = Object.hasOwn(natives, target) && natives[target], module = ["web", "portable"].includes(target)
+  if (target !== "native" && !device && !module) throw Error(`Cannot compile a session for '${target}'`)
   const { name, home } = project, { packages, files } = sources(project)
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
   if (files.has(join(home, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const out = resolve(dir)
   const env = { ...process.env }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
-  tools(target === "native" ? "native" : "wasm", env)
+  if (device) Object.assign(env, device.env())
+  tools(module ? "wasm" : "native", env)
 
   mkdirSync(room, { recursive: true })
   const stage = mkdtempSync(join(resolve(room), "stage-"))
@@ -203,19 +207,19 @@ export async function compile(project, dir, target, developer = false, room = jo
     writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer))
 
     mkdirSync(out, { recursive: true })
-    if (target !== "native") {
+    if (module) {
       if (target === "portable") env.BLOOD_CPU = "-mno-simd128"
-      const module = join(out, "game.wasm"), header = join(out, "game.h")
-      await run("./tools/build-wasm", [entry, module, ...typed ? [header] : []], { cwd: stage, env })
+      const file = join(out, "game.wasm"), header = join(out, "game.h")
+      await run("./tools/build-wasm", [entry, file, ...typed ? [header] : []], { cwd: stage, env })
       if (typed) {
         const text = readFileSync(header, "utf8")
-        await checkWorld(project, readFileSync(module), text)
+        await checkWorld(project, readFileSync(file), text)
         writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
       }
     } else {
-      await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",
-        ...(process.platform === "darwin" ? ["--lto", "thin"] : []), "--rt-prefix", "game",
-        "--emit-header", join(out, "game.h"), "-o", join(out, "game.a")], { cwd: stage, env })
+      await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
+        ...device ? ["--target", device.triple] : process.platform === "darwin" ? ["--lto", "thin"] : [], "--rt-prefix", "game",
+        "--emit-header", join(out, "game.h"), "-o", join(out, device ? device.file : "game.a")], { cwd: stage, env })
       if (typed) {
         const header = join(out, "game.h"), text = readFileSync(header, "utf8")
         checkPadding(project, text)

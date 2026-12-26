@@ -93,6 +93,14 @@ export function connect(project, codec, game, { art, visual = false, interactive
     visible = fork
   }
 
+  // The view is borrowed until the next draw.
+  function frame(alpha) {
+    if (!visual) throw Error("This machine has no display.")
+    check("rend_draw", ...run, ...session.slice(0, 2), ...before,
+      ...sprites, ...wall, alpha, ...screen, ...output)
+    return view(screen)
+  }
+
   let swapped
   function bgra() {
     const rgba = view(screen)
@@ -105,7 +113,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
 
   return {
-    project, codec, s, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
+    project, codec, s, output: o, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
     get visible() { return visible },
     get offersRematch() { return (flags & REMATCH) !== 0 },
     get practicing() { return visible !== s },
@@ -177,13 +185,12 @@ export function connect(project, codec, game, { art, visual = false, interactive
       }
       return Object.fromEntries(metricNames.map((name, i) => [name, metrics[i]]))
     },
-    // The view is borrowed until the next draw. It holds packets or the browser's pixels, or the Mac's
+    // The bytes are borrowed until the next draw. They hold packets or the browser's pixels, or the Mac's
     // with `bgra`. Scripted play has no history to show over the picture.
     draw(alpha = 256, asBgra = false) {
-      if (!visual) throw Error("This machine has no display.")
-      check("rend_draw", ...run, ...session.slice(0, 2), ...before,
-        ...sprites, ...wall, alpha, ...screen, ...output)
-      return asBgra && !project.presentation ? bgra() : Buffer.from(memory, screen[0], pixels * 4)
+      const { buffer, byteOffset, byteLength } = frame(alpha)
+      return asBgra && !project.presentation ? bgra() : Buffer.from(buffer, byteOffset, byteLength)
     },
+    frame,
   }
 }

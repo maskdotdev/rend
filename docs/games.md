@@ -104,6 +104,25 @@ Open the address on a phone and play. **Every run comes back as an ordinary reco
 
 A page from `./rend export` contains none of this. Saves work as in ordinary play and belong to the address, so another port starts with an empty one.
 
+## Play the same on every device
+
+```sh
+./rend devices quiver                                  # machine code, Windows and three browser engines
+./rend devices quiver --on native,windows,chrome       # only these
+./rend devices --on page --host 100.64.0.7             # any phone that opens the address it prints
+```
+
+A recording, a link or a match between two people is only worth something if the game plays out the same everywhere. This plays **one fixed course of 10,000 ticks** on each device and compares a digest of the world and the session after every tick and of every tenth picture. All bits count. Nothing is allowed to be nearly right.
+
+- **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, in Node. A device only repeats the inputs, so a bot may use floating point.
+- **The devices.** `native`, `windows` and `android` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
+- **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values.
+- **What did not run is not claimed.** A device that this computer can only build for is listed as not run.
+
+Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach.
+
+`node --test tests/pixels/devices.mjs` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where.
+
 ## Control a live game
 
 Start this in one terminal. The first frame stays at tick zero.

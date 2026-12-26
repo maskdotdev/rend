@@ -10,6 +10,7 @@ import { deflateSync } from "node:zlib"
 import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
+import { natives } from "../lib/natives.mjs"
 import { tools as find } from "../lib/tools.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -94,10 +95,10 @@ async function cached(project, kind, key, write) {
 
 const described = ({ typed }) => typed ? ["world.json"] : []
 
-async function blood(project, target, files, tools, developer = false) {
+async function blood(project, target, files, tools, developer = false, outside = {}) {
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
-    JSON.stringify([target, project, developer, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
+    JSON.stringify([target, project, developer, ...Object.values(outside), ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
     for (const file of files) {
@@ -106,9 +107,11 @@ async function blood(project, target, files, tools, developer = false) {
   })
 }
 
-/** The folder with game.a and game.h. */
-export function library(project) {
-  return blood(project, "native", ["game.a", "game.h", ...described(project)], () => process.platform === "darwin" ? ["xcrun clang --version"] : [])
+/** The folder with game.h and the game in machine code, as game.a for this computer or for a device in natives.mjs. */
+export function library(project, target = "native") {
+  const device = natives[target]
+  return blood(project, target, [device ? device.file : "game.a", "game.h", ...described(project)],
+    () => process.platform === "darwin" ? ["xcrun clang --version"] : [], false, device ? device.env() : {})
 }
 
 export async function wasm(project, developer = false, portable = false) {
@@ -329,4 +332,14 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     run("codesign", ["--verify", "--strict", "--deep", bundle])
   })
   return join(dir, name)
+}
+
+/** The headless player for a browser. It stays the only authority on a session and its memory. This leaves out its Node
+ *  loader and gives Buffer a browser's meaning. */
+export function browserMachine() {
+  const source = read("tools/pixels/machine.mjs").toString()
+  const text = source.slice(source.indexOf("const SEEDED"), source.indexOf("export async function machine")) +
+    source.slice(source.indexOf("export function connect"))
+  if (!text.startsWith("const SEEDED") || !text.includes("export function connect")) throw Error("Check the simulator adapter")
+  return "const Buffer = { from: (...args) => new Uint8ClampedArray(...args) };\n" + text
 }

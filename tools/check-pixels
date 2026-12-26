@@ -24,6 +24,7 @@ node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
 node --test tests/shade/painter.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
+node --test tests/pixels/devices.mjs
 node tests/pixels/check.mjs
 node tests/pixels/tune.mjs
 node tests/pixels/inspect.mjs
