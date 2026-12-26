@@ -1,0 +1,164 @@
+namespace embers
+
+// Dodge falling embers for thirty seconds. Deliberately dull: the control in the ranking experiment.
+// Embers are a pure function of the seed, so the world only stores the player.
+const WORDS: u64 = 9
+const SEED: u64 = 0
+const TICK: u64 = 1
+const X: u64 = 2
+const HP: u64 = 3
+const RESULT: u64 = 4
+const HURT: u64 = 5 // ticks left of safety after a hit
+const GRAZE: u64 = 6
+const HELD: u64 = 7
+const AGE: u64 = 8 // ticks since the end
+
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+const WIN: u32 = 1
+const LOSS: u32 = 2
+const FLINCH: u32 = 1
+const PLAN: u32 = 2
+
+const GAP: u32 = 7 // ticks between embers
+const FALL: i32 = 3
+const WALK: i32 = 2
+const GOAL: u32 = 1800
+const GLANCE: u32 = 16
+const SIGHT: u32 = 46
+const REACH: i32 = 11
+const FLOOR: i32 = 180
+const HEAD: i32 = 140
+const FEET: i32 = 160
+const REST: u32 = 40 // before a press starts the next round
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || profile != 0 { return 0 }
+    for word in mut s { word = 0 }
+    s[SEED] = seed
+    s[X] = 160
+    s[HP] = 3
+    1
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || keys > 3 { return 0 }
+    let pressed = keys != 0 && s[HELD] == 0
+    s[HELD] = keys
+    if s[RESULT] != 0 {
+        s[AGE] += 1
+        if pressed && s[AGE] > REST { return reset(s[SEED] + 1, 0, mut s) }
+        return 1
+    }
+    s[TICK] += 1
+    s[X] = walk(s[X].to_i32(), keys).to_u32()
+    if s[HURT] > 0 { s[HURT] -= 1 }
+    let near = closest(s[SEED], s[TICK], s[X].to_i32())
+    if near < REACH && s[HURT] == 0 {
+        s[HP] -= 1
+        s[HURT] = 45
+        if s[HP] == 0 { s[RESULT] = LOSS }
+    } else if near < REACH + 3 { s[GRAZE] += 1 }
+    if s[TICK] == GOAL && s[RESULT] == 0 { s[RESULT] = WIN }
+    1
+}
+
+fn walk(x: i32, keys: u32) -> i32 {
+    let step = if keys == LEFT { 0 - WALK } else if keys == RIGHT { WALK } else { 0 }
+    std.num.clamp(x + step, 10, 310)
+}
+
+/// Where ember `n` is at `now`, or `.None` before it appears and after it lands.
+fn ember(seed: u32, n: u32, now: u32) -> Option<(i32, i32)> {
+    let born = 60 + n * GAP
+    if now < born { return .None }
+    let y = (now - born).to_i32() * FALL
+    if y > FLOOR { return .None }
+    .Some((8 + rend.below(seed, n, 304).to_i32(), y))
+}
+
+fn oldest(now: u32) -> u32 { if now < 121 { 0 } else { (now - 121) / GAP } }
+
+/// The sideways distance to the closest ember level with the player.
+fn closest(seed: u32, now: u32, x: i32) -> i32 {
+    let best = 999
+    for i in 0..60 / GAP + 2 {
+        if ember(seed, oldest(now) + i, now) is .Some((ex, ey)) {
+            if ey >= HEAD && ey <= FEET { best = std.num.min(best, size(ex - x)) }
+        }
+    }
+    best
+}
+
+fn size(n: i32) -> i32 { if n < 0 { 0 - n } else { n } }
+
+/// Flinch steps away from whatever is overhead. Plan walks each way in its head and keeps the
+/// direction that stays safe longest.
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if s.len() != WORDS || s[RESULT] != 0 || policy == 0 { return 0 }
+    let x = s[X].to_i32()
+    let now = s[TICK]
+    if policy == FLINCH {
+        for ahead in 0..GLANCE {
+            for i in 0..60 / GAP + 2 {
+                if ember(s[SEED], oldest(now + ahead) + i, now + ahead) is .Some((ex, ey)) {
+                    if ey >= HEAD && ey <= FEET && size(ex - x) < REACH + 2 {
+                        return if ex >= x { LEFT } else { RIGHT }
+                    }
+                }
+            }
+        }
+        return 0
+    }
+    let best: u32 = 0
+    let longest: u32 = 0
+    for keys in 0..RIGHT + 1 {
+        let at = x
+        let safe: u32 = 0
+        for ahead in 1..SIGHT {
+            at = walk(at, keys)
+            if closest(s[SEED], now + ahead, at) < REACH + 1 { break }
+            safe = ahead
+        }
+        if safe > longest {
+            longest = safe
+            best = keys
+        }
+    }
+    best
+}
+
+/// A finger holds a direction on either half of the screen.
+fn touch(screen: u32, x: u32, y: u32) -> u32 { if x < 160 { LEFT } else { RIGHT } }
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn outcome(s: [u32]) -> u32 { if s.len() == WORDS { s[RESULT] } else { 0 } }
+
+pub fn observe(version: u32, s: [u32], mut metrics: [u32]) -> u32 {
+    if version != 1 || s.len() != WORDS || metrics.len() != 3 { return 0 }
+    metrics[0] = 3 - s[HP]
+    metrics[1] = s[GRAZE]
+    metrics[2] = s[TICK]
+    3
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    rend.rect(mut pixels, 320, 0, 0, 320, 180, rend.pixels.color(0x141832), 255)
+    rend.rect(mut pixels, 320, 0, 162, 320, 18, rend.pixels.color(0x2a2140), 255)
+    let gold = rend.pixels.color(0xffb070)
+    for i in 0..60 / GAP + 2 {
+        if ember(s[SEED], oldest(s[TICK]) + i, s[TICK]) is .Some((ex, ey)) {
+            rend.halo(mut pixels, 320, ex, ey, 14, gold, 130)
+            rend.disc(mut pixels, 320, ex, ey, 4, 4, gold, 255)
+        }
+    }
+    let coat = rend.pixels.color(if s[HURT] > 0 { 0xff5060 } else { 0x9fd8ff })
+    rend.rect(mut pixels, 320, s[X].to_i32() - 5, HEAD + 4, 10, 18, coat, 255)
+    for i in 0..s[HP] { rend.disc(mut pixels, 320, 12 + i.to_i32() * 14, 12, 4, 4, rend.pixels.color(0xff5060), 255) }
+    rend.rect(mut pixels, 320, 0, 0, (s[TICK] * 320 / GOAL).to_i32(), 2, gold, 255)
+    if s[RESULT] != 0 {
+        rend.rect(mut pixels, 320, 0, 0, 320, 180, rend.pixels.color(0x0a0c1c), 170)
+        rend.disc(mut pixels, 320, 160, 84, 16, 16, rend.pixels.color(if s[RESULT] == WIN { 0xffd24a } else { 0xff5060 }), 255)
+    }
+    1
+}
