@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
 import { artwork, wasm } from "./build.mjs"
-import { NOTES } from "./world.mjs"
+import { FRAME, NOTES } from "./world.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
@@ -16,10 +16,10 @@ const INTERACTIVE = 0, REPLAY = 2, SCRIPTED = 3 // input sources
 const RECORD = 1, DISPOSABLE = 512, WAIT = 1024 // flags in the first output word
 const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
-const ART_LIMIT = 16 << 20, FRAME_WORDS = 12328, PACKETS = 32
+const ART_LIMIT = 16 << 20, PACKETS = 32
 
 export async function machine(project, visual = false, interactive = false) {
-  const [module, packed] = await Promise.all([wasm(project, true), visual && project.art && artwork(project)])
+  const [module, packed] = await Promise.all([wasm(project, true), visual && project.renderer !== "draw" && project.art && artwork(project)])
   const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(module), {})
   game.__wasm_call_ctors()
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
@@ -29,7 +29,7 @@ export async function machine(project, visual = false, interactive = false) {
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
   const { words, history = 0 } = project, typed = project.renderer === "draw"
-  const pixels = !visual ? 0 : typed ? FRAME_WORDS : project.width * project.height
+  const pixels = !visual ? 0 : typed ? FRAME : project.width * project.height
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length
   if (art && art.length % 4) throw Error("The artwork must contain whole words.")

@@ -19,14 +19,15 @@ const usage = `Usage
   ./rend playtest GAME --policy NAME --trials N --against RULES
   ./rend playtest GAME --policy NAME --trials N --watch [--json]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
-  ./rend replay GAME FILE --target macos|web|both --evidence DIR
+  ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
 
 Each command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash.
 
   --target NAME   open the Mac player, a web page or both. Run picks macos on Apple silicon and
-                  web elsewhere. Replay stays headless unless you name a player or add --rematch
+                  web elsewhere. Replay stays headless unless you name a player or add --rematch.
+                  A game with a typed world has only the web player
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
@@ -47,6 +48,7 @@ the game's named metrics and a world hash.
                   their worlds and pictures with a headless run, then close them. The Mac
                   window plays in real time and must stay visible. Chromium and WebKit run
                   on a simulated clock. The report and captures go to a new folder in DIR
+  --browser NAME  with --evidence, use only chromium or webkit
 
 A replacement keeps the recorded keys or pointer when you leave out --keys or --point.
 Every recording is verified from its first input before it is shown or forked.`
@@ -54,7 +56,7 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target"],
   playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json"],
-  replay: ["at", "frame", "target", "rematch", "evidence"],
+  replay: ["at", "frame", "target", "rematch", "evidence", "browser"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
 }
 const sessions = ["pixels", "draw"]
@@ -127,9 +129,10 @@ function save(file, bytes) {
 }
 
 async function runGame(project, { seed: text, demo, target }) {
-  needPlayer(project)
+  target = chooseTarget(target ?? (project.renderer === "draw" ? "web" : defaultTarget), players)
+  needPlayer(project, target)
   const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
-  const opened = await launch(project, chooseTarget(target ?? defaultTarget, players), { seed, demo })
+  const opened = await launch(project, target, { seed, demo })
   return { game: project.name, seed, opened }
 }
 
@@ -186,7 +189,14 @@ async function runReplay(project, file, o) {
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
   if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
   if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
-  if (target !== "headless" || o.frame !== undefined) needPlayer(project)
+  if (target !== "headless") needPlayer(project, target)
+  if (o.frame !== undefined && project.renderer === "draw") {
+    throw Error("--frame cannot show a typed world, since only a browser draws its packets. Use --target web --evidence DIR for screenshots")
+  }
+  if (o.browser !== undefined) {
+    if (o.evidence === undefined || target === "macos") throw Error("--browser goes with --evidence and --target web or both")
+    if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
+  }
   if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
   const world = await machine(project, o.frame !== undefined), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
@@ -200,7 +210,7 @@ async function runReplay(project, file, o) {
   }
   if (o.evidence !== undefined) {
     const { evidence } = await import("./evidence.mjs")
-    const report = { ...result, evidence: await evidence(project, bytes, target, o.evidence) }
+    const report = { ...result, evidence: await evidence(project, bytes, target, o.evidence, o.browser) }
     writeFileSync(join(report.evidence.folder, "report.json"), JSON.stringify(report, null, 2) + "\n", { flag: "wx" })
     return report
   }

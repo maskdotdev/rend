@@ -46,9 +46,11 @@ export function readProject(name) {
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
 }
 
-/** Games with a typed world have no player yet. Every command that needs one starts here. */
-export function needPlayer({ name, renderer }) {
-  if (renderer === "draw") throw Error(`${name} has no player here yet. Use ./rend playtest, replay, fork or test`)
+/** Games with a typed world have only a web player yet. Every command that names a target starts here. */
+export function needPlayer({ name, renderer }, target) {
+  if (renderer === "draw" && target !== "web") {
+    throw Error(`${name} has a typed world, which only the web player shows yet. Use --target web instead of ${target}`)
+  }
 }
 
 function material(home) {

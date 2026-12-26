@@ -25,13 +25,21 @@ export function keyCode(code) {
   return macKeys[code]
 }
 
-// Only fields needed by the offline players. Keep developer settings out of the page.
-export function client(project) {
+// Only fields needed by the offline players. Keep developer settings out of the page. `world` describes the
+// World of a typed game, whose page may read a few of its numbers for the sounds that never stop.
+export function client(project, world, reads = []) {
   const { name, title, width, height, words, history, keys, bindings, controls, audio, save, tape } = project
   const result = { name, title, width, height, words, history, keys, bindings, controls, audio,
     tape: { version: tape.magic.length, extension: tape.extension } }
   for (const name of options) if (project[name]) result[name] = true
   if (save) result.save = { web: save.web }
+  if (world) {
+    for (const field of reads) {
+      if (!world.fields[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of World`)
+    }
+    Object.assign(result, { words: world.words, pad: true, touch: true, display: project.display,
+      description: project.description, buttons: project.buttons, reads: Object.fromEntries(reads.map(name => [name, world.fields[name]])) })
+  }
   return result
 }
 

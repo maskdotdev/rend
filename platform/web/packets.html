@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#050912">
+<title>@DISPLAY@</title>
+<link rel="icon" href="data:,">
+<style>:root{--wide:@WIDTH@;--tall:@HEIGHT@;--fit:@ASPECT@}@STYLE@</style>
+<main id="app">
+  <canvas id="game" width="@WIDTH@" height="@HEIGHT@" aria-label="@DISPLAY@. @DESCRIPTION@"></canvas>
+  <p id="note" role="status" hidden></p>
+  <div id="pads" hidden></div>
+  <output id="failure" hidden></output>
+</main>
+<script type="application/octet-stream" id="bundle">@GAME@</script>
+<script type="module">
+@HOST@
+</script>
+</html>
