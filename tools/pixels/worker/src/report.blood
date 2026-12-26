@@ -7,6 +7,15 @@ priv fn outcome_name(outcome: u32) -> str {
     if outcome == WON { "win" } else if outcome == LOST { "loss" } else { "unfinished" }
 }
 
+/// The name of a policy, or of a player from press.blood as tools/pixels/press.mjs writes it.
+fn player(setup: Setup, policy: u32) -> str {
+    if policy >= HOLD { return "+hold${policy - HOLD}" }
+    if policy == RANDOM { return "+random" }
+    if policy == SWEEP { return "+sweep" }
+    if policy >= STUMBLE { return "+stumble-${setup.policies[(policy - STUMBLE).to_u64()]}" }
+    "${setup.policies[policy.to_u64()]}"
+}
+
 // One line per seed when requested, then one line of totals. Names come from the
 // builder, which only accepts identifiers, so nothing here needs escaping.
 fn json(setup: Setup, plan: Plan, report: Report, time: Time) -> str {
@@ -25,7 +34,7 @@ fn json(setup: Setup, plan: Plan, report: Report, time: Time) -> str {
     }
     let sum = report.totals
     out.push("{\"format\":$FORMAT,\"game\":\"${setup.game}\",\"observations\":${setup.version}")
-    out.push(",\"seed\":${plan.seed},\"policy\":\"${setup.policies[plan.policy.to_u64()]}\",\"ticks\":${plan.ticks}")
+    out.push(",\"seed\":${plan.seed},\"policy\":\"${player(setup, plan.policy)}\",\"ticks\":${plan.ticks}")
     out.push(",\"runs\":${sum.runs},\"jobs\":${plan.jobs},\"wins\":${sum.wins},\"losses\":${sum.losses}")
     out.push(",\"unfinished\":${sum.runs - sum.wins - sum.losses}")
     if sum.wins > 0 { out.push(",\"firstWin\":${sum.first_win}") }
@@ -91,7 +100,7 @@ priv fn place(setup: Setup, name: str) -> u64 {
 }
 
 fn explain(setup: Setup, plan: Plan, error: Stopped) -> str {
-    let who = "${setup.game} ${setup.policies[plan.policy.to_u64()]}"
+    let who = "${setup.game} ${player(setup, plan.policy)}"
     match error {
         .Refused { seed, tick, call, value } => {
             let problem = match call {

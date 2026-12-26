@@ -1,0 +1,69 @@
+namespace trials
+
+// Players that know nothing about the game they play. Every worker has them beside the game's own policies,
+// under numbers no policy can have. tools/pixels/press.mjs repeats these functions for a run in Wasm.
+
+/// Holds the keys in the other bits for the whole run. Without any it presses nothing.
+pub const HOLD: u32 = 0x80000000
+/// The game's policy in the low bits, interrupted by random presses for half a second at a time.
+pub const STUMBLE: u32 = 0x40000000
+/// Random keys and places. Each seed has its own pace, from a new press every tick to every 32 ticks.
+pub const RANDOM: u32 = 0x20000000
+/// A new combination of keys every tick. Each seed starts STRIDE after the one before. The odd factor mixes their order
+/// and repeats none.
+pub const SWEEP: u32 = 0x20000001
+pub const STRIDE: u32 = 64
+
+@derive(Copy, Eq)
+pub struct Press { pub keys: u32, pub x: u32 = 0, pub y: u32 = 0 }
+
+/// The number of the game's own policy that takes part, if any does.
+pub fn own(policy: u32) -> Option<u32> {
+    if policy < RANDOM { return .Some(policy) }
+    if policy < HOLD && policy >= STUMBLE { .Some(policy - STUMBLE) } else { .None }
+}
+
+/// Whether a game with this many policies can be played under this number.
+pub fn playable(policy: u32, policies: u32) -> bool {
+    if own(policy) is .Some(index) { index < policies } else { policy >= HOLD || policy == RANDOM || policy == SWEEP }
+}
+
+/// What to press in this tick. None leaves it to the game's own policy.
+pub fn press(policy: u32, seed: u32, tick: u32, keys: u32, width: u32, height: u32) -> Option<Press> {
+    if policy < RANDOM { return .None }
+    if policy >= HOLD { return .Some(Press { keys: policy - HOLD }) }
+    if policy >= STUMBLE && scramble(seed ^ 0x57ab1e, tick / 32) % 4 != 0 { return .None }
+    let slot = if policy == SWEEP { tick } else { tick >> (seed % 6) }
+    let place = scramble(seed ^ 0x9013, slot)
+    let held = if policy == SWEEP { spread(seed.wrapping_mul(STRIDE).wrapping_add(tick).wrapping_mul(0x9e3779b1), keys) } else {
+        // Half of the presses hold few keys, since menus and combinations hide behind single ones.
+        let all = scramble(seed ^ 0x5eed, slot)
+        keys & if all >> 31 == 1 { all & scramble(all, 1) & scramble(all, 2) } else { all }
+    }
+    .Some(Press { keys: held, x: edge(place & 3, place >> 8, width), y: edge((place >> 2) & 3, place >> 18, height) })
+}
+
+/// Half of the places lie on an edge of the picture.
+priv fn edge(side: u32, any: u32, size: u32) -> u32 {
+    if side == 0 { 0 } else if side == 1 { size - 1 } else { any % size }
+}
+
+/// Puts the low bits of `index` into the places that `keys` allows.
+priv fn spread(index: u32, keys: u32) -> u32 {
+    let left = index
+    let held: u32 = 0
+    for bit in 0..31u32 {
+        if (keys >> bit) & 1 == 1 {
+            held |= (left & 1) << bit
+            left = left >> 1
+        }
+    }
+    held
+}
+
+@overflow(wrap)
+priv fn scramble(seed: u32, n: u32) -> u32 {
+    let h = (seed + n * 0x9e3779b9) * 0x85ebca6b
+    h = (h ^ (h >> 15)) * 0xc2b2ae35
+    h ^ (h >> 16)
+}

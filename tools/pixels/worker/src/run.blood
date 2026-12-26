@@ -5,9 +5,9 @@ namespace trials
 pub trait Game {
     /// A world of this many words, before its first campaign. A typed world knows its own size.
     fn open(words: u64) -> Self
-    /// Builds the starting world for one seed, including any profile the policy needs.
+    /// Builds the starting world for one seed. Without a profile it takes the one the policy needs.
     /// The world still holds the previous campaign, so overwrite all of it.
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool
     /// Chooses the policy's next input and advances one tick.
     fn step(mut g: Self, policy: u32) -> bool
     /// RUNNING, WON or LOST.
@@ -35,6 +35,7 @@ pub struct Plan {
     pub version: u32,
     pub reductions: Vec<Reduction>,
     pub detail: bool,
+    pub profile: Option<u32> = .None,
 }
 
 /// `last` is the index of the latest campaign included, so a Last metric
@@ -149,7 +150,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
         let outcome = RUNNING
         let stopped = false
         let refusal: Option<Refusal> = .None
-        if !G.start(mut game, seed, plan.policy) {
+        if !G.start(mut game, seed, plan.policy, plan.profile) {
             refusal = .Some(Refusal { seed, tick: 0, call: .Start })
         } else {
             outcome = G.outcome(game)

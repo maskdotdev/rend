@@ -8,6 +8,7 @@ import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { tools } from "../lib/tools.mjs"
+import { policyNumber } from "./press.mjs"
 import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
 export { writeFiles }
@@ -61,7 +62,7 @@ export function readWorker(project) {
       if (unknown !== undefined) fail(`text.${kind} has no column '${unknown}'`)
     }
   }
-  return { name, home, typed, words, keys: project.keys, policies, fields, observations, maxTicks, text }
+  return { name, home, typed, words, keys: project.keys ?? 0, width: project.width ?? 1, height: project.height ?? 1, policies, fields, observations, maxTicks, text }
 }
 
 const quote = names => names.map(name => JSON.stringify(name)).join(", ")
@@ -75,11 +76,11 @@ function room(name) {
   catch (error) { if (error.code === "ENOENT") return 1024; throw error }
 }
 
-function entry({ name, typed, words, keys, policies, fields, observations, maxTicks, text }) {
+function entry({ name, typed, words, keys, width, height, policies, fields, observations, maxTicks, text }) {
   const read = file => readFileSync(join(root, library, file + ".blood.in"), "utf8"), space = typed && room(name)
   return (read(typed ? "typed" : "entry") + read("main")).replace(/@([A-Z]+)@/g, (_, key) => ({
     OBSERVE: fields.length ? name + ".observe(version, g.world, mut fields)" : "0",
-    ROOM: space, KEYS: keys, GUARD: typed ? `if SIZE / 4 > ${space} {
+    ROOM: space, KEYS: keys, WIDTH: width, HEIGHT: height, GUARD: typed ? `if SIZE / 4 > ${space} {
         std.sys.Stdio.eprintln("\${SIZE / 4}")
         return ${OUTGROWN}
     }
@@ -197,25 +198,28 @@ function earlier({ name }, rules) {
  * Plays a batch and returns its totals, with one entry per seed when rows is set.
  * Aborting the signal ends the worker. Any refused or trapped campaign rejects
  * with the lowest seed that reproduces it. The result names its rules. Pass that name
- * back as rules to play the same worker again after an edit.
+ * back as rules to play the same worker again after an edit. A policy can also be a player from press.mjs. A profile
+ * replaces the one the policy would start with. The error of a failed run has its seed.
  */
 export async function playTrials(project, { seed = 1, count = 1, policy = project.policies[0], ticks,
-  jobs = Math.min(count, 8, availableParallelism()), rows = false, rules, signal } = {}) {
-  const number = project.policies.indexOf(policy)
+  jobs = Math.min(count, 8, availableParallelism()), rows = false, rules, signal, profile } = {}) {
+  const number = policyNumber(project.policies, policy)
   if (number < 0) throw Error(`Unknown policy '${policy}'. Choose ${project.policies.join(", ")}`)
   const exe = rules === undefined ? await trials({ ...project, text: undefined }) : earlier(project, rules)
   const limit = ticks ?? Math.min(14400, project.maxTicks ?? 36000)
   async function play(seed, count) {
-    const args = [seed, count, Math.min(jobs, count), number, limit].map(String)
+    const args = [seed, count, Math.min(jobs, count), number, limit, ...rows ? [] : ["--summary"],
+      ...profile === undefined ? [] : ["--profile", profile]].map(String)
     try {
-      const { stdout } = await exec(exe, rows ? args : [...args, "--summary"], { signal, maxBuffer: 1 << 30 })
+      const { stdout } = await exec(exe, args, { signal, maxBuffer: 1 << 30 })
       const lines = stdout.trimEnd().split("\n").map(line => JSON.parse(line))
       return { lines }
     } catch (error) {
       // Blood ends a trapped program with status 101.
       if (error.code === 101) return { trap: error.stderr.match(/^blood trap: (.*)$/m)?.[1] ?? "unknown trap" }
       if (typeof error.code !== "number") throw error
-      throw Error(error.stderr.trim(), { cause: error })
+      const failed = error.stderr.match(/\(seed (\d+)\)$/m)
+      throw Object.assign(Error(error.stderr.trim(), { cause: error }), failed && { seed: Number(failed[1]) })
     }
   }
 
@@ -234,7 +238,7 @@ export async function playTrials(project, { seed = 1, count = 1, policy = projec
     }
     trap = (await play(first, 1)).trap
     if (!trap) throw Error(`${project.name} ${policy} trapped between seeds ${seed} and ${seed + count - 1}, but not when repeated`)
-    throw Error(`${project.name} ${policy} trapped at seed ${first}: ${trap}`)
+    throw Object.assign(Error(`${project.name} ${policy} trapped at seed ${first}: ${trap}`), { seed: first, trap })
   }
   const totals = lines.pop()
   if (rules !== undefined && totals?.policy !== policy) throw Error(`Rules ${rules} have a different list of policies`)

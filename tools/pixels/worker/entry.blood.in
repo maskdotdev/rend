@@ -1,14 +1,20 @@
 namespace worker_entry
 
-struct Entry { world: Vec<u32> }
+struct Entry { world: Vec<u32>, seed: u32 = 0, tick: u32 = 0 }
 
 impl trials.Game for Entry {
     fn open(words: u64) -> Self { Entry { world: Vec.filled(words, 0u32) } }
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool {
-        @GAME@.reset(seed, @GAME@.start_profile(policy), mut g.world) == 1
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool {
+        g.seed = seed
+        g.tick = 0
+        let usual = if trials.own(policy) is .Some(own) { @GAME@.start_profile(own) } else { 0 }
+        @GAME@.reset(seed, profile ?? usual, mut g.world) == 1
     }
     fn step(mut g: Self, policy: u32) -> bool {
-        let keys = @GAME@.agent(g.world, policy)
+        let press = trials.press(policy, g.seed, g.tick, @KEYS@, @WIDTH@, @HEIGHT@)
+        g.tick += 1
+        if press is .Some(p) { return @GAME@.tick(p.keys, p.x, p.y, mut g.world) == 1 }
+        let keys = @GAME@.agent(g.world, trials.own(policy) ?? 0)
         @GAME@.tick(keys, 0, 0, mut g.world) == 1
     }
     fn outcome(g: Self) -> u32 { @GAME@.outcome(g.world) }

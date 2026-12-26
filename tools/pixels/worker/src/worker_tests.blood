@@ -6,7 +6,7 @@ struct Clockwork { world: Vec<u32> }
 impl Game for Clockwork {
     fn open(words: u64) -> Self { Clockwork { world: Vec.filled(words, 0u32) } }
     fn hash(g: Self) -> u32 { digest(g.world) }
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool {
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool {
         if policy == 1 && seed % 10 == 9 { return false }
         g.world[0] = seed
         g.world[1] = 0
@@ -33,7 +33,7 @@ struct Endless { world: Vec<u32> }
 impl Game for Endless {
     fn open(words: u64) -> Self { Endless { world: Vec.filled(words, 0u32) } }
     fn hash(g: Self) -> u32 { digest(g.world) }
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool { g.world[0] = seed + policy; true }
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { g.world[0] = seed + policy; true }
     fn step(mut g: Self, policy: u32) -> bool { g.world[0] = g.world[0].wrapping_add(policy); true }
     fn outcome(g: Self) -> u32 { RUNNING }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { 0 }
@@ -110,7 +110,7 @@ struct Instant { world: Vec<u32> }
 impl Game for Instant {
     fn open(words: u64) -> Self { Instant { world: Vec.filled(words, 0u32) } }
     fn hash(g: Self) -> u32 { digest(g.world) }
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool { policy == 0 }
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { policy == 0 }
     fn step(mut g: Self, policy: u32) -> bool { false }
     fn outcome(g: Self) -> u32 { WON }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { 0 }
@@ -144,7 +144,7 @@ struct Astray { world: Vec<u32> }
 impl Game for Astray {
     fn open(words: u64) -> Self { Astray { world: Vec.filled(words, 0u32) } }
     fn hash(g: Self) -> u32 { digest(g.world) }
-    fn start(mut g: Self, seed: u32, policy: u32) -> bool { g.world[0] = 3; true }
+    fn start(mut g: Self, seed: u32, policy: u32, profile: Option<u32>) -> bool { g.world[0] = 3; true }
     fn step(mut g: Self, policy: u32) -> bool { false }
     fn outcome(g: Self) -> u32 { g.world[0] }
     fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 {
@@ -220,4 +220,47 @@ test "arguments accept the whole seed range and refuse anything past it" {
         assert parse(empty, "0 1 1 0 1".split(" ")) is .None
         assert usage(empty).starts_with("usage: trials")
     }
+}
+
+test "players that know nothing press only what the project allows" {
+    let keys: u32 = 0x25
+    let held: [bool; 8] = [false; 8]
+    let corners: u32 = 0
+    for policy in [RANDOM, SWEEP] {
+        for seed in 0..40u32 {
+            for tick in 0..200u32 {
+                let .Some(p) = press(policy, seed, tick, keys, 320, 180) else { assert false; return }
+                assert p.keys & keys == p.keys && p.x < 320 && p.y < 180
+                if (p.x == 0 || p.x == 319) && (p.y == 0 || p.y == 179) { corners += 1 }
+                assert press(policy, seed, tick, keys, 320, 180) == .Some(p)
+            }
+        }
+    }
+    assert corners > 1000
+    // One stretch of a sweep reaches every combination of a few keys.
+    for tick in 0..8u32 {
+        let .Some(p) = press(SWEEP, 3, tick, keys, 320, 180) else { assert false; return }
+        held[((p.keys & 1) | (p.keys >> 1 & 2) | (p.keys >> 3 & 4)).to_u64()] = true
+    }
+    for found in held { assert found }
+
+    assert press(HOLD | 5, 1, 9, 0x25, 320, 180) == .Some(Press { keys: 5 })
+    assert press(1, 1, 9, keys, 320, 180) == .None && own(1) == .Some(1)
+    assert own(STUMBLE + 1) == .Some(1) && own(HOLD) == .None && own(RANDOM) == .None
+    let own_ticks: u32 = 0
+    for tick in 0..6400u32 { if press(STUMBLE, 1, tick, keys, 320, 180) is .None { own_ticks += 1 } }
+    assert own_ticks > 4000 && own_ticks < 5600
+}
+
+test "a player's number and a profile are arguments, and nothing else is" {
+    let setup = sample()
+    for good in ["1 1 1 2147483653 9", "1 1 1 536870912 9", "1 1 1 536870913 9 --summary", "1 1 1 1073741825 9"] {
+        assert parse(setup, good.split(" ")) is .Some(_)
+    }
+    for bad in ["1 1 1 1073741826 9", "1 1 1 536870914 9", "1 1 1 2 9", "1 1 1 0 9 --profile", "1 1 1 0 9 --profile 3 4", "1 1 1 0 9 --profile 3 --summary"] {
+        assert parse(setup, bad.split(" ")) is .None
+    }
+    let .Some(plan) = parse(setup, "1 1 1 0 9 --summary --profile 3".split(" ")) else { assert false; return }
+    assert plan.profile == .Some(3) && !plan.detail
+    assert player(setup, 1) == "wild" && player(setup, HOLD | 5) == "+hold5" && player(setup, STUMBLE) == "+stumble-calm"
 }

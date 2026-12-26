@@ -60,23 +60,34 @@ pub fn launch<G: Game>(setup: Setup) -> u8 needs { std.sys.Env, std.sys.Stdio, s
 }
 
 fn usage(setup: Setup) -> str {
-    "usage: trials seed count(1..$MAX_COUNT) jobs(1..$MAX_JOBS, <=count) policy(0..${setup.policies.len().saturating_sub(1)}) ticks(1..${setup.ticks}) [--summary]; seeds must fit in u32"
+    "usage: trials seed count(1..$MAX_COUNT) jobs(1..$MAX_JOBS, <=count) policy(0..${setup.policies.len().saturating_sub(1)}) ticks(1..${setup.ticks}) [--summary] [--profile N]; seeds must fit in u32"
 }
 
-/// Arguments are seed, count, jobs, policy, ticks and an optional --summary.
+/// Arguments are seed, count, jobs, policy, ticks and then an optional --summary and --profile N. The policy
+/// can also be one of the players in press.blood.
 pub fn parse(setup: Setup, args: [str]) -> Option<Plan> {
     // The builder never writes such a setup. A game that calls launch itself could.
     if setup.policies.is_empty() || setup.words == 0 { return .None }
-    if args.len() != 5 && !(args.len() == 6 && args[5] == "--summary") { return .None }
+    if args.len() < 5 { return .None }
+    let next: u64 = 5
+    let detail = !(args.len() > next && args[next] == "--summary")
+    if !detail { next += 1 }
+    let profile: Option<u32> = .None
+    if args.len() == next + 2 && args[next] == "--profile" {
+        profile = .Some(whole(args[next + 1], 0, 0xffffffff)?)
+        next += 2
+    }
+    if args.len() != next { return .None }
     let seed = whole(args[0], 0, 0xffffffff)?
     let count = whole(args[1], 1, MAX_COUNT)?
     let jobs = whole(args[2], 1, MAX_JOBS)?
-    let policy = whole(args[3], 0, setup.policies.len().to_u32() - 1)?
+    let policy = whole(args[3], 0, 0xffffffff)?
     let ticks = whole(args[4], 1, setup.ticks)?
+    if !playable(policy, setup.policies.len().to_u32()) { return .None }
     if jobs > count || count - 1 > 0xffffffff - seed { return .None }
     .Some(Plan {
         seed, count, jobs, policy, ticks, words: setup.words, version: setup.version,
-        reductions: [field.reduction for field in setup.fields], detail: args.len() == 5,
+        reductions: [field.reduction for field in setup.fields], detail, profile,
     })
 }
 

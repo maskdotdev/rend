@@ -27,7 +27,7 @@ async function libraryTests() {
     writeFiles(dir, workerFiles(orchard, { tests: true }))
     const { stdout, stderr } = await compile(dir, ["test", "trials", "--format=compact"])
     const count = name => Number((stdout + stderr).match(new RegExp(`\\b${name}=(\\d+)`))?.[1])
-    assert.deepEqual([count("executed"), count("passed"), count("failed"), count("refused")], [8, 8, 0, 0])
+    assert.deepEqual([count("executed"), count("passed"), count("failed"), count("refused")], [10, 10, 0, 0])
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 
