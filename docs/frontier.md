@@ -84,7 +84,7 @@ Each phase ends when its test passes.
 | 1 | **The one-second loop.** The first public demo. | Under 1.0 s from save to a paired-seed comparison of 1,000 Riftfall runs, on Linux and Mac | |
 | 2 | **One contract.** Done, except for the siege window. | Quiver, Riftfall, Foxfire and Driftline all support `run`, `dev`, `playtest`, `test`, `fork` and `export` (done). All ten Riftfall recordings verify (done). Riftfall costs at most 0.5 µs per tick native and 1.25 µs in Wasm (0.44 with its bot and 0.60, measured on Linux). An empty game exports under 32 KB (done, [the Moth](worlds.md) takes 29.3 KB). | Cabinet and the arcade contract left the engine. Targets, Sunskip and Wispwake are frozen. The siege bridge stays until the shared player [draws on two cores](#start-here). |
 | 3 | **Evidence and tuning.** The gate, a [field-level time machine](worlds.md#find-out-why) (done), [curve search](pixels.md#make-it-as-hard-as-you-want) (done) and [playtests with people](games.md#let-people-play) (done). | The search hits a drawn curve within 45 s (done). Two games change because of what people did in them, and the next runs show whether it helped. The [three predictions](fun.md#the-test-of-these-ideas) stay advisory until someone rates the blind variants. | New JavaScript tools |
-| 4 | **Real devices.** The existing CPU surface on native hosts. | The same digest after 10,000 ticks on a physical iPhone, an Android phone, Windows, Mac, Linux and two browsers | SDL and interpreter-only shells, as each is replaced |
+| 4 | **Real devices.** The existing CPU surface on native hosts. | The [same digest](games.md#play-the-same-on-every-device) after 10,000 ticks on a physical iPhone, an Android phone, Windows, Mac, Linux and two browsers. All but the two phones agree in every bit, for every game that builds there. An iPhone simulator and an Android emulator do too, which proves little about a phone. | SDL and interpreter-only shells, as each is replaced. The portable player runs machine code now and interprets only updates. |
 | 5 | **Draw list and GPU.** Text, particles, lighting and cameras arrive here as optional packages. | 100,000 separate instances at a phone's native resolution and 60 Hz, within a set image difference of the CPU reference | Separate GLSL and Metal shaders |
 | 6 | **Phone updates.** | An Android phone takes a new rules release, matches its signed results with a p99 tick under 2 ms, and survives being killed halfway. An iPhone does the same with data. | The Wispwake-only updater |
 | 7 | **Links and multiplayer.** | A link opens in play in under 1 s on a phone. Two browsers and a Mac hold equal digests for ten minutes at 150 ms and 5% loss. | |
@@ -103,7 +103,7 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 
 ## What would change the plan
 
-- **Blood.** Everything rests on a pre-alpha compiler. If phase 4 cannot get equal digests from native builds on every device, run Wasm there and keep native for the renderer.
+- **Blood.** Everything rests on a pre-alpha compiler. If phase 4 cannot get equal digests from native builds on every device, run Wasm there and keep native for the renderer. So far they are equal on x64 and on Apple silicon.
 - **People disagree with every metric.** Then Rend sells speed and evidence, and human playtests carry the whole third layer.
 - **Apple refuses interpreted rules.** iPhone games keep data updates and ship rules through the store.
 

@@ -14,7 +14,8 @@ import { sized } from "../../tools/pixels/build.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
 const { REND_DEVICES = "native,interpreter" } = process.env, chosen = REND_DEVICES.split(",") // such as native,windows,chromium
-const machineCode = chosen.filter(device => ["native", "windows"].includes(device))
+const machineCode = chosen.filter(device => ["native", "windows", "android", "android-app", "ios-simulator"].includes(device))
+const located = ({ device }) => device !== "android-app" // which only sends digests
 const wsl = /microsoft/i.test(release()) && existsSync("/mnt/c/Windows/System32/cmd.exe")
 
 /** A game with one line changed. rend.pixels.bgra() is true in machine code and false in a module. */
@@ -25,7 +26,7 @@ function edited(name, file, from, to) {
 }
 const quiver = (from, to) => edited("quiver", "examples/quiver/src/quiver.blood", from, to)
 const foxfire = (from, to) => edited("foxfire", "examples/foxfire/src/trail.blood", from, to)
-const planted = { skip: !machineCode.length && "faults are planted in machine code. Add native or windows to REND_DEVICES" }
+const planted = { skip: !machineCode.length && "faults are planted in machine code. Add native, windows, android, android-app or ios-simulator to REND_DEVICES" }
 const clamp = "w.points = std.num.min(w.points, MOST)\n"
 
 test("a course comes back from its bytes and covers every policy", async () => {
@@ -126,11 +127,11 @@ test("one wrong number is found, with its tick and its field", planted, async ()
     read: foxfire(clamp, clamp + "        if rend.pixels.bgra() && w.distance > 5000 && w.points < MOST { w.points += 1 }\n") })
   assert.equal(words.results.length + typed.results.length, 2 * machineCode.length)
   for (const result of [...words.results, ...typed.results]) assert.equal(result.same, false, JSON.stringify(result))
-  for (const { first, differs } of words.results) {
+  for (const { first, differs } of words.results.filter(located)) {
     assert.deepEqual([first.tick, differs.parts.includes("world")], [41, true])
     assert.equal(first.there, first.here + 1)
   }
-  for (const { first } of typed.results) assert.ok(first.field === "points" || first.field === "record", JSON.stringify(first))
+  for (const { first } of typed.results.filter(located)) assert.ok(first.field === "points" || first.field === "record", JSON.stringify(first))
 })
 
 test("a wrong picture is found although the world is right", planted, async () => {

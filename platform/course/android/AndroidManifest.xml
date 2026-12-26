@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/pixels/course-apps.mjs sets the application ID and the names. The network is there to send one result to the
+     computer that made the course. It speaks plain HTTP, so CourseActivity refuses any address that is not private. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.rend.course">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <application
+        android:label="@string/title"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+        android:allowBackup="false"
+        android:extractNativeLibs="false"
+        android:usesCleartextTraffic="true">
+
+        <!-- A turned phone must not start the course again. -->
+        <activity
+            android:name="org.rend.course.CourseActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:configChanges="layoutDirection|locale|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- rend-course-GAME:http://ADDRESS/ says where to send the result. Each game has a link of its own. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="@string/link" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

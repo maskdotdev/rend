@@ -97,8 +97,9 @@ const described = ({ typed }) => typed ? ["world.json"] : []
 
 async function blood(project, target, files, tools, developer = false, outside = {}) {
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
+  const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
-    JSON.stringify([target, project, developer, ...Object.values(outside), ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
+    JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
     for (const file of files) {

@@ -19,8 +19,10 @@ import { decodeCourse, encodeCourse, play } from "../../platform/course/course.m
 import { readGame } from "../export/project.mjs"
 import { mingw, ndkTools } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
+import { choose, simulatorID } from "../preview/devices.mjs"
 import { artwork, browserMachine, library, out, root, sized, wasm } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
+import { appId, appLink, packAndroid, packIphone } from "./course-apps.mjs"
 import { plain, readFields, viewOf } from "./fields.mjs"
 import { worldSpan } from "./host.mjs"
 import { number } from "./input.mjs"
@@ -37,24 +39,28 @@ Without a game it takes every game that builds here. Without --on it takes what 
                   interpreter  the module as an updated phone game runs it
                   windows      machine code for Windows, run on Windows or from WSL
                   android      machine code for Android, run on the phone that adb is connected to
+                  android-app  the same in a small app. With --host the phone gets it over the network, without a cable
+                  ios-simulator, ios   the same in a small app for the booted simulator or the connected iPhone
                   chromium, firefox, webkit   with Playwright in .rend/qa
                   chrome, edge the browsers installed on this computer
                   page         any browser that opens the address printed here, such as one on a phone
   --ticks N       length of the course (default 10000)
-  --host ADDRESS  with page, an address of this computer that the device can reach
-  --port N        with page, a port that stays the same
+  --host ADDRESS  with page or android-app, an address of this computer that the device can reach
+  --port N        with page or android-app, a port that stays the same
   --json          print one JSON report
 
 The first difference is named by its tick and, in a typed world, by its field.
 `
 const EVERY = 10, REPORT = 1000 // ticks between pictures and between digests in the report
 const LEG = 4000, AFTER = 30 // the longest run of the game's own policy, and ticks played once a run is over
-const PATIENCE = 600e3, HOUR = 3600e3 // ms for a program or a browser, and for a person with a phone
+const PATIENCE = 600e3, HOUR = 3600e3 // ms for machine code or a browser, and for the interpreter or a person with a phone
 const exec = promisify(execFile)
 const code = "platform/course/course.c", portable = "platform/portable"
 const read = file => readFileSync(join(root, file))
 // Everything a program of the course is compiled from, besides the game, the compiler and the interpreter's library.
-const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs"]
+const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs",
+  "platform/course/app.h", ...["main.m", "Info.plist"].map(file => "platform/course/ios/" + file),
+  ...["AndroidManifest.xml", "CourseActivity.java", "course.c"].map(file => "platform/course/android/" + file), "tools/pixels/course-apps.mjs"]
 const wsl = process.platform === "linux" && /microsoft/i.test(release())
 const windowsTools = { chrome: "Google/Chrome/Application/chrome.exe", edge: "Microsoft/Edge/Application/msedge.exe" }
 
@@ -113,14 +119,16 @@ async function inNode({ project, art, course }, file, options) {
   return play(await fromModule(project, readFileSync(file), { art: art.length ? art : undefined, visual: true, interactive: true }), course, options)
 }
 
-/** Runs a program that prints one JSON line, or a world with one word on each line. */
-async function program(command, args, { cwd, tick } = {}) {
-  const { stdout } = await exec(command, [...args, ...tick ? [String(tick)] : []], { cwd, maxBuffer: 1 << 28, timeout: PATIENCE, killSignal: "SIGKILL" })
-    .catch(error => {
-      if (error.killed) throw Error(`no answer within ${PATIENCE / 1000} s`)
-      if (error.stdout?.startsWith("{")) return error
+/** Runs a program that prints one JSON line, or a world with one word on each line. What starts an app may add lines. */
+async function program(command, args, { cwd, tick, limit = PATIENCE } = {}) {
+  const own = (text = "") => text.split(/\r?\n/).filter(line => /^(\{.*|[0-9a-f]{8})$/.test(line)).join("\n")
+  const stdout = await exec(command, [...args, ...tick ? [String(tick)] : []], { cwd, maxBuffer: 1 << 28, timeout: limit, killSignal: "SIGKILL" })
+    .then(({ stdout }) => own(stdout), error => {
+      if (error.killed) throw Error(`no answer within ${limit / 1000} s`)
+      if (own(error.stdout).startsWith("{")) return own(error.stdout)
       throw error
     })
+  if (!stdout) throw Error("the program ended without a word")
   if (tick && !stdout.startsWith("{")) return Uint32Array.from(stdout.trim().split(/\s+/), word => parseInt(word, 16))
   const result = JSON.parse(stdout)
   if (result.error) throw Error(result.error)
@@ -148,6 +156,28 @@ async function link(job, target, compiler, extra = []) {
   return compile(job, target, compiler, [file], ["-I", lib, join(root, portable, "native.c"), file, ...extra], file.endsWith(".a") ? [] : [file])
 }
 
+/** An app knows the last digests, so it can say how it went without a computer. */
+const appFlags = job => ["-DREND_COURSE_APP", "-DCOURSE_LAST=" + JSON.stringify(JSON.stringify(job.expected.checkpoints.at(-1)))]
+
+async function iphoneApp(job, simulator, signing) {
+  const dir = await link(job, simulator ? "ios-simulator-arm64" : "ios-arm64", ["xcrun", "--sdk", simulator ? "iphonesimulator" : "iphoneos", "clang"], [...appFlags(job),
+    "-target", "arm64-apple-ios17.0" + (simulator ? "-simulator" : ""), "-fobjc-arc", join(root, "platform/course/ios/main.m"), "-framework", "UIKit"])
+  const key = signing ? "-" + createHash("sha256").update(signing.identity).update(readFileSync(signing.profile)).digest("hex").slice(0, 16) : ""
+  return whole(`${dir}${key}.app`, app => packIphone(app, dir, { name: job.name, title: job.project.display, simulator, signing }))
+}
+
+async function androidApp(job) {
+  const dir = await link(job, "android-arm64", androidCompiler(), [...appFlags(job), "-shared", "-fPIC", "-Wl,-soname,libcourse.so", join(root, "platform/course/android/course.c")])
+  return join(whole(dir + "-app", stage => packAndroid(stage, dir, { name: job.name, title: job.project.display })), "course.apk")
+}
+
+const androidCompiler = () => [join(ndkTools(), "aarch64-linux-android28-clang")]
+const adb = async (...args) => (await exec("adb", args, { maxBuffer: 1 << 28 })).stdout
+async function needPhone() {
+  const connected = await adb("devices").catch(() => { throw new Skip("it was built, but adb is not installed") })
+  if (!/\tdevice$/m.test(connected)) throw new Skip("it was built, but adb has no phone. Connect one and allow debugging")
+}
+
 const compilerHere = () => process.platform === "darwin" ? ["xcrun", "clang"] : [tools("native")[0]]
 const systemLibraries = process.platform === "darwin" ? [] : ["-lpthread", "-ldl", "-lm"]
 
@@ -162,7 +192,7 @@ const programs = {
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }).trim().split("\n")
     const module = await wasm(job.project, false, true), dir = compile(job, "interpreter", compilerHere(), [runtime.at(-1)], ["-DREND_SESSION",
       "-I", join(runtime[0], "core/iwasm/include"), join(root, portable, "interpreter.c"), runtime.at(-1), ...systemLibraries])
-    return program(join(dir, "course.exe"), [module, ...files], { cwd: dir, tick })
+    return program(join(dir, "course.exe"), [module, ...files], { cwd: dir, tick, limit: HOUR })
   },
 
   async windows(job, tick) {
@@ -177,17 +207,43 @@ const programs = {
   },
 
   async android(job, tick) {
-    const dir = await link(job, "android-arm64", [join(ndkTools(), "aarch64-linux-android28-clang")], ["-Wl,-rpath,$ORIGIN"])
-    const adb = async (...args) => (await exec("adb", args, { maxBuffer: 1 << 28 })).stdout
-    const connected = await adb("devices").catch(() => { throw new Skip("it was built, but adb is not installed") })
-    if (!/\tdevice$/m.test(connected)) throw new Skip("it was built, but adb has no phone. Connect one and allow debugging")
+    const dir = await link(job, "android-arm64", androidCompiler(), ["-Wl,-rpath,$ORIGIN"])
+    await needPhone()
     const to = `/data/local/tmp/rend-course-${basename(job.dir)}`
     try {
       await adb("push", dir + "/.", to)
-      return await program("adb", ["shell", `cd ${to} && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - ${files.join(" ")} ${tick ?? ""}`])
+      return await program("adb", ["shell", `cd ${to} && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - ${files.join(" ")}`], { tick })
     } finally { await adb("shell", `rm -rf ${to}`).catch(() => {}) }
   },
 
+  async "ios-simulator"(job, tick) {
+    if (process.platform !== "darwin") throw new Skip("only a Mac can build it")
+    const app = await iphoneApp(job, true), id = appId(job.name, true)
+    const phone = await simulatorID().catch(error => { throw new Skip("it was built, but not started. " + error.message) })
+    const sim = (...args) => exec("xcrun", ["simctl", ...args])
+    await sim("install", phone, app)
+    try { return await program("xcrun", ["simctl", "launch", "--console-pty", "--terminate-running-process", phone, id, "print"], { tick }) }
+    finally { await sim("uninstall", phone, id).catch(() => {}) }
+  },
+
+  async ios(job, tick) {
+    if (process.platform !== "darwin") throw new Skip("only a Mac can build it")
+    const unsigned = await iphoneApp(job, false), stage = mkdtempSync(join(tmpdir(), "rend-iphones-"))
+    const control = (...args) => exec("xcrun", ["devicectl", ...args])
+    let phones
+    try {
+      await control("list", "devices", "--json-output", join(stage, "list"))
+      phones = JSON.parse(readFileSync(join(stage, "list"))).result.devices.filter(({ hardwareProperties: { reality, platform }, connectionProperties: { tunnelState, pairingState } }) =>
+        reality === "physical" && platform === "iOS" && pairingState === "paired" && tunnelState !== "unavailable").map(({ hardwareProperties: { udid } }) => udid)
+    } catch { throw new Skip("it was built, but Xcode cannot list iPhones") } finally { rmSync(stage, { recursive: true, force: true }) }
+    if (!phones.length) throw new Skip("it was built, but no iPhone is connected")
+    const { REND_IOS_IDENTITY: identity, REND_IOS_PROFILE: profile, REND_IOS_UDID: wanted } = process.env
+    if (!identity || !profile) throw new Skip(`it was built, but not signed. Name your signing identity in REND_IOS_IDENTITY and a provisioning profile for org.rend.course.* in REND_IOS_PROFILE, or sign ${unsigned} yourself`)
+    const phone = choose(phones, "REND_IOS_UDID", wanted, "iPhone"), app = await iphoneApp(job, false, { identity, profile }), id = appId(job.name, true)
+    await control("device", "install", "app", "--device", phone, app)
+    try { return await program("xcrun", ["devicectl", "device", "process", "launch", "--console", "--terminate-existing", "--device", phone, id, "print"], { tick }) }
+    finally { await control("device", "uninstall", "app", "--device", phone, id).catch(() => {}) }
+  },
 }
 
 const devices = {
@@ -198,6 +254,7 @@ const devices = {
   chrome: (job, tick, host) => host.installed("chrome", job),
   edge: (job, tick, host) => host.installed("edge", job),
   page: (job, tick, host) => host.anyone(job),
+  "android-app": async (job, tick, host) => host.app(job, await androidApp(job)),
 }
 class Skip extends Error {}
 
@@ -260,18 +317,42 @@ function later() {
   return answer
 }
 
+/** Where a phone without a cable gets the app. `address` is of the page itself. */
+const appPage = ({ name, project }, address) => `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Same on this phone</title>
+<link rel="icon" href="data:,">
+<style>
+  body { margin: 0 auto; max-width: 40em; padding: 24px 16px; background: #050912; color: #ffedcc; font: 17px/1.5 system-ui }
+  h1 { font-size: 1.4em; margin: 0 0 .5em }
+  li { margin: .8em 0 }
+  a { color: #8fd0ff }
+</style>
+<h1>Does this phone play the same ${escape(project.display)}?</h1>
+<ol>
+  <li><a href="${name}/course.apk" download>Get the app</a> and install it. Android asks whether you trust this source.</li>
+  <li><a href="${appLink(name)}:${address}">Play the course</a>. The app sends the result to the computer.</li>
+</ol>
+</html>
+`
+
 /** Serves the course to browsers and collects their answers. `judge` tells the page how it did. */
-async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
+async function serve(jobs, judge, { host: chosenHost, port = 0 } = {}) {
+  const host = chosenHost ?? "127.0.0.1"
   const waiting = new Map(), token = randomBytes(8).toString("hex"), parts = {
     "machine.mjs": browserMachine(), "course.mjs": readFileSync(join(root, "platform/course/course.mjs")),
   }
   const send = (res, type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
   async function route(req, res, send) {
-    const [, pass, name, part] = new URL(req.url, "http://any").pathname.match(/^\/([a-z]+|[0-9a-f]{16}-[a-z]+)\/(?:([^/]+)(?:\/([^/]+))?)?$/) ?? []
+    const [, pass, name, part] = new URL(req.url, "http://any").pathname.match(/^\/([a-z]+|[0-9a-f]{16}-[\w-]+)\/(?:([^/]+)(?:\/([^/]+))?)?$/) ?? []
     const visitor = pass === "any" ? "page" : pass?.startsWith(token + "-") && pass.slice(token.length + 1)
-    if (req.url === "/" && waiting.has("page")) return res.writeHead(302, { Location: "/any/" }).end()
+    const front = waiting.has("page") ? "any" : [...waiting].find(([, { app }]) => app)?.[1].path
+    if (req.url === "/" && front) return res.writeHead(302, { Location: `/${front}/` }).end()
     if (!visitor || !waiting.has(visitor)) return send("text/plain", "Not found.", 404)
-    const { chosen, take } = waiting.get(visitor)
+    const { chosen, take, app, path } = waiting.get(visitor)
+    if (!name && app) return send("text/html; charset=utf-8", appPage(jobs.get(chosen[0]), `${address}/${path}/`))
     if (!name) return send("text/html; charset=utf-8", page(chosen.map(name => jobs.get(name).project.display), chosen, randomBytes(4).toString("hex")))
     if (!part && parts[name]) return send("text/javascript", parts[name])
     const job = jobs.get(name)
@@ -281,6 +362,7 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
       return send("application/json", JSON.stringify({ typed, words, history, width, height, frameWords, backdrop, tape, presentation: !!presentation }))
     }
     if (part === "game.wasm") return send("application/wasm", readFileSync(job.module))
+    if (part === "course.apk" && app) return send("application/vnd.android.package-archive", readFileSync(app))
     if (part === "art") return send("application/octet-stream", job.art)
     if (part === "course") return send("application/octet-stream", job.bytes)
     if (part !== "result" || req.method !== "POST") return send("text/plain", "Not found.", 404)
@@ -299,12 +381,12 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
   const address = `http://${host}:${server.address().port}`, browsers = new Map()
 
   // A browser plays every game in one visit, so the first game that asks opens it and the others wait for their answer.
-  function visit(visitor, open, limit) {
+  function visit(visitor, open, limit, { chosen = [...jobs.keys()], app } = {}) {
     if (!browsers.has(visitor)) {
-      const chosen = [...jobs.keys()], answers = new Map(chosen.map(name => [name, later()])), heard = new Map(), visits = new Map()
+      const path = visitor === "page" ? "any" : `${token}-${visitor}`, answers = new Map(chosen.map(name => [name, later()])), heard = new Map(), visits = new Map()
       for (const { promise } of answers.values()) promise.catch(() => {})
       // Several phones may open the page. All of their answers count, and the first that has played every game ends it.
-      waiting.set(visitor, { chosen, take(name, result, visit) {
+      waiting.set(visitor, { chosen, app, path, take(name, result, visit) {
         heard.set(name, [...heard.get(name) ?? [], result])
         visits.set(visit, new Set([...visits.get(visit) ?? [], name]))
         if (visitor !== "page") answers.get(name).resolve(heard.get(name))
@@ -312,7 +394,7 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
       } })
       const fail = error => { for (const [name, { resolve, reject }] of answers) if (heard.has(name)) resolve(heard.get(name)); else reject(error) }
       const timer = setTimeout(() => fail(Error(`no answer within ${limit / 1000} s`)), limit)
-      const opened = open(`${address}/${visitor === "page" ? "any" : `${token}-${visitor}`}/`).catch(error => { fail(error); return () => {} })
+      const opened = open(`${address}/${path}/`).catch(error => { fail(error); return async () => {} })
       const all = Promise.allSettled([...answers.values()].map(({ promise }) => promise)).then(async () => {
         clearTimeout(timer)
         waiting.delete(visitor)
@@ -360,6 +442,22 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
     },
     async anyone({ name }) {
       return visit("page", async url => { console.error(`Open ${url.replace(/any\/$/, "")} on the device`); return async () => {} }, HOUR).answers.get(name).promise
+    },
+    /** Starts the app through adb. When the computer has a --host, a phone gets the app from there. */
+    async app({ name }, apk) {
+      const visitor = "android-app-" + name, id = appId(name)
+      if (chosenHost) return visit(visitor, async url => { console.error(`Open ${waiting.has("page") ? url : address + "/"} on the phone to play ${name}`); return async () => {} }, HOUR, { chosen: [name], app: apk }).answers.get(name).promise
+      await needPhone()
+      return visit(visitor, async url => {
+        await adb("install", "-r", apk)
+        // The phone reaches this computer through adb, at a port that is free on the phone.
+        const there = "tcp:" + (await adb("reverse", "tcp:0", "tcp:" + server.address().port)).trim()
+        const close = async () => { await adb("reverse", "--remove", there); await adb("uninstall", id) }
+        const link = `${appLink(name)}:` + url.replace(/:\d+\//, there.slice(3) + "/")
+        const said = await adb("shell", "am", "start", "-S", "-W", "-a", "android.intent.action.VIEW", "-d", link, "-n", id + "/org.rend.course.CourseActivity")
+        if (/^Error/m.test(said)) { await close(); throw Error(said.match(/^Error.*/m)[0]) }
+        return close
+      }, PATIENCE, { chosen: [name] }).answers.get(name).promise
     },
     async close() {
       await Promise.all([...browsers.values()].map(({ all }) => all))
@@ -411,7 +509,7 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
     catch (error) { broken.push({ game: name, error: error.message.trim().split("\n")[0] }) }
   }
   const expected = new Map()
-  for (const [name, job] of jobs) expected.set(name, await inNode(job, job.module))
+  for (const [name, job] of jobs) expected.set(name, job.expected = await inNode(job, job.module))
   const judge = (name, result) => result.error ? "it stopped. " + result.error : compareRuns(expected.get(name), result) ? "not the same" : "the same in every tick"
   const server = await serve(jobs, judge, { host, port }), results = []
   try {
@@ -442,9 +540,9 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
   return { ticks, games: [...expected].map(([game, { checkpoints, tickMs, drawMs }]) => ({ game, digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs })), broken, results }
 }
 
-const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(12)} ` + (
+const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(13)} ` + (
   skipped ? "not run, " + skipped : error ? "FAILED, " + error : same ? `the same, ${(tickMs * 1000).toFixed(1)} µs a tick, ${drawMs.toFixed(2)} ms a picture`
-    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node` : "")) + (device === "page" && agent ? `, ${agent}` : "")
+    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node` : "")) + (["page", "android-app"].includes(device) && agent ? `, ${agent}` : "")
 
 /** Whether every device that ran agrees. Without a name the command takes what builds here, and a game may need artwork
  *  that is elsewhere. A game that was asked for by name has to play. */

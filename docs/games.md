@@ -110,18 +110,25 @@ A page from `./rend export` contains none of this. Saves work as in ordinary pla
 ./rend devices quiver                                  # machine code, Windows and three browser engines
 ./rend devices quiver --on native,windows,chrome       # only these
 ./rend devices --on page --host 100.64.0.7             # any phone that opens the address it prints
+./rend devices quiver --on android-app --host 100.64.0.7   # machine code on an Android phone without a cable
 ```
 
 A recording, a link or a match between two people is only worth something if the game plays out the same everywhere. This plays **one fixed course of 10,000 ticks** on each device and compares a digest of the world and the session after every tick and of every tenth picture. All bits count. Nothing is allowed to be nearly right.
 
 - **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, in Node. A device only repeats the inputs, so a bot may use floating point.
-- **The devices.** `native`, `windows` and `android` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
+- **The devices.** `native`, `windows`, `android`, `android-app`, `ios-simulator` and `ios` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
 - **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values.
 - **What did not run is not claimed.** A device that this computer can only build for is listed as not run. With `page` every phone that answers gets its own line with the name of its browser, and the first that has played every game ends the command.
 
-Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach.
+Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach. If `adb` has several, choose one with `ANDROID_SERIAL`.
 
-`node --test tests/pixels/devices.mjs` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where.
+**On a phone** the course can also be a small app, one for each game, in [platform/course/](../platform/course). It plays once when it opens and says in words whether it was the same as on the computer. It knows the digests it should end with, so it needs no connection for that.
+
+- `android-app` also needs the Android SDK with platform and build-tools 35 or newer and a JDK. It installs the app through `adb`, starts it, waits for its result and removes it. With `--host` it needs no cable. Open the printed address on a phone in the same private network, install the app from that page and tap the link that plays the course. The app sends its result only to a private address. To find the tick of a difference, play the game again with `--on android`.
+- `ios-simulator` needs a Mac with Xcode and one booted simulator. If several are booted, choose one with `REND_IOS_UDID`. A simulator runs the code on the Mac's processor, so it says nothing about the processor of a phone.
+- `ios` builds the app for an iPhone. To run it, connect the phone, name your signing identity in `REND_IOS_IDENTITY` and a provisioning profile that covers `org.rend.course.*` in `REND_IOS_PROFILE`. Without them the game is listed as not run.
+
+`node --test tests/pixels/devices.mjs` plants faults that exist only in machine code and requires that each one is found. `REND_DEVICES=windows,chromium` chooses where. `android`, `android-app` and `ios-simulator` work there too.
 
 ## Control a live game
 

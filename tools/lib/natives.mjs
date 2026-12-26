@@ -2,7 +2,7 @@
 // names the compiler's target, the kind of library it can write there and what the build needs from outside.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -51,12 +51,15 @@ function windows() {
       execFileSync(prefix + "-clang", ["-O2", "-c", join(stage, "start.c"), "-o", join(stage, "start.o")], { stdio: ["ignore", 2, 2] })
       archive("msvcrt", [`addmod ${join(stage, "start.o")}`, `addmod ${join(lib, "dllcrt2.o")}`,
         ...["mingw32", "mingwex", "ucrt"].map(name => `addlib ${join(lib, `lib${name}.a`)}`), `addlib ${builtins}`])
+      mkdirSync(join(stage, "bin"))
+      symlinkSync(join(home, "bin/lld-link"), join(stage, "bin/lld-link"))
       try { renameSync(stage, to) } catch (error) { if (!existsSync(to)) throw error }
     } finally {
       rmSync(stage, { recursive: true, force: true })
     }
   }
-  return { LIB: to }
+  // The clang of a Mac brings no linker for Windows. Any other one finds its own first.
+  return { LIB: to, PATH: `${process.env.PATH}:${join(to, "bin")}` }
 }
 
 /** The newest stable Android NDK on this computer. */

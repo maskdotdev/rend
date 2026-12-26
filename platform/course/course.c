@@ -61,12 +61,13 @@ static double now(void) {
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
 }
 
+static FILE *out;
 static bool begun; // the list of checkpoints is open
 
 static int stopped(const char *why) {
-    printf(begun ? "],\"error\":\"" : "{\"error\":\"");
-    for (; *why; why++) if (*why >= ' ' && *why != '"' && *why != '\\') putchar(*why);
-    printf("\"}\n");
+    fprintf(out, begun ? "],\"error\":\"" : "{\"error\":\"");
+    for (; *why; why++) if (*why >= ' ' && *why != '"' && *why != '\\') putc(*why, out);
+    fprintf(out, "\"}\n");
     return 1;
 }
 
@@ -75,9 +76,12 @@ static int stopped(const char *why) {
 #define CALL(method, ...) (vm_call(game, method, memcpy(cells, (uint32_t[]){__VA_ARGS__}, sizeof((uint32_t[]){__VA_ARGS__})), \
     sizeof((uint32_t[]){__VA_ARGS__}) / 4, error) && cells[0] == 1)
 
-/** `world_at` names a tick after which to print the world itself instead, or is 0. */
-int course(const char *module, const char *path, const char *art_path, uint32_t world_at) {
+/** Writes the line to `to`. `world_at` names a tick after which to print the world itself instead, or is 0. */
+int course(FILE *to, const char *module, const char *path, const char *art_path, uint32_t world_at) {
     static char error[REND_ERROR];
+    out = to;
+    begun = false;
+    error[0] = 0;
     uint32_t cells[16];
     File plan, art = {0};
     if (!read_file(path, &plan) || plan.count < HEAD || plan.words[0] != MAGIC) return stopped("cannot read the course");
@@ -97,7 +101,7 @@ int course(const char *module, const char *path, const char *art_path, uint32_t 
 
     uint32_t tick = 0, worlds = 2166136261u, pictures = worlds, screens = worlds, frames = 0;
     double ticking = 0, drawing = 0, slowest = 0;
-    if (!world_at) begun = printf("{\"checkpoints\":[") > 0;
+    if (!world_at) begun = fprintf(out, "{\"checkpoints\":[") > 0;
     const uint32_t *next = plan.words + HEAD, *end = plan.words + plan.count;
     for (uint32_t leg = 0; leg < legs; leg++) {
         if (end - next < LEG || (size_t)(end - next - LEG) / 3 < next[2]) return stopped("the course ends early");
@@ -118,7 +122,7 @@ int course(const char *module, const char *path, const char *art_path, uint32_t 
                 screens = digest(screens, vm_view(game, output), OUTPUTS);
                 if (tick == world_at) {
                     const uint32_t *w = vm_view(game, run);
-                    for (uint32_t j = 0; j < COURSE_WORLD; j++) printf("%08x\n", w[j]);
+                    for (uint32_t j = 0; j < COURSE_WORLD; j++) fprintf(out, "%08x\n", w[j]);
                     return 0;
                 }
                 if (tick % every == 0) {
@@ -132,13 +136,13 @@ int course(const char *module, const char *path, const char *art_path, uint32_t 
                     pictures = picture_digest(pictures, vm_view(game, frame), COURSE_FRAME);
                 }
                 if (tick % report == 0 || tick == total) {
-                    printf("%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);
+                    fprintf(out, "%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);
                 }
             }
         }
     }
     if (tick != total) return stopped("the course has another length");
-    printf("],\"ticks\":%u,\"frames\":%u,\"tickMs\":%.6f,\"slowestMs\":%.4f,\"drawMs\":%.4f}\n",
+    fprintf(out, "],\"ticks\":%u,\"frames\":%u,\"tickMs\":%.6f,\"slowestMs\":%.4f,\"drawMs\":%.4f}\n",
            tick, frames, ticking / tick, slowest, frames ? drawing / frames : 0);
     game_destroy(game);
     return 0;
@@ -146,7 +150,8 @@ int course(const char *module, const char *path, const char *art_path, uint32_t 
 
 #ifndef REND_COURSE_APP // An app has a main of its own.
 int main(int count, char **args) {
+    out = stdout;
     if (count < 4) return stopped("usage: course MODULE COURSE ART [TICK]");
-    return course(args[1], args[2], args[3], count > 4 ? (uint32_t)strtoul(args[4], NULL, 10) : 0);
+    return course(stdout, args[1], args[2], args[3], count > 4 ? (uint32_t)strtoul(args[4], NULL, 10) : 0);
 }
 #endif
