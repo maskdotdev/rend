@@ -1,7 +1,7 @@
 // Runs a session in a canvas. The rules, the interface and drawing belong to
 // the Blood module. This file owns its memory, the 60 Hz clock, input, sound and the local save. Words and buttons
 // over the picture come from overlay.mjs and sounds made from events from event-sound.mjs, for a game that asks for
-// them. The bundler drops whatever a page never uses.
+// them. playtest.mjs sends runs to ./rend share. The bundler drops whatever a page never uses.
 //
 // The data block contains a bare zlib stream for Wasm, then a 4-byte raw length
 // followed by a zlib stream for any art, then one for any recorded sounds. Only a saved replay adds a separate tape.
@@ -43,7 +43,7 @@ const seedText = option("seed") ?? "";
 const seeded = /^\d+$/.test(seedText) && Number(seedText) <= 0xffffffff;
 let seed = seeded ? Number(seedText) : crypto.getRandomValues(new Uint32Array(1))[0];
 const testing = option("test") !== null;
-let demo = !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
+let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@" === "1");
 const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
 let watch, capture, played = 0;
 let exhausted = false;
@@ -51,7 +51,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ..
 
 // Memory
 
-let context, game, presenter, overlay, ear;
+let context, game, presenter, overlay, ear, witness;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -336,6 +336,7 @@ function restart(profile) {
   played = 0;
   exhausted = false;
   capture = new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  if (@PLAYTEST@) witness.begin();
   dirty = true;
 }
 
@@ -373,7 +374,9 @@ function step(delay, input) {
     x = px;
     y = py;
   }
+  if (@PLAYTEST@) trying = [keys, x, y];
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
+  if (@PLAYTEST@) trying = null;
   accept();
   if (flags & RESTART) {
     if (@TYPED@ && !seeded && !testing) seed = crypto.getRandomValues(new Uint32Array(1))[0];
@@ -383,6 +386,7 @@ function step(delay, input) {
   }
   // Practice is disposable, so the game never asks to record or save it.
   if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
+  if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if (@SOUNDS@ && flags & RECORD && !(@PREVIEW@ && input)) {
@@ -412,8 +416,18 @@ function draw(alpha) {
 }
 
 let paused = @PREVIEW@ && option("paused") === "1";
+let held = false, trying = null; // while a player marks a moment, and the input that a tick is working on
+function hold(on) {
+  held = on;
+  if (on) {
+    interrupt();
+    if (@SOUNDS@) ear.follow(run, false);
+  }
+  last = -1;
+}
+
 const frame = guard((now) => {
-  if (@PREVIEW@ && paused) {
+  if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
     if (dirty) draw(256);
     raf = requestAnimationFrame(frame);
     return;
@@ -521,6 +535,13 @@ function fail(cause) {
   cancelAnimationFrame(raf);
   listeners.abort();
   console.error(cause);
+  if (@PLAYTEST@) {
+    try {
+      // The input that stopped the game, so that a replay stops there too. Practice is on no recording.
+      if (trying && !(flags & DISPOSABLE)) capture.append(...trying);
+      witness.stopped(cause);
+    } catch { /* the message below matters more */ }
+  }
   failure.textContent = cause?.plain ? cause.message : `${title} had to stop. ${cause?.message ?? cause}`;
   failure.hidden = false;
 }
@@ -555,6 +576,7 @@ function attach() {
   listen(canvas, "contextrestored", () => { dirty = true; });
 
   listen(window, "keydown", (event) => {
+    if (@PLAYTEST@ && held) return;
     const { code, repeat } = event, key = bindings[code], idle = demo || watch;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
@@ -626,6 +648,8 @@ async function start() {
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
+  if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
+    practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
   if (@TYPED@) run.fill(0); // Blood stops at a bool of 7, even to reset it
   game.rend_start(paceAt, PACE);

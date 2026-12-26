@@ -5,6 +5,7 @@
 // A typed world runs here too. Its session counts worlds where others count words, and a bot's notes take the place
 // of the history. The machine still sees the world as words, to hash, copy and restore it.
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
 import { artwork, wasm } from "./build.mjs"
@@ -17,10 +18,18 @@ const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
 const ART_LIMIT = 16 << 20
 
-export async function machine(project, visual = false, interactive = false) {
-  const [module, packed] = await Promise.all([wasm(project, true), visual && project.art && artwork(project)])
+/** `dir` names the folder of an earlier build whose rules should play. */
+export async function machine(project, visual = false, interactive = false, dir) {
+  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
-  return fromModule(project, readFileSync(module), { art, visual, interactive })
+  const world = await fromModule(project, readFileSync(module), { art, visual, interactive })
+  return dir && !measures(world) ? fromModule({ ...project, metrics: {} }, readFileSync(module), { art, visual, interactive }) : world
+}
+
+/** Whether a machine can measure what the project names today. An earlier build may have had other metrics. */
+export function measures(world) {
+  world.reset(1)
+  try { return !!world.observe() } catch { return false }
 }
 
 /** A machine for the bytes of any module of this game, such as an earlier build. */

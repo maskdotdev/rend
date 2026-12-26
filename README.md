@@ -49,6 +49,8 @@ While that tab is open, run `./rend live sunskip step 20 --keys Space` in a seco
 ./rend playtest riftfall --policy duelist --trials 1000
 ```
 
+To let people play, run `./rend share` and open its address. Every run they play [comes back as a recording](docs/games.md#let-people-play), and `./rend runs` shows where they stopped and what they said.
+
 In the demo, press **Enter** to take over. Move with **WASD**, hold **Z** to swing, dodge with **X** and press **C** for Lantern Nova. On a Mac, use `--target both` to open native and web players together.
 
 One run ends with a knight on two health, six ticks from a lethal attack. Load the recording, press **3** for the last dodge, then tap **Left + X** during the swing. You can try again without changing the original loss or the player's profile.

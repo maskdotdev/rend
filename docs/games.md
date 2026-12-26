@@ -45,7 +45,7 @@ run=$(mktemp -d)
 ./rend playtest legions --policy defend --trials 4 --ticks 120 --jobs 2
 ```
 
-The other commands also take any game. `check` says whether it is [broken](pixels.md#check-that-it-is-not-broken), `playtest --against` and `--watch` show [what an edit changed](pixels.md#see-what-an-edit-changed), and `tune` finds constants that make it [as hard as you want](pixels.md#make-it-as-hard-as-you-want). A patch from `tune` works with `--patch` in all of them. `inspect` [answers by field name](worlds.md#find-out-why) and needs a typed world.
+The other commands also take any game. `check` says whether it is [broken](pixels.md#check-that-it-is-not-broken), `playtest --against` and `--watch` show [what an edit changed](pixels.md#see-what-an-edit-changed), and `tune` finds constants that make it [as hard as you want](pixels.md#make-it-as-hard-as-you-want). A patch from `tune` works with `--patch` in all of them. `inspect` [answers by field name](worlds.md#find-out-why) and needs a typed world. `share` and `runs` show [what people do](#let-people-play) with a game.
 
 Inputs are numbered from zero. `--at 60` inspects the state just before that input. The fork verifies the parent, preserves the first 60 inputs, changes one and follows the recorded suffix. Use `--policy NAME` instead of `--recorded` to let an agent react. The result includes the parent hash, the state at the decision and the new outcome. Never overwrite the original file.
 
@@ -76,6 +76,31 @@ For sprites and stages, [the painter](../tools/shade/painter.mjs) runs the game'
 A WebP background needs the picture tools in `tools/art`. The first command that meets one says so and installs them with `npm ci`. For a constant whole exponent up to 16, `pow` multiplies, as drivers do. GLSL gives a negative base no meaning.
 
 For cross-player evidence, run `./rend replay GAME FILE --target both --evidence .rend/qa/runs` on an unlocked Apple silicon Mac with Chromium and WebKit. The players must agree on the world and logical drawing. Pixel surfaces compare exactly. The [GPU comparison](../tools/pixels/pictures.mjs) permits a mean channel difference of 2 out of 255 and at most one percent of pixels with a summed RGB difference over 48.
+
+## Let people play
+
+```sh
+./rend share                              # every game that builds here, for this computer
+./rend share driftline --host 192.168.1.20   # one game, for a phone on the same network
+./rend runs                               # what was played
+./rend runs driftline                     # what happened, and which moments to look at
+```
+
+Open the address on a phone and play. **Every run comes back as an ordinary recording**, so `replay`, `inspect` and `fork` work on it. There is nothing to fill in. Whether someone starts another run, and how soon, already says a lot. A tap on ⚑ holds the game and marks the moment as fun, dull, unfair or confusing, with a few words if the player likes. The flag appears with the first key.
+
+`runs` replays each recording under the rules that made it. It lists how long the run lasted, how it ended, whether another one followed and what the player said. A recording of a game with its own title screen can hold several rounds. Below that, it suggests up to five sheets: first the marked moments, then runs that someone left halfway, the last end before they stopped and the quickest loss. It has no score. `--json` gives an agent the same facts.
+
+```sh
+./rend replay driftline .rend/share/driftline/RUN.drf --rules NAME --sheet moment.png --at 1704,1764,1824
+```
+
+- **Edit while they play.** A page has the latest rules when it opens. After an edit, open it again. A broken edit leaves the last page that worked. `--rules` replays a run from before the edit for as long as that build is in `.rend/pixels`.
+- **A crash keeps its cause.** When the rules stop a game, the recording ends with the input that did it, so a replay stops there too. If the drawing failed or it happened in practice, only the message is kept.
+- **Little gets lost.** A page sends a copy every 15 seconds, when a run ends and when the player leaves. Without a network it tries again until the page closes. A run counts from its first key and ends with the hour that a recording can hold.
+- **What is kept.** The recording, the marks, the size of the screen, whether it has touch and a random number that tells two browsers apart. A browser that blocks storage counts as a new one each time. It all stays in `.rend/share`. There are no names, and nothing is sent anywhere else.
+- **Choose the network.** Anyone who can reach the address can play and add runs, without a limit, but nobody can change the runs of another page. The connection is plain HTTP. The default is this computer alone.
+
+A page from `./rend export` contains none of this. Saves work as in ordinary play and belong to the address, so another port starts with an empty one.
 
 ## Control a live game
 

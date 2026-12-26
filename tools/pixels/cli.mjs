@@ -1,4 +1,4 @@
-// ./rend games, run, playtest, replay, inspect, fork, check and tune for every game.
+// ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
@@ -10,11 +10,12 @@ import { develop } from "./camera.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
-import { describe as explain, inspect } from "./inspect.mjs"
+import { describe as explain, earlier, inspect } from "./inspect.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { wasm } from "./build.mjs"
 import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
+import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { playTrials } from "./worker.mjs"
@@ -38,9 +39,12 @@ const usage = `Usage
   ./rend check GAME [--seed N] [--full] [--json]
   ./rend tune GAME --goal 'POLICY MEASURE LOW..HIGH' --knob NAME:LOW..HIGH [--seed N] [--seconds N] [--json]
   ./rend tune GAME --plan FILE.json
+  ./rend runs [GAME] [--last N] [--json]
 
 Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is.
 Tune looks for values of the constants you name that make the game as hard as you ask, and changes no file.
+Runs says what people did on the pages of ./rend share, and names the moments worth a look. Without a game it lists
+what was played.
 Each other command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash. Inspect prints text unless you add --json.
 
@@ -59,7 +63,8 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
                   name of its rules. Builds stay in .rend/workers
   --watch         stay open, play the batch again after every save and compare it with the last one
   --patch FILE    use the game as it would be with a patch from tune, without applying it
-  --json          with check, tune and inspect, print one JSON report instead of text. With --watch, print one per line
+  --last N        with runs, the newest N runs, 20 if you leave it out
+  --json          with check, tune, runs and inspect, print one JSON report instead of text. With --watch, print one per line
   --full          let check play about ten times as long
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
@@ -87,7 +92,7 @@ Inspect answers one question about a recording of a typed world, by the names of
   --track NAMES   how fields develop. --json has every value
   --against OTHER where another recording parts from this one, and in which fields. Name an earlier build in
                   place of a file to see what an edit to the rules changed first
-  --rules NAME    inspect under an earlier build. Builds stay in .rend/pixels/GAME/web, and inspect names the
+  --rules NAME    inspect or replay under an earlier build. Builds stay in .rend/pixels/GAME/web, and inspect names the
                   one that made a recording if the current rules did not
   --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
                   from which it wins without one. It stops after --seconds, 5 if you leave it out
@@ -107,11 +112,12 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   playtest: ["inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
-  replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "patch"],
+  replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "patch"],
   inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
   fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
   check: ["seed", "full", "json", "patch"],
   tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
+  runs: ["last", "json"],
 }
 const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "watch", "json", "why", "full"], lists = ["goal", "knob"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
@@ -237,7 +243,8 @@ async function runReplay(project, file, o) {
     if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
   }
   if (rematch && (project.typed || !project.history)) throw Error(`${project.title} offers no practice`)
-  const world = await machine(project, o.frame !== undefined, !!rematch), { bytes, tape } = open(world, file)
+  if (o.rules !== undefined && target !== "headless") throw Error("Only this command knows earlier rules. Leave out --target, --rematch or --rules")
+  const world = await machine(project, o.frame !== undefined, !!rematch, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
@@ -264,14 +271,14 @@ async function runReplay(project, file, o) {
 async function runSheet(project, file, o) {
   for (const name of ["frame", "target", "rematch", "evidence", "browser"]) if (o[name] !== undefined) throw Error(`--sheet draws a picture of its own. Leave out --${name}`)
   if (o.at !== undefined && (o.when !== undefined || o.count !== undefined)) throw Error("Choose the moments with --at, --count or --when")
-  const world = await machine(project, true), { bytes, tape } = open(world, file)
+  const world = await machine(project, true, false, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
   const count = o.count === undefined ? undefined : number(o.count, "count", 1, MOST)
   let moments, note
   if (o.at !== undefined) {
     moments = o.at.split(",").map(text => number(text.trim(), "at", 0, tape.length))
     if (new Set(moments).size > MOST) throw Error(`--at takes up to ${MOST} moments`)
   } else if (o.when !== undefined) {
-    const { starts, spans } = await inspect(project, bytes, { when: o.when })
+    const { starts, spans } = await inspect(project, bytes, { when: o.when, rules: o.rules })
     if (!starts) throw Error(`'${o.when}' never holds in this recording`)
     moments = spans.slice(0, count ?? 12).map(({ from }) => from)
     note = `'${o.when}' starts to hold ${moments.length < starts ? `${starts} times, the first ${moments.length} are here` : "here"}`
@@ -320,6 +327,11 @@ async function runTune(project, { goal = [], knob = [], plan, seed, seconds, jso
   return json ? report : describeTune(report)
 }
 
+async function runRuns(project, { last, json }) {
+  const report = await readRuns(project, { last: number(last ?? "20", "last", 1, 10000) })
+  return json ? report : describeRuns(report)
+}
+
 async function main() {
   if (process.argv[2] === "games") return (await import("./catalog.mjs")).list(process.argv.slice(3))
   const names = [...new Set(Object.values(allowed).flat())]
@@ -329,8 +341,13 @@ async function main() {
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect, fork, check or tune")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect, fork, check, tune or runs")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
+  if (command === "runs" && !game) {
+    if (o.last !== undefined) throw Error("--last needs a game")
+    const games = overview((await import("./catalog.mjs")).catalog())
+    return console.log(o.json ? JSON.stringify(games) : describeAll(games))
+  }
   if (!game || files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
   }
@@ -359,7 +376,7 @@ async function main() {
   const own = readGame(game)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
-    : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o)
+    : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)
     : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
   if (!report) return
   if (typeof report === "object" && project.recordedReplies) report.replies = "recorded"

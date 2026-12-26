@@ -27,12 +27,13 @@ const folder = project => join(out(project), "web")
 function builds(project) {
   if (!existsSync(folder(project))) return []
   return readdirSync(folder(project)).filter(name => /^[0-9a-f]{24}$/.test(name)).map(name => join(folder(project), name))
-    .filter(dir => existsSync(join(dir, "game.h")) && existsSync(join(dir, "game.wasm")))
+    .filter(dir => (!project.typed || existsSync(join(dir, "game.h"))) && existsSync(join(dir, "game.wasm")))
     .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
     .filter(dir => readFileSync(join(dir, "game.wasm")).includes("rend_outcome"))
 }
 
-function earlier(project, rules) {
+/** The folder of the build with these rules. */
+export function earlier(project, rules) {
   const all = builds(project), found = all.filter(dir => basename(dir).startsWith(rules))
   if (found.length === 1) return found[0]
   const workers = join(out(project), "../../workers", project.name)

@@ -55,7 +55,7 @@ These come from games people love, and those games disagree. Start here, then tr
 
 ## What Rend should check
 
-The first table exists. The others are planned, and the [plan](frontier.md) tracks them. `./rend tune` exists too, but it checks nothing. It serves a target the author chose.
+The first table exists, and so does the way for people to play. The second is planned, and the [plan](frontier.md) tracks it. `./rend tune` exists too, but it checks nothing. It serves a target the author chose.
 
 ### Broken. Rend blocks the release.
 
@@ -84,7 +84,9 @@ The first table exists. The others are planned, and the [plan](frontier.md) trac
 
 ### Dull. People decide.
 
-Rend picks the moments worth watching. A person plays, says whether they would play again, and marks when they got bored.
+[`./rend share`](games.md#let-people-play) puts a game on a phone and keeps every run. **What people do comes first:** whether they start another run, how soon, and where they leave. They can mark a moment as fun, dull, unfair or confusing, and nobody has to fill in a form. `./rend runs` then names the moments worth watching.
+
+Read it as notes about these players. A quick restart after a loss can mean delight or annoyance, so watch the run, or ask. Change one thing you understand, then let them play again.
 
 ## Bots that see and act like people
 
@@ -95,6 +97,8 @@ The bot Rend needs plans only from what was visible a quarter of a second ago. I
 Use it to compare two versions of a game. Do not quote its win rate as a prediction for people until recordings of real players support it.
 
 ## The test of these ideas
+
+**This test is paused.** The person who was going to rate prefers to play, and [real play](#dull-people-decide) now carries the judgement about fun. The definitions stay fixed in case someone rates later. Until then, none of the three predictions may order a report.
 
 One person rates the [blind variants](frontier.md#start-here) on three days. Before the first rating we fixed three predictions. Each should go **up** with the wish to play again.
 
