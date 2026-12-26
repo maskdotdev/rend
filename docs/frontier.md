@@ -1,0 +1,107 @@
+# The frontier plan
+
+[Quickstart](../README.md) · [Architecture](architecture.md) · [Roadmap](roadmap.md) · [Delivery](delivery.md)
+
+**A Rend game is a pure function over one flat block of memory, so the engine can play it thousands of times between two frames.** Every ambitious feature below follows from that. Engines built on object graphs, floating point physics and wall-clock callbacks would have to break their existing games to follow.
+
+This plan came from three independent proposals, a round of criticism and a day of tests at `639e13b`. Each number is marked **measured** (run on December 25, 2026, on an i7-13700K under Linux with Clang 19), **documented** (from this repository, on an Apple M5 Pro) or **estimated**.
+
+## What developers should not believe
+
+| Demo | Target | Today |
+| --- | --- | --- |
+| **Save the file, see a thousand playthroughs.** Edit a rule and watch win rates, deaths and choices shift. | Under 1 s from save to a comparison of 1,000 full runs | **About 1.0 s** on six cores, down from 2.3 to 3.5 s (measured). [Try it](pixels.md#see-what-an-edit-changed). |
+| **Draw the difficulty curve you want.** The engine searches for the rules that produce it. | 100,000 full games in under 45 s | 4,000 Riftfall runs take 1.4 s on six cores (measured), so about 35 s (estimated). The search doesn't exist. |
+| **The link is the moment.** Open a URL inside a stranger's boss fight, one second before they died, and take over. | Playable on a phone in under 1 s | A short Riftfall loss is 120 bytes and a full win is 15.9 KB (measured). The game itself is 995 KB. No phone has been tested. |
+| **The same battle everywhere, bit for bit.** | 100,000 units shared by a Mac and a browser, sending only inputs | Runs at 120 Hz on one Mac in under 28 MiB (documented). No networking exists. |
+| **Ask a new question about every game ever played.** | A million sessions replayed in under 10 minutes | 2.1 ms of CPU time per Riftfall run (measured), so about 6 minutes on six cores (estimated). |
+
+One core can simulate about 38,000 Riftfall ticks in a single 60 Hz frame. That is ten minutes of play.
+
+## Decisions
+
+**1. One contract, with a typed world.** The world is an ordinary Blood struct with fixed-size arrays and no pointers.
+
+```blood
+// A sketch. Names will change.
+@repr(C)
+pub struct World { tick: u32, seed: u32, hero: Hero, foes: [Foe; 512] }
+
+pub fn reset(mut w: World, seed: u32, profile: u32)
+pub fn step(mut w: World, input: rend.Input)
+pub fn draw(w: World, before: World, blend: u32, mut out: rend.Draw)
+```
+
+A prototype with 1,024 typed actors came out as one 24,592-byte block and rewound to identical bytes. It took 0.93 µs per tick natively, against 2.29 µs for the same rules on a hand-indexed `[u32]`. In Wasm it was 22 to 39% slower than hand-indexed, which phase 2 must fix (all measured). The compiler writes the field layout into a C header, which gives the inspector and save migration real names. Bots, practice, sound and touch become optional parts. We rejected a general entity system because a snapshot would no longer be one copy.
+
+**2. Rules use integers or fixed point.** Drawing, bots and hosts may use floats. This costs little today. Only Riftfall's scout bot and the engine's pacing clock use them.
+
+**3. Games return a draw list.** The CPU rasterizer stays, both as the reference that checks the GPU and as the smallest thing to ship. It already draws 100,000 fighters in 1.7 ms (documented). The GPU is for high resolutions, effects and battery life.
+
+**4. We write thin GPU backends.** Blood's `gpu` package is a contract and a simulator with no drivers. Start with WebGL 2 and Metal, which already have code here. Add Vulkan for Android, Linux and Windows, then WebGPU when something needs compute. `sokol_gfx` is acceptable as Windows scaffolding. Bundling Dawn or wgpu would dwarf a 25 KB game.
+
+**5. Native code at install, interpreted rules for updates.** The interpreter is about 26 times slower than native, but costs only 0.07 ms per tick with 768 actors (documented). At 100,000 units that becomes roughly 27 ms on a phone (estimated), so large battles get data updates only. A game must pass a device budget to opt in.
+
+- **Android.** Google Play [allows code that runs in an interpreter](https://support.google.com/googleplay/android-developer/answer/16559646?hl=en) and bans downloaded native code.
+- **iPhone.** Ship data updates by default. Apple's [developer agreement](https://developer.apple.com/support/terms/apple-developer-program-license-agreement/) allows interpreted code within conditions, while [guideline 2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements) restricts downloaded code that changes features. Only a real submission will settle it.
+- **Trust.** An update carries signed expected results. The device replays them and refuses a mismatch. Use platform cryptography, since Blood's is unaudited.
+
+**6. Recordings replay under the rules that made them.** They are never migrated. Saves are, using the generated field names. Old rules therefore have to stay available, so load them on demand and keep them out of the download budget.
+
+**7. Share inputs over the network.** Use rollback for small worlds, where eight ticks and a restore cost about 4.5 µs (estimated from measured parts), and lockstep for large battles.
+
+**8. 3D is in the plan, last.** It uses the same rules, replays and draw list, with fixed-point simulation, art baked from Blood models and very large crowds. We are not chasing Unreal's look.
+
+## The quality gate
+
+An automatic fun score does not work. We gave one generic search bot, which knew nothing about the rules, a deliberately dull 145-line dodging game and two of ours.
+
+| Game | Moments where the choice mattered | Variety of input | Does removing an input hurt? |
+| --- | ---: | ---: | --- |
+| Dull dodging game | 85% | 1.9 bits | Yes, every input |
+| Riftfall | 91% | 4.2 bits | Barely |
+| Quiver | 3% | 0.5 bits | One key only |
+
+The dull game passes, Quiver fails, and the test that deletes a mechanic would have flagged Riftfall. This was a small probe with 2 to 10 seeds per game and a progress score chosen by hand. In Riftfall the bot appears to have picked the Breach challenge, so its result says little about the main run. It is enough to rule out trusting a number. The gate has three layers.
+
+1. **Broken. The machine decides.** Crashes, unwinnable seeds, dead ends, missed frame budgets and differing results between native and Wasm.
+2. **Flat. The machine reports.** Skill curves, dominant inputs, unused mechanics, and how differently seeds play. These start a conversation. They never add up to a score.
+3. **Dull. People decide.** The engine picks five telling moments, such as the nearest miss and the first death. A person plays them and records a verdict. Later, real sessions show where players quit or tried again.
+
+Gate bots are pinned, use fresh seeds and live where the authoring agent cannot edit them. At least one must play from the picture with human delay, because a search bot sees through a screen no person could read.
+
+## Phases
+
+Each phase ends when its test passes.
+
+| | Phase | Exit test | Frozen or removed |
+| --- | --- | --- | --- |
+| 0 | **Reproducible.** Compiler check, CI, license. | A clean Linux container clones, builds and passes `./tools/check` in CI | New games and milestones stop |
+| 1 | **The one-second loop.** The first public demo. | Under 1.0 s from save to a paired-seed comparison of 1,000 Riftfall runs, on Linux and Mac | |
+| 2 | **One contract.** | Quiver, Riftfall, Foxfire and Driftline all support `run`, `dev`, `playtest`, `test`, `fork` and `export`. All ten Riftfall recordings verify. Riftfall costs at most 0.5 µs per tick native and 1.25 µs in Wasm. An empty game exports under 32 KB. | Cabinet, arcade and the siege bridge go. Targets, Sunskip and Wispwake freeze. |
+| 3 | **Evidence and tuning.** The gate, a field-level time machine and curve search. | On at least 20 variants ranked blind by a person, held-out predictions reach 85%. If not, layer 2 stays advisory. The search hits a drawn curve within 45 s. | New JavaScript tools |
+| 4 | **Real devices.** The existing CPU surface on native hosts. | The same digest after 10,000 ticks on a physical iPhone, an Android phone, Windows, Mac, Linux and two browsers | SDL and interpreter-only shells, as each is replaced |
+| 5 | **Draw list and GPU.** Text, particles, lighting and cameras arrive here as optional packages. | 100,000 separate instances at a phone's native resolution and 60 Hz, within a set image difference of the CPU reference | Separate GLSL and Metal shaders |
+| 6 | **Phone updates.** | An Android phone takes a new rules release, matches its signed results with a p99 tick under 2 ms, and survives being killed halfway. An iPhone does the same with data. | The Wispwake-only updater |
+| 7 | **Links and multiplayer.** | A link opens in play in under 1 s on a phone. Two browsers and a Mac hold equal digests for ten minutes at 150 ms and 5% loss. | |
+| 8 | **Every session, replayable.** Opt-in recordings, crashes included. | A million recordings re-examined in under 10 minutes | |
+| 9 | **3D.** | 100,000 instanced 3D units at 60 Hz with equal native and Wasm digests | |
+
+After phase 5, someone outside the project builds a game from the guide alone. Their problems outrank the next phase.
+
+## Start here
+
+1. **Check the compiler up front.** `./rend` should refuse an old Clang with one clear line. Clang 14 fails here, [Clang 18 was rejected on arm64](preview.md) and Clang 19 passed on x64. Correct the quickstart.
+2. **Add CI.** `./tools/check` took 64 s on six cores. The project now uses the [MIT license](../LICENSE).
+3. **Finish the one-second loop.** `--watch` and `--against` work on Linux. The last build step costs about 0.68 s, nearly all of it LLVM optimizing the one unit that changed. Try smaller units first. Development builds compile in 0.23 to 0.29 s, but the runs then take at least that much longer. Then measure it on a Mac, where the worker links with full LTO.
+4. **Rank some games.** One person ranks about 20 variants without seeing their scores. The project owner has agreed to do this. It is the cheapest test of the riskiest idea and needs no engine work.
+5. **Port Driftline to a typed world.** It already uses structs and has the least to unlearn.
+
+## What would change the plan
+
+- **Blood.** Everything rests on a pre-alpha compiler. If phase 4 cannot get equal digests from native builds on every device, run Wasm there and keep native for the renderer.
+- **Typed worlds stay slow in Wasm.** Store hot arrays by column before giving up types.
+- **People disagree with every metric.** Then Rend sells speed and evidence, and human playtests carry the whole third layer.
+- **Apple refuses interpreted rules.** iPhone games keep data updates and ship rules through the store.
+
+The council disagreed on two points. One member would build the GPU renderer before real devices, and would never ship interpreted rules in an App Store game. The device order won because the CPU renderer already meets its budget on the desktop. The iPhone question stays open until a submission answers it.
