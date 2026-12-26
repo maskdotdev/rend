@@ -42,6 +42,7 @@ try {
       "--",
       "README.md",
       "LICENSE",
+      "LICENSE-ASSETS.md",
       "docs",
       "engine",
       "examples",
