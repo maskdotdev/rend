@@ -1,0 +1,23 @@
+{
+  "title": "FractaraPractice", "id": "games.rend.fractarapractice", "renderer": "stage",
+  "display": "Fractara Practice",
+  "description": "Practice the recorded client encounter offline. T selects the enemy, B throws Bolas, A attacks, P picks up and R restarts. The live gateway uses the server preview.",
+  "width": 960, "height": 540, "words": 33,
+  "presentation": {
+    "atlas": { "from": "fractara", "art": "atlas.png" },
+    "background": "assets/scrub.png",
+    "vertex": "shaders/stage.vert", "fragment": ["shaders/stage.frag"]
+  },
+  "keys": 4095,
+  "bindings": {
+    "KeyT": 1, "KeyB": 2, "KeyA": 4, "KeyP": 8, "KeyI": 16, "Escape": 32, "Enter": 64,
+    "KeyH": 128, "KeyR": 256, "Digit1": 512, "Digit2": 1024
+  },
+  "controls": { "primary": 2048, "confirm": 64 },
+  "server": { "seats": ["native", "web"] }, "recordedReplies": true,
+  "demo": true, "pad": true,
+  "policies": ["practice"],
+  "metrics": { "phase": "last", "requests": "sum", "receipts": "sum", "practiceMotes": "sum" },
+  "tape": { "extension": "fcp", "magic": ["FCP1"] },
+  "downloadLimit": 6291456
+}

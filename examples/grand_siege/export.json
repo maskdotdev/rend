@@ -1,0 +1,73 @@
+{
+  "id": "games.rend.grandsiege",
+  "title": "GrandSiege",
+  "display": "Emberfall Grand Siege",
+  "description": "Hold the western gate for one minute. Space begins or pauses, 1 to 3 choose a spell and a click casts it. A lets the commander play, Z rewinds five seconds, period steps, F adds half ticks and R starts over. X zooms, arrows pan, T follows a soldier, D starts the tour, H hides the controls and L switches the lighting.",
+  "renderer": "pixels",
+  "downloadLimit": 3000000,
+  "width": 1536,
+  "height": 864,
+  "words": 301060,
+  "history": 3311616,
+  "keys": 16777215,
+  "bindings": {
+    "Digit1": 1,
+    "Numpad1": 1,
+    "KeyQ": 1,
+    "Digit2": 2,
+    "Numpad2": 2,
+    "KeyW": 2,
+    "Digit3": 4,
+    "Numpad3": 4,
+    "KeyE": 4,
+    "Space": 8,
+    "Enter": 8,
+    "NumpadEnter": 8,
+    "KeyP": 8,
+    "KeyR": 16,
+    "Escape": 32,
+    "Period": 64,
+    "NumpadDecimal": 64,
+    "KeyA": 128,
+    "KeyZ": 256,
+    "KeyF": 1024,
+    "KeyX": 32768,
+    "ArrowLeft": 65536,
+    "ArrowRight": 131072,
+    "ArrowUp": 262144,
+    "ArrowDown": 524288,
+    "KeyD": 1048576,
+    "KeyH": 2097152,
+    "KeyT": 4194304,
+    "KeyL": 8388608
+  },
+  "controls": {
+    "primary": 512,
+    "blur": 32,
+    "confirm": 128
+  },
+  "art": true,
+  "icon": true,
+  "policies": [
+    "defend",
+    "idle"
+  ],
+  "observations": 1,
+  "metrics": {
+    "tick": "sum",
+    "gate": "sum",
+    "kills": "sum",
+    "losses": "sum",
+    "casts": "sum",
+    "phase": "last",
+    "digestHigh": "last",
+    "digestLow": "last"
+  },
+  "tape": {
+    "extension": "gsg",
+    "magic": [
+      "GSG1"
+    ],
+    "profile": 0
+  }
+}

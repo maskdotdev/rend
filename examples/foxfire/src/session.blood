@@ -1,0 +1,36 @@
+namespace foxfire
+
+impl rend.checkpoint.Cartridge for Fox {
+    fn respond(input: [u32], mut output: [u32], draw: bool) -> u32 {
+        cabinet.play<Fox>(input, mut output, draw)
+    }
+}
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { cabinet.reset<Fox>(seed, profile, mut s) }
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { cabinet.advance<Fox>(keys, mut s) }
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut packets: [u32]) -> u32 {
+    rend.checkpoint.draw<Fox>(s, mut packets)
+}
+
+pub fn touch(screen: u32, x: u32, y: u32) -> u32 {
+    if x < 320 { rend.buttons.ALTERNATE } else { rend.buttons.ACTION }
+}
+
+pub fn profile(s: [u32]) -> u32 { s[32] }
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    let a = cabinet.Round { game: Fox.start(0) }
+    if cabinet.load<Fox>(s[0..32], mut a) != 1 { return 0 }
+    // A tape contains real buttons, never an instruction to turn on the autopilot.
+    // Replan from the held button so a player can take over at any recorded tick.
+    if a.held == rend.buttons.ACTION { a.game.plan = Plan { hold: 80 } }
+    let next = think(a)
+    next.step()
+}
+
+pub fn outcome(s: [u32]) -> u32 { cabinet.outcome(s) }
+pub fn spectator(s: [u32]) -> u32 { if outcome(s) != 0 { rend.pixels.AGAIN } else { agent(s, 0) } }
+
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    cabinet.observe(version, s, mut fields)
+}

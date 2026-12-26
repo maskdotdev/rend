@@ -424,7 +424,7 @@ async function checkPlayers(name, tape, file) {
   await opensNothing(/--seed/, "run", name, "--seed", 2 ** 32)
   await opensNothing(/no --policy/, "run", name, "--policy", project.policies[0])
   await opensNothing(/Check the arguments/, "run", name, tape)
-  await opensNothing(/pixel renderer/, "run", "sunskip")
+  await opensNothing(/No offline export/, "run", "no_such_game")
   await opensNothing(/Use --target/, "replay", name, tape, "--rematch", "--target", "headless")
   if (!project.history) await opensNothing(/no practice/, "replay", name, tape, "--rematch", "--target", target)
   if (name === "riftfall") await checkRiftfall({ project, file, target, on, page, home, opens, reports, opensNothing })

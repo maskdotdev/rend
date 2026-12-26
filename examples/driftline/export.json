@@ -1,0 +1,16 @@
+{
+  "title": "Driftline", "id": "games.rend.driftline", "renderer": "stage",
+  "display": "Driftline",
+  "description": "Steer with the arrows, hold Space to drift and press up to boost. On touch screens the bottom third has four zones from left to right. Steer left, steer right, drift and boost. Hold two at once to drift through a bend.",
+  "width": 960, "height": 540, "words": 34,
+  "presentation": { "background": "assets/coast.webp", "fragment": ["@examples/cabinet/base.frag", "road.frag"], "material": [0, 1, 1, 0], "largeAtlas": true },
+  "keys": 15,
+  "bindings": { "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2, "Space": 8, "ArrowDown": 8, "KeyS": 8, "ArrowUp": 4, "KeyW": 4 },
+  "controls": { "primary": 4, "secondary": 8, "left": 1, "right": 2 },
+  "demo": true, "pad": true, "touch": true,
+  "save": { "mac": "Driftline", "web": "rend.driftline.best" },
+  "policies": ["pilot"],
+  "metrics": { "points": "sum", "hearts": "sum", "distance": "sum", "best": "max" },
+  "tape": { "extension": "drf", "magic": ["DRF1"], "profile": 1048575 },
+  "downloadLimit": 3145728
+}

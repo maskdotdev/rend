@@ -8,9 +8,15 @@ import { parseArgs } from 'node:util'
 const root = resolve(fileURLToPath(new URL('../../', import.meta.url)))
 const EXAMPLES = ['source', 'aurora', 'bonus', 'broken', 'lights']
 
-const HELP = `Usage  ./rend ota COMMAND [options]
+const HELP = `Usage  ./rend ota game COMMAND GAME [options]
+       ./rend ota COMMAND [options]
 
-Try signed Wispwake updates on this computer. The feed, keys and shells are for
+Use ./rend ota game help for any game listed by ./rend games.
+  ./rend ota game create quiver
+  ./rend ota game sign quiver --targets web,macos
+  ./rend ota game activate quiver --target web
+
+The commands below run the Wispwake update lab on this computer. The feed, keys and shells are for
 internal testing on 127.0.0.1 only. Nothing here can publish to players or stores.
 
   init             create the project, its keys, the base release and both shells

@@ -1,0 +1,599 @@
+// The portable SDL shell for a game session. Blood owns the clock, controls, game
+// and decisions about what to save or record. The host owns devices and files.
+#define SDL_MAIN_USE_CALLBACKS 1
+#include "stage.h"
+#include "cartridge.h"
+#include "../portable/session.h"
+#include "../native/macos/pixel_tape.h"
+#ifdef REND_PACKED
+#include "packet_resources.h"
+#endif
+#include <SDL3/SDL_main.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { FLAGS, KEYS, PROFILE, CUES, VISIBLE, ROUTE, HELD };
+enum { RECORD = 1, SAVE = 2, RELEASE = 4, DIRTY = 8, SMOOTH = 16, MUTED = 64, RESTART = 128, CANCEL = 2048 };
+enum { SEEDED, LIVE, DEMO, REPLAY };
+enum { PLAYER, SPECTATOR, RECORDING };
+enum { WIDTH = SESSION_WIDTH, HEIGHT = SESSION_HEIGHT, PACE = 2, TAPS = 1, OUTPUTS = 16 };
+static const uint32_t bindings[SDL_SCANCODE_COUNT] = SESSION_KEYS;
+
+typedef struct {
+    SDL_FingerID id;
+    bool active, stick, pointer;
+    int x, y;
+    uint32_t keys;
+} Finger;
+
+typedef struct {
+    Game *game;
+    Slice run, history, previous, output, wall, frame, art, pace;
+    uint32_t out[OUTPUTS], seed, access, source, x, y, route, shown, pad, locked;
+    bool dirty, suspended, mouse, down[SDL_SCANCODE_COUNT], until_end, done;
+    Finger fingers[10];
+    PixelTape capture, watch;
+    uint32_t played, saved;
+    char error[REND_ERROR], folder[REND_PATH];
+    SDL_Window *window;
+    SDL_Gamepad *controller;
+    uint64_t last;
+#ifdef REND_PACKED
+    SDL_GLContext gl;
+    Renderer *renderer;
+#else
+    SDL_Renderer *renderer;
+    SDL_Texture *texture;
+#endif
+#if SESSION_CUES
+    SDL_AudioStream *audio[SESSION_CUES];
+#endif
+} Player;
+
+static bool problem(Player *p, const char *why) {
+    if (!p->error[0]) SDL_snprintf(p->error, sizeof p->error, "%s", why);
+    return false;
+}
+
+static bool path(char *dst, const char *leaf) {
+#ifdef SDL_PLATFORM_ANDROID
+    const char *base = "";
+#else
+    const char *base = SDL_GetBasePath();
+#endif
+    return base && SDL_snprintf(dst, REND_PATH, "%sgame/%s", base, leaf) < REND_PATH;
+}
+
+// The VM checks each method's signature. Do not retain any guest pointer across
+// a call, since allocating a buffer can move the whole linear memory.
+static uint32_t ask(Player *p, Method method, uint32_t *cells, size_t count) {
+    if (p->error[0] || !vm_call(p->game, method, cells, count, p->error)) return 0;
+    return cells[0];
+}
+
+#define PART(slice) (slice).at, (slice).words
+#define STATE PART(p->run), PART(p->history), PART(p->previous), PART(p->output)
+#define CALL(method, ...) ask(p, method, (uint32_t[]){__VA_ARGS__}, sizeof((uint32_t[]){__VA_ARGS__}) / sizeof(uint32_t))
+
+static bool load_game(Player *p) {
+    char file[REND_PATH];
+    if (!path(file, "game.wasm")) return problem(p, "Cannot locate game.wasm");
+    p->game = game_load(file, p->error);
+    if (!p->game) return false;
+    size_t bytes = 0;
+    void *data = NULL;
+    if (SESSION_ART) {
+        if (!path(file, "game.bin")) return problem(p, "Cannot locate game.bin");
+        SDL_IOStream *in = SDL_IOFromFile(file, "rb");
+        Sint64 size = in ? SDL_GetIOSize(in) : -1;
+        if (size > 0 && size <= 16 * 1024 * 1024 && size % 4 == 0) data = SDL_LoadFile_IO(in, &bytes, false);
+        if (in) SDL_CloseIO(in);
+        if (!data || bytes != (size_t)size) {
+            SDL_free(data);
+            return problem(p, "Invalid session artwork");
+        }
+    }
+#define BUFFER(name, words) vm_slice(p->game, #name, (words), &p->name, p->error)
+    bool ready = BUFFER(run, SESSION_WORDS) && BUFFER(history, SESSION_HISTORY) &&
+        BUFFER(previous, SESSION_WORDS) && BUFFER(output, OUTPUTS) && BUFFER(pace, PACE) &&
+        BUFFER(wall, SESSION_BACKDROP ? WIDTH * HEIGHT : 0) && BUFFER(frame, SESSION_FRAME_WORDS) &&
+        BUFFER(art, (uint32_t)(bytes / 4));
+#undef BUFFER
+    if (ready && data) memcpy(vm_view(p->game, p->art), data, bytes);
+    SDL_free(data);
+    if (!ready) return false;
+    return CALL(VM_PREPARE, PART(p->art), PART(p->wall)) == 1 || problem(p, "rend_prepare refused the artwork");
+}
+
+static bool pref(Player *p, char *file, const char *name) {
+    if (!p->folder[0]) {
+        char *folder = SDL_GetPrefPath("Rend", SESSION_ID);
+        if (folder && SDL_strlen(folder) < sizeof p->folder) SDL_strlcpy(p->folder, folder, sizeof p->folder);
+        SDL_free(folder);
+    }
+    return p->folder[0] && SDL_snprintf(file, REND_PATH, "%s%s", p->folder, name) < REND_PATH;
+}
+
+static bool load_profile(Player *p) {
+    char file[REND_PATH];
+    if (!pref(p, file, "profile.bin")) return problem(p, "No profile folder");
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(file, &info)) return true;
+    uint32_t words[2];
+    SDL_IOStream *in = SDL_IOFromFile(file, "rb");
+    bool valid = in && info.size == sizeof words && SDL_ReadIO(in, words, sizeof words) == sizeof words;
+    if (in) SDL_CloseIO(in);
+    if (!valid || words[1] != ~words[0] || (words[0] & ~TAPE_MAX_PROFILE)) return problem(p, "Invalid saved profile");
+    p->saved = words[0];
+    return true;
+}
+
+static void save_profile(Player *p) {
+    if (p->access != LIVE || p->out[PROFILE] == p->saved) return;
+    uint32_t words[] = {p->out[PROFILE], ~p->out[PROFILE]};
+    char file[REND_PATH], temp[REND_PATH];
+    if (pref(p, file, "profile.bin") && pref(p, temp, "profile.tmp") &&
+        SDL_SaveFile(temp, words, sizeof words) && SDL_RenamePath(temp, file)) p->saved = words[0];
+    else SDL_Log("Rend could not save progress: %s", SDL_GetError());
+}
+
+static void recording(Player *p) {
+    char file[REND_PATH], leaf[80];
+    size_t bytes = 0;
+    const uint32_t *data = tape_bytes(&p->capture, vm_view(p->game, p->run), &bytes);
+    SDL_snprintf(leaf, sizeof leaf, "run-%08x-%llu.%s", p->seed, (unsigned long long)SDL_GetTicksNS(), SESSION_TAPE_EXTENSION);
+    if (!data || !pref(p, file, leaf) || !SDL_SaveFile(file, data, bytes)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SESSION_DISPLAY, "Could not save the recording.", p->window);
+        return;
+    }
+    SDL_Log("Saved %s", file);
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Recording saved", file, p->window);
+}
+
+static bool restart(Player *p) {
+    const uint32_t profile = p->source == RECORDING ? p->watch.profile : p->saved;
+    const uint32_t version = p->source == RECORDING ? p->watch.version : SESSION_TAPE_VERSION;
+    if (CALL(VM_OPEN, p->seed, profile, version, p->access, STATE) != 1) return problem(p, "rend_open refused the profile");
+    memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
+    uint32_t start = CALL(VM_PROFILE, PART(p->run));
+    if (p->error[0]) return false;
+    tape_start(&p->capture, p->seed, start);
+    p->capture.version = version;
+    p->played = 0;
+    p->dirty = true;
+    return true;
+}
+
+static void release(Player *p, bool leaving) {
+    p->mouse = false;
+    p->locked = 0xfff;
+    memset(p->fingers, 0, sizeof p->fingers);
+    if (leaving) memset(p->down, 0, sizeof p->down);
+    CALL(VM_CANCEL, SESSION_BLUR, leaving && p->source == PLAYER && (p->out[FLAGS] & CANCEL), PART(p->pace));
+}
+
+static void play_sound(Player *p) {
+#if SESSION_CUES
+    if (p->out[FLAGS] & MUTED) return;
+    const uint32_t *a = vm_view(p->game, p->art);
+    for (unsigned i = 0; i < SESSION_CUES; i++) {
+        if (!(p->out[CUES] & (1u << i))) continue;
+        uint32_t table = SESSION_CUE_TABLE + 2 * i;
+        if (table + 1 >= p->art.words) continue;
+        uint32_t at = a[table], count = a[table + 1];
+        if (!count || count > 2 * p->art.words || at > p->art.words - (count + 1) / 2) continue;
+        if (!p->audio[i]) {
+            SDL_AudioSpec spec = { SDL_AUDIO_S16, 1, SESSION_CUE_RATE };
+            p->audio[i] = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+            if (!p->audio[i]) continue;
+            SDL_ResumeAudioStreamDevice(p->audio[i]);
+        }
+        SDL_ClearAudioStream(p->audio[i]);
+        SDL_PutAudioStreamData(p->audio[i], a + at, (int)count * 2);
+    }
+#else
+    (void)p;
+#endif
+}
+
+static bool step(Player *p) {
+    uint32_t x = p->x, y = p->y, keys = 0;
+    if (p->source == RECORDING) {
+        if (!tape_next(&p->watch, &keys, &x, &y)) return problem(p, "Incomplete recording");
+    } else if (p->source == PLAYER) {
+        uint32_t held = p->pad | (p->mouse ? SESSION_PRIMARY : 0);
+        for (size_t i = 0; i < SDL_SCANCODE_COUNT; i++) if (p->down[i]) held |= bindings[i];
+        for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
+        keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
+    }
+    if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
+    memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
+    uint32_t flags = p->out[FLAGS];
+    if (flags & RESTART) return restart(p);
+    if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
+    if (flags & SAVE) save_profile(p);
+    play_sound(p);
+    if (p->source == RECORDING && ++p->played == p->watch.length) {
+        uint32_t hash = tape_hash(vm_view(p->game, p->run), SESSION_WORDS);
+        if (hash != p->watch.final_hash) return problem(p, "Replay diverged from its final state");
+        SDL_Log("Verified %u recorded inputs, hash %u", p->played, hash);
+        p->source = PLAYER;
+        p->done = p->until_end;
+        release(p, false);
+    }
+    if (flags & RELEASE) release(p, false);
+    p->dirty |= (flags & DIRTY) != 0;
+    return !p->error[0];
+}
+
+static uint32_t heading(float x, float y, float dead) {
+    if (x * x + y * y < dead * dead) return 0;
+    float across = SDL_fabsf(y) * 0.41421356f, along = SDL_fabsf(x) * 0.41421356f;
+    return (x < -across ? SESSION_LEFT : x > across ? SESSION_RIGHT : 0) |
+           (y < -along ? SESSION_UP : y > along ? SESSION_DOWN : 0);
+}
+
+static void tap(Player *p, uint32_t keys) {
+    if (!p->error[0]) vm_view(p->game, p->pace)[TAPS] |= keys;
+}
+
+static void pads(Player *p) {
+    SDL_Gamepad *pad = p->controller;
+    if (!pad || p->source != PLAYER) return;
+    static const SDL_GamepadButton buttons[] = {
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+        SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_INVALID,
+        SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_STICK,
+        SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+        SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT
+    };
+    uint32_t pressed = 0;
+    for (uint32_t i = 0; i < REND_COUNT(buttons); ++i) {
+        if (buttons[i] != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pad, buttons[i])) pressed |= 1u << i;
+    }
+    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 14745) pressed |= 64;
+    if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 14745) pressed |= 128;
+    p->locked &= pressed;
+    pressed &= ~p->locked;
+    uint32_t keys = heading(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX),
+                            SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), 14745);
+    for (uint32_t i = 0; i < 16; ++i)
+        if (pressed & (1u << i)) keys |= CALL(VM_ROUTE, p->route, 2, i, 0);
+    tap(p, keys & ~p->pad);
+    p->pad = keys;
+}
+
+// Input and presentation use the same fitted rectangle, including high DPI windows.
+static bool locate(Player *p, float x, float y, bool finger, int *gx, int *gy) {
+    int w, h, dw, dh;
+    if (!SDL_GetWindowSize(p->window, &w, &h) || !SDL_GetWindowSizeInPixels(p->window, &dw, &dh) ||
+        w < 1 || h < 1 || dw < 1 || dh < 1) return false;
+    StageRect r = stage_viewport((StagePoint){WIDTH, HEIGHT}, dw, dh);
+    x = x * dw / (finger ? 1 : w) - r.x;
+    y = y * dh / (finger ? 1 : h) - r.y;
+    *gx = SDL_clamp((int)(x * WIDTH / r.w), 0, WIDTH - 1);
+    *gy = SDL_clamp((int)(y * HEIGHT / r.h), 0, HEIGHT - 1);
+    return x >= 0 && y >= 0 && x < r.w && y < r.h;
+}
+
+static bool takeover(Player *p) {
+    if (p->source == PLAYER) return false;
+    if (!p->until_end) {
+        p->source = PLAYER;
+        release(p, true);
+    }
+    return true;
+}
+
+static void pointer(Player *p, int x, int y, bool press) {
+    if (p->x != (uint32_t)x || p->y != (uint32_t)y) tap(p, SESSION_POINT);
+    p->x = (uint32_t)x;
+    p->y = (uint32_t)y;
+    if (press) {
+        if (CALL(VM_ROUTE, p->route, 0, p->x, p->y) == 1) {
+            SDL_SetWindowFullscreen(p->window, !(SDL_GetWindowFlags(p->window) & SDL_WINDOW_FULLSCREEN));
+            return;
+        }
+        p->mouse = true;
+        tap(p, SESSION_PRIMARY | SESSION_POINT);
+    }
+}
+
+static void touch(Player *p, const SDL_TouchFingerEvent *event) {
+    int x = 0, y = 0;
+    bool inside = locate(p, event->x, event->y, true, &x, &y);
+    for (size_t i = 0; i < REND_COUNT(p->fingers); ++i) {
+        Finger *f = &p->fingers[i];
+        if (event->type == SDL_EVENT_FINGER_DOWN) {
+            if (!inside || takeover(p)) return;
+            if (f->active) continue;
+            uint32_t action = SESSION_TOUCH ? CALL(VM_ROUTE, p->route, 1, (uint32_t)x, (uint32_t)y) : 0;
+            *f = (Finger){ .id = event->fingerID, .active = true, .stick = action == UINT32_MAX, .x = x, .y = y };
+            if (!action && !p->mouse) {
+                pointer(p, x, y, true);
+                f->pointer = p->mouse;
+            } else if (!f->stick) {
+                f->keys = action;
+                tap(p, action);
+            }
+            return;
+        }
+        if (!f->active || f->id != event->fingerID) continue;
+        if (f->pointer) pointer(p, x, y, false);
+        if (event->type == SDL_EVENT_FINGER_MOTION) {
+            if (f->stick) {
+                float dx = (float)(x - f->x), dy = (float)(y - f->y);
+                f->keys = heading(dx, dy, WIDTH / 80.0f);
+                float distance = SDL_sqrtf(dx * dx + dy * dy), reach = WIDTH * (7.0f / 120.0f);
+                if (distance > reach) {
+                    f->x = x - (int)(dx * reach / distance);
+                    f->y = y - (int)(dy * reach / distance);
+                }
+            }
+        } else {
+            if (f->pointer) p->mouse = false;
+            *f = (Finger){0};
+        }
+        return;
+    }
+}
+
+static bool display(Player *p) {
+#ifdef REND_PACKED
+    p->renderer = renderer_create(p->error);
+    if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
+#else
+    p->texture = SDL_CreateTexture(p->renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, WIDTH, HEIGHT);
+    if (!p->texture || !SDL_SetTextureScaleMode(p->texture, SDL_SCALEMODE_NEAREST) ||
+        !SDL_SetTextureBlendMode(p->texture, SDL_BLENDMODE_NONE)) return problem(p, SDL_GetError());
+#endif
+    p->dirty = true;
+    return true;
+}
+
+static bool open_window(Player *p) {
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#ifdef SDL_PLATFORM_IOS
+    // SDL installs a new UIKit view for either graphics backend. Finish the
+    // replacement before the first appearance transition begins.
+    flags |= SDL_WINDOW_HIDDEN;
+#endif
+#ifdef REND_MOBILE
+    flags |= SDL_WINDOW_FULLSCREEN;
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, WIDTH >= HEIGHT ? "LandscapeLeft LandscapeRight" : "Portrait");
+#endif
+#ifdef REND_PACKED
+    flags |= SDL_WINDOW_OPENGL;
+    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+#ifdef REND_MOBILE
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+#else
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
+#ifdef SDL_PLATFORM_MACOS
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
+#else
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+#endif
+#endif
+#endif
+    int w = WIDTH >= HEIGHT ? 960 : 540;
+    int h = (int)SDL_clamp((int64_t)w * HEIGHT / WIDTH, 180, 810);
+    p->window = SDL_CreateWindow(SESSION_DISPLAY, w, h, flags);
+    if (!p->window) return problem(p, SDL_GetError());
+#ifdef REND_PACKED
+    p->gl = SDL_GL_CreateContext(p->window);
+    if (!p->gl) return problem(p, SDL_GetError());
+    SDL_GL_SetSwapInterval(1);
+#else
+    p->renderer = SDL_CreateRenderer(p->window, NULL);
+    if (!p->renderer) return problem(p, SDL_GetError());
+    SDL_SetRenderVSync(p->renderer, 1);
+#endif
+    if (!display(p)) return false;
+#ifdef SDL_PLATFORM_IOS
+    if (!SDL_ShowWindow(p->window)) return problem(p, SDL_GetError());
+#endif
+    return true;
+}
+
+static bool present(Player *p, uint32_t alpha) {
+    int w, h;
+    if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
+    if (CALL(VM_DRAW, PART(p->run), PART(p->history), PART(p->previous), PART(p->art), PART(p->wall),
+            alpha, PART(p->frame), PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
+    const uint32_t *pixels = vm_view(p->game, p->frame);
+#ifdef REND_PACKED
+    if (!pixels[32] || pixels[32] > 1024) return problem(p, "Invalid draw count");
+    if (!renderer_draw(p->renderer, pixels, w, h, NULL, p->error) ||
+        !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+#else
+    StageRect r = stage_viewport((StagePoint){WIDTH, HEIGHT}, w, h);
+    SDL_FRect dst = {(float)r.x, (float)r.y, (float)r.w, (float)r.h};
+    if (!SDL_UpdateTexture(p->texture, NULL, pixels, WIDTH * 4) ||
+        !SDL_SetRenderDrawColor(p->renderer, 0, 0, 0, 255) || !SDL_RenderClear(p->renderer) ||
+        !SDL_RenderTexture(p->renderer, p->texture, NULL, &dst) ||
+        !SDL_RenderPresent(p->renderer)) return problem(p, SDL_GetError());
+#endif
+    p->route = vm_view(p->game, p->output)[ROUTE];
+    p->dirty = false;
+    p->shown = alpha;
+    return true;
+}
+
+static SDL_AppResult failure(Player *p) {
+    SDL_Log("%s: %s", SESSION_DISPLAY, p->error);
+    if (!p->until_end) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SESSION_DISPLAY, p->error, p->window);
+    return SDL_APP_FAILURE;
+}
+
+SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
+    Player *p = SDL_calloc(1, sizeof *p);
+    if (!p) return SDL_APP_FAILURE;
+    *state = p;
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    if (!SDL_Init(SDL_INIT_VIDEO)) {
+        problem(p, SDL_GetError());
+        return failure(p);
+    }
+    if (SESSION_PAD) SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (SESSION_CUES) SDL_InitSubSystem(SDL_INIT_AUDIO);
+    p->seed = SDL_rand_bits();
+    p->access = SESSION_SAVE[0] ? LIVE : SEEDED;
+    for (int i = 1; i < argc; i++) {
+        if (SESSION_DEMO && !SDL_strcmp(argv[i], "--demo")) {
+            p->access = DEMO;
+            p->source = SPECTATOR;
+        } else if (!SDL_strcmp(argv[i], "--seed") && i + 1 < argc) {
+            char *end = NULL;
+            unsigned long long n = SDL_strtoull(argv[++i], &end, 10);
+            if (!argv[i][0] || !end || *end || n > UINT32_MAX) return SDL_APP_FAILURE;
+            p->seed = (uint32_t)n;
+            if (p->access == LIVE) p->access = SEEDED;
+        } else if ((!SDL_strcmp(argv[i], "--replay") || !SDL_strcmp(argv[i], "--watch")) && i + 1 < argc) {
+            p->until_end = !SDL_strcmp(argv[i], "--watch");
+            SDL_IOStream *in = SDL_IOFromFile(argv[++i], "rb");
+            Sint64 length = in ? SDL_GetIOSize(in) : -1;
+            size_t bytes = 0;
+            void *file = length > 0 && length <= 2 * 1024 * 1024 ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
+            if (in) SDL_CloseIO(in);
+            bool ok = file && (size_t)length == bytes && tape_open(&p->watch, file, bytes) && p->watch.length;
+            SDL_free(file);
+            if (!ok || i + 1 != argc || p->source != PLAYER) {
+                problem(p, "Invalid recording or playback arguments");
+                return failure(p);
+            }
+            p->access = REPLAY;
+            p->source = RECORDING;
+            p->seed = p->watch.seed;
+        }
+    }
+    if (!load_game(p) || (p->access == LIVE && !load_profile(p)) || !restart(p) || !open_window(p)) return failure(p);
+    CALL(VM_START, PART(p->pace));
+    p->shown = 256;
+    if (p->error[0] || !present(p, 256)) return failure(p);
+    return SDL_APP_CONTINUE;
+}
+
+SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
+    Player *p = state;
+    if (p->error[0]) return SDL_APP_FAILURE;
+    switch (event->type) {
+        case SDL_EVENT_QUIT:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            return p->until_end && !p->done ? SDL_APP_FAILURE : SDL_APP_SUCCESS;
+        case SDL_EVENT_WINDOW_EXPOSED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
+        case SDL_EVENT_WINDOW_FOCUS_LOST: release(p, true); break;
+        case SDL_EVENT_WILL_ENTER_BACKGROUND:
+        case SDL_EVENT_WINDOW_MINIMIZED: release(p, true); p->suspended = true; break;
+        case SDL_EVENT_DID_ENTER_FOREGROUND:
+        case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
+        case SDL_EVENT_RENDER_DEVICE_RESET:
+#ifdef REND_PACKED
+            renderer_forget(p->renderer);
+            p->renderer = NULL;
+#else
+            SDL_DestroyTexture(p->texture);
+            p->texture = NULL;
+#endif
+            if (!display(p)) return failure(p);
+            break;
+        case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_KEY_DOWN: {
+            SDL_Scancode code = event->key.scancode;
+            if (event->key.repeat || (unsigned)code >= SDL_SCANCODE_COUNT) break;
+            if (event->key.down && code == SDL_SCANCODE_V && !p->until_end) recording(p);
+            else if (event->key.down && (code == SDL_SCANCODE_RETURN || bindings[code]) && takeover(p)) break;
+            else if (p->source == PLAYER) {
+                p->down[code] = event->key.down;
+                if (event->key.down) tap(p, bindings[code]);
+            }
+            break;
+        }
+        case SDL_EVENT_MOUSE_MOTION:
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            bool move = event->type == SDL_EVENT_MOUSE_MOTION;
+            bool press = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+            if (p->source != PLAYER && (!press || takeover(p))) break;
+            int x = 0, y = 0;
+            bool inside = locate(p, move ? event->motion.x : event->button.x,
+                                move ? event->motion.y : event->button.y, false, &x, &y);
+            if (inside || p->mouse) {
+                pointer(p, x, y, press && event->button.button == SDL_BUTTON_LEFT);
+                if (press && event->button.button == SDL_BUTTON_RIGHT) tap(p, SESSION_SECONDARY);
+            }
+            if (!move && !press && event->button.button == SDL_BUTTON_LEFT) p->mouse = false;
+            break;
+        }
+        case SDL_EVENT_FINGER_DOWN:
+        case SDL_EVENT_FINGER_MOTION:
+        case SDL_EVENT_FINGER_UP:
+        case SDL_EVENT_FINGER_CANCELED: touch(p, &event->tfinger); break;
+        case SDL_EVENT_GAMEPAD_ADDED:
+            if (SESSION_PAD && !p->controller) p->controller = SDL_OpenGamepad(event->gdevice.which);
+            break;
+        case SDL_EVENT_GAMEPAD_REMOVED:
+            if (p->controller && event->gdevice.which == SDL_GetGamepadID(p->controller)) {
+                SDL_CloseGamepad(p->controller);
+                p->controller = NULL;
+                p->pad = 0;
+            }
+            break;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            if (SESSION_PAD && takeover(p)) p->locked = 0xfff;
+            break;
+        default: break;
+    }
+    return p->error[0] ? failure(p) : SDL_APP_CONTINUE;
+}
+
+SDL_AppResult SDL_AppIterate(void *state) {
+    Player *p = state;
+    if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
+    uint64_t now = SDL_GetTicksNS();
+    double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;
+    p->last = now;
+    uint32_t seconds[2];
+    memcpy(seconds, &elapsed, sizeof elapsed);
+    pads(p);
+    uint32_t count = CALL(VM_TAKE, seconds[0], seconds[1], 0, PART(p->pace));
+    if (p->error[0] || count > 5) return failure(p);
+    for (uint32_t i = 0; i < count && !p->done; ++i) if (!step(p)) return failure(p);
+    bool smooth = (p->out[FLAGS] & SMOOTH) && elapsed < 0.015 && !p->done;
+    uint32_t alpha = CALL(VM_BLEND, count, p->shown, smooth, PART(p->pace));
+    if (p->error[0]) return failure(p);
+    if (p->dirty || p->shown != alpha || p->done) {
+        if (!present(p, alpha)) return failure(p);
+    } else SDL_Delay(2);
+    return p->done ? SDL_APP_SUCCESS : SDL_APP_CONTINUE;
+}
+
+void SDL_AppQuit(void *state, SDL_AppResult result) {
+    (void)result;
+    Player *p = state;
+    if (!p) return;
+    tape_clear(&p->watch);
+    tape_clear(&p->capture);
+    if (p->controller) SDL_CloseGamepad(p->controller);
+#if SESSION_CUES
+    for (unsigned i = 0; i < SESSION_CUES; ++i) if (p->audio[i]) SDL_DestroyAudioStream(p->audio[i]);
+#endif
+#ifdef REND_PACKED
+    if (p->renderer) renderer_destroy(p->renderer);
+    if (p->gl) SDL_GL_DestroyContext(p->gl);
+#else
+    if (p->texture) SDL_DestroyTexture(p->texture);
+    if (p->renderer) SDL_DestroyRenderer(p->renderer);
+#endif
+    if (p->window) SDL_DestroyWindow(p->window);
+    game_destroy(p->game);
+    SDL_free(p);
+}

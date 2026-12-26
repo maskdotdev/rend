@@ -235,3 +235,12 @@ test "traffic points along the road that is drawn" {
     // A car straight ahead shows its tail. One in the lane on the right shows its left side.
     assert apparent(0, 480) == 0 && apparent(0, 780) < -100 && apparent(0, 180) > 100
 }
+
+test "one thumb steers while the other drifts or boosts" {
+    assert pad_button(120, 450) == LEFT
+    assert pad_button(360, 450) == RIGHT
+    assert pad_button(600, 450) == DRIFT
+    assert pad_button(840, 450) == BOOST
+    assert pad_button(479, 359) == LEFT
+    assert pad_button(480, 359) == RIGHT
+}

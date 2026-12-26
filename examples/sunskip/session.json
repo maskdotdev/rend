@@ -1,0 +1,13 @@
+{
+  "display": "Sunskip",
+  "description": "Press Space or tap to start and jump over crabs. Clear five crabs in a playtest.",
+  "width": 960, "height": 540, "words": 32,
+  "keys": 1,
+  "bindings": { "Space": 1, "ArrowUp": 1, "Enter": 1 },
+  "controls": { "primary": 1, "confirm": 1 },
+  "demo": true, "pad": true,
+  "save": { "mac": "Sunskip", "web": "rend.sunskip.best" },
+  "policies": ["jump"],
+  "metrics": { "crabs": "sum", "best": "max" },
+  "tape": { "extension": "sun", "magic": ["SUN1"], "profile": 1048575 }
+}

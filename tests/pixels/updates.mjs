@@ -172,7 +172,7 @@ test('links and mislabelled builds are never signed', async t => {
   await assert.rejects(sign(at.publisher, PROBE, { web: link }), /not a regular file/)
   await assert.rejects(sign(at.publisher, PROBE, { web: text }), /must be one HTML file/)
   await assert.rejects(sign(at.publisher, PROBE, {}), /targets must be among/)
-  await assert.rejects(sign(at.publisher, { ...PROBE, renderer: 'sprites' }, { web: file }), /pixels renderer/)
+  assert.deepEqual(contractOf({ ...PROBE, renderer: 'sprites' }), contractOf(PROBE))
   await assert.rejects(at.source.head(), { code: 'ENOENT' })
 })
 

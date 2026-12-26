@@ -1,6 +1,6 @@
-// Edits Quiver and Riftfall while ./rend dev plays them in the real players. Rules and art must reach the
+// Edits games while ./rend dev plays them in the real players. Rules and art must reach the
 // running session, and a refused edit must leave its world and picture alone. Works in a copy of the source.
-// Usage: node tests/pixels/preview.mjs [web|native|both] [quiver] [riftfall]. Keep the Mac window visible.
+// Usage: node tests/pixels/preview.mjs [web|native|both] [quiver] [riftfall] [sunskip]. Keep the Mac window visible.
 import assert from "node:assert/strict"
 import { execFileSync, spawn } from "node:child_process"
 import { once } from "node:events"
@@ -15,6 +15,19 @@ import { adopt } from "../../platform/web/pixel-preview.mjs"
 
 const SEED = 41, BUILD = 600000 // ms, for a compiler on a busy machine
 const games = {
+  sunskip: {
+    size: [32, 960 * 540],
+    clocks: [1], moving: [1, 7, 12],
+    stop: ["session.blood", ["    let op: u32 =", "    if s[1] >= 90 { return 1 }\n    let op: u32 ="]],
+    art: ["../../engine/shaders/sprites.frag", ["oColor = vColor;", "oColor = vColor * vec4(1.0, 0.4, 0.7, 1.0);"]],
+    rule: ["src/sunskip.blood", ["JUMP - g.jump) / 7", "JUMP - g.jump) / 9"]],
+    refused: {
+      "a bad shader": [/shader|compile|stage.frag/i, "../../engine/shaders/sprites.frag",
+        ["uniform sampler2D uAtlas;", "#error invalid shader"]],
+      "an empty draw that reports success": [/rend_draw refused/, "session.blood", ["rend.checkpoint.draw<Run>(s, mut packets)", "1 // forgot the packets"]],
+      "a broken draw": [/rend_draw refused/, "session.blood", ["rend.checkpoint.draw<Run>(s, mut packets)", "0 // refused draw"]],
+    },
+  },
   quiver: {
     size: [18, 320 * 180],
     clocks: [1, 11], // all that moves while nobody plays
@@ -68,7 +81,7 @@ const pass = what => console.log(`ok  ${what} (${((performance.now() - started) 
 const apart = (world, clocks) => world.filter((_, word) => !clocks.includes(word))
 
 async function play(name, browser) {
-  const game = games[name], { clocks, held, size: [WORDS, PIXELS] } = game
+  const game = games[name], { clocks, moving = clocks, held, size: [WORDS, PIXELS] } = game
   mkdirSync(join(root, ".rend/pixels"), { recursive: true })
   const copy = mkdtempSync(join(root, ".rend/pixels/test-")), home = join(copy, "examples", name)
   const events = []
@@ -213,16 +226,38 @@ async function play(name, browser) {
         await page.keyboard.press(game.start)
         await until("a run", async () => (await see.web()).world[0] === 1) // MODE is PLAY
       }
-      assert.equal(await rate(held), held.rates[0])
+      if (held) assert.equal(await rate(held), held.rates[0])
       if (game.pause) await page.keyboard.press(game.pause)
     }
 
-    const before = await steady(clocks)
-    const start = await accepted(() => change(game.stop))
+    const live = (...args) => JSON.parse(execFileSync(join(copy, "rend"), ["live", name, ...args],
+      { cwd: copy, env, encoding: "utf8", timeout: BUILD, stdio: ["ignore", "pipe", "pipe"] }))
+    const before = await steady(moving)
+    const start = await accepted(() => {
+      if (name !== "sunskip") return change(game.stop)
+      const saved = live("checkpoint")
+      const original = live("step", "3")
+      live("branch")
+      const undo = change(game.stop)
+      // These inputs run after the file on disk has changed. Both the player
+      // and verifier must stay on the checkpoint's build until we return.
+      live("step", "4")
+      const checked = live("verify", "--out", copy)
+      const back = live("return")
+      for (const [player, result] of Object.entries(back.clients)) {
+        assert.equal(checked.clients[player].inputs, saved.clients[player].inputs + 4)
+        assert.equal(checked.clients[player].revision, saved.revision)
+        assert.equal(result.hash, original.clients[player].hash)
+        assert.equal(result.inputs, original.clients[player].inputs)
+      }
+      live("resume")
+      pass("an edit during a branch waited for both original recordings")
+      return undo
+    })
     let kept = await steady([])
     for (const name of targets) {
       const was = before[name].world, now = kept[name].world
-      assert.deepEqual(apart(now, clocks), apart(was, clocks), `${name} lost its session`)
+      assert.deepEqual(apart(now, moving), apart(was, moving), `${name} lost its session`)
       for (const word of clocks) assert.ok(now[word] >= was[word], `${name} started over`)
     }
     pass(`${name} took a new rule into the running session`)
@@ -246,6 +281,11 @@ async function play(name, browser) {
       const { undo, errors } = await answers(() => change(edit))
       for (const error of errors) assert.match(error ?? "accepted", message, what)
       await same(what)
+      if (name === "sunskip") {
+        const { clients, revision } = live("status")
+        for (const result of Object.values(clients)) assert.notEqual(result.revision, revision)
+        assert.throws(() => live("step"), /earlier revision|latest revision has not loaded/)
+      }
       await accepted(undo)
       await same("undoing " + what)
       pass(`${name} refused ${what}`)
@@ -286,15 +326,15 @@ async function play(name, browser) {
       await same("an edit that was undone")
     }
     await accepted(start)
-    const last = await steady(clocks)
+    const last = await steady(moving)
     for (const name of targets) {
       const was = kept[name].world, now = last[name].world
-      assert.deepEqual(apart(now, clocks), apart(was, clocks))
+      assert.deepEqual(apart(now, moving), apart(was, moving))
       for (const word of clocks) assert.ok(now[word] > was[word], `${name} did not go on`)
     }
     if (page) {
       if (game.pause) await page.keyboard.press(game.pause)
-      assert.equal(await rate(held), held.rates[1])
+      if (held) assert.equal(await rate(held), held.rates[1])
     }
     pass(`${name} went on playing by the new rules`)
 

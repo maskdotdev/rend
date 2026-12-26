@@ -4,6 +4,9 @@ The engine and the sample game are Blood. Start with [the quickstart](README.md)
 
 ## Find the owner
 
+- Start with [game sessions](docs/games.md). All playable projects under `examples/` use `./rend games` and one session. Add a capability to the shared Blood session or a game callback. Renderer choices belong in the presenter and its asset recipe. Keep existing cartridge, case and tape formats readable.
+- `tools/pixels/catalog.mjs` discovers projects. `tools/export/project.mjs` reads their manifests. `tools/pixels/live.mjs` controls disposable previews. The `pixels` paths include all renderers. `platform/export/session.c` runs the same session in the portable player.
+
 - `engine/src/interaction.blood` owns the last presented frame, hit testing, capture, and cancellation. It knows nothing about the sample's targets or server.
 - `examples/targets/src/` owns the layout, rules, commands, connection state, and deterministic digest. Keep the game free of clock, network, and file access.
 - `tools/cli/src/` owns fixtures, case encoding, playback, exploration, agent requests, and command output. Keep protocol examples executable and version observable changes deliberately.
@@ -26,6 +29,8 @@ The engine and the sample game are Blood. Start with [the quickstart](README.md)
 - `tools/pixels/` builds the public game interface, records and replays inputs, and runs campaign batches in Blood. The players in `platform/native/macos/pixels.m` and `platform/web/pixels.mjs` own device input, sound, display and storage. Keep game rules, offsets and game names out of them. `tools/riftfall/` supplies legacy commands and game-specific searches.
 
 ## Before handing off
+
+For shared game work run `./tools/check-games --full`. Add `--live` with real players and local artwork available. Extend the shared checks when adding a capability. The unregistered fixture in `tests/games/switch.mjs` must keep its inputs, recordings and save contract when its renderer changes.
 
 Use `./rend blood` for the pinned compiler. The launcher serializes builds in a shared checkout. Use separate worktrees for concurrent source edits. For parallel play, run one process per world from the same release executable and give each writer its own case path.
 

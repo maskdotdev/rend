@@ -6,7 +6,7 @@ priv fn at(col: u32) -> cabinet.Round<Fox> {
     cabinet.Round { game: Fox.start(0), distance }
 }
 /// One tick, in the order the cabinet uses: buttons, timers, rules.
-priv fn tick(mut a: cabinet.Round<Fox>, held: u32) {
+priv fn button_tick(mut a: cabinet.Round<Fox>, held: u32) {
     if held != a.held {
         let was = a.held
         a.held = held
@@ -18,7 +18,7 @@ priv fn tick(mut a: cabinet.Round<Fox>, held: u32) {
     Fox.update(mut a)
 }
 priv fn ticks(mut a: cabinet.Round<Fox>, held: u32, count: u32) {
-    for _ in 0..count { tick(mut a, held) }
+    for _ in 0..count { button_tick(mut a, held) }
 }
 /// Holds jump for `count` ticks and returns the highest point in pixels.
 priv fn peak(count: u32, setting: u32) -> i32 {
@@ -26,7 +26,7 @@ priv fn peak(count: u32, setting: u32) -> i32 {
     a.setting = setting
     let most: i32 = 0
     for t in 0..80 {
-        tick(mut a, if t.to_u32() < count { rend.buttons.ACTION } else { 0 })
+        button_tick(mut a, if t.to_u32() < count { rend.buttons.ACTION } else { 0 })
         most = std.num.max(most, a.game.height)
     }
     most / 10
@@ -58,13 +58,13 @@ test "the length of a press sets the height of a jump" {
 test "a second jump works in midair and a third waits for the ground" {
     let a = at(0)
     ticks(mut a, rend.buttons.ACTION, 6)
-    tick(mut a, 0)
-    tick(mut a, rend.buttons.ACTION)
+    button_tick(mut a, 0)
+    button_tick(mut a, rend.buttons.ACTION)
     assert a.game.jumps == 2
     let rising = a.game.velocity
     assert rising > 80
-    tick(mut a, 0)
-    tick(mut a, rend.buttons.ACTION)
+    button_tick(mut a, 0)
+    button_tick(mut a, rend.buttons.ACTION)
     assert a.game.jumps == 2
     assert a.game.velocity < rising
 }
@@ -83,16 +83,16 @@ test "presses inside one tick never add jumps before the fox is in the air" {
 
 test "a press just before landing starts the next jump and keeps the chain" {
     let a = at(0)
-    tick(mut a, rend.buttons.ACTION)
+    button_tick(mut a, rend.buttons.ACTION)
     for _ in 0..60 {
         if a.game.velocity < 0 && a.game.height + a.game.velocity * 4 <= 0 { break }
-        tick(mut a, 0)
+        button_tick(mut a, 0)
     }
     assert a.game.height > 0
     let late = a.clone()
     a.game.chain = 3
     late.game.chain = 3
-    tick(mut a, rend.buttons.ACTION)
+    button_tick(mut a, rend.buttons.ACTION)
     assert a.game.jumps == 1
     ticks(mut a, 0, 7)
     assert a.game.jumps == 1
@@ -124,7 +124,7 @@ test "a dash costs a tail, needs a spare one and burns thorns" {
     assert walk.hearts == 2
     ticks(mut a, 0, 10)
     let distance = a.distance
-    tick(mut a, rend.buttons.ALTERNATE)
+    button_tick(mut a, rend.buttons.ALTERNATE)
     assert a.game.tails == 1
     assert a.game.dash == DASH - 1
     assert a.distance - distance == pace(0) + DASH_SPEED
@@ -151,7 +151,7 @@ test "falling on a lantern bounces and gives the midair jump back" {
     a.game.velocity = 0 - 60
     a.game.jumps = 2
     a.game.glide = 0
-    touch(mut a, 4, 1, LANTERN, 0)
+    touch_tile(mut a, 4, 1, LANTERN, 0)
     assert a.game.velocity == BOUNCE
     assert a.game.jumps == 1
     assert a.game.glide == GLIDE
@@ -162,18 +162,18 @@ test "falling on a lantern bounces and gives the midair jump back" {
     let up = at(4)
     up.game.height = level(1) * 10
     up.game.velocity = 60
-    touch(mut up, 4, 1, LANTERN, 0)
+    touch_tile(mut up, 4, 1, LANTERN, 0)
     assert up.game.velocity == 60
 }
 
 test "a crow hurts from the side and springs from above" {
     let side = at(4)
-    touch(mut side, 4, 0, CROW, 0)
+    touch_tile(mut side, 4, 0, CROW, 0)
     assert side.hearts == 2
     let above = at(4)
     above.game.height = level(0) * 10
     above.game.velocity = 0 - 60
-    touch(mut above, 4, 0, CROW, 0)
+    touch_tile(mut above, 4, 0, CROW, 0)
     assert above.hearts == 3
     assert above.game.velocity == BOUNCE
 }
@@ -182,14 +182,14 @@ test "a hit costs a heart and two tails, then leaves time to recover" {
     let a = at(4)
     a.game.tails = 5
     a.game.chain = 4
-    touch(mut a, 4, 0, THORN, 0)
+    touch_tile(mut a, 4, 0, THORN, 0)
     assert a.hearts == 2
     assert a.game.tails == 3
     assert a.game.chain == 0
     let distance = a.distance
     ticks(mut a, 0, PINNED)
     assert a.distance == distance
-    touch(mut a, 4, 0, THORN, 0)
+    touch_tile(mut a, 4, 0, THORN, 0)
     assert a.hearts == 2
 }
 
@@ -197,10 +197,10 @@ test "a dash through three thorns gives its tail back and one through two does n
     for thorns in 2u32..4u32 {
         let a = at(4)
         a.game.tails = 5
-        tick(mut a, rend.buttons.ALTERNATE)
+        button_tick(mut a, rend.buttons.ALTERNATE)
         assert a.game.tails == 4
         let before = a.points
-        for col in 4..4 + thorns { touch(mut a, col, 0, THORN, 0) }
+        for col in 4..4 + thorns { touch_tile(mut a, col, 0, THORN, 0) }
         assert a.hearts == 3
         assert a.game.chain == thorns
         assert a.game.tails == if thorns == 3 { 5 } else { 4 }
@@ -212,14 +212,14 @@ test "a dash through three thorns gives its tail back and one through two does n
     full.game.tails = TAILS
     full.game.chain = LINKS - 1
     full.game.dash = DASH
-    touch(mut full, 4, 0, THORN, 0)
+    touch_tile(mut full, 4, 0, THORN, 0)
     assert full.game.tails == TAILS
 }
 
 test "a chain adds its length to every wisp" {
     let a = at(4)
     a.game.chain = 5
-    touch(mut a, 4, 0, SPARK, 0)
+    touch_tile(mut a, 4, 0, SPARK, 0)
     assert a.points == a.game.tails + 5
     assert a.game.chain == 5
 }
@@ -229,20 +229,20 @@ test "wisps are worth the tails you have and grow new ones" {
     for n in 0..price(2) {
         assert a.game.tails == 2
         assert a.points == n * 2
-        touch(mut a, 4, 0, SPARK, 0)
+        touch_tile(mut a, 4, 0, SPARK, 0)
     }
     assert a.game.tails == 3
     assert a.game.sparks == 0
     let points = a.points
-    touch(mut a, 4, 0, SPARK, 0)
+    touch_tile(mut a, 4, 0, SPARK, 0)
     assert a.points == points + 3
-    touch(mut a, 4, 0, FLAME, 0)
+    touch_tile(mut a, 4, 0, FLAME, 0)
     assert a.game.tails == 4
 }
 
 test "a gate starts the next stage and gives one heart back" {
     let a = cabinet.Round { game: Fox.start(0), distance: opening(1) - 3, hearts: 1 }
-    tick(mut a, 0)
+    button_tick(mut a, 0)
     assert stage(a.distance) == 1
     assert a.hearts == 2
     assert a.events.level(GATE) == .Some(0)
@@ -316,4 +316,19 @@ test "an old request fails" {
     assert headless(input, mut output) == 5
     input[6] = 0
     assert headless(input, mut output) == 1
+}
+
+test "a grounded dash can cancel two jumps without spending either takeoff" {
+    // Seed 26 of the export sweep. Both buttons cancelled takeoff twice, then
+    // a buffered jump made an impossible third jump and broke the next restore.
+    let a = at(0)
+    a.game.tails = 3
+    for _ in 0..2 {
+        button_tick(mut a, rend.buttons.ACTION | rend.buttons.ALTERNATE)
+        button_tick(mut a, 0)
+    }
+    button_tick(mut a, rend.buttons.ACTION)
+    assert Fox.restore(Fox.save(a.game)) is .Some(_)
+    assert a.game.jumps == 1
+    assert a.game.velocity > 0
 }

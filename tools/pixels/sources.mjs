@@ -1,7 +1,7 @@
-// Finds the Blood code a pixel game is built from. The players and the campaign worker compile exactly
+// Finds the Blood code a game is built from. The players and the campaign worker compile exactly
 // these files, and hash them to name their output. The game is found by its folder. Its dependencies are
 // members of workspace.blood, or folders given with .Path.
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -53,16 +53,21 @@ function record(file, type) {
 }
 
 /** Reads a package that a game may use. It gets no capabilities and no native code. */
-function open(name, home) {
+function open(name, home, main = false) {
   const file = join(home, "package.blood")
   const fail = message => { throw Error(`${file} ${message}`) }
   inside(file)
   const fields = record(file, "Package")
   if (fields.name !== name) fail(`must name its package '${name}', not '${fields.name}'`)
+  // A legacy cartridge may also expose its two pure preview functions. Never carry
+  // arbitrary FFI declarations or permissions into the generated workspace.
+  const cartridge = main && fields.entry === name + ".frame" &&
+    JSON.stringify(fields.ffi) === JSON.stringify({ type: "Ffi", symbols: ["rend_frame", "rend_step"] })
+  if (cartridge) delete fields.ffi
   const extra = Object.keys(fields).find(key => !settings.includes(key))
-  if (extra) fail(`sets '${extra}', which pixel games do not support`)
+  if (extra) fail(`sets '${extra}', which games do not support`)
   const none = caps => Array.isArray(caps) && !caps.length
-  if (!none(fields.caps)) fail("must set caps: []. Pixel games get no capabilities")
+  if (!none(fields.caps)) fail("must set caps: []. Games get no capabilities")
   const deps = fields.deps ?? []
   if (!Array.isArray(deps)) fail("needs a list of deps")
   for (const { type, name: dep, source, caps = [], ...rest } of deps) {
@@ -71,7 +76,7 @@ function open(name, home) {
     if (!none(caps) || Object.keys(rest).length) fail(`must not grant '${dep}' capabilities or native code`)
     if (source && (source.type !== ".Path" || typeof source.path !== "string")) fail(`depends on '${dep}', which is not in this repository`)
   }
-  return { name, home, deps }
+  return { name, home, deps, cartridge }
 }
 
 // Other manifests are only searched for their names.
@@ -107,7 +112,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
  *  keeps its test files and its own manifest, which declares what they may use. */
 export function sources({ name, home }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
-  const packages = new Map([[name, open(name, home)]])
+  const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
     for (const { name, source } of deps) {
       const folder = source ? join(home, source.path) : member(name, home), known = packages.get(name)
@@ -118,8 +123,17 @@ export function sources({ name, home }, tests = false) {
   const files = new Map()
   for (const found of packages.values()) {
     const own = tests && found.home === home, settings = join(found.home, "package.blood")
-    files.set(settings, own ? read(settings) : manifest(found))
+    files.set(settings, own ? read(settings) : manifest(found, found.cartridge
+      ? ', ffi: Ffi { symbols: ["rend_frame", "rend_step"] }' : ""))
     for (const [path, text] of bloodFiles(found.home, own)) files.set(path, text)
+  }
+  // A small standalone cartridge can keep its session adapter beside its manifest.
+  // It stays out of the cartridge binary and is compiled by every session command.
+  const adapter = join(home, "session.blood"), staged = join(home, "src/session.blood")
+  if (existsSync(join(root, adapter))) {
+    inside(adapter)
+    if (files.has(staged)) throw Error(`Choose one of ${adapter} and ${staged}`)
+    files.set(staged, read(adapter))
   }
   return { packages: [...packages.values()], files }
 }

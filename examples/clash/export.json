@@ -1,0 +1,18 @@
+{
+  "title": "Clash", "id": "games.rend.clash", "renderer": "stage",
+  "display": "Clash",
+  "description": "Tap or press Space to begin. Parry the five incoming blows when the blades meet.",
+  "width": 960, "height": 540, "words": 34,
+  "presentation": {
+    "atlas": "@examples/wispwake/assets/atlas.png", "background": "@site/public/night.webp",
+    "material": [0, 1, 1, 0]
+  },
+  "keys": 1,
+  "bindings": { "Space": 1, "Enter": 1 },
+  "controls": { "primary": 1, "confirm": 1 },
+  "demo": true, "pad": true,
+  "save": { "mac": "Clash", "web": "rend.clash.best" },
+  "policies": ["parry"],
+  "metrics": { "parries": "sum", "best": "max" },
+  "tape": { "extension": "cls", "magic": ["CLS1"], "profile": 7 }
+}

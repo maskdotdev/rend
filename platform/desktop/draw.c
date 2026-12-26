@@ -3,7 +3,11 @@
 // REND_PLAYER builds an exported game, which takes no captures. REND_SPRITES also leaves out the lake,
 // the time and the material, for games that draw only with engine/shaders/sprites.vert and sprites.frag.
 #include "stage.h"
+#ifdef REND_PACKED
+#include "packet_resources.h"
+#else
 #include "files.h"
+#endif
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -119,6 +123,15 @@ static void clear_gl_errors(void) {
 }
 
 // Files, images and the current context come from macOS in the native player and from SDL elsewhere.
+#ifdef REND_PACKED
+#ifdef REND_NATIVE
+static bool has_context(void) { return CGLGetCurrentContext(); }
+#else
+static bool has_context(void) { return SDL_GL_GetCurrentContext(); }
+#endif
+#define read_shader packet_shader
+#define read_image packet_image
+#else
 #ifdef REND_NATIVE
 static Image *decode_image(File *file, const char *path, char *err) {
     (void)file; // Only its header was needed.
@@ -166,6 +179,8 @@ static char *read_shader(const char *path, GLint *length, char *err) {
     *length = (GLint)size;
     return source;
 }
+
+#endif
 
 static GLuint compile_shader(GLenum stage, const char *path, char *err) {
     GLint length;
@@ -246,6 +261,7 @@ static bool link_program(Revision *next, char *err) {
     return true;
 }
 
+#ifndef REND_PACKED
 static uint32_t big_endian(const uint8_t *bytes) {
     return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 | (uint32_t)bytes[2] << 8 | bytes[3];
 }
@@ -281,6 +297,8 @@ static Image *read_image(const char *path, bool atlas, uint32_t max_image, char 
     }
     return image;
 }
+
+#endif
 
 static GLuint load_texture(const char *path, bool atlas, GLint filter, uint32_t max_image, char *err) {
     Image *image = read_image(path, atlas, max_image, err);
@@ -503,11 +521,18 @@ bool renderer_draw(Renderer *renderer, const uint32_t *frame, int width, int hei
     if (width < 1 || height < 1 || width > MAX_DRAWABLE || height > MAX_DRAWABLE) {
         return fail(err, "cannot draw to a %dx%d framebuffer", width, height);
     }
+#ifdef REND_PACKED
+    // Session dimensions come from the project. Word zero is opaque here,
+    // even when it happens to match an older cartridge's schema number.
+    bool dynamic = shown->stage >= 0;
+    StagePoint stage = {(int)frame[STAGE_W_WORD], (int)frame[STAGE_H_WORD]};
+#else
     // The game and its shader have to agree about who sets the stage size.
     bool dynamic = dynamic_stage(frame);
     if (dynamic && shown->stage < 0) return fail(err, "shader uniform uStage is missing or unused");
     if (!dynamic && shown->stage >= 0) return fail(err, "unexpected shader uniform uStage, this game's stage is fixed");
     StagePoint stage = frame_stage(frame);
+#endif
     if (stage.x < 1 || stage.y < 1 || stage.x > STAGE_MAX || stage.y > STAGE_MAX) {
         return fail(err, "cannot draw a %dx%d stage", stage.x, stage.y);
     }

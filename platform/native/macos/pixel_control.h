@@ -1,0 +1,117 @@
+// Private exchange with ./rend live GAME. Included only in the local preview.
+// Replaying a checkpoint reconstructs the game's history through normal inputs.
+static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply) {
+    NSString *op = command[@"op"];
+    const char *revision = *preview_installed ? preview_installed : getenv("REND_REVISION");
+    if (!revision) return @"No preview revision.";
+    reply[@"revision"] = @(revision);
+    if (![op isEqual:@"status"] && ![command[@"revision"] isEqual:@(revision)])
+        return @"The latest revision has not loaded. Wait for a reload or undo the edit.";
+    if (persistent || demo || watching) return @"Start a seeded preview first.";
+    if ([op isEqual:@"step"] && !preview_paused) return @"Pause before stepping.";
+    if (![op isEqual:@"status"]) {
+        preview_paused = ![op isEqual:@"resume"];
+        last = 0;
+        release_inputs(false);
+        if ([op isEqual:@"reset"] || [op isEqual:@"restore"]) {
+            PixelTape source = {0};
+            NSString *tape = command[@"tape"];
+            if (tape.length) {
+                NSData *data = [[NSData alloc] initWithBase64EncodedString:tape options:0];
+                if (!tape_open(&source, data.bytes, data.length) ||
+                    source.seed != seed || source.version != REND_TAPE_VERSION) {
+                    tape_clear(&source);
+                    return @"Different starting world.";
+                }
+            }
+            profile = source.profile;
+            reset_game();
+            for (uint32_t i = 0; i < source.length; i++) {
+                if (!tape_next(&source, &preview_keys, &preview_x, &preview_y)) {
+                    tape_clear(&source);
+                    return @"Incomplete checkpoint.";
+                }
+                tick();
+            }
+            tape_clear(&source);
+            if ([op isEqual:@"restore"] && tape_hash(run, WORDS) != [command[@"hash"] unsignedIntValue])
+                return @"Restore diverged.";
+        } else if ([op isEqual:@"step"]) {
+            if (flags & DISPOSABLE) return @"Leave practice before stepping a recording.";
+            NSArray *input = command[@"input"];
+            unsigned count = [command[@"count"] unsignedIntValue];
+            if (input.count != 3 || count < 1 || count > 600) return @"Invalid step.";
+            preview_keys = [input[0] unsignedIntValue];
+            preview_x = [input[1] unsignedIntValue];
+            preview_y = [input[2] unsignedIntValue];
+            if (!tape_input_valid(preview_keys, preview_x, preview_y)) return @"Invalid step.";
+            for (unsigned i = 0; i < count; ++i) tick();
+        }
+        if (preview_paused) dirty = !present(WHOLE, CACurrentMediaTime());
+    }
+    reply[@"seed"] = @(seed);
+    reply[@"paused"] = @(preview_paused);
+    reply[@"practice"] = @((bool)(flags & DISPOSABLE));
+    reply[@"inputs"] = @(recording.length);
+    reply[@"hash"] = @(tape_hash(run, WORDS));
+    if ([op isEqual:@"record"] || [op isEqual:@"verify"]) {
+        if (recording.failed || (flags & DISPOSABLE)) return @"Reset before recording after a reload, full tape or practice.";
+        if (recording.length) {
+            size_t n = 0;
+            const uint32_t *data = tape_bytes(&recording, run, &n);
+            if (!data) return @"Could not record the world.";
+            reply[@"tape"] = [[NSData dataWithBytes:data length:n] base64EncodedStringWithOptions:0];
+        }
+    }
+    if ([op isEqual:@"verify"] || [op isEqual:@"capture"]) {
+        if (dirty || !surface_count || IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL))
+            return @"No fresh surface available. Try again.";
+        NSData *data = [NSData dataWithBytes:IOSurfaceGetBaseAddress(surfaces[0]) length:PIXELS * 4];
+        IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+        reply[@"width"] = @(WIDTH);
+        reply[@"height"] = @(HEIGHT);
+        reply[@"image"] = [data base64EncodedStringWithOptions:0];
+    }
+    return nil;
+}
+
+static void preview_control(void) {
+    const char *home = getenv("REND_PREVIEW");
+    if (!home) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/command", home);
+    if (access(path, F_OK)) return;
+    NSData *data = [NSData dataWithContentsOfFile:@(path)];
+    if (!data || unlink(path)) return;
+    NSDictionary *command = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![command isKindOfClass:NSDictionary.class] || !command[@"id"]) return;
+    NSMutableDictionary *reply = [NSMutableDictionary dictionaryWithObject:command[@"id"] forKey:@"id"];
+    NSString *problem = apply_command(command, reply);
+    if (problem) reply[@"error"] = problem;
+    NSData *json = [NSJSONSerialization dataWithJSONObject:reply options:0 error:NULL];
+    snprintf(path, sizeof path, "%s/answer", home);
+    [json writeToFile:@(path) atomically:YES];
+}
+
+// A hidden window stops its display link. Keep explicit commands on the main
+// queue between frames, independently of the game clock. Watching the directory
+// catches each atomic rename, including a request already waiting at launch.
+static dispatch_source_t control_source;
+
+static void preview_listen(void) {
+    const char *home = getenv("REND_PREVIEW");
+    if (!home) return;
+    int fd = open(home, O_EVTONLY | O_CLOEXEC);
+    if (fd < 0) die(@"Cannot open the preview directory.");
+    control_source = dispatch_source_create(DISPATCH_SOURCE_TYPE_VNODE, fd, DISPATCH_VNODE_WRITE,
+                                             dispatch_get_main_queue());
+    if (!control_source) {
+        close(fd);
+        die(@"Cannot watch the preview directory.");
+    }
+    dispatch_block_t respond = ^{ if (!closed) preview_control(); };
+    dispatch_source_set_registration_handler(control_source, respond);
+    dispatch_source_set_event_handler(control_source, respond);
+    dispatch_source_set_cancel_handler(control_source, ^{ close(fd); });
+    dispatch_activate(control_source);
+}

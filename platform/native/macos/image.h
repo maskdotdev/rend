@@ -10,5 +10,9 @@ typedef struct {
 
 // Null unless the file is a PNG with 8-bit RGBA pixels. Other kinds would need a conversion.
 Image *image_load(const char *path);
+#ifdef REND_PACKED
+#include <CoreGraphics/CoreGraphics.h>
+Image *image_pixels(CGImageRef source);
+#endif
 void image_free(Image *image);
 #endif

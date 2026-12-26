@@ -16,7 +16,7 @@ priv const POSE_SAD: u32 = 4
 priv const REACT_TICKS: u32 = 48
 
 /// Writes the frame's packets and returns how many there are, or 0 when they do not fit.
-pub fn paint(b: Board, paused: bool, mut output: [u32]) -> u32 {
+pub fn paint_scene(b: Board, paused: bool, mut output: [u32]) -> u32 {
     if output.len() < PACKETS_FROM { return 0 }
     let c = rend.Canvas.open()
     c.backdrop(rend.Area { x: 0, y: 0, w: 960, h: 540 }, INK_WHITE)

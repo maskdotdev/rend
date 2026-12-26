@@ -226,16 +226,19 @@ pub fn help_output() -> HelpOutput {
 pub fn help_text(topic: Verb) -> str {
     if topic != .Help { return topic_text(topic) }
     let out = "Rend runs Blood games and records bugs you can replay.\n\n"
-    out.push("Play a game\n  ./rend run quiver\n  ./rend run riftfall --demo --target web\n\n")
-    out.push("Edit and test a game\n  ./rend dev quiver --target web\n  ./rend test quiver --format=compact\n\n")
+    out.push("Play a game\n  ./rend games\n  ./rend run quiver\n  ./rend run riftfall --demo --target web\n\n")
+    out.push("Edit and test a game\n  ./rend dev quiver --target web\n  ./rend live quiver pause\n  ./rend test quiver --format=compact\n\n")
     out.push("Let an agent play, then change one input\n")
     out.push("  ./rend playtest quiver --seed 2 --policy snap --save miss.qvr\n")
     out.push("  ./rend replay quiver miss.qvr --at 57\n")
     out.push("  ./rend fork quiver miss.qvr --at 57 --keys none --policy lead\n\n")
     out.push("Play 1,000 runs of Riftfall\n  ./rend playtest riftfall --policy duelist --trials 1000\n\n")
+    out.push("Control any game while editing\n  ./rend dev sunskip --target web --paused\n  ./rend live sunskip step 30 --keys Space\n  ./rend live sunskip verify\n\n")
+    out.push("Debug a shared encounter with the local server\n  ./rend dev fractara --duo\n  ./rend live fractara --duo status\n\n")
     out.push("Play Wispwake with hot reload\n  ./rend dev\n  ./rend live verify\n  ./rend dev --stop\n\n")
     out.push("Defend Emberfall with 1,000 fighters\n  ./rend siege\n  ./rend siege playtest --agent\n  ./rend siege --help\n\n")
     out.push("Make an offline game and test the download\n  ./rend export quiver --target web\n  ./rend export sunskip\n  ./rend export check sunskip --runs 100\n\n")
+    out.push("Try signed updates for any game\n  ./rend ota game create quiver\n  ./rend ota game sign quiver --targets web\n  ./rend ota game activate quiver --target web\n\n")
     out.push("Try signed updates and rollback\n  ./rend ota start\n  ./rend ota publish --example bonus\n  ./rend ota rollback 1\n  ./rend ota stop\n\n")
     out.push("Try a headless replay\n  ./rend demo\n\n")
     out.push("Work through a bug\n")

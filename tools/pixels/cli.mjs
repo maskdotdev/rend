@@ -1,21 +1,24 @@
-// ./rend run, playtest, replay and fork for every game that draws its own pixels.
+// ./rend run, playtest, replay and fork for every game.
+import { change, number } from "./input.mjs"
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { readProject } from "../export/project.mjs"
-import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
+import { readGame } from "../export/project.mjs"
+import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { machine } from "./machine.mjs"
 
 const usage = `Usage
+  ./rend games [--json]
   ./rend run GAME [--seed N] [--demo] [--target macos|web|both]
+  ./rend playtest GAME --inputs SCRIPT.json [--seed N] [--save FILE]
   ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE]
   ./rend playtest GAME --policy NAME --trials N [--jobs N] [--seed N] [--ticks N]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR
-  ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
+  ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] [--policy NAME|--recorded] [--ticks N] [--save FILE]
 
 Each command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash.
@@ -26,6 +29,9 @@ the game's named metrics and a world hash.
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
   --policy NAME   an agent listed by the game, optional when there is only one
+  --inputs FILE   JSON array of steps, e.g. [{"keys":"Space","ticks":2},{"keys":"none"}]
+                  Each step sets keys, optional point "X,Y" and duration in ticks (default 1)
+  --recorded      follow the original inputs after the replacement, even without a bot
   --ticks N       stop after N inputs, counted from the start of the recording
   --trials N      play N consecutive seeds in parallel and combine the results
   --at N          choose a recorded input, counted from zero. Replay reports the world
@@ -44,19 +50,12 @@ Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
   run: ["seed", "demo", "target"],
-  playtest: ["policy", "seed", "ticks", "trials", "jobs", "save"],
+  playtest: ["inputs", "policy", "seed", "ticks", "trials", "jobs", "save"],
   replay: ["at", "frame", "target", "rematch", "evidence"],
-  fork: ["at", "keys", "point", "policy", "ticks", "save"],
+  fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
-
-function number(value, name, min, max) {
-  if (!/^\d+$/.test(value) || Number(value) < min || Number(value) > max) {
-    throw Error(`--${name} must be a whole number from ${min} to ${max}`)
-  }
-  return Number(value)
-}
 
 function chooseTarget(choice, names) {
   if (!names.includes(choice)) throw Error(`--target must be ${names.slice(0, -1).join(", ")} or ${names.at(-1)}`)
@@ -68,39 +67,6 @@ function choosePolicy({ name, policies = [] }, choice) {
   const index = choice === undefined && policies.length === 1 ? 0 : policies.indexOf(choice)
   if (index < 0) throw Error(`Choose --policy from ${policies.join(", ")}`)
   return index
-}
-
-function readKeys({ keys: max, bindings = {}, controls = {} }, text) {
-  if (text === "none") return 0
-  if (/^\d+$/.test(text)) {
-    const mask = number(text, "keys", 0, max)
-    if (mask & ~max) throw Error("--keys contains an unbound bit")
-    return mask
-  }
-  const names = { ...bindings, ...controls }
-  return text.split("+").reduce((mask, name) => {
-    if (!Object.hasOwn(names, name) || !names[name]) {
-      const known = Object.keys(names).filter(key => names[key])
-      throw Error(`Unknown key '${name}'. Use none, a mask up to ${max} or ${known.join(", ")}`)
-    }
-    return mask | names[name]
-  }, 0)
-}
-
-function readPoint({ width, height }, text) {
-  const [x, y, extra] = text.split(",")
-  if (y === undefined || extra !== undefined) throw Error("--point needs X,Y in game pixels")
-  return [number(x, "point X", 0, width - 1), number(y, "point Y", 0, height - 1)]
-}
-
-function change(project, recorded, { keys, point }) {
-  let [mask, x, y] = recorded
-  if (keys !== undefined) mask = readKeys(project, keys)
-  if (point !== undefined) {
-    [x, y] = readPoint(project, point)
-    mask |= project.controls?.point ?? 0
-  }
-  return [mask, x, y]
 }
 
 function open(world, file) {
@@ -122,9 +88,38 @@ async function runGame(project, { seed: text, demo, target }) {
   return { game: project.name, seed, opened }
 }
 
+function script(project, file) {
+  const item = statSync(file)
+  if (!item.isFile() || item.size > maxFile) throw Error("--inputs needs a JSON file of at most 2 MiB")
+  const steps = JSON.parse(readFileSync(file, "utf8"))
+  if (!Array.isArray(steps) || !steps.length) throw Error("--inputs needs a nonempty array of input steps")
+  let total = 0, xy = [0, 0]
+  return steps.map((step, index) => {
+    if (!step || typeof step !== "object" || Array.isArray(step) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks"].includes(key)) ||
+        !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
+        (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
+    const { ticks = 1, point } = step
+    if (!Number.isInteger(ticks) || ticks < 1 || (total += ticks) > maxTicks) {
+      throw Error(`Input step ${index} needs positive whole ticks, up to ${maxTicks} in total`)
+    }
+    const input = change(project, [0, ...xy], { keys: String(step.keys), point })
+    xy = input.slice(1)
+    return { input, ticks }
+  })
+}
+
 async function runPlaytest(project, o) {
-  const policy = choosePolicy(project, o.policy)
   const seed = number(o.seed ?? "1", "seed", 0, 0xffffffff)
+  if (o.inputs !== undefined) {
+    if (["policy", "ticks", "jobs", "trials"].some(key => o[key] !== undefined)) {
+      throw Error("--inputs specifies every input. Remove --policy, --ticks, --jobs and --trials")
+    }
+    const steps = script(project, o.inputs)
+    const { bytes, ...result } = scripted(await machine(project), seed, steps)
+    return { game: project.name, ...result, saved: save(o.save, bytes) }
+  }
+  const policy = choosePolicy(project, o.policy)
   const limit = number(o.ticks ?? String(defaultTicks), "ticks", 1, o.trials === undefined ? maxTicks : 36000)
   const labels = { game: project.name, policy: project.policies[policy] }
   if (o.trials === undefined) {
@@ -146,15 +141,18 @@ async function runReplay(project, file, o) {
   if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
   if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
   if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
-  const world = await machine(project, o.frame !== undefined), { bytes, tape } = open(world, file)
+  const world = await machine(project, o.frame !== undefined, !!rematch), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
   let pixels
   const see = o.frame && (() => { pixels = Buffer.from(world.draw()) })
-  const result = { game: project.name, ...replay(world, tape, at, see), verified: true }
+  const result = { game: project.name, ...(project.recordedReplies && { replies: "recorded" }), ...replay(world, tape, at, see), verified: true }
   if (rematch && result.outcome !== "loss") throw Error("--rematch needs a recording that ends in a loss")
+  if (rematch && !world.offersRematch) throw Error(`${project.title} offers no practice at the end of this recording`)
   if (pixels) {
     const { encodePng } = await import("../lib/png.mjs")
-    result.frame = save(o.frame, encodePng({ width: project.width, height: project.height, data: pixels }))
+    const { pictures } = await import("./pictures.mjs")
+    const data = await pictures(project, present => present ? present(pixels) : pixels)
+    result.frame = save(o.frame, encodePng({ width: project.width, height: project.height, data }))
   }
   if (o.evidence !== undefined) {
     const { evidence } = await import("./evidence.mjs")
@@ -167,17 +165,20 @@ async function runReplay(project, file, o) {
 }
 
 async function runFork(project, file, o) {
-  const policy = choosePolicy(project, o.policy)
+  if (o.recorded && o.policy !== undefined) throw Error("Choose either --recorded or --policy")
+  const recorded = o.recorded || (!project.policies.length && o.policy === undefined)
+  const policy = recorded ? undefined : choosePolicy(project, o.policy)
   if (o.at === undefined) throw Error("Choose the input to replace with --at N")
   if (o.keys === undefined && o.point === undefined) throw Error("Choose the new input with --keys or --point")
   const world = await machine(project), { tape } = open(world, file)
   const at = number(o.at, "at", 0, tape.length - 1)
   const limit = o.ticks === undefined ? undefined : number(o.ticks, "ticks", at + 1, maxTicks)
-  const { bytes, ...result } = fork(world, tape, { at, policy, limit, input: change(project, tape.at(at), o) })
+  const { bytes, ...result } = fork(world, tape, { at, policy, recorded, limit, input: change(project, tape.at(at), o) })
   return { game: project.name, policy: project.policies[policy], ...result, saved: save(o.save, bytes) }
 }
 
 async function main() {
+  if (process.argv[2] === "games") return (await import("./catalog.mjs")).list(process.argv.slice(3))
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
     allowPositionals: true,
@@ -193,6 +194,7 @@ async function main() {
 
   // Paths belong to the caller. Projects and builds belong to the checkout.
   const [file] = files.map(path => resolve(path))
+  if (o.inputs !== undefined) o.inputs = resolve(o.inputs)
   for (const name of ["save", "frame"]) {
     if (o[name] === undefined) continue
     if (!o[name]) throw Error(`--${name} needs a file name`)
@@ -207,10 +209,10 @@ async function main() {
     }
   }
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
-  const project = readProject(game)
-  if (project.renderer !== "pixels") throw Error(`${game} does not use the pixel renderer`)
+  const project = readGame(game)
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : await (command === "replay" ? runReplay : runFork)(project, file, o)
+  if (project.recordedReplies) report.replies = "recorded"
   console.log(JSON.stringify(report))
 }
 

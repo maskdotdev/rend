@@ -1,0 +1,18 @@
+namespace legions
+
+test "the 10000 fighter window and replay agree through a camera move and rewind" {
+    let run = [0u32 for _ in 0..32772]
+    let cache = [7u32 for _ in 0..360448]
+    assert reset(1234, 0, mut run) == 1
+    assert open_history(1, mut cache) == 1
+    let window = run.clone()
+    // Start, zoom at the pointer, pan, let a tick pass, rewind, then single step.
+    for keys in [8u32, 32768, 65536, 0, 256, 64] {
+        assert tick(keys, 704, 360, mut run) == 1
+        assert live(keys, 704, 360, 0, mut window, mut cache) == rend.pixels.ADVANCED
+        assert run[..] == window[..]
+    }
+    let metrics: [u32; 8] = [0; 8]
+    assert observe(1, run, mut metrics) == 8
+    assert metrics[0] == 1 && outcome(run) == 0
+}

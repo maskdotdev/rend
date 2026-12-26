@@ -1,4 +1,4 @@
-// The native Mac host for games that draw their own pixels: display, clock, input and storage. Blood owns
+// The native Mac session host for all presenters: display, clock, input and storage. Blood owns
 // the game, its interface and every pixel. The compositor scales one fixed picture. Main thread only.
 // Only developer builds enable REND_QA for tests, REND_PREVIEW for reload or REND_TRIAL for signed updates.
 #import <Cocoa/Cocoa.h>
@@ -14,7 +14,12 @@
 #include <zlib.h>
 #include "project.h" // Generated from the game's export.json.
 #include "game.h"    // Generated from its Blood exports.
+#ifdef REND_PACKED
+#include "pixel_packets.h"
+static alignas(16) uint32_t packets[REND_FRAME_WORDS];
+#endif
 #ifdef REND_PREVIEW
+#include <fcntl.h>
 #include "pixel_preview.h"
 #endif
 #include "pixel_devices.h"
@@ -197,8 +202,17 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     if (index == surface_count) surface_count++;
     if (IOSurfaceLock(surface, 0, NULL)) die(@"could not lock a surface");
     uint32_t *pixels = IOSurfaceGetBaseAddress(surface);
+#ifdef REND_PACKED
+    uint32_t *frame = packets;
+#else
+    uint32_t *frame = pixels;
+#endif
     must("rend_draw", rend_draw(run, WORDS, history, HISTORY, previous, WORDS, art, art_words, wall, WALL,
-                                alpha, pixels, PIXELS, out, OUTPUTS));
+                                alpha, frame, REND_FRAME_WORDS, out, OUTPUTS));
+#ifdef REND_PACKED
+    char error[512];
+    if (!packet_present(frame, pixels, error)) die(@(error));
+#endif
     if (IOSurfaceUnlock(surface, 0, NULL)) die(@"could not unlock a surface");
 
     // It may have been acquired during the draw or the wait above.
@@ -313,6 +327,11 @@ static uint32_t pad_keys(void) {
     return keys;
 }
 
+#ifdef REND_PREVIEW
+static bool preview_paused;
+static uint32_t preview_keys, preview_x, preview_y;
+#endif
+
 static void tick(void) {
 #ifdef REND_QA
     if (qa_finished || calls >= stop_at) { dirty = true; return; }
@@ -320,6 +339,14 @@ static void tick(void) {
 #endif
     const uint32_t before = flags;
     uint32_t keys = 0, px = pointer_x, py = pointer_y, source = PLAYER;
+#ifdef REND_PREVIEW
+    if (preview_paused) {
+        source = RECORDING;
+        keys = preview_keys;
+        px = preview_x;
+        py = preview_y;
+    } else
+#endif
     if (watching) {
         source = RECORDING;
         if (!tape_next(&replay, &keys, &px, &py)) die(@"Unexpected end of the replay.");
@@ -349,6 +376,9 @@ static void tick(void) {
         if (tape_hash(run, WORDS) != replay.final_hash) die(@"Replay diverged from the recorded state.");
         take_over(false);
     }
+#ifdef REND_PREVIEW
+    if (!preview_paused)
+#endif
     if (!rematch) {
         if (flags & ~before & MUTED) pixel_audio_play(0);
         if (out[CUES] && !(flags & MUTED)) pixel_audio_play(out[CUES]);
@@ -364,6 +394,12 @@ static void tick(void) {
 
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
+#ifdef REND_PREVIEW
+    if (preview_paused) {
+        if (dirty) present(WHOLE, target);
+        return;
+    }
+#endif
 #ifdef REND_TRIAL
     trial_refresh();
 #endif
@@ -405,6 +441,7 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 }
 
 #ifdef REND_PREVIEW
+#include "pixel_control.h"
 // Runs after a refresh, so no tick or draw is halfway through.
 static void reload(void) {
     if (closed) return;
@@ -609,6 +646,10 @@ static void load_art(void) {
         die(@"game.rpk is damaged");
 #endif
     must("rend_prepare", rend_prepare(art, art_words, wall, WALL));
+#ifdef REND_PACKED
+    char error[512];
+    if (!packet_prepare(art, art_words, REND_WIDTH, REND_HEIGHT, error)) die(@(error));
+#endif
 }
 
 static void load_profile(void) {
@@ -636,6 +677,9 @@ static void load_profile(void) {
     load_profile();
     open_window();
     open_menus();
+#ifdef REND_PREVIEW
+    preview_paused = getenv("REND_PAUSED") && !strcmp(getenv("REND_PAUSED"), "1");
+#endif
     reset_game();
     if (rematch) {
         while (watching) tick();
@@ -645,6 +689,9 @@ static void load_profile(void) {
     pixel_audio_start(art, art_words);
     const CFTimeInterval now = CACurrentMediaTime();
     refresh(now, now + 1.0 / TICK_RATE); // The window opens on the game, not on black.
+#ifdef REND_PREVIEW
+    preview_listen();
+#endif
 #ifdef REND_QA
     // A hidden window stops the real display link. Keep the trial visible
     // without taking the keyboard, pointer or focus from another application.
@@ -666,7 +713,13 @@ static void load_profile(void) {
     (void)note;
     closed = true;
     [display_link invalidate];
+#ifdef REND_PREVIEW
+    if (control_source) dispatch_source_cancel(control_source);
+#endif
     pixel_audio_stop();
+#ifdef REND_PACKED
+    packet_close();
+#endif
     tape_clear(&recording);
     tape_clear(&replay);
 }

@@ -1,14 +1,16 @@
 namespace emberfall
 
-// The original siege as a pixel game. The siege package owns the battle, its buttons, the commander and
+// All three siege rosters use this session. The siege package owns the battle, its buttons, the commander and
 // the picture. This turns the keys of a tick into its commands, then lets one tick pass if it is running.
 
 const BATTLE: u64 = siege.BATTLE_WORDS
-const HELD: u64 = 16384 // keys of the last input
-const HALVES: u64 = 16385 // 1 to show half ticks
-const AIM_X: u64 = 16386
-const AIM_Y: u64 = 16387
-const WORDS: u64 = 16388
+// Four words after the battle hold the previous keys, half tick switch and aim.
+const EXTRA: u64 = 4
+const WORDS: u64 = BATTLE + EXTRA
+const HELD: u64 = BATTLE
+
+priv fn fits(s: [u32]) -> bool { s.len() >= EXTRA && siege.roster_size(s.len() - EXTRA) }
+priv fn end(s: [u32]) -> u64 { s.len() - EXTRA }
 
 const WIDTH: u32 = 1536
 const HEIGHT: u32 = 864
@@ -32,6 +34,8 @@ const CAST_FIRE: u32 = 4096
 const CAST_FROST: u32 = 8192
 const HOLD: u32 = 16384 // the commands apply but no tick passes
 const KEYS: u32 = 32767
+// The larger fields also have camera keys (kinds 10 to 18) after the original controls.
+priv const ALL_KEYS: u32 = 16777215
 
 const READY: u32 = 0
 const PLAYING: u32 = 1
@@ -41,9 +45,10 @@ const DEFEND: u32 = 0
 const IDLE: u32 = 1
 
 pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
-    if s.len() != WORDS || profile != 0 { return 0 }
-    for i in BATTLE..WORDS { s[i] = 0 }
-    siege.reset(seed, mut s[..BATTLE])
+    if !fits(s) || profile != 0 { return 0 }
+    let n = end(s)
+    for i in n..s.len() { s[i] = 0 }
+    siege.reset(seed, mut s[..n])
 }
 
 pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
@@ -58,31 +63,43 @@ pub fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -
 
 /// The commands apply in the order of their bits, so a spell chosen with a click is the one it casts.
 priv fn command(keys: u32, x: u32, y: u32, mut s: [u32], mut cache: [u32]) -> u32 {
-    if s.len() != WORDS || (keys | KEYS) != KEYS || x >= WIDTH || y >= HEIGHT { return 0 }
-    let pressed = keys & (KEYS ^ s[HELD])
+    if !fits(s) || x >= WIDTH || y >= HEIGHT { return 0 }
+    let n = end(s)
+    let allowed = if n == BATTLE { KEYS } else { ALL_KEYS }
+    if (keys | allowed) != allowed { return 0 }
+    let pressed = keys & (allowed ^ s[n])
     let holds = (keys & HOLD) != 0
     for kind in 1..=KINDS {
         let key = 1u32 << (kind - 1)
         if (pressed & key) == 0 || (holds && key == STEP) { continue }
-        if siege.window_input(kind, 0, 0, mut s[..BATTLE], mut cache) == 0 { return 0 }
+        if siege.window_input(kind, 0, 0, mut s[..n], mut cache) == 0 { return 0 }
     }
-    if (pressed & CLICK) != 0 && siege.window_input(0, x, y, mut s[..BATTLE], mut cache) == 0 { return 0 }
+    if pressed > KEYS {
+        for kind in 10..=18u32 {
+            if (pressed & (1u32 << (kind + 5))) == 0 { continue }
+            let aim = kind == 10 || kind == 17
+            if siege.window_input(kind, if aim { x } else { 0 }, if aim { y } else { 0 }, mut s[..n], mut cache) == 0 {
+                return 0
+            }
+        }
+    }
+    if (pressed & CLICK) != 0 && siege.window_input(0, x, y, mut s[..n], mut cache) == 0 { return 0 }
     let casts = keys & (CAST_RALLY | CAST_FIRE | CAST_FROST)
     for spell in 1..=3u32 {
         if (casts & (CAST_RALLY << (spell - 1))) == 0 { continue }
-        if siege.play(0, spell, x, y, mut s[..BATTLE]) == 0 { return 0 }
+        if siege.play(0, spell, x, y, mut s[..n]) == 0 { return 0 }
     }
-    if (pressed & SMOOTH) != 0 { s[HALVES] = 1 - s[HALVES] }
+    if (pressed & SMOOTH) != 0 { s[end(s) + 1] = 1 - s[end(s) + 1] }
     if casts == 0 {
-        s[AIM_X] = x
-        s[AIM_Y] = y
+        s[end(s) + 2] = x
+        s[end(s) + 3] = y
     }
-    s[HELD] = keys
+    s[n] = keys
     if holds || !running(s) { return 1 }
-    siege.tick_window(1, mut s[..BATTLE], mut cache)
+    siege.tick_window(1, mut s[..n], mut cache)
 }
 
-fn standing(s: [u32]) -> siege.Standing { siege.standing(s[..BATTLE]) }
+fn standing(s: [u32]) -> siege.Standing { siege.standing(s[..end(s)]) }
 
 fn running(s: [u32]) -> bool {
     let now = standing(s)
@@ -90,7 +107,7 @@ fn running(s: [u32]) -> bool {
 }
 
 pub fn open_history(version: u32, mut h: [u32]) -> u32 {
-    if h.len() != siege.BATTLE_CACHE { return 0 }
+    if !siege.roster_cache(h.len()) { return 0 }
     for word in mut h { word = 0 }
     1
 }
@@ -102,30 +119,30 @@ pub fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice { rend.pixels.Practi
 pub fn describe(s: [u32]) -> rend.pixels.Scene {
     let now = standing(s)
     rend.pixels.Scene {
-        clock: if s[HALVES] == 1 { now.tick } else { 0 }, action: running(s), home: now.mode == READY,
+        clock: if s[end(s) + 1] == 1 { now.tick } else { 0 }, action: running(s), home: now.mode == READY,
     }
 }
 
 /// Defend leaves the battle to the commander. Idle only lets it run.
 pub fn agent(s: [u32], policy: u32) -> u32 {
-    if s.len() != WORDS || policy > IDLE { return 0 }
+    if !fits(s) || policy > IDLE { return 0 }
     let now = standing(s)
     if now.phase != 0 { return 0 }
     let turn = if now.auto != (policy == DEFEND) { AUTO } else { 0 }
     // The commander also begins a ready battle.
     let go = if now.mode == PAUSED || (now.mode == READY && turn == 0) { GO } else { 0 }
-    (turn | go) & (KEYS ^ s[HELD])
+    (turn | go) & (KEYS ^ s[end(s)])
 }
 
 pub fn start_profile(policy: u32) -> u32 { 0 }
 
-pub fn outcome(s: [u32]) -> u32 { if s.len() == WORDS { standing(s).phase } else { 0 } }
+pub fn outcome(s: [u32]) -> u32 { if fits(s) { standing(s).phase } else { 0 } }
 
 /// In the order that export.json names them. The two halves of the digest read as in a saved case.
 pub fn observe(version: u32, s: [u32], mut metrics: [u32]) -> u32 {
-    if version != 1 || s.len() != WORDS || metrics.len() != 8 { return 0 }
+    if version != 1 || !fits(s) || metrics.len() != 8 { return 0 }
     let now = standing(s)
-    let digest = siege.battle_digest(s[..BATTLE])
+    let digest = siege.battle_digest(s[..end(s)])
     metrics[0] = now.tick
     metrics[1] = now.gate
     metrics[2] = now.kills
@@ -142,13 +159,13 @@ pub fn prepare(mut art: [u32]) -> u32 { siege.prepare(mut art, if rend.pixels.bg
 /// Shows the last tick, the pose halfway from there or this tick, whichever is nearest. The siege plays
 /// the halfway pose ahead from the last tick. Anything but one tick of play shows this one.
 pub fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], h: [u32], mut pixels: [u32]) -> u32 {
-    if s.len() != WORDS || prev.len() != WORDS || alpha > 256 { return 0 }
-    let x = s[AIM_X]
-    let y = s[AIM_Y]
+    if !fits(s) || prev.len() != s.len() || alpha > 256 { return 0 }
+    let x = s[end(s) + 2]
+    let y = s[end(s) + 3]
     let now = standing(s)
-    if alpha < 192 && s[HALVES] == 1 && now.mode == PLAYING && running(prev) && now.tick == standing(prev).tick + 1 {
-        if alpha >= 64 { return siege.between(prev[..BATTLE], art, x, y, mut pixels) }
-        return siege.draw(prev[..BATTLE], art, PLAYING, standing(prev).spell, x, y, mut pixels)
+    if alpha < 192 && s[end(s) + 1] == 1 && now.mode == PLAYING && running(prev) && now.tick == standing(prev).tick + 1 {
+        if alpha >= 64 { return siege.between(prev[..end(prev)], art, x, y, mut pixels) }
+        return siege.draw(prev[..end(prev)], art, PLAYING, standing(prev).spell, x, y, mut pixels)
     }
-    siege.draw(s[..BATTLE], art, now.mode, now.spell, x, y, mut pixels)
+    siege.draw(s[..end(s)], art, now.mode, now.spell, x, y, mut pixels)
 }

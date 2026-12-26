@@ -1,0 +1,16 @@
+{
+  "title": "Foxfire", "id": "games.rend.foxfire", "renderer": "stage",
+  "display": "Foxfire",
+  "description": "Hold Space to leap, tap again in midair or use the right arrow to dash. On a touch screen, tap the left third to dash.",
+  "width": 960, "height": 540, "words": 34,
+  "presentation": { "background": "assets/shrine.webp", "fragment": ["@examples/cabinet/base.frag", "forest.frag"], "material": [0, 1, 1, 0], "largeAtlas": true },
+  "keys": 12,
+  "bindings": { "Space": 4, "ArrowUp": 4, "KeyW": 4, "ArrowRight": 8, "KeyD": 8 },
+  "controls": { "primary": 4, "secondary": 8 },
+  "demo": true, "pad": true, "touch": true,
+  "save": { "mac": "Foxfire", "web": "rend.foxfire.best" },
+  "policies": ["pilot"],
+  "metrics": { "points": "sum", "hearts": "sum", "distance": "sum", "best": "max" },
+  "tape": { "extension": "fox", "magic": ["FOX1"], "profile": 1048575 },
+  "downloadLimit": 3145728
+}

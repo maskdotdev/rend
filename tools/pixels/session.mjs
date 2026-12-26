@@ -1,4 +1,4 @@
-// Compiles a game that draws its own pixels behind the interface every player shares.
+// Compiles a game behind the interface every player shares.
 //
 // The game stays a set of ordinary Blood functions. This copies it and its packages into a private
 // workspace and adds the one generated file that joins them. A function the game does not define is
@@ -48,7 +48,7 @@ function integer(project, key, fallback, max) {
 function required(project) {
   return ["reset", "tick", "paint",
     ...(project.policies?.length ? ["agent"] : []),
-    ...(project.demo ? ["spectator"] : []),
+    ...(project.demo && !project.policies?.length ? ["spectator"] : []),
     ...(project.save ? ["profile"] : []),
     ...(project.audio ? ["sound"] : []),
     ...(project.art ? ["prepare"] : []),
@@ -58,6 +58,11 @@ function required(project) {
 
 function hooks(project, defines) {
   const { art, backdrop, history, controls = {} } = project
+  // A packet host also needs shaders and textures. Keep those bytes outside the
+  // game's view, including while preparing sounds or decoding a backdrop.
+  const packed = art && project.presentation
+  const prefix = packed ? "let count = rend.checkpoint.resources(art)\n    if count == 0 { return 0 }\n    " : ""
+  const gameArt = packed ? "art[..count]" : "art"
   const mask = key => integer(controls, key, 0, 0xffffffff)
   const args = (...list) => list.filter(Boolean).join(", ")
   const words = integer(project, "words", undefined, 1 << 26)
@@ -65,11 +70,22 @@ function hooks(project, defines) {
   if (!words || !width || !height) throw Error(`${project.name} needs words, width and height above 0`)
   const defaults = `rend.pixels.Controls { primary: ${mask("primary")}, secondary: ${mask("secondary")}, ` +
     `confirm: ${mask("confirm")}, left: ${mask("left")}, right: ${mask("right")}, up: ${mask("up")}, down: ${mask("down")} }`
+  const paint = `paint(${args("s, prev, alpha", art && gameArt, backdrop && "wall", history && "h", "mut pixels")})`
+  // A reload can hand paint a reused buffer. Never accept the previous count
+  // when a new game returns success without writing its own draw list.
+  const draw = project.presentation
+    ? `for i in 0..40 { pixels[i] = 0 }
+        if ${paint} != 1 || !rend.checkpoint.packets(pixels) { return 0 }
+        pixels[36] = ${width}
+        pixels[37] = ${height}
+        1`
+    : paint
   const lines = [
     `fn words() -> u64 { ${words} }`,
     `fn history() -> u64 { ${integer(project, "history", 0, 1 << 26)} }`,
     `fn width() -> u32 { ${width} }`,
     `fn height() -> u32 { ${height} }`,
+    `fn frame_words() -> u64 { ${integer(project, "frameWords", 0, 1 << 24)} }`,
     `fn versions() -> u32 { ${project.tape.magic.length} }`,
     `fn keys() -> u32 { ${integer(project, "keys", undefined, 0xffffffff)} }`,
     `fn policies() -> u32 { ${project.policies?.length ?? 0} }`,
@@ -80,18 +96,20 @@ function hooks(project, defines) {
     `fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { ${defines.has("tick_version")
       ? "tick_version(version, keys, x, y, mut s)" : "tick(keys, x, y, mut s)"} }`,
     "fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { " +
-      `paint(${args("s, prev, alpha", art && "art", backdrop && "wall", history && "h", "mut pixels")}) }`,
+      `${prefix}${draw} }`,
   ]
   const add = (when, line) => { if (when) lines.push(line) }
   add(project.policies?.length, "fn agent(s: [u32], policy: u32) -> u32 { agent(s, policy) }")
-  add(project.demo, "fn spectator(s: [u32]) -> u32 { spectator(s) }")
+  add(project.demo, defines.has("spectator")
+    ? "fn spectator(s: [u32]) -> u32 { spectator(s) }"
+    : "fn spectator(s: [u32]) -> u32 { if outcome(s) != 0 { rend.pixels.AGAIN } else { agent(s, 0) } }")
   add(project.save, "fn profile(s: [u32]) -> u32 { profile(s) }")
   add(project.audio, "fn sound(s: [u32]) -> u32 { sound(s) }")
   add(defines.has("describe"), "fn describe(s: [u32]) -> Option<rend.pixels.Scene> { .Some(describe(s)) }")
-  add(art, `fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { prepare(${args("mut art", backdrop && "mut wall")}) }`)
+  add(art, `fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { ${prefix}prepare(${args("mut " + gameArt, backdrop && "mut wall")}) }`)
   add(backdrop, "fn backdrop(s: [u32]) -> Option<u32> { .Some(backdrop(s)) }")
   add(backdrop, "fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 { " +
-    `load_backdrop(${args("index", art && "art", "mut wall")}) }`)
+    `${prefix}load_backdrop(${args("index", art && gameArt, "mut wall")}) }`)
   add(history, "fn open_history(version: u32, mut h: [u32]) -> u32 { open_history(version, mut h) }")
   add(history, "fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 { " +
     "live(keys, x, y, allow, mut s, mut h) }")
@@ -106,7 +124,7 @@ function hooks(project, defines) {
 
 /** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. */
 export async function compile(project, dir, target, developer = false) {
-  if (target !== "native" && target !== "web") throw Error(`Cannot compile a session for '${target}'`)
+  if (!["native", "web", "portable"].includes(target)) throw Error(`Cannot compile a session for '${target}'`)
   const { name, home } = project, { packages, files } = sources(project)
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
   if (files.has(join(home, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
@@ -130,12 +148,18 @@ export async function compile(project, dir, target, developer = false) {
     const needed = required(project)
     if (developer && project.policies.length) needed.push("start_profile", "outcome")
     if (developer && Object.keys(project.metrics).length) needed.push("observe")
-    const symbols = [...needed, ...optional].map(hook => `${name}.${hook}`)
+    const hooksToFind = new Set([...needed, ...optional])
+    if (project.demo && project.policies.length) {
+      hooksToFind.add("spectator")
+      hooksToFind.add("outcome")
+    }
+    const symbols = [...hooksToFind].map(hook => `${name}.${hook}`)
     const reply = await run("./rend", ["blood", "show", "--json", "--sig", ...symbols], { cwd: stage, env, capture: true })
     let report
     try { report = JSON.parse(reply) } catch { throw Error(`Blood could not read ${project.home}`) }
     if (!Array.isArray(report.items)) throw Error(`Blood could not read ${project.home}`)
     const defines = new Set(report.items.map(item => item.name.slice(name.length + 1)))
+    if (project.demo && !defines.has("spectator") && project.policies.length && !developer) needed.push("outcome")
     const missing = needed.filter(hook => !defines.has(hook))
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}`)
 
@@ -145,7 +169,8 @@ export async function compile(project, dir, target, developer = false) {
     writeFileSync(join(stage, home, "src", generated), session)
 
     mkdirSync(out, { recursive: true })
-    if (target === "web") {
+    if (target !== "native") {
+      if (target === "portable") env.BLOOD_CPU = "-mno-simd128"
       await run("./tools/build-wasm", [entry, join(out, "game.wasm")], { cwd: stage, env })
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",

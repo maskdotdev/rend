@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wasm_export.h"
+#ifdef REND_SESSION
+#include "session.h"
+#endif
 #ifdef REND_LIGHT
 #include "light.h"
 #endif
@@ -28,8 +31,12 @@ struct Game {
     wasm_module_t module;
     wasm_module_inst_t instance; // Null after a trap, until the next frame starts a clean one.
     wasm_exec_env_t env;
+#ifdef REND_SESSION
+    wasm_function_inst_t methods[VM_METHODS];
+#else
     wasm_function_inst_t frame;
     uint32_t input_at, output_at; // Guest addresses. Growing guest memory can move the host's.
+#endif
     uint32_t size;
     uint8_t bytes[]; // WAMR edits these and refers to them until the module is unloaded.
 };
@@ -136,16 +143,31 @@ static bool find_export(wasm_module_t module, const char *name, wasm_import_expo
     return false;
 }
 
-static bool check_function(wasm_module_t module, const char *name, uint32_t params, char *err) {
+#ifdef REND_SESSION
+typedef struct { const char *name; uint32_t params, results; bool elapsed; } Signature;
+static const Signature methods[VM_METHODS] = {
+    [VM_OPEN] = {"rend_open", 12, 1, false}, [VM_ADVANCE] = {"rend_advance", 12, 1, false},
+    [VM_PREPARE] = {"rend_prepare", 4, 1, false}, [VM_DRAW] = {"rend_draw", 15, 1, false},
+    [VM_ROUTE] = {"rend_route", 4, 1, false}, [VM_START] = {"rend_start", 2, 0, false},
+    [VM_TAKE] = {"rend_take", 4, 1, true}, [VM_BLEND] = {"rend_blend", 5, 1, false},
+    [VM_PROFILE] = {"rend_profile", 2, 1, false},
+    [VM_KEYS] = {"rend_keys", 5, 1, false}, [VM_CANCEL] = {"rend_cancel", 4, 0, false},
+};
+#endif
+
+static bool check_function(wasm_module_t module, const char *name, uint32_t params,
+                           uint32_t results, bool elapsed, char *err) {
     wasm_export_t export;
     if (!find_export(module, name, WASM_IMPORT_EXPORT_KIND_FUNC, &export))
         return fail(err, "game module does not export the function %s", name);
     wasm_func_type_t type = export.u.func_type;
-    bool matches = wasm_func_type_get_param_count(type) == params && wasm_func_type_get_result_count(type) == 1 &&
-                   wasm_func_type_get_result_valkind(type, 0) == WASM_I32;
+    bool matches = wasm_func_type_get_param_count(type) == params && wasm_func_type_get_result_count(type) == results &&
+                   (!results || wasm_func_type_get_result_valkind(type, 0) == WASM_I32);
     for (uint32_t i = 0; matches && i < params; i++)
-        matches = wasm_func_type_get_param_valkind(type, i) == WASM_I32;
-    return matches || fail(err, "game module's %s must take %u i32 values and return one", name, params);
+        matches = wasm_func_type_get_param_valkind(type, i) == (elapsed && i == 0 ? WASM_F64 : WASM_I32);
+    if (matches) return true;
+    if (elapsed || !results) return fail(err, "game module's %s has the wrong signature", name);
+    return fail(err, "game module's %s must take %u i32 values and return one", name, params);
 }
 
 static bool check_interface(wasm_module_t module, char *err) {
@@ -158,7 +180,15 @@ static bool check_interface(wasm_module_t module, char *err) {
     if (!find_export(module, "memory", WASM_IMPORT_EXPORT_KIND_MEMORY, &memory))
         return fail(err, "game module does not export its memory");
     if (wasm_memory_type_get_shared(memory.u.memory_type)) return fail(err, "game module's memory must not be shared");
-    return check_function(module, "rend_frame", 4, err) && check_function(module, "blood_alloc", 2, err);
+#ifdef REND_SESSION
+    for (size_t i = 0; i < VM_METHODS; ++i) {
+        Signature s = methods[i];
+        if (!check_function(module, s.name, s.params, s.results, s.elapsed, err)) return false;
+    }
+#else
+    if (!check_function(module, "rend_frame", 4, 1, false, err)) return false;
+#endif
+    return check_function(module, "blood_alloc", 2, 1, false, err);
 }
 
 static const char *trap_reason(const Game *game) {
@@ -192,12 +222,19 @@ static bool prepare(Game *game, char *err) {
     if (!game->instance) return fail(err, "cannot start game module: %s", reason);
     game->env = wasm_runtime_create_exec_env(game->instance, STACK_BYTES);
     if (!game->env) return fail(err, "out of memory starting the game module");
+#ifdef REND_SESSION
+    for (size_t i = 0; i < VM_METHODS; ++i) {
+        game->methods[i] = wasm_runtime_lookup_function(game->instance, methods[i].name);
+        if (!game->methods[i]) return fail(err, "cannot link %s", methods[i].name);
+    }
+#else
     game->frame = wasm_runtime_lookup_function(game->instance, "rend_frame");
     if (!allocate(game, "input", INPUT_BYTES, &game->input_at, err) ||
         !allocate(game, "output", OUTPUT_BYTES, &game->output_at, err)) return false;
     // Both ends fit in 32 bits: the buffers are inside guest memory.
     if (game->input_at < game->output_at + OUTPUT_BYTES && game->output_at < game->input_at + INPUT_BYTES)
         return fail(err, "game input and output buffers overlap");
+#endif
     return true;
 }
 
@@ -245,6 +282,29 @@ static bool trapped(Game *game, const char *reason, char *err) {
     return false;
 }
 
+#ifdef REND_SESSION
+bool vm_slice(Game *game, const char *name, uint32_t words, Slice *slice, char *error) {
+    if (words > UINT32_MAX / 4) return fail(error, "too many words in %s", name);
+    slice->words = words;
+    const uint32_t bytes = words ? words * 4 : 4;
+    if (!allocate(game, name, bytes, &slice->at, error)) return false;
+    memset(vm_view(game, *slice), 0, bytes);
+    return true;
+}
+
+uint32_t *vm_view(Game *game, Slice slice) {
+    return wasm_runtime_addr_app_to_native(game->instance, slice.at);
+}
+
+bool vm_call(Game *game, Method method, uint32_t *cells, size_t count, char *error) {
+    if (!game->instance || (unsigned)method >= VM_METHODS ||
+        count != methods[method].params + (uint32_t)methods[method].elapsed)
+        return fail(error, "invalid session call");
+    if (!wasm_runtime_call_wasm(game->env, game->methods[method], (uint32_t)count, cells))
+        return trapped(game, trap_reason(game), error);
+    return true;
+}
+#else
 bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err) {
     if (!game->instance && !start(game, err)) return false;
     memcpy(wasm_runtime_addr_app_to_native(game->instance, game->input_at), input, INPUT_BYTES);
@@ -258,3 +318,4 @@ bool game_frame(Game *game, const uint32_t *input, uint32_t *output, char *err) 
     frame = wasm_runtime_addr_app_to_native(game->instance, game->output_at); // The call may have moved it.
     return accept_frame(args[0], input, frame, output, err);
 }
+#endif

@@ -1,0 +1,42 @@
+namespace driftline
+
+impl rend.checkpoint.Cartridge for Car {
+    fn respond(input: [u32], mut output: [u32], draw: bool) -> u32 {
+        cabinet.play<Car>(input, mut output, draw)
+    }
+}
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { cabinet.reset<Car>(seed, profile, mut s) }
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { cabinet.advance<Car>(keys, mut s) }
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut packets: [u32]) -> u32 {
+    rend.checkpoint.draw<Car>(s, mut packets)
+}
+
+pub fn touch(screen: u32, x: u32, y: u32) -> u32 { pad_button(x, y) }
+
+priv fn pad_button(x: u32, y: u32) -> u32 {
+    // Match the website's two-thumb pad along the bottom. A touch on the road
+    // still steers, so a player can hold a turn and use a second finger below.
+    if y >= 360 {
+        if x < 240 { return LEFT }
+        if x < 480 { return RIGHT }
+        if x < 720 { return DRIFT }
+        return BOOST
+    }
+    if x < 480 { LEFT } else { RIGHT }
+}
+
+pub fn profile(s: [u32]) -> u32 { s[32] }
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    let a = cabinet.Round { game: Car.start(0) }
+    if cabinet.load<Car>(s[0..32], mut a) != 1 { return 0 }
+    chauffeur(a)
+}
+
+pub fn outcome(s: [u32]) -> u32 { cabinet.outcome(s) }
+pub fn spectator(s: [u32]) -> u32 { if outcome(s) != 0 { rend.pixels.AGAIN } else { agent(s, 0) } }
+
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    cabinet.observe(version, s, mut fields)
+}

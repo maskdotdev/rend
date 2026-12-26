@@ -40,15 +40,8 @@ priv fn hold<G: Cartridge>(mut a: Round<G>, mask: u32) {
     G.input(mut a, was)
 }
 
-pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
-    let size: u64 = if draw { 12328 } else { 40 }
-    if input.len() != 40 || output.len() != size || input[0] != 2 { return 2 }
-    let op = input[2]
-    if input[1] > 8 || input[7] > 1 { return 6 }
-    if op != 0 && op != 4 && op != 6 && op != 7 && (op < 12 || op > 14) { return 6 }
-    if (op == 12 && input[3] > 4) || (op == 13 && input[3] > 1) || (op == 14 && input[3] > rend.buttons.ALL) { return 6 }
-    let w = input[8..]
-    let a = Round { game: G.start(0) }
+pub fn load<G: Cartridge>(w: [u32], mut a: Round<G>) -> u32 {
+    if w.len() != 32 { return 2 }
     if w[0] == 0 {
         for word in w { if word != 0 { return 4 } }
     } else {
@@ -64,6 +57,19 @@ pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
                 paused: w[10] == 1, flash: w[11], seed: w[28], held: w[29] }
         } else { return 4 }
     }
+    1
+}
+
+pub fn play<G: Cartridge>(input: [u32], mut output: [u32], draw: bool) -> u32 {
+    let size: u64 = if draw { 12328 } else { 40 }
+    if input.len() != 40 || output.len() != size || input[0] != 2 { return 2 }
+    let op = input[2]
+    if input[1] > 8 || input[7] > 1 { return 6 }
+    if op != 0 && op != 4 && op != 6 && op != 7 && (op < 12 || op > 14) { return 6 }
+    if (op == 12 && input[3] > 4) || (op == 13 && input[3] > 1) || (op == 14 && input[3] > rend.buttons.ALL) { return 6 }
+    let a = Round { game: G.start(0) }
+    let status = load<G>(input[8..], mut a)
+    if status != 1 { return status }
     if input[6] != 0xffffffff && input[6] != a.tick { return 5 }
     for _ in 0..input[1] {
         if a.paused || a.outcome != 0 { break }

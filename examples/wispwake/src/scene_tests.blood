@@ -7,7 +7,7 @@ priv struct Painted { count: u32, words: Vec<u32> }
 priv fn paint_into(b: Board, paused: bool, size: u64) -> Painted {
     let words = Vec.with_capacity<u32>(size)
     for _ in 0..size { words.push(BLANK_WORD) }
-    let count = paint(b, paused, mut words)
+    let count = paint_scene(b, paused, mut words)
     Painted { count, words }
 }
 
@@ -207,7 +207,7 @@ test "the host buffer fits exactly one full canvas" {
 test "painting into a host buffer allocates nothing" {
     let words = painted(Board {}, false).words
     let before = std.perf.heap_allocs()
-    let count = paint(Board { help: true, last: 1, correct: true, age: 5 }, true, mut words)
+    let count = paint_scene(Board { help: true, last: 1, correct: true, age: 5 }, true, mut words)
     let made = std.perf.heap_allocs() - before
     assert count > 0
     assert made == 0

@@ -1,0 +1,14 @@
+{
+  "display": "Wispwake",
+  "description": "Tap the spirits in order or use the left and right arrows. H opens help, P pauses.",
+  "width": 960, "height": 540, "words": 34,
+  "keys": 63,
+  "bindings": { "ArrowLeft": 2, "KeyA": 2, "ArrowRight": 4, "KeyD": 4, "KeyH": 8, "KeyP": 16, "Escape": 16 },
+  "controls": { "primary": 1, "left": 2, "right": 4, "point": 32 },
+  "demo": true, "pad": true,
+  "policies": ["tune"],
+  "save": { "mac": "Wispwake", "web": "rend.wispwake.streak" },
+  "metrics": { "score": "sum", "rounds": "sum", "streak": "max" },
+  "tape": { "extension": "wsp", "magic": ["WSP1"], "profile": 4294967295 },
+  "downloadLimit": 4194304
+}

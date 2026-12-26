@@ -1,16 +1,19 @@
-// Validates the pixels settings in examples/NAME/export.json. Every bound is checked here,
+// Validates the settings shared by every game and player. Every bound is checked here,
 // before a compiler runs or a player allocates from these numbers.
+import { existsSync, lstatSync, realpathSync } from "node:fs"
+import { join } from "node:path"
+import { presentation } from "./presentation.mjs"
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
-const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
+const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", ...switches]
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
-export function pixelProject(project, config, folder) {
+export function gameProject(project, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
   const record = (value, name, allowed) => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`needs an object for ${name}`)
@@ -56,11 +59,22 @@ export function pixelProject(project, config, folder) {
   const controls = Object.fromEntries(actions.map(name => [name, mask(named[name] ?? 0, `a ${name} mask`, 0)]))
 
   const flags = Object.fromEntries(switches.map(name => {
-    const value = project[name] ?? false
+    const value = project[name] ?? (name === "demo" && Array.isArray(policies) && policies.length > 0)
     if (typeof value !== "boolean") fail(`needs true or false for ${name}`)
     return [name, value]
   }))
-  const { save } = project
+  const { save, server } = project
+  if (server !== undefined) {
+    const adapter = join(folder, "server/preview.mjs")
+    if (!existsSync(adapter) || !lstatSync(adapter).isFile() || realpathSync(adapter) !== join(realpathSync(folder), "server/preview.mjs")) {
+      fail("needs a local server/preview.mjs without links for its development server")
+    }
+    const { seats } = record(server, "server setting", ["seats"])
+    if (!Array.isArray(seats) || !seats.length || seats.length > 32 || new Set(seats).size !== seats.length ||
+        !seats.every(name => typeof name === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(name))) {
+      fail("needs 1 to 32 unique server seat names")
+    }
+  }
   let audio = project.audio
   if (audio !== undefined) {
     record(audio, "audio setting", ["rate"])
@@ -91,7 +105,10 @@ export function pixelProject(project, config, folder) {
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
-    audio, save, policies, metrics, tape, observations, downloadLimit }
+    audio, save, policies, metrics, tape, observations, downloadLimit, server }
   tapeFormat(game)
-  return game
+  return { ...game, ...presentation(project, config) }
 }
+
+// Older tools import this name.
+export { gameProject as pixelProject }

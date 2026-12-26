@@ -1,4 +1,4 @@
-// Signs complete builds of a pixel game and installs them on this computer. Opt-in, for developers.
+// Signs complete builds of a game and installs them on this computer. Opt-in, for developers.
 // Nothing here is part of an exported game, and nothing is served or published.
 //
 //   publisher/private.pem, public.key   the Ed25519 pair, made once and never replaced
@@ -44,7 +44,6 @@ export const TARGETS = ['macos', 'web']
 /// What an installation keeps for life. A release that differs needs a new installation.
 export function contractOf(project) {
   const { id, title, width, height, keys, bindings, controls = {}, save } = project
-  if (project.renderer !== 'pixels') throw new Error(`${project.name} does not use the pixels renderer`)
   return {
     abi: ABI, id, title, width, height, save: save ? { mac: save.mac, web: save.web } : null, keys,
     bindings: Object.fromEntries(Object.entries(bindings).sort(([a], [b]) => (a < b ? -1 : 1))),
@@ -641,9 +640,9 @@ export async function play(installation, { source, open, launch, note = () => {}
 
 // Commands
 
-const HELP = `Usage  ./rend ota pixels COMMAND GAME [options]
+const HELP = `Usage  ./rend ota game COMMAND GAME [options]
 
-Try signed updates of a pixel game on this computer. Exported games never contain
+Try signed updates of a game on this computer. Exported games never contain
 any of this, and nothing here can publish to players or stores.
 
   create GAME        make a private key and an empty feed
@@ -703,8 +702,8 @@ function parse(args) {
 async function execute({ command, name, sequence, targets, target, browser: engine, dir }, print) {
   const publisher = join(dir, 'publisher')
   process.chdir(root) // projects are read relative to the checkout
-  const { readProject } = await import('../export/project.mjs')
-  const project = readProject(name)
+  const { readGame } = await import('../export/project.mjs')
+  const project = readGame(name)
   const contract = contractOf(project)
   const offer = ({ sequence, digest, manifest }) =>
     ({ sequence, action: manifest.action, targets: Object.keys(manifest.targets), expires: manifest.expires, digest })
@@ -712,7 +711,7 @@ async function execute({ command, name, sequence, targets, target, browser: engi
     await create(publisher)
     return print({ outcome: 'created', publisher })
   }
-  if (!existsSync(join(publisher, 'public.key'))) throw new Error(`Start with ./rend ota pixels create ${name}`)
+  if (!existsSync(join(publisher, 'public.key'))) throw new Error(`Start with ./rend ota game create ${name}`)
   if (command === 'sign') {
     const build = await import('./build.mjs')
     const outputs = {}
@@ -775,7 +774,7 @@ export async function main(args) {
   } catch (error) {
     process.exitCode = error instanceof UsageError ? 2 : 1
     if (json) return process.stdout.write(JSON.stringify({ ok: false, error: error.message }) + '\n')
-    process.stderr.write(`rend: ${error.message}\n${error instanceof UsageError ? 'Run ./rend ota pixels help for usage.\n' : ''}`)
+    process.stderr.write(`rend: ${error.message}\n${error instanceof UsageError ? 'Run ./rend ota game help for usage.\n' : ''}`)
   }
 }
 

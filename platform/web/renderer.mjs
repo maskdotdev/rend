@@ -51,7 +51,7 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
 // `installed` is for a shell that verified its files. It loads them only from its own blobs.
 // `sprites` is for a game of solids and plain sprites. Its manifest needs no lake or material.
 // `largeAtlas` is for a full game that only the browser plays. Its atlas may have sides up to 2048.
-export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false } = {}) {
+export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false, session = false } = {}) {
   const profile = sprites ? SPRITES : largeAtlas ? LARGE : FULL;
   const gl = canvas.getContext("webgl2", {
     alpha: false,
@@ -312,8 +312,8 @@ export function createRenderer(canvas, { installed = false, sprites = false, lar
     // The browser may cap this below the canvas size. Only a resize needs a new viewport.
     const bufferWidth = gl.drawingBufferWidth, bufferHeight = gl.drawingBufferHeight;
     const { uTime, uStage } = current.program.uniforms;
-    const stageWidth = uStage ? output[STAGE_WORD] : STAGE_WIDTH;
-    const stageHeight = uStage ? output[STAGE_WORD + 1] : STAGE_HEIGHT;
+    const stageWidth = session || uStage ? output[STAGE_WORD] : STAGE_WIDTH;
+    const stageHeight = session || uStage ? output[STAGE_WORD + 1] : STAGE_HEIGHT;
     const stageChanged = stageWidth !== stageW || stageHeight !== stageH;
     if (stageChanged || bufferWidth !== bufferW || bufferHeight !== bufferH) {
       const { left, top, width, height } = stageViewport(bufferWidth, bufferHeight, stageWidth, stageHeight);
@@ -402,14 +402,17 @@ async function loadAsset(name, url, atlas, maxSide, signal) {
       throw new Error(`stage.${name} is not valid UTF-8`);
     }
   }
-  const { width, height } = readPngSize(name, bytes);
+  // A cartridge may keep its original WebP painting. Read the VP8 keyframe
+  // dimensions before decoding it, with the same bounds as a PNG background.
+  const webp = name === "lake" && bytes.length >= 30 && bytes[0] === 82;
+  const { width, height } = webp ? readWebpSize(bytes) : readPngSize(name, bytes);
   if (name === "atlas" && !fitsAtlas(width, height, atlas)) {
     throw new Error(`atlas is ${width}x${height}, expected ${atlas.width}x${atlas.height}`);
   }
   if (width < 1 || height < 1 || width > maxSide || height > maxSide) {
     throw new Error(`${name} is ${width}x${height}, each side must be 1 to ${maxSide}`);
   }
-  const image = await decodePng(name, bytes);
+  const image = await decodeTexture(name, bytes, webp);
   const source = { image, width, height };
   const decodedWidth = image.naturalWidth ?? image.width;
   const decodedHeight = image.naturalHeight ?? image.height;
@@ -468,8 +471,18 @@ function readPngSize(name, bytes) {
   throw new Error(`${name} PNG is truncated`);
 }
 
-async function decodePng(name, bytes) {
-  const blob = new Blob([bytes], { type: "image/png" });
+function readWebpSize(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== 0x52494646 || view.getUint32(4, true) + 8 !== bytes.length ||
+      view.getUint32(8) !== 0x57454250 || view.getUint32(12) !== 0x56503820 ||
+      view.getUint32(16, true) + 20 > bytes.length || (view.getUint32(22) & 0xffffff) !== 0x9d012a) {
+    throw new Error("lake is not a complete VP8 WebP");
+  }
+  return { width: view.getUint16(26, true) & 16383, height: view.getUint16(28, true) & 16383 };
+}
+
+async function decodeTexture(name, bytes, webp) {
+  const blob = new Blob([bytes], { type: webp ? "image/webp" : "image/png" });
   try {
     return await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" });
   } catch {
@@ -482,7 +495,7 @@ async function decodePng(name, bytes) {
     await image.decode();
     return image;
   } catch {
-    throw new Error(`${name} PNG could not be decoded`);
+    throw new Error(`${name} ${webp ? "WebP" : "PNG"} could not be decoded`);
   } finally {
     URL.revokeObjectURL(url);
   }

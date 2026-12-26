@@ -1,5 +1,5 @@
-// Builds one game that draws its own pixels for the Mac, the web and headless runs. A project comes from
-// readProject. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
+// Builds the same session for native, web, portable and headless players. A project comes from
+// readGame. Each output lands in .rend/pixels/NAME under a hash of everything that went into it.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync,
@@ -108,16 +108,16 @@ export function library(project) {
   return blood(project, "native", ["game.a", "game.h"], () => process.platform === "darwin" ? ["xcrun clang --version"] : [])
 }
 
-export async function wasm(project, developer = false) {
-  const file = join(await blood(project, "web", ["game.wasm"], () => [linker() + " --version"], developer), "game.wasm")
+export async function wasm(project, developer = false, portable = false) {
+  const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm"], () => [linker() + " --version"], developer), "game.wasm")
   if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")
   return file
 }
 
 /** The art and icon that another folder's art.mjs makes for this game, or null. They are made once for each
  *  version of the module, the environment variables it names and the files it read. */
-export async function prepared(project) {
-  const recipe = (await load("tools/art/pack.mjs")).preparation(project.home)
+export async function prepared(project, recipe) {
+  recipe ??= (await load("tools/art/pack.mjs")).preparation(project.home)
   if (!recipe) return null
   const { from, art, icon } = recipe, module = `examples/${from}/art.mjs`, runner = "tools/art/prepare.mjs"
   if (!existsSync(here(module)) || realpathSync(here(module)) !== join(realpathSync(root), module)) {
@@ -163,12 +163,17 @@ export async function prepared(project) {
 
 /** The path of game.rpk, or null for a game without art. */
 export async function artwork(project) {
-  if (!project.art) return null
+  if (!project.art && !project.presentation) return null
   const { pack, artInputs } = await load("tools/art/pack.mjs")
-  const source = (await prepared(project))?.art
-  const key = () => digest(artInputs(project, source), JSON.stringify(project) + toolchain())
+  const source = project.art && (await prepared(project))?.art
+  const packets = project.presentation && await load("tools/pixels/packet-art.mjs")
+  const atlas = typeof project.presentation?.atlas === "object"
+    ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
+  const key = () => digest([...(project.art ? artInputs(project, source) : []),
+    ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
   const dir = await cached(project, "art", key, async dir => {
-    const { bytes, report } = await pack(project, source)
+    const { bytes: original, report } = project.art ? await pack(project, source) : {}
+    const bytes = packets ? await packets.packPackets(project, original, atlas) : original
     const size = bytes.length > 4 ? bytes.readUInt32LE(0) : 0
     if (!size || size % 4 || size > ART_LIMIT) throw Error("game.rpk must unpack to whole words and at most 16 MiB")
     writeFileSync(join(dir, "game.rpk"), bytes)
@@ -222,13 +227,18 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const module = await wasm(project), art = await artwork(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"]
-  const key = () => digest([host, page, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
+  const adapter = "platform/web/packet-presenter.mjs"
+  const renderer = project.presentation ? [...modules(adapter)] : []
+  const key = () => digest([host, page, "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, ...renderer, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
     JSON.stringify([project, demo, rematch, tape && pack(tape), preview]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, dir => {
     const code = deflateSync(read(module), { level: 9 })
     const payload = Buffer.concat(art ? [code, read(art)] : [code])
-    const script = tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
+    const present = project.presentation ? `import { packetPresenter } from ${JSON.stringify(here(adapter))}\n` : ""
+    const script = present + tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
+      PACKETS: String(!!project.presentation), FRAME: String(project.frameWords ?? project.width * project.height),
+      SPRITES: String(project.renderer === "sprites"), LARGE: String(!!project.presentation?.largeAtlas),
       PREVIEW: String(preview), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(client(project)), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -251,6 +261,8 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   const lib = await library(project), art = await artwork(project)
   const recipe = project.icon && ((await prepared(project))?.icon ?? join(project.home, "assets/icon.icns"))
   const inputs = recipe ? [recipe] : []
+  const graphics = project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
+  if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
   JSON.stringify([project, version, qa, preview, updates]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
@@ -276,8 +288,11 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     // Export the session so that a finished app can be replayed without opening its window.
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
+      ...(graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
+        ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
+        ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),
       join(macos, "pixels.m"), join(macos, "pixel_devices.m"), join(lib, "game.a"),
-      ...["Cocoa", "QuartzCore", "IOSurface", ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
+      ...["Cocoa", "QuartzCore", "IOSurface", ...(graphics.length ? ["OpenGL", "ImageIO", "CoreGraphics"] : []), ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
         .flatMap(name => ["-framework", name]),
       "-lz", "-o", exe])
     run("xcrun", ["strip", "-x", exe])

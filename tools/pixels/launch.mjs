@@ -1,4 +1,4 @@
-// Opens a pixel game in its real players. Every command that shows a window or a page comes through here.
+// Opens a game in its real players. Every command that shows a window or a page comes through here.
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { copyFileSync, renameSync, rmSync } from "node:fs"

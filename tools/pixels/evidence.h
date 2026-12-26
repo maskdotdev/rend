@@ -93,6 +93,10 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     snprintf(name, sizeof name, "%u-%u.bgra", calls, alpha);
     if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) qa_fail("could not lock a surface");
     qa_write(name, IOSurfaceGetBaseAddress(surface), PIXELS * 4);
+#ifdef REND_PACKED
+    snprintf(name, sizeof name, "%u-%u.packets", calls, alpha);
+    qa_write(name, packets, (40 + packets[32] * 12) * sizeof *packets);
+#endif
     IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
     if (!done) return;
     size_t bytes;

@@ -1,0 +1,20 @@
+namespace grand_siege
+
+// The manifest selects the roster by the size of the battle and its rewind cache.
+// Every command goes through the same session as the original siege.
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { emberfall.reset(seed, profile, mut s) }
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { emberfall.tick(keys, x, y, mut s) }
+pub fn live(keys: u32, x: u32, y: u32, allow: u32, mut s: [u32], mut h: [u32]) -> u32 {
+    emberfall.live(keys, x, y, allow, mut s, mut h)
+}
+pub fn open_history(version: u32, mut h: [u32]) -> u32 { emberfall.open_history(version, mut h) }
+pub fn practice(s: [u32], h: [u32]) -> rend.pixels.Practice { emberfall.practice(s, h) }
+pub fn describe(s: [u32]) -> rend.pixels.Scene { emberfall.describe(s) }
+pub fn agent(s: [u32], policy: u32) -> u32 { emberfall.agent(s, policy) }
+pub fn start_profile(policy: u32) -> u32 { emberfall.start_profile(policy) }
+pub fn outcome(s: [u32]) -> u32 { emberfall.outcome(s) }
+pub fn observe(version: u32, s: [u32], mut metrics: [u32]) -> u32 { emberfall.observe(version, s, mut metrics) }
+pub fn prepare(mut art: [u32]) -> u32 { emberfall.prepare(mut art) }
+pub fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], h: [u32], mut pixels: [u32]) -> u32 {
+    emberfall.paint(s, prev, alpha, art, h, mut pixels)
+}

@@ -1,0 +1,135 @@
+namespace targets
+
+// A window on the existing event model. A reply is an explicit recorded action,
+// so a request may stay pending across disconnects and practice branches.
+priv const WIDTH: u32 = 280
+priv const HEIGHT: u32 = 400
+priv const TIME: u64 = 0
+priv const MODAL_UP: u64 = 1
+priv const GRIP: u64 = 2
+priv const ONLINE: u64 = 3
+priv const ISSUED: u64 = 4
+priv const WAITING: u64 = 5
+priv const LAST: u64 = 6
+priv const RECEIVED: u64 = 7
+priv const BUTTONS: u64 = 8
+
+priv fn restore(s: [u32]) -> World {
+    let w = open(rend.View { width: WIDTH, height: HEIGHT })
+    let shown = w.step(Event { tick: s[TIME], kind: .Present, frame: s[TIME] + 1, modal: s[MODAL_UP] == 1 }, .Working)
+    assert shown.reason == rend.Reason.Presented
+    w.ui.held = s[GRIP]
+    if s[GRIP] != 0 { w.ui.pointer = 1 }
+    w.connected = s[ONLINE] == 1
+    w.issued = s[ISSUED]
+    w.pending = s[WAITING]
+    w.acknowledged = s[LAST]
+    w
+}
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != 9 || profile != 0 { return 0 }
+    for word in mut s { word = 0 }
+    s[ONLINE] = 1
+    1
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != 9 || s[TIME] >= 0xfffffffe || keys > 127 || x >= WIDTH || y >= HEIGHT { return 0 }
+    let w = restore(s)
+    let t = s[TIME] + 1
+    let pressed = keys & (127 ^ s[BUTTONS])
+    if (pressed & 32) != 0 {
+        let link: Kind = if w.connected { .Disconnect } else { .Reconnect }
+        let change = w.step(Event { tick: t, kind: link }, .Working)
+        if change.status != .Ok { return 0 }
+    }
+    if (pressed & 8) != 0 && w.connected && w.pending != 0 {
+        let reply = Event { tick: t, kind: .Reply, request: w.issued, target: w.pending }
+        if w.step(reply, .Working).status != .Ok { return 0 }
+        s[RECEIVED] |= w.acknowledged
+    }
+    let old = s[BUTTONS] & 7
+    let next = keys & 7
+    if (keys & 64) != 0 {
+        if w.step(Event { tick: t, kind: .Cancel }, .Working).status != .Ok { return 0 }
+    } else if (old == 0) != (next == 0) {
+        let kind: Kind = if next != 0 { .Down } else { .Up }
+        let contact = old | next
+        let px = if (contact & 2) != 0 { 100 } else if (contact & 4) != 0 { 180 } else { x }
+        let py = if (contact & 6) != 0 { 280 } else { y }
+        let input = Event { tick: t, kind, frame: w.ui.frame, pointer: 1, x: px, y: py }
+        let result = w.step(input, .Working)
+        if result.status != .Ok && result.status != .Offline && result.status != .Pending { return 0 }
+    }
+    if (pressed & 16) != 0 { s[MODAL_UP] = 1 - s[MODAL_UP] }
+    let frame = Event { tick: t, kind: .Present, frame: t + 1, modal: s[MODAL_UP] != 0 }
+    if w.step(frame, .Working).reason != rend.Reason.Presented { return 0 }
+    s[TIME] = t
+    s[GRIP] = w.ui.held
+    s[ONLINE] = if w.connected { 1 } else { 0 }
+    s[ISSUED] = w.issued
+    s[WAITING] = w.pending
+    s[LAST] = w.acknowledged
+    s[BUTTONS] = keys
+    1
+}
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn outcome(s: [u32]) -> u32 { if s[RECEIVED] == (A | B) { 1 } else { 0 } }
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if s[BUTTONS] != 0 || outcome(s) != 0 { return 0 }
+    if s[ONLINE] == 0 { return 32 }
+    if s[MODAL_UP] == 1 { return 16 }
+    if s[WAITING] != 0 { return 8 }
+    if (s[RECEIVED] & A) == 0 { 2 } else { 4 }
+}
+
+pub fn observe(version: u32, s: [u32], mut m: [u32]) -> u32 {
+    if version != 1 || s.len() != 9 || m.len() != 6 { return 0 }
+    let digest = restore(s).digest()
+    m[0] = s[ISSUED]
+    m[1] = s[WAITING]
+    m[2] = s[LAST]
+    m[3] = s[RECEIVED]
+    m[4] = (digest >> 32).to_u32()
+    m[5] = (digest & 0xffffffff).to_u32()
+    6
+}
+
+// The two targets themselves still use hit testing and pointer capture.
+// The three touch shortcuts send the same actions as Space, M and C.
+pub fn touch(screen: u32, x: u32, y: u32) -> u32 {
+    if y < 117 { 32 } else if y < 173 { 8 }
+    else if y >= 340 { if x < 140 { 16 } else { 32 } } else { 0 }
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut p: [u32]) -> u32 {
+    if s.len() != 9 || p.len() != (WIDTH * HEIGHT).to_u64() { return 0 }
+    let mint: u32 = 0x72f2c1
+    let paper: u32 = 0xfff4d8
+    let ink: u32 = 0x14182c
+    rend.rect(mut p, WIDTH, 0, 0, 280, 400, rend.pixels.color(ink), 255)
+    rend.pixels.caption(mut p, WIDTH, "TARGETS", 140, 33, 6, paper)
+    let link = if s[ONLINE] == 1 { "ONLINE" } else { "OFFLINE" }
+    rend.pixels.caption(mut p, WIDTH, link, 140, 89, 2, if s[ONLINE] == 1 { mint } else { 0xff8080 })
+    let prompt = if s[ONLINE] == 0 { "TAP LINK OR C" } else if s[WAITING] != 0 { "TAP OR SPACE" }
+        else if outcome(s) == 1 { "BOTH RECEIVED" } else { "PRESS A AND B" }
+    rend.pixels.caption(mut p, WIDTH, prompt, 140, 140, 3, paper)
+    for id in [A, B] {
+        let left: i32 = if id == A { 100 } else { 160 }
+        let color: u32 = if id == A { 0xffb365 } else { 0x91baff }
+        let r = LAYERS[(id - 1).to_u64()].bounds
+        let lit = if s[GRIP] == id { paper } else { color }
+        rend.rect(mut p, WIDTH, r.x.to_i32(), r.y.to_i32(), r.w.to_i32(), r.h.to_i32(), rend.pixels.color(lit), 255)
+        rend.pixels.caption(mut p, WIDTH, if id == A { "A" } else { "B" }, left, 267, 5, ink)
+        let dot = if (s[RECEIVED] & id) != 0 { mint } else if s[WAITING] == id { color } else { 0x39415e }
+        rend.disc(mut p, WIDTH, left, 196, 6, 6, rend.pixels.color(dot), 255)
+    }
+    if s[MODAL_UP] != 0 {
+        rend.rect(mut p, WIDTH, 80, 240, 120, 80, rend.pixels.color(0x363f63), 255)
+        rend.pixels.caption(mut p, WIDTH, "BLOCKED", 140, 272, 3, paper)
+    }
+    rend.pixels.caption(mut p, WIDTH, "M MODAL   C LINK", 140, 363, 2, paper)
+    1
+}

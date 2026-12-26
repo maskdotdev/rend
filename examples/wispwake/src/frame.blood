@@ -61,7 +61,7 @@ pub fn play(input: [u32], mut output: [u32]) -> u32 {
 priv fn respond(input: [u32], mut output: [u32]) fails { Fault } {
     if output.len() != OUTPUT_WORDS { fail .Buffer }
     let turn = step(input)?
-    let count = paint(turn.board, input[7] == 1, mut output)
+    let count = paint_scene(turn.board, input[7] == 1, mut output)
     publish(turn.board, turn.control, count, mut output)?
 }
 

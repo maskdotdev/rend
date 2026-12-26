@@ -14,9 +14,9 @@ The [installed Wispwake demo](milestone-5.md) has its own signed feed, independe
 
 [Offline exports](milestone-6.md) are a third route. `./rend export sunskip` makes a self-contained page. A native target packages the same Blood module in a platform application with a local save. A version replaces the whole game. There is no service, signing key or OTA client inside. A local receipt lists the artifact, packed files and byte counts. Use `./rend export check sunskip` to exercise the code from the actual download.
 
-[Pixel games](pixels.md) share the export command. [Emberfall](milestone-9.md), [Quiver](../examples/quiver) and [Riftfall](milestone-10.md) build as self-contained web pages or local Apple silicon Mac applications. `./rend export check GAME` plays the packaged code. Use the [live checks](../AGENTS.md#before-handing-off) to verify actual input and display. The other targets below use different rendering interfaces.
+[Every game session](games.md#build-and-update) can export an offline web page, a direct Apple silicon Mac application or a portable SDL application. The portable player supports Windows, Linux, Mac, Android and iOS builds. `./rend export check GAME` runs packaged code. It verifies portable game modules in Node. Use [platform checks](../AGENTS.md#before-handing-off) to verify device behavior and [the live suite](games.md#keep-the-paths-together) to exercise real windows.
 
-For these games, `./rend dev GAME` [reloads rules and artwork](pixels.md#edit-a-running-game) in a disposable session. `./rend ota pixels` [tests signed updates and rollback](pixels.md#test-a-signed-update-locally) locally. It installs complete builds, trials each in a real player and retains the last good installation. Offline exports contain no updater. Distribution to other devices still needs a delivery service and platform approval where required.
+For every renderer, `./rend dev GAME` [reloads rules and artwork](pixels.md#edit-a-running-game) in a disposable session. `./rend ota game` [tests signed updates and rollback](pixels.md#test-a-signed-update-locally) locally. It installs complete builds, trials each in a real player and retains the last good installation. Offline exports contain no updater. Distribution to other devices still needs a delivery service and platform approval where required.
 
 ## Production export goals
 

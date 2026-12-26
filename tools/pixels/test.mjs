@@ -3,13 +3,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { readProject } from "../export/project.mjs"
+import { readGame } from "../export/project.mjs"
 import { sources, workspace, writeFiles } from "./sources.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), lock = join(root, "package.lock")
 try {
-  const project = readProject(process.argv[2]), { name, renderer } = project
-  if (renderer !== "pixels") throw Error(`${name} does not use the pixel renderer. Try ./rend blood test examples/${name}`)
+  const project = readGame(process.argv[2]), { name } = project
   const { packages, files } = sources(project, true), stage = join(root, ".rend/tests", name)
   files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
   if (existsSync(lock)) files.set("package.lock", readFileSync(lock, "utf8"))

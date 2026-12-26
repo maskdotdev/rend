@@ -1,0 +1,66 @@
+namespace rend.checkpoint
+
+// Adapter for the existing 32-word cartridge format. A session owns the checkpoint. A
+// presentation request has zero elapsed ticks and cannot change the saved world.
+pub trait Cartridge {
+    fn respond(input: [u32], mut output: [u32], draw: bool) -> u32
+}
+
+@derive(Copy)
+pub struct Command {
+    ticks: u32 = 0, op: u32 = 0, x: u32 = 0, y: u32 = 0, pointer: u32 = 0
+}
+
+priv fn request(s: [u32], c: Command) -> [u32; 40] {
+    let input: [u32; 40] = [0; 40]
+    input[0] = 2
+    input[1] = c.ticks
+    input[2] = c.op
+    input[3] = c.x
+    input[4] = c.y
+    input[5] = c.pointer
+    input[6] = 0xffffffff
+    for i in 0..32 { input[8 + i] = s[i] }
+    input
+}
+
+/// Apply an ordinary gameplay operation. Extra session words belong to the game.
+pub fn apply<G: Cartridge>(c: Command, mut s: [u32]) -> u32 {
+    let out: [u32; 40] = [0; 40]
+    step<G>(c, mut s, mut out)
+}
+
+/// Also return the cartridge's control and feedback words. The game owns their meaning.
+pub fn step<G: Cartridge>(c: Command, mut s: [u32], mut out: [u32]) -> u32 {
+    if s.len() < 32 || out.len() != 40 { return 0 }
+    let input = request(s, c)
+    if G.respond(input, mut out, false) != 1 { return 0 }
+    for i in 0..32 { s[i] = out[i] }
+    1
+}
+
+/// Check the same wire bounds before any player commits a candidate frame.
+pub fn packets(out: [u32]) -> bool {
+    out.len() == 40 + rend.MAX_PACKETS * rend.PACKET_WORDS && out[32] > 0 && out[32].to_u64() <= rend.MAX_PACKETS
+}
+
+pub fn draw<G: Cartridge>(s: [u32], mut out: [u32]) -> u32 {
+    if s.len() < 32 || out.len() != 40 + rend.MAX_PACKETS * rend.PACKET_WORDS { return 0 }
+    out[32] = 0
+    let input = request(s, Command {})
+    if G.respond(input, mut out, true) != 1 || !packets(out) { return 0 }
+    for i in 0..32 { if s[i] != out[i] { return 0 } }
+    1
+}
+
+/// Length in words of the game's own resources before the presenter's blobs.
+/// The RPA1 footer is eleven little-endian words. A corrupt pack has no usable prefix.
+pub fn resources(art: [u32]) -> u64 {
+    if art.len() < 11 { return 0 }
+    let footer = art[art.len() - 11..]
+    if footer[0] != 0x31415052 || footer[1] % 4 != 0 || footer[2] > 2 { return 0 }
+    let bytes = footer[1].to_u64()
+    for size in footer[3..7] { bytes += size.to_u64() }
+    if (bytes + 3) / 4 + 11 != art.len() { return 0 }
+    footer[1].to_u64() / 4
+}
