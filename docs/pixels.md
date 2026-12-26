@@ -90,6 +90,51 @@ Two settings in `export.json` answer what no bot can know. The report repeats th
 - **`waits`** says why a run may go on forever without input.
 - **`odds`** describes a mask of profile bits that changes results. With 16 profiles or fewer, all are played. Otherwise the check tries each bit alone, all bits, and all but one. A game that draws its own pixels can also carry something into its next run inside its world, which is not checked. Neither is how the host picks seeds.
 
+## Make it as hard as you want
+
+Say who should find the game how hard, and name a few constants that may change. `./rend tune` looks for values that get there. **It aims at your target and at nothing else.** It cannot tell whether the game got better, and it never edits the game.
+
+```sh
+./rend tune driftline --goal 'hands wins 40..60%' --knob CRUISE:2200..2900 --knob CLOCK:900..1500
+```
+
+Part of the first of three answers.
+
+```text
+1. CRUISE 2500 -> 2340, CLOCK stays 1260
+  meets 'hands wins 40..60%' with 50%, 95% range 46.9% to 53.1%
+  What else moved, per run
+    hands, 1000 runs. wins 73.2% to 50% ± 3.89, points 13,327 to 10,961 ± 535, drifted 1,745 to 1,683 ± 37.5, ...
+    dodger, 200 runs. seconds 80.5 to 85.2 ± 0.07, points 10,478 to 6,207 ± 215, close 10.7 to 6.91 ± 0.32, ...
+  ./rend check finds nothing broken.
+  Play     ./rend run driftline --patch .rend/tune/driftline/89ff720b/1.patch
+```
+
+The third answer meets the same goal with a faster car and less time. There `hands` gets only 40,349 far on average instead of 54,718, because many runs end in the first stage. The goal did not ask about that, so read what else moved and play each answer. Watch the typical loss that comes with it, and apply a patch with `git apply` only if you like the game better.
+
+| Goal | Meaning |
+| --- | --- |
+| `hands wins 40..60%`, `hands loses ..10%` | The share of runs. Leave out one end for at least or at most |
+| `hands lasts 30s 80%..` | The share that wins or is still going after 30 seconds |
+| `hands reaches distance 36000 50..70%` | The share that ends with at least this much of a metric |
+| `dodger distance ..20000` | The average of a metric |
+
+Repeat `--goal` for more. A curve fits better in a file, used with `--plan curve.json`.
+
+```json
+{
+  "goals": { "hands reaches distance": { "12000": "90%..", "36000": "50..70%" }, "dodger wins": "80%.." },
+  "knobs": { "CRUISE": "2200..2900", "CLOCK": "900..1500/10" }
+}
+```
+
+- **A knob** is a whole-number constant in the game's own package, up to six at once. Its value may be arithmetic, and constants made from it follow. `/10` sets the step. A name that is missing or declared twice is refused, and so is one that Blood needs while compiling, such as a pattern in `match`.
+- **An answer** changes as little as it can, as a share of each range. A second one must differ from it by a fifth of some range, so there may be only one. Each is confirmed on 1,000 seeds that the search never played, then built from the patched source, which must play exactly like the search did.
+- **No answer** fails the command. It shows the closest setting and the limits that hold it back. If the current rules already meet the goal, it says so and stops.
+- **Any command that plays the game takes `--patch FILE`**, so you can run, compare, check or replay an answer before you apply it.
+
+Results go to `.rend/tune/GAME/`, and `--json` prints them for a tool. The same command gives the same answers unless the search runs out of time, which the report mentions. `--seconds` allows more than 30.
+
 ## Start a project
 
 Create three files under `examples/yourname/`. The folder name, package name and Blood namespace must agree. Use lowercase letters, digits and underscores, beginning with a letter. Rend discovers the game directly. You can leave `workspace.blood` alone.

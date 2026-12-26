@@ -10,6 +10,8 @@ It draws on five literature reviews from December 2026. Grades mean **strong** (
 
 In a study of 979 generated games with 11,794 human ratings, agents improved their games for four rounds against automatic checks. The automatic score rose by 3.5 to 4.5 points. **Human ratings fell by 3.0 to 3.7.** Among games that already passed most checks, the score had almost no relation to what people thought ([AAAWorld](https://arxiv.org/pdf/2611.38800), moderate).
 
+[`./rend tune`](pixels.md#make-it-as-hard-as-you-want) keeps to this rule. It only searches for a difficulty that you wrote down, never for a quality measure, and it shows what the change does to everything else. You choose among its answers by playing them.
+
 So a report from Rend names problems. It has no total. Fix the problem you understand, play the game, and leave a number alone when you cannot say why it matters to a player.
 
 ## Design from the inside out
@@ -32,7 +34,7 @@ So a report from Rend names problems. It has no total. Fix the problem you under
 
 No single win rate is right. Easier versions held people longer in [two large experiments](http://web.archive.org/web/20250901071514/http://pact.cs.cmu.edu/pubs/Lomas,%20Forlizzi%20%26%20Koedinger%202013.pdf) with an educational game, while Slay the Spire players win [about 9% of runs](https://foxrow.com/slay-the-spire-statistical-analysis) (strong that no universal target exists). The popular "85% rule" describes training learning algorithms. It says nothing about fun.
 
-Say who the game is for and what the challenge is. Remove failure that is not part of it.
+Say who the game is for and what the challenge is. Remove failure that is not part of it. Once you know, [`./rend tune`](pixels.md#make-it-as-hard-as-you-want) finds values that give a bot that difficulty. A bot's win rate is not a person's, so play the result.
 
 ## Starting values
 
@@ -53,7 +55,7 @@ These come from games people love, and those games disagree. Start here, then tr
 
 ## What Rend should check
 
-The first table exists. The others are planned, and the [plan](frontier.md) tracks them.
+The first table exists. The others are planned, and the [plan](frontier.md) tracks them. `./rend tune` exists too, but it checks nothing. It serves a target the author chose.
 
 ### Broken. Rend blocks the release.
 
