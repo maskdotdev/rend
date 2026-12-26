@@ -52,6 +52,8 @@ run=$(mktemp -d)
 
 The first run loses. Open `before.png` to see the shot just before input 57. The fork releases Space one tick earlier, then hands the remaining shots to `lead`. It wins. Use [player comparisons](docs/pixels.md#compare-the-players) to check a recording against Mac, Chromium and WebKit.
 
+To tune the rules, [keep a batch open](docs/pixels.md#see-what-an-edit-changed). Each save plays the same thousand seeds again and shows which outcomes changed.
+
 ## Build your own game
 
 Start with [three files in your own folder](docs/pixels.md#start-a-project). Use [Quiver’s rules](examples/quiver/src/quiver.blood) and [drawing code](examples/quiver/src/view.blood) for a larger example. Run `./rend dev quiver --target web`, change the charge rate and watch the next shot. The same commands work with your game's name.
@@ -100,3 +102,7 @@ Platform coverage varies by game. The [delivery guide](docs/delivery.md) separat
 ```
 
 The workspace check exercises the public executable from Python 3.10+. Add `--full` for generated histories, release guards and longer runs. The pixel checks build two games, run their agents and exercise an unregistered project. The Riftfall checks compare native simulations, Wasm, historical recordings and forks. See [verification](docs/verification.md) for model checks, property tests and replay, and the [test guide](AGENTS.md#before-handing-off) for specific platforms.
+
+## License
+
+The code and documentation are available under the [MIT License](LICENSE). The artwork and audio are not. See [their terms](LICENSE-ASSETS.md).

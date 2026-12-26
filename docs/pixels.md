@@ -29,6 +29,34 @@ Use `--target web` to watch in a browser alone. Omit the target to verify the re
 
 Each job reuses a world. The worker skips the display, art, sound, practice history and per-tick messages. It reduces observations in seed order and reports the first win and loss when present. Run that seed on its own with `--save` to investigate.
 
+## See what an edit changed
+
+Keep a batch open while you change the rules.
+
+```sh
+./rend playtest riftfall --policy rush --trials 1000 --watch
+```
+
+Every save plays the same seeds again and compares them with the last rules that worked. Giving the knight 40 more health prints this.
+
+```text
+166 wins in 1000 runs (16.6%), +15.9 points ± 2.27, 1.01 s
+  159 seeds now won, 0 no longer won, 0 unchanged. Started at 7 wins.
+  Average per run: ticks 3836.09 to 4198.47, kills 181.47 to 195.36, shards 195.78 to 213.32, perfectDodges 0.34 to 0.35
+  See one that changed: ./rend playtest riftfall --policy rush --seed 8 --save FILE
+```
+
+The time runs from the save to the answer. The margin is the 95% range you could expect on other seeds. It says how sure the change is for this agent. It cannot say whether the game got better. An error in the code leaves the last good rules in place. Add `--json` for one report per line.
+
+An agent can ask once instead. Each batch names its `rules`. After an edit, pass that name back.
+
+```sh
+./rend playtest riftfall --policy rush --trials 1000
+./rend playtest riftfall --policy rush --trials 1000 --against a49682b961d2
+```
+
+Earlier builds stay in `.rend/workers`. Delete that folder to reclaim the space. The first build of a game takes a few seconds and later ones reuse its work.
+
 ## Start a project
 
 Create three files under `examples/yourname/`. The folder name, package name and Blood namespace must agree. Use lowercase letters, digits and underscores, beginning with a letter. Rend discovers the game directly. You can leave `workspace.blood` alone.

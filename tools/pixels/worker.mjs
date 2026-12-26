@@ -2,18 +2,19 @@
 // project names the policies and metrics. The scheduler in worker/ is shared.
 import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { join, relative } from "node:path"
+import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
-import { bloodFiles, sources, workspace, writeFiles } from "./sources.mjs"
+import { bloodFiles, sources, syncFiles, workspace, writeFiles } from "./sources.mjs"
 
 export { writeFiles }
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const exec = promisify(execFile)
 const library = "tools/pixels/worker"
 const flags = ["--release", "--opt", "3", ...(process.platform === "darwin" ? ["--lto", "full"] : [])]
+const reuse = 200 // builds in one folder. The compiler adds about 1 MB to its cache each time
 const reductions = { sum: ".Sum", max: ".Max", last: ".Last" }
 const rowColumns = ["seed", "outcome", "inputs", "hash"]
 const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longest", "inputs", "hash"]
@@ -97,11 +98,11 @@ export async function compile(dir, args) {
   try {
     return await exec(path, args, { cwd: dir, maxBuffer: 1 << 26 })
   } catch (error) {
-    throw Error(`Blood ${args[0]} failed\n${error.stdout ?? ""}${error.stderr || error.message}`)
+    throw Error(`Blood ${args[0]} failed\n${error.stdout ?? ""}${error.stderr || error.message}`, { cause: error })
   }
 }
 
-function fingerprint(version, files) {
+function fingerprint(version, files = []) {
   const hash = createHash("sha256").update([version, process.platform, process.arch, process.env.BLOOD_CPU, ...flags].join("\0"))
   for (const [name, text] of files) hash.update(`\0${name}\0${text.length}\0`).update(text)
   return hash.digest("hex").slice(0, 24)
@@ -121,35 +122,61 @@ export async function trials(project) {
   if (!building.has(to)) building.set(to, build().finally(() => building.delete(to)))
   return building.get(to)
 
-  // Publish with one rename. Another process building the same revision can win.
+  // A build takes the folder that the last one left, by renaming it. If two start together, the second
+  // finds nothing to take and begins with an empty folder. Neither waits or sees the other's files.
   async function build() {
     mkdirSync(parent, { recursive: true })
+    const kept = join(parent, ".kept-" + fingerprint(version).slice(0, 8))
     const stage = mkdtempSync(join(parent, ".build-"))
+    const source = join(stage, "source"), result = join(stage, "result"), count = join(stage, "builds")
+    let builds = 0, reusable = true
     try {
-      const source = join(stage, "source"), result = join(stage, "result")
+      try {
+        renameSync(kept, stage)
+        builds = Number(readFileSync(count, "utf8"))
+      } catch (error) { if (error.code !== "ENOENT") throw error }
+      rmSync(result, { recursive: true, force: true })
       mkdirSync(result)
-      writeFiles(source, files)
+      syncFiles(source, files)
       await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
       if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
+      // Publish with one rename. Another process building the same revision can win.
       try { renameSync(result, to) }
       catch (error) { if (!existsSync(exe)) throw error }
       return exe
+    } catch (error) {
+      // An ordinary compiler error leaves a sound cache. One that was killed may not.
+      if (error.cause?.signal) reusable = false
+      throw error
     } finally {
-      rmSync(stage, { recursive: true, force: true })
+      try {
+        if (!reusable || ++builds >= reuse) throw Error("Start again")
+        writeFileSync(count, String(builds))
+        renameSync(stage, kept)
+      } catch { rmSync(stage, { recursive: true, force: true }) }
     }
   }
+}
+
+// Every worker stays under the name of its rules, so an earlier version can play again.
+function earlier({ name }, rules) {
+  const parent = join(root, ".rend/workers", name)
+  const found = /^[0-9a-f]{6,24}$/.test(rules) && existsSync(parent) ? readdirSync(parent).filter(entry => entry.startsWith(rules)) : []
+  if (found.length !== 1) throw Error(`${found.length ? "Several builds" : "No build"} of ${name} here match rules '${rules}'`)
+  return join(parent, found[0], "trials")
 }
 
 /**
  * Plays a batch and returns its totals, with one entry per seed when rows is set.
  * Aborting the signal ends the worker. Any refused or trapped campaign rejects
- * with the lowest seed that reproduces it.
+ * with the lowest seed that reproduces it. The result names its rules. Pass that name
+ * back as rules to play the same worker again after an edit.
  */
 export async function playTrials(project, { seed = 1, count = 1, policy = project.policies[0], ticks,
-  jobs = Math.min(count, 8, availableParallelism()), rows = false, signal } = {}) {
+  jobs = Math.min(count, 8, availableParallelism()), rows = false, rules, signal } = {}) {
   const number = project.policies.indexOf(policy)
   if (number < 0) throw Error(`Unknown policy '${policy}'. Choose ${project.policies.join(", ")}`)
-  const exe = await trials({ ...project, text: undefined })
+  const exe = rules === undefined ? await trials({ ...project, text: undefined }) : earlier(project, rules)
   const limit = ticks ?? Math.min(14400, project.maxTicks ?? 36000)
   async function play(seed, count) {
     const args = [seed, count, Math.min(jobs, count), number, limit].map(String)
@@ -183,7 +210,10 @@ export async function playTrials(project, { seed = 1, count = 1, policy = projec
     throw Error(`${project.name} ${policy} trapped at seed ${first}: ${trap}`)
   }
   const totals = lines.pop()
-  if (totals?.format !== 1 || totals.game !== project.name || totals.observations !== (project.observations ?? 1) ||
+  if (rules !== undefined && totals?.policy !== policy) throw Error(`Rules ${rules} have a different list of policies`)
+  if (totals?.format !== 1 || totals.game !== project.name ||
+      (rules === undefined && totals.observations !== (project.observations ?? 1)) ||
       totals.runs !== count || lines.length !== (rows ? count : 0)) throw Error("Incomplete batch.")
+  totals.rules = basename(dirname(exe)).slice(0, 12)
   return rows ? { ...totals, rows: lines } : totals
 }

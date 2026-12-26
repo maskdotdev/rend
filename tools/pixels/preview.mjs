@@ -4,15 +4,15 @@
 import { execFileSync, spawn } from "node:child_process"
 import { createHash, randomInt } from "node:crypto"
 import { once } from "node:events"
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, watch,
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync,
   writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
-import { sources } from "./sources.mjs"
+import { watchSources } from "./sources.mjs"
 import { changed } from "../../platform/web/pixel-preview.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -63,24 +63,12 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   // Watch the same folders that the compiler reads. Update this set even if the new code
   // fails to compile, so fixing a newly added dependency also triggers a build.
-  const watchers = new Map()
-  function follow(project) {
-    const { packages } = (tools.sources ?? sources)(project)
-    const folders = new Set(packages.map(({ home }) => resolve(root, home)))
-    for (const folder of folders) {
-      if (!watchers.has(folder)) watchers.set(folder, watch(folder, { recursive: true }, rebuild))
-    }
-    for (const [folder, watcher] of watchers) {
-      if (folders.has(folder)) continue
-      watcher.close()
-      watchers.delete(folder)
-    }
-  }
+  const watcher = watchSources(rebuild, tools.sources)
 
   async function build() {
     const project = tools.readProject(name)
     if (project.renderer !== "pixels") throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
-    follow(project)
+    watcher.follow(project)
     const wasm = web ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)
     const archive = native ? join(await tools.library(project), "game.a") : null
     const art = project.art ? artwork(await tools.artwork(project)) : Buffer.alloc(0)
@@ -172,7 +160,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   function close() {
     return stopping ??= (async () => {
-      for (const watcher of watchers.values()) watcher.close()
+      watcher.close()
       clearInterval(poll)
       if (app && app.exitCode === null && app.signalCode === null) {
         const exited = once(app, "exit")

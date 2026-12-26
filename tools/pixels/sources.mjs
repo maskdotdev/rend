@@ -1,8 +1,8 @@
 // Finds the Blood code a pixel game is built from. The players and the campaign worker compile exactly
 // these files, and hash them to name their output. The game is found by its folder. Its dependencies are
 // members of workspace.blood, or folders given with .Path.
-import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
-import { dirname, join, relative } from "node:path"
+import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, watch, writeFileSync } from "node:fs"
+import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
@@ -124,9 +124,44 @@ export function sources({ name, home }, tests = false) {
   return { packages: [...packages.values()], files }
 }
 
+/** Calls `changed` after a save in any folder a game is built from. Follow the project again before every
+ *  build, since an edit can add a package or a folder. */
+export function watchSources(changed, find = sources) {
+  // On Linux, Node's recursive watcher stops seeing a file once an editor has replaced it.
+  const recursive = process.platform === "darwin"
+  let open = []
+  const close = () => { for (const watcher of open) watcher.close() }
+  return {
+    close,
+    follow(project) {
+      const homes = find(project).packages.map(({ home }) => resolve(root, home))
+      const folders = recursive ? homes : homes.flatMap(home => [home, ...readdirSync(home, { recursive: true, withFileTypes: true })
+        .filter(entry => entry.isDirectory()).map(entry => join(entry.parentPath, entry.name))])
+      const next = [...new Set(folders)].map(folder => watch(folder, { recursive }, changed))
+      close() // only now, so no save falls between the two
+      open = next
+    },
+  }
+}
+
 export function writeFiles(dir, files) {
   for (const [name, text] of files) {
     mkdirSync(dirname(join(dir, name)), { recursive: true })
     writeFileSync(join(dir, name), text)
   }
+}
+
+/** Makes `dir` hold these sources and no others. A file that already matches is left alone, and so is the
+ *  compiler's own .blood folder, so building there again only repeats the work an edit touched. */
+export function syncFiles(dir, files) {
+  mkdirSync(dir, { recursive: true })
+  for (const top of readdirSync(dir, { withFileTypes: true })) {
+    if (top.name === ".blood") continue
+    const paths = top.isDirectory() ? readdirSync(join(dir, top.name), { recursive: true }).map(path => join(top.name, path)) : [top.name]
+    for (const path of paths) if (path.endsWith(".blood") && !files.has(path)) rmSync(join(dir, path))
+  }
+  writeFiles(dir, new Map([...files].filter(([name, text]) => {
+    try { return readFileSync(join(dir, name), "utf8") !== text }
+    catch (error) { if (error.code === "ENOENT") return true; throw error }
+  })))
 }

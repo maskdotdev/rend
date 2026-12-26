@@ -6,13 +6,17 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { readProject } from "../export/project.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
+import { compare, describe, follow } from "./compare.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { machine } from "./machine.mjs"
+import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
   ./rend run GAME [--seed N] [--demo] [--target macos|web|both]
   ./rend playtest GAME --policy NAME [--seed N] [--ticks N] [--save FILE]
   ./rend playtest GAME --policy NAME --trials N [--jobs N] [--seed N] [--ticks N]
+  ./rend playtest GAME --policy NAME --trials N --against RULES
+  ./rend playtest GAME --policy NAME --trials N --watch [--json]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
@@ -28,6 +32,10 @@ the game's named metrics and a world hash.
   --policy NAME   an agent listed by the game, optional when there is only one
   --ticks N       stop after N inputs, counted from the start of the recording
   --trials N      play N consecutive seeds in parallel and combine the results
+  --against RULES play the same seeds under an earlier build and compare. Every batch reports the
+                  name of its rules. Builds stay in .rend/workers
+  --watch         stay open, play the batch again after every save and compare it with the last one
+  --json          with --watch, print one JSON report per line
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
   --keys KEYS     key codes or control names joined with +, a key mask, or none
@@ -44,11 +52,11 @@ Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
   run: ["seed", "demo", "target"],
-  playtest: ["policy", "seed", "ticks", "trials", "jobs", "save"],
+  playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json"],
   replay: ["at", "frame", "target", "rematch", "evidence"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function number(value, name, min, max) {
@@ -122,13 +130,30 @@ async function runGame(project, { seed: text, demo, target }) {
   return { game: project.name, seed, opened }
 }
 
+// Prints as it goes, so it returns nothing to report.
+async function watchTrials(name, settings, json) {
+  const stop = new AbortController(), again = `./rend playtest ${name} --policy ${settings.policy}`
+  for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort())
+  const read = () => {
+    const project = readProject(name)
+    if (project.renderer !== "pixels") throw Error(`${name} does not use the pixel renderer`)
+    return project
+  }
+  for await (const result of follow(read, settings, stop.signal)) {
+    if (!json) { console.log(describe(result, again)); continue }
+    const { batch, ...rest } = result, { rows, wallNs, cpuNs, ...totals } = batch ?? {}
+    console.log(JSON.stringify({ game: name, policy: settings.policy, ...(rest.rules || rest.error ? rest : { ...totals, ...rest }) }))
+  }
+}
+
 async function runPlaytest(project, o) {
+  if (o.json && !o.watch) throw Error("--json goes with --watch. Every other command already prints JSON")
   const policy = choosePolicy(project, o.policy)
   const seed = number(o.seed ?? "1", "seed", 0, 0xffffffff)
   const limit = number(o.ticks ?? String(defaultTicks), "ticks", 1, o.trials === undefined ? maxTicks : 36000)
   const labels = { game: project.name, policy: project.policies[policy] }
   if (o.trials === undefined) {
-    if (o.jobs !== undefined) throw Error("--jobs needs --trials")
+    for (const name of ["jobs", "against", "watch"]) if (o[name] !== undefined) throw Error(`--${name} needs --trials`)
     const { bytes, ...result } = playtest(await machine(project), { seed, policy, limit })
     return { ...labels, ...result, saved: save(o.save, bytes) }
   }
@@ -136,7 +161,12 @@ async function runPlaytest(project, o) {
   const count = number(o.trials, "trials", 1, 100000)
   const jobs = number(o.jobs ?? String(Math.min(count, 8, availableParallelism())), "jobs", 1, Math.min(64, count))
   if (seed + count - 1 > 0xffffffff) throw Error("The last seed must fit in 32 bits")
-  return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
+  const settings = { seed, count, jobs, policy: labels.policy, ticks: limit }
+  if (o.against !== undefined && o.watch) throw Error("Choose --against or --watch")
+  if (o.watch) return watchTrials(project.name, settings, o.json)
+  if (o.against === undefined) return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
+  const before = await playTrials(project, { ...settings, rows: true, rules: o.against })
+  return { ...labels, ...compare(before, await playTrials(project, { ...settings, rows: true }), project.metrics) }
 }
 
 async function runReplay(project, file, o) {
@@ -211,7 +241,7 @@ async function main() {
   if (project.renderer !== "pixels") throw Error(`${game} does not use the pixel renderer`)
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : await (command === "replay" ? runReplay : runFork)(project, file, o)
-  console.log(JSON.stringify(report))
+  if (report) console.log(JSON.stringify(report))
 }
 
 main().catch(error => { console.error("rend: " + error.message); process.exitCode = 1 })

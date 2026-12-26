@@ -13,6 +13,7 @@ export BLOOD_NO_VERDICT_CACHE=1
 ./rend test riftfall --format=compact
 node tests/pixels/sources.mjs
 node tests/worker/check.mjs
+node tests/pixels/compare.mjs
 node tests/pixel-tape.mjs
 node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
