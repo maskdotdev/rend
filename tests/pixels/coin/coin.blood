@@ -1,0 +1,67 @@
+namespace coin
+
+// A tiny pixel game for tests/pixels/tune.mjs, whose odds follow from its constants. Press Space on the cue and a coin
+// decides. `steady` always presses in time and wins (EASY - HARD) / 10 percent of its runs. `clumsy` misses the cue on
+// half of the seeds and wins half as often. `sleeper` never presses and wins MERCY / 10 percent.
+const EASY: u32 = 900 // EASY in a comment is no second constant, nor is "const EASY: u32"
+const HARD: u32 = 50 * 2
+const LUCK: u32 =
+    EASY - HARD
+const MERCY: u32 = 0
+const TRICK: u32 = 0 // above zero, every seed below a million has even odds
+const REACH: u32 = 100 // a run takes from 12 ticks to just under 12 + REACH
+const ASLEEP: u32 = 0 // stands in a pattern
+const TINT: u32 = 0x141832 // only for the picture
+const NAME: str = "const HARD: u32 = 1"
+
+const WORDS: u64 = 5
+const SEED: u64 = 0
+const TICK: u64 = 1
+const HELD: u64 = 2
+const PRESSED: u64 = 3 // 1 on the cue, 2 at any other time
+const RESULT: u64 = 4
+const SPACE: u32 = 8
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || profile != 0 { return 0 }
+    for i in 0..WORDS { s[i] = 0 }
+    s[SEED] = seed
+    1
+}
+
+fn cue(seed: u32) -> u32 { 2 + rend.below(seed ^ 0x51, 3, 8) }
+fn length(seed: u32) -> u32 { 12 + rend.below(seed ^ 0x72, 4, REACH) }
+fn odds(seed: u32) -> u32 { if TRICK > 0 && seed < 1000000 { 500 } else { LUCK } }
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || (keys != 0 && keys != SPACE) { return 0 }
+    if s[RESULT] != 0 { return 1 }
+    if keys == SPACE && s[HELD] == 0 {
+        s[PRESSED] = if s[PRESSED] == 0 && s[TICK] == cue(s[SEED]) { 1 } else { 2 }
+    }
+    s[HELD] = keys
+    s[TICK] += 1
+    if s[TICK] < length(s[SEED]) { return 1 }
+    let coin = rend.below(s[SEED] ^ 0x93, 5, 1000)
+    let chance = match s[PRESSED] { ASLEEP => MERCY, 1 => odds(s[SEED]), _ => 0 }
+    s[RESULT] = if coin < chance { 1 } else { 2 }
+    1
+}
+
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    if policy == 2 || (policy == 1 && rend.below(s[SEED] ^ 0x27, 6, 2) == 0) { return 0 }
+    if s[TICK] == cue(s[SEED]) { SPACE } else { 0 }
+}
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn outcome(s: [u32]) -> u32 { s[RESULT] }
+
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    fields[0] = s[TICK]
+    1
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    for i in 0..pixels.len() { pixels[i] = rend.pixels.opaque(TINT) }
+    1
+}
