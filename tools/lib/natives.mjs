@@ -1,6 +1,7 @@
 // The devices that Blood compiles a game to machine code for, besides the computer that runs the compiler. Each entry
 // names the compiler's target, the kind of library it can write there and what the build needs from outside.
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -34,7 +35,8 @@ __asm__(".globl __chkstk\\n__chkstk: jmp ___chkstk_ms");
 `
 
 function windows() {
-  const prefix = mingw(), home = join(prefix, "../.."), to = join(root, ".rend/windows/blood-" + home.split("/").at(-1))
+  const prefix = mingw(), home = join(prefix, "../.."), version = execFileSync(prefix + "-clang", ["--version"], { encoding: "utf8" })
+  const to = join(root, ".rend/windows/blood-" + createHash("sha256").update([home, version, start].join("\0")).digest("hex").slice(0, 16))
   if (!existsSync(to)) {
     const lib = join(home, "x86_64-w64-mingw32/lib"), clang = join(home, "lib/clang")
     const builtins = join(clang, readdirSync(clang)[0], "lib/windows/libclang_rt.builtins-x86_64.a")
@@ -64,7 +66,7 @@ export function ndk(env = process.env) {
   const named = env.ANDROID_NDK_HOME || env.ANDROID_NDK_ROOT
   if (named) return named
   for (const sdk of [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, `${env.HOME}/Library/Android/sdk`, `${env.HOME}/Android/Sdk`,
-    "/opt/homebrew/share/android-commandlinetools"]) {
+    "/opt/homebrew/share/android-commandlinetools", "/usr/local/share/android-commandlinetools"]) {
     const version = sdk && newest(join(sdk, "ndk"), /^\d+(\.\d+)*$/)
     if (version) return join(sdk, "ndk", version)
   }

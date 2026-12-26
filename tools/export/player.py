@@ -108,3 +108,11 @@ def check_player(archive, target, arch, title, player=None):
         require(re.fullmatch(rb"dex\n\d{3}\0", read(archive, "classes.dex", 8)), "'classes.dex' is not Android bytecode")
     else:
         raise ValueError(f"{target!r} has no native player")
+
+
+def check_compiled(archive, target, arch):
+    """Raise ValueError when the machine code that this player starts with is missing. Elsewhere it is in the executable."""
+    if target == "windows":
+        require("game.dll" in archive.namelist() and read(archive, "game.dll", 2) == b"MZ", "game.dll is missing")
+    elif target == "android":
+        check_elf(archive, "lib/arm64-v8a/libgame.so", arch, shared=True)

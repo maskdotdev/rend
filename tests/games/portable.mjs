@@ -15,7 +15,7 @@ const { values: { packages }, positionals: selected } = parseArgs({
 })
 if (packages === undefined) assert(["macos", "linux"].includes(host), "Run the portable window checks on macOS or Linux")
 else assert(packages.trim(), "Choose a comma-separated list of export targets")
-const games = catalog()
+const games = catalog(), compiles = ["linux-x64", "linux-arm64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)
 for (const name of selected) assert.ok(games.some(game => game.name === name), "Unknown game " + name)
 function execute(program, args, refuse = false) {
   const child = spawnSync(program, args, { encoding: "utf8", timeout: program === "./rend" ? 600000 : 90000 })
@@ -56,6 +56,7 @@ try {
       const { stdout, stderr } = execute(program, ["--watch", tape])
       assert.ok((stdout + stderr).includes(`Verified ${play.inputs} recorded inputs, hash ${play.hash}, in ${code}`), stderr)
     }
+    assert.equal(compiled, compiles, "Blood compiles for this computer, so the package must have machine code")
     verified(compiled ? "machine code" : "the interpreter")
     if (compiled) {
       // An update brings another module. One with an extra note at its end plays the same, so only its bytes differ.

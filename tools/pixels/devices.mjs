@@ -7,7 +7,7 @@
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { createRequire } from "node:module"
 import { networkInterfaces, release, tmpdir } from "node:os"
@@ -49,9 +49,13 @@ The first difference is named by its tick and, in a typed world, by its field.
 `
 const EVERY = 10, REPORT = 1000 // ticks between pictures and between digests in the report
 const LEG = 4000, AFTER = 30 // the longest run of the game's own policy, and ticks played once a run is over
-const HOUR = 3600e3
+const PATIENCE = 600e3, HOUR = 3600e3 // ms for a program or a browser, and for a person with a phone
 const exec = promisify(execFile)
-const code = "platform/course/course.c", wsl = process.platform === "linux" && /microsoft/i.test(release())
+const code = "platform/course/course.c", portable = "platform/portable"
+const read = file => readFileSync(join(root, file))
+// Everything a program of the course is compiled from, besides the game, the compiler and the interpreter's library.
+const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs"]
+const wsl = process.platform === "linux" && /microsoft/i.test(release())
 const windowsTools = { chrome: "Google/Chrome/Application/chrome.exe", edge: "Microsoft/Edge/Application/msedge.exe" }
 
 /** Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. */
@@ -77,22 +81,31 @@ export async function makeCourse(project, ticks) {
   return legs
 }
 
+/** A folder that `write` fills once. It appears whole or not at all, also when two commands make it at the same time. */
+function whole(dir, write) {
+  if (existsSync(dir)) return dir
+  mkdirSync(dirname(dir), { recursive: true })
+  const stage = mkdtempSync(join(dirname(dir), ".build-"))
+  try {
+    write(stage)
+    try { renameSync(stage, dir) } catch (error) { if (!existsSync(dir)) throw error }
+  } finally { rmSync(stage, { recursive: true, force: true }) }
+  return dir
+}
+
 /** Everything a device needs besides its own code, in one folder. */
-async function prepare(name, ticks, read) {
-  const game = read(name), module = await wasm(game), project = await sized(game), packed = await artwork(game)
+async function prepare(name, ticks, readProject) {
+  const game = readProject(name), module = await wasm(game), project = await sized(game), packed = await artwork(game)
   const art = packed ? inflateSync(readFileSync(packed).subarray(4)) : Buffer.alloc(0)
   const bytes = encodeCourse(await makeCourse(project, ticks), { every: EVERY, report: REPORT, words: project.words })
   const { width, height, history } = project
   const settings = { WORLD: project.words, SPAN: worldSpan(project), HISTORY: history, WIDTH: width, HEIGHT: height,
     FRAME: project.frameWords ?? width * height, ART: Number(!!art.length), BACKDROP: Number(!!project.backdrop), PACKETS: Number(!!project.presentation) }
   const header = ["#pragma once", ...Object.entries(settings).map(([key, value]) => `#define COURSE_${key} ${value}`), ""].join("\n")
-  const key = createHash("sha256").update(header).update(bytes).update(art).update(readFileSync(join(root, code)))
-    .update(readFileSync(join(root, "platform/portable/native.c"))).digest("hex").slice(0, 24)
-  const dir = join(out(project), "devices", key)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, "project.h"), header)
-  writeFileSync(join(dir, "course.bin"), bytes)
-  writeFileSync(join(dir, "art.bin"), art)
+  const key = createHash("sha256").update(header).update(bytes).update(art).update(sources.map(read).join("\0")).digest("hex").slice(0, 24)
+  const dir = whole(join(out(project), "devices", key), stage => {
+    for (const [file, data] of [["project.h", header], ["course.bin", bytes], ["art.bin", art]]) writeFileSync(join(stage, file), data)
+  })
   return { name, project, module, art, bytes, course: decodeCourse(bytes), dir }
 }
 
@@ -102,8 +115,12 @@ async function inNode({ project, art, course }, file, options) {
 
 /** Runs a program that prints one JSON line, or a world with one word on each line. */
 async function program(command, args, { cwd, tick } = {}) {
-  const { stdout } = await exec(command, [...args, ...tick ? [String(tick)] : []], { cwd, maxBuffer: 1 << 28 })
-    .catch(error => { if (error.stdout?.startsWith("{")) return error; throw error })
+  const { stdout } = await exec(command, [...args, ...tick ? [String(tick)] : []], { cwd, maxBuffer: 1 << 28, timeout: PATIENCE, killSignal: "SIGKILL" })
+    .catch(error => {
+      if (error.killed) throw Error(`no answer within ${PATIENCE / 1000} s`)
+      if (error.stdout?.startsWith("{")) return error
+      throw error
+    })
   if (tick && !stdout.startsWith("{")) return Uint32Array.from(stdout.trim().split(/\s+/), word => parseInt(word, 16))
   const result = JSON.parse(stdout)
   if (result.error) throw Error(result.error)
@@ -113,42 +130,43 @@ async function program(command, args, { cwd, tick } = {}) {
 const files = ["course.bin", "art.bin"]
 const strict = ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror"]
 
-/** Compiles the course against machine code of the game, once for each build of either. */
-async function link(job, target, compiler, extra = [], name = "course") {
-  const lib = await library(job.project, target), to = join(job.dir, `${target}-${basename(lib)}`)
-  if (existsSync(to)) return to
-  const stage = mkdtempSync(join(job.dir, ".build-"))
-  try {
-    const file = ["game.a", "game.dll", "libgame.so"].find(file => existsSync(join(lib, file)))
-    execFileSync(compiler[0], [...compiler.slice(1), ...strict, "-DREND_NATIVE", "-I", job.dir, "-I", lib, "-I", join(root, "platform/desktop"), join(root, code),
-      join(root, "platform/portable/native.c"), join(lib, file), ...extra, "-o", join(stage, name)], { stdio: ["ignore", 2, 2] })
-    if (file !== "game.a") cpSync(join(lib, file), join(stage, file))
-    for (const file of files) cpSync(join(job.dir, file), join(stage, file))
-    cpSync(stage, to, { recursive: true })
-  } finally { rmSync(stage, { recursive: true, force: true }) }
-  return to
+/** A program and what it reads, in a folder for this compiler and the files in `inputs`. */
+function compile(job, name, compiler, inputs, args, copies = []) {
+  const version = execFileSync(compiler[0], [...compiler.slice(1), "--version"], { encoding: "utf8" })
+  const key = createHash("sha256").update(JSON.stringify([compiler, version, args]))
+  for (const file of inputs) key.update(readFileSync(file))
+  return whole(join(job.dir, `${name}-${key.digest("hex").slice(0, 16)}`), stage => {
+    execFileSync(compiler[0], [...compiler.slice(1), ...strict, "-DREND_NATIVE", "-I", job.dir, "-I", join(root, "platform/desktop"), join(root, code),
+      ...args, "-o", join(stage, "course.exe")], { stdio: ["ignore", 2, 2] })
+    for (const file of [...files.map(file => join(job.dir, file)), ...copies]) cpSync(file, join(stage, basename(file)))
+  })
 }
 
-const devices = {
+/** Compiles the course against machine code of the game. */
+async function link(job, target, compiler, extra = []) {
+  const lib = await library(job.project, target), file = ["game.a", "game.dll", "libgame.so"].map(file => join(lib, file)).find(existsSync)
+  return compile(job, target, compiler, [file], ["-I", lib, join(root, portable, "native.c"), file, ...extra], file.endsWith(".a") ? [] : [file])
+}
+
+const compilerHere = () => process.platform === "darwin" ? ["xcrun", "clang"] : [tools("native")[0]]
+const systemLibraries = process.platform === "darwin" ? [] : ["-lpthread", "-ldl", "-lm"]
+
+const programs = {
   async native(job, tick) {
-    const compiler = process.platform === "darwin" ? ["xcrun", "clang"] : [tools("native")[0]]
-    const dir = await link(job, "native", compiler, process.platform === "darwin" ? [] : ["-lpthread", "-ldl", "-lm"])
-    return program(join(dir, "course"), ["-", ...files], { cwd: dir, tick })
+    const dir = await link(job, "native", compilerHere(), systemLibraries)
+    return program(join(dir, "course.exe"), ["-", ...files], { cwd: dir, tick })
   },
 
   async interpreter(job, tick) {
     const runtime = execFileSync("sh", ["-c", `. ./tools/lib/portable.sh; source=$(rend_wamr_source); echo "$source"; rend_wamr_library "$source"`],
       { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }).trim().split("\n")
-    const module = await wasm(job.project, false, true), to = join(job.dir, "interpreter")
-    const compiler = process.platform === "darwin" ? ["xcrun", "clang"] : [tools("native")[0]]
-    if (!existsSync(to)) execFileSync(compiler[0], [...compiler.slice(1), ...strict, "-DREND_NATIVE", "-DREND_SESSION", "-I", job.dir, "-I", join(root, "platform/desktop"),
-      "-I", join(runtime[0], "core/iwasm/include"), join(root, code), join(root, "platform/portable/interpreter.c"), runtime.at(-1),
-      ...process.platform === "darwin" ? [] : ["-lpthread", "-ldl", "-lm"], "-o", to], { stdio: ["ignore", 2, 2] })
-    return program(to, [module, ...files], { cwd: job.dir, tick })
+    const module = await wasm(job.project, false, true), dir = compile(job, "interpreter", compilerHere(), [runtime.at(-1)], ["-DREND_SESSION",
+      "-I", join(runtime[0], "core/iwasm/include"), join(root, portable, "interpreter.c"), runtime.at(-1), ...systemLibraries])
+    return program(join(dir, "course.exe"), [module, ...files], { cwd: dir, tick })
   },
 
   async windows(job, tick) {
-    const dir = await link(job, "windows-x64", [mingw() + "-clang"], [], "course.exe")
+    const dir = await link(job, "windows-x64", [mingw() + "-clang"])
     if (process.platform !== "win32" && !wsl) throw new Skip("it was built, but only Windows can run it")
     // Windows loads a program faster, and more surely, from its own disk.
     const stage = mkdtempSync(join(windowsFolder(), "rend-course-"))
@@ -166,10 +184,14 @@ const devices = {
     const to = `/data/local/tmp/rend-course-${basename(job.dir)}`
     try {
       await adb("push", dir + "/.", to)
-      return await program("adb", ["shell", `cd ${to} && chmod 755 course && LD_LIBRARY_PATH=. ./course - ${files.join(" ")} ${tick ?? ""}`])
+      return await program("adb", ["shell", `cd ${to} && chmod 755 course.exe && LD_LIBRARY_PATH=. ./course.exe - ${files.join(" ")} ${tick ?? ""}`])
     } finally { await adb("shell", `rm -rf ${to}`).catch(() => {}) }
   },
 
+}
+
+const devices = {
+  ...programs,
   chromium: (job, tick, host) => host.playwright("chromium", job),
   firefox: (job, tick, host) => host.playwright("firefox", job),
   webkit: (job, tick, host) => host.playwright("webkit", job),
@@ -179,17 +201,16 @@ const devices = {
 }
 class Skip extends Error {}
 
-const windowsPath = path => execFileSync("wslpath", ["-u", path], { encoding: "utf8" }).trim()
 function windowsFolder() {
   if (!wsl) return tmpdir()
   // cmd.exe needs a working directory that Windows has too.
   const told = execFileSync("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %TEMP%"], { cwd: "/mnt/c", encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
   if (!/^[A-Za-z]:\\/.test(told)) throw Error("Windows named no folder for temporary files")
-  return windowsPath(told)
+  return execFileSync("wslpath", ["-u", told], { encoding: "utf8" }).trim()
 }
 
 const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
-const page = (names, chosen) => `<!doctype html>
+const page = (names, chosen, visit) => `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -225,7 +246,7 @@ for (const name of ${JSON.stringify(chosen)}) {
       await new Promise(done => setTimeout(done))
     } })
   } catch (error) { result = { error: String(error?.message ?? error) } }
-  const reply = await fetch(name + "/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
+  const reply = await fetch(name + "/result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...result, visit: "${visit}" }) })
   line.textContent = name + ": " + (reply.ok ? await reply.text() : "the computer did not take the answer")
 }
 document.body.append(Object.assign(document.createElement("p"), { id: "done", textContent: "Done. You can close this page." }))
@@ -244,14 +265,14 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
   const waiting = new Map(), token = randomBytes(8).toString("hex"), parts = {
     "machine.mjs": browserMachine(), "course.mjs": readFileSync(join(root, "platform/course/course.mjs")),
   }
-  const server = createServer(async (req, res) => {
-    const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
+  const send = (res, type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
+  async function route(req, res, send) {
     const [, pass, name, part] = new URL(req.url, "http://any").pathname.match(/^\/([a-z]+|[0-9a-f]{16}-[a-z]+)\/(?:([^/]+)(?:\/([^/]+))?)?$/) ?? []
     const visitor = pass === "any" ? "page" : pass?.startsWith(token + "-") && pass.slice(token.length + 1)
     if (req.url === "/" && waiting.has("page")) return res.writeHead(302, { Location: "/any/" }).end()
     if (!visitor || !waiting.has(visitor)) return send("text/plain", "Not found.", 404)
     const { chosen, take } = waiting.get(visitor)
-    if (!name) return send("text/html; charset=utf-8", page(chosen.map(name => jobs.get(name).project.display), chosen))
+    if (!name) return send("text/html; charset=utf-8", page(chosen.map(name => jobs.get(name).project.display), chosen, randomBytes(4).toString("hex")))
     if (!part && parts[name]) return send("text/javascript", parts[name])
     const job = jobs.get(name)
     if (!job || !chosen.includes(name)) return send("text/plain", "Not found.", 404)
@@ -265,13 +286,14 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
     if (part !== "result" || req.method !== "POST") return send("text/plain", "Not found.", 404)
     let body = ""
     for await (const chunk of req) if ((body += chunk).length > 1 << 16) return send("text/plain", "Too large.", 413)
-    try {
-      const result = JSON.parse(body)
-      result.agent = String(req.headers["user-agent"]).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
-      send("text/plain", judge(name, result))
-      take(name, result)
-    } catch { send("text/plain", "Refused.", 400) }
-  })
+    const { visit, ...result } = JSON.parse(body)
+    result.agent = String(req.headers["user-agent"]).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
+    const verdict = judge(name, result) // throws for an answer of another shape
+    take(name, result, String(visit))
+    send("text/plain", verdict)
+  }
+  // A phone may lose its connection in the middle of an answer. That must not end the other devices.
+  const server = createServer((req, res) => route(req, res, (...reply) => send(res, ...reply)).catch(() => { if (res.headersSent) res.destroy(); else send(res, "text/plain", "Refused.", 400) }))
   server.listen(port, host)
   await once(server, "listening")
   const address = `http://${host}:${server.address().port}`, browsers = new Map()
@@ -279,14 +301,24 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
   // A browser plays every game in one visit, so the first game that asks opens it and the others wait for their answer.
   function visit(visitor, open, limit) {
     if (!browsers.has(visitor)) {
-      const chosen = [...jobs.keys()], answers = new Map(chosen.map(name => [name, later()]))
+      const chosen = [...jobs.keys()], answers = new Map(chosen.map(name => [name, later()])), heard = new Map(), visits = new Map()
       for (const { promise } of answers.values()) promise.catch(() => {})
-      waiting.set(visitor, { chosen, take: (name, result) => result.error ? answers.get(name).reject(Error(result.error)) : answers.get(name).resolve(result) })
-      const fail = error => { for (const { reject } of answers.values()) reject(error) }
+      // Several phones may open the page. All of their answers count, and the first that has played every game ends it.
+      waiting.set(visitor, { chosen, take(name, result, visit) {
+        heard.set(name, [...heard.get(name) ?? [], result])
+        visits.set(visit, new Set([...visits.get(visit) ?? [], name]))
+        if (visitor !== "page") answers.get(name).resolve(heard.get(name))
+        else if (visits.get(visit).size === chosen.length) for (const name of chosen) answers.get(name).resolve(heard.get(name))
+      } })
+      const fail = error => { for (const [name, { resolve, reject }] of answers) if (heard.has(name)) resolve(heard.get(name)); else reject(error) }
       const timer = setTimeout(() => fail(Error(`no answer within ${limit / 1000} s`)), limit)
-      let close = () => {}
-      Promise.resolve(open(`${address}/${visitor === "page" ? "any" : `${token}-${visitor}`}/`)).then(end => { close = end ?? close }, fail)
-      const all = Promise.allSettled([...answers.values()].map(({ promise }) => promise)).then(() => { clearTimeout(timer); waiting.delete(visitor); return close() })
+      const opened = open(`${address}/${visitor === "page" ? "any" : `${token}-${visitor}`}/`).catch(error => { fail(error); return () => {} })
+      const all = Promise.allSettled([...answers.values()].map(({ promise }) => promise)).then(async () => {
+        clearTimeout(timer)
+        waiting.delete(visitor)
+        // What the browser said stands, even if it will not go away.
+        await (await opened)().catch(error => console.error(`${visitor} did not close. ${error.message.split("\n")[0]}`))
+      })
       browsers.set(visitor, { answers, all })
     }
     return browsers.get(visitor)
@@ -300,10 +332,10 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
       const { default: playwright } = await import(pathToFileURL(found).href)
       if (!existsSync(playwright[kind].executablePath())) throw new Skip(`Playwright has not installed ${kind}`)
       return visit(kind, async url => {
-        const browser = await playwright[kind].launch()
-        await (await browser.newPage()).goto(url)
-        return () => browser.close()
-      }, 600e3).answers.get(name).promise
+        const browser = await playwright[kind].launch(), close = () => browser.close()
+        try { await (await browser.newPage()).goto(url) } catch (error) { await close(); throw error }
+        return close
+      }, PATIENCE).answers.get(name).promise
     },
     async installed(kind, { name }) {
       const places = wsl ? ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"].map(dir => join(dir, windowsTools[kind]))
@@ -324,10 +356,10 @@ async function serve(jobs, judge, { host = "127.0.0.1", port = 0 } = {}) {
           if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
           rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
         }
-      }, 600e3).answers.get(name).promise
+      }, PATIENCE).answers.get(name).promise
     },
     async anyone({ name }) {
-      return visit("page", url => console.error(`Open ${url.replace(/any\/$/, "")} on the device`), HOUR).answers.get(name).promise
+      return visit("page", async url => { console.error(`Open ${url.replace(/any\/$/, "")} on the device`); return async () => {} }, HOUR).answers.get(name).promise
     },
     async close() {
       await Promise.all([...browsers.values()].map(({ all }) => all))
@@ -341,6 +373,7 @@ const parts = ["world", "picture", "session"]
 
 /** Where a device first left the course, by the last digests that still agreed, or nothing. */
 export function compareRuns(expected, found) {
+  if (!Array.isArray(found.checkpoints) || !found.checkpoints.every(row => Array.isArray(row) && row.length === 1 + parts.length)) throw Error("the device sent no digests")
   if (found.ticks !== expected.ticks || found.checkpoints?.length !== expected.checkpoints.length) return { parts: ["length"], after: 0, before: expected.ticks }
   for (let i = 0; i < expected.checkpoints.length; i++) {
     const differs = parts.filter((_, part) => expected.checkpoints[i][part + 1] !== found.checkpoints[i][part + 1])
@@ -350,8 +383,8 @@ export function compareRuns(expected, found) {
 
 /** A tick after which a program's world is not Node's, and what differs there. Usually it is the first one. A world that
  *  parts, meets again and parts once more may give the later one. */
-async function locate(job, device, { after, before }, host) {
-  const both = tick => Promise.all([inNode(job, job.module, { worldAt: tick }), devices[device](job, tick, host)])
+async function locate(job, device, { after, before }) {
+  const both = tick => Promise.all([inNode(job, job.module, { worldAt: tick }), programs[device](job, tick)])
   const differs = ([a, b]) => a.findIndex((word, i) => word !== b[i])
   let low = after + 1, high = before
   while (low < high) {
@@ -384,26 +417,38 @@ export async function compareDevices(names, on, { ticks = 10000, host, port, rep
   try {
     await Promise.all(on.map(async device => {
       for (const [name, job] of jobs) {
-        const entry = { game: name, device }
+        const entries = []
         try {
-          const found = await devices[device](job, undefined, server), differs = compareRuns(expected.get(name), found)
-          Object.assign(entry, { same: !differs, ...differs && { differs }, digests: found.checkpoints.at(-1).slice(1), tickMs: found.tickMs, slowestMs: found.slowestMs, drawMs: found.drawMs, agent: found.agent })
-          if (differs?.parts.includes("world") && ["native", "interpreter", "windows", "android"].includes(device)) entry.first = await locate(job, device, differs, server)
+          for (const found of [await devices[device](job, undefined, server)].flat()) {
+            const entry = { game: name, device, agent: found.agent }
+            entries.push(entry)
+            if (found.error) { entry.error = found.error; continue }
+            const differs = compareRuns(expected.get(name), found)
+            Object.assign(entry, { same: !differs, ...differs && { differs }, digests: found.checkpoints.at(-1).slice(1), tickMs: found.tickMs, slowestMs: found.slowestMs, drawMs: found.drawMs })
+            if (differs?.parts.includes("world") && Object.hasOwn(programs, device)) entry.first = await locate(job, device, differs)
+          }
         } catch (error) {
-          if (error instanceof Skip) entry.skipped = error.message
-          else entry.error = (error.stderr?.trim() || error.message).split("\n").slice(0, 4).join(" ")
+          const why = error instanceof Skip ? { skipped: error.message } : { error: (error.stderr?.trim() || error.message).split("\n").slice(0, 4).join(" ") }
+          if (entries.length) Object.assign(entries.at(-1), why)
+          else entries.push({ game: name, device, ...why })
         }
-        results.push(entry)
-        report(entry)
+        for (const entry of entries) {
+          results.push(entry)
+          report(entry)
+        }
       }
     }))
   } finally { await server.close() }
   return { ticks, games: [...expected].map(([game, { checkpoints, tickMs, drawMs }]) => ({ game, digests: checkpoints.at(-1)?.slice(1), tickMs, drawMs })), broken, results }
 }
 
-const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs }) => `${game.padEnd(11)} ${device.padEnd(12)} ` + (
+const line = ({ game, device, same, differs, first, skipped, error, tickMs, drawMs, agent }) => `${game.padEnd(11)} ${device.padEnd(12)} ` + (
   skipped ? "not run, " + skipped : error ? "FAILED, " + error : same ? `the same, ${(tickMs * 1000).toFixed(1)} µs a tick, ${drawMs.toFixed(2)} ms a picture`
-    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node` : ""))
+    : `DIFFERENT ${differs.parts.join(" and ")} between ticks ${differs.after} and ${differs.before}` + (first ? `. After tick ${first.tick} ${first.field ?? "word " + first.word} is ${first.there} there and ${first.here} in Node` : "")) + (device === "page" && agent ? `, ${agent}` : "")
+
+/** Whether every device that ran agrees. Without a name the command takes what builds here, and a game may need artwork
+ *  that is elsewhere. A game that was asked for by name has to play. */
+export const passed = ({ results, broken }, named) => results.some(({ same }) => same) && results.every(({ same, skipped }) => same || skipped) && !(named && broken.length)
 
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
@@ -419,12 +464,13 @@ async function main(args) {
   const found = await compareDevices(names, on, { ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
     port: number(o.port ?? "0", "port", 0, 65535), report: entry => o.json || console.log(line(entry)) })
   const bad = found.results.filter(({ same, skipped }) => !same && !skipped), played = found.results.filter(({ same }) => same)
+  if (!passed(found, positionals.length > 0)) process.exitCode = 1
   if (o.json) console.log(JSON.stringify(found, null, 2))
   else {
     for (const { game, error } of found.broken) console.log(`${game.padEnd(11)} not played, ${error}`)
-    console.log(`${played.length} of ${found.results.length} agree with Node after ${found.ticks} ticks.`)
+    const left = found.results.filter(({ skipped }) => skipped).length + found.broken.length
+    console.log(`${played.length} of ${played.length + bad.length} agree with Node after ${found.ticks} ticks.${left ? ` ${left} not played.` : ""}`)
   }
-  if (bad.length || !played.length) process.exitCode = 1
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {

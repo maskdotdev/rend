@@ -117,7 +117,7 @@ A recording, a link or a match between two people is only worth something if the
 - **The course.** The game's own policies play the first runs and the simple players of `./rend check` the others. It is written down once, in Node. A device only repeats the inputs, so a bot may use floating point.
 - **The devices.** `native`, `windows` and `android` run machine code that Blood compiled for them, behind the interface that the [portable player](../platform/portable/session.h) calls. `interpreter` runs the module as an installed phone game runs an update. The rest are browsers. `--help` lists all of them.
 - **A difference has a name.** The report says whether the world, the picture or the session differs, and between which digests. For a program it then finds the tick and, in a typed world, the field with both values.
-- **What did not run is not claimed.** A device that this computer can only build for is listed as not run.
+- **What did not run is not claimed.** A device that this computer can only build for is listed as not run. With `page` every phone that answers gets its own line with the name of its browser, and the first that has played every game ends the command.
 
 Windows code can be built on any computer. The linker's libraries come from the pinned LLVM-MinGW, so a game needs nothing that Windows does not already have. Under WSL the course runs on Windows itself. `android` needs the Android NDK and a phone that `adb` can reach.
 

@@ -22,7 +22,10 @@ export function decodeCourse(bytes) {
 }
 
 function digest(hash, words) {
-  for (let i = 0; i < words.length; i++) hash = Math.imul(hash ^ words[i], 16777619)
+  for (let i = 0; i < words.length; i++) {
+    hash = Math.imul(hash ^ words[i], 16777619)
+    hash ^= hash >>> 15 // see mix in course.c
+  }
   return hash >>> 0
 }
 const hex = value => value.toString(16).padStart(8, "0")
@@ -51,7 +54,7 @@ export async function play(world, course, { pause, worldAt } = {}) {
         frames++
         pictures = digest(pictures, frame)
       }
-      if (tick % course.report === 0) {
+      if (tick % course.report === 0 || tick === course.ticks) {
         checkpoints.push([tick, hex(worlds), hex(pictures), hex(screens)])
         await pause?.(tick, course.ticks)
       }

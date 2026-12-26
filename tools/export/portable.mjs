@@ -124,7 +124,7 @@ function identity(code) {
 export async function portable(project, platform, version, temp, run, native) {
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
-  const built = await wasm(project, false, true), code = readFileSync(built)
+  const source = project, built = await wasm(source, false, true), code = readFileSync(built)
   project = await sized(project, dirname(built))
   const packed = await artwork(project)
   const art = packed && await portableArt(project, inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: limit }))
@@ -132,6 +132,8 @@ export async function portable(project, platform, version, temp, run, native) {
   if (art) writeFileSync(join(game, "game.bin"), art)
   // The module goes along with its machine code, for `./rend export check` and for the day an update replaces it.
   const target = platform.interpret ? undefined : compiledFor(platform), compiled = target && await library(project, target)
+  // An edit between the two builds would pair a module with other rules.
+  if (built !== await wasm(source, false, true)) throw Error(`${project.title} changed during the export. Run it again.`)
   writeFileSync(join(bundle, "cartridge.h"), settings(project) + identity(code))
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
@@ -142,13 +144,13 @@ export async function portable(project, platform, version, temp, run, native) {
   ].join("\n"))
   if (platform.name !== "windows" && platform.name !== "linux") await icon(project, join(bundle, "icon.png"))
   native({ ...project, bundle, sprites: project.renderer === "sprites" }, { ...platform, player: "sdl" }, version, dirname(temp), temp)
-  const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp }, run)
+  const { sizes, module, art: delivered } = inspectPortable(project, { ...platform, target: platform.name, artifact: temp, compiled: !!compiled }, run)
   if (!module.equals(code) || (art ? !delivered?.equals(art) : delivered)) throw Error("The package changed the game files")
   return { ...sizes, compiled: !!compiled }
 }
 
-export function inspectPortable(project, { target, arch, artifact, sha256: expected }, run) {
-  const job = { target, artifact, player: [arch, project.title, "session"], sha256: expected, wasm: true }
+export function inspectPortable(project, { target, arch, artifact, compiled, sha256: expected }, run) {
+  const job = { target, artifact, player: [arch, project.title, compiled ? "compiled" : "session"], sha256: expected, wasm: true }
   const { error, wasm, art, ...sizes } = JSON.parse(run("python3", ["tools/export/measure.py", "--batch"],
     { input: JSON.stringify([job]), maxBuffer: 40 << 20 }))
   if (error) throw Error(`${artifact}: ${error}`)

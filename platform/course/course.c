@@ -26,9 +26,15 @@ static bool read_file(const char *path, File *file) {
     return ok;
 }
 
-// FNV-1a over words, carried on from one world to the next. Each step can be undone, so a difference stays in the digest.
+// One digest carried on from one world to the next. Each step can be undone, so one difference stays in it. The shift
+// brings high bits down. Without it a wrong top bit touches only the top bit, and a second one would hide the first.
+static inline uint32_t mix(uint32_t hash, uint32_t word) {
+    hash = (hash ^ word) * 16777619u;
+    return hash ^ hash >> 15;
+}
+
 static uint32_t digest(uint32_t hash, const uint32_t *words, size_t count) {
-    for (size_t i = 0; i < count; i++) hash = (hash ^ words[i]) * 16777619u;
+    for (size_t i = 0; i < count; i++) hash = mix(hash, words[i]);
     return hash;
 }
 
@@ -37,7 +43,7 @@ static uint32_t picture_digest(uint32_t hash, const uint32_t *words, size_t coun
 #if !COURSE_PACKETS && !defined(REND_SESSION) // which interpreter.c needs
     for (size_t i = 0; i < count; i++) {
         const uint32_t p = words[i];
-        hash = (hash ^ ((p & 0xff00ff00u) | (p >> 16 & 255) | (p & 255) << 16)) * 16777619u;
+        hash = mix(hash, (p & 0xff00ff00u) | (p >> 16 & 255) | (p & 255) << 16);
     }
     return hash;
 #else
@@ -125,7 +131,9 @@ int course(const char *module, const char *path, const char *art_path, uint32_t 
                     frames++;
                     pictures = picture_digest(pictures, vm_view(game, frame), COURSE_FRAME);
                 }
-                if (tick % report == 0) printf("%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick == report ? "" : ",", tick, worlds, pictures, screens);
+                if (tick % report == 0 || tick == total) {
+                    printf("%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);
+                }
             }
         }
     }
