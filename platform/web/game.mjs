@@ -17,8 +17,9 @@ const RESIZE = 9;
 const DRAW_WORDS = 12;
 const MAX_DRAWS = 1024;
 const [SPRITE, BACKDROP, RING, LAST_KIND] = [1, 2, 4, 5];
-const [ATLAS_WIDTH, ATLAS_HEIGHT] = [1024, 512];
-const [SPRITES_ATLAS_WIDTH, SPRITES_ATLAS_HEIGHT] = [512, 256];
+const ATLAS = [1024, 512];
+const LARGE_ATLAS = [2048, 2048];
+const SPRITES_ATLAS = [512, 256];
 
 const OK = 1;
 const RESTART = 3;
@@ -46,21 +47,22 @@ export async function loadGame(url, signal) {
 
 /**
  * Prepares a game from module bytes. With `sprites`, its frames may hold only what the sprite-only
- * renderer draws: solids and plain sprites from a 512 x 256 atlas.
+ * renderer draws: solids and plain sprites from a 512 x 256 atlas. With `largeAtlas`, sprites may
+ * come from an atlas of up to 2048 x 2048, as in the renderer with the same option.
  */
-export async function createGame(bytes, { sprites = false } = {}) {
+export async function createGame(bytes, { sprites = false, largeAtlas = false } = {}) {
   checkSize(bytes.byteLength);
   const module = await WebAssembly.compile(bytes);
   checkInterface(module);
-  return new Game(module, await WebAssembly.instantiate(module, {}), sprites);
+  return new Game(module, await WebAssembly.instantiate(module, {}), { sprites, largeAtlas });
 }
 
 /** For the local replay worker. Keep browser compilation asynchronous. */
-export function createGameSync(bytes, { sprites = false } = {}) {
+export function createGameSync(bytes, { sprites = false, largeAtlas = false } = {}) {
   checkSize(bytes.byteLength);
   const module = new WebAssembly.Module(bytes);
   checkInterface(module);
-  return new Game(module, new WebAssembly.Instance(module, {}), sprites);
+  return new Game(module, new WebAssembly.Instance(module, {}), { sprites, largeAtlas });
 }
 
 /** FNV-1a over the words in use. Matches the desktop host. */
@@ -100,9 +102,9 @@ class Game {
   #output;
   #header; // the output words before the draws
 
-  constructor(module, instance, sprites) {
+  constructor(module, instance, profile) {
     this.#module = module;
-    this.#profile = { sprites };
+    this.#profile = profile;
     this.#open(instance);
   }
 
@@ -235,13 +237,14 @@ function checkSlots(buffer, inputAt, outputAt) {
 }
 
 /** Throws unless the header and every draw packet follow the contract. Game-owned state is not judged. */
-export function checkOutput(output, { sprites = false } = {}) {
+export function checkOutput(output, { sprites = false, largeAtlas = false } = {}) {
   if (output.length !== OUTPUT_WORDS) throw new Error(`frame has ${output.length} words, expected ${OUTPUT_WORDS}`);
   checkHeader(output);
   if (sprites && output[0] !== DYNAMIC_STAGE) throw new Error("a sprite-only game must report its stage");
   const count = output[COUNT];
   if (count < 1 || count > MAX_DRAWS) throw new Error(`draw count is ${count}, expected 1 to ${MAX_DRAWS}`);
-  for (let i = 0; i < count; i += 1) checkDraw(output, i, sprites, output[0] === EVENT_STAGE);
+  const atlas = sprites ? SPRITES_ATLAS : largeAtlas ? LARGE_ATLAS : ATLAS;
+  for (let i = 0; i < count; i += 1) checkDraw(output, i, sprites, atlas, output[0] === EVENT_STAGE);
 }
 
 /** Checks the words before the draws, except the draw count. */
@@ -282,7 +285,7 @@ function checkEvents(output) {
   }
 }
 
-function checkDraw(output, index, sprites, backdrops) {
+function checkDraw(output, index, sprites, [atlasWidth, atlasHeight], backdrops) {
   const at = DRAWS + index * DRAW_WORDS;
   const kind = output[at];
   if (kind > LAST_KIND) throw new Error(`draw ${index}: unknown kind ${kind}`);
@@ -302,8 +305,6 @@ function checkDraw(output, index, sprites, backdrops) {
   const sourceWidth = output[at + 7];
   const sourceHeight = output[at + 8];
   if (kind === SPRITE) {
-    const atlasWidth = sprites ? SPRITES_ATLAS_WIDTH : ATLAS_WIDTH;
-    const atlasHeight = sprites ? SPRITES_ATLAS_HEIGHT : ATLAS_HEIGHT;
     if (sourceWidth < 1 || sourceHeight < 1 || x + sourceWidth > atlasWidth || y + sourceHeight > atlasHeight) {
       throw new Error(`draw ${index}: source ${x}, ${y}, ${sourceWidth} x ${sourceHeight} is outside the atlas`);
     }

@@ -14,6 +14,7 @@ struct Car {
     x: i32 = 0, vx: i32 = 0, speed: u32 = ROLLING, carry: u32 = 0,
     slide: i32 = 0, // angle of the drift in thousandths, positive to the right. 1000 spins the car
     skid: u32 = 0, // ticks left of a spin
+    left: bool = false, // which way the last spin went
     next: u32 = 0, // the first car not yet passed
     draft: u32 = 0, // ticks spent in a slipstream
     pot: u32 = 0, chain: u32 = 1, fuse: u32 = 0, // points at stake, their multiplier, ticks until they are paid
@@ -276,6 +277,7 @@ priv fn steer(mut a: cabinet.Round<Car>) {
     if g.slide == 0 { g.held = 0 }
 
     if cabinet.abs(g.slide) >= 1000 {
+        g.left = g.slide < 0
         g.slide = 0
         g.skid = 56
         g.speed = g.speed * 3 / 5
@@ -417,7 +419,7 @@ impl cabinet.Cartridge for Car {
     fn length() -> u32 { FINISH }
     fn save(g: Self) -> [u32; 16] {
         [(g.x + 8192).to_u32() | (g.vx + 8192).to_u32() << 16, g.speed | g.carry << 16,
-            (g.slide + 1024).to_u32() | g.skid << 16, g.next | g.draft << 16, g.pot,
+            (g.slide + 1024).to_u32() | g.skid << 16 | (if g.left { 1 } else { 0 }) << 24, g.next | g.draft << 16, g.pot,
             g.chain | g.fuse << 8 | g.held << 16, g.boost | (if g.burning { 1 } else { 0 }) << 16,
             g.clock, g.label | g.age << 8, g.amount, g.close | g.slings << 16, g.drifted | g.best << 16,
             g.rank, 0, 0, 0]
@@ -425,7 +427,7 @@ impl cabinet.Cartridge for Car {
     fn restore(w: [u32]) -> Option<Self> {
         let g = Car {
             x: (w[0] & 65535).to_i32() - 8192, vx: (w[0] >> 16).to_i32() - 8192,
-            speed: w[1] & 65535, carry: w[1] >> 16, slide: (w[2] & 65535).to_i32() - 1024, skid: w[2] >> 16,
+            speed: w[1] & 65535, carry: w[1] >> 16, slide: (w[2] & 65535).to_i32() - 1024, skid: w[2] >> 16 & 255, left: w[2] >> 24 == 1,
             next: w[3] & 65535, draft: w[3] >> 16, pot: w[4],
             chain: w[5] & 255, fuse: w[5] >> 8 & 255, held: w[5] >> 16,
             boost: w[6] & 65535, burning: w[6] >> 16 == 1, clock: w[7],
@@ -435,7 +437,7 @@ impl cabinet.Cartridge for Car {
         let placed = cabinet.abs(g.x) <= EDGE * 16 && cabinet.abs(g.vx) <= 2000 && cabinet.abs(g.slide) < 1000
         let moving = g.speed >= 900 && g.speed <= FLAT_OUT && g.carry < 200 && g.skid <= 56 && g.draft <= 60
         let scored = g.next <= CARS && g.pot <= 900000 && g.chain >= 1 && g.chain <= CHAIN && g.fuse <= 170 && g.best >= 1 && g.best <= CHAIN
-        let rest = g.boost <= FULL && w[6] >> 16 <= 1 && g.clock <= 20000 && g.label <= SAYS_LINK && g.age <= SAY && g.rank <= 5
+        let rest = g.boost <= FULL && w[6] >> 16 <= 1 && w[2] >> 24 <= 1 && g.clock <= 20000 && g.label <= SAYS_LINK && g.age <= SAY && g.rank <= 5
         let shown = g.close <= CARS && g.slings <= CARS && g.held <= 20000 && g.drifted <= 20000 && g.amount <= 7200000
         if !placed || !moving || !scored || !rest || !shown || w[13] != 0 || w[14] != 0 || w[15] != 0 { return .None }
         .Some(g)

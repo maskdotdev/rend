@@ -190,7 +190,7 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
   const base = "/art/" + name
   const background = installed ? null : new Image()
   if (background) background.src = base + ".webp"
-  const renderer = createRenderer(canvas, { installed: Boolean(installed) })
+  const renderer = createRenderer(canvas, { installed: Boolean(installed), largeAtlas: true })
   const module = installed
     ? installed.wasm
     : fetch(base + (build ? "-" + build : "") + ".wasm", { mode: "same-origin", redirect: "error" }).then(
@@ -211,7 +211,7 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
     stage.commit()
   }
   const [bytes] = await Promise.all([module, prepare()])
-  let program = await createGame(bytes)
+  let program = await createGame(bytes, { largeAtlas: true })
   let activeBytes = bytes
   const request = new Uint32Array(INPUT_WORDS)
   const state = request.subarray(8)
@@ -239,7 +239,7 @@ export async function cartridge(canvas, name, { installed = null, build = 0 } = 
   // Test the edited cartridge against the live checkpoint before retiring
   // the previous program. Leave the running build intact on failure.
   async function replace(bytes) {
-    const next = await createGame(bytes)
+    const next = await createGame(bytes, { largeAtlas: true })
     const resume = request.slice()
     resume.set([2, 0, 0, 0, 0, 0, state[1], 0])
     try {

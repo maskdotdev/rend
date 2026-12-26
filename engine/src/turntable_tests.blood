@@ -1,0 +1,47 @@
+namespace rend
+
+priv const PAINTED: [Turn; 3] = [
+    Turn { at: 0, x: 0, y: 0, w: 20, h: 10, left: -100, top: -80, right: 100, bottom: 20 },
+    Turn { at: 100, x: 20, y: 0, w: 30, h: 10, left: -200, top: -80, right: 120, bottom: 40 },
+    Turn { at: 1800, x: 50, y: 0, w: 20, h: 10, left: -100, top: -60, right: 100, bottom: 20 },
+]
+
+test "a pose lies between its two paintings" {
+    assert Pose.of(PAINTED, 0) == Pose { low: 0, high: 0, part: 0, mirrored: false }
+    assert Pose.of(PAINTED, 25) == Pose { low: 0, high: 1, part: 250, mirrored: false }
+    assert Pose.of(PAINTED, 100) == Pose { low: 1, high: 1, part: 0, mirrored: false }
+    assert Pose.of(PAINTED, 1800) == Pose { low: 2, high: 2, part: 0, mirrored: false }
+}
+
+test "turning left mirrors turning right, and full circles drop out" {
+    for angle in 1..1800i32 {
+        let right = Pose.of(PAINTED, angle)
+        assert Pose.of(PAINTED, 0 - angle) == Pose { mirrored: true, ..right }
+        assert Pose.of(PAINTED, angle + 7200) == right && Pose.of(PAINTED, angle - 3600) == right
+        let r = right.area(PAINTED, 0, 0, 1000)
+        let l = Pose { mirrored: true, ..right }.area(PAINTED, 0, 0, 1000)
+        assert l.x == 0 - r.x - r.w && l.w == r.w && l.y == r.y && l.h == r.h
+    }
+}
+
+test "past the last painting the last one stays, and an empty set draws nothing" {
+    assert Pose.of(PAINTED[..2], 900) == Pose { low: 1, high: 1, part: 0, mirrored: false }
+    let c = Canvas.open()
+    c.turned(PAINTED[..0], Pose.of(PAINTED[..0], 40), 10, 10, 1000, 0xffffffff)
+    c.turned(PAINTED, Pose.of(PAINTED, -50), 100, 200, 500, 0xffffffff, 30)
+    let words: [u32; 24] = [0; 24]
+    assert c.write(mut words) == 1
+    // Halfway, at half size: 15 to the wide side and 11 to the other. Mirrored puts the wide side right.
+    assert words[1] == 4096 + 100 - 6 && words[3] == 14 && words[2] == 4096 + 200 - 4 && words[4] == 6
+    assert words[5] == 20 && words[7] == 30 && words[10] == 30 && words[11] == 1000
+}
+
+test "a slow turn never jumps by more than a pixel" {
+    let last = Pose.of(PAINTED, -100).area(PAINTED, 0, 0, 1000)
+    for step in 1..201i32 {
+        let now = Pose.of(PAINTED, step - 100).area(PAINTED, 0, 0, 1000)
+        assert std.num.max(now.x - last.x, last.x - now.x) <= 1
+        assert std.num.max(now.x + now.w - last.x - last.w, last.x + last.w - now.x - now.w) <= 1
+        last = now
+    }
+}

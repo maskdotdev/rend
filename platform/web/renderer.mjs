@@ -27,6 +27,8 @@ const FULL = {
   optional: ["uStage"],
   expected: "sampler2D uLake, sampler2D uAtlas, float uTime, vec4 uMaterial, optional vec2 uStage",
 };
+// Every WebGL 2 device takes a texture with sides of 2048.
+const LARGE = { ...FULL, atlas: { ...FULL.atlas, most: 2048 } };
 const SPRITES = {
   assets: ["vert", "frag", "atlas"],
   atlas: { width: 512, height: 256 },
@@ -48,8 +50,9 @@ export function stageViewport(bufferWidth, bufferHeight, stageWidth = STAGE_WIDT
 
 // `installed` is for a shell that verified its files. It loads them only from its own blobs.
 // `sprites` is for a game of solids and plain sprites. Its manifest needs no lake or material.
-export function createRenderer(canvas, { installed = false, sprites = false } = {}) {
-  const profile = sprites ? SPRITES : FULL;
+// `largeAtlas` is for a full game that only the browser plays. Its atlas may have sides up to 2048.
+export function createRenderer(canvas, { installed = false, sprites = false, largeAtlas = false } = {}) {
+  const profile = sprites ? SPRITES : largeAtlas ? LARGE : FULL;
   const gl = canvas.getContext("webgl2", {
     alpha: false,
     antialias: false,
@@ -384,6 +387,12 @@ async function loadAssets(names, urls, atlas, maxSide, controller) {
   }
 }
 
+// The profile's own size, or with `most` anything larger up to a square of that side.
+function fitsAtlas(width, height, { width: least, height: low, most }) {
+  if (width === least && height === low) return true;
+  return most !== undefined && width >= least && height >= low && width <= most && height <= most;
+}
+
 async function loadAsset(name, url, atlas, maxSide, signal) {
   const bytes = await download(name, url, MAX_BYTES[name], signal);
   if (name === "vert" || name === "frag") {
@@ -394,7 +403,7 @@ async function loadAsset(name, url, atlas, maxSide, signal) {
     }
   }
   const { width, height } = readPngSize(name, bytes);
-  if (name === "atlas" && (width !== atlas.width || height !== atlas.height)) {
+  if (name === "atlas" && !fitsAtlas(width, height, atlas)) {
     throw new Error(`atlas is ${width}x${height}, expected ${atlas.width}x${atlas.height}`);
   }
   if (width < 1 || height < 1 || width > maxSide || height > maxSide) {

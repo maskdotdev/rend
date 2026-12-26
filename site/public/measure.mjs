@@ -10,7 +10,7 @@ async function measurePackets(name) {
     return r.arrayBuffer()
   }
   const [bytes, atlas, sky] = await Promise.all([".wasm", ".png", ".webp"].map(load))
-  const module = await createGame(bytes)
+  const module = await createGame(bytes, { largeAtlas: true })
   const input = new Uint32Array(INPUT_WORDS)
   function step(ticks, op = 0, arg = 0) {
     input.set([2, ticks, op, arg, 0, 0, input[9], 0])

@@ -1,0 +1,440 @@
+/// Driftline's vehicles, modelled in Blood and rendered with Bloodshot from the game's own camera.
+/// Every frame is one vehicle at one angle. bake-driftline.sh renders them and
+/// examples/driftline/art.mjs packs them.
+///
+/// One unit is one meter on the road, 85 stage pixels at the player's axle. X is right, Y is up and
+/// positive Z is behind the car. The light is the same on both sides, so a mirrored frame is the
+/// same car turned the other way.
+namespace bloodshot.cars
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+priv fn abs(x: f32) -> f32 { std.f32.abs(x) }
+priv fn hi(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn lo(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+// ---- The body ------------------------------------------------------------------------------------
+
+priv const FRONT: f32 = -1.24
+priv const REAR: f32 = 1.27
+priv const WHEEL: f32 = 0.365
+
+/// Distance above the line through two points of the side view, given from front to rear.
+priv fn over(p: bloodshot.V3, z0: f32, y0: f32, z1: f32, y1: f32) -> f32 {
+    let dz = z1 - z0
+    let dy = y1 - y0
+    ((p.y - y0) * dz - (p.z - z0) * dy) / std.f32.sqrt(dz * dz + dy * dy)
+}
+priv fn both(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, b, k) }
+
+priv fn hull(p: bloodshot.V3) -> f32 {
+    let ax = abs(p.x)
+    let d = both(over(p, -2.12, 0.47, -0.80, 0.795), over(p, -0.80, 0.795, 2.1, 0.905), 0.02)
+    d = both(d, 0.17 - p.y, 0.03)
+    // The nose is a blade: a short upper lip and a chin that falls away.
+    d = both(d, (-2.13 - p.z) * 0.95 + (0.42 - p.y) * 0.32, 0.02)
+    // The tail bows out a little. Its upper half looks at the sky and its lower half at the road.
+    let bow = p.z - 2.10 + ax * ax * 0.03
+    d = both(d, bow * 0.97 + (p.y - 0.60) * 0.23, 0.018)
+    d = both(d, bow * 0.985 - (p.y - 0.60) * 0.16, 0.018)
+    // One crease runs the whole length. Above it the sides lean in, below it they tuck under.
+    let crease = 0.555
+    d = both(d, (ax - 1.0 + (p.y - crease) * 0.34) * 0.945, 0.012)
+    d = both(d, (ax - 1.0 - (p.y - crease) * 0.16) * 0.985, 0.012)
+    d = both(d, (ax - 1.0 - (p.z + 1.0) * 0.135) * 0.98, 0.05)
+    both(d, (ax - 1.0 + (p.z - 1.35) * 0.09) * 0.98, 0.05)
+}
+priv fn flare(p: bloodshot.V3, at: f32, wide: f32) -> f32 {
+    let ax = abs(p.x)
+    let d = both((ax - wide + (p.y - 0.60) * 0.62) * 0.85, (ax - wide - (p.y - 0.60) * 0.10) * 0.99, 0.015)
+    d = both(d, (abs(p.z - at) - 0.50 + hi(ax - 0.98, -0.08) * 1.6) * 0.53, 0.02)
+    // It rises a little over the bonnet and the deck and stays inside the bumpers.
+    d = both(d, over(p, -2.12, 0.50, -0.80, 0.84), 0.02)
+    d = both(d, hi(p.y - 0.86, hi(-2.02 - p.z, p.z - 2.03)), 0.02)
+    hi(hi(d, 0.22 - p.y), 0.72 - ax)
+}
+priv fn cabin(p: bloodshot.V3) -> f32 {
+    let ax = abs(p.x)
+    let d = both(over(p, -1.06, 0.72, -0.16, 1.145), over(p, -0.16, 1.145, 0.50, 1.165), 0.025)
+    d = both(d, over(p, 0.50, 1.165, 1.78, 0.875), 0.025)
+    d = both(d, (ax - 0.90 + (p.y - 0.80) * 0.90) * 0.743, 0.025)
+    hi(d, hi(0.6 - p.y, p.z - 1.80))
+}
+priv fn seam(d: f32, along: f32) -> f32 { hi(d, -hi(abs(along) - 0.007, -d - 0.02)) }
+
+@derive(Copy)
+priv struct Shell { kind: u8 }
+impl bloodshot.SdfField for Shell {
+    fn dist(f: Shell, p: bloodshot.V3) -> f32 {
+        let ax = abs(p.x)
+        let d = bloodshot.sdf_smin_quad(hull(p), cabin(p), 0.02)
+        d = bloodshot.sdf_smin_quad(d, flare(p, FRONT, 1.055), 0.025)
+        d = bloodshot.sdf_smin_quad(d, flare(p, REAR, 1.165), 0.025)
+        // Door, bonnet and engine lid.
+        if p.y > 0.24 && ax > 0.55 && p.y < 0.86 {
+            d = seam(d, p.z + 0.62 + (p.y - 0.5) * 0.25)
+            d = seam(d, p.z - 0.50 - (p.y - 0.5) * 0.20)
+        }
+        if p.z < -0.9 && p.y > 0.4 { d = seam(d, ax - 0.66 - (p.z + 2.0) * 0.08) }
+        if p.z > 1.0 && p.y > 0.8 { d = seam(d, ax - 0.74) }
+        // The side intake behind the door.
+        let mouth = hi(hi(abs(p.y - 0.665 - (p.z - 0.7) * 0.06) - 0.075, abs(p.z - 0.72 - (p.y - 0.66) * 0.9) - 0.17), 0.84 - ax)
+        d = both(d, -mouth, 0.012)
+        // The recess that holds the lamps.
+        d = both(d, -hi(hi(abs(p.y - 0.665) - 0.098, (ax - 0.86 + (p.y - 0.665) * 0.75) * 0.8), 2.012 - p.z), 0.01)
+        // Behind the rear wheels the body ends above the tires.
+        d = both(d, -hi(hi(p.y - 0.40, 0.80 - ax), 1.55 - p.z), 0.012)
+        for at in [FRONT, REAR] {
+            let dy = p.y - WHEEL
+            let dz = p.z - at
+            d = both(d, -hi(std.f32.sqrt(dy * dy + dz * dz) - 0.425, 0.60 - ax), 0.012)
+        }
+        match f.kind {
+            // Paint
+            0 => d,
+            // Glass, a hair outside the paint.
+            1 => {
+                let c = cabin(p) - 0.006
+                let side = hi(hi(0.865 - p.y, over(p, -1.06, 0.665, -0.16, 1.09)), hi(over(p, -0.16, 1.095, 0.5, 1.115), p.z - 0.66 + (p.y - 0.86) * 0.7))
+                side = hi(side, 0.42 - ax)
+                let edge = (ax - 0.825 + (p.y - 0.80) * 0.90) * 0.743
+                let front = hi(hi(edge, 0.80 - p.y), hi(p.z + 0.21, -p.z - 1.02))
+                let back = hi(hi(edge, 0.60 - p.z), p.z - 1.66)
+                hi(c, lo(side, lo(front, back)))
+            }
+            // The dark lower body.
+            2 => hi(d - 0.005, p.y - 0.325 - (if p.z > 1.9 { 0.10 } else { 0.0 })),
+            // The stripe over the crease.
+            _ => hi(d - 0.004, abs(p.y - 0.515) - 0.014),
+        }
+    }
+}
+priv fn mesh(kind: u8, fine: u32) -> bloodshot.Mesh3D needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let field = Shell { kind }
+    let made = bloodshot.sdf_mesh_field_par(field, bloodshot.SdfGrid {
+        min: v(-1.2, 0.1, -2.24), max: v(1.2, 1.24, 2.24)
+        nx: 48u32 * fine, ny: 23u32 * fine, nz: 90u32 * fine, lipschitz: 2.2
+    }, 0u32)?
+    let out = move made.mesh
+    bloodshot.sdf_recompute_normals(mut out, field, 0.0012)
+    out
+}
+
+// ---- Parts ---------------------------------------------------------------------------------------
+
+priv fn slab(mut m: bloodshot.Mesh3D, size: bloodshot.V3, round: f32, pose: bloodshot.Transform3D) {
+    let part = bloodshot.Mesh3D.slab(size, round)
+    bloodshot.mesh_transform(mut part, pose)
+    bloodshot.mesh_append(mut m, part)
+}
+priv fn put(mut m: bloodshot.Mesh3D, x: f32, y: f32, z: f32, w: f32, h: f32, l: f32, round: f32) {
+    slab(mut m, v(w, h, l), round, bloodshot.Transform3D.at(v(x, y, z)))
+}
+priv fn pair(mut m: bloodshot.Mesh3D, x: f32, y: f32, z: f32, w: f32, h: f32, l: f32, round: f32) {
+    put(mut m, -x, y, z, w, h, l, round)
+    put(mut m, x, y, z, w, h, l, round)
+}
+priv const AXLE: bloodshot.Transform3D = bloodshot.Transform3D {
+    origin: bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    x: bloodshot.V3 { x: 0.0, y: 0.0, z: -1.0 }, y: bloodshot.V3 { x: 1.0, y: 0.0, z: 0.0 }
+    z: bloodshot.V3 { x: 0.0, y: -1.0, z: 0.0 }
+}
+priv const PIPE: bloodshot.Transform3D = bloodshot.Transform3D {
+    origin: bloodshot.V3 { x: 0.0, y: 0.0, z: 0.0 }
+    x: bloodshot.V3 { x: 1.0, y: 0.0, z: 0.0 }, y: bloodshot.V3 { x: 0.0, y: 0.0, z: 1.0 }
+    z: bloodshot.V3 { x: 0.0, y: -1.0, z: 0.0 }
+}
+priv fn p(radius: f32, height: f32) -> bloodshot.Profile3D { bloodshot.profile3d(radius, height) }
+priv fn turned(mut m: bloodshot.Mesh3D, path: [bloodshot.Profile3D], pose: bloodshot.Transform3D, at: bloodshot.V3) {
+    let part = bloodshot.Mesh3D.lathe(path, 72)
+    bloodshot.mesh_transform(mut part, bloodshot.Transform3D { origin: at, ..pose })
+    bloodshot.mesh_append(mut m, part)
+}
+/// A wheel standing on the road at x, facing out. `rim` takes the metal.
+priv fn wheel(mut tire: bloodshot.Mesh3D, mut rim: bloodshot.Mesh3D, x: f32, z: f32, r: f32, wide: f32) {
+    let side: f32 = if x < 0.0 { -1.0 } else { 1.0 }
+    let half = wide / 2.0
+    let pose = bloodshot.Transform3D { x: AXLE.x.mul(side), y: AXLE.y.mul(side), ..AXLE }
+    let at = v(x, r, z)
+    turned(mut tire, [
+        p(0.0, -half), p(r * 0.94, -half), p(r, -half + 0.03), p(r, -half * 0.34), p(r - 0.012, -half * 0.32)
+        p(r - 0.012, -half * 0.26), p(r, -half * 0.24), p(r, half * 0.24), p(r - 0.012, half * 0.26)
+        p(r - 0.012, half * 0.32), p(r, half * 0.34), p(r, half - 0.03), p(r * 0.94, half), p(r * 0.72, half - 0.004)
+        p(r * 0.70, half - 0.10), p(0.0, half - 0.10)
+    ], pose, at)
+    turned(mut rim, [
+        p(r * 0.69, half - 0.05), p(r * 0.74, half + 0.002), p(r * 0.69, half + 0.006), p(r * 0.63, half - 0.04), p(r * 0.62, half - 0.09)
+    ], pose, at)
+    turned(mut rim, [p(0.065, half - 0.09), p(0.065, half - 0.02), p(0.045, half - 0.01), p(0.0, half - 0.01)], pose, at)
+    for i in 0..5 {
+        let a = 0.3 + i.to_f32() * 1.2566371
+        let mid = r * 0.36
+        let spoke = bloodshot.Transform3D.at(v(x + side * (half - 0.045), r + std.f32.sin(a) * mid, z + std.f32.cos(a) * mid)).pitch(-a)
+        slab(mut rim, v(0.035, 0.085, r * 0.62), 0.012, spoke)
+    }
+}
+
+/// Every part of one color. A look decides which paint each of them gets.
+priv struct Parts {
+    paint: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    trim: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    black: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    tire: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    metal: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    red: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    hot: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    white: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    amber: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+}
+priv fn running(mut q: Parts) {
+    for x in [-0.90f32, 0.90] { wheel(mut q.tire, mut q.metal, x, FRONT, WHEEL, 0.27) }
+    for x in [-0.945f32, 0.945] { wheel(mut q.tire, mut q.metal, x, REAR, WHEEL, 0.42) }
+    put(mut q.black, 0.0, 0.40, 0.0, 1.24, 0.40, 3.6, 0.02)
+    // Bumper, diffuser and pipes.
+    put(mut q.trim, 0.0, 0.415, 2.03, 1.90, 0.075, 0.12, 0.025)
+    put(mut q.black, 0.0, 0.27, 2.0, 1.40, 0.15, 0.10, 0.02)
+    for i in 0..5 { put(mut q.trim, (i.to_f32() - 2.0) * 0.16, 0.245, 2.02, 0.018, 0.14, 0.17, 0.006) }
+    put(mut q.trim, 0.0, 0.50, 2.085, 0.42, 0.09, 0.012, 0.008)
+    for x in [-0.70f32, -0.56, 0.56, 0.70] {
+        turned(mut q.metal, [p(0.046, -0.12), p(0.046, 0.05), p(0.052, 0.058), p(0.060, 0.05), p(0.060, -0.12)], PIPE, v(x, 0.265, 2.06))
+        turned(mut q.black, [p(0.047, 0.0), p(0.0, 0.0)], PIPE, v(x, 0.265, 2.06))
+    }
+    // Nose: chin, slot lamps and the lids of the sleeping headlamps.
+    put(mut q.trim, 0.0, 0.215, -2.02, 1.62, 0.05, 0.22, 0.015)
+    pair(mut q.white, 0.60, 0.405, -2.115, 0.36, 0.035, 0.05, 0.012)
+    pair(mut q.amber, 0.835, 0.405, -2.07, 0.075, 0.035, 0.08, 0.012)
+    put(mut q.black, 0.0, 0.335, -2.07, 1.30, 0.055, 0.08, 0.012)
+    // Mirrors
+    for side in [-1.0f32, 1.0] {
+        put(mut q.trim, side * 0.90, 0.865, -0.60, 0.16, 0.025, 0.05, 0.01)
+        slab(mut q.paint, v(0.21, 0.125, 0.12), 0.035, bloodshot.Transform3D.at(v(side * 1.02, 0.925, -0.60)).yaw(side * -0.12))
+        slab(mut q.black, v(0.17, 0.09, 0.012), 0.004, bloodshot.Transform3D.at(v(side * 1.018, 0.925, -0.537)).yaw(side * -0.12))
+    }
+}
+/// The wedge: louvres, a wing and three bars of light on each side.
+priv fn wedge() -> Parts {
+    let q = Parts {}
+    running(mut q)
+    put(mut q.black, 0.0, 0.665, 2.015, 1.84, 0.20, 0.03, 0.005)
+    for i in 0..6 { put(mut q.trim, 0.0, 0.593 + i.to_f32() * 0.029, 2.045, 0.50, 0.013, 0.03, 0.004) }
+    for row in 0..3 {
+        // The lamps end on the slant of their recess.
+        let y = 0.612 + row.to_f32() * 0.053
+        let end = 0.852 - (y - 0.665) * 0.75
+        pair(mut q.red, (0.29 + end) / 2.0, y, 2.04, end - 0.29, 0.038, 0.03, 0.01)
+        pair(mut q.hot, (0.29 + end) / 2.0, y, 2.054, end - 0.33, 0.012, 0.008, 0.004)
+    }
+    let slope = std.f32.atan2(0.29, 1.28)
+    for i in 0..8 {
+        let z = 0.70 + i.to_f32() * 0.122
+        let y = 1.165 - (z - 0.50) * 0.2266 + 0.030
+        let wide = 2.0 * (0.805 - (y - 0.80) * 0.90)
+        slab(mut q.trim, v(wide, 0.018, 0.115), 0.006, bloodshot.Transform3D.at(v(0.0, y, z)).pitch(slope * 0.15))
+    }
+    pair(mut q.trim, 0.36, 1.055, 1.22, 0.03, 0.03, 1.02, 0.01)
+    // Wing
+    pair(mut q.trim, 0.60, 0.965, 1.86, 0.055, 0.19, 0.17, 0.012)
+    slab(mut q.paint, v(1.96, 0.05, 0.31), 0.022, bloodshot.Transform3D.at(v(0.0, 1.065, 1.90)).pitch(-0.07))
+    pair(mut q.paint, 0.985, 1.035, 1.90, 0.035, 0.14, 0.33, 0.014)
+    q
+}
+/// The rival coupe: open rear glass, a ducktail and four round lamps.
+priv fn coupe() -> Parts {
+    let q = Parts {}
+    running(mut q)
+    put(mut q.black, 0.0, 0.665, 2.015, 1.84, 0.20, 0.03, 0.005)
+    put(mut q.trim, 0.0, 0.665, 2.035, 0.56, 0.15, 0.02, 0.008)
+    for x in [-0.68f32, -0.465, 0.465, 0.68] {
+        turned(mut q.metal, [p(0.074, 0.0), p(0.084, 0.018), p(0.090, 0.0)], PIPE, v(x, 0.665, 2.04))
+        turned(mut q.red, [p(0.074, 0.0), p(0.074, 0.012), p(0.046, 0.022), p(0.0, 0.024)], PIPE, v(x, 0.665, 2.04))
+        turned(mut q.hot, [p(0.030, 0.0), p(0.030, 0.028), p(0.0, 0.032)], PIPE, v(x, 0.665, 2.04))
+    }
+    slab(mut q.paint, v(1.74, 0.045, 0.26), 0.02, bloodshot.Transform3D.at(v(0.0, 0.945, 2.0)).pitch(0.24))
+    q
+}
+/// A box truck, 2.75 m wide and 3.2 m tall.
+priv fn truck() -> Parts {
+    let q = Parts {}
+    put(mut q.paint, 0.0, 1.98, 0.35, 2.70, 2.42, 4.9, 0.05)
+    put(mut q.metal, 0.0, 3.165, 0.35, 2.74, 0.06, 4.94, 0.02)
+    put(mut q.metal, 0.0, 0.80, 0.35, 2.74, 0.09, 4.94, 0.02)
+    pair(mut q.metal, 1.335, 1.98, 2.80, 0.08, 2.40, 0.06, 0.02)
+    // Doors
+    pair(mut q.trim, 0.655, 1.985, 2.80, 1.23, 2.22, 0.03, 0.02)
+    for x in [-1.02f32, -0.28, 0.28, 1.02] {
+        put(mut q.metal, x, 1.98, 2.84, 0.035, 2.20, 0.035, 0.012)
+        put(mut q.metal, x, 1.40, 2.86, 0.13, 0.05, 0.03, 0.01)
+    }
+    for y in [1.15f32, 1.95, 2.75] { pair(mut q.metal, 1.20, y, 2.83, 0.16, 0.06, 0.03, 0.01) }
+    // Ribs down the sides
+    for i in 0..9 { pair(mut q.metal, 1.355, 1.98, -1.8 + i.to_f32() * 0.54, 0.02, 2.24, 0.05, 0.006) }
+    // Three sunset bands along each side
+    for i in 0..3 {
+        let y = 1.52 + i.to_f32() * 0.17
+        let h = 0.13 - i.to_f32() * 0.03
+        pair(mut q.amber, 1.352, y, 0.35, 0.012, h, 4.7, 0.003)
+    }
+    // Cab and frame
+    put(mut q.paint, 0.0, 1.55, -2.95, 2.45, 1.9, 1.5, 0.16)
+    put(mut q.black, 0.0, 1.95, -3.0, 2.48, 0.62, 1.1, 0.05)
+    put(mut q.black, 0.0, 0.62, -0.3, 1.1, 0.28, 5.8, 0.02)
+    put(mut q.trim, 0.0, 0.64, 2.86, 2.74, 0.20, 0.12, 0.02)
+    for i in 0..9 { let x = (i.to_f32() - 4.0) * 0.17
+        if i % 2 == 0 { put(mut q.red, x, 0.64, 2.925, 0.15, 0.09, 0.01, 0.003) } else { put(mut q.white, x, 0.64, 2.925, 0.15, 0.09, 0.01, 0.003) } }
+    pair(mut q.red, 1.10, 0.64, 2.93, 0.36, 0.12, 0.02, 0.01)
+    pair(mut q.hot, 1.10, 0.64, 2.942, 0.28, 0.035, 0.01, 0.004)
+    for x in [-1.1f32, -0.16, 0.0, 0.16, 1.1] { put(mut q.hot, x, 3.165, 2.83, 0.10, 0.045, 0.03, 0.01) }
+    pair(mut q.black, 1.0, 0.36, 2.52, 0.62, 0.46, 0.02, 0.005)
+    for z in [-2.75f32, 1.35, 2.05] {
+        for x in [-1.10f32, 1.10] { wheel(mut q.tire, mut q.metal, x, z, 0.46, if z < 0.0 { 0.32 } else { 0.50 }) }
+    }
+    q
+}
+
+@derive(Copy)
+priv struct Set {
+    shell: Option<bloodshot.MeshId>, glass: Option<bloodshot.MeshId>, skirt: Option<bloodshot.MeshId>, stripe: Option<bloodshot.MeshId>
+    paint: bloodshot.MeshId, trim: bloodshot.MeshId, black: bloodshot.MeshId, tire: bloodshot.MeshId
+    metal: bloodshot.MeshId, red: bloodshot.MeshId, hot: bloodshot.MeshId, white: bloodshot.MeshId, amber: bloodshot.MeshId
+}
+
+// ---- The shoot -----------------------------------------------------------------------------------
+
+// The camera of scene.blood: 170 units behind the axle, 240 pixels above the road, looking level.
+priv const LENS: f32 = 1337.0
+priv const BACK: f32 = 15.73
+priv const HIGH: f32 = 2.824
+// A frame covers SIDE by SIDE stage pixels. The horizon is ABOVE pixels from its top.
+priv const SIDE: f32 = 600.0
+
+@derive(Copy)
+priv struct Table { sets: [Set; 3], card: bloodshot.MeshId, road: bloodshot.MeshId, look: u32, turn: f32, step: f32, spp: u32 }
+
+priv fn paint(look: u32) -> bloodshot.Material3D {
+    let color = match look {
+        0 => v(0.56, 0.003, 0.012),
+        1 => v(0.86, 0.70, 0.76),
+        2 => v(0.018, 0.020, 0.115),
+        _ => v(0.40, 0.33, 0.42),
+    }
+    bloodshot.Material3D {
+        albedo: color, roughness: if look == 3 { 0.5 } else { 0.30 }, metallic: if look == 3 { 0.12 } else { 0.45 }
+        clearcoat: if look == 3 { 0.2 } else { 1.0 }, coat_roughness: 0.055, matte_group: 1u8
+    }
+}
+
+priv fn shoot(r: Table, mut s: bloodshot.Scene3D, turn: f32, key: u64) {
+    let look = r.look
+    // The rear of the vehicle touches the axle line when it points straight ahead.
+    let long: f32 = if look == 3 { 2.9 } else { 2.1 }
+    let eye = v(0.0, HIGH, BACK + long)
+    s.begin(bloodshot.Camera3D {
+        eye, target: v(0.0, HIGH, 0.0), focus_distance: BACK
+        fov_y_deg: 2.0 * std.f32.atan2(SIDE / 2.0, LENS) / 0.017453293
+    }, bloodshot.Trace3D {
+        spp: r.spp, bounces: 5u32, sample_key: .Some(key), denoise_passes: 2u32
+        environment: v(0.115, 0.026, 0.115), zenith: v(0.012, 0.010, 0.075), exposure: 1.0
+    })
+    let up = v(0.0, 1.0, 0.0)
+    let mid = v(0.0, 0.7, 0.0)
+    // The sun sits low ahead and rims the roof. Two bands of evening sky behind the camera run
+    // along the tail, the barriers throw a little cyan along the sides, and the light under the car
+    // comes back off the road.
+    s.area_light(r.card, v(0.0, 4.2, -11.0), mid, up, 15.0, 3.4, v(1900.0, 330.0, 95.0))
+    s.area_light(r.card, v(0.0, 13.0, 26.0), mid, up, 34.0, 1.5, v(900.0, 120.0, 90.0))
+    s.area_light(r.card, v(0.0, 19.0, 22.0), mid, up, 34.0, 3.0, v(260.0, 40.0, 420.0))
+    if look != 3 { s.area_light(r.card, v(0.0, 0.03, 3.5), mid, up, 2.4, 0.8, v(12.0, 1.0, 17.0)) }
+    s.area_light(r.card, v(0.0, 8.5, 9.0), mid, up, 10.0, 1.6, v(560.0, 260.0, 620.0))
+    for side in [-1.0f32, 1.0] {
+        s.area_light(r.card, v(side * 8.0, 1.7, 1.5), mid, up, 11.0, 0.9, v(150.0, 330.0, 460.0))
+        s.area_light(r.card, v(side * 7.0, 5.0, 4.0), mid, up, 3.0, 4.0, v(420.0, 170.0, 330.0))
+    }
+    s.instance(r.road, bloodshot.Transform3D {}, bloodshot.Material3D {
+        albedo: v(0.035, 0.022, 0.05), roughness: 0.45, camera_visible: false
+    })
+    let pose = bloodshot.Transform3D {}.yaw(turn)
+    let set = r.sets[(if look == 3 { 2u64 } else if look == 1 { 1u64 } else { 0u64 })]
+    let coat = paint(look)
+    let dark = bloodshot.Material3D { albedo: v(0.020, 0.017, 0.028), roughness: 0.34, matte_group: 1u8 }
+    let trim = if look == 3 { bloodshot.Material3D { albedo: v(0.20, 0.13, 0.23), roughness: 0.42, clearcoat: 0.4, coat_roughness: 0.15, matte_group: 1u8 } } else { dark }
+    if set.shell is .Some(m) { s.instance(m, pose, coat) }
+    if set.glass is .Some(m) {
+        s.instance(m, pose, bloodshot.Material3D { albedo: v(0.010, 0.008, 0.020), roughness: 0.12, clearcoat: 1.0, coat_roughness: 0.02, matte_group: 1u8 })
+    }
+    if set.skirt is .Some(m) { s.instance(m, pose, dark) }
+    if look != 0 {
+        if set.stripe is .Some(m) {
+            let gold = if look == 2 { v(0.85, 0.36, 0.05) } else { v(0.60, 0.03, 0.10) }
+            s.instance(m, pose, bloodshot.Material3D { albedo: gold, roughness: 0.35, matte_group: 1u8 })
+        }
+    }
+    s.instance(set.paint, pose, coat)
+    s.instance(set.trim, pose, trim)
+    s.instance(set.black, pose, bloodshot.Material3D { albedo: v(0.008, 0.006, 0.013), roughness: 0.6, matte_group: 1u8 })
+    s.instance(set.tire, pose, bloodshot.Material3D { albedo: v(0.014, 0.011, 0.020), roughness: 0.62, matte_group: 1u8 })
+    s.instance(set.metal, pose, bloodshot.Material3D {
+        albedo: if look == 3 { v(0.62, 0.36, 0.40) } else { v(0.72, 0.62, 0.68) }, metallic: if look == 3 { 0.4 } else { 1.0 }, roughness: 0.26, matte_group: 1u8
+    })
+    s.instance(set.red, pose, bloodshot.Material3D { albedo: v(0.35, 0.004, 0.008), roughness: 0.2, emission: v(1.9, 0.035, 0.07), matte_group: 1u8 })
+    s.instance(set.hot, pose, bloodshot.Material3D { emission: v(5.0, 1.5, 1.2), matte_group: 1u8 })
+    s.instance(set.white, pose, bloodshot.Material3D { albedo: v(0.8, 0.8, 0.8), emission: if look == 3 { v(0.2, 0.18, 0.2) } else { v(3.4, 3.2, 2.6) }, matte_group: 1u8 })
+    let amber = if look == 3 { bloodshot.Material3D { albedo: v(0.85, 0.20, 0.06), roughness: 0.4, emission: v(0.28, 0.055, 0.012), matte_group: 1u8 } }
+                else { bloodshot.Material3D { emission: v(2.6, 0.85, 0.12), matte_group: 1u8 } }
+    s.instance(set.amber, pose, amber)
+}
+
+impl bloodshot.Painter for Table {
+    fn draw(r: Table, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v0: ui.View<bloodshot.PreviewMsg>) {
+        v0.stack("car", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            shoot(r, mut stage.scene3d, (r.turn + r.step * sample.frame.to_f32()) * 0.017453293, sample.frame)
+        }
+    }
+}
+
+priv fn store(mut g: bloodshot.Geometry3D, move q: Parts, shell: [Option<bloodshot.MeshId>; 4]) -> Set {
+    let Parts { paint, trim, black, tire, metal, red, hot, white, amber } = move q
+    Set {
+        shell: shell[0], glass: shell[1], skirt: shell[2], stripe: shell[3]
+        paint: g.add(paint), trim: g.add(trim), black: g.add(black), tire: g.add(tire), metal: g.add(metal)
+        red: g.add(red), hot: g.add(hot), white: g.add(white), amber: g.add(amber)
+    }
+}
+
+priv fn film(mut params: bloodshot.FilmParams) -> bloodshot.Scene<Table> needs { std.tasks.Tasks } fails { bloodshot.Error } {
+    let look = params.float(bloodshot.FloatParam { name: "look", domain: .Look, initial: 0.0, min: 0.0, max: 3.0, help: "0 player, 1 light rival, 2 dark rival, 3 truck" })?
+    let turn = params.float(bloodshot.FloatParam { name: "turn", domain: .Look, initial: 0.0, min: -360.0, max: 360.0, help: "Angle of frame 0 in degrees" })?
+    let step = params.float(bloodshot.FloatParam { name: "step", domain: .Look, initial: 5.0, min: 0.0, max: 90.0, help: "Degrees between frames" })?
+    let spp = params.float(bloodshot.FloatParam { name: "spp", domain: .Look, initial: 48.0, min: 1.0, max: 1024.0, help: "Paths per pixel" })?
+    let fine = params.float(bloodshot.FloatParam { name: "fine", domain: .Look, initial: 8.0, min: 2.0, max: 10.0, help: "Cells of the body mesh per 5 cm" })?
+    let g = bloodshot.Geometry3D {}
+    let shell: [Option<bloodshot.MeshId>; 4] = [.None; 4]
+    for kind in 0..4u8 { shell[kind.to_u64()] = .Some(g.add(mesh(kind, fine.to_u32())?)) }
+    let table = Table {
+        sets: [store(mut g, wedge(), shell), store(mut g, coupe(), shell), store(mut g, truck(), [.None; 4])]
+        card: g.add(bloodshot.Mesh3D.panel()), road: g.add(bloodshot.Mesh3D.slab(v(60.0, 0.02, 60.0), 0.0))
+        look: look.to_u32(), turn: turn.to_f32(), step: step.to_f32(), spp: spp.to_u32()
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Turn")
+    seq.seek(bloodshot.ms(4000))
+    let spec = bloodshot.CanvasSpec.hd1080p60()
+    bloodshot.Scene<Table> {
+        title: "Driftline cars", duration_ns: bloodshot.ms(4000), rig: move table, geometry: move g
+        spec, tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost, std.tasks.PoolTasks } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            let scene = film(mut params)?
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(scene, opts)
+                .None => 0u8
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("Driftline cars: ${e.detail}"); 1u8 }
+        }
+    }
+}

@@ -187,3 +187,51 @@ test "the car rejects a checkpoint from another track and impossible values" {
         input[word + 8] = kept
     }
 }
+
+test "the nose points into the drift, and a spin carries on the way it began" {
+    for slide in 3..1000i32 {
+        assert heading(Car { slide }) > 0 && heading(Car { slide: 0 - slide }) == 0 - heading(Car { slide })
+    }
+    for left in [false, true] {
+        let way: i32 = if left { -1 } else { 1 }
+        // A full turn is the same as none, so the spin starts where the drift ended.
+        let last = heading(Car { slide: way * 1000 }) - way * 3600
+        let first = heading(Car { left, skid: 56 })
+        assert cabinet.abs(first - last) < 10
+        for ticks in 1..56u32 {
+            let now = heading(Car { left, skid: 56 - ticks })
+            assert (now - first) * way >= 0
+            first = now
+        }
+        assert cabinet.abs(first) < 20
+    }
+}
+
+test "a spin remembers its direction in a checkpoint" {
+    for way in [LEFT, RIGHT] {
+        let a = in_bend(300)
+        a.game.slide = if way == LEFT { -999 } else { 999 }
+        roll_on(mut a, way | DRIFT, 2)
+        assert a.game.skid > 0 && a.game.left == (way == LEFT)
+        let .Some(back) = Car.restore(Car.save(a.game)) else { assert false; return }
+        assert back.left == a.game.left && back.skid == a.game.skid && heading(back) == heading(a.game)
+    }
+}
+
+test "traffic points along the road that is drawn" {
+    // The sideways step of a lane over 100 units, with the perspective taken out.
+    for near in [-220i32, 0, 220] {
+        for far in [-180i32, 0, 180] {
+            let v = View { camera: 0, near, far, light: 0 }
+            for k in 0..12 {
+                let gap = k.to_i32() * 100 + 50
+                let a = (v.x(scale(gap), 0) - 480) * 1000 / scale(gap)
+                let b = (v.x(scale(gap + 100), 0) - 480) * 1000 / scale(gap + 100)
+                let drawn = (b - a) * 1080 / 850
+                assert cabinet.abs(v.slope(scale(gap + 50)) - drawn) < 90
+            }
+        }
+    }
+    // A car straight ahead shows its tail. One in the lane on the right shows its left side.
+    assert apparent(0, 480) == 0 && apparent(0, 780) < -100 && apparent(0, 180) > 100
+}

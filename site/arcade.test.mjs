@@ -25,7 +25,7 @@ const { games } = await import(
 const names = ["foxfire", "driftline"]
 for (const name of names) {
   const bytes = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
-  const game = await createGame(bytes)
+  const game = await createGame(bytes, { largeAtlas: true })
   assert(game.canStep)
   let frames = 0,
     peak = 0
@@ -199,7 +199,7 @@ for (const [browser, width, height] of [
     const roads = await p.evaluate(async () => {
       const canvas = Object.assign(document.createElement("canvas"), { width: 960, height: 540 })
       const { createRenderer } = await import("/renderer.mjs")
-      const renderer = createRenderer(canvas)
+      const renderer = createRenderer(canvas, { largeAtlas: true })
       const art = "/art/driftline"
       const urls = { vert: "/art/stage.vert", frag: art + ".frag", atlas: art + ".png", lake: art + ".webp" }
       const lakeImage = Object.assign(new Image(), { src: urls.lake })

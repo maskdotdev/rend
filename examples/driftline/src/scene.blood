@@ -19,10 +19,46 @@ fn View.of(a: cabinet.Round<Car>) -> View {
         light: daylight(a.distance)
     }
 }
-priv fn View.x(v: View, q: i32, at: i32) -> i32 {
+fn View.x(v: View, q: i32, at: i32) -> i32 {
     let s = (1000 - q) * (1000 - q) / 1000
     let s4 = s * s / 1000
     480 + (at - v.camera) * q / 1000 + v.near * s / 1000 + v.far * (s4 * s4 / 1000) / 1000
+}
+
+/// Which way the road runs at q, in thousandths of sideways for each step ahead. This is the slope of
+/// View.x with the perspective taken out. A lane is 85 pixels a meter across and 10.8 units along.
+fn View.slope(v: View, q: i32) -> i32 {
+    let u = std.num.max(1000 - q, 0)
+    let u3 = u * u / 1000 * u / 1000
+    let u7 = u3 * u3 / 1000 * u / 1000
+    let bend = v.near * u / 1000 * (1000 + q) / 1000 + v.far * u7 / 1000 * (1000 + 7 * q) / 1000
+    bend * 747 / 1000
+}
+/// The angle of a slope in thousandths, in tenths of a degree. Within half a degree up to 45.
+fn lean(slope: i32) -> i32 { slope * 573 / (1000 + slope * slope / 1000 * 28 / 100) }
+/// The side of a thing at `x` that the camera sees, when the thing itself points `heading` tenths of
+/// a degree to the right. A car straight ahead shows its tail, one in the next lane some of its door.
+fn apparent(heading: i32, x: i32) -> i32 { heading - lean((x - 480) * 1000 / 1337) }
+
+/// A vehicle on the road, and where its lamps, pipes and rear tires are from this side.
+@derive(Copy)
+struct Parked { turns: [rend.Turn], marks: [[i32; 12]], pose: rend.Pose, x: i32, y: i32, size: i32 }
+const LAMP: u64 = 0
+const PIPE: u64 = 4
+const TIRE: u64 = 8
+
+fn Parked.draw(p: Parked, mut c: rend.Canvas, light: u32, flash: u32 = 0) {
+    c.turned(p.turns, p.pose, p.x, p.y, p.size, light, flash)
+}
+fn Parked.area(p: Parked) -> rend.Area { p.pose.area(p.turns, p.x, p.y, p.size) }
+/// One of a pair. `side` is -1 for the left one on the screen of a car seen from behind.
+fn Parked.mark(p: Parked, part: u64, side: i32) -> (i32, i32) {
+    let k = part + (if (side > 0) != p.pose.mirrored { 2 } else { 0 })
+    let a = p.marks[p.pose.low]
+    let b = p.marks[p.pose.high]
+    let x = p.pose.between(a[k], b[k])
+    let y = p.pose.between(a[k + 1], b[k + 1])
+    (p.x + rend.turn_pixels(if p.pose.mirrored { 0 - x } else { x }, p.size), p.y + rend.turn_pixels(y, p.size))
 }
 
 /// Sunset, dusk, night, neon and the first light. The color multiplies every painted sprite, and
@@ -175,28 +211,32 @@ priv fn traffic_view(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
         let q = scale(r.gap(a.distance))
         let x = v.x(q, r.x(a.distance))
         let y = ground(q)
-        let (w, h, from) = match r.kind {
-            .Light => (q * 192 / 1000, q * 129 / 1000, rend.Rect { x: 0, y: 337, w: 250, h: 168 }),
-            .Dark => (q * 192 / 1000, q * 104 / 1000, rend.Rect { x: 268, y: 337, w: 309, h: 168 }),
-            .Truck => (q * 248 / 1000, q * 278 / 1000, rend.Rect { x: 888, y: 300, w: 134, h: 150 }),
-            .Works => (q * 246 / 1000, q * 103 / 1000, rend.Rect { x: 888, y: 454, w: 134, h: 56 }),
-        }
-        c.ellipse(cabinet.area(x - w / 2, y - h / 8, w + 1, 1 + h / 5), 0x080412d9)
-        c.sprite(cabinet.area(x - w / 2, y - h, w + 1, h + 1), from, v.light)
         if r.kind == Kind.Works {
+            let w = q * 246 / 1000
+            let h = q * 103 / 1000
+            c.ellipse(cabinet.area(x - w / 2, y - h / 8, w + 1, 1 + h / 5), 0x080412d9)
+            c.sprite(cabinet.area(x - w / 2, y - h, w + 1, h + 1), rend.Rect { x: 888, y: 454, w: 134, h: 56 }, v.light)
             if (a.tick / 14 + r.meet) % 2 == 0 {
                 for side in [-1i32, 1] { c.glow(cabinet.disc(x + side * w * 31 / 100, y - h * 86 / 100, 3 + w / 5), 0xffb030e0) }
             }
             continue
         }
-        let high = if r.kind == Kind.Truck { h / 6 } else { h / 3 }
+        // It follows the road, and turns into the lane it moves to. In 40 units of ours it does 16.
+        let across = r.x(a.distance + 20) - r.x(a.distance - std.num.min(a.distance, 20))
+        let turned = apparent(lean(v.slope(q) + across * 8), x)
+        let (turns, marks): ([rend.Turn], [[i32; 12]]) = match r.kind {
+            .Light => (LIGHT_TURNS, LIGHT_MARKS), .Truck => (TRUCK_TURNS, TRUCK_MARKS), _ => (DARK_TURNS, DARK_MARKS),
+        }
+        let car = Parked { turns, marks, pose: rend.Pose.of(turns, turned), x, y, size: q }
+        car.draw(mut c, v.light)
+        let w = q * (if r.kind == Kind.Truck { 234 } else { 188 }) / 1000
         for side in [-1i32, 1] {
-            let lamp = x + side * w * (if r.kind == Kind.Truck { 42 } else { 33 }) / 100
-            c.glow(cabinet.disc(lamp, y - high, w / 6 + 2), 0xff1244b0)
-            c.glow(cabinet.area(lamp - w / 8, y, 1 + w / 4, h + 1), 0xff213843)
+            let (lamp, high) = car.mark(LAMP, side)
+            c.glow(cabinet.disc(lamp, high, w / 6 + 2), 0xff1244b0)
+            c.glow(cabinet.area(lamp - w / 8, y, 1 + w / 4, w * 2 / 3 + 1), 0xff213843)
             if r.signals(a.distance) && side == sign(r.to - r.from) && a.tick / 7 % 2 == 0 {
-                c.solid(cabinet.area(lamp - w / 14, y - high - w / 30, 1 + w / 7, 1 + w / 15), 0xffc233ff)
-                c.glow(cabinet.disc(lamp, y - high, w / 3 + 5), 0xffa51cff)
+                c.solid(cabinet.area(lamp - w / 14, high - w / 30, 1 + w / 7, 1 + w / 15), 0xffc233ff)
+                c.glow(cabinet.disc(lamp, high, w / 3 + 5), 0xffa51cff)
             }
         }
         // The hole in the air behind a car, once the player is near enough to use it.
@@ -213,54 +253,63 @@ priv fn traffic_view(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
     }
 }
 
+/// Where the player's car points, in tenths of a degree to the right of the road.
+fn heading(car: Car) -> i32 {
+    if car.skid == 0 { return car.slide * 48 / 100 + car.vx / 7 }
+    // A spin takes the slide the rest of the way round, fast at first.
+    let left = car.skid.to_i32() * 1000 / 56
+    let rest = 3120 * (left * left / 1000) / 1000
+    if car.left { rest } else { 0 - rest }
+}
+
 priv fn player(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
     let car = a.game
     let tick = a.tick.to_i32()
     let x = v.x(1000, car.x / 16)
-    let y = 490 + rend.orbit(tick * 9, 1).1
-    // The slide, the lean of plain steering and a spin all twist the same painted car.
-    let twist = if car.skid > 0 { rend.orbit(car.skid.to_i32() * 26, 460).1 } else { car.slide * 46 / 100 + car.vx / 3 }
-    c.ellipse(cabinet.area(x - 113, y - 13, 226, 26), 0x0d051adb)
-    c.glow(cabinet.area(x - 130, y - 10, 260, 32), 0xbd24ffbd)
+    let y = 489 + rend.orbit(tick * 9, 1).1
+    let turned = apparent(heading(car), x)
+    let me = Parked { turns: PLAYER_TURNS, marks: PLAYER_MARKS, pose: rend.Pose.of(PLAYER_TURNS, turned), x, y, size: 1120 }
+    let body = me.area()
+    // Lamps and pipes face the camera until the car is side on.
+    let facing = (turned % 3600 + 3600) % 3600
+    let away = facing < 850 || facing > 2750
+    c.glow(cabinet.area(body.x - 26, y - 27, body.w + 52, 42), 0xbd24ffd0)
     let slip = cabinet.abs(car.slide) + if car.skid > 0 { 900 } else { 0 }
     if slip > 60 || a.hurt > 40 {
         for k in 0..22 {
             let age = (tick + 7 * k.to_i32()) % 22
-            let tire = if k % 2 == 0 { x + 82 } else { x - 82 }
+            let (tire, low) = me.mark(TIRE, if k % 2 == 0 { 1 } else { -1 })
             let drift = tire - age * car.vx / 90 + rend.orbit(age * 39 + k.to_i32() * 70, age / 2).1
             let thick = std.num.min(slip / 60 + 4, 17)
-            c.glow(cabinet.disc(drift, y - 2 + age, 7 + age * thick / 9), rend.fade(0xf2d8ffff, (22 - age).to_u32() * thick.to_u32() * 2))
+            c.glow(cabinet.disc(drift, low - 2 + age, 7 + age * thick / 9), rend.fade(0xf2d8ffff, (22 - age).to_u32() * thick.to_u32() * 2))
         }
     }
-    if car.burning {
-        for side in [-1i32, 1] {
-            let pipe = x + side * 52 - twist / 12
-            let long = 46 + rend.orbit(tick * 113 + side * 40, 13).1
-            c.glow(cabinet.area(pipe - 34, y - 34, 68, long + 26), 0x31a6ffff)
-            c.glow(cabinet.area(pipe - 15, y - 22, 30, long), 0xe9fbffff)
-        }
-    }
-    let shown = (500 + std.num.clamp(twist, -499, 499)).to_u32()
     let flash = if a.hurt > 60 { (a.hurt - 60) * 34 } else { 0 }
     // Still shaken after a crash, the car blinks while it cannot be hit.
     let solid = a.hurt == 0 || a.hurt > 60 || a.tick / 4 % 2 == 0
-    c.sprite(cabinet.area(x - 107, y - 117, 214, 117), rend.Rect { x: 0, y: 0, w: 594, h: 326 }, if solid { v.light } else { v.light - 150 }, flash, shown)
+    me.draw(mut c, if solid { v.light } else { v.light - 150 }, flash)
     for side in [-1i32, 1] {
-        let lamp = x + side * 61 - twist / 14
-        c.glow(cabinet.area(lamp - 44, y - 74, 88, 51), 0xff194660)
-        if a.flash > 0 && !car.burning {
-            let size = a.flash.to_i32()
-            c.glow(cabinet.disc(lamp - side * 10, y - 10, 2 * size), 0x4deaffec)
+        let (lamp, high) = me.mark(LAMP, side)
+        if away { c.glow(cabinet.area(lamp - 44, high - 25, 88, 50), 0xff194660) }
+        else { c.glow(cabinet.disc(lamp, high, 46), 0xfff2c4b0) }
+        let (pipe, low) = me.mark(PIPE, side)
+        if car.burning && away {
+            let long = 46 + rend.orbit(tick * 113 + side * 40, 13).1
+            c.glow(cabinet.area(pipe - 34, low - 16, 68, long + 26), 0x31a6ffff)
+            c.glow(cabinet.area(pipe - 15, low - 6, 30, long), 0xe9fbffff)
+        } else if a.flash > 0 && away {
+            c.glow(cabinet.disc(pipe, low, 2 * a.flash.to_i32()), 0x4deaffec)
         }
     }
     if cabinet.abs(car.x) >= (EDGE - 2) * 16 {
         let side = sign(car.x)
+        let rub = if side < 0 { body.x + 8 } else { body.x + body.w - 8 }
         for k in 0..12 {
             let age = (tick * 2 + 5 * k.to_i32()) % 20
             let (dx, dy) = rend.orbit(k.to_i32() * 47 + tick * 13, age * 3)
-            c.solid(cabinet.area(x + side * 104 - side * cabinet.abs(dx), y - 30 - cabinet.abs(dy) / 2 + age, 5, 3), rend.fade(0xffd86eff, (20 - age).to_u32() * 50))
+            c.solid(cabinet.area(rub - side * cabinet.abs(dx), y - 30 - cabinet.abs(dy) / 2 + age, 5, 3), rend.fade(0xffd86eff, (20 - age).to_u32() * 50))
         }
-        c.glow(cabinet.disc(x + side * 104, y - 24, 40), 0xff8a30c0)
+        c.glow(cabinet.disc(rub, y - 24, 40), 0xff8a30c0)
     }
 }
 
@@ -305,10 +354,10 @@ priv fn dials(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
     if g.slide != 0 {
         let hot = cabinet.abs(g.slide) > 700
         let to = g.slide * 90 / 1000
-        c.solid(cabinet.area(x - 92, 362, 184, 6), 0x12081eb0)
-        for side in [-1i32, 1] { c.solid(cabinet.area(x + side * 63 - (if side < 0 { 27 } else { 0 }), 362, 27, 6), 0xff4a4d80) }
-        c.solid(cabinet.area(if to < 0 { x + to } else { x }, 362, cabinet.abs(to) + 1, 6), if hot { 0xff5a4dff } else { 0xffd23cff })
-        c.solid(cabinet.area(x - 1, 359, 2, 12), 0xffffffff)
+        c.solid(cabinet.area(x - 92, 342, 184, 6), 0x12081eb0)
+        for side in [-1i32, 1] { c.solid(cabinet.area(x + side * 63 - (if side < 0 { 27 } else { 0 }), 342, 27, 6), 0xff4a4d80) }
+        c.solid(cabinet.area(if to < 0 { x + to } else { x }, 342, cabinet.abs(to) + 1, 6), if hot { 0xff5a4dff } else { 0xffd23cff })
+        c.solid(cabinet.area(x - 1, 339, 2, 12), 0xffffffff)
     }
 
     if g.age > 0 && g.label != 0 {
@@ -322,7 +371,7 @@ priv fn dials(mut c: rend.Canvas, a: cabinet.Round<Car>, v: View) {
             1 => "CLOSE +", 2 => "RAZOR +", 3 => "SLINGSHOT +", 4 => "BANKED ",
             5 => "CHECKPOINT +", 6 => "SPUN OUT", 7 => "SCRAPE", 8 => "CRASH", 9 => "LINK +", _ => "",
         }
-        let high = if g.label == SAYS_GATE || g.label == SAYS_BANK { 176 } else { 326 - rise / 3 }
+        let high = if g.label == SAYS_GATE || g.label == SAYS_BANK { 176 } else { 306 - rise / 3 }
         let middle = if g.label == SAYS_GATE || g.label == SAYS_BANK { 480 } else { std.num.clamp(x, 170, 790) }
         announce(mut c, words, g.amount, middle, high - pop, 28 + pop, rend.fade(color, std.num.min(g.age * 50, 1000)))
     }

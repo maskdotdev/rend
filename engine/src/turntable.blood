@@ -1,0 +1,63 @@
+namespace rend
+
+// A solid thing painted from many angles, for a game that draws no 3D. Pick a pose for the angle
+// it is seen from and draw it. Between two paintings the nearer one stretches to the size the thing
+// really has there, so a slow turn grows and shrinks smoothly instead of jumping.
+//
+// examples/driftline/art.mjs renders and packs such a set and writes the table.
+
+/// One painting. `at` is the angle in tenths of a degree, 0 to 1800, with the front turned right.
+/// `x` to `h` is its place in the atlas. The rest are its edges in tenths of a stage pixel, measured
+/// from the point where the thing stands, right and down.
+@derive(Copy, Eq)
+pub struct Turn { at: i32, x: u32, y: u32, w: u32, h: u32, left: i32, top: i32, right: i32, bottom: i32 }
+
+/// Between painting `low` and `high`, `part` thousandths of the way. A mirrored pose turns left.
+@derive(Copy, Eq)
+pub struct Pose { low: u64, high: u64, part: i32, mirrored: bool }
+
+/// The pose for an angle in tenths of a degree. Positive turns the front right, and full circles
+/// drop out. `turns` rises from 0. Past its last angle the last painting stays.
+pub fn Pose.of(turns: [Turn], angle: i32) -> Pose {
+    let whole = (angle % 3600 + 3600) % 3600
+    let mirrored = whole > 1800
+    let at = if mirrored { 3600 - whole } else { whole }
+    let high: u64 = 0
+    while high < turns.len() && turns[high].at < at { high += 1 }
+    if high == turns.len() { high = if high > 0 { high - 1 } else { 0 } }
+    let low = if high > 0 && turns[high].at > at { high - 1 } else { high }
+    let part = if low == high { 0 } else { (at - turns[low].at) * 1000 / (turns[high].at - turns[low].at) }
+    Pose { low, high, part, mirrored }
+}
+/// A value that is `a` in the low painting and `b` in the high one.
+pub fn Pose.between(p: Pose, a: i32, b: i32) -> i32 { a + (b - a) * p.part / 1000 }
+/// The painting to draw.
+pub fn Pose.nearest(p: Pose) -> u64 { if p.part < 500 { p.low } else { p.high } }
+
+/// Where a pose lands on the stage, standing at (x, y). `size` is in thousandths. An angle without
+/// a painting gives an empty area.
+pub fn Pose.area(p: Pose, turns: [Turn], x: i32, y: i32, size: i32) -> Area {
+    if p.high >= turns.len() { return Area { x, y, w: 0, h: 0 } }
+    let a = turns[p.low]
+    let b = turns[p.high]
+    let near = p.between(a.left, b.left)
+    let far = p.between(a.right, b.right)
+    let left = x + turn_pixels(if p.mirrored { 0 - far } else { near }, size)
+    let right = x + turn_pixels(if p.mirrored { 0 - near } else { far }, size)
+    let top = y + turn_pixels(p.between(a.top, b.top), size)
+    let bottom = y + turn_pixels(p.between(a.bottom, b.bottom), size)
+    Area { x: left, y: top, w: std.num.max(right - left, 1), h: std.num.max(bottom - top, 1) }
+}
+/// Tenths of a pixel at `size` thousandths, to the nearest pixel. Halves go away from zero.
+pub fn turn_pixels(tenths: i32, size: i32) -> i32 {
+    let v = tenths.to_i64() * size.to_i64()
+    ((if v < 0 { v - 5000 } else { v + 5000 }) / 10000).to_i32()
+}
+
+/// Draws the pose standing at (x, y). The game's fragment shader must mirror a sprite whose
+/// `extra` is 1000, as examples/cabinet/base.frag does.
+pub fn Canvas.turned(mut c: Canvas, turns: [Turn], pose: Pose, x: i32, y: i32, size: i32, color: u32, flash: u32 = 0) {
+    if pose.high >= turns.len() { return }
+    let t = turns[pose.nearest()]
+    c.sprite(pose.area(turns, x, y, size), Rect { x: t.x, y: t.y, w: t.w, h: t.h }, color, flash, if pose.mirrored { 1000 } else { 0 })
+}

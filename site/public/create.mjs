@@ -441,7 +441,7 @@ $("runCartTest").onclick = async () => {
   error("")
   let player
   try {
-    player = await createGame(doc.game.module)
+    player = await createGame(doc.game.module, { largeAtlas: true })
     const results = []
     for (let setting = 0; setting < 5; setting++) {
       const input = new Uint32Array(INPUT_WORDS)

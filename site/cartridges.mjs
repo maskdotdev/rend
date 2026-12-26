@@ -48,8 +48,13 @@ export async function compileArcade(name, files) {
       join(dir, "workspace.blood"),
       'Workspace { members: ["engine", "examples/cabinet", "' + home + '"] }\n',
     )
-    mkdirSync(join(dir, home, "src"), { recursive: true })
+    mkdirSync(join(dir, home), { recursive: true })
     copyFileSync(home + "/package.blood", join(dir, home, "package.blood"))
+    // The rest of the game, such as the table of its painted cars.
+    cpSync(home + "/src", join(dir, home, "src"), {
+      recursive: true,
+      filter: (path) => !path.endsWith("_tests.blood"),
+    })
     writeFileSync(join(dir, home, "src", projects[name].file), files.rules)
     writeFileSync(join(dir, home, "src/scene.blood"), files.scene)
     try {

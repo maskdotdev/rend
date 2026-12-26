@@ -93,13 +93,6 @@ vec3 road(vec2 uv){
 void main(){
     if(vKind==2) { oColor=vec4(road(vLocal)*uMaterial.z,1.); return; }
     if(vKind==1) {
-        vec2 uv=vLocal;
-        if(vRegion.x==0&&vRegion.y==0) {
-            float steer=vEffect.y-.5;
-            uv.x += steer*(.42-uv.y)*.5;
-            uv.y += steer*(uv.x-.5)*.3;
-            if(any(lessThan(uv,vec2(0)))||any(greaterThan(uv,vec2(1)))) discard;
-        }
-        oColor=sampleSprite(uv);
+        oColor=sampleSprite(vLocal);
     } else oColor=shape(vLocal);
 }

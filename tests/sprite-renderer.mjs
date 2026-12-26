@@ -49,6 +49,14 @@ test("every effect and the large atlas still pass by default", () => {
   for (const options of [[], [{}], [{ sprites: false }]]) checkOutput(output(...EFFECTS), ...options);
 });
 
+test("only a browser game that asks gets sprites from a 2048 pixel atlas", () => {
+  const far = SPRITE.with(5, 1024).with(6, 1024).with(7, 1024).with(8, 1024);
+  checkOutput(output(far), { largeAtlas: true });
+  assert.throws(() => checkOutput(output(far)), { message: "draw 0: source 1024, 1024, 1024 x 1024 is outside the atlas" });
+  assert.throws(() => checkOutput(output(far.with(5, 1025)), { largeAtlas: true }), { message: /outside the atlas/ });
+  assert.throws(() => checkOutput(output(far), { ...SPRITE_ONLY, largeAtlas: true }), { message: /outside the atlas/ });
+});
+
 /// A module whose rend_frame always returns `words`, stored at address 0.
 function moduleWith(words) {
   const leb = (value) => value < 128 ? [value] : [(value & 127) | 128, ...leb(value >>> 7)];
@@ -286,4 +294,25 @@ test("the full renderer keeps its lake, material, clock and large atlas", async 
 
   const small = browser({ ...files, atlas: png(512, 256) });
   await assert.rejects(createRenderer(small.canvas, { installed: true }).prepare(manifest), { message: "atlas is 512x256, expected 1024x512" });
+});
+
+test("a larger atlas loads up to 2048 pixels, and only where it is asked for", async () => {
+  const manifest = { ...MANIFEST, ...blobs({ lake: "lake" }), material: [1, 2, 3, 4] };
+  const load = async (options, width, height) => {
+    const page = browser({ vert: "", frag: LARGE, lake: png(16, 16), atlas: png(width, height) });
+    const renderer = createRenderer(page.canvas, { installed: true, ...options });
+    try {
+      (await renderer.prepare(manifest)).commit();
+      renderer.draw(output(SOLID));
+      return page.gl.bound[page.gl.set.uAtlas[0]].size;
+    } finally {
+      renderer.destroy();
+    }
+  };
+  const large = { largeAtlas: true };
+  for (const size of [[1024, 512], [2048, 1024], [2048, 2048]]) assert.deepEqual(await load(large, ...size), size);
+  for (const size of [[512, 256], [1024, 256], [2049, 2048], [2048, 4096]]) {
+    await assert.rejects(load(large, ...size), { message: `atlas is ${size.join("x")}, expected 1024x512` });
+  }
+  await assert.rejects(load({}, 2048, 2048), { message: "atlas is 2048x2048, expected 1024x512" });
 });
