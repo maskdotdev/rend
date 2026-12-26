@@ -22,6 +22,7 @@ node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire
 node tests/pixels/worlds.mjs
+node tests/pixels/check.mjs
 node --test tests/art.mjs tests/pixels/prepared.mjs tests/riftfall/art.mjs
 node tests/pixels/quiver.mjs "$@"
 

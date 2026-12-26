@@ -1,0 +1,65 @@
+namespace lamp
+
+// A tiny pixel game for tests/pixels/check.mjs, which breaks it on purpose. A light sways over the picture and
+// Space has to catch it in the middle, five times in a row. A miss or a minute of waiting loses.
+const WORDS: u64 = 6
+const SEED: u64 = 0
+const TICK: u64 = 1
+const HELD: u64 = 2
+const CAUGHT: u64 = 3
+const RESULT: u64 = 4
+const SPARE: u64 = 5
+
+const SPACE: u32 = 8
+
+pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || profile != 0 { return 0 }
+    s[SPARE] = 0
+    s[SEED] = seed
+    s[TICK] = 0
+    s[HELD] = 0
+    s[CAUGHT] = 0
+    s[RESULT] = 0
+    1
+}
+
+/// How far the light is from the middle.
+fn off(s: [u32]) -> u32 {
+    let sway = (s[TICK] + rend.below(s[SEED], s[CAUGHT], 160)) % 160
+    if sway < 80 { 80 - sway } else { sway - 80 }
+}
+
+pub fn tick(keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 {
+    if s.len() != WORDS || (keys != 0 && keys != SPACE) { return 0 }
+    let pressed = keys == SPACE && s[HELD] == 0
+    s[HELD] = keys
+    if s[RESULT] != 0 { return 1 }
+    s[TICK] += 1
+    if pressed {
+        if off(s) > 8 { s[RESULT] = 2 } else { s[CAUGHT] += 1 }
+        if s[CAUGHT] == 5 { s[RESULT] = 1 }
+    }
+    if s[TICK] == 3600 { s[RESULT] = 2 }
+    1
+}
+
+pub fn agent(s: [u32], policy: u32) -> u32 {
+    let near: u32 = if policy == 0 { 4 } else { 12 }
+    if s[HELD] == 0 && off(s) < near { SPACE } else { 0 }
+}
+
+pub fn start_profile(policy: u32) -> u32 { 0 }
+pub fn outcome(s: [u32]) -> u32 { s[RESULT] }
+
+pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
+    fields[0] = s[CAUGHT]
+    1
+}
+
+pub fn paint(s: [u32], prev: [u32], alpha: u32, mut pixels: [u32]) -> u32 {
+    let back: u32 = 0x141832
+    for i in 0..pixels.len() { pixels[i] = rend.pixels.opaque(back) }
+    let light = rend.pixels.color(if off(s) <= 8 { 0xffd27a } else { 0x806030 })
+    rend.disc(mut pixels, 160, 80 + off(s).to_i32() / 2, 45, 9, 9, light, 255)
+    1
+}

@@ -1,0 +1,173 @@
+// node tests/pixels/check.mjs [PART]
+// Breaks two small games in one way each and expects ./rend check to find that and nothing else. The typed one is the
+// Moth of docs/worlds.md and the other one is lamp/lamp.blood, which draws its own pixels.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
+import { machine } from "../../tools/pixels/machine.mjs"
+import { replay } from "../../tools/pixels/agent.mjs"
+import { check, explain, range } from "../../tools/pixels/check.mjs"
+import { flashes } from "../../tools/pixels/flash.mjs"
+import { pixelProject } from "../../tools/pixels/project.mjs"
+import { forget, moth, tidy, unique } from "./moth.mjs"
+
+const root = fileURLToPath(new URL("../../", import.meta.url))
+process.chdir(root)
+const change = (...edits) => text => edits.reduce((text, [before, after]) => {
+  assert.equal(text.split(before).length, 2, `the game no longer has '${before}'`)
+  return text.replace(before, after)
+}, text)
+
+function lamp(edit = text => text, settings = {}) {
+  mkdirSync(join(root, ".rend/qa"), { recursive: true })
+  const home = mkdtempSync(join(root, ".rend/qa/lamp-")), name = unique("lamp")
+  forget(home, join(root, ".rend/workers", name), join(root, ".rend/pixels", name))
+  mkdirSync(join(home, "src"))
+  writeFileSync(join(home, "package.blood"), `Package { name: "${name}", caps: [], deps: [Dep { name: "rend" }] }\n`)
+  writeFileSync(join(home, "src/lamp.blood"), edit(readFileSync(join(root, "tests/pixels/lamp/lamp.blood"), "utf8")).replace("namespace lamp", "namespace " + name))
+  return { name, home: relative(root, home), renderer: "pixels", ...pixelProject({ id: "org.example.lamp", title: "Lamp", display: "Lamp",
+    description: "Catch the light in the middle with Space.", width: 160, height: 90, words: 6, keys: 8, bindings: { Space: 8 },
+    policies: ["steady", "hasty"], metrics: { caught: "sum" }, ...settings }, "export.json", home) }
+}
+
+/** Every finding must come from this check, and its recordings must replay unless they show a trap. */
+async function expect(project, id, message, { stops = false, count = 1 } = {}) {
+  forget(join(root, ".rend/check", project.name))
+  const report = await check(project), text = explain(report)
+  const broken = report.checks.filter(({ status }) => status === "broken").map(({ id }) => id)
+  assert.deepEqual(broken, id ? [id] : [], text)
+  assert.equal(report.passed, !id)
+  assert.match(text, /does not mean it is good|BROKEN/)
+  for (const { status, tried, unchecked, title } of report.checks) {
+    if (status === "clear") assert.ok(tried.length, `${title} is clear without having tried anything`)
+    if (status === "not checked") assert.ok(unchecked.length, `${title} does not say why it was not checked`)
+  }
+  if (!id) return report
+  const { findings } = report.checks.find(check => check.id === id)
+  assert.equal(findings.length, count, text)
+  assert.match(findings[0].problem, message)
+  assert.ok(findings.every(({ sure, commands }) => sure && commands.length), text)
+  for (const command of findings.flatMap(({ commands }) => commands)) {
+    const file = command.match(/^\.\/rend replay \S+ (\S+)/)?.[1]
+    if (!file) { assert.match(command, /^\.\/rend playtest \S+ --policy \S+/); continue }
+    const world = await machine(project), play = () => replay(world, world.codec.openTape(readFileSync(file)))
+    if (stops) assert.throws(play)
+    else play()
+  }
+  return report
+}
+
+const over = ["if w.outcome != 0 { return }\n", "if w.outcome != 0 { w.passed += 1; return }\n"]
+const parts = {
+  async healthy() {
+    const [typed, pixels] = await Promise.all([expect(moth()), expect(lamp())])
+    const status = ({ checks }) => Object.fromEntries(checks.map(({ id, status }) => [id, status]))
+    assert.equal(status(typed).flash, "not checked")
+    assert.ok(Object.entries(status(typed)).every(([id, status]) => id === "flash" || status === "clear"))
+    assert.ok(Object.values(status(pixels)).every(status => status === "clear"))
+  },
+  async bare() {
+    // Without policies nobody knows who won, but a run can still be repeated, drawn and mashed.
+    const { checks } = await expect(lamp(undefined, { policies: [], metrics: {} }))
+    assert.deepEqual(checks.filter(({ status }) => status === "clear").map(({ id }) => id), ["same", "flash", "trap"])
+  },
+  async ends() {
+    await expect(moth(change(over)), "end", /still changes the world after the run is over\. World\.passed .*It kept changing/)
+    // Lights stop falling until a key was pressed.
+    const waits = change(["        w.tick += 1\n", "        if w.tick == 0 && input.keys == 0 { return }\n        w.tick += 1\n"], ["if policy == 0 { return 0 }", "if policy == 0 { return LEFT }"])
+    await expect(moth(waits), "end", /100 of 100 runs never end when nobody presses anything/)
+    const report = await expect(moth(waits, { waits: "The moth sleeps until you wake it." }))
+    assert.ok(report.checks[0].notes.some(note => note.includes("sleeps until you wake it")))
+    const stuck = await expect(moth(change(["w.outcome = 2\n", "w.passed = 0\n"], ["if w.tick == LONG { w.outcome = 1 }", ""]), { waits: "It never ends." }), "end", /No policy finishes any of/)
+    assert.equal(stuck.checks[1].status, "not checked")
+  },
+  async winnable() {
+    await expect(moth(change(["if w.tick == LONG { w.outcome = 1 }", "if w.tick == LONG { w.outcome = 2 }"])), "win", /Not shown to be winnable/)
+  },
+  async thoughtless() {
+    // Only a moving moth is hit, and one that hardly moves wins too often as well.
+    await expect(moth(change(["if apart(w.lights[i].x, w.x) < REACH {", "if input.keys != 0 && apart(w.lights[i].x, w.x) < REACH {"])), "idle", /Doing nothing wins 100 of 100 runs/, { count: 2 })
+  },
+  async same() {
+    await expect(lamp(change(["    s[SPARE] = 0\n", ""], ["    s[TICK] += 1\n", "    s[TICK] += 1\n    s[SPARE] += 1\n"])), "same", /something of an earlier run is left/)
+    await expect(lamp(change(["    s[SPARE] = 0\n", "    s[SPARE] = if std.os.target() is .Wasm { 1 } else { 0 }\n"])), "same", /differs between the native build/)
+    await expect(moth(change(["w = World { seed }\n", "let old = w.passed; w = World { seed, passed: old }\n"])), "same", /World\.passed depends on what the memory held/)
+  },
+  async odds() {
+    const easier = change(["w = World { seed }\n", "w = World { seed, ease: profile }\n"], ["outcome: u32 = 0,", "outcome: u32 = 0, ease: u32 = 0,"],
+      ["w.lights[i].x, w.x) < REACH {", "w.lights[i].x, w.x) < REACH - 2 * w.ease.to_i32() {"])
+    const tape = { magic: ["MOT1"], extension: "moth", profile: 3 }
+    await expect(moth(easier, { tape }), "odds", /Profile \d changes the odds and export\.json does not say so/)
+    const { checks } = await expect(moth(easier, { tape, odds: { 3: "Each step makes the moth smaller." } }))
+    const { profiles } = checks.find(({ id }) => id === "odds")
+    assert.ok(profiles.some(({ value, wins: [before, after] }) => value === 3 && after > before))
+    // Half a description is not enough.
+    await expect(moth(easier, { tape, odds: { 1: "A little smaller." } }), "odds", /Profile 2 changes the odds/)
+    for (const odds of [{ 4: "Outside" }, { 0: "Nothing" }, { 1: "" }, ["x"]]) assert.throws(() => moth(undefined, { tape, odds }), /odds/)
+  },
+  async flashing() {
+    const strobe = rate => change(["let back: u32 = 0x141832", `let back: u32 = if s[TICK] / ${rate} % 2 == 0 { 0x141832 } else { 0xd0d0d0 }`])
+    await expect(lamp(strobe(6)), "flash", /more than three flashes in a second/)
+    await expect(lamp(strobe(12))) // two and a half a second
+  },
+  async traps() {
+    await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })
+    // Refusing a key that the project allows.
+    await expect(lamp(change(["(keys != 0 && keys != SPACE)", "(keys & ~(SPACE | 1)) != 0 || keys == SPACE | 1"]), { keys: 9, bindings: { Space: 8, KeyA: 1 } }), "trap", /refused its own input/, { stops: true })
+  },
+  meter() {
+    const W = 320, H = 180
+    // `paint` gives the color of a place in a frame. The answer is the first tick that fails.
+    const run = (paint, frames = 180) => {
+      const look = flashes({ width: W, height: H }), picture = new Uint8Array(W * H * 4)
+      for (let tick = 0; tick < frames; tick++) {
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) picture.set(paint(x, y, tick), 4 * (y * W + x))
+        const found = look(picture)
+        if (found) return found
+      }
+    }
+    const black = [0, 0, 0], white = [255, 255, 255], on = (tick, half) => Math.floor(tick / half) % 2
+    assert.equal(run((x, y, t) => on(t, 5) ? white : black)?.kind, "general")
+    assert.equal(run((x, y, t) => on(t, 10) ? white : black), undefined, "three flashes a second are allowed")
+    assert.equal(run((x, y, t) => on(t, 1) ? white : black)?.kind, "general")
+    // A tenth of the luminance is the limit, and only when the darker side is below 0.8.
+    assert.equal(run((x, y, t) => on(t, 5) ? [80, 80, 80] : black), undefined)
+    assert.equal(run((x, y, t) => on(t, 5) ? white : [232, 232, 232]), undefined)
+    // A quarter of a 341 by 256 area is about 46 by 46 pixels here.
+    assert.equal(run((x, y, t) => x < 40 && y < 40 && on(t, 5) ? white : black), undefined)
+    assert.equal(run((x, y, t) => x >= 100 && x < 155 && y >= 60 && y < 115 && on(t, 5) ? white : black)?.kind, "general")
+    // Red counts even when it is hardly brighter.
+    assert.equal(run((x, y, t) => on(t, 5) ? [150, 0, 0] : [60, 60, 60])?.kind, "red")
+    assert.equal(run((x, y, t) => on(t, 5) ? [60, 60, 90] : [60, 60, 60]), undefined)
+    // A bright bar that sweeps past crosses each place once a second.
+    assert.equal(run((x, y, t) => Math.abs(x - t * 5 % W) < 20 ? white : black), undefined)
+  },
+  numbers() {
+    const [low, high] = range(0, 200)
+    assert.ok(low === 0 && high > 0.018 && high < 0.02)
+    assert.ok(range(20, 200)[0] > 0.05 && range(12, 200)[0] < 0.05)
+  },
+  command() {
+    const run = (...args) => {
+      try { return { code: 0, out: execFileSync("./rend", ["check", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) } }
+      catch ({ status, stdout, stderr }) { return { code: status, out: stdout, err: stderr } }
+    }
+    const { code, out } = run("quiver", "--json"), report = JSON.parse(out)
+    assert.equal(code, report.passed ? 0 : 1)
+    assert.ok(report.passed, "Quiver should pass")
+    assert.equal(report.format, 1)
+    assert.ok(!("score" in report) && /does not mean the game is good/.test(report.meaning))
+    for (const args of [[], ["quiver", "--trials", "3"], ["sunskip"], ["quiver", "file"]]) assert.match(run(...args).err ?? "", /^rend: /)
+  },
+}
+
+const [only] = process.argv.slice(2)
+if (only && !parts[only]) throw Error(`Choose ${Object.keys(parts).join(", ")}`)
+try {
+  for (const name of only ? [only] : Object.keys(parts)) {
+    try { await parts[name](); console.log(`ok ${name}`) }
+    catch (error) { console.error(`FAIL ${name}`, error); process.exitCode = 1 }
+  }
+} finally { tidy() }
