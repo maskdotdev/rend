@@ -5,14 +5,14 @@
 // left out of the build, along with everything only it would need.
 //
 // A project with "renderer": "draw" has a typed World that implements rend.play.Game instead. Its session comes
-// from play.blood.in.
+// from play.blood.in. Both kinds end with the clock and the presses in pacing.blood.in.
 import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { tools } from "../lib/tools.mjs"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
-import { checkWorld } from "./world.mjs"
+import { checkWorld, describeWorld } from "./world.mjs"
 
 export { sources }
 
@@ -61,6 +61,12 @@ function required(project) {
     ...(project.history ? ["open_history", "live", "practice"] : [])]
 }
 
+function masks(project) {
+  const mask = key => integer(project.controls ?? {}, key, 0, 0xffffffff)
+  return `rend.pixels.Controls { ${["primary", "secondary", "confirm", "left", "right", "up", "down"]
+    .map(key => `${key}: ${mask(key)}`).join(", ")} }`
+}
+
 function hooks(project, defines) {
   const { art, backdrop, history, controls = {} } = project
   const mask = key => integer(controls, key, 0, 0xffffffff)
@@ -68,8 +74,7 @@ function hooks(project, defines) {
   const words = integer(project, "words", undefined, 1 << 26)
   const width = integer(project, "width", undefined, 16384), height = integer(project, "height", undefined, 16384)
   if (!words || !width || !height) throw Error(`${project.name} needs words, width and height above 0`)
-  const defaults = `rend.pixels.Controls { primary: ${mask("primary")}, secondary: ${mask("secondary")}, ` +
-    `confirm: ${mask("confirm")}, left: ${mask("left")}, right: ${mask("right")}, up: ${mask("up")}, down: ${mask("down")} }`
+  const defaults = masks(project)
   const lines = [
     `fn words() -> u64 { ${words} }`,
     `fn history() -> u64 { ${integer(project, "history", 0, 1 << 26)} }`,
@@ -112,8 +117,9 @@ function hooks(project, defines) {
 /** The session of a game with a typed world. Only the headless tool can ask for an outcome or metrics. */
 function typedSession(project, developer) {
   const { name, width, height, keys, policies, controls } = project
-  const rules = `width: ${width}, height: ${height}, keys: ${keys}, policies: ${policies.length}, blurs: ${controls.blur !== 0}`
-  return template("play").replace(/@(GAME|RULES)@/g, (_, key) => key === "GAME" ? name : rules) + (developer ? `
+  const rules = `width: ${width}, height: ${height}, keys: ${keys}, policies: ${policies.length}, ` +
+    `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, controls: ${masks(project)}`
+  return template("play").replace(/@(GAME|RULES)@/g, (_, key) => key === "GAME" ? name : rules) + template("pacing") + (developer ? `
 @export("rend_outcome")
 pub fn rend_outcome(r: [World]) -> u32 { World.outcome(r[0]) }
 
@@ -122,7 +128,8 @@ pub fn rend_observe(r: [World], mut fields: [u32]) -> u32 { World.observe(r[0], 
 ` : "")
 }
 
-/** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. */
+/** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. A typed game for the web also gets
+ *  world.json, which describes its World, and is only built when every byte of that world is its own. */
 export async function compile(project, dir, target, developer = false) {
   if (target !== "native" && target !== "web") throw Error(`Cannot compile a session for '${target}'`)
   const { name, home } = project, { packages, files } = sources(project)
@@ -163,16 +170,20 @@ export async function compile(project, dir, target, developer = false) {
     let session
     if (typed) session = typedSession(project, developer)
     else {
-      session = template("session").replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines))
+      session = template("session").replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines)) + template("pacing")
       if (developer) session += inspection(project, defines)
     }
     writeFileSync(join(stage, home, "src", generated), session)
 
     mkdirSync(out, { recursive: true })
     if (target === "web") {
-      const module = join(out, "game.wasm"), header = join(out, "game.h"), checked = typed && developer
-      await run("./tools/build-wasm", [entry, module, ...checked ? [header] : []], { cwd: stage, env })
-      if (checked) await checkWorld(project, readFileSync(module), readFileSync(header, "utf8"))
+      const module = join(out, "game.wasm"), header = join(out, "game.h")
+      await run("./tools/build-wasm", [entry, module, ...typed ? [header] : []], { cwd: stage, env })
+      if (typed) {
+        const text = readFileSync(header, "utf8")
+        const size = await checkWorld(project, readFileSync(module), text)
+        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text, size)) + "\n")
+      }
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",
         ...(process.platform === "darwin" ? ["--lto", "thin"] : []), "--rt-prefix", "game",

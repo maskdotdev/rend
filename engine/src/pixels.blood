@@ -19,7 +19,7 @@ pub const MUTED: u32 = 64
 pub const RESTART: u32 = 128 // the demo is over, open it again
 pub const REMATCH: u32 = 256
 pub const DISPOSABLE: u32 = 512 // practice is on screen, at h[o[4]]
-pub const WAIT: u32 = 1024 // practice is frozen
+pub const WAIT: u32 = 1024 // nothing moves, practice is frozen or a typed world waits for a press
 pub const CANCEL: u32 = 2048 // send the blur key when focus is lost
 pub const HOME: u32 = 4096 // Escape is free to leave full screen
 pub const BACKGROUND: u32 = 8192 // the last draw replaced the backdrop
@@ -362,7 +362,9 @@ pub fn route<G: Game>(token: u32, kind: u32, x: u32, y: u32) -> u32 {
 
 /// The key masks in a project's `controls`.
 @derive(Copy)
-pub struct Controls { primary: u32, secondary: u32, confirm: u32, left: u32, right: u32, up: u32, down: u32 }
+pub struct Controls {
+    primary: u32 = 0, secondary: u32 = 0, confirm: u32 = 0, left: u32 = 0, right: u32 = 0, up: u32 = 0, down: u32 = 0
+}
 
 /// Steer on the left half and act on the right, for a game without a `touch` of its own.
 pub fn touch_halves(c: Controls, width: u32, x: u32) -> u32 { if x < width / 2 { STICK } else { c.primary } }

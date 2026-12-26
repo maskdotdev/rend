@@ -47,7 +47,10 @@ impl rend.play.Game for Bare {
     fn keep(from: Self, mut to: Self) { to = from }
 }
 
-const RULES: rend.play.Rules = rend.play.Rules { width: 320, height: 180, keys: 7, policies: 2, blurs: true }
+const RULES: rend.play.Rules = rend.play.Rules {
+    width: 320, height: 180, keys: 7, policies: 2, blurs: true, quiet: NEXT,
+    controls: rend.pixels.Controls { primary: GO, secondary: SINK }
+}
 
 struct Table<W> { r: [W; 1], p: [W; 1], o: [u32; 16] = [0; 16] }
 
@@ -142,4 +145,76 @@ test "a frame has the header and packets that the renderer reads" {
     assert t.open(13) == 1
     assert rend.play.draw<Pond>(RULES, t.r, t.p, 0, mut frame, mut t.o) == 0
     assert has(t.o[0], rend.pixels.DIRTY)
+}
+
+test "a run waits for the first press and gets it" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert t.open(4) == 1
+    let opened = t.r[0]
+    assert has(t.o[0], rend.pixels.WAIT)
+    for keys in [0u32, 0, NEXT, NEXT] { // a quiet key is no press
+        assert t.tick(keys) == 1
+        assert t.r[0] == opened && has(t.o[0], rend.pixels.WAIT)
+        assert !has(t.o[0], rend.pixels.RECORD) && !has(t.o[0], rend.pixels.FAST)
+    }
+    assert t.tick(GO) == 1
+    assert t.r[0].tick == 1 && has(t.o[0], rend.pixels.RECORD) && !has(t.o[0], rend.pixels.WAIT)
+    assert t.o[rend.play.EVENTS] != 0
+    assert t.tick(0) == 1
+    assert t.r[0].tick == 2
+}
+
+test "a resting run goes on with a new press only" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert t.open(4) == 1
+    assert t.tick(GO) == 1
+    rend.play.rest(mut t.o)
+    for _ in 0..5 { assert t.tick(GO) == 1 } // still held
+    assert t.r[0].tick == 1 && has(t.o[0], rend.pixels.WAIT) && t.o[rend.play.EVENTS] == 0
+    assert t.tick(0) == 1
+    assert t.tick(GO) == 1
+    assert t.r[0].tick == 2
+}
+
+test "a run that is over stays as it was and asks for a new one after a moment" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert t.open(4) == 1
+    assert t.tick(SINK) == 1
+    assert t.o[rend.play.OUTCOME] == 2 && has(t.o[0], rend.pixels.RECORD)
+    let ended = t.r[0]
+    for i in 0u32..29 {
+        assert t.tick(if i % 2 == 0 { 0 } else { GO }) == 1
+        assert !has(t.o[0], rend.pixels.RESTART) && !has(t.o[0], rend.pixels.RECORD)
+    }
+    assert t.tick(0) == 1
+    assert !has(t.o[0], rend.pixels.RESTART)
+    assert t.tick(GO) == 1
+    assert has(t.o[0], rend.pixels.RESTART) && t.r[0] == ended
+}
+
+test "a recording and a script never wait" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert rend.play.open<Pond>(RULES, 1, 0, 1, 3, mut t.r, mut t.p, mut t.o) == 1
+    assert !has(t.o[0], rend.pixels.WAIT)
+    for source in [2u32, 3] {
+        assert t.open(1) == 1
+        for keys in [0u32, SINK, 0] {
+            assert rend.play.advance<Pond>(RULES, keys, 0, 0, source, mut t.r, mut t.p, mut t.o) == 1
+            assert has(t.o[0], rend.pixels.RECORD)
+        }
+        assert t.r[0].tick == 3
+    }
+}
+
+priv fn ask(kind: u32, x: u32, y: u32) -> u32 { rend.play.route<Pond>(RULES, 2, kind, x, y) }
+
+test "fingers and controllers reach the keys without any code in the game" {
+    assert ask(0, 5, 5) == 0
+    assert ask(1, 10, 5) == SINK && ask(1, 107, 5) == GO && ask(1, 320, 5) == 0 && ask(1, 5, 180) == 0
+    assert ask(2, 0, 0) == GO && ask(2, 1, 0) == SINK && ask(2, 16, 0) == 0 && ask(2, 0, 2) == 0
+    assert ask(3, 5, 5) == 0
+    let steer = rend.pixels.Controls { primary: 8, left: 1, right: 2 }
+    assert rend.play.touch_sides(steer, 320, 159) == 1 && rend.play.touch_sides(steer, 320, 160) == 2
+    let around = rend.pixels.Controls { up: 4, ..steer }
+    assert rend.play.touch_sides(around, 320, 20) == rend.pixels.STICK && rend.play.touch_sides(around, 320, 200) == 8
 }

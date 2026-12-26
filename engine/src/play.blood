@@ -8,6 +8,10 @@ namespace rend.play
 //
 // Everything that decides how a run continues is in the world. Whether a bot plays, whether the host
 // is paused and any setting the rules never read belong to the host.
+//
+// A run waits for the player. Nothing moves before the first press, after rend_rest and once it is over. The
+// first press goes on and also reaches the game. Ticks spent waiting are not part of the run, so no host
+// records them. Scripts and recordings never wait.
 
 pub const OUTPUT: u64 = rend.pixels.OUTPUT
 /// Words a bot may keep between two ticks. The host clears them when a run opens.
@@ -17,8 +21,15 @@ pub const FRAME: u64 = 12328
 const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
-// o[0] holds the flags and o[1] the keys, as in rend.pixels. These two hold the events of the tick.
-pub const EVENTS: u64 = 3
+// o[0] holds the flags and o[1] the keys, as in rend.pixels.
+pub const OUTCOME: u64 = 2 // 0 while the run goes on, then 1 for a win or 2 for a loss
+pub const EVENTS: u64 = 3 // two words, of the last tick
+// Private to the session
+const RESTING: u64 = 8 // 1 while the run waits for a press
+const SETTLED: u64 = 9 // ticks since the run ended
+
+/// The last press of a run must not also start the next one.
+const SETTLE: u32 = 30
 
 const WHOLE: u32 = 256
 
@@ -47,11 +58,25 @@ pub trait Game {
     fn events(w: Self) -> rend.Events { rend.Events {} }
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
+
+    /// 1 where the picture shows a button for the full screen. `screen` is the id from `describe`.
+    fn pointer(screen: u32, x: u32, y: u32) -> u32 { 0 }
+    /// The keys a finger holds at this place, or rend.pixels.STICK where it steers.
+    fn touch(rules: Rules, screen: u32, x: u32, y: u32) -> u32 {
+        touch_sides(rules.controls, rules.width, x)
+    }
+    /// The keys of a controller's button.
+    fn pad(rules: Rules, screen: u32, button: u32, layout: rend.pixels.Pad) -> u32 {
+        rend.pixels.pad_buttons(rules.controls, button)
+    }
 }
 
-/// The settings of a project that the session needs.
+/// The settings of a project that the session needs. `quiet` keys are no press, such as a moving pointer.
 @derive(Copy)
-pub struct Rules { width: u32, height: u32, keys: u32, policies: u32 = 0, blurs: bool = false }
+pub struct Rules {
+    width: u32, height: u32, keys: u32, policies: u32 = 0, blurs: bool = false, quiet: u32 = 0,
+    controls: rend.pixels.Controls = rend.pixels.Controls {}
+}
 
 /// Without `p` only `source` 3, a script, can advance the run.
 pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access: u32,
@@ -68,8 +93,38 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     if !bare {
         W.keep(r[0], mut p[0])
         show<W>(r[0], p[0], true, 0, 0, mut o)
+        if access != rend.pixels.ACCESS_REPLAY { rest(mut o) }
     }
     1
+}
+
+/// Holds the run until the next press.
+pub fn rest(mut o: [u32]) {
+    if o.len() != OUTPUT || o[rend.pixels.FORM] != rend.pixels.FORM_FULL { return }
+    o[RESTING] = 1
+    o[rend.pixels.FLAGS] = still(o[rend.pixels.FLAGS])
+}
+
+priv fn still(flags: u32) -> u32 {
+    flags & (rend.pixels.DIRTY | rend.pixels.RELEASE | rend.pixels.HOME) | rend.pixels.WAIT
+}
+
+/// Takes a tick of a waiting run. Returns whether the run goes on with these keys.
+priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
+    let press = keys & (0xffffffff ^ (o[rend.pixels.HELD] | quiet)) != 0
+    if over { o[SETTLED] = std.num.min(o[SETTLED] + 1, SETTLE) }
+    if !over && press {
+        o[RESTING] = 0
+        return true
+    }
+    let again = over && press && o[SETTLED] == SETTLE
+    let flags = still(o[rend.pixels.FLAGS]) & (0xffffffff ^ rend.pixels.RELEASE)
+    o[rend.pixels.FLAGS] = if again { flags | rend.pixels.RESTART } else { flags }
+    o[rend.pixels.KEYS] = keys
+    o[rend.pixels.HELD] = keys
+    o[EVENTS] = 0
+    o[EVENTS + 1] = 0
+    false
 }
 
 pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
@@ -85,6 +140,10 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
     } else {
         if o[rend.pixels.FORM] != rend.pixels.FORM_FULL { return 0 }
+        if source == rend.pixels.SOURCE_PLAYER {
+            let over = o[OUTCOME] != 0
+            if (over || o[RESTING] != 0) && !wake(rules.quiet, keys, over, mut o) { return 1 }
+        }
         W.keep(r[0], mut p[0])
         W.step(mut r[0], input)
         let flags = o[rend.pixels.FLAGS] & rend.pixels.DIRTY | rend.pixels.RECORD
@@ -96,6 +155,7 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     let events = W.events(r[0]).words()
     o[EVENTS] = events[0]
     o[EVENTS + 1] = events[1]
+    o[OUTCOME] = W.outcome(r[0])
     1
 }
 
@@ -126,4 +186,26 @@ pub fn draw<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut frame: [u32],
     frame[37] = rules.height
     o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
     1
+}
+
+/// The picture as buttons, for a game without a `touch` of its own. The sides steer when the game only
+/// goes left and right. Without any direction the left third is the secondary button.
+pub fn touch_sides(c: rend.pixels.Controls, width: u32, x: u32) -> u32 {
+    if (c.up | c.down) != 0 { return rend.pixels.touch_halves(c, width, x) }
+    if (c.left | c.right) != 0 { return if x < width / 2 { c.left } else { c.right } }
+    if c.secondary != 0 && x < width / 3 { c.secondary } else { c.primary }
+}
+
+/// Answers for the picture the player was looking at, whose token the host kept. See rend.pixels.route.
+pub fn route<W: Game>(rules: Rules, token: u32, kind: u32, x: u32, y: u32) -> u32 {
+    let screen = token >> 1
+    if kind == 2 {
+        return if x < 16 && y <= 1 { W.pad(rules, screen, x, if y == 1 { .MacHid } else { .Standard }) } else { 0 }
+    }
+    if x >= rules.width || y >= rules.height { return 0 }
+    match kind {
+        0 => W.pointer(screen, x, y),
+        1 => W.touch(rules, screen, x, y),
+        _ => 0,
+    }
 }

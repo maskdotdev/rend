@@ -1,7 +1,10 @@
 // Checks that every byte of a typed world belongs to the game. Hosts hash, copy and compare worlds as plain
 // memory, so a byte nobody writes would make two equal runs look different.
+import { createHash } from "node:crypto"
+
 const ONE = 1, OUTPUT_WORDS = 16, SCRIPTED = 3
 export const NOTES = 32 // words a bot may keep, the same as rend.play.NOTES
+export const FRAME = 12328 // words of one drawn frame, rend.play.FRAME
 
 /** Reads the structs in a header the compiler wrote. A type it does not know gets no layout. */
 export function layouts(header) {
@@ -48,6 +51,20 @@ export function locate(type, byte) {
   }
 }
 
+/**
+ * What a host may know about a World without running it. `words` is its size and `fields` the word and type of
+ * each number at its top level. `layout` changes with the name, type or place of any field. A session must never
+ * move into a world with another layout, even one of the same size.
+ */
+export function describeWorld(name, header, size) {
+  const types = header.slice(header.indexOf('extern "C"'), header.search(/^extern \w+ rend_/m)).replaceAll(name + "_", "")
+  const body = types.match(new RegExp(`^typedef struct \\w+ \\{\\n([^}]*)\\} World;$`, "m"))?.[1] ?? ""
+  const simple = new Map([...body.matchAll(/^ +(u?int32_t|float) (\w+);$/gm)].map(([, type, field]) => [field, type]))
+  const fields = (layouts(header).get(name + "_World")?.fields ?? []).filter(({ name }) => simple.has(name))
+  return { words: size / 4, layout: createHash("sha256").update(types).digest("hex").slice(0, 16),
+    fields: Object.fromEntries(fields.map(({ name, at }) => [name, [at / 4, simple.get(name)]])) }
+}
+
 // Blood refuses a bool that is not 0 or 1 and an enum without that value, so dirty memory needs a legal one.
 function dirty(bytes, type, at = 0) {
   if (!type?.fields) {
@@ -62,7 +79,8 @@ function dirty(bytes, type, at = 0) {
 
 /**
  * Plays the same runs in memory filled with zeros and again in memory where every byte is 1, and compares every byte
- * after each tick. Throws a sentence that names the field. `header` is the one written with the module.
+ * after each tick. Throws a sentence that names the field. `header` is the one written with the module. Returns
+ * the size of the world in bytes.
  */
 export async function checkWorld(project, bytes, header) {
   const { name, keys, policies } = project, type = layouts(header).get(name + "_World")
@@ -87,7 +105,10 @@ export async function checkWorld(project, bytes, header) {
   const view = (at, count) => new Uint8Array(game.memory.buffer, at, count)
   function call(side, when, name, ...args) {
     try { return game[name](...args) >>> 0 }
-    catch { fail(`${when} trapped in memory full of ${side.fill}. A trap in ones alone means that reset reads a field before it assigns it.`) }
+    catch {
+      fail(`${when} trapped in memory full of ${side.fill}.` +
+        (side.fill === "ones" ? " It worked in zeros, so reset reads a field before it assigns it." : ""))
+    }
   }
   const session = ({ run, output }) => [run, ONE, run, 0, output, OUTPUT_WORDS]
   function same(when, hint) {
@@ -120,4 +141,5 @@ export async function checkWorld(project, bytes, header) {
       same(`before tick ${tick}`, "A step may only store values it worked out from the world and the input.")
     }
   }
+  return size
 }
