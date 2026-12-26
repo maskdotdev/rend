@@ -61,7 +61,7 @@ On invented raters, one who strongly follows a prediction confirmed it in all of
 
 - **A pass describes one person.** A failure means these measurements did not work here, not that none could.
 - The bots read the world, not the picture. Only the simple player of new lessons looks at a coarse picture. If ratings differ between variants that change nothing but the picture, the other metrics cannot explain it.
-- The simple player of the second prediction is weak. In two of the five original games it hardly learned the right answers, so a low value there may mean that it saw no lesson, not that there was none. The results list how well it did as `learned`.
+- The simple player of the second prediction is weak. In three of the five original games it hardly learned the right answers, or did worse than a random key, so its value there is mostly noise. Pairs whose rules are the same and whose pictures differ came out up to 0.16 apart. The results list how well it did as `learned`. We saw this after fixing the definition and left it alone, so a failure of this prediction says little about the idea.
 - The progress number for each game was chosen by hand. A run stops at two minutes, which cuts off many Riftfall runs.
 - The newcomer, regular and expert were never compared with real players. Do not quote their win rates.
 - Do not change a definition after seeing ratings. That would need new ratings.
