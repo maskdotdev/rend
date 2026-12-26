@@ -64,7 +64,7 @@ An automatic fun score does not work. We gave one generic search bot, which knew
 
 The dull game passes, Quiver fails, and the test that deletes a mechanic would have flagged Riftfall. This was a small probe with 2 to 10 seeds per game and a progress score chosen by hand. In Riftfall the bot appears to have picked the Breach challenge, so its result says little about the main run. It is enough to rule out trusting a number. The gate has three layers.
 
-1. **Broken. The machine decides.** Crashes, unwinnable seeds, dead ends, missed frame budgets and differing results between native and Wasm. [`./rend check`](pixels.md#check-that-it-is-not-broken) does this, except for frame budgets.
+1. **Broken. The machine decides.** Crashes, unwinnable seeds, dead ends, missed frame budgets and differing results between native and Wasm. [`./rend check`](pixels.md#check-that-it-is-not-broken) does this, except for frame budgets. It names seeds that nobody won and leaves the verdict to you.
 2. **Flat. The machine reports.** Skill curves, dominant inputs, unused mechanics, and how differently seeds play. These start a conversation. They never add up to a score.
 3. **Dull. People decide.** The engine picks five telling moments, such as the nearest miss and the first death. A person plays them and records a verdict. Later, sessions recorded with consent show where players quit, and a short question asks why.
 

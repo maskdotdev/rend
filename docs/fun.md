@@ -66,7 +66,7 @@ The first table exists. The others are planned, and the [plan](frontier.md) trac
 | Native and Wasm versions differ, or a second run does | Compare world hashes |
 | **The odds secretly change** | Play the same seeds under other profiles, the only way a typed world learns about the past. `export.json` must describe what changes a result |
 | Flashing beyond the safety limit | Measure rendered frames. Typed worlds have no headless picture yet, so theirs are not checked |
-| The game stops working | Long random play, every key combination and the pointer in every corner |
+| The game stops working | Long random play, as many key combinations as fit and the pointer in every corner |
 
 ### Flat or unfair. Rend reports it with a replay.
 
