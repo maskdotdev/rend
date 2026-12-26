@@ -11,20 +11,19 @@ const SCREEN = 1024, COLUMNS = 64, SECOND = 60, CHANGES = 7 // three flashes are
 const TOGETHER = 3 // ticks within which cells change at once
 const linear = Float32Array.from({ length: 256 }, (_, i) => i / 255 <= 0.04045 ? i / 255 / 12.92 : ((i / 255 + 0.055) / 1.055) ** 2.4)
 
-/** Returns a function that takes the next frame as RGBA bytes. It answers with the first flashing it finds. */
+/** Returns a function that takes the next frame as RGBA bytes. It answers with the first flashing it finds. It never reads
+ *  a pixel outside the columns and rows in its `spots`, { xs, ys }, so a host need not draw the others. */
 export function flashes({ width, height }) {
   const columns = Math.min(COLUMNS, width), size = SCREEN / columns // of a cell on that screen
   const rows = Math.max(1, Math.min(height, Math.round(columns * height / width)))
   const cells = columns * rows, across = Math.min(columns, Math.round(341 / size)), down = Math.min(rows, Math.round(256 / size))
   const enough = 341 * 256 / 4 / (size * SCREEN * height / width / rows) // cells
-  const samples = Array.from({ length: cells }, (_, cell) => {
-    const spots = (index, of, count) => {
-      const from = Math.floor(index * of / count), to = Math.max(from + 1, Math.floor((index + 1) * of / count))
-      return [...new Set([1, 3, 5].map(part => from + Math.floor((to - from) * part / 6)))]
-    }
-    const xs = spots(cell % columns, width, columns), ys = spots(Math.floor(cell / columns), height, rows)
-    return ys.flatMap(y => xs.map(x => 4 * (y * width + x)))
+  const places = (count, of) => Array.from({ length: count }, (_, index) => {
+    const from = Math.floor(index * of / count), to = Math.max(from + 1, Math.floor((index + 1) * of / count))
+    return [...new Set([1, 3, 5].map(part => from + Math.floor((to - from) * part / 6)))]
   })
+  const xs = places(columns, width), ys = places(rows, height)
+  const samples = Array.from({ length: cells }, (_, cell) => ys[Math.floor(cell / columns)].flatMap(y => xs[cell % columns].map(x => 4 * (y * width + x))))
   // Each cell remembers the ticks of its last changes, the oldest at `next`.
   const [general, red] = ["general", "red"].map(name => ({
     name, state: new Uint8Array(cells), when: new Int32Array(cells * CHANGES).fill(-SECOND), next: new Uint8Array(cells),
@@ -93,7 +92,7 @@ export function flashes({ width, height }) {
     }
   }
 
-  return bytes => {
+  function judge(bytes) {
     tick++
     for (let cell = 0; cell < cells; cell++) {
       let r = 0, g = 0, b = 0
@@ -103,4 +102,5 @@ export function flashes({ width, height }) {
     }
     return gather(general, 1) ?? gather(general, 0) ?? gather(red, 1) ?? gather(red, 0)
   }
+  return Object.assign(judge, { spots: { xs: xs.flat(), ys: ys.flat() } })
 }

@@ -8,7 +8,10 @@ import { availableParallelism } from "node:os"
 import { dirname, join, relative } from "node:path"
 import { Worker } from "node:worker_threads"
 import { artwork, root, wasm } from "./build.mjs"
+import { packetPainter } from "./camera.mjs"
+import { flashes } from "./flash.mjs"
 import { pace, policyNumber, STRIDE } from "./press.mjs"
+import { spread } from "./sheet.mjs"
 import { playTrials, trials } from "./worker.mjs"
 import { layouts, locate } from "./world.mjs"
 
@@ -51,12 +54,12 @@ const count = ({ rows }) => {
 }
 
 /** Threads that each keep one Wasm machine. A job goes to the one with the least left to play. */
-function crew(project, visual) {
+function crew(project, visual, judged) {
   const lanes = Array.from({ length: Math.min(4, availableParallelism()) }, () => ({ left: 0, last: Promise.resolve() }))
   return {
     run(job) {
       const lane = lanes.reduce((a, b) => b.left < a.left ? b : a)
-      lane.worker ??= new Worker(new URL("probe.mjs", import.meta.url), { workerData: { project, visual } })
+      lane.worker ??= new Worker(new URL("probe.mjs", import.meta.url), { workerData: { project, visual, judged } })
       lane.left += job.limit
       const result = lane.last.then(() => new Promise((done, failed) => {
         lane.worker.once("message", done).once("error", failed).postMessage(job)
@@ -106,10 +109,15 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     for (const check of Object.values(checks)) if (check !== same) check.unchecked.push("The game does not build until its world is fixed.")
     return finish()
   }
-  let visual = true
+  let visual = true, judged = true
   await artwork(project).catch(error => {
-    visual = false
+    visual = judged = false
     flash.unchecked.push(`Its art could not be made, so nothing was drawn. ${error.message.split("\n")[0]}`)
+  })
+  // A game still returns its packets when nothing here can turn them into pixels.
+  if (visual && project.presentation) await packetPainter(project, { xs: [0], ys: [0] }).catch(error => {
+    judged = false
+    flash.unchecked.push(`Its picture could not be drawn. ${error.message.split("\n")[0]}`)
   })
 
   mkdirSync(join(root, folder), { recursive: true })
@@ -119,7 +127,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     return file
   }
   const replay = file => `./rend replay ${name} ${file}`
-  const threads = crew(project, visual), jobs = [], played = []
+  const threads = crew(project, visual, judged), jobs = [], played = []
   const refused = new Set()
   let ticks = 0, frames = 0, compared = 0
 
@@ -182,7 +190,8 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     if (result.flash) {
       const { kind, from, to, share, x, y, bytes } = result.flash
       once(kind, flash, `${who} flashes too fast. From input ${from} to ${to}, ${percent(share)} of the area around ${x}, ${y} made more than three ${kind === "red" ? "red flashes" : "flashes"} in a second. A quarter is allowed.`,
-        "certain by the WCAG 2.3.1 limits, on a screen 1024 pixels wide", `${replay(keep("flash-" + what, bytes))} --at ${from}`)
+        "certain by the WCAG 2.3.1 limits, on a screen 1024 pixels wide",
+        `${replay(keep("flash-" + what, bytes))} --at ${spread(to - from, 12).map(tick => from + tick)} --sheet FILE.png`)
     }
     if (result.error) {
       once("stopped", trap, `The Wasm module stopped at input ${result.tick}, playing${draw ? " or drawing" : ""} ${who}. ${result.error}.`, "certain", ...bytes ? [replay(keep("stopped-" + what, bytes))] : [])
@@ -228,11 +237,11 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     if (end.frozen) end.tried.push(`${plural(end.frozen, "finished run")} stayed as they were for 60 more ticks.`)
     delete end.frozen
   } else end.unchecked.push("Steps after the end were not judged, since a game of this kind restarts inside its own world.")
-  if (visual) {
-    if (project.presentation) flash.unchecked.push("Only a GPU turns draw commands into a picture, so none was judged. Watch it with --target web.")
-    else if (frames) flash.tried.push(`${plural(frames, "frame")} drawn, up to ${span} in a row from different parts of a run, judged against WCAG 2.3.1.`)
-    else flash.unchecked.push("No run could be drawn.")
-  }
+  if (judged && frames) {
+    flash.tried.push(`${plural(frames, "frame")} drawn, up to ${span} in a row from different parts of a run, judged against WCAG 2.3.1.`)
+    const { xs, ys } = flashes(project).spots
+    if (project.presentation) flash.tried.push(`Its shaders ran without a browser on the ${(xs.length * ys.length).toLocaleString("en")} pixels of ${project.width} x ${project.height} that the measurement reads. Each has the color it has in the whole picture.`)
+  } else if (judged) flash.unchecked.push("No run could be drawn.")
   if (compared) same.tried.push(policies.length
     ? `${plural(compared, "run")} ended in the same world in the native build, in Wasm and when replayed in used memory.`
     : `${plural(compared, "run")} ended in the same world when replayed in used memory.`)

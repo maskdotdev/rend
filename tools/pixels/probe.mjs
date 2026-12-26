@@ -2,20 +2,23 @@
 // in the memory it left behind and, on request, drawn. Everything it finds comes with the recording that shows it.
 import { parentPort, workerData } from "node:worker_threads"
 import { replay } from "./agent.mjs"
+import { camera } from "./camera.mjs"
 import { flashes } from "./flash.mjs"
 import { machine } from "./machine.mjs"
 import { ownPolicy, policyNumber, press } from "./press.mjs"
 
-const { project, visual } = workerData, { typed } = project
+const { project, visual, judged } = workerData, { typed } = project
 const AFTER = 60 // ticks played once a run is over
-let world
+let world, shown // the machine and a function that draws what it holds
 
 // `draw` is the first input to draw after and how many frames to draw from there.
 async function play({ policy, seed, profile, limit, draw }) {
   world ??= await machine(project, visual)
+  // Only what the meter reads is drawn, each pixel as in the whole picture.
+  if (draw && judged) shown ??= await camera(project, world, flashes(project).spots)
   const number = policyNumber(project.policies, policy), own = ownPolicy(number)
   const start = profile ?? (own < 0 ? 0 : world.startProfile(own))
-  const tape = new world.codec.Tape(seed, start), look = draw && !project.presentation && flashes(project)
+  const tape = new world.codec.Tape(seed, start), look = draw && judged && flashes(project)
   const save = () => tape.encode(world.s)
   let frames = 0, flash
   const step = input => {
@@ -23,7 +26,7 @@ async function play({ policy, seed, profile, limit, draw }) {
     tape.append(...input)
     world.tick(...input)
     if (!draw || tape.length <= draw.from || frames === draw.count) return
-    const found = look ? look(world.draw()) : world.draw() && undefined
+    const found = look ? look(shown()) : world.draw() && undefined
     frames++
     if (found && !flash) flash = { ...found, from: found.from + draw.from, to: found.to + draw.from, bytes: save() }
   }
@@ -37,8 +40,8 @@ async function play({ policy, seed, profile, limit, draw }) {
     const outcome = world.outcome(), inputs = tape.length, bytes = inputs ? save() : undefined
     const result = { outcome: outcome === "running" ? "unfinished" : outcome, inputs, metrics: world.observe(), hash: world.codec.worldHash(world.s), bytes }
     if (!bytes) return result
-    // The last blow is often the brightest moment.
-    if (look && outcome !== "running") for (let i = 0; i < AFTER; i++) step([0, 0, 0])
+    // The last blow is often the brightest moment. A typed world is drawn after its end further down.
+    if (look && !typed && outcome !== "running") for (let i = 0; i < AFTER; i++) step([0, 0, 0])
     let differs
     try { replay(world, world.codec.openTape(bytes)) } catch (error) { if (error instanceof WebAssembly.RuntimeError) throw error; differs = true }
     if (typed && outcome !== "running" && !differs) {
@@ -56,7 +59,7 @@ async function play({ policy, seed, profile, limit, draw }) {
     return { ...result, frames, flash, differs }
   } catch (error) {
     const failed = { error: error.message, tick: tape.length - 1, frames, flash, bytes: tape.length ? save() : undefined }
-    world = undefined // a trapped module cannot be trusted with another run
+    world = shown = undefined // a trapped module cannot be trusted with another run
     return failed
   }
 }

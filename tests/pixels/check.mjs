@@ -64,9 +64,8 @@ const parts = {
   async healthy() {
     const [typed, pixels] = await Promise.all([expect(moth()), expect(lamp())])
     const status = ({ checks }) => Object.fromEntries(checks.map(({ id, status }) => [id, status]))
-    assert.equal(status(typed).flash, "not checked")
-    assert.ok(Object.entries(status(typed)).every(([id, status]) => id === "flash" || status === "clear"))
-    assert.ok(Object.values(status(pixels)).every(status => status === "clear"))
+    for (const report of [typed, pixels]) assert.ok(Object.values(status(report)).every(status => status === "clear"))
+    assert.match(typed.checks.find(({ id }) => id === "flash").tried.join(" "), /frames drawn.* Its shaders ran without a browser on the 20,736 pixels of 320 x 180/)
   },
   async bare() {
     // Without policies nobody knows who won, but a run can still be repeated, drawn and mashed.
@@ -112,6 +111,27 @@ const parts = {
     await expect(lamp(strobe(6)), "flash", /more than three flashes in a second/)
     await expect(lamp(strobe(12))) // two and a half a second
   },
+  async packets() {
+    // The same for a game whose packets need a picture first.
+    const blink = rate => change(["h: 180 }, 0x141832ff)", `h: 180 }, if w.tick / ${rate} % 2 == 0 { 0x141832ff } else { 0xd0d0d0ff })`])
+    const report = await expect(moth(blink(6)), "flash", /more than three flashes in a second/)
+    assert.match(report.checks.find(({ id }) => id === "flash").findings[0].commands[0], /--at \d+(,\d+){11} --sheet FILE\.png$/)
+    await expect(moth(blink(12)))
+  },
+  async material() {
+    const own = text => {
+      const project = moth(undefined, { presentation: { fragment: ["@engine/shaders/draw.frag", "own.frag"] } })
+      writeFileSync(join(root, project.home, "own.frag"), text)
+      return project
+    }
+    const pulse = rate => `void main() {\n    oColor = vec4(vec3(step(0.5, fract(uTime * ${rate}))), 1.0);\n}\n`
+    await expect(own(pulse("5.0")), "flash", /more than three flashes in a second/)
+    await expect(own(pulse("2.5")))
+    // What cannot be drawn is not called clear, and the rest is still checked.
+    const refused = await expect(own("void main() {\n    switch (vKind) { default: oColor = vColor; }\n}\n"))
+    assert.deepEqual(refused.checks.filter(({ status }) => status !== "clear").map(({ id }) => id), ["flash"])
+    assert.match(refused.checks.find(({ id }) => id === "flash").unchecked.join(" "), /own\.frag:2: Rend cannot draw switch/)
+  },
   async traps() {
     await expect(moth(change(["        w.tick += 1\n", "        w.tick += 1\n        if input.x == 319 && input.y == 179 { w.passed = w.passed - 100000 }\n"])), "trap", /trapped at seed/, { stops: true })
     // Refusing a key that the project allows.
@@ -141,6 +161,11 @@ const parts = {
     // Red counts even when it is hardly brighter.
     assert.equal(run((x, y, t) => on(t, 5) ? [150, 0, 0] : [60, 60, 60])?.kind, "red")
     assert.equal(run((x, y, t) => on(t, 5) ? [60, 60, 90] : [60, 60, 60]), undefined)
+    // It says where it looks, and nothing else matters. So a host may leave the other pixels out.
+    const { xs, ys } = flashes({ width: W, height: H }).spots, read = (x, y) => xs.includes(x) && ys.includes(y)
+    assert.ok(new Set(xs).size < W && new Set(ys).size < H)
+    assert.equal(run((x, y, t) => !read(x, y) && on(t, 5) ? white : black), undefined)
+    assert.deepEqual(run((x, y, t) => read(x, y) && on(t, 5) ? white : black), run((x, y, t) => on(t, 5) ? white : black))
     // A bright bar that sweeps past crosses each place once a second.
     assert.equal(run((x, y, t) => Math.abs(x - t * 5 % W) < 20 ? white : black), undefined)
   },
