@@ -107,8 +107,9 @@ export const manifest = ({ name, deps, staged }, extra = staged ? `, ffi: Ffi { 
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
- *  keeps its test files and its own manifest, which declares what they may use. */
-export function sources({ name, home }, tests = false) {
+ *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
+ *  of some files, by path. */
+export function sources({ name, home, edits }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home)]])
   for (const { home, deps } of packages.values()) {
@@ -122,7 +123,7 @@ export function sources({ name, home }, tests = false) {
   for (const found of packages.values()) {
     const own = tests && found.home === home, settings = join(found.home, "package.blood")
     files.set(settings, own ? read(settings) : manifest(found))
-    for (const [path, text] of bloodFiles(found.home, own)) files.set(path, text)
+    for (const [path, text] of bloodFiles(found.home, own)) files.set(path, edits?.get(path) ?? text)
   }
   return { packages: [...packages.values()], files }
 }

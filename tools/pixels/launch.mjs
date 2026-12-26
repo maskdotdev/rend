@@ -9,7 +9,8 @@ import { native, out, web } from "./build.mjs"
 const mac = process.platform === "darwin"
 export const defaultTarget = mac && process.arch === "arm64" ? "macos" : "web"
 
-// A browser may tie the save to the page's address, so ordinary play keeps one as the source changes.
+// A browser may tie the save to the page's address, so ordinary play keeps one as the source changes. A game with a
+// patch that nobody applied gets its own.
 function settle(project, page) {
   const stable = join(out(project), basename(page)), staged = `${stable}.${randomUUID()}`
   try {
@@ -30,7 +31,7 @@ export async function launch(project, target, { seed, demo = false, replay } = {
   if (target !== "web") opened.macos = await native(project)
   if (target !== "macos") {
     const page = await web(project, { demo, tape: replay?.bytes, rematch: replay?.rematch })
-    const url = pathToFileURL(demo || replay || seed !== undefined ? page : settle(project, page))
+    const url = pathToFileURL(demo || replay || project.edits || seed !== undefined ? page : settle(project, page))
     if (seed !== undefined) url.searchParams.set("seed", String(seed))
     opened.web = url.href
   }

@@ -62,7 +62,7 @@ export function readWorker(project) {
       if (unknown !== undefined) fail(`text.${kind} has no column '${unknown}'`)
     }
   }
-  return { name, home, typed, words, keys: project.keys ?? 0, width: project.width ?? 1, height: project.height ?? 1, policies, fields, observations, maxTicks, text }
+  return { name, home, edits: project.edits, typed, words, keys: project.keys ?? 0, width: project.width ?? 1, height: project.height ?? 1, policies, fields, observations, maxTicks, text }
 }
 
 const quote = names => names.map(name => JSON.stringify(name)).join(", ")
@@ -199,13 +199,14 @@ function earlier({ name }, rules) {
  * Aborting the signal ends the worker. Any refused or trapped campaign rejects
  * with the lowest seed that reproduces it. The result names its rules. Pass that name
  * back as rules to play the same worker again after an edit. A policy can also be a player from press.mjs. A profile
- * replaces the one the policy would start with. The error of a failed run has its seed.
+ * replaces the one the policy would start with. `built` names another executable of this game. The error of a failed
+ * run has its seed.
  */
 export async function playTrials(project, { seed = 1, count = 1, policy = project.policies[0], ticks,
-  jobs = Math.min(count, 8, availableParallelism()), rows = false, rules, signal, profile } = {}) {
+  jobs = Math.min(count, 8, availableParallelism()), rows = false, rules, signal, profile, built } = {}) {
   const number = policyNumber(project.policies, policy)
   if (number < 0) throw Error(`Unknown policy '${policy}'. Choose ${project.policies.join(", ")}`)
-  const exe = rules === undefined ? await trials({ ...project, text: undefined }) : earlier(project, rules)
+  const exe = built ?? (rules === undefined ? await trials({ ...project, text: undefined }) : earlier(project, rules))
   const limit = ticks ?? Math.min(14400, project.maxTicks ?? 36000)
   async function play(seed, count) {
     const args = [seed, count, Math.min(jobs, count), number, limit, ...rows ? [] : ["--summary"],

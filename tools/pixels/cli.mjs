@@ -1,4 +1,4 @@
-// ./rend run, playtest, replay, inspect and fork for every game with a session, typed or drawing its own pixels.
+// ./rend run, playtest, replay, inspect, fork, check and tune for every game with a session, typed or drawing its own pixels.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
@@ -11,7 +11,9 @@ import { compare, describe, follow } from "./compare.mjs"
 import { describe as explain, inspect } from "./inspect.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
 import { wasm } from "./build.mjs"
+import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
+import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
@@ -28,8 +30,11 @@ const usage = `Usage
   ./rend inspect GAME FILE --why --policy NAME [--seconds N] [--json]
   ./rend fork GAME FILE --at N [--keys KEYS] [--point X,Y] --policy NAME [--ticks N] [--save FILE]
   ./rend check GAME [--seed N] [--full] [--json]
+  ./rend tune GAME --goal 'POLICY MEASURE LOW..HIGH' --knob NAME:LOW..HIGH [--seed N] [--seconds N] [--json]
+  ./rend tune GAME --plan FILE.json
 
 Check plays the game with its own agents and with simple ones, says what is broken and fails if anything is.
+Tune looks for values of the constants you name that make the game as hard as you ask, and changes no file.
 Each other command prints one JSON report of what it opened, or of the outcome,
 the game's named metrics and a world hash. Inspect prints text unless you add --json.
 
@@ -45,7 +50,8 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --against RULES play the same seeds under an earlier build and compare. Every batch reports the
                   name of its rules. Builds stay in .rend/workers
   --watch         stay open, play the batch again after every save and compare it with the last one
-  --json          with check and inspect, print one JSON report instead of text. With --watch, print one per line
+  --patch FILE    use the game as it would be with a patch from tune, without applying it
+  --json          with check, tune and inspect, print one JSON report instead of text. With --watch, print one per line
   --full          let check play about ten times as long
   --at N          choose a recorded input, counted from zero. Replay reports the world
                   just before it. Fork replaces it and then hands over to the policy
@@ -74,19 +80,29 @@ Inspect answers one question about a recording of a typed world, by the names of
   --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
                   from which it wins without one. It stops after --seconds, 5 if you leave it out
 
+Tune takes any number of goals and knobs. A plan holds them in a file.
+
+  --goal TEXT     how a policy should do. 'hands wins 40..60%', 'hands lasts 30s 80%..', 'hands reaches distance
+                  12000 70..90%' for shares of its runs, or 'dodger distance ..20000' for a metric's average
+  --knob TEXT     a whole-number constant of the game that may change, and its range. Add /10 for steps of ten
+  --plan FILE     {"goals": {"hands reaches distance": {"12000": "90%..", "36000": "50..70%"}},
+                  "knobs": {"SPEED": "100..200"}}
+  --seconds N     the longest search, 30 if you leave it out
+
 A replacement keeps the recorded keys or pointer when you leave out --keys or --point.
 Every recording is verified from its first input before it is shown or forked.`
 
 const allowed = {
-  run: ["seed", "demo", "target"],
-  playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json"],
-  replay: ["at", "frame", "target", "rematch", "evidence", "browser"],
-  inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json"],
-  fork: ["at", "keys", "point", "policy", "ticks", "save"],
-  check: ["seed", "full", "json"],
+  run: ["seed", "demo", "target", "patch"],
+  playtest: ["policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
+  replay: ["at", "frame", "target", "rematch", "evidence", "browser", "patch"],
+  inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
+  fork: ["at", "keys", "point", "policy", "ticks", "save", "patch"],
+  check: ["seed", "full", "json", "patch"],
+  tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
 }
 const sessions = ["pixels", "draw"]
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json", "why", "full"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json", "why", "full"], lists = ["goal", "knob"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function number(value, name, min, max) {
@@ -267,21 +283,31 @@ async function runFork(project, file, o) {
   return { game: project.name, policy: project.policies[policy], ...result, saved: save(o.save, bytes) }
 }
 
-async function runCheck(project, { seed, full, json }) {
+async function runCheck(project, { seed, full, json, patch }) {
   const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full })
+  // A problem of a patched game only shows with the patch.
+  if (patch) for (const finding of report.checks.flatMap(({ findings }) => findings)) finding.commands = finding.commands.map(command => command.replace(/^(\.\/rend \S+ \S+)/, `$1 --patch ${patch}`))
   if (!report.passed) process.exitCode = 1
   return json ? report : describeCheck(report)
+}
+
+async function runTune(project, { goal = [], knob = [], plan, seed, seconds, json }) {
+  const file = plan === undefined ? { goals: [], knobs: [] } : readPlan(readFileSync(plan, "utf8"), plan)
+  const report = await tune(project, { goals: [...file.goals, ...goal], knobs: [...file.knobs, ...knob], seed: number(seed ?? "1", "seed", 0, 0xff000000),
+    seconds: number(seconds ?? "30", "seconds", 1, 3600), note: text => console.error(`${text}.`) })
+  if (report.status === "unmet") process.exitCode = 1
+  return json ? report : describeTune(report)
 }
 
 async function main() {
   const names = [...new Set(Object.values(allowed).flat())]
   const { positionals: [command, game, ...files], values: o } = parseArgs({
     allowPositionals: true,
-    options: { ...Object.fromEntries(names.map(name => [name, { type: switches.includes(name) ? "boolean" : "string" }])),
+    options: { ...Object.fromEntries(names.map(name => [name, { type: switches.includes(name) ? "boolean" : "string", multiple: lists.includes(name) }])),
       help: { type: "boolean", short: "h" } },
   })
   if (o.help) return console.log(usage)
-  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect, fork or check")
+  if (!Object.hasOwn(allowed, command)) throw Error("Choose run, playtest, replay, inspect, fork, check or tune")
   for (const name of Object.keys(o)) if (!allowed[command].includes(name)) throw Error(`${command} has no --${name} option`)
   if (!game || files.length !== Number(["replay", "inspect", "fork"].includes(command))) {
     throw Error(`Check the arguments with ./rend ${command} ${game ?? "GAME"} --help`)
@@ -295,6 +321,8 @@ async function main() {
     o[name] = resolve(o[name])
     if (existsSync(o[name])) throw Error(`${o[name]} already exists. Choose a new file.`)
   }
+  for (const name of ["plan", "patch"]) if (o[name] !== undefined) o[name] = resolve(o[name])
+  if (o.patch && o.watch) throw Error("--watch follows the game's own files. Apply the patch first")
   if (o.evidence !== undefined) {
     if (!o.evidence) throw Error("--evidence needs a folder")
     o.evidence = resolve(o.evidence)
@@ -305,10 +333,11 @@ async function main() {
   const typed = { file: files[0], other: o.against }
   if (command === "inspect" && o.against && existsSync(o.against)) o.other = resolve(o.against)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
-  const project = readProject(game)
-  if (!sessions.includes(project.renderer)) throw Error(`${game} does not use the pixel renderer`)
+  const own = readProject(game)
+  if (!sessions.includes(own.renderer)) throw Error(`${game} does not use the pixel renderer`)
+  const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
-    : command === "check" ? await runCheck(project, o)
+    : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o)
     : await ({ replay: runReplay, inspect: runInspect, fork: runFork })[command](project, file, o, typed)
   if (report) console.log(typeof report === "string" ? report : JSON.stringify(report))
 }

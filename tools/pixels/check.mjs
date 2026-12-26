@@ -73,7 +73,7 @@ function crew(project, visual) {
   }
 }
 
-export async function check(project, { seed = 1, full = false } = {}) {
+export async function check(project, { seed = 1, full = false, folder = join(".rend/check", project.name) } = {}) {
   const slow = full ? 10 : 1, span = full ? WATCHED : FRAMES
   const started = performance.now(), { name, policies } = project, typed = project.renderer === "draw"
   const checks = Object.fromEntries(Object.entries(titles).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
@@ -112,7 +112,6 @@ export async function check(project, { seed = 1, full = false } = {}) {
     flash.unchecked.push(`Its art could not be made, so nothing was drawn. ${error.message.split("\n")[0]}`)
   })
 
-  const folder = join(".rend/check", name)
   mkdirSync(join(root, folder), { recursive: true })
   const keep = (what, bytes) => {
     const file = join(folder, `${what.replaceAll("+", "")}.${project.tape.extension}`)
