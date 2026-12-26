@@ -83,14 +83,22 @@ export async function withChromium(use) {
   } finally { await browser.close() }
 }
 
-/** The largest and the average difference of a color channel, and the share of pixels off by more than one level. */
-export function differ(a, b) {
-  let most = 0, sum = 0, off = 0
+/**
+ * The largest and the average difference of a color channel, and the share of pixels off by more than one level. With a
+ * `width`, `moved` is the share of pixels that instead have the color of their neighbor in `a`. That happens where the edge
+ * between two texels falls on the middle of a pixel. GL leaves the side to the driver, and drivers disagree.
+ */
+export function differ(a, b, width = 0) {
+  const by = (i, k) => Math.max(Math.abs(a[k] - b[i]), Math.abs(a[k + 1] - b[i + 1]), Math.abs(a[k + 2] - b[i + 2]))
+  let most = 0, sum = 0, off = 0, moved = 0
   for (let i = 0; i < a.length; i += 4) {
-    let worst = 0
-    for (let c = 0; c < 3; c++) { const by = Math.abs(a[i + c] - b[i + c]); sum += by; worst = Math.max(worst, by) }
+    const worst = by(i, i)
+    if (worst > 1 && width && [i - 4, i + 4, i - 4 * width, i + 4 * width].some(k => k >= 0 && k < a.length && by(i, k) <= SHADE)) { moved++; continue }
+    for (let c = 0; c < 3; c++) sum += Math.abs(a[i + c] - b[i + c])
     most = Math.max(most, worst)
     if (worst > 1) off++
   }
-  return { most, mean: sum / (a.length / 4 * 3), off: off / (a.length / 4) }
+  const pixels = a.length / 4
+  return { most, mean: sum / (pixels * 3), off: off / pixels, moved: moved / pixels }
 }
+const SHADE = 6 // levels, since what lies under a sprite changes a little from pixel to pixel

@@ -13,14 +13,15 @@ const BLANK = { width: 1, height: 1, data: Uint8Array.from([0, 0, 0, 255]) } // 
  *
  *   vertex, fragment  lists of { file, text }, each read as one text. A line in an error counts within its file
  *   lake, atlas       { width, height, data } with RGBA bytes, or nothing
- *   smooth            read the lake with LINEAR, which renderer.mjs does for shaders with uStage
+ *   smooth            read the lake with LINEAR. Without it that depends on whether a shader has uStage, as in
+ *                     renderer.mjs
  *   material          the four numbers of uMaterial
  *   spots             { xs, ys }, to draw only the pixels in these columns and rows. Each is exactly as in the whole
  *                     picture and the others stay 0
  *
  * A shader that cannot be drawn faithfully throws Refused, with the file and line.
  */
-export async function painter({ width, height, vertex, fragment, lake = BLANK, atlas = BLANK, smooth = false, material = [0, 1, 1, 0], spots }) {
+export async function painter({ width, height, vertex, fragment, lake = BLANK, atlas = BLANK, smooth, material = [0, 1, 1, 0], spots }) {
   // The picture is kept as squares of 2 x 2 pixels, each 16 bytes.
   const evens = (list, size) => list ? [...new Set(list.map(at => at & ~1))].sort((a, b) => a - b) : Array.from({ length: Math.ceil(size / 2) }, (_, i) => 2 * i)
   const xs = evens(spots?.xs, width), ys = evens(spots?.ys, height), pitch = 16 * xs.length

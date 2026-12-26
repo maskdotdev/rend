@@ -604,7 +604,10 @@ function strip(shader, varyings, pictures, height) {
  */
 export function compileShaders({ vertex, fragment, pictures, height }) {
   const uniforms = Object.fromEntries(Object.entries(UNIFORMS).map(([name, [type]]) => [name, type]))
-  const vert = readShader(vertex, { ...VERTEX, ...OUTPUTS, ...uniforms, ...SAMPLERS }), first = corners(vert, pictures), [position, ...inputs] = first.varyings
+  const vert = readShader(vertex, { ...VERTEX, ...OUTPUTS, ...uniforms, ...SAMPLERS })
+  const sized = ({ globals }) => globals.some(({ of }) => of.name === "uStage"), { smooth } = pictures.uLake
+  pictures.uLake.smooth = smooth ?? sized(vert)
+  const first = corners(vert, pictures), [position, ...inputs] = first.varyings
   const types = Object.fromEntries(inputs.map(({ name, type }) => [name, type.name]))
   const frag = readShader(fragment, { gl_FragCoord: "vec4", oColor: "vec4", ...SAMPLERS,
     ...uniforms, ...types })
@@ -613,6 +616,7 @@ export function compileShaders({ vertex, fragment, pictures, height }) {
     if (input && input.flat !== of.flat) throw new Refused(`${fragment[0].file}: ${of.name} must be ${input.flat ? "flat" : "smooth"}, as in ${vertex[0].file}`)
   }
   if (!frag.globals.some(({ of }) => of.name === "oColor")) throw new Refused(`${fragment[0].file}: there is no out vec4 oColor`)
+  pictures.uLake.smooth = smooth ?? (sized(vert) || sized(frag))
   const second = strip(frag, inputs, pictures, height)
   const text = name => { const bytes = [...Buffer.from(name)]; return [...leb(bytes.length), ...bytes] }
   const module = Uint8Array.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
