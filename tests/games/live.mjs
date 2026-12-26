@@ -29,7 +29,7 @@ async function play(game, browser) {
   const dir = mkdtempSync(".rend/qa/live-")
   const target = web ? "web" : "both", seed = "12"
   const child = spawn("./rend", ["dev", name, "--paused", "--target", target, "--no-open", "--seed", seed],
-    { stdio: ["ignore", "pipe", "inherit"] })
+    { env: { ...process.env, REND_PREVIEW_QA: "1" }, stdio: ["ignore", "pipe", "inherit"] })
   const live = async (...args) => (await cli("live", name, ...args, "--pid", String(child.pid))).clients
   const page = await browser.newPage()
   page.on("pageerror", error => console.error(name, "page error", error))
@@ -56,7 +56,7 @@ async function play(game, browser) {
     await page.goto(address)
     await page.waitForFunction(() => !!document.getElementById("preview"))
     const first = same(await live("status"))
-    assert(first.paused && first.inputs === 0)
+    assert(first.paused && !first.suspended && first.inputs === 0)
     if (!web) {
       // A running second client must not let the first advance alone.
       await live("resume", "--target", "web")
@@ -90,9 +90,24 @@ async function play(game, browser) {
     assert(!back.branch && back.inputs === 9 && back.hash === end.hash)
     same(await live("record", "--save", after))
     assert.deepEqual(readFileSync(after), readFileSync(original))
-    await live("resume")
+    const resumed = await live("resume")
+    for (const client of Object.values(resumed)) assert(!client.paused && client.inputs === back.inputs)
     await assert.rejects(live("step", "--target", "web"), /Pause before/)
-    for (const client of Object.values(await live("pause"))) assert(client.paused && client.inputs > 9)
+    // A command can finish before a busy display has scheduled a single frame.
+    // Require observed progress on each clock before testing the next pause.
+    const until = Date.now() + 20000
+    let running = await live("status")
+    while (Object.values(running).some(client => client.inputs <= back.inputs) && Date.now() < until) {
+      await sleep(100)
+      running = await live("status")
+    }
+    for (const [player, client] of Object.entries(running)) {
+      assert(!client.suspended, name + " " + player + " window was covered during the clock check")
+      assert(!client.paused && client.inputs > back.inputs, name + " " + player + " clock did not advance after resume")
+    }
+    for (const [player, client] of Object.entries(await live("pause"))) {
+      assert(client.paused && client.inputs >= running[player].inputs, name + " " + player + " failed to pause")
+    }
     assert.deepEqual(same(await live("reset")), first)
     console.log(name + " • " + renderer + " • live clocks, frame, verified checkpoint, branch and byte-identical return")
   } finally {

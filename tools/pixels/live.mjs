@@ -18,7 +18,7 @@ const base = join(root, ".rend/pixels")
 const usage = `Usage: ./rend live GAME COMMAND [options]
 
 Control the players opened by ./rend dev GAME. Use --paused at startup for tick zero.
-  status, inspect    report the seed, input count, state hash and clock
+  status, inspect    report seed, input count, hash, pause and window suspension
   pause, resume      stop or start the simulation clock
   step [N]           apply --keys and --point for 1 to 600 ticks while paused
   checkpoint         keep the current input sequence for a local branch

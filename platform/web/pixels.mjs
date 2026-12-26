@@ -429,7 +429,8 @@ function control({ op, input, count, tape, hash }) {
     }
     if (paused) draw(256);
   }
-  const result = { paused, seed, practice: !!(flags & DISPOSABLE), inputs: capture.length, hash: worldHash(run) };
+  const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
+    inputs: capture.length, hash: worldHash(run) };
   if (op === "record" || op === "verify") {
     if (exhausted || mixed === capture || flags & DISPOSABLE) throw Error("Reset before recording after a reload, full tape or practice.");
     if (capture.length) result.tape = capture.encode(run);

@@ -51,6 +51,7 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
     }
     reply[@"seed"] = @(seed);
     reply[@"paused"] = @(preview_paused);
+    reply[@"suspended"] = @((bool)display_link.paused);
     reply[@"practice"] = @((bool)(flags & DISPOSABLE));
     reply[@"inputs"] = @(recording.length);
     reply[@"hash"] = @(tape_hash(run, WORDS));

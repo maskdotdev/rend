@@ -203,7 +203,7 @@ async function play(name, browser) {
       `Workspace { members: ["engine", ${members.map(member => `"examples/${member}"`).join(", ")}] }\n`)
     child = spawn(join(copy, "rend"), ["dev", name, "--target", target === "native" ? "macos" : target,
       "--seed", String(SEED), "--no-open"],
-      { cwd: copy, env, stdio: ["ignore", "pipe", 2] })
+      { cwd: copy, env: { ...env, REND_PREVIEW_QA: "1" }, stdio: ["ignore", "pipe", 2] })
     let address, ready
     createInterface({ input: child.stdout }).on("line", line => {
       const receipt = /^(web|native|build) +[0-9a-f]{12} (?:running|kept the running game\. (.*))$/

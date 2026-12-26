@@ -658,6 +658,16 @@ static void load_profile(void) {
     if (saved > 0 && saved <= UINT32_MAX) profile = (uint32_t)saved; // Blood checks the rest.
 }
 
+#if defined(REND_QA) || defined(REND_PREVIEW)
+// An occluded window stops the display link. Keep the test window visible
+// without taking the keyboard, pointer or focus from another application.
+static void show_test_window(void) {
+    window.ignoresMouseEvents = YES;
+    window.level = NSFloatingWindowLevel;
+    [window orderFrontRegardless];
+}
+#endif
+
 @implementation Host
 - (void)displayRefreshed:(CADisplayLink *)sender {
     refresh(sender.timestamp, sender.targetTimestamp);
@@ -693,12 +703,15 @@ static void load_profile(void) {
     preview_listen();
 #endif
 #ifdef REND_QA
-    // A hidden window stops the real display link. Keep the trial visible
-    // without taking the keyboard, pointer or focus from another application.
-    window.ignoresMouseEvents = YES;
-    window.level = NSFloatingWindowLevel;
-    [window orderFrontRegardless];
+    show_test_window();
 #else
+#ifdef REND_PREVIEW
+    const char *test = getenv("REND_PREVIEW_QA");
+    if (test && !strcmp(test, "1")) {
+        show_test_window();
+        return;
+    }
+#endif
 #ifdef REND_TRIAL
     if (trial_show()) return;
 #endif
