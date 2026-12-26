@@ -1,0 +1,30 @@
+namespace worker_entry
+
+struct Entry { world: @GAME@.World = @GAME@.World {}, notes: [u32; 32] = [0; 32] }
+
+// Reads a world as words. The room is a guess that the builder raises when a world outgrows it.
+@repr(C, union) @derive(Copy)
+struct Bytes { world: @GAME@.World, words: [u32; @ROOM@] }
+
+const SIZE: u64 = std.mem.size_of<@GAME@.World>()
+
+impl trials.Game for Entry {
+    fn open(words: u64) -> Self { Entry {} }
+    fn start(mut g: Self, seed: u32, policy: u32) -> bool {
+        g.notes = [0; 32]
+        @GAME@.World.reset(mut g.world, seed, 0)
+        true
+    }
+    fn step(mut g: Self, policy: u32) -> bool {
+        let keys = @GAME@.World.agent(g.world, policy, mut g.notes)
+        if (keys | @KEYS@) != @KEYS@ { return false }
+        @GAME@.World.step(mut g.world, rend.play.Input { keys })
+        true
+    }
+    fn outcome(g: Self) -> u32 { @GAME@.World.outcome(g.world) }
+    fn observe(g: Self, version: u32, mut fields: [u32]) -> u32 { @GAME@.World.observe(g.world, mut fields) }
+    fn hash(g: Self) -> u32 {
+        let bytes = Bytes { world: g.world }
+        trials.digest(bytes.words[..SIZE / 4])
+    }
+}

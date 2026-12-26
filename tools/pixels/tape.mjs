@@ -41,7 +41,8 @@ export function tapeFormat({ words, width, height, keys, tape }) {
     magics: names.map(name => Buffer.from(name).readUInt32LE()),
     ...Object.fromEntries(header.map((name, i) => [name + "Word", i])),
     headerWords: header.length, yShift, runShift, ticks,
-    words: integer("words", words, 1, 1 << 24),
+    // Until a typed world is built its size is unknown. No world has 0 words, so nothing can be encoded yet.
+    words: words === undefined ? 0 : integer("words", words, 1, 1 << 24),
     width, height,
     keys: integer("keys", keys, 1, 0xffffffff),
     profile: mask("tape.profile", tape.profile, 0),

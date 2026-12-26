@@ -3,16 +3,20 @@
 // The game stays a set of ordinary Blood functions. This copies it and its packages into a private
 // workspace and adds the one generated file that joins them. A function the game does not define is
 // left out of the build, along with everything only it would need.
+//
+// A project with "renderer": "draw" has a typed World that implements rend.play.Game instead. Its session comes
+// from play.blood.in.
 import { spawn } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { manifest, sources, workspace, writeFiles } from "./sources.mjs"
+import { checkWorld } from "./world.mjs"
 
 export { sources }
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
-const template = new URL("session.blood.in", import.meta.url)
+const template = name => readFileSync(new URL(name + ".blood.in", import.meta.url), "utf8")
 const linker = join(root, ".rend/llvm/bin/wasm-ld")
 const generated = "rend_session.blood"
 
@@ -104,6 +108,19 @@ function hooks(project, defines) {
   return lines.map(line => "    " + line).join("\n")
 }
 
+/** The session of a game with a typed world. Only the headless tool can ask for an outcome or metrics. */
+function typedSession(project, developer) {
+  const { name, width, height, keys, policies, controls } = project
+  const rules = `width: ${width}, height: ${height}, keys: ${keys}, policies: ${policies.length}, blurs: ${controls.blur !== 0}`
+  return template("play").replace(/@(GAME|RULES)@/g, (_, key) => key === "GAME" ? name : rules) + (developer ? `
+@export("rend_outcome")
+pub fn rend_outcome(r: [World]) -> u32 { World.outcome(r[0]) }
+
+@export("rend_observe")
+pub fn rend_observe(r: [World], mut fields: [u32]) -> u32 { World.observe(r[0], mut fields) }
+` : "")
+}
+
 /** Writes game.h and game.a for "native", or game.wasm for "web", into `dir`. */
 export async function compile(project, dir, target, developer = false) {
   if (target !== "native" && target !== "web") throw Error(`Cannot compile a session for '${target}'`)
@@ -127,26 +144,33 @@ export async function compile(project, dir, target, developer = false) {
     mkdirSync(join(stage, "tools"))
     for (const file of ["rend", "tools/build-wasm"]) copyFileSync(join(root, file), join(stage, file))
 
-    const needed = required(project)
-    if (developer && project.policies.length) needed.push("start_profile", "outcome")
-    if (developer && Object.keys(project.metrics).length) needed.push("observe")
-    const symbols = [...needed, ...optional].map(hook => `${name}.${hook}`)
+    const typed = project.renderer === "draw"
+    const needed = typed ? ["World"] : required(project)
+    if (!typed && developer && project.policies.length) needed.push("start_profile", "outcome")
+    if (!typed && developer && Object.keys(project.metrics).length) needed.push("observe")
+    const symbols = [...needed, ...typed ? [] : optional].map(hook => `${name}.${hook}`)
     const reply = await run("./rend", ["blood", "show", "--json", "--sig", ...symbols], { cwd: stage, env, capture: true })
     let report
     try { report = JSON.parse(reply) } catch { throw Error(`Blood could not read ${project.home}`) }
-    if (!Array.isArray(report.items)) throw Error(`Blood could not read ${project.home}`)
-    const defines = new Set(report.items.map(item => item.name.slice(name.length + 1)))
+    const items = report.items ?? (symbols.length === 1 ? [report].filter(({ name }) => name) : null) // one symbol comes without a list
+    if (!Array.isArray(items)) throw Error(`Blood could not read ${project.home}`)
+    const defines = new Set(items.map(item => item.name.slice(name.length + 1)))
     const missing = needed.filter(hook => !defines.has(hook))
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}`)
 
-    let session = readFileSync(template, "utf8")
-      .replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines))
-    if (developer) session += inspection(project, defines)
+    let session
+    if (typed) session = typedSession(project, developer)
+    else {
+      session = template("session").replace(/@(GAME|HOOKS)@/g, (_, key) => key === "GAME" ? name : hooks(project, defines))
+      if (developer) session += inspection(project, defines)
+    }
     writeFileSync(join(stage, home, "src", generated), session)
 
     mkdirSync(out, { recursive: true })
     if (target === "web") {
-      await run("./tools/build-wasm", [entry, join(out, "game.wasm")], { cwd: stage, env })
+      const module = join(out, "game.wasm"), header = join(out, "game.h"), checked = typed && developer
+      await run("./tools/build-wasm", [entry, module, ...checked ? [header] : []], { cwd: stage, env })
+      if (checked) await checkWorld(project, readFileSync(module), readFileSync(header, "utf8"))
     } else {
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", "staticlib",
         ...(process.platform === "darwin" ? ["--lto", "thin"] : []), "--rt-prefix", "game",

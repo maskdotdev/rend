@@ -1,4 +1,4 @@
-// Validates the pixels settings in examples/NAME/export.json. Every bound is checked here,
+// Validates the pixels and draw settings in examples/NAME/export.json. Every bound is checked here,
 // before a compiler runs or a player allocates from these numbers.
 import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
@@ -9,6 +9,10 @@ const switches = ["art", "icon", "demo", "pad", "touch", "backdrop"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
   "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", ...switches]
+// A game with a typed world. The compiler knows the size of the world, and the rest needs a player.
+const typed = ["title", "id", "renderer", "display", "description", "width", "height", "keys", "bindings", "controls",
+  "policies", "metrics", "tape"]
+
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
 export function pixelProject(project, config, folder) {
   const fail = message => { throw Error(`${config} ${message}`) }
@@ -27,7 +31,8 @@ export function pixelProject(project, config, folder) {
     }
     return value
   }
-  record(project, "setting", settings)
+  const drawn = project.renderer === "draw"
+  record(project, "setting", drawn ? typed : settings)
   const { title, id, history = 0, policies = [], metrics = {} } = project
   const tape = { magic: ["RND1"], extension: "tape", profile: 0, ...record(project.tape ?? {}, "tape") }
 
@@ -37,7 +42,7 @@ export function pixelProject(project, config, folder) {
   const description = text(project.description, "a description", 400)
   const width = whole(project.width, "a width", 16, 4096), height = whole(project.height, "a height", 16, 4096)
   if (width * height > AREA) fail(`needs at most ${AREA} pixels`)
-  const words = whole(project.words, "words", 1, WORDS)
+  const words = drawn ? undefined : whole(project.words, "words", 1, WORDS)
   whole(history, "history words", 0, WORDS)
 
   // Hosts combine masks with 32-bit signed operators, so the top bit is never an input.
@@ -87,6 +92,8 @@ export function pixelProject(project, config, folder) {
   // The tape codec checks its own fields.
   if (!/^[a-z][a-z0-9]{0,7}$/.test(record(tape, "tape").extension ?? "")) fail("needs a tape extension such as tape")
   if (JSON.stringify(tape).length > 2048) fail("has tape settings over 2 KiB")
+  // Any field added to a typed world changes its hash, so old rules cannot live beside new ones in one build.
+  if (drawn && tape.magic.length !== 1) fail("needs exactly one tape magic. Rename it when an edit should refuse older recordings")
 
   const downloadLimit = whole(project.downloadLimit ?? 1_000_000, "download limit in bytes", 1, 32 << 20)
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)

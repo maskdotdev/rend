@@ -1,5 +1,7 @@
 # Make a pixel game
 
+A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). It runs from the terminal and has no player yet.
+
 [Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
 ## Change one shot

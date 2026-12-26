@@ -1,0 +1,145 @@
+namespace rend.play_verification
+
+// `Pond` uses every hook and `Bare` only the required ones. A `Table` plays the host.
+
+const GO: u32 = 1
+const NEXT: u32 = 2 // the other screen
+const SINK: u32 = 4
+
+@derive(Copy, Eq) @repr(C)
+struct Pond { tick: u32 = 0, seed: u32 = 0, profile: u32 = 0, screen: u32 = 0, sum: u32 = 0, over: u32 = 0, heard: [u32; 2] = [0; 2] }
+
+impl rend.play.Game for Pond {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Pond { seed, profile } }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        w.sum += input.x * 10 + input.y
+        if input.keys & NEXT != 0 { w.screen = 1 - w.screen }
+        if input.keys & SINK != 0 { w.over = 2 }
+        let events = rend.Events {}
+        if input.keys & GO != 0 { events.emit(3, 5) }
+        w.heard = events.words()
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        if w.seed == 13 { return }
+        c.solid(rend.Area { x: w.tick.to_i32(), y: before.tick.to_i32(), w: blend.to_i32() + 1, h: 1 }, 0xffffffff)
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { w.over }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        notes[0] += 1
+        policy * 10 + w.screen
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 { fields[0] = w.sum; 1 }
+    fn events(w: Self) -> rend.Events { rend.Events { low: w.heard[0], high: w.heard[1] } }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: w.screen, clock: w.tick, action: w.screen == 0, home: w.screen == 1 })
+    }
+}
+
+@derive(Copy, Eq) @repr(C)
+struct Bare { tick: u32 = 0 }
+
+impl rend.play.Game for Bare {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = Bare {} }
+    fn step(mut w: Self, input: rend.play.Input) { w.tick += 1 }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { c.solid(rend.Area { x: 0, y: 0, w: 1, h: 1 }, 0xff) }
+    fn keep(from: Self, mut to: Self) { to = from }
+}
+
+const RULES: rend.play.Rules = rend.play.Rules { width: 320, height: 180, keys: 7, policies: 2, blurs: true }
+
+struct Table<W> { r: [W; 1], p: [W; 1], o: [u32; 16] = [0; 16] }
+
+fn Table.open<W: rend.play.Game>(mut t: Table<W>, seed: u32) -> u32 {
+    rend.play.open<W>(RULES, seed, 5, 1, 1, mut t.r, mut t.p, mut t.o)
+}
+fn Table.tick<W: rend.play.Game>(mut t: Table<W>, keys: u32) -> u32 {
+    rend.play.advance<W>(RULES, keys, 2, 3, 0, mut t.r, mut t.p, mut t.o)
+}
+priv fn has(flags: u32, flag: u32) -> bool { flags & flag != 0 }
+
+test "a session keeps the world one tick earlier and reports each tick" {
+    let t = Table { r: [Pond { tick: 99, sum: 7 }], p: [Pond { tick: 50 }] }
+    assert t.open(4) == 1
+    assert t.r[0] == Pond { seed: 4, profile: 5 } && t.p[0] == t.r[0]
+    assert has(t.o[0], rend.pixels.RELEASE) && has(t.o[0], rend.pixels.DIRTY) && !has(t.o[0], rend.pixels.RECORD)
+    assert t.tick(GO) == 1
+    assert t.r[0].tick == 1 && t.r[0].sum == 23 && t.p[0].tick == 0
+    assert has(t.o[0], rend.pixels.RECORD) && has(t.o[0], rend.pixels.SMOOTH) && has(t.o[0], rend.pixels.FAST)
+    assert has(t.o[0], rend.pixels.CANCEL) && !has(t.o[0], rend.pixels.RELEASE) && !has(t.o[0], rend.pixels.HOME)
+    assert t.o[1] == GO && t.o[rend.play.EVENTS] == (3 << 3 | 5) && t.o[rend.play.EVENTS + 1] == 0
+    assert t.tick(NEXT) == 1
+    assert t.o[rend.play.EVENTS] == 0
+    assert has(t.o[0], rend.pixels.RELEASE) && has(t.o[0], rend.pixels.HOME)
+    assert !has(t.o[0], rend.pixels.SMOOTH) && !has(t.o[0], rend.pixels.CANCEL)
+    assert t.o[5] == 2
+}
+
+test "a game with only the required functions plays and is always smooth" {
+    let t = Table { r: [Bare { tick: 9 }], p: [Bare {}] }
+    assert t.open(4) == 1
+    assert t.tick(1) == 1
+    assert t.r[0].tick == 1 && has(t.o[0], rend.pixels.SMOOTH) && t.o[rend.play.EVENTS] == 0
+    assert Bare.outcome(t.r[0]) == 0
+    let notes: [u32; 32] = [0; 32]
+    assert rend.play.agent<Bare>(RULES, t.r, 1, mut notes) == 0
+}
+
+test "a script plays without an earlier world and reaches the same one" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    let r = [Pond { tick: 77 }]
+    let none: [Pond; 1] = [Pond {}]
+    let o: [u32; 16] = [0; 16]
+    assert t.open(8) == 1
+    assert rend.play.open<Pond>(RULES, 8, 5, 1, 0, mut r, mut none[..0], mut o) == 1
+    for keys in [1u32, 0, 2, 3, 1] {
+        assert t.tick(keys) == 1
+        assert rend.play.advance<Pond>(RULES, keys, 2, 3, 3, mut r, mut none[..0], mut o) == 1
+        assert o[1] == keys && o[rend.play.EVENTS] == t.o[rend.play.EVENTS]
+    }
+    assert r[0] == t.r[0]
+    // Only a script can leave the earlier world behind, and it cannot come back.
+    assert rend.play.advance<Pond>(RULES, 0, 2, 3, 0, mut r, mut none[..0], mut o) == 0
+    assert rend.play.advance<Pond>(RULES, 0, 2, 3, 0, mut r, mut none, mut o) == 0
+}
+
+test "a refused call changes nothing" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    assert t.tick(1) == 0
+    for (version, access) in [(0u32, 0u32), (2, 0), (1, 2), (1, 4)] {
+        assert rend.play.open<Pond>(RULES, 1, 0, version, access, mut t.r, mut t.p, mut t.o) == 0
+        assert t.tick(1) == 0
+    }
+    assert t.open(1) == 1
+    let before = t.r[0]
+    for (keys, x, y, source) in [(8u32, 0u32, 0u32, 0u32), (0, 320, 0, 0), (0, 0, 180, 0), (0, 0, 0, 1), (0, 0, 0, 4)] {
+        assert rend.play.advance<Pond>(RULES, keys, x, y, source, mut t.r, mut t.p, mut t.o) == 0
+    }
+    assert t.r[0] == before
+    let notes: [u32; 32] = [0; 32]
+    assert rend.play.agent<Pond>(RULES, t.r, 1, mut notes) == 10 && notes[0] == 1
+    assert rend.play.agent<Pond>(RULES, t.r, 2, mut notes) == 0 && notes[0] == 1
+    assert rend.play.agent<Pond>(RULES, t.r, 1, mut notes[..31]) == 0 && notes[0] == 1
+}
+
+test "a frame has the header and packets that the renderer reads" {
+    let t = Table { r: [Pond {}], p: [Pond {}] }
+    let frame = std.Vec.filled(rend.play.FRAME, 0xffffffffu32)
+    assert t.open(1) == 1
+    assert t.tick(GO) == 1
+    assert t.tick(GO) == 1
+    assert rend.play.draw<Pond>(RULES, t.r, t.p, 128, mut frame, mut t.o) == 1
+    assert frame[0] == 4 && frame[1] == 2 && frame[2] == 0 && frame[32] == 1 && frame[36] == 320 && frame[37] == 180
+    assert frame[38] == 0
+    assert frame[41] == 4098 && frame[42] == 4097 && frame[43] == 129
+    assert !has(t.o[0], rend.pixels.DIRTY)
+    assert rend.play.draw<Pond>(RULES, t.r, t.p[..0], 0, mut frame, mut t.o) == 1
+    assert frame[42] == 4098 && frame[43] == 257
+    assert rend.play.draw<Pond>(RULES, t.r, t.p, 257, mut frame, mut t.o) == 0
+    assert rend.play.draw<Pond>(RULES, t.r, t.p, 0, mut frame[1..], mut t.o) == 0
+    // A game that draws nothing has no frame to show.
+    assert t.open(13) == 1
+    assert rend.play.draw<Pond>(RULES, t.r, t.p, 0, mut frame, mut t.o) == 0
+    assert has(t.o[0], rend.pixels.DIRTY)
+}

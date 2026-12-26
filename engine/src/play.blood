@@ -1,0 +1,129 @@
+namespace rend.play
+
+// The session shared by every game whose world is an ordinary struct.
+//
+// The host owns one world in `r`, the world one tick earlier in `p`, and a bot's notes. A game reads
+// and changes them through the trait below. `o` tells the host what to do next, with the flags of
+// rend.pixels. tools/pixels/play.blood.in exports these functions for a project with "renderer": "draw".
+//
+// Everything that decides how a run continues is in the world. Whether a bot plays, whether the host
+// is paused and any setting the rules never read belong to the host.
+
+pub const OUTPUT: u64 = rend.pixels.OUTPUT
+/// Words a bot may keep between two ticks. The host clears them when a run opens.
+pub const NOTES: u64 = 32
+/// One frame: a header, then the packets. docs/preview-protocol.md has the layout.
+pub const FRAME: u64 = 12328
+const HEADER: u64 = 40
+const SCHEMA: u32 = 4
+
+// o[0] holds the flags and o[1] the keys, as in rend.pixels. These two hold the events of the tick.
+pub const EVENTS: u64 = 3
+
+const WHOLE: u32 = 256
+
+/// What a player holds during one tick. The pointer is in game pixels.
+@derive(Copy, Eq)
+pub struct Input { keys: u32 = 0, x: u32 = 0, y: u32 = 0 }
+
+/// Implemented by the world itself, a `@derive(Copy) @repr(C)` struct without pointers.
+pub trait Game {
+    /// `w` may hold an earlier run or bytes nobody wrote, so assign all of it.
+    fn reset(mut w: Self, seed: u32, profile: u32)
+    fn step(mut w: Self, input: Input)
+    /// `blend` runs from 0 for `before` to 256 for `w`. Drawing cannot change either.
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas)
+    /// Always `{ to = from }`. Only the game knows that its world can be copied. Blood reserves the name copy.
+    fn keep(from: Self, mut to: Self)
+
+    /// 0 while the run goes on, then 1 for a win or 2 for a loss.
+    fn outcome(w: Self) -> u32 { 0 }
+    /// The keys a bot holds next. They reach `step` like a player's. A recording keeps the keys and
+    /// not the notes, so whatever the bot plans must stay out of the world.
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { 0 }
+    /// Writes the project's metrics in order and returns how many there are.
+    fn observe(w: Self, mut fields: [u32]) -> u32 { 0 }
+    /// What happened in the last tick.
+    fn events(w: Self) -> rend.Events { rend.Events {} }
+    /// The screen that is showing. `clock` also drives the time in the shader.
+    fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
+}
+
+/// The settings of a project that the session needs.
+@derive(Copy)
+pub struct Rules { width: u32, height: u32, keys: u32, policies: u32 = 0, blurs: bool = false }
+
+/// Without `p` only `source` 3, a script, can advance the run.
+pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access: u32,
+                     mut r: [W], mut p: [W], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT { return 0 }
+    o[rend.pixels.FORM] = 0
+    if version != 1 || access > rend.pixels.ACCESS_REPLAY || access == rend.pixels.ACCESS_DEMO { return 0 }
+    if r.len() != 1 || p.len() > 1 { return 0 }
+    W.reset(mut r[0], seed, profile)
+
+    for i in 0..OUTPUT { o[i] = 0 }
+    let bare = p.len() == 0
+    o[rend.pixels.FORM] = if bare { rend.pixels.FORM_BARE } else { rend.pixels.FORM_FULL }
+    if !bare {
+        W.keep(r[0], mut p[0])
+        show<W>(r[0], p[0], true, 0, 0, mut o)
+    }
+    1
+}
+
+pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
+                        mut r: [W], mut p: [W], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT || r.len() != 1 || p.len() > 1 || o[rend.pixels.FORM] == 0 { return 0 }
+    if source > rend.pixels.SOURCE_SCRIPT || source == rend.pixels.SOURCE_DEMO { return 0 }
+    if (keys | rules.keys) != rules.keys || x >= rules.width || y >= rules.height { return 0 }
+
+    let input = Input { keys, x, y }
+    if p.len() == 0 {
+        if source != rend.pixels.SOURCE_SCRIPT { return 0 }
+        W.step(mut r[0], input)
+        o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
+    } else {
+        if o[rend.pixels.FORM] != rend.pixels.FORM_FULL { return 0 }
+        W.keep(r[0], mut p[0])
+        W.step(mut r[0], input)
+        let flags = o[rend.pixels.FLAGS] & rend.pixels.DIRTY | rend.pixels.RECORD
+        if rules.blurs && source == rend.pixels.SOURCE_PLAYER { flags |= rend.pixels.CANCEL }
+        show<W>(r[0], p[0], false, keys, flags, mut o)
+    }
+    o[rend.pixels.KEYS] = keys
+    o[rend.pixels.HELD] = keys
+    let events = W.events(r[0]).words()
+    o[EVENTS] = events[0]
+    o[EVENTS + 1] = events[1]
+    1
+}
+
+priv fn show<W: Game>(w: W, before: W, jumped: bool, keys: u32, flags: u32, mut o: [u32]) {
+    rend.pixels.present(W.describe(w), W.describe(before), jumped, false, keys, flags, mut o)
+}
+
+pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut notes: [u32]) -> u32 {
+    if r.len() != 1 || notes.len() != NOTES || policy >= rules.policies { return 0 }
+    W.agent(r[0], policy, mut notes)
+}
+
+/// Writes one frame for a packet renderer. Without `p` it shows the current world. A frame can be drawn
+/// again, so its header has no events. Take those from `o` after a tick.
+pub fn draw<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut frame: [u32], mut o: [u32]) -> u32 {
+    if o.len() != OUTPUT || o[rend.pixels.FORM] == 0 || r.len() != 1 || p.len() > 1 { return 0 }
+    if alpha > WHOLE || frame.len() != FRAME { return 0 }
+    let canvas = rend.Canvas.open()
+    if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut canvas) } else { W.draw(r[0], p[0], alpha, mut canvas) }
+    let count = canvas.write(mut frame[HEADER..])
+    if count == 0 { return 0 }
+
+    for i in 0..HEADER { frame[i] = 0 }
+    frame[0] = SCHEMA
+    if W.describe(r[0]) is .Some(scene) { frame[1] = scene.clock }
+    frame[32] = count
+    frame[36] = rules.width
+    frame[37] = rules.height
+    o[rend.pixels.FLAGS] = o[rend.pixels.FLAGS] & (0xffffffff ^ rend.pixels.DIRTY)
+    1
+}

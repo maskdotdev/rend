@@ -10,6 +10,8 @@ const realRoot = realpathSync(root)
 const read = file => readFileSync(join(root, file), "utf8")
 // The compiler gets a manifest written here, so a setting it would lose is refused.
 const settings = ["name", "caps", "deps", "entry", "version", "test_caps", "test_deps"]
+// The website's two stage games also export these for its own player. No session calls them.
+const stage = ["rend_frame", "rend_step"]
 
 /** Refuses a path that leaves the repository, directly or through a link. */
 function inside(path) {
@@ -59,7 +61,8 @@ function open(name, home) {
   inside(file)
   const fields = record(file, "Package")
   if (fields.name !== name) fail(`must name its package '${name}', not '${fields.name}'`)
-  const extra = Object.keys(fields).find(key => !settings.includes(key))
+  const staged = fields.ffi?.type === "Ffi" && String(fields.ffi.symbols) === String(stage) && Object.keys(fields.ffi).length === 2
+  const extra = Object.keys(fields).find(key => !settings.includes(key) && !(staged && key === "ffi"))
   if (extra) fail(`sets '${extra}', which pixel games do not support`)
   const none = caps => Array.isArray(caps) && !caps.length
   if (!none(fields.caps)) fail("must set caps: []. Pixel games get no capabilities")
@@ -71,7 +74,7 @@ function open(name, home) {
     if (!none(caps) || Object.keys(rest).length) fail(`must not grant '${dep}' capabilities or native code`)
     if (source && (source.type !== ".Path" || typeof source.path !== "string")) fail(`depends on '${dep}', which is not in this repository`)
   }
-  return { name, home, deps }
+  return { name, home, deps, staged }
 }
 
 // Other manifests are only searched for their names.
@@ -99,7 +102,7 @@ export function bloodFiles(home, tests = false) {
   }))
 }
 
-export const manifest = ({ name, deps }, extra = "") =>
+export const manifest = ({ name, deps, staged }, extra = staged ? `, ffi: Ffi { symbols: ${JSON.stringify(stage)} }` : "") =>
   `Package { name: "${name}", caps: [], deps: [${deps.map(dep => `Dep { name: "${dep.name}" }`).join(", ")}]${extra} }\n`
 export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)} }\n`
 

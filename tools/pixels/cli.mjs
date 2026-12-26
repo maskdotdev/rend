@@ -1,13 +1,14 @@
-// ./rend run, playtest, replay and fork for every game that draws its own pixels.
+// ./rend run, playtest, replay and fork for every game with a session, typed or drawing its own pixels.
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { readProject } from "../export/project.mjs"
+import { needPlayer, readProject } from "../export/project.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay } from "./agent.mjs"
 import { compare, describe, follow } from "./compare.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
+import { wasm } from "./build.mjs"
 import { machine } from "./machine.mjs"
 import { playTrials } from "./worker.mjs"
 
@@ -56,6 +57,7 @@ const allowed = {
   replay: ["at", "frame", "target", "rematch", "evidence"],
   fork: ["at", "keys", "point", "policy", "ticks", "save"],
 }
+const sessions = ["pixels", "draw"]
 const players = ["macos", "web", "both"], switches = ["demo", "rematch", "watch", "json"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
@@ -125,9 +127,16 @@ function save(file, bytes) {
 }
 
 async function runGame(project, { seed: text, demo, target }) {
+  needPlayer(project)
   const seed = text === undefined ? undefined : number(text, "seed", 0, 0xffffffff)
   const opened = await launch(project, chooseTarget(target ?? defaultTarget, players), { seed, demo })
   return { game: project.name, seed, opened }
+}
+
+// The module of a typed game is only built after its world passed the check in world.mjs. A batch needs no
+// module, so ask for one before anyone trusts its hashes.
+async function checked(project) {
+  if (project.renderer === "draw") await wasm(project, true)
 }
 
 // Prints as it goes, so it returns nothing to report.
@@ -136,9 +145,10 @@ async function watchTrials(name, settings, json) {
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort())
   const read = () => {
     const project = readProject(name)
-    if (project.renderer !== "pixels") throw Error(`${name} does not use the pixel renderer`)
+    if (!sessions.includes(project.renderer)) throw Error(`${name} does not use the pixel renderer`)
     return project
   }
+  await checked(read()).catch(error => console.error("rend: " + error.message))
   for await (const result of follow(read, settings, stop.signal)) {
     if (!json) { console.log(describe(result, again)); continue }
     const { batch, ...rest } = result, { rows, wallNs, cpuNs, ...totals } = batch ?? {}
@@ -164,6 +174,7 @@ async function runPlaytest(project, o) {
   const settings = { seed, count, jobs, policy: labels.policy, ticks: limit }
   if (o.against !== undefined && o.watch) throw Error("Choose --against or --watch")
   if (o.watch) return watchTrials(project.name, settings, o.json)
+  await checked(project)
   if (o.against === undefined) return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
   const before = await playTrials(project, { ...settings, rows: true, rules: o.against })
   return { ...labels, ...compare(before, await playTrials(project, { ...settings, rows: true }), project.metrics) }
@@ -175,6 +186,7 @@ async function runReplay(project, file, o) {
   if (o.evidence && rematch) throw Error("--evidence replays the recording to the end. Use --rematch separately for interactive practice.")
   if (o.evidence && target === "headless") throw Error("--evidence needs --target macos, web or both")
   if (rematch && target === "headless") throw Error("--rematch opens a player. Use --target macos, web or both")
+  if (target !== "headless" || o.frame !== undefined) needPlayer(project)
   if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
   const world = await machine(project, o.frame !== undefined), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
@@ -238,7 +250,7 @@ async function main() {
   }
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
   const project = readProject(game)
-  if (project.renderer !== "pixels") throw Error(`${game} does not use the pixel renderer`)
+  if (!sessions.includes(project.renderer)) throw Error(`${game} does not use the pixel renderer`)
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : await (command === "replay" ? runReplay : runFork)(project, file, o)
   if (report) console.log(JSON.stringify(report))

@@ -1,17 +1,21 @@
 namespace trials
 
-/// The four decisions a game makes. Every call is direct, so a whole campaign
-/// runs without crossing a foreign boundary.
+/// One worker's copy of a game, which holds the world however it likes. Every call is direct, so a
+/// whole campaign runs without crossing a foreign boundary.
 pub trait Game {
+    /// A world of this many words, before its first campaign. A typed world knows its own size.
+    fn open(words: u64) -> Self
     /// Builds the starting world for one seed, including any profile the policy needs.
     /// The world still holds the previous campaign, so overwrite all of it.
-    fn start(seed: u32, policy: u32, mut world: [u32]) -> bool
+    fn start(mut g: Self, seed: u32, policy: u32) -> bool
     /// Chooses the policy's next input and advances one tick.
-    fn step(policy: u32, mut world: [u32]) -> bool
+    fn step(mut g: Self, policy: u32) -> bool
     /// RUNNING, WON or LOST.
-    fn outcome(world: [u32]) -> u32
+    fn outcome(g: Self) -> u32
     /// Fills every field for this version and returns how many there are.
-    fn observe(version: u32, world: [u32], mut fields: [u32]) -> u32
+    fn observe(g: Self, version: u32, mut fields: [u32]) -> u32
+    /// The `digest` of the whole world and nothing else.
+    fn hash(g: Self) -> u32
 }
 
 pub const RUNNING: u32 = 0
@@ -126,30 +130,29 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
     let lane = Lane {
         totals: Totals { metrics: Vec.filled(size, 0u64) }, order: [], rows: [], refused: .None, cancelled: false,
     }
-    let world: Vec<u32> = []
     let part = Totals { metrics: Vec.filled(size, 0u64) }
     let fields = Vec.filled(size, 0u32)
     let hashed = plan.detail || plan.count == 1
-    loop {
-        let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
-        if index >= board.end.load(std.sync.Ordering.Relaxed) { break }
+    let index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
+    // A worker that never gets a seed needs no world.
+    if index >= board.end.load(std.sync.Ordering.Relaxed) { return lane }
+    let game = G.open(plan.words)
+    while index < board.end.load(std.sync.Ordering.Relaxed) {
         // Checked here as well as while playing, so a cancelled batch starts no campaign
         // and one made of very short campaigns still stops.
         if std.tasks.scope_cancelled() {
             cancel(mut lane, board)
             break
         }
-        // A worker that never gets a seed needs no world.
-        if world.is_empty() { world = Vec.filled(plan.words, 0u32) }
         let seed = plan.seed + index
         let frames: u32 = 0
         let outcome = RUNNING
         let stopped = false
         let refusal: Option<Refusal> = .None
-        if !G.start(seed, plan.policy, mut world) {
+        if !G.start(mut game, seed, plan.policy) {
             refusal = .Some(Refusal { seed, tick: 0, call: .Start })
         } else {
-            outcome = G.outcome(world)
+            outcome = G.outcome(game)
             while outcome == RUNNING && frames < plan.ticks {
                 if frames % POLL == 0 {
                     if std.tasks.scope_cancelled() { cancel(mut lane, board) }
@@ -158,12 +161,12 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
                         break
                     }
                 }
-                if !G.step(plan.policy, mut world) {
+                if !G.step(mut game, plan.policy) {
                     refusal = .Some(Refusal { seed, tick: frames, call: .Step })
                     break
                 }
                 frames += 1
-                outcome = G.outcome(world)
+                outcome = G.outcome(game)
             }
         }
         if stopped { break }
@@ -172,7 +175,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             if outcome > LOST {
                 refusal = .Some(Refusal { seed, tick: frames, call: .Outcome, value: outcome })
             } else {
-                let count = G.observe(plan.version, world, mut fields)
+                let count = G.observe(game, plan.version, mut fields)
                 if count.to_u64() != size {
                     refusal = .Some(Refusal { seed, tick: frames, call: .Observe, value: count })
                 }
@@ -184,7 +187,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             break
         }
 
-        let hash = if hashed { digest(world) } else { 0 }
+        let hash = if hashed { G.hash(game) } else { 0 }
         part.runs = 1
         part.wins = if outcome == WON { 1 } else { 0 }
         part.losses = if outcome == LOST { 1 } else { 0 }
@@ -203,6 +206,7 @@ priv fn work<G: Game>(plan: Plan, board: Board) -> Lane {
             lane.rows.push(hash)
             for field in fields { lane.rows.push(field) }
         }
+        index = board.next.fetch_add(1, std.sync.Ordering.Relaxed)
     }
     lane
 }

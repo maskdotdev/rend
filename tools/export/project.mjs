@@ -23,10 +23,10 @@ export function readProject(name) {
     throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
   }
   const { title, id, renderer, controls } = project
-  const pixels = renderer === "pixels"
+  const pixels = renderer === "pixels" || renderer === "draw"
   const fields = ["title", "id", "renderer", "controls"]
-  const choices = `${config} needs a renderer (sprites, stage or pixels) and controls (button or pair)`
-  if (!["sprites", "stage", "pixels"].includes(renderer)) throw Error(choices)
+  const choices = `${config} needs a renderer (sprites, stage, pixels or draw) and controls (button or pair)`
+  if (!["sprites", "stage", "pixels", "draw"].includes(renderer)) throw Error(choices)
   for (const key of Object.keys(project)) {
     if (!pixels && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
   }
@@ -44,6 +44,11 @@ export function readProject(name) {
   }
   if (!["button", "pair"].includes(controls)) throw Error(choices)
   return { name, home, title, id, renderer, controls, sprites: renderer === "sprites", arcade: controls === "button" }
+}
+
+/** Games with a typed world have no player yet. Every command that needs one starts here. */
+export function needPlayer({ name, renderer }) {
+  if (renderer === "draw") throw Error(`${name} has no player here yet. Use ./rend playtest, replay, fork or test`)
 }
 
 function material(home) {

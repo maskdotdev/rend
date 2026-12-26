@@ -32,7 +32,7 @@ const VISIBLE: u64 = 4
 const TOKEN: u64 = 5
 const HELD: u64 = 6
 const RECALL: u64 = 7
-// Private to this file
+// Private to the sessions
 const ACCESS: u64 = 8
 const VERSION: u64 = 9
 const LOADED: u64 = 10 // backdrop in the wall buffer + 1, 0 none
@@ -248,15 +248,25 @@ priv fn show<G: Game>(s: [u32], mut p: [u32], jumped: bool, frozen: bool, keys: 
                       flags: u32, mut o: [u32]) {
     // Two moments in one room can still belong to unrelated timelines.
     if jumped { copy(s, mut p) }
+    let wanted = if player && G.blurs() { flags | CANCEL } else { flags }
+    present(G.describe(s), G.describe(p), jumped, frozen, keys, wanted, mut o)
+    let sound = G.sound(s)
+    if (sound & SILENT) != 0 { o[FLAGS] |= MUTED }
+    o[CUES] = sound & (SILENT - 1)
+}
+
+/// Sets the flags and the token for the screen `now`, which follows `last`. rend.play shares this.
+/// CANCEL in `flags` only lasts while the screen is moving.
+fn present(now: Option<Scene>, last: Option<Scene>, jumped: bool, frozen: bool, keys: u32, flags: u32, mut o: [u32]) {
     let changed = jumped
     let smooth = true
     let scene = Scene { home: true }
-    if G.describe(s) is .Some(now) {
-        scene = now
-        if G.describe(p) is .Some(last) {
-            if now.id != last.id { changed = true }
-            smooth = now.action && last.action && now.id == last.id && now.clock > last.clock
-                && now.clock - last.clock == 1
+    if now is .Some(shown) {
+        scene = shown
+        if last is .Some(old) {
+            if shown.id != old.id { changed = true }
+            smooth = shown.action && old.action && shown.id == old.id && shown.clock > old.clock
+                && shown.clock - old.clock == 1
         }
     }
     let waiting = (flags & WAIT) != 0
@@ -268,11 +278,8 @@ priv fn show<G: Game>(s: [u32], mut p: [u32], jumped: bool, frozen: bool, keys: 
     if changed || waiting != frozen || (!waiting && (keys != 0 || scene.action || o[REST] == 0)) { out |= DIRTY }
     if smooth { out |= SMOOTH }
     if scene.action && !waiting { out |= FAST }
-    if scene.action && player && G.blurs() { out |= CANCEL }
+    if !scene.action { out &= 0xffffffff ^ CANCEL }
     if scene.home { out |= HOME }
-    let sound = G.sound(s)
-    if (sound & SILENT) != 0 { out |= MUTED }
-    o[CUES] = sound & (SILENT - 1)
     o[TOKEN] = (scene.id << 1) | (if (flags & DISPOSABLE) != 0 { 1 } else { 0 })
     o[FLAGS] = out
 }

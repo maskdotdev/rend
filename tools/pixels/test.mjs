@@ -9,7 +9,7 @@ import { sources, workspace, writeFiles } from "./sources.mjs"
 const root = fileURLToPath(new URL("../../", import.meta.url)), lock = join(root, "package.lock")
 try {
   const project = readProject(process.argv[2]), { name, renderer } = project
-  if (renderer !== "pixels") throw Error(`${name} does not use the pixel renderer. Try ./rend blood test examples/${name}`)
+  if (renderer !== "pixels" && renderer !== "draw") throw Error(`${name} has no private test workspace. Try ./rend blood test examples/${name}`)
   const { packages, files } = sources(project, true), stage = join(root, ".rend/tests", name)
   files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
   if (existsSync(lock)) files.set("package.lock", readFileSync(lock, "utf8"))

@@ -93,7 +93,7 @@ async function cached(project, kind, key, write) {
 
 async function blood(project, target, files, tools, developer = false) {
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", "tools/pixels/play.blood.in", ...modules(session)],
     JSON.stringify([target, project, developer, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)

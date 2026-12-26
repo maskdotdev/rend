@@ -1,10 +1,14 @@
 // Runs a pixel game from its Wasm module without a window or access to a player's save.
 // Scripted play takes the raw simulation path. An interactive machine runs the whole
 // session, so a test can open the same disposable practice as a player.
+//
+// A game with a typed world runs here too. Its session takes one World where others take a word count, and
+// a bot's notes beside the world. The machine still sees the world as words, to hash, copy and restore it.
 import { readFileSync } from "node:fs"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
 import { artwork, wasm } from "./build.mjs"
+import { NOTES } from "./world.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
@@ -12,19 +16,20 @@ const INTERACTIVE = 0, REPLAY = 2, SCRIPTED = 3 // input sources
 const RECORD = 1, DISPOSABLE = 512, WAIT = 1024 // flags in the first output word
 const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
-const ART_LIMIT = 16 << 20
+const ART_LIMIT = 16 << 20, FRAME_WORDS = 12328, PACKETS = 32
 
 export async function machine(project, visual = false, interactive = false) {
   const [module, packed] = await Promise.all([wasm(project, true), visual && project.art && artwork(project)])
   const { instance: { exports: game } } = await WebAssembly.instantiate(readFileSync(module), {})
   game.__wasm_call_ctors()
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
-  return connect(project, tapeCodec(project), game, { art, visual, interactive })
+  const sized = project.renderer === "draw" ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
+  return connect(sized, tapeCodec(sized), game, { art, visual, interactive })
 }
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {
-  const { words, history = 0 } = project
-  const pixels = visual ? project.width * project.height : 0
+  const { words, history = 0 } = project, typed = project.renderer === "draw"
+  const pixels = !visual ? 0 : typed ? FRAME_WORDS : project.width * project.height
   const metricNames = Object.keys(project.metrics ?? {})
   const rules = project.tape.magic.length
   if (art && art.length % 4) throw Error("The artwork must contain whole words.")
@@ -35,16 +40,23 @@ export function connect(project, codec, game, { art, visual = false, interactive
     if (!at || at % 16) throw Error("Wasm allocation failed.")
     return [at, count]
   }
-  const run = array(words), journal = array(interactive ? history : 0), before = array(interactive || visual ? words : 0)
+  const room = array(words), journal = array(interactive ? history : 0), earlier = array(interactive || visual ? words : 0)
+  // A typed session counts worlds.
+  const one = ([at, count]) => [at, typed ? Math.min(count, 1) : count]
+  const run = one(room), before = one(earlier), notes = array(typed ? NOTES : 0)
   const output = array(OUTPUT_WORDS), measured = array(metricNames.length)
   const [sprites, wall, screen] = visual
     ? [art ? art.length / 4 : 0, project.backdrop ? pixels : 0, pixels].map(array) : []
   const empty = ([at]) => [at, 0]
-  const session = interactive ? [...journal, ...before] : [...empty(journal), ...empty(before)]
+  const session = [...typed ? [] : interactive ? journal : empty(journal), ...interactive ? before : empty(before)]
 
   const memory = game.memory.buffer
   const view = ([at, count]) => new Uint32Array(memory, at, count)
-  const s = view(run), past = view(journal), previous = view(before), o = view(output), metrics = view(measured)
+  const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
+  const plans = view(notes)
+  // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it. Later runs reuse a real one.
+  s.fill(0)
+  previous.fill(0)
   if (art) new Uint8Array(memory, sprites[0], art.length).set(art)
 
   // Growing memory detaches every view, so nothing read afterwards could be trusted.
@@ -56,7 +68,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   function check(name, ...args) {
     if (ask(name, ...args) !== 1) throw Error("Wasm refused " + name)
   }
-  if (visual) check("rend_prepare", ...sprites, ...wall)
+  if (visual && !typed) check("rend_prepare", ...sprites, ...wall)
 
   let visible = s, fork = null, flags = 0, revision = 0
   function present() {
@@ -100,6 +112,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     reset(seed, profile = 0, version = rules) {
       check("rend_open", seed, profile, version, SEEDED, ...run, ...session, ...output)
       if (visual && !interactive) previous.set(s)
+      plans.fill(0)
       visible = s
       flags = 0
       revision++
@@ -115,9 +128,9 @@ export function connect(project, codec, game, { art, visual = false, interactive
       revision++
       return flags & RECORD ? 1 : 3
     },
-    agent: policy => ask("rend_agent", ...run, policy),
+    agent: policy => ask("rend_agent", ...run, policy, ...typed ? notes : []),
     profile: () => ask("rend_profile", ...run),
-    startProfile: policy => ask("rend_start_profile", policy),
+    startProfile: policy => typed ? 0 : ask("rend_start_profile", policy),
     outcome() {
       if (!project.policies.length) return "running"
       const result = OUTCOMES[ask("rend_outcome", ...run)]
@@ -131,6 +144,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
         throw Error("Only a simulation can restore its own complete world.")
       }
       s.set(state)
+      plans.fill(0) // they belong to the world that was here
       revision++
     },
     observe(state = s) {
@@ -139,7 +153,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
       const copy = state.buffer !== memory ? s.slice() : null
       if (copy) s.set(state)
       try {
-        if (metricNames.length && ask("rend_observe", copy ? run[0] : state.byteOffset, words, ...measured) !== metricNames.length) {
+        if (metricNames.length && ask("rend_observe", copy ? run[0] : state.byteOffset, run[1], ...measured) !== metricNames.length) {
           throw Error("Wasm refused the requested observation version or metric count.")
         }
       } finally {
@@ -148,9 +162,15 @@ export function connect(project, codec, game, { art, visual = false, interactive
       return Object.fromEntries(metricNames.map((name, i) => [name, metrics[i]]))
     },
     // The view is borrowed until the next draw. It holds the browser's pixels, or the Mac's
-    // with `bgra`. Scripted play has no history to show over the picture.
+    // with `bgra`. Scripted play has no history to show over the picture. A typed game draws the words
+    // of one frame, up to its last packet.
     draw(alpha = 256, asBgra = false) {
       if (!visual) throw Error("This machine has no display.")
+      if (typed) {
+        check("rend_draw", ...run, ...before, alpha, ...screen, ...output)
+        const frame = view(screen)
+        return frame.subarray(0, 40 + 12 * frame[PACKETS])
+      }
       check("rend_draw", ...run, ...(interactive ? journal : empty(journal)), ...before,
         ...sprites, ...wall, alpha, ...screen, ...output)
       return asBgra ? bgra() : Buffer.from(memory, screen[0], pixels * 4)

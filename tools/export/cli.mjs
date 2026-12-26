@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, readProject, sha256 } from "./project.mjs"
+import { buildGame, needPlayer, readProject, sha256 } from "./project.mjs"
 import { inspect, packageKey, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -223,6 +223,7 @@ async function main() {
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
+  needPlayer(project)
   const pixels = project.renderer === "pixels" && await import("../pixels/export.mjs")
   if (opts.check) return (pixels || { verify }).verify(project, opts, run)
   if (pixels) {

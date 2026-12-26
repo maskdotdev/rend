@@ -1,15 +1,15 @@
 #!/bin/sh
 # Shared by the portable checks and the interpreter benchmark.
 set -eu
-if [ "$#" -ne 2 ]; then
-    echo 'Usage: ./tools/build-wasm ENTRY OUTPUT' >&2
+if [ "$#" -ne 2 ] && [ "$#" -ne 3 ]; then
+    echo 'Usage: ./tools/build-wasm ENTRY OUTPUT [HEADER]' >&2
     exit 2
 fi
 CDPATH='' cd -- "$(dirname -- "$0")/.."
 if [ -z "${BLOOD_WASM_LD:-}" ] && ! command -v wasm-ld >/dev/null 2>&1 && [ -x .rend/llvm/bin/wasm-ld ]; then
     export BLOOD_WASM_LD="$PWD/.rend/llvm/bin/wasm-ld"
 fi
-if ! ./rend blood build "$1" --release --target wasm32-unknown-unknown --emit cdylib -o "$2"; then
+if ! ./rend blood build "$1" --release --target wasm32-unknown-unknown --emit cdylib ${3:+--emit-header "$3"} -o "$2"; then
     echo 'For toolchain errors, set BLOOD_CLANG and BLOOD_WASM_LD to a clang and wasm-ld with wasm32 support.' >&2
     exit 1
 fi

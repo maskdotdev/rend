@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
+import { needPlayer } from "../export/project.mjs"
 import { watchSources } from "./sources.mjs"
 import { changed } from "../../platform/web/pixel-preview.mjs"
 
@@ -67,6 +68,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
 
   async function build() {
     const project = tools.readProject(name)
+    needPlayer(project)
     if (project.renderer !== "pixels") throw Error(`${name} is not a pixels game. For a packet preview use ./rend dev --game NAME.`)
     watcher.follow(project)
     const wasm = web ? readFileSync(await tools.wasm(project)) : Buffer.alloc(0)

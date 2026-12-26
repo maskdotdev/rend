@@ -1,0 +1,31 @@
+namespace @GAME@
+
+// Written by tools/pixels/session.mjs. It connects this game's World to rend.play.
+
+const REND_RULES: rend.play.Rules = rend.play.Rules { @RULES@ }
+
+/// Bytes in a world. The host owns that memory and passes it as one element.
+@export("rend_size")
+pub fn rend_size() -> u32 { std.mem.size_of<World>().to_u32() }
+
+@export("rend_open")
+pub fn rend_open(seed: u32, profile: u32, version: u32, access: u32,
+                 mut r: [World], mut p: [World], mut o: [u32]) -> u32 {
+    rend.play.open<World>(REND_RULES, seed, profile, version, access, mut r, mut p, mut o)
+}
+
+@export("rend_advance")
+pub fn rend_advance(keys: u32, x: u32, y: u32, source: u32,
+                    mut r: [World], mut p: [World], mut o: [u32]) -> u32 {
+    rend.play.advance<World>(REND_RULES, keys, x, y, source, mut r, mut p, mut o)
+}
+
+@export("rend_draw")
+pub fn rend_draw(r: [World], p: [World], alpha: u32, mut frame: [u32], mut o: [u32]) -> u32 {
+    rend.play.draw<World>(REND_RULES, r, p, alpha, mut frame, mut o)
+}
+
+@export("rend_agent")
+pub fn rend_agent(r: [World], policy: u32, mut notes: [u32]) -> u32 {
+    rend.play.agent<World>(REND_RULES, r, policy, mut notes)
+}

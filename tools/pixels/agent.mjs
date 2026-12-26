@@ -60,6 +60,7 @@ export function fork(world, parent, { at, input, policy = 0, limit = Math.min(at
   whole("The tick limit", limit, at + 1, maxTicks)
   const branch = record(world, parent, tick => {
     if (tick < at) return parent.at(tick)
+    // Opening the branch cleared the bot's notes and a recorded input never touches them.
     if (tick > at) return tick < limit && world.outcome() === "running" && [world.agent(policy), 0, 0]
     if (world.codec.worldHash(world.s) !== original.at.hash) throw Error("The recorded prefix changed.")
     return input

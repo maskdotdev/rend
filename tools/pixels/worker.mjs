@@ -23,7 +23,8 @@ const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longes
  * Checks the settings a worker needs and ignores the rest of the project.
  *   name          Blood package and namespace
  *   home          its folder, relative to the repository
- *   words         world size in u32 words
+ *   renderer      "draw" for a typed world, anything else for a world of words
+ *   words         world size in u32 words. A typed world knows its own
  *   policies      names, in the order the game numbers them
  *   metrics       observation name to "sum", "max" or "last", in the order observe writes them
  *   observations  version passed to observe, default 1
@@ -31,7 +32,7 @@ const totalColumns = ["runs", "wins", "losses", "firstWin", "firstLoss", "longes
  *   text          { row, summary } column names for a plain text report, default JSON
  */
 export function readWorker(project) {
-  const { name, home, words, policies, metrics, observations = 1, maxTicks = 36000, text } = project
+  const { name, home, renderer, words, policies, metrics, observations = 1, maxTicks = 36000, text } = project
   const fail = message => { throw Error(`${name ?? "Project"} worker: ${message}`) }
   const identifier = value => typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(value)
   const whole = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
@@ -39,7 +40,8 @@ export function readWorker(project) {
   if (name === "trials" || name === "worker_entry") fail("this name belongs to the worker")
   if (typeof home !== "string" || relative(root, join(root, home)).startsWith("..")) fail("home must be a folder in this repository")
   if (!existsSync(join(root, home, "package.blood"))) fail(`no package.blood in ${home}`)
-  if (!whole(words, 1 << 26)) fail("words must be a whole number up to 67108864")
+  const typed = renderer === "draw"
+  if (!typed && !whole(words, 1 << 26)) fail("words must be a whole number up to 67108864")
   if (!whole(observations, 0xffffffff)) fail("observations must be a version number from 1")
   if (!whole(maxTicks, 0xfffffffe)) fail("maxTicks must be a positive whole number")
   if (!Array.isArray(policies) || !policies.length || !policies.every(name => typeof name === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,47}$/.test(name)) ||
@@ -58,15 +60,30 @@ export function readWorker(project) {
       if (unknown !== undefined) fail(`text.${kind} has no column '${unknown}'`)
     }
   }
-  return { name, home, words, policies, fields, observations, maxTicks, text }
+  return { name, home, typed, words, keys: project.keys, policies, fields, observations, maxTicks, text }
 }
 
 const quote = names => names.map(name => JSON.stringify(name)).join(", ")
 
-function entry({ name, words, policies, fields, observations, maxTicks, text }) {
-  return readFileSync(join(root, library, "entry.blood.in"), "utf8").replace(/@([A-Z]+)@/g, (_, key) => ({
-    OBSERVE: fields.length ? name + ".observe(version, world, mut fields)" : "0",
-    GAME: name, WORDS: words, VERSION: observations, TICKS: maxTicks, POLICIES: quote(policies),
+// A typed world is hashed through a union, whose length Blood wants as a number. A worker whose world has
+// outgrown it exits with OUTGROWN and says how many words it needs. The next build starts from that number.
+const OUTGROWN = 3
+const roomFile = name => join(root, ".rend/workers", name, "room")
+function room(name) {
+  try { return Number(readFileSync(roomFile(name), "utf8")) || 1024 }
+  catch (error) { if (error.code === "ENOENT") return 1024; throw error }
+}
+
+function entry({ name, typed, words, keys, policies, fields, observations, maxTicks, text }) {
+  const read = file => readFileSync(join(root, library, file + ".blood.in"), "utf8"), space = typed && room(name)
+  return (read(typed ? "typed" : "entry") + read("main")).replace(/@([A-Z]+)@/g, (_, key) => ({
+    OBSERVE: fields.length ? name + ".observe(version, g.world, mut fields)" : "0",
+    ROOM: space, KEYS: keys, GUARD: typed ? `if SIZE / 4 > ${space} {
+        std.sys.Stdio.eprintln("\${SIZE / 4}")
+        return ${OUTGROWN}
+    }
+    ` : "",
+    GAME: name, WORDS: typed ? "SIZE / 4" : words, VERSION: observations, TICKS: maxTicks, POLICIES: quote(policies),
     FIELDS: fields.map(([key, kind]) => `trials.Field { name: "${key}", reduction: ${reductions[kind]} }`).join(", "),
     ROW: quote(text?.row ?? []), SUMMARY: quote(text?.summary ?? []),
   })[key])
@@ -80,7 +97,7 @@ export function workerFiles(project, { tests = false } = {}) {
   for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
   files.set("workspace.blood", workspace([library, ...packages.map(({ home }) => home), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
-    `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }] }\n`)
+    `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)
   files.set("worker_entry/src/main.blood", entry(worker))
   return files
 }
@@ -120,7 +137,7 @@ export async function trials(project) {
   const to = join(parent, revision), exe = join(to, "trials")
   if (existsSync(exe)) return exe
   if (!building.has(to)) building.set(to, build().finally(() => building.delete(to)))
-  return building.get(to)
+  return await building.get(to) ?? trials(project)
 
   // A build takes the folder that the last one left, by renaming it. If two start together, the second
   // finds nothing to take and begins with an empty folder. Neither waits or sees the other's files.
@@ -129,7 +146,7 @@ export async function trials(project) {
     const kept = join(parent, ".kept-" + fingerprint(version).slice(0, 8))
     const stage = mkdtempSync(join(parent, ".build-"))
     const source = join(stage, "source"), result = join(stage, "result"), count = join(stage, "builds")
-    let builds = 0, reusable = true
+    let builds = 0, reusable = true, needed
     try {
       try {
         renameSync(kept, stage)
@@ -140,6 +157,14 @@ export async function trials(project) {
       syncFiles(source, files)
       await compile(source, ["build", "worker_entry.main", ...flags, "-o", join(result, "trials")])
       if (fingerprint(version, workerFiles(project)) !== revision) throw Error(`${project.name} changed during the build. Run it again.`)
+      // Without arguments a worker only prints its usage, unless its world has outgrown the room.
+      if (project.renderer === "draw") await exec(join(result, "trials"), []).catch(error => {
+        if (error.code === OUTGROWN) needed = Number(error.stderr)
+      })
+      if (needed) {
+        writeFileSync(roomFile(project.name), String(2 ** Math.ceil(Math.log2(needed))))
+        return null
+      }
       // Publish with one rename. Another process building the same revision can win.
       try { renameSync(result, to) }
       catch (error) { if (!existsSync(exe)) throw error }

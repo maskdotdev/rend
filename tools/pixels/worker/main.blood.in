@@ -1,0 +1,11 @@
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    @GUARD@provide { trials.Cpu, std.os.ExitCleanup, std.tasks.PoolTasks } {
+        trials.launch<Entry>(trials.Setup {
+            game: "@GAME@", words: @WORDS@, version: @VERSION@, ticks: @TICKS@,
+            policies: [@POLICIES@],
+            fields: [@FIELDS@],
+            row: [@ROW@], summary: [@SUMMARY@],
+        })
+    }
+}
