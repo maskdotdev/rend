@@ -127,7 +127,7 @@ test "help succeeds as text and JSON" {
 test "help distinguishes a game recording from a saved case" {
     let root = help_text(.Help)
     for cmd in ["run quiver", "dev quiver", "test quiver", "playtest quiver", "replay quiver",
-                "fork quiver", "export quiver", "help playtest"] {
+                "fork quiver", "inspect driftline", "check quiver", "export quiver", "help playtest"] {
         assert root.contains("./rend ${cmd}")
     }
     let topic = help_text(.Replay)

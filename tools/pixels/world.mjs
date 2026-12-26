@@ -8,8 +8,8 @@ export const FRAME = 12328 // words of one drawn frame, rend.play.FRAME
 
 /** Reads the structs in a header the compiler wrote. A type it does not know gets no layout. */
 export function layouts(header) {
-  const types = new Map([["bool", 1], ["float", 4], ["double", 8]].map(([name, size]) => [name, { size }]))
-  for (const bits of [8, 16, 32, 64]) for (const sign of ["", "u"]) types.set(`${sign}int${bits}_t`, { size: bits / 8 })
+  const types = new Map([["bool", 1], ["float", 4], ["double", 8]].map(([name, size]) => [name, { size, kind: name }]))
+  for (const bits of [8, 16, 32, 64]) for (const sign of ["", "u"]) types.set(`${sign}int${bits}_t`, { size: bits / 8, kind: `${sign}int${bits}_t` })
   const number = (what, name) => Number(header.match(new RegExp(`_Static_assert\\(${what}\\(${name}\\) == (\\d+)`))?.[1])
   for (const [, alias, name] of header.matchAll(/^typedef (\w+) (\w+);$/gm)) if (types.has(alias)) types.set(name, { ...types.get(alias), choice: true })
   for (const [, body, name] of header.matchAll(/^typedef struct \w+ \{\n([^}]*)\} (\w+);$/gm)) {
