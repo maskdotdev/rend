@@ -97,7 +97,7 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 2. **Add CI.** [The workflow](../.github/workflows/check.yml) runs `./tools/check` and `./tools/check-pixels`. The project now uses the [MIT license](../LICENSE).
 3. **Finish the one-second loop.** `--watch` and `--against` work on Linux. The last build step costs about 0.68 s, nearly all of it LLVM optimizing the one unit that changed. Try smaller units first. Development builds compile in 0.23 to 0.29 s, but the runs then take at least that much longer. Then measure it on a Mac, where the worker links with full LTO.
 4. **Rank some games.** One person rates about 20 variants over three days without seeing their scores, with each game played three times to show how consistent the ratings are. The project owner has agreed to do this. It is the cheapest test of the riskiest idea and needs no engine work.
-5. **Port Driftline to a typed world.** It already uses structs and has the least to unlearn.
+5. **Give typed worlds a player.** [Driftline and Foxfire](worlds.md) play, replay, fork and test from the terminal. A tick takes 0.28 and 0.12 µs natively and 0.46 and 0.22 µs in Wasm (measured without a bot). `run`, `dev` and `export` come next. Then the website can leave `cabinet`.
 
 ## What would change the plan
 
