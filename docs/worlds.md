@@ -191,6 +191,53 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 
 The Moth is a page of 27,730 bytes, 22.6 KB with gzip. About 15 KB of that is the compressed player and 8 KB the game with its shaders.
 
+## Find out why
+
+`./rend inspect` looks at any moment of a recording by the names in your `World`. Moment N is the world just before input N, so a number from one answer fits `--at` in the next, in `replay` and in `fork`. Add `--json` for a report with every value.
+
+```sh
+./rend inspect moth first.moth --at 200 --fields 'x,lights[*].y'
+./rend inspect moth first.moth --when 'passed changed and x > 200'
+./rend inspect moth first.moth --track x,passed
+./rend playtest moth --policy still --seed 1 --save lost.moth
+./rend inspect moth lost.moth --against first.moth
+./rend inspect moth lost.moth --why --policy dodger
+```
+
+A condition compares fields with numbers or each other, or says that a field `changed`. `and` binds before `or`, and there are no parentheses. Long arrays show 16 entries and the text says how to see the rest. The recording is played to its end first, and one that ends in another world gets no answer.
+
+For example, Driftline's `daring` bot wins 199 of the first 200 seeds. Why does it lose seed 73?
+
+```sh
+./rend playtest driftline --policy daring --seed 73 --save lost.dft
+./rend inspect driftline lost.dft --when 'hearts changed'
+./rend inspect driftline lost.dft --why --policy daring
+```
+
+The first question lists the crashes at moments 507, 1679, 1773 and 2576, and a heart won back at 859. The second plays on from earlier and earlier moments and prints this.
+
+```text
+Input 2575 lost it, 42.9 s, events 4. It changed
+  tick 2575 -> 2576  outcome 0 -> 1  hearts 1 -> 0  distance 35251 -> 35263  hurt 0 -> 80 ...
+The last input whose change wins is 2574, 42.9 s, 2 before the end.
+Hold secondary+left there and not primary, and daring, playing on from there, won after 4414 inputs, ...
+  ./rend fork driftline lost.dft --at 2574 --keys secondary+left --policy daring
+Without a change, daring wins from no moment tried back to 0, skipping up to 38 between two tries.
+This is evidence from 359 tries with daring in 0.6 s, not proof. A better player might win from later.
+```
+
+Add `--save FILE` to that fork and `--against FILE` shows how the two runs part. When `chauffeur` drives on instead, the car is at `x` -2483 at moment 2576 instead of -2412, 4.4 pixels further left, and the crash becomes a close pass that scores. The bot leaves too little room when it pulls out of a slipstream with one heart left, 737 units before a checkpoint that would have given one back.
+
+The fork is certain, since anyone can repeat it. That nothing later wins is only true of this policy and the moments it tried. The search tries each of the last 128 and then ever fewer. It stops after five seconds, or `--seconds N`, and says so.
+
+**After an edit to the rules** an old recording ends in another world. `inspect` then names the kept build that still reproduces it. Pass that name to see the first field your edit changed.
+
+```sh
+./rend inspect driftline lost.dft --against fbbc006eabd5
+```
+
+`--rules NAME` answers the other questions under that build. Builds stay in `.rend/pixels/GAME/web` until you delete them, and have other names than the workers of `playtest --against`. When none is left, check out the older rules. Games with a [world of words](pixels.md) have no names to show, so `inspect` refuses them. Use `./rend replay GAME FILE --at N` for their metrics.
+
 ## Play in a browser
 
 A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes and **F** toggles full screen, unless the game binds them.
