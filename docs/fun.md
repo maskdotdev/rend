@@ -53,17 +53,20 @@ These come from games people love, and those games disagree. Start here, then tr
 
 ## What Rend should check
 
-These checks are planned. The [plan](frontier.md) tracks which ones exist.
+The first table exists. The others are planned, and the [plan](frontier.md) tracks them.
 
 ### Broken. Rend blocks the release.
 
+[`./rend check GAME`](pixels.md#check-that-it-is-not-broken) runs these. Passing means "not broken", not "good".
+
 | Check | How |
 | --- | --- |
-| The game cannot end, or cannot be won | Play thousands of seeds |
-| Doing nothing or pressing at random wins | Two very simple bots |
-| Native and browser versions differ | Compare world hashes |
-| **The odds secretly change** | Restore one moment, change only the player's losses, streak, spending or days away, and compare outcomes |
-| Flashing beyond the safety limit | Measure rendered frames |
+| The game cannot end, or nobody wins or loses | Play many seeds with the game's own policies and simple ones |
+| Doing nothing, holding one input or pressing at random wins | Very simple bots, allowed to win 5% of runs |
+| Native and Wasm versions differ, or a second run does | Compare world hashes |
+| **The odds secretly change** | Play the same seeds under other profiles, the only way a typed world learns about the past. `export.json` must describe what changes a result |
+| Flashing beyond the safety limit | Measure rendered frames. Typed worlds have no headless picture yet, so theirs are not checked |
+| The game stops working | Long random play, every key combination and the pointer in every corner |
 
 ### Flat or unfair. Rend reports it with a replay.
 

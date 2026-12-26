@@ -59,6 +59,37 @@ An agent can ask once instead. Each batch names its `rules`. After an edit, pass
 
 Earlier builds stay in `.rend/workers`. Delete that folder to reclaim the space. The first build of a game takes a few seconds and later ones reuse its work.
 
+## Check that it is not broken
+
+```sh
+./rend check quiver
+./rend check riftfall --full
+```
+
+The command plays the game with its own policies and with simple players that hold a key, press at random or interrupt a policy. It works for typed worlds too. It fails when something is broken and prints a command that shows each problem, mostly a recording in `.rend/check/`. **Passing means "not broken", not "good".** There is no score.
+
+| Check | What counts as broken |
+| --- | --- |
+| It can end | No policy finishes a seed within ten minutes of play, nobody presses anything and the run never ends, or a typed world still changes after the end |
+| It can be won and lost | Nobody wins or nobody loses. That is no proof, and the report says so |
+| Play without thought does not win | Doing nothing, holding one input or pressing at random surely wins over 5% of runs |
+| It is the same everywhere | Native, Wasm, a replay or a second run in the same memory ends in another world |
+| The odds are honest | A profile changes a win or a loss and `export.json` does not say so |
+| It does not flash dangerously | More than three flashes within a second over a quarter of a 341 × 256 area, on a picture 1024 pixels wide ([WCAG 2.3.1](https://www.w3.org/WAI/WCAG21/Understanding/three-flashes-or-below-threshold.html)) |
+| It never stops working | A trap or a refused input |
+
+Each line gives its sample size, and what could not be checked is listed as **not checked**. A slow game gets fewer runs. `--full` plays about ten times as long, `--seed N` starts from other seeds and `--json` prints one report for a tool.
+
+Two settings in `export.json` answer what no bot can know. The report repeats them.
+
+```json
+"waits": "The title screen waits for a choice.",
+"odds": { "7": "How hard the car steers, from 1 to 5. 0 is the same as 3." }
+```
+
+- **`waits`** says why a run may go on forever without input.
+- **`odds`** describes a mask of profile bits that changes results. With 16 profiles or fewer, all are played. Otherwise the check tries each bit alone, all bits, and all but one. A game that draws its own pixels can also carry something into its next run inside its world, which is not checked. Neither is how the host picks seeds.
+
 ## Start a project
 
 Create three files under `examples/yourname/`. The folder name, package name and Blood namespace must agree. Use lowercase letters, digits and underscores, beginning with a letter. Rend discovers the game directly. You can leave `workspace.blood` alone.

@@ -179,7 +179,7 @@ Play it.
 ./rend playtest moth --policy dodger --trials 1000 --watch
 ```
 
-The last command stays open and [compares every edit](pixels.md#see-what-an-edit-changed) with the rules before it. Then open the game.
+The last command stays open and [compares every edit](pixels.md#see-what-an-edit-changed) with the rules before it. Run `./rend check moth` to learn whether the game is [broken](pixels.md#check-that-it-is-not-broken). Then open the game.
 
 ```sh
 ./rend run moth
@@ -225,7 +225,7 @@ The website reads the same files.
 - **Leave no gaps.** A lone `bool` before a `u32` leaves three bytes that belong to nobody, and hosts hash every byte. Store a flag as `u32`, or put four `bool` fields next to each other. The build names the field when it finds a gap or a value that `reset` left behind.
 - **Change array elements in place.** Write `w.lights[i].y += 1` or pass `mut w.lights[i]`. Copying an element out, changing it and storing it back took nearly twice as long in Wasm. Reading a copy is fine.
 - **Use whole numbers in the rules.** Drawing and bots may use floats.
-- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Profile 0 should be the normal game.
+- **Leave out what the rules never read.** Whether a bot plays, a pause and a color theme belong to the host. A setting that changes the rules arrives as `profile` in `reset`, up to the mask in `tape.profile`. Profile 0 should be the normal game. If another one changes who wins, describe its bits under `odds`, or `./rend check` calls the game broken.
 
 ## What each function does
 
