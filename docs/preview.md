@@ -118,15 +118,26 @@ A batch accepts 1 to 10,000 actions and returns one result. Use the default `"al
 
 ## Set up a workstation
 
-The launcher selects Blood 0.0.19. See [compiler setup](../README.md) to use a local copy. The live tools use Node.js 20+ and require a Clang with wasm32 support and `wasm-ld` even for a native-only session, since verification uses WebAssembly. Set `BLOOD_CLANG` and `BLOOD_WASM_LD` if needed. A linker in `.rend/llvm/bin/wasm-ld` also works. No JavaScript packages are required to play.
+The launcher selects Blood 0.0.19. See [compiler setup](../README.md) to use a local copy. The live tools use Node.js 20+ and require Clang 19 or newer and `wasm-ld` even for a native-only session, since verification uses WebAssembly. A linker in `.rend/llvm/bin/wasm-ld` also works. No JavaScript packages are required to play.
 
-For a native window use `pkg-config`, SDL 3.4 with its development headers, and an OpenGL driver. On Apple Silicon install Xcode Command Line Tools. On Ubuntu 24.04 arm64 the tested combination was SDL 3.4.20, Clang 20 and LLD 20. Clang 18 rejected compiler output in that setup.
+For a native window use `pkg-config`, SDL 3.4 with its development headers, and an OpenGL driver. On Apple Silicon install Xcode Command Line Tools. On Ubuntu 24.04 arm64 the tested combination was SDL 3.4.20, Clang 20 and LLD 20.
+
+These Clang versions were tested on x86-64 Linux with Blood 0.0.19. LLVM 19 was the first to accept an instruction that Blood writes for WebAssembly.
+
+| Clang | `./rend test`, game tests, batches | `./tools/check` | WebAssembly |
+| --- | --- | --- | --- |
+| 14, 15 | No | No | No |
+| 16, 17 | Yes | No | No |
+| 18 | Yes | Yes | No |
+| 19, 20 | Yes | Yes | Yes |
+
+Blood uses `clang-23` if it exists, then the newest `clang-N` on `PATH`, then `clang`. It picks `wasm-ld` in a similar way. To choose others, set `BLOOD_CC` and `BLOOD_WASM_LD`. Use a matching pair, since an older linker cannot read the output of a newer Clang. Blood 0.0.19 ignores `BLOOD_CLANG`. Run `./rend tools wasm` to see and check the current choice.
 
 For faster screenshots on macOS and Linux, install the optional libpng 1.6 development package. The desktop preview checks for `libpng16` with `pkg-config` at build time. Without it, SDL saves the same pixels. Neither encoder runs during ordinary play.
 
 ```sh
-# On Linux with versioned tool names
-export BLOOD_CLANG=clang-20 BLOOD_WASM_LD=wasm-ld-20
+# Only needed to override the automatic choice
+export BLOOD_CC=clang-20 BLOOD_WASM_LD=wasm-ld-20
 ./rend dev
 ```
 

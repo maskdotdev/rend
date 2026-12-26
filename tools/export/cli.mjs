@@ -5,6 +5,7 @@ import { availableParallelism } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { tools } from "../lib/tools.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
 import { buildGame, needPlayer, readProject, sha256 } from "./project.mjs"
@@ -235,6 +236,8 @@ async function main() {
   if ((blood || light) && !(project.sprites && project.arcade)) {
     throw Error(`The ${blood ? "Blood" : "light"} player needs a one-button sprite game, and ${project.title} is not one`)
   }
+  tools("wasm")
+  if (opts.targets.some(t => t.name === "web")) tools("bun")
   mkdirSync(state, { recursive: true })
   const bundle = mkdtempSync(join(state, "game-"))
   try {

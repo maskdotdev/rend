@@ -31,7 +31,7 @@ clean=
 # blood_library NAME ENTRY [OPTION...] leaves $REND_BUILD/NAME.
 # Keep objects for this minimum macOS out of the workspace's own store.
 blood_library() (
-    unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU # They may select a compiler for Wasm.
+    unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU # They may select a compiler for Wasm.
     name=$1
     shift
     MACOSX_DEPLOYMENT_TARGET=$minimum ./rend blood build "$@" --release --emit staticlib \

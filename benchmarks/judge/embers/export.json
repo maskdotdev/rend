@@ -1,0 +1,16 @@
+{
+  "renderer": "pixels",
+  "id": "org.example.embers",
+  "title": "Embers",
+  "display": "Embers",
+  "description": "Dodge.",
+  "width": 320,
+  "height": 180,
+  "words": 9,
+  "keys": 3,
+  "bindings": { "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2 },
+  "touch": true,
+  "policies": ["still", "flinch", "plan"],
+  "metrics": { "hits": "sum", "grazes": "sum", "ticks": "sum" },
+  "tape": { "extension": "ember", "magic": ["EMB1"], "profile": 0 }
+}

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import vm from "node:vm"
 import { tapeCodec, tapeHeader, tapeScript } from "../tools/pixels/tape.mjs"
+import { tools } from "../tools/lib/tools.mjs"
 import * as reference from "./riftfall/reference-tape.mjs"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
@@ -97,7 +98,7 @@ async function build(dir, name, project) {
   mkdirSync(own)
   writeFileSync(join(own, "pixel_tape_format.h"), tapeHeader(project))
   const exe = join(own, "tape")
-  await promisify(execFile)(process.env.CC || "cc", ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+  await promisify(execFile)(process.env.CC || tools("native")[0], ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
     "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I", own, "-Iplatform/native/macos",
     "tests/pixel-tape.c", "-o", exe], { cwd: root })
   // The native reader can hang waiting for EOF on a large stdin pipe. Give each project its own file.

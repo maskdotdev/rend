@@ -9,7 +9,7 @@ library=$(rend_wamr_library "$runtime")
 
 # LLVM used for Wasm may be a cross-compiler that cannot produce a native object.
 (
-    unset BLOOD_CLANG BLOOD_WASM_LD BLOOD_CPU
+    unset BLOOD_CC BLOOD_WASM_LD BLOOD_CPU
     ./rend blood build scene.run --release --emit staticlib \
         --emit-header "$build/scene.h" -o "$build/scene.a"
 )

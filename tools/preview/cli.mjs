@@ -496,15 +496,13 @@ async function stop() {
 }
 
 function launchError(reason, targets) {
+  if (/ need (Clang|wasm-ld)\b/.test(reason)) return new ServiceError(reason);
   const log = readFileSync(logPath, "utf8").trimEnd();
   const lines = [reason];
   if (log) lines.push("", ...log.split("\n").slice(-20), "");
   lines.push(`Log: ${logPath}`);
   if (targets.includes("native") && /sdl/i.test(reason + log)) {
     lines.push("The native app needs SDL. Install it, or use only the browser: ./rend dev --targets web");
-  }
-  if (/getelementptr (nuw|nusw)/.test(reason + log)) {
-    lines.push("Use a newer LLVM toolchain. On Ubuntu try BLOOD_CLANG=clang-20 BLOOD_WASM_LD=wasm-ld-20 ./rend dev");
   }
   return new ServiceError(lines.join("\n"));
 }

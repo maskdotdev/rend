@@ -66,7 +66,9 @@ The dull game passes, Quiver fails, and the test that deletes a mechanic would h
 
 1. **Broken. The machine decides.** Crashes, unwinnable seeds, dead ends, missed frame budgets and differing results between native and Wasm.
 2. **Flat. The machine reports.** Skill curves, dominant inputs, unused mechanics, and how differently seeds play. These start a conversation. They never add up to a score.
-3. **Dull. People decide.** The engine picks five telling moments, such as the nearest miss and the first death. A person plays them and records a verdict. Later, real sessions show where players quit or tried again.
+3. **Dull. People decide.** The engine picks five telling moments, such as the nearest miss and the first death. A person plays them and records a verdict. Later, sessions recorded with consent show where players quit, and a short question asks why.
+
+[Games worth playing again](fun.md) lists the checks in each layer, the evidence behind them and the reasons to return that Rend refuses to reward. In one study, agents that improved games against automatic checks raised the score and lowered human ratings, so no check may become a goal for the authoring agent.
 
 Gate bots are pinned, use fresh seeds and live where the authoring agent cannot edit them. At least one must play from the picture with human delay, because a search bot sees through a screen no person could read.
 
@@ -79,7 +81,7 @@ Each phase ends when its test passes.
 | 0 | **Reproducible.** Compiler check, CI, license. | A clean Linux container clones, builds and passes `./tools/check` in CI | New games and milestones stop |
 | 1 | **The one-second loop.** The first public demo. | Under 1.0 s from save to a paired-seed comparison of 1,000 Riftfall runs, on Linux and Mac | |
 | 2 | **One contract.** | Quiver, Riftfall, Foxfire and Driftline all support `run`, `dev`, `playtest`, `test`, `fork` and `export`. All ten Riftfall recordings verify. Riftfall costs at most 0.5 µs per tick native and 1.25 µs in Wasm. An empty game exports under 32 KB. | Cabinet, arcade and the siege bridge go. Targets, Sunskip and Wispwake freeze. |
-| 3 | **Evidence and tuning.** The gate, a field-level time machine and curve search. | On at least 20 variants ranked blind by a person, held-out predictions reach 85%. If not, layer 2 stays advisory. The search hits a drawn curve within 45 s. | New JavaScript tools |
+| 3 | **Evidence and tuning.** The gate, a field-level time machine and curve search. | The [three predictions](fun.md#the-test-of-these-ideas) are fixed before a person rates about 20 variants blind. Any that beats run length, win rate and event count on held-out games may order the reports. The rest stay advisory. The search hits a drawn curve within 45 s. | New JavaScript tools |
 | 4 | **Real devices.** The existing CPU surface on native hosts. | The same digest after 10,000 ticks on a physical iPhone, an Android phone, Windows, Mac, Linux and two browsers | SDL and interpreter-only shells, as each is replaced |
 | 5 | **Draw list and GPU.** Text, particles, lighting and cameras arrive here as optional packages. | 100,000 separate instances at a phone's native resolution and 60 Hz, within a set image difference of the CPU reference | Separate GLSL and Metal shaders |
 | 6 | **Phone updates.** | An Android phone takes a new rules release, matches its signed results with a p99 tick under 2 ms, and survives being killed halfway. An iPhone does the same with data. | The Wispwake-only updater |
@@ -91,10 +93,10 @@ After phase 5, someone outside the project builds a game from the guide alone. T
 
 ## Start here
 
-1. **Check the compiler up front.** `./rend` should refuse an old Clang with one clear line. Clang 14 fails here, [Clang 18 was rejected on arm64](preview.md) and Clang 19 passed on x64. Correct the quickstart.
-2. **Add CI.** `./tools/check` took 64 s on six cores. The project now uses the [MIT license](../LICENSE).
+1. **Check the compiler up front.** Done. `./rend` refuses an old Clang with one clear line. Native builds need Clang 16 and WebAssembly needs [Clang 19](preview.md#set-up-a-workstation).
+2. **Add CI.** [The workflow](../.github/workflows/check.yml) runs `./tools/check` and `./tools/check-pixels`. The project now uses the [MIT license](../LICENSE).
 3. **Finish the one-second loop.** `--watch` and `--against` work on Linux. The last build step costs about 0.68 s, nearly all of it LLVM optimizing the one unit that changed. Try smaller units first. Development builds compile in 0.23 to 0.29 s, but the runs then take at least that much longer. Then measure it on a Mac, where the worker links with full LTO.
-4. **Rank some games.** One person ranks about 20 variants without seeing their scores. The project owner has agreed to do this. It is the cheapest test of the riskiest idea and needs no engine work.
+4. **Rank some games.** One person rates about 20 variants over three days without seeing their scores, with each game played three times to show how consistent the ratings are. The project owner has agreed to do this. It is the cheapest test of the riskiest idea and needs no engine work.
 5. **Port Driftline to a typed world.** It already uses structs and has the least to unlearn.
 
 ## What would change the plan

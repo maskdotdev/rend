@@ -102,6 +102,9 @@ export function createBuilder({ root, dir, native, interpreter = false, game = "
           if (target === "wasm" && wasmCPU) env.BLOOD_CPU = wasmCPU
           const linker = join(root, ".rend/llvm/bin/wasm-ld")
           if (target === "wasm" && !env.BLOOD_WASM_LD && await isFile(linker)) env.BLOOD_WASM_LD = linker
+          await run(rend, ["tools", target], { env }).catch(({ message }) => {
+            throw new Error(message.replace(/^[^]*?\nrend: /, ""))
+          })
           await run(compiler, ["build", profile.entry, ...flags, "--emit", "cdylib", "-o", file], { cwd, env })
           await checkModule(file, target === "wasm" ? WASM_START : undefined)
           timing[target + 'CompileMs'] = Math.round(performance.now() - start)

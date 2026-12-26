@@ -8,6 +8,7 @@ case "$*" in
     *) echo 'Usage: ./tools/check-pixels [--live]' >&2; exit 2 ;;
 esac
 
+node --test tests/tools.mjs
 export BLOOD_NO_VERDICT_CACHE=1
 ./rend test quiver --format=compact
 ./rend test riftfall --format=compact
