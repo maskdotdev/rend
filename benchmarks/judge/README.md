@@ -4,6 +4,8 @@
 
 One person plays 23 variants of five existing games on three days, without knowing what was changed, and rates each one every day. Then we test whether three predictions, fixed before the first rating, say anything about those ratings. They can fail. See [the quality gate](../../docs/frontier.md#the-quality-gate) and [the test of these ideas](../../docs/fun.md#the-test-of-these-ideas).
 
+The experiment is paused and belongs to the games as they were at commit `742541f`. Run these there, for example in `git worktree add ../judge 742541f`. The rules of two of the games have another form since, so the kit no longer builds from later sources.
+
 ```sh
 node benchmarks/judge/kit.mjs                    # build the page, the games and the key in .rend/ranking
 node benchmarks/judge/measure.mjs --quiet        # let the bots play, about 26 minutes on seven cores

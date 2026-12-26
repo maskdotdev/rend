@@ -6,6 +6,28 @@ namespace foxfire
 //
 // Tails are both the score multiplier and the fuel for a dash. Spending one burns a way through and
 // makes every wisp after it worth less, unless the chain earns it back.
+//
+// Heights and vertical speed are in tenths of a pixel, measured from the paws.
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0,
+    setting: u32 = 2, // how high the fox leaps, 0 to 4
+    held: u32 = 0, // the buttons of the last tick
+    points: u32 = 0,
+    outcome: u32 = 0, // 1 lost, 2 won
+    hearts: u32 = 3, distance: u32 = 0,
+    hurt: u32 = 0, flash: u32 = 0, // ticks left of a hit and of the points above the fox
+    events: [u32; 2] = [0; 2], // of the last tick
+    record: u32 = 0, // the best score yet, with the run so far
+    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0,
+    rising: u32 = 0, // 1 until the button comes up or the leap is over
+    air: u32 = 0, glide: u32 = GLIDE,
+    early: u32 = 0, // ticks for which a press before landing still counts
+    dash: u32 = 0, tails: u32 = 2, sparks: u32 = 0, chain: u32 = 0,
+    gone: [u32; 2] = [0; 2], // what was taken or burned nearby, one bit each
+    gain: u32 = 0, launch: u32 = 0, fizzle: u32 = 0, pinned: u32 = 0
+}
+
 const GRAVITY: i32 = 7
 const PAWS: i32 = 262
 const FLOOR: i32 = 428
@@ -49,21 +71,8 @@ const CROW: u32 = 99 // c
 const SPARK: u32 = 111 // o
 const FLAME: u32 = 42 // * a whole tail
 
-/// Heights and vertical speed are in tenths of a pixel, measured from the paws.
-@derive(Copy, Eq)
-struct Fox {
-    height: i32 = 0, velocity: i32 = 0, jumps: u32 = 0, rising: bool = false, air: u32 = 0,
-    glide: u32 = GLIDE, early: rend.buttons.Early = rend.buttons.Early {}, dash: u32 = 0,
-    tails: u32 = 2, sparks: u32 = 0, chain: u32 = 0, gone: [u32; 2] = [0; 2], gain: u32 = 0,
-    launch: u32 = 0, fizzle: u32 = 0, pinned: u32 = 0, plan: Plan = Plan {}
-}
-
 /// Wisps for the next tail. The first ones come quickly, a full fan takes most of a run.
 fn price(tails: u32) -> u32 { 6 + tails * 2 }
-
-/// What the bot means to do: wait, then hold one button.
-@derive(Copy, Eq)
-struct Plan { wait: u32 = 0, hold: u32 = 0, dash: bool = false }
 
 // The course. Distance is in pixels. Each stage is faster than the last.
 fn pace(stage: u32) -> u32 { 7 + stage }
@@ -97,262 +106,240 @@ fn cell(id: u32, col: u32, row: u32) -> u32 {
 
 // What was taken or burned is one bit in a window of twelve columns around the fox.
 fn window(distance: u32) -> u32 { let col = column(distance); col - std.num.min(col, 7) }
-fn Fox.took(g: Fox, distance: u32, col: u32, row: u32) -> bool {
-    let from = window(distance)
+fn World.took(w: World, col: u32, row: u32) -> bool {
+    let from = window(w.distance)
     let slot = col % 12 * 5 + row
-    col >= from && col < from + 12 && g.gone[(slot / 30).to_u64()] & (1 << (slot % 30)) != 0
+    col >= from && col < from + 12 && w.gone[(slot / 30).to_u64()] & (1 << (slot % 30)) != 0
 }
-fn Fox.take(mut g: Fox, col: u32, row: u32) {
+fn World.take(mut w: World, col: u32, row: u32) {
     let slot = col % 12 * 5 + row
-    g.gone[(slot / 30).to_u64()] |= 1 << (slot % 30)
+    w.gone[(slot / 30).to_u64()] |= 1 << (slot % 30)
 }
-fn Fox.scroll(mut g: Fox, from: u32, to: u32) {
+fn World.scroll(mut w: World, from: u32, to: u32) {
     for col in from..to {
         for row in 0..ROWS {
             let slot = col % 12 * 5 + row
-            g.gone[(slot / 30).to_u64()] &= 0xffffffff ^ (1 << (slot % 30))
+            w.gone[(slot / 30).to_u64()] &= 0xffffffff ^ (1 << (slot % 30))
         }
     }
 }
 
-fn Fox.leap(mut g: Fox, setting: u32) {
-    let full = 130 + setting.to_i32() * 12
-    g.velocity = if g.jumps == 0 { full } else { full * 4 / 5 }
-    g.jumps += 1
-    g.rising = true
-    g.air = 0
-    g.dash = 0
-    g.launch = 15
+fn World.leap(mut w: World) {
+    let full = 130 + w.setting.to_i32() * 12
+    w.velocity = if w.jumps == 0 { full } else { full * 4 / 5 }
+    w.jumps += 1
+    w.rising = 1
+    w.air = 0
+    w.dash = 0
+    w.launch = 15
 }
 /// Off a lantern or a crow. The midair jump and the glide come back.
-fn Fox.spring(mut g: Fox) {
-    g.velocity = BOUNCE
-    g.jumps = 1
-    g.rising = false
-    g.glide = GLIDE
-    g.launch = 15
+fn World.spring(mut w: World) {
+    w.velocity = BOUNCE
+    w.jumps = 1
+    w.rising = 0
+    w.glide = GLIDE
+    w.launch = 15
 }
-fn jump(mut a: cabinet.Round<Fox>) {
-    a.events.emit(JUMP, a.game.jumps)
-    a.game.leap(a.setting)
+priv fn World.emit(mut w: World, id: u32, level: u32 = 0) {
+    let events = World.events(w)
+    events.emit(id, level)
+    w.events = events.words()
 }
-fn score(mut a: cabinet.Round<Fox>, points: u32) {
-    a.points += points
-    a.game.gain = std.num.min(9999, if a.flash > 0 { a.game.gain + points } else { points })
-    a.flash = 30
+fn jump(mut w: World) {
+    w.emit(JUMP, w.jumps)
+    w.leap()
+}
+fn score(mut w: World, points: u32) {
+    w.points += points
+    w.gain = std.num.min(9999, if w.flash > 0 { w.gain + points } else { points })
+    w.flash = 30
 }
 /// Bounces and burns. Each is worth more than the one before, until the fox stands on the ground.
 /// A chain also adds its length to every wisp, and every third link grows a tail. So a dash through
 /// three thorns pays for itself, and one through a single thorn does not.
-fn trick(mut a: cabinet.Round<Fox>, event: u32) {
-    a.game.chain = std.num.min(a.game.chain + 1, 20)
-    a.events.emit(event, a.game.chain - 1)
-    score(mut a, a.game.chain * a.game.tails)
-    if a.game.chain % LINKS == 0 { grow(mut a) }
+fn trick(mut w: World, event: u32) {
+    w.chain = std.num.min(w.chain + 1, 20)
+    w.emit(event, w.chain - 1)
+    score(mut w, w.chain * w.tails)
+    if w.chain % LINKS == 0 { grow(mut w) }
 }
-fn grow(mut a: cabinet.Round<Fox>) {
-    if a.game.tails < TAILS {
-        a.game.tails += 1
-        a.events.emit(TAIL, a.game.tails - 2)
+fn grow(mut w: World) {
+    if w.tails < TAILS {
+        w.tails += 1
+        w.emit(TAIL, w.tails - 2)
     }
 }
-fn wound(mut a: cabinet.Round<Fox>) {
-    if a.hurt > 0 { return }
-    a.hearts -= 1
-    a.hurt = 60
-    a.events.emit(HIT)
-    a.game.tails = std.num.max(1, a.game.tails - std.num.min(a.game.tails, 2))
-    a.game.chain = 0
-    a.game.velocity = 95
-    a.game.jumps = 1
-    a.game.rising = false
-    a.game.pinned = PINNED
+fn wound(mut w: World) {
+    if w.hurt > 0 { return }
+    w.hearts -= 1
+    w.hurt = 60
+    w.emit(HIT)
+    w.tails = std.num.max(1, w.tails - std.num.min(w.tails, 2))
+    w.chain = 0
+    w.velocity = 95
+    w.jumps = 1
+    w.rising = 0
+    w.pinned = PINNED
 }
 
 /// Everything the fox can touch in one cell.
-fn touch_tile(mut a: cabinet.Round<Fox>, col: u32, row: u32, kind: u32, ahead: i32) {
-    let g = a.game
-    let half = pace(stage(a.distance)).to_i32() * 3
-    let paws = g.height / 10
+fn touch_tile(mut w: World, col: u32, row: u32, kind: u32, ahead: i32) {
+    let half = pace(stage(w.distance)).to_i32() * 3
+    let paws = w.height / 10
     let body = paws + 30
     let y = level(row)
-    let blazing = g.dash > 0
+    let blazing = w.dash > 0
     if kind == SPARK || kind == FLAME {
         let reach = if blazing { 66 } else { 42 }
-        if cabinet.abs(ahead + 6) > reach || cabinet.abs(body - y) > reach { return }
-        a.game.take(col, row)
+        if (ahead + 6).abs() > reach || (body - y).abs() > reach { return }
+        w.take(col, row)
         if kind == FLAME {
-            grow(mut a)
-            score(mut a, 5 * a.game.tails)
+            grow(mut w)
+            score(mut w, 5 * w.tails)
         } else {
-            a.events.emit(WISP, a.game.sparks * 8 / price(g.tails))
-            score(mut a, g.tails + g.chain)
-            a.game.sparks += 1
-            if a.game.sparks >= price(g.tails) {
-                a.game.sparks = 0
-                grow(mut a)
+            w.emit(WISP, w.sparks * 8 / price(w.tails))
+            score(mut w, w.tails + w.chain)
+            w.sparks += 1
+            if w.sparks >= price(w.tails) {
+                w.sparks = 0
+                grow(mut w)
             }
         }
     } else if kind == LANTERN {
-        if cabinet.abs(ahead + 10) > half + 28 || g.velocity >= 0 || blazing { return }
+        if (ahead + 10).abs() > half + 28 || w.velocity >= 0 || blazing { return }
         if paws < y - 16 || paws > y + 30 { return }
-        a.game.take(col, row)
-        a.game.spring()
-        trick(mut a, SPRING)
+        w.take(col, row)
+        w.spring()
+        trick(mut w, SPRING)
     } else {
         // Crows fly to meet the fox. Brambles stand still.
         let gap = if kind == CROW { ahead * 4 / 3 } else { ahead }
         let near = if kind == CROW { 46 } else { half + 20 }
-        if cabinet.abs(gap + 10) > near { return }
+        if (gap + 10).abs() > near { return }
         let high = if kind == THORN { paws > 38 } else if kind == VINE { body + 18 < y - 24 }
-            else { cabinet.abs(body - y) > 42 }
+            else { (body - y).abs() > 42 }
         if high { return }
         if blazing {
-            a.game.take(col, row)
-            trick(mut a, BURN)
-        } else if kind == CROW && g.velocity < 0 && paws > y - 14 {
-            a.game.take(col, row)
-            a.game.spring()
-            trick(mut a, SPRING)
-        } else { wound(mut a) }
+            w.take(col, row)
+            trick(mut w, BURN)
+        } else if kind == CROW && w.velocity < 0 && paws > y - 14 {
+            w.take(col, row)
+            w.spring()
+            trick(mut w, SPRING)
+        } else { wound(mut w) }
     }
 }
 
-@export("rend_frame")
-pub fn frame(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, mut output, true) }
-@export("rend_step")
-pub fn headless(input: [u32], mut output: [u32]) -> u32 { cabinet.play<Fox>(input, mut output, false) }
-
-impl cabinet.Cartridge for Fox {
-    fn start(seed: u32) -> Self { Fox {} }
-    fn length() -> u32 { FINISH }
-    fn restore(w: [u32]) -> Option<Self> {
-        if w[0] > 2950 || w[1] > 1023 || w[2] > 2 || w[3] > 1 || w[4] > HOP_TICKS || w[5] > GLIDE { return .None }
-        if w[6] > EARLY || w[7] > DASH || w[8] == 0 || w[8] > TAILS || w[9] >= price(TAILS) || w[10] > 20 { return .None }
-        if w[11] >= (1 << 30) || w[12] >= (1 << 30) || w[13] > 9999 { return .None }
-        let launch = w[14] & 255
-        let fizzle = w[14] >> 8 & 255
-        let pinned = w[14] >> 16
-        if launch > 15 || fizzle > 30 || pinned > PINNED { return .None }
-        if w[15] >= (1 << 17) { return .None }
-        .Some(Fox {
-            height: w[0].to_i32(), velocity: w[1].to_i32() - 512, jumps: w[2], rising: w[3] == 1, air: w[4],
-            glide: w[5], early: rend.buttons.Early { left: w[6] }, dash: w[7], tails: w[8], sparks: w[9],
-            chain: w[10], gone: [w[11], w[12]], gain: w[13], launch, fizzle, pinned,
-            plan: Plan { wait: w[15] & 255, hold: w[15] >> 8 & 255, dash: w[15] >> 16 == 1 }
-        })
+/// A button acts once, when it goes down.
+fn press(mut w: World, keys: u32) {
+    let down = rend.buttons.pressed(keys, w.held)
+    w.held = keys
+    if down & rend.buttons.ACTION != 0 {
+        // Just above the ground a press means the next leap, not a wasted one in midair.
+        let landing = w.velocity < 0 && w.dash == 0 && w.height + w.velocity * EARLY.to_i32() <= 0
+        // The same goes for a press before the fox has left the ground.
+        let leaving = w.height == 0 && w.velocity > 0
+        if w.height > 0 && landing || leaving || w.jumps == 2 { w.early = EARLY } else { jump(mut w) }
     }
-    fn save(g: Self) -> [u32; 16] {
-        [
-            g.height.to_u32(), (g.velocity + 512).to_u32(), g.jumps, if g.rising { 1 } else { 0 }, g.air, g.glide,
-            g.early.left, g.dash, g.tails, g.sparks, g.chain, g.gone[0], g.gone[1], g.gain,
-            g.launch | g.fizzle << 8 | g.pinned << 16,
-            g.plan.wait | g.plan.hold << 8 | (if g.plan.dash { 1 } else { 0 }) << 16,
-        ]
-    }
-    fn input(mut a: cabinet.Round<Self>, was: u32) {
-        let down = rend.buttons.pressed(a.held, was)
-        if down & rend.buttons.ACTION != 0 {
-            let g = a.game
-            // Just above the ground a press means the next leap, not a wasted one in midair.
-            let landing = g.velocity < 0 && g.dash == 0 && g.height + g.velocity * EARLY.to_i32() <= 0
-            // The same goes for a press before the fox has left the ground.
-            let leaving = g.height == 0 && g.velocity > 0
-            if g.height > 0 && landing || leaving || g.jumps == 2 { a.game.early.ask(EARLY) } else { jump(mut a) }
-        }
-        if down & rend.buttons.ALTERNATE != 0 && a.game.dash == 0 {
-            if a.game.tails < 2 {
-                a.game.fizzle = 30
-                a.events.emit(FIZZLE)
-            } else {
-                a.game.tails -= 1
-                a.game.dash = DASH
-                a.game.velocity = 0
-                a.game.rising = false
-                a.events.emit(BLAZE)
-            }
+    if down & rend.buttons.ALTERNATE != 0 && w.dash == 0 {
+        if w.tails < 2 {
+            w.fizzle = 30
+            w.emit(FIZZLE)
+        } else {
+            w.tails -= 1
+            w.dash = DASH
+            w.velocity = 0
+            w.rising = 0
+            w.emit(BLAZE)
         }
     }
-    fn update(mut a: cabinet.Round<Self>) {
-        let g = a.game
-        if g.launch > 0 { g.launch -= 1 }
-        if g.fizzle > 0 { g.fizzle -= 1 }
-        if g.pinned > 0 {
-            g.pinned -= 1
-            a.game = g
-            return
-        }
-        let s = stage(a.distance)
-        let from = window(a.distance)
-        a.distance += pace(s) + if g.dash > 0 { DASH_SPEED } else { 0 }
-        g.scroll(from + 12, window(a.distance) + 12)
-        if g.dash > 0 {
-            g.dash -= 1
-            if g.dash == 0 && g.height == 0 { g.chain = 0 }
-        } else if g.height > 0 || g.velocity > 0 {
-            let holding = a.held & rend.buttons.ACTION != 0
-            g.height += g.velocity
-            g.velocity -= GRAVITY
-            g.air = std.num.min(g.air + 1, HOP_TICKS)
-            if g.rising && !holding && g.air == HOP_TICKS {
-                g.velocity = std.num.min(g.velocity, HOP)
-                g.rising = false
-            }
-            if holding && g.velocity < 0 - FALL && g.glide > 0 {
-                g.velocity = 0 - FALL
-                g.glide -= 1
-            }
-            if g.height > 2950 { g.height = 2950; g.velocity = std.num.min(g.velocity, 0) }
-            if g.height <= 0 {
-                g.height = 0
-                g.velocity = 0
-                g.jumps = 0
-                g.rising = false
-                g.glide = GLIDE
-                // A press just before the ground bounces straight on, and the chain with it.
-                if g.early.left == 0 { g.chain = 0 }
-            }
-        }
-        a.game = g
-        if g.height == 0 && a.game.early.take(true) {
-            // A dash can cancel both takeoffs at ground level. Refresh the
-            // exhausted budget only when the buffered press would jump a third time.
-            if a.game.jumps == 2 { a.game.jumps = 0 }
-            jump(mut a)
-        }
-        a.game.early.tick()
-        let here = column(a.distance)
-        let first = here - std.num.min(here, 2)
-        let last = std.num.min(here + 4, STAGES * STAGE_COLUMNS)
-        let index = first / COLUMNS
-        let id = phrase(a.seed, index)
-        for col in first..last {
-            if col / COLUMNS != index {
-                index = col / COLUMNS
-                id = phrase(a.seed, index)
-            }
-            let ahead = place(col) - a.distance.to_i32()
-            for row in 0..ROWS {
-                let kind = cell(id, col, row)
-                if kind == 46 || a.game.took(a.distance, col, row) { continue }
-                touch_tile(mut a, col, row, kind, ahead)
-            }
-        }
-        if a.distance >= FINISH {
-            score(mut a, a.hearts * 50 + a.game.tails * 20)
-            a.events.emit(GATE, s)
-        }
-        else if stage(a.distance) != s {
-            a.hearts = std.num.min(3, a.hearts + 1)
-            a.events.emit(GATE, s)
-        }
-    }
-    fn pilot(mut a: cabinet.Round<Self>) -> u32 {
-        if a.tick % 3 == 0 { a.game.plan = think(a) }
-        a.game.plan.step()
-    }
-    fn draw(a: cabinet.Round<Self>, mut c: rend.Canvas) { woods(a, mut c) }
 }
+priv fn timers(mut w: World) {
+    w.tick += 1
+    if w.hurt > 0 { w.hurt -= 1 }
+    if w.flash > 0 { w.flash -= 1 }
+}
+/// One tick of the rules.
+fn update(mut w: World) {
+    if w.launch > 0 { w.launch -= 1 }
+    if w.fizzle > 0 { w.fizzle -= 1 }
+    if w.pinned > 0 {
+        w.pinned -= 1
+        return
+    }
+    let s = stage(w.distance)
+    let from = window(w.distance)
+    w.distance += pace(s) + if w.dash > 0 { DASH_SPEED } else { 0 }
+    w.scroll(from + 12, window(w.distance) + 12)
+    if w.dash > 0 {
+        w.dash -= 1
+        if w.dash == 0 && w.height == 0 { w.chain = 0 }
+    } else if w.height > 0 || w.velocity > 0 {
+        let holding = w.held & rend.buttons.ACTION != 0
+        w.height += w.velocity
+        w.velocity -= GRAVITY
+        w.air = std.num.min(w.air + 1, HOP_TICKS)
+        if w.rising == 1 && !holding && w.air == HOP_TICKS {
+            w.velocity = std.num.min(w.velocity, HOP)
+            w.rising = 0
+        }
+        if holding && w.velocity < 0 - FALL && w.glide > 0 {
+            w.velocity = 0 - FALL
+            w.glide -= 1
+        }
+        if w.height > 2950 { w.height = 2950; w.velocity = std.num.min(w.velocity, 0) }
+        if w.height <= 0 {
+            w.height = 0
+            w.velocity = 0
+            w.jumps = 0
+            w.rising = 0
+            w.glide = GLIDE
+            // A press just before the ground bounces straight on, and the chain with it.
+            if w.early == 0 { w.chain = 0 }
+        }
+    }
+    if w.height == 0 && w.early > 0 {
+        w.early = 0
+        // A dash can cancel both takeoffs at ground level. Refresh the
+        // exhausted budget only when the buffered press would jump a third time.
+        if w.jumps == 2 { w.jumps = 0 }
+        jump(mut w)
+    }
+    if w.early > 0 { w.early -= 1 }
+    let here = column(w.distance)
+    let first = here - std.num.min(here, 2)
+    let last = std.num.min(here + 4, STAGES * STAGE_COLUMNS)
+    let index = first / COLUMNS
+    let id = phrase(w.seed, index)
+    for col in first..last {
+        if col / COLUMNS != index {
+            index = col / COLUMNS
+            id = phrase(w.seed, index)
+        }
+        let ahead = place(col) - w.distance.to_i32()
+        for row in 0..ROWS {
+            let kind = cell(id, col, row)
+            if kind == 46 || w.took(col, row) { continue }
+            touch_tile(mut w, col, row, kind, ahead)
+        }
+    }
+    if w.distance >= FINISH {
+        score(mut w, w.hearts * 50 + w.tails * 20)
+        w.emit(GATE, s)
+    }
+    else if stage(w.distance) != s {
+        w.hearts = std.num.min(3, w.hearts + 1)
+        w.emit(GATE, s)
+    }
+}
+
+// ---- The bot ----
+
+/// What the bot means to do: wait, then hold one button. The plan lives in the notes that the host
+/// keeps for a bot, so the world and a recording hold only what the buttons did.
+@derive(Copy, Eq)
+struct Plan { wait: u32 = 0, hold: u32 = 0, dash: bool = false }
 
 /// The buttons of the plan for this tick.
 fn Plan.step(mut p: Plan) -> u32 {
@@ -365,42 +352,128 @@ fn Plan.step(mut p: Plan) -> u32 {
     if p.dash { rend.buttons.ALTERNATE } else { rend.buttons.ACTION }
 }
 /// Plays about a second ahead on a copy of the run. The copy obeys every rule above.
-fn imagine(now: cabinet.Round<Fox>, plan: Plan) -> i32 {
-    let a = now.clone()
+fn imagine(now: World, plan: Plan) -> i32 {
+    let w = now
     let p = plan
-    a.game.plan = Plan {}
-    let points = a.points
     for t in 0..66 {
-        let was = a.held
-        a.held = p.step()
-        if a.held != was { Fox.input(mut a, was) }
-        if a.hurt > 0 { a.hurt -= 1 }
-        if a.flash > 0 { a.flash -= 1 }
-        Fox.update(mut a)
+        press(mut w, p.step())
+        timers(mut w)
+        update(mut w)
         // A hit it can put off is better than one right now. It may still find a way around it.
-        if a.hearts < now.hearts { return t.to_i32() - 1000 }
-        if a.distance >= FINISH { break }
+        if w.hearts < now.hearts { return t.to_i32() - 1000 }
+        if w.distance >= FINISH { break }
     }
-    (a.points - points).to_i32() + a.game.tails.to_i32() * 14 + a.game.sparks.to_i32()
+    (w.points - now.points).to_i32() + w.tails.to_i32() * 14 + w.sparks.to_i32()
 }
 /// Keeps the current plan unless another one is better.
-fn think(a: cabinet.Round<Fox>) -> Plan {
-    let best = a.game.plan
-    let most = imagine(a, best)
+fn think(w: World, current: Plan) -> Plan {
+    let best = current
+    let most = imagine(w, best)
     let waits: [u32; 6] = [0, 4, 8, 13, 19, 26]
     let holds: [u32; 4] = [2, 14, 26, 80]
-    let soonest: u32 = if a.held != 0 { 1 } else { 0 }
+    let soonest: u32 = if w.held != 0 { 1 } else { 0 }
     for n in 0..28 {
         let plan = if n == 27 { Plan {} }
             else if n >= 24 { Plan { wait: std.num.max(soonest, waits[(n - 24) * 2]), hold: 2, dash: true } }
             else { Plan { wait: std.num.max(soonest, waits[n / 4]), hold: holds[n % 4] } }
-        let value = imagine(a, plan)
+        let value = imagine(w, plan)
         if value > most {
             best = plan
             most = value
         }
     }
     best
+}
+/// Looks for a better plan every third tick.
+fn pilot(now: World, mut plan: Plan) -> u32 {
+    // The timers run before the rules, so it plans with the ones of the coming tick.
+    let w = now
+    timers(mut w)
+    if w.tick % 3 == 0 { plan = think(w, plan) }
+    plan.step()
+}
+/// Runs on until something would hurt within a third of a second, then takes the move that puts off the
+/// next hit the longest. It never looks at the score.
+priv fn survivor(w: World, mut plan: Plan) -> u32 {
+    // `imagine` returns 1000 less than the tick of the first hit.
+    if plan.hold == 0 && imagine(w, Plan {}) < 22 - 1000 {
+        let soonest: u32 = if w.held == 0 { 0 } else { 1 }
+        let moves: [Plan; 7] = [
+            Plan { hold: 2 }, Plan { hold: 14 }, Plan { hold: 26 }, Plan { hold: 80 },
+            Plan { wait: 4, hold: 2 }, Plan { wait: 8, hold: 14 }, Plan { hold: 2, dash: true },
+        ]
+        let latest: i32 = -1000
+        for idea in moves {
+            let other = Plan { wait: std.num.max(idea.wait, soonest), ..idea }
+            let hit = std.num.min(imagine(w, other), 0)
+            if hit > latest {
+                latest = hit
+                plan = other
+            }
+        }
+    }
+    plan.step()
+}
+
+// ---- The contract ----
+
+const MOST: u32 = 999999 // points
+
+impl rend.play.Game for World {
+    // A profile holds the best score in its low 20 bits. The setting is above it, counted from 1, and 0
+    // stands for the middle one.
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        let choice = profile >> 20
+        let setting = if choice == 0 { 2 } else { std.num.min(choice - 1, 4) }
+        w = World { seed, setting, record: std.num.min(profile & 0xfffff, MOST) }
+    }
+    fn profile(w: Self) -> u32 { w.record | (if w.setting == 2 { 0 } else { w.setting + 1 }) << 20 }
+    /// A run that is over stays as it is.
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.outcome != 0 { return }
+        w.events = [0; 2]
+        press(mut w, input.keys)
+        timers(mut w)
+        update(mut w)
+        w.points = std.num.min(w.points, MOST)
+        w.record = std.num.max(w.record, w.points)
+        // The last heart lost on the line is still a loss.
+        if w.hearts == 0 {
+            w.outcome = 1
+            w.distance = std.num.min(w.distance, FINISH - 1)
+        } else if w.distance >= FINISH {
+            w.distance = FINISH
+            w.outcome = 2
+        }
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { woods(w, mut c) }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the host counts a win as 1
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 1 { return 0 }
+        let plan = Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 }
+        let keys = if policy == 2 { survivor(w, mut plan) } else { pilot(w, mut plan) }
+        notes[0] = plan.wait
+        notes[1] = plan.hold
+        notes[2] = if plan.dash { 1 } else { 0 }
+        keys
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.points
+        fields[1] = w.distance
+        fields[2] = w.hearts
+        fields[3] = w.tails
+        fields[4] = w.record
+        5
+    }
+    fn events(w: Self) -> rend.Events { rend.Events { low: w.events[0], high: w.events[1] } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if x < 320 { rend.buttons.ALTERNATE } else { rend.buttons.ACTION }
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        let over = w.outcome != 0
+        .Some(rend.pixels.Scene { id: if over { 1 } else { 0 }, clock: w.tick, action: !over, home: over })
+    }
 }
 
 // Rows are 60 pixels apart, the ground at the bottom. ^ thorns, v vines, L lantern, c crow, o wisp,

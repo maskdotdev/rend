@@ -19,6 +19,10 @@ const ELLIPSE: u32 = 5
 @derive(Copy, Eq)
 pub struct Area { x: i32, y: i32, w: i32, h: i32 }
 
+pub fn area(x: i32, y: i32, w: i32, h: i32) -> Area { Area { x, y, w, h } }
+/// The square around a circle with this center and radius.
+pub fn around(x: i32, y: i32, r: i32) -> Area { area(x - r, y - r, 2 * r, 2 * r) }
+
 /// One draw command in wire order. `x` and `y` carry a bias of 4096. Colors are 0xRRGGBBAA.
 @derive(Copy, Eq)
 pub struct Packet {

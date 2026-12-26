@@ -27,9 +27,9 @@ async function background(path) {
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"))
   return base64(await blob.arrayBuffer())
 }
-export async function portable(name, bytes) {
+export async function portable(name, bytes, info) {
   const base = "/art/" + name
-  const files = { name, wasm: base64(bytes), sounds: {} }
+  const files = { name, info, wasm: base64(bytes), sounds: {} }
   const inputs = {
     vert: "/art/stage.vert",
     frag: base + ".frag",
@@ -64,7 +64,7 @@ export async function portable(name, bytes) {
   const payload = html.createElement("script")
   payload.id = "packed"
   payload.type = "application/json"
-  payload.textContent = JSON.stringify(files)
+  payload.textContent = JSON.stringify(files).replaceAll("<", "\\u003c")
   html.body.append(payload)
   const main = html.createElement("script")
   main.textContent = program.replace(/<\/script/gi, "<\\/script")

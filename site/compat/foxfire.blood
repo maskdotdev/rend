@@ -1,7 +1,7 @@
 namespace foxfire
 
-// Foxfire as a typed world for rend.play. The rules, the bot and the picture stay in trail.blood and
-// scene.blood, which the website compiles without this file. It only carries a run between the two.
+// The World of site/compat, for rules saved from the site before December 27, 2026. It carries a run between them and
+// the session on every tick. It has the same fields in the same order as the game itself.
 // The bot's plan is missing on purpose. It lives in the notes that the host keeps for a bot.
 
 @derive(Copy, Eq) @repr(C)
@@ -57,9 +57,9 @@ impl rend.play.Game for World {
     fn keep(from: Self, mut to: Self) { to = from }
     fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
-        if policy == 1 { return 0 }
+        if policy != 0 { return 0 }
         let a = round(w, Plan { wait: notes[0], hold: notes[1], dash: notes[2] == 1 })
-        let keys = if policy == 2 { survivor(mut a) } else { cabinet.choose(mut a) }
+        let keys = cabinet.choose(mut a)
         notes[0] = a.game.plan.wait
         notes[1] = a.game.plan.hold
         notes[2] = flag(a.game.plan.dash)
@@ -82,27 +82,4 @@ impl rend.play.Game for World {
         let over = w.outcome != 0
         .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })
     }
-}
-
-/// Runs on until something would hurt within a third of a second, then takes the move that puts off the
-/// next hit the longest. It never looks at the score.
-priv fn survivor(mut a: cabinet.Round<Fox>) -> u32 {
-    // `imagine` returns 1000 less than the tick of the first hit.
-    if a.game.plan.hold == 0 && imagine(a, Plan {}) < 22 - 1000 {
-        let soonest: u32 = if a.held == 0 { 0 } else { 1 }
-        let moves: [Plan; 7] = [
-            Plan { hold: 2 }, Plan { hold: 14 }, Plan { hold: 26 }, Plan { hold: 80 },
-            Plan { wait: 4, hold: 2 }, Plan { wait: 8, hold: 14 }, Plan { hold: 2, dash: true },
-        ]
-        let latest: i32 = -1000
-        for idea in moves {
-            let plan = Plan { wait: std.num.max(idea.wait, soonest), ..idea }
-            let hit = std.num.min(imagine(a, plan), 0)
-            if hit > latest {
-                latest = hit
-                a.game.plan = plan
-            }
-        }
-    }
-    a.game.plan.step()
 }

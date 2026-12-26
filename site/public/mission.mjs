@@ -124,17 +124,18 @@ async function forkFox() {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)")
   let frame
   function paint() {
-    fox.send()
-    $("foxTick").textContent = "Tick " + fox.state[1]
-    $("heartCount").textContent = fox.state[4] + (fox.state[4] === 1 ? " life left" : " lives left")
-    $("heartCount").classList.toggle("lost", !fox.state[4])
+    fox.draw()
+    const { tick, hearts } = fox.world
+    $("foxTick").textContent = "Tick " + tick
+    $("heartCount").textContent = hearts + (hearts === 1 ? " life left" : " lives left")
+    $("heartCount").classList.toggle("lost", !hearts)
   }
   function choose(move) {
     cancelAnimationFrame(frame)
     run.reset()
     run.advance(decision)
-    if (fox.state[4] !== 1) throw Error("The saved run no longer reaches the same decision.")
-    if (move) run.record(14, ACTION)
+    if (fox.world.hearts !== 1) throw Error("The saved run no longer reaches the same decision.")
+    if (move) run.hold(ACTION)
     $("viewBranch").hidden = true
     card.dataset.branch = "running"
     $("jump").setAttribute("aria-pressed", String(move))
@@ -144,17 +145,17 @@ async function forkFox() {
     function draw(now) {
       const end = decision + 41
       const target = reduced.matches ? end : Math.min(end, decision + Math.floor((now - start) * 0.026))
-      if (target > fox.state[1]) run.advance(target - fox.state[1])
+      if (target > fox.world.tick) run.advance(target - fox.world.tick)
       paint()
-      if (!fox.state[3] && fox.state[1] < end) {
+      if (!fox.session.over && fox.world.tick < end) {
         frame = requestAnimationFrame(draw)
         return
       }
-      const saved = fox.state[4] !== 0
+      const saved = fox.world.hearts !== 0
       card.dataset.branch = saved ? "saved" : "lost"
       $("forkText").textContent = saved
         ? "The fox cleared the thorns with one life left. Both runs were identical until the jump."
-        : "The fox lost its last life at tick " + fox.state[1] + ". Try the same moment with a jump."
+        : "The fox lost its last life at tick " + fox.world.tick + ". Try the same moment with a jump."
       $("viewBranch").href = "/play.html?game=foxfire#run=" + run.encode()
       $("viewBranch").hidden = false
     }

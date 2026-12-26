@@ -94,7 +94,7 @@ final class Offline: XCTestCase {
     }
 }
 
-/// One installed game and its save. engine/src/arcade.blood lists the save's words for Sunskip and
+/// One installed game and its save. examples/sunskip/src/arcade.blood lists the save's words for Sunskip and
 /// examples/wispwake/src/frame.blood for Wispwake. Word 1 of both counts ticks.
 @MainActor
 private struct Exported {

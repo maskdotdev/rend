@@ -2,7 +2,7 @@ namespace sunskip
 
 impl rend.checkpoint.Cartridge for Run {
     fn respond(input: [u32], mut output: [u32], draw: bool) -> u32 {
-        if draw { rend.frame<Run>(input, mut output) } else { rend.step<Run>(input, mut output) }
+        if draw { arcade_frame<Run>(input, mut output) } else { arcade_step<Run>(input, mut output) }
     }
 }
 

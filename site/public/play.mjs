@@ -17,7 +17,7 @@ function assets() {
     const type = key === "atlas" || key === "lake" ? "image/png" : "text/plain"
     urls[key] = URL.createObjectURL(new Blob([unpack(packed[key])], { type }))
   }
-  return { urls, wasm: unpack(packed.wasm).buffer }
+  return { urls, wasm: unpack(packed.wasm).buffer, info: packed.info }
 }
 const spec = Object.hasOwn(games, name) ? games[name] : null
 const other = name === "foxfire" ? "driftline" : "foxfire"
@@ -28,10 +28,9 @@ const hud = document.querySelector(".hud")
 const choice = document.querySelector(".choice")
 const buttons = createButtons({ keys: spec?.keys, change: hold })
 const controls = () => spec.controls[touch.matches ? 0 : 1]
-const route = () => (spec.routes ? spec.routes + " " + (state[28] + 1) : "")
+const route = () => (spec.routes ? spec.routes + " " + (game.world.seed + 1) : "")
 let game,
   run,
-  state,
   mode = "loading",
   frame = 0,
   previous = 0,
@@ -51,7 +50,7 @@ const sound = createSound({
 })
 // The game reports what happened. Its table says how that sounds.
 function playEvents() {
-  for (const [id, level] of game.drain()) sound.play(id, level)
+  for (const [id, level] of game.session.drain()) sound.play(id, level)
 }
 async function toggleSound() {
   const button = $("sound")
@@ -94,45 +93,47 @@ function label(id, text) {
 }
 function paint() {
   if (contextLost) return
-  game.send()
+  game.draw()
+  const { world } = game
+  const { bot } = game.session
   const ready = mode === "ready"
   const live = mode === "playing"
   const active = live || mode === "paused"
   hud.hidden = ready
-  canvas.dataset.tick = state[1]
+  canvas.dataset.tick = world.tick
   canvas.dataset.hash = game.hash
-  canvas.dataset.hearts = state[4]
-  canvas.dataset.score = state[2]
-  canvas.dataset.agent = state[8]
-  canvas.dataset.setting = state[7]
-  $("health").setAttribute("aria-label", state[4] + " lives remaining")
-  for (let i = 0; i < 3; i++) $("health").children[i].classList.toggle("empty", i >= state[4])
-  $("track").firstElementChild.style.transform = "scaleX(" + state[5] / state[6] + ")"
-  label("score", amount(state[2]).padStart(2, "0"))
-  if (spec.speed) $("speed").firstElementChild.textContent = String(spec.speed(state))
-  if (live) sound.follow(state)
-  $("watching").hidden = !(state[8] || run.playing)
+  canvas.dataset.hearts = world.hearts
+  canvas.dataset.score = world.points
+  canvas.dataset.agent = Number(bot)
+  canvas.dataset.setting = world.setting
+  $("health").setAttribute("aria-label", world.hearts + " lives remaining")
+  for (let i = 0; i < 3; i++) $("health").children[i].classList.toggle("empty", i >= world.hearts)
+  $("track").firstElementChild.style.transform = "scaleX(" + world.distance / spec.length + ")"
+  label("score", amount(world.points).padStart(2, "0"))
+  if (spec.speed) $("speed").firstElementChild.textContent = String(spec.speed(world))
+  if (live) sound.follow(world)
+  $("watching").hidden = !(bot || run.playing)
   const takeover = spec.takeover[touch.matches ? 0 : 1]
   const wide = document.fullscreenElement || deck.classList.contains("expanded")
   label("watching", (run.playing ? "Replay" : "Bot playing") + (live && wide ? " · " + takeover : ""))
   $("toggle").disabled = !active
   label("toggle", live ? "Pause" : "Resume")
   $("restart").disabled = ready && !link
-  $("rewind").disabled = ready || state[1] === 0
-  $("wideRewind").hidden = (mode !== "paused" && mode !== "ended") || !state[1]
+  $("rewind").disabled = ready || world.tick === 0
+  $("wideRewind").hidden = (mode !== "paused" && mode !== "ended") || !world.tick
   $("pilot").disabled = !active
-  $("pilot").setAttribute("aria-pressed", String(active && Boolean(state[8])))
-  label("pilot", active && (run.playing || state[8]) ? "Take over" : "Watch bot")
+  $("pilot").setAttribute("aria-pressed", String(active && bot))
+  label("pilot", active && (run.playing || bot) ? "Take over" : "Watch bot")
   $("setting").disabled = Boolean(link) && ready
-  $("setting").value = state[7]
-  label("value", spec.values[state[7]] + " " + spec.unit)
+  $("setting").value = world.setting
+  label("value", spec.values[world.setting] + " " + spec.unit)
   $("step").disabled = !active
-  $("copy").disabled = ready || state[1] === 0
+  $("copy").disabled = ready || world.tick === 0
   label(
     "readout",
     ready
       ? Math.ceil(game.bytes / 1024) + " KiB Wasm · 60 ticks/s"
-      : "Tick " + state[1] + " · " + game.packets + " draws",
+      : "Tick " + world.tick + " · " + game.packets + " draws",
   )
 }
 function reveal() {
@@ -160,15 +161,16 @@ function modeTo(value) {
     label("result", "Paused")
     label("help", run.playing ? "Resume the replay or take over." : controls())
     label("start", "Resume")
-    label("pilotStart", state[8] || run.playing ? "Take over" : "Watch bot")
+    label("pilotStart", game.session.bot || run.playing ? "Take over" : "Watch bot")
   } else if (mode === "ended") {
-    const end = spec.ended(state)
-    label("result", state[3] ? end.title : "End of replay")
+    const { world } = game
+    const end = spec.ended(world)
+    label("result", world.outcome ? end.title : "End of replay")
     let detail = end.detail
     if (spec.routes) {
-      const points = amount(state[2]) + " " + spec.score
+      const points = amount(world.points) + " " + spec.score
       if (run.unaided) {
-        const { best, beaten } = keepBest(state[28], state[2])
+        const { best, beaten } = keepBest(world.seed, world.points)
         detail = points + (beaten ? " · New best" : " · Best " + amount(best)) + "\n" + detail
       } else detail = points + "\n" + detail
       detail += "\n" + route()
@@ -191,11 +193,11 @@ function abandon() {
   link = ""
 }
 // A new run on the same route unless told otherwise, so a player can learn it.
-function begin(pilot = false, seed = state[28]) {
+function begin(pilot = false, seed = game?.world.seed) {
   if (contextLost || !game) return
   abandon()
-  run.reset(state[7], seed)
-  if (pilot) run.record(13, 1)
+  run.reset(game.world.setting, seed)
+  if (pilot) run.watch(true)
   modeTo("playing")
   reveal()
 }
@@ -203,12 +205,8 @@ function toggle() {
   if (contextLost) return
   if (mode === "playing") {
     letGo()
-    game.send(0, 6, 0, false)
     modeTo("paused")
-  } else if (mode === "paused") {
-    game.send(0, 7, 0, false)
-    modeTo("playing")
-  }
+  } else if (mode === "paused") modeTo("playing")
 }
 function start() {
   if (mode === "paused") toggle()
@@ -227,11 +225,11 @@ function pilot() {
     return
   }
   if (!game || contextLost) return
-  const on = !(run.playing || state[8])
+  const on = !(run.playing || game.session.bot)
   run.fork()
   abandon()
   buttons.clear(true)
-  run.record(13, on ? 1 : 0)
+  run.watch(on)
   if (mode === "paused") toggle()
   else {
     paint()
@@ -239,7 +237,7 @@ function pilot() {
   }
 }
 function rewind() {
-  if (!game || contextLost || mode === "ready" || !state[1]) return
+  if (!game || contextLost || mode === "ready" || !game.world.tick) return
   abandon()
   run.rewind()
   buttons.clear(true)
@@ -255,23 +253,21 @@ function hold(mask) {
     if (settling()) return
     if (mode === "ready" || mode === "ended") begin()
     if (mode === "paused") toggle()
-    run.fork()
     abandon()
-  } else if (mode !== "playing" || run.playing || state[8]) return
-  run.record(14, mask)
-  playEvents()
+  } else if (mode !== "playing" || run.playing || game.session.bot) return
+  run.hold(mask)
   paint()
   canvas.focus({ preventScroll: true })
 }
 // Before a pause or a blur, while the player's fingers may leave without telling the page.
 function letGo() {
-  if (mode === "playing" && state[29] && !run.playing && !state[8]) run.record(14, 0)
+  if (mode === "playing" && !run.playing && !game.session.bot) run.release()
   buttons.clear(true)
 }
 function advance(ticks) {
   run.advance(ticks)
   playEvents()
-  if (state[3] || run.finished) {
+  if (game.session.over || run.finished) {
     modeTo("ended")
     return false
   }
@@ -351,7 +347,6 @@ async function setup() {
     label("editGame", "Edit " + spec.title + " ↗")
   }
   game = await cartridge(canvas, name, { installed: assets(), build })
-  state = game.state
   run = timeline(game)
   if (location.hash.startsWith("#run=")) {
     link = location.hash.slice(5)
@@ -382,18 +377,14 @@ async function setup() {
       abandon()
     }
     const value = Number(e.target.value)
-    if (mode === "ready") game.send(0, 12, value, false)
-    else run.record(12, value)
+    if (mode === "ready") game.session.tune(value)
+    else run.tune(value)
     paint()
   }
   $("step").onclick = () => {
     if (mode === "playing") toggle()
     if (mode !== "paused") return
-    game.send(0, 7, 0, false)
-    if (advance(1)) {
-      game.send(0, 6, 0, false)
-      paint()
-    }
+    if (advance(1)) paint()
   }
   $("copy").onclick = async () => {
     if (mode === "playing") toggle()
@@ -408,7 +399,7 @@ async function setup() {
         "#run=" +
         run.encode()
       await navigator.clipboard.writeText(url)
-      label("notice", "Copied a replay through tick " + state[1] + ". Open the link to watch or take over.")
+      label("notice", "Copied a replay through tick " + game.world.tick + ". Open the link to watch or take over.")
     } catch (e) {
       label("notice", url || e.message)
     }

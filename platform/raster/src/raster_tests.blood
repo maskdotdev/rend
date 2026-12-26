@@ -186,7 +186,7 @@ test "real Sunskip frames draw from the whole output buffer without allocating" 
         input[1] = 8
         input[2] = match turn % 4 { 0 => 1, 1 => 2, _ => 0 }
         input[5] = if turn % 4 < 2 { 7 } else { 0 }
-        assert rend.frame<sunskip.Run>(input, mut frame) == 1
+        assert sunskip.arcade_frame<sunskip.Run>(input, mut frame) == 1
         let before = std.perf.heap_allocs()
         let drawn = render(frame, palette, texels, mut dst)
         assert std.perf.heap_allocs() == before

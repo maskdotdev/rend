@@ -105,7 +105,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
 
   return {
-    project, codec, s, bytes: memory.byteLength,
+    project, codec, s, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
     get visible() { return visible },
     get offersRematch() { return (flags & REMATCH) !== 0 },
     get practicing() { return visible !== s },
@@ -155,10 +155,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
     // The game's own measurements of the genuine run, by name.
     action: (index, a = 0, b = 0, c = 0) => ask("rend_action", index, a, b, c),
     restore(state) {
-      if (visual || interactive || !(state instanceof Uint32Array) || state.length !== words) {
+      if (interactive || !(state instanceof Uint32Array) || state.length !== words) {
         throw Error("Only a simulation can restore its own complete world.")
       }
       s.set(state)
+      if (visual) previous.set(state)
       if (typed) past.fill(0) // the notes belong to the world that was here
       revision++
     },

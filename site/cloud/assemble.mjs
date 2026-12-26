@@ -76,10 +76,9 @@ for (const name of [
   "art/stage.frag",
   "clash.wasm",
   "standalone.js",
-  "art/cabinet.blood",
   ...Object.keys(cartridges).map((name) => name + "-sound.mjs"),
   ...Object.keys(cartridges).flatMap((name) =>
-    [".wasm", ".frag", ".webp", ".png", ".blood", "-scene.blood"].map((s) => "art/" + name + s),
+    [".wasm", ".json", ".frag", ".webp", ".png", ".blood", "-scene.blood"].map((s) => "art/" + name + s),
   ),
 
   "siege-player.mjs",
@@ -116,12 +115,17 @@ await Promise.all(
       rules: readFileSync(base + ".blood", "utf8"),
       scene: readFileSync(base + "-scene.blood", "utf8"),
     }
+    const { layout } = JSON.parse(readFileSync(base + ".json")).project
     for (let i = 1; i < 4; i++) {
       const path = "art/" + name + "-" + i + ".wasm"
-      const data = process.env.REND_SITE_VERIFIED
-        ? cached(path)
-        : await compileArcade(name, variant(name, stock, i))
-      send(path, data)
+      if (process.env.REND_SITE_VERIFIED) {
+        send(path, cached(path))
+        continue
+      }
+      const { module, world } = await compileArcade(name, variant(name, stock, i))
+      // The page reads every one of them with the description of the first.
+      assert.equal(JSON.parse(world).layout, layout, "A preset changed the World of " + name)
+      send(path, module)
     }
   }),
 )

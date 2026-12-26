@@ -1,9 +1,8 @@
 import { $, download } from "./common.mjs"
 import { sourceEditor, archive } from "./editor.mjs"
-import { cartridge, games } from "./arcade.mjs"
+import { cartridge, games, session } from "./arcade.mjs"
 import { createButtons } from "./buttons.mjs"
 import { projects, variant, match } from "./edits.mjs"
-import { createGame, INPUT_WORDS } from "./game.mjs"
 import { portable } from "./offline.mjs"
 
 const local = $("gameStudio").dataset.studio === "local"
@@ -58,24 +57,28 @@ function cancel() {
 }
 function display(doc) {
   if (current !== doc) return
-  const s = doc.game.state
+  const { world } = doc.game
+  const { bot } = doc.game.session
+  const over = ["", "Lost", "Finished"][world.outcome]
   $("cartTick").textContent =
-    (s[3] === 1 ? "Lost" : s[3] === 2 ? "Finished" : s[8] ? "Bot" : "You") +
+    (over || (bot ? "Bot" : "You")) +
     " · Tick " +
-    s[1] +
+    world.tick +
     " · " +
-    (games[doc.name].speed ? games[doc.name].speed(s) + " km/h" : s[2] + " " + games[doc.name].score)
-  $("cartPause").textContent = s[3] ? "Replay" : doc.paused ? "Resume" : "Pause"
-  $("cartBot").textContent = s[8] && !s[3] ? "Take over" : "Watch bot"
-  doc.canvas.dataset.tick = s[1]
+    (games[doc.name].speed
+      ? games[doc.name].speed(world) + " km/h"
+      : world.points + " " + games[doc.name].score)
+  $("cartPause").textContent = over ? "Replay" : doc.paused ? "Resume" : "Pause"
+  $("cartBot").textContent = bot && !over ? "Take over" : "Watch bot"
+  doc.canvas.dataset.tick = world.tick
   doc.canvas.dataset.hash = doc.game.hash
-  doc.canvas.dataset.agent = s[8]
-  doc.canvas.dataset.setting = s[7]
+  doc.canvas.dataset.agent = Number(bot)
+  doc.canvas.dataset.setting = world.setting
 }
 function motion() {
   cancel()
   const doc = current
-  if (!doc || doc.paused || doc.lost || document.hidden || !visible || doc.game.state[3]) return
+  if (!doc || doc.paused || doc.lost || document.hidden || !visible || doc.game.session.over) return
   previous = performance.now()
   bank = 0
   function draw(now) {
@@ -86,7 +89,8 @@ function motion() {
     if (ticks) {
       bank -= ticks
       try {
-        doc.game.send(ticks)
+        doc.game.session.advance(ticks)
+        doc.game.draw()
         display(doc)
       } catch (e) {
         doc.paused = true
@@ -94,18 +98,21 @@ function motion() {
         return
       }
     }
-    if (!doc.game.state[3]) frame = requestAnimationFrame(draw)
+    if (!doc.game.session.over) frame = requestAnimationFrame(draw)
   }
   frame = requestAnimationFrame(draw)
 }
+// Starts over at the same setting, for a player.
+const restart = ({ game }) => game.session.reset(0, game.world.setting)
 function hold(doc, mask) {
+  const { session } = doc.game
   if (current !== doc || $("goRight").disabled) return
   if (mask) {
-    if (doc.game.state[3]) doc.game.send(0, 4)
+    if (session.over) restart(doc)
     doc.paused = false
     doc.canvas.focus({ preventScroll: true })
-  } else if (doc.game.state[8]) return
-  doc.game.send(0, 14, mask)
+  } else if (session.bot) return
+  session.hold(mask)
   display(doc)
   motion()
 }
@@ -177,6 +184,7 @@ async function load(name) {
     slot,
     game,
     stock,
+    stockWorld: game.info.project,
     files,
     built: { ...files },
     version: 1,
@@ -220,7 +228,7 @@ async function load(name) {
   canvas.addEventListener("webglcontextrestored", async () => {
     try {
       await game.prepare()
-      game.send()
+      game.draw()
       doc.lost = false
       if (current === doc) motion()
     } catch (e) {
@@ -278,7 +286,7 @@ async function choose(name) {
     $("cartEditor").replaceChildren(doc.slot)
     doc.editor.view.requestMeasure()
     focus(doc, doc.key, false)
-    doc.game.send()
+    doc.game.draw()
     setBusy(false)
     sync(doc)
     display(doc)
@@ -326,23 +334,27 @@ async function apply(doc) {
           })
     if (!response.ok) throw Error(await response.text())
     const bytes = await response.arrayBuffer()
+    // Rules can give World other fields. The local compiler says which it has now.
+    const world = JSON.parse(response.headers.get("X-Rend-World") ?? "null") ?? doc.stockWorld
     const changedStart =
       doc.name === "driftline" &&
       files.rules.match(/const START_SPEED[^\n]*/)?.[0] !==
         doc.built.rules.match(/const START_SPEED[^\n]*/)?.[0]
-    await doc.game.replace(bytes)
+    const fresh = await doc.game.replace(bytes, world)
     if (changedStart) {
-      const pilot = doc.game.state[8]
-      doc.game.send(0, 4)
-      if (pilot) doc.game.send(0, 13, 1)
+      const { bot } = doc.game.session
+      restart(doc)
+      doc.game.session.bot = bot
     }
+    doc.game.draw()
     doc.built = files
     doc.version++
     doc.paused = reduced.matches && wasPaused
-    if (doc.game.state[3]) doc.game.preview()
+    if (doc.game.session.over) doc.game.preview()
     if (changedStart) status("New starting speed applied. The car is back at the start.")
+    else if (fresh) status("World has other fields in this build, so the run started over.")
     else if (doc.paused)
-      status("Changes applied at tick " + doc.game.state[1] + ". Press Resume to see them in motion.")
+      status("Changes applied at tick " + doc.game.world.tick + ". Press Resume to see them in motion.")
     note(doc)
   } catch (e) {
     doc.paused = wasPaused
@@ -384,7 +396,7 @@ $("applyCart").onclick = () => apply(current)
 $("cartPause").onclick = () => {
   const doc = current
   doc.buttons.clear()
-  if (doc.game.state[3]) {
+  if (doc.game.session.over) {
     doc.game.preview()
     doc.paused = false
   } else doc.paused = !doc.paused
@@ -393,15 +405,17 @@ $("cartPause").onclick = () => {
 }
 $("cartReset").onclick = () => {
   const doc = current
-  doc.game.send(0, 4)
+  restart(doc)
+  doc.game.draw()
   doc.paused = true
   display(doc)
   motion()
 }
 $("cartBot").onclick = () => {
   const doc = current
-  if (doc.game.state[3]) doc.game.send(0, 4)
-  doc.game.send(0, 13, doc.game.state[8] ? 0 : 1)
+  const { session } = doc.game
+  if (session.over) restart(doc)
+  session.bot = !session.bot
   doc.paused = false
   display(doc)
   motion()
@@ -422,7 +436,7 @@ $("exportCart").onclick = async () => {
   error("")
   status("Packing the running game and its artwork…")
   try {
-    const html = await portable(doc.name, doc.game.module)
+    const html = await portable(doc.name, doc.game.module, doc.game.info)
     download(new TextEncoder().encode(html), games[doc.name].title + ".html")
     status(
       games[doc.name].title +
@@ -439,21 +453,15 @@ $("runCartTest").onclick = async () => {
   const doc = current
   setBusy(true)
   error("")
-  let player
   try {
-    player = await createGame(doc.game.module, { largeAtlas: true })
+    const player = await session(doc.game.module, doc.game.info)
     const results = []
     for (let setting = 0; setting < 5; setting++) {
-      const input = new Uint32Array(INPUT_WORDS)
-      function step(ticks, op = 0, arg = 0) {
-        input.set([2, ticks, op, arg, 0, 0, input[9], 0])
-        input.set(player.step(input).subarray(0, 32), 8)
-      }
-      step(0, 12, setting)
-      step(0, 13, 1)
-      for (let i = 0; i < 2500 && !input[11]; i++) step(8)
-      if (!input[11]) throw Error("The bot did not finish within 20,000 ticks.")
-      results.push({ win: input[11] === 2, points: input[10] })
+      player.reset(0, setting)
+      player.bot = true
+      player.advance(20000)
+      if (!player.over) throw Error("The bot did not finish within 20,000 ticks.")
+      results.push({ win: player.world.outcome === 2, points: player.world.points })
     }
     $("cartReport").textContent =
       results.filter((r) => r.win).length +
@@ -464,7 +472,6 @@ $("runCartTest").onclick = async () => {
   } catch (e) {
     error(e.message)
   } finally {
-    player?.destroy()
     setBusy(false)
     sync(doc)
   }

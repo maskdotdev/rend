@@ -30,7 +30,7 @@ for (const card of cards) {
     loaded = false,
     lost = false
   function label() {
-    const text = (playing ? "Live" : "Paused") + " / Tick " + String(player.state[1]).padStart(4, "0")
+    const text = (playing ? "Live" : "Paused") + " / Tick " + String(player.world.tick).padStart(4, "0")
     if (readout.textContent !== text) readout.textContent = text
   }
   function unavailable() {
@@ -43,8 +43,11 @@ for (const card of cards) {
       try {
         const ticks = Math.min(8, Math.floor((now - last) * 0.06))
         last = Math.max(last + ticks / 0.06, now - 17)
-        if (player.state[3]) player.preview()
-        else player.send(ticks)
+        if (player.session.over) player.preview()
+        else {
+          player.session.advance(ticks)
+          player.draw()
+        }
         label()
       } catch {
         return unavailable()
@@ -84,7 +87,7 @@ for (const card of cards) {
     if (!player) return
     try {
       await player.prepare()
-      player.send()
+      player.draw()
       lost = false
       refresh()
     } catch {

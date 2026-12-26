@@ -37,9 +37,9 @@ const GAMES = {
   },
   foxfire: { // a typed world. Its run waits for a press, so only a picture can fail a trial
     save: 4200,
-    code: ['src/world.blood', '{ woods(round(w), mut c) }', '{ woods(round(w), mut c)\n        c.solid(rend.Area { x: 0, y: 0, w: 200, h: 200 }, 0xff0000ff) }'],
+    code: ['src/trail.blood', '{ woods(w, mut c) }', '{ woods(w, mut c)\n        c.solid(rend.Area { x: 0, y: 0, w: 200, h: 200 }, 0xff0000ff) }'],
     art: ['forest.frag', 'else oColor=shape(vLocal);', 'else oColor=shape(vLocal);\n    oColor.g *= .4;'],
-    brokenCode: ['src/world.blood', '{ woods(round(w), mut c)', '{ if w.seed != 7 { return }\n        woods(round(w), mut c)', /rend_draw returned 0/],
+    brokenCode: ['src/trail.blood', '{ woods(w, mut c)', '{ if w.seed != 7 { return }\n        woods(w, mut c)', /rend_draw returned 0/],
     brokenArt: ['forest.frag', 'vec4 lantern(vec2 uv){', '#error broken forest shader\nvec4 lantern(vec2 uv){', /shader|compile|stage.frag/i],
   },
   quiver: { // draws its art in Blood and has no save

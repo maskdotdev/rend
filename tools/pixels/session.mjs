@@ -154,8 +154,9 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
 }
 
 /** Writes game.h and game.a for "native", or game.wasm for the others, into `dir`. A typed game also gets world.json,
- *  which describes its World, and a module is only built when every byte of that world is its own. */
-export async function compile(project, dir, target, developer = false) {
+ *  which describes its World, and a module is only built when every byte of that world is its own. The sources are
+ *  staged in `room`, which a caller who may have to stop this can remove. */
+export async function compile(project, dir, target, developer = false, room = join(root, ".rend/pixels")) {
   if (!["native", "web", "portable"].includes(target)) throw Error(`Cannot compile a session for '${target}'`)
   const { name, home } = project, { packages, files } = sources(project)
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
@@ -165,8 +166,8 @@ export async function compile(project, dir, target, developer = false) {
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
   tools(target === "native" ? "native" : "wasm", env)
 
-  mkdirSync(join(root, ".rend/pixels"), { recursive: true })
-  const stage = mkdtempSync(join(root, ".rend/pixels/stage-"))
+  mkdirSync(room, { recursive: true })
+  const stage = mkdtempSync(join(resolve(room), "stage-"))
   try {
     // The stage has the launcher but no toolchain, so point it at ours.
     env.BLOOD = (await run(join(root, "rend"), ["blood-path"], { cwd: root, env, capture: true })).trim()

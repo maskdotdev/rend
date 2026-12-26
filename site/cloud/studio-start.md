@@ -6,7 +6,7 @@ Unzip **Rend-Studio.zip** and open a terminal in the extracted folder. If a mini
 ./studio --check
 ```
 
-If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. For Foxfire or Driftline, copy the two saved Blood files into `examples/foxfire/src` or `examples/driftline/src`. For Quiver, replace `examples/quiver` in a fresh copy of this kit with the saved `quiver` folder before starting. Otherwise, start with the included game.
+If you chose **Save code** in [online Studio](https://rend.unyth.com/#build), unzip the saved project too. For Foxfire or Driftline, copy the two saved Blood files into `examples/foxfire/src` or `examples/driftline/src`. Take both from the same download. For Quiver, replace `examples/quiver` in a fresh copy of this kit with the saved `quiver` folder before starting. Otherwise, start with the included game.
 
 ```sh
 ./studio

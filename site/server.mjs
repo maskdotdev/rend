@@ -1,4 +1,4 @@
-import { arcadeAssets, compileArcade } from "./cartridges.mjs"
+import { arcadeAssets, browserMachine, compileArcade } from "./cartridges.mjs"
 import { hostedRiftfall } from "./hosted.mjs"
 import { forkExample } from "./fork.mjs"
 import { packages, trial } from "./delivery.mjs"
@@ -84,15 +84,7 @@ for (const [name, pkg, weight] of [
     "site/node_modules/" + pkg + "/files/" + name + "-latin-" + weight + "-normal.woff2",
   )
 }
-// Keep the existing pixel simulator and its memory layout as the only authority.
-// Strip its Node loader and substitute a browser view for Buffer on the RGBA path.
-const machine = read("tools/pixels/machine.mjs")
-const browser =
-  machine.slice(machine.indexOf("const SEEDED"), machine.indexOf("export async function machine")) +
-  machine.slice(machine.indexOf("export function connect"))
-if (!browser.startsWith("const SEEDED") || !browser.includes("export function connect"))
-  throw Error("Check the simulator adapter")
-value("/machine.mjs", "const Buffer = { from: (...args) => new Uint8ClampedArray(...args) };\n" + browser)
+value("/machine.mjs", browserMachine())
 console.log("Preparing the local Rend exhibits…")
 execFileSync("bun", [
   "--no-env-file",
@@ -344,8 +336,11 @@ createServer(async (req, res) => {
       const { bytes: revision } = await compile(body, "web")
       return end(200, JSON.stringify(await trial(games.quiver, base, revision)), "application/json")
     }
-    if (path === "/compile-game")
-      return end(200, await compileArcade(body.name, body.files), "application/wasm")
+    if (path === "/compile-game") {
+      const { module, world } = await compileArcade(body.name, body.files)
+      res.setHeader("X-Rend-World", world)
+      return end(200, module, "application/wasm")
+    }
     if (path === "/compile") return end(200, (await compile(body)).bytes, "application/wasm")
     const abort = new AbortController()
     res.on("close", () => abort.abort())

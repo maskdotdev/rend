@@ -1,7 +1,7 @@
 namespace driftline
 
-// Driftline as a typed world for rend.play. The rules, the bot and the picture stay in road.blood and
-// scene.blood, which the website compiles without this file. It only carries a run between the two.
+// The World of site/compat, for rules saved from the site before December 27, 2026. It carries a run between them and
+// the session on every tick. It has the same fields in the same order as the game itself.
 
 @derive(Copy, Eq) @repr(C)
 pub struct World {
@@ -72,13 +72,7 @@ impl rend.play.Game for World {
     fn outcome(w: Self) -> u32 { if w.outcome == 0 { 0 } else { 3 - w.outcome } } // the rules count a loss as 1
     fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
         let a = round(w)
-        match policy {
-            0 => cabinet.choose(mut a),
-            2 => dodger(a),
-            3 => daring(a),
-            4 => by_hand(a, mut notes),
-            _ => 0,
-        }
+        if policy == 0 { cabinet.choose(mut a) } else { 0 }
     }
     fn observe(w: Self, mut fields: [u32]) -> u32 {
         let late: u32 = if w.outcome == 1 && w.hearts > 0 { 1 } else { 0 }
@@ -93,47 +87,4 @@ impl rend.play.Game for World {
         let over = w.outcome != 0
         .Some(rend.pixels.Scene { id: flag(over), clock: w.tick, action: !over, home: over })
     }
-}
-
-const PLAN: u32 = 15
-const PRESS: u32 = 5
-const JITTER: u32 = 3
-const QUEUE: u64 = 8
-
-/// The bot with a person's hands. It plans four times a second and holds or lets go of a button for at
-/// least a twelfth of a second. Every plan starts up to 50 ms early or late.
-///
-/// notes[0] holds the buttons in use. Each note after it is a coming change, `tick << 4 | buttons`, with
-/// the tick JITTER later than meant so that it is never negative.
-priv fn by_hand(a: cabinet.Round<Car>, mut notes: [u32]) -> u32 {
-    if a.tick % PLAN == 0 {
-        // Drive ahead on a copy and write down what the bot held most in each part.
-        let ahead = a.clone()
-        let start = a.tick + rend.below(a.seed ^ 0x4a4d, a.tick, 2 * JITTER + 1)
-        let slot: u64 = 1
-        while slot < QUEUE && notes[slot] != 0 && notes[slot] >> 4 < start { slot += 1 }
-        for part in 0..PLAN / PRESS {
-            let held: [u32; 16] = [0; 16]
-            let most: u32 = 0
-            for _ in 0..PRESS {
-                let probe = ahead.clone()
-                let keys = cabinet.choose(mut probe)
-                cabinet.step(mut ahead, keys)
-                held[keys.to_u64()] += 1
-                if held[keys.to_u64()] > held[most.to_u64()] { most = keys }
-            }
-            if slot < QUEUE { notes[slot] = (start + part * PRESS) << 4 | most }
-            slot += 1
-        }
-        while slot < QUEUE {
-            notes[slot] = 0
-            slot += 1
-        }
-    }
-    while notes[1] != 0 && notes[1] >> 4 <= a.tick + JITTER {
-        notes[0] = notes[1] & 15
-        for i in 1..QUEUE - 1 { notes[i] = notes[i + 1] }
-        notes[QUEUE - 1] = 0
-    }
-    notes[0]
 }

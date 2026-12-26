@@ -2,117 +2,170 @@
 // verifies real input histories. No local compiler required for this test.
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
+import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium, webkit } from "playwright"
-import { createGame, INPUT_WORDS, frameHash, readEvents } from "../platform/web/game.mjs"
+import { frameHash } from "../platform/web/game.mjs"
 
 process.chdir(fileURLToPath(new URL("../", import.meta.url)))
 const origin = process.env.REND_SITE_URL || "http://127.0.0.1:" + (process.env.PORT || 4317)
 mkdirSync(".rend/site", { recursive: true })
 const out = mkdtempSync(".rend/site/arcade-proof-")
 console.log(out)
-// The page's own table, without its imports of the served renderer. The sounds come from the games.
-const { LEFT, RIGHT, ACTION, ALTERNATE } = await import("../platform/web/buttons.mjs")
-const [foxfire, driftline] = await Promise.all(
-  ["foxfire", "driftline"].map((name) => import("../examples/" + name + "/sound.mjs")),
+// The page's own modules, exactly as the server sends them. Node has no canvas, so the renderer stays behind.
+const modules = mkdtempSync(".rend/site/arcade-modules-")
+for (const name of [
+  "arcade",
+  "old-links",
+  "machine",
+  "tape",
+  "game",
+  "buttons",
+  "foxfire-sound",
+  "driftline-sound",
+])
+  writeFileSync(modules + "/" + name + ".mjs", await (await fetch(origin + "/" + name + ".mjs")).text())
+writeFileSync(
+  modules + "/renderer.mjs",
+  "export const createRenderer = () => ({ prepare: async () => ({ commit() {} }), draw() {}, destroy() {} })",
 )
-const { games } = await import(
-  "data:text/javascript," +
-    encodeURIComponent(
-      `const [LEFT, RIGHT, ACTION, ALTERNATE] = ${JSON.stringify([LEFT, RIGHT, ACTION, ALTERNATE])}\n` +
-        `const foxfire = ${JSON.stringify({ cues: foxfire.cues })}, driftline = ${JSON.stringify({ cues: driftline.cues })}\n` +
-        readFileSync("site/public/arcade.mjs", "utf8").match(/export const games = [^]*?\n}\n/)[0],
-    )
-)
+const { cartridge, games, session, timeline } = await import(resolve(modules, "arcade.mjs"))
+const { ACTION, ALTERNATE } = await import(resolve(modules, "buttons.mjs"))
+const links = JSON.parse(readFileSync("site/old-links.json", "utf8"))
 const names = ["foxfire", "driftline"]
 for (const name of names) {
-  const bytes = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
-  const game = await createGame(bytes, { largeAtlas: true })
-  assert(game.canStep)
+  const spec = games[name]
+  const wasm = await (await fetch(origin + "/art/" + name + ".wasm")).arrayBuffer()
+  const info = await (await fetch(origin + "/art/" + name + ".json")).json()
+  const run = await session(wasm, info, true)
+  const { world } = run
   let frames = 0,
     peak = 0
   const heard = new Set()
-  for (let bot = 0; bot <= 1; bot++) {
-    const input = new Uint32Array(INPUT_WORDS)
-    let checkpoint, mark
-    for (let n = 0; n < 6000; n++) {
-      input.set([2, n ? 1 : 0, n ? 0 : 13, bot, 0, 0, input[9], 0])
-      const headless = game.step(input).slice()
-      const drawn = game.frame(input)
-      headless[32] = drawn[32]
-      assert.deepEqual(drawn.subarray(0, 40), headless)
-      assert(drawn[32] > 0 && drawn[32] <= 1024)
-      if (n === 240) {
-        checkpoint = input.slice()
-        mark = frameHash(drawn)
-      }
-      for (const { id } of readEvents(drawn)) heard.add(id)
-      peak = Math.max(peak, drawn[32])
-      input.set(drawn.subarray(0, 32), 8)
+  for (const bot of [false, true]) {
+    run.reset()
+    run.bot = bot
+    let moment, mark
+    while (!run.over) {
+      run.tick()
+      const packets = run.draw()
+      assert(packets[32] > 0 && packets[32] <= 1024)
+      peak = Math.max(peak, packets[32])
+      for (const [id] of run.drain()) heard.add(id)
       frames++
-      if (drawn[3]) break
+      if (world.tick === 240) [moment, mark] = [run.snapshot(), frameHash(packets)]
     }
-    assert.equal(input[11], bot ? 2 : 1)
-    assert.equal(input[12], bot ? 3 : 0)
-    if (bot) assert(name === "foxfire" ? input[10] === 4518 : input[10] > 20000, "the bot scores")
-    assert.equal(frameHash(game.frame(checkpoint)), mark)
-    input[6] = 99999
-    assert.throws(() => game.step(input), /stale input/)
-    input[6] = input[9]
-    input[2] = 12
-    input[3] = 5
-    assert.throws(() => game.frame(input), /invalid request/)
-    input[2] = 0
-    input[39] = 1
-    assert.throws(() => game.step(input), /invalid checkpoint/)
+    assert.equal(world.outcome, bot ? 2 : 1)
+    assert.equal(world.hearts, bot ? 3 : 0)
+    if (bot) {
+      assert(name === "foxfire" ? world.points === 4518 : world.points > 20000, "the bot scores")
+      assert.equal(world.distance, spec.length, "the page knows where the finish is")
+    }
+    assert(spec.ended(world).title && !/undefined|NaN/.test(JSON.stringify(spec.ended(world))))
+    const end = run.hash()
+    run.restore(moment)
+    assert.equal(world.tick, 240)
+    assert.equal(frameHash(run.draw()), mark, "an earlier moment looks the same")
+    run.advance(20000)
+    assert.equal(run.hash(), end, "and plays on the same")
   }
   // Pressing everything over and over reaches what a careful bot never does, like a dash without fuel.
-  const mash = new Uint32Array(INPUT_WORDS)
+  run.reset()
   for (let n = 0; n < 60; n++) {
-    mash.set([2, 4, 14, n % 2 ? 0 : ACTION | ALTERNATE, 0, 0, mash[9], 0])
-    const next = game.step(mash)
-    for (const { id } of readEvents(next)) heard.add(id)
-    mash.set(next.subarray(0, 32), 8)
+    run.hold(n % 2 ? 0 : ACTION | ALTERNATE)
+    run.advance(4)
+    for (const [id] of run.drain()) heard.add(id)
   }
   if (name === "foxfire") assert.equal(heard.size, 9, "all of Foxfire's events happen")
-  for (const id of heard) assert(games[name].cues[id], name + " event " + id + " has a sound")
+  for (const id of heard) assert(spec.cues[id], name + " event " + id + " has a sound")
   assert(heard.size >= 3)
-  // Held buttons live in the checkpoint. A press takes over from the bot and a release does not.
-  const held = new Uint32Array(INPUT_WORDS)
-  const say = (ticks, op, arg) => {
-    held.set([2, ticks, op, arg, 0, 0, held[9], 0])
-    held.set(game.step(held).subarray(0, 32), 8)
-    return [held[16], held[37]]
+  // A press takes over from the bot and a release does not. A tap between two ticks still counts, once.
+  run.reset()
+  run.bot = true
+  run.advance(4)
+  run.hold(0)
+  assert(run.bot)
+  run.hold(ACTION | ALTERNATE | 16)
+  assert(!run.bot)
+  run.hold(0)
+  run.tick()
+  assert.equal(run.keys, ACTION | ALTERNATE, "a game never hears of a button it doesn't have")
+  run.tick()
+  assert.equal(run.keys, 0)
+  run.hold(ACTION)
+  run.tick()
+  run.hold(0)
+  run.hold(ACTION)
+  run.tick()
+  assert.equal(run.keys, 0, "pressing again takes a tick without the button")
+  run.tick()
+  assert.equal(run.keys, ACTION)
+  for (const seed of [0, 0xfffffff7]) {
+    run.reset(seed, 3)
+    run.advance(8)
+    assert.deepEqual([world.seed, world.setting], [seed, 3])
   }
-  assert.deepEqual(say(0, 13, 1), [1, 0])
-  assert.deepEqual(say(4, 14, 0), [1, 0])
-  assert.deepEqual(say(4, 14, ACTION | RIGHT), [0, ACTION | RIGHT])
-  assert.deepEqual(say(1, 6, 0), [0, ACTION | RIGHT])
-  assert.deepEqual(say(0, 14, RIGHT), [0, RIGHT], "letting go works while paused")
-  assert.deepEqual(say(0, 13, 1), [1, 0], "the bot starts with nothing held")
-  for (const [op, arg] of [[10, 0], [11, 0], [14, 16], [15, 0]])
-    assert.throws(() => say(0, op, arg), /invalid request/)
-  held[2] = held[3] = 0
-  held[37] = 16
-  assert.throws(() => game.step(held), /invalid checkpoint/)
-  // A seed is part of the checkpoint and survives everything but a new game.
-  const seeded = new Uint32Array(INPUT_WORDS)
-  for (const [ticks, op, arg] of [[0, 4, 0xfffffff7], [8, 0, 0], [0, 12, 3], [0, 13, 1]]) {
-    seeded.set([2, ticks, op, arg, 0, 0, seeded[9], 0])
-    seeded.set(game.step(seeded).subarray(0, 32), 8)
-    assert.equal(seeded[36], 0xfffffff7)
+  // Links carry the moves. The ones from the first days of the site open too.
+  const game = await cartridge({}, name, { installed: { wasm, info, urls: {} } })
+  const line = timeline(game)
+  const watch = () => {
+    assert(line.playing)
+    while (!line.finished && !game.session.over) line.advance(1)
+    return Object.fromEntries(
+      ["tick", "points", "outcome", "hearts", "distance", "setting"].map((key) => [key, game.world[key]]),
+    )
   }
-  game.destroy()
+  const mine = links.filter((link) => link.game === name)
+  assert(mine.length >= 5)
+  for (const { game: _, what, code, ...end } of mine) {
+    line.open(code)
+    assert.deepEqual(watch(), end, name + ", " + what)
+    const again = line.encode()
+    assert.match(again, /^3\./)
+    line.open(again)
+    assert.deepEqual(watch(), end, name + ", " + what + ", copied once more")
+    assert.throws(() => line.open(code.replace(/^(2\.\d+\.)[^.]+/, "$1abc")), /earlier version/)
+    assert.throws(() => line.open(again.replace(/^(3\.\d+\.)[^.]+/, "$1abc")), /doesn't match/)
+    assert(!line.playing, "a refused link leaves nothing running")
+  }
+  // Rewinding drops what came later, and the rest still makes a link.
+  line.reset(1, 41)
+  line.hold(ACTION)
+  line.advance(30)
+  line.watch(true)
+  line.advance(150)
+  line.tune(4)
+  line.advance(10)
+  line.rewind()
+  assert.deepEqual([game.world.tick, game.session.bot, game.world.setting], [70, false, 1])
+  line.hold(ALTERNATE)
+  line.advance(40)
+  const end = game.session.hash()
+  line.open(line.encode())
+  watch()
+  assert.equal(game.session.hash(), end)
+  // A build that traps, refuses or belongs to another world never replaces the one that plays.
+  await assert.rejects(game.replace(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])))
+  assert.equal(game.session.hash(), end)
+  assert.equal(await game.replace(wasm), false)
+  assert.equal(game.session.hash(), end, "the run goes on in the next build")
+  const { setting: _, ...fields } = info.project.fields
+  await assert.rejects(game.replace(wasm, { fields }), /reads setting from World/)
+  assert.equal(game.session.hash(), end)
+  assert.equal(await game.replace(wasm, { layout: "another" }), true, "other fields start it over")
+  assert.equal(game.world.tick, 0)
   console.log(
     name,
-    bytes.byteLength,
+    wasm.byteLength,
     "bytes,",
     frames,
-    "matching steps and frames, peak",
+    "checked frames, peak",
     peak,
-    "draws, both outcomes, seeks and refusals passed",
+    "draws, both outcomes, moments, taps,",
+    mine.length,
+    "old links and refusals passed",
   )
 }
 
@@ -378,7 +431,7 @@ for (const [browser, width, height] of [
         await p.click("#copy")
         await p.waitForFunction(() => document.getElementById("notice").textContent.startsWith("Copied"))
         const url = await p.evaluate(() => navigator.clipboard.readText())
-        assert(url.startsWith(origin + "/play.html?game=" + name + "#run=2."))
+        assert(url.startsWith(origin + "/play.html?game=" + name + "#run=3."))
         await p.goto("about:blank")
         await p.goto(url)
         await wait("ready")
@@ -390,10 +443,18 @@ for (const [browser, width, height] of [
         assert.equal(replay.hearts, end.hearts)
         assert.equal(replay.score, end.score)
         await p.goto("about:blank")
-        await p.goto(url.replace(/(run=2\.\d+\.)[^.]+/, "$1invalid"))
+        await p.goto(url.replace(/(run=3\.\d+\.)[^.]+/, "$1invalid"))
         await wait("ready")
         assert.match(await p.innerText("#notice"), /Replay rejected/)
         assert.notEqual(await p.textContent("#start"), "Play replay")
+        await p.goto("about:blank")
+        const { code, tick } = links.find((link) => link.game === name && link.what === "a player")
+        await p.goto(url.replace(/run=.*/, "run=" + code))
+        await wait("ready")
+        assert.equal(await p.textContent("#start"), "Play replay")
+        await p.click("#start")
+        await wait("ended")
+        assert.equal((await numbers()).tick, tick, "an old link plays to its end")
         await p.goto("about:blank")
         await p.goto(url.replace(/run=.*/, "run=1.90.abc.AAAg"))
         await wait("ready")

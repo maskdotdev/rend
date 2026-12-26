@@ -60,7 +60,7 @@ struct Report: Encodable {
     let beganMs: Double, elapsedMs: Double, playMs: Double, samples: [Sample]
 }
 
-/// A settled checkpoint: nothing held, not suspended. engine/src/arcade.blood lists the words.
+/// A settled checkpoint: nothing held, not suspended. examples/sunskip/src/arcade.blood lists the words.
 struct State: CustomStringConvertible {
     let tick: Int, score: UInt32, best: UInt32, phase: UInt32 // 0 title, 1 playing, 2 over.
     var description: String { "phase \(phase), tick \(tick), score \(score), best \(best)" }

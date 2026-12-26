@@ -16,6 +16,11 @@ priv fn accepts(to: Area) -> bool {
     c.write(mut out) == 1
 }
 
+test "an area starts at a corner and can be put around a center" {
+    assert area(-5, 7, 64, 32) == Area { x: -5, y: 7, w: 64, h: 32 }
+    assert around(10, -20, 3) == area(7, -23, 6, 6)
+}
+
 test "packets keep wire order and draw order" {
     let c = Canvas.open()
     c.backdrop(Area { x: 0, y: 0, w: 960, h: 540 }, 0xffffffff)

@@ -2,7 +2,7 @@
 
 [Quickstart](../README.md) · [All games and commands](games.md) · [Pixel games](pixels.md) · [Frame format](preview-protocol.md) · [The plan](frontier.md)
 
-A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Driftline](../examples/driftline/src/world.blood) and [Foxfire](../examples/foxfire/src/world.blood) use it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
+A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Driftline](../examples/driftline/src/road.blood) and [Foxfire](../examples/foxfire/src/trail.blood) use it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
 
 ## Write the four files
 

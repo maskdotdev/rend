@@ -26,6 +26,7 @@ export const publicFiles = [
   "mission.mjs",
   "night.webp",
   "offline.mjs",
+  "old-links.mjs",
   "play.css",
   "play.html",
   "play.mjs",

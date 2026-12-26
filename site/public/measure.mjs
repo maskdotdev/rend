@@ -1,33 +1,28 @@
 import { game } from "./common.mjs"
-import { createGame, frameHash, INPUT_WORDS } from "./game.mjs"
+import { load, session } from "./arcade.mjs"
+import { frameHash } from "./game.mjs"
 
 // The two stage games emit draw commands for WebGL. Time the CPU work
 // alone and label it separately from the pixel games' rasterization.
 async function measurePackets(name) {
-  const load = async (suffix) => {
+  const art = async (suffix) => {
     const r = await fetch("/art/" + name + suffix)
     if (!r.ok) throw Error("Missing " + name + suffix)
     return r.arrayBuffer()
   }
-  const [bytes, atlas, sky] = await Promise.all([".wasm", ".png", ".webp"].map(load))
-  const module = await createGame(bytes, { largeAtlas: true })
-  const input = new Uint32Array(INPUT_WORDS)
-  function step(ticks, op = 0, arg = 0) {
-    input.set([2, ticks, op, arg, 0, 0, input[9], 0])
-    input.set(module.step(input).subarray(0, 32), 8)
-  }
+  const [{ wasm, info }, atlas, sky] = await Promise.all([load(name), art(".png"), art(".webp")])
+  const run = await session(wasm, info, true)
   function reset() {
-    input.fill(0)
-    step(0, 13, 1)
+    run.reset()
+    run.bot = true
   }
   function advance() {
-    if (input[11]) reset()
-    step(1)
+    if (run.over) reset()
+    run.tick()
   }
   reset()
   for (let i = 0; i < 500; i++) advance()
-  input.set([2, 0, 0, 0, 0, 0, input[9], 0])
-  for (let i = 0; i < 12; i++) module.frame(input)
+  for (let i = 0; i < 12; i++) run.draw()
   reset()
   let ticks = 0
   const start = performance.now()
@@ -43,15 +38,13 @@ async function measurePackets(name) {
   reset()
   for (let i = 0; i < 120; i++) {
     advance()
-    input.set([2, 0, 0, 0, 0, 0, input[9], 0])
     const t = performance.now()
     let frame
-    for (let repeat = 0; repeat < drawsPerSample; repeat++) frame = module.frame(input)
+    for (let repeat = 0; repeat < drawsPerSample; repeat++) frame = run.draw()
     timesMs.push((performance.now() - t) / drawsPerSample)
     packetCounts.push(frame[32])
     hashes.push(frameHash(frame).toString(16).padStart(8, "0"))
   }
-  module.destroy()
   postMessage({
     name,
     agent: "pilot",
@@ -64,7 +57,7 @@ async function measurePackets(name) {
     hashes,
     packetCounts,
     finalHash: hashes.at(-1),
-    moduleBytes: bytes.byteLength,
+    moduleBytes: wasm.byteLength,
     packedArtBytes: atlas.byteLength + sky.byteLength,
     browser: navigator.userAgent,
     threads: navigator.hardwareConcurrency,

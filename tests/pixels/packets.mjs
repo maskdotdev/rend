@@ -386,10 +386,10 @@ async function reload(browser) {
   const world = () => page.evaluate(() => Array.from(window.rendTest.snapshot()))
   const picture = async name => { await sleep(200); return page.screenshot({ path: join(shots, name + ".png") }) }
   try {
-    for (const path of ["rend", "package.lock", "engine", "platform", "tools", "examples/cabinet", "examples/driftline", "examples/foxfire/assets"]) {
+    for (const path of ["rend", "package.lock", "engine", "platform", "tools", "examples/driftline", "examples/foxfire/assets"]) {
       cpSync(join(root, path), join(copy, path), { recursive: true, filter: from => !from.includes("node_modules") })
     }
-    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/cabinet", "examples/driftline"] }\n`)
+    writeFileSync(join(copy, "workspace.blood"), `Workspace { members: ["engine", "examples/driftline"] }\n`)
     child = spawn(join(copy, "rend"), ["dev", "driftline", "--seed", "41", "--no-open"], { cwd: copy, env, stdio: ["ignore", "pipe", "ignore"] })
     let address
     createInterface({ input: child.stdout }).on("line", line => {
@@ -419,7 +419,7 @@ async function reload(browser) {
     assert.deepEqual(await world(), before, "new art must not touch the run")
     await picture("reload-art")
 
-    const rules = await answer(() => change("src/world.blood", "        cabinet.step(mut a, input.keys)\n", "        cabinet.step(mut a, input.keys)\n        a.points = 777\n"))
+    const rules = await answer(() => change("src/road.blood", "        update(mut w, input.keys)\n", "        update(mut w, input.keys)\n        w.points = 777\n"))
     assert.equal(rules.error, undefined)
     assert.deepEqual(await world(), before, "a swap must not play a tick")
 
@@ -430,14 +430,14 @@ async function reload(browser) {
       assert.equal((await answer(undo)).error, undefined, "undoing " + what)
     }
     // Both fields are u32, so the size stays and only the names tell.
-    await kept("two fields that trade places", /fields of World changed.*Refresh/, "src/world.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    await kept("two fields that trade places", /fields of World changed.*Refresh/, "src/road.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
     // The build plays seed 7 itself, so only the running session meets this one.
-    await kept("a rule that traps", /unreachable|rend_advance/, "src/world.blood", "        a.points = 777\n", "        a.points = 777 / (if a.seed == 41 { a.hearts - a.hearts } else { 1 })\n")
+    await kept("a rule that traps", /unreachable|rend_advance/, "src/road.blood", "        w.points = 777\n", "        w.points = 777 / (if w.seed == 41 { w.hearts - w.hearts } else { 1 })\n")
     await kept("a broken shader", /frag failed to compile: .*line \d/, "road.frag", "vec3 daylight(float hour){", "vec3 daylight(float hour){ nothing;")
     await kept("a new control", /export.json changed keys/, "export.json", `"keys": 15`, `"keys": 31`)
 
     events.length = 0
-    const mend = change("src/world.blood", "namespace driftline", "namespace = driftline")
+    const mend = change("src/road.blood", "namespace driftline", "namespace = driftline")
     await until("compiler error", () => events.find(({ target }) => target === "build"))
     assert.ok(!events.some(({ target }) => target === "web"))
     mend()
@@ -450,7 +450,7 @@ async function reload(browser) {
     assert.deepEqual(wrong, [])
 
     // A refresh gets the new layout as a page of its own.
-    change("src/world.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
+    change("src/road.blood", "tick: u32 = 0, seed: u32 = 0,", "seed: u32 = 0, tick: u32 = 0,")
     await until("answer", () => events.find(({ target, error }) => target === "web" && /fields of World/.test(error)))
     await page.reload()
     await page.waitForFunction(() => window.rendTest)

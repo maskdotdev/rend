@@ -36,10 +36,10 @@ export async function init() {
     if (info.packetCounts) {
       if (world.canvas.parentElement !== $("packetSample")) $("packetSample").replaceChildren(world.canvas)
       const game = world.game
-      game.send(0, 4, 0, false)
-      game.send(0, 13, 1, false)
-      for (let left = index; left > 0; left -= 8) game.send(Math.min(left, 8), 0, 0, false)
-      game.send()
+      game.session.reset()
+      game.session.bot = true
+      game.session.advance(index)
+      game.draw()
       if (game.hash !== info.hashes[index - 1]) {
         $("labError").textContent = "This frame does not match the measured run."
         return

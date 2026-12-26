@@ -43,7 +43,7 @@ Schema 4 is schema 3 with events. Header words 38 and 39 hold up to eight of the
 
 [Turntable](../engine/src/turntable.blood) draws a solid thing that was painted from many angles, without 3D in the game. `Pose.of` finds the paintings around an angle, and `Canvas.turned` draws the nearer one stretched to the size between them. [Driftline](../examples/driftline/art.mjs) shows how to render, pack and place such a set.
 
-[Chance](../engine/src/chance.blood) has no state of its own. `roll`, `below` and `deal` derive every value from a seed and an index, so a checkpoint and a recording need only the seed. The [two stage games](../examples/cabinet/src/cabinet.blood) keep it in checkpoint word 28 and take a new one as the argument of operation 4.
+[Chance](../engine/src/chance.blood) has no state of its own. `roll`, `below` and `deal` derive every value from a seed and an index, so a checkpoint and a recording need only the seed. The two stage games on the site keep it in [their World](worlds.md).
 
 ## Renderer
 

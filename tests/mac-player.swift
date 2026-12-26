@@ -38,7 +38,7 @@ func wait(_ seconds: Double, for what: @autoclosure () -> String, until done: ()
     }
 }
 
-/// A settled checkpoint: nothing held, not suspended. engine/src/arcade.blood lists the words.
+/// A settled checkpoint: nothing held, not suspended. examples/sunskip/src/arcade.blood lists the words.
 struct State: Equatable, CustomStringConvertible {
     let words: [UInt32]
     var tick: Int { Int(words[1]) }

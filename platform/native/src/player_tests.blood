@@ -89,7 +89,7 @@ priv fn World.evaluate(mut w: World, publish: bool, request: [u32]) -> Option<[u
     w.expect(publish || request[1] == 0, "a save does not play on")
     if w.no_game.has(w.now) || (request[1] > 0 && w.no_ticks.has(w.now)) { return .None }
     let header: [u32; 40] = [0; 40]
-    if rend.step<sunskip.Run>(request, mut header) != 1 { return .None }
+    if sunskip.arcade_step<sunskip.Run>(request, mut header) != 1 { return .None }
     w.ticks += request[1].to_u64()
     if publish { w.published = header } else { w.probed = header }
     .Some(header)

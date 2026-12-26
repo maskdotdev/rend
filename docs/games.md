@@ -30,6 +30,8 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | [Targets](playtesting.md) | Pixels | Withhold a reply and check for a pending request | `.tgt` |
 | [Wispwake](preview.md) | Stage | Edit the water shader during play | `.wsp` |
 
+Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftline/src/road.blood) and [Foxfire](../examples/foxfire/src/trail.blood) are the largest examples. Targets, Sunskip and Wispwake are frozen. They keep running and keep their recordings, but use older formats of their own, so do not copy them.
+
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
 ## Play, inspect and change one input

@@ -1,3 +1,4 @@
+// node site/compile.mjs HOME preview|web|macos [GAME]. HOME holds the package of one game, Quiver unless it is named.
 // The local server supplies two Blood files under fixed names, with the
 // checked-in zero-capability manifest. Preview executes only Wasm. Packaging
 // checks the Apple silicon app and its signature without launching the app.
@@ -6,13 +7,13 @@ import { make } from "../tools/pixels/export.mjs"
 import { join, resolve } from "node:path"
 import { execFileSync } from "node:child_process"
 import { compile } from "../tools/pixels/session.mjs"
-import { readProject } from "../tools/export/project.mjs"
+import { readGame } from "../tools/export/project.mjs"
 import { sources, workspace, writeFiles } from "../tools/pixels/sources.mjs"
 const home = process.argv[2]
-const project = { ...readProject("quiver"), home }
+const project = { ...readGame(process.argv[4] ?? "quiver"), home }
 try {
   const target = process.argv[3]
-  if (target === "preview") await compile(project, home, "web", true)
+  if (target === "preview") await compile(project, home, "web", true, home)
   else {
     if (target !== "web" && target !== "macos") throw Error("Unknown package")
     const arch = target === "web" ? "wasm32" : "arm64"

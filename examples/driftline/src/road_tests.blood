@@ -1,23 +1,31 @@
 namespace driftline
 
-priv fn roll_on(mut a: cabinet.Round<Car>, held: u32, ticks: u32) {
-    a.held = held
+priv fn roll_on(mut a: World, held: u32, ticks: u32) {
     for _ in 0..ticks {
         if a.hurt > 0 { a.hurt -= 1 }
-        Car.update(mut a)
+        update(mut a, held)
     }
+}
+/// No rule may lead out of these ranges.
+priv fn possible(w: World) -> bool {
+    let placed = w.x.abs() <= EDGE * 16 && w.vx.abs() <= 2000 && w.slide.abs() < 1000
+    let moving = w.speed >= 900 && w.speed <= FLAT_OUT && w.carry < 200 && w.skid <= 56 && w.draft <= 60
+    let scored = w.next <= CARS && w.pot <= 900000 && w.chain >= 1 && w.chain <= CHAIN && w.fuse <= 170 && w.best >= 1 && w.best <= CHAIN
+    let rest = w.boost <= FULL && w.burning <= 1 && w.left <= 1 && w.clock <= 20000 && w.label <= SAYS_LINK && w.age <= SAY && w.rank <= 5
+    let shown = w.close <= CARS && w.slings <= CARS && w.held <= 20000 && w.drifted <= 20000 && w.amount <= 7200000
+    placed && moving && scored && rest && shown && w.hearts <= 3 && w.hurt <= 80 && w.flash <= 40
 }
 /// A car in the middle of the first zone of a kind of bend, past all the traffic.
-priv fn in_bend(least: i32) -> cabinet.Round<Car> {
+priv fn in_bend(least: i32) -> World {
     for zone in 4..20u32 {
         let distance = zone * ZONE + EASE
-        if cabinet.abs(turn(3, distance)) >= least && cabinet.abs(turn(3, distance + 700)) >= least {
-            return cabinet.Round { game: Car { speed: 2500, next: CARS }, distance, seed: 3 }
+        if turn(3, distance).abs() >= least && turn(3, distance + 700).abs() >= least {
+            return World { speed: 2500, next: CARS, distance, seed: 3 }
         }
     }
-    cabinet.Round { game: Car {} }
+    World {}
 }
-priv fn inside(a: cabinet.Round<Car>) -> u32 { if turn(a.seed, a.distance) > 0 { RIGHT } else { LEFT } }
+priv fn inside(a: World) -> u32 { if turn(a.seed, a.distance) > 0 { RIGHT } else { LEFT } }
 
 test "the road starts and ends straight and never jumps" {
     for seed in 0..12u32 {
@@ -25,7 +33,7 @@ test "the road starts and ends straight and never jumps" {
         let last: i32 = 0
         for step in 0..FINISH / 20 + 40 {
             let now = turn(seed, step * 20)
-            assert cabinet.abs(now) <= 1000 && cabinet.abs(now - last) < 130
+            assert now.abs() <= 1000 && (now - last).abs() < 130
             last = now
         }
         assert last == 0
@@ -58,163 +66,141 @@ test "only a drift holds a hairpin at speed" {
     let way = inside(tires)
     let side: i32 = if way == RIGHT { 1 } else { -1 }
     tires.setting = 1
-    let drift = cabinet.Round { game: tires.game, distance: tires.distance, seed: tires.seed, setting: 1 }
+    let drift = tires
     roll_on(mut tires, way, 50)
     roll_on(mut drift, way | DRIFT, 24)
     roll_on(mut drift, DRIFT, 26)
-    assert tires.game.x * side < 60 * 16
-    assert drift.game.x * side > tires.game.x * side + 60 * 16
-    assert drift.game.pot > 20 && drift.game.boost > 40 && drift.game.skid == 0
-    assert tires.game.pot == 0 && tires.game.boost == 0
+    assert tires.x * side < 60 * 16
+    assert drift.x * side > tires.x * side + 60 * 16
+    assert drift.pot > 20 && drift.boost > 40 && drift.skid == 0
+    assert tires.pot == 0 && tires.boost == 0
 }
 
 test "holding the wheel too long spins the car and loses the chain" {
     let a = in_bend(950)
-    a.game.pot = 500
-    a.game.chain = 4
-    a.game.fuse = 100
-    a.game.x = if inside(a) == RIGHT { -300 * 16 } else { 300 * 16 }
+    a.pot = 500
+    a.chain = 4
+    a.fuse = 100
+    a.x = if inside(a) == RIGHT { -300 * 16 } else { 300 * 16 }
     roll_on(mut a, inside(a) | DRIFT, 60)
-    assert a.game.skid > 0 && a.game.pot == 0 && a.game.chain == 1
+    assert a.skid > 0 && a.pot == 0 && a.chain == 1
     assert a.hearts == 3
-    assert Car.restore(a.game.save()) == .Some(a.game)
+    assert possible(a)
 }
 
 test "a drift on a straight road is worth nothing" {
-    let a = cabinet.Round { game: Car { speed: 2500, next: CARS } }
+    let a = World { speed: 2500, next: CARS }
     roll_on(mut a, RIGHT | DRIFT, 20)
     roll_on(mut a, LEFT | DRIFT, 20)
-    assert a.game.pot == 0 && a.game.boost == 0 && a.points == 0
+    assert a.pot == 0 && a.boost == 0 && a.points == 0
 }
 
 /// The first car that keeps its lane, with the player just behind and `off` to its side.
-priv fn meeting(off: i32) -> cabinet.Round<Car> {
+priv fn meeting(off: i32) -> World {
     for index in 0..CARS {
         let .Some(r) = rival(5, index) else { continue }
         let side: i32 = if r.to > 0 { -1 } else { 1 }
-        let a = cabinet.Round { game: Car { speed: 2500, next: index, x: (r.to + side * off) * 16 }, distance: r.meet - 5, seed: 5 }
+        let a = World { speed: 2500, next: index, x: (r.to + side * off) * 16, distance: r.meet - 5, seed: 5 }
         return a
     }
-    cabinet.Round { game: Car {} }
+    World {}
 }
 
 test "the gap decides between a crash, a close pass and a plain one" {
     let hit = meeting(150)
-    hit.game.pot = 900
-    hit.game.chain = 3
-    hit.game.fuse = 90
-    Car.update(mut hit)
-    assert hit.hearts == 2 && hit.game.pot == 0 && hit.points == 0
+    hit.pot = 900
+    hit.chain = 3
+    hit.fuse = 90
+    update(mut hit, 0)
+    assert hit.hearts == 2 && hit.pot == 0 && hit.points == 0
     let near = meeting(175)
-    Car.update(mut near)
-    assert near.hearts == 3 && near.game.chain == 2 && near.game.pot == 200 && near.game.boost == 190
+    update(mut near, 0)
+    assert near.hearts == 3 && near.chain == 2 && near.pot == 200 && near.boost == 190
     let wide = meeting(270)
-    Car.update(mut wide)
-    assert wide.hearts == 3 && wide.game.chain == 1 && wide.game.pot == 0 && wide.points == 10
+    update(mut wide, 0)
+    assert wide.hearts == 3 && wide.chain == 1 && wide.pot == 0 && wide.points == 10
 }
 
 test "a chain pays out multiplied when its time runs out" {
-    let a = cabinet.Round { game: Car { next: CARS, pot: 300, chain: 4, fuse: 2 } }
-    Car.update(mut a)
+    let a = World { next: CARS, pot: 300, chain: 4, fuse: 2 }
+    update(mut a, 0)
     assert a.points == 0
-    Car.update(mut a)
-    assert a.points == 1200 && a.game.pot == 0 && a.game.chain == 1
+    update(mut a, 0)
+    assert a.points == 1200 && a.pot == 0 && a.chain == 1
 }
 
 test "a gate adds time, mends a knock, pays the pot and keeps the chain" {
-    let a = cabinet.Round { game: Car { next: CARS, speed: 2500, pot: 300, chain: 4, fuse: 90, clock: 100 }, distance: STAGE - 5 }
-    Car.update(mut a)
-    assert a.distance >= STAGE && a.game.clock == 99 + extra(1)
-    assert a.points == 1200 && a.game.pot == 0 && a.game.chain == 4 && a.game.fuse == 89
+    let a = World { next: CARS, speed: 2500, pot: 300, chain: 4, fuse: 90, clock: 100, distance: STAGE - 5 }
+    update(mut a, 0)
+    assert a.distance >= STAGE && a.clock == 99 + extra(1)
+    assert a.points == 1200 && a.pot == 0 && a.chain == 4 && a.fuse == 89
     assert a.hearts == 3
-    let b = cabinet.Round { game: Car { next: CARS, speed: 2500, clock: 100 }, hearts: 1, distance: STAGE - 5 }
-    Car.update(mut b)
+    let b = World { next: CARS, speed: 2500, clock: 100, hearts: 1, distance: STAGE - 5 }
+    update(mut b, 0)
     assert b.hearts == 2
 }
 
 test "the clock ends a run with hearts left" {
-    let a = cabinet.Round { game: Car { next: CARS, clock: 2 } }
-    Car.update(mut a)
+    let a = World { next: CARS, clock: 2 }
+    update(mut a, 0)
     assert a.outcome == 0
-    Car.update(mut a)
+    update(mut a, 0)
     assert a.outcome == 1 && a.hearts == 3
 }
 
 test "boost needs a spark, drains while held and stops when let go" {
-    let a = cabinet.Round { game: Car { next: CARS, speed: 2500, boost: SPARK - 1 } }
+    let a = World { next: CARS, speed: 2500, boost: SPARK - 1 }
     roll_on(mut a, BOOST, 5)
-    assert !a.game.burning && a.game.speed == 2500
-    a.game.boost = 500
+    assert a.burning == 0 && a.speed == 2500
+    a.boost = 500
     roll_on(mut a, BOOST, 20)
-    assert a.game.burning && a.game.speed == 2900 && a.game.boost == 360
+    assert a.burning == 1 && a.speed == 2900 && a.boost == 360
     roll_on(mut a, 0, 1)
-    assert !a.game.burning && a.game.boost < 360
+    assert a.burning == 0 && a.boost < 360
 }
 
 test "the bot finishes every route it is given" {
-    let input: [u32; 40] = [0; 40]
-    let output: [u32; 40] = [0; 40]
     for seed in 0..6u32 {
-        input = [0; 40]
-        input[0] = 2
-        input[2] = 4
-        input[3] = seed * 77
-        assert headless(input, mut output) == 1
-        for step in 0..700u32 {
-            for i in 0..32 { input[i + 8] = output[i] }
-            input[2] = if step == 0 { 13 } else { 0 }
-            input[1] = if step == 0 { 0 } else { 8 }
-            input[3] = if step == 0 { 1 } else { 0 }
-            input[6] = output[1]
-            assert headless(input, mut output) == 1
-            if output[3] != 0 { break }
+        let w = World {}
+        let notes: [u32; 32] = [0; 32]
+        World.reset(mut w, seed * 77, 0)
+        while w.outcome == 0 && w.tick < 5600 {
+            World.step(mut w, rend.play.Input { keys: World.agent(w, 0, mut notes) })
+            assert possible(w)
         }
-        assert output[3] == 2 && output[2] > 5000
-    }
-}
-
-test "the car rejects a checkpoint from another track and impossible values" {
-    let input: [u32; 40] = [0; 40]
-    let output: [u32; 40] = [0; 40]
-    input[0] = 2
-    assert headless(input, mut output) == 1
-    for i in 0..32 { input[i + 8] = output[i] }
-    assert headless(input, mut output) == 1
-    for (word, value, code) in [(6u64, 33000u32, 3u32), (12, 0, 4), (13, 90, 4), (14, 0, 4), (15, 9999, 4), (17, 9, 4), (18, 1001, 4), (18, 131072, 4), (24, 6, 4), (27, 1, 4)] {
-        let kept = input[word + 8]
-        input[word + 8] = value
-        assert headless(input, mut output) == code
-        input[word + 8] = kept
+        assert w.outcome == 2 && w.points > 5000
     }
 }
 
 test "the nose points into the drift, and a spin carries on the way it began" {
     for slide in 3..1000i32 {
-        assert heading(Car { slide }) > 0 && heading(Car { slide: 0 - slide }) == 0 - heading(Car { slide })
+        assert heading(World { slide }) > 0 && heading(World { slide: 0 - slide }) == 0 - heading(World { slide })
     }
-    for left in [false, true] {
-        let way: i32 = if left { -1 } else { 1 }
+    for left in [0u32, 1] {
+        let way: i32 = if left == 1 { -1 } else { 1 }
         // A full turn is the same as none, so the spin starts where the drift ended.
-        let last = heading(Car { slide: way * 1000 }) - way * 3600
-        let first = heading(Car { left, skid: 56 })
-        assert cabinet.abs(first - last) < 10
+        let last = heading(World { slide: way * 1000 }) - way * 3600
+        let first = heading(World { left, skid: 56 })
+        assert (first - last).abs() < 10
         for ticks in 1..56u32 {
-            let now = heading(Car { left, skid: 56 - ticks })
+            let now = heading(World { left, skid: 56 - ticks })
             assert (now - first) * way >= 0
             first = now
         }
-        assert cabinet.abs(first) < 20
+        assert first.abs() < 20
     }
 }
 
-test "a spin remembers its direction in a checkpoint" {
+test "a spin remembers its direction in a kept world" {
     for way in [LEFT, RIGHT] {
         let a = in_bend(300)
-        a.game.slide = if way == LEFT { -999 } else { 999 }
+        a.slide = if way == LEFT { -999 } else { 999 }
         roll_on(mut a, way | DRIFT, 2)
-        assert a.game.skid > 0 && a.game.left == (way == LEFT)
-        let .Some(back) = Car.restore(Car.save(a.game)) else { assert false; return }
-        assert back.left == a.game.left && back.skid == a.game.skid && heading(back) == heading(a.game)
+        assert a.skid > 0 && a.left == (if way == LEFT { 1 } else { 0 })
+        let back = World {}
+        World.keep(a, mut back)
+        assert back == a && possible(a)
+        assert back.left == a.left && back.skid == a.skid && heading(back) == heading(a)
     }
 }
 
@@ -228,7 +214,7 @@ test "traffic points along the road that is drawn" {
                 let a = (v.x(scale(gap), 0) - 480) * 1000 / scale(gap)
                 let b = (v.x(scale(gap + 100), 0) - 480) * 1000 / scale(gap + 100)
                 let drawn = (b - a) * 1080 / 850
-                assert cabinet.abs(v.slope(scale(gap + 50)) - drawn) < 90
+                assert (v.slope(scale(gap + 50)) - drawn).abs() < 90
             }
         }
     }

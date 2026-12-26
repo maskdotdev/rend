@@ -1,6 +1,6 @@
 // node tests/pixels/worlds.mjs [CHECK]
 // Checks typed worlds without a browser. The game in docs/worlds.md is built from that page, then broken in the
-// ways a game can break. The site's two games must play exactly as they do through their own player.
+// ways a game can break.
 // packets.mjs plays the same games in Chromium.
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
@@ -9,14 +9,12 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { inflateSync } from "node:zlib"
-import { createGame, INPUT_WORDS } from "../../platform/web/game.mjs"
 import { adopt, load, refusal } from "../../platform/web/pixel-preview.mjs"
 import { recordings } from "../../platform/web/sound.mjs"
 import { readGame } from "../../tools/export/project.mjs"
 import { fork, playtest, replay } from "../../tools/pixels/agent.mjs"
 import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { commands } from "../../tools/pixels/pictures.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
 import { block, forget, moth, tidy } from "./moth.mjs"
@@ -165,49 +163,25 @@ function projects() {
   refused({ tape: { magic: ["ONE1", "TWO2"] } }, /exactly one tape magic/)
 }
 
-/** The website's player and a typed session, one tick at a time under the same buttons. */
-async function twin(name, policy) {
-  const project = readGame(name), dir = mkdtempSync(join(root, ".rend/qa/twin-"))
-  forget(dir)
-  await exec("./tools/build-wasm", [name + ".frame", join(dir, "site.wasm")])
-  const [site, world] = await Promise.all([createGame(readFileSync(join(dir, "site.wasm")), { largeAtlas: true }), machine(project, true)])
-  const input = new Uint32Array(INPUT_WORDS)
-  const say = (op, ticks, arg, call = "step") => {
-    input.set([2, ticks, op, arg, 0, 0, 0xffffffff, 0])
-    const out = site[call](input).slice()
-    input.set(out.subarray(0, 32), 8)
-    return out
+/** An earlier moment of a run comes back whole: the world, the bot's notes and the picture. The website rewinds this way. */
+async function moments() {
+  for (const [name, policy] of [["driftline", "hands"], ["foxfire", "pilot"]]) {
+    const project = readGame(name), world = await machine(project, true), bot = project.policies.indexOf(policy)
+    const on = ticks => { for (; ticks > 0; ticks--) world.tick(world.agent(bot)) }
+    const now = () => ({ world: world.s.slice(), notes: world.notes.slice(), picture: Buffer.from(world.draw()) })
+    world.reset(5)
+    on(301)
+    const early = now()
+    assert.ok(early.notes.some(Boolean), "this bot keeps notes")
+    on(120)
+    const late = now()
+    assert.ok(!late.picture.equals(early.picture))
+    world.restore(early.world)
+    world.notes.set(early.notes)
+    assert.deepEqual(now(), early, name)
+    on(120)
+    assert.deepEqual(now(), late, name + " must go on the same")
   }
-  let random = 7, frames = 0
-  for (const seed of [0, 1, 99]) for (const bot of [true, false]) {
-    say(4, 0, seed)
-    if (bot) say(13, 0, 1)
-    else if (input[16]) say(13, 0, 0)
-    world.reset(seed)
-    for (let tick = 0; tick < 6000 && world.outcome() === "running"; tick++) {
-      let keys
-      if (bot) keys = world.agent(policy)
-      else {
-        if (tick % 8 === 0) random = Math.imul(random, 1664525) + 1013904223 >>> 0
-        keys = random >>> 8 & project.keys
-        say(14, 0, keys)
-      }
-      const look = tick % 50 === 0, theirs = say(0, 1, 0, look ? "frame" : "step")
-      world.tick(keys)
-      const { points, distance, hearts } = world.observe(), when = `${name} seed ${seed} tick ${tick}`
-      assert.deepEqual([points, distance, hearts, world.outcome()],
-        [theirs[2], theirs[5], theirs[4], ["running", "loss", "win"][theirs[3]]], when)
-      assert.equal(theirs[29], keys, when)
-      if (!look) continue
-      const drawn = world.draw(), frame = new Uint32Array(drawn.buffer, drawn.byteOffset, drawn.length / 4)
-      assert.deepEqual([frame[0], frame[1], frame[32], frame[36], frame[37]], [4, theirs[1], theirs[32], 960, 540], when)
-      assert.ok(commands(drawn).subarray(160).equals(Buffer.from(theirs.slice(40, 40 + 12 * theirs[32]).buffer)), when + " drew another picture")
-      frames++
-    }
-    assert.notEqual(world.outcome(), "running")
-  }
-  site.destroy()
-  return frames
 }
 
 async function refusals() {
@@ -427,7 +401,7 @@ const checks = {
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },
-  twins: async () => { for (const [name, policy] of [["driftline", 0], ["foxfire", 0]]) assert.ok(await twin(name, policy) > 100) },
+  moments,
 }
 const [chosen] = process.argv.slice(2)
 if (chosen) {

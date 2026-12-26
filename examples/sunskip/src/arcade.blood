@@ -1,9 +1,10 @@
-namespace rend
+namespace sunskip
 
-// One-button games on a 320 by 180 pixel-art stage, shown at three times that size.
+// The loop of a one-button game on a 320 by 180 pixel-art stage, shown at three times that size. Only Sunskip and what
+// measures it use this. Write a new game as a typed world, see docs/worlds.md.
 //
-// A game implements `Game` and exports `frame` and `step`. This file owns the wire format, the
-// button, the loop from title to play to retry, and the scores.
+// A game implements `Game`. This file owns the wire format, the button, the loop from title to play to
+// retry, and the scores.
 //
 // Input:  8 request words, then the previous checkpoint. All zeros is a new game.
 // Output: the next checkpoint, 8 result words, then draw packets.
@@ -38,6 +39,11 @@ const ATLAS_W: u32 = 512
 const ATLAS_H: u32 = 256
 const ARCADE_SPRITES: u64 = 64
 
+// Of a packet, as in engine/src/canvas.blood.
+const SPRITE: u32 = 1
+const BIAS: i32 = 4096
+const PACKET_WORDS: u64 = 12
+
 @derive(Copy, Eq)
 pub enum Phase { Title, Playing, Over }
 
@@ -68,7 +74,7 @@ pub fn Arcade.finish<G>(mut a: Arcade<G>) { a.enter(Phase.Over) }
 
 /// One frame's sprites, at most 64. One bad sprite, or one too many, refuses the whole frame.
 /// It is far smaller than a `Canvas`, which an interpreter would have to clear every frame.
-pub struct Screen { priv sprites: [Packet; 64], priv count: u64 = 0, priv valid: bool = true }
+pub struct Screen { priv sprites: [rend.Packet; 64], priv count: u64 = 0, priv valid: bool = true }
 
 /// Draws atlas pixels `x`, `y`, `w`, `h` with their top left at `dx`, `dy` on the 320 by 180 stage.
 pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy: i32) {
@@ -79,7 +85,7 @@ pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy:
         return
     }
     let scale = ARCADE_SCALE.to_i32()
-    s.sprites[s.count] = Packet {
+    s.sprites[s.count] = rend.Packet {
         kind: SPRITE, x: (dx * scale + BIAS).to_u32(), y: (dy * scale + BIAS).to_u32(),
         w: w * ARCADE_SCALE, h: h * ARCADE_SCALE,
         source_x: x, source_y: y, source_w: w, source_h: h, color: 0xffffffff
@@ -90,13 +96,13 @@ pub fn Screen.sprite(mut s: Screen, x: u32, y: u32, w: u32, h: u32, dx: i32, dy:
 /// The body of a game's `rend_frame` export. Returns 1, or the reason the request was refused:
 /// 2 buffer or ABI, 3 another schema, 4 checkpoint, 5 stale tick, 6 request.
 /// After a refusal, output words 0 to 39 are untouched and the packets are unspecified.
-pub fn frame<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+pub fn arcade_frame<G: Game>(input: [u32], mut output: [u32]) -> u32 {
     let shown = try show_arcade<G>(input, mut output)
     if shown is .Err(refusal) { refusal.code() } else { 1 }
 }
 
-/// The body of a game's `rend_step` export: `frame` without the drawing. Its output is words 0 to 39.
-pub fn step<G: Game>(input: [u32], mut output: [u32]) -> u32 {
+/// The body of a game's `rend_step` export: `arcade_frame` without the drawing. Its output is words 0 to 39.
+pub fn arcade_step<G: Game>(input: [u32], mut output: [u32]) -> u32 {
     let stepped = try step_arcade<G>(input, mut output)
     if stepped is .Err(refusal) { refusal.code() } else { 1 }
 }
@@ -112,7 +118,7 @@ priv fn show_arcade<G: Game>(input: [u32], mut output: [u32]) fails { Refusal } 
     if output.len() != ARCADE_OUTPUT_WORDS { fail .Buffer }
     let a = restore_arcade<G>(input)?
     let pressed = a.play(input)
-    let to = Screen { sprites: [Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
+    let to = Screen { sprites: [rend.Packet { kind: 0, x: 0, y: 0, w: 0, h: 0, color: 0 }; 64] }
     G.draw(a, mut to)
     if !to.valid || to.count == 0 { fail .Buffer }
     to.write(mut output[ARCADE_HEADER_WORDS..])

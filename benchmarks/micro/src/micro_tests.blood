@@ -40,7 +40,7 @@ fn replay_step(mut request: [u32], ticks: u32, op: u32, pointer: u32) {
     request[2] = op
     request[5] = pointer
     let header: [u32; 40] = [0; 40]
-    assert rend.step<sunskip.Run>(request, mut header) == 1
+    assert sunskip.arcade_step<sunskip.Run>(request, mut header) == 1
     for i in 0..WORDS { request[8 + i] = header[i] }
 }
 

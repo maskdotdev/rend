@@ -1,4 +1,4 @@
-namespace rend.arcade_verification
+namespace sunskip.arcade_verification
 
 // A tiny game shows what the engine passes on. `Player` predicts the loop by hand, `Host` runs it
 // through checkpoints, and `verify` compares them after every reachable edge.
@@ -9,17 +9,17 @@ const UNTOUCHED: u32 = 0xdeadbeef
 @derive(Copy, Eq)
 priv struct Counter { presses: u32, ticks: u32 }
 
-impl rend.Game for Counter {
+impl sunskip.Game for Counter {
     fn start() -> Self { Counter { presses: 0, ticks: 0 } }
-    fn tick(mut a: rend.Arcade<Self>) {
-        if a.phase == rend.Phase.Playing { a.game.ticks = (a.game.ticks + 1) % 1000 }
+    fn tick(mut a: sunskip.Arcade<Self>) {
+        if a.phase == sunskip.Phase.Playing { a.game.ticks = (a.game.ticks + 1) % 1000 }
     }
-    fn press(mut a: rend.Arcade<Self>) {
+    fn press(mut a: sunskip.Arcade<Self>) {
         a.game.presses += 1
         a.score += 1
         if a.game.presses == 3 { a.finish() }
     }
-    fn draw(a: rend.Arcade<Self>, mut to: rend.Screen) {
+    fn draw(a: sunskip.Arcade<Self>, mut to: sunskip.Screen) {
         // Rounds with a marked time draw badly, to show what a refused frame leaves behind.
         match a.game.ticks {
             901 => {},
@@ -57,7 +57,7 @@ priv fn request(ticks: u32, operation: u32, pointer: u32, words: [u32]) -> Vec<u
 
 priv fn stepped(input: [u32]) -> (u32, Vec<u32>) {
     let output = filled(40)
-    let code = rend.step<Counter>(input, mut output)
+    let code = sunskip.arcade_step<Counter>(input, mut output)
     (code, output)
 }
 
@@ -74,7 +74,7 @@ priv fn sample() -> [u32; 19] { [3, 50, 1, 2, 0, 0, 1, 30, 0, 0, 0, 1, 30, 0, 0,
 test "an empty checkpoint opens on the title" {
     let input = request(0, 0, 0, [])
     let output = filled(12328)
-    assert rend.frame<Counter>(input, mut output) == 1
+    assert sunskip.arcade_frame<Counter>(input, mut output) == 1
     let expected = filled(40)
     for i in 0..40 { expected[i] = 0 }
     expected[0] = 3
@@ -104,9 +104,9 @@ test "each fault has its own code and leaves the output alone" {
         assert code_of(input) == fault.2
     }
     let small = filled(39)
-    assert rend.step<Counter>(good, mut small) == 2 && small == filled(39)
+    assert sunskip.arcade_step<Counter>(good, mut small) == 2 && small == filled(39)
     let short = filled(40)
-    assert rend.frame<Counter>(good, mut short) == 2 && short == filled(40)
+    assert sunskip.arcade_frame<Counter>(good, mut short) == 2 && short == filled(40)
 }
 
 test "a bad drawing refuses the frame, and only the frame" {
@@ -116,7 +116,7 @@ test "a bad drawing refuses the frame, and only the frame" {
         let input = request(0, 0, 0, words)
         let output = filled(12328)
         let full = ticks == 906
-        assert rend.frame<Counter>(input, mut output) == if full { 1 } else { 2 }
+        assert sunskip.arcade_frame<Counter>(input, mut output) == if full { 1 } else { 2 }
         assert output[32] == if full { 64 } else { UNTOUCHED }
         assert full || output[..40] == filled(40)
         assert code_of(input) == 1

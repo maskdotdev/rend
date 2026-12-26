@@ -23,8 +23,8 @@ priv fn Rig.send(mut r: Rig, ticks: u32, operation: u32, pointer: u32) -> u32 {
     r.input[1] = ticks
     r.input[2] = operation
     r.input[5] = pointer
-    let code = rend.frame<Run>(r.input, mut r.output)
-    assert rend.step<Run>(r.input, mut r.header) == code
+    let code = arcade_frame<Run>(r.input, mut r.output)
+    assert arcade_step<Run>(r.input, mut r.header) == code
     if code != 1 { return code }
     assert r.header[..32] == r.output[..32] && r.header[33..] == r.output[33..40] && r.header[32] == 0
     for i in 0..32 { r.input[8 + i] = r.output[i] }

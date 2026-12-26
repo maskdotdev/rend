@@ -1,31 +1,43 @@
 namespace foxfire
 
-test "a typed run and a website run stay equal under the same buttons" {
+test "a tick starts without events, the record follows the points and a finished run stays as it is" {
+    let told: u32 = 0
+    let ended: u32 = 0
     for seed in 0..6u32 {
         let w = World {}
         World.reset(mut w, seed, seed << 20)
-        let a = cabinet.Round { game: Fox.start(seed), seed, setting: cabinet.setting(seed << 20) }
         let notes: [u32; 32] = [0; 32]
-        let most: u32 = 0
-        for tick in 0..2400u32 {
-            if a.outcome != 0 {
-                // A run that is over keeps the events of its last tick.
-                let ended = w
-                World.step(mut w, rend.play.Input { keys: 15 })
-                assert w == ended
-                break
-            }
+        while w.outcome == 0 && w.tick < 2400 {
+            let before = w
+            let quiet = World { events: [0; 2], ..w }
             // The survivor gets far. Mashing reaches dashes and fizzles.
-            let keys = if seed % 2 == 0 { World.agent(w, 2, mut notes) } else { rend.roll(seed, tick / 9) & 12 }
+            let keys = if seed % 2 == 0 { World.agent(w, 2, mut notes) } else { rend.roll(seed, w.tick / 9) & 12 }
             World.step(mut w, rend.play.Input { keys })
-            cabinet.step(mut a, keys)
-            assert round(w).game == a.game
-            assert w == world(a, w.record) && w.record == std.num.max(most, a.points)
-            most = w.record
-            a.events = rend.Events {} // the website starts every call without any
+            World.step(mut quiet, rend.play.Input { keys })
+            assert w == quiet
+            assert w.tick == before.tick + 1 && w.record == std.num.max(before.record, w.points) && possible(w)
+            if before.events[0] != 0 && w.events[0] == 0 { told += 1 }
         }
         assert w.tick > 200
+        if w.outcome != 0 {
+            // It also keeps the events of its last tick.
+            let last = w
+            World.step(mut w, rend.play.Input { keys: 15 })
+            assert w == last
+            ended += 1
+        }
     }
+    assert told > 50 && ended > 0
+}
+
+test "the points stop at their limit and the last heart lost on the line is a loss" {
+    let won = World { points: MOST - 5, distance: FINISH - 3 }
+    World.step(mut won, rend.play.Input {})
+    assert won.outcome == 2 && World.outcome(won) == 1 && won.distance == FINISH
+    assert won.points == MOST && won.record == MOST
+    let lost = World { hearts: 0, distance: FINISH - 3 }
+    World.step(mut lost, rend.play.Input {})
+    assert lost.outcome == 1 && World.outcome(lost) == 2 && lost.distance == FINISH - 1
 }
 
 test "the bot keeps its plan in the notes and replays without it" {

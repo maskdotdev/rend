@@ -15,22 +15,22 @@ const REACHED: u32 = 96 * 16
 pub struct Run { jump: u32, sand: u32, crab: u32, gap: u32 }
 
 @export("rend_frame")
-pub fn frame(input: [u32], mut output: [u32]) -> u32 { rend.frame<Run>(input, mut output) }
+pub fn frame(input: [u32], mut output: [u32]) -> u32 { arcade_frame<Run>(input, mut output) }
 
 @export("rend_step")
-pub fn step(input: [u32], mut output: [u32]) -> u32 { rend.step<Run>(input, mut output) }
+pub fn step(input: [u32], mut output: [u32]) -> u32 { arcade_step<Run>(input, mut output) }
 
-impl rend.Game for Run {
+impl Game for Run {
     fn start() -> Self { Run { jump: 0, sand: 0, crab: START, gap: 240 * 16 } }
 
-    fn press(mut a: rend.Arcade<Self>) { if a.game.jump == 0 { a.game.jump = 1 } }
+    fn press(mut a: Arcade<Self>) { if a.game.jump == 0 { a.game.jump = 1 } }
 
-    fn tick(mut a: rend.Arcade<Self>) {
+    fn tick(mut a: Arcade<Self>) {
         let g = a.game
-        let speed = if a.phase == rend.Phase.Over { 0 } else { 36 + std.num.min(a.score, 36) }
+        let speed = if a.phase == Phase.Over { 0 } else { 36 + std.num.min(a.score, 36) }
         if g.jump > 0 { g.jump = (g.jump + 1) % JUMP }
         g.sand = (g.sand + speed) % SAND
-        if a.phase == rend.Phase.Playing {
+        if a.phase == Phase.Playing {
             let ahead = g.crab > PASSED
             if g.crab <= speed {
                 g.crab += g.gap
@@ -46,7 +46,7 @@ impl rend.Game for Run {
         a.game = g
     }
 
-    fn draw(a: rend.Arcade<Self>, mut to: rend.Screen) {
+    fn draw(a: Arcade<Self>, mut to: Screen) {
         let g = a.game
         let sand = (g.sand / 16).to_i32()
         let y = lift(g).to_i32()
@@ -60,7 +60,7 @@ impl rend.Game for Run {
             to.sprite(320, 164, 20, 6, x + 2, 144)
             to.sprite(320 + a.tick / 8 % 2 * 24, 32, 24, 20, x, 127)
         }
-        let over = a.phase == rend.Phase.Over
+        let over = a.phase == Phase.Over
         let pose = if over { 3 } else if g.jump > 0 { 2 } else { a.tick / 6 % 2 }
         to.sprite(320, 164, 20, 6, 58, 144)
         to.sprite(320 + pose * 32, 0, 32, 32, 52, 115 - y)
@@ -70,7 +70,7 @@ impl rend.Game for Run {
         number(mut to, a.score, 52)
         to.sprite(320, 140, 40, 12, 214, 6)
         number(mut to, a.best, 258)
-        if a.phase == rend.Phase.Title { to.sprite(0, 208, 192, 40, 64, 23) }
+        if a.phase == Phase.Title { to.sprite(0, 208, 192, 40, 64, 23) }
         if over { to.sprite(320, 116, 156, 24, 82, 46) }
         let prompt = match a.phase { .Title => 56, .Playing => 96, .Over => 76 }
         if over && age < 20 {
@@ -93,7 +93,7 @@ impl rend.Game for Run {
 fn lift(g: Run) -> u32 { g.jump * (JUMP - g.jump) / 7 }
 
 /// Draws the digits of `n` from `x` and returns where they end.
-fn number(mut to: rend.Screen, n: u32, x: i32) -> i32 {
+fn number(mut to: Screen, n: u32, x: i32) -> i32 {
     let last = if n < 10 { x } else { number(mut to, n / 10, x) }
     to.sprite(320 + n % 10 * 9, 152, 9, 12, last, 6)
     last + 9

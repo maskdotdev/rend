@@ -118,15 +118,16 @@ test("an export is one page with the game's identity, its own files and a matchi
 })
 
 test("the complete game fits a hundred Blood lines and a small player API", () => {
-  const sources = readdirSync(join(game, "src")).filter(name => name.endsWith(".blood") && !name.endsWith("_tests.blood"))
-  const code = sources.map(name => readFileSync(join(game, "src", name), "utf8").trimEnd()).join("\n")
+  // arcade.blood beside it is the loop that every one-button game shares.
+  assert.deepEqual(readdirSync(join(game, "src")).filter(name => !name.endsWith("_tests.blood")).sort(), ["arcade.blood", "sunskip.blood"])
+  const code = readFileSync(join(game, "src/sunskip.blood"), "utf8").trimEnd()
   assert.ok(code.split("\n").length <= 100, "count the comments and the blank lines too")
-  const names = new Set(code.match(/\brend\.\w+|\.\w+(?=\()/g))
+  const names = new Set(code.match(/\b(?:Arcade|Game|Phase|Screen|arcade_\w+)\b|\brend\.\w+|\.\w+(?=\()/g))
   names.delete(".to_i32") // integer conversion in Blood
   names.delete(".min") // std.num.min
   names.delete(".Some") // Option.Some
   assert.deepEqual([...names].sort(), [
-    ".finish", ".sprite", "rend.Arcade", "rend.Game", "rend.Phase", "rend.Screen", "rend.frame", "rend.step",
+    ".finish", ".sprite", "Arcade", "Game", "Phase", "Screen", "arcade_frame", "arcade_step",
   ])
 })
 
@@ -161,6 +162,7 @@ test("a new project gets its own cartridge and smoke test without registering it
   cpSync(join(game, "assets"), join(project, "assets"), { recursive: true })
   mkdirSync(join(project, "src"))
   writeFileSync(join(project, "package.blood"), readFileSync(join(game, "package.blood"), "utf8").replaceAll("sunskip", "cove"))
+  writeFileSync(join(project, "src/arcade.blood"), readFileSync(join(game, "src/arcade.blood"), "utf8").replace("namespace sunskip", "namespace cove"))
   writeFileSync(join(project, "src/cove.blood"), readFileSync(join(game, "src/sunskip.blood"), "utf8")
     .replace("namespace sunskip", "namespace cove").replace("a.score += 1", "a.score += 7"))
   writeFileSync(join(project, "export.json"), JSON.stringify({

@@ -1,12 +1,13 @@
-// Plays the same trails with several players and compares them. Each one holds buttons through the
-// game's own requests and can look ahead only by playing on from a copy of the checkpoint.
+// Plays the same trails with several players and compares them. Each one holds buttons like a person
+// and can look ahead only by playing on from a copy of the world.
 //
 //   node benchmarks/foxfire/run.mjs [trails] [--setting N] [--only bot,planner] [--rules FILE] [--json]
 import { readFileSync, mkdirSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads"
 import { compileArcade } from "../../site/cartridges.mjs"
-import { createGame, INPUT_WORDS, readEvents } from "../../platform/web/game.mjs"
+import { readGame } from "../../tools/export/project.mjs"
+import { fromModule } from "../../tools/pixels/machine.mjs"
 import { ACTION, ALTERNATE } from "../../platform/web/buttons.mjs"
 
 const PLAYERS = {
@@ -20,8 +21,7 @@ const PLAYERS = {
   thrifty: "Plans the same way, never dashes",
   chaser: "Plans the same way, keeps the chain alive",
 }
-// Words of a checkpoint.
-const [TICK, POINTS, OUTCOME, HEARTS, DISTANCE, LENGTH, TAILS, SPARKS, CHAIN, HELD] = [1, 2, 3, 4, 5, 6, 20, 21, 22, 29]
+const LENGTH = 39168 // of the trail
 const [HIT, SPRING, BLAZE, BURN] = [3, 4, 5, 6]
 
 const singles = []
@@ -44,18 +44,19 @@ const dodges = [
 ]
 
 function play(game, name, seed, setting) {
-  const request = new Uint32Array(INPUT_WORDS)
+  const words = Object.fromEntries(Object.entries(game.project.fields).map(([field, [at]]) => [field.toUpperCase(), at]))
+  const { TICK, POINTS, OUTCOME, HEARTS, DISTANCE, TAILS, SPARKS, CHAIN, HELD, SETTING } = words
   const count = {}
   let longest = 0
-  function step(state, ticks, op = 0, value = 0, real = false) {
-    request.set([2, ticks, op, value, 0, 0, state[TICK], 0])
-    request.set(state, 8)
-    const out = game.step(request)
-    if (real) {
-      for (const { id } of readEvents(out)) count[id] = (count[id] ?? 0) + 1
-      longest = Math.max(longest, out[CHAIN])
-    }
-    return out.slice(0, 32)
+  function step(state, ticks, mask, real = false) {
+    game.restore(state)
+    for (; ticks > 0 && !game.s[OUTCOME]; ticks--) game.tick(mask)
+    if (real) note()
+    return game.s.slice()
+  }
+  function note() {
+    for (const { id } of game.events()) count[id] = (count[id] ?? 0) + 1
+    longest = Math.max(longest, game.s[CHAIN])
   }
   // Plays a list of [wait, button, hold] and then nothing. Stops at the first hit.
   function imagine(state, moves, horizon) {
@@ -64,10 +65,9 @@ function play(game, name, seed, setting) {
     let hit = 0
     function go(ticks, mask) {
       if (!ticks || hit) return
-      if (state[HELD] !== mask) state = step(state, 0, 14, mask)
       while (ticks > 0 && time < horizon && !state[OUTCOME] && !hit) {
         const n = Math.min(ticks, 6, horizon - time)
-        state = step(state, n)
+        state = step(state, n, mask)
         time += n
         ticks -= n
         if (state[HEARTS] < start) hit = time
@@ -80,9 +80,9 @@ function play(game, name, seed, setting) {
     go(horizon - time, 0)
     return { state, hit }
   }
-  let state = step(new Uint32Array(32), 0, 4, seed)
-  if (setting !== 2) state = step(state, 0, 12, setting)
-  if (name === "bot") state = step(state, 0, 13, 1)
+  game.reset(seed)
+  game.s[SETTING] = setting
+  let state = game.s.slice()
   let chance = seed + 1
   const random = (n) => ((chance = (Math.imul(chance, 1664525) + 1013904223) >>> 0) >>> 8) % n
   const late = { steady: 4, clumsy: 7 }[name]
@@ -106,8 +106,12 @@ function play(game, name, seed, setting) {
     }
     return moves
   }
+  // A tap that ends before the next tick still counts for that tick, as on the page.
+  let held = 0
+  let taps = 0
   const press = (mask) => {
-    if (mask !== state[HELD]) state = step(state, 0, 14, mask, true)
+    taps |= mask & ~held
+    held = mask
   }
   function choose() {
     const base = state[POINTS]
@@ -133,7 +137,9 @@ function play(game, name, seed, setting) {
   while (!state[OUTCOME]) {
     if (late) {
       // See what the bot would hold now, then do the same a little later.
-      const mask = step(step(state, 0, 13, 1), 1)[HELD]
+      game.restore(state)
+      game.s[HELD] = 0 // the bot starts with empty hands
+      const mask = game.agent(0)
       if (mask !== wanted) queue.push([state[TICK] + random(late), (wanted = mask)])
       while (queue[0]?.[0] <= state[TICK]) press(queue.shift()[1])
     } else if (name === "hopper" || name === "survivor") {
@@ -146,16 +152,24 @@ function play(game, name, seed, setting) {
       if (!plan.length || state[TICK] % 4 === 0) choose()
       press(plan.shift() ?? 0)
     }
-    state = step(state, 1, 0, 0, true)
+    if (name === "bot") {
+      game.tick(game.agent(0)) // it plans in notes that a restored world would not have
+      note()
+      state = game.s.slice()
+    } else {
+      state = step(state, 1, held | taps, true)
+      taps = 0
+    }
   }
   return {
-    name, seed, won: state[OUTCOME] === 2, points: state[POINTS], course: state[DISTANCE] / state[LENGTH], tails: state[TAILS],
+    name, seed, won: state[OUTCOME] === 2, points: state[POINTS], course: state[DISTANCE] / LENGTH, tails: state[TAILS],
     seconds: state[TICK] / 60, hits: count[HIT] ?? 0, dashes: count[BLAZE] ?? 0, tricks: (count[SPRING] ?? 0) + (count[BURN] ?? 0), chain: longest,
   }
 }
 
 if (!isMainThread) {
-  const game = await createGame(workerData)
+  const { module, world } = workerData
+  const game = await fromModule({ ...readGame("foxfire"), ...JSON.parse(world) }, module)
   parentPort.on("message", ([name, seed, setting]) => parentPort.postMessage(play(game, name, seed, setting)))
 } else {
   const args = process.argv.slice(2)
@@ -169,7 +183,7 @@ if (!isMainThread) {
   const trails = Number(args.find((a) => /^\d+$/.test(a)) ?? 40)
   mkdirSync(".rend/site", { recursive: true })
   const read = (path) => readFileSync(path, "utf8")
-  const bytes = await compileArcade("foxfire", {
+  const built = await compileArcade("foxfire", {
     rules: read(rules),
     scene: read("examples/foxfire/src/scene.blood"),
   })
@@ -180,7 +194,7 @@ if (!isMainThread) {
   const runs = []
   await Promise.all(
     Array.from({ length: Math.max(1, Math.min(8, availableParallelism() - 3)) }, () => {
-      const worker = new Worker(new URL(import.meta.url), { workerData: bytes })
+      const worker = new Worker(new URL(import.meta.url), { workerData: built })
       return new Promise((done, fail) => {
         const next = () => (jobs.length ? worker.postMessage(jobs.shift()) : done(worker.terminate()))
         worker.on("error", fail)
