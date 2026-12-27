@@ -404,6 +404,25 @@ After an hour of ticks, 8 MiB of message history or a reload of the rules, the p
 
 `./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
 
+### Try a bad connection
+
+**A replay and a playtest never see the connection.** They begin where a message reaches the game, so a run can be perfect while the page around it drops out every few seconds. Try the adapter on the line that a phone has.
+
+```sh
+./rend line http://127.0.0.1:4000 --delay 200 --uneven 150 --cut 40
+```
+
+It prints an address that leads to your server: 200 ms longer there and back, up to 150 more and never the same, and broken off after 40 seconds without a word. Any page and any headless client can use it in place of the real address. In a test of your own, `line` in [line.mjs](../tools/pixels/line.mjs) does the same.
+
+Try at least these with it, and count the connections that each one opens:
+
+- **Two pages of one player.** Where a player has one connection, a new page takes it from the old one. If the old one comes back by itself, they take it from each other for ever, and each player sees a line that breaks every few seconds. Have the server say why it hangs up, and let the page that lost its place wait until the player asks for it.
+- **A page out of sight.** On `onRest(true)` keep the connection for a while, so a glance away costs nothing, then let it go. On `onRest(false)` connect at once. A phone stops the timers of a hidden page, so let the server end the wait.
+- **A line that is gone for a minute.** Wait longer before each attempt, by a random part of the time, and begin anew after a connection that held.
+- **A finger that never rests.** Send 50 requests a second at 200 ms. Each has to arrive once, in its order.
+
+The rules for coming back need no server and no waiting. Give the module that keeps the connection a small server in the test and a clock that the test turns, such as `mock.timers` of `node:test`, and an hour of bad luck takes less than a second.
+
 ## Let someone type
 
 **A password never belongs in a field. Sign in on the page before the game.** Recordings contain the text, including edits the player later erases. Keep private information out. A [playtest page](games.md#let-people-play) stops sending the run before its first text message. A recording saved with **V** still includes the text.
