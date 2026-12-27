@@ -202,7 +202,7 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 | Renderer | Buffer passed to `paint` | Assets supplied to the presenter |
 | --- | --- | --- |
-| `quads` | [A list of up to a million quads](drawing.md), for a typed world | Up to 16 PNG atlas pages, a PNG or WebP background and shaders with a function of the game's own. Start new games here |
+| `quads` | [A list of up to a million quads](drawing.md), for a typed world | Up to 14 PNG atlas pages, a PNG or WebP background and shaders with a function of the game's own. Start new games here |
 | `pixels` | One word per pixel, top left first | The game may use its own [packed art](pixels.md#choose-extra-features) |
 | `sprites` | 40 header words and up to 1,024 twelve-word packets | A 512 × 256 PNG atlas and the shared sprite shaders |
 | `stage` | The same command buffer | A 1,024 × 512 PNG atlas, a PNG or VP8 WebP backdrop, stage shaders and a material |

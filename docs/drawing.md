@@ -13,7 +13,7 @@ Choose it in `export.json`. It needs a [typed world](worlds.md).
 
 `quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`.
 
-For more room, list up to 16 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
+For more room, list up to 14 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
 
 ```json
 "presentation": { "atlas": ["assets/tiles.png", "assets/people.png", "assets/letters.png"] }
@@ -29,6 +29,14 @@ c.page(0)
 ```
 
 Every picture starts on page 0. `page` chooses the page for all sprites and letters that follow, including particles and turned poses. Changing the camera leaves it alone. A page outside the list refuses the picture. Older packet players can draw only from page 0.
+
+Mix pages freely in one draw call. Each page takes four bytes per pixel on the graphics card, plus about a third for its smaller copies. A small page costs only its own size.
+
+| Pages | Each 512 × 512 | First 4096 × 4096, rest 512 × 512 |
+| ---: | ---: | ---: |
+| 1 | 1.33 MiB | 85 MiB |
+| 4 | 5.31 MiB | 89 MiB |
+| 14 | 18.59 MiB | 102 MiB |
 
 ## Draw from the world
 
@@ -188,20 +196,6 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 `Follow` holds the camera inside `level`, whatever the target, the zoom and the shake do. After a jump to another place, begin again with `Eye.over`. A shake makes some people sick, so let them turn it off. That changes the picture only, never the rules.
 
-## What pages cost
-
-Count the pixels of each page at its own size. With the three smaller copies, every 64 pixels take 340 bytes on the card. This counts the RGBA8 texels alone. A texture array would have to make every page as wide as the widest and as tall as the tallest.
-
-| Pages | Copies of Swarm’s 192 × 48 page | One 4096 × 4096 page and the rest 512 × 512 | The same in a texture array |
-| ---: | ---: | ---: | ---: |
-| 1 | 48,960 bytes | 89,128,960 bytes | 89,128,960 bytes |
-| 4 | 195,840 bytes | 93,306,880 bytes | 356,515,840 bytes |
-| 16 | 783,360 bytes | 110,018,560 bytes | 1,426,063,360 bytes |
-
-The player binds the pages side by side. On cards with only 16 fragment texture units, page 15 shares one with the background. Only a switch between those two needs another draw. A game's own material counts as a background here. The light runs separately.
-
-To compare the choices, we drew [Swarm](../benchmarks/swarm) at tick 200 with each of 100,000 birds on a random page. At 1920 × 1080 in Chromium on an RTX 4060 Ti, separate samplers took 4.65 ms with four pages and 4.53 ms with sixteen. A texture array took 4.58 and 4.60 ms. Starting a draw at every change of page took 211 and 250 ms. These are median times per picture, including upload and a one-pixel readback every six pictures, or every picture for the slowest method.
-
 ## The list
 
 A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
@@ -227,7 +221,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 23 | Page of the atlas, 0 to 15, for sprites and glyphs. 0 for everything else |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites and glyphs. 0 for everything else |
 | | 24 to 31 | 0. Kept for a clip |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
@@ -252,7 +246,7 @@ Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, alo
 
 **Kind 0, solid.** `color`. When it is fine, multiply by the part of the pixel that is covered, taken along each side alone: `clamp(min(x + 0.5, hw) - max(x - 0.5, -hw), 0, 1)` and the same for `y`.
 
-**Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. Both the engine and the host refuse a list that names a missing page.
+**Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. The engine and the CPU reference refuse a list that names a missing page.
 
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 
