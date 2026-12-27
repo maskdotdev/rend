@@ -44,6 +44,8 @@ pub trait Game {
     fn reset(mut w: Self, seed: u32, profile: u32)
     /// Once after reset, then before receive and step whenever the stage or its safe area changes.
     fn resize(mut w: Self, screen: Screen) {}
+    /// Every finger on the picture and those just lifted, once before step whenever the list changes.
+    fn fingers(mut w: Self, list: [Finger]) {}
     fn step(mut w: Self, input: Input)
     /// The picture for the quads, sprites and stage renderers. `blend` runs from 0 for `before` to 256 for `w`.
     /// Drawing cannot change either.
@@ -116,7 +118,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     let size = Screen { width: rules.width.to_i32(), height: rules.height.to_i32() }
     if box.queue != 0 || box.engine != 0 {
         if h.len() != history(box) { return 0 }
-        if h[NOTES] != 0 && (box.engine == 0 || !batch(box, h, mut size, true)) { return 0 }
+        if h[NOTES] != 0 && (box.engine == 0 || !batch(box, h, mut size, o, true)) { return 0 }
     } else if !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
     W.reset(mut r[0], seed, profile)
     W.resize(mut r[0], size)
@@ -183,12 +185,13 @@ priv fn current(o: [u32]) -> Screen {
 }
 
 // Check the whole batch before touching either world. The new size applies even to earlier messages.
-priv fn batch(box: Inbox, h: [u32], mut size: Screen, opening: bool = false) -> bool {
+priv fn batch(box: Inbox, h: [u32], mut size: Screen, o: [u32], opening: bool = false) -> bool {
     let at = NOTES + 2 + box.words.to_u64()
     let end = at + h[NOTES].to_u64()
     if end > h.len() { return false }
     let count: u32 = 0
     let kinds: u32 = 0
+    let points: u64 = 0
     while at < end {
         if end - at < 2 { return false }
         let kind = h[at]
@@ -202,10 +205,16 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, opening: bool = false) -> 
             kinds |= 1 << kind
             if kind == SCREEN {
                 let .Some(next) = box.size(h[at + 2..at + 2 + n]) else { return false }
+                if FINGERS != 0 && !opening && o[CONTACTS] != 0 && size != next { return false }
                 size = next
+            } else if FINGERS != 0 && kind == 2 && !opening {
+                points = at + 2
             } else { return false }
         }
         at += 2 + n
+    }
+    if FINGERS != 0 && points != 0 {
+        return valid_fingers(h[points..points + h[points - 1].to_u64()], size, o[CONTACTS])
     }
     true
 }
@@ -221,6 +230,7 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
     while at < end {
         let next = at + 2 + h[at + 1].to_u64()
         if h[at] >= 16 { W.receive(mut w, h[at], h[at + 2..next]) }
+        else if FINGERS != 0 && h[at] == 2 { fingers<W>(mut w, h[at + 2..next], mut o) }
         at = next
     }
     h[NOTES] = 0
@@ -239,9 +249,9 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
     if o.len() != OUTPUT || r.len() != 1 || p.len() > 1 || o[rend.pixels.FORM] == 0 { return 0 }
     if source > rend.pixels.SOURCE_SCRIPT || (keys | rules.keys) != rules.keys { return 0 }
     let messages = box.queue != 0 || box.engine != 0
-    let size = if SCREEN != 0 { current(o) } else { Screen {} }
+    let size = if SCREEN != 0 { current(o) } else { Screen { width: rules.width.to_i32(), height: rules.height.to_i32() } }
     if (messages || p.len() != 0) && h.len() != history(box) { return 0 }
-    if messages && !batch(box, h, mut size) { return 0 }
+    if messages && !batch(box, h, mut size, o) { return 0 }
     if SCREEN != 0 {
         if x >= size.width.to_u32() || y >= size.height.to_u32() { return 0 }
     } else if x >= rules.width || y >= rules.height { return 0 }

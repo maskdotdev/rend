@@ -1,0 +1,45 @@
+namespace rend.play
+
+@derive(Copy, Eq)
+pub enum Phase { Landed, Down, Left, Canceled }
+
+/// A number stays with one finger until it leaves. Both coordinates are in stage pixels.
+@derive(Copy, Eq)
+pub struct Finger {
+    id: u32 = 0, x: i32 = 0, y: i32 = 0, phase: Phase = .Landed
+}
+
+const FINGERS: u32 = 0 // slots requested by this project
+const CONTACTS: u64 = rend.pixels.VISIBLE // a typed world has no second world in its history
+
+// One word per finger. Check against the last accepted list, even if other messages share this tick.
+fn valid_fingers(data: [u32], size: Screen, down: u32) -> bool {
+    if data.len() == 0 || data.len() > FINGERS.to_u64() { return false }
+    let seen: u32 = 0
+    for word in data {
+        let id = (word >> 24) & 15
+        let bit: u32 = 1 << id
+        if id >= FINGERS || seen & bit != 0 || word >> 28 > 3 { return false }
+        if (word & 4095) >= size.width.to_u32() || ((word >> 12) & 4095) >= size.height.to_u32() { return false }
+        if (word >> 28 == 0) != (down & bit == 0) { return false }
+        seen |= bit
+    }
+    seen & down == down
+}
+
+fn fingers<W: Game>(mut w: W, data: [u32], mut o: [u32]) {
+    let list = [Finger {}; 10]
+    let down: u32 = 0
+    for i in 0..data.len() {
+        let word = data[i]
+        let id = (word >> 24) & 15
+        let phase: Phase = match word >> 28 {
+            0 => .Landed, 1 => .Down, 2 => .Left, _ => .Canceled
+        }
+        if word >> 28 < 2 { down |= 1 << id }
+        list[i] = Finger { id, phase, x: (word & 4095).to_i32(), y: ((word >> 12) & 4095).to_i32() }
+    }
+    o[CONTACTS] = down
+    o[rend.pixels.FLAGS] |= rend.pixels.DIRTY
+    W.fingers(mut w, list[..data.len()])
+}
