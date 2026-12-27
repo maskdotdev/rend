@@ -64,7 +64,8 @@ static bool preview_refuse(const PreviewGame *g, const char *entry) {
 static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t *art, uint32_t art_words,
                         uint32_t *copy, uint32_t *output, uint32_t *wall) {
     uint32_t *run = copy, *history = run + s->words, *previous = history + s->history_words;
-    uint32_t *o = previous + s->words, *scratch = o + PREVIEW_OUTPUT, *pixels = scratch + s->wall_words;
+    uint32_t *o = previous + s->words, *scratch = o + PREVIEW_OUTPUT;
+    uint32_t *pixels = (uint32_t *)(((uintptr_t)(scratch + s->wall_words) + 15) & ~(uintptr_t)15); // A list needs that.
     const size_t word = sizeof(uint32_t);
     if (g->prepare(art, art_words, wall, s->wall_words) != 1) return preview_refuse(g, "prepare");
     if (g->open(s->seed, s->profile, s->version, s->access, run, s->world, history, s->history_words,
@@ -85,7 +86,7 @@ static bool preview_try(const PreviewSession *s, const PreviewGame *g, uint32_t 
     for (unsigned tick = 0;; tick++) {
         const bool last = tick == PREVIEW_TRIAL || o[0] & PREVIEW_RESTART;
         if ((!tick || last) && g->draw(run, s->world, history, s->history_words, previous, s->world, art, art_words,
-                scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_WORDS, o, PREVIEW_OUTPUT) != 1)
+                scratch, s->wall_words, PREVIEW_WHOLE, pixels, REND_FRAME_SPAN, o, PREVIEW_OUTPUT) != 1)
             return preview_refuse(g, "draw");
         if (last) return true;
         if (g->advance(0, 0, 0, source, run, s->world, history, s->history_words, previous, s->world,
@@ -134,7 +135,7 @@ static bool preview_load(const PreviewSession *s, const char *base) {
     uint32_t *art = preview_art(path, &art_words);
     if (!art) return false;
 
-    const size_t copied = 2 * (size_t)s->words + s->history_words + PREVIEW_OUTPUT + s->wall_words + REND_FRAME_WORDS;
+    const size_t copied = 2 * (size_t)s->words + s->history_words + PREVIEW_OUTPUT + s->wall_words + REND_FRAME_WORDS + 4;
     uint32_t *copy = calloc(copied + s->wall_words + 1, sizeof *copy);
     uint32_t *wall = copy ? copy + copied : NULL;
     if (!copy) snprintf(preview_error, sizeof preview_error, "not enough memory for a trial");

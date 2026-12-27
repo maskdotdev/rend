@@ -72,3 +72,14 @@ export const programs = Object.fromEntries(Object.entries({
   common: ["", "c=vec3(mod(p.x-4.,1.5)*.5,sign(p.x-4.)*.4+.5,round(p.y)*.1); if(p.x>4.) c=clamp(reflect(vec3(p*.1,.3),normalize(vec3(1.,1.,p.x))),0.,1.); if(p.y>6.) c=cross(vec3(p.x*.1,.5,.2),vec3(.1,p.y*.1,1.)); c.y+=distance(p,vec2(4.))*.02+dot(p,vec2(.01)); if(any(greaterThan(p,vec2(7.)))) c=vec3(lessThan(p.xyx,vec3(7.5))); c=mix(c,c.zxy,bvec3(p.x<1.,true,p.y<1.));"],
   pictures: ["vec4 f(sampler2D s,vec2 q){ return texture(s,q); }", "c=p.x<4.?f(uLake,p*.3-.4).rgb:f(uAtlas,p*.2).rgb; if(p.y>4.) c=texelFetch(uAtlas,ivec2(p*8.),0).rgb*float(textureSize(uAtlas,0).x)/128.;"],
 }).map(([name, [more, main]]) => [name, material(`${more}\nvoid main(){ vec2 p=vLocal*8.; vec3 c=vec3(0.); ${main} oColor=vec4(c,vKind==0?1.:.75); }`)]))
+
+/** A material for quads with time, the background and the difference to neighboring pixels. */
+export const water = `const vec3 DEEP = vec3(0.1, 0.3, 0.5);
+float wave(float x) { return 0.5 + 0.5 * sin(x * 40.0 + uTime * 2.0); }
+vec4 material(int which, vec2 uv, uint data, vec2 effects) {
+    float at = wave(uv.x + uv.y * effects.x), edge = clamp(abs(dFdx(at)) + abs(dFdy(uv.y)) * 9.0, 0.0, 1.0);
+    vec3 color = which == 0 ? DEEP * at : textureLod(uBack, uv + vec2(at * 0.05, 0.0), 0.0).rgb;
+    color += vec3(uvec3(data >> 24u, data >> 16u, data >> 8u) & 255u) / 255.0 * edge;
+    return vec4(color, 1.0) * (1.0 - effects.y);
+}
+`

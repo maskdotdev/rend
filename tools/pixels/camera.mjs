@@ -2,14 +2,11 @@
 // opens the block that packet-art.mjs packs, the same one that every player gets, and hands it to tools/shade.
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { inflateSync } from "node:zlib"
 import { decodePng } from "../lib/png.mjs"
 import { painter, Refused } from "../shade/painter.mjs"
 import { artwork, root } from "./build.mjs"
-import { packetFiles } from "./packet-art.mjs"
+import { opened, packetFiles, shaderParts } from "./packet-art.mjs"
 import { quadPainter } from "./quads.mjs"
-
-const SIZED = "#define REND_SIZED_STAGE 1\n" // packPackets puts it before a stage of another size
 
 async function decode(bytes, name) {
   if (!bytes.length) return undefined
@@ -30,17 +27,13 @@ async function decode(bytes, name) {
 
 /** The painter of a game with packets. See painter.mjs for `spots`. */
 export async function packetPainter(project, spots) {
-  const block = inflateSync(readFileSync(await artwork(project)).subarray(4)), info = block.subarray(-44)
-  let at = info.readUInt32LE(4)
-  const [vertex, fragment, atlas, lake] = [12, 16, 20, 24].map(size => block.subarray(at, at += info.readUInt32LE(size)))
+  const { vertex, fragment, atlas, lake, material } = opened(readFileSync(await artwork(project)))
   // The names of the files, so that an error can say where it is.
   const names = packetFiles({ ...project, presentation: { ...project.presentation, atlas: undefined } })
-  const text = vertex.toString(), sized = text.startsWith(SIZED)
   return painter({ width: project.width, height: project.height, spots,
-    vertex: [...(sized ? [{ file: "tools/pixels/packet-art.mjs", text: SIZED }] : []), { file: names.vertex, text: sized ? text.slice(SIZED.length) : text }],
-    fragment: fragment.toString().split("\n#line 4\n").map((text, i) => ({ file: names.fragment[i], text })),
+    vertex: shaderParts(vertex.toString(), [names.vertex]), fragment: shaderParts(fragment.toString(), names.fragment),
     atlas: await decode(atlas, "The atlas"), lake: await decode(lake, names.lake ?? "The background"),
-    material: [28, 32, 36, 40].map(at => info.readFloatLE(at)) })
+    material })
 }
 
 const quadCameras = new Map()
@@ -48,9 +41,7 @@ const quadCameras = new Map()
 export function quadCamera(project) {
   if (project.presentation.fragment) return Promise.reject(new Refused("The CPU does not know the game's own material"))
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
-    const block = inflateSync(readFileSync(await artwork(project)).subarray(4)), info = block.subarray(-44)
-    let at = info.readUInt32LE(4)
-    const [,, atlas, back] = [12, 16, 20, 24].map(size => block.subarray(at, at += info.readUInt32LE(size)))
+    const { atlas, lake: back } = opened(readFileSync(await artwork(project)))
     const painter = await quadPainter({ atlas: await decode(atlas, "The atlas"), back: await decode(back, project.presentation.background ?? "The background") })
     return (list, width, height) => painter.draw(list, width, height)
   })())

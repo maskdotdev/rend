@@ -28,10 +28,28 @@ export function packetFiles({ home, renderer, presentation: p }, prepared) {
   return { ...files, inputs }
 }
 
+/** The parts of a finished game.rpk. */
+export function opened(bytes) {
+  const block = inflateSync(bytes.subarray(4)), info = block.subarray(-44)
+  let at = info.readUInt32LE(4)
+  const [vertex, fragment, atlas, lake] = [12, 16, 20, 24].map(size => block.subarray(at, at += info.readUInt32LE(size)))
+  return { vertex, fragment, atlas, lake, material: [28, 32, 36, 40].map(at => info.readFloatLE(at)) }
+}
+
+const SIZED = "#define REND_SIZED_STAGE 1\n", MATERIAL = "#define REND_MATERIAL 1\n", NEXT = "#line 4\n"
+
+/** Takes the text of a packed shader apart into { file, text }, so that an error can name the file and its line. */
+export function shaderParts(text, files) {
+  const first = [SIZED, MATERIAL].find(line => text.startsWith(line)) ?? ""
+  const rest = text.slice(first.length).split(NEXT)
+  if (first === MATERIAL) rest.shift()
+  return [...(first ? [{ file: "tools/pixels/packet-art.mjs", text: first }] : []), ...rest.map((text, i) => ({ file: files[i], text }))]
+}
+
 // Comments go and lines stay, so an error still names the right one.
 const lean = file => Buffer.from(read(file).toString().replace(/[ \t]*\/\/.*$/gm, ""))
 // The web renderer adds three lines of its own and counts errors from the line after them.
-const joined = files => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n#line 4\n"), lean(file)] : [lean(file)]))
+const joined = files => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file)]))
 
 // Every presenter expects both pictures. A game without one gets an empty picture, which compresses to nothing.
 const empty = (width, height) => encodePng({ width, height, data: Buffer.alloc(width * height * 3), channels: 3 })
@@ -66,8 +84,8 @@ export async function packPackets(project, prefix, prepared) {
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
   const vertex = lean(files.vertex)
-  const parts = [sized ? Buffer.concat([Buffer.from("#define REND_SIZED_STAGE 1\n"), vertex]) : vertex,
-    quads && p.fragment ? Buffer.concat([Buffer.from("#define REND_MATERIAL 1\n#line 4\n"), joined(files.fragment)]) : joined(files.fragment), atlas, lake]
+  const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,
+    quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), joined(files.fragment)]) : joined(files.fragment), atlas, lake]
   for (const code of parts.slice(0, 2)) {
     if (!code.length || code.length > 256 << 10 || code.includes(0)) throw Error("Invalid shader size or encoding")
     new TextDecoder("utf-8", { fatal: true }).decode(code)

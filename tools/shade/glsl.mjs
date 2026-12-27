@@ -1,5 +1,6 @@
-// Reads the part of GLSL ES 3.00 that a game's packet shaders may use and gives it types. compile.mjs turns the result
-// into WebAssembly. Anything else is refused with its file and line, so a picture is never drawn from a guess.
+// Reads the part of GLSL ES 3.00 that a game's shaders may use and gives it types. compile.mjs turns the result into
+// WebAssembly and metal.mjs into Metal's language. Anything else is refused with its file and line, so a picture is
+// never drawn from a guess.
 //
 // The rules are those of WebGL 2. There are no implicit conversions, so 1 + 1. is an error here as it is there.
 
@@ -16,6 +17,8 @@ const named = new Map([["void", VOID], ["sampler2D", SAMPLER]])
 // A matrix holds its columns one after another.
 for (const side of [2, 3, 4]) named.set("mat" + side, { base: "mat", n: side * side, side, count: 0, name: "mat" + side })
 for (const base of Object.keys(BASES)) for (const n of [1, 2, 3, 4]) named.set(typeOf(base, n).name, typeOf(base, n))
+/** The type that a shader calls by this name. */
+export const typeNamed = name => named.get(name)
 
 const PRECISION = new Set(["highp", "mediump", "lowp"])
 // Words of the language that this does not read, with what an author could do instead.
@@ -88,10 +91,11 @@ function scan(parts) {
 
 /**
  * Reads a shader made of `parts`, each { file, text }. `host` maps the uniforms, inputs and outputs that the host
- * supplies to their types, such as { uTime: "float" }. Returns { main, globals }, a tree in which every name is
- * resolved and every expression has a type.
+ * supplies to their types, such as { uTime: "float" }. Returns { main, globals, functions }, a tree in which every name
+ * is resolved and every expression has a type. With `levels` the pictures have smaller copies that textureLod may read,
+ * and with `open` the shader may have outputs that the host does not know.
  */
-export function readShader(parts, host) {
+export function readShader(parts, host, { levels = false, open = false } = {}) {
   const tokens = scan(parts), functions = new Map(), globals = []
   const end = { at: tokens.at(-1)?.at ?? parts[0].file, kind: "end", text: "the end" }
   let next = 0, scopes = [new Map()], inside = null, loops = 0
@@ -282,7 +286,7 @@ export function readShader(parts, host) {
       if (!found) refuse(at, `${name} does not take (${given})`)
       if (found === inside) refuse(at, `${name} calls itself`)
       found.params.forEach(({ out }, i) => { if (out) writable(args[i]) })
-      if (inside) { inside.writes ||= found.writes; inside.discards ||= found.discards; inside.loops ||= found.loops }
+      if (inside) { inside.writes ||= found.writes; inside.calls.push({ at, to: found }) }
       return { k: "call", type: found.type, at, to: found, args }
     }
     if (/^texture|^texel/.test(name)) return sample(name, args, at)
@@ -304,6 +308,7 @@ export function readShader(parts, host) {
     const takes = { texture: "vec2", textureLod: "vec2, float", texelFetch: "ivec2, int", textureSize: "int" }[name]
     if (!takes) refuse(at, `Rend cannot draw ${name} outside a browser`)
     if (from?.k !== "sampler" || given !== takes) refuse(at, `${name} takes a sampler2D and (${takes})`)
+    if (levels && name === "textureLod") return { k: "sample", type: typeOf("float", 4), at, name, of: from.of, a: args[0], b: args[1] }
     if (name !== "texture" && !(args.at(-1).k === "number" && !args.at(-1).value)) refuse(at, "the pictures have no level but 0")
     return { k: "sample", type: name === "textureSize" ? typeOf("int", 2) : typeOf("float", 4), at, name: name === "textureLod" ? "texture" : name, of: from.of, a: args[0] }
   }
@@ -449,7 +454,6 @@ export function readShader(parts, host) {
     loops++
     const body = scoped(() => group(statement()))
     loops--
-    inside.loops = true
     const leaves = ({ s, list = [], a, b, body }) => s === "return" || s === "discard" || [...list, a, b, body].some(inner => inner?.s && leaves(inner))
     return { s: "loop", at, first, c, after, body, jumps: leaves(body) }
   }
@@ -467,15 +471,30 @@ export function readShader(parts, host) {
     } while (accept(","))
     expect(")")
     const known = functions.get(name) ?? [], alike = known.find(other => other.params.length === params.length && other.params.every(({ type }, i) => type === params[i].type))
-    if (accept(";")) refuse(at, `${name} is announced before it is written. Move the function up instead`)
-    if (alike || Object.hasOwn(BUILTINS, name) || named.has(name)) refuse(at, `${name} is defined twice`)
-    inside = { name, type, params, at, writes: params.some(({ out }) => out), discards: false, loops: false }
+    const writes = params.some(({ out }) => out)
+    if (alike?.body || Object.hasOwn(BUILTINS, name) || named.has(name)) refuse(at, `${name} is defined twice`)
+    if (alike && (alike.type !== type || alike.params.some(({ out, into }, i) => out !== params[i].out || into !== params[i].into))) refuse(at, `${name} differs from its announcement at ${alike.at}`)
+    inside = Object.assign(alike ?? { name }, { type, params, at, writes, discards: false, calls: [] })
+    if (!alike) functions.set(name, [...known, inside])
+    if (accept(";")) { inside = null; return }
     scoped(() => {
       for (const param of params) param.of = declare(param.name || " " + params.indexOf(param), param.type, {}, param.at)
       inside.body = block()
     })
-    functions.set(name, [...known, inside])
+    // Calls that came before this were read without knowing it.
+    if (alike && inside.writes !== writes) refuse(at, `${name} changes something outside itself, so it cannot be announced. Move the function up instead`)
     inside = null
+  }
+  /** Checks what the calls of a function lead to, and lets it inherit what they do. */
+  function settle(own, path = []) {
+    if (own.settled) return
+    for (const { at, to } of own.calls) {
+      if (!to.body) refuse(at, `${to.name} is announced and never written`)
+      if (to === own || path.includes(to)) refuse(at, `${to.name} calls itself`)
+      settle(to, [...path, own])
+      own.discards ||= to.discards
+    }
+    own.settled = true
   }
   const typeOfParam = () => { const found = type(true); return found !== VOID ? found : refuse(peek().at, `a parameter cannot be ${found.name}`) }
 
@@ -497,8 +516,8 @@ export function readShader(parts, host) {
       const way = take().text, of = type(true)
       do {
         const { text: name, at: place } = take()
-        if (host[name] !== of.name || is("[")) refuse(place, host[name] ? `${name} must be ${host[name]}` : `the host has no ${way === "uniform" ? "uniform" : "value"} called ${name}`)
-        const variable = declare(name, of, { fixed: way !== "out", global: true, host: true, flat: text === "flat" }, place)
+        if (host[name] !== of.name && !(open && way === "out" && !host[name]) || is("[")) refuse(place, host[name] ? `${name} must be ${host[name]}` : `the host has no ${way === "uniform" ? "uniform" : "value"} called ${name}`)
+        const variable = declare(name, of, { fixed: way !== "out", out: way === "out", global: true, host: true, flat: text === "flat" }, place)
         globals.push({ s: "host", of: variable })
       } while (accept(","))
       expect(";")
@@ -511,5 +530,7 @@ export function readShader(parts, host) {
   }
   const main = functions.get("main")?.[0]
   if (!main || main.params.length || main.type !== VOID) refuse(end.at, "there is no void main()")
-  return { main, globals }
+  const all = [...functions.values()].flat().filter(({ body }) => body)
+  all.forEach(own => settle(own))
+  return { main, globals, functions: all }
 }

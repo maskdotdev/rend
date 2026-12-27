@@ -65,10 +65,8 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
         }
     }
     if ([op isEqual:@"verify"] || [op isEqual:@"capture"]) {
-        if (dirty || !surface_count || IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL))
-            return @"No fresh surface available. Try again.";
-        NSData *data = [NSData dataWithBytes:IOSurfaceGetBaseAddress(surfaces[0]) length:PIXELS * 4];
-        IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+        NSMutableData *data = [NSMutableData dataWithLength:PIXELS * 4];
+        if (dirty || !read_front(data.mutableBytes)) return @"No fresh surface available. Try again.";
         reply[@"width"] = @(WIDTH);
         reply[@"height"] = @(HEIGHT);
         reply[@"image"] = [data base64EncodedStringWithOptions:0];

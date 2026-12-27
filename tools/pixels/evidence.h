@@ -78,6 +78,7 @@ static void qa_hidden(void) {
 }
 
 static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double target) {
+    (void)surface;
     (void)target;
     if (qa_finished || qa_resting) return;
     const bool done = calls >= stop_at;
@@ -91,13 +92,17 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     qa_next_capture = calls + MAX(CAPTURE_GAP, stop_at / (limit - 2) + 1);
     char name[40];
     snprintf(name, sizeof name, "%u-%u.bgra", calls, alpha);
-    if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) qa_fail("could not lock a surface");
-    qa_write(name, IOSurfaceGetBaseAddress(surface), PIXELS * 4);
+    static uint32_t pixels[PIXELS];
+    if (!read_front(pixels)) qa_fail("could not read the picture");
+    qa_write(name, pixels, PIXELS * 4);
 #ifdef REND_PACKED
     snprintf(name, sizeof name, "%u-%u.packets", calls, alpha);
+#ifdef REND_QUADS
+    qa_write(name, packets, (40 + (packets[32] + packets[33]) * 8) * sizeof *packets);
+#else
     qa_write(name, packets, (40 + packets[32] * 12) * sizeof *packets);
 #endif
-    IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+#endif
     if (!done) return;
     size_t bytes;
     const void *tape = tape_bytes(&recording, run, &bytes);

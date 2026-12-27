@@ -134,6 +134,7 @@ Windows code can be built on any computer. The linker's libraries come from the 
 
 ```sh
 ./rend pace quiver                               # Chrome on this computer, with its graphics card
+./rend pace swarm --on mac                       # the Mac player, over the whole screen for the time it takes
 ./rend pace swarm --on page --host 100.64.0.7    # any phone that opens the address it prints
 ```
 
@@ -142,6 +143,8 @@ The game plays itself at the full resolution of the screen. After three seconds 
 A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
+
+`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility.
 
 ## Control a live game
 

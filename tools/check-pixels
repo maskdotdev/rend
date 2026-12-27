@@ -22,7 +22,7 @@ node tests/pixels/keys.mjs
 node tests/pixels/agent.mjs --players quiver riftfall
 node tests/pixels/agent.mjs driftline foxfire clash sunskip wispwake
 node tests/pixels/worlds.mjs
-node --test tests/shade/painter.mjs tests/pixels/sheets.mjs
+node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
 node --test tests/pixels/pace.mjs tests/pixels/font.mjs
@@ -37,6 +37,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
+    node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
     node tests/pixels/packets.mjs
     node tests/pixels/share.mjs

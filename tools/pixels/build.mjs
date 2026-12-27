@@ -294,6 +294,13 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   return join(dir, name)
 }
 
+/** The shaders for quads of an opened block of artwork, in Metal's language. `files` names them for errors. */
+export async function metal({ vertex, fragment }, files) {
+  const { metalShaders } = await load("tools/shade/metal.mjs"), { shaderParts } = await load("tools/pixels/packet-art.mjs")
+  return metalShaders({ vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
+    attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] })
+}
+
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
   if (!silicon) throw Error(`${project.title} for Mac requires macOS 15 on Apple silicon. Build the web player here.`)
   if (qa !== Boolean(qaHeader)) throw Error("A QA build needs both qa and qaHeader")
@@ -303,8 +310,10 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   project = await sized(project, lib)
   const recipe = project.icon && ((await prepared(project))?.icon ?? join(project.home, "assets/icon.icns"))
   const inputs = recipe ? [recipe] : []
-  const graphics = project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
-  if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
+  const quads = !!project.presentation?.quads, translator = "tools/shade/metal.mjs", opener = "tools/pixels/packet-art.mjs"
+  const graphics = quads ? [macos + "/pixel_quads.m", macos + "/image.c"] : project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
+  if (quads) inputs.push(macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
+  else if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
   JSON.stringify([project, version, qa, preview, updates]) + toolchain("xcrun clang --version", "xcrun --show-sdk-version"))
@@ -316,6 +325,11 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     const host = await load("tools/pixels/host.mjs"), codec = await load("tools/pixels/tape.mjs")
     writeFileSync(join(include, "project.h"), host.header(project))
     writeFileSync(join(include, "pixel_tape_format.h"), codec.tapeHeader(project))
+    if (quads) {
+      const { opened, packetFiles } = await load(opener), code = opened(read(art))
+      const files = packetFiles({ ...project, presentation: { ...project.presentation, atlas: undefined } })
+      writeFileSync(join(include, "quads_metal.h"), host.shaders({ ...code, metal: await metal(code, files) }))
+    }
     if (qa) copyFileSync(here(qaHeader), join(include, "pixel_qa.h"))
     if (art) writeFileSync(join(resources, "game.rpk"), read(art))
     if (recipe) {
@@ -330,11 +344,11 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     // Export the session so that a finished app can be replayed without opening its window.
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
-      ...(graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
+      ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
         ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
         ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),
       join(macos, "pixels.m"), join(macos, "pixel_devices.m"), join(lib, "game.a"),
-      ...["Cocoa", "QuartzCore", "IOSurface", ...(graphics.length ? ["OpenGL", "ImageIO", "CoreGraphics"] : []), ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
+      ...["Cocoa", "QuartzCore", "IOSurface", ...(graphics.length ? [quads ? "Metal" : "OpenGL", "ImageIO", "CoreGraphics"] : []), ...(project.audio ? ["AudioToolbox"] : []), ...(project.pad ? ["IOKit"] : [])]
         .flatMap(name => ["-framework", name]),
       "-lz", "-o", exe])
     run("xcrun", ["strip", "-x", exe])

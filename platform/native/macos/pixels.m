@@ -1,5 +1,6 @@
 // The native Mac session host for all presenters: display, clock, input and storage. Blood owns
-// the game, its interface and every pixel. The compositor scales one fixed picture. Main thread only.
+// the game, its interface and every pixel. The compositor scales one fixed picture, except that a list of
+// quads is drawn at the full resolution of the display. Main thread only.
 // Only developer builds enable REND_QA for tests, REND_PREVIEW for reload or REND_TRIAL for signed updates.
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h> // Virtual key constants only.
@@ -14,7 +15,10 @@
 #include <zlib.h>
 #include "project.h" // Generated from the game's export.json.
 #include "game.h"    // Generated from its Blood exports.
-#ifdef REND_PACKED
+#ifdef REND_QUADS
+#include "pixel_quads.h"
+static uint32_t *packets; // The list on screen, in memory that the graphics card reads.
+#elif defined REND_PACKED
 #include "pixel_packets.h"
 static alignas(16) uint32_t packets[REND_FRAME_WORDS];
 #endif
@@ -61,11 +65,18 @@ enum { TOGGLE_FULLSCREEN = 1, MOVE_WINDOW = 2 };
 static Host *host; // AppKit's delegate references are weak.
 static PixelWindow *window;
 static Stage *stage;
+#ifdef REND_QUADS
+static CAMetalLayer *picture; // Covers the stage, bars included.
+#else
 static CALayer *picture; // Covers the viewport. The black layer behind it shows as bars.
+#endif
+static NSRect viewport; // Where the game is on the stage.
 static CADisplayLink *display_link;
-static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first.
+__attribute__((unused)) static IOSurfaceRef surfaces[SURFACES]; // Most recently shown first. Quads need none.
 static unsigned surface_count, surface_limit = SURFACES, busy;
+#ifndef REND_QUADS
 static bool saw_second_in_use; // Has the compositor acquired surfaces[1] since its last submission?
+#endif
 
 static alignas(16) uint32_t run[WORDS], previous[WORDS], history[HISTORY ?: 1], wall[WALL ?: 1], out[OUTPUTS];
 static uint32_t flags; // Those of the last tick. Drawing has its own.
@@ -87,6 +98,10 @@ static uint32_t pad_down, pad_masks[PAD_BUTTONS];
 static CFTimeInterval last; // The refresh the game has reached, or 0 while its clock is stopped.
 static uint32_t pace[PACE];
 static uint32_t shown_alpha = WHOLE;
+
+#if defined(REND_QA) || defined(REND_PREVIEW)
+static bool read_front(uint32_t *bgra); // Copies the picture shown last.
+#endif
 
 #ifdef REND_QA
 #include "pixel_qa.h"
@@ -121,6 +136,29 @@ static void must(const char *entry, uint32_t status) {
 
 // Screen
 
+#ifdef REND_QUADS
+static void trim_surfaces(unsigned keep) { (void)keep; } // The layer has its own.
+
+// Returns false while the card or the display is behind. The last picture stays up, so try again next refresh.
+static bool present(uint32_t alpha, CFTimeInterval target) {
+    if (!display_link.paused && quads_waiting()) return false;
+    uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
+    if (!list) return false;
+    must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
+                                alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
+    packets = list;
+    // A hidden window gives no pictures back, so asking for one would wait. A capture still gets this list.
+    char error[512];
+    if (!display_link.paused && !quads_show(picture, error)) {
+        if (*error) die(@(error));
+        return false;
+    }
+    shown_alpha = alpha;
+    route = out[ROUTE];
+    dirty = false;
+    return true;
+}
+#else
 static IOSurfaceRef create_surface(void) {
     NSDictionary *layout = @{
         (__bridge NSString *)kIOSurfaceWidth: @(WIDTH),
@@ -209,7 +247,7 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     uint32_t *frame = pixels;
 #endif
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
-                                alpha, frame, REND_FRAME_WORDS, out, OUTPUTS));
+                                alpha, frame, REND_FRAME_SPAN, out, OUTPUTS));
 #ifdef REND_PACKED
     char error[512];
     if (!packet_present(frame, pixels, error)) die(@(error));
@@ -228,6 +266,23 @@ static bool present(uint32_t alpha, CFTimeInterval target) {
     dirty = false;
     return true;
 }
+
+#endif
+
+#if defined(REND_QA) || defined(REND_PREVIEW)
+__attribute__((unused)) static bool read_front(uint32_t *bgra) {
+#ifdef REND_QUADS
+    // Drawn once more in the size of the stage, because nothing can read what the screen has.
+    char error[512];
+    return packets && packet_present(packets, bgra, error);
+#else
+    if (!surface_count || IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL)) return false;
+    memcpy(bgra, IOSurfaceGetBaseAddress(surfaces[0]), PIXELS * 4);
+    IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+    return true;
+#endif
+}
+#endif
 
 // Only action asks for the display's full rate. The simulation always runs at 60 Hz.
 static void set_pace(void) {
@@ -465,9 +520,9 @@ static void reload(void) {
         recording.failed = true; // It would mix two sets of rules.
         dirty = true;
         last = 0; // Loading does not count as play.
-    } else if (surface_count && preview_asked() && !IOSurfaceLock(surfaces[0], kIOSurfaceLockReadOnly, NULL)) {
-        preview_answer(&session, IOSurfaceGetBaseAddress(surfaces[0]));
-        IOSurfaceUnlock(surfaces[0], kIOSurfaceLockReadOnly, NULL);
+    } else if (preview_asked()) {
+        static uint32_t pixels[PIXELS];
+        if (read_front(pixels)) preview_answer(&session, pixels);
     }
 }
 #endif
@@ -476,6 +531,9 @@ static void set_visible(bool visible) {
     display_link.paused = !visible;
     pixel_audio_set_paused(!visible);
     last = 0;
+#ifdef REND_QUADS
+    dirty = true; // What was drawn while hidden never reached the screen.
+#endif
     if (visible) return;
 #ifdef REND_QA
     qa_hidden();
@@ -493,11 +551,21 @@ static void set_visible(bool visible) {
 
 - (void)fit {
     NSSize size = [self convertSizeToBacking:self.bounds.size];
+#ifdef REND_QUADS
+    const uint32_t across = (uint32_t)MAX(1, size.width), down = (uint32_t)MAX(1, size.height);
+    uint32_t place[4];
+    quads_fit(across, down, WIDTH, HEIGHT, place);
+    viewport = [self convertRectFromBacking:NSMakeRect(place[0], down - place[1] - place[3], place[2], place[3])];
+    picture.frame = self.bounds;
+    picture.drawableSize = CGSizeMake(across, down);
+    dirty = true;
+#else
     CGFloat scale = MIN(size.width / WIDTH, size.height / HEIGHT);
     CGFloat w = MAX(1, round(WIDTH * scale)), h = MAX(1, round(HEIGHT * scale));
     // Whole backing pixels, so the edges stay sharp.
-    picture.frame = [self convertRectFromBacking:NSMakeRect(floor((size.width - w) / 2),
-                                                            floor((size.height - h) / 2), w, h)];
+    viewport = [self convertRectFromBacking:NSMakeRect(floor((size.width - w) / 2), floor((size.height - h) / 2), w, h)];
+    picture.frame = viewport;
+#endif
 }
 - (void)setFrameSize:(NSSize)size { [super setFrameSize:size]; [self fit]; }
 - (void)viewDidChangeBackingProperties { [super viewDidChangeBackingProperties]; [self fit]; }
@@ -505,9 +573,8 @@ static void set_visible(bool visible) {
 // Follows the pointer. Returns false in the bars, where only a held button keeps aiming, at the edge.
 - (bool)point:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    NSRect area = picture.frame;
-    double x = floor((p.x - NSMinX(area)) * WIDTH / NSWidth(area));
-    double y = floor((NSMaxY(area) - p.y) * HEIGHT / NSHeight(area)); // AppKit starts at the bottom.
+    double x = floor((p.x - NSMinX(viewport)) * WIDTH / NSWidth(viewport));
+    double y = floor((NSMaxY(viewport) - p.y) * HEIGHT / NSHeight(viewport)); // AppKit starts at the bottom.
     bool inside = x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT;
     const bool moved = x != pointer_x || y != pointer_y;
     if (inside || mouse_held) {
@@ -612,7 +679,16 @@ static void open_window(void) {
     CALayer *bars = [CALayer layer];
     bars.backgroundColor = CGColorGetConstantColor(kCGColorBlack);
     bars.opaque = YES;
+#ifdef REND_QUADS
+    picture = [CAMetalLayer layer];
+    picture.device = quads_card();
+    picture.pixelFormat = MTLPixelFormatBGRA8Unorm;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    picture.colorspace = space; // A wide display would oversaturate untagged colors.
+    CGColorSpaceRelease(space);
+#else
     picture = [CALayer layer];
+#endif
     picture.opaque = YES;
     picture.actions = @{@"contents": NSNull.null, @"bounds": NSNull.null, @"position": NSNull.null}; // No fades.
     [bars addSublayer:picture];

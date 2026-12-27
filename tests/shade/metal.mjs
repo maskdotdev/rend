@@ -1,0 +1,50 @@
+// node --test tests/shade/metal.mjs
+// Translates every shader of this repository and the small programs of scenes.mjs to Metal and compiles the result.
+// Whether the pictures are the same is up to tests/pixels/metal.mjs.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { shaderParts } from "../../tools/pixels/packet-art.mjs"
+import { metalShaders } from "../../tools/shade/metal.mjs"
+import { pairs, programs, stage, water } from "./scenes.mjs"
+
+const read = file => readFileSync(fileURLToPath(new URL("../../" + file, import.meta.url)), "utf8")
+const dir = mkdtempSync(join(tmpdir(), "rend-shade-"))
+after(() => rmSync(dir, { recursive: true, force: true }))
+
+const QUADS = { attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] }
+const PACKETS = { attributes: { aRect: "uvec4", aSource: "uvec4", aStyle: "uvec4" }, uniforms: { uTime: "float", uMaterial: "vec4", uStage: "vec2" }, samplers: ["uLake", "uAtlas"], height: true }
+const names = ["engine/shaders/quads.frag", "water.frag"]
+/** The shaders for quads with a game's own file behind them, joined like packet-art.mjs joins them. */
+const quads = own => metalShaders({ ...QUADS, vertex: shaderParts(read("engine/shaders/quads.vert"), ["engine/shaders/quads.vert"]),
+  fragment: shaderParts(own ? `#define REND_MATERIAL 1\n#line 4\n${read(names[0])}\n#line 4\n${own}` : read(names[0]), names) })
+
+function compile(metal) {
+  const file = join(dir, "shader.metal")
+  writeFileSync(file, metal)
+  execFileSync("xcrun", ["-sdk", "macosx", "metal", "-fno-fast-math", "-c", file, "-o", join(dir, "shader.air")], { stdio: ["ignore", "pipe", "pipe"] })
+}
+
+test("every shader compiles for Metal", { skip: process.platform !== "darwin" && "it needs a Mac with Xcode" }, async t => {
+  await t.test("quads", () => compile(quads()))
+  await t.test("quads with a material", () => compile(quads(water)))
+  for (const [name, pair] of Object.entries(pairs())) await t.test(name, () => compile(metalShaders({ ...PACKETS, ...pair })))
+  for (const [name, fragment] of Object.entries(programs)) await t.test(name, () => compile(metalShaders({ ...PACKETS, vertex: stage, fragment })))
+})
+
+test("what cannot be translated is refused with its file and line", () => {
+  const wrong = (body, message) => assert.throws(() => quads(`vec4 material(int which, vec2 uv, uint data, vec2 effects) {\n${body}\nreturn vec4(1.0);\n}`), message)
+  wrong("vec4 a = textureGrad(uBack, uv, uv, uv);", /^Error: water\.frag:2: Rend cannot draw textureGrad/)
+  wrong("mat2 a = mat2(vec3(1.0), 1.0);", /^Error: water\.frag:2: Metal needs whole columns for mat2/)
+  wrong("mat2 a = mat2(1.0); a = a / a; a = 1.0 / a;", /^Error: water\.frag:2: '\/' does not take float and mat2/)
+  wrong("vec2 a = uv; a.yx[which] = 1.0;", /^Error: water\.frag:2: Metal cannot change one part of a swizzle chosen by an index/)
+  wrong("oColor = vec4(1.0);", /^Error: water\.frag:1: material changes something outside itself, so it cannot be announced/)
+  assert.throws(() => quads("float a() { return 1.0; }"), /^Error: engine\/shaders\/quads\.frag:\d+: material is announced and never written/)
+  assert.throws(() => quads("float b();\nfloat a() { return b(); }\nfloat b() {\nreturn a(); }\nvec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(a()); }"),
+    /^Error: water\.frag:\d: [ab] calls itself/)
+  assert.throws(() => quads("vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uSpeed); }"), /^Error: water\.frag:1: nothing here is called uSpeed/)
+})

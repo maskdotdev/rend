@@ -1,16 +1,17 @@
 // Runs `./rend pace`. A device plays a game by itself at the full resolution of its screen and reports how evenly the
 // pictures came and where the time went. Nothing is averaged away: every late picture counts.
+import { execFile } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { once } from "node:events"
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { networkInterfaces } from "node:os"
+import { loadavg, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
-import { parseArgs } from "node:util"
+import { parseArgs, promisify } from "node:util"
 import { readGame } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
-import { root, web } from "./build.mjs"
+import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
 import { number } from "./input.mjs"
 import { difference } from "./pictures.mjs"
@@ -22,6 +23,7 @@ Let a device play GAME by itself at the full resolution of its screen and say ho
 
   --on NAMES      chromium, firefox, webkit   with Playwright in .rend/qa, which usually draws without a graphics card
                   chrome, edge  the browsers installed on this computer, with its graphics card (default chrome)
+                  mac           the Mac player over the whole screen, for a game with the quads renderer
                   page          any browser that opens the address printed here, such as one on a phone. Ctrl-C stops
   --seconds N     how long to measure, after 3 seconds of warming up (default 20)
   --host ADDRESS  with page, an address of this computer that the device can reach
@@ -31,6 +33,7 @@ Let a device play GAME by itself at the full resolution of its screen and say ho
 A browser without a window has no display to keep up with, so its lateness says little and its milliseconds more.
 `
 const browsers = ["chromium", "firefox", "webkit", "chrome", "edge"]
+const hooks = "tools/pixels/pace.h"
 const LIMIT = 8 << 20, PICTURE = 128 << 20
 
 /** What the rows of platform/web/pace.mjs say. Each holds the time since the picture before, the milliseconds of ticks,
@@ -43,7 +46,7 @@ export function summarize({ rows, card = [] }) {
   const of = list => ({ mean: list.reduce((a, b) => a + b, 0) / list.length, p99: at(list, 0.99), most: at(list, 1) })
   const missed = every => gaps.reduce((sum, gap) => sum + Math.max(0, Math.round(gap / every) - 1), 0)
   return { pictures: rows.length, seconds: all / 1000, rate: rows.length * 1000 / all, display: 1000 / beat, late: missed(beat), lateAt60: missed(1000 / 60),
-    longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null,
+    longest: at(gaps, 1), work: of(work), tick: of(column(1)), draw: of(column(2)), show: of(column(3)), card: card.length ? of(card) : null, waiting: rows[0]?.length > 5 ? of(column(5)) : null,
     quads: { least: Math.min(...column(4)), most: Math.max(...column(4)) } }
 }
 
@@ -53,8 +56,8 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
     : s.quads.least.toLocaleString("en") + " to " + s.quads.most.toLocaleString("en")} quads`,
   `  ${s.late} of ${s.pictures} late for this display, ${s.lateAt60} for 60 Hz, longest wait ${s.longest.toFixed(1)} ms`,
   `  work ${ms(s.work)}: ticks ${ms(s.tick)}, list ${ms(s.draw)}, showing ${ms(s.show)}`,
-  ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
-  ...(hidden ? ["  The page was in the background for a while, so do not trust this."] : [])].join("\n")
+  ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), ...(s.waiting ? [`  waiting for the display ${ms(s.waiting)}, memory ${(s.footprint / 2 ** 20).toFixed(1)} MiB, most ${(s.peak / 2 ** 20).toFixed(1)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
+  ...(hidden ? ["  It was in the background for a while, so do not trust this."] : [])].join("\n")
 
 /** Serves the page of one game and gives every answer to `take`, whose text the page shows. `see` gets the list and the
  *  pixels of one picture in the same way. */
@@ -95,6 +98,17 @@ export async function compare(project, { width, height, list, pixels }) {
   return { ...difference(expected, pixels, width), size: [width, height] }
 }
 
+/** Opens the Mac player with a stopwatch and returns what a page would have sent. */
+async function mac(project, seconds) {
+  if (!project.presentation?.quads || !project.demo) throw Error("The Mac player measures games that draw quads and play by themselves")
+  const app = await native(project, { qa: true, qaHeader: hooks }), dir = mkdtempSync(join(tmpdir(), "rend-pace-")), file = join(dir, "rows.json")
+  try {
+    await promisify(execFile)(join(app, "Contents/MacOS", project.title), ["--demo", "--seed", "1"],
+      { env: { ...process.env, REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
+    return JSON.parse(readFileSync(file, "utf8"))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
 async function main(args) {
   const { values: o, positionals } = parseArgs({ args, allowPositionals: true, options: {
     on: { type: "string", default: "chrome" }, seconds: { type: "string", default: "20" }, host: { type: "string" }, port: { type: "string", default: "0" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
@@ -103,17 +117,23 @@ async function main(args) {
   if (positionals.length !== 1) throw Error("Name one game")
   process.chdir(root)
   const project = readGame(positionals[0]), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
-  for (const name of on) if (name !== "page" && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "page"].join(", ")}`)
+  for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
   const folder = join(root, ".rend/pace", project.name), results = []
   mkdirSync(folder, { recursive: true })
   let answered
-  const server = await serve(project, found => {
-    const { rows, card, ...about } = found, result = { on: answered?.on ?? "page", ...about, ...summarize(found) }
+  const take = (on, found) => {
+    const { rows, card, ...about } = found, result = { on, ...about, load: loadavg(), ...summarize(found) }
     writeFileSync(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`), JSON.stringify({ ...result, rows, card }) + "\n")
     results.push(result)
     if (!o.json) console.log(explain(result))
+    return result
+  }
+  if (on.includes("mac")) take("mac", await mac(project, seconds))
+  if (on.every(name => name === "mac")) { if (o.json) console.log(JSON.stringify(results, null, 2)); return }
+  const server = await serve(project, found => {
+    const result = take(answered?.on ?? "page", found)
     if (!found.pictured) answered?.resolve()
     return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} of ${result.pictures} came late for 60 Hz.`
   }, async found => {
@@ -128,7 +148,7 @@ async function main(args) {
     } finally { answered?.resolve() }
   }, { host: o.host, port, seconds })
   // One after another, because two browsers at once would measure each other.
-  for (const name of on.filter(name => name !== "page")) {
+  for (const name of on.filter(name => browsers.includes(name))) {
     let close
     try {
       const open = ["chrome", "edge"].includes(name) ? installedBrowser(name, ["--window-size=1920,1080", "--hide-scrollbars"])

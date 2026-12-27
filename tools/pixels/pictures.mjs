@@ -10,7 +10,7 @@ import { usedWords } from "./presentation.mjs"
 
 export function commands(frame) {
   const head = Uint32Array.from({ length: 40 }, (_, i) => frame.readUInt32LE(4 * i)), end = 4 * usedWords(head)
-  if (!head[32] || end > frame.length) throw Error("Invalid draw packet count")
+  if (!head[32] && head[0] !== 5 || end > frame.length) throw Error("Invalid draw packet count")
   return frame.subarray(0, end)
 }
 
