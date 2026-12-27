@@ -10,7 +10,20 @@ export function createPace(canvas, look) {
   let first = -1, last = 0, from = 0, hidden = false, done = false, shown
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
-  note.textContent = "Measuring. Please keep this page open."
+  // A phone shows the whole picture only sideways and without the bars of its browser, which takes a finger to ask for.
+  let asked = !matchMedia("(pointer: coarse)").matches
+  const say = text => { if (note.textContent !== text) note.textContent = text }
+  if (!asked) {
+    const button = document.createElement("button")
+    button.textContent = "Tap to measure"
+    button.style.cssText = "position:absolute;inset:0;margin:auto;width:14em;height:5em;font:inherit;font-size:1.3em"
+    button.onclick = async () => {
+      button.remove()
+      asked = true
+      try { await document.documentElement.requestFullscreen(); await screen.orientation.lock("landscape") } catch { /* not every browser can */ }
+    }
+    document.getElementById("app").append(button)
+  }
   addEventListener("visibilitychange", () => { hidden = true })
 
   // Some browsers say how long the graphics card itself worked.
@@ -47,6 +60,8 @@ export function createPace(canvas, look) {
         if (shown === undefined) { shown = null; finish() } // the last picture was the same as the one before, so nothing was drawn
         return
       }
+      if (first < 0 && !(asked && innerWidth > innerHeight)) return say(asked ? "Please hold the phone sideways." : "This takes about half a minute.")
+      if (first < 0) say("Measuring. Please keep this page open.")
       if (query) { gl.endQuery(timer.TIME_ELAPSED_EXT); gl.deleteQuery(query); query = undefined } // nothing was shown
       if (timer) read()
       if (first < 0) first = now

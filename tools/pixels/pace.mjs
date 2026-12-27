@@ -9,7 +9,6 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
-import { fit } from "../../platform/web/quads.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
 import { root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
@@ -92,10 +91,8 @@ export async function serve(project, take, see, { host = "127.0.0.1", port = 0, 
 
 /** Compares what a device showed with the same list drawn by the CPU at the same size. */
 export async function compare(project, { width, height, list, pixels }) {
-  const [left, top, w, h] = fit(width, height, list[36], list[37]), shown = new Uint8Array(4 * w * h)
-  for (let y = 0; y < h; y++) shown.set(pixels.subarray(4 * ((top + y) * width + left), 4 * ((top + y) * width + left + w)), 4 * y * w)
-  const expected = await (await quadCamera(project))(list, w, h)
-  return { ...difference(expected, shown, w), size: [w, h], expected, shown }
+  const expected = await (await quadCamera(project))(list, width, height)
+  return { ...difference(expected, pixels, width), size: [width, height] }
 }
 
 async function main(args) {
