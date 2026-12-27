@@ -1,0 +1,8 @@
+{
+  "id": "games.test.scroll", "title": "Scroll", "display": "Scroll", "description": "Scroll the list or pinch to zoom.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "screen": { "min": [300, 300], "max": [1920, 1440] },
+  "keys": 1, "bindings": { "Space": 1 }, "controls": { "primary": 1 },
+  "wheel": true, "metrics": { "scroll": "max", "calls": "sum", "pinches": "sum" },
+  "tape": { "magic": ["SCR1"], "extension": "scr" }
+}

@@ -310,7 +310,7 @@ async function fixed(files, base) {
     const { playtest } = await use("pixels/agent.mjs")
     const game = readGame("moth"), world = await machine(game, true)
     const page = readFileSync(await web(game))
-    assert.doesNotMatch(page.toString(), /visualViewport|first screen size|id="safe"/)
+    assert.doesNotMatch(page.toString(), /visualViewport|deltaMode|deltaY|first screen size|id="safe"/)
     const recording = playtest(world, { seed: 17 }).bytes
     return { page: page.length, module: readFileSync(await wasm(game)).length, recording, world: world.s.slice(), list: world.draw() }
   }

@@ -300,7 +300,7 @@ A bot also gets the default size and clear edges. Choose another size in stage p
 
 ## Follow several fingers
 
-Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. Mouse and wheel events never count. The native Mac player replays recorded touches but sends none.
+Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. A mouse never counts as a finger. The native Mac player replays recorded touches but sends none.
 
 Add this to `impl rend.play.Game for World`. Here `w.span` is a `u32` that measures a pinch.
 
@@ -323,6 +323,23 @@ The session calls `fingers` once before `step` when a finger lands, moves or lea
 Touch buttons over the picture and [reader controls](#let-someone-read-the-screen) keep touches that start on them. Elsewhere the usual `touch` and pointer routes still work. To avoid a second action, return a key of your own from `touch` there or ignore the pointer key in `step`. Returning zero from `touch` falls back to a click.
 
 A key press still starts or resumes play. A touch that makes that press counts too. A tick that keeps waiting forgets new touches. After a pause or loss of focus, the first tick of play cancels fingers the game saw. A finger held through the pause has to lift and land again. A hidden page or paused preview gathers no new gestures.
+
+## Turn the mouse wheel
+
+Add `"wheel": true` to `export.json` for a typed world with any renderer. Give `World` an `i32` field called `scroll`, starting at zero. This moves the [list of 10,000 rows](drawing.md#clip-to-a-box) and stops at either end.
+
+```blood
+fn wheel(mut w: Self, turn: rend.play.Wheel) {
+    if turn.pinch || turn.x < 20 || turn.x >= 300 || turn.y < 40 || turn.y >= 280 { return }
+    w.scroll = std.num.max(0, std.num.min(w.scroll + turn.down, 10000 * 20 - 240))
+}
+```
+
+`x` and `y` give the last mouse position on the picture the player saw. `across` and `down` give the distance to scroll, positive to the right and down. All four are `i32` stage pixels. A map can zoom around that point when `pinch` is true. Browsers send a trackpad pinch as a wheel turn with Ctrl. Holding Ctrl turns a real wheel into a pinch too.
+
+Before `step`, the session calls `wheel` once for all the scrolling since the last tick, then once for any pinching. The player keeps fractions until they add up to a pixel and limits each distance to ±32,767 pixels. A browser line counts as 16 CSS pixels, a page as one stage width or height and an SDL notch as 48 stage pixels.
+
+A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web and SDL players record turns. The native Mac player replays them but sends none.
 
 ## Hear from a server
 
@@ -606,6 +623,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 `reset`, `step`, `keep` and one of `draw` and `paint` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
 
 - **`fingers`** gives the [current touches](#follow-several-fingers) and releases before a tick.
+- **`wheel`** gives the [scroll and pinch distances](#turn-the-mouse-wheel) before a tick.
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
@@ -639,7 +657,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -661,5 +679,7 @@ Before `rend_open`, put the first screen message alone in the inbox, or set the 
 For `rend_route` put the width and height of the last list in the high 16 bits of x and y respectively. The recording reserves bits for coordinates up to the project's maximum size.
 
 For `fingers`, send `[2, count, ...points]` once on each change. Each point packs x in bits 0 to 11, y in 12 to 23, id in 24 to 27 and phase in 28 to 29 (0 landed, 1 down, 2 left, 3 canceled). Leave the top two bits clear. Include every previously down id exactly once and land any new id. A release frees its number for the next tick. Two fingers moving every tick cost 24 bytes a tick in the tail, about 4.94 MiB an hour.
+
+For `wheel`, send `[5, 2, place, distance]` for one turn or `[5, 4, place, distance, place, distance]` for a scroll followed by a pinch. Pack x in bits 0 to 11, y in 12 to 23 and pinch in bit 24. Leave higher bits clear. Pack across in the low 16 bits and down in the high 16, both signed, from -32767 to 32767. At least one must be nonzero.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

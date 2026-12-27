@@ -64,6 +64,8 @@ The first run acknowledges A. The branch disconnects while the request is pendin
 
 With [fingers](worlds.md#follow-several-fingers), add `"fingers": [[0,100,80],[1,200,80]]` to a step for two touches, each `[id,x,y]`. Move them apart in the next step, omit the field to hold them or use `[]` to lift both.
 
+With a [wheel](worlds.md#turn-the-mouse-wheel), add `"wheel": {"x":80,"y":100,"across":0,"down":20,"pinch":false}` to scroll down 20 stage pixels on the first tick of a step.
+
 For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a step, for example `{"keys":"none","typed":{"field":7,"text":"Zoé","state":"finished"}}`. The first tick of the step gets it. Send the whole line. Choose `editing` (default), `finished` or `left`.
 
 ### See it without a window
