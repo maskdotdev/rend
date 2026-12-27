@@ -30,10 +30,14 @@ static void gestures(Player *p) {
     assert(step(p) && vm_view(p->game, p->run)[9] == 2);
     send_finger(p, SDL_EVENT_FINGER_DOWN, 100, .25f);
     assert(step(p));
+    p->suspended = true;
     leave(p);
+    send_finger(p, SDL_EVENT_FINGER_DOWN, 102, .5f);
+    p->suspended = false;
     assert(step(p) && vm_view(p->game, p->run)[10] == 1);
     tap(p, 1);
     assert(step(p) && vm_view(p->game, p->run)[10] == 2);
+    assert(vm_view(p->game, p->run)[8] == 4);
 }
 #endif
 

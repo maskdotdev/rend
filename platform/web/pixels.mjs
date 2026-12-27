@@ -716,6 +716,7 @@ function attach() {
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
   if (@SOUNDS@) listen(window, "pointerup keydown", () => ear.unlock());
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
+    if (@FINGERS@ && event.pointerType === "touch" && (paused || held || document.hidden || messages.lost)) return;
     if (event.type === "pointerdown") {
       iconPressed = false;
       try { canvas.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
@@ -723,7 +724,7 @@ function attach() {
     const point = stage.locate(event);
     if (@TOUCH@ && isTouch(event)) touch(event, point);
     else mouse(event, point);
-    if (@FINGERS@ && event.pointerType === "touch" && !paused && !held && !document.hidden && !messages.lost && !watch && !demo) {
+    if (@FINGERS@ && event.pointerType === "touch" && !watch && !demo) {
       fingers.point(event, point, reader);
     }
   });

@@ -248,7 +248,7 @@ static void interrupt_contacts(Player *p) {
 }
 
 static void contact(Player *p, const SDL_TouchFingerEvent *event, bool inside, int x, int y) {
-    if (p->suspended || p->source != PLAYER || event->touchID == SDL_MOUSE_TOUCHID) return;
+    if (p->source != PLAYER) return;
     uint32_t place = (uint32_t)x | (uint32_t)y << 12;
     for (unsigned i = 0; i < TAPE_FINGERS; i++) {
         Contact *c = &p->contacts[i];
@@ -527,6 +527,9 @@ static void pointer(Player *p, int x, int y, bool press) {
 }
 
 static void touch(Player *p, const SDL_TouchFingerEvent *event) {
+#ifdef TAPE_FINGERS
+    if (p->suspended || event->touchID == SDL_MOUSE_TOUCHID) return;
+#endif
     int x = 0, y = 0;
     bool inside = locate(p, event->x, event->y, true, &x, &y);
 #ifdef TAPE_FINGERS
