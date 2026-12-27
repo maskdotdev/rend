@@ -364,6 +364,10 @@ Each trial runs the exact installed files with a copy of the current save. It mu
 ./rend ota game activate quiver --target web
 ```
 
+An update copies every file that the installed release or the one before it already holds, and fetches the rest. Each copy must have the signed size and hash, so a damaged one is fetched again. A web release is one HTML file, so any change fetches the whole page. On the Mac a new asset pack also fetches the executable and the bundle's seal, because the app's signature covers the pack.
+
+An interrupted download leaves the installed game and its save alone. The next attempt fetches everything that changed from the start, including files that had already arrived. No file may exceed 16 MiB. `play` tries again by itself, and `activate` tries once each time you run it. An update that failed its trial, or was cut off during it, is not tried again on that installation. Sign a new release instead. A Mac trial that found no visible screen does not count as a failure.
+
 A new application identity, resolution, save key, input mapping or set of player capabilities needs a new installation. Use a separate `--dir` for that installation from `create` onward. Changes to system integrations require rebuilding the player. These commands do not distribute games to other devices.
 
 To repeat the failure and recovery tests in disposable folders, install WebKit alongside Chromium and run the following.

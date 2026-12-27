@@ -123,6 +123,24 @@ async function collect(path, name = basename(path)) {
   return [{ file, bytes }]
 }
 
+/// Reads one regular file of a signed size and checks it, without reading more than that size.
+async function readCopy(path, file) {
+  const info = await lstat(path)
+  if (!info.isFile() || info.size !== file.size) throw new Error(`${file.path} is not the signed file`)
+  const bytes = new Uint8Array(file.size)
+  const handle = await open(path)
+  try {
+    for (let at = 0; at < file.size;) {
+      const { bytesRead } = await handle.read(bytes, at, file.size - at, at)
+      if (!bytesRead) throw new Error(`${file.path} ended early`)
+      at += bytesRead
+    }
+  } finally {
+    await handle.close()
+  }
+  return checkBytes(file, bytes)
+}
+
 /// The app's own signature must hold and name an updater build of the same game. macOS keys preferences on
 /// that id, so an exported app is refused and its player's save stays out of reach.
 async function checkApp(path, { id }) {
@@ -311,14 +329,29 @@ export async function openInstallation({ dir, key, name, target, contract, now =
     return path
   }
 
+  /// Returns a reader that copies files this installation already holds and downloads the rest. A copy must
+  /// pass the same check as a download, so one that was damaged on disk is downloaded again.
+  function reader(source) {
+    const held = new Map()
+    for (const { build } of [state?.previous, state?.active].filter(Boolean)) {
+      for (const file of build.manifest.targets[target]) held.set(file.sha256, join(folder(build), file.path))
+    }
+    return async file => {
+      const path = held.get(file.sha256)
+      const copy = path && await readCopy(path, file).catch(() => null)
+      return copy || checkBytes(file, await source.object(file.sha256, file.size))
+    }
+  }
+
   async function stage(build, source) {
     if (await verify(build).catch(() => null)) return
+    const read = reader(source)
     await rm(folder(build), { recursive: true, force: true })
     const draft = await mkdtemp(join(releases, '.draft-'))
     try {
       const folders = new Set([draft])
       for (const file of build.manifest.targets[target]) {
-        const bytes = await checkBytes(file, await source.object(file.sha256, file.size))
+        const bytes = await read(file)
         const path = join(draft, file.path)
         await mkdir(dirname(path), { recursive: true, mode: 0o700 })
         await writeFile(path, bytes, { flag: 'wx', mode: file.executable ? 0o555 : 0o444, flush: true })

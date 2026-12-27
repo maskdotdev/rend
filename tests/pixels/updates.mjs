@@ -4,7 +4,7 @@
 // Usage: node --test --test-timeout=120000 tests/pixels/updates.mjs (Node 22.16 or later)
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash, generateKeyPairSync } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { httpSource } from '../../platform/updates/fetch.mjs'
 import { verifyHead } from '../../platform/updates/manifest.mjs'
 import {
   contractOf, create, feedSource, openApp, openBrowser, openInstallation, openPage, play, readKey, sign, trial, trialApp,
@@ -97,6 +98,48 @@ async function ready(t, texts = ['one']) {
 
 /// A feed whose head or objects differ from the real one.
 const bend = (source, change) => ({ head: () => source.head(), object: (name, size) => source.object(name, size), ...change })
+
+/// The publisher's feed behind the real HTTP loader, without a network. `asked` lists the requested objects,
+/// `reply` may replace the body of one, and `offline` fails every request.
+function remote(publisher) {
+  const feed = feedSource(publisher)
+  const wire = { asked: [], offline: false, reply: (hash, bytes) => bytes }
+  wire.source = httpSource('https://updates.invalid/probe/', { async fetcher(href) {
+    if (wire.offline) throw new TypeError('no network')
+    const name = new URL(href).pathname.replace('/probe/', '')
+    if (name === 'head.json') return new Response(await feed.head())
+    const object = name.replace('objects/', '')
+    wire.asked.push(object)
+    const bytes = await feed.object(object, 16 * 1024 * 1024)
+    return new Response(wire.reply(object, bytes), { headers: { 'content-length': String(bytes.length) } })
+  } })
+  return wire
+}
+
+/// Runs an activation in another process until it hangs, and returns a function that kills it there.
+/// Throws if the process ends on its own.
+async function supervise(t, at, target, activation) {
+  const child = spawn(process.execPath, ['--input-type=module', '-e', `
+    import { feedSource, openInstallation, readKey } from ${JSON.stringify(MODULE.href)}
+    const [dir, publisher, target] = process.argv.slice(1)
+    const source = feedSource(publisher)
+    const hang = () => new Promise(() => {
+      process.stdout.write('waiting')
+      setInterval(() => {}, 1000)
+    })
+    const installation = await openInstallation({ dir, key: await readKey(publisher), name: 'probe', target })
+    await installation.activate(${activation})`, at.installed, at.publisher, target], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const ended = once(child, 'close') // also rejects if the process cannot start
+  const kill = async () => {
+    child.kill('SIGKILL')
+    await ended
+  }
+  t.after(() => kill().catch(() => {}))
+  await Promise.race([once(child.stdout, 'data'), ended.then(([code, signal]) => {
+    throw new Error(`the supervisor ended early with ${signal ?? `status ${code}`}`)
+  })])
+  return kill
+}
 
 // Signing
 
@@ -290,6 +333,29 @@ test('damaged downloads never run, and a good copy still installs', async t => {
   assert.equal((await installation.activate({ source, launch })).outcome, 'updated')
 })
 
+test('only an intact installed file replaces a download', async t => {
+  const replace = make => path => { rmSync(path); make(path) }
+  const damages = {
+    none: () => {},
+    'same size': replace(path => writeFileSync(path, 'two')),
+    shorter: replace(path => writeFileSync(path, 'on')),
+    longer: replace(path => writeFileSync(path, 'one more')),
+    missing: path => rmSync(path),
+    folder: replace(path => { mkdirSync(path); writeFileSync(join(path, 'Probe.html'), 'one') }),
+    link: replace(path => { writeFileSync(path + '.txt', 'one'); symlinkSync(path + '.txt', path) }),
+  }
+  for (const [name, damage] of Object.entries(damages)) {
+    const { installation, source, release, launch } = await ready(t)
+    damage((await installation.start(launch)).path)
+    await release('one') // the same page under a new sequence
+    const asked = []
+    const counted = bend(source, { object: (hash, size) => { asked.push(hash); return source.object(hash, size) } })
+    const result = await installation.activate({ source: counted, launch })
+    assert.deepEqual([result.outcome, result.sequence, result.presented], ['updated', 2, hash('one')], name)
+    assert.deepEqual(asked, name === 'none' ? [] : [hash('one')], name)
+  }
+})
+
 test('a failed write at confirmation returns to the old game', { skip: process.getuid?.() === 0 }, async t => {
   const { installation, installed, source, release, launch } = await ready(t)
   await installation.save(7)
@@ -310,20 +376,10 @@ test('a supervisor killed during a trial comes back to the old game', async t =>
   await at.installation.save(41)
   await at.installation.close()
   await at.release('two')
-  const child = spawn(process.execPath, ['--input-type=module', '-e', `
-    import { feedSource, openInstallation, readKey } from ${JSON.stringify(MODULE.href)}
-    const [dir, publisher] = process.argv.slice(1)
-    const installation = await openInstallation({ dir, key: await readKey(publisher), name: 'probe', target: 'web' })
-    await installation.activate({ source: feedSource(publisher), launch: () => new Promise(() => {
-      process.stdout.write('trial')
-      setInterval(() => {}, 1000)
-    }) })`, at.installed, at.publisher], { stdio: ['ignore', 'pipe', 'inherit'] })
-  t.after(() => child.kill('SIGKILL'))
-  await once(child.stdout, 'data')
+  const kill = await supervise(t, at, 'web', '{ source, launch: hang }')
   await assert.rejects(at.open(), /already open/)
   assert.equal(JSON.parse(readFileSync(join(at.installed, 'state.json'))).highest.status, 'trial')
-  child.kill('SIGKILL')
-  await once(child, 'exit')
+  await kill()
 
   const again = await at.open()
   assert.deepEqual([again.status().sequence, again.status().highWater, again.status().save], [1, 2, 41])
@@ -450,6 +506,118 @@ test('macos: a signed app installs whole, runs from its folder and rolls back', 
   await assert.rejects(offer('unseen'), /never visible/)
   writeFileSync(join(two.path, 'Contents/extra'), '')
   assert.equal((await installation.start(trialApp)).presented, hash('one'))
+})
+
+/// A copy of an app with other files in its Resources, signed again as a build would be.
+function repack(dir, bundle, files) {
+  const copy = join(mkdtempSync(join(dir, 'app-')), 'Probe Game.app'), resources = join(copy, 'Contents/Resources')
+  cpSync(bundle, copy, { recursive: true })
+  mkdirSync(resources, { recursive: true })
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(resources, name), bytes)
+  execFileSync('codesign', ['--force', '--sign', '-', '--timestamp=none', copy], { stdio: 'pipe' })
+  return copy
+}
+
+/// A game installed from a remote feed, and a signed update that changes nothing but its asset pack.
+async function repacked(t) {
+  const at = lab(t)
+  await at.create()
+  const wire = remote(at.publisher)
+  const packs = [randomBytes(200_000), randomBytes(200_000)]
+  const first = repack(at.dir, app(at.dir, 'one'), { 'game.rpk': packs[0], 'Game.icns': randomBytes(50_000) })
+  const one = await sign(at.publisher, PROBE, { macos: first })
+  const installation = await at.open({ target: 'macos' })
+  assert.equal((await installation.activate({ source: wire.source, launch: trialApp })).outcome, 'installed')
+  assert.equal(wire.asked.length, one.manifest.targets.macos.length)
+  const second = repack(at.dir, first, { 'game.rpk': packs[1] })
+  const two = await sign(at.publisher, PROBE, { macos: second })
+  const hashes = Object.fromEntries(two.manifest.targets.macos.map(file => [file.path.replace('Probe Game.app/Contents/', ''), file.sha256]))
+  wire.asked = []
+  return { at, wire, packs, second, one, two, hashes, installation }
+}
+
+const packIn = ({ path }) => readFileSync(join(path, 'Contents/Resources/game.rpk'))
+// A new pack changes the bundle's seal, and the signature inside the executable covers the seal.
+const PATCH = ['MacOS/Probe', 'Resources/game.rpk', '_CodeSignature/CodeResources']
+
+test('macos: a new pack leaves the rest alone, survives interruptions and outlives bad releases', { skip: apple }, async t => {
+  const { at, wire, packs, second, one, two, hashes, installation } = await repacked(t)
+  const pack = hashes['Resources/game.rpk']
+  await installation.save(7)
+
+  // The connection drops halfway through the pack, while the player makes progress.
+  let saving
+  wire.reply = (hash, bytes) => {
+    if (hash !== pack) return bytes
+    saving = installation.save(8)
+    let sent = false
+    return new ReadableStream({ pull(controller) {
+      if (sent) return controller.error(new Error('connection lost'))
+      sent = true
+      controller.enqueue(new Uint8Array(bytes.subarray(0, 100_000)))
+    } })
+  }
+  await assert.rejects(installation.activate({ source: wire.source, launch: assert.fail }),
+    /interrupted after 100000 bytes: connection lost/)
+  await saving
+  await installation.close()
+
+  /// Opens the installation again without a network. It must run this release with the latest save.
+  const offline = async (sequence, pack) => {
+    wire.offline = true
+    const again = await at.open({ target: 'macos' })
+    await assert.rejects(again.activate({ source: wire.source, launch: assert.fail }), /no network/)
+    const started = await again.start(trialApp)
+    assert.deepEqual([started.outcome, started.sequence, started.save], ['started', sequence, 8])
+    assert.ok(packIn(started).equals(pack))
+    wire.offline = false
+    return again
+  }
+  await (await offline(1, packs[0])).close()
+
+  // The updater dies with part of the release on disk.
+  const kill = await supervise(t, at, 'macos', `{ launch: hang, source: {
+    ...source, object: (hash, size) => hash === '${pack}' ? hang() : source.object(hash, size),
+  } }`)
+  await kill()
+  const draft = at.folders().find(name => name.startsWith('.draft-'))
+  assert.ok(existsSync(join(at.installed, 'releases', draft, 'Probe Game.app/Contents/MacOS/Probe')))
+  const again = await offline(1, packs[0])
+  assert.deepEqual(at.folders(), [one.revision])
+
+  wire.asked = []
+  wire.reply = (hash, bytes) => bytes
+  const updated = await again.activate({ source: wire.source, launch: trialApp })
+  assert.deepEqual([updated.outcome, updated.sequence, updated.save], ['updated', 2, 8])
+  assert.deepEqual(wire.asked, PATCH.map(name => hashes[name]), 'the retry did not download exactly what changed')
+  assert.ok(packIn(updated).equals(packs[1]))
+
+  // One release is damaged on its way, and the next one crashes.
+  const third = await sign(at.publisher, PROBE, { macos: repack(at.dir, second, { 'game.rpk': randomBytes(200_000) }) })
+  const damaged = third.manifest.targets.macos.find(({ path }) => path.endsWith('game.rpk')).sha256
+  wire.reply = (hash, bytes) => hash === damaged ? bytes.with(5, bytes[5] ^ 1) : bytes
+  await assert.rejects(again.activate({ source: wire.source, launch: assert.fail }), /game\.rpk does not match its hash/)
+  await again.close()
+  const good = await offline(2, packs[1])
+  await sign(at.publisher, PROBE, { macos: app(at.dir, 'crash') })
+  const crashed = await good.activate({ source: wire.source, launch: trialApp })
+  assert.deepEqual([crashed.outcome, crashed.reason, crashed.sequence], ['rolled-back', 'bad rules', 2])
+  assert.equal((await good.activate({ source: wire.source, launch: assert.fail })).outcome, 'blocked')
+  await good.close()
+  await (await offline(2, packs[1])).close()
+  assert.deepEqual(at.folders(), [one.revision, two.revision].sort())
+})
+
+test('macos: a damaged installed file is downloaded again instead of reused', { skip: apple }, async t => {
+  const { wire, packs, hashes, installation } = await repacked(t)
+  const { path } = await installation.start(trialApp)
+  const icon = join(path, 'Contents/Resources/Game.icns')
+  chmodSync(icon, 0o644)
+  writeFileSync(icon, randomBytes(50_000))
+  const updated = await installation.activate({ source: wire.source, launch: trialApp })
+  assert.equal(updated.outcome, 'updated')
+  assert.deepEqual(wire.asked.toSorted(), [...PATCH, 'Resources/Game.icns'].map(name => hashes[name]).toSorted())
+  assert.ok(packIn(updated).equals(packs[1]))
 })
 
 // Browsers
