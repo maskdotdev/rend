@@ -44,9 +44,9 @@ try {
     cpSync("examples/driftline/assets/atlas.png", join(home, "extra.png"))
     project.pictures.files.push("extra.png")
   }
-  cpSync("examples/quiver/export.json", join(dir, "examples/quiver/export.json"))
-  cpSync("examples/sunskip/export.json", join(dir, "examples/sunskip/export.json"))
-  for (const name of ["quiver", "sunskip"]) {
+  for (const name of ["emberfall", "sunskip"]) {
+    const manifest = join("examples", name, "export.json")
+    cpSync(manifest, join(dir, manifest))
     assert.throws(() => cli("export", name, "--target", "online", "--json"), /typed world/)
   }
   cpSync("tests/games/relay", join(dir, "examples/relay"), { recursive: true })
@@ -176,14 +176,19 @@ async function play(engine, first, second) {
     const tap = () => page.evaluate(() => {
       for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
     })
-    assert.equal(await visit(), 16)
+    const startup = opening(readFileSync(join(folder, "index.html"), "utf8"))
+    const sound = first[0].site.find(({ name }) => name.endsWith(".bin") && !startup.includes(name))
+    const [samples, pixel] = await Promise.all([page.waitForResponse(url + sound.name), visit()])
+    assert.equal(pixel, 16)
+    assert(samples.ok())
     assert.deepEqual(requests.slice(0, 3).sort(), [...opening(await page.content()), "index.html"].sort())
-    while (requests.length < 4) await page.waitForTimeout(10) // the recorded sounds, once there is a picture
-    const [, , , heard] = requests
-    assert.match(heard, /\.bin$/)
+    const heard = sound.name
+    assert.equal(requests[3], heard)
     publish(second)
-    await tap()
-    await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
+    // Audio and pictures arrive independently. Both must succeed before the next visit.
+    const [track] = await Promise.all([page.waitForResponse(url + "files/*.mp3"), tap(),
+      page.waitForFunction(() => rendTest.snapshot()[2] === 2)])
+    assert(track.ok())
     assert(requests.some(name => name.endsWith(".mp3")))
     assert.equal(requests.filter(name => /\.(png|webp)$/.test(name)).length, 2)
     const saved = page.waitForEvent("download")
