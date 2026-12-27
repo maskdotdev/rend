@@ -1,0 +1,9 @@
+{
+  "id": "games.test.guestbook", "title": "Guestbook", "display": "Guestbook", "description": "Leave a note.",
+  "renderer": "quads", "width": 480, "height": 300,
+  "presentation": { "atlas": "@examples/foxfire/assets/atlas.png" },
+  "keys": 3, "bindings": { "KeyA": 1, "Space": 2 }, "controls": { "primary": 2 }, "buttons": {},
+  "typing": { "fields": 2, "bytes": 19 }, "reader": { "entries": 1, "bytes": 32 },
+  "metrics": { "edits": "sum", "sent": "sum", "left": "sum" },
+  "tape": { "magic": ["GST1"], "extension": "gst" }
+}
