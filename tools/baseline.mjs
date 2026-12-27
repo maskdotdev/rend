@@ -245,10 +245,13 @@ function measureExport(game, maxDownload, folder) {
 
 // What nobody measured
 
-function platforms(exported) {
+function platforms(exported, completed, requested) {
   const mac = process.platform === "darwin", notRun = "Not exported or run by this command."
   return {
-    [`${process.platform}-${process.arch} simulation`]: { status: "ran", scope: "Native worker without a window." },
+    [`${process.platform}-${process.arch} simulation`]: {
+      status: completed === 0 ? "not measured" : completed === requested ? "ran" : "partial",
+      scope: `${completed} of ${requested} requested native simulations completed without a window.`,
+    },
     web: exported ? { status: "ran headless", scope: "The finished page's module played in Node. No browser opened it." } : { status: "not measured", scope: "The export did not finish." },
     ...Object.fromEntries(["online", "macos", "linux", "windows", "android", "ios-simulator", "ios"].map(name => {
       const refused = name === "linux" ? process.platform !== "linux" : ["macos", "ios", "ios-simulator"].includes(name) && !mac
@@ -372,7 +375,8 @@ async function main() {
       summary: "Of the repeats without the warmup. spread is (max - min) / median.",
       buildMs: "Time to build this game's worker from nothing. No earlier build or cache of the worker is used. All builds end before the first run.",
     },
-    simulations, export: exported ?? null, platforms: platforms(exported), unmeasured, ...(compared && { against: compared.changes }),
+    simulations, export: exported ?? null, platforms: platforms(exported, simulations.length, settings.plays.length),
+    unmeasured, ...(compared && { against: compared.changes }),
   })
   const file = join(folder, "report.json")
   writeFileSync(file, JSON.stringify(report, null, 2) + "\n", { flag: "wx", mode: 0o600 })

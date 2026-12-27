@@ -78,6 +78,15 @@ test("an even number of repeats has its median between the two in the middle", (
   assert.equal(summarize([1, null]), null)
 })
 
+test("a worker that could not be built supplies no platform evidence", async () => {
+  const folder = join(dir, "unbuilt")
+  await fails(["--play", "quiver:missing", "--export", "nonexistent", "--out", folder], /has no policy 'missing'/)
+  const report = read(folder)
+  assert.equal(report.passed, false)
+  assert.equal(report.platforms[`${process.platform}-${process.arch} simulation`].status, "not measured")
+  assert.equal(report.platforms.web.status, "not measured")
+})
+
 test("another compiler with the same version gets another worker", async () => {
   // It passes everything on, so only its bytes differ.
   const { trials } = await import("../tools/pixels/worker.mjs"), game = moth(), before = process.env.BLOOD
