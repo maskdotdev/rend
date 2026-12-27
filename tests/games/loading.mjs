@@ -1,12 +1,11 @@
 // node tests/games/loading.mjs [--browser] [--cost]
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { root } from "../../tools/pixels/build.mjs"
 import { difference, loadPlaywright } from "../../tools/pixels/pictures.mjs"
-import { encodePng } from "../../tools/lib/png.mjs"
 
 process.chdir(root)
 process.env.BLOOD = execFileSync("./rend", ["blood-path"], { encoding: "utf8" }).trim()
@@ -24,10 +23,13 @@ try {
   }
   writeFileSync(join(dir, "workspace.blood"), 'Workspace { members: ["engine", "platform/quads"] }\n')
   cpSync("tests/games/walk", home, { recursive: true })
+  const { loadCanvas } = await import("../../tools/art/pack.mjs")
+  const canvas = loadCanvas()
+  symlinkSync(join(root, "tools/art/node_modules"), join(dir, "tools/art/node_modules"), "dir")
   const { readGame } = await load("export/project")
-  const game = readGame("walk")
-  if (process.argv.includes("--cost")) await cost(game)
+  if (process.argv.includes("--cost")) await cost(readGame, canvas)
   else {
+    const game = readGame("walk")
     const { machine } = await load("pixels/machine")
     const world = await machine(game, true)
     if (process.argv.includes("--browser")) {
@@ -47,8 +49,17 @@ async function headless(readGame, machine, game, world) {
   assert.throws(() => readGame("walk"), /14 atlas/)
   writeFileSync(path, JSON.stringify({ ...raw, renderer: "pixels" }))
   assert.throws(() => readGame("walk"), /quads/)
-  writeFileSync(path, JSON.stringify({ ...raw, messages: { queue: 1, words: 1 } }))
+  writeFileSync(path, JSON.stringify({ ...raw, messages: { queue: 1, words: 1 }, fingers: 1,
+    typing: { fields: 1, bytes: 4 }, screen: { min: [128, 64], max: [128, 64] } }))
   const mixed = await machine(readGame("walk"))
+  const { scripted, replay } = await load("pixels/agent")
+  const input = words(2, 1, 0, 3, 4, 1, 0, 4, 0x44434241)
+  const runWithText = scripted(mixed, 1, [
+    { input: [1, 0, 0], ticks: 1 }, { input: [0, 0, 0], ticks: 1 }, { input: [0, 0, 0, input], ticks: 1 },
+  ])
+  const withText = mixed.codec.openTape(runWithText.bytes)
+  assert.deepEqual(withText.at(2)[3], words(...input, ...both))
+  assert.equal(replay(mixed, withText).hash, runWithText.hash)
   writeFileSync(path, JSON.stringify(raw))
   const build = await load("pixels/build")
   await assert.rejects(build.native(game), /--target web/)
@@ -59,6 +70,17 @@ async function headless(readGame, machine, game, world) {
   const check = project => inspect(project, { target: "web", arch: target.arch, version: 1, artifact }, null, () => {})
   assert.throws(() => check({ ...game, downloadLimit: downloadBytes - 1 }), /must stay under/)
   const page = readFileSync(artifact, "utf8")
+  const pictures = [...page.matchAll(/id="picture(\d+)">([^<]*)<\/script>/g)]
+  assert.equal(pictures.length, raw.pictures.files.length)
+  for (const [, id, text] of pictures) assert.deepEqual(Buffer.from(text, "base64"), readFileSync(join(home, raw.pictures.files[id - 1])))
+  for (const bad of [pictures[0][2], pictures[1][2].slice(0, -4), "AAAA"]) {
+    writeFileSync(artifact, page.replace(pictures[1][2], bad))
+    assert.throws(() => check(game), /PNG or WebP/)
+  }
+  const wrong = Buffer.from(pictures[0][2], "base64")
+  wrong.writeUInt32BE(4097, 16)
+  writeFileSync(artifact, page.replace(pictures[0][2], wrong.toString("base64")))
+  assert.throws(() => check(game), /multiples of 8/)
   writeFileSync(artifact, page.replace('id="picture6"', 'id="missing"'))
   assert.throws(() => check(game), /missing pictures/)
   const { share } = await load("pixels/share")
@@ -85,7 +107,8 @@ async function headless(readGame, machine, game, world) {
     assert.throws(() => mixed.tick(1, 0, 0, words(16, 1, 42, ...bad)), /refused/)
     assert.deepEqual(mixed.s, before)
   }
-  mixed.tick(0, 0, 0, words(16, 1, 42, ...both))
+  // Fill every engine slot and the entire adapter queue without overwriting either place.
+  mixed.tick(0, 0, 0, words(16, 1, 42, 1, 6, 128, 64, 0, 0, 0, 0, ...input, ...both))
   assert.deepEqual(mixed.s.slice(2), words(2, 1, 2))
   assert.throws(() => mixed.tick(0, 0, 0, both), /refused/)
   world.reset(1)
@@ -112,50 +135,84 @@ async function headless(readGame, machine, game, world) {
   console.log("Picture requests, cancellations, malformed batches, empty pages, worker, replay, sheet and fork passed")
 }
 
-// Instrument the disposable player only. The clock in the worker measures each part before transfer.
-// On WSL run with DISPLAY=:0 GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA.
-async function cost(game) {
-  const { chromium } = await loadPlaywright()
+// Simulate a worker that cannot open a blob, even on browsers that can.
+function noWorkerDecoder() {
+  window.Blob = class extends Blob {
+    constructor(parts, options) {
+      const fail = 'self.createImageBitmap = () => { console.log("worker decoder unavailable"); throw Error() };'
+      super(options?.type === "text/javascript" ? [fail, ...parts] : parts, options)
+    }
+  }
+}
+
+// Instrument only the disposable player. Measure the two calls on the page apart from the wait between them.
+async function cost(readGame, { createCanvas, loadImage }) {
+  const { chromium, webkit } = await loadPlaywright()
   const source = join(dir, "platform/web/pictures.mjs")
   writeFileSync(source, readFileSync(source, "utf8")
-    .replace("if (!bytes)", "const begin = performance.now(); if (!bytes)")
+    .replace("if (bitmap) onPage", "const begin = performance.now(); if (bitmap) onPage")
     .replace("const levels =", "const copied = performance.now(); const levels =")
     .replace("width, height, levels },", "width, height, levels, timing: [copied - begin, performance.now() - copied] },")
-    .replace("const slot = slots[data.place]", "window.cost.jobs.push(data.timing); const slot = slots[data.place]")
+    .replace("    decoding = false", "    window.cost.jobs[place] = data.timing; decoding = false")
+    .replace("const bitmap = await createImageBitmap(blob, options)",
+      "const begin = performance.now(), promise = createImageBitmap(blob, options), sent = performance.now(), bitmap = await promise, ready = performance.now()")
+    .replace("worker.postMessage({ place, ticket, bitmap }, [bitmap])",
+      "$&; window.cost.page[place] = [sent - begin, ready - sent, performance.now() - ready]")
     .replace("    upload() {", "    upload() { let work = false; const t = performance.now(); try {")
     .replace("if (!job) continue", "if (!job) continue; work = true")
     .replace("    },\n  }\n}", "    } finally { if (work) window.cost.upload.push(performance.now() - t) } },\n  }\n}"))
-  const data = Buffer.alloc(2048 * 2048 * 4)
-  for (let i = 0; i < data.length; i += 4) data.writeUInt32LE(0x88445500 + (i & 255) + (i >>> 16) * 256, i)
-  writeFileSync(join(home, "one.png"), encodePng({ data, width: 2048, height: 2048 }))
+  const canvas = createCanvas(2048, 2048), image = await loadImage("examples/foxfire/assets/shrine.webp")
+  canvas.getContext("2d").drawImage(image, 0, 0, 2048, 2048)
+  const bytes = canvas.toBuffer("image/webp", 85)
+  writeFileSync(join(home, "one.webp"), bytes)
+  const path = join(home, "export.json")
+  writeFileSync(path, readFileSync(path, "utf8").replace("one.png", "one.webp"))
+  const game = readGame("walk")
+  const { web } = await load("pixels/build")
   const { preview } = await load("pixels/preview")
   const dev = await preview(game.name, { target: "web", seed: 1, open: false })
-  const chrome = await chromium.launch({ headless: false, args: ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist", "--disable-gpu-compositing"] })
+  console.log("2048 × 2048 WebP bytes", bytes.length)
   try {
-    const page = await chrome.newPage({ viewport: { width: 800, height: 400 } })
-    page.on("console", line => console.log(line.type(), line.text()))
-    page.on("pageerror", error => console.error(error))
-    const session = await page.context().newCDPSession(page)
-    await session.send("Emulation.setCPUThrottlingRate", { rate: 4 })
-    await page.addInitScript(() => { window.cost = { jobs: [], upload: [] } })
-    await page.goto(dev.url + "&test")
-    await page.waitForFunction(() => window.rendTest)
-    console.log(await page.evaluate(() => {
-      const gl = game.getContext("webgl2")
-      return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL)
-    }))
-    await page.evaluate(() => {
-      for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
-    })
-    await page.waitForFunction(() => rendTest.snapshot()[2] === 2 || !failure.hidden, undefined, { timeout: 15000 })
-    assert.deepEqual(await page.evaluate(() => Array.from(rendTest.snapshot().slice(3))), [1, 2])
-    const { jobs, upload } = await page.evaluate(() => cost)
-    const late = upload.flatMap((ms, frame) => ms > 4 ? [{ frame, ms }] : [])
-    const samples = upload.sort((a, b) => a - b)
-    console.log({ workerDecodeAndCopies: jobs, uploadFrames: samples.length,
-      p95: samples[Math.floor(samples.length * 0.95)], worst: samples.at(-1), late })
-    assert(jobs.length === 2 && samples.length >= 86)
-  } finally { await chrome.close(); await dev.close() }
+    const offline = pathToFileURL(await web(game)).href + "?test"
+    await measure(chromium, dev.url + "&test")
+    await measure(chromium, offline, true)
+    await measure(webkit, offline)
+  } finally { await dev.close() }
+
+  async function measure(engine, url, force = false) {
+    const client = await engine.launch(engine === chromium ? { args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] } : {})
+    try {
+      const page = await client.newPage({ viewport: { width: 800, height: 400 } })
+      page.on("pageerror", error => console.error(error))
+      if (engine === chromium) {
+        const session = await page.context().newCDPSession(page)
+        await session.send("Emulation.setCPUThrottlingRate", { rate: 4 })
+      }
+      if (force) await page.addInitScript(noWorkerDecoder)
+      await page.addInitScript(() => { window.cost = { jobs: [], page: [], upload: [] } })
+      await page.goto(url)
+      await page.waitForFunction(() => window.rendTest)
+      const renderer = await page.evaluate(() => {
+        const gl = game.getContext("webgl2")
+        return gl.getParameter(gl.getExtension("WEBGL_debug_renderer_info").UNMASKED_RENDERER_WEBGL)
+      })
+      if (engine === chromium) assert.match(renderer, /SwiftShader/)
+      await page.evaluate(() => {
+        cost.start = performance.now()
+        for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
+      })
+      await page.waitForFunction(() => rendTest.snapshot()[2] === 2 || !failure.hidden, undefined, { timeout: 15000 })
+      assert.deepEqual(await page.evaluate(() => Array.from(rendTest.snapshot().slice(3))), [1, 2])
+      const result = await page.evaluate(() => ({ ...cost, elapsed: performance.now() - cost.start }))
+      const late = result.upload.flatMap((ms, frame) => ms > 4 ? [{ frame, ms }] : [])
+      const samples = result.upload.sort((a, b) => a - b)
+      console.log(engine.name(), renderer, { elapsed: result.elapsed, workerDecodeAndCopies: result.jobs,
+        pageStartWaitTransfer: result.page, uploadFrames: samples.length,
+        p95: samples[Math.floor(samples.length * 0.95)], worst: samples.at(-1), late })
+      assert(result.jobs.length === 2 && samples.length >= 86)
+      if (force) assert.equal(result.page.length, 2)
+    } finally { await client.close() }
+  }
 }
 
 async function browser(engine, game, world) {
@@ -164,7 +221,7 @@ async function browser(engine, game, world) {
   const { replay } = await load("pixels/agent")
   const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
-  assert(paths.every(path => /^pictures\/[0-9a-f]{24}\.bin$/.test(path)))
+  assert(paths.every(path => /^pictures\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
   const dev = await preview(game.name, { target: "web", seed: 1, open: false })
   const client = await engine.launch()
   const warnings = [], errors = []
@@ -208,14 +265,18 @@ async function browser(engine, game, world) {
   const pixels = page => page.evaluate(() => rendTest.pixels())
   async function compare(page) {
     const shown = await pixels(page)
-    const expected = camera(world.frame(256), 128, 64)
+    const expected = await camera(world.frame(256), 128, 64)
     assert(difference(expected, shown, 128).same)
     assert(!difference(expected, new Uint8Array(shown.length), 128).same)
   }
   const one = join(home, "one.png"), original = readFileSync(one)
   try {
-    const response = await fetch(new URL(paths[0], dev.url))
-    assert.match(response.headers.get("cache-control"), /immutable/)
+    for (const [i, path] of paths.entries()) {
+      const response = await fetch(new URL(path, dev.url))
+      assert.match(response.headers.get("cache-control"), /immutable/)
+      assert.equal(response.headers.get("content-type"), path.endsWith(".webp") ? "image/webp" : "image/png")
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(join(dir, game.pictures.files[i])))
+    }
     const page = await open()
     const attempts = []
     let damaged = 0
@@ -256,10 +317,16 @@ async function browser(engine, game, world) {
     await compare(cold)
     const offline = await open()
     await offline.route(/^(https?|wss?):/, route => { errors.push(route.request().url()); return route.abort() })
+    let tries = 0
+    if (engine.name() === "chromium") {
+      offline.on("console", line => { if (line.text() === "worker decoder unavailable") tries++ })
+      await offline.addInitScript(noWorkerDecoder)
+    }
     await start(offline, pathToFileURL(await web(game, { tape: bytes })).href + "?test")
     await offline.waitForFunction(() => { advance(); return !rendTest.stats().watching }, undefined, { polling: 10 })
     assert.deepEqual(await offline.evaluate(() => rendTest.snapshot()), state)
     await compare(offline)
+    if (engine.name() === "chromium") assert.equal(tries, 1, "Remember the first successful fallback")
     // No ready message on restoration: the world already heard it.
     const lost = await offline.evaluate(() => {
       window.extension = game.getContext("webgl2").getExtension("WEBGL_lose_context")
@@ -288,6 +355,17 @@ async function browser(engine, game, world) {
     resume()
     await ready(fast)
     assert.deepEqual(await fast.evaluate(() => Array.from(advance().slice(3))), [2, 3])
+    for (let i = 0; i < 2; i++) {
+      await fast.keyboard.press("Space")
+      await fast.evaluate(() => advance(2))
+    }
+    await ready(fast)
+    assert.deepEqual(await fast.evaluate(() => Array.from(advance().slice(3))), [4, 5])
+    world.reset(1)
+    for (let i = 0; i < 4; i++) world.tick(1)
+    world.tick(0)
+    world.tick(0, 0, 0, world.arrivals())
+    await compare(fast)
     await fast.close()
     await page.evaluate(() => { window.samePage = true })
     cpSync(join(home, "three.png"), one)
