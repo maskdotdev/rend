@@ -277,6 +277,27 @@ async function musicFor(project, served) {
   return { settings: { fade: project.music.fade, tracks, pulse: pulse() }, html: inline.join("") }
 }
 
+// Keep old names working for pages that are already open. Only the files in this game's cache are served.
+export async function picturePaths(project) {
+  const folder = out(project), { pictureBytes } = await load("tools/pixels/packet-art.mjs")
+  mkdirSync(join(folder, "pictures"), { recursive: true })
+  return project.pictures.files.map(file => {
+    if (realpathSync(here(file)) !== here(file)) throw Error(`Supply a picture at ${file} without links.`)
+    const hash = digest(["tools/pixels/packet-art.mjs", "tools/lib/png.mjs", file])
+    const path = "pictures/" + hash + ".bin"
+    if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), pictureBytes(file))
+    return path
+  })
+}
+
+export function servePicture(project, path, res) {
+  if (!project?.pictures || !/^pictures\/[a-f0-9]{24}\.bin$/.test(path)) return false
+  const file = join(out(project), path)
+  if (!existsSync(file) || !lstatSync(file).isFile()) return false
+  res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
+  return true
+}
+
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false, playtest = false, pace = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
@@ -286,7 +307,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
-  const { messages, screen, fingers, typing } = project
+  const { messages, screen, fingers, typing, pictures } = project
   const settingsPanel = !!(music || vibration)
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
   const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
@@ -297,10 +318,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
+    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   if (presentation?.quads) parts.push("tools/pixels/machine.mjs")
+  if (pictures) parts.push(...pictures.files)
   if (music) {
     parts.push("tools/pixels/music.mjs")
     for (const { file } of music.tracks) {
@@ -317,14 +340,28 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
     const settings = { ...client(project), vibration, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
-    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
+    if (presentation?.quads) {
+      const { drawErrors } = await load("tools/pixels/machine.mjs")
+      const { 6: empty, ...fixed } = drawErrors
+      settings.drawErrors = pictures ? drawErrors : fixed
+    }
+    let inline = ""
+    if (pictures) {
+      const { files, ...options } = pictures
+      if (preview || playtest) options.paths = await picturePaths(project)
+      else {
+        const { pictureBytes } = await load("tools/pixels/packet-art.mjs")
+        inline = files.map((file, i) => `<script type="application/octet-stream" id="picture${i + 1}">${pictureBytes(file).toString("base64")}</script>\n`).join("")
+      }
+      settings.pictures = options
+    }
     const score = music && await musicFor(project, preview || playtest)
     if (score) settings.music = score.settings
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      FINGERS: String(!!fingers), TYPING: String(!!typing),
+      FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
       SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
@@ -341,7 +378,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
         const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
         return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
       }).join(""),
-      MUSIC: score?.html ?? "",
+      MUSIC: (score?.html ?? "") + inline,
       COVER: (screen ? `<div id="safe"></div>` : "") + (overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : ""),
     }))
   })

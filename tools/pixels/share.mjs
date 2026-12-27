@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
 import { musicFile } from "./music.mjs"
-import { out, root, wasm, web } from "./build.mjs"
+import { out, root, servePicture, wasm, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
 import { tapeText } from "./tape.mjs"
@@ -104,8 +104,12 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     if (pathname === "/" && req.method === "GET") {
       return send("text/html; charset=utf-8", list(names.filter(name => pages.has(name)).map(name => pages.get(name).project)))
     }
-    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run|music\/.*)?$/) ?? []
+    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run|music\/.*|pictures\/.*)?$/) ?? []
     if (!names.includes(name)) return send("text/plain", "Not found.", 404)
+    if (rest?.startsWith("pictures/")) {
+      if (req.method === "GET" && servePicture(pages.get(name)?.project, rest, res)) return
+      return send("text/plain", "Not found.", 404)
+    }
     if (rest?.startsWith("music/")) {
       const project = pages.get(name)?.project
       const bytes = req.method === "GET" && project?.music && musicFile(out(project), rest)
@@ -115,6 +119,7 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
       if (req.method !== "GET") return send("text/plain", "Not allowed.", 405)
       const page = await refresh(name)
       if (!page) return send("text/plain", `${name} could not be built. The terminal says why.`, 503)
+      if (page.project.pictures) res.setHeader("Content-Security-Policy", POLICY + "; worker-src blob:")
       const visit = visitName(new Date(), randomBytes(4).toString("hex"))
       const data = JSON.stringify({ game: name, rules: page.rules, visit, pass: passFor(name, visit) })
       return send("text/html; charset=utf-8", `${page.html}<script type="application/json" id="playtest">${data}</script>\n`)

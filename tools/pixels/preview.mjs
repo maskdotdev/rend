@@ -92,6 +92,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     if (project.messages?.adapter) {
       project.messages.revision = createHash("sha256").update(readFileSync(join(root, project.messages.adapter))).digest("hex").slice(0, 12)
     }
+    if (project.pictures) project.picturePaths = await tools.picturePaths(project)
     const hash = createHash("sha256")
     for (const part of [JSON.stringify(project), wasm, archive ? readFileSync(archive) : "", art]) {
       hash.update(createHash("sha256").update(part).digest())
@@ -120,7 +121,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
   async function route(req, res) {
     const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type }).end(body)
     res.setHeader("Cache-Control", "no-store")
-    res.setHeader("Content-Security-Policy", POLICY)
+    res.setHeader("Content-Security-Policy", current.project.pictures ? POLICY + "; worker-src blob:" : POLICY)
     res.setHeader("Cross-Origin-Resource-Policy", "same-origin")
     res.setHeader("X-Content-Type-Options", "nosniff")
     res.setHeader("Referrer-Policy", "no-referrer")
@@ -156,6 +157,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     }
     if (pathname === "/pixel-preview.mjs") return send("text/javascript", readFileSync(hook))
     const { project, revision, wasm, art } = current
+    if (project.pictures && tools.servePicture(project, pathname.slice(1), res)) return
     if (project.music && pathname.startsWith("/music/")) {
       const bytes = musicFile(tools.out(project), pathname.slice(1))
       if (bytes) return send("audio/mpeg", bytes)

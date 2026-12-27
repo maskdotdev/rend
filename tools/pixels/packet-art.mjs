@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { encodePng } from "../lib/png.mjs"
+import { decodePng, encodePng } from "../lib/png.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { source } from "./presentation.mjs"
 
@@ -90,6 +90,20 @@ function texture(file, background) {
   const height = png ? bytes.readUInt32BE(20) : bytes.readUInt16LE(28) & 16383
   if (!width || !height || width > 4096 || height > 4096) throw Error(`Invalid dimensions at ${file}`)
   return bytes
+}
+
+export function pictureBytes(file) {
+  const path = join(root, file)
+  if (realpathSync(path) !== path) throw Error(`Supply a picture at ${file} without links.`)
+  const bytes = texture(file, false)
+  if (bytes.readUInt32BE(16) % 8 || bytes.readUInt32BE(20) % 8) throw Error(`Both sides of ${file} need a multiple of 8`)
+  if (bytes.length > 12 << 20) throw Error(`Reduce ${file} to at most 12 MiB`)
+  // A worker in WebKit cannot open a bitmap from a blob on a local page. Give every
+  // worker the same lossless stream instead, including the dimensions in its checksum.
+  const { width, height, data } = decodePng(bytes, file), header = Buffer.alloc(8)
+  header.writeUInt32LE(width)
+  header.writeUInt32LE(height, 4)
+  return deflateSync(Buffer.concat([header, data]))
 }
 
 // One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.

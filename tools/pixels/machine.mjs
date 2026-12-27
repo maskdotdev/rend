@@ -25,8 +25,22 @@ export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[
 export const drawErrors = {
   3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
   4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
-  6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
   5: "Use at most 255 different clip boxes and open at most 255 at once.",
+  6: "World.draw chose an empty picture place. Wait for World.loaded before choosing that page.",
+}
+
+// The first tick marks a request as new. Only a file still pending on the next tick can arrive.
+export function pictureMessage(kind, places, inbox) {
+  let n = 2
+  for (let i = 0; i < places.length; i++) {
+    if (places[i] >>> 30 !== 2) continue
+    inbox[n++] = i
+    inbox[n++] = places[i] & 0x3fffffff
+  }
+  if (n === 2) return
+  inbox[0] = kind
+  inbox[1] = n - 2
+  return inbox.subarray(0, n)
 }
 
 /** `dir` names the folder of an earlier build whose rules should play. */
@@ -142,19 +156,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
   return {
     places,
     // Only a new headless input gets synthetic arrivals. A recording supplies its own batch.
-    arrivals() {
-      if (!places) return
-      let n = 2
-      for (let i = 0; i < places.length; i++) {
-        if (places[i] >>> 30 !== 2) continue
-        inbox[n++] = i
-        inbox[n++] = places[i] & 0x3fffffff
-      }
-      if (n === 2) return
-      inbox[0] = project.pictures.kind
-      inbox[1] = n - 2
-      return inbox.subarray(0, n)
-    },
+    arrivals() { if (places) return pictureMessage(project.pictures.kind, places, inbox) },
     project, codec, s, output: o, notes: past, bytes: memory.byteLength, // the notes of a typed game's bot take the place of a history
     get visible() { return visible },
     get offersRematch() { return (flags & REMATCH) !== 0 },
