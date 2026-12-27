@@ -33,17 +33,21 @@ export function createSound({ cues, voice, load }) {
     gain = context.createGain()
     gain.gain.value = level
     output.connect(gain).connect(context.destination)
-    hiss = context.createBuffer(1, context.sampleRate, context.sampleRate)
-    const wave = hiss.getChannelData(0)
-    for (let i = 0; i < wave.length; i++) wave[i] = Math.random() * 2 - 1
     await Promise.all(
       recordings(cues).map(async (name) => {
         samples[name] = await context.decodeAudioData(await load(name))
       }),
     )
   }
+  /** A second of noise, for a game that has any. */
+  function noise() {
+    const made = context.createBuffer(1, context.sampleRate, context.sampleRate), wave = made.getChannelData(0)
+    for (let i = 0; i < wave.length; i++) wave[i] = Math.random() * 2 - 1
+    return made
+  }
   function source(part) {
     if (part.noise) {
+      hiss ??= noise()
       const node = context.createBufferSource()
       const filter = context.createBiquadFilter()
       node.buffer = hiss

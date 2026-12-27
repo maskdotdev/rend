@@ -17,6 +17,7 @@ const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprec
 const COVER = `${HEAD}out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }`
 const LAY = `${HEAD}uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }`
 
+const STILL = FIRST + 4096 * WORDS // a longer list never stands still, and to compare it would cost more than it saves
 const NEAR = 64 // how many sprites and letters a material may pass at most
 
 /** Orders quads for the programs that draw them, since each change between two programs costs a draw call. Plates and the words
@@ -366,7 +367,10 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     forget()
   }
 
-  return { gl, load, draw, forget, destroy }
+  /** Whether a material of the game moves by itself. */
+  const timed = () => own.some(each => each.uTime) || !!program?.uTime
+
+  return { gl, load, draw, timed, forget, destroy }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
@@ -376,6 +380,26 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
   if (!quads) throw Object.assign(Error(`${display ?? "This game"} needs WebGL 2, which this browser does not offer. ` +
     "Turn on hardware acceleration in its settings, or try a current version of another browser."), { plain: true })
   let shown, ready = false
+  // The list on the canvas, how long it is and for which size it was drawn. While a game stands still, every list is like the one
+  // before. The canvas then keeps its picture and the graphics card sleeps.
+  const still = new Uint32Array(STILL)
+  let length = 0, across = 0, down = 0
+  function again(words) {
+    if (!length || across !== canvas.width || down !== canvas.height) return false
+    for (let i = 0; i < length; i++) if (words[i] !== still[i] && (i !== CLOCK || quads.timed())) return false
+    return true
+  }
+  function draw(words) {
+    if (!ready || again(words)) return
+    length = 0
+    quads.draw(words)
+    const used = FIRST + (words[COUNT] + words[LIGHTS]) * WORDS + words[BOXES] * 4
+    if (used > STILL) return
+    still.set(words.subarray(0, used))
+    length = used
+    across = canvas.width
+    down = canvas.height
+  }
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
   function close(art) {
@@ -405,6 +429,7 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back, sharp }
     return { abort() { close(next) }, commit() {
       const old = shown
+      length = 0
       // Without a card everything waits for `webglcontextrestored` below.
       try { quads.load(next); ready = true } catch (error) {
         if (!quads.gl.isContextLost()) { close(next); throw error }
@@ -415,7 +440,7 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
-  const onLost = event => { event.preventDefault(); ready = false; quads.forget(); lost?.() }
+  const onLost = event => { event.preventDefault(); ready = false; length = 0; quads.forget(); lost?.() }
   const onRestore = () => {
     if (shown) try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) }
   }
@@ -423,6 +448,7 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
   canvas.addEventListener("webglcontextrestored", onRestore)
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
+    if (!preserve && length) quads.draw(still.subarray(0, length)) // the browser may have taken what a list like this one left
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
     const found = new Uint8Array(row * h), turned = new Uint8ClampedArray(row * h)
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
@@ -437,5 +463,7 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     shown = undefined
     quads.destroy()
   }
-  return { prepare, read, draw: words => { if (ready) quads.draw(words) }, destroy }
+  /** Something that no list says has changed, such as the pixels of a loaded picture. */
+  const wake = () => { length = 0 }
+  return { prepare, read, draw, wake, destroy }
 }

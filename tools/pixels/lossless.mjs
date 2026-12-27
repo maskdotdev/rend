@@ -68,7 +68,7 @@ export function smaller(png) {
   const page = colors(png)
   if (!page.bgra) return png
   let webp = ffmpeg([...raw, "-s", `${page.width}x${page.height}`, "-i", "-", "-c:v", "libwebp", "-lossless", "1", "-compression_level", "6", "-quality", "100", "-pix_fmt", "bgra", "-f", "webp", "-"], page.bgra)
-  if (!webp) return png
+  if (webp?.toString("latin1", 8, 16) !== "WEBPVP8L") return png
   // FFmpeg cannot go back in a pipe to write how long it got, so a long page has that at its end. It ends with its picture.
   const long = webp.readUInt32LE(16)
   webp = webp.subarray(0, 20 + long + long % 2)

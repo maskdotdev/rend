@@ -325,7 +325,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFiles }`, "platform/web/files.mjs"],
+    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFile }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]

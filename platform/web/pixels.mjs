@@ -881,10 +881,13 @@ async function start() {
   }
   if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
   const el = document.getElementById("bundle");
+  // On a site every part is a file of its own. The code opens while the artwork is still on its way.
   const files = @ONLINE@ && JSON.parse(el.textContent), heard = @ONLINE@ && @SOUNDS@ && files.pop();
-  const data = @ONLINE@ ? await openFiles(files) : unpack(el.textContent, packedLength);
+  const data = !@ONLINE@ && unpack(el.textContent, packedLength);
+  const [code, images] = @ONLINE@ ? files.map(openFile) : [data.subarray(0, codeLength), data.subarray(codeLength, codeLength + imagesLength)];
+  if (@ONLINE@) images?.catch(() => {}); // it fails where the start waits for it
   el.remove();
-  game = (await WebAssembly.instantiate(await inflate(data.subarray(0, codeLength)), {})).instance.exports;
+  game = (await WebAssembly.instantiate(await inflate(await code), {})).instance.exports;
   game.__wasm_call_ctors();
   // The art comes last, so no later allocation can grow memory and detach or copy it.
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
@@ -898,9 +901,9 @@ async function start() {
     form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
     formAt = allocate(form.size);
   }
-  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; });
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; presenter?.wake(); });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
-  if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
+  if (project.art) await unpackArt(await images);
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
@@ -911,7 +914,7 @@ async function start() {
     if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads,
-    recordings: async () => inflate(@ONLINE@ ? await openFiles([heard]) : data.subarray(codeLength + imagesLength)) });
+    recordings: async () => inflate(@ONLINE@ ? await openFile(heard) : data.subarray(codeLength + imagesLength)) });
   if (@SETTINGS@) settings = createSettings(project.name, project.settings);
   if (@MUSIC@) {
     music = createMusic(project.music, decode);

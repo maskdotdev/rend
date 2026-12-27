@@ -277,6 +277,12 @@ A phone's graphics card reserves room for the longest way through a program, for
 
 `material` needs the same around its own branches. **Area decides where a material belongs, not what it is about.** A game with 50 materials had the red edge of the screen at low health and the cracks over it among its plates. Moving those two short ones to the map's program took a quarter off the drawing time of a software card without changing the picture. [`./rend pace`](games.md#measure-how-smoothly-it-runs) names the materials that cover the most. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
+## Let a still picture rest
+
+A list like the one before it draws nothing in a browser. The canvas keeps its picture and the graphics card sleeps, which keeps a phone cool while a player reads or waits. The clock of the scene does not count, unless a material reads `uTime`. Lists of more than 4,096 quads are always drawn. The Mac player draws every picture.
+
+**One number that nobody sees can keep the card awake.** A bar whose rim pulses only when health is low should pass 0 at any other time, not a pulse that its material then ignores. `./rend pace` says at how many moments nothing moved between two ticks.
+
 ## Sparks, smoke and trails
 
 Particles need no room in the world. It keeps where a burst is, when it began and what it is made of, and [`rend.Recipe`](../engine/src/burst.blood) says how that looks. `draw` works out every particle from its number and its age. Effects therefore run backwards, fork and fill the pictures between two ticks without any code of their own.

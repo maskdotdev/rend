@@ -45,6 +45,7 @@ if [ "${1:-}" = --live ]; then
     node tests/pixels/preview.mjs both
     node tests/shade/chromium.mjs
     node tests/pixels/quads.mjs chromium webkit
+    node tests/pixels/still.mjs
     node tests/pixels/metal.mjs
     node tests/games/pictures.mjs
     node tests/pixels/reader.mjs

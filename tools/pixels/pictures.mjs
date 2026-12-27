@@ -73,8 +73,9 @@ export async function pictures(project, use) {
         const list = new Uint32Array(bytes(block).buffer)
         const release = await Promise.all(pages.map(load => load(list)))
         renderer.draw(list, ctx)
-        for (const done of release) done?.()
         const data = quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data
+        for (const done of release) done?.()
+        renderer.wake?.() // the next list may name the same places with other pictures in them
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
