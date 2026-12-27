@@ -460,6 +460,7 @@ function hold(on) {
 
 const frame = guard((now) => {
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
+    if (@READER@) reader.show(now);
     if (dirty) draw(256);
     raf = requestAnimationFrame(frame);
     return;
@@ -478,6 +479,7 @@ const frame = guard((now) => {
 
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
   for (let i = 0; i < count; i++) step(i / 60);
+  if (@READER@) reader.show(now);
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
@@ -690,7 +692,7 @@ async function start() {
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
-    reader = createReader(project, canvas, guard(activate));
+    reader = createReader(project, canvas, activate, guard);
     readerAt = allocate(reader.size);
   }
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
@@ -722,6 +724,7 @@ async function start() {
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
+  if (@READER@) reader.show(0);
   draw(256);
   attach();
   if (testing) {

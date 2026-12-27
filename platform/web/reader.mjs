@@ -1,9 +1,11 @@
 // The words of rend.Reader. Buttons stay transparent even in high contrast, with a visible keyboard focus ring.
+// One update per 15 ticks at 60 Hz bounds the wait for touch exploration to about a quarter second.
+const INTERVAL = 250
 const HEADER = 3, ENTRY = 7
-const TOGGLE = 1, TAB = 2, ITEM = 3, HEADING = 4, TEXT = 5, POLITE = 6
+const TOGGLE = 1, TAB = 2, ITEM = 3, HEADING = 4, TEXT = 5, POLITE = 6, URGENT = 7
 const PRESSED = 8, SELECTED = 16, DISABLED = 32, FOCUS = 64
 
-export function createReader(project, canvas, activate) {
+export function createReader(project, canvas, activate, guard) {
   const { width, height, reader: { entries, bytes } } = project
   const words = HEADER + ENTRY * entries, size = words + Math.ceil(bytes / 4)
   const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -21,27 +23,32 @@ export function createReader(project, canvas, activate) {
   const polite = region("polite"), urgent = region("assertive")
   const controls = new Map()
   let address, list, names, screen, generation = 0
+  let pending = false, opened = false, focus = false, due = 0
 
-  // Only the centre of the current control can be tapped. A later entry covering it wins, even if disabled.
+  // A second press can wait a tick for the first to let go. Check the latest list even between pictures.
   function available(point) {
-    const { node, x, y, w, h, at } = point.control
-    if (!root.contains(node) || node.disabled || x + (w >> 1) !== point.x || y + (h >> 1) !== point.y) return false
-    for (const other of controls.values()) {
-      if (other.at <= at) continue
-      const dx = point.x - other.x, dy = point.y - other.y
-      if (dx >= 0 && dy >= 0 && dx < other.w && dy < other.h) return false
+    for (let i = HEADER + (list[0] - 1) * ENTRY; i >= HEADER; i -= ENTRY) {
+      const state = list[i + 1], role = state & 7
+      if (role >= POLITE) continue
+      const dx = point.x - list[i + 2], dy = point.y - list[i + 3], w = list[i + 4], h = list[i + 5]
+      if (dx < 0 || dy < 0 || dx >= w || dy >= h) continue
+      // The last entry over this point wins, even if disabled.
+      if (list[i] !== point.id || role !== point.role || state & DISABLED || dx !== (w >> 1) || dy !== (h >> 1)) return false
+      const box = canvas.getBoundingClientRect()
+      return document.elementFromPoint(box.left + (point.x + .5) * box.width / width,
+        box.top + (point.y + .5) * box.height / height) === canvas
     }
-    const box = canvas.getBoundingClientRect()
-    return document.elementFromPoint(box.left + (point.x + .5) * box.width / width,
-      box.top + (point.y + .5) * box.height / height) === canvas
+    return false
   }
-  root.addEventListener("click", ({ target }) => {
+  root.addEventListener("focusin", guard(() => show()))
+  root.addEventListener("click", guard(({ target }) => {
+    show()
     const control = controls.get(target.id)
     if (!control || control.node !== target || control.role >= HEADING) return
-    const { x, y, w, h } = control
-    const point = { x: x + (w >> 1), y: y + (h >> 1), inside: true, control }
+    const { x, y, w, h, id, role } = control
+    const point = { x: x + (w >> 1), y: y + (h >> 1), inside: true, id, role }
     if (available(point)) activate(point)
-  })
+  }))
 
   // The browser handles Space and Enter on a real button. Arrows move within a set without selecting.
   function key(event) {
@@ -80,21 +87,39 @@ export function createReader(project, canvas, activate) {
     return node.nextElementSibling
   }
 
-  function update(opened, speak) {
+  function text(i) {
+    const name = decoder.decode(names.subarray(i === HEADER ? 0 : list[i - 1], list[i + 6]))
+    if (!name.trim()) throw Error("Give each reader control and announcement a name.")
+    return name
+  }
+
+  // Every tick can have its own announcements, even when several ticks share a picture.
+  function announce() {
+    let soft = "", loud = ""
+    for (let i = HEADER; i < HEADER + list[0] * ENTRY; i += ENTRY) {
+      if (list[i + 1] === POLITE) soft += text(i) + "\n"
+      if (list[i + 1] === URGENT) loud += text(i) + "\n"
+    }
+    if (soft) polite.replaceChildren(soft)
+    if (loud) urgent.replaceChildren(loud)
+  }
+
+  // Pictures pass their timestamp. A focus change or activation needs the current controls immediately.
+  function show(now) {
+    if (!pending) return
     const active = document.activeElement, inside = root.contains(active)
+    if (now !== undefined) {
+      const time = Math.round(now)
+      if (!opened && !inside && time < due) return
+      due = time + INTERVAL
+    }
+    pending = false
     let next = root.firstElementChild, group, child, preferred, label = project.display
-    let from = 0, soft = "", loud = ""
     generation++
     for (let i = HEADER; i < HEADER + list[0] * ENTRY; i += ENTRY) {
-      const id = "control-" + list[i], state = list[i + 1], role = state & 7
-      const name = decoder.decode(names.subarray(from, list[i + 6]))
-      from = list[i + 6]
-      if (!name.trim()) throw Error("Give each reader control and announcement a name.")
-      if (role >= POLITE) {
-        if (role === POLITE) soft += name + "\n"
-        else loud += name + "\n"
-        continue
-      }
+      const state = list[i + 1], role = state & 7
+      if (role >= POLITE) continue
+      const id = "control-" + list[i], name = text(i)
       const x = list[i + 2], y = list[i + 3], w = list[i + 4], h = list[i + 5]
       if (!w || !h || x + w > width || y + h > height) throw Error(`Place ${id} entirely on the stage.`)
       let control = controls.get(id)
@@ -110,12 +135,11 @@ export function createReader(project, canvas, activate) {
         }
         node.id = id
         if (role === TAB || role === ITEM) node.role = role === TAB ? "tab" : "option"
-        control = { node, role }
+        control = { node, role, id: list[i] }
         controls.set(id, control)
       }
       const { node } = control
       control.generation = generation
-      control.at = i
       if (control.name !== name) {
         node.textContent = name
         control.name = name
@@ -160,7 +184,7 @@ export function createReader(project, canvas, activate) {
     // One Tab stop per list. Keep a player's place between updates, even before they select it.
     for (const set of root.querySelectorAll("div")) {
       if (!set.firstChild) { set.remove(); continue }
-      const wanted = opened && preferred || active
+      const wanted = focus && preferred || active
       const choice = set.contains(wanted) && !wanted.disabled ? wanted :
         set.querySelector('[aria-selected="true"]:enabled') ?? set.querySelector(":enabled")
       for (const button of set.children) {
@@ -168,14 +192,13 @@ export function createReader(project, canvas, activate) {
         if (button.tabIndex !== tab) button.tabIndex = tab
       }
     }
-    if (opened && preferred) preferred.focus()
+    if (focus && preferred) preferred.focus()
     else if (inside && document.activeElement !== active) (active.isConnected && !active.disabled ? active : canvas).focus()
-    if (speak && soft) polite.replaceChildren(soft)
-    if (speak && loud) urgent.replaceChildren(loud)
+    opened = focus = false
   }
 
   return {
-    size, key, available,
+    size, key, available, show,
     reset(at, buffer) {
       address = at
       new Uint32Array(buffer, at, size).fill(0)
@@ -191,9 +214,14 @@ export function createReader(project, canvas, activate) {
         list = new Uint32Array(buffer, address, words)
         names = new Uint8Array(buffer, address + 4 * words, bytes)
       }
-      update(screen !== token && live, speak && (status & 2))
-      screen = token
-      return true
+      if (screen !== token) {
+        screen = token
+        opened = true
+        focus = live
+      }
+      if (speak && status & 2) announce()
+      if (opened || status & 1) pending = true
+      return pending
     },
   }
 }
