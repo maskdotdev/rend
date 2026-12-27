@@ -4,6 +4,8 @@
 // renderer follows. Places are in pixels of the screen from the top left, y down.
 uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
+uniform sampler2D uAtlas;
+// @PAGE@ uniform sampler2D uPage@N@;
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
 // @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
@@ -18,10 +20,16 @@ out vec4 vAt;         // from the middle of the quad along its own sides, then t
 flat out uvec4 vQuad; // from, part, color, effects with the kind and its flags in the upper bits
 // @PAGES@ flat out uint vPage;
 flat out vec3 vSize;  // half the size, then how often the atlas is halved
+flat out vec2 vSheet; // the size of the page in texels. Four corners ask for it, and no pixel has to
 
 const float LEVELS = 3.0; // the smallest copy of the atlas has an eighth of its width
 
 vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
+
+vec2 sheet() {
+    // @PICK@ return vec2(textureSize(uPage@N@, 0));
+    return vec2(textureSize(uAtlas, 0));
+}
 
 void main() {
     vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1); // top left, top right, bottom left, bottom right
@@ -36,6 +44,7 @@ void main() {
     bool fine = (aStyle.w & 512u) != 0u, mirror = (aStyle.w & 1024u) != 0u;
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
     // @PAGES@ vPage = aStyle.z >> 20u & 15u;
+    vSheet = sheet();
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.

@@ -1,7 +1,7 @@
 // What `./rend pace` says about a game before any device shows it: how often its pictures paint their own screen, and with what.
 // Pixels are what a graphics card pays for. A quad costs its whole rectangle, also where it is empty or something hides it later.
 import { playtest } from "./agent.mjs"
-import { machine } from "./machine.mjs"
+import { machine, outlined } from "./machine.mjs"
 import { spread } from "./sheet.mjs"
 
 const KINDS = ["solids", "sprites", "the backdrop", "glows", "rings", "ellipses", "letters"], MATERIALS = 128
@@ -33,7 +33,7 @@ export async function survey(project, tape) {
   const bytes = tape ?? playtest(await machine(project), { limit: WATCHED }).bytes
   // Only a whole session decides whether a picture between two ticks makes sense.
   const world = await machine(project, true, true), run = world.codec.openTape(bytes), wanted = new Set(spread(run.length, MOMENTS)), sums = new Map()
-  let jumps = 0, seen = 0, rests = 0
+  let jumps = 0, seen = 0, rests = 0, plain = project.presentation.outlines !== false // whether it pays for outlines and shows none
   world.reset(run.seed, run.profile, run.version, run.first)
   for (let tick = 0; tick < run.length; tick++) {
     const [keys, x, y, batch] = run.at(tick)
@@ -42,15 +42,17 @@ export async function survey(project, tape) {
     const end = world.frame(256).slice()
     seen++
     painted(end, sums)
+    plain &&= !outlined(end)
     const moves = world.frame(128).some((word, i) => word !== end[i] && i !== CLOCK)
     if (!moves) rests++
     else if (!(world.output[0] & SMOOTH)) jumps++
   }
   const parts = [...sums].map(([name, sum]) => [name, sum / seen]).sort((a, b) => b[1] - a[1])
-  return { times: parts.reduce((sum, [, times]) => sum + times, 0), parts, jumps: jumps / seen, rests: rests / seen }
+  return { times: parts.reduce((sum, [, times]) => sum + times, 0), parts, jumps: jumps / seen, rests: rests / seen, plain }
 }
 
-export const explain = ({ times, parts, jumps, rests }) => [
+export const explain = ({ times, parts, jumps, rests, plain }) => [
   `Its pictures paint their screen ${times.toFixed(1)} times over: ${parts.filter(([, times], i) => i < 8 && times >= 0.01).map(([name, times]) => `${name} ${times.toFixed(2)}`).join(", ")}`,
   `At ${Math.round(100 * rests)}% of the moments nothing moved between two ticks, so the graphics card of a browser could rest.`,
+  ...(plain ? ["No sprite had an outline. If none ever has, `\"outlines\": false` in presentation makes every sprite and letter cheaper."] : []),
   ...(jumps > 0.5 ? ["Things move between two ticks, and a fast display does not show it, because the scene of `describe` has no action or a clock that does not grow by one with every tick."] : [])].join("\n")

@@ -24,16 +24,17 @@ export function presentation({ renderer, presentation = {}, pictures }, config, 
   if (!renderers.includes(renderer)) fail("needs a renderer (quads, pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
   const packets = renderer !== "pixels", stage = renderer === "stage", quads = renderer === "quads"
-  const allowed = quads ? ["atlas", "background", "fragment", "quads", "clips", "squares", "sharp"]
+  const allowed = quads ? ["atlas", "background", "fragment", "quads", "clips", "outlines", "squares", "sharp"]
     : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
   for (const name of Object.keys(presentation)) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
   if (!packets) return {}
-  const { quads: most = usualQuads, clips = false, squares = false, sharp = false } = presentation
+  const { quads: most = usualQuads, clips = false, outlines = true, squares = false, sharp = false } = presentation
   if (typeof squares !== "boolean") fail("needs true or false for presentation.squares")
   if (squares && !pictures) fail("needs pictures for presentation.squares")
   if (typeof clips !== "boolean") fail("needs true or false for clips")
+  if (typeof outlines !== "boolean") fail("needs true or false for outlines")
   if (typeof sharp !== "boolean") fail("needs true or false for sharp")
   if (sharp && presentation.fragment) fail("cannot use a custom shader with a sharp atlas")
   if (!Number.isInteger(most) || most < 16 || most > mostQuads) fail(`needs quads from 16 to ${mostQuads}, the most that one picture may hold`)
@@ -70,7 +71,7 @@ export function presentation({ renderer, presentation = {}, pictures }, config, 
     frameWords: listWords(most, clips), frameSpan: 1,
     presentation: {
       atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment,
-      quads: most, ...(sharp && { sharp }), ...(clips && { clips }), ...(squares && { squares }),
+      quads: most, ...(sharp && { sharp }), ...(clips && { clips }), ...(!outlines && { outlines }), ...(squares && { squares }),
     },
   }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }

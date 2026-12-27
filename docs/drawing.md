@@ -118,6 +118,8 @@ A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in
 
 For a pixel art atlas, `"sharp": true` in the quads presentation sets `sharp` on every `put`. The GPU then needs only the original atlas. Leave it off for smoothly filtered sprites or a custom fragment shader, which can sample smaller copies.
 
+**Set `"outlines": false` in the quads presentation if no sprite ever has an `outline`.** An outline reads the atlas eight more times. A graphics card keeps room for them in every sprite and letter, also where `outline` is 0. In a game with 14 pages, a tenth of the drawing time went there. Every headless picture then refuses an outline, so a test finds one that you forgot. `./rend pace` says when a run shows none.
+
 Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn with fine filtering smaller than its painting, its source should also start and end at a multiple of 8.
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.

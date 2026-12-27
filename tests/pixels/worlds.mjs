@@ -185,6 +185,7 @@ function projects() {
   assert.deepEqual([typed, words, history, demo, pad, touch], [true, undefined, NOTES, true, true, true])
   assert.deepEqual([presentation.atlas, presentation.background, presentation.quads], [undefined, undefined, 1024])
   refused({ presentation: { clips: 1 } }, /true or false for clips/)
+  refused({ presentation: { outlines: 0 } }, /true or false for outlines/)
   refused({ renderer: "stage", presentation: { clips: true } }, /unsupported presentation setting 'clips'/)
   refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
   refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)

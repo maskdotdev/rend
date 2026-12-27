@@ -396,6 +396,8 @@ Register one `onSend` handler. Read only its first `count` words during the call
 
 `connect` also gets `room`. `room()` says how many more messages fit before the next tick takes them. A full queue stops the game, so a busy sender asks first and keeps the rest for later. On a fast display several pictures pass between two ticks.
 
+**`onTick` calls its handler right before each tick of live play takes its messages.** A tick that ends a rest takes what waited and does not ask. Hand over there what arrived in the meantime, such as only the newest of several positions, and look at a clock. A loop of your own with `requestAnimationFrame` runs after the player's, so whatever it delivers waits for one more tick, and it goes on when the game rests.
+
 `onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
 
 A message delivered during a rest waits for the next tick of play. The queue keeps its order across a reload of the rules and even a restart. **Number your runs** so the game can ignore a reply meant for an earlier run. A full queue is still an error during a rest.

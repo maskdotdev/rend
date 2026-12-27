@@ -21,6 +21,12 @@ const ART_LIMIT = 16 << 20
 /** How many words of a drawn frame count, whether it holds a list or packets. */
 export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) + 4 * frame[38] : 12 * frame[32])
 
+/** Whether a sprite of a list has an outline, which a game can leave out of its shaders. */
+export function outlined(list) {
+  for (let at = 40, end = at + 8 * list[32]; at < end; at += 8) if ((list[at + 7] & 255) === 1 && list[at + 6] >>> 10 & 1023) return true
+  return false
+}
+
 // Word 2 of a refused list tells the author what to change.
 export const drawErrors = {
   3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
@@ -140,6 +146,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
+    if (project.presentation?.outlines === false && outlined(shown)) throw Error("World.draw gave a sprite an outline. Take outlines out of presentation to show it.")
     return project.frameSpan ? shown.subarray(0, usedWords(shown)) : shown // a list may be shorter than its memory
   }
 

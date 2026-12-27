@@ -56,6 +56,21 @@ async function check() {
     assert.equal(room(), 3, "a tick takes them all")
   }, error => { throw error })
   queue.start()
+  // What an adapter hands over right before a tick belongs to that tick. A replay does not ask it.
+  let turns = 0
+  const prompt = createMessages({ words: 1, queue: 3 }, ({ deliver, onTick, room }) => {
+    onTick(() => { assert.equal(room(), 3); turns++; deliver(16, new Uint32Array([turns])) })
+    assert.throws(() => onTick(() => {}), /one function to onTick/)
+  }, error => { throw error })
+  prompt.bind(new ArrayBuffer(4096), 0, 64)
+  prompt.start()
+  for (const tick of [1, 2]) {
+    prompt.before(true)
+    assert.equal(prompt.length, 3)
+    prompt.consumed()
+    prompt.before(false, batch(17, 0))
+    assert.deepEqual([turns, prompt.length], [tick, 2])
+  }
   const world = await machine(game), { Tape, openTape, worldHash } = world.codec
   // A project can add messages and still open its old recordings.
   const old = tapeCodec({ ...world.project, messages: undefined })
@@ -188,7 +203,7 @@ async function browser(game, online, bytes, world, web) {
     assert.equal(await sent(page), 3)
     await page.keyboard.press("Space")
     await page.evaluate(() => advance(2))
-    assert.deepEqual(await page.evaluate(() => server.rests), [true, false, true, false])
+    assert.deepEqual(await page.evaluate(() => [server.rests, server.ticks]), [[true, false, true, false], 3], "asked before each tick of play, except the one that ends a rest")
     const tape = await saved(page)
     assert.equal(tape.length, 5)
     assert.deepEqual(tape.at(0)[3], batch(16, 1, 0, 17, 1, 5))

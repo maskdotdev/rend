@@ -50,11 +50,11 @@ export function shaderParts(text, files) {
 }
 
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
-// for just the pages and clips in this game. CLIPS and PAGES are lines for all of them, PAGE one for each page and
-// PICK the one to run.
-export function quadShader(text, pages, clips = false) {
-  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS)@ (.*)\n/gm, (_, indent, which, line) => {
-    if (which === "CLIPS") return clips ? indent + line + "\n" : ""
+// for just the pages, clips and outlines in this game. CLIPS, OUTLINES and PAGES are lines for all of them, PAGE one for
+// each page and PICK the one to run.
+export function quadShader(text, pages, clips = false, outlines = true) {
+  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS|OUTLINES)@ (.*)\n/gm, (_, indent, which, line) => {
+    if (which === "CLIPS" || which === "OUTLINES") return (which === "CLIPS" ? clips : outlines) ? indent + line + "\n" : ""
     if (pages <= 1) return ""
     if (which === "PAGES") return indent + line + "\n"
     const own = n => line.replaceAll("@N@", String(n)) + "\n"
@@ -70,12 +70,12 @@ export function quadShader(text, pages, clips = false) {
 }
 
 // Comments go and lines stay, so an error still names the right one.
-function lean(file, pages, clips) {
+function lean(file, pages, clips, outlines) {
   const text = read(file).toString()
-  return Buffer.from((pages ? quadShader(text, pages, clips) : text).replace(/[ \t]*\/\/.*$/gm, ""))
+  return Buffer.from((pages ? quadShader(text, pages, clips, outlines) : text).replace(/[ \t]*\/\/.*$/gm, ""))
 }
 // The web renderer adds three lines of its own and counts errors from the line after them.
-const joined = (files, pages, clips) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages, clips)]))
+const joined = (files, pages, clips, outlines) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages, clips, outlines)]))
 
 // Every presenter expects both pictures. A game without one gets an empty picture, which compresses to nothing.
 const empty = (width, height) => encodePng({ width, height, data: Buffer.alloc(width * height * 3), channels: 3 })
@@ -179,7 +179,7 @@ export async function packPackets(project, prefix, prepared) {
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
   const count = quads && pages.length + (project.pictures?.places ?? 0)
-  const vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips)
+  const vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips, p.outlines)
   const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,
     quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), fragment]) : fragment, atlas, lake]
   for (const code of parts.slice(0, 2)) {
