@@ -77,9 +77,10 @@ fn Canvas.trim(c: Canvas, x: i64, y: i64, w: i64, h: i64, style: u32) -> u32 {
     let top = box.y.to_i64()
     let right = box.size.to_i64()
     let bottom = box.from.to_i64()
-    // Most of a crowd is far enough from every side to skip the turn and the soft edges.
+    // Most of a crowd is far enough inside or outside to skip the turn and the soft edges.
     let reach = w + h + 256
     if x - reach >= left && y - reach >= top && x + reach <= right && y + reach <= bottom { return 0 }
+    if x + reach <= left || y + reach <= top || x - reach >= right || y - reach >= bottom { return 256 }
     let kind = style & 255
     let soft = kind == RING || kind == ELLIPSE || kind == SOLID && style & FINE != 0
     let rim: i64 = if soft { 128 } else { 0 }

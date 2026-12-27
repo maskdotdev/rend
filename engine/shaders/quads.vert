@@ -6,7 +6,7 @@ uniform vec2 uStage;  // what the game calls its width and height
 uniform vec2 uScreen; // how many pixels of the screen that covers
 
 // @CLIPS@ layout(std140) uniform Clips { uvec4 uBoxes[255]; };
-// @CLIPS@ out vec4 vEdges;
+// @CLIPS@ out vec4 vEdges; // how far inside the box, from its left, top, right and bottom
 
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
 in uvec4 aStyle; // part, color, effects, kind
@@ -44,14 +44,9 @@ void main() {
         shown = ceil(middle + shown - 0.501953125) - middle;
         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
     }
-    vec2 part = halves(aStyle.x), way = at / extent;
-    vAt = vec4(at, halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
 
-    vec2 shrink = part / (2.0 * extent);
-    vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
-
-    // Signed distances from four whole screen edges. Split the product at the stage pixel so a large screen
-    // cannot overflow. Adding just under 255/512 before flooring gives ceil(edge - 257/512) exactly.
+    // The four edges of the box as whole pixels of the screen. Split the product at the stage pixel so a large
+    // screen cannot overflow. Adding just under 255/512 before flooring gives ceil(edge - 257/512) exactly.
     // @CLIPS@ uint box = aStyle.z >> 24u;
     // @CLIPS@ vEdges = vec4(1.0);
     // @CLIPS@ if (box != 0u) {
@@ -59,8 +54,20 @@ void main() {
     // @CLIPS@     uvec4 whole = (edges >> 8u) * screen;
     // @CLIPS@     uvec4 rest = (whole % stage) * 256u + (edges & 255u) * screen + (255u * stage - 1u) / 2u;
     // @CLIPS@     vec4 bounds = vec4(whole / stage + rest / (stage * 256u));
-    // @CLIPS@     vEdges = vec4(middle + shown - bounds.xy, bounds.zw - (middle + shown));
+    // @CLIPS@     if (straight) {
+    // @CLIPS@         // Its sides run along the box, so it can end there and no card has to paint what is cut away.
+    // @CLIPS@         shown = clamp(middle + shown, bounds.xy, bounds.zw) - middle;
+    // @CLIPS@         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
+    // @CLIPS@     } else {
+    // @CLIPS@         vEdges = vec4(middle + shown - bounds.xy, bounds.zw - (middle + shown));
+    // @CLIPS@     }
     // @CLIPS@ }
+    vec2 part = halves(aStyle.x), way = at / extent;
+    vAt = vec4(at, halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
+
+    vec2 shrink = part / (2.0 * extent);
+    vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
+
     vec2 place = (middle + shown) / uScreen;
     gl_Position = vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }
