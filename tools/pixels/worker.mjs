@@ -223,7 +223,7 @@ function earlier({ name }, rules) {
  * Plays a batch and returns its totals, with one entry per seed when rows is set.
  * Aborting the signal ends the worker. Any refused or trapped campaign rejects
  * with the lowest seed that reproduces it. The result names its rules. Pass that name
- * back as rules to play the same worker again after an edit. A policy can also be a player from press.mjs. A profile
+ * back as rules to play the same worker again after an edit. A policy can also be a player named in press.mjs. A profile
  * replaces the one the policy would start with. `built` names another executable of this game. The error of a failed
  * run has its seed.
  */

@@ -19,6 +19,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const template = new URL("session.blood.in", import.meta.url)
 const linker = join(root, ".rend/llvm/bin/wasm-ld")
 const generated = "rend_session.blood"
+/** The simple players, which a build with `developer` set to "press" shares with the campaign worker. */
+export const players = "tools/pixels/worker/src/press.blood"
 
 // A game defines these to opt in. The compiler reports which ones exist.
 const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "window", "prepare_quads"]
@@ -190,7 +192,7 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + reader + form + frame + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + form + frame + (developer ? inspection(project, defines) : "") + (developer === "press" ? pressing : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
@@ -198,13 +200,24 @@ pub fn rend_window_draw(token: u32, hover: u32, full: u32, mut pixels: [u32]) ->
 /** Writes game.h and game.a for "native", game.h and a library for a device in natives.mjs, or game.wasm for "web" and
  *  "portable", into `dir`. A typed game also gets world.json,
  *  which describes its World, and a module is only built when every byte of that world is its own. The sources are
- *  staged in `room`, which a caller who may have to stop this can remove. */
+ *  staged in `room`, which a caller who may have to stop this can remove. `developer` adds what the headless tools ask
+ *  for. The site serves such modules, so only "press" also adds the simple players. */
 export async function compile(project, dir, target, developer = false, room = join(root, ".rend/pixels")) {
   const device = Object.hasOwn(natives, target) && natives[target], module = ["web", "portable"].includes(target)
   if (target !== "native" && !device && !module) throw Error(`Cannot compile a session for '${target}'`)
   const { name } = project, { packages, files } = sources(project), [{ home, at }] = packages
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
   if (files.has(join(at, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
+  const main = { ...packages[0] }, homes = packages.map(({ at }) => at)
+  if (developer === "press") {
+    // Only this one file. The rest of the worker needs threads and a clock.
+    if (packages.some(({ name }) => name === "trials")) throw Error("The package name trials belongs to the worker")
+    const library = { name: "trials", deps: [] }, folder = "tools/pixels/worker"
+    main.deps = [...main.deps, library]
+    homes.push(folder)
+    files.set(join(folder, "package.blood"), manifest(library))
+    files.set(players, readFileSync(join(root, players), "utf8"))
+  }
   const out = resolve(dir)
   const env = { ...process.env }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
@@ -217,11 +230,11 @@ export async function compile(project, dir, target, developer = false, room = jo
     // The stage has the launcher but no toolchain, so point it at ours.
     env.BLOOD = (await run(join(root, "rend"), ["blood-path"], { cwd: root, env, capture: true })).trim()
     const entry = name + ".rend_open"
-    files.set("workspace.blood", workspace(packages.map(({ at }) => at)))
+    files.set("workspace.blood", workspace(homes))
     // Admits the generated exports and no others.
-    files.set(join(at, "package.blood"), manifest(packages[0], `, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`))
+    files.set(join(at, "package.blood"), manifest(main, `, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`))
     writeFiles(stage, files)
-    mkdirSync(join(stage, "tools"))
+    mkdirSync(join(stage, "tools"), { recursive: true })
     for (const file of ["rend", "tools/build-wasm"]) copyFileSync(join(root, file), join(stage, file))
 
     const { typed } = project
@@ -276,6 +289,18 @@ export async function compile(project, dir, target, developer = false, room = jo
     rmSync(stage, { recursive: true, force: true })
   }
 }
+
+// Writes the keys and the place to press, or returns 0 when the game's own policy decides.
+const pressing = `
+@export("rend_press")
+pub fn rend_press(policy: u32, seed: u32, tick: u32, keys: u32, width: u32, height: u32, mut o: [u32]) -> u32 {
+    let .Some(p) = trials.press(policy, seed, tick, keys, width, height) else { return 0 }
+    o[0] = p.keys
+    o[1] = p.x
+    o[2] = p.y
+    1
+}
+`
 
 // Only the headless tool can ask for game observations and search decisions.
 function inspection(project, defines) {

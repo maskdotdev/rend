@@ -6,10 +6,12 @@ import { execFileSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import { machine } from "../../tools/pixels/machine.mjs"
+import { fromModule, machine } from "../../tools/pixels/machine.mjs"
 import { replay } from "../../tools/pixels/agent.mjs"
+import { wasm } from "../../tools/pixels/build.mjs"
 import { check, explain, range } from "../../tools/pixels/check.mjs"
 import { flashes } from "../../tools/pixels/flash.mjs"
+import { policyNumber } from "../../tools/pixels/press.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { forget, moth, tidy, unique } from "./moth.mjs"
 
@@ -180,6 +182,38 @@ const parts = {
     assert.deepEqual(run((x, y, t) => read(x, y) && on(t, 5) ? white : black), run((x, y, t) => on(t, 5) ? white : black))
     // A bright bar that sweeps past crosses each place once a second.
     assert.equal(run((x, y, t) => Math.abs(x - t * 5 % W) < 20 ? white : black), undefined)
+  },
+  async players() {
+    const project = moth(), bytes = readFileSync(await wasm(project, "press"))
+    const HOLD = 0x80000000, STUMBLE = 0x40000000, RANDOM = 0x20000000, SWEEP = 0x20000001
+    const numbers = { wait: -1, glide: 0, "+hold0": HOLD, "+hold5": HOLD + 5, "+hold2147483648": -1, "+random": RANDOM, "+sweep": SWEEP, "+stumble-glide": STUMBLE, "+stumble-wait": -1 }
+    for (const [name, number] of Object.entries(numbers)) assert.equal(policyNumber(["glide"], name), number, name)
+    // Made by the JavaScript that once repeated press.blood. worker_tests.blood expects the same in machine code, so a
+    // change to the players must change both on purpose.
+    let hash = 2166136261, own = 0
+    for (const [keys, width, height] of [[1, 1, 1], [0x25, 320, 180], [0x7fffffff, 3, 7], [0xffffffff, 4096, 4095]]) {
+      const world = await fromModule({ ...project, keys, width, height }, bytes)
+      for (const policy of [0, RANDOM - 1, RANDOM, SWEEP, STUMBLE, STUMBLE + 1, HOLD, HOLD + 5, 0xffffffff]) {
+        for (const seed of [0, 1, 2, 3, 4, 5, 0x7fffffff, HOLD, 0xffffffff]) {
+          for (const tick of [0, 1, 31, 32, 33, 63, 64, 4095, 216000, 0x7fffffff, HOLD, 0xffffffff]) {
+            const input = world.press(policy, seed, tick)
+            if (!input) own++
+            for (const word of input ? [1, ...input] : [0, 0, 0, 0]) hash = Math.imul(hash ^ word, 16777619) >>> 0
+          }
+        }
+      }
+      if (keys !== 0x25) continue
+      for (const [policy, seed, tick, expected] of [
+        [RANDOM, 1, 0, [36, 319, 52]], [RANDOM, 1, 31, [0, 133, 0]], [RANDOM, 5, 31, [5, 0, 0]], [RANDOM, 5, 32, [0, 319, 179]], [RANDOM, 5, 4095, [33, 319, 47]],
+        [SWEEP, 1, 0, [0, 319, 52]], [SWEEP, 1, 31, [37, 190, 87]], [SWEEP, 5, 32, [0, 0, 11]],
+        [STUMBLE, 1, 0, [36, 319, 52]], [STUMBLE + 1, 1, 31, [0, 133, 0]], [STUMBLE, 1, 32], [STUMBLE, 5, 0], [0, 1, 0], [HOLD + 5, 1, 9, [5, 0, 0]],
+      ]) {
+        const input = world.press(policy, seed, tick)
+        assert.deepEqual(input && [...input], expected, `player ${policy} on seed ${seed} at tick ${tick}`)
+      }
+      assert.equal(world.press(HOLD, 1, 0), world.press(SWEEP, 1, 1), "every press uses the same array")
+    }
+    assert.deepEqual([hash, own], [3680525754, 1496])
   },
   numbers() {
     const [low, high] = range(0, 200)

@@ -230,6 +230,19 @@ async function commands({ wasm }, { trials, workerFiles }) {
   await assert.rejects(rend("replay", "comet", tape), /diverged/)
   put(dust, text)
   assert.deepEqual(await builds(), [module, worker])
+
+  // The simple players are in a build of their own, which follows their source. No other module has them or changes.
+  const players = "tools/pixels/worker/src/press.blood", original = readFileSync(join(dir, players), "utf8")
+  const presses = file => WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(file))).some(({ name }) => name === "rend_press")
+  const plain = await wasm(project), pressing = await wasm(project, "press")
+  assert.deepEqual([plain, module, pressing].map(presses), [false, false, true])
+  put(players, original.replace("0x9013", "0x9014"))
+  const edited = await wasm(project, "press")
+  assert.notEqual(edited, pressing)
+  assert.notDeepEqual(readFileSync(edited), readFileSync(pressing))
+  assert.deepEqual([await wasm(project), await wasm(project, true)], [plain, module])
+  put(players, original)
+  assert.equal(await wasm(project, "press"), pressing)
 }
 
 try {

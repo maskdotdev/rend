@@ -44,9 +44,10 @@ export function pictureMessage(kind, places, inbox) {
   return inbox.subarray(0, n)
 }
 
-/** `dir` names the folder of an earlier build whose rules should play. */
-export async function machine(project, visual = false, interactive = false, dir) {
-  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
+/** `dir` names the folder of an earlier build whose rules should play. With "press" for `developer` the machine also
+ *  has the players of press.blood. */
+export async function machine(project, visual = false, interactive = false, dir, developer = true) {
+  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, developer), visual && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
   const world = await fromModule(project, readFileSync(module), { art, visual, interactive })
   return dir && !measures(world) ? fromModule({ ...project, metrics: {} }, readFileSync(module), { art, visual, interactive }) : world
@@ -63,7 +64,16 @@ export async function fromModule(project, bytes, options) {
   const { instance: { exports: game } } = await WebAssembly.instantiate(bytes, {})
   game.__wasm_call_ctors()
   const sized = project.typed ? { ...project, words: (game.rend_size() >>> 0) / 4 } : project
-  return connect(sized, tapeCodec(sized), game, options)
+  // connect allocates too and may grow the memory, so the view waits for it. This stays out of connect, which the site serves.
+  const at = game.rend_press && game.blood_alloc(12, 16) >>> 0
+  if (at === 0) throw Error("Wasm allocation failed.")
+  const world = connect(sized, tapeCodec(sized), game, options)
+  if (!at) return world
+  const { keys, width, height } = project, pressed = new Uint32Array(game.memory.buffer, at, 3)
+  return Object.assign(world, {
+    // [keys, x, y] of a simple player, or nothing when the game's own policy decides. The next call reuses the array.
+    press: (policy, seed, tick) => game.rend_press(policy, seed, tick, keys, width, height, at, 3) ? pressed : undefined,
+  })
 }
 
 export function connect(project, codec, game, { art, visual = false, interactive = false } = {}) {

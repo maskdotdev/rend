@@ -98,9 +98,9 @@ const described = ({ typed }) => typed ? ["world.json"] : []
 
 async function blood(project, target, files, tools, developer = false, outside = {}) {
   if (project.pictures && target !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
-  const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
+  const session = "tools/pixels/session.mjs", { compile, sources, players } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
-  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
+  const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session), ...(developer === "press" ? [players] : [])],
     JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
@@ -117,6 +117,7 @@ export function library(project, target = "native") {
     () => process.platform === "darwin" ? ["xcrun clang --version"] : [], false, device ? device.env() : {})
 }
 
+/** The path of game.wasm. `developer` is true for the headless tools, or "press" to add the players of press.blood. */
 export async function wasm(project, developer = false, portable = false) {
   const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm", ...described(project)], () => [linker() + " --version"], developer), "game.wasm")
   if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")

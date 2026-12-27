@@ -5,7 +5,7 @@ import { replay } from "./agent.mjs"
 import { camera } from "./camera.mjs"
 import { flashes } from "./flash.mjs"
 import { machine } from "./machine.mjs"
-import { ownPolicy, policyNumber, press } from "./press.mjs"
+import { ownPolicy, policyNumber } from "./press.mjs"
 
 const { project, visual, judged } = workerData, { typed } = project
 const AFTER = 60 // ticks played once a run is over
@@ -13,7 +13,7 @@ let world, shown // the machine and a function that draws what it holds
 
 // `draw` is the first input to draw after and how many frames to draw from there.
 async function play({ policy, seed, profile, limit, draw }) {
-  world ??= await machine(project, visual)
+  world ??= await machine(project, visual, false, undefined, "press")
   // Only what the meter reads is drawn, each pixel as in the whole picture.
   if (draw && judged) shown ??= await camera(project, world, flashes(project).spots)
   const number = policyNumber(project.policies, policy), own = ownPolicy(number)
@@ -21,11 +21,11 @@ async function play({ policy, seed, profile, limit, draw }) {
   const tape = new world.codec.Tape(seed, start), look = draw && judged && flashes(project)
   const save = () => tape.encode(world.s)
   let frames = 0, flash
-  const step = input => {
-    if (world.places) input = [...input, world.arrivals()]
+  const step = (keys, x, y) => {
+    const batch = world.places ? world.arrivals() : undefined
     // Recorded first, so a trap is in the recording that shows it.
-    tape.append(...input)
-    world.tick(...input)
+    tape.append(keys, x, y, batch)
+    world.tick(keys, x, y, batch)
     if (!draw || tape.length <= draw.from || frames === draw.count) return
     frames++
     if (!look) { world.draw(); return }
@@ -43,26 +43,27 @@ async function play({ policy, seed, profile, limit, draw }) {
   }
   try {
     while (tape.length < limit && world.outcome() === "running") {
-      const drawing = step(press(number, seed, tape.length, project) ?? [world.agent(own), 0, 0])
+      const input = number === own ? undefined : world.press(number, seed, tape.length)
+      const drawing = input ? step(input[0], input[1], input[2]) : step(world.agent(own), 0, 0)
       if (drawing) await drawing
     }
     const outcome = world.outcome(), inputs = tape.length, bytes = inputs ? save() : undefined
     const result = { outcome: outcome === "running" ? "unfinished" : outcome, inputs, metrics: world.observe(), hash: world.codec.worldHash(world.s), bytes }
     if (!bytes) return result
     // The last blow is often the brightest moment. A typed world is drawn after its end further down.
-    if (look && !typed && outcome !== "running") for (let i = 0; i < AFTER; i++) step([0, 0, 0])
+    if (look && !typed && outcome !== "running") for (let i = 0; i < AFTER; i++) step(0, 0, 0)
     let differs
     try { replay(world, world.codec.openTape(bytes)) } catch (error) { if (error instanceof WebAssembly.RuntimeError) throw error; differs = true }
     if (typed && outcome !== "running" && !differs) {
       const end = world.s.slice()
       for (let i = 0; i < AFTER; i++) {
-        const input = i < AFTER / 3 ? [0, 0, 0] : press(policyNumber([], "+sweep"), seed, i, project)
-        await step(input)
+        const input = i < AFTER / 3 ? [0, 0, 0] : world.press(policyNumber([], "+sweep"), seed, i)
+        await step(input[0], input[1], input[2])
         const word = end.findIndex((value, at) => value !== world.s[at])
         if (word < 0) continue
         const bytes = save(), after = world.s.slice()
-        await step(input)
-        return { ...result, frames, flash, moved: { word, input, bytes, rests: after.every((value, at) => value === world.s[at]) } }
+        await step(input[0], input[1], input[2])
+        return { ...result, frames, flash, moved: { word, input: [...input], bytes, rests: after.every((value, at) => value === world.s[at]) } }
       }
     }
     return { ...result, frames, flash, differs }

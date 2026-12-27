@@ -252,6 +252,27 @@ test "players that know nothing press only what the project allows" {
     assert own_ticks > 4000 && own_ticks < 5600
 }
 
+// tests/pixels/check.mjs expects the same numbers of the module. A second implementation made them.
+test "players press what they always pressed" {
+    let hash: u32 = 2166136261
+    let own_ticks: u32 = 0
+    for (keys, width, height) in [(1u32, 1u32, 1u32), (0x25, 320, 180), (0x7fffffff, 3, 7), (0xffffffff, 4096, 4095)] {
+        for policy in [0u32, RANDOM - 1, RANDOM, SWEEP, STUMBLE, STUMBLE + 1, HOLD, HOLD + 5, 0xffffffff] {
+            for seed in [0u32, 1, 2, 3, 4, 5, 0x7fffffff, 0x80000000, 0xffffffff] {
+                for tick in [0u32, 1, 31, 32, 33, 63, 64, 4095, 216000, 0x7fffffff, 0x80000000, 0xffffffff] {
+                    let words: [u32; 4] = [0; 4]
+                    if press(policy, seed, tick, keys, width, height) is .Some(p) { words = [1, p.keys, p.x, p.y] } else { own_ticks += 1 }
+                    for word in words { hash = (hash ^ word).wrapping_mul(16777619) }
+                }
+            }
+        }
+    }
+    assert press(RANDOM, 5, 32, 0x25, 320, 180) == .Some(Press { keys: 0, x: 319, y: 179 })
+    assert press(SWEEP, 1, 31, 0x25, 320, 180) == .Some(Press { keys: 37, x: 190, y: 87 })
+    assert press(STUMBLE, 1, 31, 0x25, 320, 180) == .Some(Press { keys: 0, x: 133 }) && press(STUMBLE, 1, 32, 0x25, 320, 180) == .None
+    assert hash == 3680525754 && own_ticks == 1496
+}
+
 test "a player's number and a profile are arguments, and nothing else is" {
     let setup = sample()
     for good in ["1 1 1 2147483653 9", "1 1 1 536870912 9", "1 1 1 536870913 9 --summary", "1 1 1 1073741825 9"] {

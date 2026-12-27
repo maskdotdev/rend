@@ -2,7 +2,7 @@
 // every tick, the state of the session after every tick and every tenth picture. Nothing here is close enough. A device
 // agrees when every bit does.
 //
-// The course is made in Node, by the game's own policies and by the simple players of press.mjs. After that no device
+// The course is made in Node, by the game's own policies and by the simple players of press.blood. After that no device
 // decides anything, so a bot may use floating point and a clock may run as it likes.
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { createHash, randomBytes } from "node:crypto"
@@ -27,7 +27,7 @@ import { plain, readFields, viewOf } from "./fields.mjs"
 import { worldSpan } from "./host.mjs"
 import { number } from "./input.mjs"
 import { fromModule, machine } from "./machine.mjs"
-import { ownPolicy, policyNumber, press } from "./press.mjs"
+import { ownPolicy, policyNumber } from "./press.mjs"
 import { layouts } from "./world.mjs"
 
 const usage = `Usage: ./rend devices [GAME...] [--on DEVICE,...] [--ticks N] [--host ADDRESS] [--port N] [--json]
@@ -64,7 +64,7 @@ const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file =>
 
 /** Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. */
 export async function makeCourse(project, ticks) {
-  const world = await machine(project, false, true), legs = [], names = [...project.policies]
+  const world = await machine(project, false, true, undefined, "press"), legs = [], names = [...project.policies]
   if (names.length) names.push("+stumble-" + names[0])
   names.push("+sweep", "+random")
   for (let left = ticks, i = 0; left; i++) {
@@ -74,10 +74,12 @@ export async function makeCourse(project, ticks) {
     world.reset(seed, profile)
     for (let tick = 0, over = 0; tick < limit && over < AFTER; tick++) {
       if (over || world.outcome() !== "running") over++
-      const input = press(policy, seed, tick, project) ?? [world.agent(own), 0, 0], last = runs.at(-1)
-      world.tick(...input, undefined, false)
-      if (last && input.every((value, i) => value === last[i])) last[3]++
-      else runs.push([...input, 1])
+      const input = policy === own ? undefined : world.press(policy, seed, tick)
+      const keys = input ? input[0] : world.agent(own), x = input ? input[1] : 0, y = input ? input[2] : 0
+      world.tick(keys, x, y, undefined, false)
+      const last = runs[runs.length - 1]
+      if (last && keys === last[0] && x === last[1] && y === last[2]) last[3]++
+      else runs.push([keys, x, y, 1])
       left--
     }
     legs.push({ seed, profile, version: project.tape.magic.length, runs })

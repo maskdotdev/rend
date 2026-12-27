@@ -1,6 +1,6 @@
 // ./rend check GAME. Looks for the ways a game can be broken and says nothing about whether it is good.
 //
-// Whole batches run in the native worker, with the game's own policies and the simple players of press.mjs. A
+// Whole batches run in the native worker, with the game's own policies and the simple players of press.blood. A
 // sample of those runs is played again in Wasm by probe.mjs, which also draws it. Each finding blocks. Anything that
 // could not be checked is listed as such, so a clear result only speaks for what it names.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -98,7 +98,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
 
   let field = word => `Word ${word}`
   try {
-    const module = await wasm(project, true)
+    const module = await wasm(project, "press") // the build that probe.mjs plays
     if (typed) {
       const world = layouts(readFileSync(join(dirname(module), "game.h"), "utf8")).get(name + "_World")
       if (world) field = word => "World." + locate(world, 4 * word).field
