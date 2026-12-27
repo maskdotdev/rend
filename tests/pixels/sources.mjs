@@ -3,7 +3,7 @@
 // replays and exports it. Checks which edits start a new build. The compiler runs one job at a time.
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
@@ -130,7 +130,7 @@ async function gameTests() {
   symlinkSync(join(dir, "other"), stage)
   await check([], 1, /test workspace/)
   assert.equal(readFileSync(join(dir, "other/keep"), "utf8"), "unrelated")
-  rmSync(stage)
+  unlinkSync(stage) // Some versions of Node refuse to remove a link to a folder with rmSync.
   cpSync(join(root, "package.lock"), join(dir, "package.lock"))
   const passing = `namespace comet
 
