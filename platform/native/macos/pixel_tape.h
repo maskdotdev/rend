@@ -110,17 +110,38 @@ static inline bool tape_append(PixelTape *t, uint32_t keys, uint32_t x, uint32_t
 
 #ifdef TAPE_MESSAGE_WORDS
 #define TAPE_HAS_MESSAGES (1u << 31)
-#define TAPE_BATCH ((2 + TAPE_MESSAGE_WORDS) * TAPE_QUEUE)
+#define TAPE_BATCH ((2 + TAPE_MESSAGE_WORDS) * TAPE_QUEUE + TAPE_ENGINE_WORDS)
 
 static inline bool tape_batch(const uint32_t *data, uint32_t n) {
-    uint32_t count = 0;
+    static const uint32_t engine[16] = { TAPE_ENGINE };
+    uint32_t count = 0, seen = 0;
     for (uint32_t at = 0; at < n;) {
-        if (n - at < 2 || data[at] < 16 || ++count > TAPE_QUEUE) return false;
-        uint32_t size = data[at + 1];
-        if (size > TAPE_MESSAGE_WORDS || size > n - at - 2) return false;
+        if (n - at < 2) return false;
+        uint32_t kind = data[at], size = data[at + 1];
+        if (size > n - at - 2) return false;
+        if (kind >= 16) {
+            if (++count > TAPE_QUEUE || size > TAPE_MESSAGE_WORDS) return false;
+        } else {
+            if (!engine[kind] || size > engine[kind] || (seen & (1u << kind))) return false;
+            seen |= 1u << kind;
+        }
         at += size + 2;
     }
     return true;
+}
+
+/* A picture can precede the first input. Look up its opening message without moving the cursor. */
+static inline uint32_t tape_first(const PixelTape *t, uint32_t kind, uint32_t *to) {
+    if (!t->used || t->messages[0]) return 0;
+    for (uint32_t at = 2; at < 2 + t->messages[1];) {
+        uint32_t n = 2 + t->messages[at + 1];
+        if (t->messages[at] == kind) {
+            memcpy(to, t->messages + at, n * sizeof *to);
+            return n;
+        }
+        at += n;
+    }
+    return 0;
 }
 
 /* Record the tick and its entire batch together. */
