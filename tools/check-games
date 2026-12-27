@@ -15,9 +15,11 @@ for option do
     esac
 done
 node tests/games/contract.mjs "$@"
-if "$live"; then node tests/games/messages.mjs --browser --portable
-else node tests/games/messages.mjs
-fi
+for test in messages screen; do
+    if "$live"; then node "tests/games/$test.mjs" --browser --portable
+    else node "tests/games/$test.mjs"
+    fi
+done
 if "$full"; then node tests/games/switch.mjs "$@"; fi
 if "$live"; then
     node tests/games/background.mjs
