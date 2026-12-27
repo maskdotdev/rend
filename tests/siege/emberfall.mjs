@@ -198,7 +198,7 @@ const browser = (project, engine, page, folder, { bytes, stops }) => signal => p
   world.reset(session.seed, session.profile, session.version)
   await tab.open(page)
   await tab.advance(TAKEOVER)
-  for (let i = 0; i < TAKEOVER; i++) world.tick(...session.at(i), false)
+  for (let i = 0; i < TAKEOVER; i++) world.tick(...session.at(i), undefined, false)
   await tab.check(world, "the takeover")
   assert.equal((await tab.stats()).watching, true)
   await tab.page.mouse.click(0, 0)

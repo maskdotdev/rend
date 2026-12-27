@@ -141,15 +141,12 @@ export function connect(project, codec, game, { art, visual = false, interactive
       revision++
     },
     // Returns 1 when the run advanced, 2 while practice is on screen and 3 back at the untouched run.
-    tick(keys, x = 0, y = 0, allow = true) {
-      // A recording can have a fourth field, the packed messages for this input. It never waits.
-      if (inbox) past[32] = 0
-      if (typeof allow !== "boolean") {
-        if (!inbox || !(allow instanceof Uint32Array) || allow.length > inbox.length) throw Error("Invalid message batch for this game.")
-        inbox.set(allow)
-        past[32] = allow.length
-        allow = false
+    tick(keys, x = 0, y = 0, batch, allow = true) {
+      if (batch !== undefined) {
+        if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
+        inbox.set(batch)
       }
+      if (inbox) past[32] = batch?.length ?? 0
       if (visual && !interactive) previous.set(s)
       const source = !interactive ? SCRIPTED : allow ? INTERACTIVE : REPLAY
       check("rend_advance", keys, x, y, source, ...run, ...session, ...output)

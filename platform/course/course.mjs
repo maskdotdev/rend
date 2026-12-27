@@ -42,7 +42,7 @@ export async function play(world, course, { pause, worldAt } = {}) {
     world.reset(seed, profile, version)
     for (const [keys, x, y, count] of runs) for (let n = 0; n < count; n++) {
       const from = performance.now()
-      world.tick(keys, x, y, false)
+      world.tick(keys, x, y, undefined, false)
       ticking += performance.now() - from
       tick++
       worlds = digest(worlds, world.s)

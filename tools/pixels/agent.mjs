@@ -69,7 +69,7 @@ export function verifyTape(world, tape, at, before) {
   for (let tick = 0; tick < tape.length; tick++) {
     const input = tape.at(tick)
     if (tick === at) before(tick, input)
-    world.tick(...input, false)
+    world.tick(input[0], input[1], input[2], input[3], false)
   }
   const hash = world.codec.worldHash(world.s)
   if (hash !== tape.finalHash) throw Error("Replay diverged from the recorded state.")

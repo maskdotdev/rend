@@ -75,7 +75,7 @@ export async function makeCourse(project, ticks) {
     for (let tick = 0, over = 0; tick < limit && over < AFTER; tick++) {
       if (over || world.outcome() !== "running") over++
       const input = press(policy, seed, tick, project) ?? [world.agent(own), 0, 0], last = runs.at(-1)
-      world.tick(...input, false)
+      world.tick(...input, undefined, false)
       if (last && input.every((value, i) => value === last[i])) last[3]++
       else runs.push([...input, 1])
       left--

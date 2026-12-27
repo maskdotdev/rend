@@ -88,7 +88,7 @@ export function rescue(world, replay, ticks = 300) {
   const { s } = world
   const mode = state => names[world.observe(state).mode]
   world.reset(replay.seed, replay.profile, replay.version)
-  for (let i = 0; i < replay.length; i++) world.tick(...replay.at(i), false)
+  for (let i = 0; i < replay.length; i++) world.tick(...replay.at(i), undefined, false)
   if (worldHash(s) !== replay.finalHash) throw Error("Replay diverged from the recorded state.")
   if (mode(s) !== "loss") throw Error("Rescue needs a recording that ends in defeat.")
   const recall = world.recallTicks, profile = world.profile()
