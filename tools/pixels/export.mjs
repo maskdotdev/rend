@@ -12,6 +12,7 @@ import { artwork, native, root, wasm, web } from "./build.mjs"
 import { alike, encoder, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { machine, pictureMessage, usedWords } from "./machine.mjs"
+import { playerFor } from "./targets.mjs"
 import { called } from "../export/project.mjs"
 import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
@@ -27,9 +28,7 @@ export function accept(project, { targets, player }) {
   need(!player || ["session", "portable", "sdl"].includes(player),
     `--player ${player} needs a legacy cartridge. Use --player session for ${project.title}`)
   for (const target of targets) {
-    if (target.name === "web" || target.name === "online") continue
-    if (project.pictures) throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web or online.")
-    if (target.key === "macos-arm64" && player !== "portable" && player !== "sdl") continue
+    if (playerFor(project, target, player) !== "portable") continue
     target.player = "portable"
     if (target.name === "macos" && target.arch === "arm64") target.key = packageKey(target.name, target.arch, target.player)
   }

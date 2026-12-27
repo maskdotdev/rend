@@ -34,6 +34,25 @@ Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftlin
 
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
+### Read what a game resolves to
+
+```sh
+./rend games riftfall --json
+./rend games ../moth --json
+```
+
+This validates one game, here or in [its own folder](#keep-a-game-in-its-own-folder), and prints the settings that the tools share. It builds nothing.
+
+| Field | What it holds |
+| --- | --- |
+| `game`, `folder` | What to type for this game in a command, and where it is |
+| `project` | The validated settings with defaults filled in: size, keys, bindings, controls, tape, save keys, policies, metrics and `downloadLimit`. An optional feature that the game does not use, such as `save` or `music`, is absent or `false`. `history` includes the words that Rend adds for messages. A typed world has no `words`, since only its build knows its size |
+| `renderers` | Each renderer that the game declares, which one is the default, its presentation and `frameWords`, the size of its drawing buffer. `pixels` has neither of the last two |
+| `recording` | The longest recording in ticks and the most bytes that a recording file may have |
+| `targets` | For each export target and architecture either the `player` that `./rend export` uses without `--player`, or `refused` with the reason |
+
+`session` is the page or the native Mac app and `portable` is the SDL player. [One function](../tools/pixels/targets.mjs) decides this for the description and for session exports, so a refused export stops before anything is built. The answer is about the settings of the game. It does not say which SDKs this computer has, whether the artwork exists or whether the rules compile. The [compact players](#build-and-update) of Sunskip and Wispwake are not listed.
+
 ## Keep a game in its own folder
 
 A game can live anywhere on this computer, for example in a private repository of its own. Give its folder where a command takes a name.
@@ -43,7 +62,7 @@ A game can live anywhere on this computer, for example in a private repository o
 cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
 ```
 
-`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace` and `export` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, which lists only the games in this repository.
+`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace`, `export` and `games --json` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, whose list has only the games in this repository.
 
 - The game holds the [same files](worlds.md#write-the-four-files) as one under `examples/`. Its name is the one in `package.blood`, whatever the folder is called, and no game here may have it already. Two of your own need different names too, since builds and playtests are kept by name.
 - It uses the packages of this checkout, such as `rend`, and packages in its own folder with `.Path`. Links and other folders are refused. Shared files keep their `@engine/shaders/...` and `@examples/NAME/...` paths.
@@ -300,6 +319,7 @@ The first visit fetches the page, code and packed art. Together they must fit `d
 ## Keep the paths together
 
 - `node tests/games/contract.mjs NAME...` checks only those games, so several can run side by side.
+- `node --test tests/games/describe.mjs` checks `./rend games GAME --json`, and that an export refuses what it says is refused.
 - `./tools/check` includes `./tools/check-games`. Every playable project under `examples/` must be discoverable. Only imported libraries may omit a session. Each game has to record, verify, branch, preserve its prefix and refuse wrong-game or damaged data.
 - `./tools/check-games --full` compares single runs and parallel workers, and requires the same picture from all three renderers. An unlisted project with no bot changes renderer while keeping its source, input script, recording, save contract, custom art, server entry and fork behavior.
 - `node tests/games/pictures.mjs` compares pictures from the terminal with Chromium, for every game that draws packets.
