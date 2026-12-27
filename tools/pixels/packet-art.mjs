@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
 import { encodePng } from "../lib/png.mjs"
+import { atlasPages } from "../../platform/web/quads.mjs"
 import { source } from "./presentation.mjs"
 
 const root = realpathSync(fileURLToPath(new URL("../../", import.meta.url)))
@@ -18,7 +19,7 @@ export function packetFiles({ home, renderer, presentation: p }, prepared) {
     vertex: p.vertex ? source(home, p.vertex) : shader + ".vert",
     // A game's own shader replaces the one for packets and adds a material to the one for quads.
     fragment: [...(p.quads || !p.fragment ? [shader + ".frag"] : []), ...(p.fragment ?? []).map(file => source(home, file))],
-    atlas: prepared ?? (p.atlas && source(home, p.atlas)),
+    atlas: Array.isArray(p.atlas) ? p.atlas.map(file => source(home, file)) : prepared ?? (p.atlas && source(home, p.atlas)),
     ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && !p.quads && { material: join(home, "assets/material.json") }) }),
   }
   const inputs = Object.values(files).flat().filter(Boolean)
@@ -32,7 +33,8 @@ export function packetFiles({ home, renderer, presentation: p }, prepared) {
 export function opened(bytes) {
   const block = inflateSync(bytes.subarray(4)), info = block.subarray(-44)
   let at = info.readUInt32LE(4)
-  const [vertex, fragment, atlas, lake] = [12, 16, 20, 24].map(size => block.subarray(at, at += info.readUInt32LE(size)))
+  const [vertex, fragment, sprites, lake] = [12, 16, 20, 24].map(size => block.subarray(at, at += info.readUInt32LE(size)))
+  const atlas = info.readUInt32LE(8) === 3 ? atlasPages(sprites) : sprites
   return { vertex, fragment, atlas, lake, material: [28, 32, 36, 40].map(at => info.readFloatLE(at)) }
 }
 
@@ -46,10 +48,26 @@ export function shaderParts(text, files) {
   return [...(first ? [{ file: "tools/pixels/packet-art.mjs", text: first }] : []), ...rest.map((text, i) => ({ file: files[i], text }))]
 }
 
+// GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
+// for just the pages in this game. On a card with only 16 units the last one shares with the background.
+export function quadShader(text, pages) {
+  return text.replace(/^( *)\/\/ @(PAGES?)@ (.*)\n/gm, (_, indent, which, line) => {
+    if (pages <= 1) return ""
+    if (which === "PAGES") return indent + line + "\n"
+    return Array.from({ length: pages - 1 }, (_, i) => {
+      const code = indent + line.replaceAll("@N@", String(i + 1)) + "\n"
+      return i === 14 && line.startsWith("uniform") ? "#ifdef REND_SHARED\n#define uPage15 uBack\n#else\n" + code + "#endif\n" : code
+    }).join("")
+  })
+}
+
 // Comments go and lines stay, so an error still names the right one.
-const lean = file => Buffer.from(read(file).toString().replace(/[ \t]*\/\/.*$/gm, ""))
+function lean(file, pages) {
+  const text = read(file).toString()
+  return Buffer.from((pages ? quadShader(text, pages) : text).replace(/[ \t]*\/\/.*$/gm, ""))
+}
 // The web renderer adds three lines of its own and counts errors from the line after them.
-const joined = files => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file)]))
+const joined = (files, pages) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages)]))
 
 // Every presenter expects both pictures. A game without one gets an empty picture, which compresses to nothing.
 const empty = (width, height) => encodePng({ width, height, data: Buffer.alloc(width * height * 3), channels: 3 })
@@ -67,25 +85,41 @@ function texture(file, background) {
   return bytes
 }
 
+// One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
+export function packAtlas(pages) {
+  if (pages.length < 1 || pages.length > 16) throw Error("Supply 1 to 16 pages for the atlas.")
+  if (pages.length === 1) return pages[0]
+  const table = Buffer.alloc((pages.length + 1) * 4)
+  table.writeUInt32LE(pages.length)
+  pages.forEach((page, i) => table.writeUInt32LE(page.length, 4 + 4 * i))
+  if (pages.reduce((size, page) => size + page.length, table.length) > limit) throw Error("Reduce the atlas pages to fit the 16 MiB artwork limit")
+  return Buffer.concat([table, ...pages])
+}
+
 export async function packPackets(project, prefix, prepared) {
   const files = packetFiles(project, prepared), { presentation: p } = project
   const { water, glow, exposure, hue } = files.material ? JSON.parse(read(files.material)) : {}
   const sprites = project.renderer === "sprites", { quads } = p
   const material = p.material ?? (sprites || quads ? [0, 0, 0, 0] : [water, glow, exposure, hue])
   if (material.some(n => !Number.isFinite(n) || !Number.isFinite(Math.fround(n)))) throw Error("Invalid stage material")
-  const atlas = files.atlas ? texture(files.atlas, false) : empty(...(quads ? [8, 8] : sprites ? [512, 256] : [1024, 512]))
+  const pages = [files.atlas].flat().map(file => {
+    const page = file ? texture(file, false) : empty(...(quads ? [8, 8] : sprites ? [512, 256] : [1024, 512]))
+    const width = page.readUInt32BE(16), height = page.readUInt32BE(20)
+    // Its copies of a half, a quarter and an eighth of the size need whole texels.
+    const valid = quads ? width % 8 === 0 && height % 8 === 0 : sprites ? width === 512 && height === 256 : p.largeAtlas
+      ? width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 : width === 1024 && height === 512
+    if (!valid) throw Error(`Invalid ${width}x${height} atlas at ${file}${quads ? ". Both sides need a multiple of 8" : ""}`)
+    if (page.length > (quads ? 12 : 4) << 20) throw Error(`Reduce ${file} to at most ${quads ? 12 : 4} MiB`)
+    return page
+  })
   const lake = files.lake ? texture(files.lake, true) : sprites ? Buffer.alloc(0) : empty(1, 1)
-  const width = atlas.readUInt32BE(16), height = atlas.readUInt32BE(20)
-  // Its copies of a half, a quarter and an eighth of the size need whole texels.
-  const valid = quads ? width % 8 === 0 && height % 8 === 0 : sprites ? width === 512 && height === 256 : p.largeAtlas
-    ? width >= 1024 && height >= 512 && width <= 2048 && height <= 2048 : width === 1024 && height === 512
-  if (!valid || atlas.length > (quads ? 12 : 4) << 20) throw Error(`Invalid ${width}x${height} atlas at ${files.atlas}${quads ? ". Both sides need a multiple of 8" : ""}`)
+  const atlas = packAtlas(pages)
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
-  const vertex = lean(files.vertex)
+  const count = quads && pages.length, vertex = lean(files.vertex, count), fragment = joined(files.fragment, count)
   const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,
-    quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), joined(files.fragment)]) : joined(files.fragment), atlas, lake]
+    quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), fragment]) : fragment, atlas, lake]
   for (const code of parts.slice(0, 2)) {
     if (!code.length || code.length > 256 << 10 || code.includes(0)) throw Error("Invalid shader size or encoding")
     new TextDecoder("utf-8", { fatal: true }).decode(code)

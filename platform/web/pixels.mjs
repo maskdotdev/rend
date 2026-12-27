@@ -82,6 +82,9 @@ function ask(name, ...values) {
 
 function call(name, ...values) {
   const status = ask(name, ...values);
+  if (@PAGES@ && status !== 1 && name === "rend_draw" && picture[2] === 3) {
+    throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.");
+  }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
 }
 

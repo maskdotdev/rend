@@ -18,6 +18,25 @@ export function fit(across, down, width, height) {
   return [(across - w) >> 1, (down - h) >> 1, w, h]
 }
 
+// @PAGES@
+/** A single PNG starts with 137. Several start with their count and the byte length of each. */
+export function atlasPages(bytes) {
+  if (bytes[0] === 137) return bytes
+  const table = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const count = bytes.length >= 4 && table.getUint32(0, true)
+  let at = 4 + count * 4
+  if (count < 2 || count > 16 || at > bytes.length) throw Error("Invalid atlas page count. Rebuild the artwork.")
+  const pages = []
+  for (let i = 0; i < count; i++) {
+    const size = table.getUint32(4 + i * 4, true)
+    if (!size || at + size > bytes.length) throw Error("Missing atlas page " + i + ". Rebuild the artwork.")
+    pages.push(bytes.subarray(at, at += size))
+  }
+  if (at !== bytes.length) throw Error("Unexpected bytes after the atlas pages. Rebuild the artwork.")
+  return pages
+}
+// @END@
+
 export function createQuads(canvas, { preserve = false } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
@@ -64,8 +83,36 @@ export function createQuads(canvas, { preserve = false } = {}) {
     return made
   }
 
-  /** Takes the game's shaders and decoded pictures. Both pictures need premultiplied colors. */
+  // @PAGES@
+  let pages, shared
+
+  // With 16 fragment units, page 15 and the background take turns on unit 1. Only a change between
+  // these two needs a new draw. The light has a program of its own and stays bound to unit 2.
+  function batch(words, from, count) {
+    const end = from + count
+    let bound
+    for (let i = from; i < end; i++) {
+      const at = FIRST + i * WORDS, kind = words[at + 7] & 255
+      const next = (words[at + 6] >>> 20 & 15) === 15 ? textures[15] : kind === 2 || kind >= 128 ? textures.back : null
+      if (!next || next === bound) continue
+      if (bound) { quads(from, i - from); from = i }
+      gl.activeTexture(gl.TEXTURE1)
+      gl.bindTexture(gl.TEXTURE_2D, next)
+      bound = next
+    }
+    quads(from, end - from)
+  }
+  // @END@
+
+  /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back }) {
+    // @PAGES@
+    const images = Array.isArray(atlas) ? atlas : [atlas]
+    if (!images.length || images.length > 16) throw Error("Supply 1 to 16 pages for the atlas.")
+    const limited = images.length === 16 && gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) === 16
+    if (limited) fragment = "#define REND_SHARED 1\n" + fragment
+    atlas = images[0]
+    // @END@
     const next = link(HEAD + vertex, HEAD + fragment, ["aPlace", "aStyle"])
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     if (program) gl.deleteProgram(program.program)
@@ -75,6 +122,14 @@ export function createQuads(canvas, { preserve = false } = {}) {
     gl.useProgram(program.program)
     if (program.uAtlas) gl.uniform1i(program.uAtlas, 0)
     if (program.uBack) gl.uniform1i(program.uBack, 1)
+    // @PAGES@
+    pages = images.length
+    shared = limited
+    for (let i = 1; i < pages; i++) {
+      textures[i] = texture(i + 2, images[i], LEVELS)
+      if (!shared || i < 15) gl.uniform1i(program["uPage" + i], i + 2)
+    }
+    // @END@
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
     gl.disable(gl.DITHER)
@@ -128,6 +183,14 @@ export function createQuads(canvas, { preserve = false } = {}) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
     if (words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    // @PAGES@
+    for (let i = FIRST + 6; i < FIRST + all * WORDS; i += WORDS) {
+      const page = words[i] >>> 20 & 15
+      if (!page) continue
+      const kind = words[i + 1] & 255
+      if (page >= pages || kind !== 1 && kind !== 6) throw Error("Invalid atlas page " + page + ". Check presentation.atlas.")
+    }
+    // @END@
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
@@ -148,6 +211,10 @@ export function createQuads(canvas, { preserve = false } = {}) {
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
+    // @PAGES@
+    if (shared) batch(words, 0, lit)
+    else
+    // @END@
     quads(0, lit)
     if (lit) {
       gl.useProgram(cover.program)
@@ -156,6 +223,10 @@ export function createQuads(canvas, { preserve = false } = {}) {
       gl.useProgram(program.program)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
+    // @PAGES@
+    if (shared) batch(words, lit, count - lit)
+    else
+    // @END@
     quads(lit, count - lit)
   }
 
@@ -179,8 +250,16 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail 
     if (bytes.length < 44 || info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
     let at = info.getUint32(4, true)
     const parts = [12, 16, 20, 24].map(size => bytes.slice(at, at += info.getUint32(size, true)))
+    // @PAGES@
+    if (at > bytes.length - 44) throw Error("Truncated artwork. Rebuild the atlas pages.")
+    const atlas = atlasPages(parts[2])
+    if (Array.isArray(atlas)) parts.splice(2, 1, ...atlas)
+    // @END@
     const text = part => new TextDecoder().decode(part), images = await Promise.all(parts.slice(2).map(picture))
     const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas: images[0], back: images[1] }
+    // @PAGES@
+    if (images.length > 2) { next.back = images.pop(); next.atlas = images }
+    // @END@
     return { abort() {}, commit() {
       shown = next
       // Without a card everything waits for `webglcontextrestored` below.
