@@ -63,6 +63,8 @@ pub trait Game {
     fn sound(w: Self) -> u32 { 0 }
     /// What happened in the last tick.
     fn events(w: Self) -> rend.Events { rend.Events {} }
+    /// The controls in reading order and announcements of the last tick, for a project with reader.
+    fn read(w: Self, mut page: rend.Reader) {}
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 
