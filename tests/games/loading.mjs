@@ -35,9 +35,53 @@ try {
     if (process.argv.includes("--browser")) {
       const engines = await loadPlaywright()
       for (const name of ["chromium", "webkit"]) await browser(engines[name], game, world)
-    } else await headless(readGame, machine, game, world)
+    } else {
+      await pacing()
+      await headless(readGame, machine, game, world)
+    }
   }
 } finally { rmSync(dir, { recursive: true, force: true }) }
+
+// Six places ask at once. The worker may open only two pictures before the card has taken one.
+async function pacing() {
+  const { createPictures } = await import("../../platform/web/pictures.mjs")
+  const places = 6, asked = [], history = new Uint32Array(100)
+  const real = { Worker: globalThis.Worker, fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document }
+  let worker
+  globalThis.Worker = class {
+    constructor() { worker = this }
+    addEventListener() {}
+    postMessage(job) { asked.push(job) }
+  }
+  Object.assign(globalThis, { window: {}, document: {}, fetch: async () => new Response(new Uint8Array(8)) })
+  try {
+    const gl = new Proxy({}, { get: (_, name) => name === "getParameter" ? () => 4096 : /^[A-Z]/.test(name) ? 0 : () => {} })
+    const pictures = createPictures({ history: 100, messages: { words: 0 },
+      pictures: { places, first: 1, kind: 4, paths: Array.from({ length: places }, (_, i) => "p" + i) } }, () => {}, () => {})
+    pictures.bind(history.buffer, 0)
+    for (let i = 0; i < places; i++) history[100 - places + i] = (0x80000000 | i + 1) >>> 0
+    pictures.attach(gl, {}, () => ({}))
+    const opened = async () => {
+      const { place, ticket } = asked.at(-1)
+      const levels = [8, 4, 2, 1].map(side => new Uint8Array(4 * side * side))
+      await worker.onmessage({ data: { place, ticket, width: 8, height: 8, levels } })
+    }
+    for (let i = 0; i < 20 && !asked.length; i++) await new Promise(done => setTimeout(done))
+    await opened()
+    await opened()
+    await new Promise(done => setTimeout(done))
+    assert.equal(asked.length, 2, "Two opened pictures wait, so the next has to stay packed")
+    pictures.upload()
+    assert.equal(asked.length, 3)
+    await opened()
+    // Giving a place up makes room as well.
+    await opened()
+    assert.equal(asked.length, 4)
+    history[100 - places + asked[3].place] = 0
+    pictures.follow()
+    assert.equal(asked.length, 5)
+  } finally { Object.assign(globalThis, real) }
+}
 
 async function headless(readGame, machine, game, world) {
   const path = join(home, "export.json"), raw = JSON.parse(readFileSync(path))

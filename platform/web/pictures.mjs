@@ -101,9 +101,10 @@ export function createPictures(project, listen, redraw) {
     decode()
   }
 
-  // Fetch in parallel. Decode one at a time so abandoned work cannot pile up.
+  // Fetch in parallel. Decode one at a time so abandoned work cannot pile up, and at most two ahead of the card.
+  // An opened picture takes 21 MB where its file took one, and a phone has to hold all that wait.
   function decode() {
-    if (decoding) return
+    if (decoding || slots.filter(slot => slot.upload).length > 1) return
     for (const slot of slots) {
       if (!slot.pending) continue
       const { place, ticket, file, bytes } = slot
@@ -128,6 +129,7 @@ export function createPictures(project, listen, redraw) {
     if (slot.upload?.page) gl.deleteTexture(slot.upload.page)
     slot.pending = false
     slot.upload = slot.retry = slot.controller = slot.bytes = null
+    decode()
   }
 
   function failed(slot, error) {
@@ -276,6 +278,7 @@ export function createPictures(project, listen, redraw) {
         if (slot.page) gl.deleteTexture(slot.page)
         slot.page = job.page
         slot.upload = slot.controller = null
+        decode()
         redraw()
       }
     },
