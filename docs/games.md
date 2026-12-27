@@ -161,9 +161,12 @@ Windows code can be built on any computer. The linker's libraries come from the 
 ./rend pace quiver                               # Chrome on this computer, with its graphics card
 ./rend pace swarm --on mac                       # the Mac player, over the whole screen for the time it takes
 ./rend pace swarm --on page --host 100.64.0.7    # any phone that opens the address it prints
+./rend pace foxfire --replay run.fox             # the same run on every device and after every change
 ```
 
 The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment.
+
+**To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
 
 A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
 

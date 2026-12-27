@@ -918,7 +918,7 @@ async function start() {
   if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
+  if (@PACE@) stopwatch = createPace(canvas, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
