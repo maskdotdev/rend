@@ -44,16 +44,18 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
   // a different set of pages needs more room.
   const files = new Uint32Array(count)
   let sprites
-  function prepare(list) {
+  async function load(list) {
     let changed = !sprites
     for (let i = first; i < count; i++) {
       const file = list[18 + i]
       if (files[i] === file) continue
-      pages[i] = file ? pictures.load(file) : null
+      pages[i] = file ? await pictures.load(file) : null
       files[i] = file
       changed = true
     }
-    if (!changed) return
+    if (changed) prepare()
+  }
+  function prepare() {
     const table = count > 1 ? 1 + 2 * count : 0
     let words = table
     for (const page of pages) {
@@ -77,26 +79,30 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
       at += size * 4
     }
   }
-  if (!pictures) prepare()
-  return {
-    draw(list, width, height) {
-      if (pictures) prepare(list)
-      // The stage as large as it fits, in whole pixels and in the middle.
-      const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
-      const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
-      const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
-      const words = reuse("list", list.length), stage = reuse("stage", w * h)
-      const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
-      new Uint32Array(renderer.memory.buffer, ...words).set(list)
-      if (renderer.rq_draw(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
-        throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
-      }
-      const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
-      if (w === width && h === height) return drawn
-      const picture = new Uint8Array(width * height * 4), left = width - w >> 1, top = height - h >> 1
-      for (let i = 3; i < picture.length; i += 4) picture[i] = 255
-      for (let y = 0; y < h; y++) picture.set(drawn.subarray(y * w * 4, (y + 1) * w * 4), ((top + y) * width + left) * 4)
-      return picture
-    },
+  function draw(list, width, height) {
+    // The stage as large as it fits, in whole pixels and in the middle.
+    const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
+    const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
+    const h = flat ? height : Math.floor(width * stageHeight / stageWidth)
+    const words = reuse("list", list.length), stage = reuse("stage", w * h)
+    const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
+    new Uint32Array(renderer.memory.buffer, ...words).set(list)
+    if (renderer.rq_draw(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
+      throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
+    }
+    const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
+    if (w === width && h === height) return drawn
+    const picture = new Uint8Array(width * height * 4), left = width - w >> 1, top = height - h >> 1
+    for (let i = 3; i < picture.length; i += 4) picture[i] = 255
+    for (let y = 0; y < h; y++) picture.set(drawn.subarray(y * w * 4, (y + 1) * w * 4), ((top + y) * width + left) * 4)
+    return picture
   }
+  if (!pictures) {
+    prepare()
+    return { draw }
+  }
+  return { async draw(list, width, height) {
+    await load(list)
+    return draw(list, width, height)
+  } }
 }

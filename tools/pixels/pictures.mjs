@@ -33,9 +33,9 @@ export async function pictures(project, use) {
     await page.route("**/*", async route => {
       const url = route.request().url()
       if (url === "http://renderer.local/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" })
-      const id = url.match(/^http:\/\/renderer\.local\/(\d+)\.png$/)?.[1]
+      const id = url.match(/^http:\/\/renderer\.local\/picture\/(\d+)$/)?.[1]
       const file = project.pictures?.files[id - 1]
-      if (file) return route.fulfill({ contentType: "image/png", body: readFileSync(join(root, file)) })
+      if (file) return route.fulfill({ contentType: file.endsWith(".webp") ? "image/webp" : "image/png", body: readFileSync(join(root, file)) })
       const module = ["renderer", "packet-presenter", "quads"].find(name => url === `http://renderer.local/${name}.mjs`)
       if (!module) return route.abort()
       await route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web", module + ".mjs")) })
@@ -45,7 +45,7 @@ export async function pictures(project, use) {
       const canvas = document.querySelector("canvas")
       canvas.width = width
       canvas.height = height
-      // An isolated draw may come from anywhere in a run. Decode the named PNGs directly,
+      // An isolated draw may come from anywhere in a run. Decode the named files directly,
       // independently of the streaming player's worker and uploads.
       const pages = []
       const pictures = places && { attach(gl, program, texture) {
@@ -55,7 +55,7 @@ export async function pictures(project, use) {
           pages.push(async list => {
             const id = list[18 + i]
             if (!id) return
-            const bitmap = await createImageBitmap(await (await fetch("/" + id + ".png")).blob(),
+            const bitmap = await createImageBitmap(await (await fetch("/picture/" + id)).blob(),
               { colorSpaceConversion: "none", premultiplyAlpha: "premultiply" })
             const page = texture(unit, bitmap, 3)
             bitmap.close()

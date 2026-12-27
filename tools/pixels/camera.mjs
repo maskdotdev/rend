@@ -46,7 +46,7 @@ export function quadCamera(project) {
     const pictures = project.pictures && { places: project.pictures.places, load(id) {
       const file = project.pictures.files[id - 1]
       if (!file) throw Error("Unknown picture " + id + ". Check pictures.files.")
-      return decodePng(readFileSync(join(root, file)), file)
+      return decode(readFileSync(join(root, file)), file)
     } }
     const painter = await quadPainter({ atlas: pages, pictures, back: await decode(back, project.presentation.background ?? "The background") })
     return (list, width, height) => painter.draw(list, width, height)
@@ -88,5 +88,7 @@ export async function develop(project, frames) {
       }) }
     } catch (cause) { throw Error(`${error.message}. Chromium could not draw it either. ${cause.message}`, { cause }) }
   }
-  return { pictures: frames.map(frame => Buffer.from(draw(wordsOf(frame)))) }
+  const pictures = []
+  for (const frame of frames) pictures.push(Buffer.from(await draw(wordsOf(frame))))
+  return { pictures }
 }

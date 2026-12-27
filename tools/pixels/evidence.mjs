@@ -73,7 +73,7 @@ function checkRecording(project, original, folder) {
 async function redrawn(project, use) {
   if (!project.presentation?.quads) return pictures(project, use)
   const draw = await quadCamera(project)
-  return use(async frame => Buffer.from(draw(new Uint32Array(Uint8Array.from(commands(frame)).buffer), project.width, project.height)))
+  return use(async frame => Buffer.from(await draw(new Uint32Array(Uint8Array.from(commands(frame)).buffer), project.width, project.height)))
 }
 
 /** Replays `file` in a developer build and checks every surface it kept. `expected` is what it should record. */
