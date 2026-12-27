@@ -16,7 +16,7 @@ import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), read = file => readFileSync(join(root, file))
-export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, ADD = 1, FINE = 2, MIRROR = 4
+export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, GLYPH = 6, ADD = 1, FINE = 2, MIRROR = 4
 
 /** One quad in stage pixels around its middle, as the 8 words that docs/drawing.md describes. */
 export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, from = [0, 0], part = [0, 0] }) {
@@ -32,7 +32,7 @@ export function list({ width, height, clock = 0, dusk = 0, lit = 0 }, quads, lig
 }
 
 /** An atlas of 64 x 64: a plain white tile of 16 at (8, 8) with empty texels around it, colored noise of 24 at (32, 8) whose
- *  outer texels are empty, and four texels of plain colors at (8, 40). */
+ *  outer texels are empty, four texels of plain colors at (8, 40), and a letter O of 20 at (36, 38) as distances. */
 export function paint() {
   const data = new Uint8Array(64 * 64 * 4), set = (x, y, ...rgba) => data.set(rgba, 4 * (64 * y + x))
   for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) set(8 + x, 8 + y, 255, 255, 255, 255)
@@ -40,11 +40,15 @@ export function paint() {
   const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 24
   for (let y = 1; y < 23; y++) for (let x = 1; x < 23; x++) set(32 + x, 8 + y, next(), next(), next(), next() > 60 ? 255 : next())
   for (const [i, color] of [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 128]].entries()) set(8 + i % 2, 40 + (i >> 1), ...color)
+  for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
+    const inside = 2.5 - Math.abs(Math.hypot(x - 9.5, (y - 9.5) * 0.85) - 5) // the stroke is 5 texels wide
+    set(36 + x, 38 + y, 255, 255, 255, Math.round(255 * Math.min(Math.max(0.5 + inside / 8, 0), 1)) * (x % 19 && y % 19 ? 1 : 0))
+  }
   const back = { width: 8, height: 4, data: new Uint8Array(8 * 4 * 4) }
   for (let i = 0; i < 32; i++) back.data.set([next(), next(), next(), 255], 4 * i)
   return { atlas: { width: 64, height: 64, data }, back }
 }
-const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }
+const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }, LETTER = { from: [36, 38], part: [20, 20] }
 
 /** Every kind and flag at places, sizes and turns that a generator picks. */
 export function crowd(size, count, seed) {
@@ -53,11 +57,11 @@ export function crowd(size, count, seed) {
   const some = (...list) => list[Math.floor(next() * list.length)], color = () => (next() * 2 ** 32 >>> 0) | (next() < 0.5 ? 255 : 0)
   const quads = [quad({ kind: BACKDROP, x: width / 2, y: height / 2, w: width, h: height })]
   while (quads.length < count) {
-    const kind = some(SOLID, SPRITE, SPRITE, SPRITE, GLOW, RING, ELLIPSE), big = next() < 0.1 ? 150 : 24
+    const kind = some(SOLID, SPRITE, SPRITE, SPRITE, GLOW, RING, ELLIPSE, GLYPH), big = next() < 0.1 ? 150 : 24
     quads.push(quad({ kind, flags: (next() < 0.2 ? ADD : 0) | (kind < 2 && next() < 0.6 ? FINE : 0) | (kind === SPRITE && next() < 0.3 ? MIRROR : 0),
       x: next() * (width + 20) - 10, y: next() * (height + 20) - 10, w: 0.2 + next() * big, h: 0.2 + next() * big, turn: next() < 0.6 ? next() * 65536 : 0,
-      color: color() >>> 0, effect: kind === RING || next() < 0.2 ? Math.floor(next() * 1001) : 0, extra: kind === SPRITE && next() < 0.15 ? Math.floor(next() * 1001) : 0,
-      ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : {}) }))
+      color: color() >>> 0, effect: kind === GLYPH ? Math.floor(200 + next() * 700) : kind === RING || next() < 0.2 ? Math.floor(next() * 1001) : 0, extra: (kind === SPRITE || kind === GLYPH) && next() < 0.15 ? Math.floor(next() * 1001) : 0,
+      ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : kind === GLYPH ? LETTER : {}) }))
   }
   const lights = Array.from({ length: 12 }, () => { const w = 20 + next() * 200; return quad({ kind: GLOW, flags: ADD, x: next() * width, y: next() * height, w, h: w, color: color() >>> 0 }) })
   return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
@@ -89,7 +93,8 @@ try {
 } catch (error) { await say("failed", error?.message + "\\n" + error?.stack) }
 </script>`
 
-// SwiftShader, which Chromium takes without a graphics card, rounds blends unlike any card. Mesa rounds like them.
+// Mesa, on whatever it finds, in place of the SwiftShader that Chromium brings along. LIBGL_ALWAYS_SOFTWARE=1 keeps it off
+// the graphics card, which makes it another renderer than an installed browser has.
 const mesa = process.platform === "linux" ? ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist"] : []
 
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */

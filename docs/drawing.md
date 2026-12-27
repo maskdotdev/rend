@@ -246,7 +246,7 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 Graphics cards differ in rounding and in the last bits of filtering, so no two pictures are equal in every bit. The world and the list are. [The comparison](../tests/pixels/quads.mjs) allows a renderer the following against the CPU reference, measured on every pixel and channel.
 
 - At most 1 in 1,000 pixels is off by more than 8 of 255.
-- The mean difference is at most 0.25 of 255.
+- The mean difference is at most 1 of 255.
 - In no square of 8 x 8 pixels is the mean difference over 3.
 
-The first limit is for the edges of turned quads. The last one finds a single thing that is missing or in the wrong place, which would drown in the others. Mesa and an NVIDIA card were 0.000 apart on average and at most 0.1 in any square (measured). Chromium's own software renderer, SwiftShader, rounds blends to another side and is off by about 0.5 in a crowd. That is no fault of a list, so compare on a real card or on Mesa. The tests plant faults and expect each to break a limit.
+The first limit is for the edges of turned quads. The second is for blending. Every renderer may round each blend its own way, and in a crowd of a dozen layers that adds up. An NVIDIA card and Mesa's software renderer were 0.45 to 0.7 apart on average, 0.06% of the pixels by more than 8 and the worst square by 2.4 (measured on crowds of quads and on the flock). The last limit finds a single thing that is missing or in the wrong place, which would drown in the others. The tests plant faults and expect each to break a limit, down to one bird among a hundred thousand that faces the wrong way.

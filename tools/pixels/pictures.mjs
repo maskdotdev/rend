@@ -64,7 +64,7 @@ export async function pictures(project, use) {
 
 /** How far two RGBA pictures of quads are apart, over every pixel and color: the mean, the share of pixels that are off by
  *  more than 8, the worst value and the mean of the worst square of 8 x 8 pixels. `same` holds the limits of
- *  docs/drawing.md. Two honest graphics cards stay far below them. One missing thing shows only in its own square. */
+ *  docs/drawing.md. Two honest renderers stay below them. One missing thing shows only in its own square. */
 export function difference(expected, shown, width) {
   if (shown.length !== expected.length) throw Error("The pictures have different sizes")
   const SIDE = 8, pixels = shown.length / 4, across = Math.ceil(width / SIDE), squares = new Float64Array(across * Math.ceil(pixels / width / SIDE))
@@ -79,7 +79,7 @@ export function difference(expected, shown, width) {
     squares[Math.floor((i - x) / width / SIDE) * across + Math.floor(x / SIDE)] += red + green + blue
   }
   const mean = sum / (3 * pixels), square = squares.reduce((a, b) => Math.max(a, b), 0) / (3 * SIDE * SIDE)
-  return { mean, worst, off: off / pixels, square, same: mean <= 0.25 && off <= pixels / 1000 && square <= 3 }
+  return { mean, worst, off: off / pixels, square, same: mean <= 1 && off <= pixels / 1000 && square <= 3 }
 }
 
 // Compare commands exactly. GPU texture sampling and shader arithmetic may differ by
