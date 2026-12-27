@@ -1,7 +1,7 @@
 namespace swarm
 
 // A hundred thousand birds that follow a lead. Each one has its own place and speed in the world and its own quad
-// in the picture. Places are in 64ths of a pixel, and so are speeds per tick.
+// in the picture. The lead is in 64ths of a pixel. Birds count 16ths from the middle of the stage, and 64ths for speed.
 
 const BIRDS: u64 = 100000
 const UNIT: i32 = 64
@@ -12,9 +12,11 @@ const RIGHT: u32 = 2
 const UP: u32 = 4
 const DOWN: u32 = 8
 const LONG: u32 = 3600
+const EDGE_X: i32 = 475 * 16 // from the middle, in the units of a bird
+const EDGE_Y: i32 = 265 * 16
 const REACH: i32 = 70 * 64 // how near the lead must come to a ring
 
-/// `x` and `y`, then the speeds, each as two signed halves of a word.
+/// x and y, then the speeds, each as two signed halves of a word.
 @derive(Copy, Eq) @repr(C)
 pub struct Bird { place: u32 = 0, speed: u32 = 0 }
 
@@ -57,9 +59,8 @@ impl rend.play.Game for World {
         w.hang()
         for i in 0..BIRDS {
             let roll = rend.roll(seed ^ 0xb12d, i.to_u32())
-            // Halves of a pixel's 64ths fit a signed half word, because the stage is 61,440 wide.
-            let x = (roll & 0xffff).to_i32() * 960 / 2048 - 15360
-            let y = (roll >> 16).to_i32() * 540 / 2048 - 8640
+            let x = (roll & 0xffff).to_i32() * EDGE_X / 32768 - EDGE_X
+            let y = (roll >> 16).to_i32() * EDGE_Y / 32768 - EDGE_Y
             w.birds[i] = Bird { place: both(x, y), speed: both((roll >> 3 & 127).to_i32() - 64, (roll >> 11 & 127).to_i32() - 64) }
         }
     }
@@ -78,8 +79,8 @@ impl rend.play.Game for World {
             w.hang()
         }
         // Everyone is pulled to the lead and pushed around it. Each bird has its own idea of how much.
-        let lead_x = (w.x - WIDTH / 2) / 4
-        let lead_y = (w.y - HEIGHT / 2) / 4
+        let lead_x = (w.x - WIDTH / 2) / 7
+        let lead_y = (w.y - HEIGHT / 2) / 7
         let sway = rend.sin(w.tick * 251)
         for i in 0..BIRDS {
             let b = w.birds[i]
@@ -93,7 +94,12 @@ impl rend.play.Game for World {
             let pull = 9 + (own & 3).to_i32()
             vx += ((dx - dy / 2) >> pull) - (vx >> 5)
             vy += ((dy + dx / 2) >> pull) - (vy >> 5)
-            w.birds[i] = Bird { place: both(std.num.clamp(x + (vx >> 2), -30000, 30000), std.num.clamp(y + (vy >> 2), -30000, 30000)), speed: both(vx, vy) }
+            // The edge of the stage turns a bird around, so everyone stays in the picture.
+            let next_x = std.num.clamp(x + (vx >> 2), -EDGE_X, EDGE_X)
+            let next_y = std.num.clamp(y + (vy >> 2), -EDGE_Y, EDGE_Y)
+            if next_x == EDGE_X || next_x == -EDGE_X { vx = 0 - vx }
+            if next_y == EDGE_Y || next_y == -EDGE_Y { vy = 0 - vy }
+            w.birds[i] = Bird { place: both(next_x, next_y), speed: both(vx, vy) }
         }
         if w.tick == LONG { w.outcome = if w.rings >= 10 { 1 } else { 2 } }
     }

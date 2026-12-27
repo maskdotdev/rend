@@ -1,7 +1,7 @@
 // The allowlist is shared by every target. Source trees, playtest fixtures and private
 // preview files never enter the packaging directory.
 import { createHash } from "node:crypto"
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -13,7 +13,8 @@ export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
 
 export function readProject(name) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error("Use the name of a game under examples/")
-  const home = join("examples", name)
+  // A game made for a measurement is found by its name too, but no list of games has it.
+  const home = join(existsSync(join(root, "benchmarks", name, "export.json")) ? "benchmarks" : "examples", name)
   const config = join(home, "export.json")
   let project
   try {
@@ -25,7 +26,7 @@ export function readProject(name) {
   const { title, id, renderer, controls } = project
   const legacy = typeof controls === "string"
   const fields = ["title", "id", "renderer", "controls"]
-  const choices = `${config} needs a renderer (sprites, stage or pixels) and controls (button or pair)`
+  const choices = `${config} needs a renderer (quads, pixels, sprites or stage) and controls (button or pair)`
   if (legacy && !["sprites", "stage"].includes(renderer)) throw Error(choices)
   for (const key of Object.keys(project)) {
     if (legacy && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)

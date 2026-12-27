@@ -143,7 +143,7 @@ export async function playWeb(project, engine, signal, play) {
         }
         window.redraw()
         const canvas = document.getElementById("game")
-        const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height)
+        const data = window.rendTest.pixels?.() ?? canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data
         return { world: pack(window.rendTest.snapshot()), pixels: pack(data), packets: window.rendTest.packets && pack(window.rendTest.packets()) }
       })
       const { buffer, byteOffset, byteLength } = world.s

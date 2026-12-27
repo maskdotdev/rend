@@ -129,11 +129,12 @@ int course(FILE *to, const char *module, const char *path, const char *art_path,
                     const double start = now();
                     // A new blend for every frame, as on a screen that refreshes at its own pace.
                     if (!CALL(VM_DRAW, WORLD(run), PART(history), WORLD(before), PART(sprites), PART(wall),
-                              tick / every * 37 % (WHOLE + 1), PART(frame), PART(output)))
+                              tick / every * 37 % (WHOLE + 1), frame.at, COURSE_LIST ? 1 : frame.words, PART(output)))
                         return stopped(error[0] ? error : "rend_draw refused a frame");
                     drawing += now() - start;
                     frames++;
-                    pictures = picture_digest(pictures, vm_view(game, frame), COURSE_FRAME);
+                    const uint32_t *shown = vm_view(game, frame); // behind a list lies what earlier ones left
+                    pictures = picture_digest(pictures, shown, COURSE_LIST ? 40 + 8 * (size_t)(shown[32] + shown[33]) : COURSE_FRAME);
                 }
                 if (tick % report == 0 || tick == total) {
                     fprintf(out, "%s[%u,\"%08x\",\"%08x\",\"%08x\"]", tick <= report ? "" : ",", tick, worlds, pictures, screens);

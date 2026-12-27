@@ -1,0 +1,59 @@
+// The stopwatch in the pages of ./rend pace. The game plays itself, and after a warm-up this measures every picture for
+// a while: when the display asked for it and how long the page worked on its ticks, on drawing and on showing it. The
+// answer goes to the computer that served the page. No other page contains this.
+const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
+
+export function createPace(canvas) {
+  const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
+  let first = -1, last = 0, from = 0, hidden = false, done = false
+  document.getElementById("app").append(note)
+  note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
+  note.textContent = "Measuring. Please keep this page open."
+  addEventListener("visibilitychange", () => { hidden = true })
+
+  // Some browsers say how long the graphics card itself worked.
+  const gl = canvas.getContext("webgl2"), timer = gl?.getExtension("EXT_disjoint_timer_query_webgl2"), waiting = [], card = []
+  let query
+  function read() {
+    while (waiting.length && gl.getQueryParameter(waiting[0], gl.QUERY_RESULT_AVAILABLE)) {
+      const found = waiting.shift()
+      if (!gl.getParameter(timer.GPU_DISJOINT_EXT)) card.push(gl.getQueryParameter(found, gl.QUERY_RESULT) / 1e6)
+      gl.deleteQuery(found)
+    }
+  }
+
+  async function finish() {
+    done = true
+    const name = gl?.getExtension("WEBGL_debug_renderer_info")
+    const result = { rows, card, hidden, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
+      gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
+    try {
+      const reply = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
+      note.textContent = await reply.text()
+    } catch { note.textContent = "Done, but the computer did not take the answer." }
+  }
+
+  return {
+    /** The display asks for a picture. `now` is its time for that. `quads` belongs to the picture before. */
+    picture(now, quads) {
+      if (done) return
+      if (query) { gl.endQuery(timer.TIME_ELAPSED_EXT); gl.deleteQuery(query); query = undefined } // nothing was shown
+      if (timer) read()
+      if (first < 0) first = now
+      else if (last - first >= WARM) rows.push([now - last, ...names.map(name => spent[name]), quads].map(n => Math.round(n * 1000) / 1000))
+      if (now - first >= WARM + LONG) return void finish()
+      last = now
+      for (const name of names) spent[name] = 0
+      from = performance.now()
+      // It has to end with this picture's last command, or it would count the wait for the next one.
+      if (timer && last - first >= WARM && waiting.length < 4) gl.beginQuery(timer.TIME_ELAPSED_EXT, query = gl.createQuery())
+    },
+    /** The page finished one step of its work. */
+    mark(name) {
+      const now = performance.now()
+      spent[name] += now - from
+      from = now
+      if (name === "show" && query) { gl.endQuery(timer.TIME_ELAPSED_EXT); waiting.push(query); query = undefined }
+    },
+  }
+}

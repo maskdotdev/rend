@@ -64,7 +64,8 @@ pub struct Quad { x: i32 = 0, y: i32 = 0, size: u32 = 0, from: u32 = 0, part: u3
 /// Collects one picture. A picture with a malformed quad or one too many is refused whole, so it cannot reach the
 /// screen half drawn. The host owns the memory, so pass it on by mutable borrow. Canvas deliberately has no Copy.
 ///
-/// Hosts read the first 40 words. The list starts right after them, and lights fill it from its end.
+/// Hosts read the first 40 words. The list starts right after them. While a game draws, lights fill it from its end.
+/// `finish` then moves them behind the last quad, so a host finds one block without a gap.
 @repr(C)
 pub struct Canvas {
     priv schema: u32 = LIST_SCHEMA, priv clock: u32 = 0, priv refused: u32 = 0,
@@ -101,8 +102,13 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.stage()
 }
 
-/// Whether the picture is complete and shows anything.
-pub fn Canvas.done(c: Canvas) -> bool { c.refused == 0 && c.count > 0 }
+/// Ends the picture, once. Returns whether it is complete and shows anything.
+pub fn Canvas.finish(mut c: Canvas) -> bool {
+    let from = c.quads.len() - c.lights.to_u64()
+    let to = c.count.to_u64()
+    if from != to { for i in 0..c.lights.to_u64() { c.quads[to + i] = c.quads[from + i] } }
+    c.refused == 0 && c.count > 0
+}
 
 /// How many quads the picture has so far.
 pub fn Canvas.drawn(c: Canvas) -> u32 { c.count }

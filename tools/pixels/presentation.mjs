@@ -9,6 +9,8 @@ const plain = ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"]
 export const renderers = ["pixels", "quads", "sprites", "stage"]
 // The list of rend.Canvas, a header and then the quads. A game that draws a crowd asks for more of them.
 export const listWords = quads => 40 + 8 * quads
+/** How many words of a drawn frame count, whether it holds a list or packets. */
+export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) : 12 * frame[32])
 const usualQuads = 1024, mostQuads = 1 << 20
 
 /** A path in export.json starts at the game's folder, or with @ at the repository. Returns it from the repository. */

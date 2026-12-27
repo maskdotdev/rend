@@ -1,7 +1,7 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
-const SCHEMA = 5, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, CAPACITY = 38
+const SCHEMA = 5, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
 const LEVELS = 3 // smaller copies of the atlas
@@ -123,19 +123,17 @@ export function createQuads(canvas, { preserve = false } = {}) {
   /** Draws one list. `words` may be a view of the game's own memory. It is read before this returns. */
   function draw(words) {
     if (gl.isContextLost()) return
-    const count = words[COUNT], lights = words[LIGHTS], capacity = words[CAPACITY], width = words[WIDTH], height = words[HEIGHT]
-    if (words[0] !== SCHEMA || !count || count + lights > capacity || FIRST + capacity * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
+    if (words[0] !== SCHEMA || !count || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
     gl.bindBuffer(gl.ARRAY_BUFFER, list.buffer)
-    const room = count + lights
-    if (list.room < room) {
-      list.room = Math.min(capacity, Math.max(256, room + (room >> 1)))
+    if (list.room < all) {
+      list.room = Math.max(256, all + (all >> 1)) // a crowd that grows does not ask for more memory every time
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, count * WORDS)
-    if (lights) gl.bufferSubData(gl.ARRAY_BUFFER, count * BYTES, words, FIRST + (capacity - lights) * WORDS, lights * WORDS)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
 
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)

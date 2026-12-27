@@ -51,7 +51,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ..
 
 // Memory
 
-let context, game, presenter, overlay, ear, witness;
+let context, game, presenter, overlay, ear, witness, stopwatch;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -401,16 +401,19 @@ function step(delay, input) {
   ticks++;
   if (flags & RELEASE) release();
   if (flags & DIRTY) dirty = true;
+  if (@PACE@) stopwatch.mark("tick");
 }
 
 function draw(alpha) {
   call("rend_draw", runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, artAt, artWords, wallAt, WALL,
     alpha, pixelsAt, @QUADS@ ? 1 : @FRAME@, outAt, OUTPUTS);
+  if (@PACE@) stopwatch.mark("draw");
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@QUADS@) presenter.draw(picture);
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
+  if (@PACE@) stopwatch.mark("show");
   shownAlpha = alpha;
   dirty = false;
   frames++;
@@ -434,6 +437,7 @@ const frame = guard((now) => {
     return;
   }
   const begun = performance.now();
+  if (@PACE@) stopwatch.picture(now, @QUADS@ ? picture[32] : 0);
   const elapsed = last < 0 ? 0 : Math.max(now - last, 0);
   last = now;
   // A one-off decode counts towards simulation time. Leave it out of the
@@ -651,6 +655,7 @@ async function start() {
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
+  if (@PACE@) stopwatch = createPace(canvas);
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -674,7 +679,8 @@ async function start() {
     // A valid project name can also be a browser property, such as history.
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
-      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + picture[32] * (@QUADS@ ? 8 : 12)) } : {}),
+      ...(@QUADS@ ? { pixels: () => presenter.read() } : {}),
+      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) : 12 * picture[32])) } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),

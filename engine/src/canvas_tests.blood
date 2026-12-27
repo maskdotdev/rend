@@ -190,11 +190,11 @@ test "the header holds what a host needs before it draws" {
     // The list starts at word 40, and a quad has eight words.
     assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + 1024 * 32
     let c = staged()
-    assert !c.done()
+    assert !c.finish()
     c.solid(DOT, 0xffffffff)
-    assert c.done() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180 && c.capacity == 1024
+    assert c.finish() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180 && c.capacity == 1024
     c.begin(100, 50, 8)
-    assert !c.done() && c.clock == 8 && c.width == 100
+    assert !c.finish() && c.clock == 8 && c.width == 100
 }
 
 test "a thing in the middle of the view is in the middle of the stage" {
@@ -281,11 +281,11 @@ test "a camera that shows nothing useful refuses the picture" {
         let c = staged()
         c.solid(DOT, 0xff)
         c.look(by)
-        assert !c.done()
+        assert !c.finish()
     }
 }
 
-test "dusk covers what is drawn before it and lights fill the list from its end" {
+test "dusk covers what is drawn before it and lights follow the quads" {
     let c = staged()
     c.solid(DOT, 0xff)
     c.light(10, 20, 30, 0xffcc88ff)
@@ -293,8 +293,10 @@ test "dusk covers what is drawn before it and lights fill the list from its end"
     c.light(40, 20, 30, 0xffcc88ff)
     c.solid(DOT, 0xff)
     assert c.count == 2 && c.lit == 1 && c.dusk == 0x203040ff && c.lights == 2
-    assert c.quads[1023] == Quad { x: 2560, y: 5120, size: 480 | 480 << 16, color: 0xffcc88ff, kind: GLOW | ADD }
-    assert c.quads[1022].x == 10240
+    // A host finds the lights right behind the quads.
+    assert c.finish()
+    assert c.quads[2].x == 10240
+    assert c.quads[3] == Quad { x: 2560, y: 5120, size: 480 | 480 << 16, color: 0xffcc88ff, kind: GLOW | ADD }
     let out = blank(PACKET_WORDS * 2)
     assert c.write(mut out) == 0
 }
@@ -303,13 +305,13 @@ test "quads and lights share the room and one too many refuses the picture" {
     let c = staged()
     for _ in 0..1000 { c.solid(DOT, 0xff) }
     for _ in 0..24 { c.light(10, 10, 10, 0xff) }
-    assert c.done()
+    assert c.finish()
     let more = staged()
     for _ in 0..1000 { more.solid(DOT, 0xff) }
     for _ in 0..25 { more.light(10, 10, 10, 0xff) }
-    assert !more.done() && more.refused == TOO_MANY
+    assert !more.finish() && more.refused == TOO_MANY
     c.solid(DOT, 0xff)
-    assert !c.done()
+    assert !c.finish()
 }
 
 test "a list with more than packets can say is not written" {

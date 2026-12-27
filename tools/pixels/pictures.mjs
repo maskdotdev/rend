@@ -6,10 +6,11 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
 import { artwork, root } from "./build.mjs"
+import { usedWords } from "./presentation.mjs"
 
 export function commands(frame) {
-  const count = frame.readUInt32LE(32 * 4), end = (40 + count * 12) * 4
-  if (!count || end > frame.length) throw Error("Invalid draw packet count")
+  const head = Uint32Array.from({ length: 40 }, (_, i) => frame.readUInt32LE(4 * i)), end = 4 * usedWords(head)
+  if (!head[32] || end > frame.length) throw Error("Invalid draw packet count")
   return frame.subarray(0, end)
 }
 
@@ -32,28 +33,27 @@ export async function pictures(project, use) {
     await page.route("**/*", async route => {
       const url = route.request().url()
       if (url === "http://renderer.local/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" })
-      const module = ["renderer", "packet-presenter"].find(name => url === `http://renderer.local/${name}.mjs`)
+      const module = ["renderer", "packet-presenter", "quads"].find(name => url === `http://renderer.local/${name}.mjs`)
       if (!module) return route.abort()
       await route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web", module + ".mjs")) })
     })
     await page.goto("http://renderer.local/")
-    await page.evaluate(async ({ width, height, sprites, large, assets }) => {
-      const { packetPresenter } = await import("/packet-presenter.mjs")
-      const renderer = packetPresenter(width, height, sprites, large)
+    await page.evaluate(async ({ width, height, quads, sprites, large, assets }) => {
       const canvas = document.querySelector("canvas")
       canvas.width = width
       canvas.height = height
-      const ctx = canvas.getContext("2d", { alpha: false, willReadFrequently: true })
+      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas) : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
+      const ctx = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
       const bytes = block => Uint8Array.from(atob(block), c => c.charCodeAt(0))
       ;(await renderer.prepare(bytes(assets))).commit()
       window.present = block => {
         renderer.draw(new Uint32Array(bytes(block).buffer), ctx)
-        const data = ctx.getImageData(0, 0, width, height).data
+        const data = quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
       }
-    }, { width: project.width, height: project.height, sprites: project.renderer === "sprites",
+    }, { width: project.width, height: project.height, quads: !!project.presentation.quads, sprites: project.renderer === "sprites",
       large: !!project.presentation.largeAtlas, assets: data.toString("base64") })
     return await use(async frame => Buffer.from(await page.evaluate(data => window.present(data),
       commands(frame).toString("base64")), "base64"))

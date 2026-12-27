@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
+import { usedWords } from "./presentation.mjs"
 import { packageKey } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
@@ -204,11 +205,12 @@ function playModule(project, bytes, art, seeds) {
       for (const part of [r, h]) for (const word of view(part)) hash = fold(hash, word)
       hash = fold(hash, game.rend_profile(r[0], span))
       if (seed === 1) {
-        must("draw", session, a, wall, 256, pixels, o)
+        must("draw", session, a, wall, 256, pixels[0], project.frameSpan ?? pixels[1], o)
         const frame = view(pixels)
         if (project.presentation) {
-          need(frame[32] > 0 && 40 + frame[32] * 12 <= frame.length, "Invalid packet count")
-          for (const word of frame.subarray(0, 40 + frame[32] * 12)) hash = fold(hash, word)
+          const used = usedWords(frame)
+          need(frame[32] > 0 && used <= frame.length, "Invalid packet count")
+          for (const word of frame.subarray(0, used)) hash = fold(hash, word)
         } else {
           for (const pixel of frame) hash = fold(hash, (pixel & 255) << 16 | pixel & 0xff00 | pixel >>> 16 & 255)
         }
@@ -235,10 +237,11 @@ static u32 fold(u32 hash, u32 word) { return (hash ^ word) * 16777619u; }
 #define P(part) part.at, part.size
 #define WORLD(part) part.at, span
 __attribute__((constructor)) static void play(int argc, char **argv) {
-    if (argc != 14) fail("arguments");
+    if (argc != 15) fail("arguments");
     const u32 packets = (u32)strtoul(argv[11], NULL, 10);
     const size_t span = strtoul(argv[12], NULL, 10); // elements in a world
     const u32 source = (u32)strtoul(argv[13], NULL, 10);
+    const size_t list = strtoul(argv[14], NULL, 10); // elements in a frame that holds a list, or 0
     u32 n[8];
     for (int i = 0; i < 8; i++) n[i] = (u32)strtoul(argv[i + 2], NULL, 10);
     const u32 words = n[0] ? n[0] : ((u32 (*)(void))find("rend_size"))() / 4, history = n[1], width = n[2], height = n[3], backdrop = n[4], valid = n[5], policies = n[6], seeds = n[7];
@@ -279,11 +282,11 @@ __attribute__((constructor)) static void play(int argc, char **argv) {
             for (size_t i = 0; i < h.size; i++) hash = fold(hash, h.at[i]);
             hash = fold(hash, rend_profile(WORLD(r)));
             if (seed == 1) {
-                if (rend_draw(WORLD(r), P(h), WORLD(p), P(a), P(wall), 256, P(pixels), P(o)) != 1) fail("rend_draw refused a state");
+                if (rend_draw(WORLD(r), P(h), WORLD(p), P(a), P(wall), 256, pixels.at, list ? list : pixels.size, P(o)) != 1) fail("rend_draw refused a state");
                 if (packets) {
-                    size_t count = pixels.at[32];
-                    if (!count || 40 + count * 12 > packets) fail("invalid packet count");
-                    for (size_t i = 0; i < 40 + count * 12; i++) hash = fold(hash, pixels.at[i]);
+                    const size_t used = 40 + (list ? 8 * (size_t)(pixels.at[32] + pixels.at[33]) : 12 * (size_t)pixels.at[32]);
+                    if (!pixels.at[32] || used > packets) fail("invalid packet count");
+                    for (size_t i = 0; i < used; i++) hash = fold(hash, pixels.at[i]);
                 } else {
                     for (size_t i = 0; i < area; i++) hash = fold(hash, pixels.at[i] & 0xffffff);
                 }
@@ -301,7 +304,7 @@ function playApp(project, exe, art, seeds, dir, run) {
   writeFileSync(data, art ?? "")
   run("xcrun", ["clang", "-x", "c", "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-dynamiclib", "-o", library, "-"], { input: probe })
   const { words = 0, history, width, height, backdrop, keys, policies } = project
-  const output = run(exe, [data, words, history, width, height, Number(backdrop), keys, policies.length, seeds, project.tape.magic.length, project.frameWords ?? 0, project.typed ? 1 : words, project.typed ? 3 : 0].map(String),
+  const output = run(exe, [data, words, history, width, height, Number(backdrop), keys, policies.length, seeds, project.tape.magic.length, project.frameWords ?? 0, project.typed ? 1 : words, project.typed ? 3 : 0, project.frameSpan ?? 0].map(String),
     { env: { DYLD_INSERT_LIBRARIES: library }, maxBuffer: 256 << 20 })
   return output.trimEnd().split("\n")
 }

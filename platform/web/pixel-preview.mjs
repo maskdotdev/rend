@@ -39,7 +39,7 @@ export async function load(project, code, art) {
     if (!at[name]) throw Error(`could not allocate ${count} words for ${name}`);
     new Uint32Array(game.memory.buffer, at[name], count).fill(0);
   }
-  const next = { game, at, size, typed };
+  const next = { game, at, size, typed, span: project.frameSpan ?? size.pixels };
   view(next, "art").set(art);
   return next;
 }
@@ -52,7 +52,7 @@ function view({ game, at, size }, name) {
 // Copies the live session into the revision and proves that it runs there. Throws without
 // changing the live session. Must stay synchronous, so no tick falls between the copy and the swap.
 export function adopt(next, live) {
-  const { game, at, size, typed } = next;
+  const { game, at, size, typed, span } = next;
   const { seed, profile, version, access } = live;
   if (access === 1) throw Error("a preview must not use the player's save");
   // A typed session counts worlds where others count words.
@@ -61,7 +61,7 @@ export function adopt(next, live) {
   const call = (name, ...values) => {
     if (game["rend_" + name](...values) >>> 0 !== 1) throw Error(`rend_${name} refused the session`);
   };
-  const draw = () => call("draw", ...pass(...world, "art", "wall"), 256, ...pass("pixels", "output"));
+  const draw = () => call("draw", ...pass(...world, "art", "wall"), 256, at.pixels, span, ...pass("output"));
 
   for (const name of world) {
     if (live[name].length !== size[name]) throw Error(`the session has a different ${name} size`);

@@ -9,14 +9,14 @@ import { createHash, randomBytes } from "node:crypto"
 import { once } from "node:events"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { createRequire } from "node:module"
-import { networkInterfaces, release, tmpdir } from "node:os"
+import { networkInterfaces, tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { decodeCourse, encodeCourse, play } from "../../platform/course/course.mjs"
 import { readGame } from "../export/project.mjs"
+import { installedBrowser, playwrightBrowser, Skip, windowsFolder, wsl } from "../lib/browsers.mjs"
 import { mingw, ndkTools } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
 import { choose, simulatorID } from "../preview/devices.mjs"
@@ -61,8 +61,6 @@ const read = file => readFileSync(join(root, file))
 const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file => `${portable}/${file}`), "platform/desktop/stage.h", "platform/desktop/files.h", "tools/pixels/devices.mjs",
   "platform/course/app.h", ...["main.m", "Info.plist"].map(file => "platform/course/ios/" + file),
   ...["AndroidManifest.xml", "CourseActivity.java", "course.c"].map(file => "platform/course/android/" + file), "tools/pixels/course-apps.mjs"]
-const wsl = process.platform === "linux" && /microsoft/i.test(release())
-const windowsTools = { chrome: "Google/Chrome/Application/chrome.exe", edge: "Microsoft/Edge/Application/msedge.exe" }
 
 /** Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. */
 export async function makeCourse(project, ticks) {
@@ -106,7 +104,7 @@ async function prepare(name, ticks, readProject) {
   const bytes = encodeCourse(await makeCourse(project, ticks), { every: EVERY, report: REPORT, words: project.words })
   const { width, height, history } = project
   const settings = { WORLD: project.words, SPAN: worldSpan(project), HISTORY: history, WIDTH: width, HEIGHT: height,
-    FRAME: project.frameWords ?? width * height, ART: Number(!!art.length), BACKDROP: Number(!!project.backdrop), PACKETS: Number(!!project.presentation) }
+    FRAME: project.frameWords ?? width * height, ART: Number(!!art.length), BACKDROP: Number(!!project.backdrop), PACKETS: Number(!!project.presentation), LIST: Number(!!project.frameSpan) }
   const header = ["#pragma once", ...Object.entries(settings).map(([key, value]) => `#define COURSE_${key} ${value}`), ""].join("\n")
   const key = createHash("sha256").update(header).update(bytes).update(art).update(sources.map(read).join("\0")).digest("hex").slice(0, 24)
   const dir = whole(join(out(project), "devices", key), stage => {
@@ -256,16 +254,6 @@ const devices = {
   page: (job, tick, host) => host.anyone(job),
   "android-app": async (job, tick, host) => host.app(job, await androidApp(job)),
 }
-class Skip extends Error {}
-
-function windowsFolder() {
-  if (!wsl) return tmpdir()
-  // cmd.exe needs a working directory that Windows has too.
-  const told = execFileSync("/mnt/c/Windows/System32/cmd.exe", ["/c", "echo %TEMP%"], { cwd: "/mnt/c", encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()
-  if (!/^[A-Za-z]:\\/.test(told)) throw Error("Windows named no folder for temporary files")
-  return execFileSync("wslpath", ["-u", told], { encoding: "utf8" }).trim()
-}
-
 const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
 const page = (names, chosen, visit) => `<!doctype html>
 <html lang="en">
@@ -358,8 +346,8 @@ async function serve(jobs, judge, { host: chosenHost, port = 0 } = {}) {
     const job = jobs.get(name)
     if (!job || !chosen.includes(name)) return send("text/plain", "Not found.", 404)
     if (part === "settings") {
-      const { typed, words, history, width, height, frameWords, backdrop, tape, presentation } = job.project
-      return send("application/json", JSON.stringify({ typed, words, history, width, height, frameWords, backdrop, tape, presentation: !!presentation }))
+      const { typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation } = job.project
+      return send("application/json", JSON.stringify({ typed, words, history, width, height, frameWords, frameSpan, backdrop, tape, presentation: !!presentation }))
     }
     if (part === "game.wasm") return send("application/wasm", readFileSync(job.module))
     if (part === "course.apk" && app) return send("application/vnd.android.package-archive", readFileSync(app))
@@ -407,39 +395,8 @@ async function serve(jobs, judge, { host: chosenHost, port = 0 } = {}) {
   }
 
   return {
-    async playwright(kind, { name }) {
-      const { resolve } = createRequire(import.meta.url)
-      let found
-      try { found = resolve("playwright", { paths: [join(root, ".rend/qa"), root] }) } catch { throw new Skip("Playwright is not in .rend/qa") }
-      const { default: playwright } = await import(pathToFileURL(found).href)
-      if (!existsSync(playwright[kind].executablePath())) throw new Skip(`Playwright has not installed ${kind}`)
-      return visit(kind, async url => {
-        const browser = await playwright[kind].launch(), close = () => browser.close()
-        try { await (await browser.newPage()).goto(url) } catch (error) { await close(); throw error }
-        return close
-      }, PATIENCE).answers.get(name).promise
-    },
-    async installed(kind, { name }) {
-      const places = wsl ? ["/mnt/c/Program Files", "/mnt/c/Program Files (x86)"].map(dir => join(dir, windowsTools[kind]))
-        : process.platform === "darwin" ? [{ chrome: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", edge: "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" }[kind]]
-          : (process.env.PATH ?? "").split(":").flatMap(dir => (kind === "chrome" ? ["google-chrome", "google-chrome-stable"] : ["microsoft-edge"]).map(name => join(dir, name)))
-      const command = places.find(existsSync)
-      if (!command) throw new Skip(`${kind} is not installed`)
-      return visit(kind, async url => {
-        // A profile of its own keeps this away from the windows of the person at this computer.
-        const profile = mkdtempSync(join(windowsFolder(), "rend-browser-"))
-        const named = wsl ? execFileSync("wslpath", ["-w", profile], { encoding: "utf8" }).trim() : profile
-        const child = spawn(command, ["--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--user-data-dir=" + named, url], { stdio: "ignore", cwd: wsl ? "/mnt/c" : undefined })
-        return async () => {
-          child.kill()
-          // From WSL that ends only the link to the browser. Its processes on Windows all name this profile.
-          if (wsl) await exec("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", ["-NoProfile", "-Command",
-            `Get-CimInstance Win32_Process -Filter "Name='${basename(command)}'" | Where-Object { $_.CommandLine -like '*${basename(profile)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`], { cwd: "/mnt/c" })
-          if (child.exitCode === null && child.signalCode === null) await once(child, "exit")
-          rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
-        }
-      }, PATIENCE).answers.get(name).promise
-    },
+    playwright: async (kind, { name }) => visit(kind, await playwrightBrowser(kind), PATIENCE).answers.get(name).promise,
+    installed: async (kind, { name }) => visit(kind, installedBrowser(kind), PATIENCE).answers.get(name).promise,
     async anyone({ name }) {
       return visit("page", async url => { console.error(`Open ${url.replace(/any\/$/, "")} on the device`); return async () => {} }, HOUR).answers.get(name).promise
     },

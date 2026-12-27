@@ -16,6 +16,7 @@
 #   ./rend share [GAME..]  let people play in a browser, such as on a phone, and keep every run
 #   ./rend runs GAME       see what they did, where they stopped and what they said
 #   ./rend devices GAME    play the same 10,000 ticks on every device and compare every bit
+#   ./rend pace GAME       measure how smoothly a device shows a game at its full resolution
 #   ./rend test GAME ...   run a game's Blood tests, with any blood test flags
 #   ./rend riftfall       play the action roguelite, replay or fork a run
 #   ./rend siege          play Fractara on Mac and web, or search from the terminal
@@ -138,7 +139,7 @@ if [ "${1:-}" = tools ]; then
 fi
 
 case ${1:-}/${2:-} in
-    help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/runs) shift; set -- "$1" --help ;;
+    help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
 esac
 game_command=
 case ${1:-} in
@@ -160,6 +161,11 @@ case ${1:-} in
         command -v node >/dev/null 2>&1 || die 'Comparing devices requires Node.js 20 or newer.'
         shift
         exec node "$root/tools/pixels/devices.mjs" "$@"
+        ;;
+    pace)
+        command -v node >/dev/null 2>&1 || die 'Measuring a game requires Node.js 20 or newer.'
+        shift
+        exec node "$root/tools/pixels/pace.mjs" "$@"
         ;;
     riftfall)
         command -v node >/dev/null 2>&1 || die 'Riftfall commands require Node.js 20 or newer.'

@@ -55,18 +55,17 @@ Give every picture in the atlas a border of empty texels. One is enough for a so
 
 ## The list
 
-A list is a header of 40 words and then `capacity` quads of 8 words, all little-endian.
+A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
 
 | Word | Header |
 | ---: | --- |
 | 0 | Schema, 5 |
 | 1 | The clock of the scene, one more for each tick that moves something |
 | 32 | How many quads there are, from the start |
-| 33 | How many lights there are. They fill the list from its end |
+| 33 | How many lights there are. They follow the quads |
 | 34 | How many quads lie in the dark |
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
-| 38 | The capacity |
 
 The other words belong to the engine. A host must ignore them.
 
