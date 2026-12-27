@@ -142,6 +142,10 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
     files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
   }
   if (pictures && files.has(play)) {
+    const cache = "engine/src/cache.blood"
+    files.set(cache, files.get(cache).replaceAll("; 13]", "; " + pictures.places + "]")
+      .replace("count: u32 = 13", "count: u32 = " + pictures.places)
+      .replaceAll("; 64]", "; " + pictures.files.length + "]"))
     const path = "engine/src/pictures.blood"
     files.set(play, files.get(play).replace("PICTURES: u32 = 0", "PICTURES: u32 = " + pictures.kind))
     files.set(path, files.get(path).replace("PLACES: u64 = 0", "PLACES: u64 = " + pictures.places)
