@@ -78,6 +78,11 @@ function look() {
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
 
+// A capture keeps just this picture, leaving out the tail of any earlier one.
+function packets() {
+  return picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) + 4 * picture[38] : 12 * picture[32]));
+}
+
 function ask(name, ...values) {
   const result = game[name](...values) >>> 0;
   look();
@@ -86,8 +91,9 @@ function ask(name, ...values) {
 
 function call(name, ...values) {
   const status = ask(name, ...values);
-  if (@QUADS@ && status !== 1 && name === "rend_draw" && picture[2] === 3) {
-    throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.");
+  if (@QUADS@ && status !== 1 && name === "rend_draw") {
+    const why = project.drawErrors[picture[2]];
+    if (why) throw Error(why);
   }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
 }
@@ -799,7 +805,7 @@ async function start() {
   }
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
+  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);
@@ -826,7 +832,7 @@ async function start() {
     window.rendTest = Object.freeze({
       ...(@TYPED@ ? { waiting: () => !!(flags & WAIT) } : {}),
       ...(@QUADS@ ? { pixels: () => presenter.read() } : {}),
-      ...(@PACKETS@ ? { packets: () => picture.slice(0, 40 + (@QUADS@ ? 8 * (picture[32] + picture[33]) : 12 * picture[32])) } : {}),
+      ...(@PACKETS@ ? { packets } : {}),
       snapshot: () => new Uint32Array(buffer, flags & DISPOSABLE ? historyAt + out[VISIBLE] * 4 : runAt, WORDS).slice(),
       stats: () => ({ frames, ticks, workMs, bytes: buffer.byteLength, interval, voices, demo,
         practicing: !!(flags & DISPOSABLE), recorded: capture.length, watching: !!watch, played }),

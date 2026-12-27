@@ -16,6 +16,7 @@
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
     X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
+    X(PFNGLBINDBUFFERBASEPROC, glBindBufferBase) \
     X(PFNGLBINDBUFFERPROC, glBindBuffer) \
     X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) \
@@ -41,6 +42,7 @@
     X(PFNGLGETPROGRAMIVPROC, glGetProgramiv) \
     X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog) \
     X(PFNGLGETSHADERIVPROC, glGetShaderiv) \
+    X(PFNGLGETUNIFORMBLOCKINDEXPROC, glGetUniformBlockIndex) \
     X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
     X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
     X(PFNGLSHADERSOURCEPROC, glShaderSource) \
@@ -62,7 +64,7 @@
 #define HEAD "#version 330 core\n"
 #endif
 
-enum { SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT }; // Words of the header.
+enum { SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES }; // Words of the header.
 enum {
     FIRST = 40, WORDS = 8, BYTES = WORDS * 4,
     FRAMES = 3, // The card may still read the list of an earlier picture, so every picture in a row has its own.
@@ -75,7 +77,7 @@ struct Quads {
     unsigned pages;
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
-    struct { GLuint array, buffer; uint64_t room; } lists[FRAMES];
+    struct { GLuint array, buffer, clips; uint64_t room; } lists[FRAMES];
     unsigned turn;
 };
 
@@ -170,7 +172,13 @@ static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) 
     glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
     glUseProgram(q->cover);
     glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
+    const bool clips = glGetUniformBlockIndex(q->program, "Clips") != GL_INVALID_INDEX;
     for (int i = 0; i < FRAMES; i++) {
+        if (clips) {
+            glGenBuffers(1, &q->lists[i].clips);
+            glBindBuffer(GL_UNIFORM_BUFFER, q->lists[i].clips);
+            glBufferData(GL_UNIFORM_BUFFER, 255 * 16, NULL, GL_DYNAMIC_DRAW);
+        }
         glGenVertexArrays(1, &q->lists[i].array);
         glGenBuffers(1, &q->lists[i].buffer);
         glBindVertexArray(q->lists[i].array);
@@ -242,6 +250,9 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
     const uint64_t all = (uint64_t)count + lights;
     if (list[0] != SCHEMA || FIRST + all * WORDS > words || !w || !h || w > STAGE_MAX || h > STAGE_MAX)
         return fail(error, "The game drew no valid picture", "");
+    const uint32_t boxes = list[BOXES];
+    if (boxes > 255 || FIRST + all * WORDS + 4 * boxes > words || (boxes && !q->lists[0].clips))
+        return fail(error, "Check the clip boxes and enable presentation.clips.", "");
     const StageRect view = stage_viewport((StagePoint){(int)w, (int)h}, width, height);
     q->turn = (q->turn + 1) % FRAMES;
     glBindVertexArray(q->lists[q->turn].array);
@@ -250,7 +261,11 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
         q->lists[q->turn].room = SDL_max(256, all + all / 2); // A crowd that grows does not ask for more memory every time.
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(q->lists[q->turn].room * BYTES), NULL, GL_DYNAMIC_DRAW);
     }
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(all * BYTES), list + FIRST);
+    if (all) glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(all * BYTES), list + FIRST);
+    if (q->lists[q->turn].clips) {
+        glBindBufferBase(GL_UNIFORM_BUFFER, 0, q->lists[q->turn].clips);
+        if (boxes) glBufferSubData(GL_UNIFORM_BUFFER, 0, boxes * 16, list + FIRST + all * WORDS);
+    }
 
     glUseProgram(q->program);
     glUniform2f(q->stage, (float)w, (float)h);
@@ -279,6 +294,7 @@ void quads_close(Quads *q) {
     for (int i = 0; i < FRAMES; i++) {
         glDeleteVertexArrays(1, &q->lists[i].array);
         glDeleteBuffers(1, &q->lists[i].buffer);
+        glDeleteBuffers(1, &q->lists[i].clips);
     }
     glDeleteTextures((GLsizei)q->pages, q->atlas);
     glDeleteTextures(2, (GLuint[]){q->back, q->light});

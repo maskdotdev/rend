@@ -78,6 +78,31 @@ Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
 
+## Clip to a box
+
+Set `"clips": true` beside `quads` in `presentation`. Leave it out to keep both the drawing loop and the shaders free of clip tests.
+
+```blood
+// A window onto 10,000 rows. scroll is the number of pixels already past the top.
+c.clip(rend.area(20, 40, 280, 240))
+let first = scroll / 20
+let end = std.num.min((scroll + 240 + 19) / 20, 10000)
+for i in first..end {
+    let _ = c.number(FACE, i.to_u32(), 28, 40 + i * 20 - scroll, 18, 0xffffffff)
+}
+c.unclip()
+```
+
+A clip cuts everything drawn after it to the box, including particles, letters, outlines and a game's own material. Only the part inside every open box shows. `unclip` closes the last box. Each picture starts without any open. An extra `unclip` refuses the picture.
+
+Give the box in stage pixels or in the units of the current camera. Use a positive width and height. Open it with no camera turn. To see a turned world through a window, open the window first, then turn the camera. The box stays where it was on the stage.
+
+The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
+
+A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
+
+`light` and `dusk` still light the whole scene. Their small picture is smoothed over the stage, so it cannot give a hard edge. For a light that stops at the window use `glow` with `add` after dusk.
+
 ## Text
 
 Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:
@@ -198,7 +223,7 @@ An explosion looks good when its parts differ. Let a large flash last a few tick
 
 ## The list
 
-A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
+A list is a header of 40 words, then the quads and lights of 8 words each, then the clip boxes of 4 words each, all little-endian. Whatever the memory holds behind them is left over from earlier pictures.
 
 | Word | Header |
 | ---: | --- |
@@ -209,6 +234,7 @@ A list is a header of 40 words, then the quads and then the lights, 8 words each
 | 34 | How many quads lie in the dark |
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
+| 38 | How many clip boxes follow the lights, 0 to 255 |
 
 The other words belong to the engine. A host must ignore them. A list without any quads is valid and shows black.
 
@@ -222,14 +248,18 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
 | | 20 to 23 | Page of the atlas, 0 to 13, for sprites and glyphs. 0 for everything else |
-| | 24 to 31 | 0. Kept for a clip |
+| | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
-A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words. It must start at a multiple of 16 bytes.
+A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
+
+WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
+
+A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. It must start at a multiple of 16 bytes.
 
 ## What every pixel looks like
 
@@ -241,6 +271,8 @@ Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) a
 
 - A hard quad whose turn is 0 or a quarter, a half or three quarters of a circle has straight edges. It starts at column `ceil(left - 0.5 - 1/512)` and ends before column `ceil(right - 0.5 - 1/512)`. The same goes for its rows. So it has the pixels whose middle lies between its edges, and the last term settles an edge that lies right on a middle, where rounding would otherwise decide.
 - Any other turned quad draws the pixels whose middle lies in it. A graphics card may place its corners up to 1/16 of a pixel away.
+
+**Clip.** Scale the four edges of the box just like the stage, without turning them. Keep only columns and rows from the first edge up to but excluding the second, using the straight hard rule above on each edge. This cuts even a soft edge. Everything inside has exactly the color and texture it would have without the clip.
 
 Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, along the quad's own sides. `(hw, hh)` is half its size, without the extra half pixel. `color` is premultiplied, so its red, green and blue are already multiplied by its alpha. Colors are used as they are stored, without any conversion to linear light.
 

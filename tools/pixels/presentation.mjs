@@ -8,9 +8,8 @@ export const packetWords = 40 + 1024 * 12
 const plain = ["@engine/shaders/draw.frag", "@engine/shaders/plain.frag"]
 export const renderers = ["pixels", "quads", "sprites", "stage"]
 // The list of rend.Canvas, a header and then the quads. A game that draws a crowd asks for more of them.
-export const listWords = quads => 40 + 8 * quads
-/** How many words of a drawn frame count, whether it holds a list or packets. */
-export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) : 12 * frame[32])
+export const clipSlots = 255
+export const listWords = (quads, clips) => 40 + 8 * (quads + (clips ? clipSlots : 0))
 const usualQuads = 1024, mostQuads = 1 << 20
 
 /** A path in export.json starts at the game's folder, or with @ at the repository. Returns it from the repository. */
@@ -25,12 +24,13 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
   if (!renderers.includes(renderer)) fail("needs a renderer (quads, pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
   const packets = renderer !== "pixels", stage = renderer === "stage", quads = renderer === "quads"
-  const allowed = quads ? ["atlas", "background", "fragment", "quads"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
+  const allowed = quads ? ["atlas", "background", "fragment", "quads", "clips"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
   for (const name of Object.keys(presentation)) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
   if (!packets) return {}
-  const { quads: most = usualQuads } = presentation
+  const { quads: most = usualQuads, clips = false } = presentation
+  if (typeof clips !== "boolean") fail("needs true or false for clips")
   if (!Number.isInteger(most) || most < 16 || most > mostQuads) fail(`needs quads from 16 to ${mostQuads}, the most that one picture may hold`)
   // A game without pictures draws with shapes alone.
   const usual = file => existsSync(join(folder, file)) ? file : undefined
@@ -57,6 +57,6 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
       fail(`needs a project-relative ${name} file`)
     }
   }
-  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment, quads: most } }
+  if (quads) return { frameWords: listWords(most, clips), frameSpan: 1, presentation: { atlas: Array.isArray(atlas) && atlas.length === 1 ? atlas[0] : atlas, background, fragment, quads: most, ...(clips && { clips }) } }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }
 }

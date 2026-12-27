@@ -18,6 +18,16 @@ const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
 const ART_LIMIT = 16 << 20
 
+/** How many words of a drawn frame count, whether it holds a list or packets. */
+export const usedWords = frame => 40 + (frame[0] === 5 ? 8 * (frame[32] + frame[33]) + 4 * frame[38] : 12 * frame[32])
+
+// Word 2 of a refused list tells the author what to change.
+export const drawErrors = {
+  3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
+  4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+  5: "Use at most 255 different clip boxes and open at most 255 at once.",
+}
+
 /** `dir` names the folder of an earlier build whose rules should play. */
 export async function machine(project, visual = false, interactive = false, dir) {
   const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
@@ -81,8 +91,9 @@ export function connect(project, codec, game, { art, visual = false, interactive
   }
   function check(name, ...args) {
     if (ask(name, ...args) === 1) return
-    if (name === "rend_draw" && project.frameSpan && view(screen)[2] === 3) {
-      throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
+    if (name === "rend_draw" && project.frameSpan) {
+      const why = drawErrors[view(screen)[2]]
+      if (why) throw Error(why)
     }
     throw Error("Wasm refused " + name)
   }
@@ -105,7 +116,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     check("rend_draw", ...run, ...session.slice(0, 2), ...before,
       ...sprites, ...wall, alpha, screen[0], project.frameSpan ?? pixels, ...output)
     const shown = view(screen)
-    return project.frameSpan ? shown.subarray(0, 40 + 8 * (shown[32] + shown[33])) : shown // a list may be shorter than its memory
+    return project.frameSpan ? shown.subarray(0, usedWords(shown)) : shown // a list may be shorter than its memory
   }
 
   let swapped

@@ -1,0 +1,107 @@
+namespace rend
+
+const BOXES: u64 = 0 // words 38 and 39 of the header
+const DEPTH: u64 = 1
+const BAD_CLIP: u32 = 4
+const FULL_CLIPS: u32 = 5
+
+// Each spare slot holds a box in its first four words. The last word belongs to a separate stack of numbers,
+// since the same box may be open several times. finish packs just the edges, two boxes to a slot.
+@inline(always)
+fn Canvas.room(c: Canvas) -> u64 { c.quads.len() - CLIPS }
+
+/// Opens a window on the stage. Its edges stay in place through later changes of camera.
+pub fn Canvas.clip(mut c: Canvas, box: Area) {
+    if CLIPS == 0 || c.turn != 0 || c.width == 0 || box.w <= 0 || box.h <= 0 { c.refuse(BAD_CLIP); return }
+    c.free = 1
+    let depth = c.rest[DEPTH].to_u64()
+    if depth == CLIPS { c.refuse(FULL_CLIPS); return }
+    let x = box.x.to_i64() - c.eye_x.to_i64()
+    let y = box.y.to_i64() - c.eye_y.to_i64()
+    let outer = if depth == 0 { Quad { size: c.width << 8, from: c.height << 8 } } else { c.window() }
+    let left = std.num.max(outer.x.to_i64(), c.mid_x.to_i64() + 2 * c.edge(x))
+    let top = std.num.max(outer.y.to_i64(), c.mid_y.to_i64() + 2 * c.edge(y))
+    let right = std.num.min(outer.size.to_i64(), c.mid_x.to_i64() + 2 * c.edge(x + box.w.to_i64()))
+    let bottom = std.num.min(outer.from.to_i64(), c.mid_y.to_i64() + 2 * c.edge(y + box.h.to_i64()))
+    let slot = c.room() + depth
+    c.rest[DEPTH] += 1
+    if left >= right || top >= bottom { c.quads[slot].kind = 0; return }
+    for i in 0..c.rest[BOXES].to_u64() {
+        let b = c.quads[c.room() + i]
+        if b.x == left.to_u32() && b.y == top.to_u32() && b.size == right.to_u32() && b.from == bottom.to_u32() {
+            c.quads[slot].kind = i.to_u32() + 1
+            return
+        }
+    }
+    if c.rest[BOXES].to_u64() == CLIPS { c.refuse(FULL_CLIPS); c.rest[DEPTH] -= 1; return }
+    let at = c.room() + c.rest[BOXES].to_u64()
+    c.quads[at].x = left.to_u32()
+    c.quads[at].y = top.to_u32()
+    c.quads[at].size = right.to_u32()
+    c.quads[at].from = bottom.to_u32()
+    c.rest[BOXES] += 1
+    c.quads[slot].kind = c.rest[BOXES]
+}
+
+/// Closes the last window, leaving any around it in place.
+pub fn Canvas.unclip(mut c: Canvas) {
+    if c.rest[DEPTH] == 0 { c.refuse(BAD_CLIP); return }
+    c.rest[DEPTH] -= 1
+}
+
+priv fn Canvas.window(c: Canvas) -> Quad {
+    let number = c.quads[c.room() + c.rest[DEPTH].to_u64() - 1].kind
+    if number == 0 { Quad {} } else { c.quads[c.room() + number.to_u64() - 1] }
+}
+
+fn Canvas.pack_boxes(mut c: Canvas) {
+    let to = c.count.to_u64() + c.lights.to_u64()
+    let i: u64 = 0
+    while i < c.rest[BOXES].to_u64() {
+        let a = c.quads[c.room() + i]
+        let b = if i + 1 < c.rest[BOXES].to_u64() { c.quads[c.room() + i + 1] } else { Quad {} }
+        c.quads[to + i / 2] = Quad { x: a.x, y: a.y, size: a.size, from: a.from,
+            part: b.x, color: b.y, effect: b.size, kind: b.from }
+        i += 2
+    }
+    c.rest[DEPTH] = 0
+}
+
+// Zero for a quad inside, its box number across an edge, and 256 outside.
+@overflow(wrap)
+fn Canvas.trim(c: Canvas, x: i64, y: i64, w: i64, h: i64, style: u32) -> u32 {
+    let number = c.quads[c.room() + c.rest[DEPTH].to_u64() - 1].kind
+    if number == 0 { return 256 }
+    let box = c.quads[c.room() + number.to_u64() - 1]
+    let left = box.x.to_i64()
+    let top = box.y.to_i64()
+    let right = box.size.to_i64()
+    let bottom = box.from.to_i64()
+    // Most of a crowd is far enough from every side to skip the turn and the soft edges.
+    let reach = w + h + 256
+    if x - reach >= left && y - reach >= top && x + reach <= right && y + reach <= bottom { return 0 }
+    let kind = style & 255
+    let soft = kind == RING || kind == ELLIPSE || kind == SOLID && style & FINE != 0
+    let rim: i64 = if soft { 128 } else { 0 }
+    let across = w + rim
+    let down = h + rim
+    let turn = style >> 16
+    if turn & 0x7fff != 0 {
+        let along = cos(turn).to_i64()
+        let over = sin(turn).to_i64()
+        let a = std.num.max(along, 0 - along)
+        let b = std.num.max(over, 0 - over)
+        // A diagonal can miss a corner. Check for a gap along each side of the quad as well as the box.
+        // Double the distances so a half unit at the middle of the box is never lost.
+        let dx = 2 * x - left - right
+        let dy = 2 * y - top - bottom
+        let u = dx * along + dy * over
+        let v = dy * along - dx * over
+        if std.num.max(u, 0 - u) >= (across << 17) + (right - left) * a + (bottom - top) * b ||
+            std.num.max(v, 0 - v) >= (down << 17) + (right - left) * b + (bottom - top) * a { return 256 }
+        across = ((w + rim) * a + (h + rim) * b + 65535) >> 16
+        down = ((w + rim) * b + (h + rim) * a + 65535) >> 16
+    }
+    if x + across <= left || y + down <= top || x - across >= right || y - down >= bottom { return 256 }
+    if x - across < left || y - down < top || x + across > right || y + down > bottom { number } else { 0 }
+}

@@ -49,9 +49,11 @@ export function shaderParts(text, files) {
 }
 
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
-// for just the pages in this game. PAGES is a line for all of them, PAGE one for each and PICK the one to run.
-export function quadShader(text, pages) {
-  return text.replace(/^( *)\/\/ @(PAGES?|PICK)@ (.*)\n/gm, (_, indent, which, line) => {
+// for just the pages and clips in this game. CLIPS and PAGES are lines for all of them, PAGE one for each page and
+// PICK the one to run.
+export function quadShader(text, pages, clips = false) {
+  return text.replace(/^( *)\/\/ @(PAGES?|PICK|CLIPS)@ (.*)\n/gm, (_, indent, which, line) => {
+    if (which === "CLIPS") return clips ? indent + line + "\n" : ""
     if (pages <= 1) return ""
     if (which === "PAGES") return indent + line + "\n"
     const own = n => line.replaceAll("@N@", String(n)) + "\n"
@@ -67,12 +69,12 @@ export function quadShader(text, pages) {
 }
 
 // Comments go and lines stay, so an error still names the right one.
-function lean(file, pages) {
+function lean(file, pages, clips) {
   const text = read(file).toString()
-  return Buffer.from((pages ? quadShader(text, pages) : text).replace(/[ \t]*\/\/.*$/gm, ""))
+  return Buffer.from((pages ? quadShader(text, pages, clips) : text).replace(/[ \t]*\/\/.*$/gm, ""))
 }
 // The web renderer adds three lines of its own and counts errors from the line after them.
-const joined = (files, pages) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages)]))
+const joined = (files, pages, clips) => Buffer.concat(files.flatMap((file, i) => i ? [Buffer.from("\n" + NEXT), lean(file)] : [lean(file, pages, clips)]))
 
 // Every presenter expects both pictures. A game without one gets an empty picture, which compresses to nothing.
 const empty = (width, height) => encodePng({ width, height, data: Buffer.alloc(width * height * 3), channels: 3 })
@@ -122,7 +124,7 @@ export async function packPackets(project, prefix, prepared) {
   // Keep the original filtering and projection at the reference size. Other
   // dimensions use the session's logical stage, just like the sprite shader.
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
-  const count = quads && pages.length, vertex = lean(files.vertex, count), fragment = joined(files.fragment, count)
+  const count = quads && pages.length, vertex = lean(files.vertex, count, p.clips), fragment = joined(files.fragment, count, p.clips)
   const parts = [sized ? Buffer.concat([Buffer.from(SIZED), vertex]) : vertex,
     quads && p.fragment ? Buffer.concat([Buffer.from(MATERIAL + NEXT), fragment]) : fragment, atlas, lake]
   for (const code of parts.slice(0, 2)) {

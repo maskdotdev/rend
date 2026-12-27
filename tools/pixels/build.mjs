@@ -295,6 +295,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
+  if (presentation?.quads) parts.push("tools/pixels/machine.mjs")
   if (music) {
     parts.push("tools/pixels/music.mjs")
     for (const { file } of music.tracks) {
@@ -311,6 +312,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
     const settings = { ...client(project), vibration, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     const score = music && await musicFor(project, preview || playtest)
     if (score) settings.music = score.settings
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
@@ -346,7 +348,7 @@ export async function metal({ vertex, fragment, atlas = [] }, files) {
   const pages = atlas.slice(1).map((_, i) => "uPage" + (i + 1))
   return metalShaders({ vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
     attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" },
-    samplers: ["uAtlas", "uBack", ...pages] })
+    block: { name: "Clips", member: "uBoxes", count: 255 }, samplers: ["uAtlas", "uBack", ...pages] })
 }
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
@@ -393,6 +395,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
     // Export the session so that a finished app can be replayed without opening its window.
     run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
+      ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []),
       ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
         ...(project.renderer === "sprites" ? ["-DREND_SPRITES"] : []),
         ...(project.presentation.largeAtlas ? ["-DREND_LARGE_ATLAS"] : []), ...graphics] : []),

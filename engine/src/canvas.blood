@@ -29,7 +29,9 @@ const LIST_SCHEMA: u32 = 5
 const TOO_MANY: u32 = 1
 const MALFORMED: u32 = 2
 const NO_PAGE: u32 = 3
-const ATLAS_PAGES: u32 = 14 // tools/pixels/sources.mjs sets this from the project
+// tools/pixels/sources.mjs sets these from the project.
+const ATLAS_PAGES: u32 = 14
+const CLIPS: u64 = 255
 
 const MOST_ZOOM: u32 = 0x10000
 const MOST_SCALE: u32 = 0x100000
@@ -95,11 +97,11 @@ pub struct Canvas {
     priv width: u32 = 0, priv height: u32 = 0, priv rest: [u32; 2] = [0; 2],
     // Blood 0.0.19 requires a literal length. tools/pixels/sources.mjs replaces both of them with
     // what the project asks for.
-    priv quads: [Quad; 1_024]
+    priv quads: [Quad; 1_279]
 }
 
 /// An empty list of its own, for a test or an older player. It knows no stage, so nothing is left out of it.
-pub fn Canvas.open() -> Canvas { Canvas { quads: [Quad {}; 1_024] } }
+pub fn Canvas.open() -> Canvas { Canvas { quads: [Quad {}; 1_279] } }
 
 /// Empties the list for a picture of this size. The old quads stay in memory behind the new count.
 pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
@@ -114,6 +116,7 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.height = height
     c.free = 0
     c.sheet = 0
+    c.rest = [0; 2]
     c.stage()
 }
 
@@ -125,9 +128,10 @@ pub fn Canvas.page(mut c: Canvas, index: u32) {
 
 /// Ends the picture, once. Returns whether it is complete. It may show nothing.
 pub fn Canvas.finish(mut c: Canvas) -> bool {
-    let from = c.quads.len() - c.lights.to_u64()
+    let from = c.room() - c.lights.to_u64()
     let to = c.count.to_u64()
     if from != to { for i in 0..c.lights.to_u64() { c.quads[to + i] = c.quads[from + i] } }
+    if CLIPS != 0 { c.pack_boxes() }
     c.refused == 0
 }
 
@@ -268,11 +272,15 @@ pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
     let side = c.length(std.num.min(radius, 0x7fffffff) * 2)
     // One more quad at most, which is then a light and moves to the end of the list.
     let before = c.count
+    // Lights are smoothed over the whole stage.
+    let depth = c.rest[DEPTH]
+    if CLIPS != 0 { c.rest[DEPTH] = 0 }
     c.quad(x, y, side, side, 0, Quad { color, kind: GLOW | ADD })
+    if CLIPS != 0 { c.rest[DEPTH] = depth }
     if c.count == before { return }
     c.count = before
     c.lights += 1
-    c.quads[c.quads.len() - c.lights.to_u64()] = c.quads[before.to_u64()]
+    c.quads[c.room() - c.lights.to_u64()] = c.quads[before.to_u64()]
 }
 
 /// Writes the list as packets from the start of `words` and returns how many there are. Returns 0 and writes
@@ -359,7 +367,7 @@ fn Canvas.quad(mut c: Canvas, x: i32, y: i32, w: i64, h: i64, turn: u32, q: Quad
 /// Where a way from the eye ends, in 128ths of a pixel.
 @inline
 @overflow(wrap)
-priv fn Canvas.edge(c: Canvas, way: i64) -> i64 { (std.num.clamp(way, 0 - c.far, c.far) * c.reach + 0x100000000) >> 33 }
+fn Canvas.edge(c: Canvas, way: i64) -> i64 { (std.num.clamp(way, 0 - c.far, c.far) * c.reach + 0x100000000) >> 33 }
 
 /// A length of the camera's units in 128ths of a pixel.
 @inline
@@ -387,17 +395,20 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
         let down = if turned { across } else { h + 256 }
         if x + across < 0 || y + down < 0 || x - across > c.width.to_i64() << 8 || y - down > c.height.to_i64() << 8 { return }
     }
+    let clip = if CLIPS != 0 && c.rest[DEPTH] != 0 { c.trim(x, y, w, h, q.kind) } else { 0 }
+    if clip > 255 { return }
     if x > PLACES || x < 0 - PLACES || y > PLACES || y < 0 - PLACES || w > SIZES || h > SIZES {
         c.refuse(MALFORMED)
         return
     }
     let at = c.count.to_u64()
-    if at + c.lights.to_u64() >= c.quads.len() {
+    if at + c.lights.to_u64() >= c.room() {
         c.refuse(TOO_MANY)
         return
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
+    if CLIPS != 0 { c.quads[at].effect |= clip << 24 }
     if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
@@ -409,6 +420,7 @@ fn in_atlas(from: Rect) -> bool {
 @cold
 fn Canvas.refuse(mut c: Canvas, why: u32) { if c.refused == 0 { c.refused = why } }
 
+@inline(never)
 priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
     c.area(to, Quad { kind, color }, effect, 0)
 }

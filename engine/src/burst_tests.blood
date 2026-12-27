@@ -318,3 +318,11 @@ test "no recipe traps" {
         }
     }
 }
+
+test "a particle across the edge of a window takes its clip" {
+    let c = sheet()
+    c.clip(area(0, -5000, 5000, 10000))
+    let one = Burst { looks: 8, born: 100 }
+    one.draw(KINDS, 100 * 256, mut c)
+    assert c.finish() && c.drawn() == 1 && c.quads[0].effect >> 24 == 1
+}

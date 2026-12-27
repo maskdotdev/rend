@@ -98,7 +98,7 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
 #ifdef REND_PACKED
     snprintf(name, sizeof name, "%u-%u.packets", calls, alpha);
 #ifdef REND_QUADS
-    qa_write(name, packets, (40 + (packets[32] + packets[33]) * 8) * sizeof *packets);
+    qa_write(name, packets, (40 + (packets[32] + packets[33]) * 8 + packets[38] * 4) * sizeof *packets);
 #else
     qa_write(name, packets, (40 + packets[32] * 12) * sizeof *packets);
 #endif

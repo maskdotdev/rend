@@ -630,6 +630,22 @@ async function reload(browser) {
   }
 }
 
+/** The capture ends with the box, and an extra unclip in play tells the author what to fix. */
+async function clips(browser) {
+  const game = moth(text => text.replace("        c.solid(", `        c.clip(rend.area(20, 30, 40, 50))
+        if w.tick > 0 { c.unclip(); c.unclip() }
+        c.solid(`), { presentation: { clips: true } })
+  const player = await open(browser, await web(game))
+  try {
+    const list = await player.page.evaluate(() => Array.from(window.rendTest.packets()))
+    assert.equal(list[38], 1)
+    assert.deepEqual(list.slice(-4), [20, 30, 60, 80].map(n => n * 256))
+    await player.page.keyboard.down("ArrowLeft")
+    await player.advance(1)
+    assert.match(await player.page.locator("#failure").textContent(), /close only open boxes/)
+  } finally { await player.close() }
+}
+
 /** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
 async function pages(browser) {
   const { game, repaint } = tiles()
@@ -670,7 +686,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  vibration, pauses, replays, missing, display, live, reload, pages,
+  vibration, pauses, replays, missing, display, live, reload, pages, clips,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }
