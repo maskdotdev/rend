@@ -1,9 +1,9 @@
 #app { grid-template: 100% / 100%; overflow: hidden; background: black }
 #safe { position: absolute; pointer-events: none;
   inset: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) }
-#app #game, #app #reader, #app #note { translate: none !important }
+#app #game, #app .stage, #app #note { translate: none !important }
 #game { width: 100%; height: 100%; aspect-ratio: auto }
-#reader { position: absolute; place-self: start; aspect-ratio: auto }
+#app .stage { position: absolute; place-self: start; aspect-ratio: auto }
 #pads { position: absolute; bottom: 0; gap: 8px }
 #pads div { gap: 6px; min-width: 0 }
 #pads button { width: min(13vw, 18dvh, 76px); height: auto; aspect-ratio: 1; overflow: hidden }

@@ -152,6 +152,10 @@ pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } els
 @export("rend_read")
 pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }
 ` : ""
+  const form = project.typing && target === "web" ? `
+@export("rend_fields")
+pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World>(r[0], mut form[0]) }
+` : ""
   const { min, max } = project.screen ?? {}
   const inbox = messages && [`words: ${messages.words}, queue: ${messages.queue}, continuous: ${!!messages.continuous}`,
     `engine: ${messages.engineWords ?? 0}`,
@@ -166,7 +170,7 @@ pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<Worl
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + music + reader + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + reader + form + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }

@@ -36,6 +36,7 @@ export function client(project) {
     tape: { version: tape.magic.length, extension: tape.extension } }
   for (const name of options) if (project[name]) result[name] = true
   if (project.presentation) result.art = true
+  if (project.typing) result.typing = project.typing
   if (project.screen) result.screen = project.screen
   if (project.fingers) result.fingers = project.fingers
   if (project.messages) result.messages = { words: project.messages.words, queue: project.messages.queue }

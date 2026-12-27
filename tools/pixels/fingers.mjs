@@ -27,6 +27,6 @@ export function fingerSteps({ fingers, width, height }) {
       else if (a !== undefined) data.push(a | 2 << 28)
     }
     previous = next
-    if (changed) return new Uint32Array([FINGERS, data.length, ...data])
+    return changed ? [FINGERS, data.length, ...data] : []
   }
 }

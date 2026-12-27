@@ -49,7 +49,7 @@ const list = games => `<!doctype html>
   b { font-size: 1.1em }
 </style>
 <h1>Play anything</h1>
-<p>Your runs are kept as recordings. Tap ⚑ in a game if a moment is fun, dull, unfair or confusing.</p>
+<p>Your runs are kept as recordings. Recording stops before you type in a game field. Tap ⚑ in a game if a moment is fun, dull, unfair or confusing.</p>
 ${games.map(({ name, display, description }) => `<a href="/${name}/"><b>${escape(display)}</b><p>${escape(description)}</p></a>`).join("\n")}
 </html>
 `

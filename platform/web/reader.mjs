@@ -11,6 +11,7 @@ export function createReader(project, stage, canvas, activate, guard) {
   const decoder = new TextDecoder("utf-8", { fatal: true })
   const root = document.createElement("div")
   root.id = "reader"
+  root.className = "stage"
   canvas.tabIndex = 0
   canvas.after(root)
   function region(priority) {

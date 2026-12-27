@@ -383,6 +383,41 @@ After an hour of ticks, 8 MiB of message history or a reload of the rules, the p
 
 `./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
 
+## Let someone type
+
+**A password never belongs in a field. Sign in on the page before the game.** Recordings contain the text, including edits the player later erases. Keep private information out. A [playtest page](games.md#let-people-play) stops sending the run before its first text message. A recording saved with **V** still includes the text.
+
+In `export.json`, give a typed world room for 1 to 64 fields and 1 to 4,096 UTF-8 bytes per line. Only the web player has fields. Headless play and replay work without a keyboard.
+
+```json
+"typing": { "fields": 4, "bytes": 200 }
+```
+
+Keep the text in the world. For example, give `World` a `name: [u8; 32] = [0; 32]` and a `used: u32 = 0`. Add these functions to `impl rend.play.Game for World`.
+
+```blood
+fn fields(w: Self, mut form: rend.Form) {
+    form.add(rend.Field { id: 7, area: rend.area(20, 40, 240, 40), size: 20, bytes: 32,
+                          color: 0xffffffff, background: 0x243849ff, kind: "text" },
+             "Player name", w.name[..w.used.to_u64()])
+}
+
+fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {
+    if field != 7 || text.len() > w.name.len() { return }
+    w.used = text.len().to_u32()
+    w.name = [0; 32]
+    for i in 0..text.len() { w.name[i] = text[i] }
+}
+```
+
+- List the visible fields after each tick. Keep a different positive id for each one. Give it a label of up to 256 UTF-8 bytes and its current value. Both can be string literals. A new scene id in `describe` or removing the field closes the editor.
+- Use `"text"` (the default), `"number"`, `"search"` or `"email"` to suggest a keyboard. Search asks for a Search key. The others ask for Done. Check the contents yourself. A player can paste anything.
+- Draw the whole line inside its rectangle every time, even while the player types. The page puts a transparent input over it. On focus the input paints its own opaque background, text and caret over the game. On blur it becomes transparent again. Use the same background and letter size in stage pixels in both places.
+- Tapping the input opens the phone keyboard. Selection, paste and composition belong to the browser. Held game keys release on focus. Tab visits fields in order, then the [reader controls](#let-someone-read-the-screen). Play keeps its usual clock. While waiting for a press, the game gets the text when play resumes.
+- Before `step`, `typed` gets the whole line as borrowed UTF-8 bytes. Copy what you need. The state is `.Editing` for changes, `.Finished` for Enter or `.Left` for Escape, Tab or a tap away. Composition waits for commitment. Edits to one line before a tick travel together as its latest value. Finishing or leaving ends that group. Up to 64 groups can wait, one delivered per tick.
+- An unfocused input follows the world. During editing, an unchanged world leaves the player alone. A change after delivery replaces the line, unless a newer edit or composition is waiting. After Enter or leaving, the world has the last word. For example, clear a chat line in `.Finished`. See [Guestbook](../tests/games/guestbook/src/guestbook.blood).
+- The page cuts at a whole Unicode character before it exceeds `typing.bytes`. A field can ask for a smaller limit with `bytes`. Blood checks the project limit and UTF-8 before changing the world. Check the field id and any smaller limit in `typed` too. Scripts and recordings never need to ask for the form.
+
 ## Let someone read the screen
 
 The web player can put real controls over a canvas. Tab reaches them, a keyboard shows a focus ring and a finger still reaches the picture. The Mac and SDL players have no screen reader support.
@@ -500,6 +535,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`receive`** and **`send`** take [messages](#hear-from-a-server) before a tick and report a request after it.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
+- **`fields`** lists [text fields](#let-someone-type) for the page. **`typed`** receives the whole line before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
@@ -526,7 +562,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen` and `2 + fingers` for a finger list. Take W and Q as zero without an adapter queue. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -536,6 +572,8 @@ For a host calling Blood directly, let W be `messages.words` and Q be `messages.
 | 34 + W | Room for the packed incoming batch |
 
 Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. On `RECORD`, remove the batch from your queue and append it to the recording if there is room. Blood clears word 32 on consumption. Dispatch a nonempty request once for each live tick with `RECORD`, even after the recording fills up. Clear the queue before dispatch so a reply can wait there.
+
+For `typing`, send `[3, 3 + ceil(N / 4), id, state, N, ...text]` at most once per tick. Use state 0 for editing, 1 for finished and 2 for left. Pack N bytes of UTF-8 low byte first with zero padding. A line has no CR or LF. Only the live page calls `rend_fields`, with one zeroed `rend.Form` kept between calls. It takes 12 bytes plus `304 + typing.bytes` per field, rounded up at the end to whole words.
 
 For `screen`, send `[1, 6, width, height, top, right, bottom, left]` at most once per tick, anywhere in the batch. The session checks the whole batch and the point before calling the game. The size must fit the limits and leave at least one safe pixel. Only `resize` hears about this kind.
 

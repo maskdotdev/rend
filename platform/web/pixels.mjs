@@ -52,6 +52,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 
 let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred;
+let form, formAt;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
@@ -373,7 +374,7 @@ function accept() {
   if (volume && (flags ^ before) & MUTED) volume.gain.value = flags & MUTED ? 0 : 0.6;
 }
 
-function restart(profile, first) {
+function restart(profile, first, resizing = false) {
   if (@FINGERS@) fingers.reset();
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
@@ -386,6 +387,10 @@ function restart(profile, first) {
   if (@READER@) {
     reader.reset(readerAt, buffer);
     reader.read(game, runAt, out[ROUTE], !watch && !demo, false);
+  }
+  if (@TYPING@ && !watch && !demo) {
+    if (!resizing) form.reset(formAt, buffer);
+    form.read(game, runAt, out[ROUTE]);
   }
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
@@ -401,6 +406,11 @@ function takeOver(home = false) {
   watch = null;
   if (@SCREEN@) stage.resume();
   if (home) restart(saved);
+  else if (@TYPING@) {
+    form.reset(formAt, buffer);
+    form.read(game, runAt, out[ROUTE]);
+    dirty = true;
+  }
   down.clear();
   release();
 }
@@ -439,6 +449,9 @@ function step(delay, input) {
     messages.before(!demo && !input, input?.[3]);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
+    if (@TYPING@ && !demo && !input && form.queue(messages)) {
+      if (@PLAYTEST@) witness.private();
+    }
     if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
@@ -462,6 +475,7 @@ function step(delay, input) {
   }
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
+    if (@TYPING@) form.consumed();
     reportRest();
     messages.start(); // the first live tick after a replay or demo
     messages.dispatch();
@@ -484,6 +498,7 @@ function step(delay, input) {
       deferred = null;
     }
   }
+  if (@TYPING@ && flags & RECORD && !watch && !demo && form.read(game, runAt, out[ROUTE])) dirty = true;
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
@@ -502,6 +517,7 @@ function draw(alpha) {
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
   if (@SCREEN@) stage.show(picture);
+  if (@TYPING@ && !watch && !demo) form.show();
   if (@QUADS@) presenter.draw(picture);
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
@@ -566,7 +582,7 @@ const frame = guard((now) => {
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
   if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
       stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
-    if (!capture.length) restart(saved);
+    if (!capture.length) restart(saved, undefined, true);
     px = py = 0;
     dirty = true;
   }
@@ -657,6 +673,10 @@ function install({ game: next, at, size }) {
     if (!page) throw Error("Could not allocate the screen reader list.");
     readerAt = page;
   }
+  if (@TYPING@) {
+    formAt = next.blood_alloc(form.size * 4, 16) >>> 0;
+    if (!formAt) throw Error("Could not allocate the text fields.");
+  }
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
@@ -665,6 +685,10 @@ function install({ game: next, at, size }) {
   if (@READER@) {
     reader.reset(readerAt, buffer);
     guard(() => reader.read(game, runAt, out[ROUTE], false))();
+  }
+  if (@TYPING@) {
+    form.reset(formAt, buffer);
+    guard(() => form.read(game, runAt, out[ROUTE]))();
   }
   mixed = capture;
   exhausted = dirty = true;
@@ -821,6 +845,10 @@ async function start() {
   if (@READER@) {
     reader = createReader(project, stage, canvas, activate, guard);
     readerAt = allocate(reader.size);
+  }
+  if (@TYPING@) {
+    form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
+    formAt = allocate(form.size);
   }
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
