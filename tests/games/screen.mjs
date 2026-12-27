@@ -302,7 +302,7 @@ async function portable({ sized, library, artwork, wasm }, game, bytes) {
   cpSync(await wasm(project, false, true), join(dir, "game/game.wasm"))
   writeFileSync(join(dir, "game/game.bin"), inflateSync(readFileSync(await artwork(project)).subarray(4)))
   const sdl = execFileSync("pkg-config", ["--libs", "--cflags", "sdl3"], { encoding: "utf8" }).trim().split(/\s+/)
-  const gl = process.platform === "darwin" ? ["-framework", "OpenGL"] : ["-lGL"]
+  const gl = process.platform === "darwin" ? ["-DGL_SILENCE_DEPRECATION", "-framework", "OpenGL"] : ["-lGL"]
   const exe = join(dir, "Player")
   execFileSync(tools("native")[0], ["-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror", "-DREND_PLAYER", "-DREND_SESSION",
     "-DREND_QUADS", "-DREND_PACKED", "-Iplatform/desktop", "-I", dir, "-I", lib, "tests/games/screen.c", "platform/desktop/quads.c",
