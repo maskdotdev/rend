@@ -234,9 +234,13 @@ async function browser(world, web, game, bare, replay, standard) {
     await page.setViewportSize({ width: 768, height: 884 })
     await settled(page)
     await checkLayout(page, 768, 884)
-    for (let i = 1; i <= 16; i++) {
+    let pauses = 0 // a busy computer can hold the drag for as long as a player who stops
+    for (let i = 1, last = performance.now(); i <= 16; i++) {
       await page.setViewportSize({ width: 768 + 42 * i, height: 884 + i })
       await advance(page, 1)
+      const now = performance.now()
+      if (now - last > 120) pauses++
+      last = now
     }
     await settled(page)
     await checkLayout(page, 1440, 900)
@@ -252,7 +256,7 @@ async function browser(world, web, game, bare, replay, standard) {
     const changes = Array.from({ length: tape.length }, (_, i) => tape.at(i)[3]).filter(Boolean)
     assert.deepEqual(changes.slice(0, 3), [phone, words(1, 6, 844, 390, 0, 0, 0, 0), words(1, 6, 768, 884, 0, 0, 0, 0)])
     assert.deepEqual(changes.at(-1), desk)
-    assert(changes.length <= 6, "A drag through 16 sizes should settle in at most three messages")
+    assert(changes.length <= 6 + pauses, "A drag through 16 sizes should settle in at most three messages")
     replay(world, tape)
     assert.deepEqual(world.s, state)
     assert.deepEqual(world.frame(256), list)
