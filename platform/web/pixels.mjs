@@ -398,8 +398,8 @@ function step(delay, input) {
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if ((@SOUNDS@ || @VIBRATION@) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
-    if (@VIBRATION@) vibration.read(events, ear, !watch && !demo);
-    else ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@SOUNDS@) ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@VIBRATION@ && !watch && !demo) vibration.read(events);
   }
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");

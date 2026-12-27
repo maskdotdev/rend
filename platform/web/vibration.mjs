@@ -71,11 +71,10 @@ export function createVibration(app, project) {
       pad = next
     },
     // One byte per event, first to last, from engine/src/events.blood.
-    read(events, ear, own) {
+    read(events) {
       for (let i = 0; i < events.length && events[i]; i++) {
-        const code = events[i], hit = patterns[code]
-        ear?.hear(code >> 3, code & 7)
-        if (own && hit && (!best || hit.strength > best.strength)) best = hit
+        const hit = patterns[events[i]]
+        if (hit && (!best || hit.strength > best.strength)) best = hit
       }
     },
     show(live, waiting) {

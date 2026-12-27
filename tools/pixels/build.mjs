@@ -231,11 +231,10 @@ function fill(file, values) {
 
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
-function minify(dir, source, vibration) {
+function minify(dir, source) {
   const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
   writeFileSync(entry, source)
-  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify",
-    "--define", `import.meta.rendVibration=${!!vibration}`, "--outfile", result])
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify", "--outfile", result])
   const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
   rmSync(entry)
   rmSync(result)
@@ -288,7 +287,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script, vibration)), GAME: embed(payload),
+      HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
       STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))
