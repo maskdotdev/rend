@@ -150,6 +150,15 @@ function projects() {
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
+  const track = { file: "wind.wav" }
+  refused({ music: null }, /object for music/)
+  refused({ music: { tracks: [] } }, /list of music tracks/)
+  refused({ music: { tracks: [track], fade: 0 } }, /music fade/)
+  refused({ music: { tracks: [{ file: "../wind.wav" }] } }, /file for music track 1/)
+  refused({ music: { tracks: [{ ...track, volume: 2 }] } }, /volume from 0 to 1/)
+  refused({ music: { tracks: [{ ...track, loopStart: 2, loopEnd: 2 }] } }, /loopEnd after/)
+  refused({ music: { tracks: [{ ...track, delay: 4 }] } }, /unsupported music track/)
+  refused({ music: { tracks: [track] }, words: 8 }, /typed world for music/)
   refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
   assert.deepEqual(gameProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
   // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.

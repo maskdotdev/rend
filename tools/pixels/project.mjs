@@ -13,7 +13,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "buttons", "odds", "waits", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "buttons", "odds", "waits", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -135,6 +135,22 @@ export function gameProject(project, config, folder) {
   const observations = whole(project.observations ?? 1, "observation version", 1, 0xffffffff)
   const game = { typed, title, id, display, description, width, height, words, history, keys, bindings, controls, ...flags,
     audio, save, server, sounds, buttons, policies, metrics, tape, observations, downloadLimit, odds: Object.fromEntries(odds), waits }
+  if (project.music !== undefined) {
+    if (!typed) fail("needs a typed world for music. See docs/worlds.md")
+    const { tracks, fade = 1 } = record(project.music, "music setting", ["tracks", "fade"])
+    if (!Number.isFinite(fade) || fade < 0.01 || fade > 60) fail("needs a music fade from 0.01 to 60 seconds")
+    if (!Array.isArray(tracks) || !tracks.length) fail("needs a list of music tracks numbered from 1")
+    game.music = { fade, tracks: tracks.map((track, i) => {
+      const name = `music track ${i + 1}`
+      const { file, volume = 1, loopStart = 0, loopEnd } = record(track, name, ["file", "volume", "loopStart", "loopEnd"])
+      if (!isFile(file, "wav", "flac")) fail(`needs a .wav or .flac file for ${name} in the game's folder or @examples/NAME`)
+      if (!Number.isFinite(volume) || volume < 0 || volume > 1) fail(`needs a volume from 0 to 1 for ${name}`)
+      if (!Number.isFinite(loopStart) || loopStart < 0 || loopEnd !== undefined && (!Number.isFinite(loopEnd) || loopEnd <= loopStart)) {
+        fail(`needs loopStart at or above zero and loopEnd after it in seconds for ${name}`)
+      }
+      return { file: source(relative(root, folder), file), volume, loopStart, loopEnd }
+    }) }
+  }
   tapeFormat(game)
   const shown = presentation(project, config, folder)
   if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")

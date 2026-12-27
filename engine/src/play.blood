@@ -63,6 +63,8 @@ pub trait Game {
     fn sound(w: Self) -> u32 { 0 }
     /// What happened in the last tick.
     fn events(w: Self) -> rend.Events { rend.Events {} }
+    /// The track that fits this world, numbered from 1. Zero asks for silence.
+    fn music(w: Self) -> u32 { 0 }
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 

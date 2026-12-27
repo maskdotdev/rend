@@ -144,6 +144,10 @@ function connect(project, defines, developer) {
 @export("rend_events")
 pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>(${typed ? "REND_RULES, " : ""}r, mut e) }
 ` : ""
+  const music = project.music ? `
+@export("rend_music")
+pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } else { 0 } }
+` : ""
   const values = {
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
@@ -152,7 +156,7 @@ pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>
       : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }`
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
-    TAIL: events + (developer ? inspection(project, defines) : ""),
+    TAIL: events + music + (developer ? inspection(project, defines) : ""),
   }
   return readFileSync(template, "utf8").replace(/@([A-Z]+)@/g, (_, key) => values[key])
 }
