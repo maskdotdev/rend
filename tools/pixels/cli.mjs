@@ -15,7 +15,7 @@ import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from 
 import { compare, describe, follow } from "./compare.mjs"
 import { describe as explain, earlier, inspect } from "./inspect.mjs"
 import { defaultTarget, launch } from "./launch.mjs"
-import { wasm } from "./build.mjs"
+import { headless } from "./build.mjs"
 import { withPatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
@@ -173,7 +173,7 @@ async function runGame(project, { seed: text, demo, target }) {
 // The module of a typed game is only built after its world passed the check in world.mjs. A batch needs no
 // module, so ask for one before anyone trusts its hashes.
 async function checked(project) {
-  if (project.typed) await wasm(project, true)
+  if (project.typed) await headless(project)
 }
 
 function readStage(game, screen) {

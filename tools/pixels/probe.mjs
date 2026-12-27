@@ -13,7 +13,7 @@ let world, shown // the machine and a function that draws what it holds
 
 // `draw` is the first input to draw after and how many frames to draw from there.
 async function play({ policy, seed, profile, limit, draw }) {
-  world ??= await machine(project, visual, false, undefined, "press")
+  world ??= await machine(project, visual)
   // Only what the meter reads is drawn, each pixel as in the whole picture.
   if (draw && judged) shown ??= await camera(project, world, flashes(project).spots)
   const number = policyNumber(project.policies, policy), own = ownPolicy(number)

@@ -7,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
 import { called } from "../export/project.mjs"
 import { defaultTicks, fork, maxTicks } from "./agent.mjs"
-import { out, wasm } from "./build.mjs"
+import { out, headless } from "./build.mjs"
 import { condition, keyNames, plain, readFields, select, viewOf } from "./fields.mjs"
 import { fromModule } from "./machine.mjs"
 import { layouts } from "./world.mjs"
@@ -50,7 +50,7 @@ export async function openGame(project, rules) {
   if (!project.typed) {
     throw Error(`${project.name} keeps its world in numbered words without names. Use ./rend replay ${called(project)} FILE --at N for its metrics`)
   }
-  const dir = rules === undefined ? dirname(await wasm(project, true)) : earlier(project, rules)
+  const dir = rules === undefined ? dirname(await headless(project)) : earlier(project, rules)
   const type = layouts(readFileSync(join(dir, "game.h"), "utf8")).get(project.name + "_World")
   if (!type) throw Error(`World of ${project.name} has a field whose type the C header does not describe, so its fields cannot be read`)
   const world = await fromModule(project, readFileSync(join(dir, "game.wasm")))

@@ -6,7 +6,7 @@ import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { SAYS } from "../../platform/web/playtest.mjs"
 import { called } from "../export/project.mjs"
-import { wasm } from "./build.mjs"
+import { headless } from "./build.mjs"
 import { earlier } from "./inspect.mjs"
 import { fromModule, measures } from "./machine.mjs"
 import { tapeCodec, tapeText } from "./tape.mjs"
@@ -121,7 +121,7 @@ export function overview(projects, from = folder) {
 
 /** Replays the last runs under the rules that made them. */
 export async function readRuns(project, { last = 20, from = folder(project) } = {}) {
-  const all = notes(project, from), current = basename(dirname(await wasm(project, true))), worlds = new Map()
+  const all = notes(project, from), current = basename(dirname(await headless(project))), worlds = new Map()
   // Earlier rules may have measured other things. Their note has the names, and without a fit there are no numbers.
   async function world({ rules, metrics }) {
     const key = [rules, ...metrics].join()

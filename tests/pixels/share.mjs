@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath } from "node:url"
 import { readGame } from "../../tools/export/project.mjs"
-import { wasm, web } from "../../tools/pixels/build.mjs"
+import { headless, web } from "../../tools/pixels/build.mjs"
 import { describe, readRuns } from "../../tools/pixels/runs.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 
@@ -30,7 +30,7 @@ async function build(name) {
     assert.notEqual(wrong, text, "the fault must fit the game")
     project = { ...project, edits: new Map([[source, wrong]]) }
   }
-  return { project, html: readFileSync(await web(project, { playtest: true }), "utf8"), rules: basename(dirname(await wasm(project, true))) }
+  return { project, html: readFileSync(await web(project, { playtest: true }), "utf8"), rules: basename(dirname(await headless(project))) }
 }
 
 const said = [], server = await share(["quiver", "driftline", "riftfall"], { build, to: folder, report: text => said.push(text) })

@@ -94,7 +94,7 @@ Measure progress by the work a developer can finish with Blood and the dependenc
 
 **What works today**
 
-- Run `node tests/pixels/check.mjs players` and `node tests/worker/check.mjs` to compare the WebAssembly and native test players with the same pre-migration reference. Run `node tests/pixels/sources.mjs` to check build isolation.
+- Run `node tests/pixels/check.mjs players` and `node tests/worker/check.mjs` to compare the WebAssembly and native test players with the same pre-migration reference. Run `node tests/pixels/sources.mjs` to check that local commands reuse a single module after an edit and the site and shipped games leave the test players out.
 - Run `node tests/games/starter.mjs` to exercise [Lantern](../templates/lantern/) in a separate folder. The author writes no JavaScript. The development tools still use Node and the web build uses Bun.
 - Run [`./tools/check-blood`](../tools/check-blood) to build the native fixture CLI without JavaScript sources, Node or Bun on its build path. It plays 10,000 seeded trials, records a known bug, compares the case byte for byte, reproduces the failure and checks the corrected rule 100 times. This covers the Targets fixture. The next step is to resolve a real game by name or folder without Node, including the same diagnostics for invalid projects.
 

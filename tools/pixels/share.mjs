@@ -10,7 +10,7 @@ import { basename, dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { chooseGames, gameArgument, readGame } from "../export/project.mjs"
-import { root, serveFile, wasm, web } from "./build.mjs"
+import { root, serveFile, headless, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
 import { tapeText } from "./tape.mjs"
@@ -55,7 +55,7 @@ ${games.map(({ name, display, description }) => `<a href="/${name}/"><b>${escape
 
 /** Builds the page of one game and names the rules it plays, in the build that can also say how a run went. */
 async function pageOf(project) {
-  const rules = async () => basename(dirname(await wasm(project, true)))
+  const rules = async () => basename(dirname(await headless(project)))
   const before = await rules(), html = readFileSync(await web(project, { playtest: true }), "utf8")
   if (before !== await rules()) throw Error(`${project.name} changed during the build. Open the page again`)
   return { project, rules: before, html }

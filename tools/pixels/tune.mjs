@@ -9,7 +9,7 @@ import { availableParallelism } from "node:os"
 import { join } from "node:path"
 import { called } from "../export/project.mjs"
 import { playtest } from "./agent.mjs"
-import { root, wasm } from "./build.mjs"
+import { root, headless } from "./build.mjs"
 import { check, range } from "./check.mjs"
 import { findKnobs, tables, withTables, withValues, writePatch } from "./knobs.mjs"
 import { machine } from "./machine.mjs"
@@ -311,7 +311,7 @@ export async function tune(project, { goals: goalTexts, knobs: knobTexts, seed =
     /** The author's own source with other numbers in it. Its slowest build starts before anyone knows that it is needed. */
     const game = point => {
       if (!games.has(point)) {
-        const changed = { ...withValues(project, knobs, point.values), text: undefined }, module = wasm(changed, true)
+        const changed = { ...withValues(project, knobs, point.values), text: undefined }, module = headless(changed)
         module.catch(() => {}) // reported when somebody needs it
         games.set(point, { changed, module })
       }

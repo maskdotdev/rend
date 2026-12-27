@@ -117,12 +117,16 @@ export function library(project, target = "native") {
     () => process.platform === "darwin" ? ["xcrun clang --version"] : [], false, device ? device.env() : {})
 }
 
-/** The path of game.wasm. `developer` is true for the headless tools, or "press" to add the players of press.blood. */
+/** The path of game.wasm. `developer` is true for inspection in the browser. Use headless for local tools. */
 export async function wasm(project, developer = false, portable = false) {
   const file = join(await blood(project, portable ? "portable" : "web", ["game.wasm", ...described(project)], () => [linker() + " --version"], developer), "game.wasm")
   if (readFileSync(file).length > MODULE_LIMIT) throw Error("game.wasm exceeds 8 MiB")
   return file
 }
+
+/** Local commands share one inspection module, including the inputs needed by check and devices.
+ *  The site uses wasm(project, true) to leave those players out of its download. */
+export const headless = project => wasm(project, "press")
 
 /** The CPU renderer of the quad list as a Wasm module. No game goes into it, so all of them share one. */
 export async function quadModule() {

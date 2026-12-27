@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { inflateSync } from "node:zlib"
 import { tapeCodec } from "./tape.mjs"
-import { artwork, wasm } from "./build.mjs"
+import { artwork, headless } from "./build.mjs"
 
 // Values shared with the Blood session and both players.
 const SEEDED = 0 // access, never persistent
@@ -44,10 +44,9 @@ export function pictureMessage(kind, places, inbox) {
   return inbox.subarray(0, n)
 }
 
-/** `dir` names the folder of an earlier build whose rules should play. With "press" for `developer` the machine also
- *  has the players of press.blood. */
-export async function machine(project, visual = false, interactive = false, dir, developer = true) {
-  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, developer), visual && project.art && artwork(project)])
+/** `dir` names the folder of an earlier build whose rules should play. */
+export async function machine(project, visual = false, interactive = false, dir) {
+  const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : headless(project), visual && project.art && artwork(project)])
   const art = packed && inflateSync(readFileSync(packed).subarray(4), { maxOutputLength: ART_LIMIT })
   const world = await fromModule(project, readFileSync(module), { art, visual, interactive })
   return dir && !measures(world) ? fromModule({ ...project, metrics: {} }, readFileSync(module), { art, visual, interactive }) : world

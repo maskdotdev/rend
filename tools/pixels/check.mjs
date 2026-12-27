@@ -8,7 +8,7 @@ import { availableParallelism } from "node:os"
 import { dirname, join, relative } from "node:path"
 import { Worker } from "node:worker_threads"
 import { called } from "../export/project.mjs"
-import { artwork, root, wasm } from "./build.mjs"
+import { artwork, root, headless } from "./build.mjs"
 import { developer } from "./camera.mjs"
 import { flashes } from "./flash.mjs"
 import { pace, policyNumber, STRIDE } from "./press.mjs"
@@ -98,7 +98,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
 
   let field = word => `Word ${word}`
   try {
-    const module = await wasm(project, "press") // the build that probe.mjs plays
+    const module = await headless(project) // the build that probe.mjs plays
     if (typed) {
       const world = layouts(readFileSync(join(dirname(module), "game.h"), "utf8")).get(name + "_World")
       if (world) field = word => "World." + locate(world, 4 * word).field

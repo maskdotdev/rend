@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { execFile, execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
@@ -187,12 +187,16 @@ test "verified" { verify.property(seed: 1, trials: 20) { mut t => t.draw<u32>() 
   rmSync(join(dir, "package.lock"))
 }
 
-async function commands({ wasm }, { trials, workerFiles }) {
+async function commands({ wasm, headless }, { trials, workerFiles }) {
   const { readProject } = await load("tools/export/project.mjs"), project = readProject("comet")
   const tape = join(dir, "run.tape")
   const played = await report("playtest", "comet", "--save", tape)
   assert.deepEqual([played.outcome, played.inputs, played.metrics], ["win", 50, { distance: 100 }])
   assert.equal((await report("replay", "comet", tape)).hash, played.hash)
+  // An edit followed by playtest, replay and a check needs only one local module.
+  const local = await headless(project)
+  const web = join(dir, ".rend/pixels/comet/web")
+  assert.deepEqual(readdirSync(web), [basename(dirname(local))])
   const batch = await report("playtest", "comet", "--trials", 3, "--jobs", 1)
   assert.deepEqual([batch.wins, batch.metrics], [3, { distance: 300 }])
   await rend("export", "comet", "--version", 1, "--targets", "web")
@@ -231,18 +235,18 @@ async function commands({ wasm }, { trials, workerFiles }) {
   put(dust, text)
   assert.deepEqual(await builds(), [module, worker])
 
-  // The simple players are in a build of their own, which follows their source. No other module has them or changes.
+  // The local tools share the players. The site and the exported game both leave them out.
   const players = "tools/pixels/worker/src/press.blood", original = readFileSync(join(dir, players), "utf8")
   const presses = file => WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(file))).some(({ name }) => name === "rend_press")
-  const plain = await wasm(project), pressing = await wasm(project, "press")
+  const plain = await wasm(project), pressing = await headless(project)
   assert.deepEqual([plain, module, pressing].map(presses), [false, false, true])
   put(players, original.replace("0x9013", "0x9014"))
-  const edited = await wasm(project, "press")
+  const edited = await headless(project)
   assert.notEqual(edited, pressing)
   assert.notDeepEqual(readFileSync(edited), readFileSync(pressing))
   assert.deepEqual([await wasm(project), await wasm(project, true)], [plain, module])
   put(players, original)
-  assert.equal(await wasm(project, "press"), pressing)
+  assert.equal(await headless(project), pressing)
 }
 
 try {

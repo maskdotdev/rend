@@ -64,7 +64,7 @@ const sources = [code, ...["native.c", "interpreter.c", "session.h"].map(file =>
 
 /** Legs of ordinary runs that add up to `ticks`: each policy of the game, then players that press without a plan. */
 export async function makeCourse(project, ticks) {
-  const world = await machine(project, false, true, undefined, "press"), legs = [], names = [...project.policies]
+  const world = await machine(project, false, true), legs = [], names = [...project.policies]
   if (names.length) names.push("+stumble-" + names[0])
   names.push("+sweep", "+random")
   for (let left = ticks, i = 0; left; i++) {
