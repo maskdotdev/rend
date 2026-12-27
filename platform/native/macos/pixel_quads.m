@@ -2,6 +2,7 @@
 // platform/web/quads.mjs is the same renderer for a browser. tools/shade/metal.mjs translates the shaders for the build.
 #import <Metal/Metal.h>
 #include "pixel_quads.h"
+#include "../../desktop/quad_art.h"
 #include "image.h"
 #include "project.h"
 #include "quads_metal.h" // The translated shaders, and a sum of those they came from.
@@ -14,7 +15,6 @@
 #include <zlib.h>
 
 enum { SCHEMA, CLOCK, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
-enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS, FOOTER = 11 };
 enum {
     FRAMES = 3, // The card may still read the lists of two earlier pictures.
     DRAWABLES = 3, // What a layer has. Waiting for fewer would cost pictures, as each takes several refreshes to appear.
@@ -41,8 +41,9 @@ typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal r
 static id<MTLDevice> card;
 static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> quads, lights, cover;
-static id<MTLSamplerState> samplers[2]; // For the atlas and its copies, and for a picture without any.
-static id<MTLTexture> pictures[2], light, away;
+static id<MTLSamplerState> samplers[MAX_PAGES + 1]; // For the atlas and its copies, and for a picture without any.
+static id<MTLTexture> pictures[MAX_PAGES + 1], light, away;
+static unsigned pages;
 static id<MTLBuffer> lists[FRAMES];
 static dispatch_semaphore_t unread; // Counts the lists that the card no longer needs.
 static unsigned turn;
@@ -184,6 +185,7 @@ static bool setup(char *error) {
         form.mipFilter = i ? MTLSamplerMipFilterNotMipmapped : MTLSamplerMipFilterLinear;
         samplers[i] = [card newSamplerStateWithDescriptor:form]; // It holds a place at the edges by itself.
     }
+    for (unsigned i = 2; i <= MAX_PAGES; i++) samplers[i] = samplers[0];
     for (unsigned i = 0; i < FRAMES; i++) {
         lists[i] = [card newBufferWithLength:REND_FRAME_WORDS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         if (!lists[i]) return refuse(error, @"not enough memory for the list of quads");
@@ -195,25 +197,22 @@ static bool setup(char *error) {
 bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_t height, char error[512]) {
     away_width = width;
     away_height = height;
-    if (words < FOOTER) return refuse(error, @"missing artwork for quads");
-    const uint32_t *info = art + words - FOOTER;
-    const size_t size = (words - FOOTER) * sizeof *art;
-    if (info[0] != 0x31415052 || info[2] != 3) return refuse(error, @"wrong artwork format for quads");
-    NSData *parts[PARTS];
-    size_t at = info[1];
-    for (unsigned i = 0; i < PARTS; at += info[3 + i++]) {
-        if (at + info[3 + i] > size) return refuse(error, @"truncated artwork for quads");
-        parts[i] = [NSData dataWithBytes:(const uint8_t *)art + at length:info[3 + i]];
-    }
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return refuse(error, @"Invalid artwork for quads. Rebuild the game.");
     uLong sum = 0;
-    for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, parts[i].bytes, (uInt)parts[i].length);
+    for (unsigned i = VERTEX; i <= FRAGMENT; i++) sum = crc32(sum, packed.parts[i].bytes, packed.parts[i].size);
     // The player holds the translated ones, so a reload cannot bring others.
     if (sum != REND_QUADS_SUM) return refuse(error, @"The shaders changed. Restart the preview to draw with them on the Mac.");
     if (!unread && !setup(error)) return false;
-    id<MTLTexture> atlas = texture(parts[ATLAS], LEVELS), back = texture(parts[BACK], 0);
-    if (!atlas || !back) return refuse(error, @"could not decode the pictures for the quads");
-    pictures[0] = atlas;
-    pictures[1] = back;
+    // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
+    id<MTLTexture> next[MAX_PAGES + 1];
+    for (unsigned i = 0; i <= packed.count; i++) {
+        const Part image = i == 1 ? packed.parts[BACK] : packed.pages[i ? i - 1 : 0];
+        next[i] = texture([NSData dataWithBytes:image.bytes length:image.size], i == 1 ? 0 : LEVELS);
+        if (!next[i]) return refuse(error, @"Could not load the atlas pages and background. Check the pictures.");
+    }
+    pages = packed.count;
+    for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];
     return true;
 }
 
@@ -241,10 +240,10 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
     [to setVertexBuffer:lists[turn] offset:FIRST * sizeof(uint32_t) atIndex:1];
     [to setVertexBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setFragmentBytes:uniforms length:sizeof *uniforms atIndex:0];
-    [to setVertexTextures:pictures withRange:NSMakeRange(0, 2)];
-    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, 2)];
-    [to setFragmentTextures:pictures withRange:NSMakeRange(0, 2)];
-    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, 2)];
+    [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1)];
+    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
+    [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1)];
+    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
 }
 
 static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count) {

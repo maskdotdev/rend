@@ -10,6 +10,7 @@ in uvec4 aStyle; // part, color, effects, kind
 
 out vec4 vAt;         // from the middle of the quad along its own sides, then the place in the atlas in texels
 flat out uvec4 vQuad; // from, part, color, effects with the kind and its flags in the upper bits
+// @PAGES@ flat out uint vPage;
 flat out vec3 vSize;  // half the size, then how often the atlas is halved
 
 const float LEVELS = 3.0; // the smallest copy of the atlas has an eighth of its width
@@ -24,6 +25,7 @@ void main() {
     uint kind = aStyle.w & 255u, turn = aStyle.w >> 16u;
     bool fine = (aStyle.w & 512u) != 0u, mirror = (aStyle.w & 1024u) != 0u;
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
+    // @PAGES@ vPage = aStyle.z >> 20u & 15u;
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
     // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.

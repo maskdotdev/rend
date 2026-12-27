@@ -417,3 +417,26 @@ test "a value between two ticks" {
     assert between(10, 20, 0) == 10 && between(10, 20, 256) == 20 && between(-10, 10, 128) == 0
     assert between(-0x7fffffff, 0x7fffffff, 256) == 0x7fffffff && between(0x7fffffff, -0x7fffffff, 256) == -0x7fffffff
 }
+
+test "an atlas page follows sprites and puts through camera changes and refuses packets" {
+    let c = Canvas.open()
+    let tile = Rect { x: 0, y: 0, w: 8, h: 8 }
+    c.page(13)
+    c.sprite(DOT, tile, 255, 333, 1000)
+    let out = blank(PACKET_WORDS)
+    assert c.write(mut out) == 0 && out[0] == UNTOUCHED
+    c.stage(2)
+    c.solid(DOT, 255)
+    c.put(tile, Put { x: 8, y: 8, flash: 100 })
+    assert c.finish() && c.drawn() == 3
+    assert c.quads[0].effect == (13 << 20 | 1000 << 10 | 333)
+    assert c.quads[1].effect == 0 && c.quads[2].effect == (13 << 20 | 100)
+    c.begin(64, 32, 0)
+    c.sprite(DOT, tile, 255)
+    assert c.finish() && c.write(mut out) == 1
+    for index in [14u32, 15, 16] {
+        c.begin(64, 32, 0)
+        c.page(index)
+        assert !c.finish()
+    }
+}

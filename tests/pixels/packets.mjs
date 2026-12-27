@@ -16,7 +16,8 @@ import { readGame } from "../../tools/export/project.mjs"
 import { playtest } from "../../tools/pixels/agent.mjs"
 import { web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { moth, tidy } from "./moth.mjs"
+import { preview } from "../../tools/pixels/preview.mjs"
+import { moth, tidy, tiles } from "./moth.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
 process.chdir(root)
@@ -629,6 +630,39 @@ async function reload(browser) {
   }
 }
 
+/** Both pages have to survive losing the card. Saving just the second PNG must reach the running game. */
+async function pages(browser) {
+  const { game, repaint } = tiles()
+  const tools = { ...await import("../../tools/pixels/build.mjs"), readGame: () => game }
+  const dev = await preview(game.name, { tools, target: "web", seed: 5, open: false })
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
+  try {
+    const expect = async color => page.waitForFunction(color => {
+      const test = window.rendTest
+      if (!test) return false
+      const pixels = test.pixels(), at = 4 * (40 * document.querySelector("#game").width + 120)
+      return pixels[0] === 255 && pixels[1] === 0 && pixels[at] === 0 && pixels[at + color] === 255
+    }, color)
+    await page.goto(dev.url + "&test")
+    await expect(1)
+    await page.evaluate(() => {
+      const gl = document.getElementById("game").getContext("webgl2")
+      const lost = gl.getExtension("WEBGL_lose_context")
+      gl.canvas.addEventListener("webglcontextlost", () => setTimeout(() => lost.restoreContext(), 100), { once: true })
+      return new Promise(resolve => {
+        gl.canvas.addEventListener("webglcontextrestored", () => resolve(true), { once: true })
+        lost.loseContext()
+      })
+    })
+    await expect(1)
+    repaint([0, 0, 255])
+    await expect(2)
+  } finally {
+    await page.close()
+    await dev.close()
+  }
+}
+
 const checks = {
   ...Object.fromEntries(Object.keys(games).flatMap(name => [
     [name + "-keyboard", browser => run(browser, name, "keyboard")],
@@ -636,7 +670,7 @@ const checks = {
     [name + "-sideways", browser => run(browser, name, "touch", { size: SIDEWAYS, touch: true, label: "-sideways" })],
     [name + "-controller", browser => run(browser, name, "controller")],
   ])),
-  vibration, pauses, replays, missing, display, live, reload,
+  vibration, pauses, replays, missing, display, live, reload, pages,
   "driftline-realtime": browser => realtime(browser, "driftline"),
   "foxfire-realtime": browser => realtime(browser, "foxfire"),
 }

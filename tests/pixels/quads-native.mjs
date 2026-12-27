@@ -13,8 +13,9 @@ import { inflateSync } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork } from "../../tools/pixels/build.mjs"
+import { packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
-import { crowd, drawIn, facts, faults, flock, list, paint, quad, say, spoil } from "./quads.mjs"
+import { crowd, drawIn, facts, faults, flock, list, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
 const options = { program: { type: "string" }, times: { type: "string" } }
@@ -30,9 +31,10 @@ function build() {
 
 /** The block of artwork that a package would hold for these pictures and a material of the game. */
 function pack({ atlas, back }, material = "") {
-  const fragment = (material && "#define REND_MATERIAL 1\n") + readFileSync("engine/shaders/quads.frag") + material
-  const pngs = [atlas, back].map(picture => encodePng({ ...picture, channels: 4 }))
-  const parts = [readFileSync("engine/shaders/quads.vert"), Buffer.from(fragment), ...pngs]
+  const pages = [atlas].flat(), png = picture => encodePng({ ...picture, channels: 4 })
+  const shader = part => quadShader(readFileSync("engine/shaders/quads." + part, "utf8"), pages.length)
+  const fragment = (material && "#define REND_MATERIAL 1\n") + shader("frag") + material
+  const parts = [Buffer.from(shader("vert")), Buffer.from(fragment), packAtlas(pages.map(png)), png(back)]
   const size = parts.reduce((sum, part) => sum + part.length, 0), footer = Buffer.alloc(44)
   footer.write("RPA1")
   ;[0, 3, ...parts.map(part => part.length)].forEach((word, i) => footer.writeUInt32LE(word, 4 + 4 * i))
@@ -79,6 +81,9 @@ try {
   }
   compare({ what: "a material that moves", ...pool }, wantedPool.drawn[0], foundPool.drawn[0])
   small.forEach((job, i) => compare(job, wanted.drawn[i], found.drawn[i]))
+  const sheets = paged(), many = crowds.map(job => ({ ...job, what: job.what + " on 14 pages", words: mixed(job.words) }))
+  const web = await drawIn("chromium", many, { pictures: sheets }), desktop = await native(pack(sheets), many)
+  many.forEach((job, i) => compare(job, web.drawn[i], desktop.drawn[i]))
   compare({ what: "a hundred thousand birds", ...birds }, wantedBirds.drawn[0], foundBirds.drawn[0])
   if (foundBirds.spent) console.log("        " + foundBirds.spent)
 

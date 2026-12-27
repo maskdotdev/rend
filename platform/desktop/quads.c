@@ -1,6 +1,7 @@
 // Draws the list of rend.Canvas with OpenGL 3.3 or OpenGL ES 3, at the size of the screen. platform/web/quads.mjs does
 // the same with WebGL 2, so change both. docs/drawing.md has the rules for every pixel.
 #include "quads.h"
+#include "quad_art.h"
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(REND_MOBILE) && defined(__APPLE__)
@@ -67,14 +68,11 @@ enum {
     FRAMES = 3, // The card may still read the list of an earlier picture, so every picture in a row has its own.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
-    FOOTER = 11, MODE = 3 // The end of the artwork.
 };
-enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS };
-
-typedef struct { const void *bytes; uint32_t size; } Part;
 
 struct Quads {
-    GLuint program, cover, atlas, back, light, target;
+    GLuint program, cover, atlas[MAX_PAGES], back, light, target;
+    unsigned pages;
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
     struct { GLuint array, buffer; uint64_t room; } lists[FRAMES];
@@ -143,33 +141,32 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
-static bool split(const uint32_t *art, uint32_t words, Part parts[PARTS]) {
-    if (words < FOOTER) return false;
-    const uint32_t *info = art + words - FOOTER;
-    uint64_t at = info[1];
-    if (info[0] != 0x31415052 || info[2] != MODE) return false;
-    for (int i = 0; i < PARTS; at += parts[i++].size) parts[i] = (Part){(const uint8_t *)art + at, info[3 + i]};
-    return at <= (uint64_t)(words - FOOTER) * 4;
-}
-
 static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) {
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
         "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
     static const char lay[] = "uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; "
         "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
-    Part parts[PARTS];
-    if (!split(art, words, parts)) return fail(error, "Invalid artwork for quads", "");
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    const Part *parts = packed.parts;
+    q->pages = packed.count;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
     if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
         !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
-        !(q->atlas = load_picture(GL_TEXTURE0, parts[ATLAS], LEVELS, error)) ||
         !(q->back = load_picture(GL_TEXTURE1, parts[BACK], 0, error))) return false;
     q->stage = glGetUniformLocation(q->program, "uStage");
     q->screen = glGetUniformLocation(q->program, "uScreen");
     q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
     glUseProgram(q->program);
-    glUniform1i(glGetUniformLocation(q->program, "uAtlas"), 0);
+    for (unsigned i = 0; i < q->pages; i++) {
+        const unsigned unit = i ? i + 2 : 0;
+        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], LEVELS, error);
+        if (!q->atlas[i]) return false;
+        char name[24] = "uAtlas";
+        if (i) snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(q->program, name), (GLint)unit);
+    }
     glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
     glUseProgram(q->cover);
     glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
@@ -283,7 +280,8 @@ void quads_close(Quads *q) {
         glDeleteVertexArrays(1, &q->lists[i].array);
         glDeleteBuffers(1, &q->lists[i].buffer);
     }
-    glDeleteTextures(3, (GLuint[]){q->atlas, q->back, q->light});
+    glDeleteTextures((GLsizei)q->pages, q->atlas);
+    glDeleteTextures(2, (GLuint[]){q->back, q->light});
     glDeleteFramebuffers(1, &q->target);
     if (q->program) glDeleteProgram(q->program);
     if (q->cover) glDeleteProgram(q->cover);

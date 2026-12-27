@@ -4,6 +4,8 @@
 // material may depend on time or on neighboring pixels.
 uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
+// @PAGES@ flat in uint vPage;
+// @PAGE@ uniform sampler2D uPage@N@;
 uniform float uTime; // the clock of the scene in seconds
 
 in vec4 vAt;
@@ -21,6 +23,7 @@ vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 // above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
+    // @PAGE@ if (vPage == @N@u) return textureLod(uPage@N@, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uPage@N@, 0)), level);
     return textureLod(uAtlas, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uAtlas, 0)), level);
 }
 

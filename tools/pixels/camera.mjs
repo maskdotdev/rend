@@ -42,7 +42,8 @@ export function quadCamera(project) {
   if (project.presentation.fragment) return Promise.reject(new Refused("The CPU does not know the game's own material"))
   if (!quadCameras.has(project)) quadCameras.set(project, (async () => {
     const { atlas, lake: back } = opened(readFileSync(await artwork(project)))
-    const painter = await quadPainter({ atlas: await decode(atlas, "The atlas"), back: await decode(back, project.presentation.background ?? "The background") })
+    const pages = await Promise.all(atlas.map((page, i) => decode(page, "Atlas page " + i)))
+    const painter = await quadPainter({ atlas: pages, back: await decode(back, project.presentation.background ?? "The background") })
     return (list, width, height) => painter.draw(list, width, height)
   })())
   return quadCameras.get(project)

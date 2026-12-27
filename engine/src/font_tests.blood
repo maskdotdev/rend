@@ -196,3 +196,11 @@ test "text allocates nothing" {
     draw_page(mut c, sample_font(), "A line that is longer than any short text and breaks into several, with é and € in it.")
     assert c.finish()
 }
+
+test "all glyphs of a paragraph use the chosen page without changing their weight" {
+    let c = Canvas.open()
+    c.page(7)
+    let _ = c.paragraph(sample_font(), "A V", 80, Words { x: 4, y: 5, size: 30, weight: 650, soft: 100 })
+    assert c.finish() && c.drawn() == 2
+    for q in c.quads[..2] { assert q.effect == (7 << 20 | 100 << 10 | 650) }
+}

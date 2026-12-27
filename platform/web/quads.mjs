@@ -18,6 +18,23 @@ export function fit(across, down, width, height) {
   return [(across - w) >> 1, (down - h) >> 1, w, h]
 }
 
+/** A single PNG starts with 137. Several start with their count and the byte length of each. */
+export function atlasPages(bytes) {
+  if (bytes[0] === 137) return [bytes]
+  const table = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const count = bytes.length >= 4 && table.getUint32(0, true)
+  let at = 4 + count * 4
+  if (count < 2 || count > 14 || at > bytes.length) throw Error("Invalid atlas page count. Rebuild the artwork.")
+  const pages = []
+  for (let i = 0; i < count; i++) {
+    const size = table.getUint32(4 + i * 4, true)
+    if (!size || at + size > bytes.length) throw Error("Missing atlas page " + i + ". Rebuild the artwork.")
+    pages.push(bytes.subarray(at, at += size))
+  }
+  if (at !== bytes.length) throw Error("Unexpected bytes after the atlas pages. Rebuild the artwork.")
+  return pages
+}
+
 export function createQuads(canvas, { preserve = false } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
@@ -64,16 +81,20 @@ export function createQuads(canvas, { preserve = false } = {}) {
     return made
   }
 
-  /** Takes the game's shaders and decoded pictures. Both pictures need premultiplied colors. */
+  /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back }) {
     const next = link(HEAD + vertex, HEAD + fragment, ["aPlace", "aStyle"])
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     if (program) gl.deleteProgram(program.program)
     program = next
     cover ??= link(COVER, LAY, [])
-    textures = { atlas: texture(0, atlas, LEVELS), back: texture(1, back, 0) }
+    textures = { back: texture(1, back, 0) }
     gl.useProgram(program.program)
-    if (program.uAtlas) gl.uniform1i(program.uAtlas, 0)
+    for (let i = 0; i < atlas.length; i++) {
+      const unit = i ? i + 2 : 0 // 1 is the background and 2 the light
+      textures[i] = texture(unit, atlas[i], LEVELS)
+      gl.uniform1i(i ? program["uPage" + i] : program.uAtlas, unit)
+    }
     if (program.uBack) gl.uniform1i(program.uBack, 1)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
@@ -179,8 +200,10 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail 
     if (bytes.length < 44 || info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
     let at = info.getUint32(4, true)
     const parts = [12, 16, 20, 24].map(size => bytes.slice(at, at += info.getUint32(size, true)))
-    const text = part => new TextDecoder().decode(part), images = await Promise.all(parts.slice(2).map(picture))
-    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas: images[0], back: images[1] }
+    if (at > bytes.length - 44) throw Error("Truncated artwork. Rebuild the atlas pages.")
+    const text = part => new TextDecoder().decode(part)
+    const [back, ...atlas] = await Promise.all([parts[3], ...atlasPages(parts[2])].map(picture))
+    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back }
     return { abort() {}, commit() {
       shown = next
       // Without a card everything waits for `webglcontextrestored` below.

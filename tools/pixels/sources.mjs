@@ -130,10 +130,12 @@ export function sources({ name, home, edits, presentation, reader }, tests = fal
   }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
-  if (presentation?.quads && files.has(list)) {
-    const parts = files.get(list).split("1_024")
+  if (files.has(list)) {
+    const pages = Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
+    const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
+    const parts = canvas.split("1_024")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_024`)
-    files.set(list, parts.join(String(presentation.quads)))
+    files.set(list, presentation?.quads ? parts.join(String(presentation.quads)) : canvas)
   }
   const page = "engine/src/reader.blood"
   if (reader && files.has(page)) {
@@ -157,7 +159,7 @@ function presenting({ presentation }) {
   if (!presentation) return []
   const { atlas, background, vertex, fragment = [] } = presentation
   return ["engine/shaders", ...(atlas?.from ? [join("examples", atlas.from)] : []),
-    ...[atlas, background, vertex, ...fragment].filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
+    ...[atlas, background, vertex, ...fragment].flat().filter(file => typeof file === "string" && file.startsWith("@")).map(file => dirname(file.slice(1)))]
 }
 
 /** Calls `changed` after a save in any folder a game is built from. Follow the project again before every

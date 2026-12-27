@@ -17,7 +17,10 @@ import { artwork, sized, wasm, web } from "../../tools/pixels/build.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
 import { gameProject } from "../../tools/pixels/project.mjs"
 import { playTrials } from "../../tools/pixels/worker.mjs"
-import { block, forget, moth, tidy } from "./moth.mjs"
+import { quadCamera } from "../../tools/pixels/camera.mjs"
+import { opened, packAtlas } from "../../tools/pixels/packet-art.mjs"
+import { atlasPages } from "../../platform/web/quads.mjs"
+import { block, forget, moth, tidy, tiles } from "./moth.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
@@ -152,6 +155,11 @@ function projects() {
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
   refused({ renderer: "draw" }, /needs a renderer \(quads, pixels, sprites or stage\)/)
   refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
+  for (const atlas of [[], Array(15).fill("tile.png")]) refused({ presentation: { atlas } }, /1 to 14 PNG/)
+  for (const file of ["tile.webp", "../tile.png", null, { from: "tiles", art: "a.png" }]) {
+    refused({ presentation: { atlas: ["a.png", file] } }, /project-relative atlas file/)
+  }
+  refused({ renderer: "stage", presentation: { atlas: ["tile.png"] } }, /needs an atlas file/)
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
@@ -221,6 +229,36 @@ async function refusals() {
   await Promise.all([fails(/offers no practice/, "replay", "driftline", tape, "--rematch", "--target", "web"),
     fails(retired, "replay", "driftline", old), fails(retired, "inspect", "driftline", old), fails(retired, "fork", "driftline", old, "--recorded", "--at", "1", "--keys", "none"),
     fails(/--browser goes with --evidence/, "replay", "driftline", tape, "--target", "web", "--browser", "chromium")])
+}
+
+/** Several pages travel in one block of artwork and arrive in order. */
+async function pages() {
+  const missing = moth(change("        // Between two ticks", "        c.page(1) //"))
+  await assert.rejects(wasm(missing, true), /World.draw chose a missing page.*Canvas.page/)
+  const { game, repaint } = tiles(), world = await machine(game, true)
+  world.reset(1)
+  const list = world.frame(256), draw = await quadCamera(game)
+  const colors = draw(list, game.width, game.height)
+  assert.deepEqual([...colors.slice(0, 4)], [255, 0, 0, 255])
+  assert.deepEqual([...colors.slice(400, 404)], [0, 255, 0, 255])
+  world.tick(0)
+  assert.throws(() => world.frame(256), /missing page.*Canvas.page/)
+  const path = await artwork(game), { atlas } = opened(readFileSync(path))
+  assert.deepEqual(atlas, ["a.png", "b.png"].map(file => readFileSync(join(game.home, file))))
+  const parts = packAtlas(atlas)
+  assert.throws(() => atlasPages(parts.subarray(0, -1)), /Missing atlas page 1/)
+  assert.throws(() => packAtlas([Buffer.alloc(8 << 20), Buffer.alloc(8 << 20)]), /16 MiB/)
+  repaint([0, 0, 255])
+  assert.notEqual(await artwork(game), path)
+  repaint([0, 0, 255], 15)
+  await assert.rejects(artwork(game), /b.png.*multiple of 8/)
+
+  // The file and the one-element list are the very same recipe and export.
+  const single = moth(undefined, { presentation: { atlas: "@examples/sunskip/assets/atlas.png" } })
+  const settings = JSON.parse(block("export.json"))
+  const one = { ...single, ...gameProject({ ...settings, presentation: { atlas: [single.presentation.atlas] } }, "export.json", join(root, single.home)) }
+  assert.deepEqual(one, single)
+  assert.equal(await web(one), await web(single))
 }
 
 /** What a page carries, taken apart as its presenter does it. */
@@ -422,7 +460,7 @@ async function packages() {
 }
 
 const checks = {
-  names, projects, media, renderers, demos, adoption, page, packages, example, broken, large, refusals,
+  names, projects, media, pages, renderers, demos, adoption, page, packages, example, broken, large, refusals,
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },

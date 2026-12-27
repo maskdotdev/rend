@@ -28,6 +28,8 @@ const MIRROR: u32 = 0x400 // left and right swapped
 const LIST_SCHEMA: u32 = 5
 const TOO_MANY: u32 = 1
 const MALFORMED: u32 = 2
+const NO_PAGE: u32 = 3
+const ATLAS_PAGES: u32 = 14 // tools/pixels/sources.mjs sets this from the project
 
 const MOST_ZOOM: u32 = 0x10000
 const MOST_SCALE: u32 = 0x100000
@@ -86,7 +88,7 @@ pub struct Canvas {
     priv turn: u32 = 0, priv cos: i32 = 65536, priv sin: i32 = 0,
     priv eye_x: i32 = 0, priv eye_y: i32 = 0, priv mid_x: i32 = 0, priv mid_y: i32 = 0,
     priv reach: i64 = 0x10000000000, priv far: i64 = 0x400000, priv zoom: u32 = 256,
-    priv spare: [u32; 15] = [0; 15],
+    priv sheet: u32 = 0, priv spare: [u32; 14] = [0; 14],
     priv count: u32 = 0, priv lights: u32 = 0,
     // The quads before this one lie in the dark. `dusk` is the color of that dark and 0 without any.
     priv lit: u32 = 0, priv dusk: u32 = 0,
@@ -111,7 +113,14 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
     c.width = width
     c.height = height
     c.free = 0
+    c.sheet = 0
     c.stage()
+}
+
+/// Chooses the atlas page for sprites and letters until the next choice or picture.
+pub fn Canvas.page(mut c: Canvas, index: u32) {
+    if index >= ATLAS_PAGES { c.refuse(NO_PAGE); return }
+    c.sheet = index << 20
 }
 
 /// Ends the picture, once. Returns whether it is complete. It may show nothing.
@@ -271,7 +280,7 @@ pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
 pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
     let count = c.count.to_u64()
     if c.refused != 0 || c.free != 0 || c.dusk != 0 || count > MAX_PACKETS || count * PACKET_WORDS > words.len() { return 0 }
-    for q in c.quads[..count] { if q.kind & ~MIRROR > 0xff { return 0 } }
+    for q in c.quads[..count] { if q.kind & ~MIRROR > 0xff || ATLAS_PAGES > 1 && q.effect & 0xf00000 != 0 { return 0 } }
     let at: u64 = 0
     for q in c.quads[..count] {
         let w = (q.size & 0xffff | (q.x >> 24) << 16) >> 7
@@ -389,6 +398,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
+    if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
 

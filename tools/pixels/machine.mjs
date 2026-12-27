@@ -80,7 +80,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
     return result
   }
   function check(name, ...args) {
-    if (ask(name, ...args) !== 1) throw Error("Wasm refused " + name)
+    if (ask(name, ...args) === 1) return
+    if (name === "rend_draw" && project.frameSpan && view(screen)[2] === 3) {
+      throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
+    }
+    throw Error("Wasm refused " + name)
   }
   if (visual) check("rend_prepare", ...sprites, ...wall)
 

@@ -191,7 +191,7 @@ export async function artwork(project) {
   const { pack, artInputs } = await load("tools/art/pack.mjs")
   const source = project.art && (await prepared(project))?.art
   const packets = project.presentation && await load("tools/pixels/packet-art.mjs")
-  const atlas = typeof project.presentation?.atlas === "object"
+  const atlas = project.presentation?.atlas?.from
     ? relative(root, (await prepared(project, project.presentation.atlas)).art) : undefined
   const key = () => digest([...(project.art ? artInputs(project, source) : []),
     ...(packets ? [...modules("tools/pixels/packet-art.mjs"), ...packets.packetFiles(project, atlas).inputs] : [])], JSON.stringify(project) + toolchain())
@@ -341,10 +341,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
 }
 
 /** The shaders for quads of an opened block of artwork, in Metal's language. `files` names them for errors. */
-export async function metal({ vertex, fragment }, files) {
+export async function metal({ vertex, fragment, atlas = [] }, files) {
   const { metalShaders } = await load("tools/shade/metal.mjs"), { shaderParts } = await load("tools/pixels/packet-art.mjs")
+  const pages = atlas.slice(1).map((_, i) => "uPage" + (i + 1))
   return metalShaders({ vertex: shaderParts(vertex.toString(), [files.vertex]), fragment: shaderParts(fragment.toString(), files.fragment),
-    attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" }, samplers: ["uAtlas", "uBack"] })
+    attributes: { aPlace: "uvec4", aStyle: "uvec4" }, uniforms: { uStage: "vec2", uScreen: "vec2", uTime: "float" },
+    samplers: ["uAtlas", "uBack", ...pages] })
 }
 
 export async function native(project, { qa = false, version = 1, qaHeader, preview = false, updates = false } = {}) {
@@ -359,7 +361,7 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
   const inputs = recipe ? [recipe] : []
   const quads = !!project.presentation?.quads, translator = "tools/shade/metal.mjs", opener = "tools/pixels/packet-art.mjs"
   const graphics = quads ? [macos + "/pixel_quads.m", macos + "/image.c"] : project.presentation ? ["platform/desktop/draw.c", "platform/desktop/packet_resources.c", macos + "/pixel_packets.c", macos + "/image.c"] : []
-  if (quads) inputs.push(macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
+  if (quads) inputs.push("platform/desktop/quad_art.h", macos + "/image.c", macos + "/image.h", ...modules(translator), ...modules(opener))
   else if (graphics.length) inputs.push(...graphics, "platform/desktop/stage.h", macos + "/image.h", "platform/desktop/packet_resources.h")
   const key = () => digest([...list(macos, /^pixel.*\.(m|plist|h)$/), "tools/pixels/host.mjs", "tools/pixels/tape.mjs", "tools/pixels/build.mjs", ...inputs,
     ...(qa ? [qaHeader] : []), join(lib, "game.a"), join(lib, "game.h"), ...(art ? [art] : [])],
