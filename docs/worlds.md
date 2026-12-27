@@ -272,7 +272,7 @@ Sounds from events, vibration, buttons and words over the picture exist in the w
 
 `vibration` uses the same [events](../engine/src/events.blood) as sound. Either works alone. Above, event 1 taps, 2 hits harder and 3 taps twice with a gap of 40 ms. For each event you want to feel, give its id (1 to 31) a list of one, three or five whole numbers. Alternate pulses and gaps, each from 1 to 120 ms, at most 300 ms in all.
 
-Level 7 gives the full pulse. Lower levels down to 0 shorten it on a phone and turn down the motors on a controller. The strongest named event wins, the first on a tie. The player leaves at least 150 ms quiet after the pattern. Pausing or leaving the page stops it at once. Demos, replays, scripts and pictures that catch up several ticks are quiet.
+Level 7 gives the full pulse. Lower levels down to 0 shorten it on a phone and turn down the motors on a controller. Of all the named events since the last picture, the strongest wins, the first on a tie. The player leaves at least 150 ms quiet after the pattern. Pausing or leaving the page stops it at once. Demos, replays and scripts are quiet. So is a picture that reaches the limit of five ticks after a stall.
 
 Use **H** unless the game binds it, or tap **Vibration** while the game waits for a press. The browser remembers your choice for this game when it can. With reduced motion the switch starts off. You can still turn it on if a tap helps you play.
 

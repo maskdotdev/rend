@@ -465,7 +465,8 @@ const frame = guard((now) => {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
-  if (@VIBRATION@) vibration.show(count === 1 && focused, !@TYPED@ || !!(flags & WAIT));
+  // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
+  if (@VIBRATION@) vibration.show(count < 5 && focused, !@TYPED@ || !!(flags & WAIT));
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);

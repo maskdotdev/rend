@@ -198,6 +198,23 @@ async function vibration(browser) {
   }
   const player = await open(browser, file, { prepare }), { page, advance } = player
   const calls = player => player.page.evaluate(() => window.calls)
+  // A display at 30 Hz and a single missed refresh at 60 Hz both put two ticks in a picture.
+  const slow = await open(browser, file, { prepare, touch: true, size: PHONE })
+  await slow.page.keyboard.press("ArrowLeft")
+  await slow.page.evaluate(() => { for (let i = 0; i < 30; i++) { now = i * 1000 / 30; frame(1000 / 30) } })
+  assert.equal((await slow.stats()).recorded, 60)
+  const steady = await calls(slow)
+  await slow.close()
+  const slip = await open(browser, file, { prepare })
+  await slip.page.keyboard.press("ArrowLeft")
+  await slip.page.evaluate(() => { advance(1); now = 300; frame(1000 / 30); now = 317; advance(1) })
+  const missed = await calls(slip)
+  await slip.close()
+  assert.deepEqual({ steady, missed }, {
+    steady: [[0, [75]], ...[7, 15, 23].map(i => [i * 1000 / 30, [20, 50, 30]])],
+    missed: [[0, [45]], [300, [20, 50, 30]]],
+  })
+
   await player.shoot("vibration")
   await page.keyboard.press("ArrowLeft")
   const hits = () => page.evaluate(() => { advance(1); now = 300; advance(1); now = 600; advance(1) })
