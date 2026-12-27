@@ -53,6 +53,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred, pictures;
 let form, formAt;
+const wheel = @WHEEL@ ? trackWheel() : null;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
@@ -205,6 +206,7 @@ function release(leaving = false) {
 
 function interrupt() {
   if (@FINGERS@) fingers.interrupt();
+  if (@WHEEL@) wheel.reset();
   if (@VIBRATION@) vibration?.stop();
   if (@MUSIC@) music?.pause();
   down.clear();
@@ -216,6 +218,7 @@ function interrupt() {
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
   if (@FINGERS@) fingers.interrupt();
+  if (@WHEEL@) wheel.reset();
   if (@VIBRATION@) vibration?.stop();
   if (@MUSIC@) music?.pause();
   ask("rend_rest", outAt, OUTPUTS);
@@ -278,11 +281,13 @@ function locate(event) {
   const scale = Math.min(box.width / width, box.height / height);
   const x = Math.floor((event.clientX - box.left - (box.width - width * scale) / 2) / scale);
   const y = Math.floor((event.clientY - box.top - (box.height - height * scale) / 2) / scale);
-  return {
+  const point = {
     x: Math.min(Math.max(x, 0), width - 1),
     y: Math.min(Math.max(y, 0), height - 1),
     inside: x >= 0 && x < width && y >= 0 && y < height,
   };
+  if (@WHEEL@) point.scaleX = point.scaleY = scale;
+  return point;
 }
 
 // The buttons in the picture that belong to the page and not to the game.
@@ -387,6 +392,7 @@ function accept() {
 
 function restart(profile, first, resizing = false) {
   if (@FINGERS@) fingers.reset();
+  if (@WHEEL@) wheel.reset();
   if (@SCREEN@) {
     stage.open(watch ? watch.first ?? null : first);
     px = py = 0;
@@ -463,6 +469,7 @@ function step(delay, input, restoring) {
     messages.before(!demo && !input, input?.[3]);
     if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@FINGERS@ && !demo && !input) fingers.queue(messages);
+    if (@WHEEL@ && !demo && !input) wheel.queue(messages);
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
@@ -598,7 +605,7 @@ const frame = guard((now) => {
 
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
   if (@SCREEN@ && count && !pace[TAPS] && !deferred && !(@FINGERS@ && fingers.busy) &&
-      stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
+      !(@WHEEL@ && wheel.busy) && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
     if (!capture.length) restart(saved, undefined, true);
     px = py = 0;
     dirty = true;
@@ -638,6 +645,7 @@ function control({ op, input, count, tape, hash, first }) {
     if (@VIBRATION@) vibration.stop();
     paused = op !== "resume";
     if (@FINGERS@ && paused) fingers.interrupt();
+    if (@WHEEL@ && paused) wheel.reset();
     if (@MUSIC@ && paused) music.pause();
     if (@MESSAGES@) reportRest();
     last = -1;
@@ -772,6 +780,10 @@ function attach() {
   }
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
   if (@SOUNDS@) listen(window, "pointerup keydown", () => ear.unlock());
+  if (@WHEEL@) canvas.addEventListener("wheel", guard(event => {
+    if (watch || demo || paused || held || document.hidden || messages.lost || flags & (WAIT | WON | LOST)) return;
+    wheel.move(event, stage);
+  }), { passive: false, signal: listeners.signal });
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
     if (@FINGERS@ && event.pointerType === "touch" && (paused || held || document.hidden || messages.lost)) return;
     if (event.type === "pointerdown") {

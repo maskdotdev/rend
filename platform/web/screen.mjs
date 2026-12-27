@@ -108,6 +108,7 @@ export function followScreen(project, app, canvas, listen, route) {
       const x = Math.floor(((event.clientX - box.left) * across / box.width - place[0]) * width / place[2])
       const y = Math.floor(((event.clientY - box.top) * down / box.height - place[1]) * height / place[3])
       return { x: Math.min(Math.max(x, 0), width - 1), y: Math.min(Math.max(y, 0), height - 1),
+        scaleX: place[2] * box.width / (across * width), scaleY: place[3] * box.height / (down * height),
         inside: x >= 0 && x < width && y >= 0 && y < height }
     },
   }
