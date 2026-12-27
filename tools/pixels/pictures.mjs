@@ -29,32 +29,57 @@ export async function pictures(project, use) {
   const browser = await chromium.launch()
   try {
     const page = await browser.newPage()
-    // Two local ES modules, served entirely from the checkout. No external requests.
+    // Only local modules and the original pictures. No external requests.
     await page.route("**/*", async route => {
       const url = route.request().url()
       if (url === "http://renderer.local/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" })
+      const id = url.match(/^http:\/\/renderer\.local\/(\d+)\.png$/)?.[1]
+      const file = project.pictures?.files[id - 1]
+      if (file) return route.fulfill({ contentType: "image/png", body: readFileSync(join(root, file)) })
       const module = ["renderer", "packet-presenter", "quads"].find(name => url === `http://renderer.local/${name}.mjs`)
       if (!module) return route.abort()
       await route.fulfill({ contentType: "text/javascript", body: readFileSync(join(root, "platform/web", module + ".mjs")) })
     })
     await page.goto("http://renderer.local/")
-    await page.evaluate(async ({ width, height, quads, sprites, large, assets }) => {
+    await page.evaluate(async ({ width, height, quads, sprites, large, assets, first, places }) => {
       const canvas = document.querySelector("canvas")
       canvas.width = width
       canvas.height = height
-      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas) : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
+      // An isolated draw may come from anywhere in a run. Decode the named PNGs directly,
+      // independently of the streaming player's worker and uploads.
+      const pages = []
+      const pictures = places && { attach(gl, program, texture) {
+        for (let i = first; i < first + places; i++) {
+          const unit = i + 2
+          gl.uniform1i(program["uPage" + i], unit)
+          pages.push(async list => {
+            const id = list[18 + i]
+            if (!id) return
+            const bitmap = await createImageBitmap(await (await fetch("/" + id + ".png")).blob(),
+              { colorSpaceConversion: "none", premultiplyAlpha: "premultiply" })
+            const page = texture(unit, bitmap, 3)
+            bitmap.close()
+            return () => gl.deleteTexture(page)
+          })
+        }
+      } }
+      const renderer = quads ? (await import("/quads.mjs")).quadPresenter(canvas, { pictures })
+        : (await import("/packet-presenter.mjs")).packetPresenter(width, height, sprites, large)
       const ctx = quads ? null : canvas.getContext("2d", { alpha: false, willReadFrequently: true })
       const bytes = block => Uint8Array.from(atob(block), c => c.charCodeAt(0))
       ;(await renderer.prepare(bytes(assets))).commit()
-      window.present = block => {
-        renderer.draw(new Uint32Array(bytes(block).buffer), ctx)
+      window.present = async block => {
+        const list = new Uint32Array(bytes(block).buffer)
+        const release = await Promise.all(pages.map(load => load(list)))
+        renderer.draw(list, ctx)
+        for (const done of release) done?.()
         const data = quads ? renderer.read() : ctx.getImageData(0, 0, width, height).data
         let result = ""
         for (let i = 0; i < data.length; i += 32768) result += String.fromCharCode(...data.subarray(i, i + 32768))
         return btoa(result)
       }
     }, { width: project.width, height: project.height, quads: !!project.presentation.quads, sprites: project.renderer === "sprites",
-      large: !!project.presentation.largeAtlas, assets: data.toString("base64") })
+      first: project.pictures?.first, places: project.pictures?.places, large: !!project.presentation.largeAtlas, assets: data.toString("base64") })
     return await use(async frame => Buffer.from(await page.evaluate(data => window.present(data),
       commands(frame).toString("base64")), "base64"))
   } finally {

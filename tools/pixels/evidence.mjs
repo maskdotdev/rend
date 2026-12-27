@@ -182,6 +182,13 @@ export async function playWeb(project, engine, signal, play) {
       await pictures(project, async present => {
         for (const input of stops) {
           await advance(input - at)
+          // A cold replay can spend several display frames at the tick of an arrival.
+          if (project.pictures) {
+            for (let n = (await stats()).played; n < input; n = (await stats()).played) {
+              await page.waitForTimeout(1)
+              await advance(input - n)
+            }
+          }
           maxMean = Math.max(maxMean, await check(seek(input), "input " + input, present))
           if (project.presentation) {
             mkdirSync(folder, { recursive: true })
