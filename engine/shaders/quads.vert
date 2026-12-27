@@ -26,21 +26,25 @@ void main() {
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
     vQuad = uvec4(aPlace.w, aStyle.x, aStyle.y, (aStyle.z & 1048575u) | (aStyle.w & 4095u) << 20u);
 
-    // A soft edge reaches half a pixel past the shape. A hard one begins with the first pixel whose middle lies in
-    // it. Without the small part taken off here, cards would disagree about an edge right on such a middle.
-    vec2 at = (corner * 2.0 - 1.0) * (soft ? extent + 0.5 : extent);
-    if (!soft && turn == 0u) at = ceil(middle + at - 0.501953125) - middle;
+    // The way along the quad's own upper side. Quarter turns have straight edges, so theirs has to be exact.
+    float angle = float(turn) * 9.587379924285257e-5; // 2 pi / 65536
+    uint quarter = turn >> 14u;
+    bool straight = (turn & 16383u) == 0u;
+    vec2 side = !straight ? vec2(cos(angle), sin(angle)) : (quarter & 1u) == 0u ? vec2(1.0 - float(quarter), 0.0) : vec2(0.0, 2.0 - float(quarter));
+
+    // A soft edge reaches half a pixel past the shape. A straight hard one begins with the first pixel whose middle
+    // lies in it. Without the small part taken off here, cards would disagree about an edge right on such a middle.
+    vec2 at = (corner * 2.0 - 1.0) * (soft ? extent + 0.5 : extent), shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
+    if (!soft && straight) {
+        shown = ceil(middle + shown - 0.501953125) - middle;
+        at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
+    }
     vec2 part = halves(aStyle.x), way = at / extent;
     vAt = vec4(at, halves(aPlace.w) + part * (0.5 + 0.5 * (mirror ? vec2(-way.x, way.y) : way)));
 
     vec2 shrink = part / (2.0 * extent);
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
 
-    if (turn != 0u) {
-        float angle = float(turn) * 9.587379924285257e-5; // 2 pi / 65536
-        float c = cos(angle), s = sin(angle);
-        at = vec2(at.x * c - at.y * s, at.x * s + at.y * c);
-    }
-    vec2 place = (middle + at) / uScreen;
+    vec2 place = (middle + shown) / uScreen;
     gl_Position = vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }

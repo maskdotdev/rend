@@ -17,9 +17,10 @@ const vec3 OUTLINE = vec3(1.0, 0.90, 0.48);
 
 vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 
-// Never reads what lies outside the source, also not through a smaller copy, whose texels are larger.
+// Never reads what lies outside the source, also not through a smaller copy, whose texels are larger. A level hardly
+// above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
-    vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level))), 0.5 * part);
+    vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
     return textureLod(uAtlas, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uAtlas, 0)), level);
 }
 

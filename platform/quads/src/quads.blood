@@ -197,11 +197,11 @@ fn place(q: Quad, view: View) -> Option<Place> {
     if y + far < first * unit || y - far > last * unit { return .None }
     let grow: i64 = if q.soft() { 1 } else { 0 }
     let p = Place {
-        left: 0, right: 0, top: 0, bottom: 0, upright: q.turn == 0,
+        left: 0, right: 0, top: 0, bottom: 0, upright: q.turn & 0x3fff == 0,
         x: q.x * wide * 256 / stage_width, y: q.y * high * 256 / stage_height, cos: 65536, sin: 0,
         half_width: ((q.w * wide) << 24) / stage_width, half_height: ((q.h * high) << 24) / stage_height
     }
-    if p.upright {
+    if q.turn == 0 {
         // Whole fractions keep neighbors that share an edge from sharing or missing a pixel at any scale.
         p.left = std.num.max(edge(q.x - q.w, wide, stage_width, 0 - grow), 0)
         p.right = std.num.min(edge(q.x + q.w, wide, stage_width, grow), wide)
@@ -210,6 +210,16 @@ fn place(q: Quad, view: View) -> Option<Place> {
     } else {
         p.cos = rend.cos(q.turn).to_i64()
         p.sin = rend.sin(q.turn).to_i64()
+        if p.upright {
+            // A quarter turn swaps the sides, and its edges are straight again.
+            let across = if p.cos == 0 { p.half_height } else { p.half_width } >> 16
+            let down = if p.cos == 0 { p.half_width } else { p.half_height } >> 16
+            p.left = std.num.max(first_pixel(p.x - across - grow * 32768), 0)
+            p.right = std.num.min(first_pixel(p.x + across + grow * 32768), wide)
+            p.top = std.num.max(first_pixel(p.y - down - grow * 32768), first)
+            p.bottom = std.num.min(first_pixel(p.y + down + grow * 32768), last)
+            return if p.left >= p.right || p.top >= p.bottom { .None } else { .Some(p) }
+        }
         let across = (p.half_width >> 16) + 1 + grow * 32768
         let down = (p.half_height >> 16) + 1 + grow * 32768
         let far_x = ((across * size(p.cos) + down * size(p.sin)) >> 16) + 1
@@ -230,6 +240,11 @@ fn edge(at: i64, pixels: i64, stage: i64, halves: i64) -> i64 {
     let sum = 2 * at * pixels + (halves * 256 - 257) * stage + unit - 1
     if sum >= 0 { sum / unit } else { 0 - (unit - 1 - sum) / unit }
 }
+
+/// The same for an edge with 16 bits behind the point.
+@inline(always)
+@overflow(wrap)
+fn first_pixel(edge: i64) -> i64 { (edge - 32768 - 128 + 65535) >> 16 }
 
 @inline(always)
 @overflow(wrap)
@@ -440,7 +455,8 @@ fn brush(q: Quad, art: Art, view: View, p: Place) -> Brush {
 @inline(always)
 fn factor(a: u32, of: u32) -> u32 { ((a.to_u64() * 65536 + (of / 2).to_u64()) / of.to_u64()).to_u32() }
 
-/// The base 2 logarithm of a ratio with 32 bits behind the point, held between 0 and 3, in 4096ths.
+/// The base 2 logarithm of a ratio with 32 bits behind the point, held between 0 and 3, in 4096ths. Up to 4 of them
+/// above a whole level count as none, or rounding would decide how far a sprite stays from its edges.
 @overflow(wrap)
 fn depth(ratio: i64) -> u32 {
     if ratio <= 1 << 32 { return 0 }
@@ -452,7 +468,8 @@ fn depth(ratio: i64) -> u32 {
     sum = ((sum * x) >> 20) - 279484
     sum = ((sum * x) >> 20) + 463298
     let part = x + ((((x * (0x100000 - x)) >> 20) * sum) >> 20)
-    (whole << 12) + ((part + 128) >> 8).to_u32()
+    let share = ((part + 128) >> 8).to_u32()
+    (whole << 12) + if share <= 4 { 0 } else { share }
 }
 
 /// Where the middle of a pixel lies on the quad.
@@ -653,10 +670,10 @@ fn Brush.sprite(b: Brush, atlas: [u32], u: i64, v: i64) -> Option<simd<u32, 4>> 
         x = sharpen(u, b.stretch_x)
         y = sharpen(v, b.stretch_y)
     }
-    x = held(x, b.left, b.right, b.hold)
-    y = held(y, b.top, b.bottom, b.hold)
-    let near = b.near.spot(atlas, b.depth.to_i64(), x, y)
-    let far = if b.share == 0 { near } else { b.far.spot(atlas, b.depth.to_i64() + 1, x, y) }
+    let inner_x = held(x, b.left, b.right, b.hold)
+    let inner_y = held(y, b.top, b.bottom, b.hold)
+    let near = b.near.spot(atlas, b.depth.to_i64(), inner_x, inner_y)
+    let far = if b.share == 0 { near } else { b.far.spot(atlas, b.depth.to_i64() + 1, inner_x, inner_y) }
     if near.empty && far.empty && b.extra == 0 { return .None }
     let found = b.tint(near.mixed(far, b.share))
     if b.flash != 0 { found = times(found, FULL - b.flash) + times(same(found.lane(3)), b.flash) }
@@ -664,7 +681,7 @@ fn Brush.sprite(b: Brush, atlas: [u32], u: i64, v: i64) -> Option<simd<u32, 4>> 
     .Some(found)
 }
 
-/// Adds the outline around a place of a sprite.
+/// Adds the outline around a place of a sprite, which may lie nearer to the edge than its own texels are read.
 @inline(never)
 @overflow(wrap)
 fn Brush.outlined(b: Brush, atlas: [u32], x: i64, y: i64, found: simd<u32, 4>) -> simd<u32, 4> {

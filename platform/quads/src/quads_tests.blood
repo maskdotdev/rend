@@ -158,6 +158,17 @@ test "a turned solid keeps the rule of its left and top edges" {
     assert at(diamond, 7, 2) == BLACK && at(diamond, 7, 3) == WHITE && at(diamond, 4, 4) == BLACK && at(diamond, 5, 5) == WHITE
 }
 
+test "quarter turns have the edges of a quad with its sides swapped" {
+    // 5 by 7 eighths of odd sizes put edges on and between the middles of pixels.
+    for x in 60..68i32 {
+        for n in 1..4u32 {
+            let turned = drawn([Shape { x, y: 61, w: 36, h: 52, turn: n * 0x4000 }])
+            let plain = drawn([Shape { x, y: 61, w: if n == 2 { 36 } else { 52 }, h: if n == 2 { 52 } else { 36 } }])
+            assert turned == plain
+        }
+    }
+}
+
 test "a turn is clockwise" {
     // A long bar at a sixteenth of a turn goes down to the right.
     let p = drawn([Shape { w: 112, h: 16, turn: 0x1000 }])

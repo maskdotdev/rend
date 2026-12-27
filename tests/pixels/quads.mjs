@@ -151,6 +151,15 @@ export const facts = {
       for (let at = 0; at < 14; at++) for (const [x, y] of [[at, 5], [5, at]]) near(pixel(data, w, x, y), Array(3).fill(at >= 1 && at < 10 ? 255 : 0), 0, `(${x}, ${y})`)
     },
   },
+  "a quarter turn has the same edges as a quad with its sides swapped": {
+    size: [96, 48], words: list(STAGE, [0, 1, 2, 3].map(i => quad({ x: 5 + 13 * i, y: 8, w: i % 2 ? 6 : 4, h: i % 2 ? 4 : 6, turn: 16384 * i }))), // 3 to 7 and 5 to 11, all times 1.5
+    check(data, w) {
+      for (let i = 0; i < 4; i++) for (let y = 4; y < 20; y++) for (let x = 0; x < 15; x++) {
+        const left = Math.ceil((3 + 13 * i) * 1.5 - 0.502), right = Math.ceil((7 + 13 * i) * 1.5 - 0.502), at = Math.floor(19.5 * i) + x
+        near(pixel(data, w, at, y), Array(3).fill(at >= left && at < right && y >= 7 && y < 16 ? 255 : 0), 0, `quarter ${i} at (${at}, ${y})`)
+      }
+    },
+  },
   "half transparent tiles that share edges neither overlap nor leave a gap": {
     size: [147, 73], words: list(STAGE, Array.from({ length: 24 }, (_, i) => quad({ x: 2.71875 * (i % 8) + 5.359375, y: 2.71875 * (i >> 3) + 5.359375, w: 2.71875, h: 2.71875, color: 0xffffff80 }))),
     check(data, w) { for (let y = 10; y < 26; y++) for (let x = 10; x < 54; x++) near(pixel(data, w, x, y), [128, 128, 128], 1, `(${x}, ${y})`) },
