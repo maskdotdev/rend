@@ -11,7 +11,7 @@ Choose it in `export.json`. It needs a [typed world](worlds.md).
 "presentation": { "quads": 20000 }
 ```
 
-`quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8, by default `assets/atlas.png`, and `background` a PNG or WebP.
+`quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`.
 
 ## Draw from the world
 
@@ -47,11 +47,13 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 
 A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
 
-Give every picture in the atlas a border of empty texels. One is enough for a soft edge. A picture that is ever drawn smaller than half its size needs as many as it shrinks, up to 8.
+Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn smaller than its painting, its source should also start and end at a multiple of 8.
+
+Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
 
 ## Light and dark
 
-`dusk` darkens everything drawn before it. A channel of `0x80` leaves a color alone, 0 is black and `0xff` doubles it. `light` brightens that dark around a point, wherever in the list it stands. What is drawn after `dusk` keeps its own colors, so words and buttons belong there.
+`dusk` darkens everything drawn before it. A channel of `0x80` leaves a color alone, 0 is black and `0xff` doubles it. `light` brightens that dark around a point, wherever in the list it stands, and light and dark together never do more than double a color. What is drawn after `dusk` keeps its own colors, so words and buttons belong there. A second `dusk` takes the place of the first.
 
 ## The list
 
@@ -67,46 +69,57 @@ A list is a header of 40 words, then the quads and then the lights, 8 words each
 | 35 | The color of the dark as `0xRRGGBBff`, or 0 without any |
 | 36, 37 | Width and height of the stage |
 
-The other words belong to the engine. A host must ignore them.
+The other words belong to the engine. A host must ignore them. A list without any quads is valid and shows black.
 
-| Word | Quad |
-| ---: | --- |
-| 0, 1 | The middle, x and y, signed, in 256ths of a stage pixel |
-| 2 | Width in the lower half and height in the upper, in 8ths of a stage pixel |
-| 3 | Left and top in the atlas, lower and upper half, in texels |
-| 4 | Width and height in the atlas, lower and upper half |
-| 5 | The color, `0xRRGGBBAA`, not premultiplied |
-| 6 | Effect in the lower half and extra in the upper, 0 to 1000 each |
-| 7 | Bits 0 to 7 the kind, 8 to 15 flags, 16 to 31 the turn |
+| Word | Bits | Quad |
+| ---: | ---: | --- |
+| 0, 1 | 0 to 23 | The middle, x and y, signed, in 256ths of a stage pixel |
+| | 24 to 31 | The upper 8 bits of the width (word 0) and the height (word 1) |
+| 2 | 0 to 15, 16 to 31 | The lower 16 bits of the width and the height, in 128ths of a stage pixel |
+| 3 | 0 to 15, 16 to 31 | Left and top in the atlas, in texels |
+| 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
+| 5 | | The color, `0xRRGGBBAA`, not premultiplied |
+| 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
+| | 20 to 31 | 0. Kept for a page of the atlas (4 bits) and a clip (8 bits) |
+| 7 | 0 to 7 | The kind |
+| | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
+| | 16 to 31 | The turn, in 65536ths of a circle |
 
-Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring and 5 ellipse. Flags are 1 add, 2 fine and 4 mirror, so `0x100`, `0x200` and `0x400` in the word. Every other value is reserved and refuses the picture.
+Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring and 5 ellipse. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+
+A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words. It must start at a multiple of 16 bytes.
 
 ## What every pixel looks like
 
 Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) and [quads.frag](../engine/shaders/quads.frag) are the version for WebGL 2 and OpenGL.
 
-**Place.** The stage fills a picture of `w` by `h` pixels of the screen, so one stage pixel is `w / width` by `h / height` of them. Everything below is in pixels of the screen. A quad is a rectangle around its middle, turned clockwise about it after that scaling. It draws the pixels whose middle lies in it. Take the left and top edges in and leave the right and bottom ones out. For kinds 4 and 5, and kind 0 when it is fine, the rectangle is larger by half a pixel on each side, which leaves room for a soft edge.
+**Place.** The stage is shown as large as it fits, `w` by `h` whole pixels of the screen, rounded down, with black around it. One stage pixel is then `w / width` by `h / height` pixels. Everything below is in pixels of the screen. A quad is a rectangle around its middle. A turn moves its corners clockwise about the middle after that scaling.
 
-Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, along the quad's own sides. `(hw, hh)` is half its size, without the extra half pixel. `color` is premultiplied, so its red, green and blue are already multiplied by its alpha.
+**Edges.** Kinds 4 and 5, and kind 0 when it is fine, are soft. Their rectangle is larger by half a pixel on each side, which leaves room for the edge, and the formulas below say what a pixel gets. All others are hard, and draw a pixel completely or not at all.
+
+- A hard quad without a turn starts at column `ceil(left - 0.5 - 1/512)` and ends before column `ceil(right - 0.5 - 1/512)`. The same goes for its rows. So it has the pixels whose middle lies between its edges, and the last term settles an edge that lies right on a middle, where rounding would otherwise decide.
+- A turned quad draws the pixels whose middle lies in it. A graphics card may place its corners up to 1/16 of a pixel away.
+
+Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, along the quad's own sides. `(hw, hh)` is half its size, without the extra half pixel. `color` is premultiplied, so its red, green and blue are already multiplied by its alpha. Colors are used as they are stored, without any conversion to linear light.
 
 **Kind 0, solid.** `color`. When it is fine, multiply by the part of the pixel that is covered, taken along each side alone: `clamp(min(x + 0.5, hw) - max(x - 0.5, -hw), 0, 1)` and the same for `y`.
 
-**Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror. Read the atlas there with linear filtering, premultiplied, and never closer than half a texel to the edges of the source.
+**Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 
-- *Fine* reads the smaller copies of the atlas. Level `L` is `log2` of the larger of source width / width and source height / height, held between 0 and 3, and a value between two levels mixes both. Each copy has half the width and height of the one before, and each of its texels is the mean of four.
+- *Fine* reads the smaller copies of the atlas. Level `L` is `log2` of the larger of source width / width and source height / height, held between 0 and 3, and a value between two levels mixes both. Each copy has half the width and height of the one before, and each of its texels is the mean of four premultiplied ones. A host may let its graphics card make them.
 - *Not fine* reads level 0. First move the place towards the middle of its texel, so that the border between two texels is one pixel wide. For each side, with `n = max(width / source width, 1)` and `s = floor(place + 0.5)`, the place becomes `s + clamp((place - s) * n, -0.5, 0.5)`.
 
-Multiply by `color`. Then move red, green and blue towards alpha by `effect / 1000`, which flashes white. With `extra` above 0 the sprite gets an outline in (1, 0.9, 0.48). Its strength is the largest alpha of 8 places around this one, at (±2, 0), (0, ±2) and (±1, ±1) texels, read from level 0 with those outside the source empty. Multiply that by `extra / 1000`, by the alpha of `color` and by 1 minus the alpha so far, and add it.
+Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, or in its middle where the source is smaller than that. Read the premultiplied atlas there with linear filtering and multiply by `color`. Then move red, green and blue towards alpha by `effect / 1000`, which flashes white. With `extra` above 0 the sprite gets an outline in (1, 0.9, 0.48), which ends where the quad ends. Its strength is the largest alpha of 8 places around this one, at (±2, 0), (0, ±2) and (±1, ±1) texels, read from level 0 in the same way, with those outside the source empty. Multiply that by `extra / 1000`, by the alpha of `color` and by 1 minus the alpha so far, and add it.
 
-**Kind 2, backdrop.** The background picture stretched over the quad with linear filtering, times `color`.
+**Kind 2, backdrop.** The background picture stretched over the quad, read with linear filtering and held at its edges, times `color`. The other words of a backdrop mean nothing yet.
 
 **Kind 3, glow.** `color` times `max(1 - (x / hw)² - (y / hh)², 0)³`.
 
-**Kinds 4 and 5, ring and ellipse.** With `u = (x / hw, y / hh)` and `r = |u|`, the depth inside is `d = (1 - r) r / |(x / hw², y / hh²)|`, or the smaller half size when `r` is under 0.001. The cover is `clamp(d + 0.5, 0, 1)`. A ring multiplies that by `clamp(effect / 1000 * min(hw, hh) - d + 0.5, 0, 1)`.
+**Kinds 4 and 5, ring and ellipse.** With `u = (x / hw, y / hh)` and `r = |u|`, the depth inside is `d = (1 - r) r / |(x / hw², y / hh²)|`, or the smaller half size when `r` is under 0.001. The cover is the part of a pixel around that depth that lies in the band, `clamp(min(d + 0.5, b) - max(d - 0.5, 0), 0, 1)`. The band `b` of a ring is `effect / 1000` of the smaller half size, and that of an ellipse has no end. Multiply by `min(2 hw, 1) * min(2 hh, 1)`, because what is smaller than a pixel fills only that much of it.
 
-**Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue. The picture starts black.
+**Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 
-**Dark.** When word 35 is not 0, the first word 34 quads are drawn, then the dark is laid over them, then the rest. The light is a picture of `ceil(w / 4)` by `ceil(h / 4)` pixels with 10 bits for each color. It starts with half of what each channel `c` of the dark stands for, which is `c / 128` up to 128 and `1 + (c - 128) / 127` above. Each light is then drawn onto it as a quad on a picture of that size, and half of its red, green and blue is added. Laying it over multiplies every pixel by twice the light, read with linear filtering.
+**Dark.** When word 35 is not 0, the first word 34 quads are drawn, then the dark is laid over them, then the rest. The light is a picture of `ceil(w / 4)` by `ceil(h / 4)` pixels with 10 bits for each color, and it covers the whole stage. It starts with half of what each channel `c` of the dark stands for, which is `c / 128` up to 128 and `1 + (c - 128) / 127` above. Each light is then drawn onto it as a quad on a picture of that size, and half of its red, green and blue is added, held at 1 and rounded to 10 bits each time. A light too faint for one step therefore adds nothing. Laying it over multiplies every pixel by twice the light, read with linear filtering and held at its edges.
 
 ## How close is the same
 
@@ -115,4 +128,4 @@ Graphics cards differ in rounding and in the last bits of filtering, so no two p
 - At most 1 in 1,000 pixels is off by more than 8 of 255.
 - The mean difference is at most 0.25 of 255.
 
-The first limit is for edges, where a card may place a corner 1/256 of a pixel away and so count a pixel that the reference leaves out. The tests plant faults and expect each to break a limit, such as one missing bird among a hundred thousand.
+The first limit is for the edges of turned quads. The tests plant faults and expect each to break a limit, such as one missing bird among a hundred thousand.

@@ -6,41 +6,43 @@ uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
 
 in vec4 vAt;
-flat in vec4 vEdge;
-flat in vec4 vColor;
-flat in vec4 vShape;
-flat in float vLevel;
-flat in int vKind;
+flat in uvec4 vQuad;
+flat in vec3 vSize;
 
 out vec4 oColor;
 
+const uint ADD = 1u << 28u, FINE = 1u << 29u;
 const vec3 OUTLINE = vec3(1.0, 0.90, 0.48);
 
+vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
+
+// Never reads what lies outside the source, also not through a smaller copy, whose texels are larger.
 vec4 atlas(vec2 place, float level) {
-    return textureLod(uAtlas, clamp(place, vEdge.xy, vEdge.zw) / vec2(textureSize(uAtlas, 0)), level);
+    vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level))), 0.5 * part);
+    return textureLod(uAtlas, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uAtlas, 0)), level);
 }
 
 // How much of the sprite is near this place, for its outline. What lies outside is empty.
 float near(vec2 place) {
-    if (any(lessThan(place, vEdge.xy - 0.5)) || any(greaterThan(place, vEdge.zw + 0.5))) return 0.0;
+    vec2 from = halves(vQuad.x);
+    if (any(lessThan(place, from)) || any(greaterThan(place, from + halves(vQuad.y)))) return 0.0;
     return atlas(place, 0.0).a;
 }
 
-vec4 sprite() {
+vec4 sprite(vec4 tint, float flash, float outline) {
     vec2 place = vAt.zw;
-    if ((vKind & 512) == 0) {
+    if ((vQuad.w & FINE) == 0u) {
         // Pixel art. The border between two texels is one pixel of the screen wide, at any size.
-        vec2 wide = max(2.0 * vShape.xy / (vEdge.zw - vEdge.xy + 1.0), 1.0);
-        vec2 seam = floor(place + 0.5);
+        vec2 wide = max(2.0 * vSize.xy / halves(vQuad.y), 1.0), seam = floor(place + 0.5);
         place = seam + clamp((place - seam) * wide, -0.5, 0.5);
     }
-    vec4 color = atlas(place, vLevel) * vec4(vColor.rgb, vColor.a);
-    color.rgb = mix(color.rgb, vec3(color.a), vShape.z);
-    if (vShape.w > 0.0) {
+    vec4 color = atlas(place, vSize.z) * tint;
+    color.rgb = mix(color.rgb, vec3(color.a), flash);
+    if (outline > 0.0) {
         float around = max(
             max(max(near(place + vec2(-2, 0)), near(place + vec2(2, 0))), max(near(place + vec2(0, -2)), near(place + vec2(0, 2)))),
             max(max(near(place + vec2(-1, -1)), near(place + vec2(1, -1))), max(near(place + vec2(-1, 1)), near(place + vec2(1, 1)))));
-        color += vec4(OUTLINE, 1.0) * (around * vShape.w * vColor.a * (1.0 - color.a));
+        color += vec4(OUTLINE, 1.0) * (around * outline * tint.a * (1.0 - color.a));
     }
     return color;
 }
@@ -48,26 +50,29 @@ vec4 sprite() {
 // The part of a pixel that lies within `extent` of the middle, along one side.
 float covered(float at, float extent) { return clamp(min(at + 0.5, extent) - max(at - 0.5, -extent), 0.0, 1.0); }
 
-// How far inside an ellipse this pixel is, in pixels.
-float inside() {
-    vec2 unit = vAt.xy / vShape.xy;
-    float radius = length(unit), slope = length(unit / vShape.xy);
-    return radius < 0.001 ? min(vShape.x, vShape.y) : (1.0 - radius) * radius / slope;
+// The part of a pixel that lies in an ellipse, no deeper than `thick` of its smaller half.
+float curved(float thick) {
+    vec2 unit = vAt.xy / vSize.xy;
+    float radius = length(unit), slope = length(unit / vSize.xy), least = min(vSize.x, vSize.y);
+    float depth = radius < 0.001 ? least : (1.0 - radius) * radius / slope;
+    float cover = clamp(min(depth + 0.5, thick * least) - max(depth - 0.5, 0.0), 0.0, 1.0);
+    // What is smaller than a pixel fills only that much of it.
+    vec2 fill = min(2.0 * vSize.xy, 1.0);
+    return cover * fill.x * fill.y;
 }
 
 void main() {
-    int kind = vKind & 255;
-    if (kind == 1) oColor = sprite();
-    else if (kind == 2) oColor = textureLod(uBack, vAt.xy / (2.0 * vShape.xy) + 0.5, 0.0) * vColor;
-    else if (kind == 0) oColor = (vKind & 512) == 0 ? vColor : vColor * (covered(vAt.x, vShape.x) * covered(vAt.y, vShape.y));
-    else if (kind == 3) {
-        vec2 unit = vAt.xy / vShape.xy;
+    uint rgba = vQuad.z, kind = vQuad.w >> 20u & 255u;
+    vec4 color = vec4(uvec4(rgba >> 24u, rgba >> 16u, rgba >> 8u, rgba) & 255u) / 255.0;
+    color.rgb *= color.a;
+    float effect = float(vQuad.w & 1023u) / 1000.0, extra = float(vQuad.w >> 10u & 1023u) / 1000.0;
+    if (kind == 1u) oColor = sprite(color, effect, extra);
+    else if (kind == 0u) oColor = (vQuad.w & FINE) == 0u ? color : color * (covered(vAt.x, vSize.x) * covered(vAt.y, vSize.y));
+    else if (kind == 2u) oColor = textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0) * color;
+    else if (kind == 3u) {
+        vec2 unit = vAt.xy / vSize.xy;
         float fall = max(1.0 - dot(unit, unit), 0.0);
-        oColor = vColor * (fall * fall * fall);
-    } else {
-        float depth = inside(), cover = clamp(depth + 0.5, 0.0, 1.0);
-        if (kind == 4) cover *= clamp(vShape.z * min(vShape.x, vShape.y) - depth + 0.5, 0.0, 1.0);
-        oColor = vColor * cover;
-    }
-    if ((vKind & 256) != 0) oColor.a = 0.0;
+        oColor = color * (fall * fall * fall);
+    } else oColor = color * curved(kind == 4u ? effect : 2.0);
+    if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;
 }

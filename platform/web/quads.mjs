@@ -7,7 +7,7 @@ const FRAMES = 3 // the card may still read the list of an earlier picture, so e
 const LEVELS = 3 // smaller copies of the atlas
 const COARSE = 4 // the light has a pixel for this many of the screen, along each side
 
-const HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprecision highp sampler2D;\n"
 // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
 const COVER = `${HEAD}out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }`
 const LAY = `${HEAD}uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }`
@@ -54,6 +54,8 @@ export function createQuads(canvas, { preserve = false } = {}) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
     if (image) {
+      const most = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+      if (Math.max(image.width, image.height) > most) throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -124,12 +126,12 @@ export function createQuads(canvas, { preserve = false } = {}) {
   function draw(words) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
-    if (words[0] !== SCHEMA || !count || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    if (words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
     gl.bindBuffer(gl.ARRAY_BUFFER, list.buffer)
-    if (list.room < all) {
+    if (list.room < all || !list.room) {
       list.room = Math.max(256, all + (all >> 1)) // a crowd that grows does not ask for more memory every time
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
@@ -181,7 +183,9 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail 
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
   canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); ready = false; quads.forget(); lost?.() })
-  canvas.addEventListener("webglcontextrestored", () => { try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) } })
+  canvas.addEventListener("webglcontextrestored", () => {
+    if (shown) try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) }
+  })
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4

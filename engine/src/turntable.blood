@@ -54,10 +54,10 @@ pub fn turn_pixels(tenths: i32, size: i32) -> i32 {
     ((if v < 0 { v - 5000 } else { v + 5000 }) / 10000).to_i32()
 }
 
-/// Draws the pose standing at (x, y). The game's fragment shader must mirror a sprite whose
-/// `extra` is 1000, as engine/shaders/draw.frag does.
+/// Draws the pose standing at (x, y). In a packet a mirrored one has an `extra` of 1000, so the game's fragment
+/// shader must mirror that, as engine/shaders/draw.frag does.
 pub fn Canvas.turned(mut c: Canvas, turns: [Turn], pose: Pose, x: i32, y: i32, size: i32, color: u32, flash: u32 = 0) {
     if pose.high >= turns.len() { return }
     let t = turns[pose.nearest()]
-    c.sprite(pose.area(turns, x, y, size), Rect { x: t.x, y: t.y, w: t.w, h: t.h }, color, flash, if pose.mirrored { 1000 } else { 0 })
+    c.piece(pose.area(turns, x, y, size), Rect { x: t.x, y: t.y, w: t.w, h: t.h }, color, flash, 0, pose.mirrored)
 }

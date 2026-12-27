@@ -617,15 +617,19 @@ function attach() {
 
 // Draws at the resolution of the display. A test, like the game itself, counts in its own pixels.
 function sharpen() {
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(([{ devicePixelContentBoxSize: exact }]) => {
     const { clientWidth: w, clientHeight: h } = canvas;
     if (!w || !h) return;
-    const scale = Math.min(window.devicePixelRatio || 1, @QUADS@ ? Infinity : SHARPEST / Math.max(w, h));
-    const size = [Math.round(w * scale), Math.round(h * scale)];
+    const scale = Math.min(window.devicePixelRatio || 1, SHARPEST / Math.max(w, h));
+    // One pixel too few, and the browser would stretch the whole picture over the real ones.
+    const size = !@QUADS@ ? [Math.round(w * scale), Math.round(h * scale)]
+      : exact ? [exact[0].inlineSize, exact[0].blockSize] : [w, h].map((side) => Math.round(side * (window.devicePixelRatio || 1)));
     if (size[0] === canvas.width && size[1] === canvas.height) return;
     [canvas.width, canvas.height] = size;
     dirty = true;
-  }).observe(canvas);
+  });
+  // Safari does not know the exact size.
+  try { observer.observe(canvas, @QUADS@ ? { box: "device-pixel-content-box" } : undefined); } catch { observer.observe(canvas); }
 }
 
 async function start() {

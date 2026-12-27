@@ -130,7 +130,11 @@ export function sources({ name, home, edits, presentation }, tests = false) {
   }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
-  if (presentation?.quads && files.has(list)) files.set(list, files.get(list).replaceAll("1_024", String(presentation.quads)))
+  if (presentation?.quads && files.has(list)) {
+    const parts = files.get(list).split("1_024")
+    if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_024`)
+    files.set(list, parts.join(String(presentation.quads)))
+  }
   // A small standalone cartridge can keep its session adapter beside its manifest.
   // It stays out of the cartridge binary and is compiled by every session command.
   const adapter = join(home, "session.blood"), staged = join(home, "src/session.blood")

@@ -186,15 +186,25 @@ priv fn staged() -> Canvas {
     c
 }
 
+/// A quad as a host reads it. The middle is in 256ths of a pixel and the size in 128ths.
+priv fn middle(q: Quad) -> (i32, i32) { (signed(q.x), signed(q.y)) }
+priv fn size(q: Quad) -> (u32, u32) { (q.size & 0xffff | (q.x >> 24) << 16, q.size >> 16 | (q.y >> 24) << 16) }
+
 test "the header holds what a host needs before it draws" {
     // The list starts at word 40, and a quad has eight words.
     assert std.mem.size_of<Quad>() == 32 && std.mem.size_of<Canvas>() == 40 * 4 + 1024 * 32
     let c = staged()
-    assert !c.finish()
     c.solid(DOT, 0xffffffff)
-    assert c.finish() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180 && c.capacity == 1024
+    assert c.finish() && c.schema == 5 && c.clock == 7 && c.count == 1 && c.width == 320 && c.height == 180
+    // A camera that sees nothing shows black. That is no fault.
     c.begin(100, 50, 8)
-    assert !c.finish() && c.clock == 8 && c.width == 100
+    assert c.finish() && c.clock == 8 && c.width == 100 && c.count == 0
+}
+
+test "every bit of a quad has its place" {
+    let q = Quad.fill(-0x123456, 0x345678, 0x9abcde, 0xf01234, Quad { from: 1, part: 2, color: 3, effect: 4, kind: 5 })
+    assert middle(q) == (-0x123456, 0x345678) && size(q) == (0x9abcde, 0xf01234)
+    assert q == Quad { x: 0x9aedcbaa, y: 0xf0345678, size: 0x1234bcde, from: 1, part: 2, color: 3, effect: 4, kind: 5 }
 }
 
 test "a thing in the middle of the view is in the middle of the stage" {
@@ -203,9 +213,10 @@ test "a thing in the middle of the view is in the middle of the stage" {
     c.put(FOX, Put { x: 5000, y: -900 })
     c.put(FOX, Put { x: 5001, y: -900 + 32, scale: 512, turn: 0x14000, mirror: true, add: true, sharp: true, flash: 250, color: 0x11223344 })
     assert c.count == 2
-    assert c.quads[0] == Quad { x: 160 * 256, y: 90 * 256, size: 32 * 8 | (20 * 8) << 16, from: 8 | 16 << 16, part: 32 | 20 << 16, color: 0xffffffff, kind: SPRITE | FINE }
-    assert c.quads[1] == Quad { x: 160 * 256 + 16, y: 92 * 256, size: 64 * 8 | (40 * 8) << 16, from: 8 | 16 << 16, part: 32 | 20 << 16, color: 0x11223344,
-        effect: 250, kind: SPRITE | ADD | MIRROR | 0x4000 << 16 }
+    let fox = Quad { from: 8 | 16 << 16, part: 32 | 20 << 16 }
+    assert c.quads[0] == Quad.fill(160 * 256, 90 * 256, 32 * 128, 20 * 128, Quad { color: 0xffffffff, kind: SPRITE | FINE, ..fox })
+    assert c.quads[1] == Quad.fill(160 * 256 + 16, 92 * 256, 64 * 128, 40 * 128,
+        Quad { color: 0x11223344, effect: 250, kind: SPRITE | ADD | MIRROR | 0x4000 << 16, ..fox })
 }
 
 test "zoom grows places, sizes and shapes alike" {
@@ -214,9 +225,23 @@ test "zoom grows places, sizes and shapes alike" {
     c.put(FOX, Put { x: 160, y: 0 })
     c.solid(area(0, 0, 16, 32), 0xff)
     c.disc(-160, 0, 80, 0xff)
-    assert c.quads[0].x == (160 + 20) * 256 && c.quads[0].size == 64 * 8 | (40 * 8) << 16
-    assert c.quads[1].x == 161 * 256 && c.quads[1].y == 92 * 256 && c.quads[1].size == 2 * 8 | (4 * 8) << 16
-    assert c.quads[2].x == 140 * 256 && c.quads[2].size == 20 * 8 | (20 * 8) << 16 && c.quads[2].kind == ELLIPSE | FINE
+    assert middle(c.quads[0]).0 == (160 + 20) * 256 && size(c.quads[0]) == (64 * 128, 40 * 128)
+    assert middle(c.quads[1]) == (161 * 256, 92 * 256) && size(c.quads[1]) == (2 * 128, 4 * 128)
+    assert middle(c.quads[2]).0 == 140 * 256 && size(c.quads[2]) == (20 * 128, 20 * 128) && c.quads[2].kind == ELLIPSE
+}
+
+test "tiles that touch in the world touch on the screen" {
+    // Twice the middle minus the size is the left edge, and plus the size the right one.
+    for zoom in 128..512u32 {
+        for tile in [10i32, 12, 16, 24, 32] {
+            let c = staged()
+            c.look(Camera { x: 7, y: 3, zoom })
+            for i in -2..3i32 { c.sprite(area(i * tile, 0, tile, tile), FOX, 0xff) }
+            for i in 1..c.count.to_u64() {
+                assert middle(c.quads[i - 1]).0 + size(c.quads[i - 1]).0.to_i32() == middle(c.quads[i]).0 - size(c.quads[i]).0.to_i32()
+            }
+        }
+    }
 }
 
 test "a turned camera turns places and pictures" {
@@ -224,24 +249,24 @@ test "a turned camera turns places and pictures" {
     // A quarter of a circle. What was to the right is now below.
     c.look(Camera { x: 0, y: 0, turn: 0x4000 })
     c.put(FOX, Put { x: 40, y: 0, turn: 0xf000 })
-    assert c.quads[0].x == 160 * 256 && c.quads[0].y == 130 * 256 && c.quads[0].kind >> 16 == 0x3000
+    assert middle(c.quads[0]) == (160 * 256, 130 * 256) && c.quads[0].kind >> 16 == 0x3000
 }
 
 test "a stage in smaller units starts in its corner" {
     let c = staged()
     c.stage(16)
     c.put(FOX, Put { x: 8, y: 24 })
-    assert c.quads[0].x == 128 && c.quads[0].y == 384
+    assert middle(c.quads[0]) == (128, 384)
     c.stage()
     c.solid(area(3, 4, 1, 1), 0xff)
-    assert c.quads[1].x == 896 && c.quads[1].y == 1152 && c.quads[1].size == 8 | 8 << 16
+    assert middle(c.quads[1]) == (896, 1152) && size(c.quads[1]) == (128, 128)
 }
 
 test "a line has its middle, its length and its angle" {
     let c = staged()
     c.line(10, 20, 40, 60, 3, 0xff)
     let q = c.quads[0]
-    assert q.x == 25 * 256 && q.y == 40 * 256 && q.size == 50 * 8 | 24 << 16 && q.kind >> 16 == bearing(3, 4) && q.kind & 0xffff == SOLID | FINE
+    assert middle(q) == (25 * 256, 40 * 256) && size(q) == (50 * 128, 3 * 128) && q.kind == SOLID | FINE | bearing(3, 4) << 16
 }
 
 test "what the camera cannot see takes no room" {
@@ -253,36 +278,62 @@ test "what the camera cannot see takes no room" {
     c.put(FOX, Put { x: 0, y: 0x7fffffff })
     c.put(FOX, Put { x: 0, y: 0, scale: 0 })
     c.light(-0x7fffffff, 0, 100, 0xffffffff)
-    assert c.count == 0 && c.lights == 0 && c.refused == 0
+    c.line(-100000, 90 * 16 + 100, 100000, 90 * 16 + 100, 16, 0xff)
+    assert c.count == 0 && c.lights == 0 && c.finish()
     c.put(FOX, Put { x: edge - 160, y: 0 })
     assert c.count == 1
 }
 
+test "a floor of any size shows, cut to what is around the stage" {
+    let c = staged()
+    c.look(Camera { x: 500, y: 0, zoom: 2048 })
+    c.solid(area(-0x7fffffff, 10, 0x7fffffff, 0x7fffffff), 0xff)
+    c.solid(area(-1000, -1000, 3000, 3000), 0xff)
+    // The first ends 500 pixels left of the eye, eight times enlarged, so only the second is seen.
+    assert c.count == 1 && c.refused == 0
+    assert middle(c.quads[0]) == (160 * 256, 90 * 256) && size(c.quads[0]) == ((320 + 128) * 128, (180 + 128) * 128)
+    c.light(500, 0, 4100, 0xffffffff)
+    assert c.lights == 1 && c.finish()
+}
+
 test "no place of a world is too far for the camera" {
-    for zoom in [1u32, 256, 8192] {
-        for turn in [0u32, 0x2000] {
-            let c = staged()
-            for x in [-0x7fffffffi32, 0x7fffffff] {
-                for y in [-0x7fffffffi32, 0, 0x7fffffff] {
-                    c.look(Camera { x: 0 - x, y, zoom, turn })
-                    c.put(FOX, Put { x, y })
-                    c.solid(area(x, y, 1, 1), 0xff)
-                    c.solid(area(-0x7fffffff, y, 0x7fffffff, 1), 0xff)
-                    c.line(x, y, 0 - x, 0 - y, 1, 0xff)
-                    c.light(x, y, 0xffffffff, 0xffffffff)
+    for zoom in [1u32, 256, MOST_ZOOM] {
+        for unit in [1u32, 1000000, 0xffffffff] {
+            for turn in [0u32, 0x2000] {
+                let c = staged()
+                for x in [-0x7fffffffi32, 0x7fffffff] {
+                    for y in [-0x7fffffffi32, 0, 0x7fffffff] {
+                        c.look(Camera { x: 0 - x, y, unit, zoom, turn })
+                        c.put(FOX, Put { x, y, scale: MOST_SCALE })
+                        c.solid(area(x, y, 1, 1), 0xff)
+                        c.solid(area(-0x7fffffff, y, 0x7fffffff, 1), 0xff)
+                        c.line(x, y, 0 - x, 0 - y, 1, 0xff)
+                        c.light(x, y, 0xffffffff, 0xffffffff)
+                    }
                 }
             }
         }
     }
 }
 
+test "a unit of a million still lands within a 256th of a pixel" {
+    let c = staged()
+    c.look(Camera { x: 0, y: 0, unit: 1000000 })
+    c.disc(150 * 1000000, -80 * 1000000, 1000000, 0xff)
+    let (x, y) = middle(c.quads[0])
+    assert x >= 310 * 256 - 2 && x <= 310 * 256 && y >= 10 * 256 - 2 && y <= 10 * 256 + 2
+}
+
 test "a camera that shows nothing useful refuses the picture" {
-    for by in [Camera { x: 0, y: 0, unit: 0 }, Camera { x: 0, y: 0, zoom: 0 }, Camera { x: 0, y: 0, zoom: 8193 }, Camera { x: 0, y: 0, unit: 0xffffffff, zoom: 1 }] {
+    for by in [Camera { x: 0, y: 0, unit: 0 }, Camera { x: 0, y: 0, zoom: 0 }, Camera { x: 0, y: 0, zoom: MOST_ZOOM + 1 }] {
         let c = staged()
         c.solid(DOT, 0xff)
         c.look(by)
         assert !c.finish()
     }
+    let c = staged()
+    c.put(FOX, Put { x: 0, y: 0, scale: MOST_SCALE + 1 })
+    assert !c.finish()
 }
 
 test "dusk covers what is drawn before it and lights follow the quads" {
@@ -295,8 +346,8 @@ test "dusk covers what is drawn before it and lights follow the quads" {
     assert c.count == 2 && c.lit == 1 && c.dusk == 0x203040ff && c.lights == 2
     // A host finds the lights right behind the quads.
     assert c.finish()
-    assert c.quads[2].x == 10240
-    assert c.quads[3] == Quad { x: 2560, y: 5120, size: 480 | 480 << 16, color: 0xffcc88ff, kind: GLOW | ADD }
+    assert middle(c.quads[2]) == (10240, 5120)
+    assert c.quads[3] == Quad.fill(2560, 5120, 60 * 128, 60 * 128, Quad { color: 0xffcc88ff, kind: GLOW | ADD })
     let out = blank(PACKET_WORDS * 2)
     assert c.write(mut out) == 0
 }
@@ -315,19 +366,38 @@ test "quads and lights share the room and one too many refuses the picture" {
 }
 
 test "a list with more than packets can say is not written" {
-    for made in 0..5u32 {
+    for made in 0..7u32 {
         let c = staged()
         match made {
             0 => c.solid(DOT, 0xff),
-            1 => c.disc(5, 5, 2, 0xff),
+            1 => c.line(5, 5, 9, 9, 2, 0xff),
             2 => c.glow(DOT, 0xff, true),
             3 => c.put(FOX, Put { x: 9, y: 9, turn: 1 }),
-            _ => c.put(FOX, Put { x: 9, y: 9 }),
+            4 => c.put(FOX, Put { x: 9, y: 9 }),
+            5 => {
+                // Half a pixel, which a packet would round.
+                c.stage(16)
+                c.solid(area(8, 8, 16, 16), 0xff)
+                c.stage()
+            },
+            _ => {
+                c.look(Camera { x: -100000, y: 0 })
+                c.solid(area(-100000, 0, 4, 4), 0xff)
+            },
         }
         assert c.count == 1
         let out = blank(PACKET_WORDS)
         assert (c.write(mut out) == 1) == (made == 0)
     }
+}
+
+test "a mirrored sprite is a packet with an extra of 1000" {
+    let c = staged()
+    c.piece(area(1, 2, 33, 7), FOX, 0xffffffff, 250, 0, true)
+    assert c.quads[0].kind == SPRITE | MIRROR
+    let out = blank(PACKET_WORDS)
+    assert c.write(mut out) == 1
+    assert out[..] == [1, 4097, 4098, 33, 7, 8, 16, 32, 20, 0xffffffff, 250, 1000]
 }
 
 test "a value between two ticks" {
