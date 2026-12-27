@@ -1,0 +1,25 @@
+namespace relay
+
+@derive(Copy) @repr(C)
+pub struct World { tick: u32 = 0, value: u32 = 0 }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { value: seed } }
+    fn receive(mut w: Self, kind: u32, words: [u32]) {
+        w.value = w.value % 100000000 * 31 + kind % 1000000000
+        for word in words { w.value = w.value % 100000000 * 31 + word % 1000000000 }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        w.value = w.value % 100000000 * 7 + input.keys
+    }
+    fn send(w: Self, mut words: [u32]) -> u32 {
+        words[0] = w.tick
+        words[1] = w.value
+        2
+    }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for pixel in mut pixels { pixel = 0xff123456 }
+    }
+}
