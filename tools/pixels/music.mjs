@@ -57,10 +57,3 @@ export function cut({ file, loopStart, loopEnd }, dir) {
   split(body, true)
   return { repeat, lengths }
 }
-
-/** Only files written by cut, inside the named game's cache. An older page can still finish its track. */
-export function musicFile(folder, path) {
-  if (!/^music\/[a-f0-9]{24}\/\d+\.mp3$/.test(path)) return
-  try { return readFileSync(join(folder, path)) }
-  catch (error) { if (error.code !== "ENOENT") throw error }
-}

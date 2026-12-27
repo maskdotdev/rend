@@ -136,7 +136,7 @@ async function headless(readGame, machine, game, world) {
     assert.match(served.headers.get("Content-Security-Policy"), /worker-src blob:/)
     assert.doesNotMatch(await served.text(), /id="picture1"/)
     assert.match((await fetch(url + file)).headers.get("Cache-Control"), /immutable/)
-    assert.equal((await fetch(url + "pictures/unknown.bin")).status, 404)
+    assert.equal((await fetch(url + "files/unknown.bin")).status, 404)
   } finally { await server.close() }
   const { Tape, openTape } = world.codec
   const tape = new Tape(1, 0)
@@ -265,7 +265,7 @@ async function browser(engine, game, world) {
   const { replay } = await load("pixels/agent")
   const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
-  assert(paths.every(path => /^pictures\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
+  assert(paths.every(path => /^files\/[0-9a-f]{64}\.(png|webp)$/.test(path)))
   const dev = await preview(game.name, { target: "web", seed: 1, open: false })
   const client = await engine.launch()
   const warnings = [], errors = []
@@ -352,7 +352,7 @@ async function browser(engine, game, world) {
     await cold.route("**/pixel-preview.mjs", route => route.fulfill({ contentType: "text/javascript", body: "export function connect(){}" }))
     let release
     const hold = new Promise(done => { release = done })
-    await cold.route("**/pictures/*", async route => { await hold; await route.continue() })
+    await cold.route("**/files/*", async route => { await hold; await route.continue() })
     await start(cold, url.origin + "/cold?test")
     assert.equal(await cold.evaluate(n => advance(n)[0], tape.length + 20), first)
     release()

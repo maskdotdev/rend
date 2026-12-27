@@ -2,7 +2,7 @@
 // the game. It plays the module inside the page, and the code inside the signed Mac app before its
 // window can open, and requires the same states and pixels from both.
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -11,7 +11,7 @@ import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { pictureMessage, usedWords } from "./machine.mjs"
-import { packageKey } from "../export/verify.mjs"
+import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
 const MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
@@ -25,8 +25,9 @@ export function accept(project, { targets, player }) {
   need(!player || ["session", "portable", "sdl"].includes(player),
     `--player ${player} needs a legacy cartridge. Use --player session for ${project.title}`)
   for (const target of targets) {
-    if (project.pictures && target.name !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
-    if (target.name === "web" || (target.key === "macos-arm64" && player !== "portable" && player !== "sdl")) continue
+    if (target.name === "web" || target.name === "online") continue
+    if (project.pictures) throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web or online.")
+    if (target.key === "macos-arm64" && player !== "portable" && player !== "sdl") continue
     target.player = "portable"
     if (target.name === "macos" && target.arch === "arm64") target.key = packageKey(target.name, target.arch, target.player)
   }
@@ -38,10 +39,15 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   if (target.player === "portable") return portable(project, target, version, temp, run, nativeBundle)
   let files
   const art = await artwork(project), packed = art ? [file("game.rpk", readFileSync(art))] : []
-  if (name === "web") {
-    const page = readFileSync(await web(project), "utf8")
+  if (name === "web" || name === "online") {
+    const online = name === "online", source = await web(project, { online })
+    const page = readFileSync(source, "utf8")
+    if (online) {
+      mkdirSync(temp)
+      cpSync(join(dirname(source), "files"), join(temp, "files"), { recursive: true })
+    }
     need(page.split("<title>").length === 2, "The page needs one title")
-    writeFileSync(temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
+    writeFileSync(online ? join(temp, "index.html") : temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
     files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]
   } else {
     const app = await native(project, { version })
@@ -49,13 +55,13 @@ export async function make(project, target, version, temp, run, nativeBundle) {
       { cwd: dirname(app), env: { ZIPOPT: "", COPYFILE_DISABLE: "1" } })
     files = [file(project.title, readFileSync(join(app, "Contents/MacOS", project.title))), ...packed]
   }
-  return inspect(project, { target: name, arch, version, artifact: temp }, run, ({ sizes }) => {
-    need(isDeepStrictEqual(sizes.files, files), `${name} changed the game files during packaging`)
+  return inspect(project, { target: name, arch, version, artifact: temp }, run, ({ sizes, gameFiles }) => {
+    need(isDeepStrictEqual(gameFiles ?? sizes.files, files), `${name} changed the game files during packaging`)
     return sizes
   })
 }
 
-function inspectPage(project, version, data) {
+function inspectPage(project, version, data, site) {
   const page = data.toString("utf8")
   need(Buffer.from(page).equals(data), "the page is not UTF-8")
   const titles = [...page.matchAll(/<title>([^<]*)<\/title>/g)].map(match =>
@@ -65,8 +71,9 @@ function inspectPage(project, version, data) {
     "the page does not match the project or version")
   const bundles = [...page.matchAll(/<script\b[^>]*\bid="bundle"[^>]*>([^<]*)<\/script>/g)]
   need(bundles.length === 1, `expected one game bundle, found ${bundles.length}`)
-  // The bytes before the padding are two zlib streams, each of which knows its own end.
   const text = bundles[0][1]
+  if (site) return inspectSite(project, data, JSON.parse(text), site)
+  // Each zlib stream knows its own end. The padding comes after the last one.
   const bundle = Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
   const stream = (from, maxOutputLength) => {
     const { buffer, engine } = inflateSync(bundle.subarray(from), { info: true, maxOutputLength })
@@ -82,10 +89,8 @@ function inspectPage(project, version, data) {
     art.packed = bundle.subarray(from, end)
   }
   if (project.sounds) {
-    const { bytes, end: after } = stream(end, ART_LIMIT), list = 4 + bytes.readUInt32LE(0)
-    const recordings = JSON.parse(bytes.toString("utf8", 4, list))
-    need(isDeepStrictEqual(recordings.map(([name]) => name), Object.keys(project.sounds.recordings)) &&
-      recordings.reduce((sum, [, size]) => sum + size, list) === bytes.length, "the page holds other recordings than the project")
+    const { bytes, end: after } = stream(end, ART_LIMIT)
+    checkRecordings(project, bytes)
     end = after
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
@@ -116,6 +121,56 @@ function inspectPage(project, version, data) {
     sizes: { installedBytes: data.length, compressedBytes, shellBytes, contentBytes: compressedBytes - shellBytes,
       files: [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])] },
   }
+}
+
+function openArt(packed) {
+  const art = inflateSync(packed.subarray(4), { maxOutputLength: ART_LIMIT })
+  need(art.length === packed.readUInt32LE(0), "the art has another size than it declares")
+  return art
+}
+
+function checkRecordings(project, bytes) {
+  const list = 4 + bytes.readUInt32LE(0)
+  const recordings = JSON.parse(bytes.toString("utf8", 4, list))
+  need(isDeepStrictEqual(recordings.map(([name]) => name), Object.keys(project.sounds.recordings)) &&
+    recordings.reduce((sum, [, size]) => sum + size, list) === bytes.length, "the page holds other recordings than the project")
+}
+
+// Read in the order the builder wrote. Two places can name the same picture, but only one copy goes on disk.
+function inspectSite(project, data, list, { folder, files }) {
+  const sizes = new Map(files.slice(1).map(({ name, bytes }) => [name, bytes]))
+  need(project.typed && Array.isArray(list) && list.every(([name, size]) => sizes.has(name) && sizes.get(name) === size) &&
+    new Set(list.map(([name]) => name)).size === sizes.size, "the page and the files beside it disagree")
+  let at = 0
+  function take(extension) {
+    const name = list[at++]?.[0]
+    need(name?.endsWith(extension), `Expected a ${extension} file in the page`)
+    return readFileSync(join(folder, name))
+  }
+  const module = inflateSync(take(".zlib"), { maxOutputLength: MODULE_LIMIT })
+  const gameFiles = [file("game.wasm", module)]
+  let art
+  if (project.art || project.presentation) {
+    const packed = take(".rpk")
+    art = openArt(packed)
+    gameFiles.push(file("game.rpk", packed))
+  }
+  if (project.sounds) checkRecordings(project, inflateSync(take(".snd"), { maxOutputLength: ART_LIMIT }))
+  const initialBytes = list.slice(0, at).reduce((n, [, size]) => n + size, data.length)
+  for (const path of project.pictures?.files ?? []) checkPictureFile(path, take(path.endsWith(".png") ? ".png" : ".webp"))
+  if (project.music) {
+    need(list.length - at >= project.music.tracks.length, "the page is missing music")
+    while (at < list.length) {
+      const piece = take(".mp3")
+      need(piece[0] === 255 && piece[1] === 251, "invalid music piece")
+    }
+  }
+  need(at === list.length, "unexpected files beside the page")
+  const shellBytes = gzipSync(data, { level: 9 }).length
+  const contentBytes = files.slice(1).reduce((sum, part) => sum + part.bytes, 0)
+  const downloadBytes = data.length + contentBytes
+  return { module, art, gameFiles, sizes: { files, initialBytes, downloadBytes, installedBytes: downloadBytes,
+    compressedBytes: shellBytes + contentBytes, shellBytes, contentBytes } }
 }
 
 function inspectApp(project, version, data, artifact, dir, run) {
@@ -149,8 +204,7 @@ print(json.dumps([name if utf8 else name.encode("cp437").decode() for name, utf8
   let art, packed = Buffer.alloc(0)
   if (project.art || project.presentation) {
     packed = readFileSync(join(dir, contents, "Resources/game.rpk"))
-    art = inflateSync(packed.subarray(4), { maxOutputLength: ART_LIMIT })
-    need(art.length === packed.readUInt32LE(0), "the art has another size than it declares")
+    art = openArt(packed)
   }
   return {
     exe, art,
@@ -162,13 +216,16 @@ print(json.dumps([name if utf8 else name.encode("cp437").decode() for name, utf8
 
 /** Opens a finished package and passes `use` its parts. An unpacked app lasts only until `use` returns. */
 export function inspect(project, { target, arch, version, artifact, sha256: expected }, run, use) {
-  const data = readFileSync(artifact), hash = sha256(data)
+  const site = target === "online" && { folder: artifact, files: siteFiles(artifact) }
+  const data = readFileSync(site ? join(artifact, "index.html") : artifact), hash = sha256(data)
   need(!expected || hash === expected, `Download changed after export at ${artifact}`)
   const dir = mkdtempSync(join(tmpdir(), "rend-check-"))
   try {
-    need(arch === (target === "web" ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
-    const parts = target === "web" ? inspectPage(project, version, data) : inspectApp(project, version, data, artifact, dir, run)
-    need(data.length < project.downloadLimit, `the download has ${data.length} bytes and must stay under ${project.downloadLimit}`)
+    need(arch === (site || target === "web" ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
+    const parts = site || target === "web" ? inspectPage(project, version, data, site)
+      : inspectApp(project, version, data, artifact, dir, run)
+    const download = parts.sizes.initialBytes ?? data.length
+    need(download < project.downloadLimit, `the download has ${download} bytes and must stay under ${project.downloadLimit}`)
     return use({ ...parts, dir, sizes: { sha256: hash, downloadBytes: data.length, ...parts.sizes } })
   } catch (error) {
     throw Error(`${artifact}: ${error.message}`, { cause: error })
@@ -335,33 +392,33 @@ function playApp(project, exe, art, seeds, dir, run) {
 }
 
 /** Checks every package in a version folder against its receipt and against the others. */
-export async function verify(project, { out, version, runs, json }, run) {
+export async function verify(project, { out, version, runs, json, target: only }, run) {
   const folder = join(out, project.name, "v" + version)
   const names = existsSync(folder) ? readdirSync(folder, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort() : []
-  need(names.length, `No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith(".") && (!only || entry.name === only)).map(entry => entry.name).sort() : []
+  need(names.length, `No exports in ${folder}. Run ./rend export ${project.name}${only ? " --target " + only : ""} --version ${version} first.`)
   const lines = 1 + (project.policies.length + 1) * runs * (TICKS / MARK), results = []
   let reference, assets, packedAssets
   for (const name of names) {
     const dir = join(folder, name), info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
-    const web = name === "web", portable = info.player === "portable"
-    const target = portable ? info.target : web ? "web" : "macos"
+    const web = name === "web" || name === "online", portable = info.player === "portable"
+    const target = portable ? info.target : web ? name : "macos"
     const arch = portable ? info.arch : web ? "wasm32" : "arm64"
     const key = packageKey(target, arch, portable && target === "macos" && arch === "arm64" ? "portable" : undefined)
-    const artifact = join(dir, web ? "index.html" : project.title + (target === "android" ? ".apk" : ".zip"))
+    const artifact = join(dir, downloadName(project.title, target))
     const identity = { format: "rend.export.1", id: project.id, version, target, arch,
       renderer: project.renderer, controls: project.controls, file: basename(artifact) }
     need(name === key && /^[0-9a-f]{64}$/.test(info.sha256) && (portable ? !web : info.player === undefined) &&
       Object.entries(identity).every(([key, value]) => isDeepStrictEqual(info[key], value)), `Unexpected receipt in ${dir}`)
     const inspectOne = portable ? (project, info, run, use) => use(inspectPortable(project, info, run)) : inspect
-    const raw = inspectOne(project, { ...info, artifact }, run, ({ sizes, module, exe, art, dir }) => {
+    const raw = inspectOne(project, { ...info, artifact }, run, ({ sizes, gameFiles, module, exe, art, dir }) => {
       for (const [field, value] of Object.entries(sizes)) {
         need(isDeepStrictEqual(info[field], value), `${name} ${field} differs from the receipt`)
       }
       const start = performance.now()
       const play = module ? playModule(project, module, art, runs) : playApp(project, exe, art, runs, dir, run)
       need(play.length === lines, `${name} stopped after ${play.length} of ${lines} marks`)
-      const playMs = +(performance.now() - start).toFixed(2), packed = sizes.files.find(file => file.name === "game.rpk")
+      const playMs = +(performance.now() - start).toFixed(2), packed = (gameFiles ?? sizes.files).find(file => file.name === "game.rpk")
       reference ??= { name, play }
       if (!portable) {
         packedAssets ??= { packed }
@@ -377,7 +434,7 @@ export async function verify(project, { out, version, runs, json }, run) {
       if (!json) console.log(`${name} passed in ${playMs} ms of play`)
       return art
     })
-    if (raw && names.some(n => n !== "web" && n !== "macos-arm64")) {
+    if (raw && names.some(n => n !== "web" && n !== "online" && n !== "macos-arm64")) {
       const digest = sha256(portable ? raw : await portableArt(project, raw))
       assets ??= digest
       need(assets === digest, `${name} and ${reference.name} contain different presentation data`)
