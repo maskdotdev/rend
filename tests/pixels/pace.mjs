@@ -37,15 +37,22 @@ test("a display that always shows every second picture is late for 60 Hz and not
   assert.ok(Math.abs(rate - 30) < 0.1)
 })
 
-test("the difference of two pictures counts pixels and not colors", () => {
-  const picture = new Uint8Array(4 * 1000).fill(100), other = picture.slice()
-  assert.deepEqual(difference(picture, other), { mean: 0, worst: 0, off: 0, same: true })
-  other.set([109, 109, 109], 4 * 500)
+test("the difference of two pictures counts pixels and finds the one square that is wrong", () => {
+  const wide = 100, picture = new Uint8Array(4 * wide * 100).fill(100), other = picture.slice(), set = (x, y, ...rgb) => other.set(rgb, 4 * (y * wide + x))
+  assert.deepEqual(difference(picture, other, wide), { mean: 0, worst: 0, off: 0, square: 0, same: true })
+  set(50, 50, 109, 109, 109)
   other[4 * 600 + 3] = 0 // alpha never shows
-  assert.deepEqual([difference(picture, other).off, difference(picture, other).worst, difference(picture, other).same], [0.001, 9, true])
-  other[4 * 700] = 91
-  assert.equal(difference(picture, other).same, false)
+  const one = difference(picture, other, wide)
+  assert.deepEqual([one.off, one.worst, one.same], [0.0001, 9, true])
+  for (let i = 0; i < 10; i++) set(9 * i, 7, 91, 100, 100)
+  assert.equal(difference(picture, other, wide).same, false, "eleven of ten thousand")
+
+  // A thing of 5 x 5 is a 400th of this picture and much less of a screen.
+  const large = new Uint8Array(4 * 1000 * 400).fill(100), missing = large.slice()
+  for (let y = 0; y < 5; y++) for (let x = 0; x < 5; x++) missing.set([160, 160, 160], 4 * ((203 + y) * 1000 + 995 + x))
+  const found = difference(large, missing, 1000)
+  assert.ok(found.off < 0.001 && found.mean < 0.25 && found.square > 3 && !found.same)
   const dim = picture.map((value, i) => i % 4 === 3 ? value : value - 1)
-  assert.equal(difference(picture, dim).same, false, "a picture that is off by one everywhere is another one")
-  assert.throws(() => difference(picture, picture.slice(4)), /different sizes/)
+  assert.equal(difference(picture, dim, wide).same, false, "a picture that is off by one everywhere is another one")
+  assert.throws(() => difference(picture, picture.slice(4), wide), /different sizes/)
 })

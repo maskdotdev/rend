@@ -11,17 +11,14 @@ import { fileURLToPath } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { swarm } from "../../benchmarks/swarm/project.mjs"
-import { decodePng, encodePng } from "../../tools/lib/png.mjs"
+import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork } from "../../tools/pixels/build.mjs"
-import { machine } from "../../tools/pixels/machine.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
-import { crowd, drawIn, facts, list, paint, quad } from "./quads.mjs"
+import { crowd, drawIn, facts, faults, flock, list, paint, quad, say, spoil } from "./quads.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
 const options = { program: { type: "string" }, times: { type: "string" } }
 const { values: { program = build(), times = "0" } } = parseArgs({ options }), linux = process.platform === "linux"
-// Two cards round some blends to different sides, and that alone can exceed the mean. So Chromium takes the C renderer's.
-const flags = linux ? ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist"] : []
 
 function build() {
   const folder = ".rend/quads/" + process.platform, cmake = (...args) => execFileSync("cmake", args, { stdio: ["ignore", 2, 2] })
@@ -54,17 +51,10 @@ async function native(art, jobs, count = "0") {
   return { card, spent, drawn: outs.map(file => readFileSync(file)) }
 }
 
-const say = ({ mean, off, worst }) => `${mean.toFixed(4)} of 255 on average, ${(off * 100).toFixed(4)}% off by more than 8, at most ${worst}`
-const edited = (words, edit) => { const copy = words.slice(); edit(copy); return copy }
 
 try {
-  const project = swarm(), world = await machine(project, true), pictures = paint(), hand = pack(pictures)
-  world.reset(1)
-  for (let tick = 0; tick < 200; tick++) world.tick(world.agent(0))
-  const birds = { words: Uint32Array.from(world.frame(256)), w: 1920, h: 1080 }
-  const art = inflateSync(readFileSync(await artwork(project)).subarray(4)) // as a package has it
-  const plain = { width: 1, height: 1, data: new Uint8Array([0, 0, 0, 255]) }
-  const flock = { atlas: decodePng(readFileSync("benchmarks/swarm/assets/atlas.png")), back: plain }
+  const birds = await flock(), pictures = paint(), hand = pack(pictures)
+  const art = inflateSync(readFileSync(await artwork(swarm())).subarray(4)) // as a package has it
   const water = "\nvec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uv, 0.5 + 0.5 * sin(uTime * 3.0), 1.0); }"
   const pool = { w: 320, h: 180, words: list({ width: 320, height: 180, clock: 100 }, [quad({ kind: 128, x: 160, y: 90, w: 300, h: 150 })]) }
 
@@ -72,9 +62,9 @@ try {
   const crowds = [[320, 180], [777, 437], [1920, 1080], [500, 500]].map(([w, h], i) =>
     ({ what: `a crowd at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
   const small = [...known, ...crowds]
-  const wanted = await drawIn("chromium", small, { pictures, flags }), found = await native(hand, small)
-  const wantedBirds = await drawIn("chromium", [birds], { pictures: flock, flags }), foundBirds = await native(art, [birds], times)
-  const wantedPool = await drawIn("chromium", [pool], { pictures, fragment: water, flags })
+  const wanted = await drawIn("chromium", small, { pictures }), found = await native(hand, small)
+  const wantedBirds = await drawIn("chromium", [birds], { pictures: birds.pictures }), foundBirds = await native(art, [birds], times)
+  const wantedPool = await drawIn("chromium", [pool], { pictures, fragment: water })
   const foundPool = await native(pack(pictures, water), [pool])
   console.log(`Web on ${wanted.card}\nNative on ${found.card}`)
   let failed = false
@@ -82,33 +72,26 @@ try {
     try { check(found.drawn[i], w) } catch (error) { failed = true; console.log(`WRONG   ${what}. ${error.message}`) }
   })
   console.log(`${known.length} facts of docs/drawing.md checked`)
-  const compare = (what, a, b) => {
-    const result = difference(a, b)
+  const compare = ({ what, w }, a, b) => {
+    const result = difference(a, b, w)
     failed ||= !result.same
     console.log(`${result.same ? "same  " : "OTHER "}  ${what}: ${say(result)}`)
   }
-  compare("a material that moves", wantedPool.drawn[0], foundPool.drawn[0])
-  small.forEach(({ what }, i) => compare(what, wanted.drawn[i], found.drawn[i]))
-  compare("the swarm", wantedBirds.drawn[0], foundBirds.drawn[0])
+  compare({ what: "a material that moves", ...pool }, wantedPool.drawn[0], foundPool.drawn[0])
+  small.forEach((job, i) => compare(job, wanted.drawn[i], found.drawn[i]))
+  compare({ what: "a hundred thousand birds", ...birds }, wantedBirds.drawn[0], foundBirds.drawn[0])
   if (foundBirds.spent) console.log("        " + foundBirds.spent)
 
   // What a wrong renderer could do. Chromium drew the right list, and only C sees the fault.
   const smaller = Buffer.from(art), level = smaller.indexOf("LEVELS = 3.0")
   assert(level > 0, "The vertex shader no longer names its levels")
   smaller.write("LEVELS = 0.0", level)
-  const last = crowds.length - 2, first = await native(hand, [
-    { ...crowds[last], words: edited(crowds[last].words, words => words.fill(0, 40, 48)) },
-    { ...crowds[last], words: edited(crowds[last].words, words => { words[33] = 0 }) }])
-  const second = await native(art, [
-    { ...birds, words: edited(birds.words, words => { words[35] = 0 }) },
-    { ...birds, words: edited(birds.words, words => {
-      for (let i = 40; i < words.length; i += 8) words[i] = words[i] & 0xff000000 | words[i] + 64 & 0xffffff
-    }) }])
-  const third = await native(smaller, [birds]), right = wanted.drawn[known.length + last]
-  for (const [what, a, b] of [["the background is missing", right, first.drawn[0]], ["the lights are off", right, first.drawn[1]],
-    ["the swarm has no dark", wantedBirds.drawn[0], second.drawn[0]], ["the swarm is half a pixel aside", wantedBirds.drawn[0], second.drawn[1]],
-    ["the smaller copies of the atlas are not read", wantedBirds.drawn[0], third.drawn[0]]]) {
-    const result = difference(a, b)
+  const crowded = crowds[2], right = wanted.drawn[small.indexOf(crowded)]
+  const spoiled = async (block, job, kinds) => (await native(block, Object.values(kinds).map(fault => ({ ...job, words: spoil(job.words, fault) })))).drawn
+  const first = await spoiled(hand, crowded, faults.crowd), second = await spoiled(art, birds, faults.flock), third = await native(smaller, [birds])
+  for (const [what, a, b, w] of [...Object.keys(faults.crowd).map((what, i) => [what, right, first[i], crowded.w]), ...Object.keys(faults.flock).map((what, i) => [what, wantedBirds.drawn[0], second[i], birds.w]),
+    ["the smaller copies of the atlas are not read", wantedBirds.drawn[0], third.drawn[0], birds.w]]) {
+    const result = difference(a, b, w)
     failed ||= result.same
     console.log(`${result.same ? "MISSED" : "found "}  ${what}: ${say(result)}`)
   }

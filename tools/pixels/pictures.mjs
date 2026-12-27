@@ -62,19 +62,24 @@ export async function pictures(project, use) {
   }
 }
 
-/** How far two RGBA pictures of quads are apart, over every pixel and color. `same` holds the limits of docs/drawing.md. */
-export function difference(expected, shown) {
+/** How far two RGBA pictures of quads are apart, over every pixel and color: the mean, the share of pixels that are off by
+ *  more than 8, the worst value and the mean of the worst square of 8 x 8 pixels. `same` holds the limits of
+ *  docs/drawing.md. Two honest graphics cards stay far below them. One missing thing shows only in its own square. */
+export function difference(expected, shown, width) {
   if (shown.length !== expected.length) throw Error("The pictures have different sizes")
+  const SIDE = 8, pixels = shown.length / 4, across = Math.ceil(width / SIDE), squares = new Float64Array(across * Math.ceil(pixels / width / SIDE))
   let sum = 0, worst = 0, off = 0
-  for (let i = 0; i < shown.length; i += 4) {
-    const red = Math.abs(shown[i] - expected[i]), green = Math.abs(shown[i + 1] - expected[i + 1]), blue = Math.abs(shown[i + 2] - expected[i + 2])
-    const most = Math.max(red, green, blue)
+  for (let i = 0, at = 0; i < pixels; i++, at += 4) {
+    const red = Math.abs(shown[at] - expected[at]), green = Math.abs(shown[at + 1] - expected[at + 1]), blue = Math.abs(shown[at + 2] - expected[at + 2])
+    if (!(red | green | blue)) continue
+    const most = Math.max(red, green, blue), x = i % width
     sum += red + green + blue
     if (most > worst) worst = most
     if (most > 8) off++
+    squares[Math.floor((i - x) / width / SIDE) * across + Math.floor(x / SIDE)] += red + green + blue
   }
-  const pixels = shown.length / 4, mean = sum / (3 * pixels)
-  return { mean, worst, off: off / pixels, same: mean <= 0.25 && off <= pixels / 1000 }
+  const mean = sum / (3 * pixels), square = squares.reduce((a, b) => Math.max(a, b), 0) / (3 * SIDE * SIDE)
+  return { mean, worst, off: off / pixels, square, same: mean <= 0.25 && off <= pixels / 1000 && square <= 3 }
 }
 
 // Compare commands exactly. GPU texture sampling and shader arithmetic may differ by

@@ -9,6 +9,9 @@ import { createServer } from "node:http"
 import { join } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { installedBrowser, playwrightBrowser, Skip } from "../../tools/lib/browsers.mjs"
+import { swarm } from "../../benchmarks/swarm/project.mjs"
+import { decodePng } from "../../tools/lib/png.mjs"
+import { machine } from "../../tools/pixels/machine.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 
@@ -86,8 +89,11 @@ try {
 } catch (error) { await say("failed", error?.message + "\\n" + error?.stack) }
 </script>`
 
+// SwiftShader, which Chromium takes without a graphics card, rounds blends unlike any card. Mesa rounds like them.
+const mesa = process.platform === "linux" ? ["--use-gl=angle", "--use-angle=gl-egl", "--ignore-gpu-blocklist"] : []
+
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
-export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags } = {}) {
+export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags = browser === "chromium" ? mesa : [] } = {}) {
   const shader = (part, own) => read(`engine/shaders/quads.${part}`).toString() + own
   const drawn = [], answer = {}
   answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
@@ -188,39 +194,65 @@ export const facts = {
   "a list without quads is black": { words: list(STAGE, []), check(data) { assert.ok(data.every((value, i) => value === (i % 4 === 3 ? 255 : 0))) } },
 }
 
-const sizes = [[320, 180], [777, 437], [1280, 720]], crowds = sizes.flatMap(([w, h], i) => [1, 2].map(seed => ({ w, h, words: crowd({ width: 320, height: 180 }, 900, 10 * i + seed) })))
-
-/** Each fault in one list of the crowds, which the comparison has to find. */
-const faults = {
-  "one quad of nine hundred is missing": words => { words.fill(0, 40 + 8 * 100, 40 + 8 * 100 + 1) ; for (let i = 0; i < 8; i++) words[40 + 8 * 870 + i] = 0; return words },
-  "one quad is a pixel to the right": words => { words[40 + 8 * 880] += 256; return words },
-  "the light is off": words => { words[33] = 0; return words },
-  "two quads change places": words => { for (let i = 0; i < 8; i++) [words[40 + 8 * 870 + i], words[40 + 8 * 899 + i]] = [words[40 + 8 * 899 + i], words[40 + 8 * 870 + i]]; return words },
+/** The flock after 200 ticks and the pictures it is drawn with. */
+export async function flock() {
+  const world = await machine(swarm(), true)
+  world.reset(1)
+  for (let tick = 0; tick < 200; tick++) world.tick(world.agent(0))
+  return { words: Uint32Array.from(world.frame(256)), w: 1920, h: 1080,
+    pictures: { atlas: decodePng(read("benchmarks/swarm/assets/atlas.png")), back: { width: 1, height: 1, data: Uint8Array.of(0, 0, 0, 255) } } }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const browsers = process.argv.slice(2), painter = await quadPainter(paint())
-  const expected = process.env.NOCPU ? [] : crowds.map(({ words, w, h }) => Buffer.from(painter.draw(words, w, h)))
-  for (const [what, { words, size = [64, 32], check }] of Object.entries(facts)) {
-    try { check(painter.draw(words, ...size), size[0]) } catch (error) { console.log(`cpu       WRONG  ${what}. ${error.message}`); process.exitCode = 1 }
-  }
-  for (const browser of browsers.length ? browsers : ["chromium"]) {
-    const jobs = [...Object.values(facts).map(({ words, size: [w, h] = [64, 32] }) => ({ words, w, h })), ...crowds]
-    let found
-    try { found = await drawIn(browser, jobs) } catch (error) {
-      console.log(`${browser.padEnd(9)} ${error instanceof Skip ? "skipped" : "FAILED"}, ${error.message}`)
-      if (!(error instanceof Skip)) process.exitCode = 1
-      continue
-    }
-    let right = 0
-    for (const [i, [what, { size = [64, 32], check }]] of Object.entries(facts).entries()) {
-      try { check(found.drawn[i], size[0]); right++ } catch (error) { console.log(`${browser.padEnd(9)} WRONG  ${what}. ${error.message}`); process.exitCode = 1 }
-    }
-    console.log(`${browser.padEnd(9)} ${right} of ${Object.keys(facts).length} facts hold on ${found.card}`)
-    for (const [i, { w, h }] of expected.length ? crowds.entries() : []) {
-      const { mean, worst, off, same } = difference(expected[i], found.drawn[Object.keys(facts).length + i])
-      console.log(`${browser.padEnd(9)} ${same ? "same  " : "OTHER "} ${w} x ${h}, ${mean.toFixed(3)} of 255 on average, ${(off * 100).toFixed(3)}% off by more than 8, at most ${worst}`)
-      if (!same) process.exitCode = 1
-    }
-  }
+/** What a wrong list or renderer could do to one picture. The comparison has to see each. `last` counts from the end. */
+const word = (words, last, n) => 40 + 8 * (words[32] - 1 - last) + n
+const hide = (words, last) => words.fill(0, word(words, last, 0), word(words, last, 8))
+export const faults = {
+  crowd: {
+    "the background is missing": words => words.fill(0, 40, 48),
+    "the lights are off": words => { words[33] = 0 },
+    "everything is half a pixel aside": words => { for (let i = 40; i < 40 + 8 * words[32]; i += 8) words[i] = (words[i] & 0xff000000 | words[i] + 128 & 0xffffff) >>> 0 },
+    "one quad of nine hundred is missing": words => hide(words, 3),
+  },
+  flock: {
+    "one bird of a hundred thousand is missing": words => hide(words, 106),
+    "one bird is two pixels aside": words => { const at = word(words, 106, 0); words[at] = (words[at] & 0xff000000 | words[at] + 512 & 0xffffff) >>> 0 },
+    "one bird points the other way": words => { const at = word(words, 106, 7); words[at] = (words[at] ^ 0x80000000) >>> 0 },
+    "there is no dark": words => { words[35] = 0 },
+  },
 }
+export const spoil = (words, fault) => { const copy = words.slice(); fault(copy); return copy }
+export const say = ({ mean, off, worst, square }) => `${mean.toFixed(3)} of 255 on average, ${(off * 100).toFixed(3)}% off by more than 8, at most ${worst}, the worst square by ${square.toFixed(1)}`
+
+async function main(browsers) {
+  const pictures = paint(), hand = await quadPainter(pictures), birds = await flock(), wild = await quadPainter(birds.pictures)
+  const draw = (painter, { words, w, h }) => Buffer.from(painter.draw(words, w, h))
+  const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check }]) => ({ what, words, w, h, check }))
+  const crowds = [[320, 180], [777, 437], [1280, 720], [500, 500]].map(([w, h], i) => ({ what: `a crowd at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
+  let failed = false
+  const fail = message => { failed = true; console.log(message) }
+  const facing = (who, drawn) => {
+    const wrong = known.filter(({ what, w, check }, i) => { try { check(drawn[i], w) } catch (error) { fail(`${who}: WRONG, ${what}. ${error.message}`); return true } })
+    console.log(`${who}: ${known.length - wrong.length} of ${known.length} facts of docs/drawing.md hold`)
+  }
+  facing("cpu", known.map(job => draw(hand, job)))
+  const expected = crowds.map(job => draw(hand, job)), expectedBirds = draw(wild, birds)
+
+  // A limit is only worth something if it stops what is wrong.
+  const seen = (what, right, found, w) => { const result = difference(right, found, w); if (result.same) fail(`cpu: MISSED, ${what}. ${say(result)}`) }
+  for (const [what, fault] of Object.entries(faults.crowd)) seen(what, expected[2], draw(hand, { ...crowds[2], words: spoil(crowds[2].words, fault) }), crowds[2].w)
+  for (const [what, fault] of Object.entries(faults.flock)) seen(what, expectedBirds, draw(wild, { ...birds, words: spoil(birds.words, fault) }), birds.w)
+
+  await Promise.all(browsers.map(async browser => {
+    try {
+      const [near, far] = [await drawIn(browser, [...known, ...crowds], { pictures }), await drawIn(browser, [birds], { pictures: birds.pictures })]
+      console.log(`${browser} draws on ${near.card}`)
+      facing(browser, near.drawn)
+      const compare = (what, right, found, w) => { const result = difference(right, found, w); (result.same ? console.log : fail)(`${browser}: ${result.same ? "same" : "OTHER"}, ${what}. ${say(result)}`) }
+      crowds.forEach(({ what, w }, i) => compare(what, expected[i], near.drawn[known.length + i], w))
+      compare("a hundred thousand birds", expectedBirds, far.drawn[0], birds.w)
+    } catch (error) { (error instanceof Skip ? console.log : fail)(`${browser}: ${error instanceof Skip ? "skipped" : "FAILED"}, ${error.message}`) }
+  }))
+  if (failed) process.exitCode = 1
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv.length > 2 ? process.argv.slice(2) : ["chromium"])

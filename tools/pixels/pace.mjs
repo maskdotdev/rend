@@ -95,7 +95,7 @@ export async function compare(project, { width, height, list, pixels }) {
   const [left, top, w, h] = fit(width, height, list[36], list[37]), shown = new Uint8Array(4 * w * h)
   for (let y = 0; y < h; y++) shown.set(pixels.subarray(4 * ((top + y) * width + left), 4 * ((top + y) * width + left + w)), 4 * y * w)
   const expected = await (await quadCamera(project))(list, w, h)
-  return { ...difference(expected, shown), size: [w, h], expected, shown }
+  return { ...difference(expected, shown, w), size: [w, h], expected, shown }
 }
 
 async function main(args) {
@@ -121,11 +121,11 @@ async function main(args) {
     return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} of ${result.pictures} came late for 60 Hz.`
   }, async found => {
     try {
-      const { mean, worst, off, same, size } = await compare(project, found)
-      Object.assign(results.at(-1), { picture: { mean, worst, off, same } })
+      const { mean, worst, off, square, same, size } = await compare(project, found)
+      Object.assign(results.at(-1), { picture: { mean, worst, off, square, same } })
       if (!same) process.exitCode = 1
       const said = `The picture of ${size.join(" x ")} is ${same ? "the same as the CPU's within the limits" : "NOT the same as the CPU's"}: ` +
-        `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8.`
+        `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8, the worst square of 8 x 8 by ${square.toFixed(1)}.`
       if (!o.json) console.log("  " + said)
       return said + " You can close this page."
     } finally { answered?.resolve() }

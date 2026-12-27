@@ -215,5 +215,6 @@ Graphics cards differ in rounding and in the last bits of filtering, so no two p
 
 - At most 1 in 1,000 pixels is off by more than 8 of 255.
 - The mean difference is at most 0.25 of 255.
+- In no square of 8 x 8 pixels is the mean difference over 3.
 
-The first limit is for the edges of turned quads. The tests plant faults and expect each to break a limit, such as one missing bird among a hundred thousand.
+The first limit is for the edges of turned quads. The last one finds a single thing that is missing or in the wrong place, which would drown in the others. Mesa and an NVIDIA card were 0.000 apart on average and at most 0.1 in any square (measured). Chromium's own software renderer, SwiftShader, rounds blends to another side and is off by about 0.5 in a crowd. That is no fault of a list, so compare on a real card or on Mesa. The tests plant faults and expect each to break a limit.
