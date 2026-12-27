@@ -1,0 +1,27 @@
+namespace rend.play
+
+// A message carries a field, a state and a byte count, then the UTF-8 line, low byte first.
+priv fn unpack_line(data: [u32], mut text: [u8]) {
+    for i in 0..text.len() {
+        text[i] = ((data[3 + i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8()
+    }
+}
+
+fn valid_line(data: [u32]) -> bool {
+    if data.len() < 3 || data[0] == 0 || data[1] > 2 { return false }
+    let n = data[2].to_u64()
+    let text: [u8; 200] = [0; 200]
+    if n > text.len() || data.len() != 3 + (n + 3) / 4 { return false }
+    if n % 4 != 0 && data[data.len() - 1] >> ((n % 4).to_u32() * 8) != 0 { return false }
+    unpack_line(data, mut text[..n])
+    for b in text[..n] { if b == 10 || b == 13 { return false } }
+    std.bytes.is_valid_utf8(text[..n])
+}
+
+fn type_line<W: Game>(mut w: W, data: [u32]) {
+    let n = data[2].to_u64()
+    let text: [u8; 200] = [0; 200]
+    unpack_line(data, mut text[..n])
+    let state: rend.Edit = match data[1] { 0 => .Editing, 1 => .Finished, _ => .Left }
+    W.typed(mut w, data[0], text[..n], state)
+}

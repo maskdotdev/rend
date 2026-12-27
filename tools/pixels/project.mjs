@@ -8,13 +8,14 @@ import { soundLayout } from "../art/pack.mjs"
 import { keyCode } from "./host.mjs"
 import { tapeFormat } from "./tape.mjs"
 import { screenSettings } from "./screen.mjs"
+import { typingSettings } from "./typing.mjs"
 import { NOTES } from "./world.mjs"
 
 const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", "typing", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -188,6 +189,10 @@ export function gameProject(project, config, folder) {
   }
   if (project.screen !== undefined) {
     game.screen = screenSettings(project, game, record, whole, fail)
+    messages ??= { words: 0, queue: 0 }
+  }
+  if (project.typing !== undefined) {
+    game.typing = typingSettings(project, game, record, whole, fail)
     messages ??= { words: 0, queue: 0 }
   }
   if (messages) game.messages = messages

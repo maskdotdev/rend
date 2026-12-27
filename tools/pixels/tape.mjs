@@ -29,7 +29,7 @@ function mask(name, value, low) {
   return value
 }
 
-export function tapeFormat({ words, width, height, keys, tape, messages, screen }) {
+export function tapeFormat({ words, width, height, keys, tape, messages, screen, typing }) {
   if (!tape || typeof tape !== "object") throw Error("Recordings need tape settings")
   for (const key of Object.keys(tape)) {
     if (!["magic", "profile", "extension", "retired"].includes(key)) throw Error(`Recordings have an unsupported setting '${key}'`)
@@ -47,6 +47,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages, screen 
   // Keep the original ten bits per axis for existing recordings. Larger
   // surfaces borrow high bits from the run length, down to eight bits.
   const engine = screen ? { [screen.kind]: screen.words } : {}
+  if (typing) engine[typing.kind] = typing.words
   const engineWords = Object.values(engine).reduce((sum, n) => sum + 2 + n, 0)
   if (screen) [width, height] = screen.max
   integer("width", width, 1, 4096)

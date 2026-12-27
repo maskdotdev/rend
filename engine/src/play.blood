@@ -23,6 +23,7 @@ const SCHEMA: u32 = 4
 
 // Private to the session. A typed game has no practice, so the word for its jumps is free.
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
+const TYPING: u32 = 0 // the project's message kind, zero without text fields
 const STAGE: u64 = rend.pixels.RECALL // width and height of the last accepted size
 const SIDES: u64 = rend.pixels.VERSION
 const ENDS: u64 = rend.pixels.LOADED
@@ -73,6 +74,10 @@ pub trait Game {
     fn music(w: Self) -> u32 { 0 }
     /// The controls in reading order and announcements of the last tick, for a project with reader.
     fn read(w: Self, mut page: rend.Reader) {}
+    /// Single-line editors in reading order. Only a live page asks for them.
+    fn fields(w: Self, mut form: rend.Form) {}
+    /// A complete UTF-8 line. Copy what you need into the world before returning.
+    fn typed(mut w: Self, field: u32, text: [u8], state: rend.Edit) {}
     /// Messages arrive in order just before step. Check their contents before using them.
     fn receive(mut w: Self, kind: u32, words: [u32]) {}
     /// One request after step. Return the number of words written, or zero for none.
@@ -203,6 +208,8 @@ priv fn batch(box: Inbox, h: [u32], mut size: Screen, opening: bool = false) -> 
             if kind == SCREEN {
                 let .Some(next) = box.size(h[at + 2..at + 2 + n]) else { return false }
                 size = next
+            } else if kind == TYPING {
+                if opening || !valid_line(h[at + 2..at + 2 + n]) { return false }
             } else { return false }
         }
         at += 2 + n
@@ -221,6 +228,7 @@ priv fn receive<W: Game>(box: Inbox, size: Screen, mut w: W, mut h: [u32], mut o
     while at < end {
         let next = at + 2 + h[at + 1].to_u64()
         if h[at] >= 16 { W.receive(mut w, h[at], h[at + 2..next]) }
+        if TYPING != 0 && h[at] == TYPING { type_line<W>(mut w, h[at + 2..next]) }
         at = next
     }
     h[NOTES] = 0

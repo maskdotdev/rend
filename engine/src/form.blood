@@ -1,0 +1,71 @@
+namespace rend
+
+/// A single line in stage pixels. The opaque background covers the game's lettering while editing.
+pub struct Field {
+    id: u32, area: Area, size: u32, color: u32 = 0xffffffff, background: u32 = 0x000000ff,
+    kind: str = "text", bytes: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Edit { Editing, Finished, Left }
+
+// End offsets count UTF-8 bytes from the start of the shared text.
+@derive(Copy, Eq) @repr(C)
+priv struct Line {
+    id: u32, x: i32, y: i32, w: i32, h: i32, size: u32, color: u32, background: u32,
+    kind: u32, bytes: u32, label: u32, end: u32
+}
+
+const BYTES: u64 = 200
+
+@repr(C)
+pub struct Form {
+    priv count: u32, priv used: u32, priv status: u32,
+    priv lines: [Line; 4], priv text: [u8; 1_824]
+}
+
+pub fn Form.add(mut f: Form, field: Field, label: str, value: [u8]) {
+    let i = f.count.to_u64()
+    if i >= f.lines.len() { f.status |= 2; return }
+    let kind: u32 = match field.kind {
+        "text" => 0, "number" => 1, "search" => 2, "email" => 3,
+        "password" => { f.status |= 4; return },
+        _ => { f.status |= 8; return },
+    }
+    let bytes = if field.bytes == 0 { BYTES.to_u32() } else { field.bytes }
+    if label.len() > 256 || bytes.to_u64() > BYTES || value.len() > bytes.to_u64() ||
+        !std.bytes.is_valid_utf8(value) { f.status |= 16; return }
+    let a = field.area
+    f.append(label)
+    let name = f.used
+    f.append(value)
+    let line = Line { id: field.id, x: a.x, y: a.y, w: a.w, h: a.h, size: field.size, color: field.color,
+                      background: field.background, kind, bytes, label: name, end: f.used }
+    if f.lines[i] != line {
+        f.lines[i] = line
+        f.status |= 1
+    }
+    f.count += 1
+}
+
+priv fn Form.append(mut f: Form, data: [u8]) {
+    let start = f.used.to_u64()
+    for i in 0..data.len() {
+        if f.text[start + i] != data[i] {
+            f.text[start + i] = data[i]
+            f.status |= 1
+        }
+    }
+    f.used += data.len().to_u32()
+}
+
+/// The page keeps the last list, initially zero. Only changed fields need a trip through the DOM.
+pub fn fields<W: rend.play.Game>(w: W, mut f: Form) -> u32 {
+    let count = f.count
+    f.count = 0
+    f.used = 0
+    f.status = 0
+    W.fields(w, mut f)
+    if count != f.count { f.status |= 1 }
+    f.status
+}

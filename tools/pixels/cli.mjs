@@ -1,4 +1,5 @@
 // ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
@@ -199,7 +200,7 @@ function script(project, file) {
   let total = 0, xy = [0, 0]
   return steps.map((step, index) => {
     if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks"].includes(key)) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks", "typed"].includes(key)) ||
         !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
         (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
     const { ticks = 1, point } = step
@@ -208,6 +209,10 @@ function script(project, file) {
     }
     const input = change(project, [0, ...xy], { keys: String(step.keys), point })
     xy = input.slice(1)
+    if (step.typed !== undefined) {
+      if (ticks !== 1) throw Error("Give a step with typed text just one tick.")
+      input.push(typedMessage(project, step.typed))
+    }
     return { input, ticks }
   })
 }

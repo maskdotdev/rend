@@ -112,7 +112,7 @@ export const workspace = homes => `Workspace { members: ${JSON.stringify(homes)}
 /** The game, the packages it needs, and every file of theirs that a build reads. With `tests`, the game
  *  keeps its test files and its own manifest, which declares what they may use. `edits` holds text to build in place
  *  of some files, by path. */
-export function sources({ name, home, edits, presentation, reader, screen }, tests = false) {
+export function sources({ name, home, edits, presentation, reader, screen, typing }, tests = false) {
   if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error(`'${name}' cannot name a Blood package`)
   const packages = new Map([[name, open(name, home, true)]])
   for (const { home, deps } of packages.values()) {
@@ -131,6 +131,14 @@ export function sources({ name, home, edits, presentation, reader, screen }, tes
   }
   const play = "engine/src/play.blood"
   if (screen && files.has(play)) files.set(play, files.get(play).replace("SCREEN: u32 = 0", "SCREEN: u32 = " + screen.kind))
+  if (typing && files.has(play)) {
+    const { fields, bytes, kind } = typing
+    const form = "engine/src/form.blood", line = "engine/src/typing.blood"
+    files.set(play, files.get(play).replace("TYPING: u32 = 0", "TYPING: u32 = " + kind))
+    files.set(form, files.get(form).replace("BYTES: u64 = 200", "BYTES: u64 = " + bytes)
+      .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
+    files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
+  }
   // The list that a game draws into has as much room as it asks for.
   const list = "engine/src/canvas.blood"
   if (files.has(list)) {
