@@ -528,7 +528,7 @@ if w.near_water != 0 { need.add(2) }
 w.pages.choose(need, w.tick)
 ```
 
-The files with the most uses win, lower file number first on a tie. `short` counts how many different files did not fit this tick. If it stays above zero, give the game more places or show fewer files together. Each winner keeps its place, even on the way. A new one gets an empty place or replaces the file last needed longest ago. The world remembers `want`, `ready` and the `last` tick for each place.
+The files with the most uses win. On a tie the one that is already here stays, then one on its way, then the lower number. `short` counts how many different files did not fit this tick. If it stays above zero, give the game more places or show fewer files together. Each winner keeps its place, even on the way. A new one gets an empty place or replaces the file last needed longest ago. The world remembers `want`, `ready` and the `last` tick for each place.
 
 In `draw`, choose a page only when ready. The page number already counts the permanent atlas pages.
 

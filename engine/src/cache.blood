@@ -33,24 +33,35 @@ pub fn Pictures.page(p: Pictures, file: u32) -> Option<u32> {
     .None
 }
 
-/// Choose the most used files, breaking ties by file number. Protect all their
+/// Choose the most used files. A tie goes to one that is here, then to one on its way, then to the lower number, or two
+/// lines of a chat could take each other's place forever. Protect all their
 /// places before picking a victim, including a file still on its way.
 pub fn Pictures.choose(mut p: Pictures, n: Needs, tick: u32) {
     assert p.count > 0 && p.first + p.count <= p.want.len().to_u32()
     let first = p.first.to_u64()
     let end = first + p.count.to_u64()
     let chosen: [u32; 13] = [0; 13]
+    let votes: [u32; 13] = [0; 13]
     let used: u64 = 0
     p.short = 0
     for i in 0..n.uses.len() {
         if n.uses[i] == 0 { continue }
+        let file = i.to_u32() + 1
+        let vote = n.uses[i] * 4
+        for k in first..end { if p.want[k] == file { vote += if p.ready[k] == file { 2 } else { 1 } } }
         let j = used
         if j == p.count.to_u64() { p.short += 1 } else { used += 1 }
-        while j > 0 && n.uses[chosen[j - 1].to_u64() - 1] < n.uses[i] {
-            if j < used { chosen[j] = chosen[j - 1] }
+        while j > 0 && votes[j - 1] < vote {
+            if j < used {
+                chosen[j] = chosen[j - 1]
+                votes[j] = votes[j - 1]
+            }
             j -= 1
         }
-        if j < used { chosen[j] = i.to_u32() + 1 }
+        if j < used {
+            chosen[j] = file
+            votes[j] = vote
+        }
     }
     let held: u32 = 0
     for i in first..end {

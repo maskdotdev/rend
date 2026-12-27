@@ -192,6 +192,14 @@ priv fn Font.long(face: Font, value: [u8]) -> i64 {
     let before = NO_MARK
     let i: u64 = 0
     while i < value.len() {
+        let b = value[i].to_u32()
+        if b < 128 {
+            let mark = face.mark(b)
+            pen += face.kern(before, mark) + face.field(mark, 11)
+            before = mark
+            i += 1
+            continue
+        }
         let letter = decoded(value, i)
         pen += face.advance(letter.c, mut before)
         i += letter.len
