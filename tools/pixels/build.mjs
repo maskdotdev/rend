@@ -220,7 +220,12 @@ const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
 /** One pass, so an inserted value can never be read as another token. */
 function fill(file, values) {
   const used = new Set()
-  const text = read(file).toString().replace(/@([A-Z]+)@/g, (token, name) => {
+  // Even dead code changes the names Bun picks. Omit whole sections before it counts letters.
+  const source = read(file).toString().replace(/@READER@([^]*?)@END@/g, (_, body) => {
+    used.add("READER")
+    return values.READER ? body : ""
+  })
+  const text = source.replace(/@([A-Z]+)@/g, (token, name) => {
     if (!Object.hasOwn(values, name)) throw Error(`${file} has an unknown ${token}`)
     used.add(name)
     return values[name]
@@ -257,15 +262,17 @@ document.body.append(child)
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false, playtest = false, pace = false } = {}) {
   if (demo && !project.demo) throw Error(`${project.title} has no demo`)
   find("bun")
-  const module = await wasm(project), art = await artwork(project), { typed, sounds, buttons, presentation } = project
+  const module = await wasm(project), art = await artwork(project), { typed, sounds, buttons, presentation, reader } = project
   project = await sized(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
+    [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
-  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
+  const styles = [...(overlay ? [cover + ".css"] : []), ...(reader ? ["platform/web/reader.css"] : [])]
+  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
     JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
@@ -277,7 +284,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
+      READER: !!reader, TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -287,7 +294,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
-      STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
+      STAGE: reader ? ", #reader" : "",
+      STYLE: styles.map(file => "\n  " + read(file).toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()).join(""),
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))
   })

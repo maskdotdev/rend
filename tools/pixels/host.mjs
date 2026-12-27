@@ -47,8 +47,9 @@ export function extras(project, reads = []) {
     if (!project.fields?.[field]) throw Error(`${project.sounds.table} reads '${field}', which is no u32, i32 or f32 at the top of a typed World`)
     return [field, project.fields[field]]
   }))
-  const { typed, display, description, buttons } = project
-  return { display, ...(typed && { description }), ...(buttons && { buttons }), ...(reads.length && { reads: fields }) }
+  const { typed, display, description, buttons, reader } = project
+  return { display, ...(typed && { description }), ...(reader && { reader }), ...(buttons && { buttons }),
+    ...(reads.length && { reads: fields }) }
 }
 
 const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
