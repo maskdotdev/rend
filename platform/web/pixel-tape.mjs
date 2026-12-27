@@ -61,7 +61,7 @@ export function pixelTape(format) {
     #length = 0;
     // Grow only on a new input run. A long pause fits in a handful of words
     // and every duration up to maxRun ticks occupies the same number of bytes.
-    #runs = new Uint32Array(128);
+    #runs = new Uint32Array(format.initial);
     #used = 0;
 
     constructor(seed, profile, version = magics.length) {
@@ -188,6 +188,92 @@ export function pixelTape(format) {
     }
 
     return Object.freeze({ version, seed, profile, length, finalHash, at });
+  }
+
+  return { Tape, openTape, worldHash };
+}
+
+// An optional tail after the ordinary runs. The high bit of the length announces it.
+// Each occupied tick appears once, followed by its word count and the messages as Blood reads them.
+// The last word counts the tail without itself. The checksum covers the whole file.
+export function messageTape(base, format) {
+  const { worldHash } = base;
+  const limit = format.messageLimit, size = format.messageWords, queue = format.queue;
+  const length = format.lengthWord, check = format.checksumWord, header = format.headerWords;
+  const flag = 0x80000000;
+
+  function validate(data, start, end) {
+    let count = 0;
+    for (let at = start; at < end;) {
+      if (end - at < 2 || data[at] < 16) throw Error("Replay needs a message kind of 16 or more.");
+      const n = data[at + 1];
+      if (n > size || n > end - at - 2) throw Error("Replay message is too long or incomplete.");
+      if (++count > queue) throw Error("Replay has too many messages in one tick.");
+      at += n + 2;
+    }
+  }
+
+  class Tape extends base.Tape {
+    #data = new Uint32Array(limit);
+    #used = 0;
+
+    append(keys, x, y, data, n = data?.length ?? 0) {
+      if (n) {
+        if (!(data instanceof Uint32Array) || !Number.isInteger(n) || n < 0 || n > data.length) throw Error("Invalid message batch.");
+        if (this.#used + n + 2 > limit) throw Error("The recording is full of messages. Start a new run.");
+        validate(data, 0, n);
+      }
+      if (!super.append(keys, x, y)) return false;
+      if (n) {
+        this.#data[this.#used++] = this.length - 1;
+        this.#data[this.#used++] = n;
+        for (let i = 0; i < n; i++) this.#data[this.#used++] = data[i];
+      }
+      return true;
+    }
+
+    encode(world) {
+      const raw = super.encode(world);
+      if (!this.#used) return raw;
+      const words = new Uint32Array(raw.length / 4 + this.#used + 1);
+      words.set(new Uint32Array(raw.buffer));
+      words[length] |= flag;
+      words.set(this.#data.subarray(0, this.#used), raw.length / 4);
+      words[words.length - 1] = this.#used;
+      words[check] = 0;
+      words[check] = worldHash(words);
+      return new Uint8Array(words.buffer);
+    }
+  }
+
+  function openTape(bytes) {
+    if (bytes.byteLength < (header + 2) * 4 || !(bytes[length * 4 + 3] & 128)) return base.openTape(bytes);
+    if (bytes.byteLength % 4 || bytes.byteLength > (header + format.ticks * 2 + limit + 1) * 4) throw Error("Invalid message file size.");
+    const words = new Uint32Array(new Uint8Array(bytes).buffer);
+    const checksum = words[check];
+    words[check] = 0;
+    if (worldHash(words) !== checksum) throw Error("Replay checksum does not match.");
+    const used = words[words.length - 1], first = words.length - 1 - used;
+    if (!used || used > limit || first < header + 2) throw Error("Invalid replay message block.");
+    const runs = words.subarray(0, first);
+    runs[length] ^= flag;
+    runs[check] = worldHash(runs);
+    const tape = base.openTape(new Uint8Array(words.buffer, 0, runs.byteLength));
+    const offsets = new Uint32Array(tape.length);
+    let last = -1;
+    for (let at = first; at < words.length - 1;) {
+      const tick = words[at], n = words[at + 1];
+      if (tick <= last || tick >= tape.length || !n || n > words.length - 3 - at) throw Error("Invalid replay message tick or length.");
+      validate(words, at + 2, at + 2 + n);
+      offsets[tick] = at;
+      last = tick;
+      at += n + 2;
+    }
+    return Object.freeze({ ...tape, at(tick) {
+      const input = tape.at(tick), at = offsets[tick];
+      if (at) input.push(words.slice(at + 2, at + 2 + words[at + 1]));
+      return input;
+    } });
   }
 
   return { Tape, openTape, worldHash };

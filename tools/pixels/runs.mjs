@@ -35,7 +35,7 @@ export function keep(project, sent, to = folder(project)) {
   if (!/^[0-9a-f]{24}$/.test(sent.rules)) fail("unknown rules")
   if (!/^[0-9a-f]{8}$/.test(sent.player)) fail("an unknown player")
   if (!Array.isArray(sent.marks) || sent.marks.length > 200) fail("no list of marks")
-  const bytes = Buffer.from(text(sent.tape, 4 << 20, "recording"), "base64"), tape = tapeCodec(project).openTape(new Uint8Array(bytes))
+  const bytes = Buffer.from(text(sent.tape, (project.messages ? 14 : 4) << 20, "recording"), "base64"), tape = tapeCodec(project).openTape(new Uint8Array(bytes))
   const note = {
     format: FORMAT, game: project.name, visit: sent.visit, run: whole(sent.run, 9999, "run"), copy: whole(sent.copy, 1e9, "copy"),
     rules: sent.rules, metrics: Object.keys(project.metrics ?? {}), player: sent.player, inputs: tape.length, over: sent.over === true, left: sent.left === true,

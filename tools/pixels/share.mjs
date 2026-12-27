@@ -114,10 +114,11 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     }
     if (req.method !== "POST") return send("text/plain", "Not allowed.", 405)
     if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
+    const limit = pages.get(name)?.project.messages ? 16 << 20 : LIMIT
     let body = "", note
     req.setEncoding("utf8")
     try {
-      for await (const chunk of req) if ((body += chunk).length > LIMIT) return send("text/plain", "Too large.", 413)
+      for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
     } catch { return } // the browser hung up and sends the run again
     const project = pages.get(name)?.project ?? readGame(name)
     try {
