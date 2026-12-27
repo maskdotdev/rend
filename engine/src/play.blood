@@ -411,7 +411,7 @@ pub fn list<W: Game>(rules: Rules, r: [W], p: [W], alpha: u32, mut lists: [rend.
     else { lists[0].begin(rules.width, rules.height, clock) }
     if PLACES != 0 {
         if h.len() < PLACES { return 0 }
-        lists[0].pictures(h[h.len() - PLACES..])
+        rend.picture_pages(mut lists, h[h.len() - PLACES..])
     }
     if p.len() == 0 { W.draw(r[0], r[0], WHOLE, mut lists[0]) } else { W.draw(r[0], p[0], alpha, mut lists[0]) }
     if !lists[0].finish() { return 0 }

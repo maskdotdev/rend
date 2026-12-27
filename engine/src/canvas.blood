@@ -122,10 +122,11 @@ pub fn Canvas.begin(mut c: Canvas, width: u32, height: u32, clock: u32) {
 }
 
 /// Each list identifies its own pictures, even after the next tick changes them.
-fn Canvas.pictures(mut c: Canvas, places: [u32]) {
+// Pass the slice through. Taking another Canvas value here exceeds the stack for large lists.
+fn picture_pages(mut lists: [Canvas], places: [u32]) {
     for i in 0..rend.play.PLACES {
         let page = ATLAS_PAGES.to_u64() - rend.play.PLACES + i
-        c.files[page] = if places[i] < 0x80000000 { places[i] } else { 0 }
+        lists[0].files[page] = if places[i] < 0x80000000 { places[i] } else { 0 }
     }
 }
 
