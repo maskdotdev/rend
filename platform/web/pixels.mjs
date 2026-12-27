@@ -237,8 +237,9 @@ function readPads() {
       pressed |= 1 << i;
       if (@VIBRATION@ && !(padLock & (1 << i))) vibration.device(pad);
     }
-    if (@VIBRATION@ && heading(pad.axes[0], pad.axes[1], PAD_DEAD)) vibration.device(pad);
-    keys |= heading(pad.axes[0], pad.axes[1], PAD_DEAD);
+    const steer = heading(pad.axes[0], pad.axes[1], PAD_DEAD);
+    if (@VIBRATION@ && steer) vibration.device(pad);
+    keys |= steer;
   }
   padLock &= pressed;
   pressed &= ~padLock;
@@ -442,7 +443,7 @@ function step(delay, input) {
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
-  if ((@SOUNDS@ || @VIBRATION@) && flags & RECORD && !(@PREVIEW@ && input)) {
+  if ((@SOUNDS@ || @VIBRATION@ && !watch && !demo) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
     if (@SOUNDS@) ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
     if (@VIBRATION@ && !watch && !demo) vibration.read(events);
