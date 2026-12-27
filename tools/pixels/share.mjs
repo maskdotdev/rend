@@ -13,6 +13,7 @@ import { readGame } from "../export/project.mjs"
 import { root, wasm, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
+import { tapeText } from "./tape.mjs"
 import { folder, keep, visitName } from "./runs.mjs"
 
 const usage = `Usage: ./rend share [GAME...] [--host ADDRESS] [--port N]
@@ -25,7 +26,7 @@ Open the page again after an edit to play the new rules. Ctrl-C stops. Read what
 
 Anyone who can reach the address can play and add recordings, so choose one on a network you trust.
 `
-const LIMIT = 6 << 20 // characters in one message. An hour that changes input on every tick is shorter
+const NOTES = 2 << 20 // room for marks, notes and other fields alongside the recording
 const POLICY = ["default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'", "style-src 'unsafe-inline'", "img-src data: blob:",
   "connect-src 'self' blob:", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"].join("; ")
 
@@ -114,13 +115,13 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     }
     if (req.method !== "POST") return send("text/plain", "Not allowed.", 405)
     if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
-    const limit = pages.get(name)?.project.messages ? 16 << 20 : LIMIT
+    const project = pages.get(name)?.project ?? readGame(name)
+    const limit = tapeText(project) + NOTES
     let body = "", note
     req.setEncoding("utf8")
     try {
       for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
     } catch { return } // the browser hung up and sends the run again
-    const project = pages.get(name)?.project ?? readGame(name)
     try {
       const sent = JSON.parse(body)
       if (!sent || !fits(name, sent)) throw Error("The page was opened for another visit")

@@ -61,7 +61,7 @@ export function pixelTape(format) {
     #length = 0;
     // Grow only on a new input run. A long pause fits in a handful of words
     // and every duration up to maxRun ticks occupies the same number of bytes.
-    #runs = new Uint32Array(format.initial ?? 128);
+    #runs = new Uint32Array(128);
     #used = 0;
 
     constructor(seed, profile, version = magics.length) {
@@ -214,14 +214,20 @@ export function messageTape(base, format) {
   }
 
   class Tape extends base.Tape {
-    #data = new Uint32Array(limit);
+    #data = new Uint32Array(0);
     #used = 0;
 
     append(keys, x, y, data, n = data?.length ?? 0) {
       if (n) {
         if (!(data instanceof Uint32Array) || !Number.isInteger(n) || n < 0 || n > data.length) throw Error("Invalid message batch.");
-        if (this.#used + n + 2 > limit) throw Error("The recording is full of messages. Start a new run.");
         validate(data, 0, n);
+        const end = this.#used + n + 2;
+        if (end > limit) return false;
+        if (end > this.#data.length) {
+          const next = new Uint32Array(Math.min(limit, Math.max(128, end, this.#data.length * 2)));
+          next.set(this.#data);
+          this.#data = next;
+        }
       }
       if (!super.append(keys, x, y)) return false;
       if (n) {

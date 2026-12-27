@@ -7,6 +7,14 @@ const header = ["magic", "seed", "profile", "length", "finalHash", "checksum"]
 const messageLimit = 2 << 20 // words of messages in one run
 const ticks = 60 * 60 * 60 // One hour at 60 ticks per second.
 
+// Round the largest file up to whole MiB. Text travels as base64 in preview and playtest requests.
+const MiB = 1 << 20
+export function tapeBytes(project) {
+  const words = header.length + ticks * 2 + (project.messages ? messageLimit + 1 : 0)
+  return Math.ceil(words * 4 / MiB) * MiB
+}
+export const tapeText = project => 4 * Math.ceil(tapeBytes(project) / 3)
+
 function integer(name, value, low, high) {
   if (!Number.isInteger(value) || value < low || value > high) {
     throw Error(`Recordings need ${name} from ${low} to ${high}`)
@@ -46,7 +54,7 @@ export function tapeFormat({ words, width, height, keys, tape, messages }) {
     names: names.join(" or "),
     magics: names.map(name => Buffer.from(name).readUInt32LE()),
     ...Object.fromEntries(header.map((name, i) => [name + "Word", i])),
-    headerWords: header.length, yShift, runShift, ticks, initial: messages ? ticks * 2 : 128,
+    headerWords: header.length, yShift, runShift, ticks,
     ...messages && { messageWords: messages.words, queue: messages.queue, messageLimit },
     // Until a typed world is built its size is unknown. No world has 0 words, so nothing can be encoded yet.
     words: words === undefined ? 0 : integer("words", words, 1, 1 << 24),

@@ -18,6 +18,7 @@ import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
+import { tapeBytes } from "./tape.mjs"
 import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
@@ -135,8 +136,8 @@ function choosePolicy({ name, policies = [] }, choice) {
 }
 
 function read(file, project) {
-  const item = statSync(file), limit = project.messages ? 10 : 2
-  if (!item.isFile() || item.size > limit << 20) throw Error(`The recording must be a file of at most ${limit} MiB`)
+  const item = statSync(file), limit = tapeBytes(project)
+  if (!item.isFile() || item.size > limit) throw Error(`The recording must be a file of at most ${limit >> 20} MiB`)
   return readFileSync(file)
 }
 

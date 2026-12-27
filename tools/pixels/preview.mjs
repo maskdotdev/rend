@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
+import { tapeText } from "./tape.mjs"
 import { sources, watchSources } from "./sources.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
 
@@ -124,7 +125,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     const { pathname, searchParams } = new URL(req.url, url)
     if (operator && req.method === "POST" && pathname === "/answer") {
       if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
-      const limit = current.project.width * current.project.height * 6 + ((current.project.messages ? 14 : 3) << 20)
+      const limit = current.project.width * current.project.height * 6 + tapeText(current.project) + (1 << 20)
       let body = ""
       for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
       return send("text/plain", "", operator.accept(searchParams.get("tab"), JSON.parse(body)) ? 200 : 409)

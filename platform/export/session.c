@@ -274,8 +274,7 @@ static bool step(Player *p) {
 #ifdef TAPE_MESSAGE_WORDS
     if (flags & RECORD) {
         h = vm_view(p->game, p->history);
-        if (!tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n))
-            return problem(p, "The recording is full or invalid. Start a new run.");
+        tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
         if (p->source == PLAYER) {
             p->used = p->count = 0;
             if (h[NOTES + 1]) {

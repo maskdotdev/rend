@@ -29,7 +29,7 @@ typedef struct PixelTape {
     uint32_t play_run, play_tick; /* playback cursor */
 #ifdef TAPE_MESSAGE_WORDS
     uint32_t *messages;
-    uint32_t used, cursor;
+    uint32_t used, room, cursor;
 #endif
 } PixelTape;
 
@@ -47,12 +47,6 @@ static inline void tape_start(PixelTape *t, uint32_t seed, uint32_t profile) {
     t->seed = seed;
     t->profile = profile;
     t->failed = (profile & ~TAPE_MAX_PROFILE) != 0;
-#ifdef TAPE_MESSAGE_WORDS
-    t->capacity = TAPE_MAX_TICKS;
-    t->words = malloc((TAPE_HEADER_WORDS + 2 * t->capacity) * sizeof *t->words);
-    t->messages = malloc(TAPE_MESSAGE_LIMIT * sizeof *t->messages);
-    if (!t->words || !t->messages) t->failed = true;
-#endif
 }
 
 /* FNV-style regression check over words. It detects accidents, not tampering. */
@@ -131,10 +125,24 @@ static inline bool tape_batch(const uint32_t *data, uint32_t n) {
 
 /* Record the tick and its entire batch together. */
 static inline bool tape_record(PixelTape *t, uint32_t keys, uint32_t x, uint32_t y, const uint32_t *data, uint32_t n) {
+    if (t->failed) return false;
     if (!n) return tape_append(t, keys, x, y);
     if (!data || n > TAPE_BATCH || t->used + n + 2 > TAPE_MESSAGE_LIMIT || !tape_batch(data, n)) {
         t->failed = true;
         return false;
+    }
+    uint32_t end = t->used + n + 2;
+    if (end > t->room) {
+        uint32_t room = t->room ? t->room * 2 : 128;
+        if (room < end) room = end;
+        if (room > TAPE_MESSAGE_LIMIT) room = TAPE_MESSAGE_LIMIT;
+        uint32_t *messages = realloc(t->messages, room * sizeof *messages);
+        if (!messages) {
+            t->failed = true;
+            return false;
+        }
+        t->messages = messages;
+        t->room = room;
     }
     if (!tape_append(t, keys, x, y)) return false;
     t->messages[t->used++] = t->length - 1;
@@ -246,14 +254,17 @@ static inline bool tape_open(PixelTape *t, const void *data, size_t size) {
     size_t runs = (end - TAPE_HEADER_WORDS) / 2;
     if ((end - TAPE_HEADER_WORDS) % 2 || runs > TAPE_MAX_TICKS || !tape_validate(words, count, runs, length)) goto invalid;
 #ifdef TAPE_MESSAGE_WORDS
-    uint32_t *messages = malloc(TAPE_MESSAGE_LIMIT * sizeof *messages);
-    if (!messages) goto invalid;
-    if (used) memcpy(messages, words + end, used * sizeof *messages);
+    uint32_t *messages = NULL;
+    if (used) {
+        messages = malloc(used * sizeof *messages);
+        if (!messages) goto invalid;
+        memcpy(messages, words + end, used * sizeof *messages);
+    }
 #endif
     tape_clear(t);
 #ifdef TAPE_MESSAGE_WORDS
     t->messages = messages;
-    t->used = used;
+    t->used = t->room = used;
 #endif
     t->version = tape_version(words[TAPE_MAGIC]);
     t->seed = words[TAPE_SEED];
