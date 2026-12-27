@@ -13,6 +13,23 @@ Choose it in `export.json`. It needs a [typed world](worlds.md).
 
 `quads` is the most that one picture may hold, lights included. Without it there is room for 1,024. One more than fits refuses the picture, so nothing goes missing silently. `atlas` names a PNG whose sides are multiples of 8 and at most 4096, by default `assets/atlas.png`. `background` names a PNG or WebP, by default `assets/lake.png`.
 
+For more room, list up to 16 PNGs. The first is page 0. Each page can have its own size. Each PNG may take up to 12 MiB, and all the artwork together, including shaders and the background, must fit in 16 MiB before packing.
+
+```json
+"presentation": { "atlas": ["assets/tiles.png", "assets/people.png", "assets/letters.png"] }
+```
+
+```blood
+c.sprite(floor, TILE, 0xffffffff)
+c.page(1)
+c.put(HERO, rend.Put { x, y })
+c.page(2)
+c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
+c.page(0)
+```
+
+Every picture starts on page 0. `page` chooses the page for all sprites and letters that follow, including particles and turned poses. Changing the camera leaves it alone. A page outside the list refuses the picture. Older packet players can draw only from page 0.
+
 ## Draw from the world
 
 ```blood
@@ -196,7 +213,8 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 31 | 0. Kept for a page of the atlas (4 bits) and a clip (8 bits) |
+| | 20 to 23 | Page of the atlas, 0 to 15, for sprites and glyphs. 0 for everything else |
+| | 24 to 31 | 0. Kept for a clip |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
@@ -219,6 +237,8 @@ Every renderer follows these rules. [quads.vert](../engine/shaders/quads.vert) a
 Below, `(x, y)` is the middle of the pixel seen from the middle of the quad, along the quad's own sides. `(hw, hh)` is half its size, without the extra half pixel. `color` is premultiplied, so its red, green and blue are already multiplied by its alpha. Colors are used as they are stored, without any conversion to linear light.
 
 **Kind 0, solid.** `color`. When it is fine, multiply by the part of the pixel that is covered, taken along each side alone: `clamp(min(x + 0.5, hw) - max(x - 0.5, -hw), 0, 1)` and the same for `y`.
+
+**Pages.** A source counts from the top left of its own page. Each page has its own smaller copies. No read, including the outline of a sprite or the edge of a glyph, can reach another page. Pages may alternate at every quad. The order stays the same. Both the engine and the host refuse a list that names a missing page.
 
 **Kind 1, sprite.** The place in the atlas runs linearly over the quad from the source's left and top edge to its right and bottom edge, or from right to left with mirror.
 
