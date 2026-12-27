@@ -9,7 +9,7 @@ pub struct World {
 const START: rend.Area = rend.Area { x: 20, y: 40, w: 80, h: 20 }
 
 fn button(mut pixels: [u32], x: i32, y: i32, text: str, color: u32) {
-    rend.rect(mut pixels, 320, x, y, 80, 20, color, 255)
+    rend.rect(mut pixels, 320, x, y, 80, 20, rend.pixels.color(color), 255)
     rend.pixels.caption(mut pixels, 320, text, x + 40, y + 5, 2, 0xffffff)
 }
 
@@ -34,7 +34,7 @@ impl rend.play.Game for World {
         .Some(rend.pixels.Scene { id: w.screen, clock: w.tick })
     }
     fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
-        for p in mut pixels { p = 0xff221111 }
+        for p in mut pixels { p = rend.pixels.opaque(0x111122) }
         if w.screen != 0 { button(mut pixels, START.x, START.y, "RETURN", 0x3366cc); return }
         button(mut pixels, START.x, START.y, if w.times == 0 { "GO" } else { "AGAIN" }, 0x3366cc)
         if covered(w) { button(mut pixels, START.x, START.y, "CLOSED", 0x434653) }
