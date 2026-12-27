@@ -443,8 +443,11 @@ export async function native(project, { qa = false, version = 1, qaHeader, previ
       DISPLAY: escape(project.display), TITLE: project.title, ID: project.id + (updates ? ".updates" : ""), VERSION: String(version),
       ICON: recipe ? "<key>CFBundleIconFile</key><string>Game.icns</string>" : "",
     }))
+    // Metal draws the quads. Optimize its window and device code for size without
+    // changing the compiled game, the shaders or the CPU rasterizer.
+    const optimization = quads ? "-Oz" : "-O3"
     // Export the session so that a finished app can be replayed without opening its window.
-    run("xcrun", ["clang", "-std=gnu11", "-O3", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
+    run("xcrun", ["clang", "-std=gnu11", optimization, "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0",
       "-Wl,-dead_strip", "-Wl,-exported_symbol,_rend_*", "-I", include, "-I", lib, ...(qa ? ["-DREND_QA"] : []), ...(preview ? ["-DREND_PREVIEW"] : updates ? ["-DREND_TRIAL"] : []),
       ...(project.presentation?.clips ? ["-DREND_CLIPS"] : []),
       ...(quads ? ["-DREND_PACKED", "-DREND_QUADS", "-I", macos, ...graphics] : graphics.length ? ["-DREND_NATIVE", "-DREND_PLAYER", "-DREND_PACKED", "-DGL_SILENCE_DEPRECATION",
