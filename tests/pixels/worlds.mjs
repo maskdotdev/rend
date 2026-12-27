@@ -184,6 +184,8 @@ function projects() {
   const { typed, words, history, demo, pad, touch, presentation } = gameProject(settings, "export.json", join(root, "examples/moth"))
   assert.deepEqual([typed, words, history, demo, pad, touch], [true, undefined, NOTES, true, true, true])
   assert.deepEqual([presentation.atlas, presentation.background, presentation.quads], [undefined, undefined, 1024])
+  refused({ presentation: { clips: 1 } }, /true or false for clips/)
+  refused({ renderer: "stage", presentation: { clips: true } }, /unsupported presentation setting 'clips'/)
   refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
   refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)
   refused({ words: 9 }, /needs a typed world for the quads renderer/)
@@ -287,6 +289,39 @@ async function media() {
     const { sounds } = readGame(name), { cues } = await import(join(root, sounds.table))
     assert.deepEqual(recordings(cues).sort(), Object.keys(sounds.recordings).sort(), name)
   }
+}
+
+/** The same picture with the feature off, on but unused, and with a window left open for one tick. */
+async function clips() {
+  const plain = moth(), game = moth(change("        c.solid(", `        if w.tick == 1 { c.clip(rend.area(12, 16, 120, 90)) }
+        if w.tick == 2 {
+            for i in 0..256 {
+                c.clip(rend.area(i.to_i32(), 0, 1, 10))
+                c.unclip()
+            }
+        }
+        c.solid(`), { presentation: { clips: true, quads: 16 } })
+  const a = await machine(plain, true), b = await machine(game, true)
+  await agrees(game, "dodger", 2)
+  const shaders = async project => opened(readFileSync(await artwork(project)))
+  const base = await shaders(plain), made = await shaders(game)
+  assert.ok(!base.vertex.includes("uBoxes") && !base.fragment.includes("vEdges"))
+  assert.ok(made.vertex.includes("uBoxes") && made.fragment.includes("vEdges"))
+  a.reset(5)
+  b.reset(5)
+  const first = a.frame(256).slice()
+  assert.deepEqual(b.frame(256), first)
+  b.tick(0)
+  const frame = b.frame(256)
+  assert.equal(frame[38], 1)
+  assert.deepEqual([...frame.slice(-4)], [12, 16, 132, 106].map(n => n * 256))
+  const pixels = (await quadCamera(game))(frame, 320, 180)
+  assert.equal(pixels[0], 0)
+  assert.equal(pixels[4 * (16 * 320 + 12)], 0x14)
+  b.tick(0)
+  assert.throws(() => b.frame(256), /at most 255 different clip boxes/)
+  b.reset(5)
+  assert.deepEqual(b.frame(256), first)
 }
 
 /** One typed world under every renderer. Its rules, recording and bot must not notice. */
@@ -460,7 +495,7 @@ async function packages() {
 }
 
 const checks = {
-  names, projects, media, pages, renderers, demos, adoption, page, packages, example, broken, large, refusals,
+  names, projects, media, pages, clips, renderers, demos, adoption, page, packages, example, broken, large, refusals,
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },

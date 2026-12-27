@@ -21,16 +21,16 @@ const root = fileURLToPath(new URL("../../", import.meta.url)), read = file => r
 export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, GLYPH = 6, ADD = 1, FINE = 2, MIRROR = 4
 
 /** One quad in stage pixels around its middle, as the 8 words that docs/drawing.md describes. */
-export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, page = 0, from = [0, 0], part = [0, 0] }) {
+export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, page = 0, clip = 0, from = [0, 0], part = [0, 0] }) {
   const [wide, high] = [w, h].map(side => Math.round(side * 128)), [left, top] = [x, y].map(at => Math.round(at * 256) & 0xffffff)
   return [left | wide >>> 16 << 24, top | high >>> 16 << 24, wide & 0xffff | (high & 0xffff) << 16, from[0] | from[1] << 16, part[0] | part[1] << 16,
-    color, effect | extra << 10 | page << 20, kind | flags << 8 | turn << 16].map(word => word >>> 0)
+    color, effect | extra << 10 | page << 20 | clip << 24, kind | flags << 8 | turn << 16].map(word => word >>> 0)
 }
-export function list({ width, height, clock = 0, dusk = 0, lit = 0 }, quads, lights = []) {
+export function list({ width, height, clock = 0, dusk = 0, lit = 0, boxes = [] }, quads, lights = []) {
   const head = new Uint32Array(40)
   head.set([5, clock])
-  head.set([quads.length, lights.length, lit, dusk, width, height], 32)
-  return Uint32Array.from([...head, ...quads.flat(), ...lights.flat()])
+  head.set([quads.length, lights.length, lit, dusk, width, height, boxes.length], 32)
+  return Uint32Array.from([...head, ...quads.flat(), ...lights.flat(), ...boxes.flat().map(n => n * 256)])
 }
 
 /** An atlas of 64 x 64: a plain white tile of 16 at (8, 8) with empty texels around it, colored noise of 24 at (32, 8) whose
@@ -53,7 +53,7 @@ export function paint() {
 const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }, LETTER = { from: [36, 38], part: [20, 20] }
 
 /** Every kind and flag at places, sizes and turns that a generator picks. */
-export function crowd(size, count, seed) {
+function crowd(size, count, seed, clips) {
   const { width, height } = size
   const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32
   const some = (...list) => list[Math.floor(next() * list.length)], color = () => (next() * 2 ** 32 >>> 0) | (next() < 0.5 ? 255 : 0)
@@ -66,7 +66,20 @@ export function crowd(size, count, seed) {
       ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : kind === GLYPH ? LETTER : {}) }))
   }
   const lights = Array.from({ length: 12 }, () => { const w = 20 + next() * 200; return quad({ kind: GLOW, flags: ADD, x: next() * width, y: next() * height, w, h: w, color: color() >>> 0 }) })
-  return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
+  if (!clips) return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
+  // Half of the crowd draws through two windows. The last two quads make their edges easy to find.
+  for (let i = 1; i < count - 10; i += 2) quads[i][6] |= (1 + (i >> 1 & 1)) << 24
+  const boxes = [[24, 0, width / 2, height], [width / 2, 0, width, height]]
+  quads[count - 2] = quad({ x: 24, y: 80, w: 32, h: 64, clip: 1, color: 0xff0020ff })
+  quads[count - 1] = quad({ x: width / 2, y: 80, w: 32, h: 64, clip: 2, color: 0x00ffffff })
+  return list({ ...size, dusk: 0x4060a0ff, lit: count - 40, boxes }, quads, lights)
+}
+
+/** Repeat the original crowds with clips. Use the largest wide picture for the planted faults. */
+export function crowded(wide = [1280, 720]) {
+  return [true, false].flatMap(clips => [[320, 180], [777, 437], wide, [500, 500]].map(([w, h], i) => ({
+    what: `a crowd at ${w} x ${h}` + (clips ? "" : " without clips"), w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1, clips),
+  })))
 }
 
 /** Fourteen sheets with different pitches. The tile color, noise and a small glyph vary. The O stays the same. */
@@ -85,7 +98,7 @@ export function paged() {
 
 export function mixed(words) {
   const copy = words.slice()
-  for (let i = 46; i < copy.length; i += 8) {
+  for (let i = 46; i < 40 + 8 * copy[32]; i += 8) {
     const kind = copy[i + 1] & 255
     if (kind === SPRITE || kind === GLYPH) copy[i] |= (copy[i - 5] % 14) << 20
   }
@@ -103,9 +116,11 @@ try {
   // The same way that a game's PNG takes, so the browser multiplies the colors by their alpha.
   const images = await Promise.all(pictures.map(({ width, height, data }) => createImageBitmap(new ImageData(Uint8ClampedArray.from(data), width, height), { premultiplyAlpha: "premultiply" })))
   const back = images.pop()
-  const submit = gl.drawArraysInstanced.bind(gl)
   let calls = 0
-  gl.drawArraysInstanced = (...args) => { calls++; submit(...args) }
+  for (const name of ["drawArrays", "drawArraysInstanced", "drawElements", "drawElementsInstanced"]) {
+    const submit = gl[name].bind(gl)
+    gl[name] = (...args) => { calls++; submit(...args) }
+  }
   quads.load({ vertex, fragment, atlas: images, back })
   for (const [i, { w, h, draws }] of jobs.entries()) {
     const words = new Uint32Array(await (await get("list/" + i)).arrayBuffer())
@@ -131,7 +146,7 @@ const mesa = process.platform === "linux" ? ["--use-gl=angle", "--use-angle=gl-e
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
 export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags = browser === "chromium" ? mesa : [] } = {}) {
   const pages = [pictures.atlas].flat()
-  const shader = (part, own) => quadShader(read(`engine/shaders/quads.${part}`).toString(), pages.length) + own
+  const shader = (part, own) => quadShader(read(`engine/shaders/quads.${part}`).toString(), pages.length, jobs.some(job => job.words[38])) + own
   const drawn = [], answer = {}
   answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
   answer.promise.catch(() => {}) // it may fail before anyone waits for it
@@ -240,6 +255,64 @@ export const facts = {
   "a list without quads is black": { words: list(STAGE, []), check(data) { assert.ok(data.every((value, i) => value === (i % 4 === 3 ? 255 : 0))) } },
 }
 
+// Each picture has ink on both sides of every edge before the cut. Inspect all four edges and every pixel outside.
+export function clipped(kind, size, turn, flags = 0) {
+  const [w, h] = size, width = Math.min(w, h * 2), height = Math.min(h, w >> 1)
+  const box = [28.5, 12.5, 35.5, 19.5]
+  const shape = { kind, flags, turn, x: 32, y: 16, w: 30, h: 30, clip: 1, effect: kind === RING ? 1000 : 500 }
+  if (kind === SPRITE) Object.assign(shape, { from: [6, 8], part: [4, 8], extra: 1000 }) // the outline fills the left half
+  if (kind === GLYPH) Object.assign(shape, { from: [7, 7], part: [18, 18] })
+  const [left, top, right, bottom] = box.map((edge, i) => {
+    const scale = i % 2 ? height / 32 : width / 64, offset = i % 2 ? h - height : w - width
+    return (offset >> 1) + Math.ceil(edge * scale - 0.5 - 1 / 512)
+  })
+  return { size, words: list({ ...STAGE, boxes: [box] }, [quad(shape)]), check(data) {
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const inside = left <= x && x < right && top <= y && y < bottom
+      const seen = pixel(data, w, x, y).some(value => value > 0)
+      assert.equal(seen, inside, `kind ${kind} at (${x}, ${y}), ${w} x ${h}`)
+    }
+  } }
+}
+
+export const sizes = [[64, 32], [96, 48], [147, 73], [127, 89], [53, 25]]
+for (const size of sizes) for (const kind of [SOLID, SPRITE, BACKDROP, GLOW, RING, ELLIPSE, GLYPH]) {
+  facts[`a clip over turned kind ${kind} at ${size}`] = clipped(kind, size, 5200, kind === SOLID ? FINE : 0)
+}
+facts["a clip edge on the last 1/512 of a screen pixel and one just past it"] = {
+  size: [32, 16],
+  words: list({ ...STAGE, boxes: [[9 + 1 / 256, 5 + 2 / 256, 17 + 2 / 256, 13 + 1 / 256]] },
+    [quad({ x: 32, y: 16, w: 64, h: 32, clip: 1 })]),
+  check(data, w) {
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 32; x++) {
+      const value = x >= 4 && x < 9 && y >= 3 && y < 6 ? 255 : 0
+      near(pixel(data, w, x, y), [value, value, value], 0, `at (${x}, ${y})`)
+    }
+  },
+}
+facts["the hard edge cuts the soft part of a bar"] = {
+  words: list({ ...STAGE, boxes: [[16.5, 4, 32.5, 24]] },
+    [quad({ x: 24.5, y: 16, w: 16, h: 20, flags: FINE, clip: 1 })]),
+  check(data, w) {
+    near(pixel(data, w, 16, 12), [128, 128, 128], 1, "the half covered pixel inside")
+    near(pixel(data, w, 32, 12), [0, 0, 0], 0, "the half covered pixel outside")
+  },
+}
+facts["255 half-transparent neighbors share their edges in one draw"] = {
+  size: [511, 259], draws: 1,
+  words: list({ width: 255, height: 128, boxes: Array.from({ length: 255 }, (_, i) => [i, 0, i + 1, 128]) },
+    Array.from({ length: 255 }, (_, i) => quad({ x: i + 0.5, y: 64, w: 4, h: 140, color: 0xffffff80, clip: i + 1 }))),
+  check(data, w) {
+    for (let x = 0; x < w; x++) near(pixel(data, w, x, 125), [128, 128, 128], 1, `column ${x}`)
+  },
+}
+
+export const material = "vec4 material(int which, vec2 uv, uint data, vec2 effects) { return vec4(uv, 1.0, 1.0); }"
+export const materials = sizes.map(size => {
+  const { words, check } = clipped(128, size, 5300)
+  return { words, check, w: size[0], h: size[1], draws: 1 }
+})
+
 /** The flock after 200 ticks and the pictures it is drawn with. */
 export async function flock() {
   const world = await machine(swarm(), true)
@@ -255,7 +328,14 @@ const hide = (words, last) => words.fill(0, word(words, last, 0), word(words, la
 export const faults = {
   crowd: {
     "the background is missing": words => words.fill(0, 40, 48),
-    "the lights are off": words => { words[33] = 0 },
+    "the lights are off": words => words.fill(0, 40 + 8 * words[32], 40 + 8 * (words[32] + words[33])),
+    "a clip edge is one screen pixel aside": (words, w) => { words[words.length - 8] += Math.round(256 * words[36] / w) },
+    "two clip boxes are swapped": words => {
+      const first = words.slice(-8, -4)
+      words.copyWithin(words.length - 8, words.length - 4)
+      words.set(first, words.length - 4)
+    },
+    "one clip is ignored": words => { words[word(words, 0, 6)] &= 0xffffff },
     "everything is half a pixel aside": words => { for (let i = 40; i < 40 + 8 * words[32]; i += 8) words[i] = (words[i] & 0xff000000 | words[i] + 128 & 0xffffff) >>> 0 },
     "one quad of nine hundred is missing": words => hide(words, 3),
   },
@@ -266,14 +346,14 @@ export const faults = {
     "there is no dark": words => { words[35] = 0 },
   },
 }
-export const spoil = (words, fault) => { const copy = words.slice(); fault(copy); return copy }
+export const spoil = (words, fault, w) => { const copy = words.slice(); fault(copy, w); return copy }
 export const say = ({ mean, off, worst, square }) => `${mean.toFixed(3)} of 255 on average, ${(off * 100).toFixed(3)}% off by more than 8, at most ${worst}, the worst square by ${square.toFixed(1)}`
 
 async function main(browsers) {
   const pictures = paint(), hand = await quadPainter(pictures), birds = await flock(), wild = await quadPainter(birds.pictures)
   const draw = (painter, { words, w, h }) => Buffer.from(painter.draw(words, w, h))
-  const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check }]) => ({ what, words, w, h, check }))
-  const crowds = [[320, 180], [777, 437], [1280, 720], [500, 500]].map(([w, h], i) => ({ what: `a crowd at ${w} x ${h}`, w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
+  const known = Object.entries(facts).map(([what, { words, size: [w, h] = [64, 32], check, draws }]) => ({ what, words, w, h, check, draws }))
+  const crowds = crowded()
   const sheets = paged(), book = await quadPainter(sheets)
   const tiles = list(STAGE, sheets.atlas.flatMap((_, page) => {
     const box = { page, x: 2 + page * 4, w: 4, h: 4 }
@@ -308,7 +388,7 @@ async function main(browsers) {
 
   // A limit is only worth something if it stops what is wrong.
   const seen = (what, right, found, w) => { const result = difference(right, found, w); if (result.same) fail(`cpu: MISSED, ${what}. ${say(result)}`) }
-  for (const [what, fault] of Object.entries(faults.crowd)) seen(what, expected[2], draw(hand, { ...crowds[2], words: spoil(crowds[2].words, fault) }), crowds[2].w)
+  for (const [what, fault] of Object.entries(faults.crowd)) seen(what, expected[2], draw(hand, { ...crowds[2], words: spoil(crowds[2].words, fault, crowds[2].w) }), crowds[2].w)
   for (const [what, fault] of Object.entries(faults.flock)) seen(what, expectedBirds, draw(wild, { ...birds, words: spoil(birds.words, fault) }), birds.w)
 
   seen("a wrong page", right[0], draw(book, { ...many[0], words: spoil(tiles, words => { words[46] |= 13 << 20 }) }), 64)
@@ -327,6 +407,8 @@ async function main(browsers) {
       const [near, far] = [await drawIn(browser, [...known, ...crowds], { pictures }), await drawIn(browser, [birds], { pictures: birds.pictures })]
       console.log(`${browser} draws on ${near.card}`)
       facing(browser, near.drawn)
+      const custom = await drawIn(browser, materials, { pictures, fragment: material })
+      materials.forEach(({ check }, i) => check(custom.drawn[i]))
       const compare = (what, right, found, w) => { const result = difference(right, found, w); (result.same ? console.log : fail)(`${browser}: ${result.same ? "same" : "OTHER"}, ${what}. ${say(result)}`) }
       crowds.forEach(({ what, w }, i) => compare(what, expected[i], near.drawn[known.length + i], w))
       const mixed = await drawIn(browser, many, { pictures: sheets })

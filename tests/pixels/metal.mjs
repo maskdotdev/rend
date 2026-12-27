@@ -17,7 +17,7 @@ import { opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { water } from "../shade/scenes.mjs"
-import { crowd, drawIn, facts, faults, flock, list, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
+import { crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
 const parts = ["lists", "materials", "swarm", "faults"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
@@ -25,7 +25,8 @@ const wanted = part => asked.includes(part) || !asked.some(word => parts.include
 const dir = mkdtempSync(join(tmpdir(), "rend-metal-")), kept = join(root, ".rend/qa/metal")
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }))
 
-const { vertex, fragment } = opened(readFileSync(art)), plain = { vertex, fragment }
+const shader = (part, pages = 1) => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), pages, true))
+const vertex = shader("vert"), fragment = shader("frag"), plain = { vertex, fragment }
 const watery = { vertex, fragment: Buffer.concat([Buffer.from("#define REND_MATERIAL 1\n#line 4\n"), fragment, Buffer.from("\n#line 4\n" + water)]) }
 
 /** The artwork that a player gets: both shaders, both pictures and the footer of packet-art.mjs. */
@@ -47,7 +48,7 @@ async function player(code, edit) {
   writeFileSync(join(folder, "project.h"), header(project))
   writeFileSync(join(folder, "quads_metal.h"), shaders({ ...code, metal: text }))
   execFileSync("xcrun", ["clang", "-std=gnu11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Werror", "-mmacosx-version-min=15.0", "-DREND_PACKED",
-    "-I", folder, "-I", macos, join(root, "tests/pixels/metal.m"), join(macos, "pixel_quads.m"), join(macos, "image.c"),
+    ...(code.vertex.includes("uBoxes") ? ["-DREND_CLIPS"] : []), "-I", folder, "-I", macos, join(root, "tests/pixels/metal.m"), join(macos, "pixel_quads.m"), join(macos, "image.c"),
     ...["Foundation", "Metal", "QuartzCore", "ImageIO", "CoreGraphics"].flatMap(name => ["-framework", name]), "-lz", "-o", exe], { stdio: "inherit" })
   return (pictures, jobs) => {
     const file = name => join(folder, name)
@@ -71,7 +72,7 @@ const packed = ({ atlas, back }) => [Array.isArray(atlas) ? atlas.map(png) : png
 const painted = paint(), small = packed(painted)
 const waves = list({ width: 320, height: 180, clock: 217 }, [quad({ kind: 128, x: 80, y: 90, w: 150, h: 160, color: 0x40ff8000, effect: 300 }),
   quad({ kind: 129, x: 240, y: 90, w: 140, h: 150, turn: 3000, color: 0xff408000, effect: 700, extra: 400 }), quad({ kind: 5, x: 160, y: 90, w: 60, h: 60, color: 0xffc04080 })])
-const crowds = [[320, 180], [777, 437], [1280, 720], [500, 500]].map(([w, h], i) => ({ name: "a crowd", w, h, words: crowd({ width: 320, height: 180 }, 900, i + 1) }))
+const crowds = crowded().map(({ what, ...job }) => ({ ...job, name: what }))
 
 let wrong = 0
 const tell = (right, text) => { console.log(`${right ? "same  " : "OTHER "} ${text}`); if (!right) wrong++ }
@@ -99,23 +100,28 @@ const found = (name, right, picture, w) => { const result = difference(right, pi
 
 if (wanted("lists")) {
   const known = Object.entries(facts).map(([name, { words, size: [w, h] = [64, 32] }]) => ({ name, words, w, h })), { ours } = await both(plain, "", painted, [...known, ...crowds])
-  const sheets = paged(), shader = part => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), sheets.atlas.length))
-  await both({ vertex: shader("vert"), fragment: shader("frag"), atlas: sheets.atlas }, "", sheets,
+  const sheets = paged()
+  await both({ vertex: shader("vert", 14), fragment: shader("frag", 14), atlas: sheets.atlas }, "", sheets,
     crowds.map(job => ({ ...job, name: "a crowd on 14 pages", words: mixed(job.words) })))
   for (const [i, [what, { size = [64, 32], check }]] of Object.entries(facts).entries()) {
     try { check(ours[i], size[0]) } catch (error) { tell(false, `${what}. ${error.message}`) }
   }
 }
 if (wanted("materials")) await both(watery, water, painted, [[320, 180], [1280, 720]].map(([w, h]) => ({ name: "materials", words: waves, w, h })))
+if (wanted("materials")) {
+  const code = { vertex, fragment: Buffer.from("#define REND_MATERIAL 1\n#line 4\n" + fragment + "\n#line 4\n" + material) }
+  const { ours } = await both(code, material, painted, materials.map(job => ({ ...job, name: "clipped material" })))
+  materials.forEach(({ check }, i) => check(ours[i]))
+}
 if (wanted("swarm")) {
   const { words, pictures } = await flock(), jobs = [[1920, 1080], [3024, 1964]].map(([w, h]) => ({ name: "the swarm at tick 200", words, w, h }))
-  const { draw, ours, drawn } = await both(plain, "", pictures, jobs), spoiled = Object.entries(faults.flock)
+  const { draw, ours, drawn } = await both(opened(readFileSync(art)), "", pictures, jobs), spoiled = Object.entries(faults.flock)
   assert.ok(ours.every(picture => picture.some((byte, i) => i % 4 < 3 && byte > 40)), "the swarm is black")
   draw(spoiled.map(([, fault]) => ({ ...jobs[0], words: spoil(words, fault) }))).forEach((picture, i) => found(spoiled[i][0], drawn[0], picture, jobs[0].w))
 }
 if (wanted("faults")) {
   const job = crowds[2], { draw, drawn: [right] } = await both(plain, "", painted, [job]), spoiled = Object.entries(faults.crowd)
-  draw(spoiled.map(([, fault]) => ({ ...job, words: spoil(job.words, fault) }))).forEach((picture, i) => found(spoiled[i][0], right, picture, job.w))
+  draw(spoiled.map(([, fault]) => ({ ...job, words: spoil(job.words, fault, job.w) }))).forEach((picture, i) => found(spoiled[i][0], right, picture, job.w))
   const edits = { "everything is upside down": text => text.replace(/\(1\.0f - (\(place_\d+\.y \* 2\.0f\))\)/, "($1 - 1.0f)"),
     "sprites are read half a texel away": text => text.replace(/clamp\(place_\d+,/, "0.5f + $&") }
   await Promise.all(Object.entries(edits).map(async ([name, edit]) => found(name, right, (await player(plain, edit))(small, [job])[0], job.w)))
