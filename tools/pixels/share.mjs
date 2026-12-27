@@ -120,7 +120,9 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     let body = "", note
     req.setEncoding("utf8")
     try {
-      for await (const chunk of req) if ((body += chunk).length > limit) return send("text/plain", "Too large.", 413)
+      // Drain a long upload without keeping it or resetting the connection on the next request.
+      for await (const chunk of req) if (body.length <= limit) body += chunk
+      if (body.length > limit) return send("text/plain", "Too large.", 413)
     } catch { return } // the browser hung up and sends the run again
     try {
       const sent = JSON.parse(body)
