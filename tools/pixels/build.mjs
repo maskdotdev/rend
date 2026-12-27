@@ -340,7 +340,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
-    const settings = { ...client(project), vibration, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    const settings = { ...client(project), vibration, settings: project.settings, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
     if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     let inline = ""
     if (pictures) {

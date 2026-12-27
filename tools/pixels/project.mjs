@@ -15,7 +15,7 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "typing", "pictures", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "settings", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "typing", "pictures", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
@@ -181,6 +181,11 @@ export function gameProject(project, config, folder) {
       }
       return { file: source(relative(root, folder), file), volume, loopStart, loopEnd }
     }) }
+  }
+  if (project.settings !== undefined) {
+    if (project.settings !== "game") fail('takes only "game" for settings')
+    if (!typed || !game.music && !vibration) fail("needs a typed world with music or vibration for settings")
+    game.settings = project.settings
   }
   if (project.reader !== undefined) {
     if (!typed) fail("needs a typed world for reader")

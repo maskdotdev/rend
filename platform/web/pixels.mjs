@@ -25,7 +25,7 @@ const DISPOSABLE = 512, WAIT = 1024, CANCEL = 2048, BACKGROUND = 8192, WON = 163
 const SEEDED = 0, LIVE = 1, DEMO = 2, REPLAY = 3; // what a session may do, fixed when it opens
 const PLAYER = 0, SPECTATOR = 1, RECORDING = 2; // where the inputs of a tick come from
 const MOUSE = 0, TOUCH = 1, PAD = 2; // rend_route
-const FULLSCREEN = 1, STICK = 0xffffffff; // its answers
+const FULLSCREEN = 1, PANEL = 3, STICK = 0xffffffff; // its answers
 
 const TAPS = 1, PACE = 2, HEARD = 2; // rend.pacing keeps the clock and the presses no tick has seen, then come events
 const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
@@ -190,7 +190,7 @@ function play(cues, delay) {
 const down = new Set(); // held key codes
 const contacts = new Map(); // fingers on the stick or a button, by pointer id
 let px = 0, py = 0, buttons = 0, pressing = false;
-let iconPressed = false, focused = true;
+let iconPressed = 0, focused = true;
 let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until released
 
 // Forgets presses made for another screen, so that a menu click never becomes an action.
@@ -285,7 +285,17 @@ function locate(event) {
   };
 }
 
-const onFullscreenIcon = ({ x, y }) => stage.route(MOUSE, x, y) === FULLSCREEN;
+// The buttons in the picture that belong to the page and not to the game.
+function iconAt({ x, y }) {
+  const icon = stage.route(MOUSE, x, y);
+  return icon === FULLSCREEN || @SETTINGS@ && icon === PANEL ? icon : 0;
+}
+
+function pressIcon() {
+  if (@SETTINGS@ && iconPressed === PANEL) settings.open();
+  else if (iconPressed) toggleFullscreen();
+  iconPressed = 0;
+}
 
 function toggleFullscreen() {
   const change = document.fullscreenElement ? document.exitFullscreen() : app.requestFullscreen?.();
@@ -294,7 +304,7 @@ function toggleFullscreen() {
 
 // Returns whether the press belongs to the game.
 function click(point) {
-  iconPressed = onFullscreenIcon(point);
+  iconPressed = iconAt(point);
   if (iconPressed) return false;
   px = point.x;
   py = point.y;
@@ -352,11 +362,11 @@ function touch(event, point) {
 function activate(stagePoint) {
   if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
   const before = pace[TAPS];
-  iconPressed = false;
+  iconPressed = 0;
   if (@TOUCH@) touch({ stagePoint }, stagePoint);
   else if (demo || watch) return takeOver();
   else click(stagePoint);
-  if (iconPressed) { toggleFullscreen(); iconPressed = false; }
+  pressIcon();
   // A second tap on a held key waits one tick for its release. The menu can change in that tick.
   const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
   if (again) deferred = { stagePoint, again };
@@ -765,7 +775,7 @@ function attach() {
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
     if (@FINGERS@ && event.pointerType === "touch" && (paused || held || document.hidden || messages.lost)) return;
     if (event.type === "pointerdown") {
-      iconPressed = false;
+      iconPressed = 0;
       try { canvas.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
     }
     const point = stage.locate(event);
@@ -781,8 +791,8 @@ function attach() {
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
-    if (iconPressed && onFullscreenIcon(stage.locate(event))) toggleFullscreen();
-    iconPressed = false;
+    if (iconAt(stage.locate(event)) === iconPressed) pressIcon();
+    iconPressed = 0;
   });
   listen(canvas, "contextmenu", (event) => event.preventDefault());
   if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
@@ -888,7 +898,7 @@ async function start() {
     if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
-  if (@SETTINGS@) settings = createSettings(project.name);
+  if (@SETTINGS@) settings = createSettings(project.name, project.settings);
   if (@MUSIC@) {
     music = createMusic(project.music, decode);
     settings.slider("Music", music.level);

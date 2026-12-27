@@ -43,14 +43,15 @@ function tone(file, seconds, wave) {
   writeFileSync(file, wav)
 }
 
-function fixture() {
+function fixture(more = "", settings = {}) {
   const tracks = [{ file: "a.wav", loopStart: 0.2, loopEnd: 4.4 }, { file: "b.mp3", volume: 0.8 }]
   const project = moth(text => text.replace(/        if w.outcome != 0[^]*?\n    }/, `        w.tick += 1
         if input.keys != 0 { w.passed = input.keys }
     }
 
-    fn music(w: Self) -> u32 { if w.passed == 3 { 0 } else { w.passed } }`).replace("if w.outcome == 2", "if w.passed == 2"),
-    { music: { tracks, fade: 0.12 }, sounds: { table: "sound.mjs" } })
+    fn music(w: Self) -> u32 { if w.passed == 3 { 0 } else { w.passed } }
+${more}`).replace("if w.outcome == 2", "if w.passed == 2"),
+    { music: { tracks, fade: 0.12 }, sounds: { table: "sound.mjs" }, ...settings })
   tone(join(project.home, "a.wav"), 4.6, t => Math.cos(2 * Math.PI * t * (t < 0.2 ? 120 : t < 4.4 ? 240 : 960)))
   // Start the MP3 source at a zero crossing. An abrupt start rings in the source itself.
   tone(join(project.home, "b.wav"), 0.25, t => Math.sin(2 * Math.PI * t * 480))
@@ -218,6 +219,30 @@ async function settings(browser, file) {
         })
     }), "settings cover the overlay at " + width)
   }
+  await page.close()
+}
+
+// The game draws the button. The page shows its panel only after a press there, in play too.
+async function owned(browser) {
+  const corner = "x < 40 && y < 40"
+  const project = fixture(`    fn pointer(screen: u32, x: u32, y: u32) -> u32 { if ${corner} { 3 } else { 0 } }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if ${corner} { 0 } else { rend.play.touch_sides(rules.controls, rules.width, x) }
+    }
+`, { settings: "game" })
+  const page = await browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 640, height: 360 } })
+  await page.goto(pathToFileURL(await web(project)).href + "?test")
+  await page.waitForFunction(() => window.rendTest && !document.getElementById("note").hidden)
+  const panel = page.locator("#settings"), box = await page.locator("#game").boundingBox()
+  assert.ok(await panel.isHidden(), "the page must leave the button to the game")
+  await page.touchscreen.tap(box.x + box.width - 10, box.y + box.height / 2)
+  await page.waitForFunction(() => !rendTest.waiting())
+  assert.ok(await panel.isHidden(), "a touch elsewhere belongs to the game")
+  await page.touchscreen.tap(box.x + 10, box.y + 10)
+  await panel.locator("input").first().waitFor()
+  assert.equal(await panel.locator("input").count(), 2)
+  await panel.locator("summary").tap()
+  await panel.waitFor({ state: "hidden" })
   await page.close()
 }
 
@@ -460,6 +485,7 @@ try {
     try { await joins(other, files) } finally { await other.close() }
   }
   await settings(browser, file)
+  await owned(browser)
   await exercise(browser, file)
   await failures(browser, project)
   await runs(browser, project)

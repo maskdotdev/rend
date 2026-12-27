@@ -1,5 +1,6 @@
-// Local to this browser and game. A player can keep these even if the game has no save.
-export function createSettings(game) {
+// Local to this browser and game. A player can keep these even if the game has no save. With `own` the game draws the
+// button, and the panel stays out of sight until someone presses it.
+export function createSettings(game, own) {
   const panel = document.createElement("details")
   panel.id = "settings"
   panel.innerHTML = "<summary>Settings</summary>"
@@ -42,8 +43,9 @@ export function createSettings(game) {
   return {
     slider: (name, change) => add(name, "range", "100", change),
     toggle: (name, on, change) => add(name, "checkbox", String(on), change),
+    open() { panel.open = true },
     show(wait) {
-      const hide = !wait || !rows
+      const hide = !rows || !(own ? panel.open : wait)
       if (panel.hidden !== hide) panel.hidden = hide
     },
   }
