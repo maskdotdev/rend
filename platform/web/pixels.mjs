@@ -74,7 +74,7 @@ function look() {
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
-  if (@VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
+  if (@SOUNDS@ || @VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
 
@@ -445,7 +445,7 @@ function step(delay, input) {
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
   if ((@SOUNDS@ || @VIBRATION@ && !watch && !demo) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
-    if (@SOUNDS@) ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@SOUNDS@) ear.hear(events);
     if (@VIBRATION@ && !watch && !demo) vibration.read(events);
   }
   if (@MUSIC@ && flags & RECORD && !watch && !demo && !(@PREVIEW@ && input)) {
