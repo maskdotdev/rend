@@ -1,0 +1,269 @@
+namespace lantern
+
+// The rules. A moth glides over a forest pond for thirty seconds while sparks and thorns fall towards it.
+// Places are in 256ths of a pixel, so slow things still move smoothly.
+
+const LEFT: u32 = 1
+const RIGHT: u32 = 2
+
+const PX: i32 = 256
+const WIDTH: i32 = 640 * PX
+const EDGE: i32 = 26 * PX
+const HOVER: i32 = 268 * PX // how high the moth flies
+const WATER: i32 = 318 * PX // where falling things go out
+
+const LONG: u32 = 1800 // thirty seconds of 60 ticks
+const LIGHTS: u32 = 3 // the third thorn ends the run
+const GLIDE: i32 = 1180 // top speed of the moth
+const EASE: i32 = 5 // how slowly it gets there
+const FALL: i32 = 560 // speed of the first things
+const RUSH: i32 = 300 // how much faster the last ones are
+const REACH: i32 = 27 * PX // closer than this gathers a spark
+const TOUCH: i32 = 17 * PX // and closer than this is a hit
+const REST: u32 = 80 // ticks without harm after a hit
+
+const BEAT: u32 = 15 // ticks between two rows
+const BEATS: u32 = 10 // rows in a wave
+const STEP: u32 = 4 // sparks in a row that make the next ones worth more
+const MOST: u32 = 5
+const THINGS: u64 = 48
+
+// What a host turns into sound. sound.mjs answers these numbers.
+const GATHERED: u32 = 1
+const BRIGHTER: u32 = 2
+const STUNG: u32 = 3
+const MISSED: u32 = 4
+const DAWN: u32 = 5
+const DARK: u32 = 6
+
+const SPARK: u32 = 1
+const THORN: u32 = 2
+
+@derive(Copy, Eq) @repr(C)
+pub struct Thing { kind: u32 = 0, x: i32 = 0, y: i32 = 0, speed: i32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct Moth { x: i32 = 81920, speed: i32 = 0 }
+
+@derive(Copy, Eq) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, outcome: u32 = 0,
+    score: u32 = 0, best: u32 = 0, record: u32 = 0, // `record` is the best before this run
+    sparks: u32 = 0, chain: u32 = 0, lights: u32 = 3,
+    hurt: u32 = 0, // ticks until a thorn can sting again
+    cues: u32 = 0, // the events of this tick, one bit each
+    moth: Moth = Moth {},
+    things: [Thing; 48] = [Thing {}; 48],
+    // Only the picture reads these two.
+    bursts: rend.Bursts = rend.Bursts {}, trail: rend.Trail = rend.Trail {}
+}
+
+fn apart(a: i32, b: i32) -> i32 { if a < b { b - a } else { a - b } }
+
+/// A value that swings between `-most` and `most`, once around in 65536.
+fn swing(turn: u32, most: i32) -> i32 { rend.sin(turn & 0xffff) / 256 * most / 256 }
+
+fn Moth.fly(mut m: Moth, keys: u32) {
+    let way = keys & (LEFT | RIGHT)
+    let wish = if way == LEFT { 0 - GLIDE } else if way == RIGHT { GLIDE } else { 0 }
+    m.speed += (wish - m.speed) / EASE
+    let x = m.x + m.speed
+    m.x = std.num.clamp(x, EDGE, WIDTH - EDGE)
+    if m.x != x { m.speed = 0 }
+}
+
+/// What the next spark is worth, in tens.
+fn World.worth(w: World) -> u32 { std.num.min(1 + w.chain / STEP, MOST) }
+
+fn World.tell(mut w: World, event: u32) { w.cues |= 1 << event }
+
+fn World.drop(mut w: World, kind: u32, x: i32) {
+    for i in 0..THINGS {
+        if w.things[i].kind != 0 { continue }
+        let speed = FALL + w.tick.to_i32() * RUSH / LONG.to_i32()
+        w.things[i] = Thing { kind, x: std.num.clamp(x, EDGE, WIDTH - EDGE), y: -20 * PX, speed }
+        return
+    }
+}
+
+/// One row of a wave. Chance comes from the seed and a number, so it needs no state in the world.
+fn World.row(mut w: World) {
+    let wave = w.tick / (BEAT * BEATS)
+    let beat = w.tick / BEAT % BEATS
+    // Sparks follow a path that wanders across the pond, never faster than the moth can glide.
+    let path = 320 * PX + swing(rend.below(w.seed, 1, 65536) + w.tick * 150, 150 * PX)
+        + swing(rend.below(w.seed, 2, 65536) + w.tick * 350, 55 * PX)
+    // Every night begins with sparks alone. Then all four waves come before one repeats.
+    let kind = if wave == 0 { 0 } else { 1 + rend.deal(w.seed ^ 0x51ee, wave - 1, 4) }
+    match kind {
+        0 => { w.drop(SPARK, path) },
+        // A ribbon to follow, almost a rest.
+        1 => {
+            w.drop(SPARK, path)
+            if beat == 6 { w.drop(THORN, w.moth.x) }
+        },
+        // Thorns fall where the moth is, so it has to keep moving.
+        2 => { if beat % 2 == 0 { w.drop(THORN, w.moth.x) } else { w.drop(SPARK, path) } },
+        // Two hedges, each with a gap where the path goes through.
+        3 => {
+            if beat % 5 == 0 {
+                for i in 0..11 {
+                    let x = (20 + 60 * i.to_i32()) * PX
+                    if apart(x, path) > 78 * PX { w.drop(THORN, x) }
+                }
+            }
+            w.drop(SPARK, path)
+        },
+        // A spark between two thorns is a dare.
+        _ => {
+            if beat % 3 == 0 {
+                w.drop(THORN, path - 62 * PX)
+                w.drop(THORN, path + 62 * PX)
+            }
+            w.drop(SPARK, path)
+            if beat == 8 { w.drop(THORN, w.moth.x) }
+        },
+    }
+}
+
+/// Moves one thing and settles what it meets.
+fn World.fall(mut w: World, i: u64) {
+    let kind = w.things[i].kind
+    if kind == 0 { return }
+    w.things[i].y += w.things[i].speed
+    let x = w.things[i].x
+    let y = w.things[i].y
+    let away = rend.distance(x - w.moth.x, y - HOVER).to_i32()
+    let looks: u32 = 0
+    if kind == SPARK && away < REACH {
+        let worth = w.worth()
+        w.score += 10 * worth
+        w.sparks += 1
+        w.chain += 1
+        w.tell(GATHERED)
+        if w.worth() > worth { w.tell(BRIGHTER) }
+        looks = GLITTER
+    } else if kind == THORN && away < TOUCH && w.hurt == 0 {
+        w.lights -= 1
+        w.chain = 0
+        w.hurt = REST
+        w.tell(STUNG)
+        looks = EMBERS
+    } else if y > WATER {
+        if kind == SPARK {
+            if w.chain >= STEP { w.tell(MISSED) }
+            w.chain = 0
+        }
+        looks = if kind == SPARK { SPLASH } else { DROPS }
+    } else { return }
+    w.bursts.begin(rend.Burst { looks, x, y, born: w.tick, seed: w.seed })
+    w.things[i] = Thing {}
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) {
+        let best = profile & 0xfffff
+        w = World { seed, best, record: best, lights: LIGHTS }
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.outcome != 0 { return }
+        w.tick += 1
+        w.cues = 0
+        if w.hurt != 0 { w.hurt -= 1 }
+        w.moth.fly(input.keys)
+        w.trail.mark(w.tick, w.moth.x, HOVER + 12 * PX)
+        for i in 0..THINGS {
+            if w.lights != 0 { w.fall(i) }
+        }
+        w.best = std.num.max(w.best, w.score)
+        if w.lights == 0 {
+            w.outcome = 2
+            w.tell(DARK)
+        } else if w.tick == LONG {
+            w.outcome = 1
+            w.tell(DAWN)
+        } else if w.tick % BEAT == 0 { w.row() }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) { w.show(before, blend, mut c) }
+
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn outcome(w: Self) -> u32 { w.outcome }
+
+    /// The best score is all that outlives a run.
+    fn profile(w: Self) -> u32 { std.num.min(w.best, 0xfffff) }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if policy == 1 { return 0 }
+        // Choose a place about eight times a second and remember it.
+        if w.tick % 8 == 0 || notes[0] == 0 { notes[0] = w.choose().to_u32() }
+        steer(w.moth, notes[0].to_i32())
+    }
+
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.score
+        fields[1] = w.sparks
+        fields[2] = w.lights
+        fields[3] = w.tick
+        fields[4] = w.best
+        5
+    }
+
+    fn events(w: Self) -> rend.Events {
+        let e = rend.Events {}
+        for event in GATHERED..DARK + 1 {
+            // A longer chain rings higher.
+            let level = if event == GATHERED { w.chain / 2 } else { 0 }
+            if w.cues & (1 << event) != 0 { e.emit(event, level) }
+        }
+        e
+    }
+
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        let over = w.outcome != 0
+        .Some(rend.pixels.Scene { id: if over { 1 } else { 0 }, clock: w.tick, action: !over, home: over })
+    }
+}
+
+/// The keys that bring the moth to a place and let it glide out there.
+fn steer(m: Moth, goal: i32) -> u32 {
+    let rest = goal - m.x - m.speed * (EASE - 1)
+    if rest < -3 * PX { LEFT } else if rest > 3 * PX { RIGHT } else { 0 }
+}
+
+/// The place whose next second and a half looks best.
+fn World.choose(w: World) -> i32 {
+    let best = w.moth.x
+    let most: i32 = -0x7fffffff
+    for i in 0..25 {
+        let goal = EDGE + i.to_i32() * (WIDTH - 2 * EDGE) / 24
+        let value = w.imagine(goal) - apart(goal, w.moth.x) / 4096
+        if value > most {
+            most = value
+            best = goal
+        }
+    }
+    best
+}
+
+/// Flies to a place in thought, past the things that anyone can see.
+fn World.imagine(w: World, goal: i32) -> i32 {
+    let value: i32 = 0
+    let m = w.moth
+    for t in 1..90 {
+        m.fly(steer(m, goal))
+        for i in 0..THINGS {
+            let kind = w.things[i].kind
+            if kind == 0 { continue }
+            let speed = w.things[i].speed
+            let below = w.things[i].y + speed * t.to_i32() - HOVER
+            let aside = apart(w.things[i].x, m.x)
+            // A spark counts once, in the tick that it passes the moth.
+            if kind == SPARK && below >= 0 && below < speed && aside < REACH { value += 100 }
+            if kind == THORN && apart(below, 0) < TOUCH && aside < TOUCH + 6 * PX { value -= 400 }
+        }
+    }
+    value
+}

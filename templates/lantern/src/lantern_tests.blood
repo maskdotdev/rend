@@ -1,0 +1,53 @@
+namespace lantern
+
+/// Plays a whole run with one of the policies.
+fn played(seed: u32, policy: u32) -> World {
+    let w = World {}
+    let notes: [u32; 32] = [0; 32]
+    World.reset(mut w, seed, 0)
+    while w.outcome == 0 {
+        let keys = World.agent(w, policy, mut notes)
+        World.step(mut w, rend.play.Input { keys })
+    }
+    w
+}
+
+/// Puts one thing right at the moth.
+fn World.meet(mut w: World, kind: u32) {
+    w.things[0] = Thing { kind, x: w.moth.x, y: HOVER }
+    w.fall(0)
+}
+
+test "the pilot sees the morning, a still moth does not, and a seed plays the same twice" {
+    let first = played(1, 0)
+    assert first.outcome == 1 && first.tick == LONG && first.sparks > 30
+    assert first == played(1, 0)
+    assert played(1, 1).outcome == 2
+}
+
+test "sparks in a row are worth more until one gets away" {
+    let w = World {}
+    World.reset(mut w, 1, 0)
+    for _ in 0..STEP + 1 { w.meet(SPARK) }
+    assert w.score == 10 * STEP + 20 && w.chain == STEP + 1
+    w.things[0] = Thing { kind: SPARK, x: EDGE, y: WATER, speed: PX }
+    w.fall(0)
+    assert w.chain == 0 && w.worth() == 1
+}
+
+test "a thorn takes one light and then leaves time to get away" {
+    let w = World {}
+    World.reset(mut w, 1, 0)
+    w.meet(THORN)
+    w.meet(THORN)
+    assert w.lights == LIGHTS - 1 && w.hurt == REST
+}
+
+test "the best score outlives a run" {
+    let w = World {}
+    World.reset(mut w, 1, 70)
+    assert w.score == 0 && World.profile(w) == 70
+    w.score = 90
+    World.step(mut w, rend.play.Input {})
+    assert World.profile(w) == 90 && w.record == 70
+}

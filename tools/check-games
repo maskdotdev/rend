@@ -32,6 +32,7 @@ done
 if "$full"; then
     node tests/games/switch.mjs "$@"
     node tests/games/saves.mjs
+    node tests/games/starter.mjs
 fi
 if "$live"; then
     node tests/games/background.mjs

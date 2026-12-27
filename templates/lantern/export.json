@@ -1,0 +1,19 @@
+{
+  "id": "org.example.lantern",
+  "title": "Lantern",
+  "display": "Lantern",
+  "description": "Glide with ← and →. Gather sparks in a row and keep clear of the thorns until the night is over.",
+  "renderer": "quads",
+  "width": 640,
+  "height": 360,
+  "presentation": { "quads": 2048 },
+  "keys": 7,
+  "bindings": { "Space": 4, "ArrowLeft": 1, "KeyA": 1, "ArrowRight": 2, "KeyD": 2 },
+  "controls": { "left": 1, "right": 2, "primary": 4 },
+  "buttons": { "left": "←", "right": "→" },
+  "sounds": { "table": "sound.mjs" },
+  "save": { "mac": "Lantern", "web": "org.example.lantern.best" },
+  "policies": ["pilot", "still"],
+  "metrics": { "score": "sum", "sparks": "sum", "lights": "sum", "ticks": "max", "best": "max" },
+  "tape": { "magic": ["LAN1"], "extension": "lantern", "profile": 1048575 }
+}
