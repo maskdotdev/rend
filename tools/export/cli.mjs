@@ -8,7 +8,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, readGame, readProject, sha256 } from "./project.mjs"
+import { buildGame, gameArgument, readGame, readProject, sha256 } from "./project.mjs"
 import { downloadName, inspect, packageKey, siteFiles, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
@@ -110,7 +110,7 @@ function options() {
   if (new Set(targets.map(t => t.key)).size !== targets.length) throw Error("Remove the repeated target")
   const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
   return {
-    ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), out,
+    ...values, check, runs: Number(values.runs ?? 1), name: gameArgument(positionals[0]), version: Number(values.version), out,
     targets: withPlayers(targets, values.player).map(target => ({ ...target, interpret: values.interpret })),
   }
 }

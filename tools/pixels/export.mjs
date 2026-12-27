@@ -11,6 +11,7 @@ import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { pictureMessage, usedWords } from "./machine.mjs"
+import { called } from "../export/project.mjs"
 import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
@@ -365,7 +366,7 @@ export async function verify(project, { out, version, runs, json }, run) {
   const folder = join(out, project.name, "v" + version)
   const names = existsSync(folder) ? readdirSync(folder, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort() : []
-  need(names.length, `No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
+  need(names.length, `No exports in ${folder}. Run ./rend export ${called(project)} --version ${version} first.`)
   const lines = 1 + (project.policies.length + 1) * runs * (TICKS / MARK), results = []
   let reference, assets, packedAssets
   for (const name of names) {

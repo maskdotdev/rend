@@ -9,7 +9,7 @@ import { networkInterfaces } from "node:os"
 import { basename, dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { readGame } from "../export/project.mjs"
+import { chooseGames, gameArgument, readGame } from "../export/project.mjs"
 import { root, serveFile, wasm, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
@@ -54,10 +54,10 @@ ${games.map(({ name, display, description }) => `<a href="/${name}/"><b>${escape
 `
 
 /** Builds the page of one game and names the rules it plays, in the build that can also say how a run went. */
-async function pageOf(name) {
-  const project = readGame(name), rules = async () => basename(dirname(await wasm(project, true)))
+async function pageOf(project) {
+  const rules = async () => basename(dirname(await wasm(project, true)))
   const before = await rules(), html = readFileSync(await web(project, { playtest: true }), "utf8")
-  if (before !== await rules()) throw Error(`${name} changed during the build. Open the page again`)
+  if (before !== await rules()) throw Error(`${project.name} changed during the build. Open the page again`)
   return { project, rules: before, html }
 }
 
@@ -70,9 +70,10 @@ function secret() {
 }
 
 /**
- * Starts the server. Tests may supply their own list of games, their builder and the folder of a game's runs.
+ * Starts the server. `read` finds a game by its name. Tests may supply their own list of games, their builder and the
+ * folder of a game's runs.
  */
-export async function share(names, { host = "127.0.0.1", port = 0, build = pageOf, to = folder, key = secret(), report = console.log } = {}) {
+export async function share(names, { host = "127.0.0.1", port = 0, read = readGame, build = name => pageOf(read(name)), to = folder, key = secret(), report = console.log } = {}) {
   // A page may only send runs of the visit it was opened for. Otherwise anyone could replace another person's run.
   const passFor = (name, visit) => createHmac("sha256", key).update(`${name} ${visit}`).digest("hex")
   const fits = (name, { visit, pass }) => typeof pass === "string" && pass.length === 64 && timingSafeEqual(Buffer.from(passFor(name, visit)), Buffer.from(pass.replace(/[^0-9a-f]/g, "0")))
@@ -120,7 +121,7 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     }
     if (req.method !== "POST") return send("text/plain", "Not allowed.", 405)
     if (req.headers["content-type"] !== "application/json" || req.headers.origin !== url) return send("text/plain", "Refused.", 403)
-    const project = pages.get(name)?.project ?? readGame(name)
+    const project = pages.get(name)?.project ?? read(name)
     const limit = tapeText(project) + NOTES
     let body = "", note
     req.setEncoding("utf8")
@@ -166,11 +167,12 @@ async function main(args) {
     host: { type: "string" }, port: { type: "string" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
+  const asked = positionals.map(gameArgument)
   process.chdir(root)
-  const names = positionals.length ? [...new Set(positionals)].map(name => readGame(name).name) : catalog().map(({ name }) => name)
+  const games = asked.length ? chooseGames(asked) : new Map(catalog().map(({ name }) => [name, name]))
   const { host = "127.0.0.1" } = o, own = addresses()
   if (!isIP(host) || /^[0:.]+$/.test(host)) throw Error(`--host needs one address of this computer, such as ${own.join(" or ") || "127.0.0.1"}`)
-  const server = await share(names, { host, port: number(o.port ?? "8460", "port", 0, 65535) }).catch(error => {
+  const server = await share([...games.keys()], { read: name => readGame(games.get(name)), host, port: number(o.port ?? "8460", "port", 0, 65535) }).catch(error => {
     if (error.code === "EADDRINUSE") throw Error("Something else uses this port. Choose another with --port")
     if (error.code === "EADDRNOTAVAIL") throw Error(`${host} is no address of this computer. It has ${own.join(" and ") || "only 127.0.0.1"}`)
     throw error

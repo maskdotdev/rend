@@ -5,7 +5,7 @@ The engine and the sample game are Blood. Start with [the quickstart](README.md)
 ## Find the owner
 
 - Start with [game sessions](docs/games.md). All playable projects under `examples/` use `./rend games` and one session. Add a capability to the shared Blood session or a game callback. Renderer choices belong in the presenter and its asset recipe. Keep existing cartridge, case and tape formats readable.
-- `tools/pixels/catalog.mjs` discovers projects. `tools/export/project.mjs` reads their manifests. `tools/pixels/live.mjs` controls disposable previews. The `pixels` paths include all renderers. `platform/export/session.c` runs the same session in the portable player.
+- `tools/pixels/catalog.mjs` discovers projects. `tools/export/project.mjs` finds a game by its name or [its own folder anywhere](docs/games.md#keep-a-game-in-its-own-folder) and reads its manifest. Use `called` for the game in every printed command, and never put anything about such a game into this repository. `tools/pixels/live.mjs` controls disposable previews. The `pixels` paths include all renderers. `platform/export/session.c` runs the same session in the portable player.
 
 - `engine/src/interaction.blood` owns the last presented frame, hit testing, capture, and cancellation. It knows nothing about the sample's targets or server.
 - `examples/targets/src/` owns the layout, rules, commands, connection state, and deterministic digest. Keep the game free of clock, network, and file access.

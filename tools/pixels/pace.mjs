@@ -9,7 +9,7 @@ import { loadavg, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { readGame } from "../export/project.mjs"
+import { gameArgument, readGame } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
 import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
@@ -115,8 +115,9 @@ async function main(args) {
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game")
+  const game = gameArgument(positionals[0])
   process.chdir(root)
-  const project = readGame(positionals[0]), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
+  const project = readGame(game), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
   for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)

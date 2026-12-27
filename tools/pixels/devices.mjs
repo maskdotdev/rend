@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
 import { inflateSync } from "node:zlib"
 import { decodeCourse, encodeCourse, play } from "../../platform/course/course.mjs"
-import { readGame } from "../export/project.mjs"
+import { chooseGames, gameArgument, readGame } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip, windowsFolder, wsl } from "../lib/browsers.mjs"
 import { mingw, ndkTools } from "../lib/natives.mjs"
 import { tools } from "../lib/tools.mjs"
@@ -512,13 +512,14 @@ async function main(args) {
     on: { type: "string" }, ticks: { type: "string" }, host: { type: "string" }, port: { type: "string" }, json: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
+  const asked = positionals.map(gameArgument)
   process.chdir(root)
-  const names = positionals.length ? [...new Set(positionals)].map(name => readGame(name).name) : catalog().map(({ name }) => name)
+  const games = asked.length ? chooseGames(asked) : new Map(catalog().map(({ name }) => [name, name]))
   const on = o.on?.split(",") ?? ["native", ...wsl || process.platform === "win32" ? ["windows"] : [], "chromium", "firefox", "webkit"]
   for (const device of on) if (!Object.hasOwn(devices, device)) throw Error(`--on takes ${Object.keys(devices).join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
-  const found = await compareDevices(names, on, { ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
+  const found = await compareDevices([...games.keys()], on, { read: name => readGame(games.get(name)), ticks: number(o.ticks ?? "10000", "ticks", REPORT, 1e6), host: o.host,
     port: number(o.port ?? "0", "port", 0, 65535), report: entry => o.json || console.log(line(entry)) })
   const bad = found.results.filter(({ same, skipped }) => !same && !skipped), played = found.results.filter(({ same }) => same)
   if (!passed(found, positionals.length > 0)) process.exitCode = 1

@@ -8,6 +8,7 @@ import { join, resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
+import { findGame } from "../export/project.mjs"
 import { change, number } from "./input.mjs"
 import { verifyTape } from "./agent.mjs"
 import { fromModule } from "./machine.mjs"
@@ -230,7 +231,7 @@ export function controls({ name, home, web, current, nativeOpen, idle }) {
   }
 }
 
-function directory(name, pid) {
+function directory(name, pid, game) {
   const prefix = ".live-" + name + "."
   const matches = (existsSync(base) ? readdirSync(base) : []).filter(file => {
     if (!file.startsWith(prefix)) return false
@@ -238,7 +239,7 @@ function directory(name, pid) {
     if (!/^\d+$/.test(value) || (pid && pid !== value)) return false
     try { process.kill(Number(value), 0); return true } catch { return false }
   })
-  need(matches.length, `No active preview for ${name}. Start ./rend dev ${name} --paused first.`)
+  need(matches.length, `No active preview for ${name}. Start ./rend dev ${game} --paused first.`)
   need(matches.length === 1, "Choose --pid from " + matches.map(file => file.slice(prefix.length).split(".")[0]).join(", "))
   return join(base, matches[0])
 }
@@ -248,18 +249,19 @@ async function main() {
   if (args.includes("--server") || args.includes("--duo")) {
     return (await import("./server.mjs")).dispatch("control", args)
   }
-  const { values, positionals: [name, command, count, extra] } = parseArgs({ allowPositionals: true, options: {
+  const { values, positionals: [game, command, count, extra] } = parseArgs({ allowPositionals: true, options: {
     target: { type: "string" }, pid: { type: "string" }, keys: { type: "string" }, point: { type: "string" },
     save: { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" }, json: { type: "boolean" },
   } })
   if (values.help) return console.log(usage)
-  need(/^[a-z][a-z0-9_]{0,47}$/.test(name) && operations.includes(command) && extra === undefined, usage)
+  need(game && operations.includes(command) && extra === undefined, usage)
+  const { name } = findGame(game)
   const { pid, target, keys, point, save, out } = values
   need(command === "step" || [count, keys, point].every(v => v === undefined), "Inputs go with step")
   need(!out || ["verify", "capture"].includes(command), "Use --out with verify or capture")
   need(command === "record" ? !!save : save === undefined, "Use record --save FILE")
   if (save) need(!existsSync(save), "Choose an unused recording path")
-  const path = join(directory(name, pid), randomUUID() + ".ask")
+  const path = join(directory(name, pid, game), randomUUID() + ".ask")
   const start = Date.now()
   put(path, { command, target, count, keys, point })
   try {

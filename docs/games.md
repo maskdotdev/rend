@@ -34,6 +34,25 @@ Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftlin
 
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
+## Keep a game in its own folder
+
+A game can live anywhere on this computer, for example in a private repository of its own. Give its folder where a command takes a name.
+
+```sh
+./rend dev ../moth
+cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
+```
+
+`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace` and `export` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, which lists only the games in this repository.
+
+- The game holds the [same files](worlds.md#write-the-four-files) as one under `examples/`. Its name is the one in `package.blood`, whatever the folder is called, and no game here may have it already. Two of your own need different names too, since builds and playtests are kept by name.
+- It uses the packages of this checkout, such as `rend`, and packages in its own folder with `.Path`. Links and other folders are refused. Shared files keep their `@engine/shaders/...` and `@examples/NAME/...` paths.
+- Nothing is written into its folder. Builds, recordings of [playtests](#let-people-play) and exports go to `.rend/` of this checkout under the game's name. A compiler message calls its files `games/NAME/src/...`.
+- A patch from `tune` counts from the game's folder, so its own Git can apply it.
+- Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
+
+`node tests/games/elsewhere.mjs` uses a game this way with every command.
+
 ## Play, inspect and change one input
 
 Use an agent listed by `./rend games` or a JSON list of ordinary player inputs. A game needs no agent to record, replay, fork or run a live debugging session.

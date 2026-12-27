@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
 import { dirname, join, relative } from "node:path"
 import { Worker } from "node:worker_threads"
+import { called } from "../export/project.mjs"
 import { artwork, root, wasm } from "./build.mjs"
 import { developer } from "./camera.mjs"
 import { flashes } from "./flash.mjs"
@@ -78,7 +79,7 @@ function crew(project, visual, judged) {
 
 export async function check(project, { seed = 1, full = false, folder = join(".rend/check", project.name) } = {}) {
   const slow = full ? 10 : 1, span = full ? WATCHED : FRAMES
-  const started = performance.now(), { name, policies } = project, { typed } = project
+  const started = performance.now(), { name, policies, typed } = project, game = called(project)
   const checks = Object.fromEntries(Object.entries(titles).map(([id, title]) => [id, { id, title, status: "", tried: [], findings: [], notes: [], unchecked: [] }]))
   const { end, win, idle, same, odds, flash, trap } = checks
   let rules
@@ -105,7 +106,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
   } catch (error) {
     // The build itself refuses a typed world that depends on old memory. Any other error is not about the game's rules.
     if (!typed || !error.message.startsWith(project.home + ": ")) throw error
-    find(same, error.message.slice(project.home.length + 2), "certain", `./rend playtest ${name}${policies.length ? ` --policy ${policies[0]}` : ""}`)
+    find(same, error.message.slice(project.home.length + 2), "certain", `./rend playtest ${game}${policies.length ? ` --policy ${policies[0]}` : ""}`)
     for (const check of Object.values(checks)) if (check !== same) check.unchecked.push("The game does not build until its world is fixed.")
     return finish()
   }
@@ -126,14 +127,14 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     writeFileSync(join(root, file), bytes)
     return file
   }
-  const replay = file => `./rend replay ${name} ${file}`
+  const replay = file => `./rend replay ${game} ${file}`
   const threads = crew(project, visual, judged), jobs = [], played = []
   const refused = new Set()
   let ticks = 0, frames = 0, compared = 0
 
   /** A command that shows this run. Players without a name of their own need a recording. */
   async function show(what, { policy, ticks, profile }, seed) {
-    if (!policy.startsWith("+") && profile === undefined) return `./rend playtest ${name} --policy ${policy} --seed ${seed} --ticks ${ticks}`
+    if (!policy.startsWith("+") && profile === undefined) return `./rend playtest ${game} --policy ${policy} --seed ${seed} --ticks ${ticks}`
     const { bytes } = await threads.run({ policy, seed, profile, limit: ticks })
     return replay(keep(`${what}-${policy}-${seed}`, bytes))
   }
@@ -213,7 +214,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
       const alone = (await playTrials(project, { policy: run.policy, ticks: limit, seed: at, count: 1, rows: true })).rows[0]
       if (facts(alone) === facts(result)) once("leak", same, `${who} ends in another world when other seeds were played first.`, "certain", replay(keep("same-" + what, bytes)))
       else once("differs", same, `${who} differs between the native build (${alone.outcome} after ${alone.inputs}) and Wasm (${result.outcome} after ${result.inputs}).`, "certain",
-        replay(keep("same-" + what, bytes)), ...run.policy.startsWith("+") ? [] : [`./rend playtest ${name} --policy ${run.policy} --seed ${at} --ticks ${limit} --trials 1`])
+        replay(keep("same-" + what, bytes)), ...run.policy.startsWith("+") ? [] : [`./rend playtest ${game} --policy ${run.policy} --seed ${at} --ticks ${limit} --trials 1`])
       return
     }
     compared++

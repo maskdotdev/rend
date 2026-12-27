@@ -268,7 +268,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
       })
     }
     if (control) operator = (await import("./live.mjs")).controls({
-      name, home, web, current: () => current, nativeOpen: () => !!app,
+      name: current.project.name, home, web, current: () => current, nativeOpen: () => !!app,
       idle() { if (edited && !stopping) rebuild() },
     })
   } catch (error) {
@@ -294,15 +294,16 @@ async function main(args) {
     "no-open": { type: "boolean" }, paused: { type: "boolean" }, help: { type: "boolean", short: "h" },
   } })
   if (o.help) return console.log(usage.trimEnd())
-  if (positionals.length !== 1) throw Error("Name one game under examples/. See ./rend dev GAME --help.")
+  if (positionals.length !== 1) throw Error("Name one game or its folder. See ./rend dev GAME --help.")
   const number = (name, max) => {
     if (o[name] === undefined) return undefined
     if (!/^\d+$/.test(o[name]) || Number(o[name]) > max) throw Error(`--${name} needs a whole number up to ${max}.`)
     return Number(o[name])
   }
+  const { gameArgument } = await import("../export/project.mjs"), game = gameArgument(positionals[0])
   process.chdir(root)
   const target = o.target ?? (process.platform === "darwin" && process.arch === "arm64" ? "both" : "web")
-  const session = await preview(positionals[0], { target, seed: number("seed", 2 ** 32 - 1),
+  const session = await preview(game, { target, seed: number("seed", 2 ** 32 - 1),
     port: number("port", 65535), open: !o["no-open"], control: true, paused: o.paused, ended: () => process.exit() })
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, session.close)
   if (session.recordedReplies) {

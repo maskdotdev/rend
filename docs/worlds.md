@@ -6,7 +6,7 @@ A game can keep its whole run in one Blood struct with names in place of numbere
 
 ## Write the four files
 
-Moth is complete. Lights fall and a moth dodges them for thirty seconds. Put the files in `examples/moth/`. The folder, the package and the namespace share the name. The project's check builds and plays this exact text.
+Moth is complete. Lights fall and a moth dodges them for thirty seconds. Put the files in `examples/moth/`, or in [a folder of your own](games.md#keep-a-game-in-its-own-folder). Under `examples/`, the folder, the package and the namespace share the name. The project's check builds and plays this exact text.
 
 `package.blood`
 
