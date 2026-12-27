@@ -2,16 +2,20 @@
 // the table. Browsers only start sound from a gesture, and a device without sound must not stop the game.
 import { createSound } from "./sound.mjs"
 
-/** `recordings` is the block that tools/pixels/build.mjs packs: a list of names and sizes, then the files. `reads`
+/** `recordings()` brings the block that tools/pixels/build.mjs packs: a list of names and sizes, then the files. `reads`
  *  gives the place and type of the fields of World that `voice` follows. */
 export function createEventSound({ cues, voice, reads = {}, recordings }) {
-  const start = 4 + new DataView(recordings.buffer, recordings.byteOffset).getUint32(0, true), files = {}
-  let at = start, opening
-  for (const [name, size] of JSON.parse(new TextDecoder().decode(recordings.subarray(4, start)))) {
-    files[name] = recordings.subarray(at, at += size)
+  let files, opening
+  async function open() {
+    const block = await recordings(), start = 4 + new DataView(block.buffer, block.byteOffset).getUint32(0, true), found = {}
+    let at = start
+    for (const [name, size] of JSON.parse(new TextDecoder().decode(block.subarray(4, start)))) found[name] = block.subarray(at, at += size)
+    return found
   }
-  const sound = createSound({ cues, voice, load: async name => files[name].slice().buffer })
+  const all = () => files ??= open(), sound = createSound({ cues, voice, load: async name => (await all())[name].slice().buffer })
   return {
+    /** Brings the recordings before anyone asks for sound. Without them the game stays quiet. */
+    fetch() { all().catch(() => { files = undefined }) },
     level: sound.level,
     unlock() { opening ??= sound.toggle().catch(() => {}) },
     mute() { if (opening) opening = opening.then(() => sound.toggle()).catch(() => {}) },

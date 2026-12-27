@@ -16,6 +16,7 @@ import { quadCamera } from "./camera.mjs"
 import { number } from "./input.mjs"
 import { difference } from "./pictures.mjs"
 import { machine, usedWords } from "./machine.mjs"
+import { explain as painting, survey } from "./paint.mjs"
 
 const usage = `Usage: ./rend pace GAME [--replay FILE] [--on BROWSER,...] [--seconds N] [--host ADDRESS] [--port N] [--json]
 
@@ -133,11 +134,12 @@ async function main(args) {
   for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)
-  const folder = join(root, ".rend/pace", project.name), results = []
+  const folder = join(root, ".rend/pace", project.name), results = [], paint = await survey(project, tape)
+  if (paint && !o.json) console.log(painting(paint))
   mkdirSync(folder, { recursive: true })
   let answered
   const take = (on, found) => {
-    const { rows, card, ...about } = found, result = { on, ...about, load: loadavg(), ...summarize(found) }
+    const { rows, card, ...about } = found, result = { on, ...about, load: loadavg(), ...summarize(found), ...(paint && { paint }) }
     writeFileSync(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`), JSON.stringify({ ...result, rows, card }) + "\n")
     results.push(result)
     if (!o.json) console.log(explain(result))

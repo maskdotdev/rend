@@ -329,7 +329,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
-  if (presentation?.quads) parts.push("tools/pixels/machine.mjs")
+  const pages = presentation?.quads && await load("tools/pixels/lossless.mjs")
+  if (pages) parts.push("tools/pixels/machine.mjs", "tools/pixels/lossless.mjs")
   if (pictures) parts.push(...pictures.files)
   if (music) {
     parts.push("tools/pixels/music.mjs")
@@ -341,10 +342,10 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     }
   }
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
-    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : [])]) + toolchain("bun --version"))
+    JSON.stringify([project, demo, rematch, tape && pack(tape), preview, ...(playtest ? ["playtest"] : []), ...(pace ? ["pace"] : []), ...(online ? ["online"] : []), ...(pages ? [pages.encoder()] : [])]) + toolchain("bun --version"))
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
-    const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
+    const code = deflateSync(read(module), { level: 9 }), images = !art ? Buffer.alloc(0) : pages ? pages.lighter(read(art)) : read(art)
     const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
     const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
     const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
@@ -379,7 +380,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(first) : embed(payload),
-      PRELOAD: first.map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
+      PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
         const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
         return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()

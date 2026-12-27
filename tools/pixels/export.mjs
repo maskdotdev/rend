@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
+import { alike, encoder, lighter } from "./lossless.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { pictureMessage, usedWords } from "./machine.mjs"
 import { called } from "../export/project.mjs"
@@ -39,10 +40,12 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   const { name, arch } = target
   if (target.player === "portable") return portable(project, target, version, temp, run, nativeBundle)
   let files
-  const art = await artwork(project), packed = art ? [file("game.rpk", readFileSync(art))] : []
-  if (name === "web" || name === "online") {
+  const browser = name === "web" || name === "online", art = await artwork(project), block = art && readFileSync(art)
+  const packed = art ? [file("game.rpk", browser && project.presentation?.quads ? lighter(block) : block)] : []
+  if (browser) {
     const online = name === "online", source = await web(project, { online }), page = readFileSync(source, "utf8")
     need(page.split("<title>").length === 2, "The page needs one title")
+    if (project.presentation?.quads && !encoder()) console.error("The artwork travels as PNG. With FFmpeg and its libwebp on this computer it would take about a third less, without losing anything.")
     if (online) cpSync(join(dirname(source), "files"), join(temp, "files"), { recursive: true })
     writeFileSync(online ? join(temp, "index.html") : temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
     files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]
@@ -69,8 +72,8 @@ function inspectPage(project, version, data, site) {
   const bundles = [...page.matchAll(/<script\b[^>]*\bid="bundle"[^>]*>([^<]*)<\/script>/g)]
   need(bundles.length === 1, `expected one game bundle, found ${bundles.length}`)
   // Each zlib stream knows its own end. An offline page has padding after the last one.
-  const text = bundles[0][1]
-  const bundle = site ? Buffer.concat(JSON.parse(text).map(([name, size]) => {
+  const text = bundles[0][1], pieces = site && JSON.parse(text)
+  const bundle = site ? Buffer.concat(pieces.map(([name, size]) => {
     need(site.files.some(file => file.name === name && file.bytes === size), `${name} is missing or has another size than the page expects`)
     return site.read(name)
   })) : Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
@@ -96,7 +99,7 @@ function inspectPage(project, version, data, site) {
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
   const files = [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])]
-  if (site) return { module: module.bytes, art: art?.bytes, sizes: { files, ...inspectSite(project, page, bundle.length, site) } }
+  if (site) return { module: module.bytes, art: art?.bytes, sizes: { files, ...inspectSite(project, page, pieces, site) } }
   const compressedBytes = gzipSync(data, { level: 9 }).length
   let shell = page.replace(text, "")
   if (project.pictures) {
@@ -125,8 +128,11 @@ function inspectPage(project, version, data, site) {
   }
 }
 
-// The page and its unpacked script name every file they will ever ask for.
-function inspectSite(project, page, opening, { files, read }) {
+// The page and its unpacked script name every file they will ever ask for. The game opens with those that the page asks for in its
+// head. Recordings of sounds follow after the first picture.
+function inspectSite(project, page, pieces, { files, read }) {
+  const opening = { page: files[0].bytes }
+  for (const [i, [name, size]] of pieces.entries()) if (page.includes(`<link rel="preload" href="${name}"`)) opening[["code", project.art || project.presentation ? "artwork" : "sounds", "sounds"][i]] = size
   const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
   const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3)/g) ?? []
   const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
@@ -138,7 +144,7 @@ function inspectSite(project, page, opening, { files, read }) {
   for (const name of music) need(read(name).readUInt16BE() === 0xfffb, "the page has an invalid music piece")
   const downloadBytes = files.reduce((sum, { bytes }) => sum + bytes, 0), contentBytes = downloadBytes - files[0].bytes
   const shellBytes = gzipSync(page, { level: 9 }).length
-  return { site: files, initialBytes: files[0].bytes + opening, downloadBytes, installedBytes: downloadBytes,
+  return { site: files, opening, initialBytes: Object.values(opening).reduce((a, b) => a + b), downloadBytes, installedBytes: downloadBytes,
     compressedBytes: shellBytes + contentBytes, shellBytes, contentBytes }
 }
 
@@ -383,7 +389,7 @@ export async function verify(project, { out, version, runs, json }, run) {
     const inspectOne = portable ? (project, info, run, use) => use(inspectPortable(project, info, run)) : inspect
     const raw = inspectOne(project, { ...info, artifact }, run, ({ sizes, module, exe, art, dir }) => {
       for (const [field, value] of Object.entries(sizes)) {
-        need(isDeepStrictEqual(info[field], value), `${name} ${field} differs from the receipt`)
+        need(isDeepStrictEqual(info[field], value) || field === "opening" && !info.opening, `${name} ${field} differs from the receipt`) // the first ones had none
       }
       const start = performance.now()
       const play = module ? playModule(project, module, art, runs) : playApp(project, exe, art, runs, dir, run)
@@ -391,8 +397,9 @@ export async function verify(project, { out, version, runs, json }, run) {
       const playMs = +(performance.now() - start).toFixed(2), packed = sizes.files.find(file => file.name === "game.rpk")
       reference ??= { name, play }
       if (!portable) {
-        packedAssets ??= { packed }
-        need(isDeepStrictEqual(packed, packedAssets.packed), `${name} and ${reference.name} contain different art`)
+        packedAssets ??= { packed, art }
+        need(isDeepStrictEqual(packed, packedAssets.packed) || project.presentation?.quads && alike(art, packedAssets.art),
+          `${name} and ${reference.name} contain different art`)
       }
       const wrong = play.findIndex((line, i) => line !== reference.play[i])
       if (wrong >= 0) {
@@ -405,9 +412,9 @@ export async function verify(project, { out, version, runs, json }, run) {
       return art
     })
     if (raw && names.some(n => n !== "web" && n !== "online" && n !== "macos-arm64")) {
-      const digest = sha256(portable ? raw : await portableArt(project, raw))
-      assets ??= digest
-      need(assets === digest, `${name} and ${reference.name} contain different presentation data`)
+      const art = portable ? raw : await portableArt(project, raw)
+      assets ??= art
+      need(assets.equals(art) || project.presentation?.quads && alike(assets, art), `${name} and ${reference.name} contain different presentation data`)
     }
   }
   const play = { runs, ticks: (project.policies.length + 1) * runs * TICKS, rules: Number(reference.play[0].split(" ")[1]),

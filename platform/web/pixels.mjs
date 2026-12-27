@@ -881,7 +881,8 @@ async function start() {
   }
   if (typeof DecompressionStream === "undefined") throw new Error("This browser is too old to unpack the game.");
   const el = document.getElementById("bundle");
-  const data = @ONLINE@ ? await openFiles(JSON.parse(el.textContent)) : unpack(el.textContent, packedLength);
+  const files = @ONLINE@ && JSON.parse(el.textContent), heard = @ONLINE@ && @SOUNDS@ && files.pop();
+  const data = @ONLINE@ ? await openFiles(files) : unpack(el.textContent, packedLength);
   el.remove();
   game = (await WebAssembly.instantiate(await inflate(data.subarray(0, codeLength)), {})).instance.exports;
   game.__wasm_call_ctors();
@@ -909,7 +910,8 @@ async function start() {
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
-  if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
+  if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads,
+    recordings: async () => inflate(@ONLINE@ ? await openFiles([heard]) : data.subarray(codeLength + imagesLength)) });
   if (@SETTINGS@) settings = createSettings(project.name, project.settings);
   if (@MUSIC@) {
     music = createMusic(project.music, decode);
@@ -952,6 +954,7 @@ async function start() {
     });
   }
   raf = requestAnimationFrame(frame);
+  if (@SOUNDS@) ear.fetch(); // the first picture did not wait for them
   if (@PREVIEW@) import(location.origin + "/pixel-preview.mjs").then(({ connect }) => connect({ read, install, presenter, control }));
 }
 

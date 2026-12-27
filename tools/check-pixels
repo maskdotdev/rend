@@ -25,7 +25,7 @@ node tests/pixels/worlds.mjs
 node --test tests/shade/painter.mjs tests/shade/metal.mjs tests/pixels/sheets.mjs
 node --test tests/pixels/runs.mjs
 node --test tests/pixels/devices.mjs
-node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs
+node --test tests/pixels/pace.mjs tests/pixels/font.mjs tests/pixels/sound.mjs tests/pixels/sorter.mjs tests/pixels/backgrounds.mjs tests/pixels/lossless.mjs tests/pixels/paint.mjs
 if [ ! -d tools/art/noto/node_modules ]; then
     echo 'Skipped Japanese, Korean and Chinese letters. Their fonts need npm --prefix tools/art/noto ci.'
 else

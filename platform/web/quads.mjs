@@ -114,9 +114,9 @@ export function backgroundImages(back) {
   return pages
 }
 
-/** A single PNG starts with 137. Several start with their count and the byte length of each. */
+/** A single PNG starts with 137 and a WebP with 82. Several start with their count and the byte length of each. */
 export function atlasPages(bytes) {
-  if (bytes[0] === 137) return [bytes]
+  if (bytes[0] === 137 || bytes[0] === 82) return [bytes]
   const table = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
   const count = bytes.length >= 4 && table.getUint32(0, true)
   let at = 4 + count * 4

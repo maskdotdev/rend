@@ -64,7 +64,8 @@ try {
     if (name !== "index.html") assert.equal(name, "files/" + sha256.slice(0, 24) + extname(name))
   }
   const html = readFileSync(join(artifact, "index.html"), "utf8")
-  assert.equal(opening(html).length, 3) // the code, the art and the recorded sounds
+  assert.equal(opening(html).length, 2) // the code and the art. The recorded sounds come after the first picture
+  assert.deepEqual(Object.values(site.opening).slice(1), opening(html).map(path => files.find(({ name }) => name === path).bytes))
   assert.doesNotMatch(html, /id="(picture|music)\d+"/)
   const all = check()
   assert.deepEqual(all.results.map(r => r.target), ["online", "web"])
@@ -170,7 +171,10 @@ async function play(engine, first, second) {
       for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
     })
     assert.equal(await visit(), 16)
-    assert.deepEqual(requests.toSorted(), [...opening(await page.content()), "index.html"].sort())
+    assert.deepEqual(requests.slice(0, 3).sort(), [...opening(await page.content()), "index.html"].sort())
+    while (requests.length < 4) await page.waitForTimeout(10) // the recorded sounds, once there is a picture
+    const [, , , heard] = requests
+    assert.match(heard, /\.bin$/)
     publish(second)
     await tap()
     await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
@@ -182,7 +186,8 @@ async function play(engine, first, second) {
     assert.equal(cli("replay", "walk", "tape").metrics.arrivals, 2)
     assert.equal(await visit(), 48)
     const [code] = opening(await page.content())
-    assert.deepEqual(requests.toSorted(), [code, "index.html"])
+    // This WebKit keeps nothing on a disk, and between two pages only what a page asked for in its head.
+    assert.deepEqual(requests.filter(name => engine.name() !== "webkit" || name !== heard).sort(), [code, "index.html"])
     // The second game goes straight to room two. Break the new picture, then let its retry through.
     const picture = join(folder, "files", hash(readFileSync(join(home, "three.png"))).slice(0, 24) + ".png")
     rmSync(picture)

@@ -221,7 +221,7 @@ async function report(project, opts, gameFor, make) {
       const bytes = n => n.toLocaleString("en-US")
       const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
       console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
-      if (result.initialBytes) console.log(`  ${bytes(result.initialBytes)} bytes to open the game`)
+      if (result.initialBytes) console.log(`  ${bytes(result.initialBytes)} bytes to open the game, ${Object.entries(result.opening).map(([part, size]) => `${part} ${bytes(size)}`).join(", ")}`)
       if (result.memory) {
         const { namedBytes, namedLimitBytes } = result.memory
         console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)

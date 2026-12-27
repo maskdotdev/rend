@@ -392,6 +392,8 @@ export function connect({ deliver, onSend, onRest }) {
 
 Register one `onSend` handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
 
+**Try an adapter at the address that a phone opens.** A page from another computer without https is no secure context. `crypto.randomUUID`, the clipboard, service workers and the wake lock are then missing, while everything works at `localhost`. `crypto.getRandomValues` and `WebSocket` are there in both.
+
 `connect` also gets `room`. `room()` says how many more messages fit before the next tick takes them. A full queue stops the game, so a busy sender asks first and keeps the rest for later. On a fast display several pictures pass between two ticks.
 
 `onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
@@ -634,7 +636,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`fields`** lists [text fields](#let-someone-type) for the page. **`typed`** receives the whole line before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
-- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
+- **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time. **While it stands still, a fast display shows only 60 pictures a second**, since a picture between two ticks needs `action` and a clock that grew by one.
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
 - **`profile`** returns the word to save, for a project with `save`. The two games keep the best score in its low 20 bits and their setting above it.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.

@@ -438,8 +438,8 @@ async function page() {
     addEventListener: window.addEventListener.bind(window), requestAnimationFrame: callback => { next = callback }, cancelAnimationFrame() {},
     setTimeout() {}, URL: Object.assign(class extends URL {}, { createObjectURL: data => { const url = "blob:http://localhost/" + blobs.size; blobs.set(url, data); return url }, revokeObjectURL() {} }), navigator: {},
     fetch: async url => new Response(blobs.get(url)), createImageBitmap: async blob => {
-      const png = Buffer.from(await blob.arrayBuffer())
-      return { width: png.readUInt32BE(16), height: png.readUInt32BE(20), close() {} }
+      const page = Buffer.from(await blob.arrayBuffer()), webp = page[0] === 82 && page.readUInt32LE(21)
+      return { width: webp ? (webp & 16383) + 1 : page.readUInt32BE(16), height: webp ? (webp >> 14 & 16383) + 1 : page.readUInt32BE(20), close() {} }
     } }
   new Function(...Object.keys(globals), script)(...Object.values(globals))
   while (!next && elements.failure.hidden) await new Promise(setImmediate)

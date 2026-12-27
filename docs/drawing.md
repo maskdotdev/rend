@@ -275,7 +275,7 @@ A phone's graphics card reserves room for the longest way through a program, for
 #endif
 ```
 
-`material` needs the same around its own branches. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
+`material` needs the same around its own branches. **Area decides where a material belongs, not what it is about.** A game with 50 materials had the red edge of the screen at low health and the cracks over it among its plates. Moving those two short ones to the map's program took a quarter off the drawing time of a software card without changing the picture. [`./rend pace`](games.md#measure-how-smoothly-it-runs) names the materials that cover the most. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
 ## Sparks, smoke and trails
 

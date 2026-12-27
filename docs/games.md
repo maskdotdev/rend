@@ -166,6 +166,14 @@ Windows code can be built on any computer. The linker's libraries come from the 
 
 The game plays itself at the full resolution of the screen. After three seconds of warming up, every picture of the next twenty is measured: when the display asked for it, and how long the ticks, the drawing and the showing took. The report counts **every late picture** and never only an average. It says so if the page was in the background for a moment.
 
+Before it measures, a game with quads hears where its pixels go, from a playthrough on this computer:
+
+```text
+Its pictures paint their screen 2.6 times over: material 100 1.00, sprites 0.55, material 26 0.31, material 1 0.08, ...
+```
+
+**A graphics card pays for every pixel of every quad**, also where the quad is empty or something else hides it later. The number says how large that bill is and what to look at first. What covers most of the screen should have the shortest material, in [the right program](drawing.md#a-shader-of-your-own). The command also says so when things move between two ticks but `describe` keeps a fast display from showing it.
+
 **To see whether a change made the game faster, pass a recording.** A bot plays another run as soon as the rules change, and a game that waits for people or a server has no bot at all. With `--replay` every device and every version draws the same pictures. The recording keeps its stage, so take one in the shape of the screen you want to measure, and at least five seconds long.
 
 A game with [quads](drawing.md) also sends the last list with the pixels that the device made of it, and this computer draws the same list on the CPU at the same size. So one visit of a phone answers both questions, whether it keeps up and whether it shows the right picture. The [limits](drawing.md#how-close-is-the-same) are the same for every device.
@@ -287,7 +295,7 @@ Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending
 - Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.
 - Upload `files/` first, then `index.html`. Leave old files in place for anyone who still has the old page open.
 
-The first visit fetches the page, code, packed art and recorded sounds. Together they must fit `downloadLimit`. Pictures and music come as needed. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
+The first visit fetches the page, code and packed art. Together they must fit `downloadLimit`, and the export says how much each of them takes. Recorded sounds follow after the first picture. Pictures and music come as needed. With FFmpeg and its libwebp on the computer that builds the page, the atlas of a game with quads travels as lossless WebP, which takes about a third less than PNG. Rend compares every pixel before it uses one. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
 
 ## Keep the paths together
 
