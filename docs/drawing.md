@@ -69,6 +69,78 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 
 `c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture and `atlas(place, level)` reads the source of a sprite. The language is GLSL ES 3.00, and `./rend` translates it for Metal. Every quad runs through the same program, so keep a costly material short when the picture also has a crowd.
 
+## Sparks, smoke and trails
+
+Particles need no room in the world. It keeps where a burst is, when it began and what it is made of, and [`rend.Recipe`](../engine/src/burst.blood) says how that looks. `draw` works out every particle from its number and its age. Effects therefore run backwards, fork and fill the pictures between two ticks without any code of their own.
+
+This is a small explosion that a camera follows and feels.
+
+```blood
+// A table goes from the lowest layer up, so smoke comes before fire. Each recipe has one bit.
+const SMOKE: u32 = 1
+const FIRE: u32 = 2
+const SPARKS: u32 = 4
+const FLASH: u32 = 8
+const PUFF: rend.Rect = rend.Rect { x: 0, y: 0, w: 64, h: 64 }
+
+// 256 units make a pixel.
+const LOOKS: [rend.Recipe; 4] = [
+    rend.Recipe { grain: .Piece { from: PUFF }, count: 18, every: 80, life: [45, 95], speed: [100, 1500], drag: 75, gravity: -6, scatter: 6000,
+        size: [6000, 15000], grow: 440, colors: [0x2a201c00, 0x6a5c54d8, 0x7c747080, 0x80808000], spin: 500 },
+    rend.Recipe { grain: .Piece { from: PUFF }, count: 30, life: [9, 34], speed: [100, 3600], drag: 190, scatter: 2500,
+        size: [4000, 16000], grow: 330, colors: [0xffe8b0f0, 0xff9a30c8, 0xc8401470, 0x40140800], add: true, spin: 900 },
+    rend.Recipe { count: 46, life: [8, 34], speed: [900, 6400], drag: 120, gravity: 30,
+        size: [800, 1500], grow: 170, colors: [0xffffffff, 0xffe080ff, 0xff8030c0, 0xa0280000], add: true, streak: 900 },
+    rend.Recipe { count: 1, life: [8, 8], size: [90000, 90000], grow: 170, colors: [0xffffffff, 0xffd890b0, 0xff803048, 0xff500000], add: true }
+]
+const WAKE: [rend.Recipe; 1] = [
+    rend.Recipe { every: 60, life: [6, 16], speed: [100, 700], turn: 32768, cone: 6000, drag: 80,
+        size: [2600, 4200], grow: 60, colors: [0xffffe0ff, 0xffc050e0, 0xff602080, 0xa0200000], add: true }
+]
+const VIEW: rend.Follow = rend.Follow {
+    width: 960, height: 540, level: rend.Area { x: 0, y: 0, w: 1600 * 256, h: 800 * 256 }, slack_x: 40 * 256, slack_y: 30 * 256, ahead: 20, shake: 14 * 256
+}
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, seed: u32 = 0, x: i32 = 0, y: i32 = 0, vx: i32 = 0, vy: i32 = 0, still: u32 = 0,
+    bursts: rend.Bursts = rend.Bursts {}, trail: rend.Trail = rend.Trail {}, eye: rend.Eye = rend.Eye {}
+}
+
+fn World.start(mut w: World, seed: u32) {
+    w = World { seed, x: 400 * 256, y: 400 * 256, vx: 900 }
+    w.eye = rend.Eye.over(VIEW, w.x, w.y, seed)
+}
+
+fn World.advance(mut w: World, hit: bool) {
+    w.tick += 1
+    w.x += w.vx
+    w.y += w.vy
+    w.trail.mark(w.tick, w.x, w.y)
+    if hit {
+        w.bursts.begin(rend.Burst { looks: SMOKE | FIRE | SPARKS | FLASH, x: w.x, y: w.y, born: w.tick, seed: w.seed })
+        w.eye.jolt(800)
+    }
+    w.eye.follow(VIEW, w.x, w.y, w.vx, w.vy)
+}
+
+fn World.show(w: World, before: World, blend: u32, mut c: rend.Canvas) {
+    // `still` is a setting of the player, for whom a shaking picture is unpleasant.
+    let view = rend.Follow { shake: if w.still != 0 { 0 } else { VIEW.shake }, ..VIEW }
+    c.look(w.eye.camera(before.eye, blend, view))
+    let time = rend.moment(before.tick, w.tick, blend)
+    w.trail.draw(WAKE, w.seed, time, mut c)
+    c.disc(rend.between(before.x, w.x, blend), rend.between(before.y, w.y, blend), 9 * 256, 0xe8f0ffff)
+    w.bursts.draw(LOOKS, time, mut c)
+}
+```
+
+`Bursts` keeps the last eight. With `every` a recipe lets its particles out one after the other, and with a `count` of 0 it never stops, like the smoke of a chimney. Keep such a stream as a `rend.Burst` in a field of its own, draw it with its own `draw` and end it by setting `until` to a tick. A `Trail` remembers 64 places for what something leaves on its way. Its particles live at most 62 ticks, and in ticks without a `mark` it leaves a gap.
+
+An explosion looks good when its parts differ. Let a large flash last a few ticks. Give fire and sparks a wide range of sizes and speeds, and much drag, so that they start fast and stop. Let colors go from white over orange to a dark red that is transparent. A few slow embers that outlive the rest hold it together.
+
+`Follow` holds the camera inside `level`, whatever the target, the zoom and the shake do. After a jump to another place, begin again with `Eye.over`. A shake makes some people sick, so let them turn it off. That changes the picture only, never the rules.
+
 ## The list
 
 A list is a header of 40 words, then the quads and then the lights, 8 words each and all little-endian. Whatever the memory holds behind them is left over from earlier pictures.

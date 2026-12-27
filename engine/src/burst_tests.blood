@@ -1,0 +1,320 @@
+namespace rend
+
+priv const SHARD: Rect = Rect { x: 8, y: 8, w: 32, h: 16 }
+priv const KINDS: [Recipe; 4] = [
+    Recipe { count: 40, life: [10, 40], speed: [100, 3000], drag: 90, gravity: 40, scatter: 900, size: [500, 4000], grow: 60, add: true, streak: 700 },
+    Recipe { grain: .Piece { from: SHARD }, count: 12, every: 300, life: [20, 60], speed: [0, 700], drag: 30, gravity: -9, size: [2000, 5000], grow: 500, spin: 3000 },
+    Recipe { grain: .Disc, every: 130, life: [15, 30], speed: [200, 400], turn: 0xc000, cone: 0x2000, size: [900, 1500] },
+    // One that stays put, to follow by hand.
+    Recipe { count: 1, life: [20, 20], size: [2560, 2560] }
+]
+
+priv fn sheet() -> Canvas {
+    let c = Canvas.open()
+    c.begin(960, 540, 0)
+    c.look(Camera { x: 0, y: 0, unit: 256 })
+    c
+}
+
+priv fn same(a: Canvas, b: Canvas) -> bool {
+    if a.refused != 0 || b.refused != 0 || a.count != b.count { return false }
+    for i in 0..a.count.to_u64() { if a.quads[i] != b.quads[i] { return false } }
+    true
+}
+
+/// Where the middle of a quad is, in units from the middle of the stage. The only thing here that reads its words.
+priv fn place(q: Quad) -> (i32, i32) { (((q.x & 0xffffff) ^ 0x800000).to_i32() - 0x800000 - 480 * 256, ((q.y & 0xffffff) ^ 0x800000).to_i32() - 0x800000 - 270 * 256) }
+
+@derive(Copy, Eq) @repr(C)
+priv struct Scene { tick: u32 = 0, bursts: Bursts = Bursts {}, smoke: Burst = Burst { looks: 4, x: 9000, y: 100, born: 5, until: 90 }, trail: Trail = Trail {} }
+
+priv fn Scene.step(mut s: Scene) {
+    s.tick += 1
+    if s.tick % 25 == 3 { s.bursts.begin(Burst { looks: 3, x: s.tick.to_i32() * 90, y: -500, born: s.tick, seed: 8, turn: s.tick * 999 }) }
+    // It leaves nothing behind for a while.
+    if s.tick % 50 < 35 { s.trail.mark(s.tick, s.tick.to_i32() * 700 - 60000, sin(s.tick * 900) / 2) }
+}
+
+priv fn Scene.picture(s: Scene, before: Scene, blend: u32) -> Canvas {
+    let c = sheet()
+    let time = moment(before.tick, s.tick, blend)
+    s.smoke.draw(KINDS, time, mut c)
+    s.trail.draw(KINDS[1..3], 6, time, mut c)
+    s.bursts.draw(KINDS, time, mut c)
+    c
+}
+
+priv fn at_tick(tick: u32) -> (Scene, Scene) {
+    let before = Scene {}
+    let s = Scene {}
+    for _ in 0..tick {
+        before = s
+        s.step()
+    }
+    (s, before)
+}
+
+test "a moment drawn alone, after a whole run and on the way back is the same" {
+    let states: Vec<Scene> = Vec.new()
+    let s = Scene {}
+    let quads: u32 = 0
+    for _ in 0..130 {
+        states.push(s)
+        s.step()
+    }
+    let forward: Vec<u64> = Vec.new()
+    for i in 1..130u64 { forward.push(digest(states[i].picture(states[i - 1], 100))) }
+    let i: u64 = 129
+    while i > 0 {
+        assert digest(states[i].picture(states[i - 1], 100)) == forward[i - 1]
+        i -= 1
+    }
+    for tick in [4u32, 30, 77, 129] {
+        let (now, before) = at_tick(tick)
+        let c = now.picture(before, 100)
+        assert same(c, states[tick.to_u64()].picture(states[tick.to_u64() - 1], 100))
+        quads += c.count
+    }
+    assert quads > 200
+}
+
+/// Every word of every quad counts.
+@overflow(wrap)
+priv fn digest(c: Canvas) -> u64 {
+    let sum: u64 = c.count.to_u64() + 1
+    for q in c.quads[..c.count.to_u64()] {
+        for word in [q.x, q.y, q.size, q.from, q.part, q.color, q.effect, q.kind] { sum = (sum ^ word.to_u64()) * 0x100000001b3 }
+    }
+    sum
+}
+
+test "the end of one tick is the start of the next" {
+    let before = Scene {}
+    let s = Scene {}
+    s.step()
+    for _ in 0..130 {
+        let next = s
+        next.step()
+        assert same(s.picture(before, 256), next.picture(s, 0))
+        // Something moves in between, or this would prove little.
+        if s.tick > 10 { assert !same(next.picture(s, 0), next.picture(s, 128)) }
+        before = s
+        s = next
+    }
+}
+
+priv fn alive(b: Burst, time: i64) -> u32 {
+    let c = sheet()
+    b.draw(KINDS, time, mut c)
+    assert c.refused == 0
+    c.count
+}
+
+test "nothing is there before the birth or after the end" {
+    let one = Burst { looks: 8, born: 100 }
+    assert alive(one, 0) == 0 && alive(one, 100 * 256 - 1) == 0
+    assert alive(one, 100 * 256) == 1 && alive(one, 119 * 256) == 1 && alive(one, 120 * 256) == 0
+    let many = Burst { looks: 1, born: 100 }
+    assert alive(many, 100 * 256) == 40 && alive(many, 140 * 256) == 0 && alive(many, 1000 * 256) == 0
+    let some = alive(many, 125 * 256)
+    assert some > 0 && some < 40
+    assert alive(Burst { born: 100 }, 101 * 256) == 0
+}
+
+test "a stream begins, goes on and ends" {
+    let stream = Burst { looks: 4, born: 100, until: 1000 }
+    assert alive(stream, 100 * 256 - 1) == 0 && alive(stream, 100 * 256) == 1
+    // A new one every 130 of 256 parts of a tick, and each lives 15 to 30 ticks.
+    for tick in 140..1000i64 {
+        let now = alive(stream, tick * 256)
+        assert now >= 28 && now <= 60
+    }
+    assert alive(stream, 1010 * 256) < alive(stream, 1000 * 256) && alive(stream, 1030 * 256) == 0
+    // Without an end it still goes on much later, and it is the same stream until then.
+    let open = Burst { looks: 4, born: 100 }
+    let a = sheet()
+    let b = sheet()
+    stream.draw(KINDS, 700 * 256, mut a)
+    open.draw(KINDS, 700 * 256, mut b)
+    assert same(a, b) && alive(open, 0xfffffff0 * 256) >= 28
+    // A burst with `every` brings no more than its count.
+    let slow = Burst { looks: 2 }
+    let most: u32 = 0
+    for tick in 0..90i64 { most = std.num.max(most, alive(slow, tick * 256)) }
+    assert most <= 12 && most > 8 && alive(slow, 80 * 256) == 0
+}
+
+test "a trail follows the way, has gaps and fades after its end" {
+    let t = Trail {}
+    let recipes = [Recipe { life: [10, 10], size: [2560, 2560] }]
+    let c = sheet()
+    for tick in 1..21u32 { if tick < 8 || tick > 11 { t.mark(tick, tick.to_i32() * 1000, 0) } }
+    t.draw(recipes, 1, 20 * 256, mut c)
+    // Places 12 to 20 lead to births at 13 to 20. The one at 10 is dead and 12 has no place before it.
+    assert c.count == 8
+    let last = sheet()
+    last.put(SHARD, Put { x: 20000, y: 0 })
+    assert place(c.quads[7]) == place(last.quads[0])
+    let after = sheet()
+    t.draw(recipes, 1, 30 * 256, mut after)
+    assert after.count == 0
+    // What was left long ago does not come back when it goes on.
+    let again = sheet()
+    t.mark(84, 0, 0)
+    t.mark(85, 0, 0)
+    t.draw(recipes, 1, 85 * 256, mut again)
+    assert again.count == 1
+}
+
+test "drag and gravity agree with a simulation" {
+    // The error is less than 1/16 of a unit for a speed of 1,000 units and a gravity of 1 in four seconds. For the
+    // weakest drag the fall is off by at most 1 in 100,000.
+    for drag in [0u32, 1, 7, 30, 120, 400, 999, 1000] {
+        let place: f64 = 0.0
+        let speed: f64 = 1000.0
+        let fallen: f64 = 0.0
+        let falling: f64 = 0.0
+        for n in 0..240i64 {
+            let way = travel(drag, n * 256)
+            let run = way.run.to_f64() * 1000.0 / 65536.0
+            let fall = way.fall.to_f64() / 65536.0
+            assert close(run, place, 0.0625) && close(fall, fallen, 0.0625 + fallen / 100000.0)
+            assert close(way.kept.to_f64() * 1000.0 / 65536.0, speed, 0.0625) && close(way.gained.to_f64() / 65536.0, falling, 0.0625)
+            // Halfway between two ticks it is halfway between their places.
+            let half = travel(drag, n * 256 + 128)
+            assert close(half.run.to_f64() * 1000.0 / 65536.0, place + speed / 2.0, 0.0625)
+            assert close(half.fall.to_f64() / 65536.0, fallen + falling / 2.0, 0.0625 + fallen / 100000.0)
+            place = place + speed
+            fallen = fallen + falling
+            speed = speed * (1000 - drag).to_f64() / 1000.0
+            falling = falling * (1000 - drag).to_f64() / 1000.0 + 1.0
+        }
+    }
+}
+
+priv fn close(a: f64, b: f64, by: f64) -> bool { a - b <= by && b - a <= by }
+
+test "a particle on the stage goes where the simulation goes" {
+    // Straight to the right with drag, falling. A pixel is 256 units, so a quad's place is in units.
+    let recipes = [Recipe { count: 1, life: [200, 200], speed: [900, 900], cone: 0, drag: 50, gravity: 128, size: [2560, 2560] }]
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let vx: f64 = 900.0
+    let vy: f64 = 0.0
+    for tick in 0..60i64 {
+        let c = sheet()
+        Burst { looks: 1 }.draw(recipes, tick * 256, mut c)
+        let (at_x, at_y) = place(c.quads[0])
+        assert close(at_x.to_f64(), x, 2.0) && close(at_y.to_f64(), y, 2.0)
+        x = x + vx
+        y = y + vy
+        vx = vx * 0.95
+        vy = vy * 0.95 + 0.5
+    }
+}
+
+test "particles keep to their cone and differ from each other" {
+    let c = sheet()
+    Burst { looks: 1, turn: 0x4000 }.draw([Recipe { count: 300, life: [50, 50], speed: [100, 1000], turn: 0x8000, cone: 0x2000, size: [100, 3000] }], 20 * 256, mut c)
+    let fast: u32 = 0
+    for q in c.quads[..300] {
+        // Up, to within an eighth of a circle in all.
+        let (x, y) = place(q)
+        let way = bearing(x, y)
+        assert way > 0xc000 - 0x1010 && way < 0xc000 + 0x1010
+        if distance(x, y) > 11000 { fast += 1 }
+    }
+    assert c.count == 300 && fast > 110 && fast < 190
+    // Two of one seed in the same tick are not copies.
+    let two = sheet()
+    Burst { looks: 1, x: 100 }.draw(KINDS, 2560, mut two)
+    let from = two.count
+    Burst { looks: 1, x: 356 }.draw(KINDS, 2560, mut two)
+    let moved = from == two.count - from
+    if moved { for i in 0..from.to_u64() { if place(two.quads[i]).0 + 256 != place(two.quads[i + from.to_u64()]).0 { moved = false } } }
+    assert !moved
+}
+
+test "a streak lies behind its spark and never before the start" {
+    let recipe = Recipe { count: 1, life: [60, 60], speed: [1000, 1000], cone: 0, size: [256, 256], streak: 2560 }
+    for tick in 0..40i64 {
+        let c = sheet()
+        Burst { looks: 1 }.draw([recipe], tick * 256, mut c)
+        // Its middle is behind the spark by half of ten ticks, or of all the way it has come.
+        let head = tick * 1000
+        assert close(place(c.quads[0]).0.to_f64(), (head - std.num.min(tick, 10) * 500).to_f64(), 1.0)
+    }
+}
+
+test "the oldest of nine bursts makes room" {
+    let b = Bursts {}
+    for tick in 1..10u32 { b.begin(Burst { looks: 8, born: tick, x: tick.to_i32() * 256 }) }
+    let c = sheet()
+    b.draw(KINDS, 9 * 256, mut c)
+    assert c.count == 8
+    // Older ones lie under newer ones.
+    for i in 1..8u64 { assert place(c.quads[i]).0 - place(c.quads[i - 1]).0 == 256 }
+}
+
+test "recipes in front of others cover every burst" {
+    let b = Bursts {}
+    for i in 0..3 { b.begin(Burst { looks: 3, x: i.to_i32() * 512 }) }
+    let c = sheet()
+    b.draw(KINDS, 1024, mut c)
+    let glows = false
+    let i = c.count.to_u64()
+    while i > 0 {
+        i -= 1
+        if c.quads[i].part == 0 { glows = true } else { assert !glows }
+    }
+}
+
+test "colors run from birth to death" {
+    let colors = [0xff000040u32, 0x00ff0080, 0x0000ffff, 0x10203000]
+    assert shade(colors, 0) == 0xff000040 && shade(colors, 65536) == 0x00ff0080 && shade(colors, 131072) == 0x0000ffff
+    assert shade(colors, 32768) == 0x7f7f0060 && shade(colors, 3 * 65536 - 1) & 255 == 0
+}
+
+priv const EDGES: [u32; 6] = [0, 1, 255, 0x10000, 0x7fffffff, 0xffffffff]
+
+test "no place, time or seed traps" {
+    for x in [-0x7fffffffi32 - 1, 0, 0x7fffffff] {
+        for born in EDGES {
+            for seed in EDGES {
+                let b = Burst { looks: 0xffffffff, x, y: x, born, seed, turn: seed, until: seed }
+                let t = Trail { last: born }
+                t.mark(born, 0, 0)
+                t.mark(seed, x, 0 - (x / 2))
+                if seed != 0xffffffff { t.mark(seed + 1, 0x7fffffff, x) }
+                for time in [moment(0, 0, 0), moment(born, seed, 77), moment(0xfffffffe, 0xffffffff, 256), born.to_i64() * 256 + 700] {
+                    for zoom in [1u32, 256, 8192] {
+                        let c = Canvas.open()
+                        c.begin(960, 540, 0)
+                        c.look(Camera { x: 0 - (x / 2), y: x, unit: 1, zoom, turn: seed })
+                        b.draw(KINDS, time, mut c)
+                        t.draw(KINDS[1..3], seed, time, mut c)
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "no recipe traps" {
+    for a in EDGES {
+        for b in EDGES {
+            for gravity in [-0x7fffffffi32 - 1, 0x7fffffff] {
+                // Seven particles are enough to meet every branch.
+                let r = Recipe { count: 7, every: a, life: [a, b], speed: [b, a], turn: b, cone: a, scatter: b, drag: a, gravity, size: [a, b], grow: b,
+                    colors: [a | 1, b | 1, a | 1, b | 1], streak: b, spin: a }
+                let recipes = [r, Recipe { grain: .Disc, streak: 0, ..r }, Recipe { grain: .Piece { from: SHARD }, streak: 0, ..r }]
+                for time in [0i64, 255, 256, 5000, 1000000, 0xffffffffff] {
+                    let c = sheet()
+                    Burst { looks: 7, x: 0x7fffffff, y: -0x7fffffff, turn: b }.draw(recipes, time, mut c)
+                    let near = sheet()
+                    Burst { looks: 7, turn: b }.draw(recipes, time, mut near)
+                }
+            }
+        }
+    }
+}

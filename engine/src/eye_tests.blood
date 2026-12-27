@@ -1,0 +1,181 @@
+namespace rend
+
+// A level of 2,000 x 1,000 pixels with its corner off the origin, seen through 960 x 540.
+priv const LEVEL: Area = Area { x: -100 * 256, y: 50 * 256, w: 2000 * 256, h: 1000 * 256 }
+priv const CALM: Follow = Follow { width: 960, height: 540, level: LEVEL }
+priv const WILD: Follow = Follow { slack_x: 30 * 256, slack_y: 20 * 256, ahead: 20, shake: 40 * 256, ..CALM }
+
+/// Asks the canvas itself whether anything outside the level is in the picture.
+priv fn inside(by: Camera, how: Follow) -> bool {
+    let c = Canvas.open()
+    c.begin(how.width, how.height, 0)
+    c.look(by)
+    let l = how.level
+    // Where the corners of the level are on the stage, in 256ths of a pixel.
+    let x = ((l.x.to_i64() - by.x.to_i64()) * c.reach >> 32) + c.mid_x.to_i64()
+    let y = ((l.y.to_i64() - by.y.to_i64()) * c.reach >> 32) + c.mid_y.to_i64()
+    let right = ((l.x.to_i64() + l.w.to_i64() - by.x.to_i64()) * c.reach >> 32) + c.mid_x.to_i64()
+    let bottom = ((l.y.to_i64() + l.h.to_i64() - by.y.to_i64()) * c.reach >> 32) + c.mid_y.to_i64()
+    x <= 0 && y <= 0 && right >= how.width.to_i64() * 256 && bottom >= how.height.to_i64() * 256
+}
+
+test "the camera never shows past the level" {
+    let e = Eye.over(WILD, 0, 0, 5)
+    for tick in 0..3000u32 {
+        let before = e
+        // It jumps about, far outside too, while the zoom goes up and down and everything shakes.
+        let hold = tick / 40
+        let x = below(1, hold, 3000 * 256).to_i32() - 500 * 256
+        let y = below(2, hold, 2000 * 256).to_i32() - 500 * 256
+        e.follow(WILD, x, y, below(3, hold, 0x4000).to_i32() - 0x2000, 4000, 150 + below(4, hold, 900))
+        if tick % 30 == 0 { e.jolt(1000) }
+        for blend in [0u32, 85, 128, 256] { assert inside(e.camera(before, blend, WILD), WILD) }
+    }
+    // The check does find a camera that is off by one pixel.
+    assert !inside(Camera { x: LEVEL.x + 479 * 256, y: 500 * 256, unit: 256 }, WILD)
+}
+
+test "coarse and fine units show no edge either" {
+    for unit in [1u32, 16, 4096] {
+        let side = unit.to_i32()
+        let how = Follow { unit, level: area(7 * side, -3 * side, 1500 * side, 900 * side), ..CALM }
+        for zoom in [170u32, 256, 700, 3001] {
+            for corner in [-0x7fffffffi32, 0x7fffffff] {
+                let e = Eye.over(how, corner, corner, 1, zoom)
+                assert inside(e.camera(e, 0, how), how)
+                // No farther from the edge than two units and two pixels.
+                let nearer = Camera { x: e.x + (if corner < 0 { 0 - 2 - 2 * side } else { 2 + 2 * side }), y: e.y, unit, zoom }
+                assert !inside(nearer, how)
+            }
+        }
+    }
+}
+
+test "a level smaller than the picture stays in the middle" {
+    let small = Follow { level: area(1000, 2000, 300 * 256, 5000 * 256), ..CALM }
+    let e = Eye.over(small, 0, 0, 1)
+    for _ in 0..50 { e.follow(small, 0x7fffffff, 0x7fffffff) }
+    assert e.x == 1000 + 150 * 256 && e.y > 4000 * 256
+}
+
+test "it arrives, softly, and stays" {
+    let e = Eye.over(CALM, 700 * 256, 500 * 256, 1)
+    assert e.x == 700 * 256
+    let goal: i32 = 900 * 256
+    let last = e.x
+    let step: i32 = 0x7fffffff
+    for _ in 0..140 {
+        e.follow(CALM, goal, 500 * 256)
+        // Every step is shorter than the one before, and it never goes past.
+        assert e.x <= goal && e.x - last <= step
+        step = e.x - last
+        last = e.x
+    }
+    assert e.x == goal && e.y == 500 * 256
+}
+
+test "inside the slack nothing moves" {
+    let e = Eye.over(WILD, 800 * 256, 500 * 256, 1)
+    let still = e
+    for tick in 0..100i32 {
+        e.follow(WILD, (800 + (tick * 7) % 60 - 30) * 256, (500 - (tick * 3) % 20) * 256)
+        assert e.x == still.x && e.y == still.y
+    }
+    for _ in 0..200 { e.follow(WILD, 900 * 256, 500 * 256) }
+    assert e.x == 870 * 256
+}
+
+test "it looks ahead of what moves" {
+    let e = Eye.over(WILD, 400 * 256, 500 * 256, 1)
+    let x: i32 = 400 * 256
+    for _ in 0..150 {
+        x += 700
+        e.follow(WILD, x, 500 * 256, 700)
+    }
+    let without = Eye.over(WILD, 400 * 256, 500 * 256, 1)
+    x = 400 * 256
+    for _ in 0..150 {
+        x += 700
+        without.follow(WILD, x, 500 * 256)
+    }
+    assert e.x - without.x > 19 * 700 && e.x - without.x <= 20 * 700
+}
+
+test "the zoom eases" {
+    let e = Eye.over(CALM, 900 * 256, 500 * 256, 1)
+    let before = e
+    e.follow(CALM, 900 * 256, 500 * 256, 0, 0, 512)
+    assert e.zoom > 256 && e.zoom < 300
+    let half = e.camera(before, 128, CALM).zoom
+    assert half > 256 && half < e.zoom
+    for _ in 0..200 { e.follow(CALM, 900 * 256, 500 * 256, 0, 0, 512) }
+    assert e.zoom == 512
+}
+
+test "the end of one tick is the start of the next, also in a shake" {
+    let before = Eye.over(WILD, 900 * 256, 500 * 256, 11)
+    let e = before
+    for tick in 0..200i32 {
+        let next = e
+        if tick % 60 == 5 { next.jolt(800) }
+        next.follow(WILD, (900 + tick) * 256, 500 * 256, 256, 0, 256 + tick.to_u32())
+        assert e.camera(before, 256, WILD) == next.camera(e, 0, WILD)
+        before = e
+        e = next
+    }
+}
+
+test "a shake moves the picture, fades and can be turned off" {
+    let off = Follow { shake: 0, ..WILD }
+    let e = Eye.over(WILD, 900 * 256, 500 * 256, 11)
+    e.jolt(700)
+    e.jolt(700)
+    let early: u32 = 0
+    let late: u32 = 0
+    for tick in 0..60u32 {
+        let before = e
+        e.follow(WILD, 900 * 256, 500 * 256)
+        let shown = e.camera(before, 256, WILD)
+        let far = distance(shown.x - e.x, shown.y - e.y)
+        assert far <= 58 * 256
+        if tick < 15 { early = std.num.max(early, far) } else if tick >= 30 && tick < 44 { late = std.num.max(late, far) }
+        if tick >= 45 { assert far == 0 }
+        assert e.camera(before, 256, off) == Camera { x: e.x, y: e.y, unit: 256 }
+    }
+    assert early > 12 * 256 && late > 0 && late < early / 3
+    // The rules see no difference between the two settings, and another seed shakes another way.
+    let other = Eye.over(off, 900 * 256, 500 * 256, 12)
+    let one = Eye.over(WILD, 900 * 256, 500 * 256, 12)
+    other.jolt(1000)
+    one.jolt(1000)
+    other.follow(off, 5, 6)
+    one.follow(WILD, 5, 6)
+    assert other == one && one.camera(one, 0, WILD) != Eye { seed: 13, ..one }.camera(one, 0, WILD)
+}
+
+test "nothing traps the camera" {
+    let edges = [-0x7fffffffi32 - 1, -1, 0, 0x7fffffff]
+    let most: u32 = 0xffffffff
+    for x in edges {
+        for speed in edges {
+            for much in [0u32, 1, 0x7fffffff, 0xffffffff] {
+                for unit in [0u32, 1, 256, 0xffffffff] {
+                    let how = Follow { width: much, height: 540, unit, level: area(x, speed, speed, x), slack_x: much, slack_y: 0, ahead: much, ease: much, ease_zoom: much, shake: much, calm: much }
+                    let e = Eye.over(how, x, 0 - (x / 2), most, much)
+                    for _ in 0..3 {
+                        let before = e
+                        e.jolt(much)
+                        e.follow(how, speed, x, speed, x, much)
+                        let c = Canvas.open()
+                        c.begin(960, 540, 0)
+                        c.look(e.camera(before, 100, how))
+                    }
+                    let old = Eye { clock: most, ..e }
+                    let next = old
+                    next.follow(how, x, x)
+                    next.camera(old, 3, how)
+                }
+            }
+        }
+    }
+}

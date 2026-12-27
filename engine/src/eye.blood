@@ -1,0 +1,117 @@
+namespace rend
+
+// A camera that follows, for a world to keep and step. Everything it does comes from its own few words, so a moment
+// drawn on its own shows what the whole run showed.
+
+const LOWEST_ZOOM: u32 = 16
+const HIGHEST_ZOOM: u32 = 8192
+const KNOT: u32 = 512 // 256ths of a tick from one push of the shake to the next
+
+/// How a game wants to be followed, which it writes down as a constant. Lengths are in units of the world.
+@derive(Copy, Eq)
+pub struct Follow {
+    /// The size of the stage in pixels, and how many units make one.
+    width: u32, height: u32, unit: u32 = 256,
+    /// What the camera may show. It stops at the edges, and a side that is too short stays in the middle.
+    level: Area,
+    /// How far the target may move from the middle before the camera follows, to each side.
+    slack_x: u32 = 0, slack_y: u32 = 0,
+    /// How many ticks of its speed the camera looks ahead of the target.
+    ahead: u32 = 0,
+    /// The camera makes this part of its way in every tick, so 1 follows at once and 12 softly.
+    ease: u32 = 12, ease_zoom: u32 = 20,
+    /// The farthest that a shake moves the picture, and how many ticks a full one lasts. Shaking makes some people
+    /// sick, so let players turn it off. With 0 the picture stays still, and nothing else changes.
+    shake: u32 = 0, calm: u32 = 45
+}
+
+/// The state of a camera. It holds the middle of its slack, the way it looks ahead, its place and what is left of a shake.
+@derive(Copy, Eq) @repr(C)
+pub struct Eye {
+    x: i32 = 0, y: i32 = 0, zoom: u32 = 256,
+    rest_x: i32 = 0, rest_y: i32 = 0, lead_x: i32 = 0, lead_y: i32 = 0,
+    shaken: u32 = 0, clock: u32 = 0, seed: u32 = 0
+}
+
+/// A camera that is already where it wants to be, for the start of a run or after a jump to another place.
+pub fn Eye.over(how: Follow, x: i32, y: i32, seed: u32, zoom: u32 = 256) -> Eye {
+    let near = std.num.clamp(zoom, LOWEST_ZOOM, HIGHEST_ZOOM)
+    let (at_x, at_y) = how.hold(x.to_i64(), y.to_i64(), near)
+    Eye { x: at_x, y: at_y, zoom: near, rest_x: x, rest_y: y, seed }
+}
+
+/// One tick towards a target and its speed in units per tick. Call it after the target has moved.
+pub fn Eye.follow(mut e: Eye, how: Follow, x: i32, y: i32, vx: i32 = 0, vy: i32 = 0, zoom: u32 = 256) {
+    e.clock = if e.clock == 0xffffffff { 0 } else { e.clock + 1 }
+    e.shaken -= std.num.min(e.shaken, 65536 / std.num.clamp(how.calm, 1, 65536))
+    e.zoom = nearer(e.zoom.to_i64(), std.num.clamp(zoom, LOWEST_ZOOM, HIGHEST_ZOOM).to_i64(), how.ease_zoom).to_u32()
+    e.rest_x = slacken(e.rest_x, x, how.slack_x)
+    e.rest_y = slacken(e.rest_y, y, how.slack_y)
+    e.lead_x = nearer(e.lead_x.to_i64(), narrow(vx.to_i64() * how.ahead.to_i64()).to_i64(), how.ease)
+    e.lead_y = nearer(e.lead_y.to_i64(), narrow(vy.to_i64() * how.ahead.to_i64()).to_i64(), how.ease)
+    // The goal stays inside the level too. Otherwise the camera would hang at an edge after the target turned back.
+    let (goal_x, goal_y) = how.hold(e.rest_x.to_i64() + e.lead_x.to_i64(), e.rest_y.to_i64() + e.lead_y.to_i64(), e.zoom)
+    let (at_x, at_y) = how.hold(nearer(e.x.to_i64(), goal_x.to_i64(), how.ease).to_i64(), nearer(e.y.to_i64(), goal_y.to_i64(), how.ease).to_i64(), e.zoom)
+    e.x = at_x
+    e.y = at_y
+}
+
+/// Shakes the camera. 1000 is as hard as it gets, and several shakes add up to no more than that.
+pub fn Eye.jolt(mut e: Eye, strength: u32) {
+    e.shaken = std.num.min(e.shaken + std.num.min(strength, 1000) * 65536 / 1000, 65536)
+}
+
+/// What to give to `Canvas.look`.
+pub fn Eye.camera(e: Eye, before: Eye, blend: u32, how: Follow) -> Camera {
+    let zoom = between(before.zoom.to_i32(), e.zoom.to_i32(), blend).to_u32()
+    let x = between(before.x, e.x, blend).to_i64()
+    let y = between(before.y, e.y, blend).to_i64()
+    if how.shake != 0 {
+        // The square lets a shake fade out softly.
+        let left = between(before.shaken.to_i32(), e.shaken.to_i32(), blend).to_i64()
+        let far = (((left * left) >> 16) * how.shake.to_i64()) >> 16
+        let time = moment(before.clock, e.clock, blend)
+        x += (far * sway(e.seed, time)) >> 16
+        y += (far * sway(e.seed ^ 0x5bd1e995, time)) >> 16
+    }
+    let (at_x, at_y) = how.hold(x, y, zoom)
+    Camera { x: at_x, y: at_y, unit: how.unit, zoom }
+}
+
+/// The closest place from which the camera sees nothing outside the level.
+priv fn Follow.hold(how: Follow, x: i64, y: i64, zoom: u32) -> (i32, i32) {
+    // The same reach as `Canvas.look`, so both agree on what is in the picture.
+    let reach = std.num.max((zoom.to_i64() << 32) / std.num.max(how.unit, 1).to_i64(), 1)
+    (held(x, how.level.x, how.level.w, how.width, reach), held(y, how.level.y, how.level.h, how.height, reach))
+}
+
+priv fn held(at: i64, from: i32, size: i32, stage: u32, reach: i64) -> i32 {
+    // Half the stage in 256ths of a pixel, with one more for the rounding of the picture, and rounded up.
+    let half = ((std.num.min(stage, 65535).to_i64() * 128 + 1) << 32) / reach + 1
+    let low = from.to_i64() + half
+    let high = from.to_i64() + size.to_i64() - half
+    narrow(if low > high { from.to_i64() + size.to_i64() / 2 } else { std.num.clamp(at, low, high) })
+}
+
+/// Moves by a part of the way and by at least 1, so it always arrives.
+priv fn nearer(from: i64, to: i64, ease: u32) -> i32 {
+    let part = std.num.max(ease, 1).to_i64()
+    let way = to - from
+    narrow(from + (if way < 0 { way - part + 1 } else { way + part - 1 }) / part)
+}
+
+priv fn slacken(rest: i32, target: i32, slack: u32) -> i32 {
+    narrow(std.num.clamp(rest.to_i64(), target.to_i64() - slack.to_i64(), target.to_i64() + slack.to_i64()))
+}
+
+/// A smooth wander between -65536 and 65536.
+priv fn sway(seed: u32, time: i64) -> i64 {
+    let knot = time / KNOT.to_i64()
+    let t = time % KNOT.to_i64()
+    // 3t^2 - 2t^3
+    let ease = (t * t * (3 * KNOT.to_i64() - 2 * t)) >> 11
+    let from = push(seed, knot)
+    from + (((push(seed, knot + 1) - from) * ease) >> 16)
+}
+
+priv fn push(seed: u32, knot: i64) -> i64 { (roll(seed, (knot & 0xffffffff).to_u32()) >> 15).to_i64() - 65536 }

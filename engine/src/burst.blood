@@ -1,0 +1,273 @@
+namespace rend
+
+// Particles that no world has to hold. A world keeps where a burst is, when it began and what it is made of. Every
+// particle is worked out from that and its number while a picture is drawn, so any moment can be drawn on its own.
+//
+// Time is in 256ths of a tick here. Between two whole ticks a particle moves in a straight line, like everything
+// that is drawn with `between`.
+
+const MOST_LIFE: u32 = 4096 // ticks
+const MOST_COUNT: u32 = 65536
+const MOST_LENGTH: u32 = 0x100000 // units, for a speed or a scatter
+const NOWHERE: i32 = -0x7fffffff
+const TRAIL_LIFE: u32 = 62 // the first of 64 places may be gone, and a picture can show the tick before
+
+/// What a particle looks like. A glow fades towards its edge and a disc does not. A piece comes from the atlas. A disc
+/// smaller than a pixel dims with its size, but a glow flickers there, so let no glow become narrower than two pixels.
+@derive(Copy, Eq)
+pub enum Grain { Glow, Disc, Piece { from: Rect } }
+
+/// One kind of particle, which a game writes down as a constant. Pairs are the least and the most, and every particle
+/// gets its own value between them. Lengths are in units of the camera, times in ticks and turns in 65536ths.
+@derive(Copy)
+pub struct Recipe {
+    grain: Grain = .Glow,
+    /// How many there are. With `every`, 0 stands for a stream without an end.
+    count: u32 = 0,
+    /// The time from one particle to the next, in 256ths of a tick. With 0 all of them begin at once.
+    every: u32 = 0,
+    life: [u32; 2] = [30, 30],
+    /// Units per tick at birth.
+    speed: [u32; 2] = [0, 0],
+    /// The middle of the directions, on top of the turn of the burst, and how wide they spread. 65536 is all around.
+    turn: u32 = 0, cone: u32 = 65536,
+    /// How far from the middle they may begin.
+    scatter: u32 = 0,
+    /// Thousandths of the speed that are lost in every tick.
+    drag: u32 = 0,
+    /// Added to the speed downwards in every tick, in 256ths of a unit. Below 0 things rise.
+    gravity: i32 = 0,
+    /// The width at birth, and what becomes of it until death in 256ths. 0 shrinks to nothing and 512 doubles.
+    size: [u32; 2] = [0, 0], grow: u32 = 256,
+    /// From birth to death, in even steps. Let the last one be transparent, or the particle goes out at once.
+    colors: [u32; 4] = [0xffffffff, 0xffffffff, 0xffffffff, 0xffffff00],
+    /// Adds its light to what is under it.
+    add: bool = false,
+    /// Draws a particle along its way, longer by what it covers in this many 256ths of a tick.
+    streak: u32 = 0,
+    /// The fastest turning of a piece at birth, either way. Drag slows it too.
+    spin: u32 = 0
+}
+
+/// Something that began at a place in tick `born`. `looks` has a bit for each recipe of the game's table that takes
+/// part. Two bursts of one seed differ when they begin at another place or time. Streams end with tick `until`.
+@derive(Copy, Eq) @repr(C)
+pub struct Burst { looks: u32 = 0, x: i32 = 0, y: i32 = 0, born: u32 = 0, seed: u32 = 0, turn: u32 = 0, until: u32 = 0xffffffff }
+
+/// The last eight bursts, for a world to keep. A ninth takes the place of the oldest.
+@derive(Copy, Eq) @repr(C)
+pub struct Bursts { next: u32 = 0, all: [Burst; 8] = [Burst {}; 8] }
+
+/// Where something was in the last 64 ticks, for what it leaves behind on its way. Its particles live at most 62 ticks.
+@derive(Copy, Eq) @repr(C)
+pub struct Trail { last: u32 = 0, xs: [i32; 64] = [NOWHERE; 64], ys: [i32; 64] = [0; 64] }
+
+/// The time that a picture shows, for `draw` below. Give it the ticks of both worlds.
+pub fn moment(before: u32, now: u32, blend: u32) -> i64 {
+    before.to_i64() * 256 + (now.to_i64() - before.to_i64()) * blend.to_i64()
+}
+
+pub fn Bursts.begin(mut b: Bursts, burst: Burst) {
+    b.all[(b.next & 7).to_u64()] = burst
+    b.next = (b.next & 7) + 1
+}
+
+/// Draws every burst. The first recipe of the table lies under all others, so put smoke before fire.
+pub fn Bursts.draw(b: Bursts, recipes: [Recipe], time: i64, mut c: Canvas) {
+    for i in 0..recipes.len() {
+        // The oldest first, so that nothing changes its place when one more begins.
+        for n in 0..8u32 { b.all[(((b.next & 7) + n) & 7).to_u64()].part(recipes[i], i, time, mut c) }
+    }
+}
+
+/// Draws one burst. Keep a stream that lasts in a field of its own, where no other burst can push it out.
+pub fn Burst.draw(b: Burst, recipes: [Recipe], time: i64, mut c: Canvas) {
+    for i in 0..recipes.len() { b.part(recipes[i], i, time, mut c) }
+}
+
+/// Call this in every tick in which the thing leaves something behind. A tick without it leaves a gap.
+pub fn Trail.mark(mut t: Trail, tick: u32, x: i32, y: i32) {
+    let gap = if tick > t.last { tick - t.last } else if tick == t.last { 1 } else { 64 }
+    for n in 1..std.num.min(gap, 64) { t.xs[((tick & 63) + 64 - n & 63).to_u64()] = NOWHERE }
+    t.last = tick
+    t.xs[(tick & 63).to_u64()] = std.num.max(x, NOWHERE + 1)
+    t.ys[(tick & 63).to_u64()] = y
+}
+
+/// Draws all of `recipes` along the way, each as a stream. Without `every` it leaves one particle in a tick. Turn 0 is
+/// the way the thing went, so 32768 is out of its back.
+pub fn Trail.draw(t: Trail, recipes: [Recipe], seed: u32, time: i64, mut c: Canvas) {
+    for i in 0..recipes.len() {
+        let recipe = recipes[i]
+        let every = if recipe.every == 0 { 256 } else { recipe.every.to_i64() }
+        let life = [std.num.min(recipe.life[0], TRAIL_LIFE), std.num.min(recipe.life[1], TRAIL_LIFE)]
+        let own = roll(seed, i.to_u32())
+        for n in oldest(life, every, time)..time / every + 1 {
+            // Each one begins on the way to place `to`.
+            let birth = n * every
+            let to = (birth + 255) >> 8
+            if to < 1 || to > t.last.to_i64() || t.last.to_i64() - to > 62 { continue }
+            let b = (to & 63).to_u64()
+            let a = (to - 1 & 63).to_u64()
+            if t.xs[a] == NOWHERE || t.xs[b] == NOWHERE { continue }
+            let blend = (birth + 256 - to * 256).to_u32()
+            let turn = bearing(narrow(t.xs[b].to_i64() - t.xs[a].to_i64()), narrow(t.ys[b].to_i64() - t.ys[a].to_i64()))
+            let age = time - birth
+            c.particle(recipe, life, own, n, turn, between(t.xs[a], t.xs[b], blend), between(t.ys[a], t.ys[b], blend), age, travel(recipe.drag, age))
+        }
+    }
+}
+
+priv fn Burst.part(b: Burst, recipe: Recipe, index: u64, time: i64, mut c: Canvas) {
+    if index > 31 || (b.looks >> index.to_u32()) & 1 == 0 { return }
+    let age = time - b.born.to_i64() * 256
+    let end = (b.until.to_i64() - b.born.to_i64()) * 256
+    if age < 0 || end <= 0 { return }
+    let seed = roll(roll(b.seed ^ index.to_u32(), b.born), low_bits(b.x) ^ roll(b.turn, low_bits(b.y)))
+    let every = recipe.every.to_i64()
+    if every == 0 {
+        // All of them have the same age, so they share the hard part.
+        let way = travel(recipe.drag, age)
+        for n in 0..std.num.min(recipe.count, MOST_COUNT).to_i64() { c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, age, way) }
+        return
+    }
+    let past = std.num.min(age, end - 1) / every + 1
+    if recipe.count != 0 { past = std.num.min(past, recipe.count.to_i64()) }
+    for n in oldest(recipe.life, every, age)..past {
+        let own = age - n * every
+        c.particle(recipe, recipe.life, seed, n, b.turn, b.x, b.y, own, travel(recipe.drag, own))
+    }
+}
+
+/// The first particle of a stream that can still be alive.
+priv fn oldest(life: [u32; 2], every: i64, age: i64) -> i64 {
+    let gone = age - std.num.min(std.num.max(life[0], life[1]), MOST_LIFE).to_i64() * 256
+    if gone < 0 { 0 } else { gone / every + 1 }
+}
+
+/// How far things have come at some age, all times 65536. `run` is the way of a speed of 1 and `fall` that of a
+/// gravity of 1. `kept` is what is left of a speed and `gained` the speed that gravity gave.
+@derive(Copy)
+priv struct Way { run: i64, fall: i64, kept: i64, gained: i64 }
+
+/// The sums of `place += speed`, `speed = speed * (1 - drag) + gravity` over whole ticks, without going through them.
+/// With q = (1 - drag)^n the way is (1 - q) / drag, and the fall is (n - way) / drag.
+priv fn travel(drag: u32, age: i64) -> Way {
+    let n = std.num.clamp(age >> 8, 0, MOST_LIFE.to_i64())
+    let part = age & 255
+    let run = n << 16
+    let fall = (n * (n - 1) / 2) << 16
+    let kept: i64 = 65536
+    if drag != 0 && n != 0 {
+        let lost = std.num.min(drag, 1000).to_u64()
+        let q: u64 = 0x100000000
+        let square = ((1000 - lost) << 32) / 1000
+        let left = n.to_u64()
+        while left != 0 {
+            if left & 1 != 0 { q = (q * square) >> 32 }
+            square = (square * square) >> 32
+            left = left >> 1
+        }
+        let way = ((0x100000000 - q) * 1000 / lost).to_i64()
+        run = way >> 16
+        fall = (((n << 32) - way) * 1000 / lost.to_i64()) >> 16
+        kept = (q >> 16).to_i64()
+    }
+    Way { run: run + ((kept * part) >> 8), fall: fall + ((run * part) >> 8), kept, gained: run }
+}
+
+/// Works out particle `n` and draws it. Every value has its own bits of chance.
+@inline
+@overflow(wrap)
+priv fn Canvas.particle(mut c: Canvas, r: Recipe, life: [u32; 2], seed: u32, n: i64, turn: u32, x: i32, y: i32, age: i64, way: Way) {
+    let index = (n & 0x3fffffff).to_u32() * 4
+    let b = roll(seed, index + 1)
+    let long = std.num.clamp(within(life, (b & 255) << 8), 1, MOST_LIFE.to_i64()) << 8
+    if age >= long { return }
+    let part = (age << 16) / long
+    let color = shade(r.colors, part.to_u32() * 3)
+    if color & 255 == 0 { return } // before the hard part
+
+    let a = roll(seed, index)
+    let speed = std.num.min(within(r.speed, a >> 16), MOST_LENGTH.to_i64())
+    let gravity = std.num.clamp(r.gravity.to_i64(), 0 - MOST_LENGTH.to_i64(), MOST_LENGTH.to_i64())
+    let to = turn + r.turn + (((a & 0xffff) * r.cone) >> 16) - r.cone / 2
+    let across = cos(to).to_i64()
+    let down = sin(to).to_i64()
+    let gone = (speed * way.run) >> 8
+    let at_x = x.to_i64() + ((gone * across) >> 24)
+    let at_y = y.to_i64() + ((gone * down) >> 24) + ((gravity * way.fall) >> 24)
+    if r.scatter != 0 {
+        let s = roll(seed, index + 2)
+        let out = (std.num.min(r.scatter, MOST_LENGTH).to_i64() * (s >> 16).to_i64()) >> 16
+        at_x += (out * cos(s).to_i64()) >> 16
+        at_y += (out * sin(s).to_i64()) >> 16
+    }
+
+    // Growth is quick at first, like smoke that spreads, and shrinking is slow at first, like an ember.
+    let rest = 65536 - part
+    let grown = (r.grow.to_i64() - 256) * (if r.grow > 256 { 65536 - ((rest * rest) >> 16) } else { (part * part) >> 16 })
+    let size = (within(r.size, b & 0xff00) * (0x1000000 + grown)) >> 24
+    let w = c.length(std.num.clamp(size, 0, 0xffffffff).to_u32())
+    let h = w
+    let lean: u32 = 0
+    if r.streak != 0 {
+        // In 256ths of a unit.
+        let pace = (speed * way.kept) >> 8
+        let vx = narrow((pace * across) >> 16)
+        let vy = narrow(((pace * down) >> 16) + ((gravity * way.gained) >> 16))
+        lean = bearing(vx, vy)
+        // Never longer than the way it has come, and all of it behind the particle.
+        let time = std.num.min(r.streak.to_i64(), age)
+        let back_x = (vx.to_i64() * time) >> 16
+        let back_y = (vy.to_i64() * time) >> 16
+        w += c.length(((back_x * cos(lean).to_i64() + back_y * sin(lean).to_i64()) >> 16 & 0xffffffff).to_u32())
+        at_x -= back_x / 2
+        at_y -= back_y / 2
+    } else if r.spin != 0 {
+        let rate = (r.spin & 0xffff).to_i64() * ((b >> 15).to_i64() - 65536)
+        lean = (b >> 16) * 40503 + ((((rate >> 16) * way.run) >> 16) & 0xffff).to_u32()
+    }
+
+    let q = Quad { color, kind: GLOW }
+    match r.grain {
+        .Glow => {},
+        .Disc => { q.kind = ELLIPSE },
+        .Piece { from } => {
+            if !in_atlas(from) {
+                c.refuse(MALFORMED)
+                return
+            }
+            q = Quad { color, kind: SPRITE | FINE, from: from.x | from.y << 16, part: from.w | from.h << 16 }
+            if from.w != from.h { h = h * from.h.to_i64() / from.w.to_i64() }
+        },
+    }
+    if r.add { q.kind |= ADD }
+    c.quad(narrow(at_x), narrow(at_y), w, h, lean, q)
+}
+
+/// A value of the pair, for a chance of 0 to 65535.
+@inline
+@overflow(wrap)
+priv fn within(pair: [u32; 2], chance: u32) -> i64 {
+    pair[0].to_i64() + (((pair[1].to_i64() - pair[0].to_i64()) * chance.to_i64()) >> 16)
+}
+
+/// `at` runs from 0 to 3 times 65536 over the four colors.
+@inline
+@overflow(wrap)
+priv fn shade(colors: [u32; 4], at: u32) -> u32 {
+    let i = std.num.min(at >> 16, 2).to_u64()
+    let part = (at >> 8) & 255
+    let a = colors[i]
+    let b = colors[i + 1]
+    // Two channels at a time.
+    let odd = (((a & 0xff00ff) * (256 - part) + (b & 0xff00ff) * part) >> 8) & 0xff00ff
+    odd | ((((a >> 8) & 0xff00ff) * (256 - part) + ((b >> 8) & 0xff00ff) * part) & 0xff00ff00)
+}
+
+priv fn low_bits(n: i32) -> u32 { (n.to_i64() & 0xffffffff).to_u32() }
+
+/// The closest number that fits in 32 bits.
+@inline
+priv fn narrow(n: i64) -> i32 { std.num.clamp(n, -0x7fffffff, 0x7fffffff).to_i32() }
