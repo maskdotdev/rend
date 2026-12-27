@@ -276,7 +276,7 @@ In a typed world, add `music` beside `sounds` in `export.json`. Either can stand
   "fade": 0.75,
   "tracks": [
     { "file": "assets/dusk.flac", "volume": 0.6, "loopStart": 4, "loopEnd": 36 },
-    { "file": "assets/chase.wav" }
+    { "file": "assets/chase.mp3" }
   ]
 }
 ```
@@ -296,9 +296,9 @@ Tracks count from 1. Zero asks for silence and is the default. The web player re
 - `volume` goes from 0 to 1 and defaults to 1. `fade` takes 0.01 to 60 seconds and defaults to 1. Going back during a fade brings the old track up again where it is.
 - Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Settings** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
 
-Install FFmpeg on the computer that builds the page. Rend cuts WAV or FLAC into complete stereo FLAC files of at most two seconds at 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
+Install FFmpeg with libmp3lame on the computer that builds the page. Give it WAV, FLAC or MP3. Rend makes stereo MP3 pieces of up to four seconds at 160 kbit/s and 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). Each piece has a tenth of a second to spare at either end. The player skips the encoder delay and blends the join over five milliseconds. A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
 
-The offline page carries every piece. All of them count toward `downloadLimit`. FLAC keeps the samples intact and can make a large download. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
+The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
 
 ## Keep the world honest
 

@@ -108,7 +108,7 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     if (rest?.startsWith("music/")) {
       const project = pages.get(name)?.project
       const bytes = req.method === "GET" && project?.music && musicFile(out(project), rest)
-      return bytes ? send("audio/flac", bytes) : send("text/plain", "Not found.", 404)
+      return bytes ? send("audio/mpeg", bytes) : send("text/plain", "Not found.", 404)
     }
     if (!rest) {
       if (req.method !== "GET") return send("text/plain", "Not allowed.", 405)

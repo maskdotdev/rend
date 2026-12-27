@@ -154,7 +154,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     const { project, revision, wasm, art } = current
     if (project.music && pathname.startsWith("/music/")) {
       const bytes = musicFile(tools.out(project), pathname.slice(1))
-      if (bytes) return send("audio/flac", bytes)
+      if (bytes) return send("audio/mpeg", bytes)
     }
     if (pathname === "/preview") {
       const command = operator?.command(searchParams.get("tab"))

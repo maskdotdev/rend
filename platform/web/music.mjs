@@ -1,12 +1,23 @@
 // Only the web player hears this. The world names a track after a tick. Nothing about playback goes back.
-async function decode(context, part, signal, decodeBytes) {
-  if (typeof part === "number") {
-    const data = document.getElementById("music" + part).textContent
-    return context.decodeAudioData(decodeBytes(data).buffer)
+const rate = 48000, overlap = 0.005
+// The builder keeps 100 ms on both sides. With no Xing header the MP3 decoder leaves 1105
+// extra samples at the front. Play the same instant on both sides of a join and blend them.
+const offset = 0.1 + 1105 / rate
+
+export function schedule(context, output, { buffer, frames }, when, first) {
+  const node = context.createBufferSource(), seam = context.createGain()
+  const duration = frames / rate
+  if (buffer.duration < offset + duration + overlap) throw Error("The music piece is too short.")
+  node.buffer = buffer
+  node.connect(seam).connect(output)
+  if (!first) {
+    seam.gain.setValueAtTime(0, when)
+    seam.gain.linearRampToValueAtTime(1, when + overlap)
   }
-  const response = await fetch(part, { signal })
-  if (!response.ok) throw Error(`${part} returned ${response.status}`)
-  return context.decodeAudioData(await response.arrayBuffer())
+  seam.gain.setValueAtTime(1, when + duration)
+  seam.gain.linearRampToValueAtTime(0, when + duration + overlap)
+  node.start(when, offset, duration + overlap)
+  return node
 }
 
 export function createMusic({ fade, tracks }, decodeBytes) {
@@ -58,37 +69,42 @@ export function createMusic({ fade, tracks }, decodeBytes) {
   async function play(voice, track) {
     const { id, gain, nodes, controller: { signal } } = voice
     const { parts, repeat } = track
-    let index = 0, when
+    let index = 0, when, loop
     async function next() {
-      const buffer = await decode(context, parts[index], signal, decodeBytes)
-      const loop = index === repeat && repeat === parts.length - 1
+      if (loop) return loop
+      const [part, frames] = parts[index]
+      let bytes
+      if (typeof part === "number") {
+        bytes = decodeBytes(document.getElementById("music" + part).textContent).buffer
+      } else {
+        const response = await fetch(part, { signal })
+        if (!response.ok) throw Error(`${part} returned ${response.status}`)
+        bytes = await response.arrayBuffer()
+      }
+      const piece = { buffer: await context.decodeAudioData(bytes), frames }
+      if (index === repeat && repeat === parts.length - 1) loop = piece
       if (++index === parts.length) index = repeat
-      return { buffer, loop }
+      return piece
     }
-    function queue({ buffer, loop }) {
-      const node = context.createBufferSource()
-      node.buffer = buffer
-      node.loop = loop
-      node.connect(gain)
-      nodes.add(node)
+    function queue(piece) {
       when = Math.max(when, context.currentTime)
-      node.start(when)
-      when += buffer.duration
+      const node = schedule(context, gain, piece, when, !voice.ready)
+      nodes.add(node)
+      when += piece.frames / rate
       return new Promise(done => { node.onended = () => { nodes.delete(node); done() } })
     }
     try {
       let first = await next()
       if (signal.aborted) return
-      let piece = !first.loop && await next()
+      let piece = await next()
       if (signal.aborted) return
       when = context.currentTime + 0.01
       let ended = queue(first)
       first = null // This function can stay asleep between pieces for the whole run.
       voice.ready = true
       mix()
-      while (piece && !signal.aborted) {
+      while (!signal.aborted) {
         const following = queue(piece)
-        if (piece.loop) return
         await ended
         if (signal.aborted) return
         ended = following

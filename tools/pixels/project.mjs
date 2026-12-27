@@ -143,7 +143,7 @@ export function gameProject(project, config, folder) {
     game.music = { fade, tracks: tracks.map((track, i) => {
       const name = `music track ${i + 1}`
       const { file, volume = 1, loopStart = 0, loopEnd } = record(track, name, ["file", "volume", "loopStart", "loopEnd"])
-      if (!isFile(file, "wav", "flac")) fail(`needs a .wav or .flac file for ${name} in the game's folder or @examples/NAME`)
+      if (!isFile(file, "wav", "flac", "mp3")) fail(`needs a .wav, .flac or .mp3 file for ${name} in the game's folder or @examples/NAME`)
       if (!Number.isFinite(volume) || volume < 0 || volume > 1) fail(`needs a volume from 0 to 1 for ${name}`)
       if (!Number.isFinite(loopStart) || loopStart < 0 || loopEnd !== undefined && (!Number.isFinite(loopEnd) || loopEnd <= loopStart)) {
         fail(`needs loopStart at or above zero and loopEnd after it in seconds for ${name}`)

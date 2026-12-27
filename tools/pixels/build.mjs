@@ -264,13 +264,13 @@ async function musicFor(project, served) {
     const folder = await cached(project, "music", key, async dir => {
       writeFileSync(join(dir, "track.json"), JSON.stringify(cut({ ...track, file: here(file) }, dir)))
     })
-    const { repeat, parts } = JSON.parse(read(join(folder, "track.json")))
-    tracks.push({ volume, repeat, parts: parts.map(name => {
-      const path = join(folder, name)
-      if (served) return relative(out(project), path).replaceAll("\\", "/")
+    const { repeat, lengths } = JSON.parse(read(join(folder, "track.json")))
+    tracks.push({ volume, repeat, parts: lengths.map((frames, i) => {
+      const path = join(folder, i + ".mp3")
+      if (served) return [relative(out(project), path).replaceAll("\\", "/"), frames]
       const id = inline.length
-      inline.push(`<script type="audio/flac" id="music${id}">${read(path).toString("base64")}</script>\n`)
-      return id
+      inline.push(`<script type="audio/mpeg" id="music${id}">${read(path).toString("base64")}</script>\n`)
+      return [id, frames]
     }) })
   }
   return { settings: { fade: project.music.fade, tracks }, html: inline.join("") }

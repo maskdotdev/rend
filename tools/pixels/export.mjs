@@ -91,9 +91,9 @@ function inspectPage(project, version, data) {
   let shell = page.replace(text, "")
   if (project.music) {
     let count = 0
-    shell = shell.replace(/<script type="audio\/flac" id="music(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
-      const header = Buffer.from(data.slice(0, 8), "base64").toString("ascii", 0, 4)
-      need(Number(id) === count++ && header === "fLaC", "the page has a missing or invalid music piece")
+    shell = shell.replace(/<script type="audio\/mpeg" id="music(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
+      const header = Buffer.from(data.slice(0, 4), "base64")
+      need(Number(id) === count++ && header[0] === 255 && header[1] === 251, "the page has a missing or invalid music piece")
       return ""
     })
     need(count >= project.music.tracks.length, "the page is missing music")

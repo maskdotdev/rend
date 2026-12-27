@@ -1,7 +1,8 @@
 // node tests/pixels/music.mjs. Play the offline export in Chromium. A tap after the last gain
 // records real samples. Only the display clock is ours, so a tick can happen at any point in a fade.
 import assert from "node:assert/strict"
-import { readFileSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
@@ -10,15 +11,16 @@ import { scripted } from "../../tools/pixels/agent.mjs"
 import { root, wasm, web } from "../../tools/pixels/build.mjs"
 import { inspect, make } from "../../tools/pixels/export.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
+import { cut } from "../../tools/pixels/music.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 import { moth, tidy } from "./moth.mjs"
 
 process.chdir(root)
 const require = createRequire(import.meta.url)
-const { chromium } = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
+const { chromium, webkit, firefox } = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
 const rate = 48000
 
-function tone(file, seconds, frequency) {
+function tone(file, seconds, wave) {
   const count = Math.round(seconds * rate), wav = Buffer.alloc(44 + 4 * count)
   wav.write("RIFF")
   wav.writeUInt32LE(wav.length - 8, 4)
@@ -34,7 +36,7 @@ function tone(file, seconds, frequency) {
   wav.writeUInt32LE(4 * count, 40)
   for (let i = 0; i < count; i++) {
     const t = i / rate
-    const sample = Math.round(8192 * Math.cos(2 * Math.PI * frequency(t) * t))
+    const sample = Math.round(8192 * wave(t))
     wav.writeInt16LE(sample, 44 + 4 * i)
     wav.writeInt16LE(sample, 46 + 4 * i)
   }
@@ -42,15 +44,17 @@ function tone(file, seconds, frequency) {
 }
 
 function fixture() {
-  const tracks = [{ file: "a.wav", loopStart: 0.2, loopEnd: 2.4 }, { file: "b.wav", volume: 0.8 }]
+  const tracks = [{ file: "a.wav", loopStart: 0.2, loopEnd: 4.4 }, { file: "b.mp3", volume: 0.8 }]
   const project = moth(text => text.replace(/        if w.outcome != 0[^]*?\n    }/, `        w.tick += 1
         if input.keys != 0 { w.passed = input.keys }
     }
 
     fn music(w: Self) -> u32 { if w.passed == 3 { 0 } else { w.passed } }`).replace("if w.outcome == 2", "if w.passed == 2"),
     { music: { tracks, fade: 0.12 }, sounds: { table: "sound.mjs" } })
-  tone(join(project.home, "a.wav"), 2.6, t => t < 0.2 ? 120 : t < 2.4 ? 240 : 960)
-  tone(join(project.home, "b.wav"), 0.25, () => 480)
+  tone(join(project.home, "a.wav"), 4.6, t => Math.cos(2 * Math.PI * t * (t < 0.2 ? 120 : t < 4.4 ? 240 : 960)))
+  // Start the MP3 source at a zero crossing. An abrupt start rings in the source itself.
+  tone(join(project.home, "b.wav"), 0.25, t => Math.sin(2 * Math.PI * t * 480))
+  execFileSync("ffmpeg", ["-v", "error", "-i", "b.wav", "-b:a", "160k", "b.mp3"], { cwd: project.home })
   writeFileSync(join(project.home, "sound.mjs"), "export const cues = { 1: { tone: [960], time: 0.06 } }")
   return project
 }
@@ -66,7 +70,7 @@ function tap() {
       super(options)
       const music = !!options
       window[music ? "song" : "sound"] = this
-      this.samples = new Float32Array(this.sampleRate * 4)
+      this.samples = new Float32Array(this.sampleRate * 6)
       this.count = 0
       this.bus = this.createGain()
       this.bus.connect(super.destination)
@@ -119,6 +123,45 @@ function signal(samples) {
 }
 
 const moduleURL = name => "data:text/javascript;base64," + readFileSync("platform/web/" + name + ".mjs").toString("base64")
+
+// Measure the decoder's delay against the source at both sides of a join. A steady tone alone
+// cannot distinguish one period from another, so also sweep the frequency across the join.
+async function joins(browser, files) {
+  const page = await browser.newPage()
+  for (const { sweep, parts } of files) {
+    const result = await page.evaluate(async ({ url, sweep, parts, rate }) => {
+      const { schedule } = await import(url)
+      const frames = 4 * rate, context = new OfflineAudioContext(2, frames * 2, rate)
+      const delays = []
+      let bytes = 0
+      for (const [index, data] of parts.entries()) {
+        const buffer = await context.decodeAudioData(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer)
+        bytes += buffer.length * buffer.numberOfChannels * 4
+        const samples = buffer.getChannelData(0), at = (index ? 0 : frames) + rate / 10
+        let best = Infinity, delay
+        for (let shift = 0; shift < rate / 10; shift++) {
+          let error = 0
+          for (let i = -1000; i < 1000; i += 9) {
+            const t = 4 + i / rate
+            const phase = t * (sweep ? 120 + 15 * t : 240)
+            error += (samples[at + shift + i] - 0.25 * Math.cos(2 * Math.PI * phase)) ** 2
+          }
+          if (error < best) { best = error; delay = shift }
+        }
+        delays.push(sweep ? delay : delay % 200)
+        schedule(context, context.destination, { buffer, frames }, 4 * index, !index)
+      }
+      const out = (await context.startRendering()).getChannelData(0)
+      let jump = 0
+      for (let i = frames - 2; i <= frames + 242; i++) jump = Math.max(jump, Math.abs(out[i] - out[i - 1]))
+      return { delays, bytes, jump }
+    }, { url: moduleURL("music"), sweep, parts, rate })
+    console.log(browser.browserType().name(), sweep ? "sweep" : "tone", result)
+    assert.deepEqual(result.delays, sweep ? [1105, 1105] : [105, 105])
+    assert.ok(result.jump > 0.006 && result.jump < 0.01)
+  }
+  await page.close()
+}
 
 async function settings(browser, file) {
   const page = await browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
@@ -182,11 +225,11 @@ async function exercise(browser, file) {
   await wait(0.4)
   const intro = await page.evaluate(() => song.last(song.count / song.sampleRate))
   assert.ok(signal(intro).strength(120) > 0.01, "the introduction never played")
-  await wait(2.95)
-  const samples = await page.evaluate(() => song.last(2.7))
+  await wait(4.95)
+  const samples = await page.evaluate(() => song.last(4.7))
   const a = signal(samples)
   console.log("Two pieces and the loop", { peak: a.peak, gap: a.gap, jump: a.jump, tone: a.strength(240) })
-  assert.ok(a.strength(240) > 0.24 && a.gap < 3 && a.jump < 0.01)
+  assert.ok(a.strength(240) > 0.23 && a.gap < 3 && a.jump < 0.01)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("HeapProfiler.collectGarbage")
   assert.ok(await page.evaluate(() => !decoded[0].deref()), "the loop held on to the introduction")
@@ -208,7 +251,7 @@ async function exercise(browser, file) {
   await press("ArrowRight")
   await sleep(150)
   assert.ok(await page.evaluate(() => sound.samples.some(x => x > 0.01)), "the event must sound before music is ready")
-  assert.ok((await last(0.08)).strength(240) > 0.24)
+  assert.ok((await last(0.08)).strength(240) > 0.23)
   const mark = await page.evaluate(() => { release(); return song.count })
   await sleep(250)
   const b = await last(0.08)
@@ -220,13 +263,13 @@ async function exercise(browser, file) {
     return part.strength(240) > 0.06 && part.strength(480) > 0.06
   }), "the tracks never played together")
   console.log("Crossing", { jump: cross.jump, gap: cross.gap, tone: b.strength(480) })
-  assert.ok(cross.jump < 0.02 && cross.gap < 20 && b.strength(480) > 0.19)
+  assert.ok(cross.jump < 0.02 && cross.gap < 20 && b.strength(480) > 0.17)
   await press("m")
   await sleep(200)
   assert.ok((await last(0.08)).peak < 0.00001)
   await press("m")
   await sleep(150)
-  assert.ok((await last(0.08)).strength(480) > 0.19)
+  assert.ok((await last(0.08)).strength(480) > 0.17)
 
   const change = async count => {
     for (let i = 0; i < count; i++) {
@@ -237,7 +280,7 @@ async function exercise(browser, file) {
   }
   const before = await page.evaluate(() => decoded.length)
   await change(10)
-  assert.ok((await last(0.08)).strength(480) > 0.19)
+  assert.ok((await last(0.08)).strength(480) > 0.17)
   assert.ok((await last(0.55)).jump < 0.025)
   assert.ok(await page.evaluate(() => decoded.length) - before <= 3, "a reversal restarted a track")
 
@@ -262,7 +305,7 @@ async function exercise(browser, file) {
   await page.evaluate(() => { dispatchEvent(new Event("focus")); tick(); tick() })
   await press("ArrowRight")
   await sleep(180)
-  assert.ok((await last(0.08)).strength(480) > 0.19)
+  assert.ok((await last(0.08)).strength(480) > 0.17)
   assert.equal(await page.evaluate(() => decoded.length), decodes, "the pause restarted a track")
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, value: true })
@@ -284,7 +327,7 @@ async function exercise(browser, file) {
   })
   await press("ArrowRight")
   await sleep(180)
-  assert.ok(Math.abs((await last(0.08)).strength(480) - 0.1) < 0.003)
+  assert.ok(Math.abs((await last(0.08)).strength(480) - b.strength(480) / 2) < 0.003)
   assert.equal(await page.evaluate(() => Math.max(...sound.last(0.1))), 0)
   await page.evaluate(() => tick())
   await page.keyboard.down("ArrowLeft")
@@ -303,13 +346,13 @@ async function failures(browser, project) {
   // The page asks for the selected track alone. Break the first request, then let the second through.
   const { name, home } = project
   const html = readFileSync(await web(project, { playtest: true }), "utf8")
-  assert.ok(!html.includes("audio/flac"))
+  assert.ok(!html.includes("audio/mpeg"))
   const build = async () => ({ project, html, rules: "a".repeat(24) })
   const server = await share([name], { build, to: () => join(home, "runs"), key: "test", report() {} })
   await server.ready
   const page = await browser.newPage(), requests = []
   try {
-    await page.route("**/*.flac", route => {
+    await page.route("**/*.mp3", route => {
       requests.push(route.request().url())
       return requests.length === 1 ? route.fulfill({ status: 404 }) : route.continue()
     })
@@ -321,7 +364,7 @@ async function failures(browser, project) {
     await missing
     await page.waitForFunction(() => rendTest.stats().recorded >= 10)
     assert.equal(requests.length, 1)
-    const response = page.waitForResponse(res => res.url().endsWith(".flac"))
+    const response = page.waitForResponse(res => res.url().endsWith(".mp3"))
     await page.keyboard.press("ArrowRight")
     assert.ok((await response).ok())
     await page.waitForFunction(() => rendTest.stats().recorded >= 25)
@@ -376,7 +419,7 @@ try {
   const project = fixture(), file = join(project.home, "game.html"), target = { name: "web", arch: "wasm32" }
   const sizes = await make(project, target, 1, file)
   const ordinary = readFileSync(await web({ ...project, music: undefined }))
-  const music = readFileSync(file, "utf8").match(/<script type="audio\/flac"[^]*?<\/script>\n/g).join("")
+  const music = readFileSync(file, "utf8").match(/<script type="audio\/mpeg"[^]*?<\/script>\n/g).join("")
   assert.ok(sizes.downloadBytes > ordinary.length + music.length)
   console.log("Page", sizes.downloadBytes, "bytes, including", music.length, "of music. Without music or the export stamp", ordinary.length)
   assert.throws(() => inspect({ ...project, downloadLimit: sizes.downloadBytes },
@@ -384,6 +427,24 @@ try {
   const broken = track => web({ ...project, music: { ...project.music, tracks: [track] } })
   await assert.rejects(broken({ file: join(project.home, "absent.wav") }), /Supply a music file/)
   await assert.rejects(broken({ ...project.music.tracks[0], loopEnd: 10 }), /Set the loop inside/)
+  const files = [false, true].map(sweep => {
+    const file = join(project.home, "join.wav")
+    tone(file, 8, t => Math.cos(2 * Math.PI * t * (sweep ? 120 + 15 * t : 240)))
+    const { lengths } = cut({ file, loopStart: 0 }, project.home)
+    assert.deepEqual(lengths, [rate * 4, rate * 4])
+    const parts = lengths.map((_, i) => {
+      const path = join(project.home, i + ".mp3")
+      const bytes = readFileSync(path)
+      unlinkSync(path)
+      return bytes.toString("base64")
+    })
+    return { sweep, parts }
+  })
+  await joins(browser, files)
+  for (const engine of [webkit, firefox]) {
+    const other = await engine.launch()
+    try { await joins(other, files) } finally { await other.close() }
+  }
   await settings(browser, file)
   await exercise(browser, file)
   await failures(browser, project)
