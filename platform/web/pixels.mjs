@@ -620,10 +620,13 @@ function sharpen() {
   const observer = new ResizeObserver(([{ devicePixelContentBoxSize: exact }]) => {
     const { clientWidth: w, clientHeight: h } = canvas;
     if (!w || !h) return;
-    const scale = Math.min(window.devicePixelRatio || 1, SHARPEST / Math.max(w, h));
-    // One pixel too few, and the browser would stretch the whole picture over the real ones.
-    const size = !@QUADS@ ? [Math.round(w * scale), Math.round(h * scale)]
-      : exact ? [exact[0].inlineSize, exact[0].blockSize] : [w, h].map((side) => Math.round(side * (window.devicePixelRatio || 1)));
+    const ratio = window.devicePixelRatio || 1, scale = @QUADS@ ? ratio : Math.min(ratio, SHARPEST / Math.max(w, h));
+    const size = [Math.round(w * scale), Math.round(h * scale)];
+    // One pixel too few, and the browser would stretch the whole picture over the real ones. A browser that only
+    // pretends to have another screen gives a size that does not belong to the ratio.
+    const { inlineSize, blockSize } = @QUADS@ && exact?.[0] || {};
+    const near = (one, other) => Math.abs(one - other * ratio) <= 1 + ratio / 2; // w and h are rounded to whole CSS pixels
+    if (near(inlineSize, w) && near(blockSize, h)) size.splice(0, 2, inlineSize, blockSize);
     if (size[0] === canvas.width && size[1] === canvas.height) return;
     [canvas.width, canvas.height] = size;
     dirty = true;

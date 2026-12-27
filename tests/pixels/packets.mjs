@@ -256,17 +256,20 @@ async function realtime(browser, name) {
   return `${rate.toFixed(1)} ticks a second, ended after ${ended}`
 }
 
-async function missing(browser) {
+async function missing(browser) { for (const name of ["driftline", "moth"]) await lacking(browser, name) }
+async function lacking(browser, name) {
+  const project = games[name]()
   const without = () => {
     const { getContext } = HTMLCanvasElement.prototype
     HTMLCanvasElement.prototype.getContext = function (kind, ...rest) { return kind === "webgl2" ? null : getContext.call(this, kind, ...rest) }
   }
   const context = await browser.newContext({ viewport: { width: 640, height: 360 } }), page = await context.newPage()
   await page.addInitScript(without)
-  await page.goto(pathToFileURL(await web(games.driftline())).href)
+  await page.goto(pathToFileURL(await web(project)).href)
   await page.locator("#failure").waitFor({ state: "visible" })
-  assert.match(await page.locator("#failure").textContent(), /^Driftline needs WebGL 2, which this browser does not offer\. Turn on hardware acceleration/)
-  await page.screenshot({ path: join(shots, "no-webgl.png") })
+  const said = await page.locator("#failure").textContent()
+  assert.ok(said.startsWith(`${project.display} needs WebGL 2, which this browser does not offer. Turn on hardware acceleration`), said)
+  await page.screenshot({ path: join(shots, name + "-no-webgl.png") })
   await context.close()
 
   // A lost picture pauses the run and comes back with the same world.
@@ -278,7 +281,7 @@ async function missing(browser) {
       return context
     }
   }
-  const player = await open(browser, await web(games.driftline()), { prepare: remember })
+  const player = await open(browser, await web(project), { prepare: remember })
   await player.page.keyboard.down("ArrowLeft")
   await player.advance(60)
   await player.page.evaluate(() => {
@@ -290,7 +293,9 @@ async function missing(browser) {
   assert.equal((await player.stats()).recorded, 60)
   await player.page.evaluate(() => window.lose.restoreContext())
   await sleep(1500)
-  await player.shoot("restored")
+  await player.shoot(name + "-restored")
+  // The rules wait, so this is the picture from before, drawn again with new textures and shaders.
+  if (project.presentation.quads) assert.ok(await player.page.evaluate(() => { window.redraw?.(); return window.rendTest.pixels().some((value, i) => i % 4 < 3 && value > 200) }), "nothing came back")
   await player.page.keyboard.up("ArrowLeft")
   await player.page.keyboard.down("ArrowLeft")
   await player.advance(10)
@@ -306,6 +311,17 @@ async function display(browser) {
   assert.equal(await page.evaluate(() => document.getElementById("game").height), 788)
   await page.screenshot({ path: join(shots, "display.png") })
   await context.close()
+
+  // Quads have every pixel of the display and no other size, also where a ratio leaves a part of one over.
+  const phone = await browser.newContext({ viewport: { width: 411, height: 823 }, deviceScaleFactor: 2.625 }), upright = await phone.newPage()
+  await upright.goto(pathToFileURL(await web(games.moth())).href + "?seed=5")
+  const real = await upright.evaluate(async () => {
+    await new Promise(done => setTimeout(done, 300))
+    const canvas = document.getElementById("game"), { width, height } = canvas.getBoundingClientRect()
+    return [canvas.width - width * devicePixelRatio, canvas.height - height * devicePixelRatio, canvas.width]
+  })
+  assert.ok(real[2] === 1079 && Math.abs(real[0]) <= 0.5 && Math.abs(real[1]) <= 1, `the picture is ${real} away from the display`)
+  await phone.close()
 
   const project = games.foxfire(), world = await machine(project), { hash, inputs } = playtest(world, { seed: 5, policy: 0 })
   const player = await open(browser, await web(project, { demo: true }))
