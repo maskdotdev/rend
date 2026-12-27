@@ -1,0 +1,274 @@
+# Rend engineering plan
+
+**Build small, fast games that look good on older hardware, run across platforms and can be updated safely over the air.** Keep development code-driven. A developer or agent should be able to author, simulate, inspect, export and update a whole game from its own folder. Game teams own fun and balance. Rend owns the speed, accuracy and reach of that workflow.
+
+Start with the [implementation queue](#implementation-queue). The [roadmap](roadmap.md) records prior milestones and the [frontier](frontier.md) holds research. Targets below are proposed unless linked to an existing enforced check. They are not measurements or release claims.
+
+## The demonstration that matters
+
+Start with an empty folder. In one guide, make a polished little game with animation, sound, a custom material and a clear goal. Run 1,000 attempts without drawing. Open a loss, find when health changed, branch a single input and take over on another device. Install a small build on an older phone and play through a busy scene. Change one room over the air. Interrupt the download, resume, verify the update, preserve progress and recover from a deliberately bad follow-up. Play offline again.
+
+Repeat the engine tests with a larger game. A small game exposes fixed costs. A large game exposes limits. Neither game should require a special case in a player.
+
+## Priorities and order
+
+| Work | Start | Exit evidence |
+| --- | --- | --- |
+| 0 · Headless proof and budgets | First | Fixed recordings and seeds expose divergence, slowdowns and byte growth. Select real older devices and record baseline numbers. |
+| 1 · One game interface | After baseline | A small game and Riftfall use typed state, inspection, practice and forks. Remove redundant paths as their last callers move. |
+| 2 · Playable guide | Alongside the first conversion | A team member and an agent independently build the same polished standalone game from the guide. |
+| 3 · Saves and OTA | Design immediately, prove the content update before widening the rollout | One release updates a remote client, a broken release recovers, and both original and updated runs replay. |
+| 4 · Platform delivery | Start hardware access and packaging immediately | Real play and recovery on six targets by default. Record exceptions explicitly. Consoles proceed in parallel. |
+| 5 · Graphics and assets | With the starter and first hardware runs | A demanding scene looks intentional at each quality level and fits the weakest supported device. |
+| 6 · Research | Continuous | Every experiment has a performance question, a demonstration and a decision to adopt, revise or archive. |
+
+**Pre-release policy.** Prefer a clean design. Retire obsolete formats, adapters, flags and examples when they have no continuing purpose. No pre-release migration layer or deprecation period is owed. Preserve deterministic recording, replay, branching, practice isolation and simulation throughput. Keep the old revision as a test reference during a conversion. Once a release is distributed, explicitly define its supported save upgrades, rollback window and replay retention before the next update.
+
+## 0 · Make headless proof and budgets the foundation
+
+Pin the source revision, compiler, build flags, artifact identity, target, seed, starting profile and inputs before changing the code. Reuse the existing tests and recordings. Keep private captures and machine-specific reports under `.rend/qa/`. Check in small public fixtures, expected outcomes and reproduction commands. A reference result must come from the earlier build or an independent expectation.
+
+| Fixture | What it protects |
+| --- | --- |
+| [External Moth](../tests/games/elsewhere.mjs) and [unregistered Beacon](../tests/games/switch.mjs) | No registration, no writes to an external project, renderer changes preserve inputs, saves and recordings |
+| [Quiver](../examples/quiver) | Small download, simple controls, loss and winning fork at input 57 |
+| [Driftline and Foxfire](worlds.md) | Typed fields, source edits, website play and round trips through the shared session |
+| [Riftfall](../tests/riftfall/cases/README.md) | A recorded loss and dungeon run, failure and recovery, practice isolation, Quads and Pixels. Use old cases to characterize behavior during conversion. |
+| [Grand Siege](grand-siege.md) | Large worlds, memory bandwidth and sustained visible performance. Use local artwork for display checks. |
+| [Messages](../tests/games/messages.mjs) and [Fractara](milestone-4.md) | Ordered external facts and offline replay. Use only the local fixture for server checks. |
+
+Run all catalog contracts. For representative short runs compare state at every tick, including forks. For large runs compare checkpoints and replay the first differing interval tick by tick. Require exact simulation agreement between native, Wasm and replay. Judge pictures separately using the [drawing contract](drawing.md#how-close-is-the-same). A rendering difference never excuses a simulation mismatch.
+
+**First failure to plant.** Change one input after a known shared prefix. Check the reported input, first affected field and outcome against an independently written expectation. Also plant a stale field map, a truncated recording and a stale device report. The evidence system itself must fail these tests.
+
+### Headless checks are a primary product
+
+The fast path needs no window, browser, GPU or network. Run seeded simulation, automated players, replay, fork, first-divergence reporting, save migration and update state transitions using local fixtures. Keep network, browser and hardware integration tests in separate jobs. Run a fast subset after a change and the complete affected suites before integrating. Save a minimized failing input, seed, expected and observed state, build identity and one replay command. Fail visibly on corrupt recordings or non-deterministic results. Report missing assets and unexecuted checks separately.
+
+### Set budgets before optimizing
+
+Select the oldest physical iPhone and a low-memory Android phone the team intends to support, plus an older integrated-GPU desktop and a modern reference device. Record exact model, OS, GPU, RAM, power mode, resolution and refresh. Establish the supported floor from measurements. Use throttling and emulators for diagnosis only. Publish a minimum device list before making a broad performance claim.
+
+| Question | Proposed acceptance test for the starter and a representative action game |
+| --- | --- |
+| Do older devices stay responsive? | Target 60 Hz with a 16.67 ms frame interval. Over 20 minutes of active play, aim for fewer than 1% missed intervals and no unexplained stall over 100 ms. Compare the first and last two minutes. Measure input-to-visible-response at p50 and p95 separately. |
+| What if the GPU cannot keep up? | Measure which costs dominate, then reduce decorative effects, texture detail or internal resolution. Offer a declared stable 30 Hz presentation only as a separate tested tier. Keep input, the 60 Hz simulation, scoring, collision and replays identical. Preserve text and essential cues. |
+| Does it waste resources? | Track peak and steady CPU and GPU memory, allocations per tick, battery and thermal state, and time to release unused assets. Test repeated room changes, memory pressure, background and resume. Require bounded caches, no sustained growth, no avoidable work on a static scene and no new per-tick allocations in the reference loop. |
+| Can a player start quickly? | Measure cold launch to first input, resume, shader compilation and first-use stalls. Propose under two seconds to input on a local installed starter. Report real network first play separately with bandwidth and latency. |
+| Does the headless engine stay fast? | Run the same 1,000 seeds on the same worker count before and after. Compare outcomes, ticks per second, p99 tick and fork time, memory and the full edit-to-result time. Investigate repeatable regressions above 5%. Keep native, Wasm and interpreted runs separate. |
+
+### Count every byte
+
+Start with the [project download limit](../tools/pixels/project.mjs) of 1,000,000 bytes by default. Keep the complete offline web starter below that limit. Report raw, compressed and installed totals separately. Do not apply one web number to a signed native package. Derive a per-target cap from the first clean export of an empty game, the starter and a content-heavy game. Record the exact limits before accepting the next size change. Keep the existing smaller or game-specific limits in force.
+
+- Report engine, rules, art, fonts, audio, shaders and packaging separately. Include the first playable level, later downloads, peak unpacking space, steady disk use, retained rollback copy and cache cap. Never hide mandatory files behind a small loader.
+- Compile out unused systems, including the updater in an offline-only game. Deduplicate assets by content, strip development data, subset fonts and pack by first use and change frequency. Break large bundles where a tiny edit forces a large transfer. Compare compression savings against decode time, memory and picture quality on the slowest device.
+- Fail the release check on declared budget overruns. Show the largest contributors and changes from baseline. A metadata-only check transfers no unchanged payload. A one-room patch must leave unrelated assets untouched. Track cumulative download and disk cost over ten releases, including cleanup after rollback.
+
+## 1 · Clean up the architecture by removing exceptions
+
+At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and Foxfire use typed worlds. Both already share [generated session entry points](../tools/pixels/session.blood.in). The [inspector](../tools/pixels/inspect.mjs) refuses word games. The [replay command](../tools/pixels/cli.mjs) refuses rematches for typed games. Converting Riftfall today would trade one missing capability for another.
+
+| Decision | Owner | Remove or prevent |
+| --- | --- | --- |
+| Resolve defaults, input bindings, limits and capabilities once per build | [Project validation](../tools/pixels/project.mjs) and [presenter selection](../tools/pixels/presentation.mjs) | A second interpretation in Studio, the exporter, docs or a player |
+| Advance time, apply input and order outside messages | [Typed](../engine/src/play.blood) and [word](../engine/src/pixels.blood) implementations behind the current session | Host-specific game rules, parallel simulation loops and game-name checks |
+| Name state for tools | [Layouts](../tools/pixels/world.mjs), [fields](../tools/pixels/fields.mjs) and game declarations | Raw game offsets in tools or clients. The game owns the names. |
+| Choose pictures, sounds and device interaction | Presenters and host adapters | Renderer choices changing rules, saves, workers or tape identity |
+| Define game semantics | The game package | A shared player knowing what a dungeon, spell or charge means |
+
+### Consolidation sequence
+
+1. Publish a single resolved project description from existing validation. Let the CLI, exporters, agents and later Studio read the same defaults, target requirements, budgets and diagnostics. Exercise missing and unsupported features before a build starts.
+2. Make the typed, flat Blood world the authoring interface. Allow packed arrays inside it for dense simulations. Add opt-in practice to the shared typed session first. A disposable fixture must rewind, cancel, restart, preserve bot notes correctly and leave the live profile and tape untouched. Measure the cost with practice disabled.
+3. Convert Quiver as the small control, then move Riftfall behind the same interface. Use the existing field inspector. Skip a permanent translation layer for old offsets. Require the same loss, winning fork, field trace, rematch and throughput. Run the new inspector against a newly recorded loss and compare health changes to an independent expected trace.
+4. Move the remaining maintained games in batches by shared needs. Test the siege family together. If a conversion loses speed, fix the abstraction, allocation or layout before widening it. Keep an optimized implementation behind the same interface when measurements justify it. Retire abandoned demos explicitly.
+5. Delete the old world interface, duplicate generators, tutorials and format readers once nothing maintained uses them. Test renderer swaps independently. Choose Quads for the starter, retain the independent CPU reference, and keep a specialized renderer or the [siege bridge](../tools/siege/bridge) only for a demonstrated workload or capability. Require visible timing and memory evidence before retiring the two-core path.
+
+**Replay across a layout change.** Compare the base and candidate on the same inputs using a temporary test projection of gameplay fields, events, outcomes and timing. Raw layouts may differ. Within each build require bit-identical state on every runtime. Save new fixtures only after the independent comparison passes. Reject incompatible recordings with a specific version error. Update the affected repository instructions, examples and tests in the same change that retires a format. Never mask a regression by accepting a new hash.
+
+## 2 · Give people and agents the same first hour
+
+Recommend a typed Blood `World` with Quads for new 2D projects. Start from the [tested Moth example](worlds.md#write-the-four-files). Let experienced authors choose other renderers explicitly. Give the game a complete 30-second loop. Guide a moth through moving lights, collect sparks, earn a best score and retry immediately. Add a title, readable feedback, sprite animation, a glow shader with a cheap fallback, audio cues, keyboard and touch. Use redistributable assets. The finished game should be worth sending to a friend.
+
+| Proposed time on a prepared machine | Task | Proof |
+| --- | --- | --- |
+| 0–10 min | Check prerequisites, create a standalone game and play it | A visible playable build with a goal and a failure state |
+| 10–25 min | Change a rule, trigger a build error, then fix it | Last working preview survives. The error names the author's file and line. |
+| 25–40 min | Record a loss, inspect a field, branch an input, compare the same seeds | The parent and verified fork have the expected difference |
+| 40–60 min | Export, open the download, save progress and reopen | The artifact runs outside the checkout and restores progress. A follow-up lesson ships a room update. |
+
+Add a small project creation command and a prerequisite check only after the same path works from plain files. Creation writes to a new chosen directory. Ordinary commands continue to leave external source trees untouched. Provide stable JSON alongside human errors, with affected file, feature, target and next action. Make a failing command exit unsuccessfully even when its JSON is valid.
+
+**Documentation to ship with the changes**
+
+- One front page with installation, first game and a map from a task to the right guide. Include a short Blood primer focused on the game loop, integer arithmetic, arrays, input edges and deterministic randomness.
+- A runnable tutorial, then recipes for sprites, movement, hit testing, camera, UI, audio, importing assets, saving, testing and delivery. Explain replay compatibility before the first schema edit.
+- A reference built from validated settings, command definitions and the platform table. Test examples in a fresh external folder, including failure examples. Keep dated experiments and old reproduction instructions separate.
+- Test the guide with the team and an agent that has only the published material. Record setup time separately, count undocumented interventions and fix the first blocker. Then try a new developer without coaching. The one-hour target is a proposal until measured.
+
+## 3 · Deliver safe over-the-air updates and durable saves
+
+### Durable saves
+
+The [session](../tools/pixels/session.blood.in) passes a single 32-bit profile to reset. [Riftfall](../examples/riftfall/src/run.blood) assigns 20 bits to shards, two to equipment, one each to victory and mute, and eight to dungeon progress. The [tape header](../tools/pixels/tape.mjs) also carries that word. Enlarging the storage file alone would break reproducibility.
+
+| Artifact | Required lifetime | Evolution rule |
+| --- | --- | --- |
+| Player save | Across releases and interrupted writes | Game-owned versioned payload. Rend handles identity, size, integrity, commit and recovery. |
+| Input recording | As long as the recorded rules are supported | Preserve the original inputs and starting conditions. Keep the original reader or compatible rules available. Never rewrite old tapes. |
+| Practice snapshot | Within its exact build and layout | Reject mismatches and recreate from replay. Practice writes to disposable state only. |
+
+**Proposed interface.** Replace the single word with one optional bounded payload. A game declares a schema version and maximum size. The game decodes, validates and migrates through pure Blood functions. The host handles files or browser storage. Use the shared session for initialization and explicit save points. No file access, waiting for storage, per-tick serialization or heap allocation in simulation. First prove a tiny typed inventory, then a schema change in the starter. Avoid a general database, cloud sync or account system in this step.
+
+**Recordings.** Separate device preferences from the state that determines the run. For new large profiles, version the recording format and include only the bounded deterministic starting data needed by the rules, plus rules identity. Keep it self-contained. Include every value needed for identical state hashes. Do not copy unrelated player data into a shareable recording. If required data cannot safely travel, refuse sharing explicitly. Update C and web codecs together. Verify in a fresh process with no local save, including bots, forks, replay and rematch. Retain release rules and their identities outside the disposable developer build cache.
+
+**Safe upgrade protocol**
+
+1. Read the last complete generation. Validate game, slot, schema, length, integrity and game invariants. A future version stays untouched. Never replace an unreadable save with a new blank one.
+2. Migrate a copy in isolation. Validate it and load it with the candidate build. Keep the source bytes and previous working build. Make retries safe after a crash.
+3. Write a new generation, read it back and commit the active generation only after validation. Use durable file replacement on native hosts and a transaction in browser storage. Detect two writers using the same generation. Report blocked or full storage visibly.
+4. Exercise the [update trial](../tools/pixels/updates.mjs) on a disposable copy. Activate a compatible build and save as a pair. On failure return to the last working pair. Preserve newer progress separately if old code cannot read it. Explain any progress gap before a player chooses rollback.
+
+**Release blockers.** Inject a crash before and after every write, switch and trial. Test corrupt, truncated, oversized, wrong-game, newer-version and duplicate saves, denied storage, low disk, competing windows, suspend during save, repeat migration and rollback after new progress. Each restart finds a complete valid generation or reports recovery is needed without destroying either copy. Exercise migrations between supported schemas and reject unsupported versions without data loss. Test that demo, headless play, replay and practice never write a live slot.
+
+### Over-the-air delivery is a core engine feature
+
+The [general game installer](../tools/pixels/updates.mjs) currently stages complete builds locally on Mac and web. [Wispwake](milestone-5.md) demonstrates a separate signed update flow. Ordinary [exports](pixels.md#test-a-signed-update-locally) omit the installer. Consolidate their useful behavior into a single optional updater with a shared release format and target-specific storage and transport. A game author declares a channel and content packs. Rend handles packaging, validation, recovery and reporting. The starter must still work with updates disabled.
+
+| Change | Default delivery decision |
+| --- | --- |
+| Assets, translations, maps, balance tables and parameters for reviewed features | Prefer signed data packs where permitted. Validate schema, limits, references and capabilities. Keep the installed game executable. |
+| Gameplay code, scripts, new shader programs or new behavior | Classify separately from data. Use a channel-approved release path. Only allow remote code on explicitly eligible channels after testing the actual execution mode on minimum hardware. |
+| Native engine, permissions, new system capability or incompatible host | Require an updated player through the distribution channel. Keep the last working release playable where possible. |
+| Hosted web game | Publish immutable files and atomically switch a versioned index. Pin each active session to its complete revision. Test stale caches, offline launch and reopening after an update. |
+
+For store mobile builds, default to data-only packs for eligible content and use store updates for code. Apple restricts downloaded code that changes app functionality. Google Play restricts self-updates and downloaded executable code, with a qualified interpreter exception. Recheck the specific channel before publishing. Never assume Wasm or a signature grants permission. [Apple §2.5.2](https://developer.apple.com/app-store/review/guidelines/#software-requirements) · [Google Play Device and Network Abuse](https://support.google.com/googleplay/android-developer/answer/16559646?hl=en)
+
+**First end-to-end release exercise**
+
+1. Install a playable base on one machine. Publish a changed room to a private test feed on another. Use a signed manifest with game, target, channel, sequence, expiry, minimum host, save schema, rules and content identities, required capabilities, object sizes and hashes. Keep signing keys off clients. Exercise key rotation and revocation with disposable keys.
+2. Fetch over HTTPS without blocking play. Download only missing objects with bounded retries, resume, a disk preflight and a metered-network preference. Verify the manifest and payloads with established libraries. Reject mixed versions, corruption, stale offers, wrong targets and unsupported features. Keep the confirmed release usable if the feed disappears.
+3. Activate between sessions or at a declared safe transition. Trial the candidate with a disposable migrated save, replay a fixed case, verify the expected result and render a valid frame. Require client acknowledgment before committing the release and save together. Kill the app at each transition and test offline restart. Retain a last-known-good pair.
+4. Pin the release and simulation-affecting content to each recording, multiplayer session and worker job. Archive matching rules and required packs for supported runs. Verify runs from before and after the patch on another machine. Never reload rules halfway through a run. Reject incompatible peers with an actionable message.
+5. Roll out to an internal group, then a small cohort, then expand only after reviewing healthy launches, crashes, recovery counts, patch bytes and frame times. Distinguish offered, downloaded, verified, tried, activated and rolled back. Stop a bad rollout and issue a higher-sequence withdrawal or replacement. Keep the anti-downgrade record intact. Test a client that missed several releases.
+6. Repeat on the small game and a larger game with the same updater. Compare pre- and post-update performance, including native versus interpreter costs where applicable. Decline a slower code path that misses the game budget. Record failure reasons with opt-in diagnostics and exclude player data. Prove the rollback still works after cleanup.
+
+## 4 · Define platform support by what players can do
+
+Target all six platforms by default. A release owner may explicitly waive a missing live run for a particular candidate. Record the target, reason, owner, scope, risk, expiry and next test. Show it as **waived, unverified**. Expire the waiver on the next candidate or its due date, whichever comes first. A waiver cannot turn a failure into a pass or override replay divergence, unsafe updates, data loss or distribution requirements.
+
+**Adding any new platform** should require an adapter for launch, graphics, clocks, input, audio, storage, lifecycle, update policy and packaging. Keep game logic in Blood. Require a minimal game and one substantial game to run without game-specific host code. Pin compiler and platform tool versions, document build and signing prerequisites, and test the shipped revision. Track distribution approval separately from gameplay evidence.
+
+| Target | Required live run in addition to the shared exercise |
+| --- | --- |
+| macOS | Open the exported app on Apple silicon. Check Metal, high DPI, window changes, sleep, gamepad and controller reconnect. |
+| Windows | Run the packaged executable on native Windows hardware. Check DPI changes, focus, audio device changes, controller and save location. |
+| Linux | Run the packaged game on a native desktop with a physical GPU. Record distribution, driver, display session and controller. |
+| Web | Launch downloaded and hosted builds. Cover Chromium and WebKit, browser storage, page visibility, graphics recovery and mobile touch. Limit published browser claims to tested combinations. |
+| iPhone | Install a signed app on physical hardware. Test safe areas, touch cancellation, interruptions, suspend, termination, resume and sustained play. |
+| Android | Install the native package on physical hardware. Test back navigation, multi-touch, lifecycle, process death, recovery and sustained play. |
+
+**Common exercise.** Use one public standalone reference project from the guide and a larger acceptance game. On every target install a clean candidate, launch it, play a complete round with real input, check visual feedback and audible cues, lose and regain focus, save, quit, reopen, upgrade and recover. Verify target-appropriate controls and legibility. Record and transfer a run for replay on another target. Use actual hardware input for usability, then a fixed input course for exact state comparison. Capture human observations separately from automatic checks.
+
+**Capabilities.** Generate one table from the same project and host declarations used at build time. Each item is required, optional with a named tested fallback, or unused by the game. A missing requirement blocks the export with a useful explanation. Fail a planted mismatch before packaging. Test both the normal and fallback paths. Prioritize input cancellation, sound, save recovery, accessible navigation, display scaling and suspension. Track web-specific fields, event sounds, downloadable pictures and screen reader support explicitly. The [world guide](worlds.md) already records several gaps. A browser-only convenience cannot silently disappear on a native build.
+
+**Evidence record.** Keep revision, artifact digest, game, rules, OS, architecture, device, player, renderer, actual execution mode, display size and refresh, power state, seed or tape, results, captures and known exclusions. Distinguish built, module checked, launched, played and recovery verified. Report failed, skipped, blocked and stale separately. An extracted module in Node, a simulator, Wine or a browser on a phone cannot close a native hardware row. A new binary invalidates its earlier live result. Re-run the relevant checks on the exact candidate. Publish the tested device and version range.
+
+**Console work in parallel.** Track access, toolchain, controller, lifecycle, user storage, renderer and certification work per console family. Keep restricted implementation and evidence private. A headless port is a feasibility result. Require the common exercise on approved target hardware before each support claim. Console availability does not hold up the six-platform release.
+
+## 5 · Make excellent visuals affordable
+
+Start with the [existing drawing interface](drawing.md) and [game materials](drawing.md#a-shader-of-your-own). Rend already supports custom GLSL ES materials, Metal translation, lights, particles and text. The missing proof is a complete scene that artists can tune and that still reads well on a weak GPU.
+
+**Build one public reference scene.** The starter's forest should have a layered background, an animated moth, lights reflecting in water, a trail, hazards, legible text and a responsive HUD. Check quiet, busiest, darkest, pause and reward moments. Judge motion and readability on hardware as well as stills. The visual treatment is illustrative. The capability belongs to the engine.
+
+| Area | What to exercise | Failure that blocks the claim |
+| --- | --- | --- |
+| Shader authoring | Validate source and bindings at build time. Map errors to file and line. Prewarm the small set of needed variants. Keep the last good preview on a failed edit. | A silent missing effect, incorrect blending or unexplained compile hitch during play |
+| Rendering | Compare supported materials through headless rendering, WebGL, Metal and the applicable portable graphics path. Check alpha, sampling, clipping, color, resolution changes and context loss. | The documented image tolerance fails, an unsupported operation silently changes, or graphics recovery changes game state |
+| Art and animation | Deterministic import, stable asset IDs, atlas packing, sprite timing, pivots, camera motion, fonts and texture residency | A clean rebuild changes asset identity without cause, an unrelated pack must download again, or a sprite jitters or bleeds |
+| Quality settings | Keep silhouettes, hit cues, input areas, UI and timing intact. Replace water distortion with a cheaper shimmer, reduce glow and decorative particles, then scale background resolution. | A hazard disappears, a label blurs, input changes or replay results differ across tiers |
+| Presentation and access | Test scaled text, localization, safe areas, controller focus, remapping, reduced motion, flash checks, audio interruption and muted play | An essential cue depends entirely on sound, color or a disabled effect, or an action becomes unreachable |
+
+Retain a small set of before-and-after sheets and an actual motion capture per affected device class. Record draw calls, texture uploads, shader switches, overdraw, resident bytes and GPU time where available. Name the renderer that made each picture. A browser fallback cannot count as a headless shader pass. Use the [shader fixtures](../tests/shade/scenes.mjs), [Metal checks](../tests/shade/metal.mjs) and [quad comparisons](../tests/pixels/quads.mjs). A game with no custom materials should pay no custom shader cost.
+
+### Other engine capabilities to prove through real games
+
+- **Gameplay building blocks.** Use the guide to test fixed-step movement, collisions, camera coordinates, input buffering, deterministic randomness, animation events and scene transitions. Share reusable operations when a second project needs them. Keep rules in the game.
+- **Sound and interaction.** Bound simultaneous voices and decoded audio memory. Check touch, keyboard, controller, pause, focus loss, device reconnect and audio synchronization under load. Keep audio and vibration out of simulation state.
+- **Networked games.** Preserve one recorded path for outside facts. Test delayed or duplicate replies, reconnect, mixed versions, offline reproduction and local two-player sessions. Budget bandwidth and recovery time before promoting a general networking feature.
+- **Support after shipping.** Provide an opt-in diagnostic bundle with build and content identities, relevant timings, the first failing tick and a redacted reproduction where safe. Test that personal input and credentials stay out. Rehearse a release withdrawal from the report.
+
+## 6 · Keep ambition without making every experiment permanent
+
+Use two parallel tracks. The team can try ambitious ideas immediately. The burden of proof rises only when other games would have to depend on one.
+
+| Track | Proposed working limit | Decision at each weekly review |
+| --- | --- | --- |
+| Release engineering | One change to the shared session interface at a time. Device work and docs continue alongside it. | Show the developer task that got easier, what disappeared, which tests passed and which platforms remain blocked. |
+| Research | One substantial experiment per available owner, with a small initial time budget. Keep its dependencies and artifacts outside release builds. | Demonstrate, extend with a named unanswered question, promote, or archive. Preserve the reproduction steps either way. |
+
+**Promote a capability when** a real game needs it, a different game or independent fixture uses it through the same public interface, and a small uninvolved game pays no unexplained setup, download, memory or tick cost. Stress the largest affected game when touching a hot path. A platform-specific repair can qualify through the failing platform and an unaffected control. Game-specific features stay with the game. Make the removal path and owner explicit before merging.
+
+**First research bet.** Keep the [one-second edit loop](frontier.md#start-here) alive. Measure from saving a rule through rebuilding and comparing 1,000 identical seeds on Mac and Linux. Publish warm and cold timings separately. A fast worker alone cannot satisfy this goal. A second worthwhile experiment is sharing one playable moment across devices with the exact rules preserved. Begin with a local transfer and no hosted infrastructure.
+
+### Measurements that decide a change
+
+- Compare base and candidate on the same hardware, power mode, resolution, flags, inputs and worker count. Alternate order, warm up, repeat and retain raw samples. Start with five paired runs. Increase repetitions when noise hides the effect. Never compare averages from different machines as a regression test.
+- Measure simulation cost per tick, fork latency, memory copies and allocations, build time, download size, startup and peak memory. Use median and tail latency for repeated events. Report native, Wasm and interpreter costs separately. Use microbenchmarks to diagnose changes and complete game runs to judge them.
+- For live games record late frames, longest stall, display size, refresh, CPU submission and GPU time separately. Include a proposed 20-minute sustained phone run and compare the opening and closing windows. A submission is not proof of a physical refresh.
+- Keep the current [Riftfall](milestone-10.md#inside-one-frame), [Grand Siege](grand-siege.md) and [light player memory](../tools/export/budget.mjs) limits. A repeatable new regression above 5% in tail tick or fork time triggers investigation, even within a hard limit. Calibrate this review threshold against measured noise before automating it. Do not relax existing limits to pass.
+- Track the number of shared files a normal game-only edit requires, unresolved platform exceptions, replay failures on supported builds, guide interventions and time to reproduce a bug. Review trends with examples. Never reward fewer lines at the cost of lost behavior.
+
+### Verification before integration
+
+Use the [repository checks](../AGENTS.md#before-handing-off) for the affected area. Keep fast headless feedback and real-player evidence separate. These are future implementation gates.
+
+| Change | Minimum evidence to collect |
+| --- | --- |
+| Shared session or inspection | A failing regression first, affected Blood tests, `./rend test`, `./tools/check`, `./tools/check-games --full`, `./tools/check-pixels` and the relevant `tests/pixels/inspect.mjs` cases |
+| Replay, input or portable interface | Add `./tools/check --full`, `./tools/check-wasm --all-cursors`, C and web cross-read tests, supported recording cases and `./rend devices` on every available device |
+| Saves and updates | Add `./tools/check-ota`, the [session update tests](../tests/pixels/updates.mjs), live interruption tests, delivered downloads and real recovery on every claimed target |
+| Visible behavior or player | Add `./tools/check-preview --live`, `./tools/check-games --full --live`, website and supported link tests, an inspected replay sheet, and the affected platform and game suites |
+| Riftfall or siege | Add their dedicated checks, including visible performance verification for a performance claim. Keep independent controls and behavioral expectations. |
+
+A skipped test stays visible. An unavailable machine may delay a support claim while unrelated work continues. Every change that can lose data or invalidate a recording needs an independent reviewer and a documented reversal.
+
+## Where Studio belongs
+
+Keep the [existing Studio](../site/README.md) running. Focus engineering on the files, commands and debugging tools a full editor will need. A team working entirely from code must be able to create, inspect, test and ship every supported game.
+
+1. **Now** — Make project descriptions, diagnostics, asset dependencies and recording queries usable through the public tools. Keep generated artifacts separate. Prove a clean checkout can rebuild the game without Studio.
+2. **After the core workflow works** — Record which tasks actually cost the team time. Pick one frequent visual task, such as aligning a hit region or editing a sprite pivot. Prototype it on two games. Show a reviewable change, undo it, resolve a concurrent source edit and reproduce the result headlessly. Stop if it creates a second source of truth.
+3. **Long term** — Grow into a full visual editor for scenes, assets, animation, UI, input, audio, playtesting and export. Start with Blood for custom gameplay. Decide whether visual rules deserve their own authoring interface only after observing real work. A project must survive round trips between a developer, an agent and Studio without losing hand-written logic. No hidden editor database or second simulator.
+
+## Implementation queue
+
+These are small reviewable changes. Work that can start together shares a row number. Each row should produce usable evidence even if later work stops.
+
+| Order | Scope and starting point | Done when |
+| --- | --- | --- |
+| 1A | Baseline in [catalog checks](../tests/games/contract.mjs), [worker](../tools/pixels/worker.mjs), [exports](../tools/pixels/export.mjs) and [pacing](../tools/pixels/pace.mjs) | One report ties the exact revision to outcomes, hashes, time, memory, bytes and missing targets. Seeded faults in a tick, a budget and a result identity are caught. |
+| 1B | Device inventory and first exported game | Name physical low-end devices, assign owners, attempt all six installs and report actual gaps. No guessed passes. |
+| 1C | OTA failure tests in [update fixtures](../tests/pixels/updates.mjs) | In disposable storage, a simulated remote feed changes one pack, stops mid-transfer, recovers offline and rejects a bad candidate. No deployment required. |
+| 2A | Resolved project and typed practice | One set of declarations drives builds and diagnostics. A tiny typed game rewinds without touching the live tape or save. |
+| 2B | Playable starter and shader scene | A clean external folder produces a complete game, a replay, a screenshot sheet, a low-cost variant and a measured export. |
+| 2C | Bounded save and replay initialization | A schema upgrade, a recording with no local save and a killed write all recover correctly. |
+| 3A | Quiver then Riftfall conversion, one at a time | Compare gameplay, replay, practice, fork cost, download and throughput to 1A. Delete the replaced code. Repeat for the remaining maintained projects. |
+| 3B | First signed remote content update | Two machines prove download, staged activation, rollback, partial transfer size and preservation of progress. Repeat on a second game. |
+| 4 | Release rehearsal | Test the actual release artifacts, update route and published budgets. Resolve each platform row with evidence or a dated waiver. Document unsupported combinations. |
+
+**Start with 1A.** Use a private output directory and pin the revision. The following are existing commands for initial evidence. Run performance trials separately from other workloads. The report and additional failure tests are work to implement.
+
+```sh
+git rev-parse HEAD
+./rend games --json
+./rend test
+./rend playtest riftfall --policy duelist --seed 1 --trials 1000 --jobs 8
+./rend playtest riftfall --policy rush --seed 1 --trials 1000 --jobs 8
+./rend replay riftfall tests/riftfall/cases/46-loss.rfr
+./rend check quiver
+```
+
+Use the first review to show a deliberately caught regression, a small game's full byte breakdown and a remote update failure that leaves a playable installation. Keep the guide, defaults and verification instructions synchronized as old paths are retired.
