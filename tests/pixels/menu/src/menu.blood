@@ -59,7 +59,11 @@ impl rend.play.Game for World {
             }
             return
         }
-        if w.screen != 0 {
+        if w.seed == 7 {
+            page.add(rend.Control { id: 1, role: .Button, area: rend.area(10 + (w.tick % 60).to_i32(), 10, 20, 20) }, "Moving")
+            if w.tick == 0 { page.add(rend.Control { id: 2, role: .Button, area: START }, "Leaving") }
+            page.add(rend.Control { id: 3, role: .Button, area: rend.area(30, 90, 20, 20), disabled: w.tick > 0 }, "Lock")
+        } else if w.screen != 0 {
             page.add(rend.Control { id: 20, role: .Button, area: START, focus: true }, "Return")
         } else {
             page.add(rend.Control { id: 1, role: .Heading, area: rend.area(20, 10, 80, 20) }, "Café")

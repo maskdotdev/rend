@@ -31,8 +31,8 @@ async function open(file, seed = 5, preview = false) {
   await page.addInitScript(() => {
     let frame, now = 0
     window.requestAnimationFrame = callback => { frame = callback; return 1 }
-    window.advance = (count = 1) => {
-      while (count--) frame(now += 1000 / 60)
+    window.advance = (count = 1, ms = 1000 / 60) => {
+      while (count--) frame(now += ms)
       if (!document.getElementById("failure").hidden) throw Error(document.getElementById("failure").textContent)
       return Array.from(rendTest.snapshot())
     }
@@ -171,22 +171,92 @@ async function quiet(options) {
   await page.close()
 }
 
+// The on-screen buttons lift the stage in portrait. The accessible controls must move with it.
+async function portrait() {
+  const { page, tree, session } = await open(await web({ ...project, buttons: { primary: "A" } }))
+  await page.setViewportSize({ width: 320, height: 180 })
+  const nodes = await tree()
+  const box = async node => (await session.send("DOM.getBoxModel", { backendNodeId: node.id })).model.border
+  const stage = nodes.find(node => node.role === "Canvas"), go = nodes.find(node => node.name === "Go")
+  const start = (await box(go))[1] - (await box(stage))[1]
+  await page.setViewportSize({ width: 320, height: 600 })
+  const top = (await box(stage))[1]
+  assert.ok(top < (600 - 180) / 2, "the stage should be lifted above the pads")
+  assert.equal((await box(go))[1] - top, start, "the button and stage should move together")
+  await page.close()
+}
+
+// The reader still sees the previous picture. A click must use the latest world.
+async function moving(file) {
+  for (const name of ["Moving", "Leaving", "Lock"]) {
+    const { page, advance, key, get, find, click } = await open(file, 7)
+    await advance()
+    const handle = await get((await find(name)).id)
+    await key("Space")
+    await advance(3)
+    assert.equal((await find("Allons-y")).region, "polite", "announcements must not wait for the controls")
+    assert.ok(await find("Leaving"), "this activation should be ahead of the next update")
+    await click(handle)
+    const world = await advance()
+    if (name === "Moving") assert.deepEqual(world.slice(2, 6), [3, 23, 20, 1])
+    else assert.equal(world[5], 0, name + " should no longer accept a press")
+    assert.equal(await find("Leaving"), undefined)
+    assert.equal((await find("Lock")).disabled, true)
+    await page.close()
+  }
+  const { page, advance, key, find, session } = await open(file, 7)
+  await advance()
+  await key("Space")
+  await advance(3)
+  await key("Tab")
+  await key("Tab")
+  const first = await find("Moving")
+  assert.ok(first.focused)
+  assert.equal(await find("Leaving"), undefined, "focus must refresh the list")
+  const mutations = await page.evaluate(() => {
+    const observer = new MutationObserver(() => {})
+    observer.observe(document.getElementById("reader"), { attributes: true, subtree: true })
+    advance(1, 4 * 1000 / 60)
+    return observer.takeRecords().length
+  })
+  assert.equal(mutations, 1, "four ticks should move the focused control just once")
+  const { model } = await session.send("DOM.getBoxModel", { backendNodeId: first.id })
+  assert.equal(model.border[0], (10 + 7) * 3)
+  await page.close()
+}
+
+// Force style and layout after each picture, including the pictures between updates.
 async function measure(file, seed) {
-  const { page, advance, key, tree } = await open(file, seed)
+  const { page, advance, key, tree, session } = await open(file, seed)
   await key("Space")
   await advance(31)
   assert.equal((await tree()).filter(node => node.role === "button").length, 100)
-  const [ms, changes] = await page.evaluate(() => {
-    const start = performance.now()
-    advance(300)
-    const elapsed = (performance.now() - start) / 300
+  const changes = await page.evaluate(() => {
     const observer = new MutationObserver(() => {})
-    observer.observe(document.getElementById("reader"), { attributes: true, childList: true, subtree: true, characterData: true })
-    advance(1)
-    return [elapsed, observer.takeRecords().length]
+    observer.observe(document.getElementById("reader"), { attributes: true, childList: true, subtree: true })
+    advance(60)
+    return observer.takeRecords().length
   })
-  assert.equal(changes, seed === 10 ? 0 : 300)
-  console.log("100 controls,", changes ? "all names, positions and states changed" : "unchanged", ms.toFixed(3), "ms/tick including game and draw")
+  assert.equal(changes, seed === 10 ? 0 : seed === 14 ? 400 : 1200)
+  const what = seed === 10 ? "still" : seed === 14 ? "moving" : "moving, renamed and disabled"
+  console.log("100 controls,", what, changes, "DOM mutations in one second")
+  for (const rate of [1, 4]) {
+    await session.send("Emulation.setCPUThrottlingRate", { rate })
+    const ms = await page.evaluate(() => {
+      const root = document.getElementById("reader")
+      const samples = []
+      for (let pass = 0; pass < 5; pass++) {
+        const start = performance.now()
+        for (let i = 0; i < 60; i++) {
+          advance()
+          root.lastElementChild.getBoundingClientRect()
+        }
+        samples.push((performance.now() - start) / 60)
+      }
+      return samples.sort((a, b) => a - b)[2]
+    })
+    console.log(rate + "x CPU,", ms.toFixed(3), "ms/picture including game, draw and layout")
+  }
   await page.close()
 }
 
@@ -197,7 +267,9 @@ try {
   const plain = { ...project, reader: undefined }
   const module = new WebAssembly.Module(readFileSync(await wasm(plain)))
   assert.ok(!WebAssembly.Module.exports(module).some(entry => entry.name === "rend_read"))
-  assert.deepEqual(await play(await web(plain), "plain"), tape)
+  const plainPage = await web(plain)
+  assert.doesNotMatch(readFileSync(plainPage, "utf8"), /#reader|rend_read|aria-live|stagePoint/)
+  assert.deepEqual(await play(plainPage, "plain"), tape)
   const world = await machine(project)
   assert.equal(replay(world, world.codec.openTape(tape)).inputs, 1)
   assert.deepEqual(Array.from(world.s), [5, 1, 3, 60, 50, 1, 0])
@@ -208,7 +280,9 @@ try {
     assert.match(await page.locator("#failure").innerText(), message)
     await page.close()
   }
-  for (const seed of [10, 11]) await measure(file, seed)
+  await portrait()
+  await moving(file)
+  for (const seed of [10, 14, 11]) await measure(file, seed)
   console.log("Reader passed in Chromium and the recording replayed headlessly")
 } finally {
   await browser.close()
