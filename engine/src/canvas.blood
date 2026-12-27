@@ -360,7 +360,7 @@ fn Canvas.length(c: Canvas, long: u32) -> i64 { c.edge(long.to_i64()) }
 /// to show.
 @inline
 @overflow(wrap)
-priv fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad) {
+fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad) {
     if w <= 0 || h <= 0 { return }
     let x = from_x
     let y = from_y

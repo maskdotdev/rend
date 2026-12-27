@@ -62,6 +62,16 @@ float curved(float thick) {
     return cover * fill.x * fill.y;
 }
 
+// How much of a pixel a letter covers. Its source holds the distance to the nearest edge as alpha, 0.5 on the edge and
+// 8 texels from 0 to 1. The size on the screen says how much of that is one pixel.
+float letter(float weight, float blur) {
+    vec2 grown = 2.0 * vSize.xy / halves(vQuad.y);
+    float soft = min(max(0.125 / min(grown.x, grown.y), blur), 1.0);
+    // Far outside is always empty and far inside always full, however bold or thin.
+    float edge = clamp(1.0 - weight, 0.5 * soft, 1.0 - 0.5 * soft);
+    return clamp((atlas(vAt.zw, 0.0).a - edge) / soft + 0.5, 0.0, 1.0);
+}
+
 #ifdef REND_MATERIAL
 // In the game's own file. `which` is the number and `data` the word from Canvas.material, and `uv` runs from 0 to 1
 // over the area. Returns a premultiplied color.
@@ -86,6 +96,7 @@ void main() {
         vec2 unit = vAt.xy / vSize.xy;
         float fall = max(1.0 - dot(unit, unit), 0.0);
         oColor = color * (fall * fall * fall);
-    } else oColor = color * curved(kind == 4u ? effect : 1e6);
+    } else if (kind == 6u) oColor = color * letter(effect, extra);
+    else oColor = color * curved(kind == 4u ? effect : 1e6);
     if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;
 }

@@ -13,40 +13,58 @@ const LETTER_LOWER: u32 = 97
 @derive(Copy, Eq)
 pub struct Letters { x: u32, y: u32, w: u32, h: u32, columns: u32, widths: [u32; 59] }
 
-/// Draws one line `size` high from its top left corner and returns the x after it. Lowercase
-/// draws as uppercase. Any other character outside 32 to 90 is skipped.
-pub fn Canvas.text(mut c: Canvas, face: Letters, value: str, x: i32, y: i32, size: i32, color: u32) -> i32 {
-    let pen: i32 = 0
-    for i in 0..value.len() {
-        if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += c.letter(face, slot, x, y, pen, size, color) }
-    }
-    x + pen / face.h.to_i32()
+/// What text can be drawn with: these painted letters, or a `Font`, which is sharp at every size.
+pub trait Face {
+    /// How far `Canvas.text` moves the pen.
+    fn width(face: Self, value: str, size: i32) -> i32
+    /// `Canvas.text` and `Canvas.number` with this face.
+    fn draw(face: Self, mut c: Canvas, value: str, x: i32, y: i32, size: i32, color: u32) -> i32
+    fn draw_number(face: Self, mut c: Canvas, value: u32, x: i32, y: i32, size: i32, color: u32) -> i32
+}
+
+/// Draws one line `size` high from its top left corner and returns the x after it. With `Letters`, lowercase
+/// draws as uppercase and any other character outside 32 to 90 is skipped.
+pub fn Canvas.text<F: Face>(mut c: Canvas, face: F, value: str, x: i32, y: i32, size: i32, color: u32) -> i32 {
+    face.draw(mut c, value, x, y, size, color)
 }
 
 /// `Canvas.text` around a center line.
-pub fn Canvas.centered(mut c: Canvas, face: Letters, value: str, middle: i32, y: i32, size: i32, color: u32) {
+pub fn Canvas.centered<F: Face>(mut c: Canvas, face: F, value: str, middle: i32, y: i32, size: i32, color: u32) {
     let _ = c.text(face, value, middle - face.width(value, size) / 2, y, size, color)
 }
 
 /// Draws a number without allocating, and returns the x after it.
-pub fn Canvas.number(mut c: Canvas, face: Letters, value: u32, x: i32, y: i32, size: i32, color: u32) -> i32 {
-    let place: u32 = 1
-    while value / place >= 10 { place *= 10 }
-    let pen: i32 = 0
-    while place > 0 {
-        pen += c.letter(face, 16 + value / place % 10, x, y, pen, size, color)
-        place /= 10
-    }
-    x + pen / face.h.to_i32()
+pub fn Canvas.number<F: Face>(mut c: Canvas, face: F, value: u32, x: i32, y: i32, size: i32, color: u32) -> i32 {
+    face.draw_number(mut c, value, x, y, size, color)
 }
 
-/// How far `Canvas.text` moves the pen.
-pub fn Letters.width(face: Letters, value: str, size: i32) -> i32 {
-    let pen: i32 = 0
-    for i in 0..value.len() {
-        if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += face.widths[slot.to_u64()].to_i32() * size }
+impl Face for Letters {
+    fn draw(face: Self, mut c: Canvas, value: str, x: i32, y: i32, size: i32, color: u32) -> i32 {
+        let pen: i32 = 0
+        for i in 0..value.len() {
+            if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += c.letter(face, slot, x, y, pen, size, color) }
+        }
+        x + pen / face.h.to_i32()
     }
-    pen / face.h.to_i32()
+
+    fn draw_number(face: Self, mut c: Canvas, value: u32, x: i32, y: i32, size: i32, color: u32) -> i32 {
+        let place: u32 = 1
+        while value / place >= 10 { place *= 10 }
+        let pen: i32 = 0
+        while place > 0 {
+            pen += c.letter(face, 16 + value / place % 10, x, y, pen, size, color)
+            place /= 10
+        }
+        x + pen / face.h.to_i32()
+    }
+
+    fn width(face: Self, value: str, size: i32) -> i32 {
+        let pen: i32 = 0
+        for i in 0..value.len() {
+            if letter_slot(value.byte(i).to_u32()) is .Some(slot) { pen += face.widths[slot.to_u64()].to_i32() * size }
+        }
+        pen / face.h.to_i32()
+    }
 }
 
 /// The pen counts atlas pixels times `size`, so that a line never collects rounding errors.

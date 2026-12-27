@@ -42,6 +42,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `solid`, `ellipse`, `ring`, `glow` | A shape over an area |
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |
 | `backdrop` | The background picture over an area |
+| `text`, `words`, `paragraph` | [Text](#text) |
 | `dusk`, `light` | [Darkness and lights](#light-and-dark) |
 | `material` | An area that the game's [own shader](#a-shader-of-your-own) fills |
 | `look`, `stage` | Where the following calls count from |
@@ -51,6 +52,35 @@ A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in
 Nothing outside a source is ever read, so neighbors in the atlas cannot bleed in. A picture that turns or moves needs a soft edge of its own. Leave one empty texel around it, inside the source. If it is ever drawn smaller than its painting, its source should also start and end at a multiple of 8.
 
 Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the world share it on the screen, whatever the camera does. `put`, `bar` and `line` have soft edges, and two of those side by side let a little of the ground through.
+
+## Text
+
+Letters are sharp at every size and turn, and come from the atlas like any sprite. Put a font into free space there once:
+
+```sh
+npm --prefix tools/art ci
+node tools/art/font.mjs examples/GAME/assets/atlas.png '{"x":0,"y":512,"w":512,"h":512,"namespace":"GAME"}' > examples/GAME/src/face.blood
+```
+
+The atlas grows when the area reaches past it, and everything else in it stays. The Blood file holds the constant `FACE`, which `namespace` makes complete. Without it the command prints the constant alone, to paste. `family` and `weight` choose a font from `tools/art/package.json`, by default Fira Sans at 600. It covers ASCII and À to ÿ. List others in `more`, such as `"“”’…—€"`. `em` is the size of the letters in the atlas. The default of 48 texels suits text of 12 to 200 pixels. All 159 letters take 512 by 503 texels and about 103 kB. For less, 40 takes 512 by 394 and 85 kB, and its corners get rounder in large letters.
+
+```blood
+c.centered(FACE, "Night falls", 480, 200, 64, 0xffffffff)
+let x = c.number(FACE, w.score, 20, 20, 32, 0xffffffff)
+let _ = c.text(FACE, " points", x, 20, 32, 0xffd98aff)
+
+let title = rend.Words { x: 940, y: 20, size: 48, side: .Right, color: 0xffd98aff }
+let _ = c.words(FACE, "Outline", rend.Words { weight: 900, color: 0x401020ff, ..title })
+let _ = c.words(FACE, "Outline", title)
+
+let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.", 300, rend.Words { x: 20, y: 400, size: 20 })
+```
+
+`y` is the top of the line, and its small letters stand on `y + size * 78 / 100` or so. `words` draws one line from its left end, around its middle or up to its right end, with `turn`, `weight` and `soft`. It returns the width. `paragraph` breaks text at spaces and newlines, takes the same settings and returns its height. `FACE.width` and `FACE.height` measure without drawing. A character that the font lacks shows as an empty box. Nothing here allocates. Text takes one quad for each letter that shows, and an outline or a shadow as many again.
+
+`"$value"` writes a number, also as part of a line, and needs no memory of its own up to 23 bytes.
+
+The font needs `"renderer": "quads"`. Older renderers refuse the picture. They have the painted capitals of [letters.blood](../engine/src/letters.blood), which `text`, `centered` and `number` draw as well.
 
 ## Light and dark
 
@@ -171,7 +201,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
-Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring and 5 ellipse, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
 A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words. It must start at a multiple of 16 bytes.
 
@@ -202,6 +232,8 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 **Kind 3, glow.** `color` times `max(1 - (x / hw)² - (y / hh)², 0)³`.
 
 **Kinds 4 and 5, ring and ellipse.** With `u = (x / hw, y / hh)` and `r = |u|`, the depth inside is `d = (1 - r) r / |(x / hw², y / hh²)|`, or the smaller half size when `r` is under 0.001. The cover is the part of a pixel around that depth that lies in the band, `clamp(min(d + 0.5, b) - max(d - 0.5, 0), 0, 1)`. The band `b` of a ring is `effect / 1000` of the smaller half size, and that of an ellipse has no end. Multiply by `min(2 hw, 1) * min(2 hh, 1)`, because what is smaller than a pixel fills only that much of it.
+
+**Kind 6, glyph.** The place in the atlas is that of a sprite without mirror, held half a texel inside the source. `a` is the alpha of level 0 there, read with linear filtering. It holds the distance to the edge of the letter, 0.5 on it, more inside, with 8 texels from 0 to 1. Red, green and blue of the atlas mean nothing. With `n` the smaller of width / source width and height / source height, the edge is `s = min(max(1 / (8 n), extra / 1000), 1)` wide, which is one pixel without `extra`. It lies at `e = 1 - effect / 1000`, held between `s / 2` and `1 - s / 2`, so 500 is the letter as designed. The result is `color * clamp((a - e) / s + 0.5, 0, 1)`. A glyph is hard, so it has no extra half pixel around it, and the outermost texels of its source have alpha 0.
 
 **Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. The CPU reference cannot run it. [tools/shade](../tools/shade) can.
 

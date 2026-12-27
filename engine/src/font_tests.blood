@@ -1,0 +1,198 @@
+namespace rend
+
+// Letters of 20 by 30 texels in a font of 40. Each moves the pen by half the size, a space by a quarter and the box by
+// 0.6. After an A, a V stands a tenth of the size closer.
+priv fn sample_font() -> Font {
+    let marks = ""
+    for code in 32..127 { push_mark(mut marks, code.to_u32(), if code == 32 { 0 } else { 20 }, if code == 32 { 250 } else { 500 }) }
+    push_mark(mut marks, 127, 24, 600)
+    push_mark(mut marks, 0xe9, 20, 500) // é
+    push_mark(mut marks, 0x20ac, 20, 700) // €
+    Font { em: 40, rise: 800, line: 1200, kinds: 2, marks, kerns: "XX\nXN" }
+}
+
+priv fn push_mark(mut marks: str, code: u32, wide: u32, step: u32) {
+    if marks.len() > 0 { marks.push("\n") }
+    push_six(mut marks, code, 3)
+    let index = if code < 128 { code - 32 } else { 96 }
+    let numbers: [u32; 9] = [100 + index, 70, wide, if wide == 0 { 0 } else { 30 }, step, 2048 + step / 2, 2048 - 300, if code == 'A' { 1 } else { 0 }, if code == 'V' { 1 } else { 0 }]
+    for n in numbers { push_six(mut marks, n, 2) }
+}
+
+priv fn push_six(mut marks: str, value: u32, count: u32) {
+    for i in 0..count {
+        let six = (value >> 6 * (count - 1 - i)) & 63
+        let letter: [u8; 1] = [(40 + six + (if six >= 52 { 1 } else { 0 })).to_u8()]
+        marks.push(std.text.from_utf8_slice(letter[..]) ?? "?")
+    }
+}
+
+priv fn stage_of(width: u32, height: u32) -> Canvas {
+    let c = Canvas.open()
+    c.begin(width, height, 0)
+    c
+}
+
+priv fn Canvas.middle(c: Canvas, at: u64) -> (u32, u32) { (c.quads[at].x & 0xffffff, c.quads[at].y & 0xffffff) }
+
+test "a letter is one quad with its place in the atlas" {
+    let c = stage_of(960, 540)
+    assert c.text(sample_font(), "a b", 50, 60, 80, 0xff8800ff) == 50 + 40 + 20 + 40
+    assert c.finish() && c.drawn() == 2
+    // The middle is a quarter of the size right of the pen, and 0.3 above the baseline at 0.8.
+    assert c.middle(0) == (70 * 256, 100 * 256) && c.middle(1) == (130 * 256, 100 * 256)
+    let q = c.quads[1]
+    assert q.size == 40 * 128 | (60 * 128) << 16
+    assert q.from == (100 + 66) | 70 << 16 && q.part == 20 | 30 << 16
+    assert q.color == 0xff8800ff && q.effect == 500 && q.kind == 6
+}
+
+test "a packet cannot hold a glyph" {
+    let c = Canvas.open()
+    let _ = c.text(sample_font(), "a", 0, 0, 40, 0xffffffff)
+    let words: [u32; 12] = [0; 12]
+    assert c.write(mut words) == 0
+}
+
+test "measuring adds steps and kerning" {
+    let face = sample_font()
+    assert face.width("", 40) == 0
+    assert face.width("ab c", 40) == 70
+    assert face.width("AV", 40) == 36 && face.width("VA", 40) == 40
+    // Rounded once for the whole line.
+    assert face.width("aaaaaaaaaa", 13) == 65
+}
+
+test "characters of several bytes are one letter" {
+    let face = sample_font()
+    assert face.width("é", 100) == 50 && face.width("€", 100) == 70
+    let c = stage_of(960, 540)
+    let _ = c.text(face, "é€", 0, 0, 40, 0xffffffff)
+    assert c.drawn() == 2 && c.quads[0].from & 0xffff == 196
+}
+
+test "what the font lacks shows a box" {
+    let face = sample_font()
+    for text in ["漢", "🙂", "\n", "ё"] {
+        let c = stage_of(960, 540)
+        assert c.text(face, text, 0, 0, 100, 0xffffffff) == 60
+        assert c.drawn() == 1 && c.quads[0].from & 0xffff == 195 && c.quads[0].part & 0xffff == 24
+    }
+    assert face.width("\u{a0}", 100) == 25
+}
+
+test "a line can stand around a place or before it" {
+    let face = sample_font()
+    let at = Words { x: 400, y: 0, size: 40 }
+    let c = stage_of(960, 540)
+    assert c.words(face, "abcd", at) == 80
+    let _ = c.words(face, "abcd", Words { side: .Middle, ..at })
+    let _ = c.words(face, "abcd", Words { side: .Right, ..at })
+    c.centered(face, "abcd", 400, 0, 40, 0xffffffff)
+    assert c.middle(0).0 == 410 * 256 && c.middle(4).0 == 370 * 256 && c.middle(8).0 == 330 * 256
+    assert c.middle(12) == c.middle(4)
+}
+
+test "a number needs no text" {
+    let c = stage_of(960, 540)
+    assert c.number(sample_font(), 4000000000, 5, 0, 40, 0xffffffff) == 205
+    assert c.drawn() == 10
+    // 4 is 20 letters after the space.
+    assert c.quads[0].from & 0xffff == 120 && c.quads[9].from & 0xffff == 116
+    assert c.number(sample_font(), 0, 0, 0, 40, 0xffffffff) == 20
+}
+
+test "a line turns around its place and with the camera" {
+    let face = sample_font()
+    let c = stage_of(960, 540)
+    let _ = c.words(face, "ab", Words { x: 200, y: 200, size: 40, turn: 16384 })
+    // Down instead of right, so what was below is left.
+    assert c.middle(0) == (180 * 256, 210 * 256) && c.middle(1) == (180 * 256, 230 * 256)
+    assert c.quads[0].kind == 6 | 16384 << 16
+    // The same line in units of a world, twice as large and turned back by the camera.
+    c.look(Camera { x: 1000, y: 1000, unit: 16, zoom: 512, turn: 49152 })
+    let _ = c.words(face, "ab", Words { x: 1000, y: 1000, size: 40 * 16, turn: 16384 })
+    assert c.quads[2].kind == 6 && c.quads[2].size == 40 * 128 | (60 * 128) << 16
+    assert c.middle(2) == (500 * 256, 310 * 256) && c.middle(3) == (540 * 256, 310 * 256)
+}
+
+test "letters between two pixels keep their distance" {
+    let c = stage_of(960, 540)
+    let _ = c.text(sample_font(), "aa", 0, 0, 13, 0xffffffff)
+    assert c.middle(1).0 - c.middle(0).0 == 1664 // 6.5 pixels
+}
+
+test "bad settings refuse the picture and a hidden line takes no room" {
+    let face = sample_font()
+    let at = Words { x: 0, y: 0, size: 40 }
+    let c = stage_of(960, 540)
+    assert c.words(face, "ab", Words { color: 0xffffff00, ..at }) == 40
+    assert c.words(face, "ab", Words { size: 0, ..at }) == 0
+    let _ = c.words(face, "ab", Words { x: 2000, ..at })
+    assert c.drawn() == 0 && c.refused == 0
+    let _ = c.words(face, "ab", Words { weight: 1001, ..at })
+    assert c.refused != 0
+    c.begin(960, 540, 0)
+    let _ = c.words(face, "ab", Words { soft: 1001, ..at })
+    assert c.refused != 0
+}
+
+/// The lines of a paragraph with a stroke between them.
+priv fn lines(value: str, width: i32) -> str {
+    let face = sample_font()
+    let out = ""
+    let from: u64 = 0
+    let count: i32 = 0
+    while from < value.len() {
+        let found = face.fit(value, from, width, 40)
+        if from > 0 { out.push("|") }
+        out.push(value[from..found.to])
+        assert found.next > from && found.to <= found.next
+        from = found.next
+        count += 1
+    }
+    assert face.height(value, width, 40) == count * 48
+    out
+}
+
+test "text breaks between words" {
+    // A letter is 20 wide and a space 10.
+    assert lines("aa bb cc", 200) == "aa bb cc"
+    assert lines("aa bb cc", 90) == "aa bb|cc"
+    assert lines("aa bb cc", 89) == "aa|bb|cc"
+    assert lines("aa   bb", 90) == "aa|bb"
+    assert lines("aa ", 40) == "aa"
+    assert lines("", 40) == ""
+}
+
+test "newlines end a line and long words are cut" {
+    assert lines("a\nb\n\nc", 200) == "a|b||c"
+    assert lines("a \nb", 200) == "a|b"
+    assert lines("abcde f", 40) == "ab|cd|e|f"
+    assert lines("ééé", 40) == "éé|é"
+    // One letter is always taken, so this ends.
+    assert lines("abc", 1) == "a|b|c"
+    assert lines("  abcd", 60) == "  ab|cd"
+}
+
+test "a paragraph draws what fits and tells its height" {
+    let c = stage_of(960, 540)
+    assert c.paragraph(sample_font(), "aa bb cc", 90, Words { x: 100, y: 0, size: 40, side: .Middle }) == 96
+    assert c.drawn() == 6
+    // "aa bb" is 90 wide and "cc" 40, both around 100. The second line is 1.2 sizes lower.
+    assert c.middle(0) == (65 * 256, 20 * 256) && c.middle(4) == (90 * 256, 68 * 256)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn draw_page(mut c: Canvas, face: Font, value: str) {
+    let at = Words { x: 0, y: 0, size: 20 }
+    let _ = c.paragraph(face, value, 200, at)
+    let _ = c.number(face, 4294967295, 0, 0, 20, 0xffffffff)
+    let _ = c.words(face, value, Words { side: .Right, ..at })
+}
+
+test "text allocates nothing" {
+    let c = stage_of(960, 540)
+    draw_page(mut c, sample_font(), "A line that is longer than any short text and breaks into several, with é and € in it.")
+    assert c.finish()
+}
