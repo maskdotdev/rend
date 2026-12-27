@@ -113,9 +113,11 @@ export async function lastLight(context, game, dir, errors, rematchFile) {
   const shot = name => page.screenshot({ path: join(dir, name + ".png") })
   const save = async name => {
     const path = join(dir, name + ".rfr")
-    const download = page.waitForEvent("download", { timeout: 10000 })
-    await page.keyboard.press("KeyV")
-    await (await download).saveAs(path)
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 10000 }),
+      page.keyboard.press("KeyV"),
+    ])
+    await download.saveAs(path)
     return readFileSync(path)
   }
   const loss = fixture("46-loss")
@@ -170,6 +172,8 @@ export async function lastLight(context, game, dir, errors, rematchFile) {
   await ready(page, test(game))
   await press("Enter")
   assert.equal((await step(1050))[0], 4)
+  // The manual clock just queued a whole fight. Present the loss before timing the save key.
+  await shot("fresh-fall")
   const fresh = await save("fresh")
   const recent = play(await machine(), { replay: openTape(fresh) })
   assert.equal(recent.room, 1)
