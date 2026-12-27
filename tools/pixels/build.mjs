@@ -220,12 +220,7 @@ const escape = text => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt()};`)
 /** One pass, so an inserted value can never be read as another token. */
 function fill(file, values) {
   const used = new Set()
-  // Even dead code changes the names Bun picks. Omit whole sections before it counts letters.
-  const source = read(file).toString().replace(/@READER@([^]*?)@END@/g, (_, body) => {
-    used.add("READER")
-    return values.READER ? body : ""
-  })
-  const text = source.replace(/@([A-Z]+)@/g, (token, name) => {
+  const text = read(file).toString().replace(/@([A-Z]+)@/g, (token, name) => {
     if (!Object.hasOwn(values, name)) throw Error(`${file} has an unknown ${token}`)
     used.add(name)
     return values[name]
@@ -271,6 +266,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table]].filter(([asked]) => asked)
+  const stage = reader ? ", #reader" : ""
   const styles = [...(overlay ? [cover + ".css"] : []), ...(reader ? ["platform/web/reader.css"] : [])]
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   const key = () => digest([host, page, ...new Set(parts), "tools/pixels/tape.mjs", "tools/pixels/host.mjs", "platform/web/pixel-tape.mjs", ...helpers, "tools/pixels/build.mjs", "tools/lib/embed.mjs", module, ...(art ? [art] : [])],
@@ -284,7 +280,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      READER: !!reader, TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
+      READER: String(!!reader), TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -294,8 +290,11 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
       HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
-      STAGE: reader ? ", #reader" : "",
-      STYLE: styles.map(file => "\n  " + read(file).toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()).join(""),
+      STAGE: stage,
+      STYLE: styles.map(file => {
+        const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
+        return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
+      }).join(""),
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))
   })

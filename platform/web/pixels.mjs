@@ -52,7 +52,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ..
 // Memory
 
 let context, game, presenter, overlay, ear, witness, stopwatch;
-@READER@let reader, readerAt, deferred;@END@
+let reader, readerAt, deferred;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -179,7 +179,7 @@ let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until relea
 // Forgets presses made for another screen, so that a menu click never becomes an action.
 function release(leaving = false) {
   contacts.clear();
-  @READER@deferred = null;@END@
+  if (@READER@) deferred = null;
   if (@OVERLAY@) { overlay.release(); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
@@ -293,7 +293,7 @@ function mouse(event) {
 const isTouch = (event) => project.touch && (event.pointerType === "touch" || (@TYPED@ && !POINT));
 
 function touch(event) {
-  const point = @READER@event.stagePoint || @END@locate(event), { x, y } = point;
+  const point = @READER@ && event.stagePoint || locate(event), { x, y } = point;
   if (event.type === "pointermove") {
     const contact = contacts.get(event.pointerId);
     if (!contact?.stick) return;
@@ -312,12 +312,11 @@ function touch(event) {
     if (!action) return click(point);
     const keys = stick ? 0 : action;
     pace[TAPS] |= keys;
-    @READER@if (event.stagePoint) return;@END@
+    if (@READER@ && event.stagePoint) return;
     contacts.set(event.pointerId, { x, y, stick, keys });
   }
 }
 
-@READER@
 // A complete tap, released before the next tick. It goes through the ordinary route and pacing.
 function activate(stagePoint) {
   if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
@@ -331,7 +330,7 @@ function activate(stagePoint) {
   const again = pace[TAPS] & ~before & out[HELD] & ~POINT;
   if (again) deferred = { stagePoint, again };
 }
-@END@
+
 // Clock
 
 let raf = 0, last = -1;
@@ -350,11 +349,10 @@ function restart(profile) {
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
   accept();
-  @READER@
-  reader.reset(readerAt, buffer);
-  if (watch || demo) document.getElementById("note").removeAttribute("role");
-  reader.read(game, runAt, out[ROUTE], !watch && !demo, false);
-  @END@
+  if (@READER@) {
+    reader.reset(readerAt, buffer);
+    reader.read(game, runAt, out[ROUTE], !watch && !demo, false);
+  }
   if (@PREVIEW@) opened = { seed, profile, version };
   played = 0;
   exhausted = false;
@@ -416,13 +414,13 @@ function step(delay, input) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
     ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
   }
-  @READER@
-  if (flags & RECORD && reader.read(game, runAt, out[ROUTE], !watch && !demo && !input)) dirty = true;
-  if (deferred) {
-    if (!reader.available(deferred.stagePoint)) pace[TAPS] &= ~deferred.again;
-    deferred = null;
+  if (@READER@) {
+    if (flags & RECORD && reader.read(game, runAt, out[ROUTE], !watch && !demo && !input)) dirty = true;
+    if (deferred) {
+      if (!reader.available(deferred.stagePoint)) pace[TAPS] &= ~deferred.again;
+      deferred = null;
+    }
   }
-  @END@
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
     takeOver();
@@ -551,20 +549,20 @@ function install({ game: next, at, size }) {
   const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
-  @READER@
-  const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
-  if (!page) throw Error("Could not allocate the screen reader list.");
-  readerAt = page;
-  @END@
+  if (@READER@) {
+    const page = next.blood_alloc(reader.size * 4, 16) >>> 0;
+    if (!page) throw Error("Could not allocate the screen reader list.");
+    readerAt = page;
+  }
   game = next;
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords] =
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
-  @READER@
-  reader.reset(readerAt, buffer);
-  guard(() => reader.read(game, runAt, out[ROUTE], false))();
-  @END@
+  if (@READER@) {
+    reader.reset(readerAt, buffer);
+    guard(() => reader.read(game, runAt, out[ROUTE], false))();
+  }
   mixed = capture;
   exhausted = dirty = true;
   last = -1; // loading does not count as play
@@ -623,7 +621,7 @@ function attach() {
     if (@PLAYTEST@ && held) return;
     const { code, repeat } = event, key = bindings[code], idle = demo || watch;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    @READER@if (reader.key(event)) return;@END@
+    if (@READER@ && reader.key(event)) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
     if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
@@ -691,10 +689,10 @@ async function start() {
   [runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt] =
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
-  @READER@
-  reader = createReader(project, canvas, guard(activate));
-  readerAt = allocate(reader.size);
-  @END@
+  if (@READER@) {
+    reader = createReader(project, canvas, guard(activate));
+    readerAt = allocate(reader.size);
+  }
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
   else artAt = allocate(1);
   look();

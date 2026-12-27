@@ -13,7 +13,7 @@
   border-radius: 50%; background: #050912a6; color: inherit; font: 600 15px system-ui; -webkit-tap-highlight-color: transparent }
 #pads button:active { background: #ffedcc4d }
 @media (orientation: portrait) {
-  #app:has(#pads:not([hidden])) canvas, #app:has(#pads:not([hidden])) #note:not(.small) { align-self: center; translate: 0 -12dvh }
+  #app:has(#pads:not([hidden])) :is(canvas@STAGE@, #note:not(.small)) { align-self: center; translate: 0 -12dvh }
   #pads { bottom: 9dvh }
   #pads button { width: 21vw; height: 21vw; max-width: 104px; max-height: 104px }
 }

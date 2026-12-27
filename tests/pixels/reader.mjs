@@ -155,7 +155,12 @@ async function quiet(options) {
   if (options.preview) {
     await page.waitForFunction(() => window.host, null, { polling: 30 })
     await page.evaluate(() => host.control({ op: "step", count: 1, input: [4, 0, 0] }))
-  } else await advance(3)
+  } else {
+    await advance()
+    if (options.tape) assert.ok((await tree()).some(n => n.name.startsWith("Replay.") && n.region === "polite"))
+    await advance(2)
+    if (options.tape) assert.ok((await tree()).some(n => n.name.startsWith("Paused") && n.region === "polite"))
+  }
   assert.ok((await page.evaluate(() => rendTest.snapshot()[1])) > 0)
   assert.ok(!(await tree()).some(n => n.name === "Allons-y" || n.name === "Careful"))
   if (options.demo) {
