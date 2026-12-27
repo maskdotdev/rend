@@ -282,19 +282,20 @@ export async function picturePaths(project) {
   const folder = out(project), { pictureBytes } = await load("tools/pixels/packet-art.mjs")
   mkdirSync(join(folder, "pictures"), { recursive: true })
   return project.pictures.files.map(file => {
-    if (realpathSync(here(file)) !== here(file)) throw Error(`Supply a picture at ${file} without links.`)
-    const hash = digest(["tools/pixels/packet-art.mjs", "tools/lib/png.mjs", file])
-    const path = "pictures/" + hash + ".bin"
-    if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), pictureBytes(file))
+    const bytes = pictureBytes(file)
+    const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 24)
+    const path = "pictures/" + hash + (file.endsWith(".webp") ? ".webp" : ".png")
+    if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), bytes)
     return path
   })
 }
 
 export function servePicture(project, path, res) {
-  if (!project?.pictures || !/^pictures\/[a-f0-9]{24}\.bin$/.test(path)) return false
+  if (!project?.pictures || !/^pictures\/[a-f0-9]{24}\.(png|webp)$/.test(path)) return false
   const file = join(out(project), path)
   if (!existsSync(file) || !lstatSync(file).isFile()) return false
-  res.writeHead(200, { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
+  const type = path.endsWith(".webp") ? "image/webp" : "image/png"
+  res.writeHead(200, { "Content-Type": type, "Cache-Control": "public, max-age=31536000, immutable" }).end(read(file))
   return true
 }
 
@@ -340,11 +341,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
     const settings = { ...client(project), vibration, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
-    if (presentation?.quads) {
-      const { drawErrors } = await load("tools/pixels/machine.mjs")
-      const { 6: empty, ...fixed } = drawErrors
-      settings.drawErrors = pictures ? drawErrors : fixed
-    }
+    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     let inline = ""
     if (pictures) {
       const { files, ...options } = pictures

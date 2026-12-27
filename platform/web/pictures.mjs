@@ -1,22 +1,36 @@
-// This function runs in a worker. Keep decompression and the three
-// reductions off the player thread. Transfer the results, without copying them through a message.
-function decodePictures() {
+// Decode one file at a time, then transfer all four levels without copying their bytes.
+function decodePictures(options) {
   const files = []
-  self.onmessage = async ({ data: { place, ticket, file, bytes } }) => {
+  let onPage = false
+  self.onmessage = async ({ data: { place, ticket, file, bytes, bitmap } }) => {
     if (place === undefined) { files[file] = bytes; return }
     try {
-      if (!bytes) {
-        const text = atob(files[file]), raw = new Uint8Array(text.length)
-        for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
-        bytes = raw.buffer
+      if (bitmap) onPage = true
+      else {
+        if (!bytes) {
+          const text = atob(files[file]), raw = new Uint8Array(text.length)
+          for (let i = 0; i < raw.length; i++) raw[i] = text.charCodeAt(i)
+          bytes = raw.buffer
+        }
+        const type = new Uint8Array(bytes)[0] === 82 ? "image/webp" : "image/png"
+        const blob = new Blob([bytes], { type })
+        // Some WebKit workers cannot open a blob from a local page. Remember a successful
+        // fallback, so a damaged file alone never moves later work onto the player thread.
+        if (!onPage) {
+          try { bitmap = await createImageBitmap(blob, options) } catch {}
+        }
+        if (!bitmap) { self.postMessage({ place, ticket, blob }); return }
       }
-      const stream = new Response(bytes).body.pipeThrough(new DecompressionStream("deflate"))
-      const raw = await new Response(stream).arrayBuffer(), header = new DataView(raw)
-      const width = header.getUint32(0, true), height = header.getUint32(4, true)
-      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096 || raw.byteLength !== 8 + 4 * width * height) {
-        throw Error("Damaged picture. Rebuild it from the PNG.")
+      const { width, height } = bitmap
+      if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
+        throw Error("Make both sides of the picture multiples of 8 up to 4096.")
       }
-      const pixels = new Uint8Array(raw, 8)
+      const canvas = new OffscreenCanvas(width, height)
+      const context = canvas.getContext("2d", { willReadFrequently: true })
+      context.drawImage(bitmap, 0, 0)
+      bitmap.close()
+      const pixels = new Uint8Array(context.getImageData(0, 0, width, height).data.buffer)
+      canvas.width = 0
       // Premultiply before taking the mean of four neighbors.
       for (let i = 0; i < pixels.length; i += 4) {
         const alpha = pixels[i + 3]
@@ -36,7 +50,10 @@ function decodePictures() {
         levels.push(to)
       }
       self.postMessage({ place, ticket, width, height, levels }, levels.map(level => level.buffer))
-    } catch (error) { self.postMessage({ place, ticket, error: String(error) }) }
+    } catch (error) {
+      bitmap?.close()
+      self.postMessage({ place, ticket, error: String(error) })
+    }
   }
 }
 
@@ -49,7 +66,9 @@ export function createPictures(project, listen, redraw) {
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
   let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
-  const url = URL.createObjectURL(new Blob(["(", decodePictures.toString(), ")()"], { type: "text/javascript" }))
+  const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
+  const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + ")"
+  const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   const worker = new Worker(url)
   // WebKit can still be reading the script when the constructor returns.
   worker.addEventListener("message", () => URL.revokeObjectURL(url), { once: true })
@@ -61,9 +80,19 @@ export function createPictures(project, listen, redraw) {
       tag.remove()
     }
   }
-  worker.onmessage = ({ data }) => {
+  worker.onmessage = async ({ data }) => {
+    const { place, ticket, blob } = data, slot = slots[place]
+    if (blob && slot.ticket === ticket) {
+      try {
+        const bitmap = await createImageBitmap(blob, options)
+        if (slot.ticket === ticket) {
+          worker.postMessage({ place, ticket, bitmap }, [bitmap])
+          return
+        }
+        bitmap.close()
+      } catch (error) { data.error = String(error) }
+    }
     decoding = false
-    const slot = slots[data.place]
     if (slot.ticket === data.ticket) {
       if (data.error) failed(slot, data.error)
       else if (Math.max(data.width, data.height) > largest) failed(slot, "Reduce each side to " + largest + " pixels.")

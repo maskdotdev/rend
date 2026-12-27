@@ -206,8 +206,8 @@ export function gameProject(project, config, folder) {
     const atlas = project.presentation?.atlas, first = Array.isArray(atlas) ? atlas.length : 1
     whole(places, "pictures.places", 1, 13)
     if (places + first > 14) fail("needs at most 14 atlas pages and picture places together")
-    if (!Array.isArray(files) || !files.length || files.length > 0x3fffffff || !files.every(file => isFile(file, "png"))) {
-      fail("needs pictures.files to list PNG files numbered from 1")
+    if (!Array.isArray(files) || !files.length || files.length > 0x3fffffff || !files.every(file => isFile(file, "png", "webp"))) {
+      fail("needs pictures.files to list PNG or WebP files numbered from 1")
     }
     game.pictures = { places, first, kind: 4, files: files.map(file => source(relative(root, folder), file)) }
     game.history += places

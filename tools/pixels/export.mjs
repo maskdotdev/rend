@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
+import { checkPictureFile } from "./packet-art.mjs"
 import { pictureMessage, usedWords } from "./machine.mjs"
 import { packageKey } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
@@ -93,9 +94,9 @@ function inspectPage(project, version, data) {
   if (project.pictures) {
     let count = 0
     shell = shell.replace(/<script type="application\/octet-stream" id="picture(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
-      const bytes = inflateSync(Buffer.from(data, "base64"), { maxOutputLength: (64 << 20) + 8 })
-      need(Number(id) === ++count && bytes.length === 8 + 4 * bytes.readUInt32LE(0) * bytes.readUInt32LE(4),
-        "the page has a missing or invalid picture")
+      const file = project.pictures.files[count++]
+      need(file && Number(id) === count, "the page has a missing or invalid picture")
+      checkPictureFile(file, Buffer.from(data, "base64"))
       return ""
     })
     need(count === project.pictures.files.length, "the page is missing pictures")

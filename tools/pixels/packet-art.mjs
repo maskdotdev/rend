@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from "node:fs"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { deflateSync, inflateSync } from "node:zlib"
-import { decodePng, encodePng } from "../lib/png.mjs"
+import { encodePng } from "../lib/png.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { source } from "./presentation.mjs"
 
@@ -92,18 +92,44 @@ function texture(file, background) {
   return bytes
 }
 
+// The web player takes the original file. Check the header here and again in an offline download.
+export function checkPictureFile(file, bytes) {
+  const bad = () => { throw Error(`Supply a valid still PNG or WebP at ${file}.`) }
+  if (bytes.length > 12 << 20) throw Error(`Reduce ${file} to at most 12 MiB`)
+  if (bytes.length < 25) bad()
+  let width, height
+  if (file.endsWith(".png")) {
+    if (bytes.toString("hex", 0, 16) !== "89504e470d0a1a0a0000000d49484452" ||
+        bytes.toString("hex", bytes.length - 12) !== "0000000049454e44ae426082") bad()
+    width = bytes.readUInt32BE(16)
+    height = bytes.readUInt32BE(20)
+  } else {
+    if (bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.readUInt32LE(4) + 8 !== bytes.length ||
+        bytes.toString("ascii", 8, 12) !== "WEBP" || bytes.readUInt32LE(16) > bytes.length - 20) bad()
+    const type = bytes.toString("ascii", 12, 16)
+    if (type === "VP8 " && bytes.length >= 30 && bytes.readUIntBE(23, 3) === 0x9d012a) {
+      width = bytes.readUInt16LE(26) & 16383
+      height = bytes.readUInt16LE(28) & 16383
+    } else if (type === "VP8L" && bytes[20] === 0x2f) {
+      const bits = bytes.readUInt32LE(21)
+      width = 1 + (bits & 16383)
+      height = 1 + (bits >>> 14 & 16383)
+    } else if (type === "VP8X" && bytes.length > 30 && !(bytes[20] & 2)) {
+      width = 1 + bytes.readUIntLE(24, 3)
+      height = 1 + bytes.readUIntLE(27, 3)
+    } else bad()
+  }
+  if (!width || !height || width % 8 || height % 8 || Math.max(width, height) > 4096) {
+    throw Error(`Make both sides of ${file} multiples of 8 up to 4096.`)
+  }
+}
+
 export function pictureBytes(file) {
   const path = join(root, file)
   if (realpathSync(path) !== path) throw Error(`Supply a picture at ${file} without links.`)
-  const bytes = texture(file, false)
-  if (bytes.readUInt32BE(16) % 8 || bytes.readUInt32BE(20) % 8) throw Error(`Both sides of ${file} need a multiple of 8`)
-  if (bytes.length > 12 << 20) throw Error(`Reduce ${file} to at most 12 MiB`)
-  // A worker in WebKit cannot open a bitmap from a blob on a local page. Give every
-  // worker the same lossless stream instead, including the dimensions in its checksum.
-  const { width, height, data } = decodePng(bytes, file), header = Buffer.alloc(8)
-  header.writeUInt32LE(width)
-  header.writeUInt32LE(height, 4)
-  return deflateSync(Buffer.concat([header, data]))
+  const bytes = read(file)
+  checkPictureFile(file, bytes)
+  return bytes
 }
 
 // One PNG as before, or a count and one byte length per PNG, all little-endian, then the PNGs.
