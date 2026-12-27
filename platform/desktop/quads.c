@@ -1,0 +1,294 @@
+// Draws the list of rend.Canvas with OpenGL 3.3 or OpenGL ES 3, at the size of the screen. platform/web/quads.mjs does
+// the same with WebGL 2, so change both. docs/drawing.md has the rules for every pixel.
+#include "quads.h"
+#include <stdio.h>
+#include <stdlib.h>
+#if defined(REND_MOBILE) && defined(__APPLE__)
+#define GLES_SILENCE_DEPRECATION
+#include <OpenGLES/ES3/gl.h>
+#elif defined(REND_MOBILE)
+#include <GLES3/gl3.h>
+#elif defined(__APPLE__)
+#include <OpenGL/gl3.h>
+#elif defined(_WIN32)
+#define GL_FUNCTIONS(X) \
+    X(ActiveTextureProc, glActiveTexture) \
+    X(PFNGLATTACHSHADERPROC, glAttachShader) \
+    X(PFNGLBINDATTRIBLOCATIONPROC, glBindAttribLocation) \
+    X(PFNGLBINDBUFFERPROC, glBindBuffer) \
+    X(PFNGLBINDFRAMEBUFFERPROC, glBindFramebuffer) \
+    X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) \
+    X(PFNGLBLENDCOLORPROC, glBlendColor) \
+    X(PFNGLBUFFERDATAPROC, glBufferData) \
+    X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) \
+    X(PFNGLCOMPILESHADERPROC, glCompileShader) \
+    X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
+    X(PFNGLCREATESHADERPROC, glCreateShader) \
+    X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) \
+    X(PFNGLDELETEFRAMEBUFFERSPROC, glDeleteFramebuffers) \
+    X(PFNGLDELETEPROGRAMPROC, glDeleteProgram) \
+    X(PFNGLDELETESHADERPROC, glDeleteShader) \
+    X(PFNGLDELETEVERTEXARRAYSPROC, glDeleteVertexArrays) \
+    X(PFNGLDRAWARRAYSINSTANCEDPROC, glDrawArraysInstanced) \
+    X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray) \
+    X(PFNGLFRAMEBUFFERTEXTURE2DPROC, glFramebufferTexture2D) \
+    X(PFNGLGENBUFFERSPROC, glGenBuffers) \
+    X(PFNGLGENERATEMIPMAPPROC, glGenerateMipmap) \
+    X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) \
+    X(PFNGLGENVERTEXARRAYSPROC, glGenVertexArrays) \
+    X(PFNGLGETPROGRAMINFOLOGPROC, glGetProgramInfoLog) \
+    X(PFNGLGETPROGRAMIVPROC, glGetProgramiv) \
+    X(PFNGLGETSHADERINFOLOGPROC, glGetShaderInfoLog) \
+    X(PFNGLGETSHADERIVPROC, glGetShaderiv) \
+    X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
+    X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
+    X(PFNGLSHADERSOURCEPROC, glShaderSource) \
+    X(PFNGLUNIFORM1FPROC, glUniform1f) \
+    X(PFNGLUNIFORM1IPROC, glUniform1i) \
+    X(PFNGLUNIFORM2FPROC, glUniform2f) \
+    X(PFNGLUSEPROGRAMPROC, glUseProgram) \
+    X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor) \
+    X(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer)
+#include "../windows/gl.h"
+#else
+#define GL_GLEXT_PROTOTYPES
+#include <SDL3/SDL_opengl.h>
+#endif
+
+#ifdef REND_MOBILE
+#define HEAD "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n"
+#else
+#define HEAD "#version 330 core\n"
+#endif
+
+enum { SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT }; // Words of the header.
+enum {
+    FIRST = 40, WORDS = 8, BYTES = WORDS * 4,
+    FRAMES = 3, // The card may still read the list of an earlier picture, so every picture in a row has its own.
+    LEVELS = 3, // Smaller copies of the atlas.
+    COARSE = 4, // The light has a pixel for this many of the screen, along each side.
+    FOOTER = 11, MODE = 3 // The end of the artwork.
+};
+enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS };
+
+typedef struct { const void *bytes; uint32_t size; } Part;
+
+struct Quads {
+    GLuint program, cover, atlas, back, light, target;
+    GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
+    int across, down; // The size of the light.
+    struct { GLuint array, buffer; uint64_t room; } lists[FRAMES];
+    unsigned turn;
+};
+
+static bool fail(char *error, const char *why, const char *more) {
+    snprintf(error, REND_ERROR, "%s%s", why, more);
+    return false;
+}
+
+static GLuint link_program(Part vertex, Part fragment, char *error) {
+    const Part sources[] = {vertex, fragment};
+    char log[REND_ERROR - 64] = "";
+    GLuint program = glCreateProgram();
+    GLint fine = GL_FALSE;
+    for (int i = 0; i < 2; i++) {
+        GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+        glShaderSource(shader, 2, (const GLchar *[]){HEAD, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
+        glCompileShader(shader);
+        glGetShaderiv(shader, GL_COMPILE_STATUS, &fine);
+        if (!fine && !log[0]) glGetShaderInfoLog(shader, sizeof log, NULL, log);
+        glAttachShader(program, shader);
+        glDeleteShader(shader); // It goes along with the program.
+    }
+    glBindAttribLocation(program, 0, "aPlace");
+    glBindAttribLocation(program, 1, "aStyle");
+    glLinkProgram(program);
+    glGetProgramiv(program, GL_LINK_STATUS, &fine);
+    if (fine) return program;
+    if (!log[0]) glGetProgramInfoLog(program, sizeof log, NULL, log);
+    glDeleteProgram(program);
+    fail(error, "A shader does not compile. ", log);
+    return 0;
+}
+
+static GLuint new_texture(GLenum unit, GLint smaller) {
+    GLuint made;
+    glGenTextures(1, &made);
+    glActiveTexture(unit);
+    glBindTexture(GL_TEXTURE_2D, made);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, smaller);
+    return made;
+}
+
+static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
+    SDL_Surface *decoded = SDL_LoadPNG_IO(SDL_IOFromConstMem(png.bytes, png.size), true);
+    SDL_Surface *image = decoded ? SDL_ConvertSurface(decoded, SDL_PIXELFORMAT_RGBA32) : NULL;
+    SDL_DestroySurface(decoded);
+    GLuint made = 0;
+    if (image) {
+        // Rounded as a browser does. SDL_PremultiplySurfaceAlpha rounds down, which darkens a crowd of soft edges.
+        uint8_t *bytes = image->pixels;
+        for (int i = 0; i < image->pitch * image->h; i++)
+            if (i % 4 != 3) bytes[i] = (uint8_t)((bytes[i] * bytes[i | 3] + 127) / 255);
+        made = new_texture(unit, levels ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, image->pitch / 4);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, image->w, image->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, image->pixels);
+        if (levels) glGenerateMipmap(GL_TEXTURE_2D);
+    } else fail(error, "A picture does not decode. ", SDL_GetError());
+    SDL_DestroySurface(image);
+    return made;
+}
+
+static bool split(const uint32_t *art, uint32_t words, Part parts[PARTS]) {
+    if (words < FOOTER) return false;
+    const uint32_t *info = art + words - FOOTER;
+    uint64_t at = info[1];
+    if (info[0] != 0x31415052 || info[2] != MODE) return false;
+    for (int i = 0; i < PARTS; at += parts[i++].size) parts[i] = (Part){(const uint8_t *)art + at, info[3 + i]};
+    return at <= (uint64_t)(words - FOOTER) * 4;
+}
+
+static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) {
+    // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
+    static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
+        "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
+    static const char lay[] = "uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; "
+        "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
+    Part parts[PARTS];
+    if (!split(art, words, parts)) return fail(error, "Invalid artwork for quads", "");
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
+    if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
+        !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
+        !(q->atlas = load_picture(GL_TEXTURE0, parts[ATLAS], LEVELS, error)) ||
+        !(q->back = load_picture(GL_TEXTURE1, parts[BACK], 0, error))) return false;
+    q->stage = glGetUniformLocation(q->program, "uStage");
+    q->screen = glGetUniformLocation(q->program, "uScreen");
+    q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
+    glUseProgram(q->program);
+    glUniform1i(glGetUniformLocation(q->program, "uAtlas"), 0);
+    glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
+    glUseProgram(q->cover);
+    glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
+    for (int i = 0; i < FRAMES; i++) {
+        glGenVertexArrays(1, &q->lists[i].array);
+        glGenBuffers(1, &q->lists[i].buffer);
+        glBindVertexArray(q->lists[i].array);
+        for (GLuint at = 0; at < 2; at++) {
+            glEnableVertexAttribArray(at);
+            glVertexAttribDivisor(at, 1);
+        }
+    }
+    glDisable(GL_DITHER);
+    glEnable(GL_BLEND);
+    return glGetError() == GL_NO_ERROR || fail(error, "The graphics card refused the artwork", "");
+}
+
+Quads *quads_open(const uint32_t *art, uint32_t words, char *error) {
+#if defined(_WIN32) && !defined(REND_MOBILE)
+    const char *missing = load_gl();
+    if (missing) {
+        fail(error, "The OpenGL driver has no ", missing);
+        return NULL;
+    }
+#endif
+    Quads *q = calloc(1, sizeof *q);
+    if (!q) fail(error, "Out of memory for the renderer", "");
+    else if (!prepare(q, art, words, error)) {
+        quads_close(q);
+        q = NULL;
+    }
+    return q;
+}
+
+static void draw_quads(uint32_t from, uint32_t count) {
+    if (!count) return;
+    const uintptr_t at = (uintptr_t)from * BYTES;
+    glVertexAttribIPointer(0, 4, GL_UNSIGNED_INT, BYTES, (const void *)at);
+    glVertexAttribIPointer(1, 4, GL_UNSIGNED_INT, BYTES, (const void *)(at + BYTES / 2));
+    glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)count);
+}
+
+// 0x80 leaves a color alone, which is half of what the light can hold.
+static float half_light(uint32_t channel) { return channel <= 128 ? channel / 256.0f : 0.5f + (channel - 128) / 254.0f; }
+
+// The dark is drawn first, into a small picture of its own.
+static void shine(Quads *q, uint32_t from, uint32_t count, uint32_t dusk, StageRect view) {
+    // A picture that is no whole number of these pixels stretches them a little.
+    const int across = (view.w + COARSE - 1) / COARSE, down = (view.h + COARSE - 1) / COARSE;
+    if (q->across != across || q->down != down) {
+        glDeleteTextures(1, &q->light);
+        if (!q->target) glGenFramebuffers(1, &q->target);
+        q->light = new_texture(GL_TEXTURE2, GL_LINEAR);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB10_A2, across, down, 0, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, NULL);
+        glBindFramebuffer(GL_FRAMEBUFFER, q->target);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, q->light, 0);
+        q->across = across;
+        q->down = down;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, q->target);
+    glViewport(0, 0, across, down);
+    glClearColor(half_light(dusk >> 24), half_light(dusk >> 16 & 255), half_light(dusk >> 8 & 255), 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUniform2f(q->screen, (float)across, (float)down);
+    glBlendColor(0.5f, 0.5f, 0.5f, 0.5f);
+    glBlendFunc(GL_CONSTANT_COLOR, GL_ONE);
+    draw_quads(from, count);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)q->shown);
+}
+
+bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int height, char *error) {
+    const uint32_t count = list[COUNT], lights = list[LIGHTS], w = list[WIDTH], h = list[HEIGHT];
+    const uint64_t all = (uint64_t)count + lights;
+    if (list[0] != SCHEMA || FIRST + all * WORDS > words || !w || !h || w > STAGE_MAX || h > STAGE_MAX)
+        return fail(error, "The game drew no valid picture", "");
+    const StageRect view = stage_viewport((StagePoint){(int)w, (int)h}, width, height);
+    q->turn = (q->turn + 1) % FRAMES;
+    glBindVertexArray(q->lists[q->turn].array);
+    glBindBuffer(GL_ARRAY_BUFFER, q->lists[q->turn].buffer);
+    if (q->lists[q->turn].room < all) {
+        q->lists[q->turn].room = SDL_max(256, all + all / 2); // A crowd that grows does not ask for more memory every time.
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(q->lists[q->turn].room * BYTES), NULL, GL_DYNAMIC_DRAW);
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(all * BYTES), list + FIRST);
+
+    glUseProgram(q->program);
+    glUniform2f(q->stage, (float)w, (float)h);
+    glUniform1f(q->time, (float)(list[CLOCK] / 60.0));
+    const uint32_t dusk = list[DUSK], lit = dusk ? SDL_min(list[LIT], count) : 0;
+    if (lit) shine(q, count, lights, dusk, view);
+    glUniform2f(q->screen, (float)view.w, (float)view.h);
+    glViewport(view.x, height - view.y - view.h, view.w, view.h);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    draw_quads(0, lit);
+    if (lit) {
+        glUseProgram(q->cover);
+        glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glUseProgram(q->program);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    draw_quads(lit, count - lit);
+    return true;
+}
+
+void quads_close(Quads *q) {
+    if (!q) return;
+    for (int i = 0; i < FRAMES; i++) {
+        glDeleteVertexArrays(1, &q->lists[i].array);
+        glDeleteBuffers(1, &q->lists[i].buffer);
+    }
+    glDeleteTextures(3, (GLuint[]){q->atlas, q->back, q->light});
+    glDeleteFramebuffers(1, &q->target);
+    if (q->program) glDeleteProgram(q->program);
+    if (q->cover) glDeleteProgram(q->cover);
+    free(q);
+}
+
+// After a context reset there are no GL objects to delete. A new context may even reuse the names.
+void quads_forget(Quads *q) { free(q); }

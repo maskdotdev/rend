@@ -42,7 +42,9 @@ include(../portable/host.cmake)
 
 if(REND_SESSION)
     set(sources session.c ../portable/interpreter.c)
-    if(REND_PACKED)
+    if(REND_QUADS)
+        list(APPEND sources ../desktop/quads.c)
+    elseif(REND_PACKED)
         list(APPEND sources ../desktop/draw.c ../desktop/packet_resources.c)
     endif()
     if(REND_COMPILED) # Each half of either.c gets names of its own.
@@ -88,7 +90,7 @@ endif()
 
 if(REND_SESSION)
     target_compile_definitions(${app} PRIVATE REND_SESSION=1 $<$<BOOL:${REND_PACKED}>:REND_PACKED=1>
-        $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
+        $<$<BOOL:${REND_QUADS}>:REND_QUADS=1> $<$<BOOL:${REND_LARGE_ATLAS}>:REND_LARGE_ATLAS=1>)
 endif()
 target_compile_features(${app} PRIVATE c_std_11)
 target_compile_options(${app} PRIVATE -Wall -Wextra -Werror)

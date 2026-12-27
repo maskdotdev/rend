@@ -54,13 +54,13 @@ const quote = value => `"${value.replace(/["\\]/g, "\\$&")}"`
 
 // Generates project.h for the Mac player.
 export function header(project) {
-  const game = client(project)
+  const game = client(project), frameWords = project.frameWords ?? game.width * game.height
   const { audio } = game
   const keys = Object.entries(game.bindings).filter(([, mask]) => mask)
     .map(([code, mask]) => `[${keyCode(code)}] = ${mask}u`)
   const defines = {
     NAME: quote(game.name), TITLE: quote(game.title), DISPLAY: quote(project.display),
-    FRAME_WORDS: project.frameWords ?? game.width * game.height,
+    FRAME_WORDS: frameWords, FRAME_SPAN: project.frameSpan ?? frameWords,
     WIDTH: game.width, HEIGHT: game.height, WORDS: game.words, WORLD_SPAN: game.span, HISTORY: game.history,
     ART: Number(!!game.art), BACKDROP: Number(!!game.backdrop), DEMO: Number(!!game.demo), PAD: Number(!!game.pad),
     CUES: audio?.count ?? 0, CUE_TABLE: audio?.table ?? 0, CUE_RATE: audio?.rate ?? 0,

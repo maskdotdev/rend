@@ -1,14 +1,16 @@
-// Windows links only OpenGL 1.1, so draw.c finds every later function it calls here.
-// Only draw.c includes this. A new GL call there that fails to compile belongs in this list.
+// Windows links only OpenGL 1.1, so a renderer finds every later function it calls here. quads.c brings a list of its
+// own and this one is for draw.c. A new GL call that fails to compile belongs in the list of its file.
 #ifndef REND_WINDOWS_GL_H
 #define REND_WINDOWS_GL_H
 #include <stdint.h>
 #include <SDL3/SDL_opengl.h> // includes SDL_opengl_glext.h for the PFN types
 
-// SDL_opengl.h declares this one as an import, so the pointer needs another name.
+// SDL_opengl.h declares these two as imports, so the pointers need other names.
 typedef void (APIENTRY *ActiveTextureProc)(GLenum);
 #define glActiveTexture active_texture
+#define glBlendColor blend_color
 
+#ifndef GL_FUNCTIONS
 #define GL_FUNCTIONS(X) \
     X(ActiveTextureProc, glActiveTexture) \
     X(PFNGLATTACHSHADERPROC, glAttachShader) \
@@ -44,6 +46,7 @@ typedef void (APIENTRY *ActiveTextureProc)(GLenum);
     X(PFNGLUSEPROGRAMPROC, glUseProgram) \
     X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor) \
     X(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer)
+#endif
 
 #define DECLARE_GL(type, name) static type name;
 GL_FUNCTIONS(DECLARE_GL)

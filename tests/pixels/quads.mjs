@@ -87,7 +87,7 @@ try {
 </script>`
 
 /** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
-export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "" } = {}) {
+export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "", flags } = {}) {
   const shader = (part, own) => read(`engine/shaders/quads.${part}`).toString() + own
   const drawn = [], answer = {}
   answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
@@ -109,7 +109,7 @@ export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", f
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
-  const open = ["chrome", "edge"].includes(browser) ? installedBrowser(browser, []) : await playwrightBrowser(browser)
+  const open = ["chrome", "edge"].includes(browser) ? installedBrowser(browser, []) : await playwrightBrowser(browser, { flags })
   const late = setTimeout(() => answer.reject(Error("no answer within 60 s")), 60e3)
   let close
   try {
@@ -127,7 +127,7 @@ const STAGE = { width: 64, height: 32 }, pixel = (data, w, x, y) => [...data.sub
 const near = (found, wanted, by, what) => assert.ok(found.every((value, i) => Math.abs(value - wanted[i]) <= by), `${what}: ${found} instead of ${wanted}`)
 
 /** Lists whose pixels follow from the document, each with its size on the screen and what has to be true. */
-const facts = {
+export const facts = {
   "a hard edge right on the middle of a pixel takes that pixel in on the left and top alone": {
     words: list(STAGE, [quad({ x: 6.5, y: 6.5, w: 4, h: 4 })]), // from 4.5 to 8.5
     check(data, w) {

@@ -138,6 +138,7 @@ export async function portable(project, platform, version, temp, run, native) {
   writeFileSync(join(bundle, "pixel_tape_format.h"), tapeHeader(project))
   writeFileSync(join(bundle, "session.cmake"), [
     "set(REND_SESSION ON)", `set(REND_PACKED ${project.presentation ? "ON" : "OFF"})`,
+    `set(REND_QUADS ${project.presentation?.quads ? "ON" : "OFF"})`,
     `set(REND_AUDIO ${project.audio ? "ON" : "OFF"})`,
     ...compiled ? [`set(REND_COMPILED "${compiled}")`, `set(REND_COMPILED_FILE ${natives[target]?.file ?? "game.a"})`] : [],
     `set(REND_LARGE_ATLAS ${project.presentation?.largeAtlas ? "ON" : "OFF"})`, "",

@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { readGame } from "../../tools/export/project.mjs"
 import { catalog } from "../../tools/pixels/catalog.mjs"
 
 process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
@@ -15,8 +16,7 @@ const { values: { packages }, positionals: selected } = parseArgs({
 })
 if (packages === undefined) assert(["macos", "linux"].includes(host), "Run the portable window checks on macOS or Linux")
 else assert(packages.trim(), "Choose a comma-separated list of export targets")
-const games = catalog(), compiles = ["linux-x64", "linux-arm64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)
-for (const name of selected) assert.ok(games.some(game => game.name === name), "Unknown game " + name)
+const games = selected.length ? selected.map(readGame) : catalog(), compiles = ["linux-x64", "linux-arm64", "darwin-arm64"].includes(`${process.platform}-${process.arch}`)
 function execute(program, args, refuse = false) {
   const child = spawnSync(program, args, { encoding: "utf8", timeout: program === "./rend" ? 600000 : 90000 })
   if (child.error) throw child.error
@@ -32,7 +32,6 @@ try {
   writeFileSync(inputs, JSON.stringify([{ keys: "none", ticks: 32 }]))
   for (const game of games) {
     const { name, title, policies, renderer } = game
-    if (selected.length && !selected.includes(name)) continue
     const targets = packages ?? "web," + host
     const player = packages ? "session" : "portable"
     const { exports } = cli("export", name, "--targets", targets, "--player", player, "--out", dir, "--json")

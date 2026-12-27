@@ -5,7 +5,9 @@
 #include "cartridge.h"
 #include "../portable/session.h"
 #include "../native/macos/pixel_tape.h"
-#ifdef REND_PACKED
+#if defined(REND_QUADS)
+#include "quads.h"
+#elif defined(REND_PACKED)
 #include "packet_resources.h"
 #endif
 #include <SDL3/SDL_main.h>
@@ -41,7 +43,11 @@ typedef struct {
     uint64_t last;
 #ifdef REND_PACKED
     SDL_GLContext gl;
+#ifdef REND_QUADS
+    Quads *renderer;
+#else
     Renderer *renderer;
+#endif
 #else
     SDL_Renderer *renderer;
     SDL_Texture *texture;
@@ -355,7 +361,10 @@ static void touch(Player *p, const SDL_TouchFingerEvent *event) {
 }
 
 static bool display(Player *p) {
-#ifdef REND_PACKED
+#if defined(REND_QUADS)
+    p->renderer = quads_open(vm_view(p->game, p->art), p->art.words, p->error);
+    if (!p->renderer) return false;
+#elif defined(REND_PACKED)
     p->renderer = renderer_create(p->error);
     if (!p->renderer || !packet_assets(p->renderer, vm_view(p->game, p->art), p->art.words, p->error)) return false;
 #else
@@ -422,9 +431,12 @@ static bool present(Player *p, uint32_t alpha) {
     int w, h;
     if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
     if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
-            alpha, PART(p->frame), PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
+            alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
-#ifdef REND_PACKED
+#if defined(REND_QUADS)
+    if (!quads_draw(p->renderer, pixels, p->frame.words, w, h, p->error) ||
+        !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
+#elif defined(REND_PACKED)
     if (!pixels[32] || pixels[32] > 1024) return problem(p, "Invalid draw count");
     if (!renderer_draw(p->renderer, pixels, w, h, NULL, p->error) ||
         !SDL_GL_SwapWindow(p->window)) return problem(p, SDL_GetError());
@@ -513,7 +525,10 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_DID_ENTER_FOREGROUND:
         case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
-#ifdef REND_PACKED
+#if defined(REND_QUADS)
+            quads_forget(p->renderer);
+            p->renderer = NULL;
+#elif defined(REND_PACKED)
             renderer_forget(p->renderer);
             p->renderer = NULL;
 #else
@@ -604,7 +619,11 @@ void SDL_AppQuit(void *state, SDL_AppResult result) {
     for (unsigned i = 0; i < SESSION_CUES; ++i) if (p->audio[i]) SDL_DestroyAudioStream(p->audio[i]);
 #endif
 #ifdef REND_PACKED
+#ifdef REND_QUADS
+    quads_close(p->renderer);
+#else
     if (p->renderer) renderer_destroy(p->renderer);
+#endif
     if (p->gl) SDL_GL_DestroyContext(p->gl);
 #else
     if (p->texture) SDL_DestroyTexture(p->texture);

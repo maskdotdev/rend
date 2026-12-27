@@ -1,0 +1,13 @@
+// Draws the list of rend.Canvas, which docs/drawing.md describes, for the packed session player. Every call needs the
+// same current OpenGL context.
+#pragma once
+#include "stage.h"
+
+typedef struct Quads Quads;
+// Takes the artwork that tools/pixels/packet-art.mjs packs and borrows it only until this returns. Pictures go to the
+// framebuffer that is bound now.
+Quads *quads_open(const uint32_t *art, uint32_t words, char *error);
+// Draws one list over a framebuffer of this many pixels. The list is read before this returns.
+bool quads_draw(Quads *quads, const uint32_t *list, uint32_t words, int width, int height, char *error);
+void quads_close(Quads *quads);
+void quads_forget(Quads *quads); // For a lost context only. Makes no GL calls.

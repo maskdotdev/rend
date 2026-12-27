@@ -24,14 +24,15 @@ export function windowsFolder() {
   return execFileSync("wslpath", ["-u", told], { encoding: "utf8" }).trim()
 }
 
-/** Returns open(url), which gives a function that closes the browser again. `kind` is chromium, firefox or webkit. */
-export async function playwrightBrowser(kind, { context } = {}) {
+/** Returns open(url), which gives a function that closes the browser again. `kind` is chromium, firefox or webkit.
+ *  `flags` go to the browser. */
+export async function playwrightBrowser(kind, { context, flags = [] } = {}) {
   let found
   try { found = createRequire(import.meta.url).resolve("playwright", { paths: [join(root, ".rend/qa"), root] }) } catch { throw new Skip("Playwright is not in .rend/qa") }
   const { default: playwright } = await import(pathToFileURL(found).href)
   if (!existsSync(playwright[kind].executablePath())) throw new Skip(`Playwright has not installed ${kind}`)
   return async url => {
-    const browser = await playwright[kind].launch(), close = () => browser.close()
+    const browser = await playwright[kind].launch({ args: flags }), close = () => browser.close()
     try { await (await browser.newPage(context)).goto(url) } catch (error) { await close(); throw error }
     return close
   }

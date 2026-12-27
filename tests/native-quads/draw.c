@@ -1,0 +1,124 @@
+// Draws lists of rend.Canvas with platform/desktop/quads.c in a hidden window and writes each picture as RGBA from the
+// top left. quads ART TIMES [LIST WIDTH HEIGHT OUT]... With TIMES above 0 it also times that many pictures of the first.
+#include "quads.h"
+#include <SDL3/SDL_opengl.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static _Noreturn void stop(const char *why) {
+    fprintf(stderr, "%s\n", why);
+    exit(1);
+}
+
+static uint32_t *load(const char *path, uint32_t *words) {
+    size_t bytes = 0;
+    void *data = SDL_LoadFile(path, &bytes);
+    if (!data) stop(SDL_GetError());
+    *words = (uint32_t)(bytes / 4);
+    return data;
+}
+
+static int by_size(const void *a, const void *b) {
+    const double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+// A framebuffer of its own takes any size, whatever the desktop does to the window.
+static void open_screen(void) {
+    PFNGLGENFRAMEBUFFERSPROC generate = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
+    PFNGLBINDFRAMEBUFFERPROC bind = (PFNGLBINDFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBindFramebuffer");
+    PFNGLFRAMEBUFFERTEXTURE2DPROC attach = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+    GLuint target, color;
+    glGenTextures(1, &color);
+    glBindTexture(GL_TEXTURE_2D, color);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    generate(1, &target);
+    bind(GL_FRAMEBUFFER, target);
+    attach(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+}
+
+static Quads *start(SDL_Window *window, SDL_GLContext *context, const uint32_t *art, uint32_t words) {
+    char error[REND_ERROR] = "";
+    if (!(*context = SDL_GL_CreateContext(window))) stop(SDL_GetError());
+    void (APIENTRY *unit)(GLenum) = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glActiveTexture");
+    unit(GL_TEXTURE3); // The renderer has the ones before it.
+    open_screen();
+    Quads *quads = quads_open(art, words, error);
+    if (!quads) stop(error);
+    unit(GL_TEXTURE3);
+    return quads;
+}
+
+static void draw(Quads *quads, const uint32_t *list, uint32_t words, int width, int height) {
+    char error[REND_ERROR] = "";
+    if (!quads_draw(quads, list, words, width, height, error)) stop(error);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 7 || argc % 4 != 3) stop("Usage: quads ART TIMES [LIST WIDTH HEIGHT OUT]...");
+    if (!SDL_Init(SDL_INIT_VIDEO)) stop(SDL_GetError());
+#ifdef REND_MOBILE
+    const int profile = SDL_GL_CONTEXT_PROFILE_ES, minor = 0;
+#else
+    const int profile = SDL_GL_CONTEXT_PROFILE_CORE, minor = 3;
+#endif
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, profile);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, minor);
+    SDL_Window *window = SDL_CreateWindow("quads", 64, 64, SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN);
+    if (!window) stop(SDL_GetError());
+    uint32_t art_words, words;
+    uint32_t *art = load(argv[1], &art_words), *list = load(argv[3], &words);
+
+    // The first context is lost after one picture. Nothing of it may be needed later.
+    SDL_GLContext context;
+    Quads *quads = start(window, &context, art, art_words);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    draw(quads, list, words, 64, 64);
+    SDL_GL_DestroyContext(context);
+    quads_forget(quads);
+    SDL_free(list);
+
+    quads = start(window, &context, art, art_words);
+    void (APIENTRY *unit)(GLenum) = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glActiveTexture");
+    printf("%s, %s\n", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    const int times = atoi(argv[2]);
+    for (int i = 3; i < argc; i += 4) {
+        const int width = atoi(argv[i + 1]), height = atoi(argv[i + 2]);
+        const size_t row = (size_t)width * 4;
+        list = load(argv[i], &words);
+        unit(GL_TEXTURE3);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        draw(quads, list, words, width, height);
+        uint8_t *pixels = malloc(row * height);
+        if (!pixels) stop("out of memory");
+        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        if (glGetError() != GL_NO_ERROR) stop("OpenGL reports an error");
+        FILE *file = fopen(argv[i + 3], "wb");
+        if (!file) stop("cannot write the picture");
+        for (int y = height; y--;) fwrite(pixels + row * y, 1, row, file);
+        if (fclose(file)) stop("cannot write the picture");
+        free(pixels);
+        if (i == 3 && times > 0) {
+            double *spent = malloc(sizeof *spent * times);
+            if (!spent) stop("out of memory");
+            for (int n = 0; n < times; n++) {
+                const uint64_t from = SDL_GetPerformanceCounter();
+                draw(quads, list, words, width, height);
+                spent[n] = (double)(SDL_GetPerformanceCounter() - from) * 1000 / (double)SDL_GetPerformanceFrequency();
+                glFinish(); // The card ends each picture outside the measured time, so only the calls themselves count.
+            }
+            qsort(spent, times, sizeof *spent, by_size);
+            printf("%u quads take %.3f ms at the median and %.3f ms at the 95th percentile\n", list[32], spent[times / 2],
+                   spent[times * 95 / 100]);
+            free(spent);
+        }
+        SDL_free(list);
+    }
+    quads_close(quads);
+    SDL_GL_DestroyContext(context);
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return 0;
+}
