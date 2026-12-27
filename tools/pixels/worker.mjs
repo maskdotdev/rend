@@ -92,7 +92,7 @@ function entry({ name, typed, words, keys, width, height, policies, fields, obse
 
 /** Every file of the private workspace that builds this worker, by relative path. */
 export function workerFiles(project, { tests = false } = {}) {
-  const worker = readWorker(project), { packages, files } = sources(worker)
+  const worker = readWorker(project), { packages, files } = sources(project)
   const settings = join(library, "package.blood")
   files.set(settings, readFileSync(join(root, settings), "utf8"))
   for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)

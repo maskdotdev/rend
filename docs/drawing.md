@@ -97,7 +97,7 @@ A clip cuts everything drawn after it to the box, including particles, letters, 
 
 Give the box in stage pixels or in the units of the current camera. Use a positive width and height. Open it with no camera turn. To see a turned world through a window, open the window first, then turn the camera. The box stays where it was on the stage.
 
-The list leaves out a quad outside the box and gives one inside no clip number. It counts the rectangle around a turned quad and leaves room for soft edges. Ask only for rows near the window so the game spends no time laying out the rest.
+The list checks each quad against the box in stage pixels, allowing half a pixel for a soft edge. It leaves out a quad outside the box and gives one inside no clip number. Ask only for rows near the window so the game spends no time laying out the rest.
 
 A picture can have 255 different boxes and as many open at once. Equal intersections share a number. One too many refuses the picture. Older packet players refuse clips.
 
@@ -256,6 +256,8 @@ The other words belong to the engine. A host must ignore them. A list without an
 Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
+
+WebGL 2, OpenGL ES 3 and OpenGL 3.3 read the boxes in the vertex shader from one uniform block. All 255 take 4,080 bytes of the 16 KiB that even the smallest block must hold. Ordinary vertex uniforms could run out on a phone. Another texture would compete with the atlas pages. Metal reads the same words directly from the list. A change of box costs no draw call.
 
 A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words and, with `clips`, 255 more slots of 8 words for the boxes and the stack. It must start at a multiple of 16 bytes.
 

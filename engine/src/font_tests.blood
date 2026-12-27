@@ -204,3 +204,10 @@ test "all glyphs of a paragraph use the chosen page without changing their weigh
     assert c.finish() && c.drawn() == 2
     for q in c.quads[..2] { assert q.effect == (7 << 20 | 100 << 10 | 650) }
 }
+
+test "a window hides a letter and cuts the next without moving the pen" {
+    let c = stage_of(960, 540)
+    c.clip(area(130, 0, 100, 540))
+    assert c.text(sample_font(), "a b", 50, 60, 80, 0xff8800ff) == 150
+    assert c.finish() && c.drawn() == 1 && c.quads[0].effect == 1 << 24 | 500
+}
