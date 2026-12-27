@@ -69,7 +69,7 @@ export function crowd(size, count, seed) {
   return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
 }
 
-/** Fourteen sheets with different pitches. The tile color, noise and distance at (0, 0) vary. The O stays the same. */
+/** Fourteen sheets with different pitches. The tile color, noise and a small glyph vary. The O stays the same. */
 export function paged() {
   const { atlas, back } = paint()
   const pages = Array.from({ length: 14 }, (_, i) => {
@@ -77,7 +77,7 @@ export function paged() {
     for (let y = 0; y < 64; y++) data.set(atlas.data.subarray(y * 256, y * 256 + 256), y * width * 4)
     for (let y = 8; y < 24; y++) for (let x = 8; x < 24; x++) data.set([17 * i, 255 - 17 * i, 0, 255], 4 * (y * width + x))
     for (let y = 9; y < 31; y++) for (let x = 33; x < 55; x++) data[4 * (y * width + x)] ^= i * 17
-    data[3] = i * 17
+    for (const y of [1, 2]) for (const x of [1, 2]) data[4 * (y * width + x) + 3] = i * 17
     return { width, height, data }
   })
   return { atlas: pages, back }
@@ -278,13 +278,14 @@ async function main(browsers) {
   const tiles = list(STAGE, sheets.atlas.flatMap((_, page) => {
     const box = { page, x: 2 + page * 4, w: 4, h: 4 }
     return [quad({ ...box, ...TILE, kind: SPRITE, flags: FINE, y: 16 }),
-      quad({ ...box, kind: GLYPH, part: [1, 1], y: 20, effect: 500, extra: 1000 })]
+      quad({ ...box, kind: GLYPH, part: [4, 4], y: 20, effect: 500, extra: 1000 })]
   }))
   const checkTiles = picture => {
     for (let y = 14; y < 18; y++) for (let x = 0; x < 56; x++) {
       const red = (x >> 2) * 17
       near(pixel(picture, 64, x, y), [red, 255 - red, 0], 1, `page ${x >> 2}`)
-      near(pixel(picture, 64, x, y + 4), [red, red, red], 1, `glyph on page ${x >> 2}`)
+      const gray = x % 4 === 0 || x % 4 === 3 || y === 14 || y === 17 ? 0 : red
+      near(pixel(picture, 64, x, y + 4), [gray, gray, gray], 1, `glyph on page ${x >> 2}`)
     }
   }
   const many = [{ what: "every page at a quarter of its size", words: tiles, w: 64, h: 32, draws: 1 },
