@@ -151,13 +151,18 @@ async function covered(file) {
 }
 
 async function quiet(options) {
-  const { page, advance, tree } = await open(await web(project, options), 5, options.preview)
+  const { page, advance, tree, find, click, get } = await open(await web(project, options), 5, options.preview)
   if (options.preview) {
     await page.waitForFunction(() => window.host, null, { polling: 30 })
     await page.evaluate(() => host.control({ op: "step", count: 1, input: [4, 0, 0] }))
   } else await advance(3)
   assert.ok((await page.evaluate(() => rendTest.snapshot()[1])) > 0)
   assert.ok(!(await tree()).some(n => n.name === "Allons-y" || n.name === "Careful"))
+  if (options.demo) {
+    await click(await get((await find("Go")).id))
+    assert.equal((await advance())[5], 1, "an explicit activation takes over just like a tap")
+    assert.equal((await find("Allons-y")).region, "polite")
+  }
   await page.close()
 }
 

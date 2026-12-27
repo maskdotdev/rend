@@ -320,10 +320,11 @@ function touch(event) {
 @READER@
 // A complete tap, released before the next tick. It goes through the ordinary route and pacing.
 function activate(stagePoint) {
-  if (demo || watch || !failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
+  if (!failure.hidden || (@PREVIEW@ && paused) || (@PLAYTEST@ && held)) return;
   const before = pace[TAPS];
   iconPressed = false;
   if (@TOUCH@) touch({ stagePoint });
+  else if (demo || watch) return takeOver();
   else click(stagePoint);
   if (iconPressed) { toggleFullscreen(); iconPressed = false; }
   // A second tap on a held key waits one tick for its release. The menu can change in that tick.
