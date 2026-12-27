@@ -257,12 +257,12 @@ When a fact comes from outside the game, put it in a message. The player records
 Give `export.json` a limit in each direction and enough room for the messages that can arrive between two ticks.
 
 ```json
-"messages": { "words": 8, "queue": 16, "adapter": "server.mjs", "immediate": true }
+"messages": { "words": 8, "queue": 16, "adapter": "server.mjs", "continuous": true }
 ```
 
 - **`words`** is the most unsigned 32-bit words in one message or one request, from 1 to 1,024. The kind and length of a message cost no room in this limit.
 - **`queue`** is the most messages that may wait, from 1 to 64. A full queue stops the run with an error. Slow the sender or raise the limit.
-- **`immediate`** skips the wait for the first press. Leave it out to wait. Messages stay in order through a wait, a pause and a reload of the rules. Only the next tick of play takes them.
+- **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
 - **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
 
 Add either or both of these functions to `impl rend.play.Game for World`. Here a game asks for a wind speed every second and accepts a speed from 0 to 10.
@@ -286,17 +286,26 @@ After `step`, `send` writes one request and returns its length, or returns zero 
 Here is a `server.mjs` that answers on the same page. The reply reaches the next tick at the earliest.
 
 ```js
-export function connect({ deliver, onSend }) {
+export function connect({ deliver, onSend, onRest }) {
   const speed = new Uint32Array(1)
+  let paused
+  onRest(resting => { paused = resting })
   onSend((words, count) => {
     if (count !== 1) throw Error("Expected a tick")
+    if (paused) return
     speed[0] = (words[0] / 60) % 11
     deliver(16, speed)
   })
 }
 ```
 
-Register one handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
+Register one `onSend` handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
+
+`onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
+
+A message delivered during a rest waits for the next tick of play. The queue keeps its order across a reload of the rules and even a restart. **Number your runs** so the game can ignore a reply meant for an earlier run. A full queue is still an error during a rest.
+
+After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still send a request each tick.
 
 `./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
 
@@ -355,9 +364,9 @@ When you change the fields of a world, change `tape.magic` and give the reason a
 
 ### Pass messages with a tick
 
-The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. `request()` borrows the last request until the next tick. The machine never dispatches it.
+The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch, allow)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. On an interactive machine, pass `false` for `allow` to play recorded input. `request()` borrows the last request until the next tick. The machine never dispatches it.
 
-In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. The portable player runs no JavaScript adapter.
+In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
 For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. The first 32 still belong to the bot.
 
@@ -368,6 +377,6 @@ For a host calling Blood directly, let W be `messages.words` and Q be `messages.
 | 34 | Room for W words of request |
 | 34 + W | Room for the packed incoming batch |
 
-Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. Only on `RECORD` keep that tick's batch in the recording and remove it from your queue. Blood clears word 32 on consumption. Dispatch a nonempty request only for a live player and only once for that recorded tick. Clear the queue before dispatch so a reply can wait there.
+Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. On `RECORD`, remove the batch from your queue and append it to the recording if there is room. Blood clears word 32 on consumption. Dispatch a nonempty request once for each live tick with `RECORD`, even after the recording fills up. Clear the queue before dispatch so a reply can wait there.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.
