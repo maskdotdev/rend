@@ -280,7 +280,7 @@ pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
 pub fn Canvas.write(c: Canvas, mut words: [u32]) -> u32 {
     let count = c.count.to_u64()
     if c.refused != 0 || c.free != 0 || c.dusk != 0 || count > MAX_PACKETS || count * PACKET_WORDS > words.len() { return 0 }
-    for q in c.quads[..count] { if q.kind & ~MIRROR > 0xff || q.effect & 0xf00000 != 0 { return 0 } }
+    for q in c.quads[..count] { if q.kind & ~MIRROR > 0xff || ATLAS_PAGES > 1 && q.effect & 0xf00000 != 0 { return 0 } }
     let at: u64 = 0
     for q in c.quads[..count] {
         let w = (q.size & 0xffff | (q.x >> 24) << 16) >> 7
@@ -398,7 +398,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
-    if q.kind & 255 == SPRITE || q.kind & 255 == GLYPH { c.quads[at].effect |= c.sheet }
+    if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
 

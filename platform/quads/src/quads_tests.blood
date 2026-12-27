@@ -623,7 +623,7 @@ test "a sprite must fit its own page and each page must fit in memory" {
     art[4] = 170
     let out = filled(256, UNTOUCHED)
     let light = filled(16, 0)
-    for page in [0u32, 2, 16] {
+    for page in [0u32, 2, 14, 15] {
         list[HEADER_WORDS + 6] = page << 20
         assert !render(list, art, 0, [], 0, 16, 16, 0, mut light, mut out)
     }
