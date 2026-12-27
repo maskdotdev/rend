@@ -397,7 +397,7 @@ priv fn ink_widen(from: i64, rx: i32, ry: i32, dy: i64) -> i64 {
 }
 
 /// Square root, rounded down.
-priv fn ink_root(n: u64) -> u64 {
+fn ink_root(n: u64) -> u64 {
     let rest = n
     let root: u64 = 0
     let bit: u64 = if n < 0x100000000 { 0x40000000 } else { 0x4000000000000000 }

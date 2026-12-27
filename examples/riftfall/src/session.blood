@@ -12,7 +12,7 @@ fn sound(s: [u32]) -> u32 { if s[MUTE] != 0 { rend.pixels.SILENT } else { s[CUES
 /// The corner icon toggles full screen. The rest of the title strip moves the window.
 fn pointer(mode: u32, x: u32, y: u32) -> u32 {
     if mode != HOME || y >= 60 { return 0 }
-    if x >= 900 { 1 } else if x < 849 { 2 } else { 0 }
+    if x >= 900 { rend.pixels.FULLSCREEN } else if x < 849 { rend.pixels.MOVE } else { 0 }
 }
 
 /// Three buttons under the arena, a stick on the left and the sword on the right. Every menu, the

@@ -605,7 +605,7 @@ The page puts **Settings** into the top right corner while the game waits for a 
 "settings": "game"
 ```
 
-Return 3 from `pointer`, or `pointer_on`, over your button. On a touch screen return 0 from `touch` there too, so that the finger counts as a click. The page then opens its panel for a press there and shows nothing otherwise. Play goes on behind it.
+Return `rend.pixels.SETTINGS` from `pointer`, or `pointer_on`, over your button. On a touch screen return 0 from `touch` there too, so that the finger counts as a click. The page then opens its panel for a press there and shows nothing otherwise. Play goes on behind it.
 
 Install FFmpeg with libmp3lame on the computer that builds the page. Give it WAV, FLAC or MP3. Rend makes stereo MP3 pieces of up to four seconds at 160 kbit/s and 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). Each piece has a tenth of a second to spare at either end. The player skips the encoder delay and blends the join over five milliseconds. A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
 
