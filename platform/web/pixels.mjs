@@ -29,7 +29,6 @@ const FULLSCREEN = 1, STICK = 0xffffffff; // its answers
 
 const TAPS = 1, PACE = 2, HEARD = 2; // rend.pacing keeps the clock and the presses no tick has seen, then come events
 const SMOOTH_BELOW = 15; // ms between frames, slower displays show whole ticks
-const STICK_DEAD = WIDTH / 80, STICK_REACH = WIDTH * 7 / 120; // game pixels
 const SHARPEST = 1920; // pixels on the longer side of a picture that a GPU draws
 const PAD_DEAD = 0.45, PAD_BUTTONS = 0xfff; // every button except the directional pad
 
@@ -70,7 +69,10 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
-  if (@MESSAGES@) messages.bind(buffer, historyAt);
+  if (@SCREEN@) {
+    stage.bind(buffer, historyAt);
+    messages.bind(buffer, historyAt, HISTORY - 32);
+  } else if (@MESSAGES@) messages.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -93,6 +95,7 @@ function call(name, ...values) {
 }
 
 const route = (kind, x, y = 0) => ask("rend_route", screen, kind, x, y);
+const stage = { width: WIDTH, height: HEIGHT, route, locate };
 
 function decode(text) {
   const binary = atob(text), bytes = new Uint8Array(binary.length);
@@ -242,7 +245,7 @@ function readPads() {
   }
   padLock &= pressed;
   pressed &= ~padLock;
-  for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= route(PAD, i);
+  for (let i = 0; pressed >> i; i++) if (pressed >> i & 1) keys |= stage.route(PAD, i);
   if (@TYPED@ && (demo || watch)) {
     if (keys) takeOver();
     return 0;
@@ -259,18 +262,19 @@ function nextKeys() {
 }
 
 function locate(event) {
+  const { width, height } = stage;
   const box = canvas.getBoundingClientRect();
-  const scale = Math.min(box.width / WIDTH, box.height / HEIGHT);
-  const x = Math.floor((event.clientX - box.left - (box.width - WIDTH * scale) / 2) / scale);
-  const y = Math.floor((event.clientY - box.top - (box.height - HEIGHT * scale) / 2) / scale);
+  const scale = Math.min(box.width / width, box.height / height);
+  const x = Math.floor((event.clientX - box.left - (box.width - width * scale) / 2) / scale);
+  const y = Math.floor((event.clientY - box.top - (box.height - height * scale) / 2) / scale);
   return {
-    x: Math.min(Math.max(x, 0), WIDTH - 1),
-    y: Math.min(Math.max(y, 0), HEIGHT - 1),
-    inside: x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT,
+    x: Math.min(Math.max(x, 0), width - 1),
+    y: Math.min(Math.max(y, 0), height - 1),
+    inside: x >= 0 && x < width && y >= 0 && y < height,
   };
 }
 
-const onFullscreenIcon = ({ x, y }) => route(MOUSE, x, y) === FULLSCREEN;
+const onFullscreenIcon = ({ x, y }) => stage.route(MOUSE, x, y) === FULLSCREEN;
 
 function toggleFullscreen() {
   const change = document.fullscreenElement ? document.exitFullscreen() : app.requestFullscreen?.();
@@ -292,7 +296,7 @@ function mouse(event) {
   const fresh = event.button < 0 ? 0 : event.buttons & ~buttons;
   buttons = event.buttons;
   if (!(buttons & 1)) pressing = false;
-  const point = locate(event);
+  const point = stage.locate(event);
   if (!point.inside && !pressing) return;
   if (demo || watch) { if (fresh) takeOver(); return; }
   if (point.x !== px || point.y !== py) {
@@ -308,23 +312,25 @@ function mouse(event) {
 const isTouch = (event) => project.touch && (event.pointerType === "touch" || (@TYPED@ && !POINT));
 
 function touch(event) {
-  const point = @READER@ && event.stagePoint || locate(event), { x, y } = point;
+  const point = @READER@ && event.stagePoint || stage.locate(event), { x, y } = point;
   if (event.type === "pointermove") {
     const contact = contacts.get(event.pointerId);
     if (!contact?.stick) return;
     const dx = x - contact.x, dy = y - contact.y, length = Math.hypot(dx, dy);
-    contact.keys = heading(dx, dy, STICK_DEAD);
-    if (length > STICK_REACH) { // the center follows, so turning back is immediate
-      contact.x = x - dx * STICK_REACH / length;
-      contact.y = y - dy * STICK_REACH / length;
+    const reach = stage.width * 7 / 120;
+    contact.keys = heading(dx, dy, stage.width / 80);
+    if (length > reach) { // the center follows, so turning back is immediate
+      contact.x = x - dx * reach / length;
+      contact.y = y - dy * reach / length;
     }
   } else if (event.type === "pointerup") {
     contacts.delete(event.pointerId);
   } else if (point.inside) {
     if (@TYPED@ && event.button > 0) return;
     if (demo || watch) { takeOver(); if (!@TYPED@) return; }
-    const action = route(TOUCH, x, y), stick = action === STICK;
+    const action = stage.route(TOUCH, x, y), stick = action === STICK;
     if (!action) return click(point);
+    if (@SCREEN@) { px = x; py = y; }
     const keys = stick ? 0 : action;
     pace[TAPS] |= keys;
     if (@READER@ && event.stagePoint) return;
@@ -359,7 +365,11 @@ function accept() {
   if (volume && (flags ^ before) & MUTED) volume.gain.value = flags & MUTED ? 0 : 0.6;
 }
 
-function restart(profile) {
+function restart(profile, first) {
+  if (@SCREEN@) {
+    stage.open(watch ? watch.first ?? null : first);
+    px = py = 0;
+  } else if (@MESSAGES@) messages.before(false);
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
@@ -380,6 +390,7 @@ function restart(profile) {
 function takeOver(home = false) {
   demo = false;
   watch = null;
+  if (@SCREEN@) stage.resume();
   if (home) restart(saved);
   down.clear();
   release();
@@ -417,6 +428,7 @@ function step(delay, input) {
   }
   if (@MESSAGES@ && !watch) {
     messages.before(!demo && !input, input?.[3]);
+    if (@SCREEN@ && !input?.[3]) stage.queue(messages);
     if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
@@ -433,6 +445,7 @@ function step(delay, input) {
   if (flags & RECORD && !exhausted) {
     exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
   }
+  if (@SCREEN@ && flags & RECORD) stage.consumed(messages.length);
   if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
     messages.consumed();
     reportRest();
@@ -474,6 +487,7 @@ function draw(alpha) {
   if (@PACE@) stopwatch.mark("draw");
   loadedWall = (out[FLAGS] & BACKGROUND) !== 0;
   screen = out[ROUTE];
+  if (@SCREEN@) stage.show(picture);
   if (@QUADS@) presenter.draw(picture);
   else if (@PACKETS@) presenter.draw(picture, context);
   else context.putImageData(picture, 0, 0);
@@ -518,8 +532,8 @@ const frame = guard((now) => {
     return;
   }
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
-    if (@READER@) reader.show(now);
     if (dirty) draw(256);
+    if (@READER@) reader.show(now);
     raf = requestAnimationFrame(frame);
     return;
   }
@@ -536,11 +550,16 @@ const frame = guard((now) => {
   padKeys = pad;
 
   const count = ask("rend_take", elapsed / 1000, false, paceAt, PACE);
+  if (@SCREEN@ && count && !pace[TAPS] && !deferred && stage.resize(!watch && (!(flags & WAIT) || !capture.length))) {
+    if (!capture.length) restart(saved);
+    px = py = 0;
+    dirty = true;
+  }
   for (let i = 0; i < count; i++) step(i / 60);
-  if (@READER@) reader.show(now);
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
+  if (@READER@) reader.show(now);
   if (@OVERLAY@) {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
@@ -561,7 +580,7 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-function control({ op, input, count, tape, hash }) {
+function control({ op, input, count, tape, hash, first }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
@@ -575,7 +594,7 @@ function control({ op, input, count, tape, hash }) {
     if (op === "reset" || op === "restore") {
       const source = tape && openTape(Uint8Array.from(atob(tape), c => c.charCodeAt(0)));
       if (source && (source.seed !== seed || source.version !== project.tape.version)) throw Error("Different starting world.");
-      restart(source?.profile || 0);
+      restart(source?.profile || 0, source ? source.first ?? null : first);
       if (source) for (let i = 0; i < source.length; i++) step(0, source.at(i));
       if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
     } else if (op === "step") {
@@ -590,13 +609,14 @@ function control({ op, input, count, tape, hash }) {
   if (op === "record" || op === "verify") {
     if (exhausted || mixed === capture || flags & DISPOSABLE) throw Error("Reset before recording after a reload, full tape or practice.");
     if (capture.length) result.tape = capture.encode(run);
+    else if (@SCREEN@) result.first = stage.first();
   }
   if (op === "verify" || op === "capture") {
-    result.width = WIDTH;
-    result.height = HEIGHT;
+    result.width = stage.width;
+    result.height = stage.height;
     // The page may show it larger than the game draws it.
     const shown = [canvas.width, canvas.height];
-    [canvas.width, canvas.height] = [WIDTH, HEIGHT];
+    [canvas.width, canvas.height] = [result.width, result.height];
     draw(256);
     result.image = @QUADS@ ? presenter.read() : context.getImageData(0, 0, WIDTH, HEIGHT).data;
     [canvas.width, canvas.height] = shown;
@@ -665,10 +685,11 @@ function guard(work) {
   return (argument) => { try { work(argument); } catch (cause) { fail(cause); } };
 }
 
+function listen(target, types, work) {
+  for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
+}
+
 function attach() {
-  const listen = (target, types, work) => {
-    for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
-  };
   if (@VIBRATION@) {
     navigatorKeys.add("KeyH");
     listen(window, "pointerdown", event => vibration.device(null, event.pointerType));
@@ -689,7 +710,7 @@ function attach() {
     if (!isTouch(event)) { buttons = 0; pressing = false; }
   });
   listen(canvas, "click", (event) => { // fullscreen needs a completed click on touch screens
-    if (iconPressed && onFullscreenIcon(locate(event))) toggleFullscreen();
+    if (iconPressed && onFullscreenIcon(stage.locate(event))) toggleFullscreen();
     iconPressed = false;
   });
   listen(canvas, "contextmenu", (event) => event.preventDefault());
@@ -776,9 +797,10 @@ async function start() {
     [WORDS, HISTORY, WORDS, OUTPUTS, PACE + HEARD, WALL, @FRAME@].map((words) => allocate(Math.max(words, 1)));
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   if (@READER@) {
-    reader = createReader(project, canvas, activate, guard);
+    reader = createReader(project, stage, canvas, activate, guard);
     readerAt = allocate(reader.size);
   }
+  if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
   else artAt = allocate(1);
   look();
@@ -787,7 +809,7 @@ async function start() {
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
     presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
-    if (!testing) sharpen();
+    if (@SCREEN@ || !testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
   if (@SETTINGS@) settings = createSettings(project.name);
@@ -817,8 +839,8 @@ async function start() {
     while (watch) step(0);
     if (!(flags & REMATCH)) throw Error("The game offers no practice at the end of this replay.");
   }
-  if (@READER@) reader.show(0);
   draw(256);
+  if (@READER@) reader.show(0);
   attach();
   if (testing) {
     // A valid project name can also be a browser property, such as history.
