@@ -134,12 +134,8 @@ export function sources({ name, home, edits, presentation, reader }, tests = fal
   if (files.has(list)) {
     const pages = Array.isArray(presentation?.atlas) ? presentation.atlas.length : 1
     const slots = presentation?.clips ? clipSlots : 0
-    let canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
-    // Even an unused method changes which calls Blood inlines in other games.
-    if (!slots) {
-      files.delete("engine/src/clips.blood")
-      canvas = canvas.replace(/^.*\/\/ @CLIPS@\n/gm, "").replaceAll("c.room()", "c.quads.len()")
-    }
+    const canvas = files.get(list).replace("ATLAS_PAGES: u32 = 14", "ATLAS_PAGES: u32 = " + pages)
+      .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
     const parts = canvas.split("1_279")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_279`)
     files.set(list, parts.join(String((presentation?.quads ?? 1024) + slots)))

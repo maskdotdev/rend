@@ -4,7 +4,6 @@ const BOXES: u64 = 0 // words 38 and 39 of the header
 const DEPTH: u64 = 1
 const BAD_CLIP: u32 = 4
 const FULL_CLIPS: u32 = 5
-const CLIPS: u64 = 255
 
 // Each spare slot holds a box in its first four words. The last word belongs to a separate stack of numbers,
 // since the same box may be open several times. finish packs just the edges, two boxes to a slot.
@@ -13,7 +12,7 @@ fn Canvas.room(c: Canvas) -> u64 { c.quads.len() - CLIPS }
 
 /// Opens a window on the stage. Its edges stay in place through later changes of camera.
 pub fn Canvas.clip(mut c: Canvas, box: Area) {
-    if c.turn != 0 || c.width == 0 || box.w <= 0 || box.h <= 0 { c.refuse(BAD_CLIP); return }
+    if CLIPS == 0 || c.turn != 0 || c.width == 0 || box.w <= 0 || box.h <= 0 { c.refuse(BAD_CLIP); return }
     c.free = 1
     let depth = c.rest[DEPTH].to_u64()
     if depth == CLIPS { c.refuse(FULL_CLIPS); return }

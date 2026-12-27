@@ -29,7 +29,9 @@ const LIST_SCHEMA: u32 = 5
 const TOO_MANY: u32 = 1
 const MALFORMED: u32 = 2
 const NO_PAGE: u32 = 3
-const ATLAS_PAGES: u32 = 14 // tools/pixels/sources.mjs sets this from the project
+// tools/pixels/sources.mjs sets these from the project.
+const ATLAS_PAGES: u32 = 14
+const CLIPS: u64 = 255
 
 const MOST_ZOOM: u32 = 0x10000
 const MOST_SCALE: u32 = 0x100000
@@ -129,7 +131,7 @@ pub fn Canvas.finish(mut c: Canvas) -> bool {
     let from = c.room() - c.lights.to_u64()
     let to = c.count.to_u64()
     if from != to { for i in 0..c.lights.to_u64() { c.quads[to + i] = c.quads[from + i] } }
-    c.pack_boxes() // @CLIPS@
+    if CLIPS != 0 { c.pack_boxes() }
     c.refused == 0
 }
 
@@ -271,10 +273,10 @@ pub fn Canvas.light(mut c: Canvas, x: i32, y: i32, radius: u32, color: u32) {
     // One more quad at most, which is then a light and moves to the end of the list.
     let before = c.count
     // Lights are smoothed over the whole stage.
-    let depth = c.rest[DEPTH] // @CLIPS@
-    c.rest[DEPTH] = 0 // @CLIPS@
+    let depth = c.rest[DEPTH]
+    if CLIPS != 0 { c.rest[DEPTH] = 0 }
     c.quad(x, y, side, side, 0, Quad { color, kind: GLOW | ADD })
-    c.rest[DEPTH] = depth // @CLIPS@
+    if CLIPS != 0 { c.rest[DEPTH] = depth }
     if c.count == before { return }
     c.count = before
     c.lights += 1
@@ -393,8 +395,8 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
         let down = if turned { across } else { h + 256 }
         if x + across < 0 || y + down < 0 || x - across > c.width.to_i64() << 8 || y - down > c.height.to_i64() << 8 { return }
     }
-    let clip = if c.rest[DEPTH] != 0 { c.trim(x, y, w, h, q.kind) } else { 0 } // @CLIPS@
-    if clip > 255 { return } // @CLIPS@
+    let clip = if CLIPS != 0 && c.rest[DEPTH] != 0 { c.trim(x, y, w, h, q.kind) } else { 0 }
+    if clip > 255 { return }
     if x > PLACES || x < 0 - PLACES || y > PLACES || y < 0 - PLACES || w > SIZES || h > SIZES {
         c.refuse(MALFORMED)
         return
@@ -406,7 +408,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     }
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
-    c.quads[at].effect |= clip << 24 // @CLIPS@
+    if CLIPS != 0 { c.quads[at].effect |= clip << 24 }
     if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
