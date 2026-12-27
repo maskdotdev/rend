@@ -6,7 +6,7 @@ A game can keep its whole run in one Blood struct with names in place of numbere
 
 ## Write the four files
 
-Moth is complete. Lights fall and a moth dodges them for thirty seconds. Put the files in `examples/moth/`. The folder, the package and the namespace share the name. The project's check builds and plays this exact text.
+Moth is complete. Lights fall and a moth dodges them for thirty seconds. Put the files in `examples/moth/`, or in [a folder of your own](games.md#keep-a-game-in-its-own-folder). Under `examples/`, the folder, the package and the namespace share the name. The project's check builds and plays this exact text.
 
 `package.blood`
 
@@ -300,7 +300,7 @@ A bot also gets the default size and clear edges. Choose another size in stage p
 
 ## Follow several fingers
 
-Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. Mouse and wheel events never count. The native Mac player replays recorded touches but sends none.
+Add `"fingers": 5` to `export.json`. Choose 1 to 10 for a typed world with any renderer. The web and SDL players follow real touches. A mouse never counts as a finger. The native Mac player replays recorded touches but sends none.
 
 Add this to `impl rend.play.Game for World`. Here `w.span` is a `u32` that measures a pinch.
 
@@ -323,6 +323,23 @@ The session calls `fingers` once before `step` when a finger lands, moves or lea
 Touch buttons over the picture and [reader controls](#let-someone-read-the-screen) keep touches that start on them. Elsewhere the usual `touch` and pointer routes still work. To avoid a second action, return a key of your own from `touch` there or ignore the pointer key in `step`. Returning zero from `touch` falls back to a click.
 
 A key press still starts or resumes play. A touch that makes that press counts too. A tick that keeps waiting forgets new touches. After a pause or loss of focus, the first tick of play cancels fingers the game saw. A finger held through the pause has to lift and land again. A hidden page or paused preview gathers no new gestures.
+
+## Turn the mouse wheel
+
+Add `"wheel": true` to `export.json` for a typed world with any renderer. Give `World` an `i32` field called `scroll`, starting at zero. This moves the [list of 10,000 rows](drawing.md#clip-to-a-box) and stops at either end.
+
+```blood
+fn wheel(mut w: Self, turn: rend.play.Wheel) {
+    if turn.pinch || turn.x < 20 || turn.x >= 300 || turn.y < 40 || turn.y >= 280 { return }
+    w.scroll = std.num.max(0, std.num.min(w.scroll + turn.down, 10000 * 20 - 240))
+}
+```
+
+`x` and `y` give the last mouse position on the picture the player saw. `across` and `down` give the distance to scroll, positive to the right and down. All four are `i32` stage pixels. A map can zoom around that point when `pinch` is true. Browsers send a trackpad pinch as a wheel turn with Ctrl. Holding Ctrl turns a real wheel into a pinch too.
+
+Before `step`, the session calls `wheel` once for all the scrolling since the last tick, then once for any pinching. The player keeps fractions until they add up to a pixel and limits each distance to ±32,767 pixels. A browser line counts as 16 CSS pixels, a page as one stage width or height and an SDL notch as 48 stage pixels.
+
+A wheel never presses a key. Turns while waiting, paused or hidden are forgotten. The web and SDL players record turns. The native Mac player replays them but sends none.
 
 ## Hear from a server
 
@@ -374,6 +391,8 @@ export function connect({ deliver, onSend, onRest }) {
 ```
 
 Register one `onSend` handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
+
+`connect` also gets `room`. `room()` says how many more messages fit before the next tick takes them. A full queue stops the game, so a busy sender asks first and keeps the rest for later. On a fast display several pictures pass between two ticks.
 
 `onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
 
@@ -468,14 +487,14 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 ```
 
 - **`presentation`** is [the same for every stage](games.md#add-a-game-or-another-presenter). `draw.frag` holds [the shared functions](../engine/shaders/draw.frag) for a material of your own, and [the plain one](../engine/shaders/plain.frag) shows how to use them.
-- **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files.
+- **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files. A cue with several takes, as in `{ sound: ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
 Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
 
 ### Ask for a picture
 
-A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web`. The SDL and Mac players cannot load these pictures yet.
+A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web` or [`--target online`](games.md#put-a-game-on-a-site). The SDL and Mac players cannot load these pictures yet.
 
 ```json
 "pictures": { "places": 2, "files": ["art/wood.png", "art/bay.webp", "art/hill.png"] }
@@ -504,9 +523,9 @@ if w.want[1] != 2 {
 
 Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose `c.page(2)` for place 1. Always read the current world for this, even when blending with the last one. Choosing an empty place refuses the draw. For more places, you can keep the tick each was last used and replace the oldest one you no longer draw. [Walk](../tests/games/walk/src/walk.blood) visits six rooms with two places.
 
-The browser fetches just the files you ask for. A worker opens them and makes three smaller copies. If only the page can open a file, it hands the result to the worker. The player sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
+The browser fetches just the files you ask for. A worker opens them and makes three smaller copies. If only the page can open a file, it hands the result to the worker. The player sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. Until all of the pictures you first asked for are there, it takes up to 1 MiB or 4 ms. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
 
-`./rend dev` and `./rend share` serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. A web export carries all the files inside the page. Both keep the original PNG or WebP unchanged. They count toward `downloadLimit` even if the player never visits those places.
+`./rend dev`, `./rend share` and an online export serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. An offline page carries all the files inside it, so they count toward `downloadLimit` even if the player never visits those places. Both kinds of page keep the original PNG or WebP unchanged.
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
 
@@ -576,7 +595,7 @@ Tracks count from 1. Zero asks for silence and is the default. The web player re
 
 - Times are in seconds. The first track plays from the beginning to 36, then repeats from 4 to 36. Without loop points the whole track repeats. Cut the ends where the waves meet so the join sounds smooth.
 - `volume` goes from 0 to 1 and defaults to 1. `fade` takes 0.01 to 60 seconds and defaults to 1. Going back during a fade brings the old track up again where it is.
-- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Settings** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
+- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Settings** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available. A game with `sounds` and `vibration` has the level for sounds there too.
 
 ### Show the settings from your own button
 
@@ -590,7 +609,7 @@ Return 3 from `pointer`, or `pointer_on`, over your button. On a touch screen re
 
 Install FFmpeg with libmp3lame on the computer that builds the page. Give it WAV, FLAC or MP3. Rend makes stereo MP3 pieces of up to four seconds at 160 kbit/s and 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). Each piece has a tenth of a second to spare at either end. The player skips the encoder delay and blends the join over five milliseconds. A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
 
-The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
+The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev`, `./rend share` and [online exports](games.md#put-a-game-on-a-site) fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
 
 ## Keep the world honest
 
@@ -606,6 +625,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 `reset`, `step`, `keep` and one of `draw` and `paint` are required. `keep` is always `{ to = from }`, since only your game knows that its world can be copied. A `step` after the end of a run should change nothing.
 
 - **`fingers`** gives the [current touches](#follow-several-fingers) and releases before a tick.
+- **`wheel`** gives the [scroll and pinch distances](#turn-the-mouse-wheel) before a tick.
 - **`resize`** gives the [stage size and safe area](#follow-the-screen) after reset and on each change.
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
@@ -639,7 +659,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list, 6 for `wheel` and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -661,5 +681,7 @@ Before `rend_open`, put the first screen message alone in the inbox, or set the 
 For `rend_route` put the width and height of the last list in the high 16 bits of x and y respectively. The recording reserves bits for coordinates up to the project's maximum size.
 
 For `fingers`, send `[2, count, ...points]` once on each change. Each point packs x in bits 0 to 11, y in 12 to 23, id in 24 to 27 and phase in 28 to 29 (0 landed, 1 down, 2 left, 3 canceled). Leave the top two bits clear. Include every previously down id exactly once and land any new id. A release frees its number for the next tick. Two fingers moving every tick cost 24 bytes a tick in the tail, about 4.94 MiB an hour.
+
+For `wheel`, send `[5, 2, place, distance]` for one turn or `[5, 4, place, distance, place, distance]` for a scroll followed by a pinch. Pack x in bits 0 to 11, y in 12 to 23 and pinch in bit 24. Leave higher bits clear. Pack across in the low 16 bits and down in the high 16, both signed, from -32767 to 32767. At least one must be nonzero.
 
 With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

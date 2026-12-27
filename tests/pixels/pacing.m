@@ -1,0 +1,95 @@
+// Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST.
+#import <Foundation/Foundation.h>
+#include "pixel_quads.h"
+#include <stdatomic.h>
+
+static atomic_int taken; // How many pictures the display has set aside for a caller.
+
+// A layer without a window that hands out a picture only when told, and otherwise blocks for a second like any other.
+@interface Display : CAMetalLayer
+@end
+@implementation Display {
+    dispatch_semaphore_t _free;
+}
+- (void)free {
+    @synchronized(self) { if (!_free) _free = dispatch_semaphore_create(0); }
+    dispatch_semaphore_signal(_free);
+}
+- (id<CAMetalDrawable>)nextDrawable {
+    @synchronized(self) { if (!_free) _free = dispatch_semaphore_create(0); }
+    id<CAMetalDrawable> next = [super nextDrawable];
+    atomic_fetch_add(&taken, 1);
+    return dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ? nil : next;
+}
+@end
+
+static Display *display;
+static NSData *list;
+static int wrong;
+
+static void expect(bool right, const char *what) {
+    printf("%s %s\n", right ? "right " : "WRONG ", what);
+    wrong += !right;
+}
+
+static bool show(double seconds) {
+    char error[512] = "";
+    quads_ask(display);
+    uint32_t *words = quads_list(1);
+    if (words) memcpy(words, list.bytes, list.length);
+    const bool shown = words && quads_show(display, seconds, error);
+    if (!words || *error) { fprintf(stderr, "pacing: %s\n", words ? error : "the card does not answer"); exit(1); }
+    return shown;
+}
+
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        char error[512] = "expected artwork and a list";
+        NSData *art = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[1])] : nil;
+        list = argc == 3 ? [NSData dataWithContentsOfFile:@(argv[2])] : nil;
+        if (!art || !list || !packet_prepare(art.bytes, (uint32_t)(art.length / 4), 64, 32, error)) {
+            fprintf(stderr, "pacing: %s\n", error);
+            return 1;
+        }
+        display = [Display layer];
+        display.device = quads_card();
+        display.maximumDrawableCount = 2;
+        display.drawableSize = CGSizeMake(64, 32);
+
+        int shown = 0;
+        for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
+        expect(shown == 12, "every free picture is used");
+
+        const int taken_before = taken;
+        [display free];
+        quads_ask(display);
+        for (int i = 0; taken == taken_before && i < 1000; i++) usleep(1000); // A long list.
+        usleep(5000);
+        expect(show(0), "a free picture is used even when the list took all the time");
+
+        const CFTimeInterval began = CACurrentMediaTime();
+        const bool none = !show(0.004);
+        expect(none && CACurrentMediaTime() - began < 0.5, "without a free picture the game goes on, long before the layer gives up");
+        [display free];
+        expect(show(0.5), "the picture that is free later is used");
+
+        const int before = taken;
+        show(0);
+        for (int i = 0; taken == before && i < 1000; i++) usleep(1000);
+        display.drawableSize = CGSizeMake(128, 64);
+        [display free];
+        const bool old = show(0.5);
+        [display free];
+        expect(!old && show(0.5), "a picture of the size before a resize is not");
+
+        for (int i = 0; i < 200; i++) { if (i % 20 == 0) show(0); [display free]; show(0.5); }
+        expect(display.maximumDrawableCount == 2, "a few missed refreshes do not need a third picture");
+        for (int i = 0; i < 60; i++) show(0);
+        [display free];
+        show(0.5);
+        expect(display.maximumDrawableCount == 2, "neither does one long stall");
+        for (int i = 0; i < 20; i++) { show(0); [display free]; show(0.5); }
+        expect(display.maximumDrawableCount == 3, "a game that misses every other refresh gets one");
+        return wrong != 0;
+    }
+}

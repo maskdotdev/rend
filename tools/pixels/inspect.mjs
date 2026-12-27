@@ -5,6 +5,7 @@
 // was asked for. No report leaves this file before the run has ended in the world that its recording names.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
+import { called } from "../export/project.mjs"
 import { defaultTicks, fork, maxTicks } from "./agent.mjs"
 import { out, wasm } from "./build.mjs"
 import { condition, keyNames, plain, readFields, select, viewOf } from "./fields.mjs"
@@ -47,7 +48,7 @@ export function earlier(project, rules) {
 /** The rules and the names of their fields. Without `rules` it builds the current ones. */
 export async function openGame(project, rules) {
   if (!project.typed) {
-    throw Error(`${project.name} keeps its world in numbered words without names. Use ./rend replay ${project.name} FILE --at N for its metrics`)
+    throw Error(`${project.name} keeps its world in numbered words without names. Use ./rend replay ${called(project)} FILE --at N for its metrics`)
   }
   const dir = rules === undefined ? dirname(await wasm(project, true)) : earlier(project, rules)
   const type = layouts(readFileSync(join(dir, "game.h"), "utf8")).get(project.name + "_World")
@@ -425,7 +426,7 @@ async function advice(project, bytes, current, rival) {
       const game = await openGame(project, basename(dir)), tape = game.world.codec.openTape(bytes)
       if (!play(game, tape).finish().recorded) continue
       return `Rules ${rules} still reproduce it. ` + (rival === undefined
-        ? `Add --rules ${rules} to inspect it, or ask what an edit changed first with ./rend inspect ${name} FILE --against ${rules}` : `Add --rules ${rules}`)
+        ? `Add --rules ${rules} to inspect it, or ask what an edit changed first with ./rend inspect ${called(project)} FILE --against ${rules}` : `Add --rules ${rules}`)
     } catch {} // such as a build from before a key was added
   }
   return `No build of ${name} left in .rend/pixels/${name}/web reproduces it either. Check out the rules that made it and inspect it there`
@@ -515,7 +516,7 @@ function describeAgainst({ compared, only, sides, inputs, worlds, spread, stretc
   return lines
 }
 
-function describeWhy({ game, why }, { file }) {
+function describeWhy({ game: name, why }, { game = name, file }) {
   const { over, final, policy, tries, ms, finished, open, change } = why
   const lines = [`Input ${over - 1} lost it, ${time(over)}${happened(final.events)}. It changed`, ...moved(final)]
   const gaps = skipped => skipped ? `, skipping up to ${skipped} between two tries` : ""
@@ -532,7 +533,7 @@ function describeWhy({ game, why }, { file }) {
   return [...lines, `This is evidence from ${tries} tries with ${policy} in ${(ms / 1000).toFixed(1)} s, not proof. A better player might win from later.`]
 }
 
-/** The report for a person. `names` holds the files as they were typed. */
+/** The report for a person. `names` holds the files as they were typed, and the game as a command takes it. */
 export function describe(report, names = {}) {
   const { game, seed, profile, rules, compared } = report
   const body = report.at ? describeMoment(report) : report.when ? describeWhen(report) : report.track ? describeTrack(report)

@@ -19,9 +19,9 @@ function read(text) {
 
 /** Every constant that the game's own package declares. */
 function constants(project) {
-  const found = [], home = project.home + "/src/"
-  for (const [file, text] of sources(project).files) {
-    if (!file.startsWith(home)) continue
+  const found = [], { packages: [{ at }], files } = sources(project)
+  for (const [file, text] of files) {
+    if (!file.startsWith(at + "/src/")) continue
     const code = read(text)
     for (let i = 0; i < code.length; i++) {
       if (code[i].word !== "const" || code[i + 2]?.word !== ":") continue
@@ -118,13 +118,13 @@ export function withTables(project, knobs) {
       more = true
     }
   }
-  const changes = [], { files } = sources(project), own = [...knobs, ...made.values()]
+  const changes = [], { packages: [{ at }], files } = sources(project), own = [...knobs, ...made.values()]
   // Of two texts put in the same place, the later one comes first. So the end of a function goes in before the calls.
   for (const { file, name, type, at, from, to } of made.values()) {
     changes.push({ file, from: at, to: from, text: `fn ${name}() -> ${type} { ` }, { file, from: to, to, text: " }" })
   }
   for (const [file, text] of files) {
-    if (!file.startsWith(project.home + "/src/")) continue
+    if (!file.startsWith(at + "/src/")) continue
     const code = read(text)
     code.forEach(({ word, end }, i) => {
       if (!names.has(word) || code[i - 1]?.word === "const" || code[i + 1]?.word === ":") return
@@ -157,15 +157,19 @@ export function tables(bytes, knobs) {
   }
 }
 
+// A patch counts from the repository, and for a game outside it from the game's own folder.
+const patched = ({ home, at }) => home === at ? "" : at + "/"
+
 /** A unified diff of edits that keep the number of lines. */
 export function writePatch(project) {
-  const { files } = sources({ ...project, edits: undefined })
+  const { packages: [game], files } = sources({ ...project, edits: undefined }), prefix = patched(game)
   let out = ""
   for (const [file, text] of project.edits) {
     const before = files.get(file).split("\n"), after = text.split("\n"), end = before.at(-1) === "" ? before.length - 1 : before.length
     const changed = before.flatMap((line, i) => line === after[i] ? [] : [i])
     if (!changed.length) continue
-    out += `--- a/${file}\n+++ b/${file}\n`
+    const path = file.slice(prefix.length)
+    out += `--- a/${path}\n+++ b/${path}\n`
     while (changed.length) {
       let last = 0
       while (changed[last + 1] - changed[last] <= 6) last++
@@ -180,14 +184,14 @@ export function writePatch(project) {
 
 /** The project as it would be with this patch applied. Nothing is written. */
 export function withPatch(project, patch, name = "The patch") {
-  const { files } = sources(project), edits = new Map()
+  const { packages: [game], files } = sources(project), edits = new Map()
   const fail = why => { throw Error(`${name} ${why}`) }
   let file, before, after, at, shift = 0
   for (const line of patch.split("\n")) {
     const old = line.match(/^--- a\/(.+)$/), hunk = line.match(/^@@ -(\d+)/)
     if (old) {
-      [file, shift] = [old[1], 0]
-      if (!files.has(file)) fail(`changes ${file}, which ${project.name} is not built from`)
+      [file, shift] = [patched(game) + old[1], 0]
+      if (!files.has(file)) fail(`changes ${old[1]}, which ${project.name} is not built from`)
       before = files.get(file).split("\n")
       after = [...before]
       edits.set(file, after)

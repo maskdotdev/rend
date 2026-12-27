@@ -129,7 +129,8 @@ export function packArt(out) {
     }
   }
   let original, picture, contract, sequence = 0
-  for (const renderer of renderers) {
+  // The beacon keeps its world in words, and quads need a typed one.
+  for (const renderer of renderers.filter(name => name !== "quads")) {
     const home = join(dir, "examples/beacon/assets")
     if (renderer !== "pixels") {
       const source = join(root, "examples", renderer === "stage" ? "wispwake" : "sunskip", "assets")

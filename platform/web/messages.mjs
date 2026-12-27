@@ -43,7 +43,7 @@ export function createMessages({ words, queue }, connect, fail) {
     },
     start() {
       if (!connect) return;
-      connect({ deliver, onSend, onRest });
+      connect({ deliver, onSend, onRest, room: () => queue - count });
       connect = null;
     },
     bind(buffer, at, room) {

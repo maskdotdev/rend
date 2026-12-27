@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSy
 import { availableParallelism } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import { parseArgs } from "node:util"
+import { isDeepStrictEqual, parseArgs } from "node:util"
 import { tools } from "../lib/tools.mjs"
 import { lightBudget } from "./budget.mjs"
 import { buildLight } from "./light.mjs"
-import { buildGame, readGame, readProject, sha256 } from "./project.mjs"
-import { inspect, packageKey, verify } from "./verify.mjs"
+import { buildGame, gameArgument, readGame, readProject, sha256 } from "./project.mjs"
+import { downloadName, inspect, packageKey, siteFiles, verify } from "./verify.mjs"
 import { web } from "./web.mjs"
 
 const help = `Usage  ./rend export GAME [options]
@@ -21,9 +21,10 @@ const help = `Usage  ./rend export GAME [options]
   ./rend export sunskip --target macos --player both
   ./rend export sunskip --target macos --player light
 
-Create standalone, offline games. The default is a single playable web page.
+Create standalone games. The default is a single offline web page.
 
-  --target NAME     web, macos, linux, windows, android, ios-simulator or ios
+  --target NAME     web, online, macos, linux, windows, android, ios-simulator or ios
+                    online makes a folder for a site, from a game with a typed world
   --targets LIST    export several, separated by commas
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
   --player KIND     session by default, portable to force SDL on Mac
@@ -48,13 +49,13 @@ const root = fileURLToPath(new URL("../../", import.meta.url))
 const state = join(root, ".rend/export")
 const MiB = 1 << 20
 const platforms = {
-  web: ["wasm32"], macos: [process.arch, "arm64", "x64"], linux: [process.arch, "arm64", "x64"],
+  web: ["wasm32"], online: ["wasm32"], macos: [process.arch, "arm64", "x64"], linux: [process.arch, "arm64", "x64"],
   windows: ["x64", "arm64"], android: ["arm64"], "ios-simulator": ["arm64"], ios: ["arm64"],
 }
 
 function target(name, requested) {
   if (!Object.hasOwn(platforms, name)) throw Error(`Unknown target '${name}'. Run ./rend help export.`)
-  const arch = name === "web" ? "wasm32" : requested || platforms[name][0]
+  const arch = name === "web" || name === "online" ? "wasm32" : requested || platforms[name][0]
   if (!platforms[name].includes(arch)) throw Error(`Cannot build ${name} for ${arch} here`)
   if (["macos", "ios", "ios-simulator"].includes(name) && process.platform !== "darwin") {
     throw Error(`Build ${name} on macOS with Xcode`)
@@ -70,7 +71,7 @@ function withPlayers(targets, choice) {
     throw Error("--player accepts sdl, blood or both, or light for compact cartridges, cartridge, portable or session")
   }
   if (choice === "sdl") {
-    if (targets.every(t => t.name === "web")) throw Error("--player sdl needs a native target, such as --target macos")
+    if (targets.every(t => t.arch === "wasm32")) throw Error("--player sdl needs a native target, such as --target macos")
     return targets
   }
   const mac = targets.find(t => t.name === "macos")
@@ -109,7 +110,7 @@ function options() {
   if (new Set(targets.map(t => t.key)).size !== targets.length) throw Error("Remove the repeated target")
   const out = values.out ? resolve(values.out) : join(root, ".rend/exports")
   return {
-    ...values, check, runs: Number(values.runs ?? 1), name: positionals[0], version: Number(values.version), out,
+    ...values, check, runs: Number(values.runs ?? 1), name: gameArgument(positionals[0]), version: Number(values.version), out,
     targets: withPlayers(targets, values.player).map(target => ({ ...target, interpret: values.interpret })),
   }
 }
@@ -172,14 +173,19 @@ async function pack(game, platform, { out, version }, make) {
     throw Error("A session export and a legacy cartridge need separate versions or output directories")
   }
   const folder = join(release, key)
-  const filename = name === "web" ? "index.html" : game.title + (name === "android" ? ".apk" : ".zip")
+  const filename = downloadName(game.title, name)
   const artifact = join(folder, filename)
   const receipt = join(folder, "receipt.json")
   mkdirSync(release, { recursive: true })
   if (existsSync(artifact) || existsSync(receipt)) {
     const previous = existsSync(receipt) && JSON.parse(readFileSync(receipt, "utf8"))
-    if (previous?.format !== "rend.export.1" || previous.id !== game.id ||
-        (existsSync(artifact) && previous.sha256 !== sha256(readFileSync(artifact)))) {
+    const unchanged = () => {
+      if (!existsSync(artifact)) return true
+      if (name !== "online") return previous.sha256 === sha256(readFileSync(artifact))
+      const files = siteFiles(artifact)
+      return previous.sha256 === files[0].sha256 && isDeepStrictEqual(previous.site, files)
+    }
+    if (previous?.format !== "rend.export.1" || previous.id !== game.id || !unchanged()) {
       throw Error(`Refusing to overwrite unrelated files in ${folder}. Pick another --out or --version.`)
     }
   }
@@ -194,6 +200,7 @@ async function pack(game, platform, { out, version }, make) {
     }
     writeFileSync(join(stage, "receipt.json"), JSON.stringify(result, null, 2) + "\n")
     mkdirSync(folder, { recursive: true })
+    if (name === "online" && existsSync(artifact)) renameSync(artifact, join(stage, "old"))
     renameSync(temp, artifact)
     renameSync(join(stage, "receipt.json"), receipt)
     return { artifact, receipt, ...result }
@@ -214,6 +221,7 @@ async function report(project, opts, gameFor, make) {
       const bytes = n => n.toLocaleString("en-US")
       const gzip = platform.name === "web" ? `, ${bytes(result.compressedBytes)} with gzip` : ""
       console.log(`  ${bytes(result.downloadBytes)} bytes${gzip}, including ${bytes(result.shellBytes)} for the player`)
+      if (result.initialBytes) console.log(`  ${bytes(result.initialBytes)} bytes to open the game`)
       if (result.memory) {
         const { namedBytes, namedLimitBytes } = result.memory
         console.log(`  Named buffers use ${bytes(namedBytes)} of ${bytes(namedLimitBytes)} bytes. Headless check passed.`)
@@ -249,8 +257,10 @@ async function main() {
   process.chdir(root)
   run.verbose = opts.verbose
   const project = readProject(opts.name)
-  // Every new game release gets the shared capabilities by default. Existing
-  // compact versions and standalone four-field cartridges remain reproducible.
+  if (!project.typed && opts.targets.some(t => t.name === "online")) {
+    throw Error("The online target needs a game with a typed world. Use --target web for this one.")
+  }
+  // Keep compact releases and standalone four-field cartridges reproducible.
   const compact = typeof project.controls === "string"
   const existing = compact && releaseKind(project, opts)
   const session = !compact || (opts.player ? ["session", "portable"].includes(opts.player) :

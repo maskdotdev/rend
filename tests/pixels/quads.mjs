@@ -312,6 +312,29 @@ export const materials = sizes.map(size => {
   const { words, check } = clipped(128, size, 5300)
   return { words, check, w: size[0], h: size[1], draws: 1 }
 })
+// A material with a source shows it like a sprite would, from its own page, and what lies between keeps its order. The two have a
+// program each, and only what touches nothing on its way is drawn earlier: both first materials, three pieces, one and one.
+export const reading = `#define REND_SPLIT 1
+vec4 material(int which, vec2 uv, uint data, vec2 effects) {
+#ifndef REND_BELOW
+    if (which == 1) return vec4(uv, 1.0, 1.0);
+#endif
+#ifndef REND_ABOVE
+    if (which == 0) return atlas(vAt.zw, vSize.z);
+#endif
+    return vec4(0.0);
+}`
+export const readers = {
+  words: list(STAGE, [...[3, 9].flatMap(page => [128, SPRITE].map((kind, i) => quad({ kind, page, ...TILE, flags: FINE, x: 4 * page + 8 * i, y: 16, w: 4, h: 4 }))),
+    quad({ x: 58, y: 16, w: 8, h: 8, color: 0xff0000ff }), quad({ kind: 129, x: 58, y: 16, w: 4, h: 8 }), quad({ x: 58, y: 14, w: 8, h: 4, color: 0x00ff00ff })]),
+  w: 64, h: 32, draws: 4,
+  check(data, w) {
+    for (const page of [3, 9]) for (const x of [4 * page, 4 * page + 8]) near(pixel(data, w, x, 16), [page * 17, 255 - page * 17, 0], 1, `page ${page} at ${x}`)
+    near(pixel(data, w, 55, 18), [255, 0, 0], 0, "beside the material")
+    assert.equal(pixel(data, w, 57, 18)[2], 255, "the material over the red")
+    near(pixel(data, w, 57, 14), [0, 255, 0], 0, "the green over the material")
+  },
+}
 
 /** The flock after 200 ticks and the pictures it is drawn with. */
 export async function flock() {
@@ -412,6 +435,7 @@ async function main(browsers) {
       const compare = (what, right, found, w) => { const result = difference(right, found, w); (result.same ? console.log : fail)(`${browser}: ${result.same ? "same" : "OTHER"}, ${what}. ${say(result)}`) }
       crowds.forEach(({ what, w }, i) => compare(what, expected[i], near.drawn[known.length + i], w))
       const mixed = await drawIn(browser, many, { pictures: sheets })
+      readers.check((await drawIn(browser, [readers], { pictures: sheets, fragment: reading })).drawn[0], readers.w)
       checkTiles(mixed.drawn[0])
       many.forEach(({ what, w }, i) => compare(what, right[i], mixed.drawn[i], w))
       compare("a hundred thousand birds", expectedBirds, far.drawn[0], birds.w)

@@ -37,6 +37,7 @@ try {
       for (const name of ["chromium", "webkit"]) await browser(engines[name], game, world)
     } else {
       await pacing()
+      await opening()
       await headless(readGame, machine, game, world)
     }
   }
@@ -60,7 +61,7 @@ async function pacing() {
       pictures: { places, first: 1, kind: 4, paths: Array.from({ length: places }, (_, i) => "p" + i) } }, () => {}, () => {})
     pictures.bind(history.buffer, 0)
     for (let i = 0; i < places; i++) history[100 - places + i] = (0x80000000 | i + 1) >>> 0
-    pictures.attach(gl, {}, () => ({}))
+    pictures.attach(gl, () => ({}))
     const opened = async () => {
       const { place, ticket } = asked.at(-1)
       const levels = [8, 4, 2, 1].map(side => new Uint8Array(4 * side * side))
@@ -80,6 +81,38 @@ async function pacing() {
     history[100 - places + asked[3].place] = 0
     pictures.follow()
     assert.equal(asked.length, 5)
+  } finally { Object.assign(globalThis, real) }
+}
+
+// Only the pictures that a game opens with may take four times as much of a frame as later ones.
+async function opening() {
+  const { createPictures } = await import("../../platform/web/pictures.mjs")
+  const asked = [], history = new Uint32Array(100), side = 1024
+  const real = { Worker: globalThis.Worker, fetch: globalThis.fetch, window: globalThis.window, document: globalThis.document }
+  let worker, sent = 0
+  globalThis.Worker = class { constructor() { worker = this } addEventListener() {} postMessage(job) { asked.push(job) } }
+  Object.assign(globalThis, { window: {}, document: {}, fetch: async () => new Response(new Uint8Array(8)) })
+  try {
+    const gl = new Proxy({}, { get: (_, name) => name === "getParameter" ? () => 4096 : name === "texSubImage2D" ? (...a) => { sent += a[4] * a[5] * 4 } : /^[A-Z]/.test(name) ? 0 : () => {} })
+    const pictures = createPictures({ history: 100, messages: { words: 0 }, pictures: { places: 1, first: 1, kind: 4, paths: ["a", "b"] } }, () => {}, () => {})
+    pictures.bind(history.buffer, 0)
+    const frames = async file => {
+      history[99] = (0x80000000 | file) >>> 0
+      const before = asked.length
+      file === 1 ? pictures.attach(gl, () => ({})) : pictures.follow()
+      for (let i = 0; i < 20 && asked.length === before; i++) await new Promise(done => setTimeout(done))
+      const { place, ticket } = asked.at(-1)
+      await worker.onmessage({ data: { place, ticket, width: side, height: side, levels: [side, side / 2, side / 4, side / 8].map(n => new Uint8Array(4 * n * n)) } })
+      const each = []
+      for (let i = 0; i < 100; i++) { sent = 0; pictures.upload(); if (!sent) break; each.push(sent) }
+      return each
+    }
+    const all = side * side * 4 * 85 / 64
+    for (const [file, most] of [[1, 1 << 20], [2, 1 << 18]]) {
+      const each = await frames(file)
+      assert.equal(each.reduce((sum, n) => sum + n), all)
+      assert.ok(Math.max(...each) <= most && Math.max(...each) > most / 2, `picture ${file} took ${Math.max(...each)} bytes of a frame`)
+    }
   } finally { Object.assign(globalThis, real) }
 }
 
@@ -136,7 +169,7 @@ async function headless(readGame, machine, game, world) {
     assert.match(served.headers.get("Content-Security-Policy"), /worker-src blob:/)
     assert.doesNotMatch(await served.text(), /id="picture1"/)
     assert.match((await fetch(url + file)).headers.get("Cache-Control"), /immutable/)
-    assert.equal((await fetch(url + "pictures/unknown.bin")).status, 404)
+    assert.equal((await fetch(url + "files/unknown.bin")).status, 404)
   } finally { await server.close() }
   const { Tape, openTape } = world.codec
   const tape = new Tape(1, 0)
@@ -265,7 +298,7 @@ async function browser(engine, game, world) {
   const { replay } = await load("pixels/agent")
   const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
-  assert(paths.every(path => /^pictures\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
+  assert(paths.every(path => /^files\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
   const dev = await preview(game.name, { target: "web", seed: 1, open: false })
   const client = await engine.launch()
   const warnings = [], errors = []
@@ -352,7 +385,7 @@ async function browser(engine, game, world) {
     await cold.route("**/pixel-preview.mjs", route => route.fulfill({ contentType: "text/javascript", body: "export function connect(){}" }))
     let release
     const hold = new Promise(done => { release = done })
-    await cold.route("**/pictures/*", async route => { await hold; await route.continue() })
+    await cold.route("**/files/*", async route => { await hold; await route.continue() })
     await start(cold, url.origin + "/cold?test")
     assert.equal(await cold.evaluate(n => advance(n)[0], tape.length + 20), first)
     release()

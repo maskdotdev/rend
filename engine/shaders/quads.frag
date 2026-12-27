@@ -80,7 +80,7 @@ float letter(float weight, float blur) {
 
 #ifdef REND_MATERIAL
 // In the game's own file. `which` is the number and `data` the word from Canvas.material, and `uv` runs from 0 to 1
-// over the area. Returns a premultiplied color.
+// over the area. Returns a premultiplied color. A quad with a source reads it with atlas(vAt.zw, vSize.z).
 vec4 material(int which, vec2 uv, uint data, vec2 effects);
 #endif
 
@@ -91,7 +91,10 @@ void main() {
     color.rgb *= color.a;
     float effect = float(vQuad.w & 1023u) / 1000.0, extra = float(vQuad.w >> 10u & 1023u) / 1000.0;
 #ifdef REND_MATERIAL
-    if (kind >= 128u) {
+#ifndef REND_ONLY_MATERIAL
+    if (kind >= 128u)
+#endif
+    {
         oColor = material(int(kind) - 128, vAt.xy / (2.0 * vSize.xy) + 0.5, rgba, vec2(effect, extra));
         return;
     }

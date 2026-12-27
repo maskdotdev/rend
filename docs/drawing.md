@@ -82,7 +82,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 
 | Call | What it draws |
 | --- | --- |
-| `put` | A piece of the atlas around a point, with `scale`, `turn`, `color`, `flash`, `mirror` and `add`. `sharp` keeps the edges of pixel art. |
+| `put` | A piece of the atlas around a point, with `scale`, `turn`, `wide` to squash or stretch it, `color`, `flash`, `mirror` and `add`. `sharp` keeps the edges of pixel art. |
 | `sprite` | A piece of the atlas over an area |
 | `solid`, `ellipse`, `ring`, `glow` | A shape over an area |
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |
@@ -146,7 +146,7 @@ let _ = c.words(FACE, "Outline", title)
 let high = c.paragraph(FACE, "What someone says, in as many lines as it needs.", 300, rend.Words { x: 20, y: 400, size: 20 })
 ```
 
-`y` is the top of the line, and its small letters stand on `y + size * 78 / 100` or so. `words` draws one line from its left end, around its middle or up to its right end, with `turn`, `weight` and `soft`. It returns the width. `paragraph` breaks text at spaces and newlines, takes the same settings and returns its height. `FACE.width` and `FACE.height` measure without drawing. A character that the font lacks shows as an empty box. Nothing here allocates. Text takes one quad for each letter that shows, and an outline or a shadow as many again.
+`y` is the top of the line, and its small letters stand on `y + size * 78 / 100` or so. `words` draws one line from its left end, around its middle or up to its right end, with `turn`, `weight`, `soft` and `apart`, the space after each letter in thousandths of the size. It returns the width. `paragraph` breaks text at spaces and newlines, takes the same settings and returns its height. `FACE.width` and `FACE.height` measure without drawing. A character that the font lacks shows as an empty box. Nothing here allocates. Text takes one quad for each letter that shows, and an outline or a shadow as many again.
 
 `"$value"` writes a number, also as part of a line, and needs no memory of its own up to 23 bytes.
 
@@ -224,7 +224,34 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects) {
 }
 ```
 
-`c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture and `atlas(place, level)` reads the source of a sprite. The language is GLSL ES 3.00, and `./rend` translates it for Metal. Every quad runs through the same program, so keep a costly material short when the picture also has a crowd.
+`c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture. The language is GLSL ES 3.00, and `./rend` translates it for Metal.
+
+To change how a picture looks, such as a map under a lantern, give the material a piece of the current page as its last argument.
+
+```blood
+c.page(place)
+c.material(1, area, lantern, 0, 0, .Some(rend.Rect { x: 0, y: 0, w: 1024, h: 1024 }))
+```
+
+```glsl
+vec4 seen = atlas(vAt.zw, vSize.z); // the piece as a sprite would show it, at its own size
+```
+
+In a browser the materials have a program of their own, so sprites and letters do not pay for a long one. Each change between the two in the list costs a draw call. Draw materials that do not overlap one after the other.
+
+A phone's graphics card reserves room for the longest way through a program, for every pixel that the program draws. So when one short material covers the whole screen and others are long, part them. Give the short ones the higher numbers and name the first of them. The browser then builds two programs, and everything else keeps one with all of it.
+
+```glsl
+#define REND_SPLIT 100
+#ifndef REND_ABOVE
+// what only the materials below 100 need
+#endif
+#ifndef REND_BELOW
+// what only those from 100 on need
+#endif
+```
+
+`material` needs the same around its own branches. Natively every quad runs through one program, so keep a costly material short when the picture also has a crowd.
 
 ## Sparks, smoke and trails
 
@@ -325,13 +352,13 @@ The other words belong to the engine. A host must ignore them. A list without an
 | 4 | 0 to 15, 16 to 31 | Width and height in the atlas |
 | 5 | | The color, `0xRRGGBBAA`, not premultiplied |
 | 6 | 0 to 9, 10 to 19 | Effect and extra, 0 to 1000 each |
-| | 20 to 23 | Page of the atlas, 0 to 13, for sprites and glyphs. 0 for everything else |
+| | 20 to 23 | Page of the atlas, 0 to 13, for sprites, glyphs and materials with a source. 0 for everything else |
 | | 24 to 31 | Clip number from 1 to word 38, or 0 for none. Always 0 for a light |
 | 7 | 0 to 7 | The kind |
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
-Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring, 5 ellipse and 6 glyph, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1 and for a material with a source, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
 A box holds its left, top, right and bottom edges in 256ths of a stage pixel, unsigned and held inside the stage. The first box is number 1.
 
@@ -391,4 +418,4 @@ Graphics cards differ in rounding and in the last bits of filtering, so no two p
 
 The first limit is for the edges of turned quads. The second is for blending. Every renderer may round each blend its own way, and in a crowd of a dozen layers that adds up. An NVIDIA card and Mesa's software renderer were 0.45 to 0.7 apart on average, 0.06% of the pixels by more than 8 and the worst square by 2.4 (measured on crowds of quads and on the flock). The last limit finds a single thing that is missing or in the wrong place, which would drown in the others. The tests plant faults and expect each to break a limit, down to one bird among a hundred thousand that faces the wrong way.
 
-[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.mjs](../tools/shade/metal.mjs). What it cannot translate is refused with its file and line. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window.
+[The Mac player](../platform/native/macos/pixel_quads.m) draws with Metal. The build translates the same shaders, and a game's own material with them, through [metal.mjs](../tools/shade/metal.mjs). What it cannot translate is refused with its file and line. `node tests/pixels/metal.mjs` compares its pictures with those of the CPU reference and of WebKit, which draws on the same graphics card without a window. It also plants a slow display, because the player waits for a free picture only until four fifths of a refresh are over. A game starts with two pictures and gets a third if it keeps missing refreshes.

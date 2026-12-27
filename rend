@@ -28,6 +28,7 @@
 #   ./rend blood-path      locate the pinned compiler (--prepare fetches locked packages)
 #   ./rend tools native    check the Clang that Blood would use and print it. Try wasm or bun too
 #
+# GAME is a name from ./rend games, or the path of a game's folder anywhere. A path has a slash or is just "." or "..".
 # Set BLOOD to use a specific compiler. Build messages go to stderr.
 set -eu
 
@@ -141,11 +142,18 @@ fi
 case ${1:-}/${2:-} in
     help/games|help/dev|help/live|help/ota|help/export|help/siege|help/riftfall|help/run|help/playtest|help/inspect|help/fork|help/check|help/tune|help/share|help/devices|help/pace|help/runs) shift; set -- "$1" --help ;;
 esac
+# Tells a game from a file or a command that older tools take in the same place.
+is_game() {
+    case $1 in
+        */*|.|..) [ -f "$1/export.json" ] ;;
+        *) [ -f "$root/examples/$1/export.json" ] ;;
+    esac
+}
 game_command=
 case ${1:-} in
     games|run|playtest|inspect|fork|check|tune|runs) game_command=1 ;;
     # A saved case is a file. Only the name of a game selects its recordings.
-    replay) [ -f "${2:-}" ] || [ ! -f "$root/examples/${2:-}/export.json" ] || game_command=1 ;;
+    replay) [ -f "${2:-}" ] || ! is_game "${2:-}" || game_command=1 ;;
 esac
 if [ -n "$game_command" ]; then
     command -v node >/dev/null 2>&1 || die 'Game commands require Node.js 20 or newer.'
@@ -189,11 +197,9 @@ case ${1:-} in
     dev|live)
         command -v node >/dev/null 2>&1 || die 'Preview commands require Node.js 20 or newer.'
         case $1/${2:-} in
-            live/[a-z]*)
-                if [ -f "$root/examples/$2/export.json" ]; then
-                    shift; exec node "$root/tools/pixels/live.mjs" "$@"
-                fi ;;
-            dev/[a-z]*) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
+            dev/-*|live/-*) ;;
+            live/*) if is_game "${2:-}"; then shift; exec node "$root/tools/pixels/live.mjs" "$@"; fi ;;
+            dev/[a-z]*|dev/*/*|dev/.|dev/..) shift; exec node "$root/tools/pixels/preview.mjs" "$@" ;;
         esac
         exec node "$root/tools/preview/cli.mjs" "$@"
         ;;
@@ -369,7 +375,7 @@ test_game() {
 }
 
 find_blood
-if [ "${1:-}" = test ] && [ -f "$root/examples/${2:-}/export.json" ]; then
+if [ "${1:-}" = test ] && is_game "${2:-}"; then
     command -v node >/dev/null 2>&1 || die 'Game tests require Node.js 20 or newer.'
     case " $* " in
         *" --update"*) die '--update would only change a private copy. Edit the tests of the game itself.' ;;

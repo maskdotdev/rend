@@ -7,10 +7,15 @@ export function followScreen(project, app, canvas, listen, route) {
   const safe = document.getElementById("safe"), layers = app.querySelectorAll(".stage")
   const pressed = new Set(), size = new Uint32Array(2 + words), next = new Uint32Array(2 + words)
   const start = 34 + project.messages.words
-  let history, pending, timer, settled, ready = false, across, down, place
+  let history, pending, timer, lost, settled, ready = false, across, down, place, before
 
   // A drag, browser bars or a keyboard can give us a different size every frame.
   function changed() {
+    // A phone that turns or unfolds takes the picture from under a finger, and may never say that it left.
+    if (pressed.size && Math.abs((view?.width || innerWidth) - before) > before / 5) {
+      clearTimeout(lost)
+      lost = setTimeout(() => pressed.clear(), 2000)
+    }
     settled = ready = false
     clearTimeout(timer)
     timer = setTimeout(() => { ready = true }, 150)
@@ -23,7 +28,7 @@ export function followScreen(project, app, canvas, listen, route) {
   listen(window, "blur", () => pressed.clear())
 
   function measure() {
-    const w = view?.width || innerWidth, h = view?.height || innerHeight
+    const w = before = view?.width || innerWidth, h = view?.height || innerHeight
     // Keep the preferred scale where it fits, then keep the shape where that is possible.
     const scale = Math.min(w / min[0], h / min[1], Math.max(pixel, w / max[0], h / max[1]))
     const x = Math.min(max[0], Math.max(min[0], Math.round(w / scale)))
@@ -108,7 +113,7 @@ export function followScreen(project, app, canvas, listen, route) {
       const x = Math.floor(((event.clientX - box.left) * across / box.width - place[0]) * width / place[2])
       const y = Math.floor(((event.clientY - box.top) * down / box.height - place[1]) * height / place[3])
       return { x: Math.min(Math.max(x, 0), width - 1), y: Math.min(Math.max(y, 0), height - 1),
-        inside: x >= 0 && x < width && y >= 0 && y < height }
+        inside: x >= 0 && x < width && y >= 0 && y < height, scale: place[2] * box.width / (across * width) }
     },
   }
 }

@@ -103,7 +103,8 @@ async function plainText() {
 
 function projects() {
   const refused = (change, text) => assert.throws(() => readWorker({ ...orchard, ...change }), error => error.message.includes(text))
-  refused({ home: "../elsewhere" }, "home must be a folder")
+  refused({ home: "../elsewhere" }, "no package.blood in ../elsewhere")
+  refused({ home: 7 }, "home must be a folder")
   refused({ home: "tests/worker" }, "no package.blood")
   refused({ words: 0 }, "words must be")
   refused({ policies: [] }, "policies must be")

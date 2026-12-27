@@ -6,8 +6,8 @@ namespace rend
 // `Canvas.text`, `centered` and `number` draw with a font as they do with `Letters`. `words` can do more.
 
 const GLYPH: u32 = 6
-const MARK: u64 = 22 // characters for each letter in `Font.marks`
-const NO_MARK: u64 = 95 // the box for what the font lacks. The 95 letters of ASCII come before it
+const MARK: u32 = 22 // characters for each letter in `Font.marks`
+const NO_MARK: u32 = 95 // the box for what the font lacks. The 95 letters of ASCII come before it
 const NO_BREAK: u32 = 160
 const WHOLE: i64 = 1000 // metrics are in thousandths of the size
 const LARGEST: i64 = 0x100000000 // 65,536 pixels, in as many parts
@@ -31,10 +31,11 @@ pub enum Side { Left, Middle, Right }
 /// How `Canvas.words` shows a line. (x, y) is at its top, and it turns around that point, clockwise in 65536ths of a
 /// circle. `size` is the size of the font. All three are in units of the camera. `weight` is 500 for the letters as
 /// designed, less for thinner ones and up to 1000 for bold. An outline is the same line drawn before, darker and
-/// bolder. `soft` up to 1000 blurs the edge, for a shadow or a glow.
+/// bolder. `soft` up to 1000 blurs the edge, for a shadow or a glow. `apart` is the space after each letter, in
+/// thousandths of the size.
 @derive(Copy, Eq)
 pub struct Words {
-    x: i32, y: i32, size: i32, color: u32 = 0xffffffff, side: Side = .Left, turn: u32 = 0, weight: u32 = 500, soft: u32 = 0
+    x: i32, y: i32, size: i32, color: u32 = 0xffffffff, side: Side = .Left, turn: u32 = 0, weight: u32 = 500, soft: u32 = 0, apart: i32 = 0
 }
 
 /// One line of a paragraph ends before byte `to`, and the next one starts at `next`.
@@ -134,7 +135,7 @@ priv fn Canvas.run(mut c: Canvas, face: Font, value: [u8], at: Words, down: i64)
         c.refuse(MALFORMED)
         return 0
     }
-    let start = match at.side { .Left => 0, .Middle => 0 - face.long(value) / 2, .Right => 0 - face.long(value) }
+    let start = match at.side { .Left => 0, .Middle => 0 - face.long(value, at.apart) / 2, .Right => 0 - face.long(value, at.apart) }
     // The size in 65536ths of a pixel. Each letter is placed from the start of the line, so no rounding adds up.
     let size = if at.size < 1 || at.color & 255 == 0 { 0 } else { (std.num.min(at.size.to_i64(), c.far) * c.reach) >> 24 }
     if size > LARGEST {
@@ -158,12 +159,12 @@ priv fn Canvas.run(mut c: Canvas, face: Font, value: [u8], at: Words, down: i64)
         } else {
             c.sheet = sheet
             let mark = face.mark(letter.c)
-            pen += face.kern(before, mark)
+            pen += face.kern(before, mark).to_i64()
             before = mark
             Glyph {
                 source: (face.field(mark, 3) | face.field(mark, 5) << 16).to_u32(),
-                w: face.field(mark, 7), h: face.field(mark, 9), em: face.em.to_i64(),
-                right: face.field(mark, 13) - 2048, below: face.field(mark, 15) - 2048, step: face.field(mark, 11)
+                w: face.field(mark, 7).to_i64(), h: face.field(mark, 9).to_i64(), em: face.em.to_i64(),
+                right: (face.field(mark, 13) - 2048).to_i64(), below: (face.field(mark, 15) - 2048).to_i64(), step: face.field(mark, 11).to_i64()
             }
         }
         let w = glyph.w
@@ -180,14 +181,14 @@ priv fn Canvas.run(mut c: Canvas, face: Font, value: [u8], at: Words, down: i64)
                 effect: at.weight | at.soft << 10, kind: GLYPH | (((at.turn & 0xffff) + c.turn) & 0xffff) << 16
             })
         }
-        pen += glyph.step
+        pen += glyph.step + at.apart.to_i64()
     }
     c.sheet = sheet
     pen - start
 }
 
-/// How far a line moves the pen, in thousandths of the size.
-priv fn Font.long(face: Font, value: [u8]) -> i64 {
+/// How far a line moves the pen, in thousandths of the size, with `apart` after each letter.
+priv fn Font.long(face: Font, value: [u8], apart: i32 = 0) -> i64 {
     let pen: i64 = 0
     let before = NO_MARK
     let i: u64 = 0
@@ -195,19 +196,19 @@ priv fn Font.long(face: Font, value: [u8]) -> i64 {
         let b = value[i].to_u32()
         if b < 128 {
             let mark = face.mark(b)
-            pen += face.kern(before, mark) + face.field(mark, 11)
+            pen += (face.kern(before, mark) + face.field(mark, 11) + apart).to_i64()
             before = mark
             i += 1
             continue
         }
         let letter = decoded(value, i)
-        pen += face.advance(letter.c, mut before)
+        pen += face.advance(letter.c, mut before) + apart.to_i64()
         i += letter.len
     }
     pen
 }
 
-priv fn Font.advance(face: Font, code: u32, mut before: u64) -> i64 {
+priv fn Font.advance(face: Font, code: u32, mut before: u32) -> i64 {
     if face.squares.find(code).is_some() {
         before = NO_MARK
         return WHOLE
@@ -215,15 +216,15 @@ priv fn Font.advance(face: Font, code: u32, mut before: u64) -> i64 {
     let mark = face.mark(code)
     let step = face.kern(before, mark) + face.field(mark, 11)
     before = mark
-    step
+    step.to_i64()
 }
 
 /// The line of `marks` for a character, or the one of the box.
-priv fn Font.mark(face: Font, code: u32) -> u64 {
-    if code >= 32 && code < 127 { return (code - 32).to_u64() }
+priv fn Font.mark(face: Font, code: u32) -> u32 {
+    if code >= 32 && code < 127 { return code - 32 }
     if code == NO_BREAK { return 0 }
     let low = NO_MARK + 1
-    let high = (face.marks.len() + 1) / MARK
+    let high = (face.marks.len().to_u32() + 1) / MARK
     while low < high {
         let middle = (low + high) / 2
         let found = (digit(face.marks, middle * MARK) << 12 | face.field(middle, 1)).to_u32()
@@ -233,21 +234,23 @@ priv fn Font.mark(face: Font, code: u32) -> u64 {
     NO_MARK
 }
 
+// Text asks these most of all, and a product of 64 bits is a call where the processor counts in 32.
+
 /// Two characters of a line of `marks`.
-priv fn Font.field(face: Font, mark: u64, at: u64) -> i64 {
+priv fn Font.field(face: Font, mark: u32, at: u32) -> i32 {
     digit(face.marks, mark * MARK + at) << 6 | digit(face.marks, mark * MARK + at + 1)
 }
 
 /// How much closer the second letter stands than its step says. It is negative for closer.
-priv fn Font.kern(face: Font, before: u64, mark: u64) -> i64 {
-    let at = face.field(before, 17) * (face.kinds.to_i64() + 1) + face.field(mark, 19)
-    (digit(face.kerns, at.to_u64()) - 48) * 10
+priv fn Font.kern(face: Font, before: u32, mark: u32) -> i32 {
+    let at = face.field(before, 17) * (face.kinds.to_i32() + 1) + face.field(mark, 19)
+    (digit(face.kerns, at.to_u32()) - 48) * 10
 }
 
 /// Six bits as a character from ( on. A backslash would need another one before it, so it is left out.
 @inline
-priv fn digit(table: str, at: u64) -> i64 {
-    let six = table.byte(at).to_i64() - 40
+priv fn digit(table: str, at: u32) -> i32 {
+    let six = table.byte(at.to_u64()).to_i32() - 40
     if six > 52 { six - 1 } else { six }
 }
 

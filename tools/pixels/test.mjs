@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url)), lock = join(root
 try {
   const project = readGame(process.argv[2]), { name } = project
   const { packages, files } = sources(project, true), stage = join(root, ".rend/tests", name)
-  files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
+  files.set("workspace.blood", workspace(packages.map(({ at }) => at)))
   if (existsSync(lock)) files.set("package.lock", readFileSync(lock, "utf8"))
   mkdirSync(stage, { recursive: true })
   if (realpathSync(stage) !== join(realpathSync(root), ".rend/tests", name)) {

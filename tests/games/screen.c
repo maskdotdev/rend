@@ -41,6 +41,39 @@ static void gestures(Player *p) {
 }
 #endif
 
+#ifdef TAPE_WHEEL
+static void turn(Player *p, float x, float y, SDL_MouseWheelDirection direction) {
+    SDL_Event event = { .wheel = { .type = SDL_EVENT_MOUSE_WHEEL, .x = x, .y = y, .direction = direction,
+                                   .mouse_x = 160, .mouse_y = 80 } };
+    assert(SDL_AppEvent(p, &event) == SDL_APP_CONTINUE);
+}
+
+static void scroll(Player *p) {
+    p->access = SEEDED;
+    p->window = SDL_CreateWindow("Scroll", WIDTH * 2, HEIGHT * 2, 0);
+    assert(p->window && restart(p));
+    turn(p, 1, 1, SDL_MOUSEWHEEL_NORMAL);
+    assert(step(p) && !p->capture.length);
+    tap(p, 1);
+    assert(step(p) && !p->capture.used);
+    turn(p, 0, -1.f / 64, SDL_MOUSEWHEEL_NORMAL);
+    assert(step(p) && !p->capture.used);
+    turn(p, 1, -1.f / 64, SDL_MOUSEWHEEL_NORMAL);
+    turn(p, .5f, 1, SDL_MOUSEWHEEL_FLIPPED);
+    SDL_SetModState(SDL_KMOD_CTRL);
+    turn(p, 0, 1, SDL_MOUSEWHEEL_NORMAL);
+    SDL_SetModState(SDL_KMOD_NONE);
+    assert(step(p) && p->capture.used == 8);
+    const uint32_t expected[] = {3, 0, 1, 1, 2, 80, 40, 24, 49, 49, 48};
+    assert(!memcmp(vm_view(p->game, p->run), expected, sizeof expected));
+    turn(p, 1, 1, SDL_MOUSEWHEEL_NORMAL);
+    leave(p);
+    turn(p, 1, 1, SDL_MOUSEWHEEL_NORMAL);
+    tap(p, 1);
+    assert(step(p) && p->capture.used == 8);
+}
+#endif
+
 #undef main
 int main(void) {
     unsigned char file[4096];
@@ -63,6 +96,9 @@ int main(void) {
     assert(step(p) && p->capture.length == 1 && p->capture.used == 0);
 #ifdef TAPE_FINGERS
     gestures(p);
+#endif
+#ifdef TAPE_WHEEL
+    scroll(p);
 #endif
     SDL_AppQuit(p, SDL_APP_SUCCESS);
     SDL_Quit();

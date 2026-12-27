@@ -97,7 +97,7 @@ function discovery({ sources }) {
     [needs(`Dep { name: "csv", source: .Blood }`), /'csv', which is not in this repository/],
     [needs(`Dep { name: "far", source: .Git { url: "https://example.org/far", path: "far" } }`), /'far', which is not in this repository/],
     [needs(`Dep { name: "far", source: .Path { path: "../../../far" } }`), /There is no \.\.\/far\/package\.blood/],
-    [needs(`Dep { name: "dust", source: .Path { path: "../../libs/link" } }`), /libs\/link\/package\.blood must be in this repository, without links/],
+    [needs(`Dep { name: "dust", source: .Path { path: "../../libs/link" } }`), /libs\/link\/package\.blood must be in this repository or the game's folder, without links/],
     [needs(`Dep { name: "orbit", source: .Path { path: "../../libs/dust" } }`), /must name its package 'orbit', not 'dust'/],
     [needs(`Dep { name: "orbit", caps: [.Fs] }`), /must not grant 'orbit' capabilities/],
     [needs(`Dep { name: "orbit", allow_ffi: true }`), /must not grant 'orbit' capabilities or native code/],
@@ -107,9 +107,33 @@ function discovery({ sources }) {
   ]) refused(game, text, message)
   refused("libs/dust/package.blood", manifest("dust", "", ", ffi: Ffi {}"), /libs\/dust\/package\.blood sets 'ffi'/)
   assert.throws(() => sources({ name: "missing", home: "examples/missing" }), /There is no examples\/missing\/package\.blood/)
-  // A real package beside the repository is still out of reach.
-  put("inner/package.blood", manifest("inner"))
-  assert.throws(() => sources({ name: "inner", home: `../${dir.split("/").at(-1)}/inner` }), /must be in this repository/)
+  // A real package beside the repository is still out of reach for a game inside it.
+  const beside = `${dir}-beside`
+  mkdirSync(beside)
+  try {
+    writeFileSync(join(beside, "package.blood"), manifest("inner"))
+    refused(game, needs(`Dep { name: "inner", source: .Path { path: "../../../${dir.split("/").at(-1)}-beside" } }`), /must be in this repository or the game's folder/)
+  } finally { rmSync(beside, { recursive: true }) }
+}
+
+/** A game's folder can hold this repository, for example as a submodule. Its own packages are welcome and others are not. */
+async function around() {
+  const home = join(dir, "around"), inner = join(home, "vendor/rend")
+  for (const path of ["engine", "tools/pixels", "tools/export", "tools/lib", "tools/art/pack.mjs", "platform/web"]) cpSync(join(root, path), join(inner, path), { recursive: true })
+  put("around/vendor/rend/workspace.blood", 'Workspace { members: ["engine"] }\n')
+  for (const [folder, name] of [["around/vendor/luck", "luck"], ["far", "far"]]) {
+    put(folder + "/package.blood", manifest(name))
+    put(`${folder}/src/${name}.blood`, `namespace ${name}\n`)
+  }
+  const { sources } = await import(pathToFileURL(join(inner, "tools/pixels/sources.mjs")).href), game = { name: "around", home: "../.." }
+  const needs = (name, path) => put("around/package.blood", manifest("around", `Dep { name: "rend" }, Dep { name: "${name}", source: .Path { path: "${path}" } }`))
+  put("around/src/around.blood", "namespace around\n")
+  needs("luck", "vendor/luck")
+  const { packages, files } = sources(game)
+  assert.deepEqual(packages.map(({ at }) => at), ["games/around", "engine", "games/around/vendor/luck"])
+  assert.ok(["engine/src/play.blood", "games/around/src/around.blood", "games/around/vendor/luck/src/luck.blood"].every(file => files.has(file)))
+  needs("far", "../far")
+  assert.throws(() => sources(game), /must be in this repository or the game's folder/)
 }
 
 /** Runs the game's own Blood tests. */
@@ -212,6 +236,7 @@ try {
   fixture()
   symlinkSync(join(dir, "libs/dust"), join(dir, "libs/link"))
   discovery(await load("tools/pixels/sources.mjs"))
+  await around()
   await gameTests()
   await commands(await load("tools/pixels/build.mjs"), await load("tools/pixels/worker.mjs"))
   console.log("An unlisted pixel game passed its tests, played, replayed and exported")

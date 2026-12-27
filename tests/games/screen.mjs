@@ -266,6 +266,15 @@ async function browser(world, web, game, bare, replay, standard) {
     assert.deepEqual((await settled(watch)).slice(0, 2), words(480, 800))
     const original = await open(await web(game, { tape: standard }), 390, 844)
     assert.deepEqual((await advance(original)).slice(0, 2), words(640, 360))
+    // A finger that never says it left holds the old screen for two seconds, not for good.
+    const lost = await open(await web(bare), 844, 390)
+    const wide = (await settled(lost)).slice(0, 2)
+    await lost.evaluate(() => dispatchEvent(new PointerEvent("pointerdown", { pointerId: 77 })))
+    await lost.setViewportSize({ width: 390, height: 844 })
+    assert.deepEqual((await settled(lost)).slice(0, 2), wide)
+    await lost.waitForTimeout(3000)
+    const [w, h] = await settled(lost)
+    assert(w < h && wide[0] > wide[1])
     const mixed = await open(await web(bare), 1440, 900)
     await mixed.keyboard.press("Space")
     const both = await advance(mixed)
@@ -310,7 +319,7 @@ async function fixed(files, base) {
     const { playtest } = await use("pixels/agent.mjs")
     const game = readGame("moth"), world = await machine(game, true)
     const page = readFileSync(await web(game))
-    assert.doesNotMatch(page.toString(), /visualViewport|first screen size|id="safe"/)
+    assert.doesNotMatch(page.toString(), /visualViewport|deltaMode|deltaY|first screen size|id="safe"/)
     const recording = playtest(world, { seed: 17 }).bytes
     return { page: page.length, module: readFileSync(await wasm(game)).length, recording, world: world.s.slice(), list: world.draw() }
   }

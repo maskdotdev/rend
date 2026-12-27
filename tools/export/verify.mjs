@@ -1,6 +1,6 @@
 // No build, SDK, browser or server. Open the packages as delivered and replay each one.
-import { existsSync, readFileSync, readdirSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs"
+import { extname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { MAX_MODULE_BYTES } from "../../platform/web/game.mjs"
 import { lightBudget } from "./budget.mjs"
@@ -12,7 +12,30 @@ const MiB = 1 << 20
 
 /** The folder of one package. SDL is the usual player, so only another one adds its name. */
 export const packageKey = (target, arch, player) =>
-  (target === "web" ? target : `${target}-${arch}`) + (player === undefined ? "" : `-${player}`)
+  (target === "web" || target === "online" ? target : `${target}-${arch}`) + (player === undefined ? "" : `-${player}`)
+
+export function downloadName(title, target) {
+  if (target === "online") return "site"
+  if (target === "web") return "index.html"
+  return title + (target === "android" ? ".apk" : ".zip")
+}
+
+/** Every file of a folder made for a site. Anything else in it, a link or a wrong name is an error. */
+export function siteFiles(folder) {
+  const files = join(folder, "files")
+  if (!lstatSync(folder).isDirectory() || !isDeepStrictEqual(readdirSync(folder).sort(), ["files", "index.html"]) ||
+      !lstatSync(files).isDirectory()) throw Error(`Expected only index.html and files/ in ${folder}`)
+  const names = readdirSync(files).sort().map(name => "files/" + name)
+  return ["index.html", ...names].map(name => {
+    const path = join(folder, name)
+    if (!lstatSync(path).isFile()) throw Error(`Expected a regular file at ${path}`)
+    const data = readFileSync(path), hash = sha256(data)
+    if (name !== "index.html" && name !== "files/" + hash.slice(0, 24) + extname(name)) {
+      throw Error(`Unexpected file or wrong hash at ${path}`)
+    }
+    return { name, bytes: data.length, sha256: hash }
+  })
+}
 
 // Both pack and check verify the actual player. When reopening a release, one
 // Python process also returns the modules so we can play the exact bytes it read.
@@ -55,8 +78,8 @@ export function verify(project, { out, version, runs, json }, run) {
     const dir = join(folder, name)
     const info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
     const key = packageKey(info.target, info.arch, info.player)
-    const filename = info.target === "web" ? "index.html" : project.title + (info.target === "android" ? ".apk" : ".zip")
-    if (info.format !== "rend.export.1" || key !== name || info.file !== filename || info.id !== project.id || !info.sha256 ||
+    const filename = downloadName(project.title, info.target)
+    if (info.target === "online" || info.format !== "rend.export.1" || key !== name || info.file !== filename || info.id !== project.id || !info.sha256 ||
         (info.player !== undefined && (!["blood", "light"].includes(info.player) || info.target !== "macos" ||
           info.arch !== "arm64" || !project.sprites || !project.arcade)) ||
         info.renderer !== project.renderer || info.controls !== project.controls || info.version !== version) {

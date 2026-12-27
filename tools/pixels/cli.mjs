@@ -1,4 +1,5 @@
 // ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+import { wheelMessage } from "./wheel.mjs"
 import { fingerSteps } from "./fingers.mjs"
 import { typedMessage } from "./typing.mjs"
 import { change, number } from "./input.mjs"
@@ -7,7 +8,7 @@ import { availableParallelism } from "node:os"
 import { join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { readGame } from "../export/project.mjs"
+import { called, gameArgument, readGame } from "../export/project.mjs"
 import { develop } from "./camera.mjs"
 import { check, explain as describeCheck } from "./check.mjs"
 import { batch, defaultTicks, fork, maxTicks, playtest, replay, scripted } from "./agent.mjs"
@@ -101,6 +102,8 @@ Inspect answers one question about a recording of a typed world, by the names of
   --why           the last input whose change turns a loss into a win when --policy plays on, and the last moment
                   from which it wins without one. It stops after --seconds, 5 if you leave it out
 
+GAME is a name from ./rend games or the path of a game's folder anywhere, such as ../moth.
+
 Tune takes any number of goals and knobs. A plan holds them in a file.
 
   --goal TEXT     how a policy should do. 'hands wins 40..60%', 'hands lasts 30s 80%..', 'hands reaches distance
@@ -180,11 +183,11 @@ function readStage(game, screen) {
 }
 
 // Prints as it goes, so it returns nothing to report.
-async function watchTrials(name, settings, { json, screen }) {
-  const stop = new AbortController()
-  const again = `./rend playtest ${name} --policy ${settings.policy}` + (screen ? ` --screen ${screen}` : "")
+async function watchTrials(project, settings, { json, screen }) {
+  const stop = new AbortController(), { name, home } = project
+  const again = `./rend playtest ${called(project)} --policy ${settings.policy}` + (screen ? ` --screen ${screen}` : "")
   for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => stop.abort())
-  const read = () => readStage(name, screen)
+  const read = () => readStage(home, screen)
   await checked(read()).catch(error => console.error("rend: " + error.message))
   for await (const result of follow(read, settings, stop.signal)) {
     if (!json) { console.log(describe(result, again)); continue }
@@ -202,7 +205,7 @@ function script(project, file) {
   const fingers = fingerSteps(project)
   return steps.flatMap((step, index) => {
     if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "typed"].includes(key)) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers", "wheel", "typed"].includes(key)) ||
         !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
         (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
     const { ticks = 1, point } = step
@@ -212,7 +215,10 @@ function script(project, file) {
     const input = change(project, [0, ...xy], { keys: String(step.keys), point })
     xy = input.slice(1)
     // What happens once belongs to the first tick of the step.
-    const batch = [...step.fingers === undefined ? [] : fingers(step.fingers, index), ...step.typed === undefined ? [] : typedMessage(project, step.typed)]
+    const batch = []
+    if (step.fingers !== undefined) batch.push(...fingers(step.fingers, index))
+    if (step.wheel !== undefined) batch.push(...wheelMessage(project, step.wheel))
+    if (step.typed !== undefined) batch.push(...typedMessage(project, step.typed))
     if (batch.length) {
       const first = { input: [...input, new Uint32Array(batch)], ticks: 1 }
       return ticks === 1 ? first : [first, { input, ticks: ticks - 1 }]
@@ -246,7 +252,7 @@ async function runPlaytest(project, o) {
   if (seed + count - 1 > 0xffffffff) throw Error("The last seed must fit in 32 bits")
   const settings = { seed, count, jobs, policy: labels.policy, ticks: limit }
   if (o.against !== undefined && o.watch) throw Error("Choose --against or --watch")
-  if (o.watch) return watchTrials(project.name, settings, o)
+  if (o.watch) return watchTrials(project, settings, o)
   await checked(project)
   if (o.against === undefined) return { ...labels, ...await batch(project, { seed, count, jobs, policy, limit }) }
   const before = await playTrials(project, { ...settings, rows: true, rules: o.against })
@@ -318,7 +324,7 @@ async function runInspect(project, file, o, typed) {
   const policy = o.why ? choosePolicy(project, o.policy) : o.policy
   const seconds = o.seconds === undefined ? undefined : number(o.seconds, "seconds", 1, 3600)
   const report = await inspect(project, read(file, project), { ...o, policy, seconds, other: o.other && read(o.other, project) })
-  return o.json ? report : explain(report, typed)
+  return o.json ? report : explain(report, { ...typed, game: called(project) })
 }
 
 async function runFork(project, file, o) {
@@ -337,7 +343,10 @@ async function runFork(project, file, o) {
 async function runCheck(project, { seed, full, json, patch }) {
   const report = await check(project, { seed: number(seed ?? "1", "seed", 0, 0xffff0000), full })
   // A problem of a patched game only shows with the patch.
-  if (patch) for (const finding of report.checks.flatMap(({ findings }) => findings)) finding.commands = finding.commands.map(command => command.replace(/^(\.\/rend \S+ \S+)/, `$1 --patch ${patch}`))
+  const game = ` ${called(project)} `
+  if (patch) for (const finding of report.checks.flatMap(({ findings }) => findings)) {
+    finding.commands = finding.commands.map(command => command.startsWith("./rend ") ? command.split(game).join(`${game}--patch ${patch} `) : command)
+  }
   if (!report.passed) process.exitCode = 1
   return json ? report : describeCheck(report)
 }
@@ -352,7 +361,7 @@ async function runTune(project, { goal = [], knob = [], plan, seed, seconds, jso
 
 async function runRuns(project, { last, json }) {
   const report = await readRuns(project, { last: number(last ?? "20", "last", 1, 10000) })
-  return json ? report : describeRuns(report)
+  return json ? report : describeRuns(report, called(project))
 }
 
 async function main() {
@@ -393,10 +402,10 @@ async function main() {
       throw Error("--evidence needs a folder separate from the frame file")
     }
   }
-  const typed = { file: files[0], other: o.against }
+  const typed = { file: files[0], other: o.against }, chosen = gameArgument(game)
   if (command === "inspect" && o.against && existsSync(o.against)) o.other = resolve(o.against)
   process.chdir(fileURLToPath(new URL("../../", import.meta.url)))
-  const own = readStage(game, o.screen)
+  const own = readStage(chosen, o.screen)
   const project = o.patch ? withPatch(own, readFileSync(o.patch, "utf8"), o.patch) : own
   const report = command === "run" ? await runGame(project, o) : command === "playtest" ? await runPlaytest(project, o)
     : command === "check" ? await runCheck(project, o) : command === "tune" ? await runTune(project, o) : command === "runs" ? await runRuns(project, o)

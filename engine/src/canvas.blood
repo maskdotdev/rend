@@ -55,9 +55,10 @@ pub struct Camera { x: i32, y: i32, unit: u32 = 1, zoom: u32 = 256, turn: u32 = 
 
 /// How `Canvas.put` shows a piece of the atlas. (x, y) is its middle, in units of the camera. With `scale` 256 a
 /// texel is as large as a pixel. `turn` is clockwise in 65536ths of a circle. `sharp` keeps the edges of pixel art.
+/// `wide` squashes or stretches it along its own upper side, in 256ths, before it turns.
 @derive(Copy, Eq)
 pub struct Put {
-    x: i32, y: i32, scale: u32 = 256, turn: u32 = 0, color: u32 = 0xffffffff, flash: u32 = 0,
+    x: i32, y: i32, scale: u32 = 256, turn: u32 = 0, wide: u32 = 256, color: u32 = 0xffffffff, flash: u32 = 0,
     mirror: bool = false, add: bool = false, sharp: bool = false
 }
 
@@ -130,7 +131,7 @@ fn picture_pages(mut lists: [Canvas], places: [u32]) {
     }
 }
 
-/// Chooses the atlas page for sprites and letters until the next choice or picture.
+/// Chooses the atlas page for sprites, letters and what a material reads until the next choice or picture.
 pub fn Canvas.page(mut c: Canvas, index: u32) {
     if index >= ATLAS_PAGES { c.refuse(NO_PAGE); return }
     if rend.play.PLACES != 0 && index >= ATLAS_PAGES - rend.play.PLACES.to_u32() && c.files[index.to_u64()] == 0 {
@@ -216,15 +217,19 @@ fn Canvas.piece(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32, out
 }
 
 /// An area that the game's own shader fills, which export.json names as `fragment`. `which` is a number up to 127 for
-/// `material` there, and `data` a word that it gets as it is. `effect` and `extra` are 0 to 1000.
-pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u32 = 0, extra: u32 = 0) {
-    if which >= MATERIAL {
-        c.refuse(MALFORMED)
-        return
+/// `material` there, and `data` a word that it gets as it is. `effect` and `extra` are 0 to 1000. With `from` the shader
+/// can read that piece of the current page.
+pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u32 = 0, extra: u32 = 0, from: Option<Rect> = .None) {
+    let source = Quad { kind: MATERIAL + which, color: 255 }
+    if from is .Some(r) {
+        if !in_atlas(r) { c.refuse(MALFORMED) }
+        source = Quad { kind: source.kind | FINE, from: r.x | r.y << 16, part: r.w | r.h << 16, ..source }
     }
+    if which >= MATERIAL { c.refuse(MALFORMED) }
+    if c.refused != 0 { return }
     // Only this kind of quad may have a word that looks transparent.
     let at = c.count.to_u64()
-    c.area(to, Quad { kind: MATERIAL + which, color: 255 }, effect, extra)
+    c.area(to, source, effect, extra)
     if c.count.to_u64() > at { c.quads[at].color = data }
 }
 
@@ -234,13 +239,15 @@ pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u
 @overflow(wrap)
 pub fn Canvas.put(mut c: Canvas, from: Rect, at: Put) {
     if at.color & 255 == 0 { return }
-    if !in_atlas(from) || at.flash > MAX_EFFECT || at.scale > MOST_SCALE {
+    if !in_atlas(from) || at.flash > MAX_EFFECT || at.scale > MOST_SCALE || at.wide > MOST_SCALE {
         c.refuse(MALFORMED)
         return
     }
     // A texel is `scale` 256ths of a pixel at zoom 256.
     let grow = (at.scale.to_u64() * c.zoom.to_u64()).to_i64()
-    let w = (from.w.to_i64() * grow + 256) >> 9
+    let across = from.w.to_i64() * grow
+    if at.wide != 256 { across = (across >> 8) * at.wide.to_i64() }
+    let w = (across + 256) >> 9
     let h = (from.h.to_i64() * grow + 256) >> 9
     let flags = if at.sharp { SPRITE } else { SPRITE | FINE }
     if at.add { flags |= ADD }
@@ -423,7 +430,7 @@ fn Canvas.push(mut c: Canvas, from_x: i64, from_y: i64, w: i64, h: i64, q: Quad)
     if c.plain == 0 { c.free = 1 }
     c.quads[at] = Quad.fill(x, y, w, h, q)
     if clip != 0 { c.quads[at].effect |= clip << 24 }
-    if ATLAS_PAGES > 1 && (q.kind & 255 == SPRITE || q.kind & 255 == GLYPH) { c.quads[at].effect |= c.sheet }
+    if ATLAS_PAGES > 1 && q.part != 0 { c.quads[at].effect |= c.sheet }
     c.count += 1
 }
 

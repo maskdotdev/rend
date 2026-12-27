@@ -48,6 +48,14 @@ async function check() {
   writeFileSync(config, JSON.stringify(raw))
   await assert.rejects(native(game), /native Mac player cannot/)
   assert.throws(() => cli("devices", "relay", "--on", "native"), error => /cannot carry messages/.test(error.stdout))
+  const { createMessages } = await load("platform/web/messages.mjs")
+  const queue = createMessages({ words: 1, queue: 3 }, ({ deliver, room }) => {
+    for (const left of [3, 2, 1]) { assert.equal(room(), left); deliver(16, new Uint32Array(1)) }
+    assert.equal(room(), 0)
+    queue.consumed()
+    assert.equal(room(), 3, "a tick takes them all")
+  }, error => { throw error })
+  queue.start()
   const world = await machine(game), { Tape, openTape, worldHash } = world.codec
   // A project can add messages and still open its old recordings.
   const old = tapeCodec({ ...world.project, messages: undefined })

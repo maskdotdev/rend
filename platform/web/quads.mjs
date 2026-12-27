@@ -7,10 +7,73 @@ const FRAMES = 3 // the card may still read the list of an earlier picture, so e
 const LEVELS = 3 // smaller copies of the atlas
 const COARSE = 4 // the light has a pixel for this many of the screen, along each side
 
+// A game's own materials get a program of their own. A card reserves room for the largest way through a program, so in one with
+// everything each letter and sprite would pay for them. A game can part them once more for the same reason, with REND_SPLIT.
+const OWN = "#define REND_MATERIAL 1\n", ONLY = OWN + "#define REND_ONLY_MATERIAL 1\n", KIND = 7, MATERIALS = 128
+const SPLIT = /^#define REND_SPLIT (\d+)$/m, HALVES = ["#define REND_BELOW 1\n", "#define REND_ABOVE 1\n"]
+
 const HEAD = "#version 300 es\nprecision highp float; precision highp int;\nprecision highp sampler2D;\n"
 // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
 const COVER = `${HEAD}out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }`
 const LAY = `${HEAD}uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }`
+
+const NEAR = 64 // how many sprites and letters a material may pass at most
+
+/** Orders quads for the programs that draw them, since each change between two programs costs a draw call. Plates and the words
+ *  on them take turns in most lists. A material moves in front of the words since the last one if it touches none of them, which
+ *  leaves the picture as it is. `program(kind)` gives a number, 0 for sprites, letters and shapes. */
+export function sorter(program) {
+  const early = [], late = [], boxes = new Int32Array(NEAR * 4 + 4), OWN_BOX = NEAR * 4
+  const plan = { words: new Uint32Array(0), runs: [], start, part } // the quads in their new order, and [program, count, program, count, …]
+  let end = 0, first = 0, edge = 0
+
+  // Where a quad can show, in 256ths of a stage pixel. A turned one counts as if it were turned by an eighth.
+  function box(words, at, to) {
+    const x = words[at] << 8 >> 8, y = words[at + 1] << 8 >> 8
+    let w = (words[at + 2] & 65535 | words[at] >>> 24 << 16) + edge, h = (words[at + 2] >>> 16 | words[at + 1] >>> 24 << 16) + edge
+    if (words[at + KIND] >>> 16) w = h = w + h
+    boxes[to] = x - w; boxes[to + 1] = y - h; boxes[to + 2] = x + w; boxes[to + 3] = y + h
+  }
+  function touches(words, at) {
+    box(words, at, OWN_BOX)
+    const left = boxes[OWN_BOX], top = boxes[OWN_BOX + 1], right = boxes[OWN_BOX + 2], bottom = boxes[OWN_BOX + 3]
+    for (let i = late.length * 4 - 4; i >= 0; i -= 4) if (left < boxes[i + 2] && right > boxes[i] && top < boxes[i + 3] && bottom > boxes[i + 1]) return true
+    return false
+  }
+  function run(words, list, which) {
+    if (!list.length) return
+    const { runs, words: out } = plan
+    if (runs.length > first && runs.at(-2) === which) runs[runs.length - 1] += list.length
+    else runs.push(which, list.length)
+    for (const at of list) for (let i = 0; i < WORDS; i++) out[end++] = words[at + i]
+    list.length = 0
+  }
+  /** Begins a new list with room for so many quads. `pixels` of the screen make one of the stage. */
+  function start(count, pixels) {
+    if (plan.words.length < count * WORDS) plan.words = new Uint32Array((count + (count >> 1)) * WORDS)
+    plan.runs.length = end = 0
+    edge = Math.ceil(256 / pixels) // soft edges reach this much further
+  }
+  /** Adds the quads of a part that has to stay together. */
+  function part(words, from, to) {
+    let own = 0
+    first = plan.runs.length
+    for (let at = FIRST + from * WORDS, last = FIRST + to * WORDS; at < last; at += WORDS) {
+      const which = program(words[at + KIND] & 255)
+      if (!which) {
+        if (late.length < NEAR) box(words, at, late.length * 4)
+        late.push(at)
+        continue
+      }
+      if (early.length && which !== own || late.length > NEAR || touches(words, at)) { run(words, early, own); run(words, late, 0) }
+      own = which
+      early.push(at)
+    }
+    run(words, early, own)
+    run(words, late, 0)
+  }
+  return plan
+}
 
 /** The largest picture of the stage's shape that fits, as left, top, width and height from the top left. */
 export function fit(across, down, width, height) {
@@ -39,7 +102,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
-  let program, cover, lists, textures, light, turn = 0
+  let program, own = [], split, cover, lists, textures, light, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
   function link(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -83,21 +146,23 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
 
   /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
   function load({ vertex, fragment, atlas, back }) {
-    const next = link(HEAD + vertex, HEAD + fragment, ["aPlace", "aStyle"])
+    const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
+    const next = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])].map(way => link(HEAD + vertex, HEAD + way + rest, ["aPlace", "aStyle"]))
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
-    if (program) gl.deleteProgram(program.program)
-    program = next
+    for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
+    ;[program, ...own] = next
+    split = MATERIALS + parted
     program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
     cover ??= link(COVER, LAY, [])
     textures = { back: texture(1, back, 0) }
-    gl.useProgram(program.program)
-    for (let i = 0; i < atlas.length; i++) {
-      const unit = i ? i + 2 : 0 // 1 is the background and 2 the light
-      textures[i] = texture(unit, atlas[i], LEVELS)
-      gl.uniform1i(i ? program["uPage" + i] : program.uAtlas, unit)
+    for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], LEVELS) // 1 is the background and 2 the light
+    for (const each of next) {
+      gl.useProgram(each.program)
+      for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
+      pictures?.sample(gl, each)
+      gl.uniform1i(each.uBack ?? null, 1)
     }
-    pictures?.attach(gl, program, texture)
-    if (program.uBack) gl.uniform1i(program.uBack, 1)
+    pictures?.attach(gl, texture)
     gl.useProgram(cover.program)
     gl.uniform1i(cover.uLight, 2)
     gl.disable(gl.DITHER)
@@ -126,6 +191,18 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.vertexAttribIPointer(0, 4, gl.UNSIGNED_INT, BYTES, from * BYTES)
     gl.vertexAttribIPointer(1, 4, gl.UNSIGNED_INT, BYTES, from * BYTES + 16)
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count)
+  }
+
+  const plan = sorter(kind => kind < MATERIALS ? 0 : kind < split ? 1 : 2)
+  /** Draws a part of the list, each run of quads with the program that knows them. `runs` says which of the plan's they are. */
+  function scene(from, count, runs, last) {
+    if (!own.length) return quads(from, count)
+    for (let i = runs; i < last; i += 2) {
+      gl.useProgram((plan.runs[i] ? own[plan.runs[i] - 1] : program).program)
+      quads(from, plan.runs[i + 1])
+      from += plan.runs[i + 1]
+    }
+    gl.useProgram(program.program)
   }
 
   // The dark is drawn first, into a small picture of its own.
@@ -168,23 +245,36 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       list.room = Math.max(256, all + (all >> 1)) // a crowd that grows does not ask for more memory every time
       gl.bufferData(gl.ARRAY_BUFFER, list.room * BYTES, gl.DYNAMIC_DRAW)
     }
-    if (all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
+    const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
+    let dark = 0 // where the runs of what lies in the dark end
+    if (own.length) {
+      plan.start(count, w / width)
+      plan.part(words, 0, lit)
+      dark = plan.runs.length
+      plan.part(words, lit, count)
+      if (count) gl.bufferSubData(gl.ARRAY_BUFFER, 0, plan.words, 0, count * WORDS)
+      if (lights) gl.bufferSubData(gl.ARRAY_BUFFER, count * BYTES, words, FIRST + count * WORDS, lights * WORDS)
+    } else if (all) gl.bufferSubData(gl.ARRAY_BUFFER, 0, words, FIRST, all * WORDS)
     if (program.clips) {
       gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, list.clips)
       if (boxes) gl.bufferSubData(gl.UNIFORM_BUFFER, 0, words, end, boxes * 4)
     }
 
+    for (const each of own) {
+      gl.useProgram(each.program)
+      gl.uniform2f(each.uStage, width, height)
+      gl.uniform2f(each.uScreen, w, h)
+      if (each.uTime) gl.uniform1f(each.uTime, words[CLOCK] / 60)
+    }
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
-    if (program.uTime) gl.uniform1f(program.uTime, words[CLOCK] / 60)
-    const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
     if (lit) shine(count, lights, dusk, w, h)
     gl.uniform2f(program.uScreen, w, h)
     gl.viewport(left, down - top - h, w, h)
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     gl.clearColor(0, 0, 0, 1)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    quads(0, lit)
+    scene(0, lit, 0, dark)
     if (lit) {
       gl.useProgram(cover.program)
       gl.blendFunc(gl.DST_COLOR, gl.SRC_COLOR) // twice the color times the light
@@ -192,11 +282,11 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.useProgram(program.program)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
-    quads(lit, count - lit)
+    scene(lit, count - lit, dark, plan.runs.length)
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined }
+  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined; own = [] }
 
   return { gl, load, draw, forget }
 }

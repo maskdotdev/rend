@@ -9,7 +9,7 @@ import { loadavg, networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs, promisify } from "node:util"
-import { readGame } from "../export/project.mjs"
+import { gameArgument, readGame } from "../export/project.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
 import { native, root, web } from "./build.mjs"
 import { quadCamera } from "./camera.mjs"
@@ -103,8 +103,10 @@ async function mac(project, seconds) {
   if (!project.presentation?.quads || !project.demo) throw Error("The Mac player measures games that draw quads and play by themselves")
   const app = await native(project, { qa: true, qaHeader: hooks }), dir = mkdtempSync(join(tmpdir(), "rend-pace-")), file = join(dir, "rows.json")
   try {
+    // The system reads these settings only when it opens an app itself. Without them the memory looks larger than it is.
+    const { stdout } = await promisify(execFile)("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", join(app, "Contents/Info.plist")])
     await promisify(execFile)(join(app, "Contents/MacOS", project.title), ["--demo", "--seed", "1"],
-      { env: { ...process.env, REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
+      { env: { ...process.env, ...JSON.parse(stdout), REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
     return JSON.parse(readFileSync(file, "utf8"))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
@@ -115,8 +117,9 @@ async function main(args) {
   } })
   if (o.help) return console.log(usage.trimEnd())
   if (positionals.length !== 1) throw Error("Name one game")
+  const game = gameArgument(positionals[0])
   process.chdir(root)
-  const project = readGame(positionals[0]), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
+  const project = readGame(game), on = o.on.split(","), seconds = number(o.seconds, "seconds", 1, 600), port = number(o.port, "port", 0, 65535)
   for (const name of on) if (!["page", "mac"].includes(name) && !browsers.includes(name)) throw Error(`--on takes ${[...browsers, "mac", "page"].join(", ")}`)
   const own = Object.values(networkInterfaces()).flat().filter(({ family }) => family === "IPv4").map(({ address }) => address)
   if (o.host && !own.includes(o.host)) throw Error(`${o.host} is no address of this computer. It has ${own.join(" and ")}`)

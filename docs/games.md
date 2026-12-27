@@ -35,6 +35,25 @@ Write a new game as [a typed world](worlds.md). [Driftline](../examples/driftlin
 
 The [setup guide](preview.md#set-up-a-workstation) covers the compiler, Wasm linker, browser and Mac prerequisites. Fractara and the siege games need local, authorized Fractara artwork to draw. Run simulations without loading that artwork. Keep private packages and evidence under `.rend/`.
 
+## Keep a game in its own folder
+
+A game can live anywhere on this computer, for example in a private repository of its own. Give its folder where a command takes a name.
+
+```sh
+./rend dev ../moth
+cd ../moth && ../rend/rend playtest . --policy dodger --seed 1
+```
+
+`run`, `dev`, `live`, `test`, `playtest`, `replay`, `inspect`, `fork`, `check`, `tune`, `share`, `runs`, `devices`, `pace` and `export` all take one. A folder has a slash in it, or is `.` or `..`. Anything else is a name from `./rend games`, which lists only the games in this repository.
+
+- The game holds the [same files](worlds.md#write-the-four-files) as one under `examples/`. Its name is the one in `package.blood`, whatever the folder is called, and no game here may have it already. Two of your own need different names too, since builds and playtests are kept by name.
+- It uses the packages of this checkout, such as `rend`, and packages in its own folder with `.Path`. Links and other folders are refused. Shared files keep their `@engine/shaders/...` and `@examples/NAME/...` paths.
+- Nothing is written into its folder. Builds, recordings of [playtests](#let-people-play) and exports go to `.rend/` of this checkout under the game's name. A compiler message calls its files `games/NAME/src/...`.
+- A patch from `tune` counts from the game's folder, so its own Git can apply it.
+- Compact cartridges and [signed updates](#build-and-update) stay in this repository for now.
+
+`node tests/games/elsewhere.mjs` uses a game this way with every command.
+
 ## Play, inspect and change one input
 
 Use an agent listed by `./rend games` or a JSON list of ordinary player inputs. A game needs no agent to record, replay, fork or run a live debugging session.
@@ -64,6 +83,8 @@ JSON
 The first run acknowledges A. The branch disconnects while the request is pending. Check `metrics.pending` and `metrics.acknowledged`. A step has `keys` and optionally `point` (for example `"42,42"`) and `ticks` (default 1). A key can be a numeric mask, `none`, or physical keys and named controls joined with `+`. Scripts carry the last point forward. The limit is 216,000 ticks per recording.
 
 With [fingers](worlds.md#follow-several-fingers), add `"fingers": [[0,100,80],[1,200,80]]` to a step for two touches, each `[id,x,y]`. Move them apart in the next step, omit the field to hold them or use `[]` to lift both.
+
+With a [wheel](worlds.md#turn-the-mouse-wheel), add `"wheel": {"x":80,"y":100,"across":0,"down":20,"pinch":false}` to scroll down 20 stage pixels on the first tick of a step.
 
 For a game with [text fields](worlds.md#let-someone-type), add `"typed"` to a step, for example `{"keys":"none","typed":{"field":7,"text":"Zoé","state":"finished"}}`. The first tick of the step gets it. Send the whole line. Choose `editing` (default), `finished` or `left`.
 
@@ -149,7 +170,7 @@ A game with [quads](drawing.md) also sends the last list with the pixels that th
 
 `swarm` is no game to win. It is [a flock of 100,000 birds](../benchmarks/swarm), each with its own place, speed, turn and color, and it exists for this measurement. A browser without a window has no display to keep up with. Its milliseconds mean something and its lateness little.
 
-`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility.
+`mac` opens the Mac player over the whole screen. Its report adds the time of the graphics card, the time spent waiting for the display and the memory of the process. Battery power and Low Power Mode slow a Mac down, so name them with the result. In Low Power Mode macOS shows an application of the games category less often than any other. A MacBook Pro showed the swarm 30 times a second at 3024 x 1964, and 60 times when the same player was marked as a utility. On mains power without that mode it showed 118 to 120.
 
 ## Control a live game
 
@@ -236,6 +257,7 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 | Target | Player and checks |
 | --- | --- |
 | `web` | Single offline page with Wasm. Try it in Chromium and WebKit. |
+| [`online`](#put-a-game-on-a-site) | A folder for a static site. For a typed world with any renderer. |
 | `macos` on Apple silicon | Direct native Blood code by default. `--player portable` exercises the SDL and Wasm player on the same Mac. |
 | `windows`, `linux`, Intel Mac | SDL with machine code where Blood can compile it, and the scalar Wasm interpreter. Choose an architecture with `--arch`. Build Linux on Linux. |
 | `android`, `ios-simulator`, `ios` | The portable player with touch input. Android uses a local test key. Sign and provision the iOS device app separately. |
@@ -247,6 +269,21 @@ Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `ex
 For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
 If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
+
+### Put a game on a site
+
+```sh
+./rend export foxfire --target online --version 1
+./rend export check foxfire --version 1
+```
+
+Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending in a slash. `receipt.json` stays on your computer. The check reads every file, plays the game and compares it with the other downloads of that version.
+
+- Send `Cache-Control: public, max-age=31536000, immutable` for `files/`. Each file takes its name from its contents and can be kept forever.
+- Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.
+- Upload `files/` first, then `index.html`. Leave old files in place for anyone who still has the old page open.
+
+The first visit fetches the page, code, packed art and recorded sounds. Together they must fit `downloadLimit`. Pictures and music come as needed. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
 
 ## Keep the paths together
 

@@ -4,7 +4,7 @@ import { execFile } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
-import { basename, dirname, join, relative } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 import { tools } from "../lib/tools.mjs"
@@ -40,7 +40,7 @@ export function readWorker(project) {
   const whole = (value, max) => Number.isInteger(value) && value >= 1 && value <= max
   if (typeof name !== "string" || !/^[a-z][a-z0-9_]{0,47}$/.test(name)) fail("name must be a Blood package name")
   if (name === "trials" || name === "worker_entry") fail("this name belongs to the worker")
-  if (typeof home !== "string" || relative(root, join(root, home)).startsWith("..")) fail("home must be a folder in this repository")
+  if (typeof home !== "string") fail("home must be a folder")
   if (!existsSync(join(root, home, "package.blood"))) fail(`no package.blood in ${home}`)
   if (!typed && !whole(words, 1 << 26)) fail("words must be a whole number up to 67108864")
   if (!whole(observations, 0xffffffff)) fail("observations must be a version number from 1")
@@ -99,7 +99,7 @@ export function workerFiles(project, { tests = false } = {}) {
   const settings = join(library, "package.blood")
   files.set(settings, readFileSync(join(root, settings), "utf8"))
   for (const [path, text] of bloodFiles(library, tests)) files.set(path, text)
-  files.set("workspace.blood", workspace([library, ...packages.map(({ home }) => home), "worker_entry"]))
+  files.set("workspace.blood", workspace([library, ...packages.map(({ at }) => at), "worker_entry"]))
   files.set("worker_entry/package.blood", `Package { name: "worker_entry", entry: "worker_entry.main", ffi: Ffi {}, ` +
     `deps: [Dep { name: "trials" }, Dep { name: "${worker.name}" }${worker.typed ? `, Dep { name: "rend" }` : ""}] }\n`)
   files.set("worker_entry/src/main.blood", entry(worker, project.pictures?.places))

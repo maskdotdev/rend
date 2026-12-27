@@ -1,7 +1,7 @@
 // Plays the sounds a game's table asks for. The game reports what happened and never knows how it sounds.
 //
 // A cue is one part or a list of parts. Each part is one of
-//   { sound: "impact" }                     a recording, by name
+//   { sound: "impact" }                     a recording, by name, or a list of takes that play in turn
 //   { tone: [880, 1320], wave: "square" }   a note that slides from one pitch to the other, in hertz
 //   { noise: [4000, 300] }                  filtered noise, by its cutoff
 // with `gain`, `after` and `time` in seconds, and `pitch`, a multiplier for each event level.
@@ -20,7 +20,7 @@ export const recordings = (cues) => [
 
 /** `load(name)` returns the bytes of a recording. */
 export function createSound({ cues, voice, load }) {
-  const samples = {}
+  const samples = {}, turns = new Map()
   const voices = new Map()
   let context, output, hiss, gain, level = 1
   let on = false
@@ -64,7 +64,9 @@ export function createSound({ cues, voice, load }) {
     gain.connect(output)
     if (part.sound) {
       const node = context.createBufferSource()
-      node.buffer = samples[part.sound]
+      const takes = [part.sound].flat(), turn = turns.get(part) ?? 0
+      turns.set(part, (turn + 1) % takes.length)
+      node.buffer = samples[takes[turn]]
       node.playbackRate.value = pitch
       gain.gain.value = part.gain ?? 0.39
       node.connect(gain)

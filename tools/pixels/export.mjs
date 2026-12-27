@@ -2,7 +2,7 @@
 // the game. It plays the module inside the page, and the code inside the signed Mac app before its
 // window can open, and requires the same states and pixels from both.
 import { createHash } from "node:crypto"
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
@@ -11,7 +11,8 @@ import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
 import { checkPictureFile } from "./packet-art.mjs"
 import { pictureMessage, usedWords } from "./machine.mjs"
-import { packageKey } from "../export/verify.mjs"
+import { called } from "../export/project.mjs"
+import { downloadName, packageKey, siteFiles } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 
 const MODULE_LIMIT = 8 << 20, ART_LIMIT = 16 << 20
@@ -25,8 +26,9 @@ export function accept(project, { targets, player }) {
   need(!player || ["session", "portable", "sdl"].includes(player),
     `--player ${player} needs a legacy cartridge. Use --player session for ${project.title}`)
   for (const target of targets) {
-    if (project.pictures && target.name !== "web") throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web.")
-    if (target.name === "web" || (target.key === "macos-arm64" && player !== "portable" && player !== "sdl")) continue
+    if (target.name === "web" || target.name === "online") continue
+    if (project.pictures) throw Error("SDL and Mac players cannot load pictures during play yet. Use --target web or online.")
+    if (target.key === "macos-arm64" && player !== "portable" && player !== "sdl") continue
     target.player = "portable"
     if (target.name === "macos" && target.arch === "arm64") target.key = packageKey(target.name, target.arch, target.player)
   }
@@ -38,10 +40,11 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   if (target.player === "portable") return portable(project, target, version, temp, run, nativeBundle)
   let files
   const art = await artwork(project), packed = art ? [file("game.rpk", readFileSync(art))] : []
-  if (name === "web") {
-    const page = readFileSync(await web(project), "utf8")
+  if (name === "web" || name === "online") {
+    const online = name === "online", source = await web(project, { online }), page = readFileSync(source, "utf8")
     need(page.split("<title>").length === 2, "The page needs one title")
-    writeFileSync(temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
+    if (online) cpSync(join(dirname(source), "files"), join(temp, "files"), { recursive: true })
+    writeFileSync(online ? join(temp, "index.html") : temp, page.replace("<title>", stamp(project, version) + "\n<title>"))
     files = [file("game.wasm", readFileSync(await wasm(project))), ...packed]
   } else {
     const app = await native(project, { version })
@@ -55,7 +58,7 @@ export async function make(project, target, version, temp, run, nativeBundle) {
   })
 }
 
-function inspectPage(project, version, data) {
+function inspectPage(project, version, data, site) {
   const page = data.toString("utf8")
   need(Buffer.from(page).equals(data), "the page is not UTF-8")
   const titles = [...page.matchAll(/<title>([^<]*)<\/title>/g)].map(match =>
@@ -65,9 +68,12 @@ function inspectPage(project, version, data) {
     "the page does not match the project or version")
   const bundles = [...page.matchAll(/<script\b[^>]*\bid="bundle"[^>]*>([^<]*)<\/script>/g)]
   need(bundles.length === 1, `expected one game bundle, found ${bundles.length}`)
-  // The bytes before the padding are two zlib streams, each of which knows its own end.
+  // Each zlib stream knows its own end. An offline page has padding after the last one.
   const text = bundles[0][1]
-  const bundle = Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
+  const bundle = site ? Buffer.concat(JSON.parse(text).map(([name, size]) => {
+    need(site.files.some(file => file.name === name && file.bytes === size), `${name} is missing or has another size than the page expects`)
+    return site.read(name)
+  })) : Buffer.from(unpack(text, Math.floor(Buffer.byteLength(text) / 7) * 6))
   const stream = (from, maxOutputLength) => {
     const { buffer, engine } = inflateSync(bundle.subarray(from), { info: true, maxOutputLength })
     return { bytes: buffer, end: from + engine.bytesWritten }
@@ -89,6 +95,8 @@ function inspectPage(project, version, data) {
     end = after
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
+  const files = [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])]
+  if (site) return { module: module.bytes, art: art?.bytes, sizes: { files, ...inspectSite(project, page, bundle.length, site) } }
   const compressedBytes = gzipSync(data, { level: 9 }).length
   let shell = page.replace(text, "")
   if (project.pictures) {
@@ -113,9 +121,25 @@ function inspectPage(project, version, data) {
   const shellBytes = gzipSync(shell, { level: 9 }).length
   return {
     module: module.bytes, art: art?.bytes,
-    sizes: { installedBytes: data.length, compressedBytes, shellBytes, contentBytes: compressedBytes - shellBytes,
-      files: [file("game.wasm", module.bytes), ...(art ? [file("game.rpk", art.packed)] : [])] },
+    sizes: { installedBytes: data.length, compressedBytes, shellBytes, contentBytes: compressedBytes - shellBytes, files },
   }
+}
+
+// The page and its unpacked script name every file they will ever ask for.
+function inspectSite(project, page, opening, { files, read }) {
+  const script = inflateSync(Buffer.from(page.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  const asked = script.match(/files\/[0-9a-f]{24}\.(png|webp|mp3)/g) ?? []
+  const named = new Set([...asked, ...page.match(/files\/[0-9a-f]{24}\.bin/g)])
+  need(named.size === files.length - 1 && files.slice(1).every(({ name }) => named.has(name)), "the page and the files beside it disagree")
+  const pictures = asked.filter(name => !name.endsWith(".mp3")), music = asked.filter(name => name.endsWith(".mp3"))
+  need(pictures.length === (project.pictures?.files.length ?? 0), "the page is missing pictures")
+  need(music.length >= (project.music?.tracks.length ?? 0), "the page is missing music")
+  for (const name of pictures) checkPictureFile(name, read(name))
+  for (const name of music) need(read(name).readUInt16BE() === 0xfffb, "the page has an invalid music piece")
+  const downloadBytes = files.reduce((sum, { bytes }) => sum + bytes, 0), contentBytes = downloadBytes - files[0].bytes
+  const shellBytes = gzipSync(page, { level: 9 }).length
+  return { site: files, initialBytes: files[0].bytes + opening, downloadBytes, installedBytes: downloadBytes,
+    compressedBytes: shellBytes + contentBytes, shellBytes, contentBytes }
 }
 
 function inspectApp(project, version, data, artifact, dir, run) {
@@ -162,13 +186,16 @@ print(json.dumps([name if utf8 else name.encode("cp437").decode() for name, utf8
 
 /** Opens a finished package and passes `use` its parts. An unpacked app lasts only until `use` returns. */
 export function inspect(project, { target, arch, version, artifact, sha256: expected }, run, use) {
-  const data = readFileSync(artifact), hash = sha256(data)
+  const site = target === "online" && { files: siteFiles(artifact), read: name => readFileSync(join(artifact, name)) }
+  const data = readFileSync(site ? join(artifact, "index.html") : artifact), hash = sha256(data)
   need(!expected || hash === expected, `Download changed after export at ${artifact}`)
   const dir = mkdtempSync(join(tmpdir(), "rend-check-"))
   try {
-    need(arch === (target === "web" ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
-    const parts = target === "web" ? inspectPage(project, version, data) : inspectApp(project, version, data, artifact, dir, run)
-    need(data.length < project.downloadLimit, `the download has ${data.length} bytes and must stay under ${project.downloadLimit}`)
+    const page = site || target === "web"
+    need(arch === (page ? "wasm32" : "arm64"), `there is no ${target} player for ${arch}`)
+    const parts = page ? inspectPage(project, version, data, site) : inspectApp(project, version, data, artifact, dir, run)
+    const { initialBytes: bytes = data.length } = parts.sizes
+    need(bytes < project.downloadLimit, `the download has ${bytes} bytes and must stay under ${project.downloadLimit}`)
     return use({ ...parts, dir, sizes: { sha256: hash, downloadBytes: data.length, ...parts.sizes } })
   } catch (error) {
     throw Error(`${artifact}: ${error.message}`, { cause: error })
@@ -339,16 +366,16 @@ export async function verify(project, { out, version, runs, json }, run) {
   const folder = join(out, project.name, "v" + version)
   const names = existsSync(folder) ? readdirSync(folder, { withFileTypes: true })
     .filter(entry => entry.isDirectory() && !entry.name.startsWith(".")).map(entry => entry.name).sort() : []
-  need(names.length, `No exports in ${folder}. Run ./rend export ${project.name} --version ${version} first.`)
+  need(names.length, `No exports in ${folder}. Run ./rend export ${called(project)} --version ${version} first.`)
   const lines = 1 + (project.policies.length + 1) * runs * (TICKS / MARK), results = []
   let reference, assets, packedAssets
   for (const name of names) {
     const dir = join(folder, name), info = JSON.parse(readFileSync(join(dir, "receipt.json"), "utf8"))
-    const web = name === "web", portable = info.player === "portable"
-    const target = portable ? info.target : web ? "web" : "macos"
+    const web = name === "web" || name === "online", portable = info.player === "portable"
+    const target = portable ? info.target : web ? name : "macos"
     const arch = portable ? info.arch : web ? "wasm32" : "arm64"
     const key = packageKey(target, arch, portable && target === "macos" && arch === "arm64" ? "portable" : undefined)
-    const artifact = join(dir, web ? "index.html" : project.title + (target === "android" ? ".apk" : ".zip"))
+    const artifact = join(dir, downloadName(project.title, target))
     const identity = { format: "rend.export.1", id: project.id, version, target, arch,
       renderer: project.renderer, controls: project.controls, file: basename(artifact) }
     need(name === key && /^[0-9a-f]{64}$/.test(info.sha256) && (portable ? !web : info.player === undefined) &&
@@ -377,7 +404,7 @@ export async function verify(project, { out, version, runs, json }, run) {
       if (!json) console.log(`${name} passed in ${playMs} ms of play`)
       return art
     })
-    if (raw && names.some(n => n !== "web" && n !== "macos-arm64")) {
+    if (raw && names.some(n => n !== "web" && n !== "online" && n !== "macos-arm64")) {
       const digest = sha256(portable ? raw : await portableArt(project, raw))
       assets ??= digest
       need(assets === digest, `${name} and ${reference.name} contain different presentation data`)

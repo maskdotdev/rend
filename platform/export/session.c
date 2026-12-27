@@ -44,6 +44,13 @@ typedef struct {
 enum { TOUCHES = 2, DOWN = 1 << 28, LEFT = 2 << 28, CANCELED = 3 << 28 };
 #endif
 
+#ifdef TAPE_WHEEL
+typedef struct {
+    uint32_t place;
+    double across, down;
+} Turn;
+#endif
+
 typedef struct {
     Game *game;
     Slice run, history, previous, output, wall, frame, art, pace;
@@ -52,6 +59,9 @@ typedef struct {
     Finger fingers[10];
 #ifdef TAPE_FINGERS
     Contact contacts[TAPE_FINGERS];
+#endif
+#ifdef TAPE_WHEEL
+    Turn turns[2]; // scroll, then pinch
 #endif
     PixelTape capture, watch;
 #ifdef TAPE_MESSAGE_WORDS
@@ -210,6 +220,9 @@ static void recording(Player *p) {
 }
 
 static bool restart(Player *p) {
+#ifdef TAPE_WHEEL
+    memset(p->turns, 0, sizeof p->turns);
+#endif
 #ifdef TAPE_FINGERS
     memset(p->contacts, 0, sizeof p->contacts);
 #endif
@@ -311,6 +324,9 @@ static void tap(Player *p, uint32_t keys) {
 
 // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 static void leave(Player *p) {
+#ifdef TAPE_WHEEL
+    memset(p->turns, 0, sizeof p->turns);
+#endif
 #ifdef TAPE_FINGERS
     interrupt_contacts(p);
 #endif
@@ -370,6 +386,26 @@ bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t co
 }
 #endif
 
+#ifdef TAPE_WHEEL
+static uint32_t queue_wheel(Player *p, uint32_t *data) {
+    uint32_t n = 2;
+    for (unsigned i = 0; i < 2; ++i) {
+        Turn *turn = &p->turns[i];
+        double x = trunc(turn->across), y = trunc(turn->down);
+        if (!x && !y) continue;
+        turn->across -= x;
+        turn->down -= y;
+        int across = (int)SDL_clamp(x, -32767, 32767), down = (int)SDL_clamp(y, -32767, 32767);
+        data[n++] = turn->place | i << 24;
+        data[n++] = (uint16_t)across | (uint32_t)down << 16;
+    }
+    if (n == 2) return 0;
+    data[0] = TAPE_WHEEL;
+    data[1] = n - 2;
+    return n;
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
     if (p->source == RECORDING) {
@@ -387,6 +423,9 @@ static bool step(Player *p) {
     else if (n) memcpy(h + INBOX, p->pending, n * sizeof *h);
 #ifdef TAPE_FINGERS
     if (p->source == PLAYER) n += queue_contacts(p, h + INBOX + n);
+#endif
+#ifdef TAPE_WHEEL
+    if (p->source == PLAYER) n += queue_wheel(p, h + INBOX + n);
 #endif
     h[NOTES] = n;
 #endif
@@ -784,6 +823,22 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
             }
             break;
         }
+#ifdef TAPE_WHEEL
+        case SDL_EVENT_WINDOW_HIDDEN: memset(p->turns, 0, sizeof p->turns); break;
+        case SDL_EVENT_MOUSE_WHEEL: {
+            const SDL_MouseWheelEvent *e = &event->wheel;
+            int x, y;
+            if (is_resting(p) || SDL_GetWindowFlags(p->window) & SDL_WINDOW_HIDDEN) break;
+            if (!locate(p, e->mouse_x, e->mouse_y, false, &x, &y)) break;
+            Turn *turn = &p->turns[(SDL_GetModState() & SDL_KMOD_CTRL) != 0];
+            turn->place = (uint32_t)x | (uint32_t)y << 12;
+            // SDL counts up. Give one notch three lines of 16 stage pixels.
+            double unit = e->direction == SDL_MOUSEWHEEL_FLIPPED ? -48 : 48;
+            turn->across += e->x * unit;
+            turn->down -= e->y * unit;
+            break;
+        }
+#endif
         case SDL_EVENT_MOUSE_MOTION:
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {

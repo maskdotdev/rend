@@ -1,9 +1,9 @@
 // The allowlist is shared by every target. Source trees, playtest fixtures and private
 // preview files never enter the packaging directory.
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { join } from "node:path"
+import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { createGameSync } from "../../platform/web/game.mjs"
 
@@ -11,14 +11,56 @@ const MiB = 1 << 20
 const root = fileURLToPath(new URL("../../", import.meta.url))
 export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex")
 
-export function readProject(name) {
-  if (!/^[a-z][a-z0-9_]{0,47}$/.test(name)) throw Error("Use the name of a game under examples/")
-  // A game made for a measurement is found by its name too, but no list of games has it.
-  const home = join(existsSync(join(root, "benchmarks", name, "export.json")) ? "benchmarks" : "examples", name)
-  const config = join(home, "export.json")
+// A command takes the name of a game in this repository or the folder of any game. Only a folder has a slash or is all dots.
+const isFolder = game => /\/|^\.\.?$/.test(game)
+const NAME = /^[a-z][a-z0-9_]{0,47}$/
+
+/** Keeps a folder right when a command moves to this repository. A name stays as it is. */
+export const gameArgument = game => isFolder(game) ? resolve(game) : game
+
+/** The name of a game and its folder, seen from this repository. A game elsewhere is called like its Blood package. */
+export function findGame(game) {
+  if (!isFolder(game)) {
+    if (!NAME.test(game)) throw Error("Use the name of a game under examples/ or the path of a game's folder")
+    // A game made for a measurement is found by its name too, but no list of games has it.
+    return { name: game, home: join(existsSync(join(root, "benchmarks", game, "export.json")) ? "benchmarks" : "examples", game) }
+  }
+  const file = resolve(game, "package.blood")
+  if (!existsSync(file)) throw Error(`There is no game at ${resolve(game)}. Use the name of a game under examples/ or a folder with package.blood and export.json`)
+  const { packageName } = createRequire(import.meta.url)("../pixels/sources.mjs")
+  const home = relative(root, realpathSync(resolve(game))), name = packageName(home)
+  if (!NAME.test(name)) throw Error(`${file} needs a lowercase name`)
+  // Builds, recordings and previews are kept by name.
+  const known = findGame(name)
+  if (known.home !== home && existsSync(join(root, known.home))) throw Error(`${file} has the name of ${known.home}. Rename one`)
+  return { name, home }
+}
+
+/** Reads several games and gives each back by its name, as the command named it. */
+export function chooseGames(asked) {
+  const games = new Map()
+  for (const game of asked) {
+    const { name, home } = readGame(game), other = games.get(name) ?? game
+    if (findGame(other).home !== home) throw Error(`${other} and ${game} are both called ${name}. Rename one`)
+    games.set(name, game)
+  }
+  return games
+}
+
+/** What to type for this game in a command. */
+export function called({ name, home }) {
+  if (!home || findGame(name).home === home) return name
+  const folder = resolve(root, home)
+  return /^[\w./-]+$/.test(folder) ? folder : `'${folder.replaceAll("'", "'\\''")}'`
+}
+
+/** Takes what findGame does. */
+export function readProject(game) {
+  const { name, home } = findGame(game), elsewhere = home.startsWith("..")
+  const config = join(elsewhere ? resolve(root, home) : home, "export.json")
   let project
   try {
-    project = JSON.parse(readFileSync(join(root, config), "utf8"))
+    project = JSON.parse(readFileSync(resolve(root, config), "utf8"))
   } catch (error) {
     if (error.code !== "ENOENT") throw Error(`${config} — ${error.message}`)
     throw Error(`No offline export at ${config}. Try sunskip or wispwake.`)
@@ -28,6 +70,7 @@ export function readProject(name) {
   const fields = ["title", "id", "renderer", "controls"]
   const choices = `${config} needs a renderer (quads, pixels, sprites or stage) and controls (button or pair)`
   if (legacy && !["sprites", "stage"].includes(renderer)) throw Error(choices)
+  if (legacy && elsewhere) throw Error(`${config} needs controls as an object. Compact cartridges stay in this repository`)
   for (const key of Object.keys(project)) {
     if (legacy && !fields.includes(key)) throw Error(`${config} has an unsupported setting '${key}'`)
   }
@@ -50,10 +93,10 @@ export function readProject(name) {
 
 // Older cartridge exporters use their original four-field descriptor and receipt. Keep
 // those installations compatible. New projects put everything in export.json.
-export function readGame(name) {
-  const project = readProject(name)
+export function readGame(game) {
+  const project = readProject(game)
   if (typeof project.controls !== "string") return project
-  const { title, id, renderer, home } = project
+  const { name, title, id, renderer, home } = project
   const config = join(home, "session.json")
   let settings
   try { settings = JSON.parse(readFileSync(join(root, config), "utf8")) }

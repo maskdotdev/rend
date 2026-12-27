@@ -47,6 +47,9 @@ static NSString *apply_command(NSDictionary *command, NSMutableDictionary *reply
             if (!tape_input_valid(preview_keys, preview_x, preview_y)) return @"Invalid step.";
             for (unsigned i = 0; i < count; ++i) tick();
         }
+#ifdef REND_QUADS
+        leave = CACurrentMediaTime() + 0.1; // This is no refresh. Whoever steps or captures needs the picture.
+#endif
         if (preview_paused) dirty = !present(WHOLE, CACurrentMediaTime());
     }
     reply[@"seed"] = @(seed);

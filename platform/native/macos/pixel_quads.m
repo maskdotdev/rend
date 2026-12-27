@@ -8,7 +8,6 @@
 #include "quads_metal.h" // The translated shaders, and a sum of those they came from.
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
-#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,8 +15,7 @@
 
 enum { SCHEMA, CLOCK, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
 enum {
-    FRAMES = 3, // The card may still read the lists of two earlier pictures.
-    DRAWABLES = 3, // What a layer has. Waiting for fewer would cost pictures, as each takes several refreshes to appear.
+    FRAMES = 2, // The card may still read the list of the picture before.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
     LARGEST = 16384
@@ -49,8 +47,10 @@ static dispatch_semaphore_t unread; // Counts the lists that the card no longer 
 static unsigned turn;
 static bool taken; // The game has the memory of this turn, and the card does not know it yet.
 static uint32_t away_width, away_height;
-static atomic_int unseen; // Pictures on their way to the display.
-static double sent;       // When the last of them left.
+static dispatch_queue_t asking; // Asks the layer for a picture, because nextDrawable can block for a second.
+static dispatch_semaphore_t answered; // Counts its answers. Until then `drawable` belongs to that thread.
+static id<CAMetalDrawable> drawable;
+static bool asked, fresh; // Whether a question is open, and whether this refresh asked it.
 #ifdef REND_QA
 void (^quads_timed)(double seconds);
 double quads_waited;
@@ -191,6 +191,8 @@ static bool setup(char *error) {
         if (!lists[i]) return refuse(error, @"not enough memory for the list of quads");
     }
     unread = dispatch_semaphore_create(FRAMES);
+    answered = dispatch_semaphore_create(0);
+    asking = dispatch_queue_create("drawables", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_USER_INTERACTIVE, 0));
     return true;
 }
 
@@ -322,22 +324,41 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
     return work;
 }
 
-bool quads_waiting(void) {
-    // A display that lost one, perhaps behind another window, must not hold up the game for good.
-    return atomic_load(&unseen) >= DRAWABLES && CACurrentMediaTime() - sent < 1;
+void quads_ask(CAMetalLayer *layer) {
+    fresh = !asked;
+    if (asked) return; // After a wait in vain the question stays open.
+    asked = true;
+    dispatch_async(asking, ^{
+        @autoreleasepool { drawable = [layer nextDrawable]; }
+        dispatch_semaphore_signal(answered);
+    });
 }
 
-bool quads_show(CAMetalLayer *layer, char error[512]) {
+// Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
+// the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
+// picture for a while. However long the display stalls, that is one miss, because one more picture would not help.
+static bool answer(CAMetalLayer *layer, double seconds) {
+    static int missed;
+    if (WAITED(dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))))) {
+        if (fresh) missed += 8;
+        return false;
+    }
+    asked = false;
+    if (missed) missed--;
+    if (missed > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
+    const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
+    if (drawable.texture.width != size.width || drawable.texture.height != size.height) drawable = nil;
+    return drawable != nil;
+}
+
+bool quads_show(CAMetalLayer *layer, double seconds, char error[512]) {
     @autoreleasepool {
         *error = 0;
-        id<CAMetalDrawable> next = WAITED([layer nextDrawable]);
-        id<MTLCommandBuffer> work = next ? encode(next.texture, error) : nil;
+        id<MTLCommandBuffer> work = answer(layer, seconds) ? encode(drawable.texture, error) : nil;
         if (!work) return false;
-        atomic_fetch_add(&unseen, 1);
-        sent = CACurrentMediaTime();
-        [next addPresentedHandler:^(id<MTLDrawable> seen) { (void)seen; atomic_fetch_sub(&unseen, 1); }];
-        [work presentDrawable:next];
+        [work presentDrawable:drawable];
         [work commit];
+        drawable = nil;
         return true;
     }
 }

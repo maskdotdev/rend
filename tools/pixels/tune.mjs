@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { availableParallelism } from "node:os"
 import { join } from "node:path"
+import { called } from "../export/project.mjs"
 import { playtest } from "./agent.mjs"
 import { root, wasm } from "./build.mjs"
 import { check, range } from "./check.mjs"
@@ -377,7 +378,7 @@ export async function tune(project, { goals: goalTexts, knobs: knobTexts, seed =
       let recording
       if (number >= 0) {
         const { bytes, hash } = playtest(await machine(changed), { seed: seen.seed, policy: number, limit: TICKS })
-        if (hash !== seen.hash) throw Error(`Seed ${seen.seed} ends in another world in Wasm. Run ./rend check ${project.name}`)
+        if (hash !== seen.hash) throw Error(`Seed ${seen.seed} ends in another world in Wasm. Run ./rend check ${called(project)}`)
         writeFileSync(join(root, file), bytes)
         recording = { file, policy, seed: seen.seed, outcome: seen.outcome, seconds: round(seen.inputs / 60) }
       }
@@ -387,10 +388,10 @@ export async function tune(project, { goals: goalTexts, knobs: knobTexts, seed =
         moved: Object.fromEntries(everyone.map(policy => [policy, { runs: all.get(policy).length, ...moved(project, now.get(policy), all.get(policy)) }])),
         problems: checked.checks.flatMap(({ id, title, findings }) => findings.map(({ problem }) => ({ id, title, problem }))),
         patch, recording, commands: {
-          play: `./rend run ${project.name} --patch ${patch}`,
-          ...recording && { watch: `./rend replay ${project.name} ${file} --patch ${patch} --target web` },
-          compare: `./rend playtest ${project.name} --policy ${project.policies.includes(policy) ? policy : project.policies[0]} --trials 1000 --against ${report.rules} --patch ${patch}`,
-          apply: `git apply ${patch}`,
+          play: `./rend run ${called(project)} --patch ${patch}`,
+          ...recording && { watch: `./rend replay ${called(project)} ${file} --patch ${patch} --target web` },
+          compare: `./rend playtest ${called(project)} --policy ${project.policies.includes(policy) ? policy : project.policies[0]} --trials 1000 --against ${report.rules} --patch ${patch}`,
+          apply: project.home.startsWith("..") ? `git -C ${called(project)} apply -p1 ${join(root, patch)}` : `git apply ${patch}`,
         } }
     }
   }

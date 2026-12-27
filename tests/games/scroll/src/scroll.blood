@@ -1,0 +1,44 @@
+namespace scroll
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, keys: u32 = 0, calls: u32 = 0, pinches: u32 = 0, last: u32 = 0,
+    x: i32 = 0, y: i32 = 0, across: i32 = 0, down: i32 = 0, scroll: i32 = 0, zoom: i32 = 0
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn wheel(mut w: Self, turn: rend.play.Wheel) {
+        w.last = w.tick
+        if turn.pinch {
+            w.pinches += 1
+            w.zoom -= turn.down
+            return
+        }
+        w.calls += 1
+        w.x = turn.x
+        w.y = turn.y
+        w.across = turn.across
+        w.down = turn.down
+        w.scroll = std.num.max(0, std.num.min(w.scroll + turn.down, 10000 * 20 - 240))
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        w.keys = input.keys
+    }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.scroll.to_u32()
+        fields[1] = w.calls
+        fields[2] = w.pinches
+        3
+    }
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        for i in 0..13 {
+            c.solid(rend.area(20, 40 + i.to_i32() * 20 - w.scroll % 20, 280, 16), 0x91aabaff)
+        }
+    }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for pixel in mut pixels { pixel = rend.pixels.opaque(0x182439) }
+    }
+}

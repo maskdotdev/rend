@@ -5,6 +5,7 @@ import { mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, w
 import { basename, dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
 import { SAYS } from "../../platform/web/playtest.mjs"
+import { called } from "../export/project.mjs"
 import { wasm } from "./build.mjs"
 import { earlier } from "./inspect.mjs"
 import { fromModule, measures } from "./machine.mjs"
@@ -156,8 +157,8 @@ export async function readRuns(project, { last = 20, from = folder(project) } = 
 }
 
 /** The moments that say most, as commands. What the player said comes first, then where the game lost them. */
-function suggest({ name }, runs) {
-  const found = [], add = (run, what, at) => {
+function suggest(project, runs) {
+  const name = called(project), found = [], add = (run, what, at) => {
     if (found.length === LOOK || !run.verified) return // the picture needs a recording that replays to its end
     const stem = run.file.replace(/\.\w+$/, ""), moments = at === undefined ? "" : ` --at ${[...new Set([-120, -60, 0, 60].map(ticks => Math.min(Math.max(at + ticks, 0), run.inputs)))].join()}`
     const command = `./rend replay ${name} ${run.file}${run.current ? "" : ` --rules ${run.rules}`} --sheet ${stem}-${at ?? "end"}.png${moments}`
@@ -196,8 +197,9 @@ export function describeAll(games) {
     `${marks ? `, ${many(marks, "mark")}` : ""}${stopped ? `, stopped ${many(stopped, "time")}` : ""}`).join("\n") + "\n\nSee one with ./rend runs GAME"
 }
 
-export function describe({ game, typed, kept, browsers, visits, seconds, runs, look }) {
-  if (!runs.length) return `Nobody has played ${game} on a page of ./rend share yet. Start one with ./rend share ${game}`
+/** The report for a person. `asked` is the game as a command takes it. */
+export function describe({ game, typed, kept, browsers, visits, seconds, runs, look }, asked = game) {
+  if (!runs.length) return `Nobody has played ${game} on a page of ./rend share yet. Start one with ./rend share ${asked}`
   const lines = [`${game}: ${many(runs.length, "run")}${kept > runs.length ? ` (the last of ${kept})` : ""}, ${many(browsers, "browser")}, ${many(visits, "visit")}, ${clock(seconds)} of play`, ""]
   const rows = runs.map(run => [String(run.run), run.started.slice(5, 16).replace("T", " "), run.device, clock(run.seconds), ending(run, typed),
     run.again !== undefined ? `again after ${span(run.again)}` : run.back !== undefined ? `back after ${span(run.back)}` : run.left && run.outcome !== "running" ? "then left" : "",

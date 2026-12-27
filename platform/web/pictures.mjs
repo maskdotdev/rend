@@ -65,6 +65,7 @@ export function createPictures(project, listen, redraw) {
   const warned = new Set()
   const batch = new Uint32Array(2 + 2 * places)
   batch[0] = kind
+  let opened = false // whether everything the game first asked for has been there
   let paths = project.pictures.paths, wanted, gl, texture, blank, largest, decoding = false
   const options = { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" }
   const script = "(" + decodePictures.toString() + ")(" + JSON.stringify(options) + ")"
@@ -185,7 +186,11 @@ export function createPictures(project, listen, redraw) {
     bind(buffer, at) {
       wanted = new Uint32Array(buffer, at + 4 * (project.history - places), places)
     },
-    attach(context, program, make) {
+    /** Tells a program where each place is. It has to be the current one. */
+    sample(gl, program) {
+      for (const slot of slots) gl.uniform1i(program["uPage" + (first + slot.place)] ?? null, slot.unit)
+    },
+    attach(context, make) {
       gl = context
       texture = make
       largest = gl.getParameter(gl.MAX_TEXTURE_SIZE)
@@ -193,10 +198,7 @@ export function createPictures(project, listen, redraw) {
         blank = texture(slots[0].unit, null, 0)
         gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1, 1)
       }
-      for (const slot of slots) {
-        gl.uniform1i(program["uPage" + (first + slot.place)], slot.unit)
-        bind(slot, slot.page || blank)
-      }
+      for (const slot of slots) bind(slot, slot.page || blank)
       this.follow()
     },
     lost() {
@@ -249,13 +251,15 @@ export function createPictures(project, listen, redraw) {
       }
       return waiting
     },
-    // One budget for all places together. Keep a partial texture out of the shader.
+    // One budget for all places together. Keep a partial texture out of the shader. Four times as much may go while the
+    // game opens, when a picture that is late looks worse than a frame that is.
     upload() {
-      let budget = 256 * 1024, until = 0
+      opened ||= slots.every(slot => slot.page || !slot.file) && slots.some(slot => slot.page)
+      let budget = (opened ? 256 : 1024) * 1024, until = 0
       for (let i = 0; i < places; i++) {
         const slot = slots[i], job = slot.upload
         if (!job) continue
-        if (!until) until = performance.now() + 1.5
+        if (!until) until = performance.now() + (opened ? 1.5 : 4)
         else if (!budget || performance.now() >= until) return
         if (!job.page) {
           job.page = texture(slot.unit, null, 3)

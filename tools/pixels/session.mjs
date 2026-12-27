@@ -184,9 +184,9 @@ pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World
 export async function compile(project, dir, target, developer = false, room = join(root, ".rend/pixels")) {
   const device = Object.hasOwn(natives, target) && natives[target], module = ["web", "portable"].includes(target)
   if (target !== "native" && !device && !module) throw Error(`Cannot compile a session for '${target}'`)
-  const { name, home } = project, { packages, files } = sources(project)
+  const { name } = project, { packages, files } = sources(project), [{ home, at }] = packages
   if (!packages.some(({ name }) => name === "rend")) throw Error(`${home}/package.blood needs Dep { name: "rend" }`)
-  if (files.has(join(home, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
+  if (files.has(join(at, "src", generated))) throw Error(`${generated} is reserved for the generated session`)
   const out = resolve(dir)
   const env = { ...process.env }
   if (!env.BLOOD_WASM_LD && existsSync(linker)) env.BLOOD_WASM_LD = linker
@@ -199,9 +199,9 @@ export async function compile(project, dir, target, developer = false, room = jo
     // The stage has the launcher but no toolchain, so point it at ours.
     env.BLOOD = (await run(join(root, "rend"), ["blood-path"], { cwd: root, env, capture: true })).trim()
     const entry = name + ".rend_open"
-    files.set("workspace.blood", workspace(packages.map(({ home }) => home)))
+    files.set("workspace.blood", workspace(packages.map(({ at }) => at)))
     // Admits the generated exports and no others.
-    files.set(join(home, "package.blood"), manifest(packages[0], `, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`))
+    files.set(join(at, "package.blood"), manifest(packages[0], `, entry: "${entry}", ffi: Ffi { symbols: ["rend_*"] }`))
     writeFiles(stage, files)
     mkdirSync(join(stage, "tools"))
     for (const file of ["rend", "tools/build-wasm"]) copyFileSync(join(root, file), join(stage, file))
@@ -227,7 +227,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
 
-    writeFileSync(join(stage, home, "src", generated), connect(project, defines, developer, target))
+    writeFileSync(join(stage, at, "src", generated), connect(project, defines, developer, target))
 
     mkdirSync(out, { recursive: true })
     if (module) {
