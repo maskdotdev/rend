@@ -52,13 +52,16 @@ const games = {
     clocks: [4],
     stop: ["src/run.blood", ["AGE_CAP: u32 = 1000000", "AGE_CAP: u32 = 90"]],
     // The Mac waits on the title and the browser pauses in the first room, so replace both paintings.
-    art: ["assets/pack.json", [`"cover.mrl", "threshold.mrl"`, `"moon.mrl", "forge.mrl"`]],
+    art: ["export.json", [`"assets/chambers/0.webp", "assets/chambers/1.webp"`, `"assets/chambers/6.webp", "assets/chambers/3.webp"`]],
     rule: ["src/blade.blood", ["RUN_PACE: i32 = 4", "RUN_PACE: i32 = 8"]],
     start: "Enter", pause: "Escape",
     held: { key: "KeyA", clock: 3, word: 16, rates: [4, 8] }, // the hero runs twice as fast
     refused: {
+      // A preview draws the current state before trying a tick. Break each entry point separately.
       "a rule that refuses the session": [/rend_advance refused/, "src/run.blood",
-        ["s.len() == WORDS && s[MODE] <= GUIDE", "s.len() != WORDS && s[MODE] <= GUIDE"]],
+        ["keys > KEYS_MAX || px >= SCREEN_W", "keys <= KEYS_MAX || px >= SCREEN_W"]],
+      "a painter that refuses the current state": [/rend_draw refused/, "src/run.blood",
+        ["s.len() == WORDS && s[MODE] <= MAP", "s.len() != WORDS && s[MODE] <= MAP"]],
       "a moved save": [/state layout or the save format/, "src/run.blood",
         ["s[BANK] | (s[KIT] << 20)", "1 | s[BANK] | (s[KIT] << 20)"]],
     },
@@ -105,7 +108,7 @@ async function play(name, browser) {
   const see = {
     web: () => page.evaluate(() => {
       const { width, height } = document.getElementById("game")
-      const { data } = document.getElementById("game").getContext("2d").getImageData(0, 0, width, height)
+      const data = window.rendTest.pixels?.() ?? document.getElementById("game").getContext("2d").getImageData(0, 0, width, height).data
       return { world: Array.from(window.rendTest.snapshot()),
         picture: Array.from(new Uint32Array(data.buffer).filter((_, i) => i % 97 === 0)) }
     }),

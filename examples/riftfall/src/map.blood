@@ -1,0 +1,195 @@
+namespace riftfall
+
+// A second entrance on the title retains the original quick-run controls.
+fn map_banner<P: Brush>(s: [u32], a: [u32], mut p: [P], hot: bool) {
+    menu_plate(mut p, 548, 401, 358, 103, 15, hot)
+    menu_bevel(mut p, 548, 401, 358, 103, 15, MENU_GOLD, 225)
+    menu_gem(mut p, 548, 452, 7)
+    menu_gem(mut p, 905, 452, 7)
+    halo(mut p, 596, 450, 40, 0x38c5ba, 62)
+    stamp(a, mut p, 45, 596, 448, false, 255)
+    label(a, mut p, "Dungeons", 3, 634, 432, MENU_IVORY, -1)
+    menu_key(a, mut p, "C", 843, 432, 32, true)
+    let earned = seal_count(s[SEALS])
+    if earned == 0 {
+        label(a, mut p, "10 dungeons   /   64 chambers", 0, 636, 461, MENU_QUIET, -1)
+    } else {
+        numeral(a, mut p, earned, 0, 652, 461, MENU_TEAL, 1)
+        label(a, mut p, "of 10 seals claimed", 0, 658, 461, MENU_QUIET, -1)
+    }
+    for i in 0..10u32 {
+        let x = 642 + i.to_i32() * 24
+        let done = sealed(s[SEALS], i + 1)
+        menu_lozenge(mut p, x, 482, 5, if done { MENU_GOLD } else { MENU_STEEL }, 200)
+        if done { menu_diamond(mut p, x, 482, 3, MENU_GOLD, 230) }
+    }
+}
+
+fn menu_map<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
+    let pick = s[HIGHLIGHT]
+    let d = pick + 1
+    let tone = STAGE_COLOR[pick.to_u64()]
+    let lit = accessible(s[SEALS], d)
+    let count = dungeon_length(d)
+    let won = sealed(s[SEALS], d)
+    rect(mut p, 0, 0, 960, 540, 0x040611, 37)
+    menu_plate(mut p, 23, 19, 348, 502, 15, false)
+    label(a, mut p, "Dungeons", 3, 49, 52, MENU_IVORY, -1)
+    numeral(a, mut p, seal_count(s[SEALS]), 1, 271, 55, MENU_TEAL, 1)
+    label(a, mut p, "/ 10 seals", 0, 277, 55, MENU_GOLD, -1)
+    menu_rule(mut p, 197, 77, 136)
+    for i in 0..10u32 {
+        map_row(s, a, mut p, i)
+    }
+    let back = option_at(MAP, s[HOVER_X], s[HOVER_Y]) == PICK_BACK
+    menu_rule(mut p, 197, 454, 136)
+    label(a, mut p, "Back", 2, 199, 483, if back { MENU_IVORY } else { MENU_GOLD }, 0)
+    menu_key(a, mut p, "Esc", 52, 483, 43, back)
+
+    // The destination's own wall, leader and two escorts, before any commitment.
+    let bob = cast_wave(s[AGE] * 256, 165, d * 9, 3)
+    let scout = dungeon_actor(d, 0, SKITTERER, 1, 0)
+    let guard = 73 + d
+    let drift = (s[AGE] % 1024).to_i32() / 4
+    for i in 0..14i32 {
+        let (x, y) = orbit(drift + 256 * i / 14, 157)
+        menu_diamond(mut p, 668 + x, 229 + y / 5, 3, tone, 178)
+    }
+    hoop(mut p, 668, 229, 157, 31, tone, 121)
+    halo(mut p, 668, 187, 81, tone, 61)
+    disc(mut p, 668, 231, 65, 13, 0x03040a, 159)
+    disc(mut p, 564, 236, 27, 7, 0x03040a, 159)
+    disc(mut p, 772, 236, 31, 9, 0x03040a, 159)
+    stamp(a, mut p, scout, 564, 236 - ART.sprite(a, scout).h.to_i32() / 2, false, 255)
+    stamp(a, mut p, guard, 772, 236 - ART.sprite(a, guard).h.to_i32() / 2, true, 255)
+    let boss = ART.sprites - 1 + d
+    stamp(a, mut p, boss, 668, 230 - actor_height(a, boss) / 2 + bob, true, 255)
+
+    menu_plate(mut p, 400, 262, 536, 249, 15, false)
+    menu_bevel(mut p, 400, 262, 536, 249, 15, tone, 150)
+    label(a, mut p, DUNGEON_NAMES[pick.to_u64()], 3, 668, 294, MENU_IVORY, 0)
+    label(a, mut p, GUARDIANS[pick.to_u64()], 2, 668, 328, tone, 0)
+    let half = (count.to_i32() - 1) * 16
+    line(mut p, 668 - half, 358, 668 + half, 358, MENU_GOLD, 160)
+    for i in 0..count {
+        let x = 668 - half + i.to_i32() * 32
+        let r: i32 = if i == count - 1 { 9 } else { 6 }
+        menu_diamond(mut p, x, 358, r, MENU_INK, 255)
+        menu_lozenge(mut p, x, 358, r, if won { MENU_GOLD } else { tone }, 230)
+        if won || i == count - 1 { menu_diamond(mut p, x, 358, r - 3, if won { MENU_GOLD } else { tone }, 220) }
+    }
+    numeral(a, mut p, count, 0, 639, 381, MENU_IVORY, 1)
+    label(a, mut p, "chambers", 0, 643, 381, MENU_QUIET, -1)
+    label(a, mut p, TACTICS[pick.to_u64()], 1, 668, 407, MENU_IVORY, 0)
+    if lit {
+        menu_plate(mut p, 503, 431, 330, 50, 11, true)
+        label(a, mut p, if won { "Replay dungeon" } else { "Enter dungeon" }, 2, 650, 456, MENU_IVORY, 0)
+        menu_key(a, mut p, "Enter", 761, 456, 54, true)
+        menu_gem(mut p, 503, 456, 6)
+        menu_gem(mut p, 832, 456, 6)
+        if won {
+            let hot = option_at(MAP, s[HOVER_X], s[HOVER_Y]) == PICK_SHADOW
+            menu_slab(mut p, 846, 431, 75, 50, 8, 0x301842, 246)
+            menu_bevel(mut p, 846, 431, 75, 50, 8, 0xe9b5ff, if hot { 255 } else { 180 })
+            label(a, mut p, "Eclipse", 0, 883, 445, 0xf1d6ff, 0)
+            label(a, mut p, "C", 1, 883, 466, MENU_IVORY, 0)
+        }
+    } else {
+        let shade: u32 = if s[HINT] > 0 { MENU_RUBY } else { MENU_GOLD }
+        label(a, mut p, "Opens after", 0, 668, 444, shade, 0)
+        label(a, mut p, DUNGEON_NAMES[(pick - 5).to_u64()], 2, 668, 467, MENU_IVORY, 0)
+    }
+}
+
+priv fn map_row<P: Brush>(s: [u32], a: [u32], mut p: [P], i: u32) {
+    let y = 104 + i.to_i32() * 36
+    let focus = s[HIGHLIGHT] == i
+    let open = accessible(s[SEALS], i + 1)
+    let won = sealed(s[SEALS], i + 1)
+    let hover = option_at(MAP, s[HOVER_X], s[HOVER_Y]) == PICK_ROUTE + i
+    let tone = STAGE_COLOR[i.to_u64()]
+    if focus || hover {
+        menu_slab(mut p, 39, y - 17, 316, 34, 7, tone, if focus { 39 } else { 17 })
+        menu_bevel(mut p, 39, y - 17, 316, 34, 7, tone, if focus { 191 } else { 65 })
+    }
+    if won {
+        menu_gem(mut p, 60, y, 7)
+    } else if open {
+        menu_lozenge(mut p, 60, y, 7, tone, 245)
+        menu_diamond(mut p, 60, y, 3, tone, 235)
+    } else {
+        hoop(mut p, 60, y - 3, 4, 5, MENU_STEEL, 255)
+        menu_slab(mut p, 54, y - 2, 13, 10, 2, MENU_STEEL, 255)
+        rect(mut p, 59, y + 1, 3, 4, MENU_INK, 220)
+    }
+    let ink = if focus { MENU_IVORY } else if open { 0xe5ded2u32 } else { 0xa8acbau32 }
+    label(a, mut p, DUNGEON_NAMES[i.to_u64()], 1, 84, y, ink, -1)
+    numeral(a, mut p, dungeon_length(i + 1), 0, 328, y, if focus { tone } else { MENU_STEEL }, 0)
+}
+
+fn encounter_tip(d: u32, r: u32) -> str {
+    let goal = chamber_at(d, r).goal
+    if goal == GUARDIAN { return TACTICS[(d - 1).to_u64()] }
+    if goal == WELLSPRING { return "Hold the blue circle to heal and banish a wave." }
+    if goal == STAND { return "Outlast the assault or clear the whole floor." }
+    if goal == HUNT { return "Slay the gold-marked leader to scatter the pack." }
+    if goal == DUEL { return "Kill both marks within five seconds to stop reinforcements." }
+    if goal == CHAMPION {
+        if d == BLOOM { return "Follow the first thorn out of the spiral." }
+        if r == 3 { return "Step off the smith's diagonal line of fire." }
+        return "Flee between the walls before they close."
+    }
+    "Clear every wave. Save your nova for a crowd."
+}
+
+priv const DESTINATIONS: [str; 5] = [
+    "Hunter's Blind is open.", "Drowned Altar is open.", "Dragon Lair is open.",
+    "Anchor Crucible is open.", "Bloom Conservatory is open.",
+]
+
+fn dungeon_result(s: [u32], cause: u32) -> str {
+    if s[MODE] == WIN {
+        if s[ECLIPSE] != 0 { return "You outlived your shadow." }
+        if s[NEW_SEAL] == 1 && s[SEALS] == ALL_SEALS { return "All ten of Fractara's dungeons stand quiet." }
+        if s[NEW_SEAL] == 1 && s[DUNGEON] <= 5 {
+            return DESTINATIONS[(s[DUNGEON] - 1).to_u64()]
+        }
+        return DUNGEON_NAMES[(s[DUNGEON] - 1).to_u64()]
+    }
+    if cause == 1 || cause == 5 { return "You fell to a close strike." }
+    if cause == 2 || cause == 6 { return "You were caught in a ranged burst." }
+    if cause == 3 || cause == 7 { return "A charging foe struck you." }
+    if cause == 4 || cause == 8 { return "A shockwave struck you." }
+    if cause == 11 { return fall_cause(cause) }
+    if cause == 10 { return "You were caught in a floor attack." }
+    chamber_name(s[DUNGEON], s[ROOM])
+}
+
+fn dungeon_hud<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
+    let d = s[DUNGEON]
+    let goal = chamber(s).goal
+    let tint = STAGE_COLOR[(d - 1).to_u64()]
+    menu_slab(mut p, 20, 460, 283, 61, 10, MENU_INK, 204)
+    label(a, mut p, DUNGEON_NAMES[(d - 1).to_u64()], 0, 38, 477, tint, -1)
+    numeral(a, mut p, s[ROOM] + 1, 4, 251, 477, MENU_IVORY, 1)
+    label(a, mut p, "/", 4, 261, 477, MENU_QUIET, 0)
+    numeral(a, mut p, dungeon_length(d), 4, 271, 477, MENU_IVORY, -1)
+    let note = if s[ALIVE] == 0 && s[WAVE] + 1 == waves(s) { "Chamber clear" }
+        else if goal == HUNT { "Slay the marked leader" }
+        else if goal == CHAMPION { champion_name(d, s[ROOM]) }
+        else if goal == STAND { "Survive or clear" }
+        else if goal == DUEL && s[TRIAL_STEP] == 1 { "Stop the call" }
+        else if goal == DUEL { "Defeat both marks" }
+        else if goal == WELLSPRING && s[SIGIL_FLASH] > 0 { "Well claimed    +12 health" }
+        else if goal == WELLSPRING && s[SIGIL_X] != 0 { "Stand in blue to heal" }
+        else if goal == GUARDIAN { chamber_name(d, s[ROOM]) }
+        else { "Clear the floor" }
+    label(a, mut p, note, 1, 38, 501, MENU_IVORY, -1)
+    if s[TRIAL_TIME] > 0 && s[ALIVE] > 0 {
+        numeral(a, mut p, (s[TRIAL_TIME] + 59) / 60, 1, 267, 501, MENU_TEAL, 1)
+        label(a, mut p, "s", 0, 270, 501, MENU_TEAL, -1)
+    }
+    if goal == WELLSPRING && s[SIGIL_HOLD] > 0 && s[SIGIL_X] != 0 {
+        rect(mut p, 38, 514, 244 * s[SIGIL_HOLD].to_i32() / SIGIL_TICKS.to_i32(), 2, MENU_TEAL, 255)
+    }
+}

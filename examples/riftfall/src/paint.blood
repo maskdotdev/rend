@@ -16,27 +16,27 @@ fn display_rgb(rgb: u32) -> u32 { rend.pixels.color(rgb) }
 
 // Shapes
 
-fn dot(mut p: [u32], x: i32, y: i32, rgb: u32, alpha: u32) {
+fn pixel_dot(mut p: [u32], x: i32, y: i32, rgb: u32, alpha: u32) {
     rend.dot(mut p, 960, x, y, display_rgb(rgb), alpha)
 }
 
-fn rect(mut p: [u32], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
+fn pixel_rect(mut p: [u32], x: i32, y: i32, w: i32, h: i32, rgb: u32, alpha: u32) {
     rend.rect(mut p, 960, x, y, w, h, display_rgb(rgb), alpha)
 }
 
-fn line(mut p: [u32], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
+fn pixel_line(mut p: [u32], x: i32, y: i32, x2: i32, y2: i32, rgb: u32, alpha: u32) {
     rend.line(mut p, 960, x, y, x2, y2, display_rgb(rgb), alpha)
 }
 
-fn halo(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
+fn pixel_halo(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, alpha: u32) {
     rend.halo(mut p, 960, x, y, radius, display_rgb(rgb), alpha)
 }
 
-fn disc(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+fn pixel_disc(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
     rend.disc(mut p, 960, x, y, rx, ry, display_rgb(rgb), alpha)
 }
 
-fn hoop(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
+fn pixel_hoop(mut p: [u32], x: i32, y: i32, rx: i32, ry: i32, rgb: u32, alpha: u32) {
     rend.hoop(mut p, 960, x, y, rx, ry, display_rgb(rgb), alpha)
 }
 
@@ -45,8 +45,15 @@ fn orbit(angle: i32, radius: i32) -> (i32, i32) { rend.orbit(angle, radius) }
 // Sprites
 
 /// Draws a sprite with the center of its art at (`x`, `y`).
-fn stamp(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
-    let art = ART.sprite(a, id)
+fn pixel_stamp(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32) {
+    if id >= ART.sprites {
+        draw_guardian(a, mut p, id, x, y, flip, alpha, 0, 0, 0)
+        return
+    }
+    stamp_rows(a, mut p, ART.sprite(a, id), x, y, flip, alpha)
+}
+
+fn stamp_rows(a: [u32], mut p: [u32], art: rend.Art, x: i32, y: i32, flip: bool, alpha: u32) {
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     let opacity = std.num.min(alpha, 255)
@@ -57,7 +64,7 @@ fn stamp(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32
 }
 
 /// `stamp` at full opacity, with the sprite's colors mixed toward `rgb` by `strength` / 255.
-fn bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
+fn pixel_bright(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, rgb: u32, strength: u32) {
     let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
@@ -91,11 +98,18 @@ priv fn lit_pixel(ink: u32, rgb: u32, power: u32, edge: bool, hit: bool) -> u32 
     (a << 24) | (blue << 16) | (green << 8) | red
 }
 
-fn lit_actor(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+fn pixel_lit_actor(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
+    if id >= ART.sprites {
+        draw_guardian(a, mut p, id, x, y, flip, 255, shade, charge, red)
+        return
+    }
+    lit_rows(a, mut p, ART.sprite(a, id), x, y, flip, shade, charge, red)
+}
+
+fn lit_rows(a: [u32], mut p: [u32], art: rend.Art, x: i32, y: i32, flip: bool, shade: u32, charge: u32, red: u32) {
     let hit = red > 0
     let strength = if hit { 26 + std.num.min(red, 8) * 33 } else { charge * 5 / 7 }
     let rgb = display_rgb(if hit { 0xff4124 } else { shade })
-    let art = ART.sprite(a, id)
     let left = x - art.w.to_i32() / 2
     let top = y - art.h.to_i32() / 2
     for j in 0..art.h {
@@ -138,13 +152,13 @@ priv fn fabric(ink: u32, kit: u32) -> u32 {
     (ink & 0xff000000) | display_rgb(cloth)
 }
 
-fn cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+fn pixel_cloak(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
     cloth_layer(a, mut p, id, x, y, flip, kit, false)
 }
 
 // When the Phase Lord would hide the knight completely, trace the sprite
 // silhouette in warm light. The boss still shows through the cloak.
-fn lantern_rim(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
+fn pixel_lantern_rim(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, kit: u32) {
     cloth_layer(a, mut p, id, x, y, flip, kit, true)
 }
 
@@ -186,7 +200,7 @@ priv fn cloth_layer(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool,
 // Text
 
 /// Draws one line centered vertically on `y`. `align` is -1 for left, 0 for center, 1 for right.
-fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+fn pixel_label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
     let left = ink_left(x, measure(a, value, style), align)
     let inks: [u32; 16] = [0; 16]
     // Every shadow goes down first, so none of them darkens a neighboring letter.
@@ -201,7 +215,7 @@ fn label(a: [u32], mut p: [u32], value: str, style: u32, x: i32, y: i32, rgb: u3
 }
 
 /// `label` for a number.
-fn numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
+fn pixel_numeral(a: [u32], mut p: [u32], value: u32, style: u32, x: i32, y: i32, rgb: u32, align: i32) {
     let first: u32 = 1
     let width = ART.glyph(a, style, 48 + value % 10).advance
     while value / first >= 10 {
@@ -229,7 +243,7 @@ fn measure(a: [u32], value: str, style: u32) -> i32 {
     width
 }
 
-priv fn ink_left(x: i32, width: i32, align: i32) -> i32 {
+fn ink_left(x: i32, width: i32, align: i32) -> i32 {
     if align < 0 { x } else if align == 0 { x - width / 2 } else { x - width }
 }
 

@@ -19,6 +19,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
+import { decodePng } from '../lib/png.mjs'
 import { openHead, sameHead } from '../../platform/updates/bundles.mjs'
 import { openFiles, syncDirectory } from '../../platform/updates/files.mjs'
 import { MAX_HEAD, checkKeys, checkPositive, sha256, verifySigned } from '../../platform/updates/manifest.mjs'
@@ -484,9 +485,9 @@ export async function openPage(browser, { path, contract, save }, { patience = 1
     for (const end = Date.now() + patience; !presented; await sleep(50)) {
       check()
       if (Date.now() > end) throw new Error(`the game drew nothing within ${patience / 1000} seconds`)
-      presented = await page.evaluate(readCanvas, 1)
+      presented = await shownCanvas(page, 1)
     }
-    presented = await page.evaluate(readCanvas, 30)
+    presented = await shownCanvas(page, 30)
     check()
     if (!presented) throw new Error('the game stopped drawing')
     if (presented.width !== width || presented.height !== height) {
@@ -525,8 +526,28 @@ export async function openPage(browser, { path, contract, save }, { patience = 1
   }
 }
 
-/// Runs in the page. Copies the canvas after some frames, or returns null while it is one flat color.
-/// It never asks for the game's own context, which would fix the options before the game chooses them.
+/// A WebGL drawing buffer may be cleared as soon as the compositor takes the picture.
+/// If the copy was flat, check what the browser actually shows. Never count an overlay,
+/// a letterbox, or an error message as a picture, and never change a game's context options.
+async function shownCanvas(page, frames) {
+  const image = await page.evaluate(readCanvas, frames)
+  if (!image || image.pixels) return image
+  const { width, height, data } = decodePng(await page.screenshot())
+  if (width !== image.width || height !== image.height || !await page.evaluate(alone)) return null
+  const words = new Uint32Array(data.buffer, data.byteOffset, width * height)
+  if (words.every(word => word === words[0])) return null
+  return { width, height, pixels: data.toString('base64') }
+}
+
+function alone() {
+  const canvas = document.querySelector('#app > canvas#game')
+  if (!canvas) return false
+  const rect = canvas.getBoundingClientRect()
+  return rect.x === 0 && rect.y === 0 && rect.width === innerWidth && rect.height === innerHeight &&
+    ![...document.body.querySelectorAll('*')].some(el => !el.contains(canvas) && el.getClientRects().length)
+}
+
+/// Runs in the page. Copies the canvas after some frames. Only the game can choose its context.
 async function readCanvas(frames) {
   while (frames--) await new Promise(requestAnimationFrame)
   const canvas = document.querySelector('canvas')
@@ -536,7 +557,7 @@ async function readCanvas(frames) {
   copy.drawImage(canvas, 0, 0)
   const { data } = copy.getImageData(0, 0, width, height)
   const words = new Uint32Array(data.buffer)
-  if (words.every(word => word === words[0])) return null
+  if (words.every(word => word === words[0])) return canvas.id === 'game' ? { width, height } : null
   let binary = ''
   for (let i = 0; i < data.length; i += 32768) binary += String.fromCharCode(...data.subarray(i, i + 32768))
   return { width, height, pixels: btoa(binary) }

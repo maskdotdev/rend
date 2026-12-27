@@ -21,7 +21,7 @@ priv const CAST_COIL: [i32; 5] = [6, 3, 6, 9, 2]
 priv const CAST_HOP: [i32; 5] = [2, 0, 1, 2, 1]
 priv const CAST_STRIDE: [u32; 4] = [0, 1, 2, 1]
 
-fn troupe(s: [u32], prev: [u32], a: [u32], mut p: [u32], sub: u32) {
+fn troupe<P: Brush>(s: [u32], prev: [u32], a: [u32], mut p: [P], sub: u32) {
     let part = std.num.min(sub, 256)
     let count = std.num.min(s[LIMIT], CAP)
     let smooth = part < 256 && s[ROOM] == prev[ROOM]
@@ -185,7 +185,7 @@ priv fn hero_lift(s: [u32], pose: u32) -> i32 {
     step * (10 - step) / 8
 }
 
-priv fn hero_ground(s: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
+priv fn hero_ground<P: Brush>(s: [u32], mut p: [P], x: i32, y: i32, clock: u32) {
     let lift = hero_lift(s, hero_pose(s, clock))
     let wide: i32 = if s[DASH] > 0 { 29 } else { 23 - lift }
     disc(mut p, x, y, wide, 9, 0x04060c, 105)
@@ -209,7 +209,7 @@ priv fn hero_ground(s: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
     }
 }
 
-priv fn hero_actor(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, clock: u32) {
+priv fn hero_actor<P: Brush>(s: [u32], a: [u32], mut p: [P], x: i32, y: i32, clock: u32) {
     let left = hero_left(s)
     let pose = hero_pose(s, clock)
     let cx = hero_center(x, left)
@@ -230,7 +230,7 @@ priv fn hero_actor(s: [u32], a: [u32], mut p: [u32], x: i32, y: i32, clock: u32)
 }
 
 /// A turquoise pointer over the hero's head, above even the thickest swarm.
-priv fn hero_marker(mut p: [u32], x: i32, y: i32, clock: u32) {
+priv fn hero_marker<P: Brush>(mut p: [P], x: i32, y: i32, clock: u32) {
     let top = y - 96 + cast_wave(clock, 48, 0, 3)
     for i in 0..8i32 { rect(mut p, x - 7 + i, top - 1 + i, 15 - i * 2, 1, 0x0a0f1b, 215) }
     for i in 0..6i32 { rect(mut p, x - 5 + i, top + i, 11 - i * 2, 1, 0x52eced, 255) }
@@ -238,7 +238,7 @@ priv fn hero_marker(mut p: [u32], x: i32, y: i32, clock: u32) {
 
 // The foes.
 
-priv fn foe_shadow(s: [u32], u: u64, mut p: [u32], x: i32, y: i32) {
+priv fn foe_shadow<P: Brush>(s: [u32], u: u64, mut p: [P], x: i32, y: i32) {
     let kind = foe_kind(s, u)
     let k = kind.to_u64()
     let alpha = foe_alpha(s, u)
@@ -265,7 +265,29 @@ priv fn foe_left(s: [u32], u: u64) -> bool {
     if locked { gap < 0 } else { s[HX].to_i32() < x }
 }
 
-priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, clock: u32, sub: u32) {
+// Ground scouts, casters and heavies share behaviors with the quick run.
+// Use the dungeon's actual silhouettes. Keep its animated skitterers at the rift.
+fn dungeon_actor(d: u32, room: u32, kind: u32, n: u32, pose: u32) -> u32 {
+    if kind == PHASE_LORD { return ART.sprites - 1 + d }
+    if n == 0 && chamber_at(d, room).goal == CHAMPION {
+        if d == 10 { return 86 }
+        return if room == 3 { 84 } else { 85 }
+    }
+    if kind == MOTH {
+        if d == 10 { return 87 }
+        if d == 4 { return 16 + pose }
+        if d == 5 || d == 9 { return 63 + d }
+        return 73 + d
+    }
+    if kind == SENTINEL {
+        if d == 1 || d == 7 { return 63 + d }
+        return 73 + d
+    }
+    if d == 4 { return 12 + pose }
+    63 + d
+}
+
+priv fn foe_actor<P: Brush>(s: [u32], a: [u32], mut p: [P], n: u32, x: i32, y: i32, clock: u32, sub: u32) {
     let u = foe(n)
     let kind = foe_kind(s, u)
     let k = kind.to_u64()
@@ -308,12 +330,25 @@ priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, cloc
         cx += away * gone * 10 / 255
     }
 
-    let cy = y - CAST_REST[k] - lift
-    let id = 12 + kind * 4 + pose
+    let d = s[DUNGEON]
+    let id = if d == 0 { 12 + kind * 4 + pose } else { dungeon_actor(d, s[ROOM], kind, n, pose) }
+    let rest = if id < 64 { CAST_REST[k] } else { actor_height(a, id) / 2 - 3 }
+    if d != 0 && kind == MOTH && d != 4 && d != 8 && d != 10 { lift /= 4 }
+    let cy = y - rest - lift
+    if d != 0 && !dead && marked(chamber(s).goal, n) {
+        let mark = cy - rest - 16 + cast_wave(clock, 80, n * 5, 2)
+        halo(mut p, x, mark, 19, 0xffb81c, 85)
+        menu_diamond(mut p, x, mark, 9, MENU_INK, 255)
+        menu_gem(mut p, x, mark, 7)
+        menu_lozenge(mut p, x, mark, 11, MENU_IVORY, 208)
+        line(mut p, x - 4, mark + 12, x, mark + 16, MENU_GOLD, 245)
+        line(mut p, x + 4, mark + 12, x, mark + 16, MENU_GOLD, 245)
+    }
     if kind == 3 {
         let pulse = std.num.max(cast_wave(clock, 110, 0, 8) + 8, 0).to_u32()
         let fury = 34 + std.num.min(s[BOSS_PHASE], 3) * 14 + pulse
-        halo(mut p, cx, cy + 6, 60, 0xd0246e, fury * alpha / 255)
+        let color: u32 = if d == 0 { 0xd0246e } else { STAGE_COLOR[(d - 1).to_u64()] }
+        halo(mut p, cx, cy + 6, 60, color, fury * alpha / 255)
     }
     let ink = threat_color(s[u + PATTERN])
     if winding {
@@ -337,12 +372,13 @@ priv fn foe_actor(s: [u32], a: [u32], mut p: [u32], n: u32, x: i32, y: i32, cloc
     if red > 0 || s[u + FADE] > 0 { shatter(s, u, mut p, x, y, sub) }
     if s[u + FADE] > 0 { spirit(s, u, mut p, x, y, sub) }
     if kind == 2 && !dead && s[u + LIFE] < s[u + VITALS] {
-        foe_plate(mut p, x, y - 94, s[u + LIFE], s[u + VITALS])
+        let bar = if d == 0 { y - 94 } else { cy - rest - 6 }
+        foe_plate(mut p, x, bar, s[u + LIFE], s[u + VITALS])
     }
 }
 
 /// A gilded plate with 36 pixels of health.
-priv fn foe_plate(mut p: [u32], x: i32, y: i32, life: u32, full: u32) {
+priv fn foe_plate<P: Brush>(mut p: [P], x: i32, y: i32, life: u32, full: u32) {
     let fill = std.num.max(life * 36 / full, 1).to_i32()
     rect(mut p, x - 20, y, 40, 6, 0x0a0f1b, 230)
     rect(mut p, x - 20, y, 40, 1, 0xebb762, 190)

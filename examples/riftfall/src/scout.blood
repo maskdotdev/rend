@@ -16,6 +16,7 @@ priv const SCOUT_KITER: u32 = 3
 priv const SCOUT_BREACH: u32 = 4
 priv const SCOUT_ECLIPSE: u32 = 5
 priv const SCOUT_DUELIST: u32 = 6
+const SCOUT_PIT: u32 = 7 // one scout for each of the ten dungeon entrances
 
 /// Moves follow FACING, clockwise from east, and the last one stands still.
 priv const SCOUT_STAY: u64 = 8
@@ -88,8 +89,18 @@ priv struct ScoutView {
 
 /// Keys for the next tick, for a cursor at 0,0. Policies: 0 waits, 1 competent, 2 reckless,
 /// 3 kiter, 4 breach challenge, 5 eclipse, 6 duelist. A finished run always gets no keys.
-pub fn agent(s: [u32], policy: u32) -> u32 {
-    if s.len() < WORDS || policy > SCOUT_DUELIST { return 0 }
+pub fn agent(s: [u32], requested: u32) -> u32 {
+    let policy = requested
+    if s.len() < WORDS || policy >= SCOUT_PIT + 10 { return 0 }
+    if policy >= SCOUT_PIT {
+        if s[MODE] == HOME || s[MODE] == MAP {
+            if s[HELD] != 0 { return 0 }
+            if s[MODE] == HOME { return FLARE }
+            let d = policy - SCOUT_PIT
+            return if s[HIGHLIGHT] == d { ENTER } else { DOWN }
+        }
+        policy = SCOUT_STEADY
+    }
     let mode = s[MODE]
     if mode == WIN || mode == LOSS { return 0 }
     if mode == PLAY {

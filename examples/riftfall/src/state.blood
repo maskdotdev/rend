@@ -72,6 +72,22 @@ const ECLIPSE: u64 = 78 // a past victory opens a run against a delayed echo of 
 
 const QUEUE_DIR: u64 = 79 // original eight-way dodge direction, also during hit stop
 
+// The original 291 words, and the enemy array at 1024, never move.
+// A quick run leaves the whole dungeon section at zero on a legacy profile.
+const SEALS: u64 = 291 // base three, one digit per pair of dungeons
+const DUNGEON: u64 = 292 // 0 quick run, 1..5 first paths, 6..10 their far ends
+const SIGIL_X: u64 = 293
+const SIGIL_Y: u64 = 294
+const SIGIL_HOLD: u64 = 295
+const SIGIL_FLASH: u64 = 296
+const TRIAL_TIME: u64 = 297
+const TRIAL_STEP: u64 = 298
+const NEW_SEAL: u64 = 299
+const CHANT: u64 = 300 // active special attack timer
+const GUARD_BREAK: u64 = 301 // extra damage window from a counter
+const ECHO_X: u64 = 302 // last recorded target at the Fracture
+const ECHO_Y: u64 = 303
+
 const HOME: u32 = 0
 const PLAY: u32 = 1
 const DRAFT: u32 = 2
@@ -80,6 +96,7 @@ const LOSS: u32 = 4
 const WIN: u32 = 5
 const ARMORY: u32 = 6
 const GUIDE: u32 = 7
+const MAP: u32 = 8
 
 const LEFT: u32 = 1
 const RIGHT: u32 = 2

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process"
 import { readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { isAbsolute, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { journey } from "./dungeons.mjs"
 import { trials, wasm } from "../../tools/riftfall/build.mjs"
 import { Tape, machine, names, openTape, play, policies, summary, worldHash } from "../../tools/riftfall/world.mjs"
 
@@ -27,6 +28,7 @@ const batches = [
   { policy: "eclipse", seed: 111, count: 4, ticks: 14400 },
   { policy: "duelist", seed: 1, count: 8, ticks: 14400 },
   { policy: "breach", seed: 7, count: 1, ticks: 600 },
+  ...policies.slice(7).map(policy => ({ policy, seed: 1, count: 4, ticks: 14400 })),
 ]
 
 function checker() {
@@ -104,7 +106,7 @@ function firstDifference(left, right) {
 
 function testCodec(check) {
   const blank = new Uint32Array(worldWords)
-  const tape = new Tape(maxSeed, 0xffffff)
+  const tape = new Tape(maxSeed, 0xf2ffffff)
   check.fails(() => tape.encode(blank), "has no ticks to encode")
 
   const extreme = [0x3ffff, 959, 539]
@@ -122,18 +124,18 @@ function testCodec(check) {
   const shifted = new Uint8Array(bytes.length + 1)
   shifted.set(bytes, 1)
   const opened = openTape(shifted.subarray(1))
-  check.same(opened.version, 2, "a new run uses current rules")
-  check.fails(() => new Tape(1, 0, 3), "unsupported rules")
+  check.same(opened.version, 3, "a new run uses current rules")
+  check.fails(() => new Tape(1, 0, 4), "unsupported rules")
   shifted.fill(0)
   check.same([opened.seed, opened.profile, opened.length, opened.finalHash],
-    [maxSeed, 0xffffff, 4100, worldHash(blank)], "tape header")
+    [maxSeed, 0xf2ffffff, 4100, worldHash(blank)], "tape header")
   const expected = new Map([[4099, tail[2]], [0, extreme], [4096, extreme], [4095, extreme], [4098, tail[1]], [4097, tail[0]]])
   for (const [tick, input] of expected) check.same(opened.at(tick), input, "random access at tick " + tick)
   check.fails(() => opened.at(4100), "tick must be an integer")
   check.fails(() => opened.at(-1), "tick must be an integer")
 
   check.fails(() => new Tape(maxSeed + 1, 0), "seed must be an integer")
-  check.fails(() => new Tape(0, 0x1000000), "profile must be an integer")
+  check.fails(() => new Tape(0, 0x100000000), "profile must be an integer")
   check.fails(() => tape.append(0x40000, 0, 0), "keys must be an integer")
   check.fails(() => tape.append(0, 960, 0), "x must be an integer")
   check.fails(() => tape.append(0, 0, 540), "y must be an integer")
@@ -153,8 +155,8 @@ function testCodec(check) {
 
 function testMalformed(check, bytes) {
   const checksummed = [
-    [w => { w[0] ^= 1 }, "not in RFR1 or RFR2 format"],
-    [w => { w[2] = 0x1000000 }, "profile is out of range"],
+    [w => { w[0] ^= 1 }, "not in RFR1 or RFR2 or RFR3 format"],
+    [w => { w[0] = 0x34524652 }, "not in RFR1 or RFR2 or RFR3 format"],
     [w => { w[3] = 0 }, "tick count is out of range"],
     [w => { w[3] = maxTicks + 1 }, "tick count is out of range"],
     [w => { w[3]++ }, "runs do not fill the tick count"],
@@ -220,6 +222,8 @@ function testState(check, world) {
     [59 | (1 << 20), 59, "unpaid kit"],
     [500 | (3 << 20), 500, "unknown kit"],
     [0xfffff, 999999, "bank cap"],
+    [0xf2e000ff, 0xf2e000ff, "full dungeon route and original profile"],
+    [0xffc000ff, 0x00c000ff, "reserved route code"],
   ]
   for (const [input, output, name] of profiles) {
     world.reset(0, input)
@@ -345,6 +349,8 @@ export async function contracts(dir) {
   check.same(results.get("breach")[0].peakEnemies, 1000, "Breach deploys 1,000 enemies")
   check.ok(results.get("duelist").every(row => row.mode === WIN && row.perfectDodges >= 10),
     "the showcase agent uses real perfect dodges")
+  scenario("all 64 chambers on one profile, then all ten Eclipse rematches")
+  journey(check, world, other)
   scenario("native argument limits")
   testNativeArguments(check, exe)
 
@@ -420,6 +426,23 @@ export async function contracts(dir) {
       command === "fork" ? "Too few ticks" : "too small to branch")
   }
 
+  scenario("branch at the seventh decision in the Bloom Conservatory")
+  const garden = file("conservatory.rfr")
+  cli("playtest", "--seed", 41, "--policy", "bloom", "--save", garden)
+  const route = cli("replay", garden)
+  check.same([route.challenge, route.room, route.drafts.length], ["bloom-conservatory", 8, 7], "all seven drafts")
+  const final = cli("explore", garden, "--draft", 7)
+  check.same([final.stats.paths, final.best.picks.length, final.origin.hash], [3, 1, route.drafts[6].hash],
+    "a search at the seventh draft only changes the last card")
+  const bloomBranch = file("last-card.rfr")
+  const newCard = (route.drafts[6].cards.indexOf(route.boons[6]) + 1) % 3 + 1
+  const changed = cli("fork", garden, "--draft", 7, "--card", newCard, "--save", bloomBranch)
+  const originalGarden = openTape(readFileSync(garden)), otherGarden = openTape(readFileSync(bloomBranch))
+  check.same([changed.prefix.hash, changed.boons[6]], [route.drafts[6].hash, route.drafts[6].cards[newCard - 1]],
+    "the new path starts at the last decision and takes the requested boon")
+  check.ok(firstDifference(originalGarden, otherGarden) >= route.drafts[6].tick, "saved prefix is intact")
+  check.same(play(other, { replay: otherGarden }).hash, changed.hash, "the alternate path replays")
+
   scenario("rescue a real boss loss and turn an Eclipse mark")
   const loss = join(root, "tests/riftfall/cases/46-loss.rfr")
   const source = readFileSync(loss)
@@ -465,11 +488,11 @@ export async function contracts(dir) {
     [["playtest", "--trials", 2, "--save", file("never.rfr")], "Save a single run by seed."],
     [["playtest", "--seed", maxSeed, "--trials", 2], "Seed range overflows u32."],
     [["playtest", "--draft", 1], "Unexpected --draft"],
-    [["fork", file(short), "--card", 1], "--draft must be a whole number from 1 to 4"],
+    [["fork", file(short), "--card", 1], "--draft must be a whole number from 1 to 7"],
     [["wander"], "Unknown command"],
   ]
   for (const [args, text] of invalid) refused(check, args, text)
-  check.same(readdirSync(dir).sort(), [badLength, branchName, divergent, tape, short, bestName].sort(), "only expected files are written")
+  check.same(readdirSync(dir).sort(), [badLength, branchName, divergent, tape, short, bestName, "conservatory.rfr", "last-card.rfr"].sort(), "only expected files are written")
 
   return {
     checks: check.count(),

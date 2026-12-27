@@ -25,7 +25,7 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | [Grand Siege](grand-siege.md) | Pixels | Command 100,000 fighters | `.gsg` |
 | [Legions](legions.md) | Pixels | Command 10,000 fighters | `.leg` |
 | [Quiver](../examples/quiver) | Pixels | Hold to draw, release to shoot | `.qvr` |
-| [Riftfall](milestone-10.md) | Pixels | Replay a fight and try another dodge | `.rfr` |
+| [Riftfall](milestone-10.md) | Quads (default), Pixels | Press C at the title to explore ten dungeons, or replay a fight and try another dodge | `.rfr` |
 | [Sunskip](../examples/sunskip) | Sprites | Tap to jump a crab | `.sun` |
 | [Targets](playtesting.md) | Pixels | Withhold a reply and check for a pending request | `.tgt` |
 | [Wispwake](preview.md) | Stage | Edit the water shader during play | `.wsp` |
@@ -225,12 +225,14 @@ These commands check the game and two-seat mode before acting on the disposable 
 
 Start with the [three-file example](pixels.md#start-a-project). Give the game its own ID, an unused recording magic such as `["ORB1"]`, a key mask and bindings. Use `controls.primary` for a click or a tap. The manifest declares optional capabilities such as policies, metrics, save keys, touchscreen routing, controller buttons, audio and history. Each may be used with any renderer. A game that offers a practice rematch must also offer it at the end of that specific replay.
 
-| Renderer | Buffer passed to `paint` | Assets supplied to the presenter |
+| Renderer | Drawing buffer | Assets supplied to the presenter |
 | --- | --- | --- |
-| `quads` | [A list of up to a million quads](drawing.md), for a typed world | Up to 14 PNG atlas pages, a PNG or WebP background and shaders with a function of the game's own. Start new games here |
+| `quads` | [A list of up to a million quads](drawing.md), for either kind of world | Up to 14 PNG atlas pages, 1 to 64 PNG or WebP backgrounds and shaders with a function of the game's own. Start new games here |
 | `pixels` | One word per pixel, top left first | The game may use its own [packed art](pixels.md#choose-extra-features) |
 | `sprites` | 40 header words and up to 1,024 twelve-word packets | A 512 × 256 PNG atlas and the shared sprite shaders |
 | `stage` | The same command buffer | A 1,024 × 512 PNG atlas, a PNG or VP8 WebP backdrop, stage shaders and a material |
+
+For a game with multiple [presentations](drawing.md), select one before the command, for example `./rend --renderer pixels run riftfall`. The manifest's `renderer` is the default. A world of words supplies `draw` for quads and `paint` for pixel and packet renderers.
 
 The project’s width and height set the default logical canvas. A typed game that draws quads can [follow the screen](worlds.md#follow-the-screen). For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
 

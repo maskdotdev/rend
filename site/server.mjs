@@ -23,7 +23,9 @@ process.chdir(root)
 const output = ".rend/site"
 mkdirSync(output, { recursive: true })
 const read = (path) => readFileSync(path, "utf8")
-const games = { riftfall: readProject("riftfall"), quiver: readProject("quiver") }
+// Inline exhibits pass the raster directly to ImageData. The full player
+// below selects the default presenter independently.
+const games = { riftfall: readProject("riftfall", { renderer: "pixels" }), quiver: readProject("quiver") }
 const allowed = new Map()
 const file = (url, path) => allowed.set(url, () => readFileSync(path))
 const value = (url, bytes) => allowed.set(url, () => bytes)
@@ -109,9 +111,11 @@ for (const [name, game] of Object.entries(games)) {
     artBytes: art ? readFileSync(art).length : 0,
   })
 }
-const riftfall = await hostedRiftfall(games.riftfall)
-value("/riftfall.html", riftfall.html)
-value("/riftfall-player.mjs", riftfall.host)
+for (const [page, project] of [["/riftfall", readProject("riftfall")], ["/riftfall-pixels", games.riftfall]]) {
+  const { html, host } = await hostedRiftfall(project, page)
+  value(page + ".html", html)
+  value(page + "-player.mjs", host)
+}
 const packagedGame = process.env.REND_SITE_BATTLE || "site/Grand-Siege.html"
 if (process.env.REND_SITE_BATTLE || existsSync(packagedGame)) {
   const html = read(packagedGame)

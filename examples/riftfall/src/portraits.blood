@@ -1,0 +1,101 @@
+namespace riftfall
+
+// Atlas word 19 points to ten four-word entries just before the room plates.
+// Each has a relative start, dimensions and pixel count. Row headers use the
+// same offsets as rend.Art once the two texels per word have expanded.
+priv fn portrait_entry(a: [u32], id: u32) -> u64 {
+    a[19].to_u64() + 4 * (id - ART.sprites).to_u64()
+}
+
+// The standard Rend decoder returns premultiplied pixels. Each nonzero
+// alpha is at least 17, so all sixteen channel values are still distinct.
+fn portrait_nibbles(color: u32) -> u32 {
+    let a = color >> 24
+    if a == 0 { return 0 }
+    let r = ((color & 255) * 15 + a / 2) / a
+    let g = (((color >> 8) & 255) * 15 + a / 2) / a
+    let b = (((color >> 16) & 255) * 15 + a / 2) / a
+    (a / 17 << 12) | (b << 8) | (g << 4) | r
+}
+
+@inline(never)
+fn prepare_portraits(mut a: [u32], mut scratch: [u32]) -> bool {
+    if a.len() < 64 { return false }
+    let base = a[19].to_u64()
+    let codes = base + 40 + a[20].to_u64()
+    let end = a[a.len() - 12].to_u64()
+    let next = base + 40
+    // The bank begins only after the final decoded sound. Reject any
+    // directory that would let the sprite decoder write into another asset.
+    let after_cues = a[46].to_u64() + (a[47].to_u64() + 1) / 2
+    if base < 64 || base != after_cues || codes > end || end > a.len() - 12 { return false }
+    let dense: u64 = 0
+    for i in 0..10u64 {
+        let entry = base + i * 4
+        let first = base + a[entry].to_u64()
+        let w = a[entry + 1].to_u64()
+        let h = a[entry + 2].to_u64()
+        let count = a[entry + 3].to_u64()
+        if first != next || w == 0 || h == 0 || w > 134 || h > 120 || count == 0 || count > w * h { return false }
+        next = first + h + (count + 1) / 2
+        dense += w * h
+    }
+    if next != end || dense > scratch.len() { return false }
+    if !rend.unpack_tiles(a[base + 40..codes], a[base..base + 40], mut scratch[0..dense]) { return false }
+    let rows: [u32; 16200] = [0; 16200]
+    let from: u64 = 0
+    for i in 0..10u64 {
+        let entry = base + i * 4
+        let first = base + a[entry].to_u64()
+        let w = a[entry + 1].to_u64()
+        let h = a[entry + 2].to_u64()
+        let used = rend.store_rows(scratch[from..from + w * h], w, mut rows)
+        if used != h + a[entry + 3].to_u64() { return false }
+        for j in 0..h { a[first + j] = rows[j] }
+        for k in 0..used - h {
+            let pos = first + h + k / 2
+            let value = portrait_nibbles(rows[h + k])
+            if k % 2 == 0 { a[pos] = value } else { a[pos] |= value << 16 }
+        }
+        from += w * h
+    }
+    true
+}
+
+fn actor_height(a: [u32], id: u32) -> i32 {
+    if id < ART.sprites { return ART.sprite(a, id).h.to_i32() }
+    a[portrait_entry(a, id) + 2].to_i32()
+}
+
+// Exactly the premultiplication used by rend.unpack_tiles. Only resolve the
+// single visible guardian. Both tint and ordinary draw use Rend's row clipper.
+@inline(always)
+fn portrait_color(ink: u32) -> u32 {
+    let a = (ink >> 12) * 17
+    let r = ((ink & 15) * a + 7) / 15
+    let g = (((ink >> 4) & 15) * a + 7) / 15
+    let b = (((ink >> 8) & 15) * a + 7) / 15
+    (a << 24) | display_rgb((b << 16) | (g << 8) | r)
+}
+
+@inline(never)
+fn draw_guardian(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool, alpha: u32, shade: u32, charge: u32, red: u32) {
+    if id >= ART.sprites + 10 { return }
+    let entry = portrait_entry(a, id)
+    let first = a[19].to_u64() + a[entry].to_u64()
+    let art = rend.Art { w: a[entry + 1], h: a[entry + 2] }
+    let h = art.h.to_u64()
+    let n = a[entry + 3].to_u64()
+    let rows: [u32; 16200] = [0; 16200]
+    for j in 0..h { rows[j] = a[first + j] }
+    for k in 0..n {
+        let pair = a[first + h + k / 2]
+        let ink = if k % 2 == 0 { pair & 65535 } else { pair >> 16 }
+        rows[h + k] = portrait_color(ink)
+    }
+    if red > 0 || charge > 0 {
+        lit_rows(rows, mut p, art, x, y, flip, shade, charge, red)
+    } else {
+        stamp_rows(rows, mut p, art, x, y, flip, alpha)
+    }
+}

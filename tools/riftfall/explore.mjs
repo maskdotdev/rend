@@ -28,7 +28,7 @@ function seek(world, replay, fork, limit) {
 }
 
 // `limit` and every `inputs` or `fastest` count recorded ticks from the start of the tape, prefix
-// included. A path that ends before its last draft is one path, so 81 is the most there can be.
+// included. A path that ends before its last draft is one path, so there are at most 3^7 paths.
 export function explore(world, replay, { fork = 1, policy = 1, limit = 14400 } = {}) {
   whole("fork", fork, 1, MAX_TICKS)
   whole("policy", policy, 0, policies.length - 1)

@@ -8,13 +8,14 @@
 #include "quads_metal.h" // The translated shaders, and a sum of those they came from.
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <os/os_sync_wait_on_address.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <zlib.h>
 
-enum { SCHEMA, CLOCK, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
+enum { SCHEMA, CLOCK, WALL = 17, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
 enum {
     FRAMES = 3, // The card may still read the lists of two earlier pictures.
     DRAWABLES = 3, // What a layer has. Waiting for fewer would cost pictures, as each takes several refreshes to appear.
@@ -44,6 +45,8 @@ static id<MTLRenderPipelineState> quads, lights, cover;
 static id<MTLSamplerState> samplers[MAX_PAGES + 1]; // For the atlas and its copies, and for a picture without any.
 static id<MTLTexture> pictures[MAX_PAGES + 1], light, away;
 static unsigned pages;
+static NSArray<NSData *> *backgrounds; // Compressed views into the session's artwork.
+static uint32_t page;
 static id<MTLBuffer> lists[FRAMES];
 static dispatch_semaphore_t unread; // Counts the lists that the card no longer needs.
 static unsigned turn;
@@ -79,7 +82,8 @@ void quads_fit(uint32_t across, uint32_t down, uint32_t width, uint32_t height, 
 // Decodes to premultiplied RGBA without matching any colors, like the browsers do for the same bytes.
 static uint8_t *decode(NSData *file, size_t *width, size_t *height) {
     CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)file, NULL);
-    CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+    CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0,
+        (__bridge CFDictionaryRef)@{(__bridge NSString *)kCGImageSourceShouldCache: @NO}) : NULL;
     if (source) CFRelease(source);
     if (!image) return NULL;
     const size_t w = *width = CGImageGetWidth(image), h = *height = CGImageGetHeight(image);
@@ -128,6 +132,8 @@ static id<MTLTexture> texture(NSData *file, NSUInteger levels) {
         [copies generateMipmapsForTexture:made];
         [copies endEncoding];
         [work commit];
+        [work waitUntilCompleted];
+        if (!copies || work.status != MTLCommandBufferStatusCompleted) return nil;
     }
     return made;
 }
@@ -162,10 +168,31 @@ static id<MTLRenderPipelineState> pipeline(id<MTLLibrary> places, id<MTLLibrary>
     return [card newRenderPipelineStateWithDescriptor:form error:error];
 }
 
+static bool open_queue(char *error) {
+    if (!queue) queue = [card newCommandQueue];
+    if (!queue) return refuse(error, @"no graphics card with Metal");
+    return true;
+}
+
+// The queue alone can retain much more memory than the pictures. Finish the current
+// rotation before opening another queue. Completion order across queues is not guaranteed.
+bool quads_trim(bool hidden, double now) {
+    if (!queue || !unread) return true;
+    if (!hidden && now - sent < 2) return false;
+    unsigned ready = 0;
+    const unsigned needed = FRAMES - (taken ? 1 : 0);
+    while (ready < needed && !dispatch_semaphore_wait(unread, DISPATCH_TIME_NOW)) ++ready;
+    for (unsigned i = 0; i < ready; ++i) dispatch_semaphore_signal(unread);
+    if (ready != needed) return false;
+    queue = nil;
+    light = nil;
+    away = nil;
+    return true;
+}
+
 static bool setup(char *error) {
     card = MTLCreateSystemDefaultDevice();
-    queue = [card newCommandQueue];
-    if (!queue) return refuse(error, @"no graphics card with Metal");
+    if (!open_queue(error)) return false;
     NSError *problem = nil;
     // The place of an edge decides which pixels a quad has, so it is computed exactly as written. Colors may take the
     // short way. It moves none by more than a step or two, and the card is done about three times as fast.
@@ -195,8 +222,6 @@ static bool setup(char *error) {
 }
 
 bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_t height, char error[512]) {
-    away_width = width;
-    away_height = height;
     QuadArt packed;
     if (!quad_art(art, words, &packed)) return refuse(error, @"Invalid artwork for quads. Rebuild the game.");
     uLong sum = 0;
@@ -204,15 +229,35 @@ bool packet_prepare(const uint32_t *art, uint32_t words, uint32_t width, uint32_
     // The player holds the translated ones, so a reload cannot bring others.
     if (sum != REND_QUADS_SUM) return refuse(error, @"The shaders changed. Restart the preview to draw with them on the Mac.");
     if (!unread && !setup(error)) return false;
+    if (!packed.sharp && !open_queue(error)) return false;
+    // Each view borrows the immutable session art until reload or close.
+    NSMutableArray<NSData *> *bank = [NSMutableArray arrayWithCapacity:packed.rooms];
+    for (unsigned i = 0; i < packed.rooms; i++) {
+        const Part image = packed.backgrounds[i];
+        [bank addObject:[NSData dataWithBytesNoCopy:(void *)image.bytes length:image.size freeWhenDone:NO]];
+    }
+    // Check every image before committing a reload. Release the scratch pixels one page at a time.
+    for (NSUInteger i = 1; i < bank.count; ++i) @autoreleasepool {
+        size_t w, h;
+        uint8_t *bytes = decode(bank[i], &w, &h);
+        if (!bytes) return refuse(error, @"could not decode a background page");
+        free(bytes);
+    }
     // Texture 0 is page 0 and 1 the background, as before. Every other page uses the filter of page 0.
     id<MTLTexture> next[MAX_PAGES + 1];
     for (unsigned i = 0; i <= packed.count; i++) {
-        const Part image = i == 1 ? packed.parts[BACK] : packed.pages[i ? i - 1 : 0];
-        next[i] = texture([NSData dataWithBytes:image.bytes length:image.size], i == 1 ? 0 : LEVELS);
+        const Part image = i == 1 ? packed.backgrounds[0] : packed.pages[i ? i - 1 : 0];
+        next[i] = texture([NSData dataWithBytesNoCopy:(void *)image.bytes length:image.size freeWhenDone:NO],
+                          i == 1 || packed.sharp ? 0 : LEVELS);
         if (!next[i]) return refuse(error, @"Could not load the atlas pages and background. Check the pictures.");
     }
+    for (unsigned i = packed.count + 1; i <= pages; ++i) pictures[i] = nil;
     pages = packed.count;
     for (unsigned i = 0; i <= pages; i++) pictures[i] = next[i];
+    backgrounds = bank;
+    page = 0;
+    away_width = width;
+    away_height = height;
     return true;
 }
 
@@ -282,20 +327,39 @@ static void shine(id<MTLCommandBuffer> work, Uniforms uniforms, uint32_t from, u
     [to endEncoding];
 }
 
-// Encodes the list of this turn. The caller commits. After that the memory belongs to the card until it is done.
-static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
+// Validate and switch pages before acquiring a scarce display surface.
+static bool prepare_list(char *error) {
     const uint32_t *words = lists[turn].contents, width = words[WIDTH], height = words[HEIGHT], count = words[COUNT];
     const uint64_t all = (uint64_t)count + words[LIGHTS];
     if (!taken || words[SCHEMA] != 5 || words[BOXES] > 255 ||
         FIRST + all * QUAD + 4 * words[BOXES] > REND_FRAME_WORDS || !width || !height) {
-        refuse(error, @"The game drew no valid picture");
-        return nil;
+        return refuse(error, @"The game drew no valid picture");
     }
-    uint32_t at[4];
-    quads_fit((uint32_t)target.width, (uint32_t)target.height, width, height, at);
+    if (!open_queue(error)) return false;
+    const uint32_t index = words[WALL] & 0xffff;
+    if (index != page) {
+        // A queued command retains the previous texture. Do not overwrite it while it is on screen.
+        id<MTLTexture> next = index < backgrounds.count ? texture(backgrounds[index], 0) : nil;
+        if (!next) return refuse(error, @"missing background page");
+        pictures[1] = next;
+        page = index;
+    }
+    return true;
+}
+
+// On screen the layer already fits the stage. Fitting it twice can lose a pixel on odd sizes.
+// A capture keeps the requested rectangle, including the bars.
+static id<MTLCommandBuffer> encode(id<MTLTexture> target, bool screen, char *error) {
+    const uint32_t *words = lists[turn].contents, width = words[WIDTH], height = words[HEIGHT], count = words[COUNT];
+    uint32_t at[4] = {0, 0, (uint32_t)target.width, (uint32_t)target.height};
+    if (!screen) quads_fit(at[2], at[3], width, height, at);
     const Uniforms uniforms = {{width, height}, {at[2], at[3]}, words[CLOCK] / 60.0f, 0};
     const uint32_t dusk = words[DUSK], lit = dusk ? MIN(words[LIT], count) : 0;
     id<MTLCommandBuffer> work = [queue commandBuffer];
+    if (!work) {
+        refuse(error, @"could not start the picture");
+        return nil;
+    }
     if (lit) shine(work, uniforms, count, words[LIGHTS], dusk);
     id<MTLRenderCommandEncoder> to = onto(work, target, MTLClearColorMake(0, 0, 0, 1));
     [to setViewport:(MTLViewport){at[0], at[1], at[2], at[3], 0, 1}];
@@ -318,53 +382,118 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
 #endif
         dispatch_semaphore_signal(done);
     }];
-    taken = false;
     return work;
 }
 
-bool quads_waiting(void) {
-    // A display that lost one, perhaps behind another window, must not hold up the game for good.
-    return atomic_load(&unseen) >= DRAWABLES && CACurrentMediaTime() - sent < 1;
+// A rejected trial never commits its work. Keep its list available for another attempt.
+static void submit(id<MTLCommandBuffer> work) {
+    taken = false;
+    [work commit];
 }
+
+bool quads_waiting(double deadline) {
+    const int pending = atomic_load(&unseen);
+    if (pending < DRAWABLES) return false;
+    const double now = CACurrentMediaTime();
+    // Let the layer recover if a presentation was lost behind another window.
+    if (now - sent >= 1) return false;
+    // At 120 Hz a return can trail the display link by a fraction of a millisecond. Immediately
+    // dropping the frame then loses every fourth refresh. Never wait a whole slow display interval.
+    const double budget = MIN(0.0012, deadline - now);
+    if (budget > 0) {
+        (void)WAITED(os_sync_wait_on_address_with_timeout(&unseen, pending, sizeof unseen,
+            OS_SYNC_WAIT_ON_ADDRESS_NONE, OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)(budget * NSEC_PER_SEC)));
+    }
+    return atomic_load(&unseen) >= DRAWABLES;
+}
+
+#ifdef REND_TRIAL
+void (*quads_receipt)(const uint32_t *, size_t);
+
+// An updater needs proof of an actual displayed image. Copy just the requested drawable,
+// after drawing and before presentation. Never confirm a dropped or failed submission.
+static bool receipt(id<MTLCommandBuffer> work, id<CAMetalDrawable> next, char *error) {
+    const NSUInteger w = next.texture.width, h = next.texture.height, bytes = w * h * sizeof(uint32_t);
+    id<MTLBuffer> copy = [card newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    id<MTLBlitCommandEncoder> blit = [work blitCommandEncoder];
+    if (!copy || !blit) return refuse(error, @"could not copy the trial picture");
+    [blit copyFromTexture:next.texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake(w, h, 1) toBuffer:copy destinationOffset:0
+    destinationBytesPerRow:w * sizeof(uint32_t) destinationBytesPerImage:bytes];
+    [blit endEncoding];
+    const __auto_type done = quads_receipt;
+    quads_receipt = NULL;
+    [next addPresentedHandler:^(id<MTLDrawable> seen) {
+        bool shown = seen.presentedTime > 0 && !work.error;
+        dispatch_async(dispatch_get_main_queue(), ^{ done(shown ? copy.contents : NULL, w * h); });
+    }];
+    return true;
+}
+#endif
 
 bool quads_show(CAMetalLayer *layer, char error[512]) {
     @autoreleasepool {
         *error = 0;
+        if (!prepare_list(error)) return false;
         id<CAMetalDrawable> next = WAITED([layer nextDrawable]);
-        id<MTLCommandBuffer> work = next ? encode(next.texture, error) : nil;
+        id<MTLCommandBuffer> work = next ? encode(next.texture, true, error) : nil;
         if (!work) return false;
+#ifdef REND_TRIAL
+        if (quads_receipt && !receipt(work, next, error)) return false;
+#endif
         atomic_fetch_add(&unseen, 1);
         sent = CACurrentMediaTime();
-        [next addPresentedHandler:^(id<MTLDrawable> seen) { (void)seen; atomic_fetch_sub(&unseen, 1); }];
+        [next addPresentedHandler:^(id<MTLDrawable> seen) {
+            (void)seen;
+            if (atomic_fetch_sub(&unseen, 1) >= DRAWABLES)
+                os_sync_wake_by_address_any(&unseen, sizeof unseen, OS_SYNC_WAKE_BY_ADDRESS_NONE);
+        }];
         [work presentDrawable:next];
-        [work commit];
+        submit(work);
         return true;
     }
 }
 
+// Both whole-frame and test readbacks wait for the same completed Metal picture.
+static bool draw_away(const uint32_t *frame, char error[512]) {
+    uint32_t *list = quads_list(1);
+    if (!list) return refuse(error, @"the graphics card does not answer");
+    const uint64_t used = FIRST + ((uint64_t)frame[COUNT] + frame[LIGHTS]) * QUAD + 4ull * frame[BOXES];
+    memmove(list, frame, MIN(used, REND_FRAME_WORDS) * sizeof *list);
+    if (!prepare_list(error)) return false;
+    if (away.width != away_width || away.height != away_height) {
+        MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                                                        width:away_width height:away_height mipmapped:NO];
+        form.usage = MTLTextureUsageRenderTarget;
+        form.storageMode = MTLStorageModeShared;
+        away = [card newTextureWithDescriptor:form];
+    }
+    id<MTLCommandBuffer> work = away ? encode(away, false, error) : nil;
+    if (!work) return away ? false : refuse(error, @"could not make a picture away from the screen");
+    submit(work);
+    [work waitUntilCompleted];
+    if (work.error) return refuse(error, work.error.localizedDescription);
+    return true;
+}
+
 bool packet_present(const uint32_t *frame, uint32_t *bgra, char error[512]) {
     @autoreleasepool {
-        uint32_t *list = quads_list(1);
-        if (!list) return refuse(error, @"the graphics card does not answer");
-        const uint64_t used = FIRST + ((uint64_t)frame[COUNT] + frame[LIGHTS]) * QUAD + 4ull * frame[BOXES];
-        memmove(list, frame, MIN(used, REND_FRAME_WORDS) * sizeof *list);
-        if (away.width != away_width || away.height != away_height) {
-            MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                                                                            width:away_width height:away_height mipmapped:NO];
-            form.usage = MTLTextureUsageRenderTarget;
-            form.storageMode = MTLStorageModeShared;
-            away = [card newTextureWithDescriptor:form];
-        }
-        id<MTLCommandBuffer> work = away ? encode(away, error) : nil;
-        if (!work) return away ? false : refuse(error, @"could not make a picture away from the screen");
-        [work commit];
-        [work waitUntilCompleted];
-        if (work.error) return refuse(error, work.error.localizedDescription);
+        if (!draw_away(frame, error)) return false;
         [away getBytes:bgra bytesPerRow:away_width * 4 fromRegion:MTLRegionMake2D(0, 0, away_width, away_height) mipmapLevel:0];
         return true;
     }
 }
 
+#ifdef REND_QA
+id<MTLTexture> quads_snapshot(const uint32_t *frame, char error[512]) {
+    if (!draw_away(frame, error)) return nil;
+    id<MTLTexture> image = away;
+    away = nil; // A single screenshot need not pin a render target until the next one.
+    return image;
+}
+#endif
+
 void packet_close(void) {
-    // The card may still read all of it. The system takes it back with the process.
+    backgrounds = nil;
+    // The card may still read its own resources. The system takes them back with the process.
 }

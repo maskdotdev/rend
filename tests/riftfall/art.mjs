@@ -2,18 +2,26 @@
 // Usage: node --test tests/riftfall/art.mjs
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
+import { inflateSync } from "node:zlib"
 import { test } from "node:test"
-import { artInputs, pack, wavSamples } from "../../tools/art/pack.mjs"
+import { loadCanvas, wavSamples } from "../../tools/art/pack.mjs"
+import { buildAtlas } from "../../examples/riftfall/art.mjs"
 import { project, root } from "../../tools/riftfall/build.mjs"
 
 const canvas = existsSync(join(root, "tools/art/node_modules/@napi-rs/canvas"))
-const recordings = artInputs(project).filter(path => path.endsWith(".wav"))
+const assets = join(root, project.home, "assets")
+const recordings = JSON.parse(readFileSync(join(assets, "classic.json"))).sounds.map(name => join(assets, name))
+async function built(classic) {
+  const dir = mkdtempSync(join(root, ".rend/riftfall-art-"))
+  try { return await buildAtlas(dir, "", classic) }
+  finally { rmSync(dir, { recursive: true, force: true }) }
+}
 const wav = readFileSync(recordings[0])
 
-test("the packed art and its size report are unchanged", { skip: !canvas && "needs npm ci --prefix tools/art" }, async () => {
-  const { bytes, report } = await pack(project)
+test("the original six-plate recipe still packs byte for byte", { skip: !canvas && "needs npm ci --prefix tools/art" }, async () => {
+  const { bytes, report } = await built(true)
   assert.deepEqual(report, {
     rooms: { bytes: 520844, compressed: 516975 },
     fightersAndItems: { bytes: 625748, compressed: 125585 },
@@ -22,6 +30,81 @@ test("the packed art and its size report are unchanged", { skip: !canvas && "nee
   })
   assert.equal(createHash("sha256").update(bytes).digest("hex"),
     "f998d75aec4a556055fe532832f4905888fa1957bd318c2f09eff667271d74ba")
+})
+
+test("the quads sheet fits each frame, keeps clear pixels and reuses the cue bank", { skip: !canvas }, async () => {
+  const dir = mkdtempSync(join(root, ".rend/riftfall-atlas-"))
+  try {
+    const cpu = inflateSync((await built(false)).bytes.subarray(4))
+    const { bytes, inputs } = await buildAtlas(dir, "", false, true)
+    const gpu = inflateSync(bytes.subarray(4)), word = i => gpu.readUInt32LE(i * 4)
+    assert.equal(word(1) * 4, gpu.length)
+    assert.ok(word(22) * word(23) <= 1024 * 1280, "leave less than 5 MiB of base texels")
+    assert.equal(word(20), 0x32714652)
+    assert.equal(word(21), 621 + 3 * 8 * 3 + 4)
+    assert.equal(word(16), 64 + 4 * word(21))
+    assert.ok(!inputs.some(name => name.endsWith(".mrl")))
+    const { loadImage, createCanvas } = loadCanvas()
+    const atlas = await loadImage(join(dir, "cast.png"))
+    assert.deepEqual([atlas.width, atlas.height], [word(22), word(23)])
+    const ctx = createCanvas(atlas.width, atlas.height).getContext("2d")
+    ctx.drawImage(atlas, 0, 0)
+    assert.equal(ctx.getImageData(0, 0, 1, 1).data[3], 0, "transparent edge of the first flame")
+    const used = new Uint8Array(atlas.width * atlas.height)
+    // The three fire masks have fixed positions and do not have table rows.
+    for (let y = 0; y < 100; y++) used.fill(1, y * atlas.width, y * atlas.width + 480)
+    for (let i = 0; i < word(21); ++i) {
+      const at = 64 + i * 4, x = word(at) & 65535, y = word(at) >>> 16
+      assert.ok(word(at + 1) > 0 && x + word(at + 1) <= atlas.width)
+      assert.ok(word(at + 2) > 0 && y + word(at + 2) <= atlas.height)
+      for (let row = y; row < y + word(at + 2); row++) {
+        const begin = row * atlas.width + x, end = begin + word(at + 1)
+        assert.equal(used.subarray(begin, end).includes(1), false, "no overlap for cell " + i)
+        used.fill(1, begin, end)
+      }
+      if (i >= 621 && i < 621 + 72) {
+        assert.equal(word(at + 2), 44)
+        assert.ok(word(at + 3) + word(at + 1) <= 196, "the offset and width fit the half runner")
+      }
+      if (i >= 100 && i < 575) assert.equal(word(at + 3), cpu.readUInt32LE((at + 3) * 4))
+    }
+    for (let cue = 24; cue < 48; cue += 2) {
+      const begin = word(cue) * 4, length = word(cue + 1) * 2, source = cpu.readUInt32LE(4 * cue) * 4
+      assert.equal(word(cue + 1), cpu.readUInt32LE(4 * (cue + 1)))
+      assert(gpu.subarray(begin, begin + length).equals(cpu.subarray(source, source + length)))
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+test("each arena can be decoded by itself, with all ten rosters in budget", { skip: !canvas }, async () => {
+  const { bytes, report } = await built(false)
+  const raw = inflateSync(bytes.subarray(4))
+  const u32 = i => raw.readUInt32LE(4 * i)
+  const end = raw.length / 4, directory = end - 12
+  assert.equal(u32(1), end)
+  assert.equal(u32(directory + 11), directory, "the last plate ends at its directory")
+  for (let i = 0; i < 11; ++i) {
+    const start = u32(directory + i)
+    assert.ok(start >= 64 && start + 128 < u32(directory + i + 1), "a bounded nonempty plate")
+    for (let k = 0; k < 128; ++k) assert.ok(u32(start + k) >= 1 && u32(start + k) <= 255, "valid quantization step")
+  }
+  const bank = u32(19)
+  assert.equal(bank, u32(46) + Math.ceil(u32(47) / 2), "compact art starts after all cues")
+  let next = bank + 40
+  for (let i = 0; i < 10; ++i) {
+    const entry = bank + i * 4
+    assert.equal(bank + u32(entry), next)
+    const w = u32(entry + 1), h = u32(entry + 2), count = u32(entry + 3)
+    assert.ok(w > 0 && w <= 134 && h > 0 && h <= 120 && count > 0 && count <= w * h)
+    next += h + Math.ceil(count / 2)
+  }
+  assert.equal(next, u32(directory), "the guardian bank precedes the first chamber")
+  assert.ok(bank + 40 + u32(20) <= next, "tile stream fits in the bank")
+  assert.ok(raw.length <= 1720000, "leave room for the live replay history inside 7 MiB")
+  assert.ok(bytes.length < 690000)
+  assert.ok(report.rooms.compressed < 370000)
+  assert.equal(report.type.compressed, 21505)
+  assert.equal(report.effects.compressed, 74408)
 })
 
 test("every recording is a supported WAV", () => {

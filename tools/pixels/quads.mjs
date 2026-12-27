@@ -2,6 +2,7 @@
 // every computer, so other renderers are compared with them.
 import { readFileSync } from "node:fs"
 import { quadModule } from "./build.mjs"
+import { backgroundImages } from "../../platform/web/quads.mjs"
 
 /** Straight RGBA as premultiplied, rounded to the nearest. */
 function premultiplied(data) {
@@ -16,8 +17,9 @@ function premultiplied(data) {
 
 /** `atlas` and `back` are { width, height, data } with straight RGBA, as decodePng returns them. Either may be missing.
  *  `atlas` may also be a list of such pictures in page order.
+ *  A list of backgrounds can have a different size per page.
  *  `draw` returns the RGBA bytes of a picture, borrowed until the next one. In another shape than that of the stage it
- *  has black around it. */
+ *  has black around it. With spots, only the intersections of the chosen columns and rows are defined. */
 export async function quadPainter({ atlas, back, pictures } = {}) {
   const { instance: { exports: renderer } } = await WebAssembly.instantiate(readFileSync(await quadModule()), {})
   renderer.__wasm_call_ctors?.()
@@ -29,8 +31,10 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
   const pages = atlas ? [atlas].flat() : []
   const first = pages.length, count = first + (pictures?.places ?? 0)
   if (count > 14) throw Error("Use at most 14 pages in the atlas.")
-  const wall = room(back ? back.width * back.height : 0)
-  if (back) new Uint8Array(renderer.memory.buffer, wall[0]).set(premultiplied(back.data))
+  const walls = backgroundImages(back)
+  const size = pic => pic ? pic.width * pic.height : 0
+  const [address] = room(Math.max(...walls.map(size)))
+  let shown = -1
   // Memory for the largest list and picture so far.
   const rooms = {}
   const reuse = (name, words) => {
@@ -79,7 +83,15 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
       at += size * 4
     }
   }
-  function draw(list, width, height) {
+  function draw(list, width, height, spots) {
+    if (list.length < 40) throw Error("Incomplete quad list")
+    const index = list[17] & 0xffff
+    if (index >= walls.length) throw Error("Missing background page")
+    const back = walls[index], wall = [address, size(back)]
+    if (index !== shown) {
+      if (back) new Uint8Array(renderer.memory.buffer, address, wall[1] * 4).set(premultiplied(back.data))
+      shown = index
+    }
     // The stage as large as it fits, in whole pixels and in the middle.
     const [stageWidth, stageHeight] = list.subarray(36, 38), flat = width * stageHeight > height * stageWidth
     const w = flat ? Math.floor(height * stageWidth / stageHeight) : width
@@ -87,7 +99,23 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     const words = reuse("list", list.length), stage = reuse("stage", w * h)
     const light = reuse("light", Math.ceil(w / 4) * Math.ceil(h / 4))
     new Uint32Array(renderer.memory.buffer, ...words).set(list)
-    if (renderer.rq_draw(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, 0, ...light, ...stage) !== 1) {
+    // A fitted picture with bars is uncommon in the meter. Draw it whole so positions stay in screen space.
+    const selected = spots && w === width && h === height
+    const flags = selected ? reuse("mask", w + h) : [0]
+    if (selected) {
+      const mask = new Uint32Array(renderer.memory.buffer, ...flags)
+      mask.fill(0)
+      for (const x of spots.xs) {
+        if (!Number.isInteger(x) || x < 0 || x >= w) throw Error("Invalid sample column")
+        mask[x] = 1
+      }
+      for (const y of spots.ys) {
+        if (!Number.isInteger(y) || y < 0 || y >= h) throw Error("Invalid sample row")
+        mask[w + y] = 1
+      }
+    }
+    const render = selected ? renderer.rq_sample : renderer.rq_draw
+    if (render(...words, ...sprites, count === 1 ? pages[0].width : 0, ...wall, back?.width ?? 0, w, h, ...flags, ...light, ...stage) !== 1) {
       throw Error("The renderer refused the list. Check the quad kinds, pages and source rectangles.")
     }
     const drawn = new Uint8Array(renderer.memory.buffer, stage[0], w * h * 4)
@@ -101,8 +129,8 @@ export async function quadPainter({ atlas, back, pictures } = {}) {
     prepare()
     return { draw }
   }
-  return { async draw(list, width, height) {
+  return { async draw(list, width, height, spots) {
     await load(list)
-    return draw(list, width, height)
+    return draw(list, width, height, spots)
   } }
 }

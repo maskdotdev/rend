@@ -42,6 +42,11 @@ priv const PICK_BACK: u32 = 8
 priv const PICK_MUTE: u32 = 9
 priv const PICK_PAUSE: u32 = 10
 priv const PICK_NONE: u32 = 99
+const PICK_MAP: u32 = 12
+const PICK_ROUTE: u32 = 20
+const PICK_DESCEND: u32 = 30
+const PICK_SHADOW: u32 = 31
+const RULES: u32 = 3
 
 // ---- Session ----
 
@@ -57,19 +62,20 @@ pub fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 {
 }
 
 pub fn tick(keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
-    if step_input(keys, px, py, false, mut s) == 0 { 0 } else { 1 }
+    if step_input(keys, px, py, RULES, mut s) == 0 { 0 } else { 1 }
 }
 
 // RFR1 sessions predate directional buffering and turning the Echo.
-// Their inputs and world hashes remain valid under their original rules.
+// RFR2 predates the dungeon map. Both keep the input rules that made their hashes.
 fn tick_version(version: u32, keys: u32, px: u32, py: u32, mut s: [u32]) -> u32 {
-    if version != 1 && version != 2 { return 0 }
-    if step_input(keys, px, py, version == 1, mut s) == 0 { 0 } else { 1 }
+    if version == 0 || version > RULES { return 0 }
+    if step_input(keys, px, py, version, mut s) == 0 { 0 } else { 1 }
 }
 
 // The host can name the killing blow without putting presentation metadata
 // in a save or a replay hash. Zero refuses an input, success is 1 + cause.
-fn step_input(keys: u32, px: u32, py: u32, original: bool, mut s: [u32]) -> u32 {
+fn step_input(keys: u32, px: u32, py: u32, version: u32, mut s: [u32]) -> u32 {
+    let original = version == 1
     if keys > KEYS_MAX || px >= SCREEN_W || py >= SCREEN_H || !state_valid(s) { return 0 }
     let pressed = keys & (keys ^ s[HELD])
     s[HELD] = keys
@@ -89,6 +95,10 @@ fn step_input(keys: u32, px: u32, py: u32, original: bool, mut s: [u32]) -> u32 
         if !original && s[MODE] != PLAY { cancel_actions(mut s) }
         return 1 + cause
     }
+    if version >= 3 && s[MODE] == HOME && (has_key(pressed, FLARE) || hit == PICK_MAP) {
+        open_map(recommended(s[SEALS]), mut s)
+        return 1
+    }
     menu_tick(pressed, hit, mut s)
     1
 }
@@ -102,7 +112,7 @@ fn profile(s: [u32]) -> u32 {
 
 /// Bank in the low 20 bits, then two bits of kit, one for a past victory and one for mute.
 priv fn pack_profile(s: [u32]) -> u32 {
-    s[BANK] | (s[KIT] << 20) | (s[WON] << 22) | (s[MUTE] << 23)
+    s[BANK] | (s[KIT] << 20) | (s[WON] << 22) | (s[MUTE] << 23) | (s[SEALS] << 24)
 }
 
 /// Unpacks a saved word. A kit that does not exist or is not paid for becomes the Dawnblade.
@@ -112,12 +122,15 @@ priv fn load_profile(word: u32, mut s: [u32]) {
     s[KIT] = if kit < 3 && kit_unlocked(kit, s) { kit } else { 0 }
     s[WON] = (word >> 22) & 1
     s[MUTE] = (word >> 23) & 1
+    let seals = word >> 24
+    s[SEALS] = if seals <= ALL_SEALS { seals } else { 0 }
 }
 
 priv fn kit_unlocked(kit: u32, s: [u32]) -> bool { s[BANK] >= KIT_UNLOCK[kit.to_u64()] }
 
 priv fn state_valid(s: [u32]) -> bool {
-    s.len() == WORDS && s[MODE] <= GUIDE && s[ROOM] <= LAST_ROOM && s[KIT] <= 2
+    s.len() == WORDS && s[MODE] <= MAP && s[DUNGEON] <= 10 && s[SEALS] <= ALL_SEALS
+        && s[ROOM] <= last_room(s) && s[KIT] <= 2 && (s[MODE] != MAP || s[HIGHLIGHT] < 10)
         && s[BANK] <= BANK_CAP && s[WON] <= 1 && s[MUTE] <= 1 && s[LIMIT] <= CAP
 }
 
@@ -140,6 +153,10 @@ fn cancel_actions(mut s: [u32]) {
 
 priv fn enter_mode(mode: u32, mut s: [u32]) {
     s[MODE] = mode
+    if mode == HOME {
+        s[DUNGEON] = 0
+        if s[ROOM] > LAST_ROOM { s[ROOM] = 0 }
+    }
     s[AGE] = 0
     // The armory opens on the equipped kit.
     s[HIGHLIGHT] = if mode == ARMORY { s[KIT] } else { 0 }
@@ -193,6 +210,10 @@ priv fn menu_tick(pressed: u32, hit: u32, mut s: [u32]) {
         leave_menu(mut s)
         return
     }
+    if mode == MAP {
+        route_choice(fresh, target, mut s)
+        return
+    }
     if mode == GUIDE {
         if has_key(fresh, ENTER | STRIKE | EVADE) { leave_menu(mut s) }
         return
@@ -213,6 +234,10 @@ priv fn menu_tick(pressed: u32, hit: u32, mut s: [u32]) {
 priv fn leave_menu(mut s: [u32]) {
     let mode = s[MODE]
     if mode == HOME || mode == DRAFT { return }
+    if s[DUNGEON] != 0 && (mode == WIN || mode == LOSS) {
+        open_map(s[DUNGEON], mut s)
+        return
+    }
     cue(SELECT, mut s)
     enter_mode(if mode == PAUSE { PLAY } else { HOME }, mut s)
 }
@@ -257,6 +282,11 @@ priv fn apply_option(option: u32, mut s: [u32]) {
     } else if mode == DRAFT {
         take_boon(s[CHOICES + option.to_u64()], mut s)
         next_room(mut s)
+    } else if s[DUNGEON] != 0 && option == 1 {
+        open_map(s[DUNGEON], mut s)
+    } else if mode == WIN && s[NEW_SEAL] == 1 && s[DUNGEON] > 0 && s[DUNGEON] <= 5 {
+        s[DUNGEON] += 5
+        begin_run(mut s, false, false)
     } else if option == 1 {
         // Leaving a paused run this way pays nothing.
         enter_mode(HOME, mut s)
@@ -306,14 +336,14 @@ priv fn begin_run(mut s: [u32], breach: bool, eclipse: bool) {
         if !outlives_run(i) { s[i] = 0 }
     }
     s[BREACH] = if breach { 1 } else { 0 }
-    if eclipse && s[WON] != 0 && !breach { s[ECLIPSE] = 1 }
+    if eclipse && (s[WON] != 0 || s[DUNGEON] != 0) && !breach { s[ECLIPSE] = 1 }
     s[MAX_HP] = KIT_HEALTH[s[KIT].to_u64()]
     s[HP] = s[MAX_HP]
     enter_room(mut s)
 }
 
 /// Words after WAVE that belong to the session rather than the run.
-priv fn outlives_run(at: u64) -> bool { at == EARLY || at == HOVER_X || at == HOVER_Y }
+priv fn outlives_run(at: u64) -> bool { at == EARLY || at == HOVER_X || at == HOVER_Y || at == SEALS || at == DUNGEON }
 
 /// Every slot past LIMIT is already clear.
 priv fn clear_foes(mut s: [u32]) {
@@ -348,6 +378,7 @@ priv fn enter_room(mut s: [u32]) {
     s[NY] = CENTER_Y
     s[FOCUS] = 100
     s[ARENA] = room_arena(s)
+    if s[DUNGEON] > 0 { reset_chamber(mut s) }
     enter_mode(PLAY, mut s)
     wave(mut s)
     cue(OPEN, mut s)
@@ -355,6 +386,7 @@ priv fn enter_room(mut s: [u32]) {
 
 /// Arena 1 opens every run and 5 closes it. The seed orders the three between them.
 priv fn room_arena(s: [u32]) -> u32 {
+    if s[DUNGEON] != 0 { return chamber(s).omen }
     let room = s[ROOM]
     if s[BREACH] == 1 || room >= LAST_ROOM { return 5 }
     if room == 0 { return 1 }
@@ -363,7 +395,7 @@ priv fn room_arena(s: [u32]) -> u32 {
 }
 
 priv fn next_room(mut s: [u32]) {
-    if s[ROOM] < LAST_ROOM { s[ROOM] += 1 }
+    if s[ROOM] < last_room(s) { s[ROOM] += 1 }
     mend_hero(REST_HEAL, mut s)
     enter_room(mut s)
 }
@@ -373,6 +405,7 @@ priv fn finish_run(result: u32, mut s: [u32]) {
     let earned = std.num.min(s[SHARDS], BANK_CAP)
     s[BANK] = std.num.min(s[BANK] + earned, BANK_CAP)
     if result == WIN {
+        if s[DUNGEON] != 0 { claim_seal(mut s) }
         s[WON] = 1
         cue(VICTORY, mut s)
     } else {
@@ -455,11 +488,16 @@ priv fn combat_tick(keys: u32, pressed: u32, px: u32, py: u32, original: bool, m
     let actions = pressed | s[BUFFERED]
     s[BUFFERED] = 0
     hero(mut s, keys, actions, px, py, original)
-    if s[ECLIPSE] != 0 { eclipse_tick(mut s) }
+    if s[DUNGEON] != 0 { settle_marks(mut s) }
+    if s[ECLIPSE] != 0 {
+        eclipse_tick(mut s)
+        if s[DUNGEON] != 0 { settle_marks(mut s) }
+    }
     let echo = s[HP] == 0
     let killer = monsters(mut s)
     let standing = s[HP] != 0
     omens(mut s)
+    if s[DUNGEON] != 0 && s[HP] != 0 { chamber_tick(mut s) }
     let fall = if echo { 11 } else if standing && s[HP] == 0 { 10 } else { killer }
     judge_battle(mut s)
     fall
@@ -488,7 +526,7 @@ priv fn after_wave(mut s: [u32]) {
         s[WAVE] += 1
         wave(mut s)
         cue(OPEN, mut s)
-    } else if s[BREACH] == 1 || s[ROOM] >= LAST_ROOM {
+    } else if s[BREACH] == 1 || s[ROOM] >= last_room(s) {
         finish_run(WIN, mut s)
     } else {
         open_draft(mut s)

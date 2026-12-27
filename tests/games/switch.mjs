@@ -67,20 +67,29 @@ pub fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut fra
         return 1
     }
     let c = rend.Canvas.open()
-    c.solid(rend.Area { x: 0, y: 0, w: 360, h: 640 }, (color << 8) | 255)
-    c.solid(rend.Area { x: 140, y: 280, w: 80, h: 80 }, 0xfff6bcff)
+    panel(color, mut c)
     frame[32] = c.write(mut frame[40..])
     if frame[32] == 2 { 1 } else { 0 }
+}
+fn panel(color: u32, mut c: rend.Canvas) {
+    c.solid(rend.Area { x: 0, y: 0, w: 360, h: 640 }, (color << 8) | 255)
+    c.solid(rend.Area { x: 140, y: 280, w: 80, h: 80 }, 0xfff6bcff)
+}
+
+pub fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], mut frames: [rend.Canvas]) -> u32 {
+    if art.len() != 2 || art[0] != 17 || wall[0] != 17 || frames.len() != 1 { return 0 }
+    panel(if s[0] % 2 == 0 { 0x51adbe } else { 0xfea678 }, mut frames[0])
+    1
 }
 `
 
 try {
-  for (const path of ["rend", "engine", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade", "tools/art/pack.mjs",
-    "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates",
+  for (const path of ["rend", "engine", "package.lock", "tools/build-wasm", "tools/pixels", "tools/export", "tools/lib", "tools/shade", "tools/art/pack.mjs",
+    "tools/art/prepare.mjs", "tools/art/package.json", "tools/art/package-lock.json", "platform/web", "platform/updates", "platform/quads",
     ...(live ? ["platform/native/macos", "platform/desktop"] : [])]) {
     cpSync(join(root, path), join(dir, path), { recursive: true })
   }
-  put("workspace.blood", 'Workspace { members: ["engine"] }\n')
+  put("workspace.blood", 'Workspace { members: ["engine", "platform/quads"] }\n')
   put("examples/beacon/package.blood", 'Package { name: "beacon", caps: [], deps: [Dep { name: "rend" }] }\n')
   put("examples/beacon/src/beacon.blood", game)
   assert.throws(() => cli("games", "--json"), /needs export.json/)
@@ -129,8 +138,7 @@ export function packArt(out) {
     }
   }
   let original, picture, contract, sequence = 0
-  // The beacon keeps its world in words, and quads need a typed one.
-  for (const renderer of renderers.filter(name => name !== "quads")) {
+  for (const renderer of renderers) {
     const home = join(dir, "examples/beacon/assets")
     if (renderer !== "pixels") {
       const source = join(root, "examples", renderer === "stage" ? "wispwake" : "sunskip", "assets")
@@ -141,6 +149,8 @@ export function packArt(out) {
     }
     put("examples/beacon/export.json", JSON.stringify({ ...project, renderer, server }))
     assert.deepEqual(cli("dev", "beacon", "--server", "--seed", "9"), [renderer, server.seats, ["--seed", "9"]])
+    assert.deepEqual(cli("--renderer", renderer, "dev", "./examples/beacon", "--server"), [renderer, server.seats, []])
+    assert.throws(() => cli("--renderer", "unknown", "dev", "./examples/beacon", "--server"), /does not declare/)
     assert.deepEqual(cli("dev", "beacon", "--duo"), [renderer, server.seats, ["--duo"]])
     assert.deepEqual(cli("live", "beacon", "--server", "checkpoint"), ["beacon", server.seats, ["checkpoint"]])
     assert.deepEqual(cli("live", "beacon", "--duo", "return"), ["beacon", server.seats, ["--duo", "return"]])
@@ -169,6 +179,10 @@ export function packArt(out) {
     assert.equal(visual.profile(), 6)
     const frame = visual.draw()
     if (descriptor.presentation) {
+      if (renderer === "quads") {
+        assert.equal(frame.readUInt32LE(0), 5)
+        assert.equal(frame.length, (40 + 2 * 8) * 4)
+      }
       assert.equal(frame.readUInt32LE(32 * 4), 2)
       assert.equal(frame.readUInt32LE(36 * 4), project.width)
       assert.equal(frame.readUInt32LE(37 * 4), project.height)

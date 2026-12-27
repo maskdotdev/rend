@@ -9,8 +9,9 @@ const MENU_RUBY: u32 = 0xff6f86
 const MENU_INK: u32 = 0x0a0f1b
 const MENU_STEEL: u32 = 0x8d96a8
 
-fn menus(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
+fn menus<P: Brush>(s: [u32], a: [u32], cause: u32, mut p: [P]) {
     let mode = s[MODE]
+    if mode == MAP { menu_map(s, a, mut p) }
     if mode == HOME { menu_home(s, a, mut p) }
     if mode == ARMORY { menu_armory(s, a, mut p) }
     if mode == DRAFT { menu_draft(s, a, mut p) }
@@ -20,7 +21,7 @@ fn menus(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
 
 // Shapes
 
-fn menu_slab(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
+fn menu_slab<P: Brush>(mut p: [P], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
     rect(mut p, x, y + cut, w, h - cut * 2, rgb, alpha)
     for i in 0..cut {
         let inset = cut - i
@@ -29,7 +30,7 @@ fn menu_slab(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, a
     }
 }
 
-fn menu_bevel(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
+fn menu_bevel<P: Brush>(mut p: [P], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, alpha: u32) {
     let r = x + w - 1
     let b = y + h - 1
     line(mut p, x + cut, y, r - cut, y, rgb, alpha)
@@ -42,7 +43,11 @@ fn menu_bevel(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, rgb: u32, 
     line(mut p, r - cut, b, r, b - cut, rgb, alpha)
 }
 
-fn menu_diamond(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+fn menu_diamond<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+    P.diamond(mut p, x, y, r, rgb, alpha)
+}
+
+fn pixel_diamond(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
     rect(mut p, x - r, y, r * 2 + 1, 1, rgb, alpha)
     for i in 0..r {
         let span = r - 1 - i
@@ -51,14 +56,14 @@ fn menu_diamond(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
     }
 }
 
-fn menu_gem(mut p: [u32], x: i32, y: i32, r: i32) {
+fn menu_gem<P: Brush>(mut p: [P], x: i32, y: i32, r: i32) {
     menu_diamond(mut p, x + 1, y + 2, r, 0x000000, 130)
     menu_diamond(mut p, x, y, r, 0x6b431c, 255)
     menu_diamond(mut p, x, y, r - 1, MENU_GOLD, 255)
     menu_diamond(mut p, x - 1, y - 1, r - 4, MENU_IVORY, 255)
 }
 
-fn menu_lozenge(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+fn menu_lozenge<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
     line(mut p, x - r, y, x, y - r, rgb, alpha)
     line(mut p, x, y - r, x + r, y, rgb, alpha)
     line(mut p, x + r, y, x, y + r, rgb, alpha)
@@ -66,7 +71,7 @@ fn menu_lozenge(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
 }
 
 // A centered divider whose arms fade outward. Half must be at least 8.
-fn menu_rule(mut p: [u32], x: i32, y: i32, half: i32) {
+fn menu_rule<P: Brush>(mut p: [P], x: i32, y: i32, half: i32) {
     let part = half / 8
     for i in 0..8u32 {
         let away = 9 + i.to_i32() * part
@@ -78,7 +83,7 @@ fn menu_rule(mut p: [u32], x: i32, y: i32, half: i32) {
     dot(mut p, x, y, MENU_IVORY, 255)
 }
 
-fn menu_plate(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, lit: bool) {
+fn menu_plate<P: Brush>(mut p: [P], x: i32, y: i32, w: i32, h: i32, cut: i32, lit: bool) {
     menu_slab(mut p, x + 3, y + 5, w, h, cut, 0x000000, 105)
     menu_slab(mut p, x, y, w, h, cut, MENU_INK, 238)
     let sheen: u32 = if lit { 0x8a5a26 } else { 0x2b3d6b }
@@ -91,7 +96,7 @@ fn menu_plate(mut p: [u32], x: i32, y: i32, w: i32, h: i32, cut: i32, lit: bool)
 }
 
 // The selected choice is the only one that gains a plate and gilded endcaps.
-fn menu_choice(a: [u32], mut p: [u32], text: str, y: i32, w: i32, lit: bool) {
+fn menu_choice<P: Brush>(a: [u32], mut p: [P], text: str, y: i32, w: i32, lit: bool) {
     let half = w / 2
     if lit {
         menu_plate(mut p, 480 - half, y - 20, w, 40, 9, true)
@@ -105,7 +110,7 @@ fn menu_choice(a: [u32], mut p: [u32], text: str, y: i32, w: i32, lit: bool) {
     }
 }
 
-fn menu_key(a: [u32], mut p: [u32], text: str, x: i32, y: i32, w: i32, lit: bool) {
+fn menu_key<P: Brush>(a: [u32], mut p: [P], text: str, x: i32, y: i32, w: i32, lit: bool) {
     let rgb: u32 = if lit { MENU_GOLD } else { MENU_STEEL }
     menu_slab(mut p, x, y - 10, w, 25, 4, 0x000000, 150)
     menu_slab(mut p, x, y - 12, w, 24, 4, 0x1b2338, 255)
@@ -114,12 +119,12 @@ fn menu_key(a: [u32], mut p: [u32], text: str, x: i32, y: i32, w: i32, lit: bool
 }
 
 // Eases to full depth over a quarter second, starting dark enough to read at once.
-fn menu_dim(s: [u32], mut p: [u32], depth: u32) {
+fn menu_dim<P: Brush>(s: [u32], mut p: [P], depth: u32) {
     let age: u32 = if s[AGE] < 15 { s[AGE] } else { 15 }
     rect(mut p, 0, 0, 960, 540, 0x050811, depth / 2 + depth * age / 30)
 }
 
-fn menu_heading(a: [u32], mut p: [u32], title: str, note: str, y: i32) {
+fn menu_heading<P: Brush>(a: [u32], mut p: [P], title: str, note: str, y: i32) {
     label(a, mut p, title, 3, 480, y, MENU_IVORY, 0)
     menu_rule(mut p, 480, y + 28, 176)
     label(a, mut p, note, 1, 480, y + 50, MENU_QUIET, 0)
@@ -127,8 +132,8 @@ fn menu_heading(a: [u32], mut p: [u32], title: str, note: str, y: i32) {
 
 // Home
 
-fn menu_home(s: [u32], a: [u32], mut p: [u32]) {
-    let names = ["Begin run", "Armory", "How to play", "The Breach", "Eclipse"]
+fn menu_home<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
+    let names = ["Quick run", "Armory", "How to play", "The Breach", "Eclipse"]
     for i in 0..(4 + s[WON]) {
         menu_home_row(a, mut p, names[i.to_u64()], 293 + i.to_i32() * 47, s[HIGHLIGHT] == i)
     }
@@ -141,9 +146,10 @@ fn menu_home(s: [u32], a: [u32], mut p: [u32]) {
     let hover = option_at(HOME, s[HOVER_X], s[HOVER_Y])
     menu_sound(mut p, s[MUTE] != 0, hover == 9)
     menu_expand(mut p, hover == 11)
+    map_banner(s, a, mut p, hover == PICK_MAP)
 }
 
-fn menu_home_row(a: [u32], mut p: [u32], text: str, y: i32, lit: bool) {
+fn menu_home_row<P: Brush>(a: [u32], mut p: [P], text: str, y: i32, lit: bool) {
     if !lit {
         menu_lozenge(mut p, 112, y, 5, MENU_GOLD, 170)
         label(a, mut p, text, 2, 142, y, MENU_GOLD, -1)
@@ -161,7 +167,7 @@ fn menu_home_row(a: [u32], mut p: [u32], text: str, y: i32, lit: bool) {
     menu_gem(mut p, 393, y, 6)
 }
 
-fn menu_tile(mut p: [u32], x: i32, hot: bool) -> u32 {
+fn menu_tile<P: Brush>(mut p: [P], x: i32, hot: bool) -> u32 {
     let rgb: u32 = if hot { MENU_IVORY } else { MENU_STEEL }
     let edge: u32 = if hot { MENU_GOLD } else { MENU_STEEL }
     menu_slab(mut p, x - 18, 14, 37, 37, 7, 0x000000, 90)
@@ -170,7 +176,7 @@ fn menu_tile(mut p: [u32], x: i32, hot: bool) -> u32 {
     rgb
 }
 
-priv fn menu_sound(mut p: [u32], muted: bool, hot: bool) {
+priv fn menu_sound<P: Brush>(mut p: [P], muted: bool, hot: bool) {
     let rgb = menu_tile(mut p, 873, hot)
     rect(mut p, 863, 27, 4, 7, rgb, 255)
     for i in 0..6i32 {
@@ -187,7 +193,7 @@ priv fn menu_sound(mut p: [u32], muted: bool, hot: bool) {
     }
 }
 
-fn menu_expand(mut p: [u32], hot: bool) {
+fn menu_expand<P: Brush>(mut p: [P], hot: bool) {
     let rgb = menu_tile(mut p, 930, hot)
     for i in 0..2i32 {
         let x = 921 + i * 17
@@ -201,7 +207,7 @@ fn menu_expand(mut p: [u32], hot: bool) {
 
 // Cards
 
-priv fn menu_card(a: [u32], mut p: [u32], i: u32, icon: u32, title: str, lit: bool, open: bool) -> i32 {
+priv fn menu_card<P: Brush>(a: [u32], mut p: [P], i: u32, icon: u32, title: str, lit: bool, open: bool) -> i32 {
     let x = 96 + i.to_i32() * 260
     let mid = x + 124
     let keys = ["1", "2", "3"]
@@ -224,7 +230,7 @@ priv fn menu_card(a: [u32], mut p: [u32], i: u32, icon: u32, title: str, lit: bo
 }
 
 // Kit text stays qualitative because the rules module owns the exact numbers.
-fn menu_armory(s: [u32], a: [u32], mut p: [u32]) {
+fn menu_armory<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     menu_dim(s, mut p, 218)
     menu_heading(a, mut p, "Armory", "Choose the blade you carry.", 58)
     stamp(a, mut p, 55, 782, 105, false, 255)
@@ -235,7 +241,7 @@ fn menu_armory(s: [u32], a: [u32], mut p: [u32]) {
     menu_choice(a, mut p, "Back", 470, 224, hot)
 }
 
-fn menu_kit(s: [u32], a: [u32], mut p: [u32], i: u32) {
+fn menu_kit<P: Brush>(s: [u32], a: [u32], mut p: [P], i: u32) {
     let names = ["Dawnblade", "Glassfang", "Hearthguard"]
     let traits = ["Balanced    100 HP", "Swift dodge    85 HP", "Long reach    135 HP"]
     let terms = ["Yours from the start", "Unlocks at 60 shards", "Unlocks at 160 shards"]
@@ -257,16 +263,28 @@ fn menu_kit(s: [u32], a: [u32], mut p: [u32], i: u32) {
     }
 }
 
-fn menu_draft(s: [u32], a: [u32], mut p: [u32]) {
+fn menu_draft<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     let cleared = ["First chamber cleared", "Second chamber cleared", "Third chamber cleared", "Fourth chamber cleared"]
     let room: u32 = if s[ROOM] < 3 { s[ROOM] } else { 3 }
     menu_dim(s, mut p, 165)
     menu_slab(mut p, 356, 95, 248, 26, 12, MENU_INK, 174)
-    menu_heading(a, mut p, "Choose a boon", cleared[room.to_u64()], 58)
+    if s[DUNGEON] == 0 {
+        menu_heading(a, mut p, "Choose a boon", cleared[room.to_u64()], 58)
+    } else {
+        menu_heading(a, mut p, "Choose a boon", chamber_name(s[DUNGEON], s[ROOM] + 1), 58)
+        label(a, mut p, "NEXT CHAMBER", 4, 480, 22, MENU_GOLD, 0)
+        menu_slab(mut p, 204, 423, 552, 64, 10, MENU_INK, 210)
+        label(a, mut p, encounter_tip(s[DUNGEON], s[ROOM] + 1), 1, 480, 444, MENU_IVORY, 0)
+        let next = chamber_at(s[DUNGEON], s[ROOM] + 1).goal
+        let tip = if next == GUARDIAN || next == CHAMPION { "Dodge at impact, then strike to break guard and refill Nova" }
+            else if next == HUNT { "The leader knows the guardian's move. Strike first." }
+            else { "Recover up to 8 health on entry" }
+        label(a, mut p, tip, 0, 480, 467, MENU_TEAL, 0)
+    }
     for i in 0..3u32 { menu_boon(s, a, mut p, i) }
 }
 
-fn menu_boon(s: [u32], a: [u32], mut p: [u32], i: u32) {
+fn menu_boon<P: Brush>(s: [u32], a: [u32], mut p: [P], i: u32) {
     let names = ["Tempered Iron", "Long Edge", "Quick Tempo", "Echo Strike", "Ember Trail", "Blink Step",
         "Deep Well", "Captive Sun", "Stout Heart", "Glass Crown", "Blood Feast", "Thorn Ward"]
     let gains = ["+7 blade damage", "+22 blade reach", "-0.05s strike delay", "+16 finisher damage",
@@ -295,9 +313,9 @@ fn menu_boon(s: [u32], a: [u32], mut p: [u32], i: u32) {
 
 // Guide
 
-fn menu_guide(a: [u32], mut p: [u32]) {
+fn menu_guide<P: Brush>(a: [u32], mut p: [P]) {
     rect(mut p, 0, 0, 960, 540, 0x050811, 218)
-    menu_heading(a, mut p, "How to play", "Cross five chambers and slay the Phase Lord.", 40)
+    menu_heading(a, mut p, "How to play", "Press C on the title screen for dungeons, or Enter for a quick run.", 40)
     menu_plate(mut p, 136, 114, 688, 294, 12, false)
     label(a, mut p, "KEYBOARD AND MOUSE", 4, 446, 134, MENU_GOLD, -1)
     label(a, mut p, "TOUCH", 4, 664, 134, MENU_GOLD, -1)
@@ -310,7 +328,7 @@ fn menu_guide(a: [u32], mut p: [u32]) {
     menu_choice(a, mut p, "Back", 470, 224, true)
 }
 
-fn menu_lesson(a: [u32], mut p: [u32], i: u32) {
+fn menu_lesson<P: Brush>(a: [u32], mut p: [P], i: u32) {
     let icons = [49u32, 48u32, 59u32, 50u32]
     let names = ["Move", "Strike", "Dodge", "Lantern"]
     let notes = ["Keep clear of marked ground", "Chain three for a finisher", "Slip through danger", "Turn focus into a nova"]
@@ -334,7 +352,7 @@ fn menu_lesson(a: [u32], mut p: [u32], i: u32) {
 
 // Pause and results share one quiet ledger.
 
-fn menu_report(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
+fn menu_report<P: Brush>(s: [u32], a: [u32], cause: u32, mut p: [P]) {
     let mode = s[MODE]
     let paused = mode == PAUSE
     let icon: u32 = if paused { 46 } else if mode == WIN { 45 } else { 34 }
@@ -346,11 +364,14 @@ fn menu_report(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
     stamp(a, mut p, icon, 480, 84, false, 255)
     label(a, mut p, menu_verdict(s), 3, 480, 139, MENU_IVORY, 0)
     menu_rule(mut p, 480, 162, 136)
-    let epitaph = if cause != 0 { fall_cause(cause) } else { menu_epitaph(s) }
+    let epitaph = if s[DUNGEON] > 0 { dungeon_result(s, cause) } else if cause != 0 { fall_cause(cause) } else { menu_epitaph(s) }
     label(a, mut p, epitaph, 0, 480, 181, MENU_QUIET, 0)
     menu_ledger(s, a, mut p)
-    let top = if paused { "Resume" } else { "Another run" }
-    let low = if paused { "Abandon run" } else { "Main menu" }
+    let top = if paused { "Resume" } else if s[DUNGEON] == 0 { "Another run" }
+        else if mode == LOSS { "Retry dungeon" }
+        else if s[NEW_SEAL] == 1 && s[DUNGEON] <= 5 { "Next dungeon" }
+        else if s[ECLIPSE] == 1 { "Retry Eclipse" } else { "Replay dungeon" }
+    let low = if s[DUNGEON] != 0 { "Dungeon map" } else if paused { "Abandon run" } else { "Main menu" }
     menu_choice(a, mut p, top, 340, 328, s[HIGHLIGHT] == 0)
     menu_choice(a, mut p, low, 388, 328, s[HIGHLIGHT] == 1)
     if paused && s[HIGHLIGHT] == 1 {
@@ -363,6 +384,11 @@ fn menu_report(s: [u32], a: [u32], cause: u32, mut p: [u32]) {
 fn menu_verdict(s: [u32]) -> str {
     if s[MODE] == PAUSE { return "Paused" }
     if s[MODE] == LOSS { return "The light fades" }
+    if s[DUNGEON] != 0 {
+        if s[ECLIPSE] == 1 { return "Eclipse cleared" }
+        if s[SEALS] == ALL_SEALS && s[NEW_SEAL] == 1 { return "Ten seals won" }
+        return if s[NEW_SEAL] == 1 { "Seal claimed" } else { "Dungeon cleared" }
+    }
     if s[BREACH] != 0 { return "The Breach is held" }
     "The rift is sealed"
 }
@@ -388,7 +414,7 @@ fn menu_epitaph(s: [u32]) -> str {
     }
 }
 
-fn menu_ledger(s: [u32], a: [u32], mut p: [u32]) {
+fn menu_ledger<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     let names = ["Time", "Foes slain", "Perfect dodges", "Shards earned", "Seed"]
     for i in 0..5u32 {
         let y = 207 + i.to_i32() * 21
@@ -402,7 +428,7 @@ fn menu_ledger(s: [u32], a: [u32], mut p: [u32]) {
     numeral(a, mut p, s[SEED], 1, 624, 291, MENU_IVORY, 1)
 }
 
-fn menu_time(a: [u32], mut p: [u32], seconds: u32, x: i32, y: i32) {
+fn menu_time<P: Brush>(a: [u32], mut p: [P], seconds: u32, x: i32, y: i32) {
     let rest = seconds % 60
     numeral(a, mut p, rest % 10, 1, x, y, MENU_IVORY, 1)
     numeral(a, mut p, rest / 10, 1, x - 10, y, MENU_IVORY, 1)

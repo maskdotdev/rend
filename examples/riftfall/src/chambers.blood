@@ -1,0 +1,172 @@
+namespace riftfall
+
+// Every room is a normal Rend simulation with fixed space, a seeded layout and
+// the same blade and dodge rules. No new room objects survive a transition.
+const SIGIL_TICKS: u32 = 42
+const SIGIL_RADIUS: u32 = 62
+const TWIN_GRACE: u32 = 300
+
+fn reset_chamber(mut s: [u32]) {
+    for at in SIGIL_X..NEW_SEAL { s[at] = 0 }
+    for at in CHANT..ECHO_Y + 1 { s[at] = 0 }
+    let goal = chamber(s).goal
+    if goal == WELLSPRING {
+        s[SIGIL_X] = if toss(mut s, 2) == 0 { 268 } else { 692 }
+        s[SIGIL_Y] = if toss(mut s, 2) == 0 { 135 } else { 351 }
+    } else if goal == STAND {
+        s[TRIAL_TIME] = if s[DUNGEON] > 5 { 900 } else { 720 }
+    }
+}
+
+// Stagger the ranks inside each shape. A second wave uses the other flank.
+// The same distance check as the quick run holds even if the hero camped a gate.
+priv fn arrival(s: [u32], shape: u32, n: u32, total: u32, turn: u32) -> Spot {
+    let i = n.to_i32()
+    let rank = i / 2
+    let side: i32 = if (n + turn) % 2 == 0 { -1 } else { 1 }
+    if shape == PINCER {
+        return Spot { x: clamp_x(480 + side * (312 + rank % 3 * 34)), y: clamp_y(63 + rank * 83 % 360) }
+    }
+    if shape == GATES {
+        let gate: i32 = if turn % 2 == 0 { 1 } else { -1 }
+        return Spot { x: clamp_x(480 + gate * (285 + i % 4 * 31)), y: clamp_y(243 + side * (28 + rank * 51 % 171)) }
+    }
+    let angle = if shape == ORBIT { turn.to_i32() + i * 256 / total.to_i32() } else {
+        (turn % 2).to_i32() * 128 + side * (12 + rank * 104 / total.to_i32())
+    }
+    let (dx, dy) = orbit(angle, 206 + i % 3 * 9)
+    Spot { x: clamp_x(480 + dx * 8 / 5), y: clamp_y(243 + dy) }
+}
+
+priv fn toughness(mut s: [u32], n: u32, value: u32) {
+    let u = foe(n)
+    s[u + VITALS] = value
+    s[u + LIFE] = value
+}
+
+fn chamber_wave(mut s: [u32]) {
+    let plan = chamber(s)
+    if plan.goal == GUARDIAN {
+        // Start across the stage with room for the boss's full silhouette.
+        let lives = [1540u32, 1620, 1800, 1990, 2110, 2180, 2310, 2530, 2650, 2860]
+        deploy(mut s, PHASE_LORD, 742, 232)
+        s[BOSS_MAX] = lives[(s[DUNGEON] - 1).to_u64()]
+        toughness(mut s, 0, s[BOSS_MAX])
+        return
+    }
+
+    let flank = toss(mut s, 256)
+    let shape = (plan.shape + 2 * s[WAVE]) % 4
+    let count = plan.heavy + plan.ranged + plan.melee + s[WAVE] * 2
+    for n in 0..count {
+        let kind = if n < plan.heavy { SENTINEL } else if n < plan.heavy + plan.ranged { MOTH } else { SKITTERER }
+        let spot = arrival(s, shape, n, count, flank)
+        let x = clamp_x(spot.x.to_i32() + toss(mut s, 25).to_i32() - 12)
+        let y = clamp_y(spot.y.to_i32() + toss(mut s, 23).to_i32() - 11)
+        if metric(x, y, s[HX], s[HY]) < SAFE_DISTANCE * SAFE_DISTANCE {
+            deploy_far(mut s, kind)
+        } else {
+            deploy(mut s, kind, x, y)
+        }
+    }
+    let depth = s[DUNGEON] + s[ROOM]
+    if plan.goal == HUNT { toughness(mut s, 0, 290 + depth * 24) }
+    if plan.goal == CHAMPION { toughness(mut s, 0, 740 + depth * 20) }
+    if plan.goal == DUEL {
+        for n in 0..2u32 { toughness(mut s, n, 240 + depth * 18) }
+    }
+}
+
+// When the objective ends a battle, dismissed guards dissolve. They never count
+// as blade kills and cannot heal a player, pay shards or fire a deferred attack.
+priv fn rout(mut s: [u32]) {
+    for n in 0..s[LIMIT] {
+        let u = foe(n)
+        if s[u + LIFE] == 0 { continue }
+        s[u + LIFE] = 0
+        s[u + WIND] = 0
+        s[u + EXPLODE] = 0
+        s[u + FADE] = 15
+    }
+    s[ALIVE] = 0
+    omen_hush(mut s)
+    s[CUES] |= LOOT
+}
+
+priv fn attune(mut s: [u32]) {
+    if s[SIGIL_X] == 0 { return }
+    if metric(s[HX], s[HY], s[SIGIL_X], s[SIGIL_Y]) > SIGIL_RADIUS * SIGIL_RADIUS {
+        // Progress ebbs slowly, so a dodge out of the light need not waste the attempt.
+        if s[SIGIL_HOLD] > 0 && s[ROUND] % 3 == 0 { s[SIGIL_HOLD] -= 1 }
+        return
+    }
+    s[SIGIL_HOLD] += 1
+    if s[SIGIL_HOLD] < SIGIL_TICKS { return }
+    s[SIGIL_X] = 0
+    s[SIGIL_FLASH] = 32
+    s[FOCUS] = 100
+    mend_hero(12, mut s)
+    s[CUES] |= BOOM
+    rout(mut s)
+}
+
+priv fn stand_ground(mut s: [u32]) {
+    if s[TRIAL_TIME] == 0 { return }
+    s[TRIAL_TIME] -= 1
+    if s[TRIAL_TIME] == 0 {
+        rout(mut s)
+    } else if s[TRIAL_TIME] % 180 == 0 && s[ALIVE] < 20 {
+        deploy_group(mut s, SKITTERER, 4)
+        deploy_far(mut s, if s[DUNGEON] == 2 || s[DUNGEON] == 6 { SENTINEL } else { MOTH })
+        s[CUES] |= OPEN
+    }
+}
+
+// Kill the two marked champions close together to avert the second's last stand.
+// The survivor can call reinforcements only once. The timer never revives a foe.
+priv fn twin_vow(mut s: [u32]) {
+    let a = s[foe(0) + LIFE] > 0
+    let b = s[foe(1) + LIFE] > 0
+    if a == b || s[TRIAL_STEP] == 2 { return }
+    if s[TRIAL_STEP] == 0 {
+        s[TRIAL_STEP] = 1
+        s[TRIAL_TIME] = TWIN_GRACE
+        return
+    }
+    s[TRIAL_TIME] -= 1
+    if s[TRIAL_TIME] > 0 { return }
+    s[TRIAL_STEP] = 2
+    deploy_group(mut s, SKITTERER, 5)
+    s[CUES] |= WARN
+}
+
+// Resolve a kill before surviving attackers, the shadow and the ground act.
+// A later kill from thorns or a reversed shadow is checked again at tick end.
+fn settle_marks(mut s: [u32]) {
+    if s[ALIVE] == 0 || s[foe(0) + LIFE] != 0 { return }
+    let goal = chamber(s).goal
+    if goal == HUNT || goal == CHAMPION || goal == GUARDIAN || (goal == DUEL && s[foe(1) + LIFE] == 0) {
+        rout(mut s)
+    }
+}
+
+fn chamber_tick(mut s: [u32]) {
+    if s[SIGIL_FLASH] > 0 { s[SIGIL_FLASH] -= 1 }
+    if s[ALIVE] == 0 { return }
+    let goal = chamber(s).goal
+    settle_marks(mut s)
+    if s[ALIVE] == 0 { return }
+    if goal == GUARDIAN || goal == CHAMPION || goal == HUNT {
+        count_down(CHANT, mut s)
+        count_down(GUARD_BREAK, mut s)
+        if s[DUNGEON] == CRUCIBLE && s[ROOM] != 3 && s[CHANT] != 0 { anchor_pull(mut s) }
+    }
+    if goal == WELLSPRING { attune(mut s) }
+    if goal == STAND { stand_ground(mut s) }
+    if goal == DUEL { twin_vow(mut s) }
+}
+
+fn marked(goal: u32, n: u32) -> bool {
+    if goal == DUEL { return n < 2 }
+    n == 0 && (goal == HUNT || goal == CHAMPION)
+}

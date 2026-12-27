@@ -150,8 +150,9 @@ static void trim_surfaces(unsigned keep) { (void)keep; } // The layer has its ow
 
 // Returns false while the card or the display is behind. The last picture stays up, so try again next refresh.
 static bool present(uint32_t alpha, CFTimeInterval target) {
-    if (!display_link.paused && quads_waiting()) return false;
-    uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
+    const CFTimeInterval until = MIN(target + 0.001, CACurrentMediaTime() + 0.0045);
+    if (!display_link.paused && quads_waiting(stage.inLiveResize ? 0 : until)) return false;
+    uint32_t *list = quads_list(MAX(0, until - CACurrentMediaTime()));
     if (!list) return false;
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
@@ -523,6 +524,9 @@ static void refresh(CFTimeInterval now, CFTimeInterval target) {
 
     const uint32_t alpha = rend_blend(ticks, shown_alpha, smooth && (flags & SMOOTH), pace, PACE);
     if (alpha != shown_alpha) dirty = true;
+#ifdef REND_QUADS
+    if (!dirty) quads_trim(false, now);
+#endif
     if (!dirty || !present(alpha, target)) return;
 #ifdef REND_QA
     const double work = CACurrentMediaTime() - began;
@@ -554,12 +558,34 @@ static void reload(void) {
 }
 #endif
 
+#ifdef REND_QUADS
+// Visibility can change several times while old submissions are completing.
+// Each delay belongs to one uninterrupted period with the window hidden.
+static uint64_t visibility_epoch;
+static void trim_hidden(uint64_t epoch, unsigned retries) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC * 300), dispatch_get_main_queue(), ^{
+        if (closed || visibility_epoch != epoch || !display_link.paused) return;
+        if (quads_trim(true, CACurrentMediaTime())) {
+            picture.device = nil; // Return spare drawables and keep the front image.
+        } else if (retries) {
+            trim_hidden(epoch, retries - 1);
+        }
+    });
+}
+#endif
+
 static void set_visible(bool visible) {
     display_link.paused = !visible;
     pixel_audio_set_paused(!visible);
     last = 0;
 #ifdef REND_QUADS
     dirty = true; // What was drawn while hidden never reached the screen.
+    ++visibility_epoch;
+    if (visible) {
+        if (!picture.device) picture.device = quads_card();
+    } else {
+        trim_hidden(visibility_epoch, 3);
+    }
 #endif
     if (visible) return;
 #ifdef REND_QA
@@ -568,6 +594,25 @@ static void set_visible(bool visible) {
     lose_focus();
     trim_surfaces(1);
     busy = 0;
+}
+
+// Hiding the application or minimizing its window can leave the reported
+// occlusion unchanged. Each signal can stop playback. All must clear to resume.
+static void update_visibility(void) {
+    if (closed || !display_link) return;
+    const bool hidden = NSApp.hidden || window.miniaturized ||
+        !(window.occlusionState & NSWindowOcclusionStateVisible);
+    if (hidden != (bool)display_link.paused) set_visible(!hidden);
+}
+
+// AppKit may report a restore before the window's occlusion state catches
+// up. Recheck once if still suspended. A second hide must keep it suspended.
+static void restored(void) {
+    update_visibility();
+    if (closed || !display_link.paused) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_MSEC * 150), dispatch_get_main_queue(), ^{
+        update_visibility();
+    });
 }
 
 // Input
@@ -583,8 +628,9 @@ static void set_visible(bool visible) {
     uint32_t place[4];
     quads_fit(across, down, stage_width, stage_height, place);
     viewport = [self convertRectFromBacking:NSMakeRect(place[0], down - place[1] - place[3], place[2], place[3])];
-    picture.frame = self.bounds;
-    picture.drawableSize = CGSizeMake(across, down);
+    // The black parent already draws the bars. Keep them out of all three Metal surfaces.
+    picture.frame = viewport;
+    picture.drawableSize = CGSizeMake(place[2], place[3]);
     dirty = true;
 #else
     CGFloat scale = MIN(size.width / WIDTH, size.height / HEIGHT);
@@ -632,7 +678,13 @@ static void set_visible(bool visible) {
 }
 - (void)mouseUp:(NSEvent *)event { (void)event; mouse_held = false; }
 - (void)rightMouseDown:(NSEvent *)event { if ([self point:event]) pace[TAPS] |= REND_SECONDARY; }
-- (void)mouseMoved:(NSEvent *)event { [self point:event]; }
+- (void)mouseMoved:(NSEvent *)event {
+#ifdef REND_PREVIEW
+    // Tracking areas can still send a hover to a click-through test preview.
+    if (window.ignoresMouseEvents) return;
+#endif
+    [self point:event];
+}
 - (void)mouseDragged:(NSEvent *)event { [self point:event]; }
 - (void)rightMouseDragged:(NSEvent *)event { [self point:event]; }
 
@@ -774,6 +826,14 @@ static void load_profile(void) {
 // without taking the keyboard, pointer or focus from another application.
 static void show_test_window(void) {
     window.ignoresMouseEvents = YES;
+#ifdef REND_QA
+    // Opt in on a Mac used for measurements across Spaces. Occlusion still pauses the display link.
+    const char *spaces = getenv("REND_QA_ALL_SPACES");
+    if (spaces && !strcmp(spaces, "1")) {
+        window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+            NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorIgnoresCycle;
+    }
+#endif
     window.level = NSFloatingWindowLevel;
     [window orderFrontRegardless];
 }
@@ -827,7 +887,8 @@ static void show_test_window(void) {
     if (trial_show()) return;
 #endif
     [window makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal, it opens behind otherwise.
+    if (NSApp.hidden) update_visibility(); // A hidden launch may send no occlusion change.
+    else [NSApp activateIgnoringOtherApps:YES]; // Started from a terminal, it opens behind otherwise.
 #endif
 }
 
@@ -856,10 +917,11 @@ static void show_test_window(void) {
 
 - (void)windowDidResignKey:(NSNotification *)note { (void)note; lose_focus(); }
 - (void)windowDidChangeScreen:(NSNotification *)note { (void)note; set_pace(); }
-- (void)windowDidChangeOcclusionState:(NSNotification *)note {
-    (void)note;
-    if (!closed) set_visible(window.occlusionState & NSWindowOcclusionStateVisible);
-}
+- (void)applicationDidHide:(NSNotification *)note { (void)note; update_visibility(); }
+- (void)applicationDidUnhide:(NSNotification *)note { (void)note; restored(); }
+- (void)windowDidMiniaturize:(NSNotification *)note { (void)note; update_visibility(); }
+- (void)windowDidDeminiaturize:(NSNotification *)note { (void)note; restored(); }
+- (void)windowDidChangeOcclusionState:(NSNotification *)note { (void)note; update_visibility(); }
 @end
 
 // Every option is for development, so each one leaves the player's save alone.

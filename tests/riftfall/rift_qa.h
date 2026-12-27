@@ -4,6 +4,10 @@
 // The build copies this file to pixel_qa.h. Only a test may read Riftfall's state.
 #include <libproc.h>
 #include <sys/resource.h>
+#ifdef REND_QUADS
+#import <Metal/Metal.h>
+static _Noreturn void die(NSString *why);
+#endif
 
 enum { MODE = 0, TIME = 3, AGE = 4, ROOM = 5 };
 enum { PLAY = 1, DRAFT = 2, LOSS = 4, WIN = 5 };
@@ -62,7 +66,7 @@ static void qa_tap(uint16_t code) {
     qa_key(code, false);
 }
 static void qa_click(CGFloat x, CGFloat y) {
-    NSRect area = picture.frame;
+    NSRect area = viewport;
     NSPoint pos = NSMakePoint(NSMinX(area) + (x + .5) * NSWidth(area) / WIDTH,
                               NSMaxY(area) - (y + .5) * NSHeight(area) / HEIGHT);
     pos = [stage convertPoint:pos toView:nil];
@@ -225,8 +229,6 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     if (qa_finished) return;
     const uint32_t *s = qa_state();
     const double submitted = CACurrentMediaTime();
-    struct rusage_info_v4 usage;
-    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) exit(2);
     const bool done = calls >= stop_at ||
         (!qa_playback && !qa_controls && (s[0] == 4 || s[0] == 5) && s[4] >= 20);
     const bool turned = qa_turn && s[290] != 0;
@@ -235,10 +237,40 @@ static void qa_frame(IOSurfaceRef surface, uint32_t alpha, double work, double t
     if (shot) {
         char file[80];
         snprintf(file, sizeof file, "%u-%u.bgra", calls, alpha);
+#ifdef REND_QUADS
+        (void)surface;
+        // Freeze the submitted list before doing a separate logical-size readback.
+        const size_t length = 40 + ((size_t)packets[32] + packets[33]) * 8 + (size_t)packets[38] * 4;
+        if (length > REND_FRAME_WORDS) exit(2);
+        char commands[80];
+        snprintf(commands, sizeof commands, "%u-%u.list", calls, alpha);
+        qa_write(commands, packets, length * sizeof(uint32_t));
+        // Read eight rows at a time. The CPU never holds a second full-size image.
+        @autoreleasepool {
+            char error[512];
+            id<MTLTexture> image = quads_snapshot(packets, error);
+            if (!image) die(@(error));
+            if (image.width != WIDTH || image.height != HEIGHT) exit(2);
+            FILE *output = fopen(file, "wx");
+            if (!output) exit(2);
+            enum { STRIP_ROWS = 8 };
+            uint32_t strip[STRIP_ROWS * WIDTH];
+            for (NSUInteger y = 0; y < HEIGHT; y += STRIP_ROWS) {
+                NSUInteger n = MIN((NSUInteger)STRIP_ROWS, HEIGHT - y);
+                [image getBytes:strip bytesPerRow:PITCH fromRegion:MTLRegionMake2D(0, y, WIDTH, n) mipmapLevel:0];
+                if (fwrite(strip, PITCH, n, output) != n) exit(2);
+            }
+            if (fclose(output)) exit(2);
+        }
+#else
         if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) exit(2);
         qa_write(file, IOSurfaceGetBaseAddress(surface), 4 * WIDTH * HEIGHT);
         if (IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL)) exit(2);
+#endif
     }
+    // Sample after capture so the lifetime peak counts even the very last screenshot.
+    struct rusage_info_v4 usage;
+    if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&usage)) exit(2);
     qa_turned = turned;
     old_mode = s[0];
     old_wave = s[13];

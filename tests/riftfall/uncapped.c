@@ -108,7 +108,10 @@ static void play(PixelTape *tape, const uint32_t *art, size_t art_words, Row *ro
         if (rend_draw(world, WORDS, &empty, 0, previous, WORDS, art, art_words, backdrop, FRAME,
                       256, &empty, 0, output, 16) != 1) refuse("load backdrop", i);
         if (output[0] & 8192) row->decode_ns = nanoseconds(CLOCK_MONOTONIC) - decode;
-        row->room = world[39]; /* ARENA, checked against the historical traversal */
+        /* LOADED is the cached backdrop plus one. Rooms in a dungeon can
+           share their attack pattern (ARENA) while their staging changes. */
+        if (output[10] == 0) refuse("missing backdrop", i);
+        row->room = output[10] - 1;
         for (uint32_t phase = 0; phase < PHASES; phase++) {
             if (rend_draw(world, WORDS, &empty, 0, previous, WORDS, art, art_words, backdrop, FRAME,
                           128 * (phase + 1), pixels[phase], FRAME, output, 16) != 1) refuse("rend_draw", i);

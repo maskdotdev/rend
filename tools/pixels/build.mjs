@@ -144,7 +144,7 @@ export async function prepared(project, recipe) {
   const code = () => [...modules(module), runner, "tools/art/package-lock.json"]
   const variables = () => [...new Set(code().flatMap(file =>
     [...read(file).toString().matchAll(/\bprocess\.env\.(\w+)/g)].map(([, name]) => name)))].sort()
-  const version = () => digest(code(), JSON.stringify(variables().map(name => [name, process.env[name]])) + toolchain())
+  const version = () => digest(code(), JSON.stringify([project.renderer, variables().map(name => [name, process.env[name]])]) + toolchain())
   const revision = version(), home = join(root, ".rend/art", from, revision), list = join(home, "inputs.json")
   const find = () => {
     try { return join(home, digest(JSON.parse(readFileSync(list, "utf8")))) }
@@ -155,7 +155,7 @@ export async function prepared(project, recipe) {
     mkdirSync(home, { recursive: true })
     const stage = mkdtempSync(join(home, ".build-"))
     try {
-      try { run(process.execPath, [runner, module, stage]) }
+      try { run(process.execPath, [runner, module, stage, project.renderer ?? ""]) }
       catch (error) {
         const names = variables()
         throw Error(`${module} could not make the art for ${project.title}.` +

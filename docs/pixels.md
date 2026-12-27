@@ -2,7 +2,7 @@
 
 See [one game session for every renderer](games.md) for the full catalog, scripted inputs, live controls and the sprite and stage alternatives. A game whose rules live in an ordinary struct uses the [typed contract](worlds.md). The example here draws its own pixels.
 
-[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
+[Quiver](../examples/quiver/) is a 320 × 180 archery game. Hold Space to draw the bow and let go to shoot. The game keeps 18 words of state. [Riftfall](../examples/riftfall/) uses the same players with 16,384 words, an atlas, sound, saved progress and a practice history. It defaults to Quads. `./rend --renderer pixels run riftfall` selects its CPU painter. [Emberfall](milestone-9.md) imports its combat library, packs local artwork and keeps eleven checkpoints for rewinding a battle.
 
 ## Change one shot
 
@@ -330,7 +330,7 @@ Create the keys once. Keep `.rend/updates/GAME/publisher` private. Each target h
 
 With the window open, edit the game and run the sign command again in a second terminal. The running launcher follows the feed. A closed client can take the latest offer with `activate`. Look for the installed sequence in `status`. A signed offer alone does not mean the client started it.
 
-Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
+Each trial runs the exact installed files with a copy of the current save. It must produce a picture with more than one color and leave that save intact. The Mac checks a surface held by the compositor or copies a Metal drawable and waits for confirmation that it appeared. A browser can discard its WebGL drawing buffer after presentation. In that case the trial also checks the displayed canvas, by itself at the expected size. A blank opening screen that lasts 15 seconds will fail this check. A failed trial leaves the previous game available. After two or more releases, offer the first again under a new sequence with the following commands.
 
 ```sh
 ./rend ota game rollback quiver 1

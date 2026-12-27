@@ -1,1 +1,1 @@
-Package { name: "quads", caps: [], deps: [Dep { name: "rend" }], entry: "quads.draw", test_caps: [], test_deps: [Dep { name: "verify", source: .Blood }], ffi: Ffi { symbols: ["rq_prepare", "rq_draw"] } }
+Package { name: "quads", caps: [], deps: [Dep { name: "rend" }], entry: "quads.draw", test_caps: [], test_deps: [Dep { name: "verify", source: .Blood }], ffi: Ffi { symbols: ["rq_prepare", "rq_draw", "rq_sample"] } }

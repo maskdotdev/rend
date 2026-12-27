@@ -1,0 +1,247 @@
+namespace riftfall
+
+// Each route has two seals. Its first dungeon is always open. Claim it to
+// open its partner. Five base-three digits fit exactly in one saved byte.
+const ALL_SEALS: u32 = 242
+priv const PLACE: [u32; 5] = [1, 3, 9, 27, 81]
+
+fn route_rank(seals: u32, dungeon: u32) -> u32 {
+    seals / PLACE[((dungeon - 1) % 5).to_u64()] % 3
+}
+
+fn sealed(seals: u32, dungeon: u32) -> bool {
+    route_rank(seals, dungeon) > (dungeon - 1) / 5
+}
+
+fn accessible(seals: u32, dungeon: u32) -> bool {
+    dungeon <= 5 || route_rank(seals, dungeon) > 0
+}
+
+fn seal_count(seals: u32) -> u32 {
+    let count: u32 = 0
+    for i in 1..6u32 { count += route_rank(seals, i) }
+    count
+}
+
+fn claim_seal(mut s: [u32]) {
+    let d = s[DUNGEON]
+    if !accessible(s[SEALS], d) || sealed(s[SEALS], d) { return }
+    s[SEALS] += PLACE[((d - 1) % 5).to_u64()]
+    s[NEW_SEAL] = 1
+}
+
+fn recommended(seals: u32) -> u32 {
+    for i in 1..11u32 {
+        if !sealed(seals, i) { return i }
+    }
+    1
+}
+
+fn open_map(d: u32, mut s: [u32]) {
+    enter_mode(MAP, mut s)
+    s[HIGHLIGHT] = d - 1
+    s[HINT] = 0
+    cue(SELECT, mut s)
+}
+
+// A tap previews a destination. Only the separate entry button commits a run.
+fn route_choice(keys: u32, hit: u32, mut s: [u32]) {
+    let at = s[HIGHLIGHT]
+    if hit >= PICK_ROUTE && hit < PICK_DESCEND {
+        s[HIGHLIGHT] = hit - PICK_ROUTE
+    } else if hit == PICK_DESCEND || hit == PICK_SHADOW || has_key(keys, ENTER | STRIKE | FLARE) {
+        let shadow = hit == PICK_SHADOW || has_key(keys, FLARE)
+        if shadow && !sealed(s[SEALS], at + 1) { return }
+        if !accessible(s[SEALS], at + 1) {
+            s[HINT] = DENY_HINT
+            cue(DENY, mut s)
+            return
+        }
+        s[DUNGEON] = at + 1
+        begin_run(mut s, false, shadow)
+        return
+    } else if has_key(keys, UPWARD) {
+        s[HIGHLIGHT] = (at + 9) % 10
+    } else if has_key(keys, DOWN) {
+        s[HIGHLIGHT] = (at + 1) % 10
+    } else if has_key(keys, LEFT | RIGHT) {
+        s[HIGHLIGHT] = (at + 5) % 10
+    } else { return }
+    s[HINT] = 0
+    cue(SELECT, mut s)
+}
+
+const DUNGEON_NAMES: [str; 10] = [
+    "Ancestral Pit",
+    "Under-City Works",
+    "Iron Monastery",
+    "Fracture Point",
+    "Mother Tree",
+    "Hunter's Blind",
+    "Drowned Altar",
+    "Dragon Lair",
+    "Anchor Crucible",
+    "Bloom Conservatory",
+]
+const GUARDIANS: [str; 10] = [
+    "Krogar",
+    "The Rat King",
+    "Grandmaster Shin",
+    "Phase Lord",
+    "Mother Tree Guardian",
+    "Chimera King",
+    "Leviathan's Avatar",
+    "Ancient Dragon",
+    "Aethyron",
+    "Alraune, Bloom Queen",
+]
+const TACTICS: [str; 10] = [
+    "Turn the ancestors' fire against his guard.",
+    "Dodge across the flood as his pack divides.",
+    "Wait for the second cut before striking back.",
+    "He blinks to his burst. Leave the echo behind.",
+    "Find the gap before the roots close in.",
+    "Sidestep the pounce. Keep moving past him.",
+    "Cut through the tide before it reaches the wall.",
+    "Slip behind the dragon to escape its breath.",
+    "Break away as the anchor pulls you inward.",
+    "Read the petals. Dodge the first bloom.",
+]
+const STAGE_COLOR: [u32; 10] = [
+    0xffb761, 0x80dfad, 0xff9e7b, 0xc897ff, 0xbcec82,
+    0xff8b5c, 0x70e1ff, 0xff9455, 0xc19cff, 0xff9cba,
+]
+const FIRST_CHAMBER: [u32; 11] = [0, 5, 10, 16, 22, 28, 34, 41, 48, 56, 64]
+
+fn dungeon_length(d: u32) -> u32 {
+    if d == 0 { return LAST_ROOM + 1 }
+    FIRST_CHAMBER[d.to_u64()] - FIRST_CHAMBER[d.to_u64() - 1]
+}
+
+fn last_room(s: [u32]) -> u32 { dungeon_length(s[DUNGEON]) - 1 }
+
+const CLEAR: u32 = 0
+const WELLSPRING: u32 = 1
+const HUNT: u32 = 2
+const STAND: u32 = 3
+const DUEL: u32 = 4
+const CHAMPION: u32 = 5
+const GUARDIAN: u32 = 6
+
+const GATES: u32 = 0
+const PINCER: u32 = 1
+const CRESCENT: u32 = 2
+const ORBIT: u32 = 3
+
+// Enemy roles are shared with the quick run. The encounter picks its
+// objective, floor attack, opening formation and reinforcements separately.
+@derive(Copy)
+struct Chamber {
+    goal: u32, shape: u32, omen: u32, waves: u32,
+    melee: u32, ranged: u32, heavy: u32,
+}
+
+const CHAMBERS: [Chamber; 64] = [
+    // Ancestral Pit
+    Chamber { goal: CLEAR, shape: GATES, omen: 1, waves: 1, melee: 9, ranged: 1, heavy: 0 },
+    Chamber { goal: WELLSPRING, shape: CRESCENT, omen: 2, waves: 2, melee: 6, ranged: 2, heavy: 0 },
+    Chamber { goal: HUNT, shape: PINCER, omen: 2, waves: 1, melee: 11, ranged: 2, heavy: 1 },
+    Chamber { goal: STAND, shape: ORBIT, omen: 2, waves: 1, melee: 10, ranged: 3, heavy: 1 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 2, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Under-City Works
+    Chamber { goal: CLEAR, shape: PINCER, omen: 1, waves: 2, melee: 10, ranged: 0, heavy: 0 },
+    Chamber { goal: STAND, shape: GATES, omen: 3, waves: 1, melee: 16, ranged: 0, heavy: 1 },
+    Chamber { goal: WELLSPRING, shape: ORBIT, omen: 3, waves: 2, melee: 9, ranged: 0, heavy: 2 },
+    Chamber { goal: HUNT, shape: CRESCENT, omen: 3, waves: 1, melee: 21, ranged: 0, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 3, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Iron Monastery
+    Chamber { goal: CLEAR, shape: GATES, omen: 1, waves: 1, melee: 9, ranged: 2, heavy: 0 },
+    Chamber { goal: DUEL, shape: PINCER, omen: 3, waves: 1, melee: 4, ranged: 0, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: CRESCENT, omen: 3, waves: 2, melee: 7, ranged: 2, heavy: 0 },
+    Chamber { goal: STAND, shape: ORBIT, omen: 3, waves: 1, melee: 9, ranged: 2, heavy: 1 },
+    Chamber { goal: HUNT, shape: GATES, omen: 3, waves: 1, melee: 12, ranged: 3, heavy: 1 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 3, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Fracture Point
+    Chamber { goal: CLEAR, shape: ORBIT, omen: 1, waves: 2, melee: 8, ranged: 2, heavy: 0 },
+    Chamber { goal: HUNT, shape: PINCER, omen: 5, waves: 1, melee: 9, ranged: 3, heavy: 1 },
+    Chamber { goal: STAND, shape: CRESCENT, omen: 5, waves: 1, melee: 14, ranged: 2, heavy: 1 },
+    Chamber { goal: DUEL, shape: GATES, omen: 5, waves: 1, melee: 7, ranged: 2, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: PINCER, omen: 5, waves: 2, melee: 9, ranged: 3, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 5, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Mother Tree
+    Chamber { goal: WELLSPRING, shape: CRESCENT, omen: 1, waves: 1, melee: 6, ranged: 3, heavy: 1 },
+    Chamber { goal: CLEAR, shape: PINCER, omen: 2, waves: 2, melee: 5, ranged: 4, heavy: 1 },
+    Chamber { goal: HUNT, shape: ORBIT, omen: 2, waves: 1, melee: 7, ranged: 6, heavy: 2 },
+    Chamber { goal: DUEL, shape: GATES, omen: 2, waves: 1, melee: 5, ranged: 3, heavy: 2 },
+    Chamber { goal: STAND, shape: PINCER, omen: 2, waves: 1, melee: 7, ranged: 4, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 2, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Hunter's Blind
+    Chamber { goal: HUNT, shape: CRESCENT, omen: 4, waves: 1, melee: 13, ranged: 0, heavy: 2 },
+    Chamber { goal: CLEAR, shape: PINCER, omen: 4, waves: 2, melee: 12, ranged: 0, heavy: 2 },
+    Chamber { goal: STAND, shape: GATES, omen: 4, waves: 1, melee: 19, ranged: 0, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: ORBIT, omen: 4, waves: 2, melee: 9, ranged: 0, heavy: 3 },
+    Chamber { goal: DUEL, shape: PINCER, omen: 4, waves: 1, melee: 14, ranged: 0, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 4, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Drowned Altar
+    Chamber { goal: CLEAR, shape: CRESCENT, omen: 4, waves: 1, melee: 8, ranged: 4, heavy: 1 },
+    Chamber { goal: HUNT, shape: PINCER, omen: 4, waves: 1, melee: 8, ranged: 5, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: GATES, omen: 4, waves: 2, melee: 10, ranged: 3, heavy: 1 },
+    Chamber { goal: STAND, shape: ORBIT, omen: 4, waves: 1, melee: 12, ranged: 4, heavy: 2 },
+    Chamber { goal: DUEL, shape: PINCER, omen: 4, waves: 1, melee: 4, ranged: 5, heavy: 2 },
+    Chamber { goal: CLEAR, shape: CRESCENT, omen: 4, waves: 2, melee: 8, ranged: 6, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 4, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Dragon Lair
+    Chamber { goal: CLEAR, shape: GATES, omen: 3, waves: 1, melee: 10, ranged: 3, heavy: 1 },
+    Chamber { goal: WELLSPRING, shape: PINCER, omen: 3, waves: 2, melee: 7, ranged: 3, heavy: 2 },
+    Chamber { goal: DUEL, shape: CRESCENT, omen: 3, waves: 1, melee: 8, ranged: 2, heavy: 2 },
+    Chamber { goal: STAND, shape: ORBIT, omen: 3, waves: 1, melee: 11, ranged: 4, heavy: 1 },
+    Chamber { goal: HUNT, shape: GATES, omen: 3, waves: 1, melee: 13, ranged: 5, heavy: 2 },
+    Chamber { goal: CLEAR, shape: PINCER, omen: 3, waves: 2, melee: 9, ranged: 4, heavy: 3 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 3, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Anchor Crucible
+    Chamber { goal: CLEAR, shape: GATES, omen: 5, waves: 1, melee: 11, ranged: 3, heavy: 1 },
+    Chamber { goal: HUNT, shape: PINCER, omen: 5, waves: 1, melee: 8, ranged: 5, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: CRESCENT, omen: 5, waves: 2, melee: 8, ranged: 2, heavy: 2 },
+    Chamber { goal: CHAMPION, shape: GATES, omen: 3, waves: 1, melee: 8, ranged: 3, heavy: 1 },
+    Chamber { goal: STAND, shape: PINCER, omen: 5, waves: 1, melee: 15, ranged: 3, heavy: 2 },
+    Chamber { goal: CHAMPION, shape: ORBIT, omen: 5, waves: 1, melee: 10, ranged: 4, heavy: 1 },
+    Chamber { goal: DUEL, shape: CRESCENT, omen: 5, waves: 1, melee: 9, ranged: 4, heavy: 2 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 5, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+    // Bloom Conservatory
+    Chamber { goal: WELLSPRING, shape: ORBIT, omen: 2, waves: 1, melee: 9, ranged: 4, heavy: 1 },
+    Chamber { goal: CLEAR, shape: PINCER, omen: 2, waves: 2, melee: 15, ranged: 2, heavy: 1 },
+    Chamber { goal: HUNT, shape: CRESCENT, omen: 2, waves: 1, melee: 13, ranged: 5, heavy: 2 },
+    Chamber { goal: STAND, shape: GATES, omen: 4, waves: 1, melee: 9, ranged: 5, heavy: 2 },
+    Chamber { goal: DUEL, shape: ORBIT, omen: 2, waves: 1, melee: 11, ranged: 4, heavy: 2 },
+    Chamber { goal: WELLSPRING, shape: PINCER, omen: 2, waves: 2, melee: 14, ranged: 4, heavy: 2 },
+    Chamber { goal: CHAMPION, shape: CRESCENT, omen: 2, waves: 1, melee: 12, ranged: 5, heavy: 1 },
+    Chamber { goal: GUARDIAN, shape: GATES, omen: 2, waves: 1, melee: 0, ranged: 0, heavy: 0 },
+]
+
+const CHAMBER_NAMES: [str; 64] = [
+    "Entrance Hall", "Crystal Fork", "Ossuary Walkways", "Echo Vault", "Krogar's Arena",
+    "Floodgate", "Sluice Junction", "Sludge Crucible", "Vermin Nest", "Rat King's Court",
+    "Pilgrim Gate", "Twin Doctrine", "Bellwater Court", "Hall of Iron Vows", "Sutra Vault", "Hall of the Last Form",
+    "Riftfall Threshold", "Paradox Split", "Zero Gravity", "Void Sanctum", "Echo of Elsewhen", "Heart of the Fracture",
+    "Rootbound Gate", "Forked Grove", "Sapflow Hollow", "Heartroot Shrine", "Seedmemory Vault", "Motherroot Heart",
+    "Stalker's Gate", "Predator's Fork", "Bloodscent Ravine", "Totem of the Hunt", "Trophy Den", "Alpha's Throne",
+    "Tidal Threshold", "Brinefork Gallery", "Flooded Nave", "Pressure Reliquary", "Coral Causeways", "Sunken Choir", "Siren's Basin",
+    "Torchmouth Gate", "Cinder Vein", "Basalt Span", "Ember Gallery", "Lavafall Descent", "Scalevault", "The Dragon Nest",
+    "Crucible Threshold", "Vector Junction", "Inverted Foundry", "Smith's Crucible", "Gravity Walkways", "Keystone Vault", "Anchor Hall", "Stabilization Core",
+    "Glasshouse Gate", "Seedling Beds", "Sap Channels", "Cistern Hall", "Flytrap Gallery", "Mandrake Beds", "Potting Hall", "Bloom Throne",
+]
+
+fn chamber_name(d: u32, room: u32) -> str {
+    CHAMBER_NAMES[(FIRST_CHAMBER[d.to_u64() - 1] + room).to_u64()]
+}
+
+fn chamber_at(d: u32, room: u32) -> Chamber {
+    CHAMBERS[(FIRST_CHAMBER[d.to_u64() - 1] + room).to_u64()]
+}
+
+fn chamber(s: [u32]) -> Chamber { chamber_at(s[DUNGEON], s[ROOM]) }
+
+fn champion_name(d: u32, room: u32) -> str {
+    if d == 10 { return "Thorn Seneschal" }
+    if room == 3 { "Fractured Smith" } else { "Living Keystone" }
+}

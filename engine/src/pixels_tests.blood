@@ -42,6 +42,14 @@ impl rend.pixels.Game for Whole {
         pixels[3] = wall[0]
         1
     }
+    fn draw(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut lists: [rend.Canvas]) -> u32 {
+        if s[4] == 666 || wall[0] != 100 + s[0] || art[0] != 1 { return 0 }
+        if h.len() != 0 && h[0] != 0 && h[8] != s[4] { return 0 }
+        let n = if alpha == 256 { 1u32 } else { 2 }
+        for i in 0..n { lists[0].solid(rend.area(i.to_i32(), 0, 1, 1), 0xffffffff) }
+        if s[4] == 667 { lists[0].sprite(rend.area(0, 0, 1, 1), rend.Rect { x: 0, y: 0, w: 0, h: 0 }, 0xffffffff) }
+        1
+    }
     fn agent(s: [u32], policy: u32) -> u32 { s[0] * 10 + policy }
     fn spectator(s: [u32]) -> u32 { if s[4] == 3 { rend.pixels.AGAIN } else if s[4] == 40 { 256 } else { NEXT } }
     fn profile(s: [u32]) -> u32 { s[2] }
@@ -338,6 +346,31 @@ test "a refused picture stays due" {
     // Without the previous world there is nothing to blend.
     assert rend.pixels.draw<Whole>(t.r, t.h, t.p[..0], [1], mut t.wall, 7, mut t.pixels, mut t.o) == 1
     assert t.pixels[0..3] == [8, 8, 256]
+}
+
+test "a word world draws into one borrowed Canvas, including its practice world" {
+    let t = opened(1)
+    let frames = [rend.Canvas.open()]
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 257, mut frames, mut t.o) == 0
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut frames[..0], mut t.o) == 1
+    assert t.wall[1] == 1 && has(t.o[0], rend.pixels.DIRTY)
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut frames, mut t.o) == 1
+    assert frames[0].drawn() == 2 && !has(t.o[0], rend.pixels.DIRTY)
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p[..0], [1], mut t.wall, 0, mut frames, mut t.o) == 1
+    assert frames[0].drawn() == 1 && t.wall[1] == 1
+    assert has(press(FORK, mut t), rend.pixels.DISPOSABLE)
+    assert has(press(NEXT, mut t), rend.pixels.DIRTY)
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut frames, mut t.o) == 1
+    assert t.r[0] == 0 && t.wall[..2] == [101, 2]
+    press(0, mut t)
+    for bad in [666u32, 667] {
+        t.h[8] = bad
+        assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut frames, mut t.o) == 0
+        assert has(t.o[0], rend.pixels.DIRTY)
+    }
+    t.h[8] = 1
+    assert rend.pixels.list<Whole>(t.r, t.h, t.p, [1], mut t.wall, 0, mut frames, mut t.o) == 1
+    assert frames[0].drawn() == 2
 }
 
 test "the fast path needs no history and cannot turn back" {

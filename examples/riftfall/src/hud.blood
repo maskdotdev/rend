@@ -11,7 +11,7 @@ const HUD_CYAN: u32 = 0x52eced
 const HUD_RUBY: u32 = 0xff4560
 const HUD_ROSE: u32 = 0xff5ca8
 
-fn hud(s: [u32], a: [u32], mut p: [u32]) {
+fn hud<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     let clock = s[TIME] % 64
     let beat = if clock < 32 { clock } else { 64 - clock }
     hud_vitals(s, a, mut p, beat)
@@ -21,14 +21,14 @@ fn hud(s: [u32], a: [u32], mut p: [u32]) {
     hud_skills(s, a, mut p, beat)
 }
 
-priv fn hud_vitals(s: [u32], a: [u32], mut p: [u32], beat: u32) {
+priv fn hud_vitals<P: Brush>(s: [u32], a: [u32], mut p: [P], beat: u32) {
     let hurt = s[HURT] > 0
     let low = s[HP] * 10 <= s[MAX_HP] * 3
     let rim = if hurt || low { HUD_RUBY } else { HUD_GOLD }
     if low { halo(mut p, 42, 42, 48, HUD_RUBY, 30 + beat * 2) }
-    hud_gem(mut p, 42, 42, 39, HUD_INK, 120)
-    hud_gem(mut p, 42, 42, 36, HUD_INK, 255)
-    hud_gem(mut p, 42, 42, 31, HUD_NAVY, 255)
+    menu_diamond(mut p, 42, 42, 39, HUD_INK, 120)
+    menu_diamond(mut p, 42, 42, 36, HUD_INK, 255)
+    menu_diamond(mut p, 42, 42, 31, HUD_NAVY, 255)
     if hurt {
         bright(a, mut p, 44, 42, 42, false, HUD_RUBY, std.num.min(190, s[HURT] * 15))
     } else {
@@ -54,10 +54,14 @@ priv fn hud_vitals(s: [u32], a: [u32], mut p: [u32], beat: u32) {
     label(a, mut p, "FOCUS", 4, 263, 46, HUD_CYAN, -1)
 }
 
-priv fn hud_heading(s: [u32], a: [u32], mut p: [u32]) {
+priv fn hud_heading<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     disc(mut p, 480, 28, 150, 20, HUD_INK, 34)
     disc(mut p, 480, 28, 132, 16, HUD_INK, 40)
     disc(mut p, 480, 28, 112, 12, HUD_INK, 46)
+    if s[DUNGEON] != 0 {
+        let half = measure(a, hud_title(s), 2) / 2 + 20
+        menu_slab(mut p, 480 - half, 9, 2 * half, 31, 10, HUD_INK, 168)
+    }
     label(a, mut p, hud_title(s), 2, 480, 25, HUD_IVORY, 0)
     if s[BREACH] == 1 {
         hud_fang(mut p, 480, 49, 110, 2, s[ALIVE], s[CROWD], HUD_ROSE, 0xa31656)
@@ -69,29 +73,42 @@ priv fn hud_heading(s: [u32], a: [u32], mut p: [u32]) {
         line(mut p, 480, 50, 480 + side * 96, 50, HUD_INK, 150)
         line(mut p, 480, 49, 480 + side * 84, 49, HUD_GOLD, 210)
         line(mut p, 480 + side * 85, 49, 480 + side * 124, 49, HUD_GOLD, 90)
-        hud_gem(mut p, 480 + side * 84, 49, 2, HUD_GOLD, 255)
+        menu_diamond(mut p, 480 + side * 84, 49, 2, HUD_GOLD, 255)
     }
-    for n in 0..5u32 {
-        let x = 428 + n.to_i32() * 26
+    let rooms = dungeon_length(s[DUNGEON])
+    let step: i32 = if rooms > 6 { 20 } else { 26 }
+    for n in 0..rooms {
+        let x = 480 + (2 * n.to_i32() + 1 - rooms.to_i32()) * step / 2
         let here = n == s[ROOM]
         let done = n < s[ROOM]
         if here { halo(mut p, x, 49, 18, HUD_CYAN, 90) }
-        hud_gem(mut p, x, 49, 9, HUD_INK, 235)
-        hud_gem(mut p, x, 49, 4, if here { HUD_CYAN } else if done { HUD_GOLD } else { HUD_NAVY }, 255)
+        menu_diamond(mut p, x, 49, 9, HUD_INK, 235)
+        menu_diamond(mut p, x, 49, 4, if here { HUD_CYAN } else if done { HUD_GOLD } else { HUD_NAVY }, 255)
         hud_facet(mut p, x, 49, 7, if here { HUD_IVORY } else if done { HUD_GOLD } else { HUD_BRASS }, 255)
     }
-    if s[ROOM] == 4 {
+    if s[DUNGEON] != 0 && s[ALIVE] != 0 && (s[CHANT] > 0 || s[GUARD_BREAK] > 0) {
+        let broken = s[GUARD_BREAK] > 0
+        let text = if broken { "Guard broken    +50% damage" }
+            else if chamber(s).goal == CHAMPION { champion_spell(s[DUNGEON], s[ROOM]) }
+            else { SPECIALS[(s[DUNGEON] - 1).to_u64()] }
+        let half = 14 + measure(a, text, 0) / 2
+        let y: i32 = if s[BOSS_MAX] == 0 { 71 } else { 93 }
+        menu_slab(mut p, 480 - half, y - 12, 2 * half, 24, 7, HUD_INK, 211)
+        label(a, mut p, text, 0, 480, y, if broken { MENU_TEAL } else { MENU_IVORY }, 0)
+    }
+    if s[ROOM] == last_room(s) {
         if s[LIMIT] == 0 || s[BOSS_MAX] == 0 { return }
         let lord = foe(0)
         let glow = if s[lord + RED] > 0 { HUD_IVORY } else { HUD_ROSE }
         hud_fang(mut p, 480, 71, 160, 5, s[lord + LIFE], s[BOSS_MAX], glow, 0xa31656)
         for side in [-1i32, 1] {
-            hud_gem(mut p, 480 + side * 171, 71, 8, HUD_INK, 235)
-            hud_gem(mut p, 480 + side * 171, 71, 3, HUD_ROSE, 255)
+            menu_diamond(mut p, 480 + side * 171, 71, 8, HUD_INK, 235)
+            menu_diamond(mut p, 480 + side * 171, 71, 3, HUD_ROSE, 255)
             hud_facet(mut p, 480 + side * 171, 71, 6, HUD_GOLD, 255)
         }
         return
     }
+    if s[DUNGEON] != 0 && waves(s) == 1 { return }
     let total = waves(s)
     let current = if s[WAVE] + 1 > total { total } else { s[WAVE] + 1 }
     // Keep the count readable in front of the Conservatory waterfall.
@@ -103,6 +120,10 @@ priv fn hud_heading(s: [u32], a: [u32], mut p: [u32]) {
 }
 
 fn hud_title(s: [u32]) -> str {
+    if s[DUNGEON] != 0 {
+        if s[ROOM] == last_room(s) { return GUARDIANS[(s[DUNGEON] - 1).to_u64()] }
+        return chamber_name(s[DUNGEON], s[ROOM])
+    }
     if s[BREACH] == 1 { return "The Breach" }
     if s[ARENA] == 2 { return "Lost Conservatory" }
     if s[ARENA] == 3 { return "Sunken Foundry" }
@@ -111,7 +132,7 @@ fn hud_title(s: [u32]) -> str {
     "Riftfall Threshold"
 }
 
-priv fn hud_purse(s: [u32], a: [u32], mut p: [u32]) {
+priv fn hud_purse<P: Brush>(s: [u32], a: [u32], mut p: [P]) {
     disc(mut p, 862, 36, 42, 14, HUD_INK, 60)
     halo(mut p, 836, 35, 24, HUD_CYAN, 70)
     stamp(a, mut p, 55, 836, 35, false, 255)
@@ -135,7 +156,7 @@ priv fn hud_purse(s: [u32], a: [u32], mut p: [u32]) {
     }
 }
 
-priv fn hud_skills(s: [u32], a: [u32], mut p: [u32], beat: u32) {
+priv fn hud_skills<P: Brush>(s: [u32], a: [u32], mut p: [P], beat: u32) {
     for side in [-1i32, 1] {
         let x = 480 + side * 97
         line(mut p, x, 485, x + side * 62, 485, HUD_INK, 150)
@@ -144,7 +165,7 @@ priv fn hud_skills(s: [u32], a: [u32], mut p: [u32], beat: u32) {
         line(mut p, x + side * 6, 478, x + side * 12, 484, HUD_BRASS, 230)
         line(mut p, x + side * 6, 490, x + side * 12, 484, HUD_BRASS, 230)
         hud_stud(mut p, x, 484, 4, HUD_GOLD)
-        hud_gem(mut p, x + side * 48, 484, 2, HUD_GOLD, 255)
+        menu_diamond(mut p, x + side * 48, 484, 2, HUD_GOLD, 255)
     }
     let focus = if s[FOCUS] > 100 { 100 } else { s[FOCUS] }
     hud_skill(a, mut p, 48, 423, "Z", hud_charge(s[SLASH_CD], blade_wait(s)), s[SWORD] > 0, HUD_GOLD, 34)
@@ -159,12 +180,12 @@ priv fn hud_charge(left: u32, wait: u32) -> u32 {
     99 - left * 99 / wait
 }
 
-priv fn hud_skill(a: [u32], mut p: [u32], id: u32, x: i32, key: str, charge: u32, active: bool, rgb: u32, glow: u32) {
+priv fn hud_skill<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, key: str, charge: u32, active: bool, rgb: u32, glow: u32) {
     let ready = charge >= 100
     if ready { halo(mut p, x, 484, 40, rgb, glow) }
-    hud_gem(mut p, x, 484, 29, HUD_INK, 130)
-    hud_gem(mut p, x, 484, 27, HUD_INK, 240)
-    hud_gem(mut p, x, 484, 22, HUD_NAVY, if ready { 255 } else { 120 })
+    menu_diamond(mut p, x, 484, 29, HUD_INK, 130)
+    menu_diamond(mut p, x, 484, 27, HUD_INK, 240)
+    menu_diamond(mut p, x, 484, 22, HUD_NAVY, if ready { 255 } else { 120 })
     if active {
         bright(a, mut p, id, x, 484, false, HUD_IVORY, 130)
     } else {
@@ -193,7 +214,7 @@ priv fn hud_skill(a: [u32], mut p: [u32], id: u32, x: i32, key: str, charge: u32
 }
 
 // Slanted bar. x is the left edge of the first row, lean its shift per row.
-priv fn hud_bar(mut p: [u32], x: i32, y: i32, w: i32, rows: i32, lean: i32, value: u32, limit: u32, high: u32, deep: u32, rim: u32) {
+priv fn hud_bar<P: Brush>(mut p: [P], x: i32, y: i32, w: i32, rows: i32, lean: i32, value: u32, limit: u32, high: u32, deep: u32, rim: u32) {
     let span = hud_span(w - 2, value, limit)
     let count = (rows + 4).to_u32()
     for n in 0..count {
@@ -214,7 +235,7 @@ priv fn hud_bar(mut p: [u32], x: i32, y: i32, w: i32, rows: i32, lean: i32, valu
 }
 
 // Bar pointed at both ends, centered on x and y.
-priv fn hud_fang(mut p: [u32], x: i32, y: i32, half: i32, r: i32, value: u32, limit: u32, high: u32, deep: u32) {
+priv fn hud_fang<P: Brush>(mut p: [P], x: i32, y: i32, half: i32, r: i32, value: u32, limit: u32, high: u32, deep: u32) {
     let span = hud_span(half * 2 + 1, value, limit)
     let count = (r * 2 + 1).to_u32()
     for n in 0..count {
@@ -243,21 +264,12 @@ priv fn hud_span(w: i32, value: u32, limit: u32) -> i32 {
     std.num.clamp(w * value.to_i32() / limit.to_i32(), 1, w)
 }
 
-priv fn hud_stud(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32) {
-    hud_gem(mut p, x, y, r + 1, HUD_INK, 255)
-    hud_gem(mut p, x, y, r - 1, rgb, 255)
+priv fn hud_stud<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32) {
+    menu_diamond(mut p, x, y, r + 1, HUD_INK, 255)
+    menu_diamond(mut p, x, y, r - 1, rgb, 255)
 }
 
-priv fn hud_gem(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
-    let count = (r * 2 + 1).to_u32()
-    for n in 0..count {
-        let row = n.to_i32() - r
-        let half = if row < 0 { r + row } else { r - row }
-        rect(mut p, x - half, y + row, half * 2 + 1, 1, rgb, alpha)
-    }
-}
-
-priv fn hud_facet(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
+priv fn hud_facet<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, alpha: u32) {
     for side in [-1i32, 1] {
         line(mut p, x, y - r, x + side * r, y, rgb, alpha)
         line(mut p, x, y + r, x + side * r, y, rgb, alpha)

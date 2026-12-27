@@ -1,0 +1,290 @@
+namespace riftfall
+
+// Wall cache keys 1..5 are the quick run, 6..85 a dungeon and chamber,
+// 86..95 a map preview. They are independent of the ground attack in ARENA.
+const STAGE_PLATES: [u32; 10] = [6, 7, 8, 5, 2, 9, 4, 10, 3, 11]
+
+fn stage_plate(key: u32) -> u32 {
+    if key < 6 { return key }
+    let at = if key >= 86 { key - 86 } else { (key - 6) / 8 }
+    STAGE_PLATES[at.to_u64()]
+}
+
+@inline(always)
+priv fn midway(a: u32, b: u32) -> u32 {
+    (a & b) + (((a ^ b) & 0xfefefefe) >> 1)
+}
+
+// A compact plate expands into the beginning of the wall buffer. Read it
+// backwards, keeping the right neighbor before overwriting any source texel.
+// The additional space belongs to the existing wall cache, never to a frame.
+fn open_hall(scene: u32, a: [u32], mut bg: [u32]) -> bool {
+    if scene < 1 || scene > 11 || !ART.fits(a) || a[3] != 1 || bg.len() != FRAME { return false }
+    let index = a.len() - 12
+    let pos = index + scene.to_u64() - 1
+    let first = a[pos].to_u64()
+    let end = a[pos + 1].to_u64()
+    if a[index + 11].to_u64() != index || first < 64 || first >= end || end > index { return false }
+    if !rend.unpack_plate(a[first..end], 480, 270, mut bg[0..129600]) { return false }
+    if ART.bgra { rend.swap_rb(mut bg[0..129600]) }
+    unfold(mut bg)
+    true
+}
+
+priv fn unfold(mut bg: [u32]) {
+    for i in 0..540u64 {
+        let y = 539 - i
+        let source = (y / 2) * 480
+        let below = std.num.min(source + 480, 269 * 480)
+        let next = bg[source + 479]
+        for j in 0..480u64 {
+            let x = 479 - j
+            let k = y * 960 + x * 2
+            let color = bg[source + x]
+            if y % 2 != 0 { color = midway(color, bg[below + x]) }
+            if j == 0 { next = color }
+            bg[k + 1] = midway(color, next)
+            bg[k] = color
+            next = color
+        }
+    }
+}
+
+// Weather, brass inlays and carpets distinguish chambers of the same hall.
+// Cached once on entry for pixels. The GPU reuses tintable masks for the static strips.
+fn room_light<P: Brush>(key: u32, a: [u32], mut p: [P]) {
+    let dungeon = (key - 6) / 8 + 1
+    let r = (key - 6) % 8
+    if r >= dungeon_length(dungeon) { return }
+    let plan = chamber_at(dungeon, r)
+    let hue = STAGE_COLOR[(dungeon - 1).to_u64()]
+    let gold: u32 = 0xe5b872
+    let wash = [0x10204du32, 0x035371, 0x441225, 0x531a0b, 0x271650, 0x2d164b, 0x300718]
+    let strength = [12u32, 48, 30, 36, 44, 33, 39]
+    let c = wash[plan.goal.to_u64()]
+    rect(mut p, 0, 0, 960, 540, c, strength[plan.goal.to_u64()])
+    if plan.goal == GUARDIAN || plan.goal == HUNT || plan.goal == DUEL {
+        inlay(a, mut p, plan.goal, dungeon, hue)
+    }
+    let light = if plan.goal == WELLSPRING { 0x44dfef } else if plan.goal == STAND { 0xffb045 } else { hue }
+    furnish(a, mut p, dungeon, r, plan.goal, light)
+    let x = if plan.goal == GUARDIAN { 480i32 } else { 240 + (r % 3).to_i32() * 240 }
+    if plan.goal == DUEL || plan.goal == CHAMPION {
+        for side in [-1i32, 1] {
+            let cx = 480 + side * 227
+            hoop(mut p, cx, 302, 124, 73, 0x000008, 72)
+            hoop(mut p, cx, 301, 124, 73, hue, 40)
+            hoop(mut p, cx, 301, 114, 67, hue, 34)
+            for i in 0..8i32 {
+                let (dx, dy) = orbit(i * 32, 119)
+                menu_lozenge(mut p, cx + dx, 301 + dy * 59 / 100, 5, hue, 80)
+            }
+        }
+    } else if plan.goal == STAND || plan.goal == GUARDIAN {
+        for ring in [166i32, 176, 207] {
+            hoop(mut p, 480, 306, ring, ring * 3 / 5, 0x06030b, 105)
+            hoop(mut p, 480, 305, ring, ring * 3 / 5, gold, 60)
+        }
+        for i in 0..32i32 {
+            let (dx, dy) = orbit(i * 8, 192)
+            menu_lozenge(mut p, 480 + dx, 305 + dy * 3 / 5, if i % 4 == 0 { 10 } else { 4 }, hue, 72)
+        }
+    }
+    // Keep the center darker than the knight. Skylight pools on alternating sides.
+    for i in 0..6i32 {
+        disc(mut p, x, 304, 290 - i * 35, 177 - i * 21, light, 4)
+    }
+    if plan.goal == WELLSPRING || plan.goal == STAND {
+        let at: i32 = if r % 2 == 0 { 742 } else { 218 }
+        P.shaft(a, mut p, at, if at < 480 { 1 } else { -1 }, light)
+    }
+    P.edges(a, mut p)
+}
+
+fn pixel_edges(mut p: [u32]) {
+    for i in 0..64i32 {
+        let edge = (64 - i).to_u32()
+        rect(mut p, i, 0, 1, 540, 0x040610, edge * 2)
+        rect(mut p, 959 - i, 0, 1, 540, 0x040610, edge * 2)
+        rect(mut p, 0, 539 - i, 960, 1, 0x040610, edge * 2)
+    }
+}
+
+// Draw every strip of static light and inlay through one span routine.
+@inline(never)
+priv fn strip(mut p: [u32], left: i32, y: i32, width: i32, rgb: u32, alpha: u32) {
+    rect(mut p, left, y, width, 1, rgb, alpha)
+}
+
+// A procession leads to the throne. The hunting grounds use the two side
+// paths seen in the ossuary. The twins face each other across a brass seam.
+priv fn inlay<P: Brush>(a: [u32], mut p: [P], goal: u32, d: u32, tone: u32) {
+    let royal = goal == GUARDIAN
+    let twins = goal == DUEL
+    let runners = [0x68152au32, 0x144238, 0x752623, 0x321764, 0x294b14, 0x5f2719, 0x0a3764, 0x6b1b08, 0x361854, 0x6d1647]
+    let fill = if royal { runners[(d - 1).to_u64()] } else if twins { 0x07071a } else { 0x02070d }
+    let gold: u32 = 0xd2a557
+    P.runner(a, mut p, goal, fill, if royal { gold } else { tone })
+    for side in [-1i32, 1] {
+        for at in 0..8i32 {
+            let row = 32 + at * 39
+            let x = if royal { 480 + side * (63 + row / 5) }
+                else if twins { 480 } else { 480 + side * (225 + row * 4 / 9) }
+            if twins && side == 1 { continue }
+            menu_lozenge(mut p, x, 140 + row, 5, gold, 126)
+            menu_diamond(mut p, x, 140 + row, 2, tone, 112)
+        }
+    }
+}
+
+fn pixel_runner(mut p: [u32], goal: u32, fill: u32, tone: u32) {
+    let royal = goal == GUARDIAN
+    let twins = goal == DUEL
+    let gold: u32 = 0xd2a557
+    for row in 0..352i32 {
+        let y = 140 + row
+        let width = if royal { 67 + row / 5 } else if twins { 9 + row / 40 } else { 36 + row / 9 }
+        let alpha = std.num.min(107, std.num.min(row * 5, 351 - row)).to_u32()
+        for side in [-1i32, 1] {
+            let x = if royal || twins { 480 } else { 480 + side * (204 + row / 3) }
+            let edge = x + width * side
+            let start = if side == 1 { x } else { x - width }
+            strip(mut p, start, y, width, fill, alpha)
+            strip(mut p, edge - 2, y, 4, 0x090612, alpha)
+            strip(mut p, edge, y, 1, gold, alpha)
+            strip(mut p, edge - 7 * side, y, 1, tone, alpha / 2)
+        }
+    }
+}
+
+fn pixel_shaft(mut p: [u32], x: i32, slope: i32, rgb: u32) {
+    for y in 0..369i32 {
+        let start = x + (y - 100) * slope / 2
+        let w = 28 + y / 3
+        let power = (369 - y).to_u32() / 7
+        strip(mut p, start - w, y, 2 * w, rgb, power / 3)
+        strip(mut p, start - w / 2, y, w, rgb, power / 2)
+        strip(mut p, start + 7, y, w / 4, rgb, power / 3)
+        strip(mut p, start - w * 4 / 5, y, 4, rgb, power / 2)
+    }
+}
+
+// Landmark silhouettes sit beyond the walkable rectangle. A long shadow and
+// light pool belong to the cached scene and cannot obscure an attack.
+priv fn landmark<P: Brush>(a: [u32], mut p: [P], id: u32, x: i32, y: i32, flip: bool, large: bool) {
+    let tile = ART.sprite(a, id)
+    if tile.w > 44 || tile.h > 50 { return }
+    disc(mut p, x, y, if large { 39 } else { 23 }, if large { 10 } else { 5 }, 0x03040a, 118)
+    if !large {
+        stamp(a, mut p, id, x, y - tile.h.to_i32() / 2, flip, 233)
+        return
+    }
+    large_landmark(a, mut p, id, x, y, flip)
+}
+
+// Double only these static sprites in the cached wall.
+fn pixel_large_landmark(a: [u32], mut p: [u32], id: u32, x: i32, y: i32, flip: bool) {
+    let tile = ART.sprite(a, id)
+    let width = tile.w.to_u64() * 2
+    let left = x - tile.w.to_i32()
+    let top = y - tile.h.to_i32() * 2
+    if left < 0 || top < 0 || x + tile.w.to_i32() > 960 || y >= 540 { return }
+    let row: [u32; 88] = [0; 88]
+    for j in 0..tile.h {
+        let frame = tile.row(a, j)
+        for column in 0..tile.w {
+            let ink = frame.get(a, column)
+            row[2 * column.to_u64()] = ink
+            row[2 * column.to_u64() + 1] = ink
+        }
+        let k = (top.to_u64() + 2 * j.to_u64()) * 960 + left.to_u64()
+        let _ = rend.blit_span(row[0..width], mut p[k..k + width], 215, flip)
+        let _ = rend.blit_span(row[0..width], mut p[k + 960..k + 960 + width], 215, flip)
+    }
+}
+
+priv fn furnish<P: Brush>(a: [u32], mut p: [P], d: u32, r: u32, goal: u32, hue: u32) {
+    let relic = 87 + d
+    let light: u32 = if d == WORKS || d == FRACTURE || d == ALTAR || d == CRUCIBLE { 99 } else { 98 }
+    let gate: i32 = if goal == GUARDIAN { 153 } else { 206 + (r % 3).to_i32() * 83 }
+    for side in [-1i32, 1] {
+        let flip = side == 1
+        let edge = 480 + side * 436
+        let post = 480 + side * gate
+        if goal == GUARDIAN || goal == CHAMPION {
+            landmark(a, mut p, relic, edge, 306, flip, true)
+            halo(mut p, post, 111, 66, hue, 58)
+            landmark(a, mut p, light, post, 144, flip, false)
+            landmark(a, mut p, light, edge, 420, flip, true)
+        } else if goal == STAND {
+            landmark(a, mut p, relic, post, 151, flip, true)
+            landmark(a, mut p, light, edge, 205, flip, false)
+            landmark(a, mut p, light, edge, 370, flip, false)
+        } else if goal == DUEL || goal == HUNT {
+            landmark(a, mut p, relic, edge, 215, flip, true)
+            landmark(a, mut p, relic, edge, 390, flip, true)
+            landmark(a, mut p, light, post, 148, flip, false)
+        } else if goal == WELLSPRING {
+            halo(mut p, edge, 222, 104, hue, 80)
+            landmark(a, mut p, 99, edge, 279, flip, true)
+            landmark(a, mut p, relic, post, 145, flip, false)
+            for layer in 0..3i32 {
+                hoop(mut p, edge, 284, 75 + layer * 14, 28 + layer * 6, hue, (97 - layer * 24).to_u32())
+            }
+        } else {
+            landmark(a, mut p, relic, edge, 257 + 27 * (r % 3).to_i32(), flip, true)
+        }
+        if r > 0 {
+            P.ray(a, mut p, post, side, hue)
+        }
+    }
+}
+
+fn pixel_ray(mut p: [u32], post: i32, side: i32, hue: u32) {
+    let left = post - 68
+    for y in 0..190i32 {
+        let w = 94 + y / 4
+        let at = left + side * (128 - y) / 3
+        strip(mut p, at, y + 53, w, hue, (189 - y).to_u32() / 12)
+        strip(mut p, at + 9, y + 53, w / 4, hue, (189 - y).to_u32() / 15)
+    }
+}
+
+fn dungeon_air<P: Brush>(mut p: [P], scene: u32, t: u32, air: u32) {
+    let snow = scene == 8
+    let pollen = scene == 11
+    let tone = [0xffd48au32, 0x71f0be, 0xd4e6ff, 0xffbf75, 0xff8b3c, 0xffc5e2]
+    let color = tone[(scene - 6).to_u64()]
+    let dx: i32 = if snow { 98 } else if pollen { -88 } else { 34 }
+    let dy: i32 = if snow || pollen { 178 } else { -115 }
+    let origin: i32 = if dy > 0 { 14 } else { 132 }
+    air_drift(mut p, t, if snow { 44 } else { 24 }, 740, 49, origin, 866, 327, dx, dy, color, air)
+    if pollen { air_leaves(mut p, t, air / 2) }
+    if scene == 10 {
+        air_drift(mut p, t, 28, 780, 126, 98, 710, 68, 54, -127, 0xffc05c, 190)
+    }
+}
+
+// The well is the only turquoise floor mark. Its white fill tracks actual
+// progress. Telegraphs and bodies always paint over it.
+fn dungeon_floor<P: Brush>(s: [u32], mut p: [P]) {
+    if s[SIGIL_X] > 0 {
+        let x = s[SIGIL_X].to_i32()
+        let y = floor_y(s[SIGIL_Y])
+        let fill = (s[SIGIL_HOLD] * SIGIL_RADIUS / SIGIL_TICKS).to_i32()
+        let r = SIGIL_RADIUS.to_i32()
+        disc(mut p, x, y, r, r * 5 / 8, 0x087583, 113)
+        disc(mut p, x, y, fill, fill * 5 / 8, 0x75ffed, 106)
+        hoop(mut p, x, y, r, r * 5 / 8, MENU_TEAL, 230)
+        hoop(mut p, x, y, r - 5, (r - 5) * 5 / 8, 0xc0fff7, 148)
+        for i in 0..6i32 {
+            let (dx, dy) = orbit((s[ROUND] % 512).to_i32() / 2 + i * 256 / 6, r - 2)
+            menu_diamond(mut p, x + dx, y + dy * 5 / 8, 4, 0xd4ffff, 235)
+        }
+        rect(mut p, x - 12, y - 3, 25, 7, 0xc8fff2, 220)
+        rect(mut p, x - 3, y - 12, 7, 25, 0xc8fff2, 220)
+    } else if s[SIGIL_FLASH] > 0 {
+        let r = (32 - s[SIGIL_FLASH]).to_i32() * 8 + 62
+        hoop(mut p, s[HX].to_i32(), floor_y(s[HY]), r, r * 5 / 8, MENU_TEAL, s[SIGIL_FLASH] * 7)
+    }
+}

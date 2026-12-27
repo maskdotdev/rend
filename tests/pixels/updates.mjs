@@ -492,6 +492,31 @@ for (const engine of ['chromium', 'webkit']) for (const project of [PROBE, DRIFT
   })
 }
 
+for (const engine of ['chromium', 'webkit']) test(`${engine}: a static WebGL picture can outlive its drawing buffer`, { skip: missing }, async t => {
+  const browser = await openBrowser(engine)
+  t.after(() => browser.close())
+  const path = join(lab(t).dir, 'Probe.html')
+  const launch = () => trial(browser, { patience: 2000 })({ path, contract: contractOf(PROBE), save: null })
+  const image = (split, overlay = '') => writeFileSync(path, `<!doctype html><body style="margin:0"><main id="app">
+    <canvas id="game" width="64" height="36" style="display:block"></canvas>${overlay}</main>
+    <script>
+      const gl = document.querySelector('canvas').getContext('webgl2', { alpha: false })
+      gl.clearColor(1,0,0,1)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.enable(gl.SCISSOR_TEST)
+      gl.scissor(32,0,32,36)
+      if (${split}) gl.clearColor(0,1,0,1)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+    </script>`)
+  image(true)
+  const pixels = Uint32Array.from({ length: 64 * 36 }, (_, i) => i % 64 < 32 ? 0xff0000ff : 0xff00ff00)
+  assert.equal((await launch()).presented, hash(new Uint8Array(pixels.buffer)))
+  image(false)
+  await assert.rejects(launch(), /drew nothing|stopped drawing/)
+  image(false, '<output style="position:absolute;inset:0">Error</output>')
+  await assert.rejects(launch(), /drew nothing|stopped drawing/)
+})
+
 test('an open game follows its feed and keeps progress made during a trial', { skip: missing }, async t => {
   const at = lab(t)
   await at.create()

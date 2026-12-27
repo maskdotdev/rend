@@ -24,6 +24,12 @@ const names = ["engine/shaders/quads.frag", "water.frag"]
 const quads = own => metalShaders({ ...QUADS, vertex: shaderParts(read("engine/shaders/quads.vert"), ["engine/shaders/quads.vert"]),
   fragment: shaderParts(own ? `#define REND_MATERIAL 1\n#line 4\n${read(names[0])}\n#line 4\n${own}` : read(names[0]), names) })
 
+test("the WebGL subpixel correction leaves Metal's rasterizer in charge of coverage", () => {
+  assert.match(read("engine/shaders/quads.vert"), /#ifdef REND_SUBPIXEL_4/)
+  assert.match(read("engine/shaders/quads.frag"), /#ifdef REND_SUBPIXEL_4/)
+  for (const material of [undefined, water]) assert.doesNotMatch(quads(material), /vMargin|REND_SUBPIXEL_4/)
+})
+
 function compile(metal) {
   const file = join(dir, "shader.metal")
   writeFileSync(file, metal)

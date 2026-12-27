@@ -8,7 +8,7 @@ namespace riftfall
 
 // Metadata, inside the reserved words h[32768..32784].
 const LIGHT_GENERATION: u64 = 32776
-const LIGHT_ORIGINAL: u64 = 32775 // RFR1 rules for this whole recording
+const LIGHT_VERSION: u64 = 32775 // same rules for live play, replay and practice
 const LIGHT_MODE: u64 = 32768 // 0 normal, else LIGHT_REPLAY, LIGHT_WAIT or LIGHT_PLAY
 const LIGHT_CAUSE: u64 = 32769 // what ended the last genuine run, 0 unknown
 const LIGHT_POS: u64 = 32770 // recorded ticks replayed in this fork
@@ -58,9 +58,9 @@ priv const RETURN_BOTTOM: u32 = 364
 
 // Forget metadata only. The first combat tick always overwrites its page.
 fn open_history(version: u32, mut h: [u32]) -> u32 {
-    if h.len() != LOG_WORDS || (version != 1 && version != 2) { return 0 }
+    if h.len() != LOG_WORDS || (version == 0 || version > RULES) { return 0 }
     for i in LIGHT_MODE..RECALL_COUNT { h[i] = 0 }
-    h[LIGHT_ORIGINAL] = if version == 1 { 1 } else { 0 }
+    h[LIGHT_VERSION] = version
     forget(mut h)
     1
 }
@@ -118,7 +118,7 @@ fn live(keys: u32, px: u32, py: u32, allow: u32, mut s: [u32], mut h: [u32]) -> 
 priv fn advance_run(keys: u32, px: u32, py: u32, mut s: [u32], mut h: [u32]) -> u32 {
     let before = s[MODE]
     if before == PLAY { remember(s, keys, px, py, mut h) }
-    let result = step_input(keys, px, py, h[LIGHT_ORIGINAL] == 1, mut s)
+    let result = step_input(keys, px, py, h[LIGHT_VERSION], mut s)
     if before == PLAY { remembered(s[MODE] == PAUSE, mut h) }
     if result == 0 { return LIVE_REJECTED }
 
@@ -240,8 +240,7 @@ priv fn watch_fork(s: [u32], mut h: [u32]) -> bool {
 }
 
 priv fn practice_tick(keys: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> bool {
-    let original = h[LIGHT_ORIGINAL] == 1
-    let result = step_input(keys, px, py, original, mut h[WORDS..WORDS * 2])
+    let result = step_input(keys, px, py, h[LIGHT_VERSION], mut h[WORDS..WORDS * 2])
     restore_profile(s, mut h)
     result > 0
 }
@@ -250,6 +249,8 @@ priv fn practice_tick(keys: u32, px: u32, py: u32, s: [u32], mut h: [u32]) -> bo
 priv fn restore_profile(s: [u32], mut h: [u32]) {
     h[WORDS + BANK] = s[BANK]
     h[WORDS + WON] = s[WON]
+    h[WORDS + SEALS] = s[SEALS]
+    h[WORDS + NEW_SEAL] = 0
 }
 
 // ---- Keys ----

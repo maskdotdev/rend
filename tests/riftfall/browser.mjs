@@ -28,7 +28,7 @@ async function ready(page, file) {
 }
 
 // Only the browser clock is controlled here. Every frame still passes through
-// input collection, the Wasm adapter, the real game and putImageData.
+// input collection, the Wasm adapter, the real game and its presenter.
 async function stepper(context, errors) {
   const page = await context.newPage()
   page.on("pageerror", e => errors.push(e.message))
@@ -233,7 +233,7 @@ export async function turnTheEcho(context, dir, errors, playable) {
   return { hp: turned[18], kills, seed: end[1] }
 }
 
-async function replayFile(context, file, tape, dir, errors) {
+async function replayFile(context, file, tape, dir, errors, finish = "finish.png") {
   const page = await stepper(context, errors)
   await ready(page, test(file))
   const loaded = openTape(tape)
@@ -243,7 +243,7 @@ async function replayFile(context, file, tape, dir, errors) {
   const state = await page.evaluate(() => Array.from(window.rendTest.snapshot()))
   assert.equal(worldHash(new Uint32Array(state)), loaded.finalHash)
   assert.equal(await page.locator("output").textContent(), "")
-  await page.screenshot({ path: join(dir, "finish.png") })
+  await page.screenshot({ path: join(dir, finish) })
   await ready(page, test(file))
   await page.evaluate(() => window.advance(52))
   await page.keyboard.press("Enter")
@@ -293,8 +293,28 @@ async function persistence(context, file, dir, errors) {
   await page.evaluate(() => window.advance(1))
   await press("KeyM")
   assert.equal(await profile(), expected, "a seeded game wrote to the persistent profile")
+  // The final pair needs bit 31. Exercise the real, unseeded storage path,
+  // then prove that the player's downloadable input stream read it back.
+  const complete = ((242 << 24) | (1 << 22) | expected) >>> 0
+  await page.evaluate(([k, value]) => localStorage.setItem(k, String(value)), [key, complete])
+  await launch()
+  await press("KeyC")
+  await press("ArrowUp")
+  await press("KeyC")
+  await press("KeyM")
+  assert.equal(await profile(), (complete | (1 << 23)) >>> 0, "muting kept every seal")
+  const shadow = page.waitForEvent("download", { timeout: 10000 })
+  await press("KeyV")
+  const rematch = join(dir, "conservatory.rfr")
+  await (await shadow).saveAs(rematch)
+  const played = openTape(readFileSync(rematch))
+  assert.equal(played.profile, complete)
+  const result = play(await machine(), { replay: played })
+  assert.deepEqual([result.mode, result.challenge, result.bank], ["play", "bloom-conservatory-eclipse", 60])
+  await page.screenshot({ path: join(dir, "eclipse-start.png") })
+  await page.evaluate(([k, value]) => localStorage.setItem(k, String(value)), [key, expected])
   await page.close()
-  return { saved: expected, loaded: replay.profile }
+  return { saved: expected, loaded: replay.profile, complete, rematch: result.hash }
 }
 
 // A real touchscreen tap, followed by simulated two-contact drags and a synthetic
@@ -304,6 +324,29 @@ async function devices(context, file, errors) {
   await ready(page, test(file))
   const advance = ticks => page.evaluate(n => window.advance(n), ticks)
   await advance(1)
+  await page.touchscreen.tap(668, 451)
+  assert.equal((await advance(2))[0], 8)
+  const route = () => page.evaluate(() => {
+    const s = window.rendTest.snapshot()
+    return [s[0], s[10], s[292]]
+  })
+  await page.touchscreen.tap(158, 285)
+  await advance(2)
+  await page.touchscreen.tap(652, 456)
+  await advance(2)
+  assert.deepEqual(await route(), [8, 5, 0], "locked partner stays on the map")
+  await page.touchscreen.tap(142, 140)
+  await advance(2)
+  await page.touchscreen.tap(652, 456)
+  await advance(2)
+  const onTouch = await route()
+  assert.deepEqual(onTouch, [1, 0, 2], "tapped into the Works")
+  await page.touchscreen.tap(929, 35)
+  assert.equal((await advance(2))[0], 3)
+  await page.touchscreen.tap(460, 389)
+  assert.equal((await advance(2))[0], 8)
+  await page.touchscreen.tap(180, 484)
+  assert.equal((await advance(2))[0], 0)
   await page.touchscreen.tap(160, 295)
   assert.equal((await advance(2))[0], 1)
   const touch = (type, id, x, y) => page.evaluate(([type, id, x, y]) =>
@@ -334,8 +377,18 @@ async function devices(context, file, errors) {
   })
   await advance(1)
   const button = index => page.evaluate(i => { window.pad.buttons[i].pressed = true }, index)
+  await button(3)
+  assert.equal((await advance(2))[0], 8, "controller Y opens the dungeon map")
+  await page.evaluate(() => { window.pad.buttons[3].pressed = false })
+  await advance(2)
+  await button(13)
+  await advance(2)
+  await page.evaluate(() => { window.pad.buttons[13].pressed = false })
+  await advance(2)
   await button(0)
   assert.equal((await advance(2))[0], 1)
+  const onPad = await route()
+  assert.deepEqual(onPad, onTouch, "the controller enters the same dungeon")
   await page.evaluate(() => { window.pad.axes[0] = -1; window.pad.buttons[0].pressed = false })
   await advance(4)
   await button(1)
@@ -345,7 +398,7 @@ async function devices(context, file, errors) {
   await button(9)
   assert.equal((await advance(2))[0], 3)
   await page.close()
-  return { touch: moving, simulatedController: pad }
+  return { touch: moving, simulatedController: pad, touchDungeon: onTouch[2], controllerDungeon: onPad[2] }
 }
 
 // Watch one draft and a whole result, then take over at the next page's first draft.
@@ -488,6 +541,8 @@ async function showcase(context, file, dir, errors) {
 export async function browsers(dir, tape, { full = false, names = ["chromium", "webkit"] } = {}) {
   const playwright = require(require.resolve("playwright", { paths: [join(root, ".rend/qa"), root] }))
   const file = await web(), playable = await web({ tape })
+  const conservatory = full && readFileSync(join(dir, "agent/conservatory.rfr"))
+  const stage = full && await web({ tape: conservatory })
   const result = {}
   for (const name of names) {
     const browser = await playwright[name].launch({ headless: true })
@@ -503,13 +558,14 @@ export async function browsers(dir, tape, { full = false, names = ["chromium", "
       const profile = await persistence(context, file, folder, errors)
       const input = await devices(context, file, errors)
       const replay = await replayFile(context, playable, tape, folder, errors)
+      const garden = full && await replayFile(context, stage, conservatory, folder, errors, "bloom-win.png")
       const practice = await lastLight(context, file, folder, errors)
       const echo = await turnTheEcho(context, folder, errors)
       const watched = await spectator(context, file, errors)
       const realtime = await cadence(context, file, errors)
       const demo = full && await showcase(context, await web({ demo: true }), folder, errors)
       assert.deepEqual(errors, [])
-      result[name] = { version: browser.version(), manual, profile, input, replay, practice, echo, watched, realtime, demo }
+      result[name] = { version: browser.version(), manual, profile, input, replay, garden, practice, echo, watched, realtime, demo }
       writeFileSync(join(folder, "evidence.json"), JSON.stringify(result[name], null, 2) + "\n")
       console.log(name, JSON.stringify(result[name]))
     } finally { await browser.close() }

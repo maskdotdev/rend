@@ -178,7 +178,13 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
       .replace("CLIPS: u64 = 255", "CLIPS: u64 = " + slots)
     const parts = canvas.split("1_279")
     if (parts.length !== 3) throw Error(`${list} must name its room for quads twice as 1_279`)
-    files.set(list, parts.join(String((presentation?.quads ?? 1024) + slots)))
+    let source = parts.join(String((presentation?.quads ?? 1024) + slots))
+    if (presentation?.sharp) {
+      const flag = "const SHARP_ATLAS: bool = false"
+      if (!source.includes(flag)) throw Error(`${list} needs its sharp atlas switch`)
+      source = source.replace(flag, "const SHARP_ATLAS: bool = true")
+    }
+    files.set(list, source)
   }
   const page = "engine/src/reader.blood"
   if (reader && files.has(page)) {
@@ -198,7 +204,7 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
 }
 
 // The folders with the shaders and pictures of a presenter, which no package names.
-function presenting({ presentation, pictures }) {
+export function presentationFolders({ presentation, pictures }) {
   if (!presentation) return []
   const { atlas, background, vertex, fragment = [] } = presentation
   return ["engine/shaders", ...pictures ? pictures.files.map(file => dirname(file)) : [], ...(atlas?.from ? [join("examples", atlas.from)] : []),
@@ -222,7 +228,7 @@ export function watchSources(changed, find = sources) {
   return {
     close,
     follow(project) {
-      const homes = [...new Set([...find(project).packages.map(({ home }) => home), ...presenting(project)])].map(home => resolve(root, home))
+      const homes = [...new Set([...find(project).packages.map(({ home }) => home), ...presentationFolders(project)])].map(home => resolve(root, home))
       const folders = recursive ? homes : homes.flatMap(below)
       const next = [...new Set(folders)].map(folder => watch(folder, { recursive }, changed))
       close() // only now, so no save falls between the two

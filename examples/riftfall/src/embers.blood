@@ -92,7 +92,7 @@ priv fn ignite4(under: simd<i32, 4>, rgb: u32, keep: simd<i32, 4>, power: simd<i
 // Light follows fixed veins in the stone. The actual ground radius sets
 // the falloff, but there is no outline, flat fill or hard cutoff at it.
 @overflow(wrap)
-fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
+fn pixel_brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent: bool) {
     if radius < 2 || radius > 192 || age >= 512 { return }
     let color = display_rgb(rgb)
     let t = std.num.clamp(age, 0, 256)
@@ -205,7 +205,12 @@ fn brand(mut p: [u32], cx: i32, cy: i32, radius: i32, rgb: u32, age: i32, urgent
 // A tapered thread of light. Most of its apparent width is reflection.
 // It can run on the stone, along a claw, or through the air.
 @overflow(wrap)
-fn filament(mut p: [u32], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
+fn filament<P: Brush>(mut p: [P], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
+    P.filament(mut p, x, y, xx, yy, rgb, light, breadth)
+}
+
+@overflow(wrap)
+fn pixel_filament(mut p: [u32], x: i32, y: i32, xx: i32, yy: i32, rgb: u32, light: i32, breadth: i32) {
     if light <= 0 { return }
     let level = fx_alpha(light)
     let w = std.num.max(2, breadth)
@@ -227,7 +232,7 @@ fn floor_point(x: i32, y: i32, turn: i32, r: i32) -> (i32, i32) {
 // A crack grows from the actual landing point. Never displace the hit
 // boundary. Branches and individual coal beds are stable across frames.
 @overflow(wrap)
-fn fissures(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, age: i32, seed: i32, count: i32) {
+fn fissures<P: Brush>(mut p: [P], x: i32, y: i32, radius: i32, rgb: u32, age: i32, seed: i32, count: i32) {
     let t = std.num.min(age, 256)
     let reach = 256 - (256 - t) * (256 - t) / 278
     let glow = if age > 256 { 512 - age } else { 46 + t * 5 / 8 }
@@ -265,7 +270,7 @@ fn fissures(mut p: [u32], x: i32, y: i32, radius: i32, rgb: u32, age: i32, seed:
 // Three cuts sweep across the projected floor in the attacker's direction.
 // The narrow red furrows open into white-hot gouges at contact.
 @overflow(wrap)
-priv fn rake(mut p: [u32], x: i32, y: i32, vx: i32, vy: i32, r: i32, rgb: u32, age: i32) {
+priv fn rake<P: Brush>(mut p: [P], x: i32, y: i32, vx: i32, vy: i32, r: i32, rgb: u32, age: i32) {
     let length = rough_length(vx, vy)
     let ux = if length < 3 { 192 } else { vx * 256 / length }
     let uy = if length < 3 { 170 } else { vy * 256 / length }
@@ -297,7 +302,7 @@ priv fn rake(mut p: [u32], x: i32, y: i32, vx: i32, vy: i32, r: i32, rgb: u32, a
 // Bright grit rises from the stone. On impact it is thrown out in a shallow
 // arc and settles. A seed changes the intervals, without frame-to-frame noise.
 @overflow(wrap)
-fn cast_off(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, weight: i32) {
+fn cast_off<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, weight: i32) {
     let flying = age > 256
     let count = (5 + r / 4) * weight / 4
     for i in 0..count {
@@ -332,7 +337,7 @@ priv fn star_path(x: i32, y: i32, tx: i32, ty: i32, t: i32, height: i32) -> (i32
 }
 
 @overflow(wrap)
-priv fn starfall(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, r: i32) {
+priv fn starfall<P: Brush>(mut p: [P], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, r: i32) {
     let t = std.num.max(0, age - 48) * 256 / 208
     let height = 38 + r / 4
     let (head, top) = star_path(x, y, tx, ty, t, height)
@@ -359,7 +364,7 @@ priv fn starfall(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: 
 
 // Dust streams toward the landing. The route itself never deals damage.
 @overflow(wrap)
-priv fn plume(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, seed: i32) {
+priv fn plume<P: Brush>(mut p: [P], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32, seed: i32) {
     let dx = tx - x
     let dy = ty - y
     let length = rough_length(dx, dy)
@@ -383,7 +388,7 @@ priv fn plume(mut p: [u32], x: i32, y: i32, tx: i32, ty: i32, rgb: u32, age: i32
 // Stone chips throw a shadow directly beneath them. The pressure wave
 // lifts them before it breaks, then flings them away from the caster.
 @overflow(wrap)
-priv fn scree(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32) {
+priv fn scree<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32) {
     let blast = std.num.max(0, age - 256)
     let raised = std.num.min(256, age)
     let light = fx_alpha(std.num.min(raised * 2, (256 - blast) * 2))
@@ -398,22 +403,26 @@ priv fn scree(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i3
         disc(mut p, dx, dy, bit + 2, bit / 2 + 1, 0x0b0719, light / 2)
         let top = dy - lift
         halo(mut p, dx, top + 2, bit * 3, rgb, light / 3)
-        for j in 0..(bit * 2) {
-            let w = std.num.max(1, bit - magnitude(j - bit))
-            let px = dx + (j - bit) * (if h % 2 == 0 { -1 } else { 1 }) * 3 / 4
-            let py = top - bit + j
-            let tint = if j < bit - 1 { 0x604461 } else { 0x1e1525 }
-            rect(mut p, px - w, py, w + 1, 1, tint, light)
-            rect(mut p, px, py, w, 1, 0x33243c, light)
-            dot(mut p, px - w, py, rgb, light)
-            if j >= bit { dot(mut p, px + w, py, 0xf89885, light * 3 / 4) }
-        }
+        P.stone(mut p, dx, top, bit, h, rgb, light)
         dot(mut p, dx, top, 0x97689a, light)
     }
 }
 
+fn pixel_stone(mut p: [u32], dx: i32, top: i32, bit: i32, h: i32, rgb: u32, light: u32) {
+    for j in 0..(bit * 2) {
+        let w = std.num.max(1, bit - magnitude(j - bit))
+        let px = dx + (j - bit) * (if h % 2 == 0 { -1 } else { 1 }) * 3 / 4
+        let py = top - bit + j
+        let tint = if j < bit - 1 { 0x604461 } else { 0x1e1525 }
+        rect(mut p, px - w, py, w + 1, 1, tint, light)
+        rect(mut p, px, py, w, 1, 0x33243c, light)
+        dot(mut p, px - w, py, rgb, light)
+        if j >= bit { dot(mut p, px + w, py, 0xf89885, light * 3 / 4) }
+    }
+}
+
 @overflow(wrap)
-fn hostile_spell(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32) {
+fn hostile_spell<P: Brush>(s: [u32], u: u64, mut p: [P], x: i32, y: i32, r: i32, rgb: u32, age: i32) {
     let style = s[u + PATTERN]
     let sx = s[u + EX].to_i32()
     let sy = floor_y(s[u + EY])
@@ -446,7 +455,7 @@ fn hostile_spell(s: [u32], u: u64, mut p: [u32], x: i32, y: i32, r: i32, rgb: u3
 // Each flame rises in its own phase. Narrow the tip and bend it away
 // from the updraft, so the perimeter breathes without moving the target.
 @overflow(wrap)
-fn tongues(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32) {
+fn tongues<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32) {
     for i in 0..count {
         let h = grit(i + 97, seed)
         let phase = (age * 3 + h) % 256
@@ -472,7 +481,7 @@ fn tongues(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, 
 // A pair of coiling trails signals the Echo. Turning a strike also
 // reverses the flow and draws in a second pair of trails.
 @overflow(wrap)
-fn vortex(mut p: [u32], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32, inward: bool) {
+fn vortex<P: Brush>(mut p: [P], x: i32, y: i32, r: i32, rgb: u32, age: i32, seed: i32, count: i32, inward: bool) {
     let fade = std.num.min(256, 512 - age)
     let level = std.num.min(250, (age + 135) * 3 / 4) * fade / 256
     let dir = if inward { -1 } else { 1 }

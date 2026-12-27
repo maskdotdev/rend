@@ -9,6 +9,9 @@ uniform sampler2D uBack;
 uniform float uTime; // the clock of the scene in seconds
 
 // @CLIPS@ in vec4 vEdges;
+#ifdef REND_SUBPIXEL_4
+flat in float vMargin;
+#endif
 in vec4 vAt;
 flat in uvec4 vQuad;
 flat in vec3 vSize;
@@ -86,6 +89,9 @@ vec4 material(int which, vec2 uv, uint data, vec2 effects);
 
 void main() {
     // @CLIPS@ if (any(lessThan(vEdges, vec4(0.0)))) discard;
+#ifdef REND_SUBPIXEL_4
+    if (vMargin >= 0.0 && any(greaterThan(abs(vAt.xy), vSize.xy + vMargin))) discard;
+#endif
     uint rgba = vQuad.z, kind = vQuad.w >> 20u & 255u;
     vec4 color = vec4(uvec4(rgba >> 24u, rgba >> 16u, rgba >> 8u, rgba) & 255u) / 255.0;
     color.rgb *= color.a;

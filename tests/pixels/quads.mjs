@@ -53,7 +53,7 @@ export function paint() {
 const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }, LETTER = { from: [36, 38], part: [20, 20] }
 
 /** Every kind and flag at places, sizes and turns that a generator picks. */
-function crowd(size, count, seed, clips) {
+export function crowd(size, count, seed, clips) {
   const { width, height } = size
   const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32
   const some = (...list) => list[Math.floor(next() * list.length)], color = () => (next() * 2 ** 32 >>> 0) | (next() < 0.5 ? 255 : 0)
@@ -121,9 +121,27 @@ try {
     const submit = gl[name].bind(gl)
     gl[name] = (...args) => { calls++; submit(...args) }
   }
-  quads.load({ vertex, fragment, atlas: images, back })
+  const split = fragment.includes("#define REND_SPLIT ")
+  quads.load({ vertex, fragment, atlas: images, back: split ? [images[0], back] : back })
+  // A bad second material must leave the old programs and both backgrounds playable.
+  if (split) {
+    const created = new Set(), make = gl.createProgram.bind(gl), drop = gl.deleteProgram.bind(gl)
+    gl.createProgram = () => { const p = make(); created.add(p); return p }
+    gl.deleteProgram = p => { if (!created.delete(p)) throw Error("Deleted a live program"); drop(p) }
+    let rejected = false
+    try {
+      quads.load({ vertex, fragment: fragment + "\\n#ifdef REND_ABOVE\\n#error bad replacement\\n#endif\\n", atlas: images, back })
+    } catch (error) {
+      if (!error.message.includes("shader does not compile")) throw error
+      rejected = true
+    }
+    if (!rejected || created.size) throw Error("Did not discard all replacement programs")
+    gl.createProgram = make
+    gl.deleteProgram = drop
+  }
   for (const [i, { w, h, draws }] of jobs.entries()) {
     const words = new Uint32Array(await (await get("list/" + i)).arrayBuffer())
+    if (split) words[17] = 1
     ;[canvas.width, canvas.height] = [w, h]
     calls = 0
     quads.draw(words)
@@ -165,9 +183,9 @@ export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", f
     else return res.writeHead(404).end()
     send("text/plain", "")
   })
+  const open = ["chrome", "edge"].includes(browser) ? installedBrowser(browser, []) : await playwrightBrowser(browser, { flags })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
-  const open = ["chrome", "edge"].includes(browser) ? installedBrowser(browser, []) : await playwrightBrowser(browser, { flags })
   const late = setTimeout(() => answer.reject(Error("no answer within 60 s")), 60e3)
   let close
   try {
@@ -231,6 +249,20 @@ export const facts = {
     check(data, w) {
       const light = [0, 1, 2, 3].map(i => { let sum = 0; for (let y = 3; y < 9; y++) for (let x = 3; x < 9; x++) sum += pixel(data, w, 10 * i + x, y)[0] / 255; return sum })
       for (const [i, r] of [0.5, 0.25, 0.125, 0.0625].entries()) assert.ok(Math.abs(light[i] - Math.PI * r * r) < 0.25 * Math.min(1, 4 * r * r) + 1 / 255, `radius ${r} gives ${light[i].toFixed(3)}, its area is ${(Math.PI * r * r).toFixed(3)}`)
+    },
+  },
+  "zero width or height draws nothing, even on a diagonal through pixel centers": {
+    words: list(STAGE, [0, FINE].flatMap(flags => [2153, 8192].flatMap(turn => [
+      quad({ x: 15.5, y: 10.5, w: 0, h: 14, turn, flags }), quad({ x: 38.5, y: 14.5, w: 9, h: 0, turn, flags }),
+    ]))),
+    check(data) { assert.ok(data.every((value, i) => value === (i % 4 === 3 ? 255 : 0))) },
+  },
+  "a soft edge keeps the fraction between rasterizer steps": {
+    words: list(STAGE, [quad({ flags: FINE, x: 30 + 1 / 32, y: 16 + 77 / 256, w: 20, h: 9 })]),
+    check(data, w) {
+      for (const [x, y, part] of [[20, 16, 31 / 32], [40, 16, 1 / 32], [20, 20, 31 / 32 * 205 / 256]]) {
+        near(pixel(data, w, x, y), Array(3).fill(255 * part), 1, `(${x}, ${y})`)
+      }
     },
   },
   "a soft edge covers its part of a pixel": {

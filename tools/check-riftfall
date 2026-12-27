@@ -3,4 +3,4 @@
 set -eu
 export BLOOD_NO_VERDICT_CACHE=1
 CDPATH='' cd -- "$(dirname -- "$0")/.."
-exec node tests/riftfall/check.mjs "$@"
+exec node tests/riftfall/suite.mjs "$@"

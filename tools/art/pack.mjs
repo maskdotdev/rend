@@ -16,11 +16,13 @@
 //
 // A game with its own art format lists "prepared" instead of these four:
 //
-//   from       a folder under examples/ whose art.mjs exports packArt(out). It
+//   from       a folder under examples/ whose art.mjs exports packArt(out, options). It
 //              writes files to that folder and returns every path it read.
+//              options.renderer names the presenter being built.
 //   art        the .rpk file it writes. A length in bytes or words, then one
 //              zlib stream, which the game receives unchanged.
 //   icon       an optional .icns file it writes, used when export.json has "icon"
+//   cues       optional number of clips in the standard Rend sound table
 //
 // prepare.mjs runs that module in its own process, and build.mjs keeps the
 // files in .rend/art until the module or anything it read changes.
@@ -103,7 +105,8 @@ function readRecipe(home) {
   const prepared = recipe?.prepared, where = path + ": prepared"
   object(recipe, path, [], prepared === undefined ? ["backdrops", "sprites", "fonts", "sounds"] : ["prepared"])
   if (prepared !== undefined) {
-    object(prepared, where, ["from", "art"], ["icon"])
+    object(prepared, where, ["from", "art"], ["icon", "cues"])
+    if (prepared.cues !== undefined) whole(prepared.cues, where + ".cues", 1, MAX_SOUNDS)
     check(typeof prepared.from === "string" && /^[a-z][a-z0-9_]{0,47}$/.test(prepared.from), where + ".from",
       "must be the name of a folder under examples/")
     output(prepared.art, where + ".art", ".rpk")
@@ -130,7 +133,9 @@ function readList({ path, recipe }, key, max, read) {
 // Where the player finds a game's sounds. This reads only pack.json, so the
 // clips it names need not exist yet.
 export function soundLayout(home) {
-  const sounds = readList(readRecipe(home), "sounds", MAX_SOUNDS, (name, where) => named(name, where, [".wav"]))
+  const source = readRecipe(home)
+  if (source.recipe.prepared?.cues) return { count: source.recipe.prepared.cues, table: SOUNDS }
+  const sounds = readList(source, "sounds", MAX_SOUNDS, (name, where) => named(name, where, [".wav"]))
   return { count: sounds.length, table: SOUNDS }
 }
 
@@ -179,7 +184,7 @@ function load({ home, width, height, audio } = {}) {
   list("sounds", MAX_SOUNDS, (name, where) => file(name, where, ".wav"))
 
   // The host plays a fixed number of sounds, so the list has to match it.
-  const sounds = result.sounds.length
+  const sounds = source.recipe.prepared?.cues ?? result.sounds.length
   check(sounds === (audio?.count ?? 0), `${path}: sounds`, `has ${sounds} entries but project.audio.count is ${audio?.count}`)
   if (sounds) {
     check(audio.table === SOUNDS, "project.audio.table", `must be ${SOUNDS} for version ${VERSION} art`)
@@ -357,18 +362,30 @@ function repack(path) {
   return { bytes, report: { prepared: { bytes: raw.length, compressed: bytes.length - 4 } } }
 }
 
-export async function pack(project, prepared) {
-  const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
-  if (preparation(project.home)) {
-    check(prepared, recipe, "needs its prepared art")
-    return reading(prepared, repack)
-  }
+// Presentation adapters can use the same trimmed sprites and glyph masks
+// before packing, without decoding the pixel stream a second time.
+export function pictureCells(project) {
+  const { sprites, fonts } = load(project)
+  return cells(sprites, fonts)
+}
+
+async function cells(sprites, fonts) {
   const canvas = sprites.length || fonts.length ? loadCanvas() : null
   const sheets = new Map()
   for (const { path } of sprites) if (!sheets.has(path)) sheets.set(path, await reading(path, canvas.loadImage))
   const tiles = sprites.flatMap(entry => frames(canvas, sheets.get(entry.path), entry))
   for (const family of new Set(fonts.map(font => font.family))) register(canvas, family)
   const type = fonts.flatMap(font => letters(canvas, font))
+  return { tiles, type }
+}
+
+export async function pack(project, prepared) {
+  const { path: recipe, width, height, rate, backdrops, sprites, fonts, sounds } = load(project)
+  if (preparation(project.home)) {
+    check(prepared, recipe, "needs its prepared art")
+    return reading(prepared, repack)
+  }
+  const { tiles, type } = await cells(sprites, fonts)
 
   const words = new Uint32Array(IMAGES + 4 * (tiles.length + type.length))
   words[0] = MAGIC

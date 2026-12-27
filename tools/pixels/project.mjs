@@ -15,13 +15,13 @@ const AREA = 1 << 23, WORDS = 1 << 22
 const switches = ["art", "icon", "demo", "pad", "touch", "backdrop", "recordedReplies"]
 const actions = ["primary", "secondary", "point", "blur", "confirm", "left", "right", "up", "down"]
 const settings = ["title", "id", "renderer", "display", "description", "width", "height", "words", "history", "keys",
-  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "server", "sounds", "music", "vibration", "settings", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", ...switches]
+  "bindings", "controls", "audio", "save", "policies", "metrics", "tape", "observations", "downloadLimit", "presentation", "presentations", "server", "sounds", "music", "vibration", "settings", "buttons", "reader", "odds", "waits", "messages", "screen", "fingers", "wheel", "typing", "pictures", ...switches]
 const root = fileURLToPath(new URL("../../", import.meta.url))
 // Buttons on a touch screen, in the order a thumb finds them, with the labels of a typed game that names none.
 const labels = { left: "←", right: "→", up: "↑", down: "↓", secondary: "B", primary: "A" }
 
 /** Checks everything beyond the title and id. `config` names the file in errors, `folder` is its absolute home. */
-export function gameProject(project, config, folder) {
+export function gameProject(project, config, folder, requested = project.renderer) {
   const fail = message => { throw Error(`${config} ${message}`) }
   const record = (value, name, allowed) => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) fail(`needs an object for ${name}`)
@@ -232,9 +232,23 @@ export function gameProject(project, config, folder) {
     game.history += 2 + messages.words + messages.queue * (2 + messages.words) + engineWords
     if (engineWords) messages.engineWords = engineWords
   }
-  const shown = presentation(project, config, folder)
-  if (shown.presentation?.quads && !typed) fail("needs a typed world for the quads renderer. See docs/worlds.md")
-  return { ...game, ...shown }
+  // All variants have the same rules, tape, saves and controls. Only the presenter is selected.
+  if (project.presentations !== undefined) {
+    const choices = record(project.presentations, "presentations")
+    if (project.presentation !== undefined) fail("cannot set both presentation and presentations")
+    if (!Object.hasOwn(choices, project.renderer)) fail("needs settings for its default renderer in presentations")
+    let selected
+    for (const [renderer, value] of Object.entries(choices)) {
+      const { backdrop, ...settings } = record(value, renderer + " presentation")
+      if (backdrop !== undefined && (typed || typeof backdrop !== "boolean")) fail("needs a world of words and a boolean for backdrop")
+      const shown = presentation({ renderer, presentation: settings, pictures: project.pictures }, config, folder)
+      if (renderer === requested) selected = { ...shown, backdrop: backdrop ?? flags.backdrop }
+    }
+    if (!selected) fail(`does not declare a '${requested}' presentation`)
+    return { ...game, ...selected }
+  }
+  if (requested !== project.renderer) fail(`does not declare a '${requested}' presentation`)
+  return { ...game, ...presentation(project, config, folder) }
 }
 
 /** The table of sounds and the recordings it plays. Two games may share a file. */
@@ -248,4 +262,3 @@ function listen(sounds, { fail, record, folder }) {
       return [name, file(path, `a recording for ${name}`, "mp3")]
     })) }
 }
-

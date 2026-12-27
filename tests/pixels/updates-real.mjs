@@ -1,9 +1,11 @@
-// Signs and activates real builds of all three renderers with ./rend ota game, then breaks their code and
+// Signs and activates real builds of the game renderers with ./rend ota game, then breaks their code and
 // their art and expects the installed game to survive. Everything happens in a scratch copy of this checkout
 // under a scratch id, so no real game, key, save or preference is involved. Opt-in, because it builds each
 // game five times and runs real clients. A Mac run opens small windows and needs an unlocked screen.
 //
 //   node tests/pixels/updates-real.mjs [--target web|macos] [--browser chromium|webkit] [--game quiver|riftfall|clash|sunskip|foxfire]
+//
+//   node tests/pixels/updates-real.mjs --game riftfall --renderer quads --target macos
 //
 // Prints the folder with evidence.json and, on the web, a picture of each release. A failed run keeps its copy.
 import assert from 'node:assert/strict'
@@ -54,19 +56,22 @@ const GAMES = {
   riftfall: { // has packed art and a save
     save: SAVE,
     code: ['src/menus.blood', 'const MENU_GOLD: u32 = 0xebb762', 'const MENU_GOLD: u32 = 0x62b7eb'],
-    art: ['assets/pack.json', '["cover.mrl"', '["moon.mrl"'],
+    art: ['art.mjs', '["cover.mrl"]', '["moon.mrl"]'],
     brokenCode: ['src/run.blood', '!state_valid(s) { return 0 }', '!state_valid(s) { return 0 }' + STOPS, /rend_advance returned 0/],
-    brokenArt: ['assets/pack.json', LAST_SHEET, '', /rend_prepare returned 0/],
+    brokenArt: ['assets/classic.json', LAST_SHEET, '', /rend_prepare returned 0/],
   },
 }
 
 const { values: options } = parseArgs({ options: {
-  target: { type: 'string', default: 'web' }, browser: { type: 'string', default: 'chromium' }, game: { type: 'string' },
+  renderer: { type: 'string' }, target: { type: 'string', default: 'web' }, browser: { type: 'string', default: 'chromium' }, game: { type: 'string' },
 } })
 const { target, browser: engine } = options
 assert.ok(['web', 'macos'].includes(target), '--target is web or macos')
 assert.ok(['chromium', 'webkit'].includes(engine), '--browser is chromium or webkit')
 assert.ok(!options.game || Object.hasOwn(GAMES, options.game), `--game is ${Object.keys(GAMES).join(' or ')}`)
+if (options.renderer) {
+  assert.ok(options.game === 'riftfall' && ['quads', 'pixels'].includes(options.renderer), 'Use --game riftfall --renderer quads|pixels')
+}
 const web = target === 'web'
 
 const exec = promisify(execFile)
@@ -172,6 +177,12 @@ async function check(name, steps) {
 
   const project = join(tree, 'examples', name, 'export.json')
   const recipe = JSON.parse(await readFile(project, 'utf8'))
+  if (options.renderer) recipe.renderer = options.renderer
+  if (name === 'riftfall' && recipe.renderer === 'quads') {
+    // Change the page actually drawn by the title, then damage the table of prepared sprites.
+    game.art = ['export.json', '"assets/chambers/0.webp"', '"assets/chambers/4.webp"']
+    game.brokenArt = ['quads.mjs', 'header[20] = 0x32714652', 'header[20] = 0', /rend_prepare returned 0/]
+  }
   await writeFile(project, JSON.stringify({ ...recipe, id: recipe.id + '.scratch' }, null, 2))
 
   await rend('create')
@@ -215,7 +226,7 @@ async function checkHook(name) {
   assert.deepEqual([await hooked(exported), await hooked(updater)], [false, true])
 }
 
-const evidence = { target, browser: browser && `${engine} ${browser.version()}`, node: process.version, passed: false, games: {} }
+const evidence = { target, renderer: options.renderer, browser: browser && `${engine} ${browser.version()}`, node: process.version, passed: false, games: {} }
 try {
   for (const name of options.game ? [options.game] : Object.keys(GAMES)) {
     await check(name, evidence.games[name] = []) // kept as it goes, for a run that fails

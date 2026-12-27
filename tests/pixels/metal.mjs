@@ -13,11 +13,11 @@ import { swarm } from "../../benchmarks/swarm/project.mjs"
 import { encodePng } from "../../tools/lib/png.mjs"
 import { artwork, metal, root, sized } from "../../tools/pixels/build.mjs"
 import { header, shaders } from "../../tools/pixels/host.mjs"
-import { opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
+import { backgroundBytes, opened, packAtlas, quadShader } from "../../tools/pixels/packet-art.mjs"
 import { difference } from "../../tools/pixels/pictures.mjs"
 import { quadPainter } from "../../tools/pixels/quads.mjs"
 import { water } from "../shade/scenes.mjs"
-import { crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
+import { BACKDROP, crowded, drawIn, facts, faults, flock, list, material, materials, mixed, paged, paint, quad, say, spoil } from "./quads.mjs"
 
 const project = await sized(swarm()), art = await artwork(project), macos = join(root, "platform/native/macos")
 const parts = ["lists", "materials", "swarm", "faults"], asked = process.argv.slice(2), named = asked.filter(word => !parts.includes(word)), others = named.length ? named : ["cpu", "webkit"]
@@ -99,6 +99,22 @@ async function both(code, own, pictures, jobs) {
 const found = (name, right, picture, w) => { const result = difference(right, picture, w); tell(!result.same, `${result.same ? "MISSED" : "found"}: ${name}, ${say(result)}`) }
 
 if (wanted("lists")) {
+  const draw = await player(plain)
+  const colors = [Buffer.from([255, 0, 0, 255]), Buffer.from([0, 0, 255, 255])]
+  const pages = colors.map((data, i) => encodePng({ width: i + 1, height: 1, data: Buffer.alloc(4 * (i + 1), data) }))
+  const bank = backgroundBytes(pages)
+  const job = page => {
+    const words = list({ width: 64, height: 32 }, [quad({ kind: BACKDROP, x: 32, y: 16, w: 64, h: 32 })])
+    words[17] = page
+    return { words, w: 64, h: 32 }
+  }
+  const order = [1, 0, 0, 1, 0]
+  const frames = draw([small[0], bank], order.map(job))
+  for (const [i, frame] of frames.entries()) assert.deepEqual(frame, Buffer.alloc(64 * 32 * 4, colors[order[i]]))
+  assert.throws(() => draw([small[0], bank], [job(2)]), /missing background page/)
+  assert.throws(() => draw([small[0], bank.subarray(0, -1)], [job(0)]), /Invalid artwork for quads/)
+  assert.throws(() => draw([small[0], backgroundBytes([pages[0], Buffer.of(0)])], [job(0)]), /decode a background page/)
+  console.log("Metal selected and returned to each background, refused missing and corrupt pages")
   const known = Object.entries(facts).map(([name, { words, size: [w, h] = [64, 32] }]) => ({ name, words, w, h })), { ours } = await both(plain, "", painted, [...known, ...crowds])
   const sheets = paged()
   await both({ vertex: shader("vert", 14), fragment: shader("frag", 14), atlas: sheets.atlas }, "", sheets,

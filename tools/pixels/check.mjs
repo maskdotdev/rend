@@ -367,7 +367,9 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     const values = new Set()
     if (mask < 16) for (let value = 1; value <= mask; value++) values.add(value)
     else {
-      for (let bit = 0; bit < 31; bit++) if (mask >>> bit & 1) values.add(1 << bit)
+      // A profile is an unsigned word, including its top bit. JS bitwise
+      // operators otherwise send a negative decimal to the native worker.
+      for (let bit = 0; bit < 32; bit++) if (mask >>> bit & 1) values.add(2 ** bit)
       for (const value of [...values]) values.add(mask - value)
       values.add(mask)
     }
@@ -400,10 +402,11 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     if (!usual) return odds.unchecked.push("A run stopped working under profile 0.")
     let still = 0
     for (const value of values) {
-      const rows = await under(value), base = await under(value & declared)
+      const visible = (value & declared) >>> 0
+      const rows = await under(value), base = await under(visible)
       if (!rows || !base) continue
       const all = against(rows, usual), hidden = against(rows, base)
-      if (hidden.flipped.length) secret.push({ value, base: value & declared, ...hidden })
+      if (hidden.flipped.length) secret.push({ value, base: visible, ...hidden })
       else if (all.flipped.length) known.push({ value, ...all })
       else if (all.longer) known.push({ value, ...all })
       else still++

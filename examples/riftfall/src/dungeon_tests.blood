@@ -1,0 +1,187 @@
+namespace riftfall
+
+test "the world opens the dungeon map and its first chamber with real inputs" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(41, 0, mut s) == 1
+    assert tick(FLARE, 0, 0, mut s) == 1
+    assert s[MODE] == 8
+    assert tick(ENTER, 0, 0, mut s) == 1
+    assert s[MODE] == PLAY && s[ROOM] == 0 && s[ALIVE] > 0
+}
+
+test "a saved campaign can keep its seals and its original blade, bank and mute setting" {
+    let s: [u32; 16384] = [0; 16384]
+    let full: u32 = (242u32 << 24) | (14u32 << 20) | 999999
+    assert reset(41, full, mut s) == 1
+    assert profile(s) == full
+    assert tick(ENTER, 0, 0, mut s) == 1
+    assert profile(s) == full
+}
+
+test "only RFR3 accepts a map click or the title's nova shortcut" {
+    let s: [u32; 16384] = [0; 16384]
+    for version in 1..4u32 {
+        for key in [MOUSE, FLARE] {
+            assert reset(6, 0, mut s) == 1
+            assert tick_version(version, key, 678, 453, mut s) == 1
+            assert s[MODE] == (if version == RULES { MAP } else { HOME })
+        }
+    }
+    let before = s
+    assert tick_version(4, ENTER, 0, 0, mut s) == 0
+    assert s == before
+}
+
+test "all saved combinations open exactly their paired route, never the next one" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(17, 0, mut s) == 1
+    for seals in 0..243u32 {
+        let count: u32 = 0
+        for d in 1..11u32 {
+            let rank = route_rank(seals, d)
+            assert rank < 3
+            assert accessible(seals, d) == (d <= 5 || rank > 0)
+            if sealed(seals, d) { count += 1 }
+            s[SEALS] = seals
+            s[DUNGEON] = d
+            s[NEW_SEAL] = 0
+            claim_seal(mut s)
+            let earns = accessible(seals, d) && !sealed(seals, d)
+            assert (s[NEW_SEAL] == 1) == earns
+            let saved = s[SEALS]
+            assert saved <= ALL_SEALS
+            claim_seal(mut s)
+            assert s[SEALS] == saved
+            if earns {
+                assert seal_count(saved) == seal_count(seals) + 1
+                for peer in 1..11u32 {
+                    assert sealed(saved, peer) == (peer == d || sealed(seals, peer))
+                }
+            } else { assert saved == seals }
+        }
+        assert seal_count(seals) == count
+    }
+}
+
+test "the map previews a sealed door without spending anything and lets a pad return to its pair" {
+    let s: [u32; 16384] = [0; 16384]
+    assert reset(83, 99, mut s) == 1
+    assert tick(MOUSE, 680, 435, mut s) == 1
+    assert tick(0, 0, 0, mut s) == 1
+    assert tick(MOUSE, 110, 428, mut s) == 1
+    assert s[MODE] == MAP && s[HIGHLIGHT] == 9
+    assert tick(0, 0, 0, mut s) == 1
+    assert tick(MOUSE, 652, 456, mut s) == 1
+    assert s[MODE] == MAP && s[HINT] > 0 && profile(s) == 99
+    assert tick(LEFT, 0, 0, mut s) == 1
+    assert s[HIGHLIGHT] == 4
+    assert tick(ENTER, 0, 0, mut s) == 1
+    assert s[MODE] == PLAY && s[DUNGEON] == TREE
+    assert tick(BLUR, 0, 0, mut s) == 1
+    assert s[MODE] == PAUSE
+    assert tick(MOUSE, 480, 389, mut s) == 1
+    assert s[MODE] == MAP && s[HIGHLIGHT] == 4 && profile(s) == 99
+    assert tick(BACK, 0, 0, mut s) == 1
+    assert s[MODE] == HOME && s[DUNGEON] == 0
+    assert tick(ENTER, 0, 0, mut s) == 1
+    assert last_room(s) == 4 && s[ARENA] == 1 && s[DUNGEON] == 0
+}
+
+test "a route is a single guardian after four to seven named nonempty chambers" {
+    let total: u32 = 0
+    let champions: u32 = 0
+    for d in 1..11u32 {
+        let count = dungeon_length(d)
+        assert count >= 5 && count <= 8 && FIRST_CHAMBER[d.to_u64() - 1] == total
+        for r in 0..count {
+            let plan = chamber_at(d, r)
+            assert chamber_name(d, r).len() > 0
+            assert (plan.goal == GUARDIAN) == (r + 1 == count)
+            assert plan.omen >= 1 && plan.omen <= 5 && plan.shape <= ORBIT
+            assert plan.waves > 0 && plan.waves <= 2
+            if plan.goal != GUARDIAN { assert plan.melee + plan.ranged + plan.heavy > 0 }
+            if plan.goal == HUNT || plan.goal == CHAMPION { assert plan.heavy >= 1 }
+            if plan.goal == DUEL { assert plan.heavy == 2 }
+            if plan.goal == CHAMPION { champions += 1 }
+            total += 1
+        }
+    }
+    assert total == 64 && champions == 3
+}
+
+priv fn visit(d: u32, room: u32, mut s: [u32]) {
+    assert reset(71, ALL_SEALS << 24, mut s) == 1
+    s[DUNGEON] = d
+    begin_run(mut s, false, false)
+    s[ROOM] = room
+    enter_room(mut s)
+}
+
+test "a well can clear one wave and restore health without paying for the banished guards" {
+    let s: [u32; 16384] = [0; 16384]
+    visit(PIT, 1, mut s)
+    s[HP] = 50
+    s[HX] = s[SIGIL_X]
+    s[HY] = s[SIGIL_Y]
+    for _ in 1..SIGIL_TICKS { chamber_tick(mut s) }
+    assert s[ALIVE] != 0 && s[HP] == 50
+    chamber_tick(mut s)
+    assert s[ALIVE] == 0 && s[KILLS] == 0 && s[SHARDS] == 0 && s[HP] == 62
+    assert s[SIGIL_X] == 0
+    for _ in 0..40 { assert tick(0, 0, 0, mut s) == 1 }
+    assert s[WAVE] == 1 && s[SIGIL_X] == 0 && s[ALIVE] > 0
+}
+
+test "captains and survival dismiss their guards once and pause stops the countdown" {
+    let s: [u32; 16384] = [0; 16384]
+    visit(WORKS, 3, mut s)
+    let u = foe(0)
+    let remaining = s[u + LIFE]
+    wound(mut s, u, remaining, 0)
+    let prize = s[SHARDS]
+    chamber_tick(mut s)
+    assert s[ALIVE] == 0 && s[KILLS] == 1 && s[SHARDS] == prize
+    visit(MONASTERY, 3, mut s)
+    s[TRIAL_TIME] = 1
+    assert tick(BLUR, 0, 0, mut s) == 1
+    assert tick(0, 0, 0, mut s) == 1
+    assert s[TRIAL_TIME] == 1 && s[ALIVE] > 0
+    assert tick(BACK, 0, 0, mut s) == 1
+    assert tick(0, 0, 0, mut s) == 1
+    assert s[TRIAL_TIME] == 0 && s[ALIVE] == 0 && s[KILLS] == 0
+}
+
+test "an eclipse rematch is available only after winning that exact dungeon" {
+    let s: [u32; 16384] = [0; 16384]
+    for past in 0..2u32 {
+        assert reset(44, (past << 24) | (1 << 22), mut s) == 1
+        assert tick(FLARE, 0, 0, mut s) == 1
+        assert tick(MOUSE, 210, 105, mut s) == 1
+        assert tick(FLARE, 0, 0, mut s) == 1
+        assert s[ECLIPSE] == past
+        if past == 0 { assert s[MODE] == MAP }
+        else { assert s[MODE] == PLAY && s[DUNGEON] == PIT }
+    }
+}
+
+test "a fallen captain cannot trade the killing blow through a guard or a floor mark" {
+    let s: [u32; 16384] = [0; 16384]
+    visit(WORKS, 3, mut s)
+    let u = foe(0)
+    s[HP] = 1
+    s[u + LIFE] = 1
+    s[u + EX] = s[HX] + 32
+    s[u + EY] = s[HY]
+    let guard = foe(2)
+    s[guard + WIND] = 1
+    s[guard + AX] = s[HX]
+    s[guard + AY] = s[HY]
+    let o = omen_slot(0)
+    s[o + OMEN_X] = s[HX]
+    s[o + OMEN_Y] = s[HY]
+    s[o + OMEN_SIZE] = 60
+    s[o + OMEN_FUSE] = 1
+    assert tick(STRIKE, 0, 0, mut s) == 1
+    assert s[HP] > 0 && s[ALIVE] == 0 && s[KILLS] == 1
+    assert s[guard + EXPLODE] == 0 && s[o + OMEN_BLAST] == 0
+}

@@ -1,0 +1,242 @@
+namespace riftfall
+
+const PIT: u32 = 1
+const WORKS: u32 = 2
+const MONASTERY: u32 = 3
+const FRACTURE: u32 = 4
+const TREE: u32 = 5
+const BLIND: u32 = 6
+const ALTAR: u32 = 7
+const LAIR: u32 = 8
+const CRUCIBLE: u32 = 9
+const BLOOM: u32 = 10
+
+const SPECIALS: [str; 10] = [
+    "Ancestral fire", "Sluice flood", "Second cut", "Afterimage", "Root cage",
+    "Blood trail", "Riptide", "Dragon breath", "Gravity well", "Thorn bloom",
+]
+
+// Four attacks in a cycle. The next third of health changes where it starts.
+// A far-away stomp becomes a shot so retreating is never a free turn.
+priv const RHYTHM: [u32; 40] = [
+    SHOCK, BURST, CHARGE, SHOCK,
+    CHARGE, BURST, CHARGE, BURST,
+    CHARGE, SWIPE, CHARGE, SHOCK,
+    BURST, SHOCK, CHARGE, BURST,
+    SHOCK, SHOCK, BURST, CHARGE,
+    CHARGE, CHARGE, SWIPE, SHOCK,
+    BURST, CHARGE, SHOCK, BURST,
+    BURST, SHOCK, CHARGE, CHARGE,
+    SHOCK, CHARGE, SHOCK, SWIPE,
+    BURST, SWIPE, SHOCK, BURST,
+]
+
+fn guardian_pattern(s: [u32], u: u64, gap: i32) -> u32 {
+    let d = s[DUNGEON]
+    let n = (s[u + UNIQUE] + s[BOSS_PHASE]) % 4
+    let kind = RHYTHM[((d - 1) * 4 + n).to_u64()]
+    if kind == SHOCK && gap > 178 { return BURST }
+    if kind == SWIPE && gap > 125 { return CHARGE }
+    kind
+}
+
+// A caster wheels away. A hunter keeps closing, even when his pounce is on cooldown.
+fn guardian_stride(s: [u32], gap: i32, side: i32) -> Intent {
+    let d = s[DUNGEON]
+    if s[GUARD_BREAK] > 0 || s[CHANT] > 0 { return Intent { toward: 0, around: 0 } }
+    if d == TREE || d == CRUCIBLE || d == BLOOM {
+        return Intent { toward: if gap < 105 { 0 } else { 11 }, around: side * 5 }
+    }
+    if d == WORKS || d == ALTAR || d == LAIR {
+        return Intent { toward: if gap < 111 { -10 } else { 18 }, around: side * 15 }
+    }
+    let pace: i32 = if d == BLIND || d == MONASTERY { 31 } else { 18 }
+    Intent { toward: if gap < 64 { 0 } else { pace + s[BOSS_PHASE].to_i32() * 4 }, around: side * 10 }
+}
+
+fn call_guard(mut s: [u32], phase: u32) {
+    let d = s[DUNGEON]
+    s[OMEN_REST] = std.num.min(s[OMEN_REST], 76)
+    if d == WORKS || d == BLIND {
+        summon(mut s, SKITTERER, 4 + phase)
+    } else if d == MONASTERY || d == CRUCIBLE {
+        summon(mut s, SENTINEL, phase)
+    } else if d == TREE || d == BLOOM {
+        summon(mut s, SENTINEL, 1)
+        summon(mut s, MOTH, phase + 1)
+    } else if d == ALTAR || d == LAIR {
+        summon(mut s, MOTH, phase + 1)
+        summon(mut s, SKITTERER, 2)
+    } else {
+        summon(mut s, SKITTERER, 2 + phase)
+        summon(mut s, MOTH, phase)
+    }
+}
+
+// A committed counter that actually connects interrupts the guardian's hand.
+// Floor marks already lit remain honest. For a second, all damage is increased.
+fn break_guard(mut s: [u32], u: u64) {
+    s[u + WIND] = 0
+    s[u + CLOCK] = std.num.max(64, s[CHANT] + 14)
+    s[GUARD_BREAK] = 60
+    s[FOCUS] = 100
+    s[CUES] |= SELECT
+}
+
+// The three gatekeepers preview the pressure of the last two dungeons.
+// Keep the escape route visible from the start, including the late blows.
+fn champion_spell(d: u32, r: u32) -> str {
+    if d == BLOOM { return "Thorn spiral" }
+    if r == 3 { "Hammer fall" } else { "Crushing walls" }
+}
+
+priv fn champion_marks(mut s: [u32], style: u64, x: i32, y: i32, turn: i32) {
+    if s[DUNGEON] == BLOOM {
+        // Thorns wind inward. Slip out through the opening left by the first.
+        for i in 0..6i32 {
+            let (dx, dy) = orbit(turn + i * 49, 142 - 27 * i)
+            omen_mark(mut s, style, x + dx, y + dy, 56, 42 + 7 * i.to_u32())
+        }
+    } else if s[ROOM] == 3 {
+        // The smith's blow splits the floor diagonally in both directions.
+        let tilt: i32 = if s[OMEN_COUNT] % 2 == 0 { 1 } else { -1 }
+        omen_mark(mut s, style, x, y, 72, 44)
+        for side in [-1i32, 1] {
+            for step in 1..4i32 {
+                let span = side * step * 57
+                omen_mark(mut s, style, x + span, y + span * tilt, 56, 44 + step.to_u32() * 8)
+            }
+        }
+    } else {
+        // Two banks close on the player. The first pull teaches the escape
+        // before the guardian adds a ring around it.
+        for side in [-1i32, 1] {
+            for i in 0..2i32 {
+                let offset = side * (134 - 98 * i)
+                let horizontal = s[OMEN_COUNT] % 2 == 1
+                let dx = if horizontal { offset } else { 0i32 }
+                let dy = offset - dx
+                omen_mark(mut s, style, x + dx, y + dy, 68, 48 + i.to_u32() * 23)
+            }
+        }
+    }
+}
+
+// Use the eight existing floor slots for named attacks. The guardian waits
+// while the floor speaks. Freeze the target when the warning appears.
+// No new volley may displace a live warning or spend the same mark twice.
+// Each hunt's marked captain can demonstrate the move once. Beating the
+// captain before it goes off is a shortcut, even after the warning sounds.
+fn guardian_volley(mut s: [u32], style: u64, goal: u32) {
+    if s[OMEN_REST] > 0 {
+        s[OMEN_REST] -= 1
+        return
+    }
+    let u = foe(0)
+    let grace: u32 = if goal == HUNT { 70 } else { 105 }
+    if s[ROUND] < grace || s[u + LIFE] == 0 || s[u + WIND] > 0 || s[GUARD_BREAK] > 0 || s[CHANT] > 0 { return }
+    for i in 0..OMEN_SLOTS {
+        let o = omen_slot(i)
+        if (s[o + OMEN_FUSE] | s[o + OMEN_BLAST]) != 0 { return }
+    }
+    let d = s[DUNGEON]
+    let x = s[HX].to_i32()
+    let y = s[HY].to_i32()
+    let bx = s[u + EX].to_i32()
+    let by = s[u + EY].to_i32()
+    let turn = omen_toward(bx, by, x, y, 0, 16)
+    s[OMEN_AIM] = turn.to_u32()
+    s[OMEN_CX] = s[HX]
+    s[OMEN_CY] = s[HY]
+    s[OMEN_COUNT] += 1
+    s[OMEN_REST] = (if d <= 5 { 236u32 } else { 208u32 }) - 16 * s[BOSS_PHASE]
+    s[CUES] |= WARN
+    if goal == CHAMPION {
+        champion_marks(mut s, style, x, y, turn)
+    } else if d == PIT {
+        // The newest graves reach the player first. The outside ones can
+        // be baited under the arriving shamans, even while sprinting away.
+        omen_mark(mut s, style, x, y, 85, 48)
+        for i in 0..4i32 {
+            let (dx, dy) = orbit(turn + 32 + 64 * i, 121)
+            omen_mark(mut s, style, x + dx, y + dy, 65, 67)
+        }
+    } else if d == WORKS || d == ALTAR {
+        // The sluice travels across a row. The tide turns ninety degrees
+        // on every other flood, with a longer tell on the far end.
+        let upright = d == ALTAR && s[OMEN_COUNT] % 2 == 1
+        for i in 0..7i32 {
+            let along = (i - 3) * 86
+            let dx = if upright { 0i32 } else { along }
+            let dy = if upright { along } else { 0i32 }
+            let beat = if s[OMEN_COUNT] % 2 == 0 { 6 - i } else { i }
+            omen_mark(mut s, style, x + dx, y + dy, if d == ALTAR { 78 } else { 63 }, 42 + beat.to_u32() * 5)
+        }
+    } else if d == MONASTERY {
+        for side in [-1i32, 1] {
+            for i in 0..2i32 {
+                let part = side * (40 + i * 80)
+                omen_mark(mut s, style, x + part, y, 53, 40)
+                omen_mark(mut s, style, x, y + part, 54, 76)
+            }
+        }
+    } else if d == FRACTURE {
+        // Remember the previous target instead of following a dodging knight.
+        if s[ECHO_X] != 0 {
+            omen_mark(mut s, style, s[ECHO_X].to_i32(), s[ECHO_Y].to_i32(), 106, 51)
+        }
+        s[ECHO_X] = s[HX]
+        s[ECHO_Y] = s[HY]
+        omen_mark(mut s, style, x, y, 86, 53)
+        for side in [-1i32, 1] {
+            let (dx, dy) = orbit(turn + side * 48, 112)
+            omen_mark(mut s, style, x + dx, y + dy, 68, 62)
+        }
+    } else if d == BLIND {
+        // Cut off the run along the current heading. A sharp turn stays safe.
+        let heading = s[FACING].to_i32() * 32
+        for i in 0..5i32 {
+            let (dx, dy) = orbit(heading, i * 77)
+            omen_mark(mut s, style, x + dx, y + dy, 65, 42 + i.to_u32() * 6)
+        }
+        for side in [-1i32, 1] {
+            let (dx, dy) = orbit(heading + side * 64, 106)
+            omen_mark(mut s, style, x + dx, y + dy, 53, 72)
+        }
+    } else if d == LAIR {
+        // A cone from the dragon's feet, with two safe lanes behind its wings.
+        for i in 0..3i32 {
+            for spoke in 0..(i + 1) {
+                let (dx, dy) = orbit(turn + (spoke * 2 - i) * 13, 72 + i * 89)
+                omen_mark(mut s, style, bx + dx, by + dy, 75, 44 + i.to_u32() * 9)
+            }
+        }
+        omen_mark(mut s, style, x, y, 60, 71)
+    } else {
+        let pull = d == CRUCIBLE
+        let bloom = d == BLOOM
+        let radius: i32 = if pull { 176 } else { 117 }
+        let skip = omen_toward(x, y, 480, 243, 0, 8)
+        for i in 1..7i32 {
+            let (dx, dy) = orbit(skip + 256 * i / 7, radius)
+            let wind: u32 = if bloom && s[OMEN_COUNT] % 2 == 0 { 82 } else { 53 }
+            omen_mark(mut s, style, x + dx, y + dy, if pull { 42 } else { 59 }, wind)
+        }
+        let center: u32 = if bloom && s[OMEN_COUNT] % 2 == 0 { 42 } else { 80 }
+        omen_mark(mut s, style, x, y, if pull { 99 } else { 70 }, center)
+    }
+    let last: u32 = 0
+    for i in 0..OMEN_SLOTS { last = std.num.max(last, s[omen_slot(i) + OMEN_FUSE]) }
+    s[CHANT] = last
+    s[u + CLOCK] = last + 14
+}
+
+// Pull toward the fixed center, never through a dash. A held direction
+// always beats the pull. Movement and impact use the same ground coordinates.
+fn anchor_pull(mut s: [u32]) {
+    if s[DASH] > 0 || s[CHANT] <= 1 { return }
+    let dx = s[OMEN_CX].to_i32() - s[HX].to_i32()
+    let dy = s[OMEN_CY].to_i32() - s[HY].to_i32()
+    s[HX] = clamp_x(s[HX].to_i32() + std.num.clamp(dx, -2, 2))
+    s[HY] = clamp_y(s[HY].to_i32() + std.num.clamp(dy, -2, 2))
+}

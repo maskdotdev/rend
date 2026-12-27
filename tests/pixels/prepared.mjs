@@ -54,6 +54,12 @@ const game = (text = recipe) => {
   put(home + "/assets/pack.json", JSON.stringify(text))
   return { name, title: name, home, width: 32, height: 18, art: true }
 }
+test("a prepared atlas may declare the number of cues in its standard table", async () => {
+  const { soundLayout } = await import(join(dir, "tools/art/pack.mjs"))
+  const built = game({ prepared: { ...recipe.prepared, cues: 12 } })
+  assert.deepEqual(soundLayout(join(dir, built.home)), { count: 12, table: 24 })
+})
+
 // A new process each time, like separate commands.
 async function artwork(project, env = {}) {
   const script = `const { artwork } = await import("./tools/pixels/build.mjs")
@@ -152,6 +158,7 @@ test("a recipe names an art folder, never a path, a command or other assets", as
     [{ prepared: { ...prepared, art: "../field.rpk" } }, /art must be a plain \.rpk file name/],
     [{ prepared: { ...prepared, art: "field.png" } }, /art must be a plain \.rpk file name/],
     [{ prepared: { ...prepared, icon: "a/Game.icns" } }, /icon must be a plain \.icns file name/],
+    [{ prepared: { ...prepared, cues: 13 } }, /cues must be a whole number/],
     [{ prepared: { ...prepared, command: "true" } }, /unknown field "command"/],
     [{ prepared: { from: "easel" } }, /needs "art"/],
     [{ prepared: null }, /must be an object/],

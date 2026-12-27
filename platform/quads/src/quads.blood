@@ -50,6 +50,14 @@ pub fn draw(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width
     if render(list, atlas, atlas_width, back, back_width, width, height, first_row, mut light, mut dst) { 1 } else { 0 }
 }
 
+/// The flash meter reads only the intersections of marked columns and rows. See quads.h.
+@export("rq_sample")
+pub fn sample(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    mask: [u32], mut light: [u32], mut dst: [u32]) -> u32 {
+    if mask.len() != width.to_u64() + height.to_u64() || dst.len() != width.to_u64() * height.to_u64() { return 0 }
+    if picture(list, atlas, atlas_width, back, back_width, width, height, 0, mask, mut light, mut dst) { 1 } else { 0 }
+}
+
 /// Blood cannot call an export, so the tests start here and at `render`.
 fn shrink(mut atlas: [u32], width: u64) -> bool {
     let height = atlas_height(atlas.len(), width)
@@ -99,6 +107,11 @@ struct Art { atlas: [u32], width: u64, height: u64, levels: [Level; 4], back: [u
 
 fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
     first_row: u32, mut light: [u32], mut dst: [u32]) -> bool {
+    picture(list, atlas, atlas_width, back, back_width, width, height, first_row, [], mut light, mut dst)
+}
+
+fn picture(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: u32, width: u32, height: u32,
+    first_row: u32, mask: [u32], mut light: [u32], mut dst: [u32]) -> bool {
     let wide = width.to_u64()
     let high = height.to_u64()
     if wide == 0 || wide > MAX_SIDE || high == 0 || high > MAX_SIDE || dst.len() == 0 || dst.len() % wide != 0 { return false }
@@ -133,17 +146,26 @@ fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: 
     let dark = list[DARK]
     if dark != 0 && light.len() < dim.width * dim.rows { return false }
 
-    for pixel in mut dst { pixel = BLACK }
+    if mask.len() == 0 {
+        for pixel in mut dst { pixel = BLACK }
+    } else {
+        for y in 0..high {
+            if mask[wide + y] == 0 { continue }
+            for x in 0..wide {
+                if mask[x] != 0 { dst[y * wide + x] = BLACK }
+            }
+        }
+    }
     let count = list[COUNT].to_u64()
     let boxes = list[HEADER_WORDS + QUAD_WORDS * (count + list[LIGHTS].to_u64())..]
     let lit = if dark == 0 { 0 } else { list[LIT].to_u64() }
-    for i in 0..lit { paint(quad(list, i), boxes, art, view, mut dst) }
+    for i in 0..lit { paint(quad(list, i), boxes, art, view, mask, mut dst) }
     if dark != 0 {
         for i in 0..dim.width * dim.rows { light[i] = shade(dark) }
-        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), boxes, art, dim, mut light[..dim.width * dim.rows]) }
-        darken(light, dim, view, mut dst)
+        for i in count..count + list[LIGHTS].to_u64() { paint(quad(list, i), boxes, art, dim, [], mut light[..dim.width * dim.rows]) }
+        darken(light, dim, view, mask, mut dst)
     }
-    for i in lit..count { paint(quad(list, i), boxes, art, view, mut dst) }
+    for i in lit..count { paint(quad(list, i), boxes, art, view, mask, mut dst) }
     true
 }
 
@@ -381,7 +403,7 @@ struct Brush {
     soft: i64, middle: i64
 }
 
-fn paint(q: Quad, boxes: [u32], pages: [Art], view: View, mut dst: [u32]) {
+fn paint(q: Quad, boxes: [u32], pages: [Art], view: View, mask: [u32], mut dst: [u32]) {
     let .Some(p) = place(q, view) else { return }
     // Cut the rows and columns before painting. The middle and sides still belong to the whole quad.
     if q.clip != 0 {
@@ -397,19 +419,30 @@ fn paint(q: Quad, boxes: [u32], pages: [Art], view: View, mut dst: [u32]) {
     let b = brush(q, pages[q.page], view, p)
     let sides = p.sides(if q.soft() { HALF } else { 0 })
     if b.path(q, pages[q.page], p) is .Some(path) {
-        path.paint(b, pages[q.page].atlas, p, sides, view, mut dst)
+        path.paint(b, pages[q.page].atlas, p, sides, view, mask, mut dst)
         return
     }
-    b.paint(pages[q.page], p, sides, view, mut dst)
+    b.paint(pages[q.page], p, sides, view, mask, mut dst)
 }
 
-fn Brush.paint(b: Brush, art: Art, p: Place, sides: Sides, view: View, mut dst: [u32]) {
+@overflow(wrap)
+fn Brush.paint(b: Brush, art: Art, p: Place, sides: Sides, view: View, mask: [u32], mut dst: [u32]) {
     for y in p.top..p.bottom {
+        if mask.len() != 0 && mask[view.width + y.to_u64()] == 0 { continue }
         let (from, to) = p.across(sides, y)
         if from >= to { continue }
         let row = (y.to_u64() - view.first) * view.width
         let (u, v) = b.start(p, from, y)
-        b.row(art, u, v, mut dst[row + from.to_u64()..row + to.to_u64()])
+        if mask.len() == 0 {
+            b.row(art, u, v, mut dst[row + from.to_u64()..row + to.to_u64()])
+        } else {
+            // Start at exactly the place reached by stepping along the complete row.
+            for x in from..to {
+                if mask[x.to_u64()] == 0 { continue }
+                let at = row + x.to_u64()
+                b.row(art, u + (x - from) * b.across_u, v + (x - from) * b.across_v, mut dst[at..at + 1])
+            }
+        }
     }
 }
 
@@ -599,7 +632,7 @@ fn nearest(a: i64, n: i64) -> i64 { (a + (1 << (11 + n))) >> (12 + n) }
 fn finer(place: i64, n: i64, origin: i64) -> i64 { nearest(place, n) - (origin << 20) - 0x80000 }
 
 @overflow(wrap)
-fn Path.paint(path: Path, b: Brush, atlas: [u32], p: Place, sides: Sides, view: View, mut dst: [u32]) {
+fn Path.paint(path: Path, b: Brush, atlas: [u32], p: Place, sides: Sides, view: View, mask: [u32], mut dst: [u32]) {
     let least = path.least
     let most = path.most
     let step = path.step
@@ -609,6 +642,7 @@ fn Path.paint(path: Path, b: Brush, atlas: [u32], p: Place, sides: Sides, view: 
     let widths = std.simd.u32x4.from_array([1, near_width.to_u32(), 1, far_width.to_u32()])
     let share = same(b.share)
     for y in p.top..p.bottom {
+        if mask.len() != 0 && mask[view.width + y.to_u64()] == 0 { continue }
         let (from, to) = p.across(sides, y)
         if from >= to { continue }
         let (u, v) = b.start(p, from, y)
@@ -616,8 +650,11 @@ fn Path.paint(path: Path, b: Brush, atlas: [u32], p: Place, sides: Sides, view: 
             finer(u, path.far_down, path.far_left), finer(v, path.far_down, path.far_top))
         let row = (y.to_u64() - view.first) * view.width
         for i in row + from.to_u64()..row + to.to_u64() {
-            let at = unsigned(std.simd.i32x4.max(least, std.simd.i32x4.min(place, most)))
+            // Even a skipped pixel advances the same rounded step as a full row.
+            let here = place
             place = place + step
+            if mask.len() != 0 && mask[i - row] == 0 { continue }
+            let at = unsigned(std.simd.i32x4.max(least, std.simd.i32x4.min(here, most)))
             let whole = (at >> same(20)) * widths
             whole = whole + lanes(whole, [4, 5, 6, 7, 4, 5, 6, 7, 12, 13, 14, 15, 12, 13, 14, 15])
             let near = path.near + whole.lane(0).to_u64()
@@ -878,8 +915,9 @@ fn lamp(light: u32) -> simd<u32, 4> { (same(light) >> std.simd.u32x4.from_array(
 
 /// Lays the light over the picture.
 @overflow(wrap)
-fn darken(light: [u32], dim: View, view: View, mut dst: [u32]) {
+fn darken(light: [u32], dim: View, view: View, mask: [u32], mut dst: [u32]) {
     for row in 0..view.rows {
+        if mask.len() != 0 && mask[view.width + row] == 0 { continue }
         let (top, down) = between(view.first + row, dim.height, view.height)
         let above = (std.num.max(top, 0).to_u64() - dim.first) * dim.width
         let below = (std.num.min(top + 1, dim.height.to_i64() - 1).to_u64() - dim.first) * dim.width
@@ -888,6 +926,7 @@ fn darken(light: [u32], dim: View, view: View, mut dst: [u32]) {
         let near = same(0)
         let next = near
         for x in 0..view.width {
+            if mask.len() != 0 && mask[x] == 0 { continue }
             let (left, over) = between(x, dim.width, view.width)
             if left != column {
                 column = left

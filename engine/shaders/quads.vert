@@ -11,6 +11,9 @@ uniform vec2 uScreen; // how many pixels of the screen that covers
 in uvec4 aPlace; // x and y, each with the upper bits of a size, then the lower bits of both sizes, then from
 in uvec4 aStyle; // part, color, effects, kind
 
+#ifdef REND_SUBPIXEL_4
+flat out float vMargin; // -1 for a straight hard edge, otherwise the coverage beyond each side
+#endif
 out vec4 vAt;         // from the middle of the quad along its own sides, then the place in the atlas in texels
 flat out uvec4 vQuad; // from, part, color, effects with the kind and its flags in the upper bits
 // @PAGES@ flat out uint vPage;
@@ -25,6 +28,10 @@ void main() {
     vec2 scale = uScreen / uStage;
     vec2 middle = vec2(ivec2(aPlace.xy) << 8 >> 8) / 256.0 * scale;
     vec2 extent = vec2(uvec2(aPlace.z & 65535u, aPlace.z >> 16u) | aPlace.xy >> 24u << 16u) / 256.0 * scale;
+    // A zero-area strip can round to a thin triangle on a diagonal. Keep divisions finite, then cull all four
+    // vertices together at the end. Some OpenGL drivers need every path to set all the varyings.
+    bool empty = extent.x == 0.0 || extent.y == 0.0;
+    extent = empty ? vec2(1.0) : extent;
     uint kind = aStyle.w & 255u, turn = aStyle.w >> 16u;
     bool fine = (aStyle.w & 512u) != 0u, mirror = (aStyle.w & 1024u) != 0u;
     bool soft = kind == 4u || kind == 5u || kind == 0u && fine;
@@ -40,6 +47,18 @@ void main() {
     // A soft edge reaches half a pixel past the shape. A straight hard one begins with the first pixel whose middle
     // lies in it. Without the small part taken off here, cards would disagree about an edge right on such a middle.
     vec2 at = (corner * 2.0 - 1.0) * (soft ? extent + 0.5 : extent), shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
+#ifdef REND_SUBPIXEL_4
+    // A coarse rasterizer rounds each corner before interpolation. Keep the texture anchored to the original
+    // quad. Allow two grid steps for rounding and test the true coverage in the fragment.
+    vMargin = soft ? 0.5 : straight ? -1.0 : 0.0;
+    if (vMargin >= 0.0) {
+        if (!straight) side = normalize(side);
+        at = (corner * 2.0 - 1.0) * (extent + (vMargin + 0.125));
+        shown = vec2(at.x * side.x - at.y * side.y, at.x * side.y + at.y * side.x);
+        shown = floor((middle + shown) * 16.0 + 0.5) / 16.0 - middle;
+        at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
+    }
+#endif
     if (!soft && straight) {
         shown = ceil(middle + shown - 0.501953125) - middle;
         at = vec2(shown.x * side.x + shown.y * side.y, shown.y * side.x - shown.x * side.y);
@@ -69,5 +88,5 @@ void main() {
     vSize = vec3(extent, fine ? clamp(log2(max(max(shrink.x, shrink.y), 1.0)), 0.0, LEVELS) : 0.0);
 
     vec2 place = (middle + shown) / uScreen;
-    gl_Position = vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
+    gl_Position = empty ? vec4(2.0, 2.0, 0.0, 1.0) : vec4(place.x * 2.0 - 1.0, 1.0 - place.y * 2.0, 0.0, 1.0);
 }

@@ -17,11 +17,11 @@ pub fn observe(version: u32, s: [u32], mut fields: [u32]) -> u32 {
         s[SEED],
         s[MAX_HP],
         s[BANK],
-        if s[ECLIPSE] != 0 { 2 } else if s[BREACH] != 0 { 1 } else { 0 }, // challenge
+        if s[DUNGEON] > 0 { 2 + s[DUNGEON] + 10 * s[ECLIPSE] } else if s[ECLIPSE] != 0 { 2 } else if s[BREACH] != 0 { 1 } else { 0 }, // challenge
         if s[MODE] == WIN || s[MODE] == LOSS { 1 } else { 0 }, // ended
         if drafting && s[AGE] == 0 { 1 } else { 0 }, // opened a draft on this tick
         if drafting { search_cards(s) } else { 0 },
-        LAST_ROOM - std.num.min(s[ROOM], LAST_ROOM), // drafts a run can still open, this one included
+        last_room(s) - std.num.min(s[ROOM], last_room(s)), // drafts a run can still open, this one included
         search_progress(s),
         s[DASH],
         s[BURST_DIR],

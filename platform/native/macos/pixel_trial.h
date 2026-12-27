@@ -5,7 +5,7 @@
 //   REND_TRIAL_SAVE   the profile to start from, absent before the first save
 //   REND_TRIAL_KEEP   stay open for the player and keep `save` current. Otherwise quit once confirmed.
 //
-// `presented` is the SHA-256 of a surface the compositor was holding for a visible window. Saves go to
+// `presented` is the SHA-256 of a visible IOSurface or an actual presented Metal drawable. Saves go to
 // the file, never to preferences. A failed trial prints one "trial: " line and exits.
 #include <CommonCrypto/CommonDigest.h>
 
@@ -13,7 +13,7 @@ enum { TRIAL_REFRESHES = 60, TRIAL_SECONDS = 15, TRIAL_UNSEEN = 75 }; // UNSEEN 
 
 static NSString *trial_file, *trial_presented;
 static NSNumber *trial_saved;
-static unsigned trial_refreshes; // Those that found the window visible and its picture acquired.
+static unsigned trial_refreshes; // Only visible windows count.
 static id preferences;
 
 static _Noreturn void die(NSString *why);
@@ -72,9 +72,44 @@ static bool trial_show(void) {
     return true;
 }
 
+static NSString *trial_digest(const uint32_t *pixels, size_t count) {
+    if (!pixels || !count || count > UINT32_MAX / sizeof *pixels) return nil;
+    size_t i = 1;
+    while (i < count && pixels[i] == pixels[0]) i++;
+    if (i == count) return nil;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(pixels, (CC_LONG)(count * sizeof *pixels), digest);
+    NSMutableString *hex = [NSMutableString string];
+    for (unsigned j = 0; j < sizeof digest; j++) [hex appendFormat:@"%02x", digest[j]];
+    return hex;
+}
+
+static void trial_confirm(NSString *digest) {
+    if (!digest) return;
+    trial_presented = digest;
+    trial_write();
+    if (!getenv("REND_TRIAL_KEEP")) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+}
+
+#ifdef REND_QUADS
+static bool trial_copying;
+static void trial_received(const uint32_t *pixels, size_t count) {
+    trial_copying = false;
+    picture.framebufferOnly = YES;
+    if (window.occlusionState & NSWindowOcclusionStateVisible) trial_confirm(trial_digest(pixels, count));
+}
+#endif
+
 // Called at the start of each refresh, before anything can draw over a surface on screen.
 static void trial_refresh(void) {
     if (!trial_file || trial_presented || !(window.occlusionState & NSWindowOcclusionStateVisible)) return;
+#ifdef REND_QUADS
+    if (trial_copying || ++trial_refreshes < TRIAL_REFRESHES) return;
+    picture.framebufferOnly = NO;
+    trial_copying = true;
+    quads_receipt = trial_received;
+    dirty = true; // Even a static title owes the trial a new drawable.
+#else
     IOSurfaceRef shown = NULL;
     for (unsigned i = 0; i < MIN(surface_count, 2u) && !shown; i++) {
         if (IOSurfaceIsInUse(surfaces[i])) shown = surfaces[i];
@@ -82,17 +117,8 @@ static void trial_refresh(void) {
     if (!shown || ++trial_refreshes < TRIAL_REFRESHES) return;
 
     if (IOSurfaceLock(shown, kIOSurfaceLockReadOnly, NULL)) die(@"could not read a surface");
-    const uint32_t *pixels = IOSurfaceGetBaseAddress(shown);
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(pixels, PIXELS * 4, digest);
-    bool flat = true;
-    for (unsigned i = 1; i < PIXELS && flat; i++) flat = pixels[i] == pixels[0];
+    NSString *digest = trial_digest(IOSurfaceGetBaseAddress(shown), PIXELS);
     IOSurfaceUnlock(shown, kIOSurfaceLockReadOnly, NULL);
-    if (flat) return;
-
-    NSMutableString *hex = [NSMutableString string];
-    for (unsigned i = 0; i < sizeof digest; i++) [hex appendFormat:@"%02x", digest[i]];
-    trial_presented = hex;
-    trial_write();
-    if (!getenv("REND_TRIAL_KEEP")) dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    trial_confirm(digest);
+#endif
 }

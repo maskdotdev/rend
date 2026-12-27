@@ -49,9 +49,9 @@ static Quads *start(SDL_Window *window, SDL_GLContext *context, const uint32_t *
     return quads;
 }
 
-static void draw(Quads *quads, const uint32_t *list, uint32_t words, int width, int height) {
+static void draw(Quads *quads, const uint32_t *art, uint32_t art_words, const uint32_t *list, uint32_t words, int width, int height) {
     char error[REND_ERROR] = "";
-    if (!quads_draw(quads, list, words, width, height, error)) stop(error);
+    if (!quads_draw(quads, art, art_words, list, words, width, height, error)) stop(error);
 }
 
 int main(int argc, char **argv) {
@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
     SDL_GLContext context;
     Quads *quads = start(window, &context, art, art_words);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    draw(quads, list, words, 64, 64);
+    draw(quads, art, art_words, list, words, 64, 64);
     SDL_GL_DestroyContext(context);
     quads_forget(quads);
     SDL_free(list);
@@ -83,6 +83,20 @@ int main(int argc, char **argv) {
     void (APIENTRY *unit)(GLenum) = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glActiveTexture");
     printf("%s, %s\n", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    // Simulate an upload failure after a valid load. The next draw must still show the original page.
+    const char *changed = SDL_getenv("REND_TEST_CHANGED_ART");
+    if (changed) {
+        uint32_t other_words;
+        uint32_t *other = load(changed, &other_words);
+        list = load(argv[3], &words);
+        if (words < 40 || list[17]) stop("the test must start on the first page");
+        list[17] = 1;
+        char error[REND_ERROR] = "";
+        if (quads_draw(quads, other, other_words, list, words, 64, 64, error) ||
+            !SDL_strstr(error, "refused a picture")) stop("expected a failed page upload");
+        SDL_free(other);
+        SDL_free(list);
+    }
     const int times = atoi(argv[2]);
     for (int i = 3; i < argc; i += 4) {
         const int width = atoi(argv[i + 1]), height = atoi(argv[i + 2]);
@@ -90,7 +104,7 @@ int main(int argc, char **argv) {
         list = load(argv[i], &words);
         unit(GL_TEXTURE0 + 16);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        draw(quads, list, words, width, height);
+        draw(quads, art, art_words, list, words, width, height);
         uint8_t *pixels = malloc(row * height);
         if (!pixels) stop("out of memory");
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
@@ -105,7 +119,7 @@ int main(int argc, char **argv) {
             if (!spent) stop("out of memory");
             for (int n = 0; n < times; n++) {
                 const uint64_t from = SDL_GetPerformanceCounter();
-                draw(quads, list, words, width, height);
+                draw(quads, art, art_words, list, words, width, height);
                 spent[n] = (double)(SDL_GetPerformanceCounter() - from) * 1000 / (double)SDL_GetPerformanceFrequency();
                 glFinish(); // The card ends each picture outside the measured time, so only the calls themselves count.
             }

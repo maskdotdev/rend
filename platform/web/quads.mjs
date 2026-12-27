@@ -1,7 +1,7 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
-const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
+const SCHEMA = 5, CLOCK = 1, WALL = 17, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37, BOXES = 38
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
 const LEVELS = 3 // smaller copies of the atlas
@@ -81,6 +81,39 @@ export function fit(across, down, width, height) {
   return [(across - w) >> 1, (down - h) >> 1, w, h]
 }
 
+// One ordinary picture or a packed list. Reject the whole directory before decoding anything.
+export function backgroundPages(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length)
+  const invalid = () => { throw Error("Invalid background list") }
+  if (bytes.length < 4) invalid()
+  if (view.getUint32(0) !== 0x52424731) return [bytes] // RBG1
+  if (bytes.length < 8) invalid()
+  const count = view.getUint32(4, true), pages = []
+  let at = 8 + count * 4
+  if (!count || count > 64 || at > bytes.length) invalid()
+  for (let i = 0; i < count; ++i) {
+    const n = view.getUint32(8 + i * 4, true)
+    if (!n || at + n > bytes.length) invalid()
+    pages.push(bytes.subarray(at, at + n))
+    at += n
+  }
+  if (at !== bytes.length) invalid()
+  return pages
+}
+
+// A game can omit the background. An explicit directory must be complete before any page goes live.
+export function backgroundImages(back) {
+  if (back == null) return [back]
+  if (Array.isArray(back) && (!back.length || back.length > 64)) throw Error("Invalid background list")
+  const pages = Array.isArray(back) ? [...back] : [back]
+  for (const page of pages) {
+    if (!Number.isInteger(page?.width) || !Number.isInteger(page.height) || page.width < 1 || page.height < 1) {
+      throw Error("Missing or empty background page")
+    }
+  }
+  return pages
+}
+
 /** A single PNG starts with 137. Several start with their count and the byte length of each. */
 export function atlasPages(bytes) {
   if (bytes[0] === 137) return [bytes]
@@ -102,7 +135,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: false, depth: false, stencil: false,
     preserveDrawingBuffer: preserve, powerPreference: "high-performance" })
   if (!gl) return null
-  let program, own = [], split, cover, lists, textures, light, turn = 0 // `own` are the programs for materials, those from `split` on in the second
+  let program, own = [], split, cover, lists, textures, light, backgrounds, page, turn = 0 // `own` are the programs for materials, those from `split` on in the second
 
   function link(vertex, fragment, inputs) {
     const made = gl.createProgram(), shaders = [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].map(([type, text]) => {
@@ -110,6 +143,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
       gl.shaderSource(shader, text)
       gl.compileShader(shader)
       gl.attachShader(made, shader)
+      gl.deleteShader(shader) // The program owns the shader from here.
       return shader
     })
     inputs.forEach((name, at) => gl.bindAttribLocation(made, at, name))
@@ -117,6 +151,7 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     if (!gl.getProgramParameter(made, gl.LINK_STATUS)) {
       if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
       const logs = [...shaders.map(shader => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(made)].map(log => (log ?? "").replace(/\0/g, "").trim())
+      gl.deleteProgram(made)
       throw Error("A shader does not compile. " + logs.filter(Boolean).join("\n").replace(/\b0:(\d+)/g, (_, line) => `line ${line - 3}`))
     }
     const uniforms = {}
@@ -135,8 +170,6 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, levels ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR)
     if (image) {
-      const most = gl.getParameter(gl.MAX_TEXTURE_SIZE)
-      if (Math.max(image.width, image.height) > most) throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
       gl.texStorage2D(gl.TEXTURE_2D, levels + 1, gl.RGBA8, image.width, image.height)
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, image)
       if (levels) gl.generateMipmap(gl.TEXTURE_2D)
@@ -145,17 +178,38 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   }
 
   /** Takes the game's shaders and decoded pictures. All pictures need premultiplied colors. */
-  function load({ vertex, fragment, atlas, back }) {
+  function load({ vertex, fragment, atlas, back, sharp }) {
+    // Check every page before replacing a live program. Avoid a synchronous driver
+    // query on the first frame of each room.
+    if (!Array.isArray(atlas)) atlas = [atlas]
+    const pages = backgroundImages(back)
+    const most = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    if (gl.isContextLost()) throw Error("The browser took the graphics card away while the game was loading")
+    for (const image of [...atlas, ...pages]) {
+      if (image && Math.max(image.width, image.height) > most) {
+        throw Error(`This graphics card takes pictures of ${most} pixels a side at most, and the game has one of ${image.width} x ${image.height}`)
+      }
+    }
+    const head = gl.getParameter(gl.SUBPIXEL_BITS) === 4 ? HEAD + "#define REND_SUBPIXEL_4 1\n#line 4\n" : HEAD
     const painted = fragment.startsWith(OWN), rest = painted ? fragment.slice(OWN.length) : fragment, parted = Number(SPLIT.exec(rest)?.[1] ?? Infinity)
-    const next = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])].map(way => link(HEAD + vertex, HEAD + way + rest, ["aPlace", "aStyle"]))
+    const ways = ["", ...(painted ? parted < Infinity ? HALVES.map(half => ONLY + half) : [ONLY] : [])]
+    const next = []
+    try {
+      for (const way of ways) next.push(link(head + vertex, head + way + rest, ["aPlace", "aStyle"]))
+      cover ??= link(COVER, LAY, [])
+    } catch (error) {
+      for (const linked of next) gl.deleteProgram(linked.program)
+      throw error
+    }
     for (const old of Object.values(textures ?? {})) gl.deleteTexture(old)
     for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
     ;[program, ...own] = next
     split = MATERIALS + parted
     program.clips = gl.getUniformBlockIndex(program.program, "Clips") !== gl.INVALID_INDEX
-    cover ??= link(COVER, LAY, [])
-    textures = { back: texture(1, back, 0) }
-    for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], LEVELS) // 1 is the background and 2 the light
+    backgrounds = pages
+    page = 0
+    textures = { back: texture(1, backgrounds[0], 0) }
+    for (let i = 0; i < atlas.length; i++) textures[i] = texture(i ? i + 2 : 0, atlas[i], sharp ? 0 : LEVELS) // 1 is the background and 2 the light
     for (const each of next) {
       gl.useProgram(each.program)
       for (let i = 0; i < atlas.length; i++) gl.uniform1i((i ? each["uPage" + i] : each.uAtlas) ?? null, i ? i + 2 : 0)
@@ -234,9 +288,24 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   function draw(words) {
     if (gl.isContextLost()) return
     const count = words[COUNT], lights = words[LIGHTS], all = count + lights, width = words[WIDTH], height = words[HEIGHT]
-    if (words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
+    if (words.length < FIRST || words[0] !== SCHEMA || FIRST + all * WORDS > words.length || !width || !height) throw Error("The game drew no valid picture")
     const boxes = words[BOXES], end = FIRST + all * WORDS
     if (boxes > 255 || end + 4 * boxes > words.length || boxes && !program.clips) throw Error("Check the clip boxes and enable presentation.clips.")
+    const index = words[WALL] & 0xffff
+    if (index !== page) {
+      if (index >= backgrounds.length) throw Error("Missing background page")
+      const next = backgrounds[index], last = backgrounds[page]
+      if (next.width === last.width && next.height === last.height) {
+        gl.activeTexture(gl.TEXTURE1)
+        gl.bindTexture(gl.TEXTURE_2D, textures.back)
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, next)
+      } else {
+        const made = texture(1, next, 0)
+        gl.deleteTexture(textures.back)
+        textures.back = made
+      }
+      page = index
+    }
     const across = gl.drawingBufferWidth, down = gl.drawingBufferHeight, [left, top, w, h] = fit(across, down, width, height)
     const list = lists[turn = (turn + 1) % FRAMES]
     gl.bindVertexArray(list.vao)
@@ -286,9 +355,18 @@ export function createQuads(canvas, { preserve = false, pictures } = {}) {
   }
 
   /** After the browser took the card away and gave it back, nothing that was made on it is left. */
-  function forget() { pictures?.lost(); program = cover = lists = textures = light = undefined; own = [] }
+  function forget() { pictures?.lost(); program = cover = lists = textures = light = backgrounds = undefined; own = [] }
 
-  return { gl, load, draw, forget }
+  function destroy() {
+    for (const old of [program, ...own]) if (old) gl.deleteProgram(old.program)
+    if (cover) gl.deleteProgram(cover.program)
+    for (const t of Object.values(textures ?? {})) gl.deleteTexture(t)
+    if (light) { gl.deleteTexture(light.made); gl.deleteFramebuffer(light.target) }
+    for (const { vao, buffer, clips } of lists ?? []) { gl.deleteVertexArray(vao); gl.deleteBuffer(buffer); if (clips) gl.deleteBuffer(clips) }
+    forget()
+  }
+
+  return { gl, load, draw, forget, destroy }
 }
 
 /** The player's side of the renderer. It opens the block of artwork that tools/pixels/packet-art.mjs packs. `lost()`
@@ -300,26 +378,49 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
   let shown, ready = false
   const picture = bytes => createImageBitmap(new Blob([bytes], { type: bytes[0] === 82 ? "image/webp" : "image/png" }),
     { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" })
+  function close(art) {
+    art?.atlas.forEach(image => image.close())
+    art?.back.forEach(image => image.close())
+  }
   async function prepare(bytes) {
+    if (bytes.length < 44) throw Error("Invalid artwork for quads")
     const info = new DataView(bytes.buffer, bytes.byteOffset + bytes.length - 44, 44)
-    if (bytes.length < 44 || info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
+    if (info.getUint32(0) !== 0x52504131 || info.getUint32(8, true) !== 3) throw Error("Invalid artwork for quads")
     let at = info.getUint32(4, true)
-    const parts = [12, 16, 20, 24].map(size => bytes.slice(at, at += info.getUint32(size, true)))
-    if (at > bytes.length - 44) throw Error("Truncated artwork. Rebuild the atlas pages.")
+    const parts = [12, 16, 20, 24].map(size => bytes.subarray(at, at += info.getUint32(size, true)))
+    if (at > bytes.length - 44) throw Error("Truncated artwork for quads")
     const text = part => new TextDecoder().decode(part)
-    const [back, ...atlas] = await Promise.all([parts[3], ...atlasPages(parts[2])].map(picture))
-    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back }
-    return { abort() {}, commit() {
-      shown = next
+    const sharp = info.getUint32(28, true)
+    if (sharp > 1) throw Error("Invalid atlas filter")
+    const sheets = atlasPages(parts[2])
+    const files = [...sheets, ...backgroundPages(parts[3])]
+    const decoded = await Promise.allSettled(files.map(picture))
+    const failed = decoded.find(result => result.status === "rejected")
+    if (failed) {
+      for (const result of decoded) result.value?.close()
+      throw failed.reason
+    }
+    const images = decoded.map(result => result.value)
+    const atlas = images.slice(0, sheets.length), back = images.slice(sheets.length)
+    const next = { vertex: text(parts[0]), fragment: text(parts[1]), atlas, back, sharp }
+    return { abort() { close(next) }, commit() {
+      const old = shown
       // Without a card everything waits for `webglcontextrestored` below.
-      try { quads.load(next); ready = true } catch (error) { if (!quads.gl.isContextLost()) throw error }
+      try { quads.load(next); ready = true } catch (error) {
+        if (!quads.gl.isContextLost()) { close(next); throw error }
+        ready = false
+      }
+      shown = next
+      close(old)
     } }
   }
   // The browser can take the picture away at any time, for example when a laptop changes its graphics card.
-  canvas.addEventListener("webglcontextlost", event => { event.preventDefault(); ready = false; quads.forget(); lost?.() })
-  canvas.addEventListener("webglcontextrestored", () => {
+  const onLost = event => { event.preventDefault(); ready = false; quads.forget(); lost?.() }
+  const onRestore = () => {
     if (shown) try { quads.load(shown); ready = true; restored?.() } catch (error) { fail?.(error) }
-  })
+  }
+  canvas.addEventListener("webglcontextlost", onLost)
+  canvas.addEventListener("webglcontextrestored", onRestore)
   /** The picture on the canvas as RGBA from the top left. Without `preserve` only right after a draw. */
   function read() {
     const { gl } = quads, w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, row = w * 4
@@ -328,5 +429,13 @@ export function quadPresenter(canvas, { display, preserve, lost, restored, fail,
     for (let y = 0; y < h; y++) turned.set(found.subarray(y * row, y * row + row), (h - 1 - y) * row)
     return turned
   }
-  return { prepare, read, draw: words => { if (ready) quads.draw(words) }, destroy() {} }
+  function destroy() {
+    canvas.removeEventListener("webglcontextlost", onLost)
+    canvas.removeEventListener("webglcontextrestored", onRestore)
+    ready = false
+    close(shown)
+    shown = undefined
+    quads.destroy()
+  }
+  return { prepare, read, draw: words => { if (ready) quads.draw(words) }, destroy }
 }

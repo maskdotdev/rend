@@ -387,3 +387,29 @@ test "refused calls change neither buffer, and a host can withdraw practice" {
     assert live(0, 480, 300, 0, mut s, mut h) == 1
     assert h[LIGHT_MODE] == 0 && s[MODE] == LOSS && s[AGE] == lost[AGE] + 1
 }
+
+test "rehearsing the last blow on Krogar cannot earn a dungeon seal" {
+    let s = rerun_stage(7, 0, 40)
+    s[DUNGEON] = PIT
+    s[ROOM] = last_room(s)
+    s[ARENA] = room_arena(s)
+    let h = rerun_words(LOG_WORDS)
+    assert open_history(RULES, mut h) == 1
+    rerun_fall(40, mut s, mut h)
+    let lost = s.clone()
+    assert rerun_live(THREE, mut s, mut h) == 2
+    for _ in 0..10 { assert rerun_live(RIGHT | EVADE, mut s, mut h) == 2 }
+    let u = WORDS + foe(0)
+    h[u + LIFE] = 1
+    h[u + EX] = h[WORDS + HX] + 20
+    h[u + EY] = h[WORDS + HY]
+    h[WORDS + HP] = 100
+    assert rerun_live(FLARE, mut s, mut h) == 2
+    for _ in 0..120 {
+        if h[WORDS + MODE] != PLAY { break }
+        assert rerun_live(0, mut s, mut h) == 2
+    }
+    assert h[WORDS + MODE] == WIN && h[WORDS + DUNGEON] == PIT
+    assert h[WORDS + SEALS] == 0 && h[WORDS + NEW_SEAL] == 0
+    assert s == lost && profile(s) == RERUN_BANK + RERUN_SHARDS
+}

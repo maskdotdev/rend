@@ -21,7 +21,7 @@ const linker = join(root, ".rend/llvm/bin/wasm-ld")
 const generated = "rend_session.blood"
 
 // A game defines these to opt in. The compiler reports which ones exist.
-const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad"]
+const optional = ["search_action", "tick_version", "describe", "events", "pointer", "touch", "pad", "prepare_quads"]
 
 function run(command, args, { cwd, env, capture = false }) {
   return new Promise((done, failed) => {
@@ -50,7 +50,7 @@ function integer(project, key, fallback, max) {
 
 // What the project asks for, as the functions it must define.
 function required(project) {
-  return ["reset", "tick", "paint",
+  return ["reset", "tick", project.presentation?.quads ? "draw" : "paint",
     ...(project.policies?.length ? ["agent"] : []),
     ...(project.demo && !project.policies?.length ? ["spectator"] : []),
     ...(project.save ? ["profile"] : []),
@@ -80,10 +80,11 @@ function hooks(project, defines) {
   const width = integer(project, "width", undefined, 16384), height = integer(project, "height", undefined, 16384)
   if (!words || !width || !height) throw Error(`${project.name} needs words, width and height above 0`)
   const defaults = masks(project)
-  const paint = `paint(${args("s, prev, alpha", art && gameArt, backdrop && "wall", history && "h", "mut pixels")})`
+  const quads = project.presentation?.quads, method = quads ? "draw" : "paint"
+  const paint = `${method}(${args("s, prev, alpha", art && gameArt, backdrop && "wall", history && "h", "mut pixels")})`
   // A reload can hand paint a reused buffer. Never accept the previous count
   // when a new game returns success without writing its own draw list.
-  const draw = project.presentation
+  const draw = project.presentation && !quads
     ? `for i in 0..40 { pixels[i] = 0 }
         if ${paint} != 1 || !rend.checkpoint.packets(pixels) { return 0 }
         pixels[36] = ${width}
@@ -105,7 +106,7 @@ function hooks(project, defines) {
     "fn reset(seed: u32, profile: u32, mut s: [u32]) -> u32 { reset(seed, profile, mut s) }",
     `fn tick(version: u32, keys: u32, x: u32, y: u32, mut s: [u32]) -> u32 { ${defines.has("tick_version")
       ? "tick_version(version, keys, x, y, mut s)" : "tick(keys, x, y, mut s)"} }`,
-    "fn paint(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [u32]) -> u32 { " +
+    `fn ${method}(s: [u32], prev: [u32], alpha: u32, art: [u32], wall: [u32], h: [u32], mut pixels: [${quads ? "rend.Canvas" : "u32"}]) -> u32 { ` +
       `${prefix}${draw} }`,
   ]
   const add = (when, line) => { if (when) lines.push(line) }
@@ -117,7 +118,8 @@ function hooks(project, defines) {
   add(project.audio, "fn sound(s: [u32]) -> u32 { sound(s) }")
   add(defines.has("events"), "fn events(s: [u32]) -> rend.Events { events(s) }")
   add(defines.has("describe"), "fn describe(s: [u32]) -> Option<rend.pixels.Scene> { .Some(describe(s)) }")
-  add(art, `fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { ${prefix}prepare(${args("mut " + gameArt, backdrop && "mut wall")}) }`)
+  const prepare = quads && defines.has("prepare_quads") ? "prepare_quads" : "prepare"
+  add(art, `fn prepare(mut art: [u32], mut wall: [u32]) -> u32 { ${prefix}${prepare}(${args("mut " + gameArt, backdrop && "mut wall")}) }`)
   add(backdrop, "fn backdrop(s: [u32]) -> Option<u32> { .Some(backdrop(s)) }")
   add(backdrop, "fn load_backdrop(index: u32, art: [u32], mut wall: [u32]) -> u32 { " +
     `${prefix}load_backdrop(${args("index", art && gameArt, "mut wall")}) }`)
@@ -165,8 +167,8 @@ pub fn rend_fields(r: [World], mut form: [rend.Form]) -> u32 { rend.fields<World
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",
-    DRAW: project.presentation?.quads ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
-      : `${call}draw<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
+    DRAW: project.presentation?.quads && typed ? `rend.play.list<World>(REND_RULES, r, p, alpha, mut pixels, mut o, h)`
+      : `${call}${project.presentation?.quads ? "list" : "draw"}<${owner}>(${typed ? "REND_RULES, " : ""}r, h, p, art, mut wall, alpha, mut pixels, mut o)`,
     HEAD: typed ? `const REND_RULES: rend.play.Rules = rend.play.Rules { ${rules} }` +
       (messages ? `\nconst REND_INBOX: rend.play.Inbox = rend.play.Inbox { ${inbox} }` : "")
       : `pub struct RendSession { unused: u32 = 0 }\n\nimpl rend.pixels.Game for RendSession {\n${hooks(project, defines)}\n}`,
@@ -221,6 +223,7 @@ export async function compile(project, dir, target, developer = false, room = jo
     if (!Array.isArray(items)) throw Error(`Blood could not read ${project.home}`)
     const defines = new Set(items.map(item => item.name.slice(name.length + 1)))
     if (!typed && project.demo && !defines.has("spectator") && project.policies.length && !developer) needed.push("outcome")
+    if (project.presentation?.quads && defines.has("prepare_quads")) defines.add("prepare")
     const missing = needed.filter(hook => !defines.has(hook))
     if (missing.length) throw Error(`${project.home} must define ${missing.join(", ")} in namespace ${name}` +
       (typed ? ". A game that keeps its world in numbered words says how many with words in export.json" : ""))
@@ -241,11 +244,13 @@ export async function compile(project, dir, target, developer = false, room = jo
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
         ...device ? ["--target", device.triple] : process.platform === "darwin" ? ["--lto", "thin"] : [], "--rt-prefix", "game",
         "--emit-header", join(out, "game.h"), "-o", join(out, device ? device.file : "game.a")], { cwd: stage, env })
-      if (typed) {
+      if (typed || project.presentation?.quads) {
         const header = join(out, "game.h"), text = readFileSync(header, "utf8")
-        checkPadding(project, text)
-        writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
-        // Players hold every world as words, so they see one interface whatever its type.
+        if (typed) {
+          checkPadding(project, text)
+          writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
+        }
+        // Players hold every world and picture as words, so they see one interface whatever its type.
         writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(/\w+_(World|Canvas) \*/g, "uint32_t *")))
       }
     }
