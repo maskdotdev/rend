@@ -492,7 +492,7 @@ Sounds from events, vibration, buttons and words over the picture exist in the w
 
 ### Ask for a picture
 
-A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web`. The SDL and Mac players cannot load these pictures yet.
+A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web` or [`--target online`](games.md#put-a-game-on-a-site). The SDL and Mac players cannot load these pictures yet.
 
 ```json
 "pictures": { "places": 2, "files": ["art/wood.png", "art/bay.webp", "art/hill.png"] }
@@ -523,7 +523,7 @@ Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose 
 
 The browser fetches just the files you ask for. A worker opens them and makes three smaller copies. If only the page can open a file, it hands the result to the worker. The player sends strips of up to 64 KiB to the card. It stops after 256 KiB or 1.5 ms per frame across all places, so ask early. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
 
-`./rend dev` and `./rend share` serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. A web export carries all the files inside the page. Both keep the original PNG or WebP unchanged. They count toward `downloadLimit` even if the player never visits those places.
+`./rend dev`, `./rend share` and an online export serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. An offline page carries all the files inside it, so they count toward `downloadLimit` even if the player never visits those places. Both kinds of page keep the original PNG or WebP unchanged.
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
 
@@ -607,7 +607,7 @@ Return 3 from `pointer`, or `pointer_on`, over your button. On a touch screen re
 
 Install FFmpeg with libmp3lame on the computer that builds the page. Give it WAV, FLAC or MP3. Rend makes stereo MP3 pieces of up to four seconds at 160 kbit/s and 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). Each piece has a tenth of a second to spare at either end. The player skips the encoder delay and blends the join over five milliseconds. A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
 
-The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
+The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev`, `./rend share` and [online exports](games.md#put-a-game-on-a-site) fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
 
 ## Keep the world honest
 

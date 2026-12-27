@@ -12,7 +12,6 @@ import { setTimeout as sleep } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { inflateSync } from "node:zlib"
-import { musicFile } from "./music.mjs"
 import { tapeText } from "./tape.mjs"
 import { sources, watchSources } from "./sources.mjs"
 import { refusal } from "../../platform/web/pixel-preview.mjs"
@@ -157,11 +156,7 @@ export async function preview(name, { target = "both", seed = randomInt(2 ** 32)
     }
     if (pathname === "/pixel-preview.mjs") return send("text/javascript", readFileSync(hook))
     const { project, revision, wasm, art } = current
-    if (project.pictures && tools.servePicture(project, pathname.slice(1), res)) return
-    if (project.music && pathname.startsWith("/music/")) {
-      const bytes = musicFile(tools.out(project), pathname.slice(1))
-      if (bytes) return send("audio/mpeg", bytes)
-    }
+    if (pathname.startsWith("/files/") && tools.serveFile(project, pathname.slice(1), res)) return
     if (pathname === "/preview") {
       const command = operator?.command(searchParams.get("tab"))
       return send("application/json", JSON.stringify({ project, revision, command }))
