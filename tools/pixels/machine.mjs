@@ -68,6 +68,13 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
   // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
   const inbox = project.messages && past.subarray(34 + project.messages.words)
+  function deliver(batch) {
+    if (batch !== undefined) {
+      if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
+      inbox.set(batch)
+    }
+    if (inbox) past[32] = batch?.length ?? 0
+  }
   // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it. Later runs reuse a real one.
   s.fill(0)
   previous.fill(0)
@@ -125,7 +132,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     get offersRematch() { return (flags & REMATCH) !== 0 },
     get practicing() { return visible !== s },
     get waiting() { return visible !== s && (flags & WAIT) !== 0 },
-    get recallTicks() { return interactive ? o[RECALL] : 0 },
+    get recallTicks() { return interactive && !typed ? o[RECALL] : 0 },
     // A search can try many actions at one moment of a live rematch. A
     // bookmark belongs to that loss alone and never comes from a file.
     bookmark() {
@@ -137,7 +144,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
         present()
       }
     },
-    reset(seed, profile = 0, version = rules) {
+    reset(seed, profile = 0, version = rules, initial = project.initial) {
+      deliver(initial)
       check("rend_open", seed, profile, version, SEEDED, ...run, ...session, ...output)
       if (visual && !interactive) previous.set(s)
       visible = s
@@ -146,11 +154,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     },
     // Returns 1 when the run advanced, 2 while practice is on screen and 3 back at the untouched run.
     tick(keys, x = 0, y = 0, batch, allow = true) {
-      if (batch !== undefined) {
-        if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
-        inbox.set(batch)
-      }
-      if (inbox) past[32] = batch?.length ?? 0
+      deliver(batch)
       if (visual && !interactive) previous.set(s)
       const source = !interactive ? SCRIPTED : allow ? INTERACTIVE : REPLAY
       check("rend_advance", keys, x, y, source, ...run, ...session, ...output)
@@ -179,11 +183,12 @@ export function connect(project, codec, game, { art, visual = false, interactive
     },
     // The game's own measurements of the genuine run, by name.
     action: (index, a = 0, b = 0, c = 0) => ask("rend_action", index, a, b, c),
-    restore(state) {
+    restore(state, output) {
       if (interactive || !(state instanceof Uint32Array) || state.length !== words) {
         throw Error("Only a simulation can restore its own complete world.")
       }
       s.set(state)
+      if (output) o.set(output)
       if (visual) previous.set(state)
       if (typed) past.fill(0) // the notes belong to the world that was here
       revision++
