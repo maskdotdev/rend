@@ -49,12 +49,20 @@ export function shaderParts(text, files) {
 }
 
 // GLSL ES 3 needs a literal sampler at each read. Expand the marked lines of the two shared shaders
-// for just the pages in this game.
+// for just the pages in this game. PAGES is a line for all of them, PAGE one for each and PICK the one to run.
 export function quadShader(text, pages) {
-  return text.replace(/^( *)\/\/ @(PAGES?)@ (.*)\n/gm, (_, indent, which, line) => {
+  return text.replace(/^( *)\/\/ @(PAGES?|PICK)@ (.*)\n/gm, (_, indent, which, line) => {
     if (pages <= 1) return ""
     if (which === "PAGES") return indent + line + "\n"
-    return Array.from({ length: pages - 1 }, (_, i) => indent + line.replaceAll("@N@", String(i + 1)) + "\n").join("")
+    const own = n => line.replaceAll("@N@", String(n)) + "\n"
+    if (which === "PAGE") return Array.from({ length: pages - 1 }, (_, i) => indent + own(i + 1)).join("")
+    // An outline reads nine times for a pixel, so each comparison leaves out half of the pages.
+    const pick = (first, last, indent) => {
+      if (first === last) return indent + own(first)
+      const middle = (first + last + 1) >> 1
+      return `${indent}if (vPage < ${middle}u) {\n` + pick(first, middle - 1, indent + "    ") + `${indent}}\n` + pick(middle, last, indent)
+    }
+    return `${indent}if (vPage > 0u) {\n` + pick(1, pages - 1, indent + "    ") + `${indent}}\n`
   })
 }
 

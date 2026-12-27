@@ -23,8 +23,9 @@ vec2 halves(uint both) { return vec2(uvec2(both, both >> 16u) & 65535u); }
 // above a whole one counts as that, or rounding would decide.
 vec4 atlas(vec2 place, float level) {
     vec2 from = halves(vQuad.x), part = halves(vQuad.y), rim = min(vec2(0.5 * exp2(ceil(level - 0.0009765625))), 0.5 * part);
-    // @PAGE@ if (vPage == @N@u) return textureLod(uPage@N@, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uPage@N@, 0)), level);
-    return textureLod(uAtlas, clamp(place, from + rim, from + part - rim) / vec2(textureSize(uAtlas, 0)), level);
+    place = clamp(place, from + rim, from + part - rim);
+    // @PICK@ return textureLod(uPage@N@, place / vec2(textureSize(uPage@N@, 0)), level);
+    return textureLod(uAtlas, place / vec2(textureSize(uAtlas, 0)), level);
 }
 
 // How much of the sprite is near this place, for its outline. What lies outside is empty.
