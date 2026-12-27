@@ -277,13 +277,13 @@ async function musicFor(project, beside) {
   return { settings: { fade: project.music.fade, tracks, pulse: pulse() }, html: inline.join("") }
 }
 
-// A page that stays open across an edit can still ask for its old files.
-function besidePage(folder, list) {
+// Puts files next to a page under names that change with their contents. A page that stays open across an edit can
+// still ask for its old ones.
+function besidePage(folder) {
   mkdirSync(join(folder, "files"), { recursive: true })
   return (bytes, extension) => {
-    const path = "files/" + createHash("sha256").update(bytes).digest("hex") + extension
+    const path = "files/" + createHash("sha256").update(bytes).digest("hex").slice(0, 24) + extension
     if (!existsSync(join(folder, path))) writeFileSync(join(folder, path), bytes)
-    list?.push([path, bytes.length])
     return path
   }
 }
@@ -294,7 +294,7 @@ export async function picturePaths(project, beside = besidePage(out(project))) {
 }
 
 export function serveFile(project, path, res) {
-  if (!project || !/^files\/[a-f0-9]{64}\.(png|webp|mp3)$/.test(path)) return false
+  if (!project || !/^files\/[a-f0-9]{24}\.(png|webp|mp3)$/.test(path)) return false
   const file = join(out(project), path)
   if (!existsSync(file) || !lstatSync(file).isFile()) return false
   const type = { ".png": "image/png", ".webp": "image/webp", ".mp3": "audio/mpeg" }[extname(path)]
@@ -310,28 +310,22 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   project = await sized(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
-  // Only what a game asks for enters its page.
+  // Only what a game asks for enters its page. The bundler finds these by their paths from the build folder, because
+  // it counts the letters of a path when it shortens names. A full path would put the checkout into the page's bytes.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const { messages, screen, fingers, typing, pictures } = project
   const settingsPanel = !!(music || vibration)
-  // Give the two media loaders the checked fetch from files.mjs. Imported game code keeps the browser's fetch.
-  const song = "platform/web/music.mjs", gallery = "platform/web/pictures.mjs"
-  if (online) {
-    helpers.push("platform/web/files.mjs")
-    if (music) helpers.push(song)
-    if (pictures) helpers.push(gallery)
-  }
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
   const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
     ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : [])]
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
-    [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music && !online, `{ createMusic }`, song],
+    [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
     [project.wheel, `{ trackWheel }`, "platform/web/wheel.mjs"],
     [typing, `{ createForm }`, "platform/web/typing.mjs"],
-    [pictures && !online, `{ createPictures }`, gallery],
+    [pictures, `{ createPictures }`, "platform/web/pictures.mjs"], [online, `{ openFiles }`, "platform/web/files.mjs"],
     [screen, `{ followScreen }`, "platform/web/screen.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
@@ -351,15 +345,9 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const name = project.title + ".html"
   const dir = await cached(project, "page", key, async dir => {
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
-    const audio = sounds && recorded(project), files = []
-    const beside = online ? besidePage(dir, files) : (preview || playtest) && (pictures || music) && besidePage(out(project))
-    if (online) {
-      beside(code, ".zlib")
-      if (art) beside(images, ".rpk")
-      if (sounds) beside(audio, ".snd")
-    }
-    const preload = files.map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join("")
-    const payload = online ? null : Buffer.concat([code, images, ...(sounds ? [audio] : [])])
+    const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
+    const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
+    const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
     const settings = { ...client(project), vibration, settings: project.settings, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
     if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     let inline = ""
@@ -374,9 +362,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     }
     const score = music && await musicFor(project, beside)
     if (score) settings.music = score.settings
-    // Bun counts letters in import paths when it shortens names. Keep the checkout out of a site's bytes.
-    const path = file => online ? relative(dir, here(file)).replaceAll("\\", "/") : here(file)
-    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(path(file))}\n`).join("") +
+    const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(relative(dir, here(file)).replaceAll("\\", "/"))}\n`).join("") +
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
@@ -386,14 +372,14 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
-      ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload?.length ?? 0), REMATCH: String(Number(rematch)),
+      ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
     })
     writeFileSync(join(dir, name), fill(page, {
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(files) : embed(payload),
-      PRELOAD: preload, STAGE: stage,
+      HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(first) : embed(payload),
+      PRELOAD: first.map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
         const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
         return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()

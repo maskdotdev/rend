@@ -254,10 +254,10 @@ If you installed an earlier Quiver or Emberfall build without demo support, use 
 
 ```sh
 ./rend export foxfire --target online --version 1
-./rend export check foxfire --target online --version 1
+./rend export check foxfire --version 1
 ```
 
-Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending in a slash. Keep `receipt.json` beside it for the check. The check reads every file and plays the game. Leave out `--target online` to compare all the downloads of that version.
+Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending in a slash. `receipt.json` stays on your computer. The check reads every file, plays the game and compares it with the other downloads of that version.
 
 - Send `Cache-Control: public, max-age=31536000, immutable` for `files/`. Each file takes its name from its contents and can be kept forever.
 - Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.

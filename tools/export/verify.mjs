@@ -20,7 +20,7 @@ export function downloadName(title, target) {
   return title + (target === "android" ? ".apk" : ".zip")
 }
 
-/** All and only the files that may be copied to a static site. Never follow a link out of it. */
+/** Every file of a folder made for a site. Anything else in it, a link or a wrong name is an error. */
 export function siteFiles(folder) {
   const files = join(folder, "files")
   if (!lstatSync(folder).isDirectory() || !isDeepStrictEqual(readdirSync(folder).sort(), ["files", "index.html"]) ||
@@ -30,7 +30,7 @@ export function siteFiles(folder) {
     const path = join(folder, name)
     if (!lstatSync(path).isFile()) throw Error(`Expected a regular file at ${path}`)
     const data = readFileSync(path), hash = sha256(data)
-    if (name !== "index.html" && name !== "files/" + hash + extname(name)) {
+    if (name !== "index.html" && name !== "files/" + hash.slice(0, 24) + extname(name)) {
       throw Error(`Unexpected file or wrong hash at ${path}`)
     }
     return { name, bytes: data.length, sha256: hash }

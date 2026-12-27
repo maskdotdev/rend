@@ -265,7 +265,7 @@ async function browser(engine, game, world) {
   const { replay } = await load("pixels/agent")
   const { preview } = await load("pixels/preview")
   const paths = await picturePaths(game), camera = await quadCamera(game)
-  assert(paths.every(path => /^files\/[0-9a-f]{64}\.(png|webp)$/.test(path)))
+  assert(paths.every(path => /^files\/[0-9a-f]{24}\.(png|webp)$/.test(path)))
   const dev = await preview(game.name, { target: "web", seed: 1, open: false })
   const client = await engine.launch()
   const warnings = [], errors = []

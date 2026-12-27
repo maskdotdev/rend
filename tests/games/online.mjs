@@ -3,9 +3,9 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
-import { extname, join } from "node:path"
+import { dirname, extname, join } from "node:path"
 import { root } from "../../tools/pixels/build.mjs"
 import { loadPlaywright } from "../../tools/pixels/pictures.mjs"
 
@@ -16,7 +16,8 @@ const dir = mkdtempSync(join(root, ".rend/qa/online-")), home = join(dir, "examp
 const cost = process.argv.includes("--cost"), browser = process.argv.includes("--browser") || cost
 const cli = (...args) => JSON.parse(execFileSync("./rend", args, { cwd: dir, encoding: "utf8", stdio: "pipe" }))
 const build = version => cli("export", "walk", "--targets", "online,web", "--version", String(version), "--json").exports
-const check = () => cli("export", "check", "walk", "--target", "online", "--json")
+const check = (...args) => cli("export", "check", "walk", ...args, "--json")
+const opening = html => [...html.split("<script")[0].matchAll(/<link rel="preload" href="([^"]+)" as="fetch">/g)].map(([, path]) => path)
 const hash = data => createHash("sha256").update(data).digest("hex")
 
 try {
@@ -45,66 +46,67 @@ try {
   cpSync("examples/quiver/export.json", join(dir, "examples/quiver/export.json"))
   cpSync("examples/sunskip/export.json", join(dir, "examples/sunskip/export.json"))
   for (const name of ["quiver", "sunskip"]) {
-    assert.throws(() => cli("export", name, "--target", "online", "--json"), /typed session/)
+    assert.throws(() => cli("export", name, "--target", "online", "--json"), /typed world/)
   }
   cpSync("tests/games/relay", join(dir, "examples/relay"), { recursive: true })
   const [bare] = cli("export", "relay", "--target", "online", "--json").exports
-  assert.deepEqual(bare.files.map(file => extname(file.name)), [".html", ".zlib"])
-  cli("export", "check", "relay", "--target", "online", "--json")
+  assert.deepEqual(bare.site.map(file => extname(file.name)), [".html", ".bin"])
+  cli("export", "check", "relay", "--json")
   writeFileSync(config, JSON.stringify(project))
   const first = build(1), [site] = first
-  const { artifact, files } = site
+  const { artifact, site: files } = site
   assert.deepEqual(readdirSync(artifact).sort(), ["files", "index.html"])
   assert.equal(files.length, 4 + project.pictures.files.length + Number(browser))
   for (const { name, bytes, sha256 } of files) {
     const data = readFileSync(join(artifact, name))
     assert.equal(data.length, bytes)
     assert.equal(hash(data), sha256)
-    if (name !== "index.html") assert.equal(name, "files/" + sha256 + extname(name))
+    if (name !== "index.html") assert.equal(name, "files/" + sha256.slice(0, 24) + extname(name))
   }
   const html = readFileSync(join(artifact, "index.html"), "utf8")
-  assert.deepEqual([...html.split("<script")[0].matchAll(/<link rel="preload" href="([^"]+)" as="fetch">/g)]
-    .map(([, path]) => extname(path)), [".zlib", ".rpk", ".snd"])
+  assert.equal(opening(html).length, 3) // the code, the art and the recorded sounds
   assert.doesNotMatch(html, /id="(picture|music)\d+"/)
-  assert.deepEqual(check().results.map(r => r.target), ["online"])
-  const all = cli("export", "check", "walk", "--json")
+  const all = check()
   assert.deepEqual(all.results.map(r => r.target), ["online", "web"])
-  assert.deepEqual(all.play, check().play)
   rmSync(join(dir, ".rend/pixels/walk"), { recursive: true })
   assert.deepEqual(build(1), first)
-  const part = join(artifact, files.find(f => f.name.endsWith(".rpk")).name), original = readFileSync(part)
+  const part = join(artifact, opening(html)[1]), original = readFileSync(part)
   rmSync(part)
-  assert.throws(check, /disagree/)
+  assert.throws(check, /is missing/)
   writeFileSync(part, Buffer.alloc(original.length))
   assert.throws(check, /wrong hash/)
   assert.throws(() => build(1), /wrong hash|overwrite/)
   writeFileSync(part, original)
-  const extra = join(artifact, "files", hash(original) + ".png")
+  const extra = join(artifact, "files", hash(original).slice(0, 24) + ".png")
   cpSync(part, extra)
   assert.throws(check, /disagree/)
   rmSync(extra)
+  // The limit is for what opens the game. The offline page holds everything and would not fit.
+  const offline = dirname(first[1].artifact), aside = join(dir, "aside")
+  renameSync(offline, aside)
   writeFileSync(config, JSON.stringify({ ...project, downloadLimit: site.initialBytes }))
   assert.throws(check, /must stay under/)
   writeFileSync(config, JSON.stringify({ ...project, downloadLimit: site.initialBytes + 1 }))
   assert.equal(check().play.hash, all.play.hash)
   writeFileSync(config, JSON.stringify(project))
+  renameSync(aside, offline)
   const receipt = readFileSync(site.receipt), wrong = JSON.parse(receipt)
-  wrong.files[0].bytes++
+  wrong.site[0].bytes++
   writeFileSync(site.receipt, JSON.stringify(wrong))
   assert.throws(check, /differs from the receipt/)
   writeFileSync(site.receipt, receipt)
 
-  function changed(a, b) {
-    assert.notEqual(a.sha256, b.sha256)
-    return b.files.filter(file => !a.files.some(prior => prior.sha256 === file.sha256)).map(file => extname(file.name))
-  }
+  // What a visit after an update has to fetch again.
+  const changed = (a, b) => b.site.map(file => file.name).filter(name => name === "index.html" || !a.site.some(old => old.name === name))
+  const nameOf = (release, i) => opening(readFileSync(join(release.artifact, "index.html"), "utf8"))[i]
   const originalRules = readFileSync(rules, "utf8")
   writeFileSync(rules, originalRules.replace("w.rooms += 1", "w.rooms += 2").replace("0x102030ff", "0x302010ff"))
   const second = build(2)
-  assert.deepEqual(changed(site, second[0]), [".html", ".zlib"])
-  assert.notEqual(cli("export", "check", "walk", "--version", "2", "--json").play.hash, all.play.hash)
+  assert.deepEqual(changed(site, second[0]), ["index.html", nameOf(second[0], 0)])
+  assert.notEqual(check("--version", "2").play.hash, all.play.hash)
   cpSync(join(home, "one.png"), atlas)
-  assert.deepEqual(changed(second[0], build(3)[0]), [".html", ".rpk"])
+  const [third] = build(3)
+  assert.deepEqual(changed(second[0], third), ["index.html", nameOf(third, 1)])
   writeFileSync(rules, originalRules)
   console.log("Rebuilt the same site, matched the offline replay, isolated edits and refused broken downloads")
   if (browser) {
@@ -168,7 +170,7 @@ async function play(engine, first, second) {
       for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "Space" }))
     })
     assert.equal(await visit(), 16)
-    assert.deepEqual(requests.map(extname).sort(), [".html", ".rpk", ".snd", ".zlib"])
+    assert.deepEqual(requests.toSorted(), [...opening(await page.content()), "index.html"].sort())
     publish(second)
     await tap()
     await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
@@ -179,24 +181,25 @@ async function play(engine, first, second) {
     await (await saved).saveAs(join(dir, "tape"))
     assert.equal(cli("replay", "walk", "tape").metrics.arrivals, 2)
     assert.equal(await visit(), 48)
-    assert.deepEqual(requests.map(extname).sort(), [".html", ".zlib"])
+    const [code] = opening(await page.content())
+    assert.deepEqual(requests.toSorted(), [code, "index.html"])
     // The second game goes straight to room two. Break the new picture, then let its retry through.
-    const picture = join(folder, "files", hash(readFileSync(join(home, "three.png"))) + ".png")
+    const picture = join(folder, "files", hash(readFileSync(join(home, "three.png"))).slice(0, 24) + ".png")
     rmSync(picture)
+    const warning = page.waitForEvent("console", message => /picture/i.test(message.text()) && message.type() === "warning")
     await tap()
-    await page.getByText(/Could not load a picture.*try again/).waitFor()
+    await warning
     cpSync(join(home, "three.png"), picture)
     await page.waitForFunction(() => rendTest.snapshot()[2] === 2)
     assert.equal(await page.evaluate(() => rendTest.snapshot()[1]), 2)
     assert.deepEqual(outside, [])
-    const code = join(folder, second[0].files.find(f => f.name.endsWith(".zlib")).name)
-    const savedCode = readFileSync(code)
-    writeFileSync(code, "short")
+    const savedCode = readFileSync(join(folder, code))
+    writeFileSync(join(folder, code), "short")
     const bad = await client.newPage()
     await bad.goto(url + "?test")
     await bad.waitForSelector("#failure")
-    assert.match(await bad.locator("#failure").textContent(), /wrong size.*try again/)
-    writeFileSync(code, savedCode)
+    assert.match(await bad.locator("#failure").textContent(), /did not arrive.*try again/)
+    writeFileSync(join(folder, code), savedCode)
     await bad.reload()
     await bad.waitForFunction(() => window.rendTest || !failure.hidden)
     assert.equal(await bad.locator("#failure").textContent(), "")

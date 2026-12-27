@@ -24,7 +24,7 @@ const help = `Usage  ./rend export GAME [options]
 Create standalone games. The default is a single offline web page.
 
   --target NAME     web, online, macos, linux, windows, android, ios-simulator or ios
-                    online makes a static site for a typed game. Check it with export check GAME --target online
+                    online makes a folder for a site, from a game with a typed world
   --targets LIST    export several, separated by commas
   --arch ARCH       arm64 or x64 (default host on Mac and Linux, x64 on Windows)
   --player KIND     session by default, portable to force SDL on Mac
@@ -98,8 +98,7 @@ function options() {
   if (check) positionals.shift()
   if (!check && values.runs !== undefined) throw Error("--runs is only available with export check")
   if (check) {
-    const flag = ["target", "targets", "arch", "player", "interpret"].find(key =>
-      values[key] !== undefined && !(key === "target" && values.target === "online"))
+    const flag = ["target", "targets", "arch", "player", "interpret"].find(key => values[key] !== undefined)
     if (flag) throw Error(`Remove --${flag}. export check reads every target and player in the game’s version folder`)
   }
   if (!/^[1-9][0-9]{0,5}$/.test(values.runs ?? "1")) throw Error("--runs must be an integer from 1 to 999999")
@@ -184,7 +183,7 @@ async function pack(game, platform, { out, version }, make) {
       if (!existsSync(artifact)) return true
       if (name !== "online") return previous.sha256 === sha256(readFileSync(artifact))
       const files = siteFiles(artifact)
-      return previous.sha256 === files[0].sha256 && isDeepStrictEqual(previous.files, files)
+      return previous.sha256 === files[0].sha256 && isDeepStrictEqual(previous.site, files)
     }
     if (previous?.format !== "rend.export.1" || previous.id !== game.id || !unchanged()) {
       throw Error(`Refusing to overwrite unrelated files in ${folder}. Pick another --out or --version.`)
@@ -259,7 +258,7 @@ async function main() {
   run.verbose = opts.verbose
   const project = readProject(opts.name)
   if (!project.typed && opts.targets.some(t => t.name === "online")) {
-    throw Error("The online target needs a typed session game. Use --target web for this game.")
+    throw Error("The online target needs a game with a typed world. Use --target web for this one.")
   }
   // Keep compact releases and standalone four-field cartridges reproducible.
   const compact = typeof project.controls === "string"
