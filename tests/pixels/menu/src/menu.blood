@@ -1,0 +1,81 @@
+namespace menu
+
+@derive(Copy) @repr(C)
+pub struct World {
+    seed: u32 = 0, tick: u32 = 0, keys: u32 = 0, x: u32 = 0, y: u32 = 0,
+    times: u32 = 0, screen: u32 = 0
+}
+
+const START: rend.Area = rend.Area { x: 20, y: 40, w: 80, h: 20 }
+
+fn button(mut pixels: [u32], x: i32, y: i32, text: str, color: u32) {
+    rend.rect(mut pixels, 320, x, y, 80, 20, color, 255)
+    rend.pixels.caption(mut pixels, 320, text, x + 40, y + 5, 2, 0xffffff)
+}
+
+fn covered(w: World) -> bool { w.times > 0 && (w.seed != 6 || w.tick > 1) }
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World { seed } }
+    fn keep(from: Self, mut to: Self) { to = from }
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 { 4 }
+    fn touch(rules: rend.play.Rules, screen: u32, x: u32, y: u32) -> u32 {
+        if x >= 120 { 8 } else { 0 }
+    }
+    fn step(mut w: Self, input: rend.play.Input) {
+        w.tick += 1
+        w.keys = input.keys
+        w.x = input.x
+        w.y = input.y
+        if input.keys & 1 != 0 { w.times += 1 }
+        if input.keys & 8 != 0 { w.screen = 1 }
+    }
+    fn describe(w: Self) -> Option<rend.pixels.Scene> {
+        .Some(rend.pixels.Scene { id: w.screen, clock: w.tick })
+    }
+    fn paint(w: Self, before: Self, blend: u32, art: [u32], mut pixels: [u32]) {
+        for p in mut pixels { p = 0xff221111 }
+        if w.screen != 0 { button(mut pixels, START.x, START.y, "RETURN", 0x3366cc); return }
+        button(mut pixels, START.x, START.y, if w.times == 0 { "GO" } else { "AGAIN" }, 0x3366cc)
+        if covered(w) { button(mut pixels, START.x, START.y, "CLOSED", 0x434653) }
+        button(mut pixels, 120, 40, "SOUND", 0x177052)
+        button(mut pixels, 20, 70, "NEAR", 0x177052)
+        button(mut pixels, 120, 70, "FAR", 0x3366cc)
+        button(mut pixels, 20, 100, "LAKE", 0x177052)
+        button(mut pixels, 20, 130, "HILL", 0x3366cc)
+        button(mut pixels, 120, 100, "SNOW", 0x434653)
+    }
+    fn read(w: Self, mut page: rend.Reader) {
+        if w.seed >= 10 {
+            // Two measurement runs and two deliberately full lists.
+            let revision = if w.seed == 11 { w.tick } else { 0 }
+            if page.same(revision) { return }
+            for i in 0..(if w.seed == 12 { 101u32 } else { 100u32 }) {
+                let x = i.to_i32() % 10 * 32 + (revision % 2).to_i32()
+                let y = i.to_i32() / 10 * 16
+                let title = if w.seed == 13 { "A very long label" } else if revision % 2 == 0 { "Day" } else { "Night" }
+                page.add(rend.Control { id: i + 1, role: .Button, area: rend.area(x, y, 31, 16),
+                    disabled: revision % 2 != 0 }, title)
+            }
+            return
+        }
+        if w.screen != 0 {
+            page.add(rend.Control { id: 20, role: .Button, area: START, focus: true }, "Return")
+        } else {
+            page.add(rend.Control { id: 1, role: .Heading, area: rend.area(20, 10, 80, 20) }, "Café")
+            page.add(rend.Control { id: 2, role: .Text, area: rend.area(120, 10, 80, 20) }, "第1夜")
+            page.add(rend.Control { id: 3, role: .Button, area: START }, if w.times == 0 { "Go" } else { "Again" })
+            page.add(rend.Control { id: 4, role: .Toggle, area: rend.area(120, 40, 80, 20), pressed: w.times == 0 }, "Sound")
+            page.add(rend.Control { id: 5, role: .Tab, area: rend.area(20, 70, 80, 20), selected: true }, "Near")
+            page.add(rend.Control { id: 6, role: .Tab, area: rend.area(120, 70, 80, 20) }, "Far")
+            page.add(rend.Control { id: 7, role: .Item, area: rend.area(20, 100, 80, 20), selected: true }, "Lake")
+            page.add(rend.Control { id: 8, role: .Item, area: rend.area(20, 130, 80, 20) }, "Hill")
+            page.add(rend.Control { id: 9, role: .Button, area: rend.area(120, 100, 80, 20), disabled: true }, "Snow")
+            if covered(w) {
+                page.add(rend.Control { id: 10, role: .Button, area: START, disabled: true }, "Closed")
+            }
+        }
+        if w.keys & 5 != 0 { page.say("Allons-y") }
+        if w.keys & 8 != 0 { page.urgent("Careful") }
+    }
+}
