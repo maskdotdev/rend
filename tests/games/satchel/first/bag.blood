@@ -1,0 +1,49 @@
+namespace satchel
+
+// The first release. The test builds it by putting this file in place of src/bag.blood.
+// A bag is four numbers and gold buys nothing yet.
+pub const SCHEMA: u32 = 1
+
+@derive(Copy) @repr(C)
+pub struct Bag { gold: u32 = 0, arrows: u32 = 0, vials: u32 = 0, room: u32 = 0 }
+
+fn fresh() -> Bag { Bag { arrows: 5, vials: 1 } }
+
+fn load(words: [u32]) -> Option<Bag> {
+    if words.len() != 5 || words[0] != SCHEMA { return .None }
+    if words[1] > 999 || words[2] > 99 || words[3] > 99 || words[4] > 6 { return .None }
+    .Some(Bag { gold: words[1], arrows: words[2], vials: words[3], room: words[4] })
+}
+
+fn Bag.write(b: Bag, mut words: [u32]) -> u32 {
+    words[0] = SCHEMA
+    words[1] = b.gold
+    words[2] = b.arrows
+    words[3] = b.vials
+    words[4] = b.room
+    5
+}
+
+fn Bag.most_hearts(b: Bag) -> u32 { 3 }
+fn Bag.potions(b: Bag) -> u32 { b.vials }
+fn Bag.can_shoot(b: Bag) -> bool { b.arrows != 0 }
+fn Bag.can_buy(b: Bag) -> bool { false }
+fn Bag.buy(mut b: Bag) {}
+
+fn Bag.drink(mut b: Bag) -> bool {
+    if b.vials == 0 { return false }
+    b.vials -= 1
+    true
+}
+
+fn Bag.shoot(mut b: Bag) -> u32 {
+    if b.arrows == 0 { return 0 }
+    b.arrows -= 1
+    1
+}
+
+fn Bag.reward(mut b: Bag) {
+    b.room += 1
+    b.gold = std.num.min(b.gold + 3, 999)
+    b.arrows = std.num.min(b.arrows + 2, 99)
+}

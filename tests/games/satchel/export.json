@@ -1,0 +1,9 @@
+{
+  "id": "games.test.satchel", "title": "Satchel", "display": "Satchel", "description": "Carry what you found into the next run.",
+  "renderer": "pixels", "width": 64, "height": 32,
+  "keys": 7, "bindings": { "Space": 1, "KeyB": 2, "KeyD": 4 }, "controls": { "primary": 1 },
+  "policies": ["keeper"],
+  "metrics": { "room": "sum", "gold": "sum", "hearts": "sum", "start": "sum" },
+  "messages": { "words": 24, "queue": 1 },
+  "tape": { "magic": ["SAT2"], "extension": "sat", "retired": { "SAT1": "Replay it with the build that recorded it." } }
+}

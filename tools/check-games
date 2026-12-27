@@ -29,7 +29,10 @@ for test in loading online; do
     node "tests/games/$test.mjs"
     if "$live"; then node "tests/games/$test.mjs" --browser; fi
 done
-if "$full"; then node tests/games/switch.mjs "$@"; fi
+if "$full"; then
+    node tests/games/switch.mjs "$@"
+    node tests/games/saves.mjs
+fi
 if "$live"; then
     node tests/games/background.mjs
     node tests/games/live.mjs

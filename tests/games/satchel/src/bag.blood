@@ -1,0 +1,124 @@
+namespace satchel
+
+// The second release. Items have a kind, three gold buys a fire arrow and cleared rooms earn hearts.
+pub const SCHEMA: u32 = 2
+const ITEMS: u64 = 6
+const WORDS: u64 = 4 + 2 * ITEMS
+const ARROW: u32 = 1
+const POTION: u32 = 2
+const FLAME: u32 = 3
+const PRICE: u32 = 3
+
+@derive(Copy) @repr(C)
+pub struct Item { kind: u32 = 0, count: u32 = 0 }
+
+// Items in use come first, each kind once.
+@derive(Copy) @repr(C)
+pub struct Bag { life: u32 = 3, gold: u32 = 0, room: u32 = 0, items: [Item; 6] = [Item {}; 6] }
+
+fn fresh() -> Bag {
+    let b = Bag {}
+    b.add(ARROW, 5)
+    b.add(POTION, 1)
+    b
+}
+
+/// Reads this schema or upgrades the one before. Everything else is refused.
+fn load(words: [u32]) -> Option<Bag> {
+    if words.len() == 0 { return .None }
+    if words[0] == 1 { return upgrade(words) }
+    if words[0] == SCHEMA { return read(words) }
+    .None
+}
+
+priv fn upgrade(words: [u32]) -> Option<Bag> {
+    if words.len() != 5 { return .None }
+    if words[1] > 999 || words[2] > 99 || words[3] > 99 || words[4] > 6 { return .None }
+    let b = Bag { life: 3 + words[4] / 3, gold: words[1], room: words[4] }
+    b.add(ARROW, words[2])
+    b.add(POTION, words[3])
+    .Some(b)
+}
+
+priv fn read(words: [u32]) -> Option<Bag> {
+    if words.len() != WORDS || words[1] < 3 || words[1] > 5 || words[2] > 999 || words[3] > 6 { return .None }
+    let b = Bag { life: words[1], gold: words[2], room: words[3] }
+    let seen: u32 = 0
+    let ended = false
+    for i in 0..ITEMS {
+        let kind = words[4 + 2 * i]
+        let count = words[5 + 2 * i]
+        if kind == 0 {
+            if count != 0 { return .None }
+            ended = true
+        } else {
+            if ended || kind > FLAME || count == 0 || count > 99 || seen & (1 << kind) != 0 { return .None }
+            seen |= 1 << kind
+        }
+        b.items[i] = Item { kind, count }
+    }
+    .Some(b)
+}
+
+fn Bag.write(b: Bag, mut words: [u32]) -> u32 {
+    words[0] = SCHEMA
+    words[1] = b.life
+    words[2] = b.gold
+    words[3] = b.room
+    for i in 0..ITEMS {
+        words[4 + 2 * i] = b.items[i].kind
+        words[5 + 2 * i] = b.items[i].count
+    }
+    WORDS.to_u32()
+}
+
+priv fn Bag.count(b: Bag, kind: u32) -> u32 {
+    for i in 0..ITEMS { if b.items[i].kind == kind { return b.items[i].count } }
+    0
+}
+
+priv fn Bag.add(mut b: Bag, kind: u32, count: u32) {
+    if count == 0 { return }
+    for i in 0..ITEMS {
+        if b.items[i].kind == kind || b.items[i].kind == 0 {
+            b.items[i] = Item { kind, count: std.num.min(b.items[i].count + count, 99) }
+            return
+        }
+    }
+}
+
+priv fn Bag.take(mut b: Bag, kind: u32) -> bool {
+    for i in 0..ITEMS {
+        if b.items[i].kind != kind { continue }
+        b.items[i].count -= 1
+        if b.items[i].count == 0 {
+            for j in i + 1..ITEMS { b.items[j - 1] = b.items[j] }
+            b.items[ITEMS - 1] = Item {}
+        }
+        return true
+    }
+    false
+}
+
+fn Bag.most_hearts(b: Bag) -> u32 { b.life }
+fn Bag.potions(b: Bag) -> u32 { b.count(POTION) }
+fn Bag.can_shoot(b: Bag) -> bool { b.count(ARROW) + b.count(FLAME) != 0 }
+fn Bag.can_buy(b: Bag) -> bool { b.gold >= PRICE && b.count(FLAME) < 99 }
+fn Bag.drink(mut b: Bag) -> bool { b.take(POTION) }
+
+fn Bag.buy(mut b: Bag) {
+    if !b.can_buy() { return }
+    b.gold -= PRICE
+    b.add(FLAME, 1)
+}
+
+fn Bag.shoot(mut b: Bag) -> u32 {
+    if b.take(FLAME) { 3 } else if b.take(ARROW) { 1 } else { 0 }
+}
+
+fn Bag.reward(mut b: Bag) {
+    b.room += 1
+    b.life = std.num.max(b.life, 3 + b.room / 3)
+    b.gold = std.num.min(b.gold + 3, 999)
+    b.add(ARROW, 2)
+}
