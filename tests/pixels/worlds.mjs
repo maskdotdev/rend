@@ -293,6 +293,8 @@ async function media() {
 
 /** The same picture with the feature off, on but unused, and with a window left open for one tick. */
 async function clips() {
+  const missing = moth(change("        c.solid(", "        c.clip(rend.area(0, 0, 10, 10))\n        c.solid("))
+  await assert.rejects(wasm(missing, true), /Enable presentation\.clips/)
   const plain = moth(), game = moth(change("        c.solid(", `        if w.tick == 1 { c.clip(rend.area(12, 16, 120, 90)) }
         if w.tick == 2 {
             for i in 0..256 {

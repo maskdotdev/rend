@@ -87,10 +87,8 @@ function ask(name, ...values) {
 function call(name, ...values) {
   const status = ask(name, ...values);
   if (@QUADS@ && status !== 1 && name === "rend_draw") {
-    const why = picture[2];
-    if (why === 3) throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.");
-    if (why === 4) throw Error("Use positive clip boxes at zero camera turn and close only open boxes.");
-    if (why === 5) throw Error("Use at most 255 different clip boxes and open at most 255 at once.");
+    const why = project.drawErrors[picture[2]];
+    if (why) throw Error(why);
   }
   if (status !== 1) throw new Error(`${name} returned ${status}`);
 }

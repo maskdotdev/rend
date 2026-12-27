@@ -18,6 +18,13 @@ const VISIBLE = 4, RECALL = 7, OUTPUT_WORDS = 16
 const OUTCOMES = ["running", "win", "loss"]
 const ART_LIMIT = 16 << 20
 
+// Word 2 of a refused list tells the author what to change.
+export const drawErrors = {
+  3: "World.draw chose a missing page. Check Canvas.page against presentation.atlas.",
+  4: "Enable presentation.clips, open positive boxes at zero camera turn and close only open boxes.",
+  5: "Use at most 255 different clip boxes and open at most 255 at once.",
+}
+
 /** `dir` names the folder of an earlier build whose rules should play. */
 export async function machine(project, visual = false, interactive = false, dir) {
   const [module, packed] = await Promise.all([dir ? join(dir, "game.wasm") : wasm(project, true), visual && project.art && artwork(project)])
@@ -82,10 +89,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
   function check(name, ...args) {
     if (ask(name, ...args) === 1) return
     if (name === "rend_draw" && project.frameSpan) {
-      const why = view(screen)[2]
-      if (why === 3) throw Error("The game chose a missing page. Check Canvas.page against presentation.atlas.")
-      if (why === 4) throw Error("Use positive clip boxes at zero camera turn and close only open boxes.")
-      if (why === 5) throw Error("Use at most 255 different clip boxes and open at most 255 at once.")
+      const why = drawErrors[view(screen)[2]]
+      if (why) throw Error(why)
     }
     throw Error("Wasm refused " + name)
   }

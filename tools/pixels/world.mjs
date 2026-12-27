@@ -1,6 +1,7 @@
 // Checks that every byte of a typed world belongs to the game. Hosts hash, copy and compare worlds as plain
 // memory, so a byte nobody writes would make two equal runs look different.
 import { createHash } from "node:crypto"
+import { drawErrors } from "./machine.mjs"
 
 const ONE = 1, OUTPUT_WORDS = 16, SCRIPTED = 3
 export const NOTES = 32 // words a bot may keep. They take the place of a history. The same as rend.play.NOTES
@@ -170,10 +171,8 @@ export async function checkWorld(project, bytes, header) {
   call(side, "Opening a run", "rend_open", 7, 0, 1, 0, ...session(side))
   const drawn = call(side, "Drawing", "rend_draw", side.run, ONE, side.notes, history, side.run, 0, frame, 0, frame, 0, 256, frame, frameSpan, side.output, OUTPUT_WORDS)
   if (drawn !== 1 && project.frameSpan) {
-    const why = view(frame + 2 * 4, 1)[0]
-    if (why === 3) fail("World.draw chose a missing page. Check Canvas.page against presentation.atlas.")
-    if (why === 4) fail("Use positive clip boxes at zero camera turn and close only open boxes.")
-    if (why === 5) fail("Use at most 255 different clip boxes and open at most 255 at once.")
+    const why = drawErrors[view(frame + 2 * 4, 1)[0]]
+    if (why) fail(why)
   }
   if (project.presentation) { if (drawn !== 1 || !view(frame + 32 * 4, 4).some(byte => byte)) fail(`World.draw drew nothing. The ${project.renderer} renderer needs 1 to ${(project.presentation.quads ?? 1024).toLocaleString("en")} ${project.renderer === "quads" ? "quads" : "packets"} in every picture.`) }
   else if (view(frame, frameWords * 4).every(byte => byte === 1)) fail("World.paint must fill the picture for the pixels renderer.")

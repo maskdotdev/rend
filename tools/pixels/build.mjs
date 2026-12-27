@@ -295,6 +295,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [messages, `{ createMessages }`, "platform/web/messages.mjs"], [messages?.adapter, `{ connect as connectMessages }`, messages?.adapter]].filter(([asked]) => asked)
   const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
+  if (presentation?.quads) parts.push("tools/pixels/machine.mjs")
   if (music) {
     parts.push("tools/pixels/music.mjs")
     for (const { file } of music.tracks) {
@@ -311,6 +312,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const code = deflateSync(read(module), { level: 9 }), images = art ? read(art) : Buffer.alloc(0)
     const payload = Buffer.concat([code, images, ...(sounds ? [recorded(project)] : [])])
     const settings = { ...client(project), vibration, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     const score = music && await musicFor(project, preview || playtest)
     if (score) settings.music = score.settings
     const script = imports.map(([, names, file]) => `import ${names} from ${JSON.stringify(here(file))}\n`).join("") +
