@@ -313,6 +313,7 @@ async function adoption() {
 async function page() {
   const project = moth(), html = readFileSync(await web(project), "utf8")
   const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  assert.doesNotMatch(script, /vibrate|playEffect|hapticActuators|Vibration/)
   const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
   let next, drawn = 0, now = 0
