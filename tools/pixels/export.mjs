@@ -88,7 +88,17 @@ function inspectPage(project, version, data) {
   }
   need(bundle.length - end < 6 && bundle.subarray(end).every(byte => byte === 0), "the bundle has data after the game")
   const compressedBytes = gzipSync(data, { level: 9 }).length
-  const shellBytes = gzipSync(page.replace(text, ""), { level: 9 }).length
+  let shell = page.replace(text, "")
+  if (project.music) {
+    let count = 0
+    shell = shell.replace(/<script type="audio\/mpeg" id="music(\d+)">([^<]*)<\/script>/g, (_, id, data) => {
+      const header = Buffer.from(data.slice(0, 4), "base64")
+      need(Number(id) === count++ && header[0] === 255 && header[1] === 251, "the page has a missing or invalid music piece")
+      return ""
+    })
+    need(count >= project.music.tracks.length, "the page is missing music")
+  }
+  const shellBytes = gzipSync(shell, { level: 9 }).length
   return {
     module: module.bytes, art: art?.bytes,
     sizes: { installedBytes: data.length, compressedBytes, shellBytes, contentBytes: compressedBytes - shellBytes,

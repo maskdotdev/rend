@@ -242,7 +242,7 @@ A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png`
 
 ## Play in a browser
 
-A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
+A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` or `music` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
 
 On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
 
@@ -274,9 +274,42 @@ Sounds from events, vibration, buttons and words over the picture exist in the w
 
 Level 7 gives the full pulse. Lower levels down to 0 shorten it on a phone and turn down the motors on a controller. Of all the named events since the last picture, the strongest wins, the first on a tie. The player leaves at least 150 ms quiet after the pattern. Pausing or leaving the page stops it at once. Demos, replays and scripts are quiet. So is a picture that reaches the limit of five ticks after a stall.
 
-Use **H** unless the game binds it, or tap **Vibration** while the game waits for a press. The browser remembers your choice for this game when it can. With reduced motion the switch starts off. You can still turn it on if a tap helps you play.
+Use **H** unless the game binds it, or **Vibration** under **Settings** while the game waits for a press. A device without a motor has no such switch. The browser remembers your choice for this game when it can. With reduced motion the switch starts off. You can still turn it on if a tap helps you play.
 
 Try Chrome on Android after a tap, or a standard controller with rumble. Only the controller you use should move. Safari on iPhone and Firefox on Android give no phone vibration. Always show what happened too.
+
+### Let the music follow the game
+
+In a typed world, add `music` beside `sounds` in `export.json`. Either can stand alone.
+
+```json
+"music": {
+  "fade": 0.75,
+  "tracks": [
+    { "file": "assets/dusk.flac", "volume": 0.6, "loopStart": 4, "loopEnd": 36 },
+    { "file": "assets/chase.mp3" }
+  ]
+}
+```
+
+Return a track number from the same `impl rend.play.Game for World` as `step`. For example, change the music halfway through the Moth's run.
+
+```blood
+fn music(w: Self) -> u32 {
+    if w.outcome != 0 { return 0 }
+    if w.tick < LONG / 2 { 1 } else { 2 }
+}
+```
+
+Tracks count from 1. Zero asks for silence and is the default. The web player reads `rend_music` after each tick of live play. The world never hears whether anything played. Recordings contain no music choices. Replays, scripts, workers and `./rend check` play none. The Mac and SDL players have no music. The older `audio` clips work as before.
+
+- Times are in seconds. The first track plays from the beginning to 36, then repeats from 4 to 36. Without loop points the whole track repeats. Cut the ends where the waves meet so the join sounds smooth.
+- `volume` goes from 0 to 1 and defaults to 1. `fade` takes 0.01 to 60 seconds and defaults to 1. Going back during a fade brings the old track up again where it is.
+- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Settings** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
+
+Install FFmpeg with libmp3lame on the computer that builds the page. Give it WAV, FLAC or MP3. Rend makes stereo MP3 pieces of up to four seconds at 160 kbit/s and 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). Each piece has a tenth of a second to spare at either end. The player skips the encoder delay and blends the join over five milliseconds. A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
+
+The offline page carries every piece. All of them count toward `downloadLimit`. Five minutes of music adds about 8.5 MB to the page. Raise the limit to fit the game and its tracks, up to 32 MiB. Pages from `./rend dev` and `./rend share` fetch pieces as needed. Give the next piece time to arrive. A slow connection can interrupt playback. A missing or unreadable track gives a warning in the browser console and the game keeps going. Refresh after editing music.
 
 ## Keep the world honest
 

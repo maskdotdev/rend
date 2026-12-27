@@ -206,21 +206,21 @@ async function vibration(browser) {
   const steady = await calls(slow)
   await slow.close()
   const slip = await open(browser, file, { prepare })
-  const toggle = slip.page.getByRole("button", { name: "Vibration on" })
-  assert.ok(await toggle.isHidden(), "desktop Chrome exposes vibrate even without a motor")
+  const settings = page => page.locator("#settings")
+  assert.ok(await settings(slip.page).isHidden(), "desktop Chrome exposes vibrate even without a motor")
   await slip.page.keyboard.press("ArrowLeft")
   await slip.page.evaluate(() => { advance(1); now = 300; frame(1000 / 30); now = 317; advance(1) })
   const missed = await calls(slip)
   await slip.page.keyboard.press("Escape")
   await slip.page.evaluate(() => { pad.axes[0] = 1; frame(0) })
-  assert.ok(await toggle.isVisible(), "the controller in use has a motor")
+  assert.ok(await settings(slip.page).isVisible(), "the controller in use has a motor")
   await slip.close()
   assert.deepEqual({ steady, missed }, {
     steady: [[0, [75]], ...[7, 15, 23].map(i => [i * 1000 / 30, [20, 50, 30]])],
     missed: [[0, [45]], [300, [20, 50, 30]]],
   })
 
-  assert.ok(await page.getByRole("button", { name: "Vibration on" }).isVisible(), "a coarse pointer offers the switch")
+  assert.ok(await settings(page).isVisible(), "a coarse pointer offers the switch")
   await player.shoot("vibration")
   await page.keyboard.press("ArrowLeft")
   const hits = () => page.evaluate(() => { advance(1); now = 300; advance(1); now = 600; advance(1) })
@@ -249,9 +249,10 @@ async function vibration(browser) {
   await page.reload()
   await page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
   await advance(1)
-  const button = page.getByRole("button", { name: "Vibration off" })
-  assert.ok(await button.isVisible())
-  await button.click()
+  await settings(page).locator("summary").click()
+  const choice = page.getByRole("checkbox", { name: "Vibration" })
+  assert.ok(!await choice.isChecked(), "the key and the choice outlive the page")
+  await choice.check()
   await page.evaluate(() => { pad.axes[0] = 1 })
   await hits()
   await page.keyboard.press("Escape")
@@ -284,6 +285,9 @@ async function vibration(browser) {
   const table = join(project.home, "sound.mjs")
   writeFileSync(table, "export const cues = { 31: { tone: [220] } }")
   const quiet = await open(browser, await web({ ...project, sounds: { table, recordings: {} } }), { prepare })
+  await quiet.page.emulateMedia({ reducedMotion: "reduce" })
+  await quiet.page.reload()
+  await quiet.page.waitForFunction(() => window.rendTest, undefined, { polling: 30 })
   await quiet.page.evaluate(() => {
     const { start } = OscillatorNode.prototype
     OscillatorNode.prototype.start = function (...args) { window.heard = true; return start.apply(this, args) }
@@ -291,8 +295,7 @@ async function vibration(browser) {
   // A frame can report no coarse pointer even on a touch screen.
   await quiet.page.evaluate(() => window.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch" })))
   await quiet.advance(1)
-  await quiet.page.emulateMedia({ reducedMotion: "reduce" })
-  await quiet.page.getByRole("button", { name: "Vibration off" }).waitFor()
+  assert.ok(!await quiet.page.locator("#settings input").isChecked(), "less motion starts without it")
   await quiet.page.keyboard.press("ArrowLeft")
   await quiet.page.waitForFunction(() => { advance(1); return window.heard }, undefined, { polling: 30 })
   assert.deepEqual(await calls(quiet), [])
@@ -300,7 +303,7 @@ async function vibration(browser) {
   await quiet.close()
 
   const none = await open(browser, file, { touch: true, prepare: () => { navigator.vibrate = undefined } })
-  assert.ok(await none.page.getByRole("button", { name: "Vibration on" }).isHidden())
+  assert.ok(await settings(none.page).isHidden())
   await none.page.keyboard.press("ArrowRight")
   await none.advance(20)
   assert.equal((await none.stats()).recorded, 20)

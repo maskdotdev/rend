@@ -1,33 +1,10 @@
 // The phone takes a whole pattern. A controller takes one pulse at a time.
 // Leave quiet after either, even when the game reports a hit on every tick.
-export function createVibration(app, project) {
-  const key = "rend:vibration:" + project.name
-  const reduce = matchMedia("(prefers-reduced-motion: reduce)")
+export function createVibration(table, settings) {
   let touch = matchMedia("(any-pointer: coarse)").matches
-  let choice, on, pad, best
+  let on, pad, best
   let motor, timer, end = -Infinity, pattern, index, due
   const effect = { duration: 0, strongMagnitude: 0, weakMagnitude: 0 }
-  try { choice = localStorage.getItem(key) } catch {}
-  const button = document.createElement("button")
-  button.hidden = true
-  button.style.cssText = `position:absolute; z-index:2; top:max(8px,env(safe-area-inset-top)); right:max(8px,env(safe-area-inset-right));
-    padding:.6em; color:inherit; background:#050912de; border:1px solid #ffedcc66; border-radius:.6em`
-  app.append(button)
-
-  function update() {
-    on = choice == null ? !reduce.matches : choice === "on"
-    button.textContent = "Vibration " + (on ? "on" : "off")
-    button.ariaPressed = String(on)
-    if (!on) stop()
-  }
-  function toggle() {
-    choice = on ? "off" : "on"
-    update()
-    try { localStorage.setItem(key, choice) } catch {}
-  }
-  button.onclick = toggle
-  reduce.addEventListener("change", update)
-  update()
 
   // Browsers may throw, reject or do nothing when a device goes away.
   const ignore = () => {}
@@ -59,14 +36,19 @@ export function createVibration(app, project) {
 
   // Build the eight strengths once. Phones have duration alone, controllers have amplitude too.
   const patterns = []
-  for (const [id, times] of Object.entries(project.vibration)) for (let level = 0; level < 8; level++) {
+  for (const [id, times] of Object.entries(table)) for (let level = 0; level < 8; level++) {
     const strength = (level + 1) / 8
     const phone = times.map((ms, i) => i % 2 ? ms : Math.round(ms * (1 + strength) / 2))
     patterns[id * 8 + level] = { times, phone, strength, length: times.reduce((a, b) => a + b) }
   }
   const rumble = pad => pad?.vibrationActuator ?? pad?.hapticActuators?.[0]
+  // Someone who asked for less motion can still turn it on.
+  const row = settings.toggle("Vibration", !matchMedia("(prefers-reduced-motion: reduce)").matches, value => {
+    on = value
+    if (!on) stop()
+  })
   return {
-    toggle, stop,
+    toggle: row.flip, stop,
     device(next, pointerType) {
       if (pointerType === "touch") touch = true
       if (pad?.index !== next?.index) stop()
@@ -79,11 +61,11 @@ export function createVibration(app, project) {
         if (hit && (!best || hit.strength > best.strength)) best = hit
       }
     },
-    show(live, waiting) {
+    show(live) {
       const hit = best
       best = null
-      const hide = !waiting || !(touch && navigator.vibrate || rumble(pad))
-      if (button.hidden !== hide) button.hidden = hide
+      // Chrome on a PC has navigator.vibrate without a motor.
+      row.offer(!!(touch && navigator.vibrate || rumble(pad)))
       if (!live || !hit || !on || document.hidden) return
       const now = performance.now()
       if (now < end + 150) return

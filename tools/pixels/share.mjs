@@ -10,7 +10,8 @@ import { basename, dirname, join, relative } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
-import { root, wasm, web } from "./build.mjs"
+import { musicFile } from "./music.mjs"
+import { out, root, wasm, web } from "./build.mjs"
 import { catalog } from "./catalog.mjs"
 import { number } from "./input.mjs"
 import { folder, keep, visitName } from "./runs.mjs"
@@ -102,8 +103,13 @@ export async function share(names, { host = "127.0.0.1", port = 0, build = pageO
     if (pathname === "/" && req.method === "GET") {
       return send("text/html; charset=utf-8", list(names.filter(name => pages.has(name)).map(name => pages.get(name).project)))
     }
-    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run)?$/) ?? []
+    const [, name, rest] = pathname.match(/^\/([a-z][a-z0-9_]*)\/(run|music\/.*)?$/) ?? []
     if (!names.includes(name)) return send("text/plain", "Not found.", 404)
+    if (rest?.startsWith("music/")) {
+      const project = pages.get(name)?.project
+      const bytes = req.method === "GET" && project?.music && musicFile(out(project), rest)
+      return bytes ? send("audio/mpeg", bytes) : send("text/plain", "Not found.", 404)
+    }
     if (!rest) {
       if (req.method !== "GET") return send("text/plain", "Not allowed.", 405)
       const page = await refresh(name)
