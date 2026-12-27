@@ -101,7 +101,7 @@ if (wanted("lists")) {
   const known = Object.entries(facts).map(([name, { words, size: [w, h] = [64, 32] }]) => ({ name, words, w, h })), { ours } = await both(plain, "", painted, [...known, ...crowds])
   const sheets = paged(), shader = part => Buffer.from(quadShader(readFileSync(join(root, "engine/shaders/quads." + part), "utf8"), sheets.atlas.length))
   await both({ vertex: shader("vert"), fragment: shader("frag"), atlas: sheets.atlas }, "", sheets,
-    crowds.map(job => ({ ...job, name: "a crowd on 16 pages", words: mixed(job.words) })))
+    crowds.map(job => ({ ...job, name: "a crowd on 14 pages", words: mixed(job.words) })))
   for (const [i, [what, { size = [64, 32], check }]] of Object.entries(facts).entries()) {
     try { check(ours[i], size[0]) } catch (error) { tell(false, `${what}. ${error.message}`) }
   }

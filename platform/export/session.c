@@ -431,12 +431,7 @@ static bool present(Player *p, uint32_t alpha) {
     int w, h;
     if (!SDL_GetWindowSizeInPixels(p->window, &w, &h) || w < 1 || h < 1) return true;
     if (CALL(VM_DRAW, WORLD(p->run), PART(p->history), WORLD(p->previous), PART(p->art), PART(p->wall),
-            alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) {
-#ifdef REND_QUADS
-        if (vm_view(p->game, p->frame)[2] == 3) return problem(p, "Missing atlas page. Check Canvas.page against presentation.atlas.");
-#endif
-        return problem(p, "rend_draw refused the frame");
-    }
+            alpha, p->frame.at, SESSION_FRAME_SPAN, PART(p->output)) != 1) return problem(p, "rend_draw refused the frame");
     const uint32_t *pixels = vm_view(p->game, p->frame);
 #if defined(REND_QUADS)
     if (!quads_draw(p->renderer, pixels, p->frame.words, w, h, p->error) ||

@@ -41,7 +41,7 @@ typedef struct { float stage[2], screen[2], time, unused; } Uniforms; // Metal r
 static id<MTLDevice> card;
 static id<MTLCommandQueue> queue;
 static id<MTLRenderPipelineState> quads, lights, cover;
-static id<MTLSamplerState> samplers[2]; // For the atlas and its copies, and for a picture without any.
+static id<MTLSamplerState> samplers[MAX_PAGES + 1]; // For the atlas and its copies, and for a picture without any.
 static id<MTLTexture> pictures[MAX_PAGES + 1], light, away;
 static unsigned pages;
 static id<MTLBuffer> lists[FRAMES];
@@ -185,6 +185,7 @@ static bool setup(char *error) {
         form.mipFilter = i ? MTLSamplerMipFilterNotMipmapped : MTLSamplerMipFilterLinear;
         samplers[i] = [card newSamplerStateWithDescriptor:form]; // It holds a place at the edges by itself.
     }
+    for (unsigned i = 2; i <= MAX_PAGES; i++) samplers[i] = samplers[0];
     for (unsigned i = 0; i < FRAMES; i++) {
         lists[i] = [card newBufferWithLength:REND_FRAME_WORDS * sizeof(uint32_t) options:MTLResourceStorageModeShared];
         if (!lists[i]) return refuse(error, @"not enough memory for the list of quads");
@@ -240,9 +241,9 @@ static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> wit
     [to setVertexBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setFragmentBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1)];
-    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, 2)];
+    [to setVertexSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
     [to setFragmentTextures:pictures withRange:NSMakeRange(0, pages + 1)];
-    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, 2)];
+    [to setFragmentSamplerStates:samplers withRange:NSMakeRange(0, pages + 1)];
 }
 
 static void draw(id<MTLRenderCommandEncoder> to, uint32_t from, uint32_t count) {
@@ -281,10 +282,6 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
     const uint64_t all = (uint64_t)count + words[LIGHTS];
     if (!taken || words[SCHEMA] != 5 || FIRST + all * QUAD > REND_FRAME_WORDS || !width || !height) {
         refuse(error, @"The game drew no valid picture");
-        return nil;
-    }
-    if (!valid_pages(words + FIRST, all, pages, NULL)) {
-        refuse(error, @"Invalid atlas page. Check presentation.atlas.");
         return nil;
     }
     uint32_t at[4];

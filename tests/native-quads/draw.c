@@ -41,11 +41,11 @@ static Quads *start(SDL_Window *window, SDL_GLContext *context, const uint32_t *
     char error[REND_ERROR] = "";
     if (!(*context = SDL_GL_CreateContext(window))) stop(SDL_GetError());
     void (APIENTRY *unit)(GLenum) = (void (APIENTRY *)(GLenum))SDL_GL_GetProcAddress("glActiveTexture");
-    unit(GL_TEXTURE0 + 18); // The renderer has the ones before it.
+    unit(GL_TEXTURE0 + 16); // The renderer has the ones before it.
     open_screen();
     Quads *quads = quads_open(art, words, error);
     if (!quads) stop(error);
-    unit(GL_TEXTURE0 + 18);
+    unit(GL_TEXTURE0 + 16);
     return quads;
 }
 
@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
         const int width = atoi(argv[i + 1]), height = atoi(argv[i + 2]);
         const size_t row = (size_t)width * 4;
         list = load(argv[i], &words);
-        unit(GL_TEXTURE0 + 18);
+        unit(GL_TEXTURE0 + 16);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
         draw(quads, list, words, width, height);
         uint8_t *pixels = malloc(row * height);

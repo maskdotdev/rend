@@ -81,10 +81,9 @@ try {
   }
   compare({ what: "a material that moves", ...pool }, wantedPool.drawn[0], foundPool.drawn[0])
   small.forEach((job, i) => compare(job, wanted.drawn[i], found.drawn[i]))
-  const sheets = paged(), many = crowds.map(job => ({ ...job, what: job.what + " on 16 pages", words: mixed(job.words) }))
+  const sheets = paged(), many = crowds.map(job => ({ ...job, what: job.what + " on 14 pages", words: mixed(job.words) }))
   const web = await drawIn("chromium", many, { pictures: sheets }), desktop = await native(pack(sheets), many)
   many.forEach((job, i) => compare(job, web.drawn[i], desktop.drawn[i]))
-  await assert.rejects(native(hand, [many[0]]), /Invalid atlas page/)
   compare({ what: "a hundred thousand birds", ...birds }, wantedBirds.drawn[0], foundBirds.drawn[0])
   if (foundBirds.spent) console.log("        " + foundBirds.spent)
 
