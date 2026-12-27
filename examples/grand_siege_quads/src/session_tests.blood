@@ -1,0 +1,19 @@
+namespace grand_siege_quads
+
+test "the picture follows the battle on screen and needs room for all of it" {
+    let run = [0u32 for _ in 0..301060]
+    assert reset(1234, start_profile(0), mut run) == 1
+    assert agent(run, 0) == 128
+    let before = run.clone()
+    for _ in 0..3 {
+        before = run.clone()
+        assert tick(agent(run, 0), 0, 0, mut run) == 1
+    }
+    assert describe(run).clock == 3
+    // The list of a test is far too short for 100,000 fighters, so the picture is refused and not cut off.
+    let c = rend.Canvas.open()
+    c.begin(1536, 864, 0)
+    assert draw(run, before, 128, run, mut c) == 1
+    assert c.drawn() == 1024 && !c.finish()
+    assert draw(run, before[1..], 128, run, mut c) == 0
+}

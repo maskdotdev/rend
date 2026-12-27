@@ -1,0 +1,196 @@
+namespace siege
+
+// Everyone who fights, each as one quad with a real pose at every zoom, sorted by the ground they stand on. Places
+// have 16 bits, so nothing here comes near the end of its numbers, and checking for that would only take time.
+
+/// A pose fills 96 x 96 texels and its feet stand 30 below the middle.
+priv const POSE: u32 = 96
+priv const FEET: i32 = 30
+/// Rows of a quarter of a field pixel, for the depth.
+priv const DEPTHS: u64 = 3456
+priv const POSE_SHADOW: [i32; 6] = [10, 8, 9, 11, 9, 12]
+/// Every fighter is a little lighter or darker than the next.
+priv const TONES: [u32; 8] = [0xffffffff, 0xf2f2f6ff, 0xe4e2e8ff, 0xfffaf0ff, 0xd8d8e0ff, 0xf8f0e6ff, 0xeceef4ff, 0xcfccd6ff]
+
+@inline(always)
+@overflow(wrap)
+fn quad_pose(frame: u32) -> rend.Rect {
+    rend.Rect { x: 512 + frame % 13 * POSE, y: 320 + frame / 13 * POSE, w: POSE, h: POSE }
+}
+
+/// How large a texel is, in 256ths of a field pixel. From afar a fighter is drawn larger than the ranks are apart,
+/// so that a head and a weapon stay visible.
+@inline(always)
+fn pose_scale(zoom: i32) -> u32 { if zoom == 1 { 22 } else if zoom == 3 { 16 } else { 11 } }
+
+@overflow(wrap)
+fn quad_crowd(s: [u32], prev: [u32], shot: Shot, mut c: rend.Canvas) {
+    let wide = 768 * QUAD_UNIT / shot.zoom + 10 * QUAD_UNIT
+    let high = 432 * QUAD_UNIT / shot.zoom
+    // A flag or a tall pose reaches up into the view from below.
+    let (left, right) = (shot.x - wide, shot.x + wide)
+    let (top, bottom) = (shot.y - high - 4 * QUAD_UNIT, shot.y + high + 16 * QUAD_UNIT)
+    let heads: [u32; 3456] = [0; 3456]
+    let next: [u32; 100000] = [0; 100000]
+    // From the last to the first, so that every list runs forward.
+    for n in 0..GRAND_SIZE {
+        let i = GRAND_SIZE - 1 - n
+        let body = s[soldier(i) + 1]
+        if lhp(body) == 0 && lhit(body) == 0 { continue }
+        let (x, y) = quad_place(s, prev, i, shot.blend)
+        if x < left || x > right || y < top || y > bottom { continue }
+        let row = std.num.min((y >> 3).to_u64(), DEPTHS - 1)
+        next[i] = heads[row]
+        heads[row] = i.to_u32() + 1
+    }
+    let first = (std.num.max(top, 0) >> 3).to_u64()
+    let last = std.num.min((bottom >> 3).to_u64() + 1, DEPTHS)
+    if shot.zoom == 12 {
+        // Up close a shadow falls on the ground and not on the next one's legs.
+        for row in first..last {
+            let link = heads[row]
+            while link != 0 {
+                let i = (link - 1).to_u64()
+                let (x, y) = quad_place(s, prev, i, shot.blend)
+                let w = POSE_SHADOW[pose_kind(s[soldier(i) + 1])] * 3
+                let ground = rend.area(x - w, y + 18, w * 2, w * 3 / 4)
+                if lhp(s[soldier(i) + 1]) == 0 { c.glow(ground, 0x0a081890) } else {
+                    // The light of its side lies around the shadow.
+                    let side: u32 = if i < GRAND_GUARDS { 0x38b8ffff } else { 0xff5a20ff }
+                    c.glow(rend.area(x - w * 2, y + 18 - w * 3 / 8, w * 4, w * 3 / 2), rend.fade(side, 700), true)
+                    c.glow(ground, 0x0a0818ff)
+                    c.ring(rend.area(x - w * 5 / 4, y + 18 - w / 8, w * 5 / 2, w), side, 130)
+                }
+                link = next[i]
+            }
+        }
+    }
+    for row in first..last {
+        let link = heads[row]
+        while link != 0 {
+            let i = (link - 1).to_u64()
+            quad_fighter(s, prev, i, shot, mut c)
+            // One in a thousand carries a flag, which goes down with them.
+            if i % 1000 == 237 { quad_flag(s, prev, i, shot, mut c) }
+            link = next[i]
+        }
+    }
+}
+
+@inline(always)
+priv fn pose_kind(body: u32) -> u64 { std.num.min(lkind(body), 5) }
+
+/// Lunge along the line to the target, with less travel in depth. In 32nds of a field pixel.
+@overflow(wrap)
+priv fn quad_lunge(s: [u32], i: u64, kind: u64, order: u32) -> (i32, i32) {
+    let swing = gswing(order)
+    if swing == 0 { return (0, 0) }
+    let reach = army_lunge(kind, swing) * 4
+    let target = order_target(s, order).to_u64()
+    if target >= GRAND_SIZE { return (if i < GRAND_GUARDS { reach } else { 0 - reach }, 0) }
+    let a = s[soldier(i)]
+    let b = s[soldier(target)]
+    let dx = (b & 65535).to_i32() - (a & 65535).to_i32()
+    let dy = (b >> 16).to_i32() - (a >> 16).to_i32()
+    let gap = battle_abs(dx) + battle_abs(dy) / 2 + 1
+    (dx * reach / gap, dy * reach / (gap * 2))
+}
+
+/// Burning ground hurts everyone on it four times a second. Lighting them all up each time would strobe.
+priv fn quad_burning(s: [u32], i: u64) -> bool {
+    let left = s[FIRE_LEFT]
+    i >= GRAND_GUARDS && left > 0 && left + 8 < SPELL_LASTS[SPELL_FIRE.to_u64()] && legion_inside(s, s[soldier(i)], SPELL_FIRE)
+}
+
+@inline
+@overflow(wrap)
+priv fn quad_fighter(s: [u32], prev: [u32], i: u64, shot: Shot, mut c: rend.Canvas) {
+    let u = soldier(i)
+    let body = s[u + 1]
+    let order = s[u + 2]
+    let seed = i.to_u32()
+    let kind = pose_kind(body)
+    let hp = lhp(body)
+    let hit = lhit(body)
+    let guard = i < GRAND_GUARDS
+    let away: i32 = if guard { -1 } else { 1 }
+    let scale = pose_scale(shot.zoom)
+    let lift = FEET * scale.to_i32() / 8 - QUAD_UNIT
+    let far: u32 = if shot.zoom == 12 { 0 } else { 30 }
+    let (x, y) = quad_place(s, prev, i, shot.blend)
+    y -= lift
+    if hp == 0 {
+        // Thrown back and over, then into the grass.
+        let gone = (HIT_TICKS - std.num.min(hit, HIT_TICKS)).to_i32() * 256 - 256 + shot.blend.to_i32()
+        gone = std.num.max(gone, 0)
+        let turn = quad_bits((away * gone * 5).to_i64())
+        c.put(quad_pose(kind.to_u32() * 5 + far), rend.Put {
+            x: x + away * gone / 48, y: y + gone / 48, scale, turn, color: rend.fade(0xc8b8b8ff, (3072 - gone).to_u32() * 1000 / 3072)
+        })
+        return
+    }
+    let swing = gswing(order)
+    let frozen = !guard && ltime(body) > 0
+    let phased = (order & LEGION_PHASE) != 0
+    let rally = guard && ltime(body) > 0
+    let pose = fighter_pose(kind, swing)
+    let turn: i32 = 0
+    if shot.zoom > 1 && !frozen {
+        let (dx, dy) = quad_lunge(s, i, kind, order)
+        if shot.blend < 256 {
+            let (ox, oy) = quad_lunge(prev, i, kind, prev[u + 2])
+            dx = rend.between(ox, dx, shot.blend)
+            dy = rend.between(oy, dy, shot.blend)
+        }
+        x += dx
+        y += dy
+        if swing == 0 && s[SESSION_MODE] != 0 && (order & 0x7fc00000) != GRAND_STILL {
+            // A step sways the body over one leg and then the other. Brutes stamp and skitterers scurry.
+            let pace: u32 = if kind == 5 { 1500 } else if kind == 3 { 3600 } else { 2300 }
+            let step = quad_bits((shot.time * pace.to_i64()) >> 8) + seed * 9176
+            let sway = rend.sin(step)
+            y -= battle_abs(sway) >> 13
+            turn = sway >> 7
+        }
+        if hit > 6 { x += away * (hit - 6).to_i32() * 6 }
+    }
+    let color = TONES[(((seed * 37) ^ (seed >> 5)) & 7).to_u64()]
+    let flash: u32 = 0
+    if shot.zoom == 12 { color = if guard { 0xd8f0ffff } else { 0xffbe90ff } }
+    if hit >= 9 && !quad_burning(s, i) {
+        color = 0xfff2d0ff
+        flash = (hit - 8) * if shot.zoom == 12 { 60 } else { 150 }
+    } else if frozen {
+        color = 0x7cc4ffff
+        flash = 120
+    } else if phased {
+        color = 0xff9a68e0
+        flash = 140
+    } else if rally {
+        color = 0xffe9a4ff
+        flash = 170
+    }
+    let from = quad_pose(kind.to_u32() * 5 + pose + far)
+    if phased && shot.zoom > 1 {
+        for n in 1..3i32 { c.put(from, rend.Put { x: x + n * 28, y, scale, color: rend.fade(color, 420 - n.to_u32() * 130) }) }
+    }
+    c.put(from, rend.Put { x, y, scale, turn: quad_bits(turn.to_i64()), color, flash })
+    if shot.zoom == 12 && hp * 3 <= CLASS_HEALTH[kind] {
+        let fill = std.num.max(hp.to_i32() * 34 / CLASS_HEALTH[kind].to_i32(), 3)
+        c.solid(rend.area(x - 19, y - 56, 38, 9), 0x080a10c0)
+        c.solid(rend.area(x - 17, y - 54, fill, 5), if guard { 0x4fe0ffff } else { 0xff6a38ff })
+    }
+}
+
+priv fn quad_flag(s: [u32], prev: [u32], i: u64, shot: Shot, mut c: rend.Canvas) {
+    if lhp(s[soldier(i) + 1]) == 0 { return }
+    let guard = i < GRAND_GUARDS
+    let (x, y) = quad_place(s, prev, i, shot.blend)
+    let sail = ((shot.time / 1536).to_u32() + (i / 200).to_u32()) & 7
+    let from = rend.Rect { x: (sail + if guard { 0 } else { 8 }) * 64, y: 0, w: 64, h: 64 }
+    // 32, 16 and 6 field pixels tall.
+    let scale: u32 = if shot.zoom == 1 { 112 } else if shot.zoom == 3 { 60 } else { 24 }
+    // The pole stands six texels from its side of the picture and its foot 28 below the middle.
+    let k = scale.to_i32() / 4
+    c.put(from, rend.Put { x: x + (if guard { -20 } else { 20 }) * k / 2, y: y - 28 * k / 2, scale })
+}

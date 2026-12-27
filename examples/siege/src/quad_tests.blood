@@ -1,0 +1,99 @@
+namespace siege
+
+/// A battle with nobody on the field but fighter 0 and the first invader, one step apart.
+priv fn quad_pair() -> Vec<u32> {
+    let s = grand_world(7)
+    for i in 0..GRAND_SIZE { s[soldier(i) + 1] = 0 }
+    s[soldier(0)] = legion_position(700 * 32, 400 * 32)
+    s[soldier(0) + 1] = legion_condition(0, 80, 0, 0, 0)
+    s[soldier(GRAND_GUARDS)] = legion_position(704 * 32, 400 * 32)
+    s[soldier(GRAND_GUARDS) + 1] = legion_condition(3, 40, 0, 0, 0)
+    s
+}
+
+priv fn quads_of(s: [u32], prev: [u32], alpha: u32) -> u32 {
+    let c = rend.Canvas.open()
+    c.begin(1536, 864, 0)
+    assert draw_quads(s, prev, alpha, 0, 0, mut c)
+    let drawn = c.drawn()
+    assert c.finish()
+    drawn
+}
+
+test "fighters move between two ticks and reinforcements do not" {
+    let prev = quad_pair()
+    let s = prev.clone()
+    s[TICK] += 1
+    s[soldier(0)] = legion_position(701 * 32, 398 * 32)
+    assert quad_place(s, prev, 0, 0) == (700 * 32, 400 * 32)
+    assert quad_place(s, prev, 0, 128) == (700 * 32 + 16, 399 * 32)
+    assert quad_place(s, prev, 0, 256) == (701 * 32, 398 * 32)
+    // Whoever fell in the tick before comes back at the edge of the field.
+    prev[soldier(0) + 1] = legion_condition(0, 0, 12, 0, 0)
+    assert quad_place(s, prev, 0, 128) == (701 * 32, 398 * 32)
+}
+
+test "only the next tick of the same battle is moved through" {
+    let prev = quad_pair()
+    prev[SESSION_MODE] = 1
+    let s = prev.clone()
+    assert quad_shot(s, prev, 40).blend == 256
+    s[TICK] = prev[TICK] + 1
+    assert quad_shot(s, prev, 40).blend == 40
+    s[SEED] = 8
+    assert quad_shot(s, prev, 40).blend == 256
+    // A rewind goes back in time.
+    let early = quad_pair()
+    s[SEED] = early[SEED]
+    assert quad_shot(early, s, 40).blend == 256
+}
+
+test "everyone in view is drawn at every zoom and nobody else" {
+    let s = quad_pair()
+    s[SESSION_MODE] = 1
+    s[lens(s, HIDDEN)] = 1
+    for view in [0u32, 400 << 16 | 700, 0x80000000 | 400 << 16 | 700] {
+        s[lens(s, CAMERA)] = view
+        let both = quads_of(s, s, 256)
+        let one = s.clone()
+        one[soldier(GRAND_GUARDS) + 1] = 0
+        // Up close a fighter also has a shadow, the light of their side and a ring.
+        assert both - quads_of(one, one, 256) == if view >> 31 == 1 { 4 } else { 1 }
+        // Far away they only count in the view of the whole field.
+        one = s.clone()
+        one[soldier(GRAND_GUARDS)] = legion_position(1200 * 32, 400 * 32)
+        assert (quads_of(one, one, 256) == both) == (view == 0)
+    }
+}
+
+test "the sky goes from day over red to night" {
+    assert quad_dusk(-256, 1) == 0x626272ff && quad_dusk(1100 * 256, 1) == 0x626272ff
+    assert quad_dusk(2150 * 256, 1) == 0x684e66ff
+    assert quad_dusk(DURATION.to_i64() * 256, 1) == quad_dusk(3200 * 256, 1)
+    assert quad_dusk(3200 * 256, 12) > quad_dusk(3200 * 256, 1)
+}
+
+test "a state of another game or a torn one is refused" {
+    let s = quad_pair()
+    let c = rend.Canvas.open()
+    c.begin(1536, 864, 0)
+    assert !draw_quads(s[1..], s[1..], 256, 0, 0, mut c)
+    s[PHASE] = 3
+    assert !draw_quads(s, s, 256, 0, 0, mut c)
+    s[PHASE] = 0
+    s[TICK] = DURATION + 1
+    assert !draw_quads(s, s, 256, 0, 0, mut c)
+    assert c.drawn() == 0
+}
+
+test "burning ground does not light everyone on it up four times a second" {
+    let s = quad_pair()
+    s[FIRE_X] = 704
+    s[FIRE_Y] = 400
+    s[FIRE_LEFT] = SPELL_LASTS[SPELL_FIRE.to_u64()]
+    // The blow itself may flash once.
+    assert !quad_burning(s, GRAND_GUARDS)
+    s[FIRE_LEFT] -= 20
+    assert quad_burning(s, GRAND_GUARDS)
+    assert !quad_burning(s, 0)
+}

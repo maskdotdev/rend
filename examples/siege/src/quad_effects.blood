@@ -1,0 +1,304 @@
+namespace siege
+
+// Fire, frost, light and everything that flies. Nothing here is stored. A particle, a shot or a wave follows from
+// the tick and from what the rules know, so a rewind shows the same picture again.
+
+priv const CRYSTAL: rend.Rect = rend.Rect { x: 1024, y: 0, w: 64, h: 64 }
+
+// Lengths are in 32nds of a field pixel. Bit n of `looks` picks recipe n.
+priv const LOOK_TORCH: u32 = 3
+priv const LOOK_BLAZE: u32 = 28
+priv const LOOK_BLAST: u32 = 96
+priv const LOOK_SNOW: u32 = 384
+priv const LOOK_RALLY: u32 = 512
+priv const LOOK_WARD: u32 = 1024
+priv const RECIPES: [rend.Recipe; 11] = [
+    // A torch: its tongue and the sparks that leave it.
+    rend.Recipe { count: 0, every: 200, life: [14, 26], speed: [6, 16], turn: 49152, cone: 9000, scatter: 50, size: [220, 340], grow: 60,
+        colors: [0xffe08aff, 0xff8a28d0, 0xd8301080, 0x40080000], add: true },
+    rend.Recipe { grain: .Disc, count: 0, every: 2600, life: [40, 90], speed: [8, 24], turn: 49152, cone: 14000, scatter: 60, gravity: -30, drag: 12,
+        size: [26, 44], grow: 40, colors: [0xffe6a0ff, 0xffa040ff, 0xff5010c0, 0x80100000], add: true },
+    // A burning field: smoke, fire and embers. Short bright flames would flash more often than is safe to look at.
+    rend.Recipe { count: 0, every: 90, life: [50, 100], speed: [10, 26], turn: 50500, cone: 9000, scatter: 2900, gravity: -40, drag: 10,
+        size: [700, 1300], grow: 620, colors: [0x20181000, 0x2a201c58, 0x2a242830, 0x30303400] },
+    rend.Recipe { count: 0, every: 8, life: [36, 76], speed: [6, 20], turn: 49152, cone: 6000, scatter: 3100, size: [90, 220], grow: 60, streak: 1500,
+        colors: [0xffc06000, 0xff8a3070, 0xe0401058, 0x40080000], add: true },
+    rend.Recipe { grain: .Disc, count: 0, every: 40, life: [30, 80], speed: [20, 60], turn: 49152, cone: 22000, scatter: 3000, gravity: -60, drag: 20,
+        size: [14, 34], grow: 30, colors: [0xfff0b0ff, 0xffa040ff, 0xff5010d0, 0x80100000], add: true },
+    // The blow itself.
+    rend.Recipe { count: 90, life: [16, 34], speed: [90, 330], drag: 90, size: [300, 800], grow: 90,
+        colors: [0xfff0c0ff, 0xff9a30e0, 0xd8340a90, 0x40080000], add: true },
+    rend.Recipe { count: 130, life: [26, 60], speed: [140, 460], drag: 70, gravity: 700, size: [60, 120], grow: 60, streak: 400,
+        colors: [0xfff6d0ff, 0xffb850ff, 0xff6018e0, 0x80180000], add: true },
+    // Snow over the ice.
+    rend.Recipe { grain: .Disc, count: 0, every: 40, life: [40, 80], speed: [6, 30], turn: 20000, cone: 16000, scatter: 4200, gravity: 40,
+        size: [14, 34], grow: 90, colors: [0xffffff00, 0xe8faffff, 0xa8e4ffe0, 0x80c8ff00], add: true },
+    rend.Recipe { count: 0, every: 340, life: [50, 90], speed: [4, 14], scatter: 3900, size: [900, 1700], grow: 330,
+        colors: [0x70c8ff00, 0x70c8ff20, 0x60b0ff18, 0x5090ff00], add: true },
+    // A rally lifts stars off the ground.
+    rend.Recipe { grain: .Disc, count: 150, every: 40, life: [24, 50], speed: [14, 50], turn: 49152, cone: 5000, scatter: 4600, gravity: -90,
+        size: [30, 62], grow: 60, colors: [0xffffe0ff, 0xffe680ff, 0x9cf078c0, 0x40a04000], add: true },
+    // Motes from the heart of the gate.
+    rend.Recipe { grain: .Disc, count: 0, every: 2200, life: [90, 170], speed: [2, 8], turn: 49152, cone: 24000, scatter: 340, gravity: -8,
+        size: [24, 44], grow: 128, colors: [0x80f0ff00, 0x90f4ffff, 0xffe0a0c0, 0x80c0ff00], add: true },
+]
+
+priv const WATCHFIRES: [(i32, i32); 7] = [(76, 274), (152, 392), (67, 444), (66, 546), (1286, 819), (1495, 732), (1526, 724)]
+
+/// Between 0 and 1000, uneven like a flame. A light covers much of a close view, so it may only waver a little.
+priv fn quad_flicker(time: i64, seed: u32) -> u32 {
+    let t = quad_bits(time * 9) + seed * 20011
+    (880 + ((rend.sin(t) >> 10) + (rend.sin(t * 2 + t / 3) >> 11) + (rend.sin(t * 5) >> 12))).to_u32()
+}
+
+priv fn quad_spell_at(s: [u32], spell: u32) -> (i32, i32, u32) {
+    let k = (spell - 1).to_u64() * 3
+    (s[RALLY_X + k].to_i32() * QUAD_UNIT, s[RALLY_Y + k].to_i32() * QUAD_UNIT, s[RALLY_LEFT + k])
+}
+
+/// The age of a spell in 256ths of a tick.
+priv fn quad_age(spell: u32, left: u32, shot: Shot) -> i32 {
+    std.num.max(spell_age(spell, left).to_i32() * 256 - 256 + shot.blend.to_i32(), 0)
+}
+
+/// An ellipse on the ground, which the eye sees at an angle.
+priv fn quad_floor(x: i32, y: i32, r: i32) -> rend.Area { rend.area(x - r, y - r, r * 2, r * 2) }
+
+/// What spells do to the ground, under everyone's feet.
+fn quad_scars(s: [u32], shot: Shot, mut c: rend.Canvas) {
+    let wait = s[FIRE_CD]
+    if wait > 0 && wait + 5 < SPELL_WAITS[SPELL_FIRE.to_u64()] {
+        let (x, y, _) = quad_spell_at(s, SPELL_FIRE)
+        for n in 0..18u64 {
+            let (dx, dy) = SCATTER[n]
+            let r = (900 + n * 37 % 400).to_i32()
+            c.glow(rend.area(x + dx * 24 - r, y + dy * 24 - r * 3 / 5, r * 2, r * 6 / 5), rend.fade(0x140a06ff, std.num.min(wait, 140) * 5))
+        }
+    }
+    let (x, y, left) = quad_spell_at(s, SPELL_FROST)
+    if left > 0 {
+        let grown = std.num.min(quad_age(SPELL_FROST, left, shot) / 14, 256)
+        let r = 140 * QUAD_UNIT * grown / 256
+        if r > 0 { c.ellipse(quad_floor(x, y, r), rend.fade(0x4c9cf060, std.num.min(left * 40, 1000))) }
+    }
+}
+
+/// Torches, the burning gate and its ward.
+fn quad_fires(s: [u32], shot: Shot, lit: bool, mut c: rend.Canvas) {
+    for n in 0..(WATCHFIRES.len() + gate_fires(s[GATE])) {
+        let (fx, fy) = if n < WATCHFIRES.len() { WATCHFIRES[n] } else { GATE_FIRES[n - WATCHFIRES.len()] }
+        let x = fx * QUAD_UNIT
+        let y = fy * QUAD_UNIT
+        let flicker = quad_flicker(shot.time, n.to_u32())
+        rend.Burst { looks: LOOK_TORCH, x, y, seed: n.to_u32() }.draw(RECIPES, shot.time + 0x10000, mut c)
+        c.glow(rend.around(x, y, 700), rend.fade(0xff7a2890, flicker), true)
+        if lit { c.light(x, y, 4800, rend.fade(0xff9a50ff, flicker)) }
+    }
+    quad_ward(s, shot, lit, mut c)
+}
+
+/// One stroke of the ward in the plane of the door, which is painted at an angle.
+priv fn quad_stroke(a: (i32, i32), b: (i32, i32), color: u32, level: i32, mut c: rend.Canvas) {
+    if level <= 0 { return }
+    let x = (102 + a.0) * 32
+    let y = (394 + a.1) * 32 - a.0 * 16
+    let x2 = (102 + b.0) * 32
+    let y2 = (394 + b.1) * 32 - b.0 * 16
+    c.line(x, y, x2, y2, 110, rend.fade(color, level.to_u32() / 4), true)
+    c.line(x, y, x2, y2, 34, rend.fade(color, level.to_u32()), true)
+}
+
+/// A gothic ward on the gate. It drains from the arch down, and the heart goes out last.
+priv fn quad_ward(s: [u32], shot: Shot, lit: bool, mut c: rend.Canvas) {
+    let hp = s[GATE].to_i32()
+    if hp < 1 { return }
+    let power = 300 + std.num.min(hp, 1000) / 2
+    let beat = power * (820 + (rend.sin(quad_bits(shot.time * 3)) >> 9)) / 1000
+    let rise = 44 - 75 * std.num.min(hp, 600) / 600
+    let gold: u32 = 0xffc862ff
+    let cyan: u32 = 0x58e4ffff
+    for side in [-1i32, 1] {
+        let post = side * 17
+        quad_stroke((post, 44), (post, rise), gold, power, mut c)
+        quad_stroke((post, -31), (side * 11, -39), gold, ward_fade(hp, 600, power), mut c)
+        quad_stroke((side * 11, -39), (0, -47), gold, ward_fade(hp, 800, power), mut c)
+        for tip in [-1i32, 1] {
+            quad_stroke((0, tip * 22), (side * 8, 0), cyan, beat, mut c)
+            quad_stroke((0, tip * 32), (side * 4, tip * 38), cyan, ward_fade(hp, 500 - tip * 150, power), mut c)
+        }
+    }
+    let x = 102 * QUAD_UNIT
+    let y = 394 * QUAD_UNIT
+    c.glow(rend.area(x - 500, y - 900, 1000, 1800), rend.fade(0x48d8ffb0, beat.to_u32()), true)
+    if lit { c.light(x, y, 4200, rend.fade(0x40a8d0ff, beat.to_u32())) }
+    rend.Burst { looks: LOOK_WARD, x, y, seed: 7 }.draw(RECIPES, shot.time + 0x20000, mut c)
+}
+
+/// A ring with the mark of its spell, for the aim and for the edge of a spell that lasts.
+fn quad_seal(spell: u64, x: i32, y: i32, shot: Shot, level: u32, mut c: rend.Canvas) {
+    let color = rend.fade([0u32, 0xb8f088ff, 0xffa040ff, 0x90e0ffff][spell], level)
+    let r = SPELL_RADIUS[spell].to_i32() * QUAD_UNIT
+    let line = 64 / shot.zoom + 12
+    c.ring(rend.around(x, y, r), color, (line * 1000 / r + 1).to_u32())
+    c.ring(rend.around(x, y, r * 15 / 16), rend.fade(color, 420), (line * 600 / r + 1).to_u32())
+    let turn = quad_bits(shot.time / 6)
+    for n in 0..24u32 {
+        let at = turn + n * 65536 / 24
+        let long: i32 = if n % 6 == 0 { 7 } else { 15 }
+        let (cx, cy) = (rend.cos(at).to_i64(), rend.sin(at).to_i64())
+        let reach = r.to_i64()
+        let inner = reach * (long * 2 - 1).to_i64() / (long * 2).to_i64()
+        c.line(x + ((cx * inner) >> 16).to_i32(), y + ((cy * inner) >> 16).to_i32(),
+            x + ((cx * reach) >> 16).to_i32(), y + ((cy * reach) >> 16).to_i32(), (line * 2).to_u32(), color, true)
+    }
+}
+
+fn quad_spells(s: [u32], shot: Shot, mut c: rend.Canvas) {
+    for spell in 1..=3u32 {
+        let (x, y, left) = quad_spell_at(s, spell)
+        if left == 0 { continue }
+        let age = quad_age(spell, left, shot)
+        let fade = std.num.min(left * 30, 1000)
+        let born = s[TICK] - std.num.min(spell_age(spell, left), s[TICK])
+        let burst = rend.Burst { x, y, born, seed: s[SEED], until: born + SPELL_LASTS[spell.to_u64()] - 12 }
+        let r = SPELL_RADIUS[spell.to_u64()].to_i32() * QUAD_UNIT
+        quad_seal(spell.to_u64(), x, y, shot, fade * 6 / 10, mut c)
+        // A wave runs out from the middle, fast at first.
+        let run = std.num.min(age / 26, 256)
+        if run < 256 {
+            let out = r * (65536 - (256 - run) * (256 - run)) / 65536 * 5 / 4 + 32
+            let ink: u32 = [0u32, 0xf0ffb0ff, 0xffd890ff, 0xd0f4ffff][spell.to_u64()]
+            c.ring(rend.around(x, y, out), rend.fade(ink, (256 - run).to_u32() * 3), 110)
+            c.glow(rend.around(x, y, out), rend.fade(ink, (256 - run).to_u32() * 3 / 2), true)
+        }
+        if spell == SPELL_RALLY {
+            rend.Burst { looks: LOOK_RALLY, ..burst }.draw(RECIPES, shot.time, mut c)
+            c.light(x, y, r.to_u32() * 3 / 2, rend.fade(0xc8c060ff, fade))
+        } else if spell == SPELL_FIRE {
+            // Up close the fire fills the picture, and its full light would bleach everyone in it.
+            let heat = if shot.zoom == 12 { fade * 2 / 5 } else { fade }
+            c.glow(rend.around(x, y, r * 5 / 4), rend.fade(0xff6a1870, heat), true)
+            rend.Burst { looks: LOOK_BLAZE | LOOK_BLAST, ..burst }.draw(RECIPES, shot.time, mut c)
+            c.light(x, y, r.to_u32() * 2, rend.fade(0xffa050ff, heat * quad_flicker(shot.time, 3) / 1000))
+        } else {
+            rend.Burst { looks: LOOK_SNOW, ..burst }.draw(RECIPES, shot.time, mut c)
+            c.light(x, y, r.to_u32() * 3 / 2, rend.fade(0x4090e0ff, fade * 7 / 10))
+            quad_crystals(x, y, age, left, mut c)
+        }
+    }
+}
+
+/// Crystals that grow out of the ground from the middle outward, those further away behind the nearer ones.
+priv fn quad_crystals(x: i32, y: i32, age: i32, left: u32, mut c: rend.Canvas) {
+    for band in 0..8i32 {
+        for n in 0..96u32 {
+            // Every turn of the golden angle finds the widest gap.
+            let far = 118 * QUAD_UNIT * (n * 256 / 96 + 24).to_i32() / 256
+            let dx = (rend.cos(n * 40503).to_i64() * far.to_i64() >> 16).to_i32()
+            let dy = (rend.sin(n * 40503).to_i64() * far.to_i64() >> 16).to_i32()
+            if (dy + 4480) / 1120 != band { continue }
+            let grown = std.num.clamp(age - n.to_i32() * 22, 0, 1536).to_u32()
+            let scale = (26 + n * 7 % 23) * grown / 1536 * std.num.min(left * 12, 256) / 256
+            if scale == 0 { continue }
+            c.put(CRYSTAL, rend.Put { x: x + dx, y: y + dy - scale.to_i32() * 3, scale, mirror: n % 2 == 1, color: 0xfffffff0 })
+        }
+    }
+}
+
+/// Arrows, bolts and the clash of the front ranks. A shot follows from the swing of its shooter and from where the
+/// target stands, so it always arrives.
+@overflow(wrap)
+fn quad_shots(s: [u32], prev: [u32], shot: Shot, mut c: rend.Canvas) {
+    let wide = 768 * QUAD_UNIT / shot.zoom + 24 * QUAD_UNIT
+    let high = 432 * QUAD_UNIT / shot.zoom + 24 * QUAD_UNIT
+    let thin = (18 / shot.zoom + 5).to_u32()
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        let order = s[u + 2]
+        let swing = gswing(order)
+        if swing == 0 || swing > FLIGHT_FROM { continue }
+        let body = s[u + 1]
+        if lhp(body) == 0 || i >= GRAND_GUARDS && ltime(body) > 0 { continue }
+        let target = order & GRAND_NONE
+        let kind = pose_kind(body)
+        if target > GRAND_GATE { continue }
+        let (x, y) = quad_place(s, prev, i, shot.blend)
+        if target == GRAND_GATE {
+            if swing > 6 && swing <= 10 && i % 8 == 0 {
+                let gx = 88 + ((i.to_u32() * 7 + s[TICK] / 4) % 54).to_i32()
+                let gy = 356 + ((i.to_u32() * 23 + s[TICK] / 4) % 78).to_i32()
+                c.glow(rend.around(gx * 32, gy * 32, 130), rend.fade(0xffb050ff, (swing - 6) * 240), true)
+            }
+            continue
+        }
+        let (fx, fy) = quad_place(s, prev, target.to_u64(), shot.blend)
+        if !army_shoots(kind) {
+            if swing < 7 || swing > 10 || i % 4 != 0 { continue }
+            let mx = (x + fx) / 2
+            let my = (y + fy) / 2 - 40
+            // The opponent may have fallen back.
+            if battle_abs(mx - shot.x) > wide || battle_abs(my - shot.y) > high || battle_abs(fx - x) > 768 || battle_abs(fy - y) > 768 { continue }
+            // Up close many sparks at full light would flicker over the whole picture.
+            let spark = (swing - 6) * if shot.zoom == 12 { 90 } else { 200 }
+            c.glow(rend.around(mx, my, 50 + 50 / shot.zoom), rend.fade(0xffe0a0c0, spark), true)
+            if shot.zoom > 1 {
+                let turn = i.to_u32() * 7919
+                for k in 0..2u32 { c.bar(mx, my, 90, thin, turn + k * 16384, rend.fade(0xfff0c8ff, spark), true) }
+            }
+            continue
+        }
+        let t = (FLIGHT_FROM - swing).to_i32() * 512 - 512 + shot.blend.to_i32() * 2
+        if t < 0 { continue }
+        let lift = if kind == 2 { 64 } else { (5 + (i % 11).to_i32()) * 32 + battle_abs(fx - x) / 6 }
+        let (px, py) = quad_flight((x, y - 40), (fx, fy - 40), lift, t)
+        if battle_abs(px - shot.x) > wide || battle_abs(py - shot.y) > high { continue }
+        let (qx, qy) = quad_flight((x, y - 40), (fx, fy - 40), lift, std.num.max(t - 500, 0))
+        if kind == 2 {
+            // A volley crosses the whole picture up close, where bright bolts would flicker.
+            c.line(qx, qy, px, py, thin * 2, if shot.zoom == 12 { 0x68b8ff50 } else { 0x68b8ff90 }, true)
+            c.glow(rend.around(px, py, 24 + 76 / shot.zoom), if shot.zoom == 12 { 0x80ccff80 } else { 0x80ccffd0 }, true)
+        } else {
+            c.line(qx, qy, px, py, thin, if kind == 1 { 0xc8f4ffa0 } else { 0xffa860a0 }, shot.zoom == 1)
+        }
+    }
+}
+
+/// `flight_at` in fine steps: 0 to 6144 instead of 0 to 24.
+@inline
+@overflow(wrap)
+priv fn quad_flight(from: (i32, i32), to: (i32, i32), lift: i32, at: i32) -> (i32, i32) {
+    let n = std.num.min(at, 6144) / 2
+    let arc = (n * (3072 - n) / 2304).to_i64() * lift.to_i64() / 1024
+    (from.0 + ((to.0 - from.0).to_i64() * n.to_i64() / 3072).to_i32(), from.1 + ((to.1 - from.1).to_i64() * n.to_i64() / 3072).to_i32() - arc.to_i32())
+}
+
+/// Marks the fighter whom the camera follows, and whom they fight.
+fn quad_follow(s: [u32], prev: [u32], shot: Shot, mut c: rend.Canvas) {
+    let i = s[lens(s, TRACKED)].to_u64() - 1
+    let body = s[soldier(i) + 1]
+    let hp = lhp(body)
+    let (x, y) = quad_place(s, prev, i, shot.blend)
+    let team: u32 = if i < GRAND_GUARDS { 0x58e4ffff } else { 0xff7a40ff }
+    c.ring(rend.area(x - 60, y + 14, 120, 44), if hp == 0 { 0xff6040a0 } else { team }, 160)
+    if hp == 0 { return }
+    c.light(x, y, 900, 0xc0b090ff)
+    let order = s[soldier(i) + 2]
+    let target = order_target(s, order)
+    if gswing(order) != 0 && target <= GRAND_GATE {
+        let (tx, ty): (i32, i32) = if target == GRAND_GATE { (102 * 32, 394 * 32) } else { quad_place(s, prev, target.to_u64(), shot.blend) }
+        c.line(x, y, tx, ty, 6, 0xffe0a070, true)
+        c.ring(rend.area(tx - 50, ty + 14, 100, 36), 0xffc860ff, 160)
+    }
+    // Four corners around the fighter.
+    for side in [-1i32, 1] {
+        for end in [-1i32, 1] {
+            let bx = x + side * 66
+            let by = y - 14 + end * 62
+            c.line(bx, by, bx - side * 22, by, 6, 0xffd27cff)
+            c.line(bx, by, bx, by - end * 22, 6, 0xffd27cff)
+        }
+    }
+    let fill = std.num.max(hp.to_i32() * 112 / CLASS_HEALTH[pose_kind(body)].to_i32(), 3)
+    c.solid(rend.area(x - 59, y - 98, 118, 14), 0x080a10e0)
+    c.solid(rend.area(x - 56, y - 95, std.num.min(fill, 112), 8), team)
+}

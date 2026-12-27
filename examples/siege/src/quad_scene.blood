@@ -1,0 +1,100 @@
+namespace siege
+
+// Grand Siege as a list of quads, for the graphics card. This file has the camera, the ground and the order in
+// which things are drawn. The crowd is in quad_crowd.blood, spells and fires in quad_effects.blood and the
+// interface in quad_interface.blood. Places are in 32nds of a field pixel, like those of the fighters.
+
+const QUAD_WHITE: u32 = 0xffffffff
+const QUAD_UNIT: i32 = 32
+
+/// What a picture shows: two ticks and how far it is from one to the other, in 256ths.
+@derive(Copy, Eq)
+struct Shot {
+    blend: u32 = 256,
+    /// Pixels of the stage for one of the field: 1, 3 or 12.
+    zoom: i32 = 1,
+    /// The middle of the view.
+    x: i32 = 24576, y: i32 = 13824,
+    /// In 256ths of a tick, for everything that moves by itself.
+    time: i64 = 0
+}
+
+/// The lower half of a number, for a turn that may run on forever or backward.
+@inline
+fn quad_bits(n: i64) -> u32 { (n & 0xffffffff).to_u32() }
+
+/// Where a fighter is between two ticks. One who fell or came back in between is where the later tick has them.
+@inline(always)
+@overflow(wrap)
+fn quad_place(s: [u32], prev: [u32], i: u64, blend: u32) -> (i32, i32) {
+    let u = soldier(i)
+    let now = s[u]
+    let x = (now & 65535).to_i32()
+    let y = (now >> 16).to_i32()
+    if blend == 256 || lhp(prev[u + 1]) == 0 || lhp(s[u + 1]) == 0 { return (x, y) }
+    let old = prev[u]
+    let back = (256 - blend).to_i32()
+    (x - (((x - (old & 65535).to_i32()) * back) >> 8), y - (((y - (old >> 16).to_i32()) * back) >> 8))
+}
+
+/// Only a tick of play is worth moving through. After a rewind, a jump or a new battle this tick is shown.
+fn quad_follows(s: [u32], prev: [u32]) -> bool {
+    s[TICK] == prev[TICK] + 1 && s[SEED] == prev[SEED] && prev[SESSION_MODE] != 0
+}
+
+fn quad_shot(s: [u32], prev: [u32], alpha: u32) -> Shot {
+    let blend: u32 = if quad_follows(s, prev) { std.num.min(alpha, 256) } else { 256 }
+    let cam = camera(s)
+    let time = s[TICK].to_i64() * 256 - 256 + blend.to_i64()
+    let shot = Shot { blend, zoom: cam.scale, time }
+    if cam.scale > 1 {
+        shot.x = cam.left * QUAD_UNIT + 768 * QUAD_UNIT / cam.scale
+        shot.y = cam.top * QUAD_UNIT + 432 * QUAD_UNIT / cam.scale
+    }
+    if tracking(s) {
+        // The rules follow in whole pixels of the field, which is a jump of twelve on the stage.
+        let (x, y) = quad_place(s, prev, s[lens(s, TRACKED)].to_u64() - 1, blend)
+        shot.x = std.num.clamp(x, 64 * QUAD_UNIT, 1472 * QUAD_UNIT)
+        shot.y = y
+    }
+    shot
+}
+
+/// The minute begins late in the day, turns red and ends in a blue night. Up close it stays lighter, to show faces.
+fn quad_dusk(time: i64, zoom: i32) -> u32 {
+    let skies: [[i32; 3]; 3] = [[0x62, 0x62, 0x72], [0x68, 0x4e, 0x66], [0x3a, 0x44, 0x84]]
+    let part = 1050 * 256i64
+    let at = std.num.clamp(time - 1100 * 256, 0, part * 2 - 1)
+    let sky = (at / part).to_u64()
+    let color: u32 = 0
+    for n in 0..3u64 {
+        let level = rend.between(skies[sky][n], skies[sky + 1][n], (at % part / 1050).to_u32())
+        color = (color << 8) | (if zoom == 12 { (level + 0x80) / 2 } else { level }).to_u32()
+    }
+    (color << 8) | 255
+}
+
+/// Draws the battle between the ticks of `prev` and `s`. Returns false for a state that is not one of Grand Siege.
+pub fn draw_quads(s: [u32], prev: [u32], alpha: u32, aim_x: u32, aim_y: u32, mut c: rend.Canvas) -> bool {
+    if !is_grand(s) || prev.len() != s.len() || !valid_battle(s) || s[PHASE] > 2 || s[TICK] > DURATION { return false }
+    let shot = quad_shot(s, prev, alpha)
+    let lit = s[lens(s, UNLIT)] == 0
+    c.look(rend.Camera { x: shot.x, y: shot.y, unit: 32, zoom: shot.zoom.to_u32() * 256 })
+    c.material(0, rend.area(0, 0, 1536 * QUAD_UNIT, 864 * QUAD_UNIT), 0, if shot.zoom == 1 { 0 } else if shot.zoom == 3 { 300 } else { 560 })
+    quad_scars(s, shot, mut c)
+    quad_crowd(s, prev, shot, mut c)
+    if lit { c.dusk(quad_dusk(shot.time, shot.zoom)) }
+    quad_fires(s, shot, lit, mut c)
+    quad_shots(s, prev, shot, mut c)
+    quad_spells(s, shot, mut c)
+    let clean = field_only(s)
+    if tracking(s) && s[PHASE] == 0 && !clean { quad_follow(s, prev, shot, mut c) }
+    if !clean && aim_shown(s, s[SESSION_MODE], s[SESSION_SPELL], aim_x, aim_y) {
+        let x = shot.x + (aim_x.to_i32() - 768) * QUAD_UNIT / shot.zoom
+        let y = shot.y + (aim_y.to_i32() - 432) * QUAD_UNIT / shot.zoom
+        quad_seal(s[SESSION_SPELL].to_u64(), x, y, shot, 900, mut c)
+    }
+    c.stage()
+    if !clean { quad_interface(s, aim_x, aim_y, mut c) }
+    true
+}

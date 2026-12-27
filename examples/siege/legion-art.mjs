@@ -73,7 +73,7 @@ export function paintLegions(c, sheet) {
   }
 }
 
-function pennant(c, side, frame) {
+export function pennant(c, side, frame) {
   c.translate(side ? 6 : 26, 1)
   c.scale(side ? 1 : -1, 1)
   c.fillStyle = "#241827"

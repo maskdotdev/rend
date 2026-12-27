@@ -10,8 +10,9 @@ import { paintInterface } from "./interface.mjs"
 
 const here = fileURLToPath(new URL(".", import.meta.url))
 const { createCanvas, loadImage, GlobalFonts } = loadCanvas()
-const root = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
-const sheet = (w, h) => createCanvas(w, h).getContext("2d")
+export { loadImage }
+export const root = resolve(process.env.FRACTARA_ROOT || join(homedir(), "code/games/fractara"))
+export const sheet = (w, h) => createCanvas(w, h).getContext("2d")
 
 // The same registration is used for every frame of a weapon swing.
 function trim(image) {
@@ -34,7 +35,7 @@ function trim(image) {
 }
 
 // Reduce in stages. A direct 560 to 24 pixel sample loses fine weapons and armor.
-function sprite(image, width, height, clip = trim(image)) {
+export function sprite(image, width, height, clip = trim(image)) {
   let src = image, bounds = clip
   const ratio = Math.min(width / clip[2], height / clip[3])
   const w = Math.max(1, Math.round(clip[2] * ratio)), h = Math.max(1, Math.round(clip[3] * ratio))
@@ -53,7 +54,7 @@ function sprite(image, width, height, clip = trim(image)) {
 const metals = ["breaker", "ranger", "cinder"]
 const invaders = ["phase_skitterer", "goblin-archer-v1", "hobgoblin-v1"]
 
-async function loadFighters(source) {
+export async function loadFighters(source) {
   const guard = name => source("structures/citadel-units/" + name + ".webp")
   const fighters = await Promise.all([
     ...metals.map(name => guard(name + "-frame-v2")),
@@ -201,6 +202,13 @@ function aura(c, i, radius, color, shade) {
   c.restore()
 }
 
+export function loadFaces(track) {
+  for (const face of ["cinzel", "fira-sans"]) {
+    const font = join(here, "../../tools/art/node_modules/@fontsource", face, "files", face + "-latin-700-normal.woff2")
+    if (!GlobalFonts.registerFromPath(track(font), face)) throw new Error("Could not load " + face)
+  }
+}
+
 // PNG entries keep the local Mac icon independent of an installed icon compiler.
 async function icon(out, tower) {
   const chunk = (type, bytes) => {
@@ -225,10 +233,7 @@ export async function packArt(out, { preview = false, inspect, legion = false } 
   function track(path) { inputs.push(path); return path }
   const source = path => loadImage(track(join(root, "assets/runtime-source", path)))
   const client = path => loadImage(track(join(root, "packages/client/public", path + ".png")))
-  for (const face of ["cinzel", "fira-sans"]) {
-    const font = join(here, "../../tools/art/node_modules/@fontsource", face, "files", face + "-latin-700-normal.woff2")
-    if (!GlobalFonts.registerFromPath(track(font), face)) throw new Error("Could not load " + face)
-  }
+  loadFaces(track)
   const c = sheet(1536, 1888)
   const [background, units, banner, fire, ice, tower, skull] = await Promise.all([
     loadImage(track(join(here, "assets/emberfall.png"))), loadFighters(source), client("assets/skill-art/war-banner-v1"),

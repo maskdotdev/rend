@@ -225,11 +225,13 @@ export async function compile(project, dir, target, developer = false, room = jo
       await run("./rend", ["blood", "build", entry, "--release", "--opt", "3", "--emit", device ? device.emit : "staticlib",
         ...device ? ["--target", device.triple] : process.platform === "darwin" ? ["--lto", "thin"] : [], "--rt-prefix", "game",
         "--emit-header", join(out, "game.h"), "-o", join(out, device ? device.file : "game.a")], { cwd: stage, env })
+      const header = join(out, "game.h"), text = readFileSync(header, "utf8")
       if (typed) {
-        const header = join(out, "game.h"), text = readFileSync(header, "utf8")
         checkPadding(project, text)
         writeFileSync(join(out, "world.json"), JSON.stringify(describeWorld(name, text)) + "\n")
-        // Players hold every world as words, so they see one interface whatever its type.
+      }
+      if (typed || project.presentation?.quads) {
+        // Players hold every world and every list as words, so they see one interface whatever its type.
         writeFileSync(header, text.replace(/^extern \w+ rend_.*$/gm, line => line.replaceAll(/\w+_(World|Canvas) \*/g, "uint32_t *")))
       }
     }

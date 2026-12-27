@@ -44,6 +44,12 @@ The original 1,000-fighter game, the 10,000-fighter `--legion` game and this `--
 - The browser receives RGBA through Canvas 2D. The [Mac host](../platform/native/macos/siege.m) lets Blood draw BGRA straight into an IOSurface for Core Animation. Neither player needs a second full-size copy for lighting.
 - At 12× the Mac splits the image along row 432. The main thread paints the upper half and one worker paints the lower half. They finish the terrain before lighting the gate, then draw the soldiers in each half before a single pass for spells and controls. Both draw directly into the same frame. The worker sleeps at other zoom levels. If it cannot start, the ordinary single-threaded renderer still draws all three views.
 
+## The same battle in quads
+
+`./rend run grand_siege_quads` shows the same rules through the [quad list](drawing.md), so the graphics card draws it at the full resolution of the window. Everyone in view is one quad with a real pose at every zoom, sorted by the ground they stand on, and moves smoothly between two ticks. Keys, inputs and results are those of Grand Siege. Its recordings start with `GSQ1`.
+
+`draw_quads` in `examples/siege/src/quad_scene.blood` is the way in. It draws up to about 104,000 quads. The atlas comes from `examples/grand_siege_quads/art.mjs`, needs the local Fractara art and stays in `.rend/`. The ground has its own shader, so `--frame` and `--sheet` need Chromium.
+
 ## Playtest without a display
 
 [Play from Python](batch.md) for live decisions in many worlds, or [try every spell placement](batch.md#try-every-aiming-position) from one checkpoint. Add `--spell all --page lab.html` to compare 2,268 casts on a playable map. [Run the planner](batch.md#play-a-full-defense-with-lookahead) to let an agent evaluate alternatives throughout a full minute.

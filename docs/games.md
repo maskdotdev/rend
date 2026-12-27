@@ -23,6 +23,7 @@ Choose a renderer for the picture. Use the same commands for input, playtesting,
 | [Foxfire](../examples/foxfire) | Stage | Hold Space to leap or press right to dash | `.fox` |
 | [Fractara Practice](../examples/fractara/session.blood) | Stage | Play a client encounter with recorded replies | `.fcp` |
 | [Grand Siege](grand-siege.md) | Pixels | Command 100,000 fighters | `.gsg` |
+| [Grand Siege in quads](grand-siege.md#the-same-battle-in-quads) | Quads | The same battle, drawn by the graphics card | `.gsq` |
 | [Legions](legions.md) | Pixels | Command 10,000 fighters | `.leg` |
 | [Quiver](../examples/quiver) | Pixels | Hold to draw, release to shoot | `.qvr` |
 | [Riftfall](milestone-10.md) | Pixels | Replay a fight and try another dodge | `.rfr` |

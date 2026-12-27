@@ -73,7 +73,7 @@ function flame(c) {
   }
 }
 
-function crystal(c) {
+export function crystal(c) {
   function spike(bx, by, x, y, width, a, b) {
     const dx = x - bx, dy = y - by
     const scale = width / Math.hypot(dx, dy)

@@ -1,0 +1,143 @@
+namespace siege
+
+// The interface out of its painted panels. A place in the atlas is that of the older one, from row 864 on and at
+// twice the size.
+
+@inline
+priv fn quad_panel(sx: u32, sy: u32, w: u32, h: u32, x: u32, y: u32, mut c: rend.Canvas) {
+    c.sprite(rend.area(x.to_i32(), y.to_i32(), w.to_i32(), h.to_i32()), rend.Rect { x: sx * 2, y: (sy - 864) * 2, w: w * 2, h: h * 2 }, QUAD_WHITE)
+}
+
+/// Right aligned, with a percent sign or an s after it on request.
+priv fn quad_number(value: u32, end: u32, y: u32, row: u32, unit: bool, mut c: rend.Canvas) {
+    if unit { quad_panel(1140, row, 18, 32, end, y, mut c) }
+    let n = value
+    let at = end
+    loop {
+        at -= 18
+        quad_panel(960 + n % 10 * 18, row, 18, 32, at, y, mut c)
+        n /= 10
+        if n == 0 { break }
+    }
+}
+
+fn quad_interface(s: [u32], aim_x: u32, aim_y: u32, mut c: rend.Canvas) {
+    let mode = s[SESSION_MODE]
+    let phase = s[PHASE]
+    if mode == 0 {
+        quad_panel(0, 1328, STAGE_W, 112, 0, 0, mut c)
+        quad_panel(0, 1552, STAGE_W, 132, 0, 732, mut c)
+    } else {
+        quad_scoreboard(s, mut c)
+        if !is_watching(s) { quad_map(s, mut c) }
+        if phase != 0 || mode == 2 {
+            // A paused view from up close stays clear, to look around in.
+            if camera(s).scale == 1 || phase != 0 {
+                c.solid(rend.area(0, 112, 1536, 752), 0x0000005c)
+                quad_panel(918, 1024 + phase * 100, 608, 100, 464, 382, mut c)
+            }
+            quad_panel(26, 1708, 270, 72, 26, 756, mut c)
+            quad_panel(if phase == 0 { 0 } else { 396 }, 1816, 396, 72, 570, 762, mut c)
+            quad_panel(792, 1816, 270, 72, 1240, 756, mut c)
+            if phase != 0 { quad_panel(0, 1090, 248, 32, 1251, 776, mut c) }
+        } else {
+            quad_orders(s, aim_x, aim_y, mut c)
+        }
+    }
+    if is_watching(s) {
+        if mode == 0 { quad_panel(432, 992, 248, 32, 609, 783, mut c) }
+        else { quad_panel(if s[TICK] + 1 == s[WATCH_END] { 1358 } else { 1210 }, 970, 146, 52, 435, 27, mut c) }
+        quad_panel(688, 992, 248, 32, 1251, 776, mut c)
+    }
+}
+
+priv fn quad_scoreboard(s: [u32], mut c: rend.Canvas) {
+    quad_panel(0, 1440, STAGE_W, 112, 0, 0, mut c)
+    if tracking(s) && s[PHASE] == 0 {
+        quad_panel(0, 1024, 192, 60, 936, 21, mut c)
+        quad_number(s[lens(s, TRACKED)] - 1, 1104, 35, 916, false, mut c)
+    }
+    if replay_available(s) { quad_rail(s, mut c) }
+    let hp = s[GATE]
+    quad_number(gate_percent(hp), 341, 21, 916, true, mut c)
+    if hp > 0 { quad_panel(960, if hp < GATE_MAX / 4 { 1010 } else { 996 }, std.num.max(hp * 234 / GATE_MAX, 1), 12, 126, 60, mut c) }
+    quad_number(s[KILLS], 1408, 35, 916, false, mut c)
+    let left = (DURATION - s[TICK] + 59) / 60
+    let digits = [left / 60, 10, left % 60 / 10, left % 10]
+    for i in 0..4u64 { quad_panel(960 + digits[i] * 24, 864, 24, 48, 720 + i.to_u32() * 24, 41, mut c) }
+}
+
+priv fn quad_orders(s: [u32], x: u32, y: u32, mut c: rend.Canvas) {
+    quad_panel(1332, 1816, 72, 72, 1442, 15, mut c)
+    quad_panel(0, 1684, STAGE_W, 132, 0, 732, mut c)
+    if s[SESSION_AUTO] == 1 { quad_panel(1062, 1816, 270, 72, 1240, 756, mut c) }
+    for i in 0..3u32 {
+        let left = 384 + i * 260
+        let cooldown = s[RALLY_CD + i.to_u64()]
+        if cooldown > 0 {
+            c.solid(rend.area((left + 8).to_i32(), 754, 232, 76), 0x00000072)
+            quad_number((cooldown + 59) / 60, left + 55, 776, 952, true, mut c)
+        }
+        let over = x >= left && x < left + 248 && y >= 742 && y < 842
+        if s[SESSION_SPELL] == i + 1 { quad_panel(1250, 864, 248, 100, left, 742, mut c) }
+        else if over {
+            c.sprite(rend.area(left.to_i32(), 742, 248, 100), rend.Rect { x: 2500, y: 0, w: 496, h: 200 }, 0xffffff80)
+        }
+    }
+}
+
+priv fn rail_at(tick: u32, end: u32) -> i32 { (RAIL_LEFT + RAIL_WIDTH * std.num.min(tick, end) / end).to_i32() }
+
+/// The time line of a finished battle: a blade with a mark for every cast.
+priv fn quad_rail(s: [u32], mut c: rend.Canvas) {
+    let end = std.num.max(replay_end(s), 1)
+    let casts = replay_casts(s)
+    if casts > WATCH_MAX || end > DURATION { return }
+    c.solid(rend.area(642, 81, 248, 13), 0xf0ca87ff)
+    c.solid(rend.area(644, 82, 245, 11), 0x111111ff)
+    c.solid(rend.area(636, 85, 6, 5), 0xf0ca87ff)
+    c.solid(rend.area(648, 87, 240, 1), 0x383838ff)
+    let head = rail_at(s[TICK], end)
+    if head > 648 { c.solid(rend.area(648, 86, head - 648, 3), 0x58e4ffff) }
+    let first = replay_start(s)
+    for i in 0..casts {
+        let word = s[first + i * 2]
+        let power = ((word >> 16) & 3).to_u64()
+        if power == 0 { continue }
+        // Alternating sides keep casts at nearly the same time apart.
+        c.solid(rend.area(rail_at(word & 65535, end) - 1, if i % 2 == 0 { 83 } else { 88 }, 3, 4), [0u32, 0xf0ca87ff, 0xff722cff, 0x9accffff][power])
+    }
+    c.solid(rend.area(head - 4, 82, 9, 11), 0x111111ff)
+    c.solid(rend.area(head - 3, 83, 7, 9), 0xfff3d6ff)
+}
+
+/// The whole field in cells of 16 x 20 of its pixels, each as light as it is full.
+priv fn quad_map(s: [u32], mut c: rend.Canvas) {
+    let grid: [u32; 2976] = [0; 2976]
+    for i in 0..GRAND_SIZE {
+        let u = soldier(i)
+        if lhp(s[u + 1]) == 0 { continue }
+        let row = (ly(s[u]) - ARMY_TOP) / 20
+        if row < 0 || row >= 31 { continue }
+        grid[(row * 96 + std.num.min(lx(s[u]) / 16, 95)).to_u64()] += if i < GRAND_GUARDS { 65536 } else { 1 }
+    }
+    let left = MAP_LEFT.to_i32()
+    let top = MAP_TOP.to_i32()
+    for n in 0..2976u64 {
+        let guards = grid[n] >> 16
+        let foes = grid[n] & 65535
+        if grid[n] == 0 { continue }
+        let ink: u32 = if guards > foes * 2 { 0x58e4ff00 } else if foes > guards * 2 { 0xff722c00 } else { 0xfff3d600 }
+        c.solid(rend.area(left + (n % 96).to_i32() * 2, top + (n / 96).to_i32() * 2, 2, 2), ink | std.num.min(110 + (guards + foes) * 3, 250))
+    }
+    let cam = camera(s)
+    if cam.scale == 1 { return }
+    let x = left + cam.left / 8
+    let y = top + (cam.top + ARMY_TOP / cam.scale - ARMY_TOP) / 10
+    let w = 192 / cam.scale
+    let h: i32 = if cam.scale == 3 { 21 } else { 5 }
+    c.solid(rend.area(x, y, w, h), 0xffffff30)
+    for line in [rend.area(x, y, w, 1), rend.area(x, y + h - 1, w, 1), rend.area(x, y, 1, h), rend.area(x + w - 1, y, 1, h)] {
+        c.solid(line, 0xfff3d6ff)
+    }
+}
