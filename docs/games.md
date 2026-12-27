@@ -186,11 +186,12 @@ Start with the [three-file example](pixels.md#start-a-project). Give the game it
 
 | Renderer | Buffer passed to `paint` | Assets supplied to the presenter |
 | --- | --- | --- |
+| `quads` | [A list of up to a million quads](drawing.md), for a typed world | A PNG atlas, a PNG or WebP background and shaders with a function of the game's own. Start new games here |
 | `pixels` | One word per pixel, top left first | The game may use its own [packed art](pixels.md#choose-extra-features) |
 | `sprites` | 40 header words and up to 1,024 twelve-word packets | A 512 × 256 PNG atlas and the shared sprite shaders |
 | `stage` | The same command buffer | A 1,024 × 512 PNG atlas, a PNG or VP8 WebP backdrop, stage shaders and a material |
 
-The project’s width and height set the logical canvas for all three renderers. Write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
+The project’s width and height set the logical canvas for every renderer. For `sprites` and `stage` write packets at word 40 and put the count in word 32. The session supplies the dimensions in words 36 and 37. A custom vertex shader can read them through `uniform vec2 uStage`. The [cartridge adapter](../engine/src/checkpoint.blood) lets an existing game implement `reset`, `tick` and `paint` through its original checkpoint and zero-time draw calls. See [Sunskip](../examples/sunskip/session.blood) or [Clash](../examples/clash/src/session.blood). A new game may draw directly with `rend.Canvas` as in the [renderer switch test](../tests/games/switch.mjs).
 
 Set `presentation.atlas`, `background`, `vertex`, `fragment` and `material` in the project for a custom stage. Fragment files concatenate in order. The material has four numbers for water, glow, exposure and hue. A larger sheet uses `largeAtlas: true`. See [Foxfire](../examples/foxfire/export.json). Paths are relative to the game. A shared file may use `@examples/NAME/...`, `@engine/shaders/...` or `@site/public/...`. A prepared atlas names its `from` project and PNG `art` output. Only `atlas` is configurable on the sprite presenter.
 

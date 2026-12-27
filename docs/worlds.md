@@ -1,6 +1,6 @@
 # Make a game with a typed world
 
-[Quickstart](../README.md) · [All games and commands](games.md) · [Pixel games](pixels.md) · [Frame format](preview-protocol.md) · [The plan](frontier.md)
+[Quickstart](../README.md) · [All games and commands](games.md) · [Pixel games](pixels.md) · [Drawing](drawing.md) · [The plan](frontier.md)
 
 A game can keep its whole run in one Blood struct with names in place of numbered words. [The engine module](../engine/src/play.blood) defines the contract. [Driftline](../examples/driftline/src/road.blood) and [Foxfire](../examples/foxfire/src/trail.blood) use it. What a game remembers and how its picture is made are separate choices, so a typed world works with every [renderer](games.md#add-a-game-or-another-presenter), command and player. A project without `words` in its `export.json` has a typed world.
 
@@ -18,7 +18,7 @@ Package { name: "moth", caps: [], deps: [Dep { name: "rend" }] }
 
 ```json
 {
-  "renderer": "stage",
+  "renderer": "quads",
   "id": "org.example.moth",
   "title": "Moth",
   "display": "Moth",
@@ -189,7 +189,7 @@ The last command stays open and [compares every edit](pixels.md#see-what-an-edit
 ./rend export check moth --version 1
 ```
 
-The Moth is a page of 29,336 bytes, 24.6 KB with gzip. About 15 KB of that is the compressed player and 9 KB the game with its shaders.
+The Moth is a page of 26,656 bytes, 22.0 KB with gzip. The picture is drawn at the full resolution of the screen, whatever its size. [Draw with quads](drawing.md) has everything that `draw` can do, from a hundred thousand sprites to lights, particles and a camera that follows.
 
 ## Find out why
 
@@ -287,7 +287,7 @@ Sounds from events, buttons and words over the picture exist in the web player o
 - **`touch`**, **`pad`** and **`pointer`** turn a place on the picture or a controller's button into keys. They get the `id` of the screen the player was looking at.
 - **`profile`** returns the word to save, for a project with `save`. The two games keep the best score in its low 20 bits and their setting above it.
 - **`prepare`** and **`paint`** serve a project with `"renderer": "pixels"` or art of its own. `paint` fills one word per pixel.
-- **`draw`** gets the current world, the one a tick earlier and how far between them the display is. [The canvas](../engine/src/canvas.blood) holds up to 1,024 packets.
+- **`draw`** gets the current world, the one a tick earlier and how far between them the display is. It fills [a list of quads](drawing.md), which holds 1,024 unless `export.json` asks for more. The older `sprites` and `stage` renderers take [packets](games.md#add-a-game-or-another-presenter) and only what those can say.
 
 `tape.magic` has one name. When an edit should refuse older recordings, change it. Any change to the rules or the fields already makes them fail, since they end in another world.
 

@@ -110,7 +110,7 @@ async function broken() {
     refused(/World\.outcome depends on what the memory held before the run\. reset must assign/, reset, "w = World { seed, outcome: w.outcome }\n"),
     refused(/Opening a run trapped in memory full of ones\. .*reads a field before it assigns it/, reset, "let next = w.passed * 1000\n        w = World { seed, passed: next - next }\n"),
     refused(/World\.passed depends on .* before the run/, reset, "let old = w.passed; w = World { seed, passed: old }\n"),
-    refused(/World\.draw drew nothing\. The stage renderer needs 1 to 1,024 packets/, "        c.solid(rend.Area { x: 0, y: 0, w: WIDTH, h: 180 }, 0x141832ff)\n", "        if w.seed == 7 { return }\n"),
+    refused(/World\.draw drew nothing\. The quads renderer needs 1 to 1,024 quads/, "        c.solid(rend.Area { x: 0, y: 0, w: WIDTH, h: 180 }, 0x141832ff)\n", "        if w.seed == 7 { return }\n"),
     assert.rejects(wasm(moth(undefined, { renderer: "pixels" }), true), /World\.paint must fill the picture/),
     assert.rejects(wasm(moth(change(reset, "w = World { seed, passed: profile }\n"), { tape: { magic: ["MOT1"], extension: "moth", profile: 3 } }), true),
       /World\.profile gives 0 for a run that opened with profile 3, and reset builds another world from it/),
@@ -145,7 +145,7 @@ function projects() {
   refused({ history: 9 }, /has history, which needs a world of words/)
   refused({ backdrop: true }, /has backdrop, which needs a world of words/)
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
-  refused({ renderer: "draw" }, /needs a renderer \(pixels, sprites or stage\)/)
+  refused({ renderer: "draw" }, /needs a renderer \(quads, pixels, sprites or stage\)/)
   refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
@@ -155,8 +155,13 @@ function projects() {
   // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.
   const { typed, words, history, demo, pad, touch, presentation } = gameProject(settings, "export.json", join(root, "examples/moth"))
   assert.deepEqual([typed, words, history, demo, pad, touch], [true, undefined, NOTES, true, true, true])
-  assert.deepEqual([presentation.atlas, presentation.background, presentation.material], [undefined, undefined, [0, 1, 1, 0]])
-  const counted = gameProject({ ...settings, words: 9, buttons: { left: "L" } }, "export.json", root)
+  assert.deepEqual([presentation.atlas, presentation.background, presentation.quads], [undefined, undefined, 1024])
+  refused({ presentation: { quads: 15 } }, /quads from 16 to 1048576/)
+  refused({ presentation: { material: [0, 1, 1, 0] } }, /unsupported presentation setting 'material'/)
+  refused({ words: 9 }, /needs a typed world for the quads renderer/)
+  const stage = gameProject({ ...settings, renderer: "stage" }, "export.json", join(root, "examples/moth")).presentation
+  assert.deepEqual([stage.atlas, stage.background, stage.material], [undefined, undefined, [0, 1, 1, 0]])
+  const counted = gameProject({ ...settings, renderer: "stage", words: 9, buttons: { left: "L" } }, "export.json", root)
   assert.deepEqual([counted.typed, counted.words, counted.history, counted.buttons], [false, 9, 0, { left: "L" }])
   // Two games may share a file, and every path becomes one from the repository.
   assert.equal(readGame("driftline").sounds.recordings.impact, "examples/foxfire/assets/impact.mp3")
@@ -232,17 +237,17 @@ async function renderers() {
 
     fn keep(`
   const seen = []
-  for (const renderer of ["pixels", "sprites", "stage"]) {
+  for (const renderer of ["quads", "pixels", "sprites", "stage"]) {
     const project = moth(change("    fn keep(", paint), { renderer }), world = await machine(project, true)
     const { bytes, ...run } = playtest(world, { seed: 3, policy: 0 }), picture = world.draw()
     assert.equal(world.outcome() !== "running", true)
-    assert.equal(picture.length, renderer === "pixels" ? 320 * 180 * 4 : 12328 * 4)
+    // The ground, eight lights and the moth. A list has no more words than it needs.
+    assert.equal(picture.length, renderer === "quads" ? 4 * (40 + 8 * 10) : renderer === "pixels" ? 320 * 180 * 4 : 12328 * 4)
     if (renderer === "pixels") assert.equal(picture.readUInt32LE(4 * (160 * 320 + world.s[4])), 0xffffece8, "the moth is where the rules put it")
     seen.push([Buffer.from(bytes).toString("hex"), run])
     assert.ok(readFileSync(await web(project)).length < 32000, renderer + " takes too much for a small game")
   }
-  assert.deepEqual(seen[1], seen[0])
-  assert.deepEqual(seen[2], seen[0])
+  for (const other of seen) assert.deepEqual(other, seen[0])
 }
 
 /** A demo is a run of the first policy with its notes. It never waits and asks for the next one at its end. */
@@ -304,18 +309,14 @@ async function page() {
   let next, drawn = 0, now = 0
   const blobs = new Map()
   // Enough of WebGL 2 for the renderer to check its program and count what it draws.
-  const names = ["aRect", "aSource", "aStyle"]
-  const uniforms = [["uLake", "SAMPLER_2D"], ["uAtlas", "SAMPLER_2D"], ["uTime", "FLOAT"], ["uMaterial", "FLOAT_VEC4"], ["uStage", "FLOAT_VEC2"]]
-    .map(([name, type]) => ({ name, type, size: 1 }))
-  const flat = { canvas: { width: 320, height: 180 }, drawImage() {}, getImageData: () => ({ data: [] }) }
+  const uniforms = ["uStage", "uScreen", "uAtlas", "uBack"].map(name => ({ name }))
   const gl = new Proxy({ drawingBufferWidth: 320, drawingBufferHeight: 180, isContextLost: () => false,
-    getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_ATTRIBUTES" ? 3 : name === "ACTIVE_UNIFORMS" ? uniforms.length : true,
-    getActiveAttrib: (_, i) => ({ name: names[i], type: "UNSIGNED_INT_VEC4", size: 1 }), getActiveUniform: (_, i) => uniforms[i], getAttribLocation: (_, name) => names.indexOf(name),
+    getExtension: () => null, getError: () => 0, getProgramParameter: (_, name) => name === "ACTIVE_UNIFORMS" ? uniforms.length : true, getActiveUniform: (_, i) => uniforms[i],
     getParameter: () => 4096, NO_ERROR: 0, drawArraysInstanced: (_, first, corners, count) => { drawn += count } },
   { get: (target, name) => name in target ? target[name] : /^[A-Z_0-9]+$/.test(name) ? name : () => ({}) })
-  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: () => flat }), failure: element(), app: element(),
+  const elements = { game: element({ clientWidth: 320, clientHeight: 180, getContext: kind => kind === "webgl2" ? gl : null }), failure: element(), app: element(),
     pads: element(), note: element(), bundle: { textContent: html.match(/id="bundle">([^<]*)</)[1], remove() {} } }
-  const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {}, getContext: kind => kind === "webgl2" ? gl : null }) })
+  const document = Object.assign(new EventTarget(), { fullscreenElement: null, getElementById: id => elements[id], createElement: () => element({ click() {} }) })
   const window = new EventTarget()
   const globals = { document, window, location: { search: "?seed=3&test", hash: "", origin: "http://localhost" }, matchMedia: () => ({ matches: true }), ResizeObserver: class { observe() {} },
     addEventListener: window.addEventListener.bind(window), requestAnimationFrame: callback => { next = callback }, cancelAnimationFrame() {},
