@@ -5,6 +5,11 @@
 #include "cartridge.h"
 #include "../portable/session.h"
 #include "../native/macos/pixel_tape.h"
+#ifdef TAPE_MESSAGE_WORDS
+#include "messages.h"
+enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+#endif
 #if defined(REND_QUADS)
 #include "quads.h"
 #elif defined(REND_PACKED)
@@ -36,6 +41,10 @@ typedef struct {
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
     PixelTape capture, watch;
+#ifdef TAPE_MESSAGE_WORDS
+    uint32_t pending[TAPE_BATCH], used, count;
+    RendSend send;
+#endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
     SDL_Window *window;
@@ -214,6 +223,26 @@ static void play_sound(Player *p) {
 #endif
 }
 
+#ifdef TAPE_MESSAGE_WORDS
+void rend_on_send(void *state, RendSend send) {
+    Player *p = state;
+    p->send = send;
+}
+
+bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t count) {
+    Player *p = state;
+    if (kind < 16) return problem(p, "Use a message kind of 16 or more.");
+    if (count > TAPE_MESSAGE_WORDS || (count && !words)) return problem(p, "Check the message length against messages.words.");
+    if (p->count == TAPE_QUEUE) return problem(p, "The message queue is full. Slow the sender or increase messages.queue.");
+    p->pending[p->used++] = kind;
+    p->pending[p->used++] = count;
+    if (count) memcpy(p->pending + p->used, words, count * sizeof *words);
+    p->used += count;
+    p->count++;
+    return true;
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
     if (p->source == RECORDING) {
@@ -224,6 +253,13 @@ static bool step(Player *p) {
         for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
         keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
     }
+#ifdef TAPE_MESSAGE_WORDS
+    uint32_t *h = vm_view(p->game, p->history);
+    uint32_t n = p->source == PLAYER ? p->used : 0;
+    if (p->source == RECORDING) n = tape_messages(&p->watch, p->played, h + INBOX);
+    else if (n) memcpy(h + INBOX, p->pending, n * sizeof *h);
+    h[NOTES] = n;
+#endif
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t flags = p->out[FLAGS];
@@ -235,7 +271,22 @@ static bool step(Player *p) {
         if (again) tap(p, keys);
         return true;
     }
+#ifdef TAPE_MESSAGE_WORDS
+    if (flags & RECORD) {
+        h = vm_view(p->game, p->history);
+        if (!tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n))
+            return problem(p, "The recording is full or invalid. Start a new run.");
+        if (p->source == PLAYER) {
+            p->used = p->count = 0;
+            if (h[NOTES + 1]) {
+                if (!p->send) return problem(p, "Register rend_on_send to handle the game's requests.");
+                p->send(p, h + REQUEST, h[NOTES + 1]);
+            }
+        }
+    }
+#else
     if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
+#endif
     if (flags & SAVE) save_profile(p);
     play_sound(p);
     if (p->source == RECORDING && ++p->played == p->watch.length) {
@@ -490,7 +541,11 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
             SDL_IOStream *in = SDL_IOFromFile(argv[++i], "rb");
             Sint64 length = in ? SDL_GetIOSize(in) : -1;
             size_t bytes = 0;
-            void *file = length > 0 && length <= 2 * 1024 * 1024 ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
+            Sint64 limit = 2 * 1024 * 1024;
+#ifdef TAPE_MESSAGE_WORDS
+            limit += 4 * TAPE_MESSAGE_LIMIT;
+#endif
+            void *file = length > 0 && length <= limit ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
             if (in) SDL_CloseIO(in);
             bool ok = file && (size_t)length == bytes && tape_open(&p->watch, file, bytes) && p->watch.length;
             SDL_free(file);
@@ -512,7 +567,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
 
 SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     Player *p = state;
-    if (p->error[0]) return SDL_APP_FAILURE;
+    if (p->error[0]) return failure(p);
     switch (event->type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -589,6 +644,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 
 SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
+    if (p->error[0]) return failure(p);
     if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
     uint64_t now = SDL_GetTicksNS();
     double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;
