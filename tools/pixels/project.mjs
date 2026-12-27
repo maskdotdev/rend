@@ -1,6 +1,6 @@
 // Validates the settings shared by every game and player. Every bound is checked here,
 // before a compiler runs or a player allocates from these numbers.
-import { existsSync, lstatSync, realpathSync } from "node:fs"
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { isFile, presentation, source } from "./presentation.mjs"
@@ -254,11 +254,49 @@ export function gameProject(project, config, folder, requested = project.rendere
 /** The table of sounds and the recordings it plays. Two games may share a file. */
 function listen(sounds, { fail, record, folder }) {
   const { table, recordings = {} } = record(sounds, "sound setting", ["table", "recordings"])
-  const file = (path, name, kind) => isFile(path, kind) ? relative(root, resolve(root, source(relative(root, folder), path)))
-    : fail(`needs ${name} that ends in .${kind}, from the game's folder or from @examples/NAME`)
-  return { table: file(table, "a sound table", "mjs"), recordings: Object.fromEntries(
+  const file = (path, name, ...kinds) => isFile(path, ...kinds) ? relative(root, resolve(root, source(relative(root, folder), path)))
+    : fail(`needs ${name} that ends in .${kinds.join(" or .")}, from the game's folder or from @examples/NAME`)
+  const heard = { table: file(table, "a sound table", "json", "mjs"), recordings: Object.fromEntries(
     Object.entries(record(recordings, "recordings")).map(([name, path]) => {
       if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) fail(`has an invalid recording name '${name}'`)
       return [name, file(path, `a recording for ${name}`, "mp3")]
     })) }
+  if (heard.table.endsWith(".json")) checkCues(resolve(root, heard.table), Object.keys(heard.recordings))
+  return heard
+}
+
+/** Names a mistake in a table of sounds that is data, before anything is built from it. platform/web/sound.mjs plays it. */
+function checkCues(file, recordings) {
+  const fail = message => { throw Error(`${file} ${message}`) }
+  const object = value => value !== null && typeof value === "object" && !Array.isArray(value)
+  let table
+  try { table = JSON.parse(readFileSync(file, "utf8")) }
+  catch (error) { fail(`— ${error.message}`) }
+  if (!object(table) || !object(table.cues) || Object.keys(table).length > 1) fail(`needs { "cues": { ... } } and nothing else. Only a .mjs table can have a voice`)
+  const above = value => Number.isFinite(value) && value > 0
+  const slide = value => Array.isArray(value) && [1, 2].includes(value.length) && value.every(above)
+  const hertz = "one or two numbers above 0 in a list, in hertz"
+  const rules = {
+    sound: [value => [value].flat().length > 0 && [value].flat().every(name => recordings.includes(name)), "the name of a recording in export.json, or a list of them"],
+    tone: [slide, hertz], noise: [slide, hertz],
+    wave: [value => ["sine", "square", "sawtooth", "triangle"].includes(value), "sine, square, sawtooth or triangle"],
+    band: [above, "a number above 0"], gain: [above, "a number above 0"], time: [above, "seconds above 0"],
+    after: [value => value === 0 || above(value), "seconds from 0"],
+    pitch: [value => Array.isArray(value) && value.length > 0 && value.every(above), "a list of numbers above 0"],
+  }
+  for (const [id, cue] of Object.entries(table.cues)) {
+    if (!/^[1-9]\d?$/.test(id) || Number(id) > 31) fail(`has a cue '${id}'. Events have ids from 1 to 31`)
+    const parts = Array.isArray(cue) ? cue : [cue]
+    if (!parts.length) fail(`needs at least one part in cue ${id}`)
+    for (const part of parts) {
+      if (!object(part) || ["sound", "tone", "noise"].filter(name => Object.hasOwn(part, name)).length !== 1) {
+        fail(`needs one of sound, tone and noise in each part of cue ${id}`)
+      }
+      for (const [name, value] of Object.entries(part)) {
+        if (!Object.hasOwn(rules, name)) fail(`has an unsupported '${name}' in cue ${id}`)
+        const [valid, wanted] = rules[name]
+        if (!valid(value)) fail(`needs ${wanted} for ${name} in cue ${id}`)
+      }
+    }
+  }
 }

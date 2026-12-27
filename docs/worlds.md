@@ -510,13 +510,14 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 ```json
 "presentation": { "atlas": "assets/atlas.png", "background": "assets/coast.webp", "largeAtlas": true,
   "fragment": ["@engine/shaders/draw.frag", "road.frag"], "material": [0, 1, 1, 0] },
-"sounds": { "table": "sound.mjs", "recordings": { "pass": "assets/pass.mp3" } },
+"sounds": { "table": "sound.json", "recordings": { "pass": "assets/pass.mp3" } },
 "vibration": { "1": [20], "2": [80], "3": [25, 40, 25] },
 "buttons": { "left": "←", "right": "→", "secondary": "Drift", "primary": "Boost" }
 ```
 
 - **`presentation`** is [the same for every stage](games.md#add-a-game-or-another-presenter). `draw.frag` holds [the shared functions](../engine/shaders/draw.frag) for a material of your own, and [the plain one](../engine/shaders/plain.frag) shows how to use them.
-- **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files. A cue with several takes, as in `{ sound: ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
+- **`table`** is a JSON file with `cues`, a sound for each event id from 1 to 31, such as `{ "cues": { "1": { "tone": [587], "time": 0.3, "gain": 0.1 } } }`. A cue is one part or a list of parts. Each has a `tone`, a `noise` or a `sound`, and [the player](../platform/web/sound.mjs) explains the rest. [Lantern's table](../templates/lantern/sound.json) is a complete one. A mistake in it is named before anything is built. `recordings` names MP3 files. A cue with several takes, as in `{ "sound": ["hit-a", "hit-b"] }`, plays them in turn, so that quick repeats don't sound the same.
+- For sounds that never stop, `table` can name a JavaScript module instead. It exports `cues`, the function `voice` and `reads` with the fields of `World` that `voice` needs, as [Driftline's engine](../examples/driftline/sound.mjs) does.
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
 Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.

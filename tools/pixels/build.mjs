@@ -317,6 +317,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const { messages, screen, fingers, typing, pictures } = project
   const settingsPanel = !!(music || vibration)
+  const data = sounds?.table.endsWith(".json") // the bundler reads it, and nothing in it runs
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
   const styles = [...(typed || pads ? [cover + ".css"] : []), ...(typed ? ["platform/web/hints.css"] : []),
     ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
@@ -324,7 +325,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
     [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
-    [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
+    [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, data ? "SOUNDS" : "* as SOUNDS", sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
     [fingers, `{ trackFingers }`, "platform/web/fingers.mjs"],
@@ -354,7 +355,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
     const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
     const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
-    const settings = { ...client(project), vibration, settings: project.settings, ...((typed || pads || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    const settings = { ...client(project), vibration, settings: project.settings, ...((typed || pads || sounds) && extras(project, sounds && !data ? (await load(sounds.table)).reads : undefined)) }
     if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     let inline = ""
     if (pictures) {
