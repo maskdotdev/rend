@@ -296,6 +296,10 @@ static bool step(Player *p) {
                 game_compiled(p->game) ? "machine code" : "the interpreter");
         p->source = PLAYER;
         p->done = p->until_end;
+#ifdef TAPE_MESSAGE_WORDS
+        // The end of a recording alone must never start sending requests.
+        CALL(VM_REST, PART(p->output));
+#endif
         release(p, false);
     }
     if (flags & RELEASE) release(p, false);

@@ -143,6 +143,7 @@ export function connect(project, codec, game, { art, visual = false, interactive
     // Returns 1 when the run advanced, 2 while practice is on screen and 3 back at the untouched run.
     tick(keys, x = 0, y = 0, allow = true) {
       // A recording can have a fourth field, the packed messages for this input. It never waits.
+      if (inbox) past[32] = 0
       if (typeof allow !== "boolean") {
         if (!inbox || !(allow instanceof Uint32Array) || allow.length > inbox.length) throw Error("Invalid message batch for this game.")
         inbox.set(allow)

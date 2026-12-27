@@ -61,7 +61,7 @@ export function pixelTape(format) {
     #length = 0;
     // Grow only on a new input run. A long pause fits in a handful of words
     // and every duration up to maxRun ticks occupies the same number of bytes.
-    #runs = new Uint32Array(format.initial);
+    #runs = new Uint32Array(format.initial ?? 128);
     #used = 0;
 
     constructor(seed, profile, version = magics.length) {
