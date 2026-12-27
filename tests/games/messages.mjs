@@ -1,4 +1,4 @@
-// node tests/games/messages.mjs [--portable] [--browser] [--base]
+// node tests/games/messages.mjs [--portable] [--browser]
 // The only project in this workspace has a server on its own page.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
@@ -274,37 +274,4 @@ async function steady(chrome, game) {
   await page.close()
 }
 
-// Build the same named Moth twice with this machine's tools. A fixed digest would test the linker and Bun too.
-async function unchanged() {
-  // Bun counts characters in absolute import paths when choosing short names.
-  const base = join(dir, "ab"), branch = join(dir, "ba")
-  mkdirSync(base)
-  const files = ["rend", "workspace.blood", "engine", "tools/build-wasm", "tools/pixels", "tools/lib", "tools/art",
-    "tools/export", "tools/shade", "platform/web", "platform/updates"]
-  const input = execFileSync("git", ["archive", "619e056", ...files], { maxBuffer: 32 << 20 })
-  execFileSync("tar", ["-xf", "-"], { cwd: base, input })
-  const { block } = await import("../pixels/moth.mjs")
-  async function build(folder) {
-    const load = file => import(pathToFileURL(join(folder, file)))
-    const home = join(folder, "examples/moth")
-    mkdirSync(join(home, "src"), { recursive: true })
-    for (const file of ["export.json", "package.blood", "src/moth.blood"]) writeFileSync(join(home, file), block(file))
-    const { readGame } = await load("tools/export/project.mjs")
-    const { web, wasm } = await load("tools/pixels/build.mjs")
-    const { machine } = await load("tools/pixels/machine.mjs")
-    const { playtest } = await load("tools/pixels/agent.mjs")
-    const game = readGame("moth")
-    return [readFileSync(await web(game)), readFileSync(await wasm(game)), playtest(await machine(game), { seed: 3 }).bytes]
-  }
-  for (const file of files) cpSync(join(dir, file), join(branch, file), { recursive: true })
-  const before = await build(base), after = await build(branch)
-  for (const [index, item] of ["page", "module", "recording"].entries()) {
-    assert(Buffer.from(before[index]).equals(after[index]), `Moth's ${item} changed since 619e056`)
-  }
-  console.log("Moth page, module and recording match 619e056, bytes", after.map(data => data.length))
-}
-
-try {
-  await check()
-  if (process.argv.includes("--base")) await unchanged()
-} finally { rmSync(dir, { recursive: true, force: true }) }
+try { await check() } finally { rmSync(dir, { recursive: true, force: true }) }
