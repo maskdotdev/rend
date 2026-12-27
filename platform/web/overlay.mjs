@@ -1,40 +1,30 @@
 // The words and the buttons over the picture. The clock, the input and the session stay in pixels.mjs.
-import { createButtons } from "./buttons.mjs"
-
+// Neither half needs the other, and a page imports only what its game uses.
 const NAMES = { ArrowLeft: "←", ArrowRight: "→", ArrowUp: "↑", ArrowDown: "↓" }
 
-/** `press(keys)` hears the keys held on screen after every change. */
-export function createOverlay({ project, press }) {
-  const { controls, bindings } = project
-  // Buttons on the screen. Directions go left and actions right. One kind alone is split between both thumbs.
-  const pads = document.getElementById("pads"), note = document.getElementById("note")
-  const buttons = createButtons({ keys: {}, change: press })
-  const names = Object.keys(project.buttons ?? {}), actions = names.filter(name => /ary$/.test(name))
-  const ways = names.filter(name => !actions.includes(name))
-  const half = list => [list.slice(0, Math.ceil(list.length / 2)), list.slice(Math.ceil(list.length / 2))]
-  for (const side of ways.length && actions.length ? [ways, actions] : half(names)) {
-    const group = document.createElement("div")
-    for (const name of side) {
-      const button = document.createElement("button")
-      button.textContent = project.buttons[name]
-      button.id = "pad-" + name
-      button.tabIndex = -1
-      buttons.touch(button, () => controls[name])
-      group.append(button)
-    }
-    pads.append(group)
+/** Calls `begin` once, now on a touch screen and otherwise at the first finger. */
+function onTouch(begin) {
+  if (matchMedia("(any-pointer: coarse)").matches) return begin()
+  // A frame may report no coarse pointer. Listen until the first finger actually touches it.
+  const observe = event => {
+    if (event.pointerType !== "touch") return
+    window.removeEventListener("pointerdown", observe, true)
+    begin()
   }
+  window.addEventListener("pointerdown", observe, true)
+}
+
+/** Says how to start, go on, play again or take over, for a finger or for the keyboard. */
+export function createHints({ display, description, controls, bindings }) {
+  const note = document.getElementById("note")
   let touch = false, told
-  const fingers = () => { touch = true; told = undefined; pads.hidden = !names.length }
-  if (matchMedia("(any-pointer: coarse)").matches) fingers()
-  // Some browsers report no coarse pointer inside a frame, so the first finger brings the buttons too.
-  addEventListener("pointerdown", event => { if (!touch && event.pointerType === "touch") fingers() }, true)
+  onTouch(() => { touch = true; told = undefined })
 
   const main = Object.keys(bindings).find(code => bindings[code] === controls.primary) ?? Object.keys(bindings)[0]
   const how = () => touch || !main ? "Tap" : "Press " + (NAMES[main] ?? main.replace(/^(Key|Digit)/, ""))
   const words = {
     // The description may name keys, and the buttons on a touch screen carry their own names.
-    start: () => [project.display, ...(touch ? [] : [project.description]), `${how()} to start`].join("\n"),
+    start: () => [display, ...(touch ? [] : [description]), `${how()} to start`].join("\n"),
     rest: () => `Paused\n${how()} to go on`,
     won: () => `You made it\n${how()} to play again`,
     lost: () => `The run is over\n${how()} to play again`,
@@ -51,6 +41,27 @@ export function createOverlay({ project, press }) {
       note.className = state === "replay" ? "small" : ""
       note.textContent = words[state]()
     },
-    release: () => buttons.clear(true),
   }
+}
+
+/** Puts a game's buttons on a touch screen. `buttons` comes from createButtons in buttons.mjs and hears every finger. */
+export function createPads({ buttons: labels, controls }, buttons) {
+  const pads = document.getElementById("pads")
+  // Directions go left and actions right. One kind alone is split between both thumbs.
+  const names = Object.keys(labels), actions = names.filter(name => /ary$/.test(name))
+  const ways = names.filter(name => !actions.includes(name))
+  const half = list => [list.slice(0, Math.ceil(list.length / 2)), list.slice(Math.ceil(list.length / 2))]
+  for (const side of ways.length && actions.length ? [ways, actions] : half(names)) {
+    const group = document.createElement("div")
+    for (const name of side) {
+      const button = document.createElement("button")
+      button.textContent = labels[name]
+      button.id = "pad-" + name
+      button.tabIndex = -1
+      buttons.touch(button, () => controls[name])
+      group.append(button)
+    }
+    pads.append(group)
+  }
+  onTouch(() => { pads.hidden = false })
 }

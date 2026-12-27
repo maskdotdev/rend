@@ -310,16 +310,19 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const module = await wasm(project), art = await artwork(project), { typed, sounds, music, vibration, buttons, presentation, reader } = project
   project = await sized(project)
   const host = "platform/web/pixels.mjs", page = "platform/web/pixels.html"
-  const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
+  const helpers = ["platform/web/unpack.mjs"], pads = Object.keys(buttons ?? {}).length > 0
   // Only what a game asks for enters its page. The bundler finds these by their paths from the build folder, because
   // it counts the letters of a path when it shortens names. A full path would put the checkout into the page's bytes.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
   const { messages, screen, fingers, typing, pictures } = project
   const settingsPanel = !!(music || vibration)
   const stage = (reader ? ", #reader" : "") + (typing ? ", #fields" : "")
-  const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
-    ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : [])]
-  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
+  const styles = [...(typed || pads ? [cover + ".css"] : []), ...(typed ? ["platform/web/hints.css"] : []),
+    ...(pads ? ["platform/web/pads.css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : []), ...(reader ? ["platform/web/reader.css"] : []),
+    ...(typing ? ["platform/web/typing.css"] : []), ...(screen ? ["platform/web/screen.css"] : []),
+    ...(screen && pads ? ["platform/web/screen-pads.css"] : [])]
+  const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"],
+    [typed, `{ createHints }`, cover + ".mjs"], [pads, `{ createPads }`, cover + ".mjs"], [pads, `{ createButtons }`, "platform/web/buttons.mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
     [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"],
     [vibration, `{ createVibration }`, "platform/web/vibration.mjs"], [reader, `{ createReader }`, "platform/web/reader.mjs"],
@@ -350,7 +353,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
     const pieces = [code, ...(art ? [images] : []), ...(sounds ? [recorded(project)] : [])], payload = Buffer.concat(pieces)
     const beside = online ? besidePage(dir) : (preview || playtest) && besidePage(out(project))
     const first = online ? pieces.map(bytes => [beside(bytes, ".bin"), bytes.length]) : []
-    const settings = { ...client(project), vibration, settings: project.settings, ...((overlay || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
+    const settings = { ...client(project), vibration, settings: project.settings, ...((typed || pads || sounds) && extras(project, sounds && (await load(sounds.table)).reads)) }
     if (presentation?.quads) settings.drawErrors = (await load("tools/pixels/machine.mjs")).drawErrors
     let inline = ""
     if (pictures) {
@@ -371,7 +374,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       WHEEL: String(!!project.wheel),
       FINGERS: String(!!fingers), TYPING: String(!!typing), PICTURES: String(!!pictures),
       SCREEN: String(!!screen), MESSAGES: String(!!messages), CONTINUOUS: String(!!messages?.continuous), ADAPTER: messages?.adapter ? "connectMessages" : "null",
-      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
+      TYPED: String(typed), BUTTONS: String(pads), SOUNDS: String(!!sounds), MUSIC: String(!!music), VIBRATION: String(!!vibration), SETTINGS: String(settingsPanel), READER: String(!!reader), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       ONLINE: String(online), CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -383,11 +386,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       HOST: bootstrap(minify(dir, script)), GAME: online ? JSON.stringify(first) : embed(payload),
       PRELOAD: first.slice(0, sounds ? -1 : undefined).map(([path]) => `<link rel="preload" href="${path}" as="fetch">\n`).join(""), STAGE: stage,
       STYLE: styles.map(file => {
-        const css = fill(file, file === cover + ".css" ? { STAGE: stage } : {})
+        const css = fill(file, file === "platform/web/pads.css" ? { STAGE: stage + (typed ? ", #note:not(.small)" : "") } : {})
         return "\n  " + css.replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()
       }).join(""),
       MUSIC: (score?.html ?? "") + inline,
-      COVER: (screen ? `<div id="safe"></div>` : "") + (overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : ""),
+      COVER: (screen ? `<div id="safe"></div>` : "") + (typed ? `\n  <p id="note" role="status" hidden></p>` : "") +
+        (pads ? `\n  <div id="pads" hidden></div>` : ""),
     }))
   })
   return join(dir, name)

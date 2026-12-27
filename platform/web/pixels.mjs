@@ -50,7 +50,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 
 // Memory
 
-let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
+let context, game, presenter, hints, screenPad, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred, pictures;
 let form, formAt;
 const wheel = @WHEEL@ ? trackWheel() : null;
@@ -198,7 +198,7 @@ let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until relea
 function release(leaving = false) {
   contacts.clear();
   if (@READER@) deferred = null;
-  if (@OVERLAY@) { overlay?.release(); padded = 0; }
+  if (@BUTTONS@) { screenPad?.clear(true); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
   padLock = PAD_BUTTONS;
@@ -269,7 +269,7 @@ function readPads() {
 
 function nextKeys() {
   let held = padKeys | (pressing ? primary : 0);
-  if (@OVERLAY@) held |= padded;
+  if (@BUTTONS@) held |= padded;
   for (const code of down) held |= bindings[code];
   for (const contact of contacts.values()) held |= contact.keys;
   return ask("rend_keys", held, out[HELD], POINT, paceAt, PACE);
@@ -618,9 +618,9 @@ const frame = guard((now) => {
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
   if (@READER@) reader.show(now);
-  if (@OVERLAY@) {
+  if (@TYPED@) {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
-    overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
+    hints.tell(watch ? "replay" : flags & WAIT ? waits : null);
   }
   // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
   if (@VIBRATION@) vibration.show(count < 5 && focused);
@@ -677,7 +677,7 @@ function control({ op, input, count, tape, hash, first }) {
 }
 
 function status(op) {
-  if (@OVERLAY@) overlay.tell(null);
+  if (@TYPED@) hints.tell(null);
   const result = { paused, suspended: document.hidden, seed, practice: !!(flags & DISPOSABLE),
     inputs: capture.length, hash: worldHash(run) };
   if (op === "record" || op === "verify") {
@@ -922,7 +922,11 @@ async function start() {
   }
   if (@SOUNDS@ && @SETTINGS@) settings.slider("Sounds", ear.level);
   if (@VIBRATION@) vibration = createVibration(project.vibration, settings);
-  if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
+  if (@TYPED@) hints = createHints(project);
+  if (@BUTTONS@) {
+    screenPad = createButtons({ keys: {}, change: guard(press) });
+    createPads(project, screenPad);
+  }
   if (@PACE@) stopwatch = createPace(canvas, stage, () => @QUADS@ && { list: packets(), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });

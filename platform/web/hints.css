@@ -1,0 +1,5 @@
+#note { z-index: 1; margin: 0; padding: .9em 1.3em; max-width: min(30em, 88vw); text-align: center; white-space: pre-line;
+  background: #050912d9; border-radius: .6em; pointer-events: none }
+#note::first-line { font-weight: 700; font-size: 1.25em }
+#note.small { place-self: start center; margin-top: .4em; padding: .2em .9em; font-size: .75em }
+#note.small::first-line { font-size: 1em }
