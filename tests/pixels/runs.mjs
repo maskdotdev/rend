@@ -178,7 +178,7 @@ test("the server answers its own pages and nobody else", async () => {
     assert.equal(await post(own, JSON.stringify(sent({ visit: info.visit }))), 400, "no pass")
     assert.equal(await post(own, JSON.stringify(sent({ pass: info.pass }))), 400, "the pass of another visit")
     assert.equal(await post(own, JSON.stringify(sent({ visit: info.visit, pass: "é".repeat(64) }))), 400)
-    assert.equal(await post(own, "x".repeat((6 << 20) + 1)).catch(() => 413), 413)
+    assert.equal(await post(own, "x".repeat((6 << 20) + 1)), 413)
     assert.equal(await post(own, body, "/riftfall/run"), 404)
     for (const path of ["/../../package.json", "/quiver/other", "/quiver", "/export.json", "//"]) assert.equal((await ask(path)).status, 404, path)
     assert.equal(existsSync(to), false, "nothing was kept so far")

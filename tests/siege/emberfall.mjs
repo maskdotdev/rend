@@ -31,7 +31,7 @@ function player(world, { seed, profile, version }) {
   world.reset(seed, profile, version)
   const now = () => facts(world.observe())
   const input = (keys, live = true) => {
-    assert.equal(world.tick(keys, x, y, live), 1)
+    assert.equal(world.tick(keys, x, y, undefined, live), 1)
     assert.ok(tape.append(keys, x, y))
   }
   const wait = inputs => { for (; inputs > 0; inputs--) input(0) }
@@ -198,7 +198,7 @@ const browser = (project, engine, page, folder, { bytes, stops }) => signal => p
   world.reset(session.seed, session.profile, session.version)
   await tab.open(page)
   await tab.advance(TAKEOVER)
-  for (let i = 0; i < TAKEOVER; i++) world.tick(...session.at(i), false)
+  for (let i = 0; i < TAKEOVER; i++) world.tick(...session.at(i), undefined, false)
   await tab.check(world, "the takeover")
   assert.equal((await tab.stats()).watching, true)
   await tab.page.mouse.click(0, 0)

@@ -5,6 +5,11 @@
 #include "cartridge.h"
 #include "../portable/session.h"
 #include "../native/macos/pixel_tape.h"
+#ifdef TAPE_MESSAGE_WORDS
+#include "messages.h"
+enum { NOTES = 32, REQUEST = NOTES + 2, INBOX = REQUEST + TAPE_MESSAGE_WORDS };
+_Static_assert(SESSION_HISTORY == INBOX + TAPE_BATCH, "wrong message buffers");
+#endif
 #if defined(REND_QUADS)
 #include "quads.h"
 #elif defined(REND_PACKED)
@@ -36,6 +41,12 @@ typedef struct {
     bool dirty, suspended, mouse, fixed_seed, down[SDL_SCANCODE_COUNT], until_end, done;
     Finger fingers[10];
     PixelTape capture, watch;
+#ifdef TAPE_MESSAGE_WORDS
+    uint32_t pending[TAPE_BATCH], used, count;
+    RendSend send;
+    RendRest rest;
+    bool resting;
+#endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
     SDL_Window *window;
@@ -57,8 +68,32 @@ typedef struct {
 #endif
 } Player;
 
+#ifdef TAPE_MESSAGE_WORDS
+static bool is_resting(Player *p) {
+    enum { WAIT = 1024, WON = 16384, LOST = 32768 };
+    return p->suspended || p->error[0] || p->source != PLAYER || (p->out[FLAGS] & (WAIT | WON | LOST));
+}
+
+static void report_rest(Player *p) {
+    bool resting = is_resting(p);
+    if (resting == p->resting) return;
+    p->resting = resting;
+    if (p->rest) p->rest(p, resting);
+}
+
+void rend_on_rest(void *state, RendRest rest) {
+    Player *p = state;
+    p->resting = is_resting(p);
+    p->rest = rest;
+    if (rest) rest(p, p->resting);
+}
+#endif
+
 static bool problem(Player *p, const char *why) {
     if (!p->error[0]) SDL_snprintf(p->error, sizeof p->error, "%s", why);
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     return false;
 }
 
@@ -167,6 +202,9 @@ static bool restart(Player *p) {
     if (p->error[0]) return false;
     tape_start(&p->capture, p->seed, start);
     p->capture.version = version;
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     p->played = 0;
     p->dirty = true;
     return true;
@@ -187,7 +225,15 @@ static void tap(Player *p, uint32_t keys) {
 // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 static void leave(Player *p) {
     release(p, true);
-    if (p->source == PLAYER && !SESSION_BLUR) CALL(VM_REST, PART(p->output));
+    if (p->source == PLAYER && !SESSION_BLUR && !SESSION_CONTINUOUS) {
+        CALL(VM_REST, PART(p->output));
+#ifdef TAPE_MESSAGE_WORDS
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+#endif
+    }
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
 }
 
 static void play_sound(Player *p) {
@@ -214,6 +260,26 @@ static void play_sound(Player *p) {
 #endif
 }
 
+#ifdef TAPE_MESSAGE_WORDS
+void rend_on_send(void *state, RendSend send) {
+    Player *p = state;
+    p->send = send;
+}
+
+bool rend_deliver(void *state, uint32_t kind, const uint32_t *words, uint32_t count) {
+    Player *p = state;
+    if (kind < 16) return problem(p, "Use a message kind of 16 or more.");
+    if (count > TAPE_MESSAGE_WORDS || (count && !words)) return problem(p, "Check the message length against messages.words.");
+    if (p->count == TAPE_QUEUE) return problem(p, "The message queue is full. Slow the sender or increase messages.queue.");
+    p->pending[p->used++] = kind;
+    p->pending[p->used++] = count;
+    if (count) memcpy(p->pending + p->used, words, count * sizeof *words);
+    p->used += count;
+    p->count++;
+    return true;
+}
+#endif
+
 static bool step(Player *p) {
     uint32_t x = p->x, y = p->y, keys = 0;
     if (p->source == RECORDING) {
@@ -224,6 +290,13 @@ static bool step(Player *p) {
         for (size_t i = 0; i < REND_COUNT(p->fingers); i++) held |= p->fingers[i].keys;
         keys = CALL(VM_KEYS, held, p->out[HELD], SESSION_POINT, PART(p->pace));
     }
+#ifdef TAPE_MESSAGE_WORDS
+    uint32_t *h = vm_view(p->game, p->history);
+    uint32_t n = p->source == PLAYER ? p->used : 0;
+    if (p->source == RECORDING) n = tape_messages(&p->watch, p->played, h + INBOX);
+    else if (n) memcpy(h + INBOX, p->pending, n * sizeof *h);
+    h[NOTES] = n;
+#endif
     if (CALL(VM_ADVANCE, keys, x, y, p->source, STATE) != 1) return problem(p, "rend_advance refused the input");
     memcpy(p->out, vm_view(p->game, p->output), sizeof p->out);
     uint32_t flags = p->out[FLAGS];
@@ -235,7 +308,22 @@ static bool step(Player *p) {
         if (again) tap(p, keys);
         return true;
     }
+#ifdef TAPE_MESSAGE_WORDS
+    if (flags & RECORD) {
+        h = vm_view(p->game, p->history);
+        tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
+        if (p->source == PLAYER) {
+            p->used = p->count = 0;
+            report_rest(p);
+            if (h[NOTES + 1]) {
+                if (!p->send) return problem(p, "Register rend_on_send to handle the game's requests.");
+                p->send(p, h + REQUEST, h[NOTES + 1]);
+            }
+        }
+    }
+#else
     if (flags & RECORD) tape_append(&p->capture, p->out[KEYS], x, y);
+#endif
     if (flags & SAVE) save_profile(p);
     play_sound(p);
     if (p->source == RECORDING && ++p->played == p->watch.length) {
@@ -245,6 +333,12 @@ static bool step(Player *p) {
                 game_compiled(p->game) ? "machine code" : "the interpreter");
         p->source = PLAYER;
         p->done = p->until_end;
+#ifdef TAPE_MESSAGE_WORDS
+        // The end of a recording alone must never start sending requests.
+        CALL(VM_REST, PART(p->output));
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+        report_rest(p);
+#endif
         release(p, false);
     }
     if (flags & RELEASE) release(p, false);
@@ -455,6 +549,9 @@ static bool present(Player *p, uint32_t alpha) {
 }
 
 static SDL_AppResult failure(Player *p) {
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     SDL_Log("%s: %s", SESSION_DISPLAY, p->error);
     if (!p->until_end) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SESSION_DISPLAY, p->error, p->window);
     return SDL_APP_FAILURE;
@@ -490,7 +587,11 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
             SDL_IOStream *in = SDL_IOFromFile(argv[++i], "rb");
             Sint64 length = in ? SDL_GetIOSize(in) : -1;
             size_t bytes = 0;
-            void *file = length > 0 && length <= 2 * 1024 * 1024 ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
+            Sint64 limit = 2 * 1024 * 1024;
+#ifdef TAPE_MESSAGE_WORDS
+            limit += 4 * TAPE_MESSAGE_LIMIT;
+#endif
+            void *file = length > 0 && length <= limit ? SDL_LoadFile_IO(in, &bytes, false) : NULL;
             if (in) SDL_CloseIO(in);
             bool ok = file && (size_t)length == bytes && tape_open(&p->watch, file, bytes) && p->watch.length;
             SDL_free(file);
@@ -512,7 +613,7 @@ SDL_AppResult SDL_AppInit(void **state, int argc, char **argv) {
 
 SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
     Player *p = state;
-    if (p->error[0]) return SDL_APP_FAILURE;
+    if (p->error[0]) return failure(p);
     switch (event->type) {
         case SDL_EVENT_QUIT:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -521,9 +622,16 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        case SDL_EVENT_WINDOW_MINIMIZED: leave(p); p->suspended = true; break;
+        case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
-        case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
+        case SDL_EVENT_WINDOW_RESTORED:
+            p->suspended = false;
+            p->last = 0;
+            p->dirty = true;
+#ifdef TAPE_MESSAGE_WORDS
+            report_rest(p);
+#endif
+            break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
 #if defined(REND_QUADS)
             quads_forget(p->renderer);
@@ -589,6 +697,7 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
 
 SDL_AppResult SDL_AppIterate(void *state) {
     Player *p = state;
+    if (p->error[0]) return failure(p);
     if (p->suspended) { SDL_Delay(20); return SDL_APP_CONTINUE; }
     uint64_t now = SDL_GetTicksNS();
     double elapsed = p->last ? (double)(now - p->last) / 1e9 : 0;

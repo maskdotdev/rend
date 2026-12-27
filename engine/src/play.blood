@@ -9,8 +9,8 @@ namespace rend.play
 // Everything that decides how a run continues is in the world. Whether a bot plays, whether the host
 // is paused and any setting the rules never read belong to the host.
 //
-// A run waits for the player. Nothing moves before the first press, after rend_rest and once it is over. WAIT is
-// set for as long. The first press goes on and also reaches the game. Ticks spent waiting are not part of the run,
+// By default a run waits for the player. A continuous game begins at once. After rend_rest and at the end, WAIT is
+// set. The first press goes on and also reaches the game. Ticks spent waiting are not part of the run,
 // so no host records them. Scripts, recordings and demos never wait.
 
 pub const OUTPUT: u64 = rend.pixels.OUTPUT
@@ -67,6 +67,10 @@ pub trait Game {
     fn music(w: Self) -> u32 { 0 }
     /// The controls in reading order and announcements of the last tick, for a project with reader.
     fn read(w: Self, mut page: rend.Reader) {}
+    /// Messages arrive in order just before step. Check their contents before using them.
+    fn receive(mut w: Self, kind: u32, words: [u32]) {}
+    /// One request after step. Return the number of words written, or zero for none.
+    fn send(w: Self, mut words: [u32]) -> u32 { 0 }
     /// The screen that is showing. `clock` also drives the time in the shader.
     fn describe(w: Self) -> Option<rend.pixels.Scene> { .None }
 
@@ -91,15 +95,22 @@ pub struct Rules {
     controls: rend.pixels.Controls = rend.pixels.Controls {}
 }
 
-/// Without `p` only `source` 3, a script, can advance the run. `h` may then be empty too.
+// Keep message settings out of Rules and the original length checks on the path without messages.
+// Even a larger Rules or a slice of all the notes changes the Wasm of existing games.
+
+/// Without `p` only `source` 3, a script, can advance the run. Without messages it may leave out `h` too.
 pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access: u32,
-                     mut r: [W], mut h: [u32], mut p: [W], mut o: [u32]) -> u32 {
+                     mut r: [W], mut h: [u32], mut p: [W], mut o: [u32],
+                     words: u32 = 0, queue: u32 = 0, continuous: bool = false) -> u32 {
     if o.len() != OUTPUT { return 0 }
     o[rend.pixels.FORM] = 0
     if version != 1 || access > rend.pixels.ACCESS_REPLAY { return 0 }
     if access == rend.pixels.ACCESS_DEMO && !rules.demos { return 0 }
     let bare = p.len() == 0
-    if r.len() != 1 || p.len() > 1 || !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
+    if r.len() != 1 || p.len() > 1 { return 0 }
+    if queue != 0 {
+        if h.len() != history(words, queue) { return 0 }
+    } else if !(h.len() == NOTES || (bare && h.len() == 0)) { return 0 }
     W.reset(mut r[0], seed, profile)
     for note in mut h { note = 0 }
 
@@ -111,7 +122,7 @@ pub fn open<W: Game>(rules: Rules, seed: u32, profile: u32, version: u32, access
     if !bare {
         W.keep(r[0], mut p[0])
         show<W>(r[0], p[0], true, 0, 0, mut o)
-        if access <= rend.pixels.ACCESS_LIVE { rest<W>(rules, mut o) }
+        if access <= rend.pixels.ACCESS_LIVE && !continuous { rest<W>(rules, mut o) }
     }
     1
 }
@@ -142,21 +153,63 @@ priv fn wake(quiet: u32, keys: u32, over: bool, mut o: [u32]) -> bool {
     false
 }
 
+// After the notes come two lengths, the space for a request and the messages for one tick.
+// Only the host keeps messages between ticks. A waiting tick consumes nothing.
+priv fn history(words: u32, queue: u32) -> u64 {
+    if queue == 0 { return NOTES }
+    NOTES + 2 + words.to_u64() + queue.to_u64() * (2 + words.to_u64())
+}
+
+priv fn receive<W: Game>(words: u32, queue: u32, mut w: W, h: [u32]) -> bool {
+    let start = NOTES + 2 + words.to_u64()
+    let end = start + h[NOTES].to_u64()
+    if end > h.len() { return false }
+    // Check the entire batch before the first call can change the world.
+    let at = start
+    let count: u32 = 0
+    while at < end {
+        if end - at < 2 || h[at] < 16 || count >= queue { return false }
+        let n = h[at + 1].to_u64()
+        if n > words.to_u64() || n > end - at - 2 { return false }
+        at += 2 + n
+        count += 1
+    }
+    at = start
+    while at < end {
+        let next = at + 2 + h[at + 1].to_u64()
+        W.receive(mut w, h[at], h[at + 2..next])
+        at = next
+    }
+    true
+}
+
+priv fn send<W: Game>(words: u32, w: W, mut h: [u32]) -> bool {
+    let end = NOTES + 2 + words.to_u64()
+    for i in NOTES + 2..end { h[i] = 0 }
+    h[NOTES] = 0
+    h[NOTES + 1] = W.send(w, mut h[NOTES + 2..end])
+    h[NOTES + 1].to_u64() <= words.to_u64()
+}
+
 pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
-                        mut r: [W], mut h: [u32], mut p: [W], mut o: [u32]) -> u32 {
+                        mut r: [W], mut h: [u32], mut p: [W], mut o: [u32],
+                        words: u32 = 0, queue: u32 = 0) -> u32 {
     if o.len() != OUTPUT || r.len() != 1 || p.len() > 1 || o[rend.pixels.FORM] == 0 { return 0 }
     if source > rend.pixels.SOURCE_SCRIPT || (keys | rules.keys) != rules.keys { return 0 }
     if x >= rules.width || y >= rules.height { return 0 }
 
     if p.len() == 0 {
+        if queue != 0 && h.len() != history(words, queue) { return 0 }
         if source != rend.pixels.SOURCE_SCRIPT { return 0 }
+        if queue != 0 && !receive<W>(words, queue, mut r[0], h) { return 0 }
         W.step(mut r[0], Input { keys, x, y })
+        if queue != 0 && !send<W>(words, r[0], mut h) { return 0 }
         o[rend.pixels.FLAGS] = rend.pixels.RECORD | rend.pixels.DIRTY
         o[rend.pixels.KEYS] = keys
         o[rend.pixels.HELD] = keys
         return 1
     }
-    if o[rend.pixels.FORM] != rend.pixels.FORM_FULL || h.len() != NOTES { return 0 }
+    if o[rend.pixels.FORM] != rend.pixels.FORM_FULL || h.len() != history(words, queue) { return 0 }
 
     let was = o[rend.pixels.FLAGS]
     let input = Input { keys, x, y }
@@ -168,14 +221,17 @@ pub fn advance<W: Game>(rules: Rules, keys: u32, x: u32, y: u32, source: u32,
             o[rend.pixels.CUES] = 0
             return 1
         }
-        input = Input { keys: W.agent(r[0], 0, mut h) }
+        let keys = if queue == 0 { W.agent(r[0], 0, mut h) } else { W.agent(r[0], 0, mut h[..NOTES]) }
+        input = Input { keys }
         if (input.keys | rules.keys) != rules.keys { return 0 }
     }
     let player = source == rend.pixels.SOURCE_PLAYER
     if player && was & (rend.pixels.WAIT | OVER) != 0 && !wake(rules.quiet, keys, was & OVER != 0, mut o) { return 1 }
 
     W.keep(r[0], mut p[0])
+    if queue != 0 && !receive<W>(words, queue, mut r[0], h) { return 0 }
     W.step(mut r[0], input)
+    if queue != 0 && !send<W>(words, r[0], mut h) { return 0 }
     o[rend.pixels.KEYS] = input.keys
     o[rend.pixels.HELD] = input.keys
     let flags = was & rend.pixels.DIRTY | rend.pixels.RECORD
@@ -201,7 +257,12 @@ priv fn show<W: Game>(w: W, before: W, jumped: bool, keys: u32, flags: u32, mut 
     o[rend.pixels.CUES] = sound & (rend.pixels.SILENT - 1)
 }
 
-pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut h: [u32]) -> u32 {
+pub fn agent<W: Game>(rules: Rules, r: [W], policy: u32, mut h: [u32],
+                      words: u32 = 0, queue: u32 = 0) -> u32 {
+    if queue != 0 {
+        if r.len() != 1 || h.len() != history(words, queue) || policy >= rules.policies { return 0 }
+        return W.agent(r[0], policy, mut h[..NOTES])
+    }
     if r.len() != 1 || h.len() != NOTES || policy >= rules.policies { return 0 }
     W.agent(r[0], policy, mut h)
 }

@@ -47,7 +47,10 @@ async function reference(project, tape) {
   world.reset(tape.seed, tape.profile, tape.version)
   let tick = 0
   return input => {
-    while (tick < input) world.tick(...tape.at(tick++), false)
+    while (tick < input) {
+      const [keys, x, y, batch] = tape.at(tick++)
+      world.tick(keys, x, y, batch, false)
+    }
     if (tick === tape.length) assert.equal(world.codec.worldHash(world.s), tape.finalHash, "Replay diverged")
     return world
   }

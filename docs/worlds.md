@@ -242,13 +242,72 @@ A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png`
 
 ## Play in a browser
 
-A run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` or `music` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
+By default a run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` or `music` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.
 
 On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
 
 While `./rend dev` runs, saved rules, shaders and pictures reach the open run. The page keeps the old game and prints why when new rules trap or refuse the run, a shader doesn't compile or the settings changed. It also refuses any change to the fields of `World`, even one that keeps the size, because old bytes would be read as other fields. Refresh the page for those. Edited sounds and vibration patterns need a refresh too.
 
 A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](games.md#play-inspect-and-change-one-input) compares the world, the draw commands and the picture with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
+
+## Hear from a server
+
+When a fact comes from outside the game, put it in a message. The player records the fact with the input that used it. Anyone can play the run again with the server gone.
+
+Give `export.json` a limit in each direction and enough room for the messages that can arrive between two ticks.
+
+```json
+"messages": { "words": 8, "queue": 16, "adapter": "server.mjs", "continuous": true }
+```
+
+- **`words`** is the most unsigned 32-bit words in one message or one request, from 1 to 1,024. The kind and length of a message cost no room in this limit.
+- **`queue`** is the most messages that may wait, from 1 to 64. A full queue stops the run with an error. Slow the sender or raise the limit.
+- **`continuous`** starts the run at once. Losing focus releases the keys and play goes on. The game can use **Escape**. Leave it out for the usual wait for a press.
+- **`adapter`** names a local web module in your game. Leave it out if the page needs no connection. Refresh the page after editing it.
+
+Add either or both of these functions to `impl rend.play.Game for World`. Here a game asks for a wind speed every second and accepts a speed from 0 to 10.
+
+```blood
+fn receive(mut w: Self, kind: u32, words: [u32]) {
+    if kind == 16 && words.len() == 1 && words[0] <= 10 { w.wind = words[0] }
+}
+
+fn send(w: Self, mut words: [u32]) -> u32 {
+    if w.tick % 60 != 0 { return 0 }
+    words[0] = w.tick
+    1
+}
+```
+
+Before `step`, the session checks the whole batch and calls `receive` once per message, in arrival order. Use kinds 16 through 4294967295. Zero is invalid and 1 through 15 are reserved for Rend. A message can be empty. **Check the exact length and every value before you use it.** Keep secrets and personal data out of messages. A recording contains every word you accepted, even one the game ignored.
+
+After `step`, `send` writes one request and returns its length, or returns zero for none. Put everything it needs in the world. The live player passes that request to your adapter once, even when several ticks share a picture. A redraw sends nothing. A replay computes the same request and sends nothing.
+
+Here is a `server.mjs` that answers on the same page. The reply reaches the next tick at the earliest.
+
+```js
+export function connect({ deliver, onSend, onRest }) {
+  const speed = new Uint32Array(1)
+  let paused
+  onRest(resting => { paused = resting })
+  onSend((words, count) => {
+    if (count !== 1) throw Error("Expected a tick")
+    if (paused) return
+    speed[0] = (words[0] / 60) % 11
+    deliver(16, speed)
+  })
+}
+```
+
+Register one `onSend` handler. Read only its first `count` words during the call. The player reuses the array. `deliver(kind, words)` copies a `Uint32Array` before returning. Keep connections, credentials and the wire format in your adapter. Start work inside `connect`. The module can load on a replay page but the player calls `connect` only for live play. A takeover connects at the end of the first tick the player plays, before handing over its request.
+
+`onRest` calls its handler at once with the current state, then at each change. It reports `true` when play stops and `false` when it resumes. Even a continuous game stops while the page is hidden, has lost its picture or is held for a playtest note or a preview command. A wait for a press, the end of a run or a failed page also stops play. Stop asking for updates during a rest. You can close the connection and ask for a fresh state on return.
+
+A message delivered during a rest waits for the next tick of play. The queue keeps its order across a reload of the rules and even a restart. **Number your runs** so the game can ignore a reply meant for an earlier run. A full queue is still an error during a rest.
+
+After an hour of ticks, 8 MiB of message history or a reload of the rules, the player can no longer save this recording. Play goes on. The game still receives every delivery and can still send a request each tick.
+
+`./rend replay`, the saved replay page, `inspect` and `fork` all read messages. A fork keeps them through the input you change. With `--recorded` it keeps later messages too. A bot that plays on gets no more replies. The native Mac player and `./rend devices` refuse games with messages for now.
 
 ## Let someone read the screen
 
@@ -362,6 +421,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
+- **`receive`** and **`send`** take [messages](#hear-from-a-server) before a tick and report a request after it.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
 - **`describe`** names the screen. A new `id` releases held keys and stops blending. `clock` moves with every tick of play and drives the shader's time.
@@ -382,3 +442,22 @@ Every game exports [the same functions](../tools/pixels/session.blood.in) with t
 A typed run waits while flag 1024 is set and ends with flag 16384 for a win or 32768 for a loss. `rend_rest` holds it until the next press. `rend_events` writes the two words of [events](preview-protocol.md#events-and-seeds) of the last tick for a project with `sounds` or `vibration`. A script may leave out the earlier world and never waits, and neither does a recording or a demo. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
 
 When you change the fields of a world, change `tape.magic` and give the reason an old recording no longer plays under `tape.retired`, as [Driftline](../examples/driftline/export.json) does.
+
+### Pass messages with a tick
+
+The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batch, allow)`. A batch is a `Uint32Array` of consecutive messages, each a kind, a word count and that many words. For instance `new Uint32Array([16, 1, 5, 17, 0])` carries a 5 followed by an empty message. Omit the batch when there is none. On an interactive machine, pass `false` for `allow` to play recorded input. `request()` borrows the last request until the next tick. The machine never dispatches it.
+
+In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
+
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. The first 32 still belong to the bot.
+
+| Word | Contents |
+| --- | --- |
+| 32 | Used words of the incoming batch, including kinds and lengths |
+| 33 | Words of the request |
+| 34 | Room for W words of request |
+| 34 + W | Room for the packed incoming batch |
+
+Write the batch and its length before `rend_advance`. A waiting tick leaves it alone. On `RECORD`, remove the batch from your queue and append it to the recording if there is room. Blood clears word 32 on consumption. Dispatch a nonempty request once for each live tick with `RECORD`, even after the recording fills up. Clear the queue before dispatch so a reply can wait there.
+
+With no messages the file stays unchanged. Otherwise bit 31 of the tick count marks a tail after the usual input runs. Each entry holds a zero-based tick, the batch length in words and the packed batch. List only occupied ticks, once each in increasing order. The last word counts all words of the tail except itself, at most 2,097,152 (8 MiB). All words are little endian. The file checksum covers the tail too. The final world hash still checks the result of playing it.

@@ -123,7 +123,7 @@ function checkMachine() {
   live.reset(1)
   assert.equal(live.tick(1), 1)
   assert.throws(() => live.bookmark(), /Open a headless rematch/)
-  assert.equal(live.tick(2, 0, 0, false), 1, "a recorded input opened practice")
+  assert.equal(live.tick(2, 0, 0, undefined, false), 1, "a recorded input opened practice")
   const original = live.s.slice()
   assert.equal(live.tick(2), 2)
   const practice = live.visible, restore = live.bookmark()

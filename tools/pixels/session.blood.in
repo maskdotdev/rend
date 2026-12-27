@@ -12,13 +12,13 @@ pub fn rend_size() -> u32 { @CALL@size<@OWNER@>(@ONLY@) }
 @export("rend_open")
 pub fn rend_open(seed: u32, profile: u32, version: u32, access: u32,
                  mut r: [@WORLD@], mut h: [u32], mut p: [@WORLD@], mut o: [u32]) -> u32 {
-    @CALL@open<@OWNER@>(@RULES@seed, profile, version, access, mut r, mut h, mut p, mut o)
+    @CALL@open<@OWNER@>(@RULES@seed, profile, version, access, mut r, mut h, mut p, mut o@MESSAGES@@CONTINUOUS@)
 }
 
 @export("rend_advance")
 pub fn rend_advance(keys: u32, x: u32, y: u32, source: u32,
                     mut r: [@WORLD@], mut h: [u32], mut p: [@WORLD@], mut o: [u32]) -> u32 {
-    @CALL@advance<@OWNER@>(@RULES@keys, x, y, source, mut r, mut h, mut p, mut o)
+    @CALL@advance<@OWNER@>(@RULES@keys, x, y, source, mut r, mut h, mut p, mut o@MESSAGES@)
 }
 
 @export("rend_rest")
@@ -39,7 +39,7 @@ pub fn rend_route(token: u32, kind: u32, x: u32, y: u32) -> u32 {
 }
 
 @export("rend_agent")
-pub fn rend_agent(r: [@WORLD@], policy: u32, mut h: [u32]) -> u32 { @CALL@agent<@OWNER@>(@RULES@r, policy, mut h) }
+pub fn rend_agent(r: [@WORLD@], policy: u32, mut h: [u32]) -> u32 { @CALL@agent<@OWNER@>(@RULES@r, policy, mut h@MESSAGES@) }
 
 @export("rend_profile")
 pub fn rend_profile(r: [@WORLD@]) -> u32 { @CALL@profile<@OWNER@>(@RULES@r) }

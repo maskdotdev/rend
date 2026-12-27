@@ -47,12 +47,13 @@ let demo = !@PLAYTEST@ && !!project.demo && (option("demo") !== null || "@DEMO@"
 const persistent = !!SAVE_KEY && !seeded && !testing && !demo && !recording;
 let watch, capture, played = 0;
 let exhausted = false;
-const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ ? ["Escape"] : [])]);
+const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"] : []), ...(@TYPED@ && !@CONTINUOUS@ ? ["Escape"] : [])]);
 
 // Memory
 
 let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
 let reader, readerAt, deferred;
+const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, events, picture; // the game's memory and our views of it
@@ -69,6 +70,7 @@ function allocate(words) {
 function look() {
   if (game.memory.buffer === buffer) return;
   buffer = game.memory.buffer;
+  if (@MESSAGES@) messages.bind(buffer, historyAt);
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -192,7 +194,7 @@ function interrupt() {
   if (@MUSIC@) music.pause();
   down.clear();
   release(!demo && !watch && flags & CANCEL);
-  if (@TYPED@ && !demo && !watch && !BLUR) rest();
+  if (@TYPED@ && !@CONTINUOUS@ && !demo && !watch && !BLUR) rest();
   last = -1;
 }
 
@@ -202,6 +204,7 @@ function rest() {
   if (@MUSIC@) music.pause();
   ask("rend_rest", outAt, OUTPUTS);
   accept();
+  if (@MESSAGES@) reportRest();
 }
 
 // The buttons over the picture, after every change.
@@ -366,6 +369,7 @@ function restart(profile) {
   played = 0;
   exhausted = false;
   capture = new Tape(seed, ask("rend_profile", runAt, SPAN), version);
+  if (@MESSAGES@) reportRest();
   if (@PLAYTEST@) witness.begin();
   dirty = true;
 }
@@ -398,11 +402,19 @@ function step(delay, input) {
   if (@PREVIEW@ && input) {
     [keys, x, y] = input;
   } else if (watch) {
-    [keys, x, y] = watch.at(played++);
+    if (@MESSAGES@) {
+      let batch;
+      [keys, x, y, batch] = watch.at(played++);
+      messages.before(false, batch);
+    } else [keys, x, y] = watch.at(played++);
   } else if (!demo) {
     keys = nextKeys();
     x = px;
     y = py;
+  }
+  if (@MESSAGES@ && !watch) {
+    messages.before(!demo && !input, input?.[3]);
+    if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
   call("rend_advance", keys, x, y, watch || (@PREVIEW@ && input) ? RECORDING : demo ? SPECTATOR : PLAYER, ...session);
@@ -415,7 +427,15 @@ function step(delay, input) {
     return;
   }
   // Practice is disposable, so the game never asks to record or save it.
-  if (flags & RECORD && !exhausted) exhausted = !capture.append(out[KEYS], x, y);
+  if (flags & RECORD && !exhausted) {
+    exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
+  }
+  if (@MESSAGES@ && flags & RECORD && !demo && !watch && !input) {
+    messages.consumed();
+    reportRest();
+    messages.start(); // the first live tick after a replay or demo
+    messages.dispatch();
+  }
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
@@ -462,16 +482,38 @@ function draw(alpha) {
 
 let paused = @PREVIEW@ && option("paused") === "1";
 let held = false, trying = null; // while a player marks a moment, and the input that a tick is working on
+const reportRest = @MESSAGES@ && (() => {
+  messages.rest(!failure.hidden || document.hidden || messages.lost || paused || held || !!(flags & (WAIT | WON | LOST)));
+});
+
+const lostPicture = @MESSAGES@ && (() => {
+  messages.lost = true;
+  interrupt();
+  reportRest();
+});
+
+const restoredPicture = @MESSAGES@ && (() => {
+  dirty = true;
+  messages.lost = false;
+  reportRest();
+});
+
 function hold(on) {
   held = on;
   if (on) {
     interrupt();
     if (@SOUNDS@) ear.follow(run, false);
   }
+  if (@MESSAGES@) reportRest();
   last = -1;
 }
 
 const frame = guard((now) => {
+  if (@MESSAGES@ && (document.hidden || messages.lost)) {
+    last = -1;
+    raf = requestAnimationFrame(frame);
+    return;
+  }
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
     if (@READER@) reader.show(now);
     if (dirty) draw(256);
@@ -503,7 +545,7 @@ const frame = guard((now) => {
   // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
   if (@VIBRATION@) vibration.show(count < 5 && focused);
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
-  if (@SETTINGS@) settings.show(!@TYPED@ || !!(flags & WAIT));
+  if (@SETTINGS@) settings.show(!@TYPED@ || @CONTINUOUS@ || !!(flags & WAIT)); // some games never wait
   if (@MUSIC@) music.follow(!!(flags & WAIT), focused);
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
@@ -523,6 +565,7 @@ function control({ op, input, count, tape, hash }) {
     if (@VIBRATION@) vibration.stop();
     paused = op !== "resume";
     if (@MUSIC@ && paused) music.pause();
+    if (@MESSAGES@) reportRest();
     last = -1;
     down.clear();
     release();
@@ -603,12 +646,16 @@ function fail(cause) {
   if (@PLAYTEST@) {
     try {
       // The input that stopped the game, so that a replay stops there too. Practice is on no recording.
-      if (trying && !(flags & DISPOSABLE)) capture.append(...trying);
+      if (trying && !exhausted && !(flags & DISPOSABLE)) {
+        if (@MESSAGES@) messages.append(capture, ...trying);
+        else capture.append(...trying);
+      }
       witness.stopped(cause);
     } catch { /* the message below matters more */ }
   }
   failure.textContent = cause?.plain ? cause.message : `${title} had to stop. ${cause?.message ?? cause}`;
   failure.hidden = false;
+  if (@MESSAGES@) messages.rest(true);
 }
 
 function guard(work) {
@@ -643,7 +690,8 @@ function attach() {
     iconPressed = false;
   });
   listen(canvas, "contextmenu", (event) => event.preventDefault());
-  listen(canvas, "contextrestored", () => { dirty = true; });
+  if (@MESSAGES@) listen(canvas, "contextlost", lostPicture);
+  listen(canvas, "contextrestored", @MESSAGES@ ? restoredPicture : () => { dirty = true; });
 
   listen(window, "keydown", (event) => {
     if (@PLAYTEST@ && held) return;
@@ -651,7 +699,7 @@ function attach() {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (@READER@ && reader.key(event)) return;
     if (!key && !navigatorKeys.has(code) && !(idle && code === "Escape")) return;
-    if (code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
+    if (!@CONTINUOUS@ && code === "Escape" && document.fullscreenElement) return; // leaving fullscreen already pauses
     event.preventDefault();
     if (repeat || down.has(code)) return;
     if (code === "KeyF" && !key) return toggleFullscreen();
@@ -682,6 +730,7 @@ function attach() {
   listen(document, "fullscreenchange", () => { if (!document.fullscreenElement) interrupt(); });
   listen(document, "visibilitychange", () => {
     if (document.hidden) interrupt();
+    if (@MESSAGES@) reportRest();
     last = -1; // hidden time does not count
     if (@AUDIO@) (document.hidden ? audio?.suspend() : audio?.resume())?.catch(() => {});
   });
@@ -731,7 +780,8 @@ async function start() {
   else artAt = allocate(1);
   look();
   if (@PACKETS@) {
-    const hooks = { display: project.display ?? title, lost: guard(interrupt), restored: () => { dirty = true; }, fail };
+    const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
+      restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
     presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (!testing) sharpen();
@@ -758,6 +808,7 @@ async function start() {
     demo = false;
   }
   restart(watch ? watch.profile : saved);
+  if (@MESSAGES@ && !watch && !demo) messages.start();
   if ("@REMATCH@" === "1") {
     // Play the whole recording, so the game has its history before the first frame.
     while (watch) step(0);

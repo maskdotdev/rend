@@ -135,7 +135,7 @@ function hooks(project, defines) {
 
 /** The generated file for either kind of game. The players call the same functions with the same arguments. */
 function connect(project, defines, developer, target) {
-  const { name, typed, controls } = project
+  const { name, typed, controls, messages } = project
   const rules = typed && [`width: ${project.width}, height: ${project.height}, keys: ${project.keys}, policies: ${project.policies.length}`,
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
@@ -153,6 +153,8 @@ pub fn rend_music(r: [World]) -> u32 { if r.len() == 1 { World.music(r[0]) } els
 pub fn rend_read(r: [World], mut page: [rend.Reader]) -> u32 { rend.reading<World>(r[0], mut page[0]) }
 ` : ""
   const values = {
+    MESSAGES: messages ? `, ${messages.words}, ${messages.queue}` : "",
+    CONTINUOUS: messages?.continuous ? ", true" : "",
     GAME: name, SESSION: call.slice(0, -1), CALL: call, OWNER: owner, WORLD: world,
     RULES: typed ? "REND_RULES, " : "", ONLY: typed ? "REND_RULES" : "",
     PICTURE: project.presentation?.quads ? "rend.Canvas" : "u32",

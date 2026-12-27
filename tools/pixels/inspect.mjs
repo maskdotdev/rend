@@ -101,7 +101,8 @@ function walk(game, tape, see = () => {}) {
 }
 
 const about = ({ project, rules }, tape, end) => ({ game: project.name, rules, seed: tape.seed, profile: tape.profile, ...end, verified: true })
-const held = ({ project }, [keys, x, y]) => ({ keys, names: keyNames(project, keys), ...((x || y) && { x, y }) })
+const held = ({ project }, [keys, x, y, messages]) => ({ keys, names: keyNames(project, keys),
+  ...((x || y) && { x, y }), ...(messages && { messages: [...messages] }) })
 const value = ({ read, kind }, view) => plain(read(view), kind)
 const values = (fields, view) => Object.fromEntries(fields.map(field => [field.path, value(field, view)]))
 
@@ -342,7 +343,7 @@ export function why(game, tape, policy, seconds = 5) {
   const all = bits.length <= 4 ? [...Array(1 << bits.length).keys()].map(mask => bits.reduce((sum, bit, i) => mask >> i & 1 ? sum | bit : sum, 0)) : null
   const weight = mask => bits.filter(bit => mask & bit).length
   const change = latest(at => {
-    const [keys, x, y] = tape.at(at)
+    const [keys, x, y, messages] = tape.at(at)
     // With many keys, only let one go, add one or hold one alone.
     const masks = [...new Set(all ?? [0, ...bits, ...bits.map(bit => keys ^ bit)])].filter(mask => mask !== keys)
       .sort((a, b) => weight(a ^ keys) - weight(b ^ keys) || a - b)
@@ -353,12 +354,12 @@ export function why(game, tape, policy, seconds = 5) {
       const now = Buffer.from(world.s.slice().buffer)
       return !seen.some(known => known.equals(now)) && seen.push(now) > 0
     }
-    world.tick(keys, x, y)
+    world.tick(keys, x, y, messages)
     fresh()
     for (const mask of masks) {
       if (late) return false
       world.restore(from)
-      world.tick(mask, x, y)
+      world.tick(mask, x, y, messages)
       const won = fresh() && wins(at + 1, at)
       if (won) return { mask, inputs: won.inputs }
     }

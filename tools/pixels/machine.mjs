@@ -66,6 +66,8 @@ export function connect(project, codec, game, { art, visual = false, interactive
   const memory = game.memory.buffer
   const view = ([at, count]) => new Uint32Array(memory, at, count)
   const s = view(room), past = view(journal), previous = view(earlier), o = view(output), metrics = view(measured)
+  // A typed history starts with 32 bot notes, then the two lengths and the request and input buffers.
+  const inbox = project.messages && past.subarray(34 + project.messages.words)
   // Blood refuses a world whose memory holds, say, a bool of 7, even to reset it. Later runs reuse a real one.
   s.fill(0)
   previous.fill(0)
@@ -139,7 +141,12 @@ export function connect(project, codec, game, { art, visual = false, interactive
       revision++
     },
     // Returns 1 when the run advanced, 2 while practice is on screen and 3 back at the untouched run.
-    tick(keys, x = 0, y = 0, allow = true) {
+    tick(keys, x = 0, y = 0, batch, allow = true) {
+      if (batch !== undefined) {
+        if (!inbox || !(batch instanceof Uint32Array) || batch.length > inbox.length) throw Error("Invalid message batch for this game.")
+        inbox.set(batch)
+      }
+      if (inbox) past[32] = batch?.length ?? 0
       if (visual && !interactive) previous.set(s)
       const source = !interactive ? SCRIPTED : allow ? INTERACTIVE : REPLAY
       check("rend_advance", keys, x, y, source, ...run, ...session, ...output)
@@ -148,6 +155,11 @@ export function connect(project, codec, game, { art, visual = false, interactive
       if (visible !== s) return 2
       revision++
       return flags & RECORD ? 1 : 3
+    },
+    // A borrowed view of the last request. A simulation never sends it.
+    request() {
+      if (!inbox) throw Error("This game has no messages.")
+      return past.subarray(34, 34 + past[33])
     },
     agent: policy => ask("rend_agent", ...run, policy, ...journal),
     profile: () => ask("rend_profile", ...run),

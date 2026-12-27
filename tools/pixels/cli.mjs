@@ -18,6 +18,7 @@ import { machine } from "./machine.mjs"
 import { describe as describeRuns, describeAll, overview, readRuns } from "./runs.mjs"
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
+import { tapeBytes } from "./tape.mjs"
 import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
@@ -134,14 +135,14 @@ function choosePolicy({ name, policies = [] }, choice) {
   return index
 }
 
-function read(file) {
-  const item = statSync(file)
-  if (!item.isFile() || item.size > maxFile) throw Error("The recording must be a file of at most 2 MiB")
+function read(file, project) {
+  const item = statSync(file), limit = tapeBytes(project)
+  if (!item.isFile() || item.size > limit) throw Error(`The recording must be a file of at most ${limit >> 20} MiB`)
   return readFileSync(file)
 }
 
 function open(world, file) {
-  const bytes = read(file)
+  const bytes = read(file, world.project)
   return { bytes, tape: world.codec.openTape(bytes) }
 }
 
@@ -294,7 +295,7 @@ async function runSheet(project, file, o) {
 async function runInspect(project, file, o, typed) {
   const policy = o.why ? choosePolicy(project, o.policy) : o.policy
   const seconds = o.seconds === undefined ? undefined : number(o.seconds, "seconds", 1, 3600)
-  const report = await inspect(project, read(file), { ...o, policy, seconds, other: o.other && read(o.other) })
+  const report = await inspect(project, read(file, project), { ...o, policy, seconds, other: o.other && read(o.other, project) })
   return o.json ? report : explain(report, typed)
 }
 
