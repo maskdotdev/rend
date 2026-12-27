@@ -324,23 +324,27 @@ static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
     return work;
 }
 
-// Puts a picture that is free into `drawable`. After a wait in vain the question stays open for the next call.
-// Two pictures show a key sooner than three and take less memory. A game that draws for long needs the third, or it would
-// miss every other refresh. It gets one when more than about one refresh in nine went without a picture for a while.
-static bool ask(CAMetalLayer *layer, double seconds) {
-    static int missed;
-    if (!asked) dispatch_async(asking, ^{
+void quads_ask(CAMetalLayer *layer) {
+    if (asked) return; // After a wait in vain the question stays open.
+    asked = true;
+    dispatch_async(asking, ^{
         @autoreleasepool { drawable = [layer nextDrawable]; }
         dispatch_semaphore_signal(answered);
     });
-    asked = true;
+}
+
+// Waits for the answer. Two pictures show a key sooner than three and take less memory. A game that draws for long needs
+// the third, or it would miss every other refresh. It gets one when more than about one refresh in nine went without a
+// picture for a while.
+static bool answer(CAMetalLayer *layer, double seconds) {
+    static int missed;
     if (WAITED(dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC))))) {
         missed += 8;
         return false;
     }
     asked = false;
-    if (missed > 80) layer.maximumDrawableCount = 3;
-    else if (missed) missed--;
+    if (missed) missed--;
+    if (missed > 80 && layer.maximumDrawableCount < 3) layer.maximumDrawableCount = 3;
     const CGSize size = layer.drawableSize; // After a resize the first answer can still have the old one.
     if (drawable.texture.width != size.width || drawable.texture.height != size.height) drawable = nil;
     return drawable != nil;
@@ -349,7 +353,7 @@ static bool ask(CAMetalLayer *layer, double seconds) {
 bool quads_show(CAMetalLayer *layer, double seconds, char error[512]) {
     @autoreleasepool {
         *error = 0;
-        id<MTLCommandBuffer> work = ask(layer, seconds) ? encode(drawable.texture, error) : nil;
+        id<MTLCommandBuffer> work = answer(layer, seconds) ? encode(drawable.texture, error) : nil;
         if (!work) return false;
         [work presentDrawable:drawable];
         [work commit];

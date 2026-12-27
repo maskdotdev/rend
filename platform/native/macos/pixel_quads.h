@@ -7,6 +7,9 @@
 // Memory for the next list, which the graphics card later reads where it is. The list shown last stays intact. Returns
 // null when the card still reads the other one after this many seconds.
 uint32_t *quads_list(double seconds);
+// Asks the layer for a free picture without waiting. Every quads_show needs this first, and what happens in between gives
+// the answer time to arrive.
+void quads_ask(CAMetalLayer *layer);
 // Draws the list in the memory that quads_list gave last. False without an error means that the display kept every picture
 // of the layer for this many seconds.
 bool quads_show(CAMetalLayer *layer, double seconds, char error[512]);

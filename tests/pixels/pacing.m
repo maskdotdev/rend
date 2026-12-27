@@ -1,7 +1,6 @@
 // Checks how the Mac player waits for a free picture, with a planted display and no window: pacing ART LIST.
 #import <Foundation/Foundation.h>
 #include "pixel_quads.h"
-#include <objc/runtime.h>
 #include <stdatomic.h>
 
 static atomic_int taken; // How many pictures the display has set aside for a caller.
@@ -19,9 +18,6 @@ static atomic_int taken; // How many pictures the display has set aside for a ca
 - (id<CAMetalDrawable>)nextDrawable {
     @synchronized(self) { if (!_free) _free = dispatch_semaphore_create(0); }
     id<CAMetalDrawable> next = [super nextDrawable];
-    // A real picture says late that it was seen, so nobody may count on it. This one never does.
-    Method tell = class_getInstanceMethod([(id)next class], @selector(addPresentedHandler:));
-    if (tell) method_setImplementation(tell, imp_implementationWithBlock(^(id picture, id block) { (void)picture; (void)block; }));
     atomic_fetch_add(&taken, 1);
     return dispatch_semaphore_wait(_free, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) ? nil : next;
 }
@@ -38,6 +34,7 @@ static void expect(bool right, const char *what) {
 
 static bool show(double seconds) {
     char error[512] = "";
+    quads_ask(display);
     uint32_t *words = quads_list(1);
     if (words) memcpy(words, list.bytes, list.length);
     const bool shown = words && quads_show(display, seconds, error);
@@ -62,6 +59,13 @@ int main(int argc, char **argv) {
         int shown = 0;
         for (int i = 0; i < 12; i++) { [display free]; shown += show(0.5); }
         expect(shown == 12, "every free picture is used");
+
+        const int taken_before = taken;
+        [display free];
+        quads_ask(display);
+        for (int i = 0; taken == taken_before && i < 1000; i++) usleep(1000); // A long list.
+        usleep(5000);
+        expect(show(0), "a free picture is used even when the list took all the time");
 
         const CFTimeInterval began = CACurrentMediaTime();
         const bool none = !show(0.004);

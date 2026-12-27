@@ -152,15 +152,16 @@ static CFTimeInterval leave; // When a refresh stops waiting for the display. Ot
 
 // Returns false while the card or the display is behind. The last picture stays up, so try again next refresh.
 static bool present(uint32_t alpha, CFTimeInterval target) {
+    // Hidden, a window gives no pictures back, so do not ask for one. A capture still gets the list.
+    const bool shown = !display_link.paused;
+    if (shown) quads_ask(picture);
     uint32_t *list = quads_list(MAX(0, MIN(target + 0.001 - CACurrentMediaTime(), 0.0045)));
     if (!list) return false;
     must("rend_draw", rend_draw(run, WORLD, history, HISTORY, previous, WORLD, art, art_words, wall, WALL,
                                 alpha, list, REND_FRAME_SPAN, out, OUTPUTS));
     packets = list;
-    // Waiting comes after the list, so the time is not lost. A hidden window gives no pictures back, so do not ask for one.
-    // A capture still gets this list.
-    char error[512];
-    if (!display_link.paused && !quads_show(picture, MAX(0, leave - CACurrentMediaTime()), error)) {
+    char error[512]; // Waiting comes after the list, so the time is not lost.
+    if (shown && !quads_show(picture, MAX(0, leave - CACurrentMediaTime()), error)) {
         if (*error) die(@(error));
         return false;
     }
