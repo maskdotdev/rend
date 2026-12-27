@@ -420,6 +420,7 @@ fn in_atlas(from: Rect) -> bool {
 @cold
 fn Canvas.refuse(mut c: Canvas, why: u32) { if c.refused == 0 { c.refused = why } }
 
+@inline(never)
 priv fn Canvas.shape(mut c: Canvas, kind: u32, to: Area, color: u32, effect: u32) {
     c.area(to, Quad { kind, color }, effect, 0)
 }
