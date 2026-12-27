@@ -1,6 +1,7 @@
 // Draws the list of rend.Canvas with OpenGL 3.3 or OpenGL ES 3, at the size of the screen. platform/web/quads.mjs does
 // the same with WebGL 2, so change both. docs/drawing.md has the rules for every pixel.
 #include "quads.h"
+#include "quad_art.h"
 #include <stdio.h>
 #include <stdlib.h>
 #if defined(REND_MOBILE) && defined(__APPLE__)
@@ -20,7 +21,6 @@
     X(PFNGLBINDVERTEXARRAYPROC, glBindVertexArray) \
     X(PFNGLBLENDCOLORPROC, glBlendColor) \
     X(PFNGLBUFFERDATAPROC, glBufferData) \
-    X(PFNGLBUFFERSUBDATAPROC, glBufferSubData) \
     X(PFNGLCOMPILESHADERPROC, glCompileShader) \
     X(PFNGLCREATEPROGRAMPROC, glCreateProgram) \
     X(PFNGLCREATESHADERPROC, glCreateShader) \
@@ -43,9 +43,11 @@
     X(PFNGLGETUNIFORMLOCATIONPROC, glGetUniformLocation) \
     X(PFNGLLINKPROGRAMPROC, glLinkProgram) \
     X(PFNGLSHADERSOURCEPROC, glShaderSource) \
+    X(PFNGLMAPBUFFERRANGEPROC, glMapBufferRange) \
     X(PFNGLUNIFORM1FPROC, glUniform1f) \
     X(PFNGLUNIFORM1IPROC, glUniform1i) \
     X(PFNGLUNIFORM2FPROC, glUniform2f) \
+    X(PFNGLUNMAPBUFFERPROC, glUnmapBuffer) \
     X(PFNGLUSEPROGRAMPROC, glUseProgram) \
     X(PFNGLVERTEXATTRIBDIVISORPROC, glVertexAttribDivisor) \
     X(PFNGLVERTEXATTRIBIPOINTERPROC, glVertexAttribIPointer)
@@ -67,14 +69,12 @@ enum {
     FRAMES = 3, // The card may still read the list of an earlier picture, so every picture in a row has its own.
     LEVELS = 3, // Smaller copies of the atlas.
     COARSE = 4, // The light has a pixel for this many of the screen, along each side.
-    FOOTER = 11, MODE = 3 // The end of the artwork.
 };
-enum { VERTEX, FRAGMENT, ATLAS, BACK, PARTS };
-
-typedef struct { const void *bytes; uint32_t size; } Part;
 
 struct Quads {
-    GLuint program, cover, atlas, back, light, target;
+    GLuint program, cover, atlas[MAX_PAGES], back, light, target;
+    unsigned pages;
+    bool shared;
     GLint stage, screen, time, shown; // Three uniforms, then the framebuffer of the window, which is not 0 on iOS.
     int across, down; // The size of the light.
     struct { GLuint array, buffer; uint64_t room; } lists[FRAMES];
@@ -86,14 +86,15 @@ static bool fail(char *error, const char *why, const char *more) {
     return false;
 }
 
-static GLuint link_program(Part vertex, Part fragment, char *error) {
+static GLuint link_program(Part vertex, Part fragment, bool shared, char *error) {
     const Part sources[] = {vertex, fragment};
     char log[REND_ERROR - 64] = "";
     GLuint program = glCreateProgram();
     GLint fine = GL_FALSE;
     for (int i = 0; i < 2; i++) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader, 2, (const GLchar *[]){HEAD, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
+        const char *head = i && shared ? HEAD "#define REND_SHARED 1\n" : HEAD;
+        glShaderSource(shader, 2, (const GLchar *[]){head, sources[i].bytes}, (GLint[]){-1, (GLint)sources[i].size});
         glCompileShader(shader);
         glGetShaderiv(shader, GL_COMPILE_STATUS, &fine);
         if (!fine && !log[0]) glGetShaderInfoLog(shader, sizeof log, NULL, log);
@@ -143,33 +144,35 @@ static GLuint load_picture(GLenum unit, Part png, int levels, char *error) {
     return made;
 }
 
-static bool split(const uint32_t *art, uint32_t words, Part parts[PARTS]) {
-    if (words < FOOTER) return false;
-    const uint32_t *info = art + words - FOOTER;
-    uint64_t at = info[1];
-    if (info[0] != 0x31415052 || info[2] != MODE) return false;
-    for (int i = 0; i < PARTS; at += parts[i++].size) parts[i] = (Part){(const uint8_t *)art + at, info[3 + i]};
-    return at <= (uint64_t)(words - FOOTER) * 4;
-}
-
 static bool prepare(Quads *q, const uint32_t *art, uint32_t words, char *error) {
     // The light covers the whole picture. 0.5 in it leaves a color alone and 1 doubles it.
     static const char cover[] = "out vec2 vAt; void main() { vAt = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); "
         "gl_Position = vec4(vAt * 2.0 - 1.0, 0.0, 1.0); }";
     static const char lay[] = "uniform sampler2D uLight; in vec2 vAt; out vec4 oColor; "
         "void main() { oColor = vec4(textureLod(uLight, vAt, 0.0).rgb, 1.0); }";
-    Part parts[PARTS];
-    if (!split(art, words, parts)) return fail(error, "Invalid artwork for quads", "");
+    QuadArt packed;
+    if (!quad_art(art, words, &packed)) return fail(error, "Invalid artwork for quads", "");
+    const Part *parts = packed.parts;
+    GLint units;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+    q->pages = packed.count;
+    q->shared = units == 16 && q->pages == 16;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &q->shown);
-    if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], error)) ||
-        !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, error)) ||
-        !(q->atlas = load_picture(GL_TEXTURE0, parts[ATLAS], LEVELS, error)) ||
+    if (!(q->program = link_program(parts[VERTEX], parts[FRAGMENT], q->shared, error)) ||
+        !(q->cover = link_program((Part){cover, sizeof cover - 1}, (Part){lay, sizeof lay - 1}, false, error)) ||
         !(q->back = load_picture(GL_TEXTURE1, parts[BACK], 0, error))) return false;
     q->stage = glGetUniformLocation(q->program, "uStage");
     q->screen = glGetUniformLocation(q->program, "uScreen");
     q->time = glGetUniformLocation(q->program, "uTime"); // -1 without a material of the game, and OpenGL ignores that.
     glUseProgram(q->program);
-    glUniform1i(glGetUniformLocation(q->program, "uAtlas"), 0);
+    for (unsigned i = 0; i < q->pages; i++) {
+        const unsigned unit = i ? i + 2 : 0;
+        q->atlas[i] = load_picture(GL_TEXTURE0 + unit, packed.pages[i], LEVELS, error);
+        if (!q->atlas[i]) return false;
+        char name[24] = "uAtlas";
+        if (i) snprintf(name, sizeof name, "uPage%u", i);
+        glUniform1i(glGetUniformLocation(q->program, name), (GLint)unit);
+    }
     glUniform1i(glGetUniformLocation(q->program, "uBack"), 1);
     glUseProgram(q->cover);
     glUniform1i(glGetUniformLocation(q->cover, "uLight"), 2);
@@ -240,7 +243,30 @@ static void shine(Quads *q, uint32_t from, uint32_t count, uint32_t dusk, StageR
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)q->shown);
 }
 
+// On a card with 16 units, only a change between the background and page 15 needs a new draw.
+static void batch(Quads *q, const uint32_t *list, uint32_t from, uint32_t count) {
+    const uint32_t end = from + count;
+    if (q->shared) {
+        GLuint bound = 0;
+        for (uint32_t i = from; i < end; i++) {
+            const uint32_t *quad = list + FIRST + i * WORDS;
+            const unsigned kind = quad[7] & 255;
+            const GLuint next = (quad[6] >> 20 & 15) == 15 ? q->atlas[15] : kind == 2 || kind >= 128 ? q->back : 0;
+            if (!next || next == bound) continue;
+            if (bound) {
+                draw_quads(from, i - from);
+                from = i;
+            }
+            glActiveTexture(GL_TEXTURE1);
+            glBindTexture(GL_TEXTURE_2D, next);
+            bound = next;
+        }
+    }
+    draw_quads(from, end - from);
+}
+
 bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int height, char *error) {
+    if (words < FIRST) return fail(error, "Truncated list of quads", "");
     const uint32_t count = list[COUNT], lights = list[LIGHTS], w = list[WIDTH], h = list[HEIGHT];
     const uint64_t all = (uint64_t)count + lights;
     if (list[0] != SCHEMA || FIRST + all * WORDS > words || !w || !h || w > STAGE_MAX || h > STAGE_MAX)
@@ -253,7 +279,13 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
         q->lists[q->turn].room = SDL_max(256, all + all / 2); // A crowd that grows does not ask for more memory every time.
         glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(q->lists[q->turn].room * BYTES), NULL, GL_DYNAMIC_DRAW);
     }
-    glBufferSubData(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(all * BYTES), list + FIRST);
+    if (all) {
+        uint32_t *copy = glMapBufferRange(GL_ARRAY_BUFFER, 0, (GLsizeiptr)(all * BYTES), GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
+        if (!copy) return fail(error, "Cannot upload the list of quads. Try a smaller picture.", "");
+        const bool valid = valid_pages(list + FIRST, all, q->pages, copy);
+        if (!glUnmapBuffer(GL_ARRAY_BUFFER)) return fail(error, "Lost the list of quads. Reload the game.", "");
+        if (!valid) return fail(error, "Invalid atlas page. Check presentation.atlas.", "");
+    }
 
     glUseProgram(q->program);
     glUniform2f(q->stage, (float)w, (float)h);
@@ -265,7 +297,7 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
-    draw_quads(0, lit);
+    batch(q, list, 0, lit);
     if (lit) {
         glUseProgram(q->cover);
         glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); // Twice the color times the light.
@@ -273,7 +305,7 @@ bool quads_draw(Quads *q, const uint32_t *list, uint32_t words, int width, int h
         glUseProgram(q->program);
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     }
-    draw_quads(lit, count - lit);
+    batch(q, list, lit, count - lit);
     return true;
 }
 
@@ -283,7 +315,8 @@ void quads_close(Quads *q) {
         glDeleteVertexArrays(1, &q->lists[i].array);
         glDeleteBuffers(1, &q->lists[i].buffer);
     }
-    glDeleteTextures(3, (GLuint[]){q->atlas, q->back, q->light});
+    glDeleteTextures((GLsizei)q->pages, q->atlas);
+    glDeleteTextures(2, (GLuint[]){q->back, q->light});
     glDeleteFramebuffers(1, &q->target);
     if (q->program) glDeleteProgram(q->program);
     if (q->cover) glDeleteProgram(q->cover);
