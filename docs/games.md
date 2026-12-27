@@ -235,6 +235,7 @@ New releases use the session player automatically. Sunskip and Wispwake also off
 | Target | Player and checks |
 | --- | --- |
 | `web` | Single offline page with Wasm. Try it in Chromium and WebKit. |
+| [`online`](#put-a-game-on-a-site) | A folder for a static site. For a typed world with any renderer. |
 | `macos` on Apple silicon | Direct native Blood code by default. `--player portable` exercises the SDL and Wasm player on the same Mac. |
 | `windows`, `linux`, Intel Mac | SDL with machine code where Blood can compile it, and the scalar Wasm interpreter. Choose an architecture with `--arch`. Build Linux on Linux. |
 | `android`, `ios-simulator`, `ios` | The portable player with touch input. Android uses a local test key. Sign and provision the iOS device app separately. |
@@ -246,6 +247,21 @@ Use the [target setup](milestone-6.md) for SDKs and packaging prerequisites. `ex
 For local Mac and web [signed updates](pixels.md#test-a-signed-update-locally), use `./rend ota game create GAME`, `sign GAME --targets web,macos` and `activate GAME --target web` or `macos`. `ota pixels` remains an alias. Activation needs a receipt from the trial client. The installer checks the game ID, controls, save keys, dimensions and capabilities. Replacing a presenter can keep the same contract, and so can moving from numbered words to a typed world with the same save. A change to a protected field needs a separate installation. The standalone mobile packages do not include this installer.
 
 If you installed an earlier Quiver or Emberfall build without demo support, use a separate `--dir` from `create` onward for the new builds. Quiver also gained touch and controller bindings. The earlier installation and save can stay in place.
+
+### Put a game on a site
+
+```sh
+./rend export foxfire --target online --version 1
+./rend export check foxfire --target online --version 1
+```
+
+Serve the contents of `.rend/exports/foxfire/v1/online/site/` at any path ending in a slash. Keep `receipt.json` beside it for the check. The check reads every file and plays the game. Leave out `--target online` to compare all the downloads of that version.
+
+- Send `Cache-Control: public, max-age=31536000, immutable` for `files/`. Each file takes its name from its contents and can be kept forever.
+- Send `Cache-Control: no-cache` for `index.html`, so the browser asks for the latest page on every visit.
+- Upload `files/` first, then `index.html`. Leave old files in place for anyone who still has the old page open.
+
+The first visit fetches the page, code, packed art and recorded sounds. Together they must fit `downloadLimit`. Pictures and music come as needed. After a change to the rules only the page and code need to travel again. A [message adapter](worlds.md#hear-from-a-server) travels in the page and chooses its own server.
 
 ## Keep the paths together
 
