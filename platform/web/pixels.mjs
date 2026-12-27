@@ -659,7 +659,7 @@ async function start() {
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
-  if (@PACE@) stopwatch = createPace(canvas);
+  if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),
     practicing: () => !!(flags & DISPOSABLE), hold: guard(hold) });
   pace.fill(0);

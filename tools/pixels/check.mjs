@@ -115,7 +115,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
     flash.unchecked.push(`Its art could not be made, so nothing was drawn. ${error.message.split("\n")[0]}`)
   })
   // A game still returns its packets when nothing here can turn them into pixels.
-  if (visual && project.presentation) await packetPainter(project, { xs: [0], ys: [0] }).catch(error => {
+  if (visual && project.presentation && !project.presentation.quads) await packetPainter(project, { xs: [0], ys: [0] }).catch(error => {
     judged = false
     flash.unchecked.push(`Its picture could not be drawn. ${error.message.split("\n")[0]}`)
   })
@@ -240,7 +240,7 @@ export async function check(project, { seed = 1, full = false, folder = join(".r
   if (judged && frames) {
     flash.tried.push(`${plural(frames, "frame")} drawn, up to ${span} in a row from different parts of a run, judged against WCAG 2.3.1.`)
     const { xs, ys } = flashes(project).spots
-    if (project.presentation) flash.tried.push(`Its shaders ran without a browser on the ${(xs.length * ys.length).toLocaleString("en")} pixels of ${project.width} x ${project.height} that the measurement reads. Each has the color it has in the whole picture.`)
+    if (project.presentation && !project.presentation.quads) flash.tried.push(`Its shaders ran without a browser on the ${(xs.length * ys.length).toLocaleString("en")} pixels of ${project.width} x ${project.height} that the measurement reads. Each has the color it has in the whole picture.`)
   } else if (judged) flash.unchecked.push("No run could be drawn.")
   if (compared) same.tried.push(policies.length
     ? `${plural(compared, "run")} ended in the same world in the native build, in Wasm and when replayed in used memory.`

@@ -62,6 +62,21 @@ export async function pictures(project, use) {
   }
 }
 
+/** How far two RGBA pictures of quads are apart, over every pixel and color. `same` holds the limits of docs/drawing.md. */
+export function difference(expected, shown) {
+  if (shown.length !== expected.length) throw Error("The pictures have different sizes")
+  let sum = 0, worst = 0, off = 0
+  for (let i = 0; i < shown.length; i += 4) {
+    const red = Math.abs(shown[i] - expected[i]), green = Math.abs(shown[i + 1] - expected[i + 1]), blue = Math.abs(shown[i + 2] - expected[i + 2])
+    const most = Math.max(red, green, blue)
+    sum += red + green + blue
+    if (most > worst) worst = most
+    if (most > 8) off++
+  }
+  const pixels = shown.length / 4, mean = sum / (3 * pixels)
+  return { mean, worst, off: off / pixels, same: mean <= 0.25 && off <= pixels / 1000 }
+}
+
 // Compare commands exactly. GPU texture sampling and shader arithmetic may differ by
 // a few levels across APIs. Check the presented colors separately and report both.
 export async function checkPicture(present, frame, shown, packets, label, bgra = false) {

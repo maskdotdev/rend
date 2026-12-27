@@ -1,11 +1,13 @@
 // The stopwatch in the pages of ./rend pace. The game plays itself, and after a warm-up this measures every picture for
-// a while: when the display asked for it and how long the page worked on its ticks, on drawing and on showing it. The
-// answer goes to the computer that served the page. No other page contains this.
+// a while: when the display asked for it and how long the page worked on its ticks, on drawing and on showing it. Then
+// it sends one list with the pixels that this device made of it, for a comparison with the CPU. The answers go to the
+// computer that served the page. No other page contains this.
 const { warm, seconds } = Object.fromEntries(new URLSearchParams(location.search)), WARM = Number(warm ?? 3) * 1000, LONG = Number(seconds ?? 20) * 1000
 
-export function createPace(canvas) {
+/** `look()` gives the list and the pixels of the picture that was just drawn, or nothing. */
+export function createPace(canvas, look) {
   const names = ["tick", "draw", "show"], rows = [], spent = { tick: 0, draw: 0, show: 0 }, note = document.createElement("output")
-  let first = -1, last = 0, from = 0, hidden = false, done = false
+  let first = -1, last = 0, from = 0, hidden = false, done = false, shown
   document.getElementById("app").append(note)
   note.style.cssText = "top:0;left:0;padding:.5em;background:#0009"
   note.textContent = "Measuring. Please keep this page open."
@@ -23,25 +25,33 @@ export function createPace(canvas) {
   }
 
   async function finish() {
-    done = true
     const name = gl?.getExtension("WEBGL_debug_renderer_info")
-    const result = { rows, card, hidden, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
+    const result = { rows, card, hidden, pictured: !!shown, size: [canvas.width, canvas.height], screen: [screen.width, screen.height], ratio: devicePixelRatio,
       gpu: name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) }
     try {
       const reply = await fetch("result", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(result) })
       note.textContent = await reply.text()
+      if (!shown || !reply.ok) return
+      // The size of the picture, the length of the list, both.
+      const head = Uint32Array.of(canvas.width, canvas.height, shown.list.length)
+      note.textContent += " Now comparing the picture."
+      const seen = await fetch("picture", { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: new Blob([head, shown.list, shown.pixels]) })
+      note.textContent = note.textContent.replace("Now comparing the picture.", await seen.text())
     } catch { note.textContent = "Done, but the computer did not take the answer." }
   }
 
   return {
     /** The display asks for a picture. `now` is its time for that. `quads` belongs to the picture before. */
     picture(now, quads) {
-      if (done) return
+      if (done) {
+        if (shown === undefined) { shown = null; finish() } // the last picture was the same as the one before, so nothing was drawn
+        return
+      }
       if (query) { gl.endQuery(timer.TIME_ELAPSED_EXT); gl.deleteQuery(query); query = undefined } // nothing was shown
       if (timer) read()
       if (first < 0) first = now
       else if (last - first >= WARM) rows.push([now - last, ...names.map(name => spent[name]), quads].map(n => Math.round(n * 1000) / 1000))
-      if (now - first >= WARM + LONG) return void finish()
+      if (now - first >= WARM + LONG) { done = true; return }
       last = now
       for (const name of names) spent[name] = 0
       from = performance.now()
@@ -50,6 +60,11 @@ export function createPace(canvas) {
     },
     /** The page finished one step of its work. */
     mark(name) {
+      // A picture can only be read back before the browser takes it, so the last one is read as soon as it is drawn.
+      if (done && name === "show" && shown === undefined) {
+        shown = look() || null
+        return void finish()
+      }
       const now = performance.now()
       spent[name] += now - from
       from = now

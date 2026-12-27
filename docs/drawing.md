@@ -43,6 +43,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |
 | `backdrop` | The background picture over an area |
 | `dusk`, `light` | [Darkness and lights](#light-and-dark) |
+| `material` | An area that the game's [own shader](#a-shader-of-your-own) fills |
 | `look`, `stage` | Where the following calls count from |
 
 A camera has a place, a `zoom` and a `turn`. What it cannot see takes no room in the list. Colors are `0xRRGGBBAA`. Angles are in 65536ths of a circle, clockwise. `rend.sin`, `rend.cos`, `rend.bearing` and `rend.distance` use whole numbers and give the same result on every device, so rules may use them too.
@@ -54,6 +55,19 @@ Use `sprite` and `solid` for tiles and floors. Areas that share an edge in the w
 ## Light and dark
 
 `dusk` darkens everything drawn before it. A channel of `0x80` leaves a color alone, 0 is black and `0xff` doubles it. `light` brightens that dark around a point, wherever in the list it stands, and light and dark together never do more than double a color. What is drawn after `dusk` keeps its own colors, so words and buttons belong there. A second `dusk` takes the place of the first.
+
+## A shader of your own
+
+Water, a waving flag or a road to the horizon need their own formula for every pixel. Name a file in `presentation`, such as `"fragment": ["water.frag"]`, and define one function in it.
+
+```glsl
+vec4 material(int which, vec2 uv, uint data, vec2 effects) {
+    float wave = 0.5 + 0.5 * sin(uv.x * 40.0 + uTime * 2.0);
+    return vec4(vec3(0.1, 0.3, 0.5) * wave, 1.0);
+}
+```
+
+`c.material(0, area, data)` draws an area with it. `which` tells several materials of one game apart, `uv` runs from 0 to 1 over the area, and `data` and `effects` are what the call passed. Return a color multiplied by its alpha. `uTime` is the clock of the scene in seconds, so a paused or replayed tick looks the same. `uBack` is the background picture and `atlas(place, level)` reads the source of a sprite. The language is GLSL ES 3.00, and `./rend` translates it for Metal. Every quad runs through the same program, so keep a costly material short when the picture also has a crowd.
 
 ## The list
 
@@ -85,7 +99,7 @@ The other words belong to the engine. A host must ignore them. A list without an
 | | 8, 9, 10 | The flags add, fine and mirror. 11 to 15 are 0 |
 | | 16 to 31 | The turn, in 65536ths of a circle |
 
-Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring and 5 ellipse. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
+Kinds are 0 solid, 1 sprite, 2 backdrop, 3 glow, 4 ring and 5 ellipse, and 128 to 255 are the game's materials. Fine means something only for kinds 0 and 1, and mirror only for kind 1. The engine writes nothing else, so a host need not look. A tool that takes lists from elsewhere should refuse other kinds and bits.
 
 A game's `rend_draw` takes the memory for the list as one element, although it has `40 + 8 * quads` words. It must start at a multiple of 16 bytes.
 
@@ -116,6 +130,8 @@ Then hold the place inside the source, `0.5 * 2^ceil(L)` texels from each edge, 
 **Kind 3, glow.** `color` times `max(1 - (x / hw)² - (y / hh)², 0)³`.
 
 **Kinds 4 and 5, ring and ellipse.** With `u = (x / hw, y / hh)` and `r = |u|`, the depth inside is `d = (1 - r) r / |(x / hw², y / hh²)|`, or the smaller half size when `r` is under 0.001. The cover is the part of a pixel around that depth that lies in the band, `clamp(min(d + 0.5, b) - max(d - 0.5, 0), 0, 1)`. The band `b` of a ring is `effect / 1000` of the smaller half size, and that of an ellipse has no end. Multiply by `min(2 hw, 1) * min(2 hh, 1)`, because what is smaller than a pixel fills only that much of it.
+
+**Kinds 128 to 255, materials.** Whatever the game's shader returns for `uv = (x / (2 hw) + 0.5, y / (2 hh) + 0.5)`. The CPU reference cannot run it. [tools/shade](../tools/shade) can.
 
 **Blend.** With add, alpha becomes 0. Then the pixel becomes `result + pixel * (1 - alpha)` for red, green and blue, held at 1 and rounded to 8 bits after every quad. The picture starts black.
 

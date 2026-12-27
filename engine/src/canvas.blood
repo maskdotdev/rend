@@ -19,6 +19,7 @@ const BACKDROP: u32 = 2
 const GLOW: u32 = 3
 const RING: u32 = 4
 const ELLIPSE: u32 = 5
+const MATERIAL: u32 = 128 // and up to 127 more, one for each material of a game
 
 const ADD: u32 = 0x100 // adds its light to what is under it
 const FINE: u32 = 0x200 // smooth between texels, with soft edges on a shape
@@ -184,6 +185,19 @@ fn Canvas.piece(mut c: Canvas, to: Area, from: Rect, color: u32, flash: u32, out
     }
     let kind = if mirror { SPRITE | MIRROR } else { SPRITE }
     c.area(to, Quad { kind, from: from.x | from.y << 16, part: from.w | from.h << 16, color }, flash, outline)
+}
+
+/// An area that the game's own shader fills, which export.json names as `fragment`. `which` is a number up to 127 for
+/// `material` there, and `data` a word that it gets as it is. `effect` and `extra` are 0 to 1000.
+pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u32 = 0, extra: u32 = 0) {
+    if which >= MATERIAL {
+        c.refuse(MALFORMED)
+        return
+    }
+    // Only this kind of quad may have a word that looks transparent.
+    let at = c.count.to_u64()
+    c.area(to, Quad { kind: MATERIAL + which, color: 255 }, effect, extra)
+    if c.count.to_u64() > at { c.quads[at].color = data }
 }
 
 /// Draws a piece of the atlas around a point. This is the call for moving things. It can turn them, and the

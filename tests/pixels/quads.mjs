@@ -1,0 +1,226 @@
+// node tests/pixels/quads.mjs [chromium|firefox|webkit|chrome|edge ...]
+// Draws lists of rend.Canvas in browsers. First a few whose pixels follow from docs/drawing.md, then crowded ones that
+// have to match the CPU reference of platform/quads within the limits given there. Then it plants faults and expects
+// the comparison to find each. chrome and edge use this computer's graphics card, the others usually none.
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import { readFileSync } from "node:fs"
+import { createServer } from "node:http"
+import { join } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { installedBrowser, playwrightBrowser, Skip } from "../../tools/lib/browsers.mjs"
+import { difference } from "../../tools/pixels/pictures.mjs"
+import { quadPainter } from "../../tools/pixels/quads.mjs"
+
+const root = fileURLToPath(new URL("../../", import.meta.url)), read = file => readFileSync(join(root, file))
+export const SOLID = 0, SPRITE = 1, BACKDROP = 2, GLOW = 3, RING = 4, ELLIPSE = 5, ADD = 1, FINE = 2, MIRROR = 4
+
+/** One quad in stage pixels around its middle, as the 8 words that docs/drawing.md describes. */
+export function quad({ kind = SOLID, flags = 0, x, y, w, h, turn = 0, color = 0xffffffff, effect = 0, extra = 0, from = [0, 0], part = [0, 0] }) {
+  const [wide, high] = [w, h].map(side => Math.round(side * 128)), [left, top] = [x, y].map(at => Math.round(at * 256) & 0xffffff)
+  return [left | wide >>> 16 << 24, top | high >>> 16 << 24, wide & 0xffff | (high & 0xffff) << 16, from[0] | from[1] << 16, part[0] | part[1] << 16,
+    color, effect | extra << 10, kind | flags << 8 | turn << 16].map(word => word >>> 0)
+}
+export function list({ width, height, clock = 0, dusk = 0, lit = 0 }, quads, lights = []) {
+  const head = new Uint32Array(40)
+  head.set([5, clock])
+  head.set([quads.length, lights.length, lit, dusk, width, height], 32)
+  return Uint32Array.from([...head, ...quads.flat(), ...lights.flat()])
+}
+
+/** An atlas of 64 x 64: a plain white tile of 16 at (8, 8) with empty texels around it, colored noise of 24 at (32, 8) whose
+ *  outer texels are empty, and four texels of plain colors at (8, 40). */
+export function paint() {
+  const data = new Uint8Array(64 * 64 * 4), set = (x, y, ...rgba) => data.set(rgba, 4 * (64 * y + x))
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) set(8 + x, 8 + y, 255, 255, 255, 255)
+  let seed = 7
+  const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) >>> 24
+  for (let y = 1; y < 23; y++) for (let x = 1; x < 23; x++) set(32 + x, 8 + y, next(), next(), next(), next() > 60 ? 255 : next())
+  for (const [i, color] of [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 128]].entries()) set(8 + i % 2, 40 + (i >> 1), ...color)
+  const back = { width: 8, height: 4, data: new Uint8Array(8 * 4 * 4) }
+  for (let i = 0; i < 32; i++) back.data.set([next(), next(), next(), 255], 4 * i)
+  return { atlas: { width: 64, height: 64, data }, back }
+}
+const TILE = { from: [8, 8], part: [16, 16] }, NOISE = { from: [32, 8], part: [24, 24] }
+
+/** Every kind and flag at places, sizes and turns that a generator picks. */
+export function crowd(size, count, seed) {
+  const { width, height } = size
+  const next = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 2 ** 32
+  const some = (...list) => list[Math.floor(next() * list.length)], color = () => (next() * 2 ** 32 >>> 0) | (next() < 0.5 ? 255 : 0)
+  const quads = [quad({ kind: BACKDROP, x: width / 2, y: height / 2, w: width, h: height })]
+  while (quads.length < count) {
+    const kind = some(SOLID, SPRITE, SPRITE, SPRITE, GLOW, RING, ELLIPSE), big = next() < 0.1 ? 150 : 24
+    quads.push(quad({ kind, flags: (next() < 0.2 ? ADD : 0) | (kind < 2 && next() < 0.6 ? FINE : 0) | (kind === SPRITE && next() < 0.3 ? MIRROR : 0),
+      x: next() * (width + 20) - 10, y: next() * (height + 20) - 10, w: 0.2 + next() * big, h: 0.2 + next() * big, turn: next() < 0.6 ? next() * 65536 : 0,
+      color: color() >>> 0, effect: kind === RING || next() < 0.2 ? Math.floor(next() * 1001) : 0, extra: kind === SPRITE && next() < 0.15 ? Math.floor(next() * 1001) : 0,
+      ...(kind === SPRITE ? some(TILE, NOISE, NOISE) : {}) }))
+  }
+  const lights = Array.from({ length: 12 }, () => { const w = 20 + next() * 200; return quad({ kind: GLOW, flags: ADD, x: next() * width, y: next() * height, w, h: w, color: color() >>> 0 }) })
+  return list({ ...size, dusk: 0x4060a0ff, lit: count - 40 }, quads, lights)
+}
+
+const page = `<!doctype html><meta charset="utf-8"><canvas></canvas><script type="module">
+import { createQuads } from "./quads.mjs"
+const get = async path => { const reply = await fetch(path); if (!reply.ok) throw Error(await reply.text()); return reply }
+const say = (path, body) => fetch(path, { method: "POST", body })
+try {
+  const canvas = document.querySelector("canvas"), quads = createQuads(canvas), gl = quads?.gl
+  if (!gl) throw Error("this browser has no WebGL 2 here")
+  const { vertex, fragment, pictures, jobs } = await (await get("job")).json()
+  // The same way that a game's PNG takes, so the browser multiplies the colors by their alpha.
+  const [atlas, back] = await Promise.all(pictures.map(({ width, height, data }) => createImageBitmap(new ImageData(Uint8ClampedArray.from(data), width, height), { premultiplyAlpha: "premultiply" })))
+  quads.load({ vertex, fragment, atlas, back })
+  for (const [i, { w, h }] of jobs.entries()) {
+    const words = new Uint32Array(await (await get("list/" + i)).arrayBuffer())
+    ;[canvas.width, canvas.height] = [w, h]
+    quads.draw(words)
+    const found = new Uint8Array(4 * w * h), turned = new Uint8Array(4 * w * h)
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, found)
+    for (let y = 0; y < h; y++) turned.set(found.subarray(4 * w * y, 4 * w * (y + 1)), 4 * w * (h - 1 - y))
+    if (gl.getError()) throw Error("The graphics card reports an error")
+    await say("picture/" + i, turned)
+  }
+  const name = gl.getExtension("WEBGL_debug_renderer_info")
+  await say("done", name ? gl.getParameter(name.UNMASKED_RENDERER_WEBGL) : "")
+} catch (error) { await say("failed", error?.message + "\\n" + error?.stack) }
+</script>`
+
+/** Draws every job, { words, w, h }, in one visit of a browser and returns the RGBA of each and the name of the card. */
+export async function drawIn(browser, jobs, { pictures = paint(), vertex = "", fragment = "" } = {}) {
+  const shader = (part, own) => read(`engine/shaders/quads.${part}`).toString() + own
+  const drawn = [], answer = {}
+  answer.promise = new Promise((resolve, reject) => Object.assign(answer, { resolve, reject }))
+  answer.promise.catch(() => {}) // it may fail before anyone waits for it
+  const server = createServer(async (req, res) => {
+    const [, what, i] = req.url.split("/"), send = (type, body) => res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" }).end(body), parts = []
+    for await (const chunk of req) parts.push(chunk)
+    const body = Buffer.concat(parts)
+    if (!what) return send("text/html", page)
+    if (what === "quads.mjs") return send("text/javascript", read("platform/web/quads.mjs"))
+    if (what === "job") return send("application/json", JSON.stringify({ vertex: shader("vert", vertex), fragment: (fragment ? "#define REND_MATERIAL 1\n" : "") + shader("frag", fragment),
+      pictures: [pictures.atlas, pictures.back].map(({ width, height, data }) => ({ width, height, data: [...data] })), jobs: jobs.map(({ w, h }) => ({ w, h })) }))
+    if (what === "list") return send("application/octet-stream", Buffer.from(jobs[i].words.buffer))
+    if (what === "picture") drawn[i] = body
+    else if (what === "done") answer.resolve(body.toString())
+    else if (what === "failed") answer.reject(/has no WebGL 2/.test(body) ? new Skip("this browser has no WebGL 2 here") : Error(body.toString()))
+    else return res.writeHead(404).end()
+    send("text/plain", "")
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const open = ["chrome", "edge"].includes(browser) ? installedBrowser(browser, []) : await playwrightBrowser(browser)
+  const late = setTimeout(() => answer.reject(Error("no answer within 60 s")), 60e3)
+  let close
+  try {
+    close = await open(`http://127.0.0.1:${server.address().port}/`)
+    return { card: await answer.promise, drawn }
+  } finally {
+    clearTimeout(late)
+    await close?.()
+    server.close()
+    server.closeAllConnections()
+  }
+}
+
+const STAGE = { width: 64, height: 32 }, pixel = (data, w, x, y) => [...data.subarray(4 * (w * y + x), 4 * (w * y + x) + 3)]
+const near = (found, wanted, by, what) => assert.ok(found.every((value, i) => Math.abs(value - wanted[i]) <= by), `${what}: ${found} instead of ${wanted}`)
+
+/** Lists whose pixels follow from the document, each with its size on the screen and what has to be true. */
+const facts = {
+  "a hard edge right on the middle of a pixel takes that pixel in on the left and top alone": {
+    words: list(STAGE, [quad({ x: 6.5, y: 6.5, w: 4, h: 4 })]), // from 4.5 to 8.5
+    check(data, w) {
+      for (let at = 2; at < 11; at++) for (const [x, y] of [[at, 6], [6, at]]) near(pixel(data, w, x, y), Array(3).fill(at >= 4 && at < 8 ? 255 : 0), 0, `(${x}, ${y})`)
+    },
+  },
+  "the same holds at one and a half pixels a side, where every odd place is such an edge": {
+    size: [96, 48], words: list(STAGE, [quad({ x: 4, y: 4, w: 6, h: 6 })]), // 1.5 to 10.5
+    check(data, w) {
+      for (let at = 0; at < 14; at++) for (const [x, y] of [[at, 5], [5, at]]) near(pixel(data, w, x, y), Array(3).fill(at >= 1 && at < 10 ? 255 : 0), 0, `(${x}, ${y})`)
+    },
+  },
+  "half transparent tiles that share edges neither overlap nor leave a gap": {
+    size: [147, 73], words: list(STAGE, Array.from({ length: 24 }, (_, i) => quad({ x: 2.71875 * (i % 8) + 5.359375, y: 2.71875 * (i >> 3) + 5.359375, w: 2.71875, h: 2.71875, color: 0xffffff80 }))),
+    check(data, w) { for (let y = 10; y < 26; y++) for (let x = 10; x < 54; x++) near(pixel(data, w, x, y), [128, 128, 128], 1, `(${x}, ${y})`) },
+  },
+  "a tile keeps its brightness when it is drawn small": {
+    words: list(STAGE, [[2, 8], [3, 16 / 3], [4, 4], [6, 16 / 6]].map(([, side], i) => quad({ kind: SPRITE, flags: FINE, ...TILE, x: 8 + 14 * i, y: 16, w: side, h: side }))),
+    size: [64, 32],
+    check(data, w) { for (const [i, half] of [4, 2, 2, 1].entries()) for (let y = 16 - half; y < 16 + half; y++) for (let x = 8 + 14 * i - half; x < 8 + 14 * i + half; x++) near(pixel(data, w, x, y), [255, 255, 255], 1, `tile ${i} at (${x}, ${y})`) },
+  },
+  "pixel art stays sharp at whole sizes": {
+    words: list(STAGE, [quad({ kind: SPRITE, x: 10, y: 10, w: 8, h: 8, from: [8, 40], part: [2, 2] }), quad({ kind: SPRITE, flags: MIRROR, x: 30, y: 10, w: 8, h: 8, from: [8, 40], part: [2, 2] })]),
+    check(data, w) {
+      for (let y = 6; y < 14; y++) for (let x = 0; x < 8; x++) {
+        const texel = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 128, 128]]
+        near(pixel(data, w, 6 + x, y), texel[(x >> 2) + 2 * (y >= 10)], 1, `(${6 + x}, ${y})`)
+        near(pixel(data, w, 26 + x, y), texel[(x < 4) + 2 * (y >= 10)], 1, `mirrored (${26 + x}, ${y})`)
+      }
+    },
+  },
+  "a disc smaller than a pixel is as bright as the area it covers": {
+    words: list(STAGE, [0.5, 0.25, 0.125, 0.0625].map((r, i) => quad({ kind: ELLIPSE, x: 5.5 + 10 * i, y: 5.5, w: 2 * r, h: 2 * r }))),
+    check(data, w) {
+      const light = [0, 1, 2, 3].map(i => { let sum = 0; for (let y = 3; y < 9; y++) for (let x = 3; x < 9; x++) sum += pixel(data, w, 10 * i + x, y)[0] / 255; return sum })
+      for (const [i, r] of [0.5, 0.25, 0.125, 0.0625].entries()) assert.ok(Math.abs(light[i] - Math.PI * r * r) < 0.25 * Math.min(1, 4 * r * r) + 1 / 255, `radius ${r} gives ${light[i].toFixed(3)}, its area is ${(Math.PI * r * r).toFixed(3)}`)
+    },
+  },
+  "a soft edge covers its part of a pixel": {
+    words: list(STAGE, [quad({ flags: FINE, x: 10.25, y: 10, w: 5, h: 4 }), quad({ flags: FINE, x: 40, y: 16, w: 20, h: 0.5 })]), // 7.75 to 12.75, and a thin line
+    check(data, w) {
+      for (const [x, part] of [[6, 0], [7, 0.25], [8, 1], [12, 0.75], [13, 0]]) near(pixel(data, w, x, 10), Array(3).fill(255 * part), 1, `(${x}, 10)`)
+      for (const y of [15, 16]) near(pixel(data, w, 40, y), [64, 64, 64], 1, `the line at ${y}`)
+    },
+  },
+  "added light keeps what is under it and stops at white": {
+    words: list(STAGE, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0x406080ff }), quad({ x: 8, y: 8, w: 8, h: 8, flags: ADD, color: 0x40ff4080 })]),
+    check(data, w) { near(pixel(data, w, 8, 8), [0x40 + 0x20, 0x60 + 0x80, 0x80 + 0x20], 1, "added"); near(pixel(data, w, 20, 8), [0x40, 0x60, 0x80], 0, "beside") },
+  },
+  "a dusk of 0x80 changes nothing, 0 is black and 0xff doubles": {
+    words: list({ ...STAGE, dusk: 0x8000ffff, lit: 1 }, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0xc86440ff }), quad({ x: 8, y: 8, w: 4, h: 4, color: 0x123456ff })]),
+    check(data, w) { near(pixel(data, w, 30, 20), [200, 0, 128], 1, "in the dark"); near(pixel(data, w, 8, 8), [0x12, 0x34, 0x56], 0, "above it") },
+  },
+  "a light brightens the dark in its middle and ends at its rim": {
+    size: [256, 128], words: list({ ...STAGE, dusk: 0x202020ff, lit: 1 }, [quad({ x: 32, y: 16, w: 64, h: 32, color: 0x808080ff })], [quad({ kind: GLOW, flags: ADD, x: 32, y: 16, w: 24, h: 24, color: 0x800000ff })]),
+    check(data, w) { near(pixel(data, w, 128, 64), [32 + 64, 32, 32], 2, "the middle"); near(pixel(data, w, 128 + 50, 64), [32, 32, 32], 1, "outside") },
+  },
+  "a list without quads is black": { words: list(STAGE, []), check(data) { assert.ok(data.every((value, i) => value === (i % 4 === 3 ? 255 : 0))) } },
+}
+
+const sizes = [[320, 180], [777, 437], [1280, 720]], crowds = sizes.flatMap(([w, h], i) => [1, 2].map(seed => ({ w, h, words: crowd({ width: 320, height: 180 }, 900, 10 * i + seed) })))
+
+/** Each fault in one list of the crowds, which the comparison has to find. */
+const faults = {
+  "one quad of nine hundred is missing": words => { words.fill(0, 40 + 8 * 100, 40 + 8 * 100 + 1) ; for (let i = 0; i < 8; i++) words[40 + 8 * 870 + i] = 0; return words },
+  "one quad is a pixel to the right": words => { words[40 + 8 * 880] += 256; return words },
+  "the light is off": words => { words[33] = 0; return words },
+  "two quads change places": words => { for (let i = 0; i < 8; i++) [words[40 + 8 * 870 + i], words[40 + 8 * 899 + i]] = [words[40 + 8 * 899 + i], words[40 + 8 * 870 + i]]; return words },
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const browsers = process.argv.slice(2), painter = await quadPainter(paint())
+  const expected = process.env.NOCPU ? [] : crowds.map(({ words, w, h }) => Buffer.from(painter.draw(words, w, h)))
+  for (const [what, { words, size = [64, 32], check }] of Object.entries(facts)) {
+    try { check(painter.draw(words, ...size), size[0]) } catch (error) { console.log(`cpu       WRONG  ${what}. ${error.message}`); process.exitCode = 1 }
+  }
+  for (const browser of browsers.length ? browsers : ["chromium"]) {
+    const jobs = [...Object.values(facts).map(({ words, size: [w, h] = [64, 32] }) => ({ words, w, h })), ...crowds]
+    let found
+    try { found = await drawIn(browser, jobs) } catch (error) {
+      console.log(`${browser.padEnd(9)} ${error instanceof Skip ? "skipped" : "FAILED"}, ${error.message}`)
+      if (!(error instanceof Skip)) process.exitCode = 1
+      continue
+    }
+    let right = 0
+    for (const [i, [what, { size = [64, 32], check }]] of Object.entries(facts).entries()) {
+      try { check(found.drawn[i], size[0]); right++ } catch (error) { console.log(`${browser.padEnd(9)} WRONG  ${what}. ${error.message}`); process.exitCode = 1 }
+    }
+    console.log(`${browser.padEnd(9)} ${right} of ${Object.keys(facts).length} facts hold on ${found.card}`)
+    for (const [i, { w, h }] of expected.length ? crowds.entries() : []) {
+      const { mean, worst, off, same } = difference(expected[i], found.drawn[Object.keys(facts).length + i])
+      console.log(`${browser.padEnd(9)} ${same ? "same  " : "OTHER "} ${w} x ${h}, ${mean.toFixed(3)} of 255 on average, ${(off * 100).toFixed(3)}% off by more than 8, at most ${worst}`)
+      if (!same) process.exitCode = 1
+    }
+  }
+}

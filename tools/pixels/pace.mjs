@@ -9,9 +9,13 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { readGame } from "../export/project.mjs"
+import { fit } from "../../platform/web/quads.mjs"
 import { installedBrowser, playwrightBrowser, Skip } from "../lib/browsers.mjs"
 import { root, web } from "./build.mjs"
+import { quadCamera } from "./camera.mjs"
 import { number } from "./input.mjs"
+import { difference } from "./pictures.mjs"
+import { usedWords } from "./presentation.mjs"
 
 const usage = `Usage: ./rend pace GAME [--on BROWSER,...] [--seconds N] [--host ADDRESS] [--port N] [--json]
 
@@ -28,7 +32,7 @@ Let a device play GAME by itself at the full resolution of its screen and say ho
 A browser without a window has no display to keep up with, so its lateness says little and its milliseconds more.
 `
 const browsers = ["chromium", "firefox", "webkit", "chrome", "edge"]
-const LIMIT = 8 << 20
+const LIMIT = 8 << 20, PICTURE = 128 << 20
 
 /** What the rows of platform/web/pace.mjs say. Each holds the time since the picture before, the milliseconds of ticks,
  *  drawing and showing, and how many quads there were. */
@@ -53,8 +57,9 @@ export const explain = ({ on, size, gpu, hidden, agent, ...s }) => [
   ...(s.card ? [`  graphics card ${ms(s.card)}`] : []), `  ${gpu}`, ...(agent ? [`  ${agent}`] : []),
   ...(hidden ? ["  The page was in the background for a while, so do not trust this."] : [])].join("\n")
 
-/** Serves the page of one game and gives every answer to `take`, whose text the page shows. */
-export async function serve(project, take, { host = "127.0.0.1", port = 0, seconds = 20 } = {}) {
+/** Serves the page of one game and gives every answer to `take`, whose text the page shows. `see` gets the list and the
+ *  pixels of one picture in the same way. */
+export async function serve(project, take, see, { host = "127.0.0.1", port = 0, seconds = 20 } = {}) {
   const html = readFileSync(await web(project, { demo: true, pace: true }))
   const server = createServer(async (req, res) => {
     const send = (type, body, status = 200) => res.writeHead(status, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }).end(body)
@@ -62,18 +67,35 @@ export async function serve(project, take, { host = "127.0.0.1", port = 0, secon
     try {
       if (pathname === "/" && !searchParams.has("seed")) return res.writeHead(302, { Location: `/?seed=1&demo&seconds=${seconds}` }).end()
       if (pathname === "/") return send("text/html; charset=utf-8", html)
+      if (pathname === "/picture" && req.method === "POST") {
+        const parts = []
+        let size = 0
+        for await (const chunk of req) if (parts.push(chunk) && (size += chunk.length) > PICTURE) return send("text/plain", "Too large.", 413)
+        const bytes = new Uint8Array(Buffer.concat(parts)).buffer, [width, height, words] = new Uint32Array(bytes, 0, 3)
+        const list = new Uint32Array(bytes, 12, words)
+        if (!width || !height || 12 + 4 * words + 4 * width * height !== size || usedWords(list) !== words) throw Error("bad picture")
+        return send("text/plain", await see({ width, height, list, pixels: new Uint8Array(bytes, 12 + 4 * words) }))
+      }
       if (pathname !== "/result" || req.method !== "POST") return send("text/plain", "Not found.", 404)
       let body = ""
       for await (const chunk of req) if ((body += chunk).length > LIMIT) return send("text/plain", "Too large.", 413)
-      const { rows, card, size, gpu, hidden, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
+      const { rows, card, size, gpu, hidden, pictured, ...rest } = JSON.parse(body), plain = text => String(text).replace(/[^\x20-\x7e]/g, "").slice(0, 200)
       const numbers = list => Array.isArray(list) && list.every(Number.isFinite)
       if (!Array.isArray(rows) || !rows.length || !rows.every(row => numbers(row) && row.length === 5) || !numbers(card) || !numbers(size)) throw Error("bad answer")
-      send("text/plain", take({ rows, card, size, gpu: plain(gpu), hidden: !!hidden, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }))
+      send("text/plain", take({ rows, card, size, gpu: plain(gpu), hidden: !!hidden, pictured: !!pictured, screen: rest.screen, ratio: rest.ratio, agent: plain(req.headers["user-agent"]) }))
     } catch { if (!res.headersSent) send("text/plain", "Refused.", 400) }
   })
   server.listen(port, host)
   await once(server, "listening")
   return { url: `http://${host}:${server.address().port}/`, close() { server.close(); server.closeAllConnections() } }
+}
+
+/** Compares what a device showed with the same list drawn by the CPU at the same size. */
+export async function compare(project, { width, height, list, pixels }) {
+  const [left, top, w, h] = fit(width, height, list[36], list[37]), shown = new Uint8Array(4 * w * h)
+  for (let y = 0; y < h; y++) shown.set(pixels.subarray(4 * ((top + y) * width + left), 4 * ((top + y) * width + left + w)), 4 * y * w)
+  const expected = await (await quadCamera(project))(list, w, h)
+  return { ...difference(expected, shown), size: [w, h], expected, shown }
 }
 
 async function main(args) {
@@ -95,8 +117,18 @@ async function main(args) {
     writeFileSync(join(folder, `${new Date().toISOString().replace(/[:.]/g, "-")}-${randomBytes(2).toString("hex")}.json`), JSON.stringify({ ...result, rows, card }) + "\n")
     results.push(result)
     if (!o.json) console.log(explain(result))
-    answered?.resolve()
-    return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} of ${result.pictures} came late for 60 Hz. You can close this page.`
+    if (!found.pictured) answered?.resolve()
+    return `${result.rate.toFixed(1)} pictures a second at ${result.size.join(" x ")}. ${result.lateAt60} of ${result.pictures} came late for 60 Hz.`
+  }, async found => {
+    try {
+      const { mean, worst, off, same, size } = await compare(project, found)
+      Object.assign(results.at(-1), { picture: { mean, worst, off, same } })
+      if (!same) process.exitCode = 1
+      const said = `The picture of ${size.join(" x ")} is ${same ? "the same as the CPU's within the limits" : "NOT the same as the CPU's"}: ` +
+        `${mean.toFixed(3)} of 255 apart on average, ${(off * 100).toFixed(3)}% of the pixels by more than 8.`
+      if (!o.json) console.log("  " + said)
+      return said + " You can close this page."
+    } finally { answered?.resolve() }
   }, { host: o.host, port, seconds })
   // One after another, because two browsers at once would measure each other.
   for (const name of on.filter(name => name !== "page")) {

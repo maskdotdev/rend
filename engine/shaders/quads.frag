@@ -1,9 +1,10 @@
 // Draws rend.Canvas, fragment half. Each host prepends its own language header.
 //
-// Colors leave premultiplied, so one blend mode serves both covering and adding, where alpha is 0. Nothing here
-// depends on neighboring pixels or on time.
+// Colors leave premultiplied, so one blend mode serves both covering and adding, where alpha is 0. Only a game's own
+// material may depend on time or on neighboring pixels.
 uniform sampler2D uAtlas; // premultiplied, with smaller copies
 uniform sampler2D uBack;
+uniform float uTime; // the clock of the scene in seconds
 
 in vec4 vAt;
 flat in uvec4 vQuad;
@@ -50,7 +51,7 @@ vec4 sprite(vec4 tint, float flash, float outline) {
 // The part of a pixel that lies within `extent` of the middle, along one side.
 float covered(float at, float extent) { return clamp(min(at + 0.5, extent) - max(at - 0.5, -extent), 0.0, 1.0); }
 
-// The part of a pixel that lies in an ellipse, no deeper than `thick` of its smaller half.
+// The part of a pixel that lies in an ellipse, no deeper than `thick` times its smaller half.
 float curved(float thick) {
     vec2 unit = vAt.xy / vSize.xy;
     float radius = length(unit), slope = length(unit / vSize.xy), least = min(vSize.x, vSize.y);
@@ -61,11 +62,23 @@ float curved(float thick) {
     return cover * fill.x * fill.y;
 }
 
+#ifdef REND_MATERIAL
+// In the game's own file. `which` is the number and `data` the word from Canvas.material, and `uv` runs from 0 to 1
+// over the area. Returns a premultiplied color.
+vec4 material(int which, vec2 uv, uint data, vec2 effects);
+#endif
+
 void main() {
     uint rgba = vQuad.z, kind = vQuad.w >> 20u & 255u;
     vec4 color = vec4(uvec4(rgba >> 24u, rgba >> 16u, rgba >> 8u, rgba) & 255u) / 255.0;
     color.rgb *= color.a;
     float effect = float(vQuad.w & 1023u) / 1000.0, extra = float(vQuad.w >> 10u & 1023u) / 1000.0;
+#ifdef REND_MATERIAL
+    if (kind >= 128u) {
+        oColor = material(int(kind) - 128, vAt.xy / (2.0 * vSize.xy) + 0.5, rgba, vec2(effect, extra));
+        return;
+    }
+#endif
     if (kind == 1u) oColor = sprite(color, effect, extra);
     else if (kind == 0u) oColor = (vQuad.w & FINE) == 0u ? color : color * (covered(vAt.x, vSize.x) * covered(vAt.y, vSize.y));
     else if (kind == 2u) oColor = textureLod(uBack, vAt.xy / (2.0 * vSize.xy) + 0.5, 0.0) * color;
@@ -73,6 +86,6 @@ void main() {
         vec2 unit = vAt.xy / vSize.xy;
         float fall = max(1.0 - dot(unit, unit), 0.0);
         oColor = color * (fall * fall * fall);
-    } else oColor = color * curved(kind == 4u ? effect : 2.0);
+    } else oColor = color * curved(kind == 4u ? effect : 1e6);
     if ((vQuad.w & ADD) != 0u) oColor.a = 0.0;
 }

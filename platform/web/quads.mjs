@@ -1,7 +1,7 @@
 // Draws the list of rend.Canvas with WebGL 2, at the size of its canvas. docs/drawing.md describes the list and the
 // rules for every pixel. engine/shaders/quads.vert and quads.frag come with the game's artwork.
 
-const SCHEMA = 5, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37
+const SCHEMA = 5, CLOCK = 1, COUNT = 32, LIGHTS = 33, LIT = 34, DUSK = 35, WIDTH = 36, HEIGHT = 37
 const FIRST = 40, WORDS = 8, BYTES = WORDS * 4
 const FRAMES = 3 // the card may still read the list of an earlier picture, so every picture in a row has its own
 const LEVELS = 3 // smaller copies of the atlas
@@ -139,6 +139,7 @@ export function createQuads(canvas, { preserve = false } = {}) {
 
     gl.useProgram(program.program)
     gl.uniform2f(program.uStage, width, height)
+    if (program.uTime) gl.uniform1f(program.uTime, words[CLOCK] / 60)
     const dusk = words[DUSK], lit = dusk ? Math.min(words[LIT], count) : 0
     if (lit) shine(count, lights, dusk, w, h)
     gl.uniform2f(program.uScreen, w, h)

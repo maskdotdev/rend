@@ -25,7 +25,7 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
   if (!renderers.includes(renderer)) fail("needs a renderer (quads, pixels, sprites or stage)")
   if (!presentation || typeof presentation !== "object" || Array.isArray(presentation)) fail("needs presentation settings")
   const packets = renderer !== "pixels", stage = renderer === "stage", quads = renderer === "quads"
-  const allowed = quads ? ["atlas", "background", "quads"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
+  const allowed = quads ? ["atlas", "background", "fragment", "quads"] : stage ? ["atlas", "background", "vertex", "fragment", "material", "largeAtlas"] : packets ? ["atlas"] : []
   for (const name of Object.keys(presentation)) {
     if (!allowed.includes(name)) fail(`has an unsupported presentation setting '${name}'`)
   }
@@ -35,7 +35,7 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
   // A game without pictures draws with shapes alone.
   const usual = file => existsSync(join(folder, file)) ? file : undefined
   const { atlas = usual("assets/atlas.png"), background = usual("assets/lake.png"), vertex, largeAtlas = false } = presentation
-  const { fragment = background ? undefined : plain, material = background ? undefined : [0, 1, 1, 0] } = presentation
+  const { fragment = background || quads ? undefined : plain, material = background ? undefined : [0, 1, 1, 0] } = presentation
   if (typeof largeAtlas !== "boolean") fail("needs true or false for largeAtlas")
   if (material !== undefined && (!Array.isArray(material) || material.length !== 4 ||
       !material.every(value => typeof value === "number" && Number.isFinite(Math.fround(value))))) {
@@ -54,6 +54,6 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
       fail(`needs a project-relative ${name} file`)
     }
   }
-  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas, background, quads: most } }
+  if (quads) return { frameWords: listWords(most), frameSpan: 1, presentation: { atlas, background, fragment, quads: most } }
   return { frameWords: packetWords, presentation: { atlas, ...(stage && { background, vertex, fragment, material, largeAtlas }) } }
 }

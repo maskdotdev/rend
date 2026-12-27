@@ -16,7 +16,8 @@ export function packetFiles({ home, renderer, presentation: p }, prepared) {
   const stage = renderer !== "sprites", shader = "engine/shaders/" + renderer
   const files = {
     vertex: p.vertex ? source(home, p.vertex) : shader + ".vert",
-    fragment: p.fragment?.map(file => source(home, file)) ?? [shader + ".frag"],
+    // A game's own shader replaces the one for packets and adds a material to the one for quads.
+    fragment: [...(p.quads || !p.fragment ? [shader + ".frag"] : []), ...(p.fragment ?? []).map(file => source(home, file))],
     atlas: prepared ?? (p.atlas && source(home, p.atlas)),
     ...(stage && { lake: p.background && source(home, p.background), ...(!p.material && !p.quads && { material: join(home, "assets/material.json") }) }),
   }
@@ -66,7 +67,7 @@ export async function packPackets(project, prefix, prepared) {
   const sized = !sprites && !quads && !p.vertex && (project.width !== 960 || project.height !== 540)
   const vertex = lean(files.vertex)
   const parts = [sized ? Buffer.concat([Buffer.from("#define REND_SIZED_STAGE 1\n"), vertex]) : vertex,
-    joined(files.fragment), atlas, lake]
+    quads && p.fragment ? Buffer.concat([Buffer.from("#define REND_MATERIAL 1\n#line 4\n"), joined(files.fragment)]) : joined(files.fragment), atlas, lake]
   for (const code of parts.slice(0, 2)) {
     if (!code.length || code.length > 256 << 10 || code.includes(0)) throw Error("Invalid shader size or encoding")
     new TextDecoder("utf-8", { fatal: true }).decode(code)
