@@ -8,7 +8,7 @@ const SCRIPT = 3; // an input source that a typed world never waits for
 
 // Settings a player is built with. Changing one needs a new page or app.
 const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "controls",
-  "typed", "messages", "screen", "audio", "save", "art", "sounds", "music", "vibration", "buttons", "reader", "typing", "demo", "pad", "touch", "backdrop", "tape"];
+  "typed", "messages", "screen", "pictures", "audio", "save", "art", "sounds", "music", "vibration", "buttons", "reader", "typing", "demo", "pad", "touch", "backdrop", "tape"];
 
 export function changed(before, after) {
   const fields = BUILT.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
@@ -108,7 +108,7 @@ async function answer(tab, command, control, installed) {
     if (command.op !== "status" && command.revision !== installed) {
       throw Error("The latest revision has not loaded. Wait for a reload or undo the edit.");
     }
-    response = { ...control(command), revision: installed };
+    response = { ...await control(command), revision: installed };
     for (const key of ["tape", "image"]) if (response[key]) response[key] = base64(response[key]);
   } catch (error) {
     response = { error: String(error?.message ?? error) };
@@ -145,7 +145,7 @@ export async function connect({ read, install, presenter, control }) {
       // GPU trial must leave both halves of the previous revision intact.
       const staged = await presenter?.prepare(new Uint8Array(art));
       try {
-        install(adopt(ready, read()));
+        install(adopt(ready, read()), next.project.picturePaths);
         staged?.commit();
         installed = seen;
       } catch (error) {

@@ -51,7 +51,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ || @MUSIC@ ? ["KeyM"
 // Memory
 
 let context, game, presenter, overlay, ear, music, vibration, settings, witness, stopwatch;
-let reader, readerAt, deferred;
+let reader, readerAt, deferred, pictures;
 let form, formAt;
 const fingers = @FINGERS@ ? trackFingers(project) : null;
 const messages = @MESSAGES@ ? createMessages(project.messages, @ADAPTER@, fail) : null;
@@ -73,7 +73,8 @@ function look() {
   buffer = game.memory.buffer;
   if (@SCREEN@) stage.bind(buffer, historyAt);
   if (@FINGERS@) fingers.bind(buffer, historyAt);
-  if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32);
+  if (@PICTURES@) pictures.bind(buffer, historyAt);
+  if (@MESSAGES@) messages.bind(buffer, historyAt, HISTORY - 32 - (@PICTURES@ ? project.pictures.places : 0));
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
@@ -196,7 +197,7 @@ let padKeys = 0, padLock = PAD_BUTTONS; // locked buttons do nothing until relea
 function release(leaving = false) {
   contacts.clear();
   if (@READER@) deferred = null;
-  if (@OVERLAY@) { overlay.release(); padded = 0; }
+  if (@OVERLAY@) { overlay?.release(); padded = 0; }
   pressing = false;
   ask("rend_cancel", BLUR, leaving, paceAt, PACE);
   padLock = PAD_BUTTONS;
@@ -205,7 +206,7 @@ function release(leaving = false) {
 function interrupt() {
   if (@FINGERS@) fingers.interrupt();
   if (@VIBRATION@) vibration?.stop();
-  if (@MUSIC@) music.pause();
+  if (@MUSIC@) music?.pause();
   down.clear();
   release(!demo && !watch && flags & CANCEL);
   if (@TYPED@ && !@CONTINUOUS@ && !demo && !watch && !BLUR) rest();
@@ -216,7 +217,7 @@ function interrupt() {
 function rest() {
   if (@FINGERS@) fingers.interrupt();
   if (@VIBRATION@) vibration?.stop();
-  if (@MUSIC@) music.pause();
+  if (@MUSIC@) music?.pause();
   ask("rend_rest", outAt, OUTPUTS);
   accept();
   if (@MESSAGES@) reportRest();
@@ -383,6 +384,7 @@ function restart(profile, first, resizing = false) {
   const version = watch?.version ?? project.tape.version;
   const access = watch ? REPLAY : demo ? DEMO : persistent ? LIVE : SEEDED;
   call("rend_open", seed, profile, version, access, ...session);
+  if (@PICTURES@) pictures.follow();
   accept();
   if (@READER@) {
     reader.reset(readerAt, buffer);
@@ -430,14 +432,16 @@ function download() {
   setTimeout(() => URL.revokeObjectURL(link.href), 30000);
 }
 
-function step(delay, input) {
+function step(delay, input, restoring) {
   let keys = 0, x = 0, y = 0;
   if (@PREVIEW@ && input) {
     [keys, x, y] = input;
   } else if (watch) {
     if (@MESSAGES@) {
       let batch;
-      [keys, x, y, batch] = watch.at(played++);
+      [keys, x, y, batch] = watch.at(played);
+      if (@PICTURES@ && pictures.waiting(batch)) return false;
+      played++;
       messages.before(false, batch);
     } else [keys, x, y] = watch.at(played++);
   } else if (!demo) {
@@ -452,6 +456,7 @@ function step(delay, input) {
     if (@TYPING@ && !demo && !input && form.queue(messages)) {
       if (@PLAYTEST@) witness.private();
     }
+    if (@PICTURES@ && !restoring) pictures.queue(messages);
     if (@PLAYTEST@ && !exhausted && !capture.fits(messages.length)) witness.seal();
   }
   if (@PLAYTEST@) trying = [keys, x, y];
@@ -468,6 +473,7 @@ function step(delay, input) {
   if (flags & RECORD && !exhausted) {
     exhausted = !(@MESSAGES@ ? messages.append(capture, out[KEYS], x, y) : capture.append(out[KEYS], x, y));
   }
+  if (@PICTURES@ && flags & RECORD) pictures.follow();
   if (@SCREEN@ && flags & RECORD) stage.consumed(messages.length);
   if (@FINGERS@) {
     if (flags & RECORD) fingers.consumed(messages.length, watch || input);
@@ -561,6 +567,7 @@ const frame = guard((now) => {
     raf = requestAnimationFrame(frame);
     return;
   }
+  if (@PICTURES@) pictures.upload();
   if (@PREVIEW@ && paused || @PLAYTEST@ && held) {
     if (dirty) draw(256);
     if (@READER@) reader.show(now);
@@ -586,7 +593,10 @@ const frame = guard((now) => {
     px = py = 0;
     dirty = true;
   }
-  for (let i = 0; i < count; i++) step(i / 60);
+  for (let i = 0; i < count; i++) {
+    const ran = step(i / 60);
+    if (@PICTURES@ && ran === false) break;
+  }
 
   const alpha = ask("rend_blend", count, shownAlpha, flags & SMOOTH && interval < SMOOTH_BELOW, paceAt, PACE);
   if (dirty || alpha !== shownAlpha) draw(alpha);
@@ -611,7 +621,7 @@ let mixed; // the recording that a reload cut short
 
 // Only the local preview imports this callback. Playback and single steps enter
 // the same tick as an ordinary recording. Never read or write the player's save.
-function control({ op, input, count, tape, hash, first }) {
+async function control({ op, input, count, tape, hash, first }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
@@ -627,7 +637,11 @@ function control({ op, input, count, tape, hash, first }) {
       const source = tape && openTape(Uint8Array.from(atob(tape), c => c.charCodeAt(0)));
       if (source && (source.seed !== seed || source.version !== project.tape.version)) throw Error("Different starting world.");
       restart(source?.profile || 0, source ? source.first ?? null : first);
-      if (source) for (let i = 0; i < source.length; i++) step(0, source.at(i));
+      if (source) for (let i = 0; i < source.length; i++) {
+        const input = source.at(i);
+        if (@PICTURES@) while (pictures.waiting(input[3])) await new Promise(requestAnimationFrame);
+        step(0, input, true);
+      }
       if (op === "restore" && worldHash(run) !== hash) throw Error("Restore diverged.");
     } else if (op === "step") {
       if (flags & DISPOSABLE) throw Error("Leave practice before stepping a recording.");
@@ -664,7 +678,7 @@ function read() {
     previous: new Uint32Array(buffer, previousAt, WORDS) };
 }
 
-function install({ game: next, at, size }) {
+function install({ game: next, at, size }, paths) {
   const clock = next.blood_alloc((PACE + HEARD) * 4, 16) >>> 0;
   if (!clock) throw Error("could not allocate the clock");
   new Uint32Array(next.memory.buffer, clock, PACE).set(pace);
@@ -682,6 +696,7 @@ function install({ game: next, at, size }) {
     [at.run, at.history, at.previous, at.output, clock, at.wall, at.pixels, at.art, size.art];
   session = [runAt, SPAN, historyAt, HISTORY, previousAt, SPAN, outAt, OUTPUTS];
   look();
+  if (@PICTURES@) pictures.reload(paths);
   if (@READER@) {
     reader.reset(readerAt, buffer);
     guard(() => reader.read(game, runAt, out[ROUTE], false))();
@@ -850,6 +865,7 @@ async function start() {
     form = createForm(project, stage, canvas, listen, () => { down.clear(); release(); });
     formAt = allocate(form.size);
   }
+  if (@PICTURES@) pictures = createPictures(project, listen, () => { dirty = true; });
   if (@SCREEN@) Object.assign(stage, followScreen(project, app, canvas, listen, route));
   if (project.art) await unpackArt(data.subarray(codeLength, codeLength + imagesLength));
   else artAt = allocate(1);
@@ -857,7 +873,7 @@ async function start() {
   if (@PACKETS@) {
     const hooks = { display: project.display ?? title, lost: guard(@MESSAGES@ ? lostPicture : interrupt),
       restored: @MESSAGES@ ? guard(restoredPicture) : () => { dirty = true; }, fail };
-    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
+    presenter = @QUADS@ ? quadPresenter(canvas, { ...hooks, pictures, preserve: testing || @PREVIEW@ }) : packetPresenter(WIDTH, HEIGHT, @SPRITES@, @LARGE@, hooks);
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (@SCREEN@ || !testing) sharpen();
   }
