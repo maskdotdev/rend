@@ -11,7 +11,7 @@ import { tapeScript } from "./tape.mjs"
 import { client, extras } from "./host.mjs"
 import { embed } from "../lib/embed.mjs"
 import { natives } from "../lib/natives.mjs"
-import { tools as find } from "../lib/tools.mjs"
+import { compilerStamp, tools as find } from "../lib/tools.mjs"
 
 export const root = fileURLToPath(new URL("../../", import.meta.url))
 export const out = project => join(root, ".rend/pixels", project.name)
@@ -48,7 +48,8 @@ function toolchain(...commands) {
   return JSON.stringify([process.platform, process.arch, process.version, environment, ...commands.map(command => {
     if (!versions.has(command)) {
       const [name, ...args] = command.split(" ")
-      versions.set(command, execFileSync(name, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] }))
+      const answer = execFileSync(name, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", 2] })
+      versions.set(command, command === "./rend blood-path" ? compilerStamp(answer.trim()) : answer)
     }
     return versions.get(command)
   })])
@@ -100,7 +101,7 @@ async function blood(project, target, files, tools, developer = false, outside =
   const session = "tools/pixels/session.mjs", { compile, sources } = await load(session)
   const libraries = Object.entries(outside).filter(([name]) => name !== "PATH").map(([, value]) => value) // a path only finds tools
   const key = () => digest(["rend", "tools/build-wasm", "tools/pixels/session.blood.in", ...modules(session)],
-    JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood --version", ...tools()))
+    JSON.stringify([target, project, developer, ...libraries, ...sources(project).files]) + toolchain("./rend blood-path", ...tools()))
   return cached(project, target, key, async dir => {
     await compile(project, dir, target, developer)
     for (const file of files) {
@@ -126,7 +127,7 @@ export async function wasm(project, developer = false, portable = false) {
 export async function quadModule() {
   const files = ["rend", "tools/build-wasm", "tools/pixels/build.mjs", ...["engine", "platform/quads"].flatMap(home =>
     [`${home}/package.blood`, ...list(`${home}/src`, /(?<!_tests)\.blood$/)])]
-  const key = () => digest(files, toolchain("./rend blood --version", linker() + " --version"))
+  const key = () => digest(files, toolchain("./rend blood-path", linker() + " --version"))
   const dir = await cached({ name: "quads", title: "The quad renderer" }, "web", key, async dir =>
     run("./tools/build-wasm", ["quads.draw", join(dir, "quads.wasm")]))
   return join(dir, "quads.wasm")

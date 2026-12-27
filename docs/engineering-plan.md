@@ -259,10 +259,12 @@ These are small reviewable changes. Work that can start together shares a row nu
 | 3B | First signed remote content update | Two machines prove download, staged activation, rollback, partial transfer size and preservation of progress. Repeat on a second game. |
 | 4 | Release rehearsal | Test the actual release artifacts, update route and published budgets. Resolve each platform row with evidence or a dated waiver. Document unsupported combinations. |
 
-**Start with 1A.** Use a private output directory and pin the revision. The following are existing commands for initial evidence. Run performance trials separately from other workloads. The report and additional failure tests are work to implement.
+**Start with 1A.** [Record a baseline](baseline.md) from a clean checkout with no other builds running. Keep its private folder and compare a candidate with `--against`. Rerun the original checkout with `--verify` to check the source, recorded files and seed results. Run the following investigations separately from timing trials.
 
 ```sh
 git rev-parse HEAD
+node tools/baseline.mjs --jobs 8 --repeats 5
+node --test tests/baseline.mjs
 ./rend games --json
 ./rend test
 ./rend playtest riftfall --policy duelist --seed 1 --trials 1000 --jobs 8

@@ -28,6 +28,7 @@ if [ "${1:-}" = --full ]; then
     ./rend blood test --engine vm --tag tape --seeds 0:256 --format=compact
     ./rend blood test --skip-tag tape --release --guard --format=compact
     python3 tests/play.py --rend "$cli" --bench --soak
+    if [ -e .git ]; then node --test tests/baseline.mjs; fi
 else
     python3 tests/play.py --rend "$cli"
 fi

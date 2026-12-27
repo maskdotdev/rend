@@ -1,9 +1,17 @@
 // Asks the launcher which outside tools a build would use. It stops with one line when one is missing or too old.
 import { execFileSync } from "node:child_process"
+import { statSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
 const found = new Map()
+
+/** The launcher checked the pinned version. Also notice local rebuilds in place, without reading the
+ *  whole executable on every command. A baseline independently hashes the compiler and builds afresh. */
+export function compilerStamp(path) {
+  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true })
+  return [path, dev, ino, size, mtimeNs, ctimeNs].join("\0")
+}
 
 /** Paths or names for "native", "wasm", "wasm-ld" or "bun". Call it only when something must be built. */
 export function tools(kind, env = process.env) {
