@@ -55,9 +55,10 @@ pub struct Camera { x: i32, y: i32, unit: u32 = 1, zoom: u32 = 256, turn: u32 = 
 
 /// How `Canvas.put` shows a piece of the atlas. (x, y) is its middle, in units of the camera. With `scale` 256 a
 /// texel is as large as a pixel. `turn` is clockwise in 65536ths of a circle. `sharp` keeps the edges of pixel art.
+/// `wide` squashes or stretches it along its own upper side, in 256ths, before it turns.
 @derive(Copy, Eq)
 pub struct Put {
-    x: i32, y: i32, scale: u32 = 256, turn: u32 = 0, color: u32 = 0xffffffff, flash: u32 = 0,
+    x: i32, y: i32, scale: u32 = 256, turn: u32 = 0, wide: u32 = 256, color: u32 = 0xffffffff, flash: u32 = 0,
     mirror: bool = false, add: bool = false, sharp: bool = false
 }
 
@@ -238,13 +239,15 @@ pub fn Canvas.material(mut c: Canvas, which: u32, to: Area, data: u32, effect: u
 @overflow(wrap)
 pub fn Canvas.put(mut c: Canvas, from: Rect, at: Put) {
     if at.color & 255 == 0 { return }
-    if !in_atlas(from) || at.flash > MAX_EFFECT || at.scale > MOST_SCALE {
+    if !in_atlas(from) || at.flash > MAX_EFFECT || at.scale > MOST_SCALE || at.wide > MOST_SCALE {
         c.refuse(MALFORMED)
         return
     }
     // A texel is `scale` 256ths of a pixel at zoom 256.
     let grow = (at.scale.to_u64() * c.zoom.to_u64()).to_i64()
-    let w = (from.w.to_i64() * grow + 256) >> 9
+    let across = from.w.to_i64() * grow
+    if at.wide != 256 { across = (across >> 8) * at.wide.to_i64() }
+    let w = (across + 256) >> 9
     let h = (from.h.to_i64() * grow + 256) >> 9
     let flags = if at.sharp { SPRITE } else { SPRITE | FINE }
     if at.add { flags |= ADD }

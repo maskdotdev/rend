@@ -82,7 +82,7 @@ fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
 
 | Call | What it draws |
 | --- | --- |
-| `put` | A piece of the atlas around a point, with `scale`, `turn`, `color`, `flash`, `mirror` and `add`. `sharp` keeps the edges of pixel art. |
+| `put` | A piece of the atlas around a point, with `scale`, `turn`, `wide` to squash or stretch it, `color`, `flash`, `mirror` and `add`. `sharp` keeps the edges of pixel art. |
 | `sprite` | A piece of the atlas over an area |
 | `solid`, `ellipse`, `ring`, `glow` | A shape over an area |
 | `bar`, `line`, `disc` | A shape around a point or between two, with soft edges |

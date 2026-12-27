@@ -467,6 +467,14 @@ test "a window cuts down to its parent and the stage and closes in reverse order
     assert c.finish() && c.rest[BOXES] == 0 && c.drawn() == 1 && c.quads[0].effect == 0 && c.write(mut out) == 1
 }
 
+test "a piece can be squashed along its own upper side" {
+    let c = staged()
+    c.put(FOX, Put { x: 100, y: 90, turn: 16384 })
+    c.put(FOX, Put { x: 100, y: 90, turn: 16384, wide: 320 })
+    assert c.finish() && c.quads[0].size == 32 * 128 | (20 * 128) << 16 && c.quads[1].size == 40 * 128 | (20 * 128) << 16
+    assert c.quads[1] == Quad { size: c.quads[1].size, ..c.quads[0] }
+}
+
 test "a material reads a piece of the current page" {
     let c = staged()
     c.page(3)
