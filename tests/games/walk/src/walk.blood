@@ -1,0 +1,54 @@
+namespace walk
+
+@derive(Copy) @repr(C)
+pub struct World {
+    tick: u32 = 0, rooms: u32 = 0, arrivals: u32 = 0,
+    ready: [u32; 2] = [0; 2]
+}
+
+impl rend.play.Game for World {
+    fn reset(mut w: Self, seed: u32, profile: u32) { w = World {} }
+    fn keep(from: Self, mut to: Self) { to = from }
+
+    fn picture(w: Self, place: u32) -> u32 {
+        if w.rooms == 0 { return 0 }
+        (w.rooms - 1 + place) % 6 + 1
+    }
+
+    fn loaded(mut w: Self, place: u32, file: u32) {
+        if w.tick >= 480 { return }
+        w.ready[place.to_u64()] = file
+        w.arrivals += 1
+    }
+
+    fn step(mut w: Self, input: rend.play.Input) {
+        if w.tick >= 480 { return }
+        w.tick += 1
+        if input.keys & 2 != 0 {
+            w.rooms = 0
+            w.ready = [0; 2]
+        } else if input.keys & 1 != 0 {
+            w.rooms += 1
+            w.ready = [0; 2]
+        }
+    }
+
+    fn draw(w: Self, before: Self, blend: u32, mut c: rend.Canvas) {
+        for i in 0..2 {
+            let area = rend.area(i.to_i32() * 64, 0, 64, 64)
+            if w.ready[i] == 0 { c.solid(area, 0x102030ff); continue }
+            c.page(i.to_u32() + 1)
+            c.sprite(area, rend.Rect { x: 0, y: 0, w: 8, h: 8 }, 0xffffffff)
+        }
+    }
+
+    fn agent(w: Self, policy: u32, mut notes: [u32]) -> u32 {
+        if w.tick % 80 == 0 { 1 } else { 0 }
+    }
+    fn outcome(w: Self) -> u32 { if w.tick == 480 { 1 } else { 0 } }
+    fn observe(w: Self, mut fields: [u32]) -> u32 {
+        fields[0] = w.rooms
+        fields[1] = w.arrivals
+        2
+    }
+}
