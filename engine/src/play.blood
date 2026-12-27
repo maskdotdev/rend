@@ -21,7 +21,8 @@ pub const FRAME: u64 = 12328
 const HEADER: u64 = 40
 const SCHEMA: u32 = 4
 
-// Private to the session. A typed game has no practice, so the word for its jumps is free.
+// Private to the session. Practice in a typed game is a machine of its own (tools/pixels/practice.mjs) and never a
+// jump inside this one, so the word for jumps is free.
 const PICTURES: u32 = 0
 const SCREEN: u32 = 0 // the project's message kind, zero for a fixed stage
 const WHEEL: u32 = 0 // the project's message kind, zero without a wheel

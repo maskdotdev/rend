@@ -240,6 +240,33 @@ The fork is certain, since anyone can repeat it. That nothing later wins is only
 
 A picture says more than fields. `./rend replay moth lost.moth --sheet lost.png` shows a whole run at once and `--when 'passed changed'` picks the moments. [Neither needs a browser](games.md#see-it-without-a-window).
 
+## Practice a moment
+
+Write what you would have done instead and try it from any input of a recording. `dodge.json` holds steps like those of `playtest --inputs`, such as `[{"keys": "ArrowLeft", "ticks": 20}, {"keys": "none", "ticks": 5}]`.
+
+```sh
+./rend replay moth lost.moth --at 200 --practice dodge.json --practice wait.json
+./rend replay moth lost.moth --at 200 --practice dodge.json --policy dodger --save better.moth
+```
+
+The recording is verified to its end first. Every script then starts from the same world, just before input 200, and stops when the run is won or lost. With `--policy` a bot plays on after each script. The report has the outcome, metrics and hash of every try. `--save` keeps a single try as an ordinary recording. `fork` is shorter when one changed input is enough.
+
+A tool can do the same step by step with [`practice`](../tools/pixels/practice.mjs).
+
+```js
+const game = await practice(project, bytes, { at: 200 })
+game.tick(1)                  // keys, x, y and messages, returns "running", "win" or "loss"
+game.tick(game.agent(0))      // the first policy, with notes that belong to this try
+game.look()                   // inputs, outcome, metrics and hash
+const better = game.encode()  // this try as a recording
+game.retry()                  // back to input 200, without notes
+game.cancel()                 // drops everything
+```
+
+Practice runs on a machine of its own that exists only between `practice` and `cancel`. It takes the bytes of a recording and never a running world, so it cannot reach a live run, its bot's notes, its waiting input or a save. Without practice nothing is copied and no tick costs more. A recording holds no notes, so a bot starts without them, as in a fork. Messages that were recorded with the first input arrive again. Later ones do not, except pictures, which arrive one tick after the request.
+
+Pages and the Mac player do not offer this yet, so `--rematch` still refuses a typed game.
+
 ## Play in a browser
 
 By default a run waits. The first press starts it and also reaches the game. **Escape**, a lost focus or a lost picture pauses, and any new press goes on. After the end, a press starts another run once half a second has passed. The waiting is not recorded, so **V** saves a tape that the terminal replays to the same world. **M** mutes a game with `sounds` or `music` and **F** toggles full screen, unless the game binds them. The Mac and SDL players wait in the same way but show no words, so a still picture there needs a press.

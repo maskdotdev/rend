@@ -21,6 +21,7 @@ import { quadCamera } from "../../tools/pixels/camera.mjs"
 import { opened, packAtlas } from "../../tools/pixels/packet-art.mjs"
 import { atlasPages } from "../../platform/web/quads.mjs"
 import { block, forget, moth, tidy, tiles } from "./moth.mjs"
+import { arrivals, practice, tries } from "./practice.mjs"
 import { layouts, locate, NOTES } from "../../tools/pixels/world.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), exec = promisify(execFile)
@@ -518,7 +519,7 @@ const checks = {
   notes: async () => { await notes(moth(), 0); await notes(readGame("foxfire"), 0); await notes(readGame("driftline"), 4) },
   driftline: async () => { for (const policy of readGame("driftline").policies) await agrees(readGame("driftline"), policy, 12) },
   foxfire: async () => { for (const [policy, count] of [["idle", 12], ["survivor", 12], ["pilot", 6]]) await agrees(readGame("foxfire"), policy, count) },
-  moments,
+  moments, practice, tries, arrivals,
 }
 const [chosen] = process.argv.slice(2)
 if (chosen) {

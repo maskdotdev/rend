@@ -22,6 +22,7 @@ import { describe as describeRuns, describeAll, overview, readRuns } from "./run
 import { capture, layout, MOST, spread, story } from "./sheet.mjs"
 import { explain as describeTune, readPlan, tune } from "./tune.mjs"
 import { tapeBytes } from "./tape.mjs"
+import { attempt, practice } from "./practice.mjs"
 import { playTrials } from "./worker.mjs"
 
 const usage = `Usage
@@ -34,6 +35,7 @@ const usage = `Usage
   ./rend playtest GAME --policy NAME --trials N --watch [--json]
   ./rend replay GAME FILE [--at N] [--frame FILE.png] [--target headless|macos|web|both] [--rematch]
   ./rend replay GAME FILE --sheet FILE.png [--at N,N,... | --count N | --when 'CONDITION' [--count N]]
+  ./rend replay GAME FILE --at N --practice SCRIPT.json [--practice OTHER.json] [--policy NAME] [--save FILE]
   ./rend replay GAME FILE --target macos|web|both --evidence DIR [--browser NAME]
   ./rend inspect GAME FILE [--at N] [--fields NAMES] [--json]
   ./rend inspect GAME FILE --when 'CONDITION' | --track FIELD,FIELD [--json]
@@ -57,6 +59,9 @@ the game's named metrics and a world hash. Inspect prints text unless you add --
   --seed N        start from this seed. Run then leaves the player's save alone
   --demo          watch the game play itself, in games that offer a demo
   --rematch       open a recorded loss at its end, in games that offer practice
+  --practice FILE try the steps of a script, as for --inputs, from the world just before input N of a typed game.
+                  Repeat it to compare several tries from that moment. With --policy an agent plays on after
+                  each script. Tries touch neither the recording nor a save. --save keeps a single one
   --policy NAME   an agent listed by the game, optional when there is only one
   --screen WxH    choose a stage in game pixels for playtest or check, e.g. 390x844
   --inputs FILE   JSON array of steps, e.g. [{"keys":"Space","ticks":2},{"keys":"none"}]
@@ -119,14 +124,14 @@ Every recording is verified from its first input before it is shown or forked.`
 const allowed = {
   run: ["seed", "demo", "target", "patch"],
   playtest: ["screen", "inputs", "policy", "seed", "ticks", "trials", "jobs", "save", "against", "watch", "json", "patch"],
-  replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "patch"],
+  replay: ["at", "frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser", "rules", "practice", "policy", "save", "patch"],
   inspect: ["at", "fields", "when", "track", "against", "why", "rules", "policy", "seconds", "json", "patch"],
   fork: ["recorded", "at", "keys", "point", "policy", "ticks", "save", "patch"],
   check: ["screen", "seed", "full", "json", "patch"],
   tune: ["goal", "knob", "plan", "seed", "seconds", "json"],
   runs: ["last", "json"],
 }
-const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "watch", "json", "why", "full"], lists = ["goal", "knob"]
+const players = ["macos", "web", "both"], switches = ["demo", "rematch", "recorded", "watch", "json", "why", "full"], lists = ["goal", "knob", "practice"]
 const maxFile = 2 << 20 // more than an hour that changes input on every tick
 
 function chooseTarget(choice, names) {
@@ -196,11 +201,11 @@ async function watchTrials(project, settings, { json, screen }) {
   }
 }
 
-function script(project, file) {
+function script(project, file, option = "--inputs") {
   const item = statSync(file)
-  if (!item.isFile() || item.size > maxFile) throw Error("--inputs needs a JSON file of at most 2 MiB")
+  if (!item.isFile() || item.size > maxFile) throw Error(option + " needs a JSON file of at most 2 MiB")
   const steps = JSON.parse(readFileSync(file, "utf8"))
-  if (!Array.isArray(steps) || !steps.length) throw Error("--inputs needs a nonempty array of input steps")
+  if (!Array.isArray(steps) || !steps.length) throw Error(option + " needs a nonempty array of input steps")
   let total = 0, xy = [0, 0]
   const fingers = fingerSteps(project)
   return steps.flatMap((step, index) => {
@@ -260,6 +265,8 @@ async function runPlaytest(project, o) {
 }
 
 async function runReplay(project, file, o) {
+  if (o.practice) return runPractice(project, file, o)
+  for (const name of ["policy", "save"]) if (o[name] !== undefined) throw Error(`replay has no --${name} option without --practice`)
   if (o.sheet !== undefined) return runSheet(project, file, o)
   for (const name of ["count", "when"]) if (o[name] !== undefined) throw Error(`--${name} chooses moments for --sheet`)
   const { rematch } = o
@@ -271,7 +278,8 @@ async function runReplay(project, file, o) {
     if (o.evidence === undefined || target === "macos") throw Error("--browser goes with --evidence and --target web or both")
     if (!["chromium", "webkit"].includes(o.browser)) throw Error("--browser must be chromium or webkit")
   }
-  if (rematch && (project.typed || !project.history)) throw Error(`${project.title} offers no practice`)
+  if (rematch && project.typed) throw Error(`${project.title} offers no practice in a player yet. Use --at N --practice SCRIPT.json`)
+  if (rematch && !project.history) throw Error(`${project.title} offers no practice`)
   if (o.rules !== undefined && target !== "headless") throw Error("Only this command knows earlier rules. Leave out --target, --rematch or --rules")
   const world = await machine(project, o.frame !== undefined, !!rematch, o.rules && earlier(project, o.rules)), { bytes, tape } = open(world, file)
   const at = o.at === undefined ? undefined : number(o.at, "at", 0, tape.length - 1)
@@ -295,6 +303,21 @@ async function runReplay(project, file, o) {
   }
   return target === "headless" ? result
     : { ...result, opened: await launch(project, target, { replay: { file, bytes, rematch } }) }
+}
+
+async function runPractice(project, file, o) {
+  for (const name of ["frame", "sheet", "count", "when", "target", "rematch", "evidence", "browser"]) {
+    if (o[name] !== undefined) throw Error(`--practice plays without a window or a picture. Leave out --${name}`)
+  }
+  if (o.at === undefined) throw Error("Choose the input to practice from with --at N")
+  if (o.save && o.practice.length > 1) throw Error("--save keeps one try. Name a single --practice script")
+  const at = number(o.at, "at", 0, maxTicks - 1), policy = o.policy === undefined ? undefined : choosePolicy(project, o.policy)
+  const scripts = o.practice.map(path => ({ script: path, steps: script(project, path, "--practice") }))
+  const branch = await practice(project, read(file, project), { at, dir: o.rules && earlier(project, o.rules) })
+  const tries = scripts.map(({ script, steps }) => ({ script, ...attempt(branch, steps, policy) }))
+  const saved = o.save && save(o.save, branch.encode())
+  branch.cancel()
+  return { game: project.name, policy: project.policies[policy], ...branch.parent, verified: true, tries, saved }
 }
 
 async function runSheet(project, file, o) {
@@ -387,6 +410,7 @@ async function main() {
   // Paths belong to the caller. Projects and builds belong to the checkout.
   const [file] = files.map(path => resolve(path))
   if (o.inputs !== undefined) o.inputs = resolve(o.inputs)
+  if (o.practice) o.practice = o.practice.map(path => resolve(path))
   for (const name of ["save", "frame", "sheet"]) {
     if (o[name] === undefined) continue
     if (!o[name]) throw Error(`--${name} needs a file name`)
