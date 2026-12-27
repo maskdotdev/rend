@@ -40,7 +40,7 @@ function player() {
 export function createWitness({ length, encode, practicing, hold }) {
   const { game, rules, visit, pass } = JSON.parse(document.getElementById("playtest").textContent);
   const who = player(), touch = matchMedia("(any-pointer: coarse)").matches, now = () => Math.round(performance.now());
-  let run = 0, began = 0, last = 0, over = false, marks = [], error, full, sent = "", copies = 0;
+  let keeping = true, run = 0, began = 0, last = 0, over = false, marks = [], error, full, sent = "", copies = 0;
   const waiting = new Map(); // the newest copy of each run that has not arrived
 
   function post(run) {
@@ -54,6 +54,7 @@ export function createWitness({ length, encode, practicing, hold }) {
 
   // Some games record from the start, so a run counts from its first key.
   function send(left = false) {
+    if (!keeping) return;
     const state = [run, length(), marks.length, left, !!error].join();
     if (!began || state === sent) return;
     sent = state;
@@ -116,6 +117,7 @@ export function createWitness({ length, encode, practicing, hold }) {
   return {
     /** A new recording starts. */
     begin() {
+      keeping = true;
       run++;
       began = last = 0;
       over = false;
@@ -123,8 +125,15 @@ export function createWitness({ length, encode, practicing, hold }) {
       error = full = undefined;
       mark.hidden = true;
     },
+    /** End this copy before even attempting a tick that contains text. */
+    private() {
+      send(true);
+      keeping = false;
+      mark.hidden = true;
+    },
     /** An input with these keys was recorded. `ended` says that it ended the run. */
     played(keys, ended) {
+      if (!keeping) return;
       last = now();
       if (keys && !began) {
         began = last;
@@ -137,7 +146,7 @@ export function createWitness({ length, encode, practicing, hold }) {
     },
     /** Save the last matching world before a batch too large for the recording. */
     seal() {
-      full ??= base64(encode());
+      if (keeping) full ??= base64(encode());
     },
     /** The game had to stop. Every later copy says so too. */
     stopped(cause) {

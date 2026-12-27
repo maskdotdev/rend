@@ -123,6 +123,7 @@ function identity(code) {
 }
 
 export async function portable(project, platform, version, temp, run, native) {
+  if (project.typing) throw Error("The SDL player has no text fields yet. Use --target web.")
   const bundle = join(dirname(temp), "session"), game = join(bundle, "game")
   mkdirSync(game, { recursive: true })
   const source = project, built = await wasm(source, false, true), code = readFileSync(built)

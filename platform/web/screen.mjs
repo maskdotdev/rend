@@ -4,7 +4,7 @@ import { fit } from "./quads.mjs"
 export function followScreen(project, app, canvas, listen, route) {
   const { min, max, pixel, kind, words } = project.screen
   const view = window.visualViewport
-  const safe = document.getElementById("safe"), root = document.getElementById("reader")
+  const safe = document.getElementById("safe"), layers = app.querySelectorAll(".stage")
   const pressed = new Set(), size = new Uint32Array(2 + words), next = new Uint32Array(2 + words)
   const start = 34 + project.messages.words
   let history, pending, timer, settled, ready = false, across, down, place
@@ -74,8 +74,7 @@ export function followScreen(project, app, canvas, listen, route) {
     },
     queue(messages) {
       if (!pending) return
-      history.set(size, start + messages.length)
-      history[32] = messages.length += size.length
+      messages.add(size, size.length)
     },
     consumed(length) {
       // On playback only the batch knows which size to resume from. Skip the adapter's words.
@@ -96,9 +95,10 @@ export function followScreen(project, app, canvas, listen, route) {
       across = canvas.width
       down = canvas.height
       place = fit(across, down, this.width, this.height)
-      if (root) {
+      if (layers.length) {
         const [x, y, w, h] = place
-        root.style.cssText = `left:${100 * x / across}%;top:${100 * y / down}%;width:${100 * w / across}%;height:${100 * h / down}%`
+        const css = `left:${100 * x / across}%;top:${100 * y / down}%;width:${100 * w / across}%;height:${100 * h / down}%`
+        for (const layer of layers) layer.style.cssText = css
       }
     },
     route(action, x, y = 0) { return route(action, x | this.width << 16, y | this.height << 16) },

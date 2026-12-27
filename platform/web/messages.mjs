@@ -57,6 +57,10 @@ export function createMessages({ words, queue }, connect, fail) {
       this.length = history[0] = length;
       for (let i = 0; i < length; i++) input[i] = data[i];
     },
+    add(data, length) {
+      for (let i = 0; i < length; i++) input[this.length + i] = data[i];
+      history[0] = this.length += length;
+    },
     append(tape, keys, x, y) {
       return tape.append(keys, x, y, input, this.length);
     },
