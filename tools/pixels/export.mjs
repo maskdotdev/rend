@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util"
 import { gzipSync, inflateSync } from "node:zlib"
 import { unpack } from "../../platform/web/unpack.mjs"
 import { artwork, native, wasm, web } from "./build.mjs"
-import { usedWords } from "./presentation.mjs"
+import { usedWords } from "./machine.mjs"
 import { packageKey } from "../export/verify.mjs"
 import { inspectPortable, portable, portableArt } from "../export/portable.mjs"
 

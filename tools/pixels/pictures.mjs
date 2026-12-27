@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { inflateSync } from "node:zlib"
 import { artwork, root } from "./build.mjs"
-import { usedWords } from "./presentation.mjs"
+import { usedWords } from "./machine.mjs"
 
 export function commands(frame) {
   const head = Uint32Array.from({ length: 40 }, (_, i) => frame.readUInt32LE(4 * i)), end = 4 * usedWords(head)
