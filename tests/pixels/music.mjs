@@ -11,7 +11,7 @@ import { scripted } from "../../tools/pixels/agent.mjs"
 import { root, wasm, web } from "../../tools/pixels/build.mjs"
 import { inspect, make } from "../../tools/pixels/export.mjs"
 import { machine } from "../../tools/pixels/machine.mjs"
-import { cut } from "../../tools/pixels/music.mjs"
+import { cut, pulse } from "../../tools/pixels/music.mjs"
 import { share } from "../../tools/pixels/share.mjs"
 import { moth, tidy } from "./moth.mjs"
 
@@ -129,9 +129,10 @@ const moduleURL = name => "data:text/javascript;base64," + readFileSync("platfor
 async function joins(browser, files) {
   const page = await browser.newPage()
   for (const { sweep, parts } of files) {
-    const result = await page.evaluate(async ({ url, sweep, parts, rate }) => {
-      const { schedule } = await import(url)
+    const result = await page.evaluate(async ({ url, sweep, parts, rate, pulse }) => {
+      const { musicOffset, schedule } = await import(url)
       const frames = 4 * rate, context = new OfflineAudioContext(2, frames * 2, rate)
+      const offset = await musicOffset(context, Uint8Array.from(atob(pulse), c => c.charCodeAt(0)).buffer)
       const delays = []
       let bytes = 0
       for (const [index, data] of parts.entries()) {
@@ -149,15 +150,17 @@ async function joins(browser, files) {
           if (error < best) { best = error; delay = shift }
         }
         delays.push(sweep ? delay : delay % 200)
-        schedule(context, context.destination, { buffer, frames }, 4 * index, !index)
+        schedule(context, context.destination, { buffer, frames }, 4 * index, !index, offset)
       }
       const out = (await context.startRendering()).getChannelData(0)
       let jump = 0
       for (let i = frames - 2; i <= frames + 242; i++) jump = Math.max(jump, Math.abs(out[i] - out[i - 1]))
-      return { delays, bytes, jump }
-    }, { url: moduleURL("music"), sweep, parts, rate })
+      return { delays, skipped: Math.round((offset - 0.1) * rate), bytes, jump, first: out[0], join: out[frames] }
+    }, { url: moduleURL("music"), sweep, parts, rate, pulse: pulse() })
     console.log(browser.browserType().name(), sweep ? "sweep" : "tone", result)
-    assert.deepEqual(result.delays, sweep ? [1105, 1105] : [105, 105])
+    const delay = sweep ? result.skipped : result.skipped % 200
+    assert.deepEqual(result.delays, [delay, delay])
+    assert.ok(result.first > 0.23 && result.join > 0.23, "the music must start and join on the source's peak")
     assert.ok(result.jump > 0.006 && result.jump < 0.01)
   }
   await page.close()
@@ -232,7 +235,7 @@ async function exercise(browser, file) {
   assert.ok(a.strength(240) > 0.23 && a.gap < 3 && a.jump < 0.01)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("HeapProfiler.collectGarbage")
-  assert.ok(await page.evaluate(() => !decoded[0].deref()), "the loop held on to the introduction")
+  assert.ok(await page.evaluate(() => !decoded[1].deref()), "the loop held on to the introduction after the timing pulse")
   // Prove both detectors catch a bad join.
   const broken = samples.slice()
   broken.fill(0, 1000, 1100)

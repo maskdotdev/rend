@@ -256,7 +256,7 @@ document.body.append(child)
 
 // A served page gets paths. An offline page has one non-executable element per piece, read only when needed.
 async function musicFor(project, served) {
-  const recipe = "tools/pixels/music.mjs", { cut } = await load(recipe)
+  const recipe = "tools/pixels/music.mjs", { cut, pulse } = await load(recipe)
   const tracks = [], inline = []
   for (const track of project.music.tracks) {
     const { file, volume, loopStart, loopEnd } = track
@@ -273,7 +273,7 @@ async function musicFor(project, served) {
       return [id, frames]
     }) })
   }
-  return { settings: { fade: project.music.fade, tracks }, html: inline.join("") }
+  return { settings: { fade: project.music.fade, tracks, pulse: pulse() }, html: inline.join("") }
 }
 
 export async function web(project, { demo = false, tape = null, rematch = false, preview = false, playtest = false, pace = false } = {}) {

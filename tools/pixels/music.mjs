@@ -8,12 +8,21 @@ const margin = rate / 10
 
 function convert(args, input) {
   try {
-    execFileSync("ffmpeg", ["-v", "error", "-xerror", "-nostdin", "-threads", "1", ...args],
-      { input, stdio: ["pipe", "ignore", "pipe"] })
+    return execFileSync("ffmpeg", ["-v", "error", "-xerror", "-nostdin", "-threads", "1", ...args], { input })
   } catch (error) {
     if (error.code === "ENOENT") throw Error("Install ffmpeg to build a web page with music.")
     throw Error(`Could not prepare the music. Check the track and ffmpeg with libmp3lame. ${error.stderr}`)
   }
+}
+
+function encode(bytes, path) {
+  return convert(["-f", "s16le", "-ar", String(rate), "-ac", "2", "-i", "-", "-c:a", "libmp3lame", "-b:a", "160k",
+    "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", path], bytes)
+}
+
+// One sample at the very start. The player decodes it once to find where its decoder puts that sample.
+export function pulse() {
+  return encode(Buffer.from([255, 127, 255, 127]), "-").toString("base64")
 }
 
 export function cut({ file, loopStart, loopEnd }, dir) {
@@ -38,9 +47,7 @@ export function cut({ file, loopStart, loopEnd }, dir) {
       if (!at && repeating) body.copy(bytes, 0, body.length - margin * stride)
       samples.copy(bytes, at ? 0 : margin * stride, Math.max(0, at - margin) * stride, (next + margin) * stride)
       if (next === frames) body.copy(bytes, bytes.length - margin * stride, 0, margin * stride)
-      // No Xing header. All decoders get the same leading samples, including the encoder delay.
-      convert(["-f", "s16le", "-ar", String(rate), "-ac", "2", "-i", "-", "-c:a", "libmp3lame", "-b:a", "160k",
-        "-write_xing", "0", "-id3v2_version", "0", join(dir, lengths.length + ".mp3")], bytes)
+      encode(bytes, join(dir, lengths.length + ".mp3"))
       lengths.push(next - at)
       at = next
     }

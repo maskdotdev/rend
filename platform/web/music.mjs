@@ -1,10 +1,15 @@
 // Only the web player hears this. The world names a track after a tick. Nothing about playback goes back.
 const rate = 48000, overlap = 0.005
-// The builder keeps 100 ms on both sides. With no Xing header the MP3 decoder leaves 1105
-// extra samples at the front. Play the same instant on both sides of a join and blend them.
-const offset = 0.1 + 1105 / rate
+// WebKit on a Mac leaves 576 samples before the music, other decoders 1105. Find the peak of
+// a single encoded sample, then skip that delay and the 100 ms the builder keeps on either side.
+export async function musicOffset(context, pulse) {
+  const samples = (await context.decodeAudioData(pulse)).getChannelData(0)
+  let peak = 0
+  for (let i = 1; i < samples.length; i++) if (samples[i] > samples[peak]) peak = i
+  return 0.1 + peak / rate
+}
 
-export function schedule(context, output, { buffer, frames }, when, first) {
+export function schedule(context, output, { buffer, frames }, when, first, offset) {
   const node = context.createBufferSource(), seam = context.createGain()
   const duration = frames / rate
   if (buffer.duration < offset + duration + overlap) throw Error("The music piece is too short.")
@@ -20,8 +25,8 @@ export function schedule(context, output, { buffer, frames }, when, first) {
   return node
 }
 
-export function createMusic({ fade, tracks }, decodeBytes) {
-  let context, output, requested = 0, wanted = 0, paused = true, muted = false, level = 1
+export function createMusic({ fade, tracks, pulse }, decodeBytes) {
+  let context, output, timing, requested = 0, wanted = 0, paused = true, muted = false, level = 1
   const voices = new Map()
   function volume() {
     if (context) output.gain.setTargetAtTime(muted ? 0 : level, context.currentTime, 0.006)
@@ -69,7 +74,7 @@ export function createMusic({ fade, tracks }, decodeBytes) {
   async function play(voice, track) {
     const { id, gain, nodes, controller: { signal } } = voice
     const { parts, repeat } = track
-    let index = 0, when, loop
+    let index = 0, when, loop, offset
     async function next() {
       if (loop) return loop
       const [part, frames] = parts[index]
@@ -88,12 +93,15 @@ export function createMusic({ fade, tracks }, decodeBytes) {
     }
     function queue(piece) {
       when = Math.max(when, context.currentTime)
-      const node = schedule(context, gain, piece, when, !voice.ready)
+      const node = schedule(context, gain, piece, when, !voice.ready, offset)
       nodes.add(node)
       when += piece.frames / rate
       return new Promise(done => { node.onended = () => { nodes.delete(node); done() } })
     }
     try {
+      timing ??= musicOffset(context, decodeBytes(pulse).buffer)
+      offset = await timing
+      if (signal.aborted) return
       let first = await next()
       if (signal.aborted) return
       let piece = await next()
