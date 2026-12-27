@@ -138,7 +138,9 @@ export function createForm(project, stage, canvas, listen, release) {
     },
     show() {
       const { width, height } = stage
-      if (!changed && width === across && height === down) return
+      // Measuring the page is slow, so look after the keyboard only when the edited field itself has moved.
+      let moved = width !== across || height !== down
+      if (!changed && !moved) return
       across = width
       down = height
       changed = false
@@ -165,7 +167,10 @@ export function createForm(project, stage, canvas, listen, release) {
         if (node.ariaLabel !== label) node.ariaLabel = label
         const css = `left:${100 * x / width}%;top:${100 * y / height}%;width:${100 * w / width}%;height:${100 * h / height}%;` +
           `font-size:${100 * size / width}cqw;color:${color(list[i + 6])};background:${color(list[i + 7])}`
-        if (css !== line.css) node.style.cssText = line.css = css
+        if (css !== line.css) {
+          node.style.cssText = line.css = css
+          if (line === active) moved = true
+        }
         // An older echo never replaces a newer edit. A changed value after delivery is the game's reply.
         if (!line.pending && !line.composing && (line !== active || value !== line.value) && node.value !== value) {
           node.value = line.committed = value
@@ -178,11 +183,14 @@ export function createForm(project, stage, canvas, listen, release) {
         next = node.nextSibling
       }
       for (const [id, line] of lines) if (line.generation !== generation) {
-        if (active === line) active = null
+        if (active === line) {
+          active = null
+          moved = true
+        }
         line.node.remove()
         lines.delete(id)
       }
-      reveal()
+      if (moved) reveal()
     },
   }
 }
