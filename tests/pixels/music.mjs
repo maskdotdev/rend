@@ -118,6 +118,52 @@ function signal(samples) {
   return { peak, jump, gap, strength }
 }
 
+const moduleURL = name => "data:text/javascript;base64," + readFileSync("platform/web/" + name + ".mjs").toString("base64")
+
+async function settings(browser, file) {
+  const page = await browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } })
+  await page.goto(pathToFileURL(file).href + "?test")
+  await page.waitForFunction(() => window.rendTest && !document.getElementById("note").hidden)
+  await page.locator("#settings summary").tap()
+  assert.equal(await page.locator("#settings input").count(), 2)
+  await page.locator("#settings summary").tap()
+  await page.keyboard.press("ArrowLeft")
+  await page.waitForFunction(() => !rendTest.waiting() && document.getElementById("settings").hidden)
+  await page.keyboard.press("Escape")
+  await page.waitForFunction(() => rendTest.waiting() && !document.getElementById("settings").hidden)
+  // Stand in for a game with a switch alongside the two sliders.
+  await page.evaluate(async url => {
+    const { createSettings } = await import(url)
+    window.controlsFor = game => {
+      document.getElementById("settings").remove()
+      const panel = createSettings(game)
+      panel.slider("Music", () => {})
+      panel.slider("Sounds", () => {})
+      panel.toggle("Switch", true, on => { window.on = on })
+      document.getElementById("settings").open = true
+      return window.on
+    }
+  }, moduleURL("settings"))
+  assert.equal(await page.evaluate(() => controlsFor("one")), true)
+  await page.locator("#settings input[type=checkbox]").tap()
+  assert.equal(await page.evaluate(() => window.on), false)
+  assert.equal(await page.evaluate(() => controlsFor("two")), true)
+  assert.equal(await page.evaluate(() => controlsFor("one")), false)
+  for (const [width, height] of [[390, 844], [844, 390]]) {
+    await page.setViewportSize({ width, height })
+    assert.ok(await page.evaluate(() => {
+      const a = document.getElementById("settings").getBoundingClientRect()
+      const targets = document.querySelectorAll("#note, #pads button")
+      return targets.length === 3 && a.right <= innerWidth && a.left >= 0 && a.bottom <= innerHeight &&
+        Array.from(targets).every(target => {
+          const b = target.getBoundingClientRect()
+          return b.width && (a.left >= b.right || a.bottom <= b.top)
+        })
+    }), "settings cover the overlay at " + width)
+  }
+  await page.close()
+}
+
 async function exercise(browser, file) {
   const page = await browser.newPage(), errors = []
   page.on("pageerror", error => errors.push(error.message))
@@ -338,6 +384,7 @@ try {
   const broken = track => web({ ...project, music: { ...project.music, tracks: [track] } })
   await assert.rejects(broken({ file: join(project.home, "absent.wav") }), /Supply a music file/)
   await assert.rejects(broken({ ...project.music.tracks[0], loopEnd: 10 }), /Set the loop inside/)
+  await settings(browser, file)
   await exercise(browser, file)
   await failures(browser, project)
   await runs(browser, project)

@@ -12,6 +12,7 @@ export function createEventSound({ cues, voice, reads = {}, recordings }) {
   }
   const sound = createSound({ cues, voice, load: async name => files[name].slice().buffer })
   return {
+    level: sound.level,
     unlock() { opening ??= sound.toggle().catch(() => {}) },
     mute() { if (opening) opening = opening.then(() => sound.toggle()).catch(() => {}) },
     /** Plays the events of one tick, as engine/src/events.blood packs them. */

@@ -294,7 +294,7 @@ Tracks count from 1. Zero asks for silence and is the default. The web player re
 
 - Times are in seconds. The first track plays from the beginning to 36, then repeats from 4 to 36. Without loop points the whole track repeats. Cut the ends where the waves meet so the join sounds smooth.
 - `volume` goes from 0 to 1 and defaults to 1. `fade` takes 0.01 to 60 seconds and defaults to 1. Going back during a fade brings the old track up again where it is.
-- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Volume** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
+- Press a key or tap to allow sound. A pause or a hidden page stops the music clock. Open **Settings** before the run or while paused to set the levels for music and event sounds. The browser remembers them for this game when storage is available.
 
 Install FFmpeg on the computer that builds the page. Rend cuts WAV or FLAC into complete stereo FLAC files of at most two seconds at 48 kHz. [Web Audio decodes whole files](https://developer.mozilla.org/en-US/docs/Web/API/BaseAudioContext/decodeAudioData), so the player can decode one piece ahead and [schedule the join on its clock](https://developer.mozilla.org/en-US/docs/Web/API/AudioBufferSourceNode/start). A [loop on a media element](https://html.spec.whatwg.org/multipage/media.html#attr-media-loop) seeks back and can leave a gap.
 

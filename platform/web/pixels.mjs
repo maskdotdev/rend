@@ -126,7 +126,7 @@ function save() {
 
 // Sound
 
-let music;
+let music, settings;
 let audio = null, volume, sounds = [], voices = 0;
 
 function readSound(index) {
@@ -464,6 +464,7 @@ const frame = guard((now) => {
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
+  if (@SETTINGS@) settings.show(!!(flags & WAIT));
   if (@MUSIC@) music.follow(!!(flags & WAIT), focused);
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
@@ -610,8 +611,8 @@ function attach() {
     down.add(code);
     pace[TAPS] |= key;
   });
-  if (@MUSIC@) listen(window, "pointerup keydown", event => {
-    if (event.isTrusted && !watch && !demo) music.unlock();
+  if (@MUSIC@) listen(window, "pointerup keydown", () => {
+    if (!watch && !demo) music.unlock();
   });
   listen(window, "keyup", (event) => {
     if (event.key === "Meta") down.clear(); // a Mac drops the other releases while Command is held
@@ -674,7 +675,12 @@ async function start() {
     if (!testing) sharpen();
   }
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
-  if (@MUSIC@) music = createMusic(project, @SOUNDS@ ? effects : null);
+  if (@SETTINGS@) settings = createSettings(project.name);
+  if (@MUSIC@) {
+    music = createMusic(project.music, decode);
+    settings.slider("Music", music.level);
+    if (@SOUNDS@) settings.slider("Sounds", ear.level);
+  }
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
   if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });
   if (@PLAYTEST@) witness = createWitness({ length: () => capture.length, encode: () => capture.encode(run),

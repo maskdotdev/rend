@@ -231,10 +231,10 @@ function fill(file, values) {
 
 // Only the host goes through the bundler. The large binary block stays
 // outside the JavaScript parser, both here and in the browser.
-function minify(dir, source, music) {
+function minify(dir, source) {
   const entry = join(dir, "host.mjs"), result = join(dir, "host.min.mjs")
   writeFileSync(entry, source)
-  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify", "--define=REND_MUSIC=" + !!music, "--outfile", result])
+  run("bun", ["--no-env-file", "build", entry, "--target=browser", "--format=esm", "--minify", "--outfile", result])
   const script = readFileSync(result, "utf8").replace(/<\/script/gi, "<\\/script")
   rmSync(entry)
   rmSync(result)
@@ -285,10 +285,12 @@ export async function web(project, { demo = false, tape = null, rematch = false,
   const helpers = ["platform/web/unpack.mjs"], overlay = typed || !!buttons
   // Only what a game asks for enters its page. The bundler finds these by their full paths.
   const adapter = "platform/web/packet-presenter.mjs", cover = "platform/web/overlay", hearing = "platform/web/event-sound.mjs"
+  const settingsPanel = !!music
+  const styles = [...(overlay ? [cover + ".css"] : []), ...(settingsPanel ? ["platform/web/settings.css"] : [])]
   const imports = [[presentation && !presentation.quads, `{ packetPresenter }`, adapter], [presentation?.quads, `{ quadPresenter }`, "platform/web/quads.mjs"], [overlay, `{ createOverlay }`, cover + ".mjs"],
     [playtest, `{ createWitness }`, "platform/web/playtest.mjs"], [pace, `{ createPace }`, "platform/web/pace.mjs"], [sounds, `{ createEventSound }`, hearing], [sounds, `* as SOUNDS`, sounds?.table],
-    [music && sounds, `{ effects }`, "platform/web/sound.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"]].filter(([asked]) => asked)
-  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...(overlay ? [cover + ".css"] : []), ...Object.values(sounds?.recordings ?? {})]
+    [settingsPanel, `{ createSettings }`, "platform/web/settings.mjs"], [music, `{ createMusic }`, "platform/web/music.mjs"]].filter(([asked]) => asked)
+  const parts = [...imports.flatMap(([,, file]) => [...modules(file)]), ...styles, ...Object.values(sounds?.recordings ?? {})]
   if (music) {
     parts.push("tools/pixels/music.mjs")
     for (const { file } of music.tracks) {
@@ -311,7 +313,7 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       tapeScript(project) + helpers.map(file => read(file).toString().replace(/^export /gm, "")).join("\n") + "\n" + fill(host, {
       PACKETS: String(!!presentation), FRAME: String(project.frameWords ?? project.width * project.height),
       QUADS: String(!!presentation?.quads), SPRITES: String(project.renderer === "sprites"), LARGE: String(!!presentation?.largeAtlas),
-      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), IMAGES: String(images.length),
+      TYPED: String(typed), OVERLAY: String(overlay), SOUNDS: String(!!sounds), MUSIC: String(!!music), SETTINGS: String(settingsPanel), IMAGES: String(images.length),
       PREVIEW: String(preview), PLAYTEST: String(playtest), PACE: String(pace), AUDIO: String(!!project.audio), SAVES: String(!!project.save), PAD: String(project.pad), TOUCH: String(project.touch),
       PROJECT: JSON.stringify(settings), DEMO: String(Number(demo)), TAPE: tape ? pack(tape) : "",
       CODE: String(code.length), LENGTH: String(payload.length), REMATCH: String(Number(rematch)),
@@ -320,8 +322,8 @@ export async function web(project, { demo = false, tape = null, rematch = false,
       DISPLAY: escape(project.display), DESCRIPTION: escape(project.description),
       WIDTH: String(project.width), HEIGHT: String(project.height),
       ASPECT: String(+(100 * project.width / project.height).toFixed(6)),
-      HOST: bootstrap(minify(dir, script, music)), GAME: embed(payload),
-      STYLE: overlay ? "\n  " + read(cover + ".css").toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim() : "",
+      HOST: bootstrap(minify(dir, script)), GAME: embed(payload),
+      STYLE: styles.map(file => "\n  " + read(file).toString().replace(/\/\*[^]*?\*\//g, "").replace(/\s+/g, " ").trim()).join(""),
       MUSIC: score?.html ?? "",
       COVER: overlay ? `\n  <p id="note" role="status" hidden></p>\n  <div id="pads" hidden></div>` : "",
     }))

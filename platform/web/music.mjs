@@ -1,47 +1,17 @@
 // Only the web player hears this. The world names a track after a tick. Nothing about playback goes back.
-async function decode(context, part, signal) {
+async function decode(context, part, signal, decodeBytes) {
   if (typeof part === "number") {
     const data = document.getElementById("music" + part).textContent
-    return context.decodeAudioData(Uint8Array.fromBase64(data).buffer)
+    return context.decodeAudioData(decodeBytes(data).buffer)
   }
   const response = await fetch(part, { signal })
   if (!response.ok) throw Error(`${part} returned ${response.status}`)
   return context.decodeAudioData(await response.arrayBuffer())
 }
 
-// Sliders live with the player, even when the game has no save.
-function levels(key, effects, change) {
-  const panel = document.createElement("details")
-  panel.style.cssText = "position:fixed;top:max(.5em,env(safe-area-inset-top));right:.5em;z-index:3;" +
-    "background:#050912e6;padding:.6em;border-radius:.5em"
-  panel.innerHTML = "<summary>Volume</summary>"
-  panel.onkeydown = event => { if (event.code !== "KeyM" && event.code !== "Escape") event.stopPropagation() }
-  function slider(name, set) {
-    const label = document.createElement("label"), input = document.createElement("input")
-    const storage = `rend:${key}:${name}`
-    input.type = "range"
-    input.style.cssText = "margin-left:.8em;min-height:2.6em;accent-color:#ffcd75"
-    input.value = "100"
-    try { input.value = localStorage.getItem(storage) ?? "100" } catch {}
-    set(input.valueAsNumber / 100)
-    input.oninput = () => {
-      set(input.valueAsNumber / 100)
-      try { localStorage.setItem(storage, input.value) } catch {}
-    }
-    label.style.cssText = "display:flex;align-items:center;justify-content:space-between;margin-top:.5em"
-    label.append(name, input)
-    panel.append(label)
-  }
-  slider("Music", change)
-  if (effects) slider("Sounds", value => effects.set(value))
-  document.getElementById("app").append(panel)
-  return panel
-}
-
-export function createMusic({ name, music: { fade, tracks } }, effects) {
-  let context, output, requested = 0, wanted = 0, paused = true, muted = false, level
+export function createMusic({ fade, tracks }, decodeBytes) {
+  let context, output, requested = 0, wanted = 0, paused = true, muted = false, level = 1
   const voices = new Map()
-  const panel = levels(name, effects, value => { level = value; volume() })
   function volume() {
     if (context) output.gain.setTargetAtTime(muted ? 0 : level, context.currentTime, 0.006)
   }
@@ -90,7 +60,7 @@ export function createMusic({ name, music: { fade, tracks } }, effects) {
     const { parts, repeat } = track
     let index = 0, when
     async function next() {
-      const buffer = await decode(context, parts[index], signal)
+      const buffer = await decode(context, parts[index], signal, decodeBytes)
       const loop = index === repeat && repeat === parts.length - 1
       if (++index === parts.length) index = repeat
       return { buffer, loop }
@@ -178,6 +148,7 @@ export function createMusic({ name, music: { fade, tracks } }, effects) {
       wanted = tracks[id - 1]?.volume ? id : 0
       mix()
     },
+    level(value) { level = value; volume() },
     mute() { muted = !muted; volume() },
     pause() {
       if (paused) return
@@ -185,7 +156,6 @@ export function createMusic({ name, music: { fade, tracks } }, effects) {
       context?.suspend().catch(() => {})
     },
     follow(wait, focused) {
-      if (panel.hidden === wait) panel.hidden = !wait
       if (wait || !focused || document.hidden) {
         this.pause()
       } else if (paused) {
