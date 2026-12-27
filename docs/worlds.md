@@ -510,6 +510,35 @@ The browser fetches just the files you ask for. A worker opens them and makes th
 
 Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
 
+#### Choose which files to keep
+
+For a changing set of pictures, put `pages: rend.Pictures = rend.Pictures {}` in `World` in place of your arrays. It manages all the places by default. To keep place 0 for the game and let it manage places 1 and 2, use `rend.Pictures { first: 1, count: 2 }` and handle place 0 yourself in both callbacks.
+
+```blood
+fn picture(w: Self, place: u32) -> u32 { w.pages.picture(place) }
+fn loaded(mut w: Self, place: u32, file: u32) { w.pages.loaded(place, file) }
+```
+
+In `step`, count each use of a file on screen. You can count [letters](drawing.md#japanese-korean-and-chinese) with the same list. Choose once, after counting everything.
+
+```blood
+let need = rend.Needs {}
+need.add(1)
+if w.near_water != 0 { need.add(2) }
+w.pages.choose(need, w.tick)
+```
+
+The files with the most uses win, lower file number first on a tie. `short` counts how many different files did not fit this tick. If it stays above zero, give the game more places or show fewer files together. Each winner keeps its place, even on the way. A new one gets an empty place or replaces the file last needed longest ago. The world remembers `want`, `ready` and the `last` tick for each place.
+
+In `draw`, choose a page only when ready. The page number already counts the permanent atlas pages.
+
+```blood
+if w.pages.page(2) is .Some(page) {
+    c.page(page)
+    c.sprite(bay, WATER, 0xffffffff)
+}
+```
+
 ### Feel a hit
 
 `vibration` uses the same [events](../engine/src/events.blood) as sound. Either works alone. Above, event 1 taps, 2 hits harder and 3 taps twice with a gap of 40 ms. For each event you want to feel, give its id (1 to 31) a list of one, three or five whole numbers. Alternate pulses and gaps, each from 1 to 120 ms, at most 300 ms in all.

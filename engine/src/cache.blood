@@ -1,0 +1,79 @@
+namespace rend
+
+/// Keep one of these in the world. Places start at zero. The build sizes the arrays
+/// for the project's places and files. A game can leave some places to other code.
+@derive(Copy, Eq) @repr(C)
+pub struct Pictures {
+    first: u32 = 0, count: u32 = 13, short: u32 = 0,
+    want: [u32; 13] = [0; 13], ready: [u32; 13] = [0; 13], last: [u32; 13] = [0; 13]
+}
+
+/// Start a fresh count in step. Give one vote for every use of a file on screen.
+pub struct Needs { uses: [u32; 64] = [0; 64] }
+
+pub fn Needs.add(mut n: Needs, file: u32) {
+    assert file > 0 && file.to_u64() <= n.uses.len()
+    n.uses[file.to_u64() - 1] += 1
+}
+
+pub fn Pictures.picture(p: Pictures, place: u32) -> u32 {
+    if place < p.first || place - p.first >= p.count { return 0 }
+    p.want[place.to_u64()]
+}
+
+pub fn Pictures.loaded(mut p: Pictures, place: u32, file: u32) {
+    if file != 0 && p.picture(place) == file { p.ready[place.to_u64()] = file }
+}
+
+/// The page for an ordinary sprite, once its file has arrived.
+pub fn Pictures.page(p: Pictures, file: u32) -> Option<u32> {
+    for i in p.first..p.first + p.count {
+        if file != 0 && p.ready[i.to_u64()] == file { return .Some(ATLAS_PAGES - p.want.len().to_u32() + i) }
+    }
+    .None
+}
+
+/// Choose the most used files, breaking ties by file number. Protect all their
+/// places before picking a victim, including a file still on its way.
+pub fn Pictures.choose(mut p: Pictures, n: Needs, tick: u32) {
+    assert p.count > 0 && p.first + p.count <= p.want.len().to_u32()
+    let first = p.first.to_u64()
+    let end = first + p.count.to_u64()
+    let chosen: [u32; 13] = [0; 13]
+    let used: u64 = 0
+    p.short = 0
+    for i in 0..n.uses.len() {
+        if n.uses[i] == 0 { continue }
+        let j = used
+        if j == p.count.to_u64() { p.short += 1 } else { used += 1 }
+        while j > 0 && n.uses[chosen[j - 1].to_u64() - 1] < n.uses[i] {
+            if j < used { chosen[j] = chosen[j - 1] }
+            j -= 1
+        }
+        if j < used { chosen[j] = i.to_u32() + 1 }
+    }
+    let held: u32 = 0
+    for i in first..end {
+        if p.want[i] == 0 { continue }
+        for j in 0..used {
+            if chosen[j] == p.want[i] {
+                held |= 1 << i.to_u32()
+                p.last[i] = tick
+                chosen[j] = 0
+            }
+        }
+    }
+    for file in chosen[..used] {
+        if file == 0 { continue }
+        let oldest = end
+        for i in first..end {
+            if held & (1 << i.to_u32()) != 0 { continue }
+            if p.want[i] == 0 { oldest = i; break }
+            if oldest == end || p.last[i] < p.last[oldest] { oldest = i }
+        }
+        held |= 1 << oldest.to_u32()
+        p.want[oldest] = file
+        p.ready[oldest] = 0
+        p.last[oldest] = tick
+    }
+}

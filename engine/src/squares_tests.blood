@@ -1,0 +1,96 @@
+namespace rend
+
+priv fn mixed_font() -> Font {
+    let cells = ""
+    let cell: u32 = 0
+    for code in "。「」あきっゃアッ一二가나한𠮷".chars() {
+        push_six(mut cells, code, 3)
+        push_six(mut cells, cell, 3)
+        cell += 1
+    }
+    Font { squares: Squares { first: 3, columns: 2, em: 40, cells }, ..sample_font() }
+}
+
+test "square tables distinguish cells, pictures, absent letters and four-byte codes" {
+    let f = mixed_font()
+    assert f.squares.find(0x3002) == .Some(0)
+    assert f.squares.find(0x4e00) == .Some(9)
+    assert f.squares.find(0x20bb7) == .Some(14)
+    assert f.squares.find(0x4e09) == .None && f.squares.find(0x1f642) == .None
+    let n = Needs {}
+    n.text(f.squares, "Aあ一二𠮷三🙂")
+    let p = Pictures { count: 2 }
+    p.choose(n, 1)
+    assert p.short == 1 && p.picture(0) == 5 && p.picture(1) == 3
+}
+
+test "a missing square leaves its room and a letter outside both fonts has a box" {
+    let f = mixed_font()
+    let c = stage_of(400, 100)
+    let at = Words { x: 0, y: 0, size: 40, weight: 620 }
+    c.page(2)
+    assert f.width("AV一V🙂", 40) == 120
+    assert c.words(f, "AV一V🙂", at) == 120
+    assert c.finish() && c.drawn() == 4 && c.quads[3].from & 0xffff == 195
+    let after = c.middle(2)
+    c.begin(400, 100, 0)
+    c.page(2)
+    c.files[4] = 5
+    assert c.words(f, "AV一V🙂", at) == 120
+    assert c.finish() && c.drawn() == 5 && c.middle(3) == after
+    assert c.quads[2].from == 52 && c.quads[2].part == (52 | 52 << 16)
+    assert c.quads[2].effect == (4 << 20 | 620) && c.quads[3].effect == (2 << 20 | 620)
+    assert c.middle(2) == (56 * 256, 168 * 256 / 10)
+    c.begin(400, 100, 0)
+    c.page(2)
+    c.centered(f, "A一", 100, 0, 40, 0xffffffff)
+    assert c.middle(1).0 == 110 * 256 && c.sheet == 2 << 20
+}
+
+priv fn first_line(value: str, width: i32) -> str {
+    let f = mixed_font()
+    value[..f.fit(value, 0, width, 40).to].clone()
+}
+
+test "square breaks keep brackets, small kana and closing marks with their letters" {
+    assert first_line("一二あ", 80) == "一二"
+    assert first_line("あアき", 80) == "あア"
+    assert first_line("一「二」", 80) == "一"
+    assert first_line("一二 。", 100) == "一"
+    assert first_line("一二。」", 120) == "一"
+    assert first_line("一きゃ", 80) == "一"
+    assert first_line("一アッ", 80) == "一"
+    assert first_line("「一」二", 20) == "「一」"
+    assert first_line("一。二", 40) == "一。"
+    assert first_line("一二\nあ", 200) == "一二"
+}
+
+test "a square next to a word lets it move whole, Korean words break at spaces" {
+    assert first_line("一book", 100) == "一"
+    assert first_line("a book一", 100) == "a"
+    assert first_line("한 가나", 100) == "한"
+    assert first_line("한가나", 80) == "한가"
+    assert first_line("a   ab", 50) == "a"
+    assert first_line("一二abc", 90) == "一二"
+}
+
+@budget(max_heap_allocs: 0)
+priv fn square_page(mut c: Canvas, f: Font, value: [u8]) -> i32 {
+    let n = Needs {}
+    n.text(f.squares, value)
+    let p = Pictures {}
+    p.choose(n, 10)
+    c.paragraph(f, value, 80, Words { x: 0, y: 0, size: 40 })
+}
+
+test "square paragraphs measure and draw the same breaks from borrowed bytes" {
+    let c = stage_of(400, 200)
+    c.files[1] = 5
+    c.files[2] = 3
+    let f = mixed_font()
+    assert f.height("一二。A", 80, 40) == 144
+    assert square_page(mut c, f, "一二。A") == 144
+    assert c.finish() && c.drawn() == 4
+    assert c.middle(1).1 - c.middle(0).1 == 48 * 256 && c.middle(2).1 == c.middle(1).1
+    assert c.middle(3).1 == 116 * 256
+}

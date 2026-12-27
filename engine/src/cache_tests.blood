@@ -1,0 +1,43 @@
+namespace rend
+
+test "the least recently used place goes, but never one needed now" {
+    let p = Pictures { first: 1, count: 2 }
+    let n = Needs {}
+    n.add(4)
+    n.add(5)
+    p.choose(n, 1)
+    assert p.picture(0) == 0 && p.picture(3) == 0 && p.picture(1) == 4 && p.picture(2) == 5
+    p.loaded(1, 4)
+    p.loaded(0, 1)
+    assert p.page(4) == .Some(2) && p.page(5) == .None && p.ready[0] == 0
+    n = Needs {}
+    n.add(5)
+    p.choose(n, 2)
+    n = Needs {}
+    n.add(1)
+    n.add(4)
+    p.choose(n, 3)
+    assert p.page(4) == .Some(2) && p.picture(2) == 1
+    p.loaded(2, 5)
+    assert p.page(5) == .None
+    n = Needs {}
+    n.add(1)
+    p.choose(n, 4)
+    n = Needs {}
+    n.add(7)
+    p.choose(n, 5)
+    assert p.picture(1) == 7 && p.picture(2) == 1 && p.page(4) == .None
+}
+
+test "the two most useful pictures win even when asked for last" {
+    let p = Pictures { count: 2 }
+    let n = Needs {}
+    for file in [1u32, 2, 3, 4, 4, 3, 4] { n.add(file) }
+    p.choose(n, 0)
+    assert p.short == 2 && p.picture(0) == 4 && p.picture(1) == 3
+    p.loaded(1, 3)
+    p.choose(n, 1)
+    assert p.ready[1] == 3
+    p.choose(Needs {}, 2)
+    assert p.short == 0 && p.ready[1] == 3
+}

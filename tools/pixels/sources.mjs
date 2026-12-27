@@ -141,7 +141,16 @@ export function sources({ name, home, edits, presentation, reader, screen, finge
       .replace("[Line; 4]", `[Line; ${fields}]`).replace("1_824", fields * (bytes + 256)))
     files.set(line, files.get(line).replaceAll("; 200]", `; ${bytes}]`))
   }
+  const squares = "engine/src/squares.blood"
+  if (files.has(squares)) {
+    const first = presentation?.squares ? pictures.first : 0
+    files.set(squares, files.get(squares).replace("SQUARE_PAGE: u32 = 1", "SQUARE_PAGE: u32 = " + first))
+  }
   if (pictures && files.has(play)) {
+    const cache = "engine/src/cache.blood"
+    files.set(cache, files.get(cache).replaceAll("; 13]", "; " + pictures.places + "]")
+      .replace("count: u32 = 13", "count: u32 = " + pictures.places)
+      .replaceAll("; 64]", "; " + pictures.files.length + "]"))
     const path = "engine/src/pictures.blood"
     files.set(play, files.get(play).replace("PICTURES: u32 = 0", "PICTURES: u32 = " + pictures.kind))
     files.set(path, files.get(path).replace("PLACES: u64 = 0", "PLACES: u64 = " + pictures.places)
