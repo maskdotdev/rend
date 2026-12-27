@@ -111,8 +111,8 @@ fn render(list: [u32], atlas: [u32], atlas_width: u32, back: [u32], back_width: 
     let table = atlas_width == 0 && atlas.len() != 0
     let pages = if table { atlas[0].to_u64() } else { 1 }
     let at = if table { 1 + 2 * pages } else { 0 }
-    if pages == 0 || pages > 16 || at > atlas.len() { return false }
-    let art = [Art { atlas, width: 0, height: 0, levels: levels(0, 0), back, back_width: across, back_height: down }; 16]
+    if pages == 0 || pages > 14 || at > atlas.len() { return false }
+    let art = [Art { atlas, width: 0, height: 0, levels: levels(0, 0), back, back_width: across, back_height: down }; 14]
     for i in 0..pages {
         let broad = if table { atlas[1 + 2 * i] } else { atlas_width }
         let size = if table { atlas[2 + 2 * i].to_u64() } else { atlas.len() }

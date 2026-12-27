@@ -27,7 +27,7 @@ export async function quadPainter({ atlas, back } = {}) {
     return [at, words]
   }
   const pages = atlas ? [atlas].flat() : []
-  if (pages.length > 16) throw Error("Use at most 16 pages in the atlas.")
+  if (pages.length > 14) throw Error("Use at most 14 pages in the atlas.")
   const sizes = pages.map(({ width, height }) => {
     if (!width || !height || width % 8 || height % 8 || width > 8192 || height > 8192) throw Error("The sides of an atlas must be multiples of 8 up to 8192.")
     return width * height / 64 * 85

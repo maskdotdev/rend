@@ -46,7 +46,7 @@ export function presentation({ renderer, presentation = {} }, config, folder) {
   if (vertex !== undefined) files.push(["vertex", vertex])
   if (typeof atlas === "string") files.push(["atlas", atlas])
   else if (quads && Array.isArray(atlas)) {
-    if (!atlas.length || atlas.length > 16) fail("needs 1 to 16 PNG files for the atlas")
+    if (!atlas.length || atlas.length > 14) fail("needs 1 to 14 PNG files for the atlas")
     for (const page of atlas) files.push(["atlas", page])
   } else if (atlas !== undefined && (!atlas || typeof atlas !== "object" || Object.keys(atlas).length !== 2 ||
            !/^[a-z][a-z0-9_]{0,47}$/.test(atlas.from ?? "") || !/^[A-Za-z0-9_-]+\.png$/.test(atlas.art ?? ""))) {

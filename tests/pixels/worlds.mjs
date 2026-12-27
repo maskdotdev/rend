@@ -150,7 +150,7 @@ function projects() {
   refused({ audio: { rate: 8000 } }, /needs art to hold its audio/)
   refused({ renderer: "draw" }, /needs a renderer \(quads, pixels, sprites or stage\)/)
   refused({ presentation: { atlas: "atlas.jpg" } }, /project-relative atlas file/)
-  for (const atlas of [[], Array(17).fill("tile.png")]) refused({ presentation: { atlas } }, /1 to 16 PNG/)
+  for (const atlas of [[], Array(15).fill("tile.png")]) refused({ presentation: { atlas } }, /1 to 14 PNG/)
   for (const file of ["tile.webp", "../tile.png", null, { from: "tiles", art: "a.png" }]) {
     refused({ presentation: { atlas: ["a.png", file] } }, /project-relative atlas file/)
   }
