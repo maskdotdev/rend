@@ -103,8 +103,10 @@ async function mac(project, seconds) {
   if (!project.presentation?.quads || !project.demo) throw Error("The Mac player measures games that draw quads and play by themselves")
   const app = await native(project, { qa: true, qaHeader: hooks }), dir = mkdtempSync(join(tmpdir(), "rend-pace-")), file = join(dir, "rows.json")
   try {
+    // The system reads these settings only when it opens an app itself. Without them the memory looks larger than it is.
+    const { stdout } = await promisify(execFile)("plutil", ["-extract", "LSEnvironment", "json", "-o", "-", join(app, "Contents/Info.plist")])
     await promisify(execFile)(join(app, "Contents/MacOS", project.title), ["--demo", "--seed", "1"],
-      { env: { ...process.env, REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
+      { env: { ...process.env, ...JSON.parse(stdout), REND_PACE: file, REND_SECONDS: String(seconds) }, timeout: seconds * 1000 + 30e3, killSignal: "SIGKILL" })
     return JSON.parse(readFileSync(file, "utf8"))
   } finally { rmSync(dir, { recursive: true, force: true }) }
 }
