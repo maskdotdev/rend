@@ -5,7 +5,7 @@ import test from "node:test"
 import { deflateSync, crc32 } from "node:zlib"
 import { decodePng, encodePng } from "../../tools/lib/png.mjs"
 import { painter, Refused } from "../../tools/shade/painter.mjs"
-import { everything, frameOf, material, painting, pairs, programs, staged } from "./scenes.mjs"
+import { clipBlock, everything, frameOf, material, painting, pairs, programs, staged } from "./scenes.mjs"
 
 const W = 8, H = 6, plain = pairs().plain.fragment
 /** Draws packets on 8 x 6 pixels and returns a reader of [r, g, b]. */
@@ -151,6 +151,7 @@ test("what cannot be drawn faithfully is refused with its line", async () => {
   await inside("#define f(x) x", "Rend cannot draw '#define f\\(x\\) x'")
   await inside("#ifdef A", "this has no #endif")
   await wrong("float a;\nvoid main(){ oColor=vec4(1.); }", /^test\.frag:4: Rend cannot draw a variable outside every function, such as a/)
+  await wrong(clipBlock, /^test\.frag:4: Rend cannot draw layout/)
   await wrong("uniform float uSpeed;\nvoid main(){ oColor=vec4(uSpeed); }", /^test\.frag:4: the host has no uniform called uSpeed/)
   await wrong("bool f(out float a){ a=1.; return true; }\nvoid main(){ float a; if(f(a)||f(a)) oColor=vec4(a); }", /^test\.frag:5: f changes something/)
   await wrong("float f(float x){ return f(x); }\nvoid main(){ oColor=vec4(f(1.)); }", /^test\.frag:4: no function here is called f|f calls itself/)

@@ -14,7 +14,7 @@
 #include <string.h>
 #include <zlib.h>
 
-enum { SCHEMA, CLOCK, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
+enum { SCHEMA, CLOCK, COUNT = 32, LIGHTS, LIT, DUSK, WIDTH, HEIGHT, BOXES, FIRST = 40, QUAD = 8, QUAD_BYTES = QUAD * 4 };
 enum {
     FRAMES = 3, // The card may still read the lists of two earlier pictures.
     DRAWABLES = 3, // What a layer has. Waiting for fewer would cost pictures, as each takes several refreshes to appear.
@@ -238,6 +238,12 @@ static id<MTLRenderCommandEncoder> onto(id<MTLCommandBuffer> work, id<MTLTexture
 static void place(id<MTLRenderCommandEncoder> to, id<MTLRenderPipelineState> with, const Uniforms *uniforms) {
     [to setRenderPipelineState:with];
     [to setVertexBuffer:lists[turn] offset:FIRST * sizeof(uint32_t) atIndex:1];
+#ifdef REND_CLIPS
+    // The box table follows the last light in the same shared buffer. Bind a valid address even with no boxes.
+    const uint32_t *list = lists[turn].contents;
+    const NSUInteger boxes = list[BOXES] ? FIRST + (list[COUNT] + list[LIGHTS]) * QUAD : 0;
+    [to setVertexBuffer:lists[turn] offset:boxes * sizeof(uint32_t) atIndex:2];
+#endif
     [to setVertexBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setFragmentBytes:uniforms length:sizeof *uniforms atIndex:0];
     [to setVertexTextures:pictures withRange:NSMakeRange(0, pages + 1)];
@@ -280,7 +286,8 @@ static void shine(id<MTLCommandBuffer> work, Uniforms uniforms, uint32_t from, u
 static id<MTLCommandBuffer> encode(id<MTLTexture> target, char *error) {
     const uint32_t *words = lists[turn].contents, width = words[WIDTH], height = words[HEIGHT], count = words[COUNT];
     const uint64_t all = (uint64_t)count + words[LIGHTS];
-    if (!taken || words[SCHEMA] != 5 || FIRST + all * QUAD > REND_FRAME_WORDS || !width || !height) {
+    if (!taken || words[SCHEMA] != 5 || words[BOXES] > 255 ||
+        FIRST + all * QUAD + 4 * words[BOXES] > REND_FRAME_WORDS || !width || !height) {
         refuse(error, @"The game drew no valid picture");
         return nil;
     }
@@ -339,7 +346,7 @@ bool packet_present(const uint32_t *frame, uint32_t *bgra, char error[512]) {
     @autoreleasepool {
         uint32_t *list = quads_list(1);
         if (!list) return refuse(error, @"the graphics card does not answer");
-        const uint64_t used = FIRST + ((uint64_t)frame[COUNT] + frame[LIGHTS]) * QUAD;
+        const uint64_t used = FIRST + ((uint64_t)frame[COUNT] + frame[LIGHTS]) * QUAD + 4ull * frame[BOXES];
         memmove(list, frame, MIN(used, REND_FRAME_WORDS) * sizeof *list);
         if (away.width != away_width || away.height != away_height) {
             MTLTextureDescriptor *form = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm

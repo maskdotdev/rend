@@ -216,7 +216,10 @@ function shader(name, { main, globals, functions }) {
 
   let returns
   const members = []
-  for (const { s, of, e } of globals) members.push(`    ${named(of.type)} ${nameOf(of)}${s === "let" ? ` = ${value(e)}` : ""};`)
+  for (const { s, of, e } of globals) {
+    const type = of.buffer ? "device const uint4 *" : named(of.type)
+    members.push(`    ${type} ${nameOf(of)}${s === "let" ? ` = ${value(e)}` : ""};`)
+  }
   for (const own of functions) {
     returns = own.type
     put(`${named(own.type)} ${nameOf(own)}(${own.params.map(({ of, type, out }) => `${out ? "thread " : ""}${named(type)} ${out ? "&" : ""}${nameOf(of)}`).join(", ")}) {`)
@@ -230,11 +233,12 @@ function shader(name, { main, globals, functions }) {
  * Translates both shaders, each a list of { file, text }. The host supplies `attributes` and `uniforms`, each a map
  * from names to types, and `samplers`, a list of names. Attributes and textures count from 0 in that order, and the
  * uniforms are the struct in buffer 0 of both functions, rend_vertex and rend_fragment. With `height` that struct ends
- * with the height of the target as a float, and the fragment shader may use gl_FragCoord.
+ * with the height of the target as a float, and the fragment shader may use gl_FragCoord. A vertex `block` of
+ * uvec4 entries borrows buffer 2, after the uniforms and the attributes.
  */
-export function metalShaders({ vertex, fragment, attributes, uniforms, samplers, height = false }) {
+export function metalShaders({ vertex, fragment, attributes, uniforms, samplers, height = false, block }) {
   const pictures = Object.fromEntries(samplers.map(name => [name, "sampler2D"])), levels = true
-  const vert = readShader(vertex, { gl_VertexID: "int", gl_Position: "vec4", ...attributes, ...uniforms, ...pictures }, { levels, open: true })
+  const vert = readShader(vertex, { gl_VertexID: "int", gl_Position: "vec4", ...attributes, ...uniforms, ...pictures }, { levels, open: true, block })
   const outputs = vert.globals.map(({ of }) => of).filter(({ out }) => out), varyings = Object.fromEntries(outputs.map(({ name, type }) => [name, type]))
   const frag = readShader(fragment, { ...(height && { gl_FragCoord: "vec4" }), oColor: "vec4", ...uniforms, ...pictures,
     ...Object.fromEntries(outputs.map(({ name, type }) => [name, type.name])) }, { levels })
@@ -252,6 +256,7 @@ export function metalShaders({ vertex, fragment, attributes, uniforms, samplers,
   const fill = ({ globals }, { nameOf }, from) => globals.filter(({ s, of }) => s === "host" && from(of.name)).map(({ of }) => `    run.${nameOf(of)} = ${from(of.name)};\n`).join("")
   const shared = name => Object.hasOwn(uniforms, name) ? `host.host_${name}` : samplers.includes(name) ? `{texture${samplers.indexOf(name)}, sampler${samplers.indexOf(name)}}` : null
   const parameters = samplers.map((_, i) => `, texture2d<float> texture${i} [[texture(${i})]], sampler sampler${i} [[sampler(${i})]]`).join("")
+  const buffer = vert.globals.find(({ of }) => of.buffer)?.of
   const position = vert.globals.find(({ of }) => of.name === "gl_Position").of
 
   return `${PRELUDE}
@@ -264,9 +269,9 @@ struct Varyings {
 ${fields(Object.entries(varyings), (_, i) => outputs[i].flat ? " [[flat]]" : "")}};
 
 ${first.text}
-vertex Varyings rend_vertex(Attributes in [[stage_in]], uint index [[vertex_id]], constant Uniforms &host [[buffer(0)]]${parameters}) {
+vertex Varyings rend_vertex(Attributes in [[stage_in]], uint index [[vertex_id]], constant Uniforms &host [[buffer(0)]]${buffer ? ", device const uint4 *records [[buffer(2)]]" : ""}${parameters}) {
     Vertex run;
-${fill(vert, first, name => name === "gl_VertexID" ? "int(index)" : Object.hasOwn(attributes, name) ? `in.host_${name}` : shared(name))}    run.${first.main}();
+${fill(vert, first, name => name === buffer?.name ? "records" : name === "gl_VertexID" ? "int(index)" : Object.hasOwn(attributes, name) ? `in.host_${name}` : shared(name))}    run.${first.main}();
     float4 at = run.${first.nameOf(position)};
     // Metal counts depth from 0 and GL from -1.
     return {float4(at.xy, (at.z + at.w) * 0.5f, at.w)${outputs.map(of => `, run.${first.nameOf(of)}`).join("")}};
