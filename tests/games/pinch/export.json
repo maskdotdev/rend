@@ -1,0 +1,10 @@
+{
+  "id": "games.test.pinch", "title": "Pinch", "display": "Pinch", "description": "Drag the dots apart.",
+  "renderer": "quads", "width": 640, "height": 360,
+  "screen": { "min": [300, 300], "max": [1920, 1440] },
+  "keys": 7, "bindings": { "Space": 1 }, "controls": { "primary": 1, "point": 2, "secondary": 4 },
+  "buttons": { "primary": "Go", "secondary": "Back" },
+  "reader": { "entries": 1, "bytes": 16 }, "fingers": 2,
+  "policies": ["press"], "metrics": { "spread": "max", "taps": "sum", "drag": "sum", "calls": "sum" },
+  "tape": { "magic": ["PNC1"], "extension": "pnc" }
+}

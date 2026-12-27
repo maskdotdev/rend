@@ -1,4 +1,5 @@
 // ./rend games, run, playtest, replay, inspect, fork, check, tune and runs for every game.
+import { fingerSteps } from "./fingers.mjs"
 import { change, number } from "./input.mjs"
 import { existsSync, lstatSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { availableParallelism } from "node:os"
@@ -197,9 +198,10 @@ function script(project, file) {
   const steps = JSON.parse(readFileSync(file, "utf8"))
   if (!Array.isArray(steps) || !steps.length) throw Error("--inputs needs a nonempty array of input steps")
   let total = 0, xy = [0, 0]
-  return steps.map((step, index) => {
+  const fingers = fingerSteps(project)
+  return steps.flatMap((step, index) => {
     if (!step || typeof step !== "object" || Array.isArray(step) ||
-        Object.keys(step).some(key => !["keys", "point", "ticks"].includes(key)) ||
+        Object.keys(step).some(key => !["keys", "point", "ticks", "fingers"].includes(key)) ||
         !(typeof step.keys === "string" || Number.isInteger(step.keys)) ||
         (step.point !== undefined && typeof step.point !== "string")) throw Error(`Invalid input step ${index}`)
     const { ticks = 1, point } = step
@@ -208,6 +210,13 @@ function script(project, file) {
     }
     const input = change(project, [0, ...xy], { keys: String(step.keys), point })
     xy = input.slice(1)
+    if (step.fingers !== undefined) {
+      const batch = fingers(step.fingers, index)
+      if (batch) {
+        const first = { input: [...input, batch], ticks: 1 }
+        return ticks === 1 ? first : [first, { input, ticks: ticks - 1 }]
+      }
+    }
     return { input, ticks }
   })
 }
