@@ -488,6 +488,8 @@ static void tick(void) {
 static void refresh(CFTimeInterval now, CFTimeInterval target) {
     if (closed) return;
 #ifdef REND_QUADS
+    // Counted from here and not from now: while a game starts, its refreshes come so late that nothing would be left
+    // to wait with. Free pictures would then count as missed and bring the third one for nothing.
     leave = CACurrentMediaTime() + 0.8 * (target - now);
 #endif
 #ifdef REND_PREVIEW
