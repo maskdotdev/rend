@@ -51,7 +51,7 @@ const navigatorKeys = new Set(["KeyF", "KeyV", ...(@SOUNDS@ ? ["KeyM"] : []), ..
 
 // Memory
 
-let context, game, presenter, overlay, ear, witness, stopwatch;
+let context, game, presenter, overlay, ear, witness, stopwatch, vibration, events;
 let runAt, historyAt, previousAt, outAt, paceAt, wallAt, pixelsAt, artAt, artWords = 0;
 let session; // the pointer and length of each array a tick works on. A world counts SPAN elements
 let buffer, run, out, pace, picture; // the game's memory and our views of it
@@ -71,6 +71,7 @@ function look() {
   run = new Uint32Array(buffer, runAt, WORDS);
   out = new Uint32Array(buffer, outAt, OUTPUTS);
   pace = new Uint32Array(buffer, paceAt, PACE);
+  if (@VIBRATION@) events = new Uint8Array(buffer, paceAt + PACE * 4, HEARD * 4);
   picture = @PACKETS@ ? new Uint32Array(buffer, pixelsAt, @FRAME@) : new ImageData(new Uint8ClampedArray(buffer, pixelsAt, PIXELS * 4), WIDTH, HEIGHT);
 }
 
@@ -185,6 +186,7 @@ function release(leaving = false) {
 }
 
 function interrupt() {
+  if (@VIBRATION@) vibration?.stop();
   down.clear();
   release(!demo && !watch && flags & CANCEL);
   if (@TYPED@ && !demo && !watch && !BLUR) rest();
@@ -193,6 +195,7 @@ function interrupt() {
 
 // A typed world has no pause of its own. Its session waits for the next press.
 function rest() {
+  if (@VIBRATION@) vibration?.stop();
   ask("rend_rest", outAt, OUTPUTS);
   accept();
 }
@@ -220,7 +223,11 @@ function readPads() {
   if (!pads) return 0;
   for (const pad of pads) {
     if (!pad?.connected || pad.mapping !== "standard") continue;
-    for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) pressed |= 1 << i;
+    for (let i = 0; i < 16; i++) if (pad.buttons[i]?.pressed) {
+      pressed |= 1 << i;
+      if (@VIBRATION@ && !(padLock & (1 << i))) vibration.device(pad);
+    }
+    if (@VIBRATION@ && heading(pad.axes[0], pad.axes[1], PAD_DEAD)) vibration.device(pad);
     keys |= heading(pad.axes[0], pad.axes[1], PAD_DEAD);
   }
   padLock &= pressed;
@@ -389,9 +396,10 @@ function step(delay, input) {
   if (@PLAYTEST@ && flags & RECORD && !exhausted) witness.played(out[KEYS] & ~POINT, !!(flags & (WON | LOST)));
   if (@SAVES@ && flags & SAVE) save();
   if (@AUDIO@ && !(@PREVIEW@ && input)) play(out[CUES], delay);
-  if (@SOUNDS@ && flags & RECORD && !(@PREVIEW@ && input)) {
+  if ((@SOUNDS@ || @VIBRATION@) && flags & RECORD && !(@PREVIEW@ && input)) {
     call("rend_events", runAt, SPAN, paceAt + PACE * 4, HEARD);
-    ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@SOUNDS@) ear.hear(...new Uint32Array(buffer, paceAt + PACE * 4, HEARD));
+    if (@VIBRATION@ && !watch && !demo) vibration.read(events);
   }
   if (watch && played === watch.length) {
     if (worldHash(run) !== watch.finalHash) throw Error("Replay diverged from the recorded state.");
@@ -457,6 +465,8 @@ const frame = guard((now) => {
     const waits = flags & WON ? "won" : flags & LOST ? "lost" : capture.length ? "rest" : "start";
     overlay.tell(!@TYPED@ ? null : watch ? "replay" : flags & WAIT ? waits : null);
   }
+  // Only at the five-tick limit can rend_take drop time. Two ticks are normal at 30 Hz.
+  if (@VIBRATION@) vibration.show(count < 5 && focused, !@TYPED@ || !!(flags & WAIT));
   if (@SOUNDS@) ear.follow(run, !(flags & WAIT));
   workMs += performance.now() - begun;
   raf = requestAnimationFrame(frame);
@@ -473,6 +483,7 @@ function control({ op, input, count, tape, hash }) {
   if (persistent || demo || watch || !failure.hidden) throw Error("Start a seeded preview first.");
   if (op === "step" && !paused) throw Error("Pause before stepping.");
   if (op !== "status") {
+    if (@VIBRATION@) vibration.stop();
     paused = op !== "resume";
     last = -1;
     down.clear();
@@ -539,6 +550,7 @@ const listeners = new AbortController();
 function fail(cause) {
   cancelAnimationFrame(raf);
   listeners.abort();
+  if (@VIBRATION@) vibration?.stop();
   console.error(cause);
   if (@PLAYTEST@) {
     try {
@@ -559,6 +571,11 @@ function attach() {
   const listen = (target, types, work) => {
     for (const type of types.split(" ")) target.addEventListener(type, guard(work), { signal: listeners.signal });
   };
+  if (@VIBRATION@) {
+    navigatorKeys.add("KeyH");
+    listen(window, "pointerdown", event => vibration.device(null, event.pointerType));
+    listen(window, "gamepaddisconnected", () => vibration.device(null));
+  }
   if (@AUDIO@) listen(window, "pointerdown pointerup keydown", unlock);
   if (@SOUNDS@) listen(window, "pointerup keydown", () => ear.unlock());
   listen(canvas, "pointerdown pointermove pointerup", (event) => {
@@ -590,6 +607,8 @@ function attach() {
     if (repeat || down.has(code)) return;
     if (code === "KeyF" && !key) return toggleFullscreen();
     if (code === "KeyV") return download();
+    if (@VIBRATION@ && code === "KeyH" && !key) return vibration.toggle();
+    if (@VIBRATION@ && key) vibration.device(null);
     if (@SOUNDS@ && code === "KeyM" && !key) return ear.mute();
     if (@TYPED@ && code === "Escape" && !key) return idle ? takeOver(true) : rest();
     if (@TYPED@ && idle) takeOver();
@@ -660,6 +679,7 @@ async function start() {
     (await presenter.prepare(new Uint8Array(buffer, artAt, artWords * 4))).commit();
     if (!testing) sharpen();
   }
+  if (@VIBRATION@) vibration = createVibration(app, project);
   if (@SOUNDS@) ear = createEventSound({ ...SOUNDS, reads: project.reads, recordings: await inflate(data.subarray(codeLength + imagesLength)) });
   if (@OVERLAY@) overlay = createOverlay({ project, press: guard(press) });
   if (@PACE@) stopwatch = createPace(canvas, () => @QUADS@ && { list: picture.slice(0, 40 + 8 * (picture[32] + picture[33])), pixels: presenter.read() });

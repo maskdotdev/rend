@@ -8,7 +8,7 @@ const SCRIPT = 3; // an input source that a typed world never waits for
 
 // Settings a player is built with. Changing one needs a new page or app.
 const BUILT = ["renderer", "frameWords", "id", "title", "display", "width", "height", "words", "history", "keys", "bindings", "controls",
-  "typed", "audio", "save", "art", "sounds", "buttons", "demo", "pad", "touch", "backdrop", "tape"];
+  "typed", "audio", "save", "art", "sounds", "vibration", "buttons", "demo", "pad", "touch", "backdrop", "tape"];
 
 export function changed(before, after) {
   const fields = BUILT.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(after[key]));

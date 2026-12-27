@@ -55,7 +55,7 @@ function required(project) {
     ...(project.demo && !project.policies?.length ? ["spectator"] : []),
     ...(project.save ? ["profile"] : []),
     ...(project.audio ? ["sound"] : []),
-    ...(project.sounds ? ["events"] : []),
+    ...(project.sounds || project.vibration ? ["events"] : []),
     ...(project.art ? ["prepare"] : []),
     ...(project.backdrop ? ["backdrop", "load_backdrop"] : []),
     ...(project.history ? ["open_history", "live", "practice"] : [])]
@@ -140,7 +140,7 @@ function connect(project, defines, developer) {
     `blurs: ${controls.blur !== 0}, quiet: ${controls.point | controls.blur}, packets: ${Boolean(project.presentation)}`,
     `art: ${project.art}, demos: ${project.demo}, saves: ${Boolean(project.save)}, controls: ${masks(project)}`].join(", ")
   const call = typed ? "rend.play." : "rend.pixels.", owner = typed ? "World" : "RendSession", world = typed ? "World" : "u32"
-  const events = project.sounds || typed && developer ? `
+  const events = project.sounds || project.vibration || typed && developer ? `
 @export("rend_events")
 pub fn rend_events(r: [${world}], mut e: [u32]) -> u32 { ${call}events<${owner}>(${typed ? "REND_RULES, " : ""}r, mut e) }
 ` : ""

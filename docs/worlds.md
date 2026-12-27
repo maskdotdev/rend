@@ -246,7 +246,7 @@ A run waits. The first press starts it and also reaches the game. **Escape**, a 
 
 On a touch screen, every control with a `buttons` label gets a button. Directions sit under the left thumb and actions under the right, below the picture on a phone held upright and beside it otherwise. Without `buttons`, the page labels the masks in `controls` itself. A finger or a mouse on the picture works too. The two sides steer when a game only goes left and right. Without any direction, the left third is `secondary` and the rest `primary`. A game can answer for itself with `touch`, `pad` and `pointer`. A standard controller has `primary` on its lowest face button, `secondary` on the right one and the directions on the pad and the left stick.
 
-While `./rend dev` runs, saved rules, shaders and pictures reach the open run. The page keeps the old game and prints why when new rules trap or refuse the run, a shader doesn't compile or the settings changed. It also refuses any change to the fields of `World`, even one that keeps the size, because old bytes would be read as other fields. Refresh the page for those. Edited sounds need a refresh too.
+While `./rend dev` runs, saved rules, shaders and pictures reach the open run. The page keeps the old game and prints why when new rules trap or refuse the run, a shader doesn't compile or the settings changed. It also refuses any change to the fields of `World`, even one that keeps the size, because old bytes would be read as other fields. Refresh the page for those. Edited sounds and vibration patterns need a refresh too.
 
 A replay page plays the recording and stops at the end if the final world differs. Press any control to take over. The [evidence command](games.md#play-inspect-and-change-one-input) compares the world, the draw commands and the picture with a headless run at eight points and keeps a screenshot of each. Add `--browser chromium` to use one browser.
 
@@ -258,6 +258,7 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 "presentation": { "atlas": "assets/atlas.png", "background": "assets/coast.webp", "largeAtlas": true,
   "fragment": ["@engine/shaders/draw.frag", "road.frag"], "material": [0, 1, 1, 0] },
 "sounds": { "table": "sound.mjs", "recordings": { "pass": "assets/pass.mp3" } },
+"vibration": { "1": [20], "2": [80], "3": [25, 40, 25] },
 "buttons": { "left": "←", "right": "→", "secondary": "Drift", "primary": "Boost" }
 ```
 
@@ -265,7 +266,17 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 - **`table`** is a module that exports `cues`, a sound for each event id. [The player](../platform/web/sound.mjs) explains the parts. It can also export `voice` for sounds that never stop, and `reads` with the fields of `World` that `voice` needs. [Driftline's engine](../examples/driftline/sound.mjs) does both. `recordings` names MP3 files.
 - **`buttons`** labels the masks in `controls` on a touch screen.
 
-Sounds from events, buttons and words over the picture exist in the web player only. `sounds` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
+Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
+
+### Feel a hit
+
+`vibration` uses the same [events](../engine/src/events.blood) as sound. Either works alone. Above, event 1 taps, 2 hits harder and 3 taps twice with a gap of 40 ms. For each event you want to feel, give its id (1 to 31) a list of one, three or five whole numbers. Alternate pulses and gaps, each from 1 to 120 ms, at most 300 ms in all.
+
+Level 7 gives the full pulse. Lower levels down to 0 shorten it on a phone and turn down the motors on a controller. Of all the named events since the last picture, the strongest wins, the first on a tie. The player leaves at least 150 ms quiet after the pattern. Pausing or leaving the page stops it at once. Demos, replays and scripts are quiet. So is a picture that reaches the limit of five ticks after a stall.
+
+Use **H** unless the game binds it, or tap **Vibration** while the game waits for a press. The browser remembers your choice for this game when it can. With reduced motion the switch starts off. You can still turn it on if a tap helps you play.
+
+Try Chrome on Android after a tap, or a standard controller with rumble. Only the controller you use should move. Safari on iPhone and Firefox on Android give no phone vibration. Always show what happened too.
 
 ## Keep the world honest
 
@@ -298,6 +309,6 @@ Every game exports [the same functions](../tools/pixels/session.blood.in) with t
 - **The length of a world.** A struct counts as one element, so its length is 1 and not its number of words. Blood stops when it is larger. Generated headers call it `REND_WORLD_SPAN` and pages `span`. `rend_size` returns the bytes to reserve. Fill new memory with zeros before the first `rend_open`, since Blood stops at a `bool` that is neither 0 nor 1.
 - **The history.** It holds the 32 words of a bot's notes. A demo and `rend_agent` use them, and `rend_open` clears them.
 
-A typed run waits while flag 1024 is set and ends with flag 16384 for a win or 32768 for a loss. `rend_rest` holds it until the next press. `rend_events` writes the two words of [events](preview-protocol.md#events-and-seeds) of the last tick for a project with `sounds`. A script may leave out the earlier world and never waits, and neither does a recording or a demo. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
+A typed run waits while flag 1024 is set and ends with flag 16384 for a win or 32768 for a loss. `rend_rest` holds it until the next press. `rend_events` writes the two words of [events](preview-protocol.md#events-and-seeds) of the last tick for a project with `sounds` or `vibration`. A script may leave out the earlier world and never waits, and neither does a recording or a demo. The build writes `world.json` beside the module with the size, the fields and a hash of the layout.
 
 When you change the fields of a world, change `tape.magic` and give the reason an old recording no longer plays under `tape.retired`, as [Driftline](../examples/driftline/export.json) does.

@@ -150,6 +150,12 @@ function projects() {
   refused({ presentation: { sky: "sky.png" } }, /unsupported presentation setting 'sky'/)
   refused({ presentation: { atlas: "../../elsewhere/atlas.png" } }, /project-relative atlas file/)
   refused({ sounds: { table: "sound.mjs", recordings: { hit: "hit.wav" } } }, /recording for hit that ends in \.mp3/)
+  for (const vibration of [null, [], {}, { 0: [10] }, { 32: [10] }, { "01": [10] }, { tap: [10] },
+    { 1: 25 }, { 1: [] }, { 1: [0] }, { 1: [1.5] }, { 1: [20, 20] }, { 1: [20, -1, 20] },
+    { 1: [1, 2, 3, 4, 5, 6, 7] }, { 1: [121] }, { 1: [120, 120, 120] }]) refused({ vibration }, /needs .*vibration/)
+  const vibration = { 1: [20], 31: [50, 40, 50] }
+  assert.deepEqual(gameProject({ ...settings, vibration }, "export.json", root).vibration, vibration)
+  assert.match(refusal({}, { vibration }), /changed vibration.*Refresh/)
   refused({ buttons: { primary: "Jump" } }, /button for primary, which has no mask in controls/)
   assert.deepEqual(gameProject(settings, "export.json", join(root, "examples/moth")).buttons, { left: "←", right: "→" })
   // Fingers, controllers and the bot work without a word about them. Any world can ask for buttons.
@@ -307,6 +313,7 @@ async function adoption() {
 async function page() {
   const project = moth(), html = readFileSync(await web(project), "utf8")
   const script = inflateSync(Buffer.from(html.match(/atob\("([^"]+)"\)/)[1], "base64")).toString()
+  assert.doesNotMatch(script, /vibrate|playEffect|hapticActuators|Vibration/)
   const element = (fields = {}) => Object.assign(new EventTarget(), { hidden: true, children: [], append(...list) { this.children.push(...list) },
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 320, height: 180 }), setPointerCapture() {} }, fields)
   let next, drawn = 0, now = 0
