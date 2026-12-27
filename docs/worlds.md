@@ -473,6 +473,41 @@ A stage without pictures draws with shapes, as the Moth does. Paths start at the
 
 Sounds from events, vibration, buttons and words over the picture exist in the web player only. `sounds`, `vibration` and `buttons` also work for a world of words, which reports events with `pub fn events(s: [u32]) -> rend.Events`. For sound in every player use `audio` with `art`, as in [a pixel game](pixels.md#choose-extra-features), and return the clips from `sound`. The website reads the art and sounds of its two games from these same files.
 
+### Ask for a picture
+
+A typed game with [quads](drawing.md#load-pictures-during-play) can keep a few places for art it needs later. Use `--target web`. The SDL and Mac players cannot load these pictures yet.
+
+```json
+"pictures": { "places": 2, "files": ["art/wood.png", "art/bay.png", "art/hill.png"] }
+```
+
+Keep two arrays in `World`, `want` and `ready`, each a `[u32; 2]` starting at zero. After every tick the player asks once per place. Places start at **0**. Files start at **1**. Keep returning the file as long as you need it. Zero gives the place up.
+
+```blood
+fn picture(w: Self, place: u32) -> u32 { w.want[place.to_u64()] }
+
+fn loaded(mut w: Self, place: u32, file: u32) {
+    w.ready[place.to_u64()] = file
+}
+```
+
+While the player walks through the wood, ask for the bay in the other place. In `step`, clear the old answer whenever the request changes.
+
+```blood
+if w.want[1] != 2 {
+    w.want[1] = 2
+    w.ready[1] = 0
+}
+```
+
+Draw the bay only when `w.ready[1] == 2`. With one permanent atlas page, choose `c.page(2)` for place 1. Always read the current world for this, even when blending with the last one. Choosing an empty place refuses the draw. For more places, you can keep the tick each was last used and replace the oldest one you no longer draw. [Walk](../tests/games/walk/src/walk.blood) visits six rooms with two places.
+
+The browser fetches just the files you ask for. A worker unpacks them and makes three smaller copies. At most 256 KiB goes to the card per frame across all places, so ask early. A 2048 × 2048 picture takes at least 85 frames to upload by itself and holds 21.25 MiB on the card. A missing or damaged file leaves the place empty. The browser warns once per file and retries with growing pauses up to 30 seconds. Coming back to the page or going online retries at once. Keep a fallback in the atlas so the game can still play.
+
+`./rend dev` and `./rend share` serve each file under a name that changes with its contents. Editing a picture in `dev` replaces it in place. A web export carries all the files packed inside the page. They count toward `downloadLimit` even if the player never visits those places.
+
+Only the arrival goes in the recording. A replay waits at that input if the picture is still on its way. A new headless run, including a bot or `./rend check`, spends one whole tick waiting. A request made after tick 10 arrives before step 12 if step 11 still wanted it. That gives a test time to draw the empty place or cancel the request. To drive a headless machine by hand, pass its `arrivals()` as the fourth argument of `tick` for new inputs. Replay the recorded batch unchanged.
+
 ### Feel a hit
 
 `vibration` uses the same [events](../engine/src/events.blood) as sound. Either works alone. Above, event 1 taps, 2 hits harder and 3 taps twice with a gap of 40 ms. For each event you want to feel, give its id (1 to 31) a list of one, three or five whole numbers. Alternate pulses and gaps, each from 1 to 120 ms, at most 300 ms in all.
@@ -534,6 +569,7 @@ The offline page carries every piece. All of them count toward `downloadLimit`. 
 - **`agent`** returns the keys a policy holds next. They go through `step` like a player's. It can read the world and write only its 32 `notes`. The host clears them when a run opens, and so a branch starts without the plans of its parent. A replay runs no bot, so a plan stored in the world would make it end differently. The first policy also plays the demo.
 - **`observe`** writes the metrics in the order of `export.json` and returns their number.
 - **`receive`** and **`send`** take [messages](#hear-from-a-server) before a tick and report a request after it.
+- **`picture`** asks for [a picture](#ask-for-a-picture) after a tick. **`loaded`** hears when the place holds it.
 - **`events`** reports the last tick. Keep what it needs in the world. A host reads them once per tick, however often it draws.
 - **`fields`** lists [text fields](#let-someone-type) for the page. **`typed`** receives the whole line before a tick.
 - **`read`** gives the [screen reader](#let-someone-read-the-screen) controls, text and announcements.
@@ -562,7 +598,7 @@ The [headless machine](../tools/pixels/machine.mjs) takes `tick(keys, x, y, batc
 
 In the [portable player](../platform/export/messages.h), use the state from `SDL_AppInit` on the player thread. Call `rend_on_send(state, callback)` before play. The callback borrows `(state, words, count)` for one call. `rend_deliver(state, kind, words, count)` copies the message and returns false on an error that stops play. Call `rend_on_rest(state, callback)` for the same reports as `onRest`, including when SDL suspends play. Its callback takes `(state, resting)`. The portable player runs no JavaScript adapter.
 
-For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. The first 32 still belong to the bot.
+For a host calling Blood directly, let W be `messages.words` and Q be `messages.queue`. Give even a script the full history of `34 + W + Q * (2 + W)` words. Add 8 words for `screen`, `2 + fingers` for a finger list and `5 + ceil(typing.bytes / 4)` for `typing`. Take W and Q as zero without an adapter queue. For P picture places add `2 + 2 * P` words for the message and P more at the very end for the requests. The first 32 still belong to the bot.
 
 | Word | Contents |
 | --- | --- |
@@ -576,6 +612,8 @@ Write the batch and its length before `rend_advance`. A waiting tick leaves it a
 For `typing`, send `[3, 3 + ceil(N / 4), id, state, N, ...text]` at most once per tick. Use state 0 for editing, 1 for finished and 2 for left. Pack N bytes of UTF-8 low byte first with zero padding. A line has no CR or LF. Only the live page calls `rend_fields`, with one zeroed `rend.Form` kept between calls. It takes 12 bytes plus `304 + typing.bytes` per field, rounded up at the end to whole words.
 
 For `screen`, send `[1, 6, width, height, top, right, bottom, left]` at most once per tick, anywhere in the batch. The session checks the whole batch and the point before calling the game. The size must fit the limits and leave at least one safe pixel. Only `resize` hears about this kind.
+
+For `pictures`, read the last P words after each tick. The low 30 bits give the file number, bit 31 means it is pending and bit 30 marks the first tick of a request. Send `[4, 2 * N, place, file, …]` once for all N arrivals at a tick. Each pair must name a different place with that file pending. Never send an empty list or an arrival at open. The session checks the whole batch before calling `loaded` in order.
 
 Before `rend_open`, put the first screen message alone in the inbox, or set the length to zero for the default. Record the same message with the first input. The session calls `resize` only once for that size. On the headless machine pass `tape.first` as the fourth argument to `reset` when replaying a recording.
 
