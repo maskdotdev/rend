@@ -227,7 +227,9 @@ async function play(browser, name, game, screen, web, world, replay) {
     assert(box.y + box.height <= 110 && box.y >= 0)
   }
   await page.keyboard.press("Tab")
-  await page.keyboard.press("Tab")
+  assert(await focused(chat))
+  // In WebKit on the Mac, Option-Tab includes buttons as well as text fields.
+  await page.keyboard.press(name === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab")
   assert(await focused(page.getByRole("button", { name: "Use guest name" })))
   await advance(page)
   await page.touchscreen.tap(120, 116)
