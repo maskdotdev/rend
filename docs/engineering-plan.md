@@ -2,6 +2,8 @@
 
 **Build small, fast games that look good on older hardware, run across platforms and can be updated safely over the air.** Keep development code-driven. A developer or agent should be able to author, simulate, inspect, export and update a whole game from its own folder. Game teams own fun and balance. Rend owns the speed, accuracy and reach of that workflow.
 
+**Make Rend [self-sufficient in Blood](#blood-self-sufficiency).** Write as much of the engine, players and development tools in Blood as we can while preserving performance, efficiency and correctness. Make it possible to finish a game without writing JavaScript.
+
 Start with the [implementation queue](#implementation-queue). The [roadmap](roadmap.md) records prior milestones and the [frontier](frontier.md) holds research. Targets below are proposed unless linked to an existing enforced check. They are not measurements or release claims.
 
 ## The demonstration that matters
@@ -76,6 +78,26 @@ At revision `eb62ba6`, 10 of 12 catalog games use numbered words. Driftline and 
 | Name state for tools | [Layouts](../tools/pixels/world.mjs), [fields](../tools/pixels/fields.mjs) and game declarations | Raw game offsets in tools or clients. The game owns the names. |
 | Choose pictures, sounds and device interaction | Presenters and host adapters | Renderer choices changing rules, saves, workers or tape identity |
 | Define game semantics | The game package | A shared player knowing what a dungeon, spell or charge means |
+
+### Blood self-sufficiency
+
+Prefer Blood for new portable behavior. Give each rule one owner and use the same implementation from native code and WebAssembly. Keep an adapter where a platform requires its own API, a library already does the job well, or measurements favor a specialized implementation. Record the reason and the test that would justify revisiting it. Keep independent test oracles even when the production paths converge.
+
+Measure progress by the work a developer can finish with Blood and the dependencies that disappear. A smaller file count alone says little about either. Track these milestones separately.
+
+| Milestone | First proof | Exit condition |
+| --- | --- | --- |
+| Share deterministic tools | Use the same Blood input generator in native campaigns, WebAssembly probes and device courses. | Pinned inputs, recordings and results match. A change to the generator invalidates developer builds. No test code enters a release. |
+| Author a complete game | Move the starter's remaining sound recipe to data or Blood. Keep browser audio and input calls in the host. | From a clean external folder, change the rules, art, sound and controls, then play, record, inspect and export without writing JavaScript. |
+| Run the core development loop without Node or Bun | Start with the existing [Blood CLI](../tools/cli/src/). Move project resolution, replay, inspection, forks and campaign scheduling one command at a time. | In a clean environment with the pinned Blood and native toolchains, hide Node and Bun from PATH. Build a native game, run a seeded campaign, replay a loss, inspect a field and save a winning branch. The public commands, exit status and machine-readable results must agree. |
+| Simplify players and delivery | Move portable save, update and asset decisions behind Blood interfaces. Reuse established signing libraries, platform storage, GPU APIs and browser services. | The same failure fixtures cover each host. Interrupted upgrades, rollback and offline play preserve progress. List every remaining external requirement by target. |
+
+**How a port earns its place**
+
+1. Record a clean reference and pin the inputs. Include both a small game and a demanding one. Exercise success, refusal, boundary values, interrupted work and damaged data where relevant.
+2. Change one owner at a time. Reuse the existing compiled module, pass buffers in batches and keep tooling out of the release. Include all new inputs in the build cache key. Keep an independent fixture from before the port so two clients cannot silently agree on a new mistake.
+3. On the same machine, alternate old and new runs after warmup. Report wall time, CPU time, peak memory, allocations, startup and work per second for the affected path. Measure tail latency and energy on relevant devices for player changes. Compare actual compressed and installed bytes. Report noise and missing measurements explicitly.
+4. Preserve exact outputs and existing budgets. Investigate any repeatable cost increase, even below the general 5% investigation threshold. Keep the faster or leaner implementation until a regression is resolved. For development-only changes require identical shipped code and content. Delete the superseded production path once the replacement passes.
 
 ### What belongs in JavaScript
 
@@ -269,6 +291,7 @@ The first implementation includes [baseline reports](baseline.md), [six-platform
 | 2A | Resolved project and typed practice | One set of declarations drives builds and diagnostics. A tiny typed game rewinds without touching the live tape or save. |
 | 2B | Playable starter and shader scene | A clean external folder produces a complete game, a replay, a screenshot sheet, a low-cost variant and a measured export. |
 | 2C | Bounded save and replay initialization | A schema upgrade, a recording with no local save and a killed write all recover correctly. |
+| 2D | [Blood self-sufficiency](#blood-self-sufficiency) | Share synthetic input generation first. Track game authoring, a standalone native workflow and host reduction as separate proofs alongside the following work. |
 | 3A | Quiver then Riftfall conversion, one at a time | Compare gameplay, replay, practice, fork cost, download and throughput to 1A. Delete the replaced code. Repeat for the remaining maintained projects. |
 | 3B | First signed remote content update | Two machines prove download, staged activation, rollback, partial transfer size and preservation of progress. Repeat on a second game. |
 | 4 | Release rehearsal | Test the actual release artifacts, update route and published budgets. Resolve each platform row with evidence or a dated waiver. Document unsupported combinations. |
