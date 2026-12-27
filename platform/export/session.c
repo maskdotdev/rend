@@ -44,6 +44,8 @@ typedef struct {
 #ifdef TAPE_MESSAGE_WORDS
     uint32_t pending[TAPE_BATCH], used, count;
     RendSend send;
+    RendRest rest;
+    bool resting;
 #endif
     uint32_t played, saved;
     char error[REND_ERROR], folder[REND_PATH];
@@ -66,8 +68,32 @@ typedef struct {
 #endif
 } Player;
 
+#ifdef TAPE_MESSAGE_WORDS
+static bool is_resting(Player *p) {
+    enum { WAIT = 1024, WON = 16384, LOST = 32768 };
+    return p->suspended || p->error[0] || p->source != PLAYER || (p->out[FLAGS] & (WAIT | WON | LOST));
+}
+
+static void report_rest(Player *p) {
+    bool resting = is_resting(p);
+    if (resting == p->resting) return;
+    p->resting = resting;
+    if (p->rest) p->rest(p, resting);
+}
+
+void rend_on_rest(void *state, RendRest rest) {
+    Player *p = state;
+    p->resting = is_resting(p);
+    p->rest = rest;
+    if (rest) rest(p, p->resting);
+}
+#endif
+
 static bool problem(Player *p, const char *why) {
     if (!p->error[0]) SDL_snprintf(p->error, sizeof p->error, "%s", why);
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     return false;
 }
 
@@ -176,6 +202,9 @@ static bool restart(Player *p) {
     if (p->error[0]) return false;
     tape_start(&p->capture, p->seed, start);
     p->capture.version = version;
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     p->played = 0;
     p->dirty = true;
     return true;
@@ -196,7 +225,15 @@ static void tap(Player *p, uint32_t keys) {
 // A typed world has no pause of its own and waits for the next press. For any other game this does nothing.
 static void leave(Player *p) {
     release(p, true);
-    if (p->source == PLAYER && !SESSION_BLUR) CALL(VM_REST, PART(p->output));
+    if (p->source == PLAYER && !SESSION_BLUR && !SESSION_CONTINUOUS) {
+        CALL(VM_REST, PART(p->output));
+#ifdef TAPE_MESSAGE_WORDS
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+#endif
+    }
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
 }
 
 static void play_sound(Player *p) {
@@ -277,6 +314,7 @@ static bool step(Player *p) {
         tape_record(&p->capture, p->out[KEYS], x, y, h + INBOX, n);
         if (p->source == PLAYER) {
             p->used = p->count = 0;
+            report_rest(p);
             if (h[NOTES + 1]) {
                 if (!p->send) return problem(p, "Register rend_on_send to handle the game's requests.");
                 p->send(p, h + REQUEST, h[NOTES + 1]);
@@ -298,6 +336,8 @@ static bool step(Player *p) {
 #ifdef TAPE_MESSAGE_WORDS
         // The end of a recording alone must never start sending requests.
         CALL(VM_REST, PART(p->output));
+        p->out[FLAGS] = vm_view(p->game, p->output)[FLAGS];
+        report_rest(p);
 #endif
         release(p, false);
     }
@@ -509,6 +549,9 @@ static bool present(Player *p, uint32_t alpha) {
 }
 
 static SDL_AppResult failure(Player *p) {
+#ifdef TAPE_MESSAGE_WORDS
+    report_rest(p);
+#endif
     SDL_Log("%s: %s", SESSION_DISPLAY, p->error);
     if (!p->until_end) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, SESSION_DISPLAY, p->error, p->window);
     return SDL_APP_FAILURE;
@@ -579,9 +622,16 @@ SDL_AppResult SDL_AppEvent(void *state, SDL_Event *event) {
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: p->dirty = true; break;
         case SDL_EVENT_WINDOW_FOCUS_LOST: leave(p); break;
         case SDL_EVENT_WILL_ENTER_BACKGROUND:
-        case SDL_EVENT_WINDOW_MINIMIZED: leave(p); p->suspended = true; break;
+        case SDL_EVENT_WINDOW_MINIMIZED: p->suspended = true; leave(p); break;
         case SDL_EVENT_DID_ENTER_FOREGROUND:
-        case SDL_EVENT_WINDOW_RESTORED: p->suspended = false; p->last = 0; p->dirty = true; break;
+        case SDL_EVENT_WINDOW_RESTORED:
+            p->suspended = false;
+            p->last = 0;
+            p->dirty = true;
+#ifdef TAPE_MESSAGE_WORDS
+            report_rest(p);
+#endif
+            break;
         case SDL_EVENT_RENDER_DEVICE_RESET:
 #if defined(REND_QUADS)
             quads_forget(p->renderer);

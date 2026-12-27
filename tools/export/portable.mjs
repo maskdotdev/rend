@@ -29,6 +29,7 @@ export function sessionHeader(project) {
   // The SDL preview ABI also defines REND_WORDS, so keep the session constants separate.
   return header(project).replaceAll("#define REND_", "#define SESSION_")
     .replace(/^#define SESSION_KEYS .+$/m, `#define SESSION_KEYS {${bindings.join(", ") || "0"}}`) +
+    `#define SESSION_CONTINUOUS ${Number(!!project.messages?.continuous)}\n` +
     `#define SESSION_TOUCH ${Number(project.touch)}\n#define SESSION_ID "${project.id}"\n`
 }
 
